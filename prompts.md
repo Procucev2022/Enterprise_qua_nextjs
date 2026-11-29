@@ -10782,3 +10782,73 @@ continue
 ```text
 create a pr and pass all the coverages
 ```
+
+
+---
+
+### Prompt 481
+
+**Timestamp**: 2026-11-29T11:53:43+05:30
+
+```text
+when catrgory manager asssign buyer uploaded vendor it is showing error check the root cause
+categroy manager can add/ invite  vendors irrespective of mode and irrespective of category ?
+find the root cause
+```
+
+---
+
+### Prompt 482
+
+**Timestamp**: 2026-11-29T12:06:04+05:30
+
+```text
+### Objective
+Fix the Category Manager (CM) vendor invite/add flow so a Category Manager can invite **any** existing vendor or add **any** new vendor to an RFQ—regardless of **RFQ category**, **sourcing mode (Mode 0–3)**, or **vendor ownership (Procucev Network or any buyer-uploaded private vendor)**—while reusing all existing email, credential, and invite functionality without duplicating code.
+
+---
+
+### Requirements
+
+#### 1. Backend: Allow Category Manager (`isCmActor`) to Invite Any Vendor
+* In `storeService.js` (`inviteVendorsToRFQ`), **exempt `isCmActor` (`category_manager` / `admin`)** from the `isVendorPrivateToDifferentBuyer(vendor, rfq)` block so CMs can invite any buyer-uploaded private vendor alongside Procucev Network vendors.
+* Keep `isVendorInactive(vendor)` and the per-request cap (`MAX_INVITE_VENDORS_PER_REQUEST`) intact.
+* Keep category override behavior intact (allow out-of-category invites across all sourcing modes: Mode 0, 1, 2, 3).
+* Verify that once invited by a CM, downstream access (`_isInvitedVendor`, `vendorCoversRFQ`, `canVendorViewRfq`) allows the invited vendor to view and quote on the RFQ without failing on buyer-ownership mismatches.
+
+#### 2. Backend: Notifications & Email Dispatch (Strict Reuse)
+* **Existing vendor invited:** Send **only the RFQ details email** using the existing invite email function.
+* **New vendor added by CM:** Ensure the new vendor receives **both their login credentials and the RFQ details** (either via the existing combined welcome+RFQ flow or by chaining the existing credential-creation/email utility with the existing RFQ invite utility—do not write a new email sender).
+* **Sender Email:** Ensure the entire flow sends emails through the already-configured `gmtrfqprocucev@gmail.com` email setup. Do **not** hardcode new SMTP/mailer logic; reuse the existing email service/config.
+
+#### 3. Frontend: Fix Misleading Exclusion Toast (`InviteVendorsModal.tsx` & `uiStrings.ts`)
+* Remove the hardcoded `"Category Mismatch Excluded"` (`S.excludedTitle`) fallback for non-category exclusions.
+* Display a generic or reason-accurate title (e.g., `"Some Vendors Excluded"`) along with the actual backend `reason` (such as inactive vendor status).
+* Ensure `"All Vendors"` (`GET /api/vendors?buyerId=all`) continues to show both Procucev Network and buyer-uploaded vendors for CMs, and `"Add New Vendor"` works across all sourcing modes and categories.
+
+---
+
+### Strict Engineering Constraints
+* **Reuse existing code only:** Before writing any helper, search the codebase for existing vendor creation, credential generation, RFQ invitation, and `gmtrfqprocucev@gmail.com` mail dispatch functions and reuse them directly.
+* **No code duplication:** Do not create parallel controllers, duplicate email templates, or separate invite endpoints.
+* **Minimal, surgical changes:** Only modify the exact files required (`storeService.js`, `rfqController.js`, `vendorController.js`, `InviteVendorsModal.tsx`, `uiStrings.ts`, and existing email/notification utilities if needed).
+
+---
+
+### Verification Checklist
+Before finishing, verify:
+1. CM can invite a **Buyer A private vendor** to a **Buyer B / Procucev RFQ** across Mode 0, 1, 2, and 3, regardless of category, without getting `"This private vendor belongs to a different buyer account."`
+2. Inviting an **existing vendor** sends only the RFQ details via `gmtrfqprocucev@gmail.com`.
+3. Adding a **new vendor** via CM creates the vendor, invites them to the RFQ, and sends **both login credentials and RFQ details** via `gmtrfqprocucev@gmail.com`.
+4. Inviting an **inactive vendor** shows the actual inactive reason—not `"Category Mismatch Excluded"`.
+```
+
+---
+
+### Prompt 483
+
+**Timestamp**: 2026-11-29T12:39:18+05:30
+
+```text
+create the pr for this code and pass all the coverages and ready to merge in test-v3 i can merge that pr after ready 
+```

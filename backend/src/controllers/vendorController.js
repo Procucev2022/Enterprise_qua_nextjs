@@ -952,6 +952,11 @@ async function createVendor(req, res, next) {
       body.source = 'self_registration';
     } else if (req.user.role === 'admin') {
       buyerId = (req.query && req.query.buyerId) || null;
+      if (!buyerId) {
+        body.source = body.source || 'procucev_network';
+        body.createdByRole = 'admin';
+        body.isCmCreated = true;
+      }
       clearDummyPanFields(body);
     } else if (req.user.role === 'category_manager') {
       buyerId = null;
@@ -1046,11 +1051,14 @@ async function createVendor(req, res, next) {
     // at all, with nothing surfacing the failure anywhere. This makes the
     // provisioning outcome — success or failure — reflected in `created`
     // before the response is sent.
+    const isCmManagedCreate =
+      req.user.role === 'category_manager' ||
+      (req.user.role === 'admin' && !buyerId);
     const onboarding = created.email
       ? await storeService.provisionVendorOnboarding(
         created,
         req.user && req.user.email,
-        req.user.role === 'category_manager'
+        isCmManagedCreate
           ? { isCmCreated: true, mailboxChannel: 'direct' }
           : undefined
       )
