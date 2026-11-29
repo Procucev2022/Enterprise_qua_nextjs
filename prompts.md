@@ -10720,3 +10720,65 @@ after this code subscription buyer also not able to see this 360 evaaluation but
 ---
 ## 2026-11-29T09:28:56+05:30
 continue
+---
+
+### Prompt 477
+
+**Timestamp**: 2026-11-28T12:40:09+05:30
+
+```text
+what are feature there for this page tell me?
+```
+
+---
+
+### Prompt 478
+
+**Timestamp**: 2026-11-28T12:50:01+05:30
+
+```text
+Add a "+ Add Inquiry" button to the Enterprise Inquiries Console (`/category-manager/enterprise-inquiries` in `enterprise-inquiries.tsx`) so Category Managers and Admins can manually log enterprise leads (e.g., from phone calls, WhatsApp, or offline meetings).
+
+Requirements:
+1. Button Placement & Styling:
+   - Add a primary "+ Add Inquiry" button next to the existing "Refresh Leads" button in the top-right action bar.
+   - Reuse the existing button and modal UI components/styles from `enterprise-inquiries.tsx` (matching the look and feel of the "Manage & Notes" modal).
+
+2. Add Inquiry Modal Form:
+   - Fields:
+     - Company Name (required)
+     - Email ID (required, valid email format)
+     - Mobile Number (required, valid phone format)
+     - Internal Notes (optional, up to 2,000 characters — only if supported by the existing backend flow, or save via PATCH right after creation)
+   - Include inline validation, loading/disabled submit state to prevent double submissions, and error feedback.
+
+3. Strict Backend & API Reuse:
+   - Reuse the existing `POST /api/enterprise-inquiries` endpoint in `enterpriseInquiries.js`, sending a newly generated `Idempotency-Key` UUID header (same as `subscription-center.tsx`).
+   - Reuse existing validation in `validationSchemas.js` and queries in `enterpriseInquiryQueries.js`—do not create duplicate routes or database queries.
+   - Verify that `POST /api/enterprise-inquiries` works cleanly with `category_manager` and `admin` roles.
+   - Note in your summary whether the `0014_enterprise_inquiry_email_outbox.pg.sql` email trigger fires for manually added leads.
+
+4. Post-Submit Behavior:
+   - On success: close the modal, show a success toast, and trigger the existing lead refresh function so the new lead appears immediately and all KPI summary cards and status tab counts update.
+   - Do not refactor unrelated layout, filters, or existing lead card functionality.
+```
+
+---
+
+### Prompt 479
+
+**Timestamp**: 2026-11-28T13:23:07+05:30
+
+```text
+continue
+```
+
+---
+
+### Prompt 480
+
+**Timestamp**: 2026-11-28T14:10:50+05:30
+
+```text
+create a pr and pass all the coverages
+```
