@@ -1295,6 +1295,66 @@ describe('Vendor Controller Dedicated Branch Boost Suite', () => {
       );
     });
 
+    test('createVendor configures CM/direct onboarding for admin without buyerId and preserves buyer scoping when buyerId is provided', async () => {
+      const adminUser = { role: 'admin', email: 'admin-cm@procucev.test', id: 'adm-cm-1' };
+      jest.spyOn(storeService, 'getVendorById').mockReturnValue(null);
+      const addSpy = jest.spyOn(storeService, 'addVendorDurably').mockImplementation(async (data) => ({
+        id: 'v-adm-direct',
+        ...data,
+      }));
+      const provSpy = jest.spyOn(storeService, 'provisionVendorOnboarding').mockResolvedValue({ status: 'sent', error: null });
+
+      const resNoBuyer = mockRes();
+      await vendorController.createVendor(
+        {
+          user: adminUser,
+          query: {},
+          body: { name: 'Admin Direct Supplier', email: 'adm-direct@sup.test', majorCategory: 'IT' },
+        },
+        resNoBuyer,
+        jest.fn()
+      );
+      expect(resNoBuyer.status).toHaveBeenCalledWith(201);
+      expect(addSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          source: 'procucev_network',
+          createdByRole: 'admin',
+          isCmCreated: true,
+        }),
+        adminUser.email,
+        null
+      );
+      expect(provSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'v-adm-direct' }),
+        adminUser.email,
+        { isCmCreated: true, mailboxChannel: 'direct' }
+      );
+
+      addSpy.mockClear();
+      provSpy.mockClear();
+      const resWithBuyer = mockRes();
+      await vendorController.createVendor(
+        {
+          user: adminUser,
+          query: { buyerId: 'buyer-org-99' },
+          body: { name: 'Admin Buyer Scoped Supplier', email: 'adm-scoped@sup.test', majorCategory: 'IT' },
+        },
+        resWithBuyer,
+        jest.fn()
+      );
+      expect(resWithBuyer.status).toHaveBeenCalledWith(201);
+      expect(addSpy).toHaveBeenCalledWith(
+        expect.not.objectContaining({ isCmCreated: true }),
+        adminUser.email,
+        'buyer-org-99'
+      );
+      expect(provSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'v-adm-direct' }),
+        adminUser.email,
+        undefined
+      );
+    });
+
     test('updateVendor updates isActive status when called by buyer role', async () => {
       const res = mockRes();
       const next = jest.fn();
