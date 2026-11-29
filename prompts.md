@@ -10695,3 +10695,28 @@ Create the pr and pass all the coverages and make to ready to merge in test-v3 i
 ```text
 continue
 ```
+
+
+---
+## 2026-11-28T10:44:07+05:30
+Investigate why the "View 360° Evaluation" button appears in the ACTION column of the Vendor Directory (`/buyer/vendor-summary`) in Production (`qua.procucev.com/buyer/vendor-summary`), but is missing in DEV.
+
+Steps:
+1. Locate the Vendor Directory table component and the rendering logic for the "View 360° Evaluation" button in the ACTION column.
+2. Compare the current DEV branch against the Production branch (git diff / git log) for this component, its parent page, and related GraphQL queries/API resolvers.
+3. Inspect every condition gating the button's visibility:
+   - Feature flags or `NEXT_PUBLIC_*` / environment variables
+   - Data-driven conditions (e.g., vendor `source`, evaluation count/status, rating presence, or nullable fields returned by the API)
+   - Role/permission checks or subscription/credit checks
+   - Column Settings / table column visibility defaults or localStorage state
+4. Identify the exact root cause of the DEV vs. Production discrepancy.
+5. Implement a permanent fix so the visibility logic is consistent across environments without breaking existing features, queries, or UI components. Report the root cause and the exact files changed.
+
+---
+## 2026-11-28T12:33:18+05:30
+create the pr for this code and pass all the coverages and ready to merge
+after this code subscription buyer also not able to see this 360 evaaluation button right?
+
+---
+## 2026-11-29T09:28:56+05:30
+continue

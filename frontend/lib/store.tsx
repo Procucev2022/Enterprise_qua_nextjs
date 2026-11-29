@@ -70,6 +70,7 @@ import {
   isPlaceholderVendorCategory,
   normalizeVendorCategoryList,
   isVendorActive,
+  resolveBuyerSourcingMode,
   resolveVendorDisplayName,
   VENDOR_ACTIVE_STATUSES,
 } from './constants';
@@ -1333,6 +1334,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (activeBuyerAccount.remainingFreeRFQs !== undefined) {
       setRemainingFreeRFQs(activeBuyerAccount.remainingFreeRFQs);
     }
+    setCurrentMode(
+      resolveBuyerSourcingMode(activeBuyerAccount, activeBuyerAccount.sourcingMode)
+    );
   }, [activeBuyerAccount]);
 
   // Integrated Buyer Accounts Management & Public Database Sync
