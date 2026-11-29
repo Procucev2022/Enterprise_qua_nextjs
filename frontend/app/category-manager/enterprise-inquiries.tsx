@@ -3,10 +3,19 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '@/lib/store';
 import { formatIndianDateTime } from '@/lib/constants';
-import { UI_STRINGS } from '@/lib/uiStrings';
+import { UI_STRINGS, formatString } from '@/lib/uiStrings';
+import {
+  ENTERPRISE_INQUIRY_NOTES_MAX_LENGTH,
+  FORM_SCHEMAS,
+  validateFormData,
+} from '@/lib/validationSchemas';
 import { logger } from '@/lib/logger';
 import { authClient } from '@/lib/authClient';
-import type { EnterpriseInquiry, EnterpriseInquiryStatus } from '@/lib/types';
+import type {
+  EnterpriseInquiry,
+  EnterpriseInquiryFormData,
+  EnterpriseInquiryStatus,
+} from '@/lib/types';
 import {
   Building2,
   Mail,
@@ -30,6 +39,13 @@ function authHeaders(): Record<string, string> {
   const token = authClient.getToken();
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
+
+const INITIAL_ADD_INQUIRY_FORM: EnterpriseInquiryFormData = {
+  companyName: '',
+  email: '',
+  mobile: '',
+  notes: '',
+};
 
 const STATUS_LABELS: Record<EnterpriseInquiryStatus, { label: string; badge: string; dot: string }> = {
   NEW: {
@@ -71,6 +87,12 @@ export default function EnterpriseInquiriesConsole() {
   const [selectedInquiry, setSelectedInquiry] = useState<EnterpriseInquiry | null>(null);
   const [editingNotes, setEditingNotes] = useState('');
   const [savingNotes, setSavingNotes] = useState(false);
+  const [isAddModalOpen, setIsAddModalOpen] = useState(false);
+  const [addForm, setAddForm] = useState<EnterpriseInquiryFormData>(INITIAL_ADD_INQUIRY_FORM);
+  const [addFieldErrors, setAddFieldErrors] = useState<Record<string, string>>({});
+  const [addSubmitError, setAddSubmitError] = useState('');
+  const [addRequestKey, setAddRequestKey] = useState('');
+  const [submittingAdd, setSubmittingAdd] = useState(false);
 
   useEffect(() => {
     showToastRef.current = showToast;
@@ -134,6 +156,124 @@ export default function EnterpriseInquiriesConsole() {
     }
   };
 
+  const openAddModal = () => {
+    setAddForm(INITIAL_ADD_INQUIRY_FORM);
+    setAddFieldErrors({});
+    setAddSubmitError('');
+    setAddRequestKey('');
+    setIsAddModalOpen(true);
+  };
+
+  const closeAddModal = () => {
+    setIsAddModalOpen(false);
+    setAddFieldErrors({});
+    setAddSubmitError('');
+  };
+
+  const updateAddField = (field: keyof EnterpriseInquiryFormData, value: string) => {
+    setAddForm((previous) => ({ ...previous, [field]: value }));
+    setAddFieldErrors((previous) => {
+      if (!previous[field]) return previous;
+      const next = { ...previous };
+      delete next[field];
+      return next;
+    });
+    if (addSubmitError) setAddSubmitError('');
+  };
+
+  const handleAddInquirySubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (submittingAdd) return;
+
+    const candidatePayload: EnterpriseInquiryFormData = {
+      companyName: addForm.companyName.trim(),
+      email: addForm.email.trim(),
+      mobile: addForm.mobile.trim(),
+      notes: addForm.notes.trim(),
+    };
+    const validation = validateFormData(FORM_SCHEMAS.enterpriseInquiry, { ...candidatePayload });
+    if (!validation.isValid) {
+      setAddFieldErrors(validation.fieldErrors);
+      setAddSubmitError(UI_STRINGS.enterpriseInquiry.validationErrorSummary);
+      return;
+    }
+
+    setAddFieldErrors({});
+    setAddSubmitError('');
+    setSubmittingAdd(true);
+    const idempotencyKey = addRequestKey || crypto.randomUUID();
+    setAddRequestKey(idempotencyKey);
+
+    try {
+      const res = await fetch('/api/enterprise-inquiries', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key': idempotencyKey,
+          ...authHeaders(),
+        },
+        body: JSON.stringify({
+          companyName: candidatePayload.companyName,
+          email: candidatePayload.email,
+          mobile: candidatePayload.mobile,
+          ...(candidatePayload.notes ? { notes: candidatePayload.notes } : {}),
+        }),
+      });
+
+      let json: {
+        success?: boolean;
+        error?: string;
+        details?: Record<string, string>;
+        data?: { id?: string };
+      } | null = null;
+      try {
+        json = await res.json();
+      } catch {
+        json = null;
+      }
+
+      if (!res.ok || !json?.success || !json.data?.id) {
+        if (json?.details && typeof json.details === 'object') {
+          setAddFieldErrors(json.details);
+        }
+        const serverMessage =
+          typeof json?.error === 'string' && json.error.trim()
+            ? json.error
+            : UI_STRINGS.enterpriseInquiry.manualCreateErrorMessage;
+        setAddSubmitError(serverMessage);
+        showToast(UI_STRINGS.enterpriseInquiry.manualCreateErrorTitle, serverMessage, 'warning');
+        logger.error(
+          'Database-backed manual enterprise inquiry creation failed',
+          { status: res.status, error: serverMessage },
+          'ENTERPRISE_INQUIRIES'
+        );
+        return;
+      }
+
+      setIsAddModalOpen(false);
+      setAddForm(INITIAL_ADD_INQUIRY_FORM);
+      setAddFieldErrors({});
+      setAddSubmitError('');
+      setAddRequestKey('');
+      showToast(
+        UI_STRINGS.enterpriseInquiry.manualCreateSuccessTitle,
+        UI_STRINGS.enterpriseInquiry.manualCreateSuccessMessage,
+        'success'
+      );
+      await fetchInquiries();
+    } catch (error) {
+      setAddSubmitError(UI_STRINGS.enterpriseInquiry.manualCreateErrorMessage);
+      showToast(
+        UI_STRINGS.enterpriseInquiry.manualCreateErrorTitle,
+        UI_STRINGS.enterpriseInquiry.manualCreateErrorMessage,
+        'warning'
+      );
+      logger.error('Database-backed manual enterprise inquiry creation failed', { error }, 'ENTERPRISE_INQUIRIES');
+    } finally {
+      setSubmittingAdd(false);
+    }
+  };
+
   // Metrics
   const totalCount = inquiries.length;
   const newCount = inquiries.filter((i) => i.status === 'NEW').length;
@@ -171,7 +311,7 @@ export default function EnterpriseInquiriesConsole() {
         </div>
       )}
       {/* ── Top Actions ── */}
-      <div className="flex items-center justify-end pb-1">
+      <div className="flex items-center justify-end gap-2 pb-1">
         <button
           type="button"
           onClick={() => void fetchInquiries()}
@@ -180,6 +320,13 @@ export default function EnterpriseInquiriesConsole() {
         >
           <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
           <span>{loading ? 'Refreshing...' : 'Refresh Leads'}</span>
+        </button>
+        <button
+          type="button"
+          onClick={openAddModal}
+          className="btn btn-primary text-xs px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold shadow-sm flex items-center gap-1.5"
+        >
+          <span>{UI_STRINGS.enterpriseInquiry.addInquiryButton}</span>
         </button>
       </div>
 
@@ -637,6 +784,198 @@ export default function EnterpriseInquiriesConsole() {
                 {savingNotes ? 'Saving...' : 'Save Notes'}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* ═══════════════════════════════════════════════════════════════ */}
+      {/* ADD ENTERPRISE INQUIRY MODAL */}
+      {/* ═══════════════════════════════════════════════════════════════ */}
+      {isAddModalOpen && (
+        <div className="modal-overlay">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="add-inquiry-modal-title"
+            className="modal-content max-w-lg p-5 sm:p-6 bg-white dark:bg-gray-900 text-slate-900 dark:text-white rounded-2xl shadow-2xl border border-slate-200 dark:border-gray-800 animate-fade-in relative space-y-4"
+          >
+            {/* Header */}
+            <div className="flex items-start justify-between pb-3 border-b border-slate-200 dark:border-gray-800 gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-800/60">
+                  <Building2 size={18} />
+                </div>
+                <div>
+                  <h3 id="add-inquiry-modal-title" className="text-base font-black text-slate-900 dark:text-white">
+                    {UI_STRINGS.enterpriseInquiry.addModalTitle}
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-gray-400">
+                    {UI_STRINGS.enterpriseInquiry.addModalSubtitle}
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={closeAddModal}
+                disabled={submittingAdd}
+                className="text-slate-400 hover:text-slate-900 dark:hover:text-white p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-gray-800 transition-colors disabled:opacity-50"
+                aria-label={UI_STRINGS.enterpriseInquiry.closeModalAriaLabel}
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <form onSubmit={(e) => void handleAddInquirySubmit(e)} noValidate className="space-y-4">
+              {addSubmitError && (
+                <div
+                  role="alert"
+                  className="rounded-xl border border-rose-300 bg-rose-50 p-3 text-xs text-rose-900 dark:border-rose-800 dark:bg-rose-950/30 dark:text-rose-100"
+                >
+                  {addSubmitError}
+                </div>
+              )}
+
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="add-inquiry-company-name"
+                  className="block text-xs font-bold text-slate-700 dark:text-gray-300"
+                >
+                  {UI_STRINGS.enterpriseInquiry.companyNameLabel} <span className="text-rose-500">*</span>
+                </label>
+                <input
+                  id="add-inquiry-company-name"
+                  type="text"
+                  value={addForm.companyName}
+                  onChange={(e) => updateAddField('companyName', e.target.value)}
+                  placeholder={UI_STRINGS.enterpriseInquiry.companyNamePlaceholder}
+                  aria-invalid={Boolean(addFieldErrors.companyName)}
+                  className={`w-full px-3 py-2 text-xs rounded-xl border bg-slate-50 dark:bg-gray-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 ${
+                    addFieldErrors.companyName
+                      ? 'border-rose-400 dark:border-rose-500 focus:ring-rose-500'
+                      : 'border-slate-200 dark:border-gray-700 focus:ring-indigo-500'
+                  }`}
+                />
+                {addFieldErrors.companyName && (
+                  <p className="text-[11px] font-semibold text-rose-600 dark:text-rose-400">
+                    {addFieldErrors.companyName}
+                  </p>
+                )}
+              </div>
+
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="add-inquiry-email"
+                  className="block text-xs font-bold text-slate-700 dark:text-gray-300"
+                >
+                  {UI_STRINGS.enterpriseInquiry.emailLabel} <span className="text-rose-500">*</span>
+                </label>
+                <input
+                  id="add-inquiry-email"
+                  type="email"
+                  value={addForm.email}
+                  onChange={(e) => updateAddField('email', e.target.value)}
+                  placeholder={UI_STRINGS.enterpriseInquiry.emailPlaceholder}
+                  aria-invalid={Boolean(addFieldErrors.email)}
+                  className={`w-full px-3 py-2 text-xs rounded-xl border bg-slate-50 dark:bg-gray-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 ${
+                    addFieldErrors.email
+                      ? 'border-rose-400 dark:border-rose-500 focus:ring-rose-500'
+                      : 'border-slate-200 dark:border-gray-700 focus:ring-indigo-500'
+                  }`}
+                />
+                {addFieldErrors.email && (
+                  <p className="text-[11px] font-semibold text-rose-600 dark:text-rose-400">
+                    {addFieldErrors.email}
+                  </p>
+                )}
+              </div>
+
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="add-inquiry-mobile"
+                  className="block text-xs font-bold text-slate-700 dark:text-gray-300"
+                >
+                  {UI_STRINGS.enterpriseInquiry.mobileLabel} <span className="text-rose-500">*</span>
+                </label>
+                <input
+                  id="add-inquiry-mobile"
+                  type="tel"
+                  value={addForm.mobile}
+                  onChange={(e) => updateAddField('mobile', e.target.value)}
+                  placeholder={UI_STRINGS.enterpriseInquiry.mobilePlaceholder}
+                  aria-invalid={Boolean(addFieldErrors.mobile)}
+                  className={`w-full px-3 py-2 text-xs rounded-xl border bg-slate-50 dark:bg-gray-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 ${
+                    addFieldErrors.mobile
+                      ? 'border-rose-400 dark:border-rose-500 focus:ring-rose-500'
+                      : 'border-slate-200 dark:border-gray-700 focus:ring-indigo-500'
+                  }`}
+                />
+                {addFieldErrors.mobile && (
+                  <p className="text-[11px] font-semibold text-rose-600 dark:text-rose-400">
+                    {addFieldErrors.mobile}
+                  </p>
+                )}
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <label
+                    htmlFor="add-inquiry-notes"
+                    className="block text-xs font-bold text-slate-700 dark:text-gray-300"
+                  >
+                    {UI_STRINGS.enterpriseInquiry.notesLabel}{' '}
+                    <span className="font-normal text-slate-400 dark:text-gray-500">
+                      ({UI_STRINGS.enterpriseInquiry.notesOptionalLabel})
+                    </span>
+                  </label>
+                  <span className="text-[11px] font-mono text-slate-400 dark:text-gray-500">
+                    {formatString(UI_STRINGS.enterpriseInquiry.notesCharCount, {
+                      count: addForm.notes.length,
+                      max: ENTERPRISE_INQUIRY_NOTES_MAX_LENGTH,
+                    })}
+                  </span>
+                </div>
+                <textarea
+                  id="add-inquiry-notes"
+                  rows={3}
+                  value={addForm.notes}
+                  onChange={(e) => updateAddField('notes', e.target.value)}
+                  placeholder={UI_STRINGS.enterpriseInquiry.notesPlaceholder}
+                  aria-invalid={Boolean(addFieldErrors.notes)}
+                  className={`w-full p-3 text-xs rounded-xl border bg-slate-50 dark:bg-gray-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 ${
+                    addFieldErrors.notes
+                      ? 'border-rose-400 dark:border-rose-500 focus:ring-rose-500'
+                      : 'border-slate-200 dark:border-gray-700 focus:ring-indigo-500'
+                  }`}
+                />
+                {addFieldErrors.notes && (
+                  <p className="text-[11px] font-semibold text-rose-600 dark:text-rose-400">
+                    {addFieldErrors.notes}
+                  </p>
+                )}
+              </div>
+
+              {/* Modal Actions */}
+              <div className="pt-2 flex items-center justify-end gap-2 border-t border-slate-100 dark:border-gray-800">
+                <button
+                  type="button"
+                  onClick={closeAddModal}
+                  disabled={submittingAdd}
+                  className="btn btn-secondary text-xs px-4 py-2 rounded-xl disabled:opacity-50"
+                >
+                  {UI_STRINGS.enterpriseInquiry.cancelButton}
+                </button>
+                <button
+                  type="submit"
+                  disabled={submittingAdd}
+                  className="btn btn-primary text-xs px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold shadow-sm disabled:opacity-60"
+                >
+                  {submittingAdd
+                    ? UI_STRINGS.enterpriseInquiry.submittingButton
+                    : UI_STRINGS.enterpriseInquiry.submitButton}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

@@ -954,6 +954,13 @@ export interface EnterpriseInquiry {
   updatedAt?: string;
 }
 
+export interface EnterpriseInquiryFormData {
+  companyName: string;
+  email: string;
+  mobile: string;
+  notes: string;
+}
+
 export interface AuditVerificationIssue {
   id: string | null;
   index: number;

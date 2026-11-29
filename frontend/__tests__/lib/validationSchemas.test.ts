@@ -48,16 +48,19 @@ describe('Frontend validationSchemas Unit Tests', () => {
       companyName: ' Demo Company ',
       email: 'buyer@example.test',
       mobile: '+91 98765 43210',
+      notes: 'Offline call follow-up',
     }).isValid).toBe(true);
 
     expect(validateFormData(FORM_SCHEMAS.enterpriseInquiry, {
       companyName: 'X',
       email: 'invalid',
       mobile: '123',
+      notes: 'n'.repeat(2001),
     }).fieldErrors).toEqual({
       companyName: expect.any(String),
       email: expect.any(String),
       mobile: expect.any(String),
+      notes: expect.any(String),
     });
   });
 
