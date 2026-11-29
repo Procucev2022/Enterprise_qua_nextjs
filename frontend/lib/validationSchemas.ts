@@ -301,6 +301,8 @@ export interface FieldRule {
 
 export type FormSchema = Record<string, FieldRule>;
 
+export const ENTERPRISE_INQUIRY_NOTES_MAX_LENGTH = 2000;
+
 export const FORM_SCHEMAS: Record<string, FormSchema> = {
   enterpriseInquiry: {
     companyName: {
@@ -324,6 +326,12 @@ export const FORM_SCHEMAS: Record<string, FormSchema> = {
       maxLength: 32,
       pattern: PHONE_PATTERN,
       message: 'Enter a valid mobile number including country code.',
+    },
+    notes: {
+      required: false,
+      type: 'string',
+      maxLength: ENTERPRISE_INQUIRY_NOTES_MAX_LENGTH,
+      message: `Internal notes must not exceed ${ENTERPRISE_INQUIRY_NOTES_MAX_LENGTH} characters.`,
     },
   },
   createInternalTask: {
