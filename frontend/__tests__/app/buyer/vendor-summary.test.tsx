@@ -7,6 +7,7 @@ import VendorSummary, {
   setEnableVendorEvaluationRequest,
   setEnableEditVendorProfile,
   setEnableVendorEvaluation,
+  setEnableView360Evaluation,
 } from '@/app/buyer/vendor-summary';
 import { useApp } from '@/lib/store';
 import * as rfqClient from '@/lib/rfqClient';
@@ -110,6 +111,7 @@ describe('app/buyer/vendor-summary.tsx', () => {
     setEnableVendorEvaluationRequest(true);
     setEnableEditVendorProfile(true);
     setEnableVendorEvaluation(true);
+    setEnableView360Evaluation(true);
   });
 
   afterAll(() => {
@@ -117,6 +119,7 @@ describe('app/buyer/vendor-summary.tsx', () => {
     setEnableVendorEvaluationRequest(false);
     setEnableEditVendorProfile(false);
     setEnableVendorEvaluation(false);
+    setEnableView360Evaluation(false);
     logger.isRemoteSyncEnabled = originalLoggerRemoteSyncEnabled;
     logger.clearLogs();
   });
@@ -326,12 +329,46 @@ describe('app/buyer/vendor-summary.tsx', () => {
       setEnableVendorRating(false);
       setEnableVendorEvaluationRequest(false);
       setEnableVendorEvaluation(false);
+      setEnableView360Evaluation(false);
     });
 
     afterEach(() => {
       setEnableVendorRating(true);
       setEnableVendorEvaluationRequest(true);
       setEnableVendorEvaluation(true);
+      setEnableView360Evaluation(true);
+    });
+
+    it('hides View 360 Evaluation button for all buyers (free_trial and all subscriptions) when ENABLE_VIEW_360_EVALUATION is false', () => {
+      setEnableView360Evaluation(false);
+      for (const mode of ['mode_0', 'mode_1', 'mode_2', 'mode_3'] as const) {
+        (useApp as jest.Mock).mockReturnValue({
+          vendorEvaluations: mockEvaluationRecords,
+          currentMode: mode,
+          rfqs: [],
+          showToast: mockShowToast,
+          buyerVendors: mockBuyerVendors,
+          addBuyerVendor: mockAddBuyerVendor,
+          updateBuyerVendor: mockUpdateBuyerVendor,
+          deleteBuyerVendor: mockDeleteBuyerVendor,
+          setBuyerVendorActiveStatus: mockSetBuyerVendorActiveStatus,
+          categoryTaxonomy: [],
+          reviseVendorRating: mockReviseVendorRating,
+          requestVendorEvaluation: mockRequestVendorEvaluation,
+          openRatingRevisionEmailModal: mockOpenRatingRevisionEmailModal,
+          activeBuyerAccount: null,
+        });
+
+        const { unmount } = render(
+          <VendorSummary
+            onViewEvaluation={mockOnViewEvaluation}
+            onNavigateToWizard={mockOnNavigateToWizard}
+          />
+        );
+        expect(screen.queryByRole('button', { name: /View 360° Evaluation/i })).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: /Evaluation Locked \(Pending Quote\)/i })).not.toBeInTheDocument();
+        unmount();
+      }
     });
 
     it('hides Revise Rating button from Actions column in table when ENABLE_VENDOR_RATING is false', async () => {
@@ -6037,6 +6074,150 @@ describe('app/buyer/vendor-summary.tsx', () => {
         rafSpy.mockRestore();
         globalThis.ResizeObserver = originalResizeObserver;
       }
+    });
+
+    it('shows View 360 Evaluation in mode_2 and mode_0 for Internal Vendors while keeping procucev_network quote lock', () => {
+      const internalVendorEvaluated = {
+        id: 'v-internal-m2-1',
+        name: 'Internal Evaluated Corp',
+        vendorCode: 'VND-INT-01',
+        majorCategory: 'Mechanical',
+        minorCategories: ['Pumps'],
+        source: 'buyer_uploaded',
+        contactPerson: 'Asha Rao',
+        email: 'asha@internal-eval.test',
+        phone: '+91 98111 00001',
+        location: 'Pune, Maharashtra',
+        score: 91,
+        rating: 4.5,
+        status: 'ACTIVE',
+        buyerId: 'buyer-current',
+        buyerEmail: 'current@corp.com',
+        evaluated: true,
+        active: true,
+      };
+      const internalOverlapUnevaluated = {
+        id: 'v-internal-m2-2',
+        name: 'Internal Overlap Corp',
+        vendorCode: 'VND-INT-02',
+        majorCategory: 'Mechanical',
+        minorCategories: ['Valves'],
+        source: 'historical_purchase_dump',
+        overlap: true,
+        contactPerson: 'Rohan Mehta',
+        email: 'rohan@internal-overlap.test',
+        phone: '+91 98111 00002',
+        location: 'Mumbai, Maharashtra',
+        status: 'ACTIVE',
+        buyerId: 'buyer-current',
+        buyerEmail: 'current@corp.com',
+        evaluated: false,
+        active: true,
+      };
+      const networkPendingQuote = {
+        id: 'v-network-m2-3',
+        name: 'Network Partner Corp',
+        vendorCode: 'VND-NET-03',
+        majorCategory: 'Mechanical',
+        minorCategories: ['Bearings'],
+        source: 'procucev_network',
+        overlap: true,
+        contactPerson: 'Kiran Patel',
+        email: 'kiran@network.test',
+        phone: '+91 98111 00003',
+        location: 'Ahmedabad, Gujarat',
+        status: 'ACTIVE',
+        buyerId: 'buyer-current',
+        buyerEmail: 'current@corp.com',
+        evaluated: false,
+        active: true,
+      };
+      const evalRecord = {
+        id: 'eval-int-m2-1',
+        vendorId: 'v-internal-m2-1',
+        vendorName: 'Internal Evaluated Corp',
+        overallScore: 91,
+        status: 'PREFERRED ENTERPRISE SUPPLIER',
+      };
+
+      (useApp as jest.Mock).mockReturnValue({
+        vendorEvaluations: [evalRecord],
+        currentMode: 'mode_2',
+        rfqs: [],
+        showToast: mockShowToast,
+        buyerVendors: [internalVendorEvaluated, internalOverlapUnevaluated, networkPendingQuote],
+        addBuyerVendor: mockAddBuyerVendor,
+        updateBuyerVendor: mockUpdateBuyerVendor,
+        deleteBuyerVendor: mockDeleteBuyerVendor,
+        setBuyerVendorActiveStatus: mockSetBuyerVendorActiveStatus,
+        categoryTaxonomy: [],
+        reviseVendorRating: mockReviseVendorRating,
+        requestVendorEvaluation: mockRequestVendorEvaluation,
+        openRatingRevisionEmailModal: mockOpenRatingRevisionEmailModal,
+        activeBuyerAccount: {
+          id: 'buyer-current',
+          corporateEmail: 'current@corp.com',
+          organizationName: 'Current Corp',
+        },
+      });
+
+      const { rerender } = render(
+        <VendorSummary
+          onViewEvaluation={mockOnViewEvaluation}
+          onNavigateToWizard={mockOnNavigateToWizard}
+        />
+      );
+
+      // Both Internal Vendors (with or without overlap) show View 360° Evaluation in mode_2
+      const viewEvalBtns = screen.getAllByRole('button', { name: /View 360° Evaluation/i });
+      expect(viewEvalBtns).toHaveLength(2);
+
+      // Network vendor without submitted quote stays locked
+      expect(
+        screen.getByRole('button', { name: /Evaluation Locked \(Pending Quote\)/i })
+      ).toBeDisabled();
+
+      // Clicking View 360° on the evaluated internal vendor opens its record
+      fireEvent.click(viewEvalBtns[0]);
+      expect(mockOnViewEvaluation).toHaveBeenCalledWith(evalRecord);
+
+      // Clicking View 360° on the unevaluated internal vendor shows the info toast
+      fireEvent.click(viewEvalBtns[1]);
+      expect(mockShowToast).toHaveBeenCalledWith(
+        'Not evaluated',
+        'No evaluation record exists for this vendor yet.',
+        'info'
+      );
+
+      // Mode 0 (Free Trial) also renders View 360° Evaluation for internal vendors
+      (useApp as jest.Mock).mockReturnValue({
+        vendorEvaluations: [evalRecord],
+        currentMode: 'mode_0',
+        rfqs: [],
+        showToast: mockShowToast,
+        buyerVendors: [internalVendorEvaluated],
+        addBuyerVendor: mockAddBuyerVendor,
+        updateBuyerVendor: mockUpdateBuyerVendor,
+        deleteBuyerVendor: mockDeleteBuyerVendor,
+        setBuyerVendorActiveStatus: mockSetBuyerVendorActiveStatus,
+        categoryTaxonomy: [],
+        reviseVendorRating: mockReviseVendorRating,
+        requestVendorEvaluation: mockRequestVendorEvaluation,
+        openRatingRevisionEmailModal: mockOpenRatingRevisionEmailModal,
+        activeBuyerAccount: {
+          id: 'buyer-current',
+          corporateEmail: 'current@corp.com',
+          organizationName: 'Current Corp',
+        },
+      });
+
+      rerender(
+        <VendorSummary
+          onViewEvaluation={mockOnViewEvaluation}
+          onNavigateToWizard={mockOnNavigateToWizard}
+        />
+      );
+      expect(screen.getByRole('button', { name: /View 360° Evaluation/i })).toBeInTheDocument();
     });
   });
 });

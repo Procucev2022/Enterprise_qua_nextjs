@@ -105,6 +105,7 @@ export let ENABLE_VENDOR_EVALUATION_REQUEST = FEATURE_FLAGS.ENABLE_VENDOR_EVALUA
 export let ENABLE_EDIT_VENDOR_PROFILE = false; // New flag to hide Edit Profile button
 
 export let ENABLE_VENDOR_EVALUATION = false; // Disabled: Hide "Request Vendor Evaluation" button
+export let ENABLE_VIEW_360_EVALUATION = false; // Disabled: Hide "View 360° Evaluation" button for all buyers
 export const setEnableVendorRating = (val: boolean) => {
   ENABLE_VENDOR_RATING = val;
 };
@@ -116,6 +117,9 @@ export const setEnableEditVendorProfile = (val: boolean) => {
 };
 export const setEnableVendorEvaluation = (val: boolean) => {
   ENABLE_VENDOR_EVALUATION = val;
+};
+export const setEnableView360Evaluation = (val: boolean) => {
+  ENABLE_VIEW_360_EVALUATION = val;
 };
 
 interface VendorSummaryProps {
@@ -1878,13 +1882,16 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
     if (currentMode === 'mode_1') {
       showEvaluation = isUploaded;
     } else if (currentMode === 'mode_2') {
-      const hasOverlap = (vendor as any).overlap === true;
-      if (vendor.source === 'procucev_network' || hasOverlap) {
+      if (vendor.source === 'procucev_network') {
         if (hasSubmittedQuote) {
           showEvaluation = true;
         } else {
           isLockedForProcucevV2 = true;
         }
+      } else {
+        // Mode 2 (Hybrid Sourcing Plan) includes Mode 1 features: buyer roster
+        // ("Internal Vendor") suppliers always expose "View 360° Evaluation".
+        showEvaluation = isUploaded;
       }
     } else {
       // Version 3: AI Sourcing Engine
@@ -2260,40 +2267,41 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
               </button>
             )}
 
-            {showEvaluation ? (
-              <button
-                type="button"
-                onClick={async () => {
-                  // Opens only a stored evaluation record. No record means no evaluation.
-                  let evalRec =
-                    (vendor as any).storeRecord ||
-                    findMatchingEvaluation(vendorEvaluations, vendor);
-                  if (!evalRec && fetchVendorEvaluation) {
-                    try {
-                      evalRec = await fetchVendorEvaluation(vendor.id || vendor.name);
-                    } catch {
-                      // ignore fetch error
+            {ENABLE_VIEW_360_EVALUATION &&
+              (showEvaluation ? (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    // Opens only a stored evaluation record. No record means no evaluation.
+                    let evalRec =
+                      (vendor as any).storeRecord ||
+                      findMatchingEvaluation(vendorEvaluations, vendor);
+                    if (!evalRec && fetchVendorEvaluation) {
+                      try {
+                        evalRec = await fetchVendorEvaluation(vendor.id || vendor.name);
+                      } catch {
+                        // ignore fetch error
+                      }
                     }
-                  }
-                  if (!evalRec || typeof evalRec.overallScore !== 'number') {
-                    showToast('Not evaluated', 'No evaluation record exists for this vendor yet.', 'info');
-                    return;
-                  }
-                  onViewEvaluation(evalRec);
-                }}
-                className="btn btn-secondary btn-xs flex items-center gap-1"
-              >
-                <FileCheck size={11} /> View 360° Evaluation <ChevronRight size={11} />
-              </button>
-            ) : isLockedForProcucevV2 ? (
-              <button
-                disabled
-                className="btn btn-secondary btn-xs flex items-center gap-1 opacity-50 cursor-not-allowed"
-                title="Quote submission is required from this Procucev network partner before evaluation can be triggered."
-              >
-                <Lock size={10} /> Evaluation Locked (Pending Quote)
-              </button>
-            ) : null}
+                    if (!evalRec || typeof evalRec.overallScore !== 'number') {
+                      showToast('Not evaluated', 'No evaluation record exists for this vendor yet.', 'info');
+                      return;
+                    }
+                    onViewEvaluation(evalRec);
+                  }}
+                  className="btn btn-secondary btn-xs flex items-center gap-1"
+                >
+                  <FileCheck size={11} /> View 360° Evaluation <ChevronRight size={11} />
+                </button>
+              ) : isLockedForProcucevV2 ? (
+                <button
+                  disabled
+                  className="btn btn-secondary btn-xs flex items-center gap-1 opacity-50 cursor-not-allowed"
+                  title="Quote submission is required from this Procucev network partner before evaluation can be triggered."
+                >
+                  <Lock size={10} /> Evaluation Locked (Pending Quote)
+                </button>
+              ) : null)}
           </div>
         </td>
       </tr>
