@@ -515,17 +515,25 @@ describe('OBD Voice Calling Service (obdVoiceService)', () => {
       );
     });
 
-    test('returns 400 if phone and campaignId are missing', async () => {
-      const req = { body: {} };
-      const res = {
-        status: jest.fn().mockReturnThis(),
-        json: jest.fn(),
-      };
-      const next = jest.fn();
+    test('returns 400 if phone or campaignId are missing', async () => {
+      // 1. Both missing
+      const reqBoth = { body: {} };
+      const resBoth = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+      await rfqController.handleCallWebhook(reqBoth, resBoth, jest.fn());
+      expect(resBoth.status).toHaveBeenCalledWith(400);
 
-      await rfqController.handleCallWebhook(req, res, next);
-      expect(res.status).toHaveBeenCalledWith(400);
-      expect(res.json).toHaveBeenCalledWith(
+      // 2. Only campaignId present, phone missing
+      const reqNoPhone = { body: { campaignId: '123' } };
+      const resNoPhone = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+      await rfqController.handleCallWebhook(reqNoPhone, resNoPhone, jest.fn());
+      expect(resNoPhone.status).toHaveBeenCalledWith(400);
+
+      // 3. Only phone present, campaignId missing
+      const reqNoCamp = { body: { phone: '9876543210' } };
+      const resNoCamp = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+      await rfqController.handleCallWebhook(reqNoCamp, resNoCamp, jest.fn());
+      expect(resNoCamp.status).toHaveBeenCalledWith(400);
+      expect(resNoCamp.json).toHaveBeenCalledWith(
         expect.objectContaining({
           success: false,
           error: expect.stringContaining('Missing phone or campaignId'),

@@ -2774,7 +2774,7 @@ async function handleCallWebhook(req, res, next) {
       dtmf,
     }, 'RFQ_CONTROLLER');
 
-    if (!effectivePhone && !effectiveCampId) {
+    if (!effectivePhone || !effectiveCampId) {
       return res.status(400).json({ success: false, error: 'Missing phone or campaignId in webhook payload' });
     }
 
