@@ -1067,5 +1067,39 @@ describe('OBD Voice Calling Service (obdVoiceService)', () => {
       expect(unmasked.buyerName).toBe('Buyer Inc');
       expect(rfqController.applyVendorBuyerPrivacy(null)).toBeNull();
     });
+
+    test('rfqChaserScheduler._dispatchCall dispatches voice reminder when configured', async () => {
+      const rfqChaserScheduler = require('../src/services/rfqChaserScheduler');
+      const rfq = { rfqNumber: 'RFQ-CALL-1', title: 'Test Pumps' };
+      const vendor = { id: 'v-c1', name: 'Vendor Call', phone: '9876543210' };
+
+      const origNodeEnv = process.env.NODE_ENV;
+      const origLive = process.env.OBD_TEST_LIVE;
+      try {
+        process.env.NODE_ENV = 'production';
+        process.env.OBD_TEST_LIVE = 'true';
+
+        jest.spyOn(obdVoiceService, 'isConfigured').mockReturnValue(true);
+        jest.spyOn(obdVoiceService, 'sendRfqVoiceReminder').mockResolvedValue({
+          success: true,
+          campaignId: 'camp-call-1',
+        });
+
+        const res = await rfqChaserScheduler._dispatchCall(rfq, vendor, 'job-call-1');
+        expect(res.channel).toBe('call');
+        expect(res.success).toBe(true);
+        expect(res.campaignId).toBe('camp-call-1');
+
+        // Test error branch
+        jest.spyOn(obdVoiceService, 'sendRfqVoiceReminder').mockRejectedValue(new Error('Network drop'));
+        const errRes = await rfqChaserScheduler._dispatchCall(rfq, vendor, 'job-call-2');
+        expect(errRes.channel).toBe('call');
+        expect(errRes.success).toBe(false);
+      } finally {
+        process.env.NODE_ENV = origNodeEnv;
+        process.env.OBD_TEST_LIVE = origLive;
+        jest.restoreAllMocks();
+      }
+    });
   });
 });
