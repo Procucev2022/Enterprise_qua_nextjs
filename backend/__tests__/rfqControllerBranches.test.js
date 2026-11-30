@@ -1325,6 +1325,22 @@ describe('rfqController Comprehensive Branch Coverage', () => {
       await rfqController.addInquiry({ params: { id: 'rfq-1' }, body: { message: 'Question' } }, res404, next);
       expect(res404.statusCode).toBe(404);
 
+      // Fallback to rfqNumber when id is not found
+      const rfqFallback = { id: 'rfq-1', rfqNumber: 'RFQ-001', title: 'Pumps RFQ' };
+      storeService.getRFQByIdAsync.mockImplementation(async (targetId) => targetId === 'RFQ-001' ? rfqFallback : null);
+      jest.spyOn(storeService, 'addInquiryToRFQ').mockReturnValue({
+        inquiry: { id: 'inq-fb', message: 'Question' },
+        updatedRfq: rfqFallback,
+      });
+      const resFb = mockRes();
+      await rfqController.addInquiry(
+        { params: { id: 'opp-unknown' }, body: { message: 'Question', rfqNumber: 'RFQ-001' }, user: { role: 'vendor', id: 'v-1' } },
+        resFb,
+        next
+      );
+      expect(resFb.statusCode).toBe(201);
+      storeService.addInquiryToRFQ.mockRestore();
+
       // addInquiryToRFQ returns null
       const rfq = { id: 'rfq-1', rfqNumber: 'RFQ-001', title: 'Pumps RFQ' };
       storeService.getRFQByIdAsync.mockResolvedValue(rfq);
@@ -1495,6 +1511,22 @@ describe('rfqController Comprehensive Branch Coverage', () => {
         next
       );
       expect(res404.statusCode).toBe(404);
+
+      // Fallback to rfqNumber when id is not found for reply
+      const rfqReplyFb = { id: 'rfq-1', rfqNumber: 'RFQ-REPLY-FB' };
+      storeService.getRFQByIdAsync.mockImplementation(async (targetId) => targetId === 'RFQ-REPLY-FB' ? rfqReplyFb : null);
+      jest.spyOn(storeService, 'replyToRFQInquiry').mockReturnValue({
+        inquiry: { id: 'inq-1', reply: 'Answer' },
+        updatedRfq: rfqReplyFb,
+      });
+      const resReplyFb = mockRes();
+      await rfqController.replyInquiry(
+        { params: { id: 'opp-unknown', inquiryId: 'inq-1' }, body: { reply: 'Answer', rfqNumber: 'RFQ-REPLY-FB' } },
+        resReplyFb,
+        next
+      );
+      expect(resReplyFb.statusCode).toBe(200);
+      storeService.replyToRFQInquiry.mockRestore();
 
       // 404 inquiry not found on RFQ
       const rfq = { id: 'rfq-1' };

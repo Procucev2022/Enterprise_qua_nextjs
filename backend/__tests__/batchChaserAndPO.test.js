@@ -482,4 +482,67 @@ describe('Batch Chaser & Purchase Order API', () => {
       expect(res.body.results[0].status).toBe('sent');
     });
   });
+
+  describe('RFQ Opportunity opp- prefix resolution and clarification inquiry dispatch', () => {
+    test('storeService._matchRfqId covers all branches', () => {
+      const record = { id: 'rfq-real-123', rfqNumber: 'RFQ260101000001' };
+      expect(storeService._matchRfqId(null, 'rfq-real-123')).toBe(false);
+      expect(storeService._matchRfqId(record, null)).toBe(false);
+      expect(storeService._matchRfqId(record, 'rfq-real-123')).toBe(true);
+      expect(storeService._matchRfqId(record, 'RFQ260101000001')).toBe(true);
+      expect(storeService._matchRfqId(record, 'opp-rfq-real-123')).toBe(true);
+      expect(storeService._matchRfqId(record, 'opp-RFQ260101000001')).toBe(true);
+      expect(storeService._matchRfqId(record, 'opp-other-id')).toBe(false);
+      expect(storeService._matchRfqId(record, 'other-id')).toBe(false);
+    });
+
+    test('getRFQById and getRFQByIdAsync resolve RFQ when prefixed with opp-', async () => {
+      const rfq = storeService.rfqs.find((r) => r.id === chaserRfqId);
+      expect(rfq).toBeDefined();
+
+      const byOppId = storeService.getRFQById(`opp-${rfq.id}`);
+      expect(byOppId).toBeDefined();
+      expect(byOppId.id).toBe(rfq.id);
+
+      const byOppNum = storeService.getRFQById(`opp-${rfq.rfqNumber}`);
+      expect(byOppNum).toBeDefined();
+      expect(byOppNum.id).toBe(rfq.id);
+
+      const byOppAsync = await storeService.getRFQByIdAsync(`opp-${rfq.id}`);
+      expect(byOppAsync).toBeDefined();
+      expect(byOppAsync.id).toBe(rfq.id);
+    });
+
+    test('POST /api/rfqs/:id/inquiries resolves RFQ when id has opp- prefix', async () => {
+      const rfq = storeService.rfqs.find((r) => r.id === chaserRfqId);
+      const res = await request(app)
+        .post(`/api/rfqs/opp-${rfq.id}/inquiries`)
+        .set(authHeader('vendor'))
+        .send({
+          message: 'Could you please confirm the exact product specifications?',
+          vendorName: 'Apex Tools Ltd',
+          vendorEmail: 'sales@apextools.test',
+        });
+
+      expect(res.statusCode).toBe(201);
+      expect(res.body.success).toBe(true);
+      expect(res.body.data).toBeDefined();
+      expect(res.body.data.message).toBe('Could you please confirm the exact product specifications?');
+    });
+
+    test('POST /api/rfqs/:id/inquiries resolves RFQ when id has opp- prefix with RFQ number', async () => {
+      const rfq = storeService.rfqs.find((r) => r.id === chaserRfqId);
+      const res = await request(app)
+        .post(`/api/rfqs/opp-${rfq.rfqNumber}/inquiries`)
+        .set(authHeader('vendor'))
+        .send({
+          message: 'What is the required delivery schedule?',
+          vendorName: 'Apex Tools Ltd',
+        });
+
+      expect(res.statusCode).toBe(201);
+      expect(res.body.success).toBe(true);
+      expect(res.body.data.message).toBe('What is the required delivery schedule?');
+    });
+  });
 });

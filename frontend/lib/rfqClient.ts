@@ -1068,7 +1068,7 @@ export async function deleteRFQ(identifier: string): Promise<RFQDeleteResult> {
  */
 export async function submitRFQInquiry(
   rfqIdOrNumber: string,
-  payload: { message: string; vendorName?: string; vendorEmail?: string | null }
+  payload: { message: string; vendorName?: string; vendorEmail?: string | null; rfqNumber?: string }
 ): Promise<{ success: boolean; data?: any; rfq?: any; error?: string }> {
   const token = authClient.getToken();
 

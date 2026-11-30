@@ -2497,12 +2497,15 @@ async function approvePO(req, res, next) {
 async function addInquiry(req, res, next) {
   try {
     const { id } = req.params;
-    const { message, vendorName, vendorEmail } = req.body;
+    const { message, vendorName, vendorEmail, rfqNumber } = req.body;
     if (!message || typeof message !== 'string' || !message.trim()) {
       return res.status(400).json({ success: false, error: 'Clarification message is required.' });
     }
 
-    const rfq = await storeService.getRFQByIdAsync(id);
+    let rfq = await storeService.getRFQByIdAsync(id);
+    if (!rfq && rfqNumber) {
+      rfq = await storeService.getRFQByIdAsync(rfqNumber);
+    }
     if (!rfq) {
       return res.status(404).json({ success: false, error: 'RFQ not found.' });
     }
@@ -2570,12 +2573,15 @@ async function addInquiry(req, res, next) {
 async function replyInquiry(req, res, next) {
   try {
     const { id, inquiryId } = req.params;
-    const { reply } = req.body;
+    const { reply, rfqNumber } = req.body;
     if (!reply || typeof reply !== 'string' || !reply.trim()) {
       return res.status(400).json({ success: false, error: 'Reply message is required.' });
     }
 
-    const rfq = await storeService.getRFQByIdAsync(id);
+    let rfq = await storeService.getRFQByIdAsync(id);
+    if (!rfq && rfqNumber) {
+      rfq = await storeService.getRFQByIdAsync(rfqNumber);
+    }
     if (!rfq) {
       return res.status(404).json({ success: false, error: 'RFQ not found.' });
     }

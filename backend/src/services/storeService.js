@@ -4739,13 +4739,28 @@ class StoreService {
     };
   }
 
+  _matchRfqId(record, id) {
+    if (!record || !id) return false;
+    const strId = String(id);
+    if (record.id === strId || record.rfqNumber === strId) return true;
+    if (strId.startsWith('opp-')) {
+      const stripped = strId.slice(4);
+      return record.id === stripped || record.rfqNumber === stripped;
+    }
+    return false;
+  }
+
   async getRFQByIdAsync(id) {
     if (!pool.hasStorage()) return this.getRFQById(id);
 
     try {
-      const dbRfq = await domainQueries.getRFQByIdFromDB(id);
+      const cleanId = typeof id === 'string' && id.startsWith('opp-') ? id.slice(4) : id;
+      let dbRfq = await domainQueries.getRFQByIdFromDB(cleanId);
+      if (!dbRfq && cleanId !== id) {
+        dbRfq = await domainQueries.getRFQByIdFromDB(id);
+      }
       if (!dbRfq) {
-        this.rfqs = this.rfqs.filter((rfq) => rfq.id !== id && rfq.rfqNumber !== id);
+        this.rfqs = this.rfqs.filter((rfq) => !this._matchRfqId(rfq, id));
         return undefined;
       }
 
@@ -4772,7 +4787,8 @@ class StoreService {
   }
 
   getRFQById(id) {
-    const found = this.rfqs.find((r) => r.id === id || r.rfqNumber === id);
+    if (!id) return undefined;
+    const found = this.rfqs.find((r) => this._matchRfqId(r, id));
     if (!found) return undefined;
     const rfq = this._reconcileRFQFollowUpStats(normalizeRFQForRead(found));
     return rfq.quotes
@@ -5753,7 +5769,7 @@ class StoreService {
   }
 
   updateRFQ(id, updates, { persist = true, notify = true } = {}) {
-    const idx = this.rfqs.findIndex((r) => r.id === id || r.rfqNumber === id);
+    const idx = this.rfqs.findIndex((r) => this._matchRfqId(r, id));
     if (idx === -1) return null;
 
     const oldStatus = this.rfqs[idx].status;
@@ -5776,7 +5792,7 @@ class StoreService {
   }
 
   async updateRFQDurably(id, updates, options = {}) {
-    const idx = this.rfqs.findIndex((rfq) => rfq.id === id || rfq.rfqNumber === id);
+    const idx = this.rfqs.findIndex((rfq) => this._matchRfqId(rfq, id));
     const resolveUpdates = typeof updates === 'function' ? updates : () => updates;
     if (!pool.hasStorage()) {
       if (idx === -1) return null;
@@ -5797,7 +5813,8 @@ class StoreService {
     let previous = null;
     let appliedUpdates = updates;
     try {
-      snapshot = await domainQueries.getRFQSnapshotByIdFromDB(id);
+      const cleanId = typeof id === 'string' && id.startsWith('opp-') ? id.slice(4) : id;
+      snapshot = (await domainQueries.getRFQSnapshotByIdFromDB(cleanId)) || (cleanId !== id ? await domainQueries.getRFQSnapshotByIdFromDB(id) : null);
       if (!snapshot) return null;
 
       for (let attempt = 0; attempt < RFQ_STATE_WRITE_RETRIES; attempt += 1) {
@@ -7109,7 +7126,7 @@ class StoreService {
   }
 
   deleteRFQ(id) {
-    const rfq = this.rfqs.find((record) => record.id === id || record.rfqNumber === id);
+    const rfq = this.rfqs.find((record) => this._matchRfqId(record, id));
     if (!rfq) return false;
 
     // The database delete is keyed by the persisted row ID. Callers may use
@@ -7121,7 +7138,7 @@ class StoreService {
   }
 
   async deleteRFQDurably(id) {
-    const rfq = this.rfqs.find((record) => record.id === id || record.rfqNumber === id);
+    const rfq = this.rfqs.find((record) => this._matchRfqId(record, id));
     if (!rfq) return false;
 
     if (pool.hasStorage()) {

@@ -99,8 +99,11 @@ function resolveOpportunityForBid(opp: VendorOpportunity, rfqs: RFQItem[]): Vend
   if (Array.isArray(opp.lineItems) && opp.lineItems.length > 0) {
     return opp;
   }
+  const strippedId = opp.id ? opp.id.replace(/^opp-/, '') : '';
   const rfqRecord = rfqs.find(
-    (r) => (Boolean(opp.rfqNumber) && r.rfqNumber === opp.rfqNumber) || (Boolean(opp.id) && r.id === opp.id)
+    (r) =>
+      (Boolean(opp.rfqNumber) && r.rfqNumber === opp.rfqNumber) ||
+      (Boolean(opp.id) && (r.id === opp.id || (Boolean(strippedId) && r.id === strippedId)))
   );
   if (!rfqRecord) return opp;
   const rawEntities: RawLineEntity[] = rfqRecord.extractedEntities?.length
@@ -2154,7 +2157,13 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
 
             <div className="space-y-3">
               {(() => {
-                const rfqRecord = rfqs.find((r) => r.rfqNumber === inquiryModal.rfqNumber || r.id === inquiryModal.id);
+                const strippedModalId = inquiryModal.id ? inquiryModal.id.replace(/^opp-/, '') : '';
+                const rfqRecord = rfqs.find(
+                  (r) =>
+                    r.rfqNumber === inquiryModal.rfqNumber ||
+                    r.id === inquiryModal.id ||
+                    (Boolean(strippedModalId) && r.id === strippedModalId)
+                );
                 const rawInquiries = rfqRecord?.inquiries || [];
                 const myInquiries = rawInquiries.filter(
                   (inq: any) =>
