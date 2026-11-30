@@ -193,4 +193,100 @@ describe('AttachmentPreviewModal', () => {
       screen.getByText(formatString(DETAILS.attachmentBinaryNotice, { fileType: xlsxFile.mimeType }))
     ).toBeInTheDocument();
   });
+
+  test('clicking download file invokes onDownload callback when provided', () => {
+    const onDownload = jest.fn();
+    const preview = makePreview();
+    render(
+      <AttachmentPreviewModal
+        preview={preview}
+        onClose={jest.fn()}
+        onRetry={jest.fn()}
+        onDownload={onDownload}
+      />
+    );
+
+    const downloadLink = screen.getByRole('link', { name: DETAILS.attachmentDownloadAction });
+    fireEvent.click(downloadLink);
+    expect(onDownload).toHaveBeenCalledWith(preview.file);
+  });
+
+  test('clicking download file triggers programmatic octet-stream download when blob is available', () => {
+    jest.useFakeTimers();
+    const mockBlob = new Blob(['pdf-data'], { type: 'application/pdf' });
+    const preview = makePreview({
+      blob: mockBlob,
+      file: makeAttachment({ fileName: 'civil_rfq.pdf', mimeType: 'application/pdf' }),
+    });
+    const origCreate = window.URL.createObjectURL;
+    const origRevoke = window.URL.revokeObjectURL;
+    window.URL.createObjectURL = jest.fn(() => 'blob:octet-download');
+    window.URL.revokeObjectURL = jest.fn();
+
+    render(
+      <AttachmentPreviewModal
+        preview={preview}
+        onClose={jest.fn()}
+        onRetry={jest.fn()}
+      />
+    );
+
+    const downloadLink = screen.getByRole('link', { name: DETAILS.attachmentDownloadAction });
+    fireEvent.click(downloadLink);
+
+    expect(window.URL.createObjectURL).toHaveBeenCalledWith(expect.any(Blob));
+    jest.advanceTimersByTime(1100);
+    expect(window.URL.revokeObjectURL).toHaveBeenCalledWith('blob:octet-download');
+
+    window.URL.createObjectURL = origCreate;
+    window.URL.revokeObjectURL = origRevoke;
+    jest.useRealTimers();
+  });
+
+  test('clicking download file uses objectUrl when blob is not provided', () => {
+    jest.useFakeTimers();
+    const preview = makePreview({
+      blob: null,
+      objectUrl: 'blob:direct-url',
+      file: makeAttachment({ fileName: 'specs.pdf', mimeType: 'application/pdf' }),
+    });
+
+    render(
+      <AttachmentPreviewModal
+        preview={preview}
+        onClose={jest.fn()}
+        onRetry={jest.fn()}
+      />
+    );
+
+    const downloadLink = screen.getByRole('link', { name: DETAILS.attachmentDownloadAction });
+    fireEvent.click(downloadLink);
+    jest.advanceTimersByTime(1100);
+    jest.useRealTimers();
+  });
+
+  test('clicking download file in download fallback notice invokes onDownload when provided', () => {
+    const onDownload = jest.fn();
+    const xlsxFile = makeAttachment({
+      fileName: 'boq.xlsx',
+      mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    });
+    render(
+      <AttachmentPreviewModal
+        preview={makePreview({
+          file: xlsxFile,
+          previewKind: 'download',
+          resolvedMime: xlsxFile.mimeType,
+          emailPreview: null,
+        })}
+        onClose={jest.fn()}
+        onRetry={jest.fn()}
+        onDownload={onDownload}
+      />
+    );
+
+    const downloadLinks = screen.getAllByRole('link', { name: DETAILS.attachmentDownloadAction });
+    fireEvent.click(downloadLinks[1]);
+    expect(onDownload).toHaveBeenCalledWith(xlsxFile);
+  });
 });

@@ -1125,23 +1125,37 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
 
   const handleDownloadAttachment = async (att: RFQAttachment) => {
     try {
-      const token = authClient.getToken();
-      const res = await fetch(rfqAttachmentUrl(att.id), {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-      });
-      if (!res.ok) {
-        showToast('Download Failed', 'Could not download the requested document.', 'warning');
-        return;
+      let downloadBlob =
+        attachmentPreview?.file?.id === att.id && attachmentPreview.blob
+          ? attachmentPreview.blob
+          : null;
+
+      if (!downloadBlob) {
+        const token = authClient.getToken();
+        const res = await fetch(rfqAttachmentUrl(att.id), {
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+        });
+        if (!res.ok) {
+          showToast('Download Failed', 'Could not download the requested document.', 'warning');
+          return;
+        }
+        downloadBlob = await res.blob();
       }
-      const blob = await res.blob();
-      const url = window.URL.createObjectURL(blob);
+
+      const octetBlob = new Blob([downloadBlob], { type: 'application/octet-stream' });
+      const url = window.URL.createObjectURL(octetBlob);
       const link = document.createElement('a');
+      link.style.display = 'none';
       link.href = url;
       link.download = att.fileName || 'attachment';
       document.body.appendChild(link);
       link.click();
-      document.body.removeChild(link);
-      window.URL.revokeObjectURL(url);
+      setTimeout(() => {
+        if (document.body.contains(link)) {
+          document.body.removeChild(link);
+        }
+        window.URL.revokeObjectURL(url);
+      }, 1000);
     } catch {
       showToast('Download Error', 'An error occurred while downloading the attachment.', 'warning');
     }
@@ -1777,6 +1791,7 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
         previewKind: normalized.previewKind,
         resolvedMime: normalized.resolvedMime,
         objectUrl,
+        blob: normalized.blob,
         textContent,
         emailPreview,
         errorMessage: null,
@@ -4828,6 +4843,7 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
           preview={attachmentPreview}
           onClose={handleCloseAttachmentPreview}
           onRetry={handleViewAttachment}
+          onDownload={handleDownloadAttachment}
         />
       )}
     </div>
