@@ -42,6 +42,60 @@ function StatusPanel({
   );
 }
 
+function scopeVendorRfq(
+  rfq: RFQItem,
+  currentUserSession: { email?: string; name?: string; orgName?: string } | null | undefined,
+  myVendorId: string | null
+): RFQItem {
+  const sessionEmail = (currentUserSession?.email || '').toLowerCase().trim();
+  const myVendorName = (currentUserSession?.orgName || currentUserSession?.name || '').toLowerCase().trim();
+  const scopedQuotes = (rfq.quotes || []).filter((quote) => {
+    if (myVendorId && quote.vendorId && String(quote.vendorId).toLowerCase() === myVendorId.toLowerCase()) return true;
+    if (sessionEmail && (quote as any).vendorEmail && String((quote as any).vendorEmail).toLowerCase() === sessionEmail) return true;
+    if (myVendorName && quote.vendorName && String(quote.vendorName).trim().toLowerCase() === myVendorName) return true;
+    return !myVendorId && !sessionEmail;
+  });
+
+  const rfqMode = String(rfq.sourcingMode || '').toLowerCase().trim();
+  const isPublic =
+    rfqMode === 'mode_0' ||
+    rfqMode === 'v0' ||
+    rfqMode === 'version_0' ||
+    rfqMode === 'mode_3' ||
+    rfqMode === 'v3' ||
+    rfqMode === 'version_3' ||
+    Boolean((rfq as any).isPublic);
+
+  const quote = scopedQuotes[0];
+  const quoteSubmittedAt = quote?.submittedAt || (quote as any)?.createdAt;
+  const isSubmitted = Boolean(quote);
+  const isWithin48h = Boolean(
+    isSubmitted && quoteSubmittedAt && Date.now() - new Date(quoteSubmittedAt).getTime() < 48 * 60 * 60 * 1000
+  );
+  const isBuyerHidden = Boolean(rfq.buyerDetailsHidden) || isWithin48h;
+  const canViewBuyerDetails = !isBuyerHidden && !isPublic && (isSubmitted ? !isWithin48h : false);
+
+  return {
+    ...rfq,
+    buyerAccountName: canViewBuyerDetails ? rfq.buyerAccountName : undefined,
+    buyerCompany: canViewBuyerDetails ? (rfq as any).buyerCompany : undefined,
+    buyerName: canViewBuyerDetails ? (rfq as any).buyerName : undefined,
+    buyerEmail: canViewBuyerDetails ? (rfq as any).buyerEmail : undefined,
+    sourceEmail: canViewBuyerDetails ? (rfq as any).sourceEmail : undefined,
+    contactEmail: canViewBuyerDetails ? (rfq as any).contactEmail : undefined,
+    corporateEmail: canViewBuyerDetails ? (rfq as any).corporateEmail : undefined,
+    raisedByEmail: canViewBuyerDetails ? rfq.raisedByEmail : undefined,
+    userEmail: canViewBuyerDetails ? (rfq as any).userEmail : undefined,
+    buyerContact: canViewBuyerDetails ? (rfq as any).buyerContact : undefined,
+    buyerPhone: canViewBuyerDetails ? (rfq as any).buyerPhone : undefined,
+    buyerContactPerson: canViewBuyerDetails ? (rfq as any).buyerContactPerson : undefined,
+    buyerDetailsHidden: !canViewBuyerDetails ? true : rfq.buyerDetailsHidden,
+    sourcingMode: rfq.sourcingMode,
+    isPublic: isPublic,
+    quotes: scopedQuotes,
+  } as any;
+}
+
 /**
  * Vendor read-only view of one RFQ, reached from the Bid Quotes ("View
  * Details") action.
@@ -65,14 +119,68 @@ function VendorRFQDetailsView() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const rfqNumber = searchParams.get(RFQ_PARAM);
-  const { currentUserSession } = useApp();
+  const { currentUserSession, rfqs, buyerVendors } = useApp();
 
-  const [state, setState] = useState<LoadState>({ status: 'idle' });
+  const vendorCacheRef = React.useRef<Map<string, string | null>>(new Map());
+
+  const cachedRfq = React.useMemo(() => {
+    if (!rfqNumber || !Array.isArray(rfqs)) return null;
+    return rfqs.find((r) => r.rfqNumber === rfqNumber || r.id === rfqNumber) || null;
+  }, [rfqNumber, rfqs]);
+
+  const [state, setState] = useState<LoadState>(() => {
+    if (cachedRfq) {
+      const email = currentUserSession?.email?.toLowerCase().trim();
+      const cachedVendorId = (email && buyerVendors?.find((v) => v.email?.toLowerCase() === email)?.id) || null;
+      return { status: 'loaded', rfq: scopeVendorRfq(cachedRfq, currentUserSession, cachedVendorId) };
+    }
+    return { status: 'idle' };
+  });
+
+  const lookupVendor = useCallback(
+    async (email: string | undefined): Promise<{ ok: boolean; vendorId: string | null }> => {
+      if (!email) return { ok: true, vendorId: null };
+      const normalizedEmail = email.toLowerCase().trim();
+      if (vendorCacheRef.current.has(normalizedEmail)) {
+        return { ok: true, vendorId: vendorCacheRef.current.get(normalizedEmail) || null };
+      }
+      try {
+        const token = authClient.getToken();
+        const res = await fetch(`/api/vendors/${encodeURIComponent(email)}`, {
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+        });
+        if (res.status !== 404) {
+          const data = res.ok ? await res.json() : null;
+          if (res.ok && data?.success && data.data) {
+            const vId = data.data.id || null;
+            vendorCacheRef.current.set(normalizedEmail, vId);
+            return { ok: true, vendorId: vId };
+          }
+          return { ok: false, vendorId: null };
+        }
+        vendorCacheRef.current.set(normalizedEmail, null);
+        return { ok: true, vendorId: null };
+      } catch {
+        return { ok: false, vendorId: null };
+      }
+    },
+    []
+  );
 
   const load = useCallback(
     async (identifier: string) => {
-      setState({ status: 'loading' });
-      const result = await fetchRFQById(identifier);
+      setState((prev) => {
+        if (prev.status === 'loaded' && (prev.rfq.rfqNumber === identifier || prev.rfq.id === identifier)) {
+          return prev;
+        }
+        return { status: 'loading' };
+      });
+
+      const [result, vendorResult] = await Promise.all([
+        fetchRFQById(identifier),
+        lookupVendor(currentUserSession?.email),
+      ]);
+
       if (!result.success) {
         setState({
           status: 'error',
@@ -82,81 +190,19 @@ function VendorRFQDetailsView() {
         return;
       }
 
-      let myVendorId: string | null = null;
-      const email = currentUserSession?.email;
-      if (email) {
-        // A 404 means this account has no vendor record, so it has no quote on this RFQ. Any other
-        // failure is shown as an error. Showing zero quotes then would read as "no quote submitted".
-        let lookupFailed = false;
-        try {
-          const token = authClient.getToken();
-          const res = await fetch(`/api/vendors/${encodeURIComponent(email)}`, {
-            headers: token ? { Authorization: `Bearer ${token}` } : {},
-          });
-          if (res.status !== 404) {
-            const data = res.ok ? await res.json() : null;
-            if (res.ok && data?.success && data.data) myVendorId = data.data.id;
-            else lookupFailed = true;
-          }
-        } catch {
-          lookupFailed = true;
-        }
-        if (lookupFailed) {
-          setState({ status: 'error', message: UI_STRINGS.vendorWorkspace.rfqProfileLoadFailed, canRetry: true });
-          return;
-        }
+      if (!vendorResult.ok) {
+        setState({
+          status: 'error',
+          message: UI_STRINGS.vendorWorkspace.rfqProfileLoadFailed,
+          canRetry: true,
+        });
+        return;
       }
 
-      const sessionEmail = (currentUserSession?.email || '').toLowerCase().trim();
-      const myVendorName = (currentUserSession?.orgName || currentUserSession?.name || '').toLowerCase().trim();
-      const scopedQuotes = (result.rfq.quotes || []).filter((quote) => {
-        if (myVendorId && quote.vendorId && String(quote.vendorId).toLowerCase() === myVendorId.toLowerCase()) return true;
-        if (sessionEmail && (quote as any).vendorEmail && String((quote as any).vendorEmail).toLowerCase() === sessionEmail) return true;
-        if (myVendorName && quote.vendorName && String(quote.vendorName).trim().toLowerCase() === myVendorName) return true;
-        return !myVendorId && !sessionEmail;
-      });
-
-      const rfqMode = String(result.rfq.sourcingMode || '').toLowerCase().trim();
-      const isPublic =
-        rfqMode === 'mode_0' ||
-        rfqMode === 'v0' ||
-        rfqMode === 'version_0' ||
-        rfqMode === 'mode_3' ||
-        rfqMode === 'v3' ||
-        rfqMode === 'version_3' ||
-        Boolean((result.rfq as any).isPublic);
-
-      const quote = scopedQuotes[0];
-      const quoteSubmittedAt = quote?.submittedAt || (quote as any)?.createdAt;
-      const isSubmitted = Boolean(quote);
-      const isWithin48h = Boolean(
-        isSubmitted && quoteSubmittedAt && Date.now() - new Date(quoteSubmittedAt).getTime() < 48 * 60 * 60 * 1000
-      );
-      const isBuyerHidden = Boolean(result.rfq.buyerDetailsHidden) || isWithin48h;
-      const canViewBuyerDetails = !isBuyerHidden && !isPublic && (isSubmitted ? !isWithin48h : false);
-
-      const scopedRfq: RFQItem = {
-        ...result.rfq,
-        buyerAccountName: canViewBuyerDetails ? result.rfq.buyerAccountName : undefined,
-        buyerCompany: canViewBuyerDetails ? (result.rfq as any).buyerCompany : undefined,
-        buyerName: canViewBuyerDetails ? (result.rfq as any).buyerName : undefined,
-        buyerEmail: canViewBuyerDetails ? (result.rfq as any).buyerEmail : undefined,
-        sourceEmail: canViewBuyerDetails ? (result.rfq as any).sourceEmail : undefined,
-        contactEmail: canViewBuyerDetails ? (result.rfq as any).contactEmail : undefined,
-        corporateEmail: canViewBuyerDetails ? (result.rfq as any).corporateEmail : undefined,
-        raisedByEmail: canViewBuyerDetails ? result.rfq.raisedByEmail : undefined,
-        userEmail: canViewBuyerDetails ? (result.rfq as any).userEmail : undefined,
-        buyerContact: canViewBuyerDetails ? (result.rfq as any).buyerContact : undefined,
-        buyerPhone: canViewBuyerDetails ? (result.rfq as any).buyerPhone : undefined,
-        buyerContactPerson: canViewBuyerDetails ? (result.rfq as any).buyerContactPerson : undefined,
-        buyerDetailsHidden: !canViewBuyerDetails ? true : result.rfq.buyerDetailsHidden,
-        sourcingMode: result.rfq.sourcingMode,
-        isPublic: isPublic,
-        quotes: scopedQuotes,
-      } as any;
+      const scopedRfq = scopeVendorRfq(result.rfq, currentUserSession, vendorResult.vendorId);
       setState({ status: 'loaded', rfq: scopedRfq });
     },
-    [currentUserSession?.email, currentUserSession?.name, currentUserSession?.orgName]
+    [currentUserSession, lookupVendor]
   );
 
   useEffect(() => {

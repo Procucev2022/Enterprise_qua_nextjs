@@ -159,16 +159,24 @@ async function resolveVendorForUser(user) {
  * (quote-matrix.tsx's own CM route depends on this).
  */
 async function resolveRfqReadScope(req) {
+  if (req && req._resolvedRfqScope) return req._resolvedRfqScope;
   const role = req.user && req.user.role;
   if (role === 'buyer') {
     const account = await storeService.ensureBuyerAccountForUser(req.user);
-    return { role, restricted: true, buyerAccountId: account ? account.id : null };
+    const scope = { role, restricted: true, buyerAccountId: account ? account.id : null };
+    if (req) req._resolvedRfqScope = scope;
+    return scope;
   }
   if (role === 'vendor') {
-    const vendor = await resolveVendorForUser(req.user);
-    return { role, restricted: true, vendor: vendor || null };
+    const vendor = (req && req._resolvedVendor) || (await resolveVendorForUser(req.user));
+    if (req) req._resolvedVendor = vendor;
+    const scope = { role, restricted: true, vendor: vendor || null };
+    if (req) req._resolvedRfqScope = scope;
+    return scope;
   }
-  return { role, restricted: false };
+  const scope = { role, restricted: false };
+  if (req) req._resolvedRfqScope = scope;
+  return scope;
 }
 
 /**
@@ -935,18 +943,18 @@ async function getRFQById(req, res, next) {
       logger.warn(`RFQ not found for ID: ${id}`, { id }, 'RFQ_CONTROLLER');
       return res.status(404).json({ success: false, error: `RFQ with ID ${id} not found.` });
     }
+    const role = req.user && req.user.role;
     const mode = String(rfq.sourcingMode || '');
-    if ((!Array.isArray(rfq.assignedVendors) || rfq.assignedVendors.length === 0) && typeof storeService.autoAssignVendorsFromDB === 'function' && !isD1Overloaded()) {
+    if (role !== 'vendor' && (!Array.isArray(rfq.assignedVendors) || rfq.assignedVendors.length === 0) && typeof storeService.autoAssignVendorsFromDB === 'function' && !isD1Overloaded()) {
       try {
         rfq = await storeService.autoAssignVendorsFromDB(rfq);
       } catch (assignErr) {
         logger.warn('Auto-assignment on RFQ view failed', { id, error: assignErr.message }, 'RFQ_CONTROLLER');
       }
     }
-    const role = req.user && req.user.role;
     let data = applyQuotesVisibility(rfq, role);
     if (role === 'vendor') {
-      const vendorRecord = await resolveVendorForUser(req.user);
+      const vendorRecord = (req && req._resolvedVendor) || (await resolveVendorForUser(req.user));
       data = applyVendorBuyerPrivacy(data, vendorRecord);
     }
     res.json({ success: true, data });

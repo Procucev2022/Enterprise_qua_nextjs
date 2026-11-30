@@ -2800,5 +2800,38 @@ describe('rfqController Comprehensive Branch Coverage', () => {
       expect(invRes.data.data.quotesHidden).toBe(true);
       expect(invRes.data.data.quotes).toEqual([]);
     });
+
+    test('getRFQById skips autoAssignVendorsFromDB and reuses resolved vendor for vendor role', async () => {
+      const mockVendor = { id: 'v-test-role', email: 'v@test.com', name: 'Vendor Test Co' };
+      const rfqUnassigned = {
+        id: 'rfq-vendor-view-fast',
+        rfqNumber: 'RFQ-FAST-001',
+        title: 'Fast View Test',
+        sourcingMode: 'mode_3',
+        assignedVendors: [],
+        quotes: [],
+      };
+      jest.spyOn(storeService, 'getRFQByIdAsync').mockResolvedValue(rfqUnassigned);
+      jest.spyOn(storeService, 'ensureVendorProfileForUser').mockResolvedValue(mockVendor);
+      jest.spyOn(storeService, 'vendorCoversRFQ').mockReturnValue(true);
+      const autoAssignSpy = jest.spyOn(storeService, 'autoAssignVendorsFromDB');
+
+      const req = {
+        params: { id: 'rfq-vendor-view-fast' },
+        user: { role: 'vendor', email: 'v@test.com' },
+      };
+      const res = mockRes();
+      const next = jest.fn();
+
+      await rfqController.getRFQById(req, res, next);
+
+      expect(res.data.success).toBe(true);
+      expect(res.data.data.rfqNumber).toBe('RFQ-FAST-001');
+      expect(autoAssignSpy).not.toHaveBeenCalled();
+      expect(req._resolvedVendor).toEqual(mockVendor);
+      expect(req._resolvedRfqScope).toBeDefined();
+
+      storeService.getRFQByIdAsync.mockRestore();
+    });
   });
 });
