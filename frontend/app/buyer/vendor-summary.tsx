@@ -105,7 +105,7 @@ export let ENABLE_VENDOR_EVALUATION_REQUEST = FEATURE_FLAGS.ENABLE_VENDOR_EVALUA
 export let ENABLE_EDIT_VENDOR_PROFILE = false; // New flag to hide Edit Profile button
 
 export let ENABLE_VENDOR_EVALUATION = false; // Disabled: Hide "Request Vendor Evaluation" button
-export let ENABLE_VIEW_360_EVALUATION = false; // Disabled: Hide "View 360° Evaluation" button for all buyers
+export let ENABLE_VIEW_360_EVALUATION = FEATURE_FLAGS.ENABLE_VIEW_360_EVALUATION ?? false; // Disabled: Hide "View 360° Evaluation" button for all buyers
 export const setEnableVendorRating = (val: boolean) => {
   ENABLE_VENDOR_RATING = val;
 };
