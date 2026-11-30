@@ -877,7 +877,7 @@ export default function InitialSetupModal() {
           setExistingOrgPoRecords(json.data.existingPoRecords);
         }
         let sess: VendorIngestionSession | null = json?.data?.session ?? null;
-        if (!sess?.id || sess.status === 'DISPATCHED') {
+        if (!sess?.id || sess.status === 'AI_COMPLETED' || sess.status === 'DISPATCHED') {
           const created = await fetch('/api/vendor-ingestion/session', {
             method: 'POST',
             headers: authFetchHeaders(),
@@ -1866,6 +1866,12 @@ export default function InitialSetupModal() {
     if (blockIfAiRunning()) return;
     clearPoDumpState(selectedPeriod);
     showToast('Reset Complete', 'PO Dump line items cleared. Please upload your spreadsheet.', 'info');
+    if (sessionId) {
+      fetch(`/api/vendor-ingestion/${sessionId}/po-dump/clear`, {
+        method: 'POST',
+        headers: authFetchHeaders(),
+      }).catch(() => {});
+    }
   };
 
   /**
@@ -2078,7 +2084,7 @@ export default function InitialSetupModal() {
       return;
     }
 
-    if (!hasPoDump) {
+    if (!hasPoDump || poLineItems.length === 0) {
       const msg = UI_STRINGS.vendorPoIngestion.poDump.requiredError;
       setPoUploadError(msg);
       showToast(UI_STRINGS.vendorPoIngestion.poDump.requiredTitle, msg, 'warning');
