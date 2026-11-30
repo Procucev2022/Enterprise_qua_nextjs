@@ -16,6 +16,7 @@ const LINKS = [
   // Edge-case row: unrecognized plan id, no status, no amount, no updatedAt —
   // exercises every display fallback (PLAN_LABEL miss, 'Pending', ₹0.00, '—').
   { id: 'pl-3', planId: 'unknown_plan', amount: undefined, status: undefined, activated: false, createdAt: '2026-03-01T00:00:00Z', updatedAt: undefined },
+  { id: 'pl-4', planId: 'growth', amount: undefined, status: undefined, activated: false, createdAt: undefined, updatedAt: undefined },
 ];
 
 describe('app/vendor/billing-history.tsx', () => {
@@ -154,7 +155,10 @@ describe('app/vendor/billing-history.tsx', () => {
       if (/\/payment-links$/.test(url)) {
         return Promise.resolve({ ok: true, json: async () => ({ success: true, data: LINKS }) });
       }
-      return Promise.resolve({ ok: false });
+      if (url.includes('invoice')) {
+        return Promise.resolve({ ok: false, json: async () => ({ success: false, error: 'Custom receipt failure message' }) });
+      }
+      return Promise.resolve({ ok: true, json: async () => ({ success: true }) });
     }) as any;
 
     render(<VendorBillingHistory />);
@@ -162,7 +166,32 @@ describe('app/vendor/billing-history.tsx', () => {
 
     fireEvent.click(screen.getAllByRole('button', { name: /Download/i })[0]);
 
-    await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith('Download Failed', expect.any(String), 'warning'));
+    await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith('Download Failed', 'Custom receipt failure message', 'warning'));
+  });
+
+  it('uses link.vendorId when present and handles non-Error rejection in download', async () => {
+    const linksWithVendorId = [
+      { id: 'pl-custom', vendorId: 'v-explicit-99', planId: 'connect', amount: 10, status: 'paid', activated: true, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' }
+    ];
+    let downloadUrlCalled = '';
+    global.fetch = jest.fn((url: string) => {
+      if (/\/payment-links$/.test(url)) {
+        return Promise.resolve({ ok: true, json: async () => ({ success: true, data: linksWithVendorId }) });
+      }
+      if (url.includes('invoice')) {
+        downloadUrlCalled = url;
+        return Promise.reject('Plain string rejection');
+      }
+      return Promise.resolve({ ok: true, json: async () => ({ success: true }) });
+    }) as any;
+
+    render(<VendorBillingHistory />);
+    await waitFor(() => expect(screen.getByText('Connect Model')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole('button', { name: /Download/i }));
+
+    await waitFor(() => expect(downloadUrlCalled).toContain('/api/vendors/v-explicit-99/payment-links/pl-custom/invoice'));
+    expect(mockShowToast).toHaveBeenCalledWith('Download Failed', 'Could not generate the receipt.', 'warning');
   });
 
   it('falls back to the generic download-failure message when the rejection carries none', async () => {
@@ -170,7 +199,10 @@ describe('app/vendor/billing-history.tsx', () => {
       if (/\/payment-links$/.test(url)) {
         return Promise.resolve({ ok: true, json: async () => ({ success: true, data: LINKS }) });
       }
-      return Promise.reject(new Error(''));
+      if (url.includes('invoice')) {
+        return Promise.reject(new Error(''));
+      }
+      return Promise.resolve({ ok: true, json: async () => ({ success: true }) });
     }) as any;
 
     render(<VendorBillingHistory />);
@@ -244,6 +276,18 @@ describe('app/vendor/billing-history.tsx', () => {
         updatedBalance: 3,
         status: 'COMPLETED',
         description: 'Promotional Top-Up (+1 Credit)',
+      },
+      {
+        id: 'vtx-5',
+        transactionId: undefined,
+        transactionDate: undefined,
+        transactionType: 'OTHER_TYPE',
+        creditsAdded: 0,
+        creditsConsumed: 0,
+        updatedBalance: undefined,
+        status: undefined,
+        description: undefined,
+        relatedRfqId: undefined,
       },
     ];
 

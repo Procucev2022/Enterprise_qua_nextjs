@@ -142,11 +142,15 @@ export default function VendorBillingHistory() {
     setDownloadingId(link.id);
     try {
       const token = authClient.getToken();
+      const effectiveVendorId = (link as any).vendorId || vendorId || 'me';
       const res = await fetch(
-        `/api/vendors/${encodeURIComponent(vendorId)}/payment-links/${encodeURIComponent(link.id)}/invoice`,
+        `/api/vendors/${encodeURIComponent(effectiveVendorId)}/payment-links/${encodeURIComponent(link.id)}/invoice`,
         { headers: token ? { Authorization: `Bearer ${token}` } : {} }
       );
-      if (!res.ok) throw new Error('Could not generate the receipt.');
+      if (!res.ok) {
+        const errorData = await res.json().catch(() => null);
+        throw new Error(errorData?.error || 'Could not generate the receipt.');
+      }
       const blob = await res.blob();
       const objectUrl = URL.createObjectURL(blob);
       const a = document.createElement('a');

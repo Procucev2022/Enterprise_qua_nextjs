@@ -673,6 +673,26 @@ describe('Vendor Controller Dedicated Branch Boost Suite', () => {
       expect(resPdf.setHeader).toHaveBeenCalledWith('Content-Type', 'application/pdf');
       expect(resPdf.send).toHaveBeenCalled();
 
+      // Successful matching via email and via req.user.vendorId
+      const emailLink = { id: 'l-email', payerType: 'vendor', vendorId: 'inv@vendor.com', planId: 'connect' };
+      jest.spyOn(storeService, 'getPaymentLinkById').mockResolvedValue(emailLink);
+      const resEmailPdf = mockRes();
+      await vendorController.downloadInvoice({ params: { id: 'v-inv-1', linkId: 'l-email' }, user: { role: 'admin' } }, resEmailPdf, next);
+      expect(resEmailPdf.setHeader).toHaveBeenCalledWith('Content-Type', 'application/pdf');
+
+      const userVendorLink = { id: 'l-user-vend', payerType: 'vendor', vendorId: 'user-vend-id', planId: 'connect' };
+      jest.spyOn(storeService, 'getPaymentLinkById').mockResolvedValue(userVendorLink);
+      const resUserVendorPdf = mockRes();
+      await vendorController.downloadInvoice({ params: { id: 'v-inv-1', linkId: 'l-user-vend' }, user: { role: 'vendor', email: 'inv@vendor.com', vendorId: 'user-vend-id' } }, resUserVendorPdf, next);
+      expect(resUserVendorPdf.setHeader).toHaveBeenCalledWith('Content-Type', 'application/pdf');
+
+      // PayerType mismatch (e.g. buyer link requested under vendor route)
+      const buyerLink = { id: 'l-buyer', payerType: 'buyer', vendorId: 'v-inv-1', planId: 'connect' };
+      jest.spyOn(storeService, 'getPaymentLinkById').mockResolvedValue(buyerLink);
+      const resBuyerMismatch = mockRes();
+      await vendorController.downloadInvoice({ params: { id: 'v-inv-1', linkId: 'l-buyer' }, user: { role: 'admin' } }, resBuyerMismatch, next);
+      expect(resBuyerMismatch.status).toHaveBeenCalledWith(404);
+
       // Error forwarding
       jest.spyOn(storeService, 'getPaymentLinkById').mockRejectedValueOnce(new Error('DB failure'));
       await vendorController.downloadInvoice({ params: { id: 'v-inv-1', linkId: 'l-good' }, user: { role: 'admin' } }, mockRes(), next);

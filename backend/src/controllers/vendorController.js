@@ -2478,7 +2478,13 @@ async function downloadInvoice(req, res, next) {
     if (!(await assertVendorOwnership(req, res, existing.email))) return;
 
     const link = await storeService.getPaymentLinkById(linkId);
-    if (!link || link.payerType !== 'vendor' || link.vendorId !== existing.id) {
+    const vendorMatches =
+      link &&
+      (link.vendorId === existing.id ||
+       link.vendorId === id ||
+       link.vendorId === existing.email ||
+       (req.user && (link.vendorId === req.user.id || link.vendorId === req.user.vendorId || link.vendorId === req.user.email)));
+    if (!link || link.payerType !== 'vendor' || !vendorMatches) {
       return res.status(404).json({ success: false, error: `Payment ${linkId} not found for this vendor.` });
     }
 
