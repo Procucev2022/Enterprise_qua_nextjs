@@ -152,7 +152,9 @@ export default function OpportunityFeed({
         const rawAmt = quote?.totalPrice ?? (quote as any)?.totalAmount ?? quote?.unitPrice;
         const totalAmount = typeof rawAmt === 'number' && Number.isFinite(rawAmt) ? rawAmt : null;
 
-        const buyerDetails = rfq.buyerDetailsHidden
+        const isWithin48h = Boolean(submittedAt && Date.now() - new Date(submittedAt).getTime() < 48 * 60 * 60 * 1000);
+        const isBuyerHidden = Boolean(rfq.buyerDetailsHidden) || isWithin48h;
+        const buyerDetails = isBuyerHidden
           ? 'Protected (48h)'
           : (rfq.buyerAccountName || rfq.buyerCompany || 'Procurement Team');
 

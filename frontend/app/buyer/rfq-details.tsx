@@ -1930,18 +1930,66 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
     return false;
   };
 
-  const candidateNames = [
-    (activeRfq as any).raisedByName,
-    (activeRfq as any).buyerName,
-    (activeRfq as any).buyerContact,
-    (activeRfq as any).contactPerson,
-    (activeRfq as any).userName,
-    (activeRfq as any).requestedBy,
-    activeBuyerAccount?.contactPerson,
-    currentUserSession?.name,
-    activeBuyerAccount?.organizationName,
-    (activeRfq as any).buyerAccountName,
-  ];
+  const isVendorQuote = (q: any) => {
+    if (!q) return false;
+    const sessionEmail = (currentUserSession?.email ?? '').toLowerCase().trim();
+    const qEmail = (q.vendorEmail ?? '').toLowerCase().trim();
+    if (sessionEmail && qEmail === sessionEmail) return true;
+    const myVendorId = String(currentUserSession?.orgId ?? (currentUserSession as any)?.vendorId ?? '').trim().toLowerCase();
+    const qVendorId = String(q.vendorId ?? '').trim().toLowerCase();
+    if (myVendorId && qVendorId === myVendorId) return true;
+    const myVendorName = (currentUserSession?.orgName ?? currentUserSession?.name ?? '').toLowerCase().trim();
+    const qName = (q.vendorName ?? '').toLowerCase().trim();
+    if (myVendorName && qName === myVendorName) return true;
+    return false;
+  };
+
+  const myQuote = (quotes || []).find(isVendorQuote);
+  const myQuoteSubmittedAt = myQuote?.submittedAt || (myQuote as any)?.createdAt;
+  const isSubmittedQuote = Boolean(myQuote);
+  const isWithin48h = Boolean(
+    isSubmittedQuote && myQuoteSubmittedAt && Date.now() - new Date(myQuoteSubmittedAt).getTime() < 48 * 60 * 60 * 1000
+  );
+  const isBuyerHidden =
+    Boolean((activeRfq as any)?.buyerDetailsHidden) || isWithin48h;
+
+  const rawMode = String(activeRfq.sourcingMode || '').toLowerCase().trim();
+  const isPublicMode =
+    isV0 ||
+    rawMode === 'mode_0' ||
+    rawMode === 'v0' ||
+    rawMode === 'version_0' ||
+    rawMode === 'mode_3' ||
+    rawMode === 'v3' ||
+    rawMode === 'version_3' ||
+    Boolean((activeRfq as any)?.isPublic);
+
+  const canViewBuyerDetails = !isVendor || (!isBuyerHidden && !isPublicMode && (isSubmittedQuote ? !isWithin48h : false));
+
+  const candidateNames = isVendor
+    ? [
+        (activeRfq as any).raisedByName,
+        (activeRfq as any).buyerName,
+        (activeRfq as any).buyerContact,
+        (activeRfq as any).contactPerson,
+        (activeRfq as any).userName,
+        (activeRfq as any).requestedBy,
+        activeBuyerAccount?.contactPerson,
+        activeBuyerAccount?.organizationName,
+        (activeRfq as any).buyerAccountName,
+      ]
+    : [
+        (activeRfq as any).raisedByName,
+        (activeRfq as any).buyerName,
+        (activeRfq as any).buyerContact,
+        (activeRfq as any).contactPerson,
+        (activeRfq as any).userName,
+        (activeRfq as any).requestedBy,
+        activeBuyerAccount?.contactPerson,
+        currentUserSession?.name,
+        activeBuyerAccount?.organizationName,
+        (activeRfq as any).buyerAccountName,
+      ];
 
   const validName = candidateNames.find(
     (name) => typeof name === 'string' && name.trim().length > 0 && !isDateValue(name)
@@ -1954,24 +2002,35 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
     (activeRfq as any).userEmail ||
     (activeRfq as any).sourceEmail ||
     activeBuyerAccount?.corporateEmail ||
-    currentUserSession?.email ||
+    (!isVendor ? currentUserSession?.email : '') ||
     ''
   )
     .split('@')[0]
     ?.replace(/[._-]/g, ' ')
     ?.replace(/\b\w/g, (c: string) => c.toUpperCase());
 
-  const requestedByName = validName || fallbackFromEmail || 'Buyer';
+  const requestedByName = isVendor && !canViewBuyerDetails
+    ? 'Procurement Team'
+    : (validName || fallbackFromEmail || 'Buyer');
 
-  const candidateEmails = [
-    (activeRfq as any).buyerEmail,
-    activeRfq.raisedByEmail,
-    (activeRfq as any).corporateEmail,
-    (activeRfq as any).userEmail,
-    (activeRfq as any).sourceEmail,
-    activeBuyerAccount?.corporateEmail,
-    currentUserSession?.email,
-  ];
+  const candidateEmails = isVendor
+    ? [
+        (activeRfq as any).buyerEmail,
+        activeRfq.raisedByEmail,
+        (activeRfq as any).corporateEmail,
+        (activeRfq as any).userEmail,
+        (activeRfq as any).sourceEmail,
+        activeBuyerAccount?.corporateEmail,
+      ]
+    : [
+        (activeRfq as any).buyerEmail,
+        activeRfq.raisedByEmail,
+        (activeRfq as any).corporateEmail,
+        (activeRfq as any).userEmail,
+        (activeRfq as any).sourceEmail,
+        activeBuyerAccount?.corporateEmail,
+        currentUserSession?.email,
+      ];
   const requestedByEmail =
     candidateEmails.find((email) => typeof email === 'string' && email.includes('@'))?.trim() || '';
 
@@ -2216,7 +2275,7 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
               {requestedByName}
             </span>
           </Row>
-          {requestedByEmail && (!isVendor || isDownloaded) && (
+          {requestedByEmail && (!isVendor || canViewBuyerDetails) && (
             <Row label={DETAILS.userEmailLabel || 'User Email'}>
               <span className="mono text-indigo-600 dark:text-indigo-400">
                 {requestedByEmail}

@@ -134,7 +134,8 @@ function buildOpportunityFromRFQ(rfq: RFQItem): VendorOpportunity {
     mode === 'version_3' ||
     mode === 'mode_0' ||
     mode === 'v0' ||
-    mode === 'version_0';
+    mode === 'version_0' ||
+    Boolean((rfq as any).isPublic);
 
   const isBuyerHidden = Boolean(rfq.buyerDetailsHidden);
 
@@ -142,8 +143,12 @@ function buildOpportunityFromRFQ(rfq: RFQItem): VendorOpportunity {
     id: `opp-${rfq.id}`,
     rfqNumber: rfq.rfqNumber,
     title: rfq.title,
-    buyer: isBuyerHidden ? 'Buyer details protected for 48 hours' : (rfq.buyerAccountName || 'Buyer identity not disclosed'),
-    buyerAccountId: isBuyerHidden ? undefined : rfq.buyerAccountId,
+    buyer: isBuyerHidden
+      ? 'Buyer details protected for 48 hours'
+      : isNetwork
+      ? 'Procucev'
+      : (rfq.buyerAccountName || 'Invited Buyer'),
+    buyerAccountId: isBuyerHidden || isNetwork ? undefined : rfq.buyerAccountId,
     buyerDetailsHidden: isBuyerHidden,
     buyerDetailsHiddenUntil: rfq.buyerDetailsHiddenUntil,
     deadline: rfq.targetDeliveryDate || '',

@@ -336,6 +336,24 @@ function applyVendorBuyerPrivacy(rfq, vendorRecord) {
     }
   );
 
+  if (rfq.buyerDetailsHidden) {
+    return {
+      ...rfq,
+      quotes: vendorQuotes,
+      buyerName: '',
+      buyerAccountName: '',
+      buyerCompany: '',
+      buyerEmail: '',
+      sourceEmail: '',
+      buyerContact: '',
+      buyerPhone: '',
+      buyerContactPerson: '',
+      buyerDetailsHidden: true,
+      buyerDetailsHiddenUntil: rfq.buyerDetailsHiddenUntil,
+      buyerDetailsHiddenReason: rfq.buyerDetailsHiddenReason || 'Buyer contact details are protected.',
+    };
+  }
+
   if (vendorQuotes.length === 0) {
     return {
       ...rfq,

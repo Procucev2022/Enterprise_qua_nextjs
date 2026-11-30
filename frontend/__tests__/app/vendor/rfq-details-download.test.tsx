@@ -667,7 +667,7 @@ describe('Vendor RFQ Details download and submit quote interaction', () => {
     );
   });
 
-  test('hides buyer email when vendor has not downloaded the RFQ, and shows it once downloaded or on buyer side', async () => {
+  test('hides buyer email when vendor has not downloaded the RFQ, and keeps it protected even after download before quotation', async () => {
     const rfqWithBuyerEmail: RFQItem = {
       ...publicRfq,
       raisedByEmail: 'buyer.procurement@example.com',
@@ -699,7 +699,7 @@ describe('Vendor RFQ Details download and submit quote interaction', () => {
     expect(screen.getByText('User Email')).toBeInTheDocument();
     unmount2();
 
-    // 3. Vendor view, after RFQ is downloaded: Buyer email MUST be shown
+    // 3. Vendor view, after RFQ is downloaded: Buyer email must remain protected before quotation
     (useApp as jest.Mock).mockReturnValue({
       currentRole: 'vendor',
       showToast: mockShowToast,
@@ -707,17 +707,18 @@ describe('Vendor RFQ Details download and submit quote interaction', () => {
       refreshRFQs: jest.fn(),
       syncRFQRecord: jest.fn(),
       buyerVendors: [],
-      currentUserSession: { role: 'vendor', email: 'vendor@example.com' },
+      currentUserSession: { role: 'vendor', email: 'vendor@example.com', name: 'Vendor User' },
       vendorUnlockedRfqIds: ['RFQ261811804439'],
       unlockRFQForVendor: mockUnlockRFQForVendor,
       refreshVendorCredits: mockRefreshVendorCredits,
-      vendorOpportunities: [{ rfqNumber: 'RFQ261811804439', type: 'marketplace', sourcingMode: 'mode_0' }],
+      vendorOpportunities: [{ rfqNumber: 'RFQ261811804439', type: 'network_marketplace', sourcingMode: 'mode_0' }],
       rfqs: [rfqWithBuyerEmail],
     });
 
     const { unmount: unmount3 } = render(<RFQDetails rfq={rfqWithBuyerEmail} onBack={jest.fn()} isVendorView={true} />);
-    expect(screen.getByText('buyer.procurement@example.com')).toBeInTheDocument();
-    expect(screen.getByText('User Email')).toBeInTheDocument();
+    expect(screen.queryByText('buyer.procurement@example.com')).not.toBeInTheDocument();
+    expect(screen.queryByText('User Email')).not.toBeInTheDocument();
+    expect(screen.getByText('Procurement Team')).toBeInTheDocument();
     unmount3();
   });
 });

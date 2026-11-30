@@ -123,14 +123,35 @@ function VendorRFQDetailsView() {
         rfqMode === 'version_0' ||
         rfqMode === 'mode_3' ||
         rfqMode === 'v3' ||
-        rfqMode === 'version_3';
+        rfqMode === 'version_3' ||
+        Boolean((result.rfq as any).isPublic);
+
+      const quote = scopedQuotes[0];
+      const quoteSubmittedAt = quote?.submittedAt || (quote as any)?.createdAt;
+      const isSubmitted = Boolean(quote);
+      const isWithin48h = Boolean(
+        isSubmitted && quoteSubmittedAt && Date.now() - new Date(quoteSubmittedAt).getTime() < 48 * 60 * 60 * 1000
+      );
+      const isBuyerHidden = Boolean(result.rfq.buyerDetailsHidden) || isWithin48h;
+      const canViewBuyerDetails = !isBuyerHidden && !isPublic && (isSubmitted ? !isWithin48h : false);
 
       const scopedRfq: RFQItem = {
         ...result.rfq,
-        buyerAccountName: undefined,
-        buyerCompany: undefined,
+        buyerAccountName: canViewBuyerDetails ? result.rfq.buyerAccountName : undefined,
+        buyerCompany: canViewBuyerDetails ? (result.rfq as any).buyerCompany : undefined,
+        buyerName: canViewBuyerDetails ? (result.rfq as any).buyerName : undefined,
+        buyerEmail: canViewBuyerDetails ? (result.rfq as any).buyerEmail : undefined,
+        sourceEmail: canViewBuyerDetails ? (result.rfq as any).sourceEmail : undefined,
+        contactEmail: canViewBuyerDetails ? (result.rfq as any).contactEmail : undefined,
+        corporateEmail: canViewBuyerDetails ? (result.rfq as any).corporateEmail : undefined,
+        raisedByEmail: canViewBuyerDetails ? result.rfq.raisedByEmail : undefined,
+        userEmail: canViewBuyerDetails ? (result.rfq as any).userEmail : undefined,
+        buyerContact: canViewBuyerDetails ? (result.rfq as any).buyerContact : undefined,
+        buyerPhone: canViewBuyerDetails ? (result.rfq as any).buyerPhone : undefined,
+        buyerContactPerson: canViewBuyerDetails ? (result.rfq as any).buyerContactPerson : undefined,
+        buyerDetailsHidden: !canViewBuyerDetails ? true : result.rfq.buyerDetailsHidden,
         sourcingMode: result.rfq.sourcingMode,
-        isPublic: isPublic || Boolean((result.rfq as any).isPublic),
+        isPublic: isPublic,
         quotes: scopedQuotes,
       } as any;
       setState({ status: 'loaded', rfq: scopedRfq });
