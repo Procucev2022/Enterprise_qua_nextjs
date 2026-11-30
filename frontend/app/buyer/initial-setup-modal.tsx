@@ -851,13 +851,20 @@ export default function InitialSetupModal() {
       return;
     }
 
-    // Always start Vendor Master upload section clean on open without rendering old uploaded vendors
+    // Always start Vendor Master and PO Dump upload sections clean on open without rendering old uploaded data
     setStoredVendors([]);
     setVendorMasterUploaded(false);
     setVendorFileName('');
     setVendorUploadError(null);
     setSkippedDuplicateVendors([]);
     setSkippedDuplicatePoRows([]);
+    setPoLineItems([]);
+    setPoDataUploaded(false);
+    setPoFileName(`PO_Purchase_Dump_${selectedPeriod}.xlsx`);
+    setPoUploadError(null);
+    setApiJoinedVendors(null);
+    setAiJob(null);
+    setPoJob(null);
     poDedupeSummaryRef.current = null;
     currentUploadBatchIdRef.current = null;
 
@@ -870,7 +877,7 @@ export default function InitialSetupModal() {
           setExistingOrgPoRecords(json.data.existingPoRecords);
         }
         let sess: VendorIngestionSession | null = json?.data?.session ?? null;
-        if (!sess?.id) {
+        if (!sess?.id || sess.status === 'DISPATCHED') {
           const created = await fetch('/api/vendor-ingestion/session', {
             method: 'POST',
             headers: authFetchHeaders(),
@@ -887,11 +894,7 @@ export default function InitialSetupModal() {
           setSelectedPeriod(savedPeriod);
           setHistoricalPurchaseDataPeriod(savedPeriod);
         }
-        // Do not hydrate old uploaded vendor master records into storedVendors so the vendor master section starts fresh
-        if (sess.poFileName && sess.poRowCount > 0) {
-          setPoFileName(sess.poFileName);
-          setPoDataUploaded(true);
-        }
+        // Neither Vendor Master nor PO Dump hydrates old records, ensuring each setup session starts clean and fresh
       } catch (err) {
         logger.log('WARN', 'Could not initialize vendor ingestion session', { error: err }, 'VENDOR_INGESTION');
       }
@@ -3180,7 +3183,7 @@ export default function InitialSetupModal() {
             )}
 
             {/* Progress of the AI category job, read from the server while it runs */}
-            {aiJob && (
+            {hasPoDump && aiJob && (
               <IngestionProgressCard
                 job={aiJob}
                 title={UI_STRINGS.vendorPoIngestion.aiCategory.progressTitle}

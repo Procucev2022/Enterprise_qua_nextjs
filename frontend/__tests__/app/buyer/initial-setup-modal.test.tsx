@@ -4463,6 +4463,34 @@ describe('app/buyer/initial-setup-modal.tsx', () => {
     expect(screen.getByText('No Vendor Master file selected')).toBeInTheDocument();
   });
 
+  it('does not render old uploaded PO records or AI category progress card on setup open when no PO file has been uploaded', async () => {
+    installIngestionServer({
+      session: {
+        id: SESSION_ID,
+        horizonType: 'LAST_1_YEAR',
+        vendorMasterFileName: 'Testing data.csv',
+        vendorMasterRowCount: 2,
+        poFileName: 'PO tested data.csv',
+        poRowCount: 10,
+      },
+    });
+
+    const { container } = render(<InitialSetupModal />);
+    await settleOpeningRequests();
+    fireEvent.click(screen.getByText('2. Vendor Master'));
+
+    // Upload only vendor master
+    const vInput = container.querySelector('input[type="file"]');
+    if (vInput) fireEvent.change(vInput, { target: { files: [createValidVendorMasterFile()] } });
+    fireEvent.click(screen.getByText('3. PO Dump'));
+
+    // Step 3 starts clean without hydrating old PO file or showing AI category ingestion
+    expect(screen.queryByText('PO tested data.csv')).not.toBeInTheDocument();
+    expect(screen.queryByText(/AI Category Ingestion/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/Click to browse or drag & drop PO Purchase Dump/i)).toBeInTheDocument();
+    expect(screen.getByText(/PO LINE ITEMS PREVIEW \(0 LINE ITEMS\)/i)).toBeInTheDocument();
+  });
+
   it('extracts and persists city, state, and pincode from combined addresses and explicit columns during upload and inline edits', async () => {
     installIngestionServer();
     localStorage.removeItem('procucev_vendor_upload_history');
