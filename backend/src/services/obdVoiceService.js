@@ -20,8 +20,8 @@ const OBD_CONFIG = {
   get USERNAME() { return getEnv('OBD_USERNAME', ''); },
   get PASSWORD() { return getEnv('OBD_PASSWORD', ''); },
   get USER_ID() { return getEnv('OBD_USER_ID', ''); },
-  get WEBHOOK_ID() { return getEnv('OBD_WEBHOOK_ID', ''); },
-  get DEFAULT_PROMPT_ID() { return getEnv('OBD_DEFAULT_PROMPT_ID', '1667'); },
+  get WEBHOOK_ID() { return getEnv('OBD_WEBHOOK_ID', '764'); },
+  get DEFAULT_PROMPT_ID() { return getEnv('OBD_DEFAULT_PROMPT_ID', '320940'); },
   get DEFAULT_LANGUAGE() { return getEnv('OBD_DEFAULT_LANGUAGE', 'en-IN'); },
   get DEFAULT_GENDER() { return getEnv('OBD_DEFAULT_GENDER', 'FEMALE'); },
 };
@@ -152,19 +152,24 @@ async function sendRfqVoiceReminder(params = {}) {
     const safeRfq = String(params.rfqNumber || 'RFQ').replace(/[^a-zA-Z0-9-]/g, '').slice(0, 30);
     const promptId = String(params.promptId || OBD_CONFIG.DEFAULT_PROMPT_ID);
     const isDtmf = Boolean(params.dtmf);
-    const templateId = isDtmf ? '8' : '7';
+    const useTts = Boolean(params.useTts || (getEnv('OBD_USE_TTS') === 'true'));
+    const templateId = useTts ? (isDtmf ? '8' : '7') : (isDtmf ? '1' : '0');
     const language = params.language || OBD_CONFIG.DEFAULT_LANGUAGE;
     const gender = String(params.gender || OBD_CONFIG.DEFAULT_GENDER).toUpperCase();
 
-    const contactList = `mobile_number,tts_1,tts_2\n${cleanPhone},${safeVendor},${safeRfq}`;
+    const contactList = useTts
+      ? `mobile_number,tts_1,tts_2\n${cleanPhone},${safeVendor},${safeRfq}`
+      : cleanPhone;
 
-    const ttsRows = JSON.stringify({
-      ttsList: [
-        { ttsType: 'prompt', value: promptId, variableType: '' },
-        { ttsType: 'variable', value: '1', variableType: 'text' },
-        { ttsType: 'variable', value: '2', variableType: 'text' },
-      ],
-    });
+    const ttsRows = useTts
+      ? JSON.stringify({
+          ttsList: [
+            { ttsType: 'prompt', value: promptId, variableType: '' },
+            { ttsType: 'variable', value: '1', variableType: 'text' },
+            { ttsType: 'variable', value: '2', variableType: 'text' },
+          ],
+        })
+      : '[]';
 
     const campaignPayload = {
       action: 2,
@@ -175,7 +180,7 @@ async function sendRfqVoiceReminder(params = {}) {
       baseName: `Base_${safeRfq}`.slice(0, 30),
       dtmf: isDtmf ? String(params.dtmf) : '',
       baseId: '',
-      welcomePId: '',
+      welcomePId: isDtmf ? (useTts ? '' : promptId) : promptId,
       menuPId: isDtmf ? promptId : '',
       noInputPId: '',
       wrongInputPId: '',
@@ -195,8 +200,8 @@ async function sendRfqVoiceReminder(params = {}) {
       webhook: Boolean(OBD_CONFIG.WEBHOOK_ID),
       webhookId: OBD_CONFIG.WEBHOOK_ID ? String(OBD_CONFIG.WEBHOOK_ID) : '',
       ttsRows,
-      gender,
-      language,
+      gender: useTts ? gender : '',
+      language: useTts ? language : '',
       noAgentId: '',
       callPatchSuccessMessage: '',
       callPatchFailMessage: '',

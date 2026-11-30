@@ -2432,21 +2432,27 @@ async function triggerBatchChaser(req, res, next) {
             const v = vendors.find((cand) => cand && (cand.id === row.vendorId || cand.name === row.vendorName));
             const phone = v?.phone || v?.mobile || v?.mobileNumber;
             if (phone) {
-              const callRes = await obdVoiceService.sendRfqVoiceReminder({
-                phone,
-                vendorName: row.vendorName,
-                rfqNumber: rfq.rfqNumber,
-                rfqTitle: rfq.title,
-              });
-              if (callRes.success) {
-                row.status = CHASER_OUTCOME_STATUS.SENT;
-                row.success = true;
-                row.error = null;
-                result.sentCount = (result.sentCount || 0) + 1;
-                result.success = true;
-              } else {
+              try {
+                const callRes = await obdVoiceService.sendRfqVoiceReminder({
+                  phone,
+                  vendorName: row.vendorName,
+                  rfqNumber: rfq.rfqNumber,
+                  rfqTitle: rfq.title,
+                });
+                if (callRes.success) {
+                  row.status = CHASER_OUTCOME_STATUS.SENT;
+                  row.success = true;
+                  row.error = null;
+                  result.sentCount = (result.sentCount || 0) + 1;
+                  result.success = true;
+                } else {
+                  row.status = CHASER_OUTCOME_STATUS.FAILED;
+                  row.error = callRes.error;
+                }
+              } catch (callErr) {
+                logger.error('[RFQ_CONTROLLER] Error sending voice reminder in batch chaser', callErr, 'RFQ_CONTROLLER');
                 row.status = CHASER_OUTCOME_STATUS.FAILED;
-                row.error = callRes.error;
+                row.error = callErr.message || 'Call failed';
               }
             }
           }
@@ -2660,12 +2666,99 @@ async function addBroadcast(req, res, next) {
   }
 }
 
+function timingSafeCompare(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  const hashA = crypto.createHash('sha256').update(a).digest();
+  const hashB = crypto.createHash('sha256').update(b).digest();
+  return crypto.timingSafeEqual(hashA, hashB);
+}
+
+/**
+ * Verifies authenticity of inbound OBD call webhooks.
+ * Supports timing-safe secret check, HMAC-SHA256 signature verification,
+ * and account user_id validation.
+ */
+function verifyCallWebhookAuthenticity(req) {
+  const obdVoiceService = require('../services/obdVoiceService');
+  const expectedSecret =
+    obdVoiceService.getEnv('OBD_WEBHOOK_SECRET') ||
+    obdVoiceService.getEnv('WEBHOOK_SECRET') ||
+    obdVoiceService.getEnv('ACTION_CENTER_COMM_WEBHOOK_SECRET');
+
+  const configuredUserId = obdVoiceService.OBD_CONFIG.USER_ID;
+  const payload = req.body || {};
+  const incomingUserId = payload.user_id || payload.userId;
+
+  // Account boundary verification: If user_id is in payload, ensure it matches account
+  if (configuredUserId && incomingUserId && String(incomingUserId) !== String(configuredUserId)) {
+    return { valid: false, error: 'Unauthorized webhook payload: account mismatch.' };
+  }
+
+  // If webhook secret / signature verification is configured
+  if (expectedSecret) {
+    const providedSecret =
+      req?.headers?.['x-webhook-secret'] ||
+      req?.headers?.['x-signature'] ||
+      req?.headers?.['x-obd-signature'] ||
+      req?.headers?.['x-gateway-secret'] ||
+      (req?.headers?.authorization && req.headers.authorization.startsWith('Bearer ')
+        ? req.headers.authorization.slice(7)
+        : null) ||
+      req?.query?.secret;
+
+    if (!providedSecret) {
+      return { valid: false, error: 'Missing webhook authentication signature or secret.' };
+    }
+
+    const providedSecretStr = String(providedSecret);
+
+    // Direct constant-time comparison
+    if (timingSafeCompare(providedSecretStr, expectedSecret)) {
+      return { valid: true };
+    }
+
+    // HMAC-SHA256 signature verification if x-signature provided
+    try {
+      const rawBody = typeof req.rawBody === 'string'
+        ? req.rawBody
+        : JSON.stringify(req.body || {});
+      const computedHmac = crypto.createHmac('sha256', expectedSecret).update(rawBody).digest('hex');
+      if (timingSafeCompare(providedSecretStr, computedHmac)) {
+        return { valid: true };
+      }
+    } catch {
+      // ignore
+    }
+
+    return { valid: false, error: 'Invalid webhook authentication signature.' };
+  }
+
+  return { valid: true };
+}
+
+/**
+ * Express middleware enforcing webhook signature and authenticity verification.
+ */
+function verifyCallWebhookSignature(req, res, next) {
+  const auth = verifyCallWebhookAuthenticity(req);
+  if (!auth.valid) {
+    logger.warn(`[RFQ_CONTROLLER] Rejected unauthorized call webhook: ${auth.error}`, { error: auth.error }, 'RFQ_CONTROLLER');
+    return res.status(401).json({ success: false, error: auth.error });
+  }
+  return next();
+}
+
 /**
  * POST /api/rfqs/call-webhook
  * Inbound webhook handler for OBD call completion and DTMF responses.
  */
 async function handleCallWebhook(req, res, next) {
   try {
+    const auth = verifyCallWebhookAuthenticity(req);
+    if (!auth.valid) {
+      return res.status(401).json({ success: false, error: auth.error });
+    }
+
     const payload = req.body || {};
     const effectiveCampId = payload.campaignId || payload.campId || payload.campid || payload.campaign_id || payload.camp_id;
     const effectivePhone = payload.mobile || payload.phone || payload.mobile_number || payload.mobile_no;
@@ -2834,5 +2927,7 @@ module.exports = {
   applyVendorBuyerPrivacy,
   applyQuotesVisibility,
   handleCallWebhook,
+  verifyCallWebhookAuthenticity,
+  verifyCallWebhookSignature,
   initiateVendorCall,
 };

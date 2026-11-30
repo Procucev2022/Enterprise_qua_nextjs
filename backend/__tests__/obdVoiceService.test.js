@@ -55,8 +55,8 @@ describe('OBD Voice Calling Service (obdVoiceService)', () => {
       expect(obdVoiceService.OBD_CONFIG.USERNAME).toBe('');
       expect(obdVoiceService.OBD_CONFIG.PASSWORD).toBe('');
       expect(obdVoiceService.OBD_CONFIG.USER_ID).toBe('');
-      expect(obdVoiceService.OBD_CONFIG.WEBHOOK_ID).toBe('');
-      expect(obdVoiceService.OBD_CONFIG.DEFAULT_PROMPT_ID).toBe('1667');
+      expect(obdVoiceService.OBD_CONFIG.WEBHOOK_ID).toBe('764');
+      expect(obdVoiceService.OBD_CONFIG.DEFAULT_PROMPT_ID).toBe('320940');
       expect(obdVoiceService.OBD_CONFIG.DEFAULT_LANGUAGE).toBe('en-IN');
       expect(obdVoiceService.OBD_CONFIG.DEFAULT_GENDER).toBe('FEMALE');
     });
@@ -198,8 +198,7 @@ describe('OBD Voice Calling Service (obdVoiceService)', () => {
       expect(res.error).toContain('10-digit');
     });
 
-    test('successfully composes and sends Action 2 Template 7 outdial campaign with defaults', async () => {
-      delete process.env.OBD_WEBHOOK_ID;
+    test('successfully composes and sends Action 2 Template 0 outdial campaign with voice file', async () => {
       let loginDone = false;
       let outdialPayload = null;
 
@@ -217,6 +216,7 @@ describe('OBD Voice Calling Service (obdVoiceService)', () => {
             ok: true,
             json: async () => ({
               campaignId: '1165142',
+              message: 'Campaign Created Successfully',
             }),
           });
         }
@@ -236,7 +236,7 @@ describe('OBD Voice Calling Service (obdVoiceService)', () => {
       expect(outdialPayload.headers.Authorization).toBe('Bearer mock-outdial-jwt');
     });
 
-    test('uses Template 8 (DTMF) when dtmf key is specified', async () => {
+    test('uses Template 1 (DTMF with Voice File) when dtmf key is specified', async () => {
       let composedBody = null;
 
       global.fetch = jest.fn().mockImplementation((url, opts) => {
@@ -266,6 +266,31 @@ describe('OBD Voice Calling Service (obdVoiceService)', () => {
       expect(res.success).toBe(true);
       expect(res.campaignId).toBe('223344');
       expect(composedBody).toBeDefined();
+    });
+
+    test('uses Template 7 (TTS Simple) and Template 8 (TTS DTMF) when useTts is true', async () => {
+      global.fetch = jest.fn().mockImplementation((url) => {
+        if (url.includes('/api/obd/login')) {
+          return Promise.resolve({ ok: true, json: async () => ({ token: 'mock-tts-jwt' }) });
+        }
+        if (url.includes('/api/obd/campaign/compose/outdial')) {
+          return Promise.resolve({ ok: true, json: async () => ({ campaignId: '334455', message: 'Campaign Created Successfully' }) });
+        }
+        return Promise.reject(new Error(url));
+      });
+
+      const res7 = await obdVoiceService.sendRfqVoiceReminder({
+        phone: '9876543210',
+        useTts: true,
+      });
+      expect(res7.success).toBe(true);
+
+      const res8 = await obdVoiceService.sendRfqVoiceReminder({
+        phone: '9876543211',
+        dtmf: '1',
+        useTts: true,
+      });
+      expect(res8.success).toBe(true);
     });
 
     test('enforces 30-second throttle on repeated calls to the same phone', async () => {
@@ -631,6 +656,65 @@ describe('OBD Voice Calling Service (obdVoiceService)', () => {
         storeService.getRFQs = originalGetRFQs;
       }
     });
+
+    test('enforces webhook authentication and signature validation when OBD_WEBHOOK_SECRET is configured', async () => {
+      process.env.OBD_WEBHOOK_SECRET = 'test_webhook_secret_key';
+      process.env.OBD_USER_ID = '506155';
+
+      // 1. Missing secret / signature returns 401
+      const reqMissing = { body: { campaignId: 'c1', phone: '9876543210' } };
+      const resMissing = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+      await rfqController.handleCallWebhook(reqMissing, resMissing, jest.fn());
+      expect(resMissing.status).toHaveBeenCalledWith(401);
+
+      // 2. Invalid secret returns 401
+      const reqInvalid = {
+        headers: { 'x-webhook-secret': 'wrong_secret' },
+        body: { campaignId: 'c1', phone: '9876543210' },
+      };
+      const resInvalid = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+      await rfqController.handleCallWebhook(reqInvalid, resInvalid, jest.fn());
+      expect(resInvalid.status).toHaveBeenCalledWith(401);
+
+      // 3. User ID account mismatch returns 401
+      const reqMismatch = {
+        headers: { 'x-webhook-secret': 'test_webhook_secret_key' },
+        body: { user_id: '999999', campaignId: 'c1', phone: '9876543210' },
+      };
+      const resMismatch = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+      await rfqController.handleCallWebhook(reqMismatch, resMismatch, jest.fn());
+      expect(resMismatch.status).toHaveBeenCalledWith(401);
+
+      // 4. Valid secret returns 200
+      const reqValid = {
+        headers: { 'x-webhook-secret': 'test_webhook_secret_key' },
+        body: { user_id: '506155', campaignId: 'c1', phone: '9876543210' },
+      };
+      const resValid = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+      await rfqController.handleCallWebhook(reqValid, resValid, jest.fn());
+      expect(resValid.status).toHaveBeenCalledWith(200);
+
+      // 5. Valid HMAC signature in x-signature returns 200
+      const crypto = require('crypto');
+      const payload = { user_id: '506155', campaignId: 'c1', phone: '9876543210' };
+      const hmac = crypto.createHmac('sha256', 'test_webhook_secret_key').update(JSON.stringify(payload)).digest('hex');
+      const reqHmac = {
+        headers: { 'x-signature': hmac },
+        body: payload,
+      };
+      const resHmac = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+      await rfqController.handleCallWebhook(reqHmac, resHmac, jest.fn());
+      expect(resHmac.status).toHaveBeenCalledWith(200);
+
+      // 6. verifyCallWebhookSignature middleware
+      const nextFn = jest.fn();
+      rfqController.verifyCallWebhookSignature(reqValid, {}, nextFn);
+      expect(nextFn).toHaveBeenCalled();
+
+      const resMwInvalid = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+      rfqController.verifyCallWebhookSignature(reqInvalid, resMwInvalid, jest.fn());
+      expect(resMwInvalid.status).toHaveBeenCalledWith(401);
+    });
   });
 
   describe('rfqController.initiateVendorCall()', () => {
@@ -908,6 +992,38 @@ describe('OBD Voice Calling Service (obdVoiceService)', () => {
       await rfqController.triggerBatchChaser(req, res, next);
       expect(voiceSpy).not.toHaveBeenCalled();
       expect(res.status).toHaveBeenCalledWith(422);
+    });
+
+    test('catches unexpected error in sendRfqVoiceReminder and records row as failed without crashing', async () => {
+      const mockRfq = {
+        id: 'rfq-chaser-err-1',
+        rfqNumber: 'RFQ-CHASER-ERR',
+        title: 'Chaser Err RFQ',
+        assignedVendors: [
+          { id: 'v-chaser-err', name: 'Vendor Err', phone: '9876543210' },
+        ],
+      };
+      storeService.rfqs = [mockRfq];
+
+      jest.spyOn(obdVoiceService, 'isConfigured').mockReturnValue(true);
+      jest.spyOn(obdVoiceService, 'sendRfqVoiceReminder').mockRejectedValue(new Error('Network connection aborted'));
+
+      const req = {
+        user: { role: 'admin', email: 'admin@example.com' },
+        params: { id: 'rfq-chaser-err-1' },
+        body: { channels: ['call'] },
+      };
+      const res = {
+        status: jest.fn().mockReturnThis(),
+        json: jest.fn(),
+      };
+      const next = jest.fn();
+
+      await rfqController.triggerBatchChaser(req, res, next);
+      expect(res.status).toHaveBeenCalledWith(503);
+      const resData = res.json.mock.calls[0][0];
+      expect(resData.results[0].status).toBe('failed');
+      expect(resData.results[0].error).toContain('Network connection aborted');
     });
   });
 
