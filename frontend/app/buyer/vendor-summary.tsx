@@ -1558,7 +1558,8 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
         Number(qualityScore),
         Number(costScore),
         Number(deliveryScore),
-        remarks
+        remarks,
+        selectedVendorForRevision
       );
       if (saved) {
         setSelectedVendorForRevision(null);

@@ -259,4 +259,118 @@ describe('Sudheer Vendor Rating Revision and Evaluation Resolution', () => {
       })
     );
   });
+
+  test('reviseRating succeeds for synthetic v-master- vendor by resolving foreign match with allowForeign', async () => {
+    const syntheticMasterId = 'v-master-vmr-f43a98f1-33a4-4bbc-9364-754414c99da0';
+    const foreignVendorRecord = {
+      id: 'v-foreign-srinu-001',
+      name: 'Srinu Solutions Pvt LTD',
+      email: 'srinivas.mukku@procucev.com',
+      buyerId: 'different-buyer-org',
+      majorCategory: 'Engineering Spares - Electrical',
+      minorCategories: ['Motors'],
+      rating: 3.5,
+      score: 70,
+    };
+
+    jest.spyOn(storeService, 'reviseVendorRatingDurably')
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({
+        updatedVendor: { ...foreignVendorRecord, rating: 3.9, score: 78 },
+        revisionRecord: { id: 'rev-master-001', newRating: 3.9 },
+      });
+
+    jest.spyOn(storeService, 'getVendorByIdWithDBFallback')
+      .mockImplementation(async (lookupId, scope) => {
+        if (scope === 'all' && (lookupId === 'srinivas.mukku@procucev.com' || lookupId === 'v-foreign-srinu-001')) {
+          return foreignVendorRecord;
+        }
+        return null;
+      });
+
+    const req = {
+      params: { id: syntheticMasterId },
+      body: {
+        qualityScore: 81,
+        costScore: 83,
+        deliveryScore: 71,
+        remarks: 'Overall performance is satisfactory.',
+        vendorEmail: 'srinivas.mukku@procucev.com',
+        vendorName: 'Srinu Solutions Pvt LTD',
+      },
+      user: buyerUser,
+    };
+
+    const res = {
+      status: jest.fn().mockReturnThis(),
+      json: jest.fn(),
+    };
+    const next = jest.fn();
+
+    await vendorController.reviseRating(req, res, next);
+
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        success: true,
+        data: expect.objectContaining({
+          updatedVendor: expect.objectContaining({ rating: 3.9 }),
+        }),
+      })
+    );
+  });
+
+  test('reviseRating promotes synthetic v-master- vendor when no platform record exists', async () => {
+    const syntheticMasterId = 'v-master-vmr-new-001';
+    const promotedVendor = {
+      id: 'v-promoted-001',
+      name: 'New Master Vendor',
+      email: 'newmaster@vendor.com',
+      buyerId: buyerAccount.id,
+      rating: 3.9,
+      score: 78,
+    };
+
+    jest.spyOn(storeService, 'reviseVendorRatingDurably')
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({
+        updatedVendor: promotedVendor,
+        revisionRecord: { id: 'rev-master-002', newRating: 3.9 },
+      });
+
+    jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValue(null);
+    jest.spyOn(storeService, 'empanelIngestedVendor').mockReturnValue(promotedVendor);
+
+    const req = {
+      params: { id: syntheticMasterId },
+      body: {
+        qualityScore: 80,
+        costScore: 80,
+        deliveryScore: 80,
+        remarks: 'New vendor evaluation revision.',
+        vendorEmail: 'newmaster@vendor.com',
+        vendorName: 'New Master Vendor',
+        majorCategory: 'Industrial Machinery',
+      },
+      user: buyerUser,
+    };
+
+    const res = {
+      status: jest.fn().mockReturnThis(),
+      json: jest.fn(),
+    };
+    const next = jest.fn();
+
+    await vendorController.reviseRating(req, res, next);
+
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        success: true,
+        data: expect.objectContaining({
+          updatedVendor: expect.objectContaining({ id: 'v-promoted-001' }),
+        }),
+      })
+    );
+  });
 });

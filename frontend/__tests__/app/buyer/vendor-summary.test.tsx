@@ -679,7 +679,8 @@ describe('app/buyer/vendor-summary.tsx', () => {
       expect.any(Number),
       expect.any(Number),
       expect.any(Number),
-      'Outstanding delivery speed and zero quality defects.'
+      'Outstanding delivery speed and zero quality defects.',
+      expect.objectContaining({ id: 'v-1' })
     );
 
     // 2. Click Revise Rating for Global Valves (v-2, no prior revision, score < 90, empanelled vendor without RFQ)

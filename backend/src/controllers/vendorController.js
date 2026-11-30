@@ -1785,6 +1785,9 @@ async function reviseRating(req, res, next) {
     const scopedArg = buyerScope && buyerScope.length > 0 ? buyerScope : buyerId;
     let result = await storeService.reviseVendorRatingDurably(id, ratingData, scopedArg);
     if (!result && req.user.role === 'buyer') {
+      result = await storeService.reviseVendorRatingDurably(id, ratingData, 'all');
+    }
+    if (!result && req.user.role === 'buyer') {
       const resolved = await resolveFallbackVendorRecord({
         id,
         user: req.user,
@@ -1796,6 +1799,7 @@ async function reviseRating(req, res, next) {
         updates: { rating: Number(ratingData.qualityScore) },
         requireEmail: false,
         allowUnassignedCategory: true,
+        allowForeign: true,
       });
       if (resolved.vendor) {
         result =
@@ -1841,6 +1845,7 @@ async function empanelFallbackVendorForEvaluation({
   buyerCompany,
   requireEmail = true,
   allowUnassignedCategory = false,
+  allowForeign = false,
 }) {
   const email = String(candidate.email || '').trim().toLowerCase();
   if (requireEmail && !email) return null;
@@ -1856,7 +1861,7 @@ async function empanelFallbackVendorForEvaluation({
         uEmail: String(user?.email || '').toLowerCase(),
         orgName: String(buyerCompany || '').toLowerCase(),
       });
-      if (isOwner) return existing;
+      if (allowForeign || isOwner) return existing;
       return null;
     }
   }
@@ -1902,6 +1907,7 @@ async function resolveFallbackVendorRecord({
   requireEmail = true,
   allowUnassignedCategory = false,
   preloadedMasterRecord = null,
+  allowForeign = false,
 }) {
   let vendor = await storeService.getVendorByIdWithDBFallback(id, buyerScope, { fresh: true });
   if (vendor) return { vendor, missingEmail: false, missingCategory: false, promoted: false };
@@ -1931,7 +1937,7 @@ async function resolveFallbackVendorRecord({
   if (!sanitizedVendorEmail) {
     const foreignCheckById = await storeService.getVendorByIdWithDBFallback(id, 'all', { fresh: true });
     if (foreignCheckById) {
-      if (checkForeignOwnership(foreignCheckById)) {
+      if (allowForeign || checkForeignOwnership(foreignCheckById)) {
         return { vendor: foreignCheckById, missingEmail: !foreignCheckById.email && requireEmail, missingCategory: false, promoted: false };
       }
       return { vendor: null, missingEmail: false, missingCategory: false, promoted: false };
@@ -1944,7 +1950,7 @@ async function resolveFallbackVendorRecord({
     // Trigger cross-buyer DB sync without exposing foreign buyer record in buyerScope
     const foreignCheck = await storeService.getVendorByIdWithDBFallback(sanitizedVendorEmail, 'all', { fresh: true });
     if (foreignCheck) {
-      if (checkForeignOwnership(foreignCheck)) return { vendor: foreignCheck, missingEmail: false, missingCategory: false, promoted: false };
+      if (allowForeign || checkForeignOwnership(foreignCheck)) return { vendor: foreignCheck, missingEmail: false, missingCategory: false, promoted: false };
       return { vendor: null, missingEmail: false, missingCategory: false, promoted: false };
     }
   }
@@ -1993,7 +1999,7 @@ async function resolveFallbackVendorRecord({
         if (vendor) return { vendor, missingEmail: false, missingCategory: false, promoted: false };
         const foreignMasterMatch = await storeService.getVendorByIdWithDBFallback(candidateEmail, 'all', { fresh: true });
         if (foreignMasterMatch) {
-          if (checkForeignOwnership(foreignMasterMatch)) return { vendor: foreignMasterMatch, missingEmail: false, missingCategory: false, promoted: false };
+          if (allowForeign || checkForeignOwnership(foreignMasterMatch)) return { vendor: foreignMasterMatch, missingEmail: false, missingCategory: false, promoted: false };
           return { vendor: null, missingEmail: false, missingCategory: false, promoted: false };
         }
       }
@@ -2056,6 +2062,7 @@ async function resolveFallbackVendorRecord({
         buyerCompany,
         requireEmail,
         allowUnassignedCategory,
+        allowForeign,
       });
       return { vendor, missingEmail: false, missingCategory: false, promoted: Boolean(vendor) };
     }
@@ -2095,6 +2102,7 @@ async function resolveFallbackVendorRecord({
         buyerCompany,
         requireEmail,
         allowUnassignedCategory,
+        allowForeign,
       });
       return { vendor, missingEmail: false, missingCategory: false, promoted: Boolean(vendor) };
     }
@@ -2131,6 +2139,7 @@ async function resolveFallbackVendorRecord({
       buyerCompany,
       requireEmail,
       allowUnassignedCategory,
+      allowForeign,
     });
     return { vendor, missingEmail: false, missingCategory: false, promoted: Boolean(vendor) };
   }
