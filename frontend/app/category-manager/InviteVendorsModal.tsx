@@ -30,7 +30,7 @@ import { fetchCategoryTaxonomy } from '@/lib/buyerProfileClient';
 import { getMajorCategories, getMinorCategories } from '@/lib/categoryTaxonomy';
 import { authClient } from '@/lib/authClient';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
-import { MAX_INVITE_VENDORS, createBackdropClickHandler, getIndianStates, getCitiesForState, isVendorActive, parseSearchTokens } from '@/lib/constants';
+import { MAX_INVITE_VENDORS, createBackdropClickHandler, getIndianStates, getCitiesForState, isPlaceholderVendorCategory, isVendorActive, parseSearchTokens } from '@/lib/constants';
 import type { MajorMinorCategory, RFQItem, RFQVendorCandidate, VendorPageMeta } from '@/lib/types';
 import { minorNamesMatch, normalizeCategory } from '@/lib/vendorMatching';
 
@@ -176,6 +176,23 @@ function buildMinorCategoryOptions({
   }
 
   return Array.from(byNorm.values()).sort((a, b) => a.localeCompare(b));
+}
+
+/** Resolves the initial/submitted Division while filtering out placeholder category labels. */
+function resolveDefaultVendorDivision(
+  selectedDivision: string,
+  rfqCategory: string | undefined,
+  categoryOptions: string[]
+): string {
+  const trimmedSelected = selectedDivision.trim();
+  if (trimmedSelected && !isPlaceholderVendorCategory(trimmedSelected)) {
+    return trimmedSelected;
+  }
+  const trimmedRfq = (rfqCategory || '').trim();
+  if (trimmedRfq && !isPlaceholderVendorCategory(trimmedRfq)) {
+    return trimmedRfq;
+  }
+  return categoryOptions.find((opt) => !isPlaceholderVendorCategory(opt)) || '';
 }
 
 export default function InviteVendorsModal({ isOpen, rfq, onClose, onInvited }: InviteVendorsModalProps) {
@@ -667,7 +684,16 @@ export default function InviteVendorsModal({ isOpen, rfq, onClose, onInvited }: 
 
       if (result.success) {
         const excludedCount = typeof result.excludedCount === 'number' ? result.excludedCount : 0;
-        const excludedReason = result.excludedVendors?.[0]?.reason;
+        const excludedReasons = Array.isArray(result.excludedVendors)
+          ? Array.from(
+              new Set(
+                result.excludedVendors
+                  .map((v) => String(v?.reason || '').trim())
+                  .filter(Boolean)
+              )
+            )
+          : [];
+        const excludedReason = excludedReasons.length > 0 ? excludedReasons.join(' ') : undefined;
         const provisionedCount = typeof result.provisionedCount === 'number' ? result.provisionedCount : 0;
         const provisioningErrors = Array.isArray(result.provisioningErrors) ? result.provisioningErrors : [];
 
@@ -689,8 +715,9 @@ export default function InviteVendorsModal({ isOpen, rfq, onClose, onInvited }: 
           );
         }
         if (excludedCount > 0) {
+          const isInactiveExclusion = Boolean(excludedReason && /inactive/i.test(excludedReason));
           showToast(
-            S.excludedTitle,
+            isInactiveExclusion ? S.excludedInactiveTitle : S.excludedTitle,
             excludedReason || formatString(S.excludedMessage, { count: excludedCount }),
             'warning'
           );
@@ -724,7 +751,11 @@ export default function InviteVendorsModal({ isOpen, rfq, onClose, onInvited }: 
     const contactPerson = newVendorContactPerson.trim();
     const email = newVendorEmail.trim().toLowerCase();
     const phone = newVendorPhone.trim();
-    const majorCategory = newVendorMajorCategory.trim() || rfq?.category || '';
+    const majorCategory = resolveDefaultVendorDivision(
+      newVendorMajorCategory,
+      rfq?.category,
+      effectiveCategoryOptions
+    );
 
     if (!name || !contactPerson || !email || !phone || !majorCategory) {
       setAddVendorError('Please fill in all required fields (Name, Contact Person, Email, Phone, Division).');
@@ -814,11 +845,19 @@ export default function InviteVendorsModal({ isOpen, rfq, onClose, onInvited }: 
         return next;
       });
 
-      showToast(
-        UI_STRINGS.vendorOnboarding.addedTitle,
-        formatString(UI_STRINGS.vendorOnboarding.registeredAndSelectedMessage, { name }),
-        'success'
-      );
+      if (data.onboardingStatus === 'failed') {
+        showToast(
+          UI_STRINGS.vendorOnboarding.credentialsFailedTitle,
+          data.warning || formatString(UI_STRINGS.vendorOnboarding.credentialsFailedMessage, { name }),
+          'warning'
+        );
+      } else {
+        showToast(
+          UI_STRINGS.vendorOnboarding.addedTitle,
+          formatString(UI_STRINGS.vendorOnboarding.registeredAndSelectedMessage, { name }),
+          'success'
+        );
+      }
       setShowAddVendorModal(false);
     } catch (err: any) {
       const msg = err?.message || 'Network error occurred while creating vendor.';
@@ -985,7 +1024,9 @@ export default function InviteVendorsModal({ isOpen, rfq, onClose, onInvited }: 
               setNewVendorContactPerson('');
               setNewVendorEmail('');
               setNewVendorPhone('');
-              setNewVendorMajorCategory(rfq?.category || '');
+              setNewVendorMajorCategory(
+                resolveDefaultVendorDivision('', rfq?.category, effectiveCategoryOptions)
+              );
               setNewVendorMinorCategory(rfq?.extractedEntities?.[0]?.minorCategory || '');
               setNewVendorCity('');
               setNewVendorState('');

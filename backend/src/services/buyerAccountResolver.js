@@ -20,7 +20,11 @@ const buyerProfileQueries = require('../db/buyerProfileQueries');
 const pool = require('../db/pool');
 const storeService = require('./storeService');
 const { logger } = require('./loggerService');
-const { BUYER_ACCOUNT_RESOLUTION, BUYER_FREE_TRIAL_RFQ_CREDITS } = require('../config/constants');
+const {
+  BUYER_ACCOUNT_RESOLUTION,
+  BUYER_FREE_TRIAL_RFQ_CREDITS,
+  resolveBuyerSourcingMode,
+} = require('../config/constants');
 const { derivePanFromGstin, parsePrimaryPlantLocation, isDummyPan } = require('../config/validationSchemas');
 
 const LOG_CATEGORY = 'BUYER_ACCOUNT';
@@ -71,6 +75,25 @@ async function mapProfileToBuyerAccount(profile, extras = {}) {
     legacyAccount?.registeredAddress ||
     (resolvedCity && resolvedState ? `${resolvedCity}, ${resolvedState}` : resolvedCity || '')
   );
+  const subscriptionPlan = legacyAccount?.subscriptionPlan || 'free_trial';
+  const remainingFreeRFQs =
+    legacyAccount?.remainingFreeRFQs !== undefined
+      ? legacyAccount.remainingFreeRFQs
+      : BUYER_FREE_TRIAL_RFQ_CREDITS;
+  const unlimitedRfqAccess = Boolean(
+    profile?.unlimitedRfqAccess ||
+      legacyAccount?.unlimitedRfqAccess ||
+      legacyAccount?.unlimitedAccess
+  );
+  const sourcingMode = resolveBuyerSourcingMode(
+    {
+      subscriptionPlan,
+      remainingFreeRFQs,
+      unlimitedRfqAccess,
+      sourcingMode: legacyAccount?.sourcingMode,
+    },
+    legacyAccount?.sourcingMode
+  );
 
   return {
     id: profile.organizationId,
@@ -110,9 +133,10 @@ async function mapProfileToBuyerAccount(profile, extras = {}) {
     // Counted from real RFQ rows by the caller. Zero until something is raised.
     totalRFQsCreated: extras.totalRFQsCreated || 0,
     totalSpend: extras.totalSpend || 0,
-    subscriptionPlan: legacyAccount?.subscriptionPlan || 'free_trial',
-    remainingFreeRFQs: legacyAccount?.remainingFreeRFQs !== undefined ? legacyAccount.remainingFreeRFQs : BUYER_FREE_TRIAL_RFQ_CREDITS,
-    unlimitedRfqAccess: Boolean(profile?.unlimitedRfqAccess || legacyAccount?.unlimitedRfqAccess || legacyAccount?.unlimitedAccess),
+    subscriptionPlan,
+    remainingFreeRFQs,
+    unlimitedRfqAccess,
+    sourcingMode,
   };
 }
 

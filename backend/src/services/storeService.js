@@ -9583,7 +9583,7 @@ class StoreService {
         );
         continue;
       }
-      if (this.isVendorPrivateToDifferentBuyer(vendor, rfq)) {
+      if (!isCmActor && this.isVendorPrivateToDifferentBuyer(vendor, rfq)) {
         excludedVendors.push({
           id: vendor.id,
           name: vendor.name,
@@ -9764,6 +9764,7 @@ class StoreService {
             isCmAssigned: isCmActor,
             assignedByRole: normalizedActorRole,
             inviteChannel: isCmActor ? VENDOR_MAILBOX_CHANNELS.DIRECT : inviteRecord?.inviteChannel,
+            mailboxChannel: isCmActor ? VENDOR_MAILBOX_CHANNELS.DIRECT : inviteRecord?.inviteChannel,
             inviteOrigin: isCmActor ? VENDOR_INVITE_ORIGINS.CM_ASSIGNED : inviteRecord?.inviteOrigin,
             replyToQuoteAllowed: directReply,
             buyerEmail,

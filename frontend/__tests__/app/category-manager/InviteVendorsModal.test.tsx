@@ -873,5 +873,130 @@ describe('InviteVendorsModal — All Vendors tab', () => {
         );
       });
     });
+
+    test('shows inactive exclusion title and backend reason instead of Category Mismatch Excluded', async () => {
+      const inactiveReason = 'This vendor is marked inactive and cannot be invited to future RFQs.';
+      mockFetchCandidates.mockResolvedValue({
+        success: true,
+        candidates: [candidate({ id: 'v-inactive', name: 'Inactive Supplier', email: 'inactive@test.com' })],
+      });
+      mockInvite.mockResolvedValue({
+        success: true,
+        rfq: RFQ,
+        invitedCount: 0,
+        excludedCount: 1,
+        excludedVendors: [{ id: 'v-inactive', name: 'Inactive Supplier', reason: inactiveReason }],
+      });
+
+      render(<InviteVendorsModal isOpen={true} rfq={RFQ} onClose={mockOnClose} onInvited={mockOnInvited} />);
+      await waitFor(() => expect(screen.getByText('Inactive Supplier')).toBeInTheDocument());
+
+      fireEvent.click(screen.getByRole('checkbox'));
+      fireEvent.click(screen.getByRole('button', { name: formatString(S.inviteAction, { count: 1 }) }));
+
+      await waitFor(() => {
+        expect(mockShowToast).toHaveBeenCalledWith(S.excludedInactiveTitle, inactiveReason, 'warning');
+      });
+      expect(mockShowToast).not.toHaveBeenCalledWith('Category Mismatch Excluded', expect.any(String), expect.any(String));
+    });
+
+    test('shows generic Some Vendors Excluded title for non-inactive or reasonless exclusions', async () => {
+      mockFetchCandidates.mockResolvedValue({
+        success: true,
+        candidates: [candidate({ id: 'v-gen-1' }), candidate({ id: 'v-gen-2' })],
+      });
+      mockInvite.mockResolvedValue({
+        success: true,
+        rfq: RFQ,
+        invitedCount: 0,
+        excludedCount: 2,
+        excludedVendors: [{ id: 'v-gen-1', name: 'Vendor 1', reason: 'Restricted entry.' }],
+      });
+
+      render(<InviteVendorsModal isOpen={true} rfq={RFQ} onClose={mockOnClose} onInvited={mockOnInvited} />);
+      await waitFor(() => expect(screen.getByText('Vendor v-gen-1')).toBeInTheDocument());
+
+      fireEvent.click(screen.getByRole('button', { name: S.selectAll }));
+      fireEvent.click(screen.getByRole('button', { name: formatString(S.inviteAction, { count: 2 }) }));
+
+      await waitFor(() => {
+        expect(mockShowToast).toHaveBeenCalledWith(S.excludedTitle, 'Restricted entry.', 'warning');
+      });
+    });
+
+    test('defaults Division to a valid option on uncategorized RFQ in Add New Vendor and warns when credentials fail', async () => {
+      const placeholderRfq: RFQItem = {
+        ...RFQ,
+        id: 'rfq-placeholder-cat',
+        category: 'Uncategorized',
+        sourcingMode: 'mode_2',
+        extractedEntities: [],
+      };
+      mockFetchAllVendors.mockResolvedValue({
+        success: true,
+        candidates: [candidate({ id: 'v-m2', name: 'Existing Mode 2', majorCategory: 'Fasteners' })],
+        pagination: { page: 1, pageSize: 50, total: 1, totalPages: 1 },
+      });
+
+      render(<InviteVendorsModal isOpen={true} rfq={placeholderRfq} onClose={mockOnClose} onInvited={mockOnInvited} />);
+      await waitFor(() => expect(screen.getByText(S.noCandidates)).toBeInTheDocument());
+
+      fireEvent.click(screen.getByTestId('add-new-vendor-button'));
+      const modal = screen.getByTestId('add-vendor-modal');
+      const form = modal.querySelector('form')!;
+      const categorySelect = modal.querySelector('select')!;
+      expect(categorySelect.value).not.toBe('Uncategorized');
+      expect(categorySelect.value).not.toBe('');
+
+      fireEvent.change(screen.getByPlaceholderText(S.companyNamePlaceholder), {
+        target: { value: 'Cross Mode Supplier' },
+      });
+      fireEvent.change(screen.getByPlaceholderText(S.contactPersonPlaceholder), {
+        target: { value: 'Rohan Mehta' },
+      });
+      fireEvent.change(screen.getByPlaceholderText(S.contactNumberPlaceholder), {
+        target: { value: '+91 98765 11111' },
+      });
+      fireEvent.change(screen.getByPlaceholderText(S.emailPlaceholder), {
+        target: { value: 'rohan@crossmode.test' },
+      });
+
+      global.fetch = jest.fn().mockResolvedValueOnce({
+        status: 201,
+        ok: true,
+        json: async () => ({
+          success: true,
+          onboardingStatus: 'failed',
+          warning: 'SMTP timeout during onboarding dispatch.',
+          data: {
+            id: 'v-cred-fail',
+            name: 'Cross Mode Supplier',
+            email: 'rohan@crossmode.test',
+            phone: '+91 98765 11111',
+            contactPerson: 'Rohan Mehta',
+            majorCategory: categorySelect.value,
+            minorCategories: [],
+          },
+        }),
+      } as any);
+
+      await act(async () => {
+        fireEvent.submit(form);
+      });
+
+      await waitFor(() => {
+        expect(mockShowToast).toHaveBeenCalledWith(
+          UI_STRINGS.vendorOnboarding.credentialsFailedTitle,
+          'SMTP timeout during onboarding dispatch.',
+          'warning'
+        );
+      });
+      expect(global.fetch).toHaveBeenCalledWith(
+        '/api/vendors',
+        expect.objectContaining({
+          body: expect.not.stringContaining('"majorCategory":"Uncategorized"'),
+        })
+      );
+    });
   });
 });

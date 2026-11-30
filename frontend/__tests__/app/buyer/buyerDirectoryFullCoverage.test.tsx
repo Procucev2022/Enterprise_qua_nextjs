@@ -1,6 +1,10 @@
 import React from 'react';
 import { render, screen, fireEvent, waitFor, within, act } from '@testing-library/react';
-import VendorSummary, { setEnableEditVendorProfile, setEnableVendorRating } from '@/app/buyer/vendor-summary';
+import VendorSummary, {
+  setEnableEditVendorProfile,
+  setEnableVendorRating,
+  setEnableView360Evaluation,
+} from '@/app/buyer/vendor-summary';
 import VendorEvaluationSummary from '@/app/buyer/vendor-evaluation-summary';
 import IngestionWizard from '@/app/buyer/ingestion-wizard';
 import { extractLineItemsFromDocument, classifyLineItems, uploadRFQAttachment, createRFQ } from '@/lib/rfqClient';
@@ -133,6 +137,13 @@ describe('Buyer Directory & Ingestion Full Coverage Suite', () => {
   beforeAll(() => {
     setEnableEditVendorProfile(true);
     setEnableVendorRating(true);
+    setEnableView360Evaluation(true);
+  });
+
+  afterAll(() => {
+    setEnableEditVendorProfile(false);
+    setEnableVendorRating(false);
+    setEnableView360Evaluation(false);
   });
 
   beforeEach(() => {

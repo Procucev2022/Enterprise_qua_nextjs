@@ -3020,7 +3020,8 @@ describe('Store Service & Business Operations', () => {
       const result = await storeService.inviteVendorsToRFQ(
         rfq.id,
         [ownVendor.id, otherBuyerVendor.id],
-        'cm@ex.com'
+        'invite-owner@ex.com',
+        { actorRole: 'buyer' }
       );
 
       expect(result.invitedCount).toBe(1);
@@ -3032,6 +3033,110 @@ describe('Store Service & Business Operations', () => {
       expect(result.updatedRFQ.assignedVendors.map((vendor) => vendor.id)).not.toContain(otherBuyerVendor.id);
       expect(inviteEmailSpy).toHaveBeenCalledTimes(1);
       expect(inviteEmailSpy).toHaveBeenCalledWith(ownVendor.email, expect.any(Object));
+    });
+
+    test('permits Category Manager and Admin to invite Buyer A private vendor to Buyer B / unowned RFQs across Modes 0-3 and categories with gmtrfqprocucev@gmail.com', async () => {
+      const prevDirect = process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS;
+      process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS = 'gmtrfqprocucev@gmail.com';
+      try {
+        const rfqController = require('../src/controllers/rfqController');
+        const buyerA = storeService.addBuyerAccount({
+          organizationName: 'Buyer A Corp',
+          corporateEmail: 'buyer-a@corp.test',
+        });
+        const buyerB = storeService.addBuyerAccount({
+          organizationName: 'Buyer B Corp',
+          corporateEmail: 'buyer-b@corp.test',
+        });
+        const buyerAPrivateVendor = storeService.addVendor({
+          name: 'Buyer A Private Packaging Supplier',
+          email: 'vendor-a-private@supplier.test',
+          majorCategory: 'Packaging',
+          buyerId: buyerA.id,
+          buyerAccountId: buyerA.id,
+          addedByBuyerCompany: buyerA.organizationName,
+          buyerEmail: buyerA.corporateEmail,
+          source: 'buyer_uploaded',
+        });
+
+        jest.spyOn(identityQueries, 'findUserByEmail').mockResolvedValue({
+          id: 'u-vendor-a-existing',
+          email: buyerAPrivateVendor.email,
+        });
+        const provSpy = jest.spyOn(storeService, '_provisionVendorOnboarding');
+
+        for (const mode of ['mode_0', 'mode_1', 'mode_2', 'mode_3']) {
+          inviteEmailSpy.mockClear();
+          provSpy.mockClear();
+          const rfqB = storeService.createRFQ(
+            {
+              title: `Buyer B ${mode} Cross-Category RFQ`,
+              category: 'IT',
+              sourcingMode: mode,
+            },
+            buyerB
+          );
+
+          // Category Manager invites Buyer A private vendor to Buyer B RFQ in a different category
+          const result = await storeService.inviteVendorsToRFQ(
+            rfqB.id,
+            [buyerAPrivateVendor.id],
+            'cm@procucev.test',
+            { actorRole: 'category_manager' }
+          );
+
+          expect(result.invitedCount).toBe(1);
+          expect(result.overrideCount).toBe(1);
+          expect(result.excludedCount).toBe(0);
+          expect(result.provisionedCount).toBe(0);
+          expect(provSpy).not.toHaveBeenCalled();
+
+          expect(storeService._isInvitedVendor(buyerAPrivateVendor, result.updatedRFQ)).toBe(true);
+          expect(storeService.vendorCoversRFQ(buyerAPrivateVendor, result.updatedRFQ)).toBe(true);
+          expect(rfqController.canVendorViewRfq(buyerAPrivateVendor, result.updatedRFQ)).toBe(true);
+
+          // Existing vendor receives only the RFQ invite via direct gmtrfqprocucev@gmail.com channel
+          expect(inviteEmailSpy).toHaveBeenCalledTimes(1);
+          const [, inviteCtx] = inviteEmailSpy.mock.calls[0];
+          expect(inviteCtx).toMatchObject({
+            isCmAssigned: true,
+            inviteChannel: 'direct',
+            mailboxChannel: 'direct',
+            replyToQuoteAllowed: true,
+          });
+          const builtEmail = mailerService.buildRfqInviteEmail(buyerAPrivateVendor.email, inviteCtx);
+          expect(builtEmail.from).toContain('gmtrfqprocucev@gmail.com');
+
+          // Invited Buyer A vendor can submit a quote on Buyer B RFQ without ownership errors
+          const quotedRfq = await storeService.submitVendorQuoteDurably(result.updatedRFQ.id, {
+            id: `q-${mode}-1`,
+            vendorId: buyerAPrivateVendor.id,
+            vendorName: buyerAPrivateVendor.name,
+            vendorEmail: buyerAPrivateVendor.email,
+            unitPrice: 1200,
+            totalPrice: 1200,
+          });
+          expect(quotedRfq.quotes).toHaveLength(1);
+        }
+
+        // Admin role also exempt from cross-buyer restriction on unowned/Procucev RFQ without category
+        const unownedRfq = storeService.createRFQ({
+          title: 'Procucev Uncategorized RFQ',
+          category: '',
+          sourcingMode: 'mode_0',
+        });
+        const adminInvite = await storeService.inviteVendorsToRFQ(
+          unownedRfq.id,
+          [buyerAPrivateVendor.id],
+          'admin@procucev.test',
+          { actorRole: 'admin' }
+        );
+        expect(adminInvite.invitedCount).toBe(1);
+        expect(adminInvite.excludedCount).toBe(0);
+      } finally {
+        if (prevDirect === undefined) delete process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS;
+        else process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS = prevDirect;
+      }
     });
 
     test('invites a vendor: grants access, a real notification, a real email, and an audit entry, with no simulated chaser feed', async () => {
