@@ -665,35 +665,15 @@ async function _dispatchReminderEmail(rfq, vendor, creditInfo = {}, jobId, attem
  * Kept in the flow/logic as required; actual telephony calling is deferred for now.
  */
 async function _dispatchCall(rfq, vendor, jobId, followUpOptions = {}) {
-  if (process.env.NODE_ENV === 'test' && !process.env.OBD_TEST_LIVE) return { channel: 'call', skipped: true };
+  if (process.env.NODE_ENV === 'test') return { channel: 'call', skipped: true };
   const phone = vendor.phone || vendor.mobile || vendor.mobileNumber;
   logger.info(
-    `[CHASER] Call reminder triggered for ${vendor.name} (${phone || 'no phone'}) on ${rfq.rfqNumber}`,
+    `[CHASER] Call reminder triggered for ${vendor.name} (${phone || 'no phone'}) on ${rfq.rfqNumber} (calling deferred)`,
     { rfqNumber: rfq.rfqNumber, vendorId: vendor.id, phone },
     'RFQ_CHASER'
   );
-  let callOutcome = { channel: 'call', skipped: true, reason: 'calling_not_implemented' };
-  try {
-    const obdVoiceService = require('./obdVoiceService');
-    if (obdVoiceService.isConfigured() && phone) {
-      const callRes = await obdVoiceService.sendRfqVoiceReminder({
-        phone,
-        vendorName: vendor.name,
-        rfqNumber: rfq.rfqNumber,
-        rfqTitle: rfq.title,
-      });
-      callOutcome = { channel: 'call', success: Boolean(callRes && callRes.success), campaignId: callRes?.campaignId };
-    }
-  } catch (callErr) {
-    logger.error(
-      `[CHASER] Failed to dispatch OBD voice reminder for ${vendor.name} on ${rfq.rfqNumber}: ${callErr.message}`,
-      callErr,
-      'RFQ_CHASER'
-    );
-    callOutcome = { channel: 'call', success: false, error: callErr.message };
-  }
   await _recordChaserJobFired(jobId, followUpOptions);
-  return callOutcome;
+  return { channel: 'call', skipped: true, reason: 'calling_not_implemented' };
 }
 
 /**
