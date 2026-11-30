@@ -175,6 +175,70 @@ body {
   background: #94a3b8;
 }
 
+/*
+ * Vendor Directory: main table container — hide ONLY the bottom horizontal
+ * scrollbar while keeping the right-side vertical scrollbar and all scroll
+ * behaviour (top scroller sync, trackpad, Shift+wheel) intact across
+ * Chrome, Edge, Safari, and Firefox.
+ *
+ * Strategy:
+ *  - Chrome, Edge, Safari: reset scrollbar-width/color to auto so modern
+ *    Chromium (121+) and Safari (18.2+) do not ignore ::-webkit-scrollbar
+ *    rules inherited from .vendor-directory-table-scroll. Then collapse only
+ *    the horizontal scrollbar to 0px while keeping the 9px vertical bar.
+ *  - Firefox (@supports not selector(::-webkit-scrollbar)): Firefox cannot
+ *    suppress only one axis via CSS scrollbar-width, so hide both native
+ *    scrollbars on the main container and display the synced right-side
+ *    vertical scroller (.vendor-directory-firefox-vscroll) instead.
+ */
+.vendor-directory-main-scroll {
+  overflow-x: auto;
+  overflow-y: auto;
+  scrollbar-width: auto;
+  scrollbar-color: auto;
+  -ms-overflow-style: auto;
+}
+.dark .vendor-directory-main-scroll {
+  scrollbar-color: auto;
+}
+.vendor-directory-main-scroll::-webkit-scrollbar {
+  width: 9px;
+  height: 0;
+}
+.vendor-directory-main-scroll::-webkit-scrollbar:horizontal {
+  width: 0;
+  height: 0;
+  display: none;
+}
+.vendor-directory-main-scroll::-webkit-scrollbar:vertical {
+  width: 9px;
+}
+.vendor-directory-main-scroll::-webkit-scrollbar-track {
+  margin: 4px 0;
+}
+.vendor-directory-main-scroll::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+.vendor-directory-firefox-corner,
+.vendor-directory-firefox-vscroll {
+  display: none;
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  .vendor-directory-main-scroll {
+    scrollbar-width: none;
+  }
+  .vendor-directory-firefox-corner {
+    display: block;
+  }
+  .vendor-directory-firefox-vscroll {
+    display: block;
+    overflow-x: hidden;
+    overflow-y: auto;
+  }
+}
+
 /* Typography */
 h1, h2, h3, h4, h5, h6 {
   font-weight: 700;

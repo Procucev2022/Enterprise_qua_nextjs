@@ -605,7 +605,7 @@ describe('storeService comprehensive branch boost tests', () => {
 
       jest.spyOn(domainQueries, 'getVendorByIdFromDB').mockResolvedValue(publicVendorMismatch);
 
-      const res = await storeService.inviteVendorsToRFQ(rfq.id, ['v-priv-other', 'v-override-pub'], 'cm@procucev.ai');
+      const res = await storeService.inviteVendorsToRFQ(rfq.id, ['v-priv-other', 'v-override-pub'], 'buyer@procucev.ai', { actorRole: 'buyer' });
       expect(res.invitedCount).toBe(1);
       expect(res.excludedCount).toBe(1);
       expect(res.updatedRFQ.status).toBe('Quotes Pending');
