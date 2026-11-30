@@ -3186,6 +3186,49 @@ class StoreService {
   }
 
   /**
+   * Evaluates comprehensive access permission for a vendor to an RFQ.
+   * Ensures that any RFQ visible to a vendor in opportunities / enquiries
+   * can be accessed and unlocked according to business rules.
+   */
+  canVendorAccessRfq(vendor, rfq) {
+    if (!vendor || !rfq) return false;
+    const isPublic = this.isPublicRfq(rfq);
+    const mode = String(rfq.sourcingMode || '').trim().toLowerCase();
+    const cleanMode = mode.replace(/[\s_-]+/g, '');
+    const isNetworkMode = cleanMode === 'mode0' || cleanMode === 'v0' || cleanMode === 'version0' ||
+      cleanMode === 'mode2' || cleanMode === 'v2' || cleanMode === 'version2' ||
+      cleanMode === 'mode3' || cleanMode === 'v3' || cleanMode === 'version3';
+
+    const isInvited = this._isInvitedVendor(vendor, rfq);
+    if (!isPublic && !isNetworkMode && this.isVendorPrivateToDifferentBuyer(vendor, rfq) && !isInvited) {
+      return false;
+    }
+    if (hasUnlimitedDownloadAccess(vendor) || hasUnlimitedQuoteAccess(vendor)) {
+      return true;
+    }
+    if (isInvited || this.isVendorMappedToRfqBuyer(vendor, rfq)) {
+      return true;
+    }
+
+    const vId = vendor.id ? String(vendor.id).toLowerCase() : null;
+    const vEmail = vendor.email ? String(vendor.email).toLowerCase() : null;
+    if (Array.isArray(rfq.quotes) && rfq.quotes.some((q) => {
+      if (!q) return false;
+      const qvId = q.vendorId ? String(q.vendorId).toLowerCase() : null;
+      const qvEmail = q.vendorEmail ? String(q.vendorEmail).toLowerCase() : null;
+      return (vId && qvId === vId) || (vEmail && qvEmail === vEmail);
+    })) {
+      return true;
+    }
+
+    if (this.vendorCoversRFQ(vendor, rfq) || this._vendorCoversRFQCategories(vendor, rfq)) {
+      return true;
+    }
+
+    return Boolean(isNetworkMode || isPublic);
+  }
+
+  /**
    * Atomically unlocks / downloads an RFQ for a vendor, consuming 1 credit if using free allowance.
    * Re-downloading an already-unlocked RFQ does NOT deduct another credit.
    */
@@ -3234,28 +3277,18 @@ class StoreService {
     const hasUnlimitedDownloads = hasUnlimitedDownloadAccess(vendor);
 
     // Check if vendor has permission to access the RFQ
-    const mode = String(rfq.sourcingMode || '').trim().toLowerCase();
-    const isV0 = mode === 'mode_0' || mode === 'v0' || mode === 'version_0';
-    const isV2 = mode === 'mode_2' || mode === 'v2' || mode === 'version_2';
-    const isV3 = mode === 'mode_3' || mode === 'v3' || mode === 'version_3';
-    const isNetworkMode = isV0 || isV2 || isV3;
     const isPublicRfq = this.isPublicRfq(rfq);
     const isBuyerMapped = this.isVendorMappedToRfqBuyer(vendor, rfq);
     const isDirect = !isPublicRfq && isBuyerMapped;
-    const isInvited = this._isInvitedVendor(vendor, rfq);
-    const coversRfq = this.vendorCoversRFQ(vendor, rfq);
     const unlockedList = Array.isArray(vendor.unlockedRfqIds) ? [...vendor.unlockedRfqIds] : [];
     const normRfqId = String(rfq.id);
     const normRfqNum = rfq.rfqNumber ? String(rfq.rfqNumber) : normRfqId;
     const isAlreadyUnlocked = unlockedList.includes(normRfqId) || unlockedList.includes(normRfqNum) || isDirect;
 
     const hasAccess =
-      hasUnlimitedDownloads ||
       isAlreadyUnlocked ||
       isDirect ||
-      isInvited ||
-      isNetworkMode ||
-      coversRfq;
+      this.canVendorAccessRfq(vendor, rfq);
 
     if (!hasAccess) {
       return {

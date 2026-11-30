@@ -1219,10 +1219,25 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
       });
       const data = await res.json();
       if (!res.ok || !data.success) {
-        if (data.exhausted || res.status === 403) {
+        const isCreditExhausted = Boolean(
+          data.exhausted ||
+          data.creditsExhausted ||
+          (typeof data.error === 'string' &&
+            /credit|allowance|quota|subscription required|upgrade required/i.test(data.error) &&
+            !/permission|unauthorized|forbidden|not allowed/i.test(data.error))
+        );
+        if (isCreditExhausted) {
           showToast(
             'Free Credits Exhausted',
             data.error || UI_STRINGS.vendorSubscriptionModal.subscriptionRequiredToastDesc,
+            'warning'
+          );
+          return;
+        }
+        if (res.status === 403 || data.unauthorized) {
+          showToast(
+            'Access Restricted',
+            data.error || 'You do not have permission to access this RFQ.',
             'warning'
           );
           return;

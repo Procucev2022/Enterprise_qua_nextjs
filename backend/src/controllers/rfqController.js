@@ -2302,6 +2302,10 @@ function respondToVendorUnlockFailure(res, unlockResult) {
   if (creditsExhausted) {
     payload.freeCreditsRemaining = unlockResult.freeCreditsRemaining ?? 0;
     payload.exhausted = true;
+    payload.creditsExhausted = true;
+  }
+  if (unlockResult && unlockResult.unauthorized) {
+    payload.unauthorized = true;
   }
   res.status(status).json(payload);
   return true;
