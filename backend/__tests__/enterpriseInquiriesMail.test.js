@@ -21,11 +21,11 @@ describe('Enterprise Inquiries Email Notification & Route', () => {
   beforeEach(() => {
     inquiries = [];
     jest.spyOn(authService, 'assertSessionActive').mockImplementation(async (token) => ({
-      valid: token === 'manager-token' || token === 'buyer-token',
+      valid: token === 'manager-token' || token === 'admin-token' || token === 'buyer-token',
       user: {
-        role: token === 'buyer-token' ? 'buyer' : 'category_manager',
-        name: 'Verified Manager',
-        email: 'manager@example.test',
+        role: token === 'buyer-token' ? 'buyer' : (token === 'admin-token' ? 'admin' : 'category_manager'),
+        name: token === 'admin-token' ? 'Verified Admin' : 'Verified Manager',
+        email: token === 'admin-token' ? 'admin@example.test' : 'manager@example.test',
       },
       error: 'Invalid session token.',
     }));
@@ -362,6 +362,40 @@ describe('Enterprise Inquiries Email Notification & Route', () => {
         .set('Authorization', 'Bearer buyer-token')
         .send({ status: 'CLOSED' })
         .expect(403);
+
+      await supertest(app)
+        .get('/api/enterprise-inquiries')
+        .set('Authorization', 'Bearer admin-token')
+        .expect(200);
+    });
+
+    test.each([
+      { roleLabel: 'category_manager', token: 'manager-token', company: 'CM Manual Lead Pvt Ltd' },
+      { roleLabel: 'admin', token: 'admin-token', company: 'Admin Manual Lead Pvt Ltd' },
+    ])('POST /api/enterprise-inquiries works cleanly for authenticated $roleLabel sessions', async ({ token, company }) => {
+      const idempotencyKey = 'c814f6d8-83a1-4f34-9d89-72ebddb1186e';
+      const res = await supertest(app)
+        .post('/api/enterprise-inquiries')
+        .set('Authorization', `Bearer ${token}`)
+        .set('Idempotency-Key', idempotencyKey)
+        .send({
+          companyName: company,
+          email: 'lead@manual-enterprise.test',
+          mobile: '+91 98111 44556',
+          notes: 'Logged from phone call.',
+        })
+        .expect(201);
+
+      expect(res.body.success).toBe(true);
+      expect(res.body.data.companyName).toBe(company);
+      expect(res.body.data.notes).toBe('Logged from phone call.');
+      expect(enterpriseInquiryQueries.createEnterpriseInquiry).toHaveBeenCalledWith({
+        companyName: company,
+        email: 'lead@manual-enterprise.test',
+        mobile: '+91 98111 44556',
+        notes: 'Logged from phone call.',
+        idempotencyKey,
+      });
     });
 
     test('rejects empty and invalid updates before database access', async () => {

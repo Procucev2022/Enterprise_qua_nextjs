@@ -786,6 +786,33 @@ describe('lib/store.tsx - AppProvider and useApp', () => {
     expect(contextValue.activeBuyerAccount?.id).toBe('buyer-acc-2');
   });
 
+  it('syncs currentMode from activeBuyerAccount on hydration and account switch', async () => {
+    let contextValue: any;
+    const Consumer = () => {
+      contextValue = useApp();
+      return <span data-testid="synced-mode">{contextValue.currentMode}</span>;
+    };
+
+    render(
+      <AppProvider>
+        <Consumer />
+      </AppProvider>
+    );
+
+    await waitFor(() => expect(contextValue.dbConnected).toBe(true));
+    await act(async () => {
+      expect(await contextValue.alignActiveBuyerAccount('buyer-acc-1')).toBe(true);
+    });
+    await waitFor(() => expect(contextValue.activeBuyerAccount?.id).toBe('buyer-acc-1'));
+    expect(screen.getByTestId('synced-mode')).toHaveTextContent('mode_1');
+
+    await act(async () => {
+      expect(await contextValue.alignActiveBuyerAccount('buyer-acc-2')).toBe(true);
+    });
+    await waitFor(() => expect(contextValue.activeBuyerAccount?.id).toBe('buyer-acc-2'));
+    expect(screen.getByTestId('synced-mode')).toHaveTextContent('mode_2');
+  });
+
   it.each([
     ['HTTP failure', { ok: false, status: 503, statusText: 'Service Unavailable', json: async () => ({ success: false, error: 'Database unavailable' }) }],
     ['unconfirmed response', { ok: true, status: 200, statusText: 'OK', json: async () => ({ success: false, error: 'Deletion not confirmed' }) }],

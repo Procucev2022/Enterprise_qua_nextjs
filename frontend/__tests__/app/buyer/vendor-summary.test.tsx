@@ -7,6 +7,7 @@ import VendorSummary, {
   setEnableVendorEvaluationRequest,
   setEnableEditVendorProfile,
   setEnableVendorEvaluation,
+  setEnableView360Evaluation,
 } from '@/app/buyer/vendor-summary';
 import { useApp } from '@/lib/store';
 import * as rfqClient from '@/lib/rfqClient';
@@ -110,6 +111,7 @@ describe('app/buyer/vendor-summary.tsx', () => {
     setEnableVendorEvaluationRequest(true);
     setEnableEditVendorProfile(true);
     setEnableVendorEvaluation(true);
+    setEnableView360Evaluation(true);
   });
 
   afterAll(() => {
@@ -117,6 +119,7 @@ describe('app/buyer/vendor-summary.tsx', () => {
     setEnableVendorEvaluationRequest(false);
     setEnableEditVendorProfile(false);
     setEnableVendorEvaluation(false);
+    setEnableView360Evaluation(false);
     logger.isRemoteSyncEnabled = originalLoggerRemoteSyncEnabled;
     logger.clearLogs();
   });
@@ -326,12 +329,46 @@ describe('app/buyer/vendor-summary.tsx', () => {
       setEnableVendorRating(false);
       setEnableVendorEvaluationRequest(false);
       setEnableVendorEvaluation(false);
+      setEnableView360Evaluation(false);
     });
 
     afterEach(() => {
       setEnableVendorRating(true);
       setEnableVendorEvaluationRequest(true);
       setEnableVendorEvaluation(true);
+      setEnableView360Evaluation(true);
+    });
+
+    it('hides View 360 Evaluation button for all buyers (free_trial and all subscriptions) when ENABLE_VIEW_360_EVALUATION is false', () => {
+      setEnableView360Evaluation(false);
+      for (const mode of ['mode_0', 'mode_1', 'mode_2', 'mode_3'] as const) {
+        (useApp as jest.Mock).mockReturnValue({
+          vendorEvaluations: mockEvaluationRecords,
+          currentMode: mode,
+          rfqs: [],
+          showToast: mockShowToast,
+          buyerVendors: mockBuyerVendors,
+          addBuyerVendor: mockAddBuyerVendor,
+          updateBuyerVendor: mockUpdateBuyerVendor,
+          deleteBuyerVendor: mockDeleteBuyerVendor,
+          setBuyerVendorActiveStatus: mockSetBuyerVendorActiveStatus,
+          categoryTaxonomy: [],
+          reviseVendorRating: mockReviseVendorRating,
+          requestVendorEvaluation: mockRequestVendorEvaluation,
+          openRatingRevisionEmailModal: mockOpenRatingRevisionEmailModal,
+          activeBuyerAccount: null,
+        });
+
+        const { unmount } = render(
+          <VendorSummary
+            onViewEvaluation={mockOnViewEvaluation}
+            onNavigateToWizard={mockOnNavigateToWizard}
+          />
+        );
+        expect(screen.queryByRole('button', { name: /View 360° Evaluation/i })).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: /Evaluation Locked \(Pending Quote\)/i })).not.toBeInTheDocument();
+        unmount();
+      }
     });
 
     it('hides Revise Rating button from Actions column in table when ENABLE_VENDOR_RATING is false', async () => {
@@ -5831,12 +5868,24 @@ describe('app/buyer/vendor-summary.tsx', () => {
         />
       );
 
+      // Main table container: must have overflow classes, role, aria-label,
+      // the shared scrollbar class, AND the new no-bottom-scrollbar modifier.
       const tableContainer = screen.getByTestId('vendor-directory-table-container');
       expect(tableContainer).toBeInTheDocument();
       expect(tableContainer).toHaveClass('overflow-x-auto');
+      expect(tableContainer).toHaveClass('overflow-y-auto');
       expect(tableContainer).toHaveClass('vendor-directory-table-scroll');
+      expect(tableContainer).toHaveClass('vendor-directory-main-scroll');
       expect(tableContainer).toHaveAttribute('role', 'region');
       expect(tableContainer).toHaveAttribute('aria-label', 'Vendor Directory Table');
+
+      // Top scroller: visible, aria-hidden proxy bar that drives horizontal sync.
+      const topScroller = screen.getByTestId('vendor-directory-top-scroller');
+      expect(topScroller).toBeInTheDocument();
+      expect(topScroller).toHaveClass('overflow-x-auto');
+      expect(topScroller).toHaveClass('vendor-directory-table-scroll');
+      expect(topScroller).not.toHaveClass('vendor-directory-main-scroll');
+      expect(topScroller).toHaveAttribute('aria-hidden', 'true');
 
       const table = tableContainer.querySelector('table');
       expect(table).toBeInTheDocument();
@@ -5846,6 +5895,329 @@ describe('app/buyer/vendor-summary.tsx', () => {
       expect(thead).toBeInTheDocument();
       expect(thead?.className).toContain('sticky');
       expect(thead?.className).toContain('top-0');
+
+      // Bidirectional horizontal scroll synchronization & rAF lock guard.
+      const rafCallbacks: FrameRequestCallback[] = [];
+      const rafSpy = jest.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+        rafCallbacks.push(cb);
+        return rafCallbacks.length;
+      });
+      try {
+        topScroller.scrollLeft = 240;
+        fireEvent.scroll(topScroller);
+        expect(tableContainer.scrollLeft).toBe(240);
+
+        // Locked while rAF hasn't flushed, so table scroll does not bounce back.
+        tableContainer.scrollLeft = 999;
+        fireEvent.scroll(tableContainer);
+        expect(topScroller.scrollLeft).toBe(240);
+
+        act(() => {
+          rafCallbacks.splice(0).forEach((cb) => cb(0));
+        });
+
+        tableContainer.scrollLeft = 410;
+        fireEvent.scroll(tableContainer);
+        expect(topScroller.scrollLeft).toBe(410);
+      } finally {
+        rafSpy.mockRestore();
+      }
+    });
+
+    it('syncs Firefox vertical scroller on vertical overflow and supports Shift+wheel horizontal scrolling', () => {
+      const vendorMock = {
+        id: 'v-scroll-v-test',
+        name: 'Vertical & Wheel Scroll Vendor',
+        vendorCode: 'VND-SCROLL-02',
+        majorCategory: 'IT',
+        minorCategories: ['Servers'],
+        source: 'buyer',
+        origin: 'Buyer Manual Empanelment',
+        contactPerson: 'Wheel Tester',
+        email: 'wheel@tester.test',
+        phone: '+91 9888888888',
+        location: 'Bengaluru, Karnataka',
+        score: 88,
+        rating: 4.5,
+        status: 'ACTIVE',
+        buyerId: 'buyer-current',
+        buyerEmail: 'current@corp.com',
+        active: true,
+      };
+
+      (useApp as jest.Mock).mockReturnValue({
+        vendorEvaluations: [],
+        currentMode: 'mode_3',
+        rfqs: [],
+        showToast: mockShowToast,
+        buyerVendors: [vendorMock],
+        addBuyerVendor: mockAddBuyerVendor,
+        updateBuyerVendor: mockUpdateBuyerVendor,
+        deleteBuyerVendor: mockDeleteBuyerVendor,
+        setBuyerVendorActiveStatus: mockSetBuyerVendorActiveStatus,
+        categoryTaxonomy: [],
+        reviseVendorRating: mockReviseVendorRating,
+        requestVendorEvaluation: mockRequestVendorEvaluation,
+        openRatingRevisionEmailModal: mockOpenRatingRevisionEmailModal,
+        activeBuyerAccount: {
+          id: 'buyer-current',
+          corporateEmail: 'current@corp.com',
+          organizationName: 'Current Corp',
+        },
+      });
+
+      const originalResizeObserver = globalThis.ResizeObserver;
+      let resizeCallback: ResizeObserverCallback | null = null;
+      const observeMock = jest.fn();
+      const disconnectMock = jest.fn();
+      globalThis.ResizeObserver = jest.fn((cb: ResizeObserverCallback) => {
+        resizeCallback = cb;
+        return {
+          observe: observeMock,
+          unobserve: jest.fn(),
+          disconnect: disconnectMock,
+        };
+      }) as unknown as typeof ResizeObserver;
+
+      const rafCallbacks: FrameRequestCallback[] = [];
+      const rafSpy = jest.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+        rafCallbacks.push(cb);
+        return rafCallbacks.length;
+      });
+
+      try {
+        const { unmount } = render(
+          <VendorSummary
+            onViewEvaluation={mockOnViewEvaluation}
+            onNavigateToWizard={mockOnNavigateToWizard}
+          />
+        );
+
+        const tableContainer = screen.getByTestId('vendor-directory-table-container');
+        expect(observeMock).toHaveBeenCalledWith(tableContainer);
+        expect(screen.queryByTestId('vendor-directory-vertical-scroller')).not.toBeInTheDocument();
+
+        // Simulate real viewport/table dimensions where both horizontal & vertical overflow exist.
+        Object.defineProperty(tableContainer, 'scrollWidth', { configurable: true, value: 2480 });
+        Object.defineProperty(tableContainer, 'clientWidth', { configurable: true, value: 1000 });
+        Object.defineProperty(tableContainer, 'scrollHeight', { configurable: true, value: 960 });
+        Object.defineProperty(tableContainer, 'clientHeight', { configurable: true, value: 400 });
+
+        act(() => {
+          resizeCallback?.([], {} as ResizeObserver);
+        });
+
+        const verticalScroller = screen.getByTestId('vendor-directory-vertical-scroller');
+        expect(verticalScroller).toHaveClass('vendor-directory-firefox-vscroll');
+        expect(verticalScroller).toHaveClass('vendor-directory-table-scroll');
+        expect(verticalScroller.firstElementChild).toHaveStyle({ height: '960px' });
+
+        // Bidirectional vertical sync between tableContainer and Firefox vertical scroller.
+        verticalScroller.scrollTop = 180;
+        fireEvent.scroll(verticalScroller);
+        expect(tableContainer.scrollTop).toBe(180);
+
+        act(() => {
+          rafCallbacks.splice(0).forEach((cb) => cb(0));
+        });
+
+        tableContainer.scrollTop = 320;
+        fireEvent.scroll(tableContainer);
+        expect(verticalScroller.scrollTop).toBe(320);
+
+        // Shift + wheel horizontal scrolling (pixel mode and Firefox line mode).
+        tableContainer.scrollLeft = 0;
+        const pixelWheel = new WheelEvent('wheel', {
+          shiftKey: true,
+          deltaY: 120,
+          deltaX: 0,
+          deltaMode: 0,
+          cancelable: true,
+        });
+        tableContainer.dispatchEvent(pixelWheel);
+        expect(pixelWheel.defaultPrevented).toBe(true);
+        expect(tableContainer.scrollLeft).toBe(120);
+
+        const lineWheel = new WheelEvent('wheel', {
+          shiftKey: true,
+          deltaY: 3,
+          deltaX: 0,
+          deltaMode: 1,
+          cancelable: true,
+        });
+        tableContainer.dispatchEvent(lineWheel);
+        expect(lineWheel.defaultPrevented).toBe(true);
+        expect(tableContainer.scrollLeft).toBe(168);
+
+        // Non-Shift vertical wheel and native deltaX wheel should not be intercepted.
+        const normalWheel = new WheelEvent('wheel', {
+          shiftKey: false,
+          deltaY: 50,
+          deltaX: 0,
+          cancelable: true,
+        });
+        tableContainer.dispatchEvent(normalWheel);
+        expect(normalWheel.defaultPrevented).toBe(false);
+
+        const nativeHorizontalWheel = new WheelEvent('wheel', {
+          shiftKey: true,
+          deltaY: 0,
+          deltaX: 40,
+          cancelable: true,
+        });
+        tableContainer.dispatchEvent(nativeHorizontalWheel);
+        expect(nativeHorizontalWheel.defaultPrevented).toBe(false);
+
+        unmount();
+        expect(disconnectMock).toHaveBeenCalled();
+      } finally {
+        rafSpy.mockRestore();
+        globalThis.ResizeObserver = originalResizeObserver;
+      }
+    });
+
+    it('shows View 360 Evaluation in mode_2 and mode_0 for Internal Vendors while keeping procucev_network quote lock', () => {
+      const internalVendorEvaluated = {
+        id: 'v-internal-m2-1',
+        name: 'Internal Evaluated Corp',
+        vendorCode: 'VND-INT-01',
+        majorCategory: 'Mechanical',
+        minorCategories: ['Pumps'],
+        source: 'buyer_uploaded',
+        contactPerson: 'Asha Rao',
+        email: 'asha@internal-eval.test',
+        phone: '+91 98111 00001',
+        location: 'Pune, Maharashtra',
+        score: 91,
+        rating: 4.5,
+        status: 'ACTIVE',
+        buyerId: 'buyer-current',
+        buyerEmail: 'current@corp.com',
+        evaluated: true,
+        active: true,
+      };
+      const internalOverlapUnevaluated = {
+        id: 'v-internal-m2-2',
+        name: 'Internal Overlap Corp',
+        vendorCode: 'VND-INT-02',
+        majorCategory: 'Mechanical',
+        minorCategories: ['Valves'],
+        source: 'historical_purchase_dump',
+        overlap: true,
+        contactPerson: 'Rohan Mehta',
+        email: 'rohan@internal-overlap.test',
+        phone: '+91 98111 00002',
+        location: 'Mumbai, Maharashtra',
+        status: 'ACTIVE',
+        buyerId: 'buyer-current',
+        buyerEmail: 'current@corp.com',
+        evaluated: false,
+        active: true,
+      };
+      const networkPendingQuote = {
+        id: 'v-network-m2-3',
+        name: 'Network Partner Corp',
+        vendorCode: 'VND-NET-03',
+        majorCategory: 'Mechanical',
+        minorCategories: ['Bearings'],
+        source: 'procucev_network',
+        overlap: true,
+        contactPerson: 'Kiran Patel',
+        email: 'kiran@network.test',
+        phone: '+91 98111 00003',
+        location: 'Ahmedabad, Gujarat',
+        status: 'ACTIVE',
+        buyerId: 'buyer-current',
+        buyerEmail: 'current@corp.com',
+        evaluated: false,
+        active: true,
+      };
+      const evalRecord = {
+        id: 'eval-int-m2-1',
+        vendorId: 'v-internal-m2-1',
+        vendorName: 'Internal Evaluated Corp',
+        overallScore: 91,
+        status: 'PREFERRED ENTERPRISE SUPPLIER',
+      };
+
+      (useApp as jest.Mock).mockReturnValue({
+        vendorEvaluations: [evalRecord],
+        currentMode: 'mode_2',
+        rfqs: [],
+        showToast: mockShowToast,
+        buyerVendors: [internalVendorEvaluated, internalOverlapUnevaluated, networkPendingQuote],
+        addBuyerVendor: mockAddBuyerVendor,
+        updateBuyerVendor: mockUpdateBuyerVendor,
+        deleteBuyerVendor: mockDeleteBuyerVendor,
+        setBuyerVendorActiveStatus: mockSetBuyerVendorActiveStatus,
+        categoryTaxonomy: [],
+        reviseVendorRating: mockReviseVendorRating,
+        requestVendorEvaluation: mockRequestVendorEvaluation,
+        openRatingRevisionEmailModal: mockOpenRatingRevisionEmailModal,
+        activeBuyerAccount: {
+          id: 'buyer-current',
+          corporateEmail: 'current@corp.com',
+          organizationName: 'Current Corp',
+        },
+      });
+
+      const { rerender } = render(
+        <VendorSummary
+          onViewEvaluation={mockOnViewEvaluation}
+          onNavigateToWizard={mockOnNavigateToWizard}
+        />
+      );
+
+      // Both Internal Vendors (with or without overlap) show View 360° Evaluation in mode_2
+      const viewEvalBtns = screen.getAllByRole('button', { name: /View 360° Evaluation/i });
+      expect(viewEvalBtns).toHaveLength(2);
+
+      // Network vendor without submitted quote stays locked
+      expect(
+        screen.getByRole('button', { name: /Evaluation Locked \(Pending Quote\)/i })
+      ).toBeDisabled();
+
+      // Clicking View 360° on the evaluated internal vendor opens its record
+      fireEvent.click(viewEvalBtns[0]);
+      expect(mockOnViewEvaluation).toHaveBeenCalledWith(evalRecord);
+
+      // Clicking View 360° on the unevaluated internal vendor shows the info toast
+      fireEvent.click(viewEvalBtns[1]);
+      expect(mockShowToast).toHaveBeenCalledWith(
+        'Not evaluated',
+        'No evaluation record exists for this vendor yet.',
+        'info'
+      );
+
+      // Mode 0 (Free Trial) also renders View 360° Evaluation for internal vendors
+      (useApp as jest.Mock).mockReturnValue({
+        vendorEvaluations: [evalRecord],
+        currentMode: 'mode_0',
+        rfqs: [],
+        showToast: mockShowToast,
+        buyerVendors: [internalVendorEvaluated],
+        addBuyerVendor: mockAddBuyerVendor,
+        updateBuyerVendor: mockUpdateBuyerVendor,
+        deleteBuyerVendor: mockDeleteBuyerVendor,
+        setBuyerVendorActiveStatus: mockSetBuyerVendorActiveStatus,
+        categoryTaxonomy: [],
+        reviseVendorRating: mockReviseVendorRating,
+        requestVendorEvaluation: mockRequestVendorEvaluation,
+        openRatingRevisionEmailModal: mockOpenRatingRevisionEmailModal,
+        activeBuyerAccount: {
+          id: 'buyer-current',
+          corporateEmail: 'current@corp.com',
+          organizationName: 'Current Corp',
+        },
+      });
+
+      rerender(
+        <VendorSummary
+          onViewEvaluation={mockOnViewEvaluation}
+          onNavigateToWizard={mockOnNavigateToWizard}
+        />
+      );
+      expect(screen.getByRole('button', { name: /View 360° Evaluation/i })).toBeInTheDocument();
     });
   });
 });

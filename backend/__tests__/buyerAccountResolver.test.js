@@ -121,6 +121,25 @@ describe('mapProfileToBuyerAccount', () => {
     expect(account.supportedMajorCategories).toEqual(['Mechanical']);
     expect(account.supportedMinorCategories).toEqual(['Pumps']);
   });
+
+  test('resolves sourcingMode from subscriptionPlan, unlimited access, and legacy sourcingMode', async () => {
+    const defaultAccount = await buyerAccountResolver.mapProfileToBuyerAccount(profile());
+    expect(defaultAccount.sourcingMode).toBe('mode_0');
+
+    jest.spyOn(storeService, 'getBuyerAccountByEmail').mockResolvedValueOnce({
+      subscriptionPlan: 'version_2',
+      remainingFreeRFQs: 0,
+    });
+    const v2Account = await buyerAccountResolver.mapProfileToBuyerAccount(profile());
+    expect(v2Account.sourcingMode).toBe('mode_2');
+
+    jest.spyOn(storeService, 'getBuyerAccountByEmail').mockResolvedValueOnce({
+      unlimitedRfqAccess: true,
+      sourcingMode: 'mode_1',
+    });
+    const unlimitedAccount = await buyerAccountResolver.mapProfileToBuyerAccount(profile());
+    expect(unlimitedAccount.sourcingMode).toBe('mode_1');
+  });
 });
 
 describe('resolveActiveBuyerAccount', () => {
