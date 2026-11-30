@@ -396,5 +396,90 @@ describe('Batch Chaser & Purchase Order API', () => {
       expect(latest.action).toContain('2 sent, 0 not sent');
       expect(latest.userEmail).not.toBe('chaser.bot@procucev.com');
     });
+
+    test('targets a single vendor when vendorName or vendorId is specified, updating sent count without inflating delivered', async () => {
+      const smsSpy = jest.spyOn(smsService, 'sendRFQChaserSms').mockResolvedValue({ success: true, messageId: 'sms-single' });
+      const targetVendor = storedRfq().assignedVendors[0];
+      const otherVendor = storedRfq().assignedVendors[1];
+
+      const outcome = await storeService.triggerBatchChaser(
+        chaserRfqId,
+        ['sms'],
+        { email: 'buyer@procucev.com' },
+        { vendorId: targetVendor.id }
+      );
+
+      expect(outcome.success).toBe(true);
+      expect(outcome.sentCount).toBe(1);
+      expect(outcome.results).toHaveLength(1);
+      expect(outcome.results[0].vendorId).toBe(targetVendor.id);
+      expect(smsSpy).toHaveBeenCalledTimes(1);
+
+      const fup = storedRfq().followUpData;
+      const targetRecord = fup.vendors.find((v) => (v.vendorId || v.id) === targetVendor.id);
+      expect(targetRecord.sms.status).toBe('sent');
+      // Delivered count must not be incremented for unconfirmed delivery
+      expect(fup.smsStats.delivered).toBe(0);
+      expect(fup.smsStats.sent).toBeGreaterThanOrEqual(1);
+    });
+
+    test('targets a single vendor by vendorName and increments delivered count when provider confirms delivery', async () => {
+      jest.spyOn(smsService, 'sendRFQChaserSms').mockResolvedValue({ success: true, status: 'delivered', messageId: 'sms-deliv-single' });
+      const targetVendor = storedRfq().assignedVendors[0];
+
+      const outcome = await storeService.triggerBatchChaser(
+        chaserRfqId,
+        ['sms'],
+        { email: 'buyer@procucev.com' },
+        { vendorName: targetVendor.name }
+      );
+
+      expect(outcome.success).toBe(true);
+      expect(outcome.sentCount).toBe(1);
+      const fup = storedRfq().followUpData;
+      expect(fup.smsStats.delivered).toBeGreaterThanOrEqual(1);
+    });
+
+    test('handles empty requested channels and unsupported channel dispatch safely', async () => {
+      const outcomeEmpty = await storeService.triggerBatchChaser(chaserRfqId, []);
+      expect(outcomeEmpty.success).toBe(false);
+      expect(outcomeEmpty.error).toBe(CHASER_OUTREACH_MESSAGES.NO_CHANNELS_SELECTED);
+
+      const rfq = storedRfq();
+      const vendor = rfq.assignedVendors[0];
+      const unsupportedAttempt = await storeService._dispatchChaserChannel(rfq, vendor, 'fax');
+      expect(unsupportedAttempt.outcome.status).toBe('skipped');
+    });
+
+    test('returns error when targeted vendor is not assigned to the RFQ', async () => {
+      const outcome = await storeService.triggerBatchChaser(
+        chaserRfqId,
+        ['sms'],
+        { email: 'buyer@procucev.com' },
+        { vendorName: 'NonExistent Vendor 9999' }
+      );
+
+      expect(outcome.success).toBe(false);
+      expect(outcome.sentCount).toBe(0);
+      expect(outcome.error).toBe('Target vendor is not assigned to this RFQ.');
+    });
+  });
+
+  describe('POST /api/rfqs/:id/batch-chaser with single-vendor target', () => {
+    test('dispatches single-vendor chaser and returns 200', async () => {
+      jest.spyOn(smsService, 'sendRFQChaserSms').mockResolvedValue({ success: true, messageId: 'sms-api-single' });
+      const targetVendor = storeService.rfqs.find((r) => r.id === chaserRfqId).assignedVendors[0];
+
+      const res = await request(app)
+        .post(`/api/rfqs/${chaserRfqId}/batch-chaser`)
+        .set(authHeader('buyer'))
+        .send({ channels: ['sms'], vendorName: targetVendor.name });
+
+      expect(res.statusCode).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(res.body.sentCount).toBe(1);
+      expect(res.body.results).toHaveLength(1);
+      expect(res.body.results[0].status).toBe('sent');
+    });
   });
 });

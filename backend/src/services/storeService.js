@@ -327,8 +327,8 @@ function toChannelOutcome(sendResult) {
   const raw = sendResult && typeof sendResult === 'object' ? sendResult : {};
   const providerStatus = typeof raw.status === 'string' && raw.status.trim() ? raw.status.trim() : null;
   const accepted = raw.success === true || raw.sent === true;
-  if (accepted && raw.throttled !== true && (providerStatus === null || providerStatus === CHASER_OUTCOME_STATUS.SENT)) {
-    return { success: true, status: CHASER_OUTCOME_STATUS.SENT, messageId: raw.messageId || null, error: null };
+  if (accepted && raw.throttled !== true && (providerStatus === null || providerStatus === CHASER_OUTCOME_STATUS.SENT || providerStatus === 'delivered')) {
+    return { success: true, status: providerStatus || CHASER_OUTCOME_STATUS.SENT, messageId: raw.messageId || null, error: null };
   }
   let status = providerStatus || (raw.throttled === true ? CHASER_OUTCOME_STATUS.THROTTLED : CHASER_OUTCOME_STATUS.FAILED);
   if (status === CHASER_OUTCOME_STATUS.SENT) status = CHASER_OUTCOME_STATUS.FAILED;
@@ -12348,13 +12348,13 @@ class StoreService {
    * @param {{ email?: string }|null} actor The authenticated user who triggered the batch.
    * @returns {Promise<null|object>} null when the RFQ does not exist.
    */
-  async triggerBatchChaser(rfqId, channels, actor = null) {
+  async triggerBatchChaser(rfqId, channels, actor = null, target = null) {
     const rfq = this.getRFQById(rfqId);
     if (!rfq) return null;
 
     // Only the vendors actually invited to this RFQ. Nobody outside the assignment
     // list is contacted.
-    const vendors = Array.isArray(rfq.assignedVendors) ? rfq.assignedVendors : [];
+    let vendors = Array.isArray(rfq.assignedVendors) ? rfq.assignedVendors : [];
     if (vendors.length === 0) {
       return {
         success: false,
@@ -12364,6 +12364,25 @@ class StoreService {
         sentCount: 0,
         error: CHASER_OUTREACH_MESSAGES.NO_VENDORS_ASSIGNED,
       };
+    }
+
+    const targetVendorId = target && target.vendorId;
+    const targetVendorName = target && target.vendorName;
+    if (targetVendorId || targetVendorName) {
+      vendors = vendors.filter((v) =>
+        (targetVendorId && v.id === targetVendorId) ||
+        (targetVendorName && v.name === targetVendorName)
+      );
+      if (vendors.length === 0) {
+        return {
+          success: false,
+          count: 0,
+          logs: [],
+          results: [],
+          sentCount: 0,
+          error: 'Target vendor is not assigned to this RFQ.',
+        };
+      }
     }
 
     const requestedChannels = Array.isArray(channels) ? [...new Set(channels)] : [];
@@ -12494,7 +12513,12 @@ class StoreService {
     const recordedAt = new Date().toISOString();
     sends.forEach(({ vendor, channel, outcome }) => {
       const stats = channel === 'whatsapp' ? followUp.whatsappStats : followUp.smsStats;
-      if (stats && outcome.success) stats.delivered = recordedCount(stats.delivered) + 1;
+      if (stats && outcome.success) {
+        stats.sent = recordedCount(stats.sent) + 1;
+        if (outcome.status === 'delivered') {
+          stats.delivered = recordedCount(stats.delivered) + 1;
+        }
+      }
 
       const record = this._followUpVendorRecord(followUp, vendor);
       record[channel] = {

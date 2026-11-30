@@ -1590,6 +1590,7 @@ const VALIDATION_SCHEMAS = {
 
   // Channels for POST /api/rfqs/:id/batch-chaser. The request must name at least one channel,
   // each channel at most once, and no more channels than BATCH_CHASER_CHANNELS holds.
+  // Optional vendorName / vendorId allows targeting a single vendor.
   batchChaserChannels: {
     channels: {
       type: 'array',
@@ -1613,6 +1614,8 @@ const VALIDATION_SCHEMAS = {
         return null;
       },
     },
+    vendorName: { type: 'string', required: false, maxLength: 250 },
+    vendorId: { type: 'string', required: false, maxLength: 100 },
   },
 
   approvalAction: {

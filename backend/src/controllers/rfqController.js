@@ -2420,7 +2420,7 @@ async function generateEmailPreview(req, res, next) {
 async function triggerBatchChaser(req, res, next) {
   try {
     const { id } = req.params;
-    const { channels } = req.body || {};
+    const { channels, vendorName, vendorId, customNote } = req.body || {};
     if (!req.user) {
       logger.warn(`Batch chaser for RFQ ${id} rejected: no signed-in user`, { id }, 'RFQ_CONTROLLER');
       return res.status(401).json({ success: false, error: AUTH_MESSAGES.NO_SESSION_TOKEN });
@@ -2434,13 +2434,16 @@ async function triggerBatchChaser(req, res, next) {
       logger.warn(`RFQ not found or out of scope for batch chasers: ${id}`, { id }, 'RFQ_CONTROLLER');
       return res.status(404).json({ success: false, error: `RFQ with ID ${id} not found.` });
     }
-    const { isValid, errors } = validatePayload(VALIDATION_SCHEMAS.batchChaserChannels, { channels });
+    const { isValid, errors } = validatePayload(VALIDATION_SCHEMAS.batchChaserChannels, { channels, vendorName, vendorId });
     if (!isValid) {
       logger.warn(`Batch chaser for RFQ ${id} rejected: payload validation failed`, { id, errors }, 'RFQ_CONTROLLER');
       return res.status(400).json({ success: false, error: Object.values(errors)[0], fieldErrors: errors });
     }
-    logger.info(`Triggering batch chasers for RFQ ${id}`, { id, channels, actor: req.user.email }, 'RFQ_CONTROLLER');
-    const result = await storeService.triggerBatchChaser(id, channels, req.user);
+    logger.info(`Triggering batch chasers for RFQ ${id}`, { id, channels, vendorName, vendorId, actor: req.user.email }, 'RFQ_CONTROLLER');
+    const target = (vendorName || vendorId || customNote) ? { vendorName, vendorId, customNote } : null;
+    const result = target
+      ? await storeService.triggerBatchChaser(id, channels, req.user, target)
+      : await storeService.triggerBatchChaser(id, channels, req.user);
     if (!result) {
       logger.warn(`RFQ not found for batch chasers: ${id}`, { id }, 'RFQ_CONTROLLER');
       return res.status(404).json({ success: false, error: `RFQ with ID ${id} not found.` });
@@ -2448,7 +2451,7 @@ async function triggerBatchChaser(req, res, next) {
     if (result.sentCount > 0) {
       return res.json(result);
     }
-    const nothingAttempted = result.results.every((row) => (
+    const nothingAttempted = result.results.length === 0 || result.results.every((row) => (
       row.status === CHASER_OUTCOME_STATUS.SKIPPED || row.status === CHASER_OUTCOME_STATUS.NOT_CONFIGURED
     ));
     logger.warn(`Batch chaser for RFQ ${id} sent nothing`, { id, nothingAttempted, sentCount: result.sentCount }, 'RFQ_CONTROLLER');
