@@ -729,6 +729,7 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
           opp.rfqNumber,
           opp.title,
           opp.buyer,
+          'procucev',
           opp.status,
           opp.majorCategory,
           rfqRecord?.category || '',
@@ -736,7 +737,8 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
           rfqRecord?.deliveryLocation || '',
           ...itemNames,
         ]
-          .some((value) => value.toLocaleLowerCase().includes(query));
+          .filter(Boolean)
+          .some((value) => String(value).toLocaleLowerCase().includes(query));
       })
       .sort((a, b) => {
         const aRecord = (rfqs || []).find((r) => r.rfqNumber === a.rfqNumber || r.id === a.id);
@@ -1826,7 +1828,7 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                                 P
                               </div>
                               <span className="font-semibold text-slate-700 dark:text-gray-300">
-                                Procucev Buyer
+                                Procucev
                               </span>
                             </div>
                           )}

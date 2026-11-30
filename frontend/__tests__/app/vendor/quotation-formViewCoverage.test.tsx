@@ -584,6 +584,34 @@ describe('enquiry rows', () => {
     expect(row.queryByRole('button', { name: /Buyer Details/i })).not.toBeInTheDocument();
   });
 
+  test('harmonizes open network buyer identity to Procucev in quotation form', async () => {
+    const rfq = makeRfq({
+      id: 'rfq-public-net',
+      rfqNumber: 'RFQ-PUB-001',
+      title: 'Public marketplace requirement',
+      sourcingMode: 'mode_3',
+      buyerAccountName: 'Confidential Client Ltd',
+    });
+    installApp({
+      rfqs: [rfq],
+      vendorOpportunities: [
+        makeOpportunity(rfq, {
+          buyer: 'Confidential Client Ltd',
+          sourcingMode: 'mode_3',
+          type: 'network_marketplace',
+        }),
+      ],
+      currentUserSession: SESSION,
+    });
+    await renderForm();
+
+    const row = within(rowFor('RFQ-PUB-001'));
+    // Must display "Procucev" with "P" badge, NOT "Procucev Buyer"
+    expect(row.getByText('Procucev')).toBeInTheDocument();
+    expect(row.queryByText('Procucev Buyer')).not.toBeInTheDocument();
+    expect(row.queryByText('Confidential Client Ltd')).not.toBeInTheDocument();
+  });
+
   test('shows a dash, not a made-up amount, when this vendor quote carries no total price', async () => {
     const rfq = makeRfq({
       id: 'rfq-quoted',
