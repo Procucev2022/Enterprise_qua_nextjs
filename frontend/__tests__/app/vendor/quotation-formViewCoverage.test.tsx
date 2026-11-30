@@ -612,6 +612,27 @@ describe('enquiry rows', () => {
     expect(row.queryByText('Confidential Client Ltd')).not.toBeInTheDocument();
   });
 
+  test('has a single View action button per row and no duplicate RFQ Documents column', async () => {
+    const rfq = makeRfq({ id: 'rfq-single-view', rfqNumber: 'RFQ-SV-001', title: 'Single view requirement' });
+    installApp({
+      rfqs: [rfq],
+      vendorOpportunities: [makeOpportunity(rfq)],
+      currentUserSession: SESSION,
+    });
+    await renderForm();
+
+    // Must not have duplicate RFQ Documents column header
+    expect(screen.queryByRole('columnheader', { name: /RFQ Documents/i })).not.toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: /^View$/i })).toBeInTheDocument();
+
+    const row = within(rowFor('RFQ-SV-001'));
+    // Only one "View" button in the row
+    const viewButtons = row.getAllByRole('button', { name: /View Details/i });
+    expect(viewButtons).toHaveLength(1);
+    fireEvent.click(viewButtons[0]);
+    expect(mockPush).toHaveBeenCalledWith('/vendor/rfq-details?rfq=RFQ-SV-001');
+  });
+
   test('shows a dash, not a made-up amount, when this vendor quote carries no total price', async () => {
     const rfq = makeRfq({
       id: 'rfq-quoted',
@@ -1383,7 +1404,7 @@ describe('upgrade and payment modals', () => {
       expect(mockPush).toHaveBeenCalledWith('/vendor/rfq-details?rfq=RFQ-NAV-1');
 
       mockPush.mockReset();
-      fireEvent.click(screen.getByRole('button', { name: 'View RFQ' }));
+      fireEvent.click(screen.getByRole('button', { name: /View Details|View RFQ/i }));
       expect(mockPush).toHaveBeenCalledWith('/vendor/rfq-details?rfq=RFQ-NAV-1');
     });
 

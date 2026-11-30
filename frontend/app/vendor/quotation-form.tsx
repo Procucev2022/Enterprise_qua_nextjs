@@ -1688,7 +1688,6 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                     <th className="py-3 px-3">Buyer</th>
                     <th className="py-3 px-3">Category</th>
                     <th className="py-3 px-3 text-center">Deadline</th>
-                    <th className="py-3 px-3 text-center">RFQ Documents</th>
                     <th className="py-3 px-3">Your Bid</th>
                     <th className="py-3 px-3 text-center">Clarifications</th>
                     <th className="py-3 px-3 text-center">Status</th>
@@ -1849,21 +1848,7 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                           </div>
                         </td>
 
-                        {/* 7. RFQ Documents */}
-                        <td data-label="RFQ Documents" className="py-3 px-3 text-center">
-                          <button
-                            type="button"
-                            onClick={() => router.push(`/vendor/rfq-details?rfq=${encodeURIComponent(opp.rfqNumber)}`)}
-                            className="btn btn-secondary btn-xs py-1 px-2.5 inline-flex items-center gap-1 text-[11px] font-bold border border-slate-200 hover:bg-slate-50 dark:border-slate-700"
-                            title="View RFQ Documents"
-                            aria-label="View Details"
-                          >
-                            <FileText size={12} className="text-blue-600" />
-                            <span>View</span>
-                          </button>
-                        </td>
-
-                        {/* 8. Your Bid */}
+                        {/* 7. Your Bid */}
                         <td data-label="Your Bid" className="py-3 px-3">
                           {quote ? (
                             <div>
@@ -1922,14 +1907,14 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                           )}
                         </td>
 
-                        {/* 11. View */}
+                        {/* 10. View */}
                         <td data-label="View" className="py-3 px-3 text-center">
                           <button
                             type="button"
                             onClick={() => router.push(`/vendor/rfq-details?rfq=${encodeURIComponent(opp.rfqNumber)}`)}
                             className="btn btn-secondary btn-xs py-1 px-2.5 inline-flex items-center gap-1 text-[11px] font-bold border border-slate-200 hover:bg-slate-50 dark:border-slate-700"
-                            title="View Full RFQ"
-                            aria-label="View RFQ"
+                            title="View Full RFQ Details"
+                            aria-label="View Details"
                           >
                             <Eye size={12} className="text-blue-600" />
                             <span>View</span>
