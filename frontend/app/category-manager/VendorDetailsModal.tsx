@@ -331,7 +331,11 @@ export default function VendorDetailsModal({
                 <div>
                   <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Warranty</span>
                   <span className="font-bold text-slate-800 dark:text-gray-200 mt-0.5 block">
-                    {resolvedQuote.warrantyYears ? `${resolvedQuote.warrantyYears} Year(s)` : 'Standard'}
+                    {typeof resolvedQuote.warrantyYears === 'number' && resolvedQuote.warrantyYears > 0
+                      ? `${resolvedQuote.warrantyYears} ${resolvedQuote.warrantyYears === 1 ? 'Year' : 'Years'}`
+                      : resolvedQuote.warrantyYears === 0
+                        ? 'None'
+                        : 'Not Specified'}
                   </span>
                 </div>
 

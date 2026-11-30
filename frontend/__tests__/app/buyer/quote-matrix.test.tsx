@@ -1426,5 +1426,51 @@ describe('QuoteMatrix Component Tests', () => {
       expect(screen.getByText('GSTAmount')).toBeInTheDocument();
       expect(screen.getByText('TotalAmount')).toBeInTheDocument();
     });
+
+    it("displays 'Not Specified' when quotation has no warranty period provided instead of defaulting to 2 Years", () => {
+      const rfqWithUnspecifiedWarranty: any = {
+        id: 'rfq-unspec-war',
+        rfqNumber: 'RFQ-UNSPEC-WAR',
+        title: 'Security System Procurement',
+        status: 'Closed',
+        sourcingMode: 'mode_1',
+        category: 'Security',
+        createdAt: '2026-03-01T10:00:00.000Z',
+        quotes: [
+          {
+            vendorId: 'v-unspec',
+            vendorName: 'Jmv Fire Security System',
+            unitPrice: 22500,
+            totalPrice: 22500,
+            leadTimeDays: 7,
+            warrantyYears: null as any,
+            complianceStatus: 'Pending Review',
+            paymentTerms: 'GST-18 EXTRA',
+            remarks: 'SHIPPING CHARGES 250',
+          },
+          {
+            vendorId: 'v-zero',
+            vendorName: 'Zero War Co',
+            unitPrice: 23000,
+            totalPrice: 23000,
+            leadTimeDays: 5,
+            warrantyYears: 0,
+            complianceStatus: 'Compliant',
+          },
+        ],
+      } as any;
+
+      (useApp as jest.Mock).mockReturnValue({
+        rfqs: [rfqWithUnspecifiedWarranty],
+        selectedRFQForMatrix: rfqWithUnspecifiedWarranty,
+        setSelectedRFQForMatrix: mockSetSelectedRFQForMatrix,
+        showToast: mockShowToast,
+      });
+
+      render(<QuoteMatrix onBackToDashboard={mockOnBackToDashboard} />);
+
+      expect(screen.getByText('Not Specified')).toBeInTheDocument();
+      expect(screen.getByText('None')).toBeInTheDocument();
+    });
   });
 });

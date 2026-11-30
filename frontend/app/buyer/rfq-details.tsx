@@ -3255,7 +3255,7 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
                   {quotes.map((quote: QuoteComparison, index: number) => {
                     const pricePts = quote.scoreBreakdown?.price?.weighted ?? Math.round((quote.isBestPrice ? 100 : 80) * 0.45);
                     const leadPts = quote.scoreBreakdown?.leadTime?.weighted ?? Math.round(Math.max(0, Math.min(100, 100 - (quote.leadTimeDays || 14) * 2)) * 0.3);
-                    const warPts = quote.scoreBreakdown?.warranty?.weighted ?? Math.round(Math.min(100, Math.max(0, 50 + (quote.warrantyYears || 1) * 10)) * 0.25);
+                    const warPts = quote.scoreBreakdown?.warranty?.weighted ?? Math.round((typeof quote.warrantyYears === 'number' && Number.isFinite(quote.warrantyYears) ? Math.min(100, Math.max(0, 50 + quote.warrantyYears * 10)) : 50) * 0.25);
                     const displayScore = quote.aiMatchScore ?? (pricePts + leadPts + warPts);
                     const hasLineItems = Array.isArray(quote.lineItemQuotes) && quote.lineItemQuotes.length > 0;
                     const isExpanded = expandedQuoteIds.has(quote.vendorId);
@@ -3382,7 +3382,7 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
               {quotes.map((quote: QuoteComparison) => {
                 const pricePts = quote.scoreBreakdown?.price?.weighted ?? Math.round((quote.isBestPrice ? 100 : 80) * 0.45);
                 const leadPts = quote.scoreBreakdown?.leadTime?.weighted ?? Math.round(Math.max(0, Math.min(100, 100 - (quote.leadTimeDays || 14) * 2)) * 0.3);
-                const warPts = quote.scoreBreakdown?.warranty?.weighted ?? Math.round(Math.min(100, Math.max(0, 50 + (quote.warrantyYears || 1) * 10)) * 0.25);
+                const warPts = quote.scoreBreakdown?.warranty?.weighted ?? Math.round((typeof quote.warrantyYears === 'number' && Number.isFinite(quote.warrantyYears) ? Math.min(100, Math.max(0, 50 + quote.warrantyYears * 10)) : 50) * 0.25);
                 const displayScore = quote.aiMatchScore ?? (pricePts + leadPts + warPts);
                 const hasLineItems = Array.isArray(quote.lineItemQuotes) && quote.lineItemQuotes.length > 0;
                 const isExpanded = expandedQuoteIds.has(quote.vendorId);
@@ -4431,7 +4431,11 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
                 <div className="p-3 rounded-xl bg-slate-50 dark:bg-gray-800/60 border border-slate-200 dark:border-gray-700">
                   <span className="text-[10px] text-slate-400 block uppercase font-bold">Warranty</span>
                   <span className="font-semibold text-slate-800 dark:text-gray-200 text-sm mt-0.5 block">
-                    {myQuote.warrantyYears != null ? `${myQuote.warrantyYears} Years` : 'Standard'}
+                    {typeof myQuote.warrantyYears === 'number' && myQuote.warrantyYears > 0
+                      ? `${myQuote.warrantyYears} ${myQuote.warrantyYears === 1 ? 'Year' : 'Years'}`
+                      : myQuote.warrantyYears === 0
+                        ? 'None'
+                        : 'Not Specified'}
                   </span>
                 </div>
               </div>

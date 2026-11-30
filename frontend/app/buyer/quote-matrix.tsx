@@ -559,7 +559,14 @@ export default function QuoteMatrix({ onBackToDashboard, scopeToOwnBuyerAccount 
                         <CheckCircle2 size={13} /> {q.complianceStatus}
                       </div>
                       <div className="text-[11px] text-slate-500 dark:text-gray-400 mt-1">
-                        Warranty: <span className="text-slate-900 dark:text-white font-medium">{q.warrantyYears} Years</span>
+                        Warranty:{' '}
+                        <span className="text-slate-900 dark:text-white font-medium">
+                          {typeof q.warrantyYears === 'number' && q.warrantyYears > 0
+                            ? `${q.warrantyYears} ${q.warrantyYears === 1 ? 'Year' : 'Years'}`
+                            : q.warrantyYears === 0
+                              ? 'None'
+                              : 'Not Specified'}
+                        </span>
                       </div>
                     </td>
                   ))}
