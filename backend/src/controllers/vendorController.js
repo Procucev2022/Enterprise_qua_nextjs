@@ -1225,6 +1225,31 @@ async function syncVendorMasterRecordStatus({ id, vendor, resolvedOrgId, isActiv
   }
 }
 
+const SYNTHETIC_MASTER_PREFIX = 'v-master-';
+const SYNTHETIC_LOCAL_HISTORY_PREFIX = 'v-hist-local-';
+const BULK_STATUS_CONCURRENCY = 8;
+
+function isSyntheticFallbackVendorId(id) {
+  return typeof id === 'string' && (id.startsWith(SYNTHETIC_MASTER_PREFIX) || id.startsWith('v-hist-'));
+}
+
+async function mapConcurrent(items, concurrency, fn) {
+  const results = new Array(items.length);
+  let nextIndex = 0;
+  const workerCount = Math.min(concurrency, items.length);
+  const workers = [];
+  for (let i = 0; i < workerCount; i += 1) {
+    workers.push((async () => {
+      while (nextIndex < items.length) {
+        const currentIndex = nextIndex++;
+        results[currentIndex] = await fn(items[currentIndex], currentIndex);
+      }
+    })());
+  }
+  await Promise.all(workers);
+  return results;
+}
+
 function buildBuyerMasterStatusFallbackVendor({
   masterRec,
   isActive,
@@ -1270,19 +1295,22 @@ async function resolveOrPromoteVendorForStatusChange({ id, user, isActive, metad
     const { buyerAccount, resolvedOrgId, buyerScope, buyerCompany } = ctx;
     const initialStatusFields = storeService.buildVendorActiveStatusUpdates(null, isActive, user.email);
 
+    let masterRec = null;
     if (id.startsWith(SYNTHETIC_MASTER_PREFIX)) {
       const rawMasterId = id.slice(SYNTHETIC_MASTER_PREFIX.length);
-      const candidateOrgIds = [
+      const candidateOrgIds = Array.from(new Set([
         resolvedOrgId,
         user?.orgId,
         user?.organizationId,
         buyerAccount?.organizationId,
         buyerAccount?.id,
-      ].filter(Boolean);
-      let masterRec = null;
+      ].filter(Boolean)));
       for (const orgCandidate of candidateOrgIds) {
         masterRec = await vendorIngestionQueries.findVendorMasterRecord(rawMasterId, orgCandidate).catch(() => null);
         if (masterRec) break;
+      }
+      if (!masterRec) {
+        masterRec = await vendorIngestionQueries.findVendorMasterRecordById(rawMasterId).catch(() => null);
       }
       const candidateEmail = masterRec ? String(masterRec.email || metadataHint.vendorEmail || '').trim().toLowerCase() : '';
       if (masterRec && candidateEmail) {
@@ -1329,6 +1357,7 @@ async function resolveOrPromoteVendorForStatusChange({ id, user, isActive, metad
       updates: initialStatusFields,
       requireEmail: false,
       allowUnassignedCategory: true,
+      preloadedMasterRecord: masterRec,
     });
     if (resolved.vendor && !resolved.promoted && !checkVendorOwnershipWithContext(user, resolved.vendor, ctx)) {
       return { vendor: null, promoted: false, ownershipDenied: true };
@@ -1459,7 +1488,7 @@ async function bulkUpdateVendorStatus(req, res, next) {
     const skippedIds = [];
     const skippedReasons = {};
 
-    for (const id of cleanedIds) {
+    const results = await mapConcurrent(cleanedIds, BULK_STATUS_CONCURRENCY, async (id) => {
       const resolved = await resolveOrPromoteVendorForStatusChange({
         id,
         user,
@@ -1468,23 +1497,29 @@ async function bulkUpdateVendorStatus(req, res, next) {
         buyerContext,
       });
       if (!resolved.vendor) {
-        skippedIds.push(id);
-        skippedReasons[id] = resolved.ownershipDenied ? 'FORBIDDEN' : 'NOT_FOUND';
-        continue;
+        return {
+          id,
+          skipped: true,
+          reason: resolved.ownershipDenied ? 'FORBIDDEN' : 'NOT_FOUND',
+        };
       }
       if (resolved.promoted) {
-        updatedIds.push(resolved.vendor.id);
-        idMappings[id] = resolved.vendor.id;
-        updatedVendors.push(withoutTemporaryPassword(resolved.vendor));
-        continue;
+        return {
+          id,
+          promoted: true,
+          vendorId: resolved.vendor.id,
+          vendor: withoutTemporaryPassword(resolved.vendor),
+        };
       }
       const isOwner = user.role === 'buyer'
         ? checkVendorOwnershipWithContext(user, resolved.vendor, buyerContext)
         : await checkVendorOwnership(user, resolved.vendor);
       if (!isOwner) {
-        skippedIds.push(id);
-        skippedReasons[id] = 'FORBIDDEN';
-        continue;
+        return {
+          id,
+          skipped: true,
+          reason: 'FORBIDDEN',
+        };
       }
       const updated = await storeService.updateVendorActiveStatusDurably(resolved.vendor.id, isActive, user.email, {
         preloadedVendor: resolved.vendor,
@@ -1500,12 +1535,28 @@ async function bulkUpdateVendorStatus(req, res, next) {
             actorEmail: user.email,
           });
         }
-        updatedIds.push(updated.id);
-        idMappings[id] = updated.id;
-        updatedVendors.push(withoutTemporaryPassword(updated));
+        return {
+          id,
+          updated: true,
+          vendorId: updated.id,
+          vendor: withoutTemporaryPassword(updated),
+        };
+      }
+      return {
+        id,
+        skipped: true,
+        reason: 'UPDATE_FAILED',
+      };
+    });
+
+    for (const res of results) {
+      if (res.skipped) {
+        skippedIds.push(res.id);
+        skippedReasons[res.id] = res.reason;
       } else {
-        skippedIds.push(id);
-        skippedReasons[id] = 'UPDATE_FAILED';
+        updatedIds.push(res.vendorId);
+        idMappings[res.id] = res.vendorId;
+        updatedVendors.push(res.vendor);
       }
     }
 
@@ -1763,13 +1814,6 @@ async function reviseRating(req, res, next) {
   }
 }
 
-const SYNTHETIC_MASTER_PREFIX = 'v-master-';
-const SYNTHETIC_LOCAL_HISTORY_PREFIX = 'v-hist-local-';
-
-function isSyntheticFallbackVendorId(id) {
-  return typeof id === 'string' && (id.startsWith(SYNTHETIC_MASTER_PREFIX) || id.startsWith('v-hist-'));
-}
-
 async function resolveBuyerOrgIdForScope(user, buyerAccount) {
   let resolvedOrgId = user?.orgId || user?.organizationId || buyerAccount?.organizationId || null;
   if (
@@ -1857,6 +1901,7 @@ async function resolveFallbackVendorRecord({
   updates = null,
   requireEmail = true,
   allowUnassignedCategory = false,
+  preloadedMasterRecord = null,
 }) {
   let vendor = await storeService.getVendorByIdWithDBFallback(id, buyerScope, { fresh: true });
   if (vendor) return { vendor, missingEmail: false, missingCategory: false, promoted: false };
@@ -1906,14 +1951,16 @@ async function resolveFallbackVendorRecord({
 
   if (id.startsWith(SYNTHETIC_MASTER_PREFIX) && typeof vendorIngestionQueries.findVendorMasterRecord === 'function') {
     const rawMasterId = id.slice(SYNTHETIC_MASTER_PREFIX.length);
-    const candidateOrgIds = buyerScope;
-    let masterRec = null;
-    for (const orgCandidate of candidateOrgIds) {
-      masterRec = await vendorIngestionQueries.findVendorMasterRecord(rawMasterId, orgCandidate).catch(() => null);
-      if (masterRec) break;
-    }
-    if (!masterRec && typeof vendorIngestionQueries.findVendorMasterRecordById === 'function') {
-      masterRec = await vendorIngestionQueries.findVendorMasterRecordById(rawMasterId).catch(() => null);
+    let masterRec = preloadedMasterRecord || null;
+    if (!masterRec) {
+      const candidateOrgIds = Array.from(new Set(buyerScope.filter(Boolean)));
+      for (const orgCandidate of candidateOrgIds) {
+        masterRec = await vendorIngestionQueries.findVendorMasterRecord(rawMasterId, orgCandidate).catch(() => null);
+        if (masterRec) break;
+      }
+      if (!masterRec) {
+        masterRec = await vendorIngestionQueries.findVendorMasterRecordById(rawMasterId).catch(() => null);
+      }
     }
     if (!masterRec && user?.role === 'buyer' && (updates?.name || bodyData.vendorName || bodyData.name)) {
       const fallbackMasterName = updates?.name || bodyData.vendorName || bodyData.name;

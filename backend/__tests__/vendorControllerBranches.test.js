@@ -1247,6 +1247,41 @@ describe('Vendor Controller Dedicated Branch Boost Suite', () => {
       );
     });
 
+    test('validates and normalizes PAN fields and formats masked phone numbers across prefixes', async () => {
+      const vendorUser = { role: 'vendor', email: 'vendor@pan.test', id: 'v-pan-1' };
+      const vendorRecord = { id: 'v-pan-1', email: 'vendor@pan.test', majorCategory: 'IT', minorCategories: ['Hardware'] };
+      jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValue(vendorRecord);
+      jest.spyOn(storeService, 'updateVendorDurably').mockImplementation(async (id, updates) => ({ ...vendorRecord, ...updates }));
+
+      // 1. Valid PAN
+      const res1 = mockRes();
+      await vendorController.updateVendor({ params: { id: 'v-pan-1' }, user: vendorUser, body: { pan: 'aamcp4349l' } }, res1, jest.fn());
+      expect(res1.json).toHaveBeenCalledWith(expect.objectContaining({ success: true }));
+
+      // 2. Dummy PAN
+      const res2 = mockRes();
+      await vendorController.updateVendor({ params: { id: 'v-pan-1' }, user: vendorUser, body: { pan: 'AAAAA0000A' } }, res2, jest.fn());
+      expect(res2.status).toHaveBeenCalledWith(400);
+
+      // 3. Invalid PAN regex
+      const res3 = mockRes();
+      await vendorController.updateVendor({ params: { id: 'v-pan-1' }, user: vendorUser, body: { pan: 'INVALID123' } }, res3, jest.fn());
+      expect(res3.status).toHaveBeenCalledWith(400);
+
+      // 4. Blank PAN string (deleted)
+      const res4 = mockRes();
+      await vendorController.updateVendor({ params: { id: 'v-pan-1' }, user: vendorUser, body: { pan: '   ' } }, res4, jest.fn());
+      expect(res4.json).toHaveBeenCalledWith(expect.objectContaining({ success: true }));
+
+      // 5. Masked phone with + international prefix and digits > 10
+      const sanitized1 = vendorController.sanitizePublicVendor({ ...vendorRecord, phone: '+14155552671' });
+      expect(sanitized1.phone).toContain('+ ');
+      const sanitized2 = vendorController.sanitizePublicVendor({ ...vendorRecord, phone: '+919876543210' });
+      expect(sanitized2.phone).toContain('+91 ');
+      const sanitized3 = vendorController.sanitizePublicVendor({ ...vendorRecord, phone: '080123456789' });
+      expect(sanitized3.phone).toBeDefined();
+    });
+
     test('bulkImportVendors rejects unauthorized role with 403', async () => {
       const res = mockRes();
       const next = jest.fn();
@@ -1825,6 +1860,47 @@ describe('Vendor Controller Dedicated Branch Boost Suite', () => {
         expect(result.ownershipDenied).toBe(false);
         expect(result.vendor).toBeDefined();
         expect(result.vendor.isActive).toBe(false);
+      });
+
+      test('bulkUpdateVendorStatus reactivates multiple vendors concurrently and accurately', async () => {
+        jest.spyOn(storeService, 'getBuyerAccountByEmail').mockResolvedValue(buyerAccount);
+        jest.spyOn(storeService, 'ensureBuyerAccountForUser').mockResolvedValue(buyerAccount);
+        const mockVendors = [
+          { id: 'v-bulk-1', name: 'Vendor 1', email: 'v1@test.com', buyerId: 'ba-owner', isActive: false, previousStatus: 'VERIFIED' },
+          { id: 'v-bulk-2', name: 'Vendor 2', email: 'v2@test.com', buyerId: 'ba-owner', isActive: false, previousStatus: 'REGISTERED' },
+          { id: 'v-bulk-3', name: 'Vendor 3', email: 'v3@test.com', buyerId: 'ba-owner', isActive: false, previousStatus: 'EMPANELLED' },
+        ];
+        jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockImplementation(async (id) => {
+          return mockVendors.find((v) => v.id === id) || null;
+        });
+        jest.spyOn(storeService, 'updateVendorDurably').mockImplementation(async (id, updates) => {
+          const match = mockVendors.find((v) => v.id === id);
+          return match ? { ...match, ...updates } : null;
+        });
+
+        const res = {
+          status: jest.fn().mockReturnThis(),
+          json: jest.fn().mockReturnThis(),
+        };
+        await vendorController.bulkUpdateVendorStatus(
+          {
+            user: buyerUser,
+            body: { vendorIds: ['v-bulk-1', 'v-bulk-2', 'v-bulk-3'], isActive: true },
+          },
+          res,
+          jest.fn()
+        );
+
+        expect(res.json).toHaveBeenCalledWith(expect.objectContaining({
+          success: true,
+          isActive: true,
+          updatedCount: 3,
+          data: expect.arrayContaining([
+            expect.objectContaining({ id: 'v-bulk-1', isActive: true, status: 'VERIFIED' }),
+            expect.objectContaining({ id: 'v-bulk-2', isActive: true, status: 'REGISTERED' }),
+            expect.objectContaining({ id: 'v-bulk-3', isActive: true, status: 'EMPANELLED' }),
+          ]),
+        }));
       });
     });
   });
