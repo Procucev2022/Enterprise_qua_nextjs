@@ -154,12 +154,28 @@ export default function QuoteMatrix({ onBackToDashboard, scopeToOwnBuyerAccount 
   const unsealIso = resolveQuotesUnsealIso(currentRFQ);
   const quotes = quotesSealed || (currentRole === 'buyer' && isV0) ? [] : (currentRFQ.quotes || []);
 
+  const lineEntities = currentRFQ?.extractedEntities || (currentRFQ as any)?.lineItems || [];
+  const totalQuantity =
+    lineEntities.reduce(
+      (acc: number, it: any) => acc + (Number(it.quantity) || Number(it.qty) || 0),
+      0
+    ) ||
+    Number((currentRFQ as any)?.quantity) ||
+    Number((currentRFQ as any)?.totalQuantity) ||
+    Number(currentRFQ?.aiSummary?.totalQuantity) ||
+    0;
+  const primaryUnit =
+    lineEntities.find((it: any) => it.unit)?.unit ||
+    (currentRFQ as any)?.unit ||
+    'Nos';
+  const rfqItems =
+    currentRFQ?.extractedEntities && currentRFQ.extractedEntities.length > 0
+      ? currentRFQ.extractedEntities
+      : (currentRFQ as any)?.lineItems || [];
+
   // Comparable total quotation amount including applicable taxes and charges
   const getComparableAmount = (q: QuoteComparison): number => {
-    const totalQty = (currentRFQ?.extractedEntities || []).reduce(
-      (acc: number, it: any) => acc + (Number(it.quantity) || 1),
-      0
-    ) || 1;
+    const totalQty = totalQuantity || 1;
     const base = Number(q.totalPrice) > 0 ? Number(q.totalPrice) : (Number(q.unitPrice) || 0) * totalQty;
     const taxes = Number(q.taxes) || 0;
     const delivery = Number(q.deliveryCharges) || 0;
@@ -284,6 +300,12 @@ export default function QuoteMatrix({ onBackToDashboard, scopeToOwnBuyerAccount 
           </div>
 
           <div className="flex items-center gap-4 text-slate-700 dark:text-gray-300 text-xs">
+            <div>
+              <span className="text-[10px] text-slate-400 dark:text-gray-400 block uppercase">Quantity</span>
+              <span className="font-bold text-slate-900 dark:text-white mono">
+                {totalQuantity > 0 ? `${totalQuantity.toLocaleString('en-IN')} ${primaryUnit}` : '—'}
+              </span>
+            </div>
             <div>
               <span className="text-[10px] text-slate-400 dark:text-gray-400 block uppercase">Target Delivery</span>
               <span className="font-bold text-slate-900 dark:text-white mono">
@@ -464,6 +486,23 @@ export default function QuoteMatrix({ onBackToDashboard, scopeToOwnBuyerAccount 
               </thead>
 
               <tbody className="divide-y divide-slate-200 dark:divide-gray-800/80 text-slate-700 dark:text-gray-300">
+                {/* Quantity */}
+                <tr className="hover:bg-slate-50/80 dark:hover:bg-gray-800/20">
+                  <td className="p-4 font-bold text-slate-800 dark:text-gray-200 flex items-center gap-2">
+                    <Layers size={15} className="text-indigo-600 dark:text-indigo-400" /> Quantity
+                  </td>
+                  {quotes.map((q) => (
+                    <td
+                      key={q.vendorId}
+                      className={`p-4 ${q.isPreferred ? 'bg-indigo-50/40 dark:bg-indigo-950/20 border-x-2 border-indigo-600 dark:border-indigo-500' : ''}`}
+                    >
+                      <span className="font-extrabold text-slate-900 dark:text-white text-sm mono">
+                        {totalQuantity > 0 ? `${totalQuantity.toLocaleString('en-IN')} ${primaryUnit}` : '—'}
+                      </span>
+                    </td>
+                  ))}
+                </tr>
+
                 {/* Unit Price */}
                 <tr className="hover:bg-slate-50/80 dark:hover:bg-gray-800/20">
                   <td className="p-4 font-bold text-slate-800 dark:text-gray-200 flex items-center gap-2">
@@ -479,7 +518,7 @@ export default function QuoteMatrix({ onBackToDashboard, scopeToOwnBuyerAccount 
                       >
                         <div className="flex items-baseline gap-2">
                           <span className="text-lg font-black text-slate-900 dark:text-white mono">
-                            {formatCurrency(q.unitPrice || (q.totalPrice ? Math.round(q.totalPrice / ((currentRFQ as any).quantity || 1)) : 0))}
+                            {formatCurrency(q.unitPrice || (q.totalPrice ? Math.round(q.totalPrice / ((currentRFQ as any).quantity || totalQuantity || 1)) : 0))}
                           </span>
                           {isL1 && (
                             <span className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 flex items-center gap-0.5">
@@ -504,7 +543,6 @@ export default function QuoteMatrix({ onBackToDashboard, scopeToOwnBuyerAccount 
                       className={`p-4 ${q.isPreferred ? 'bg-indigo-50/40 dark:bg-indigo-950/20 border-x-2 border-indigo-600 dark:border-indigo-500' : ''}`}
                     >
                       <span className="font-extrabold text-slate-900 dark:text-white text-sm mono">{q.leadTimeDays} Days</span>
-                      <span className="text-[10px] text-slate-400 dark:text-gray-400 block mt-0.5">Direct site delivery</span>
                     </td>
                   ))}
                 </tr>
@@ -667,11 +705,17 @@ export default function QuoteMatrix({ onBackToDashboard, scopeToOwnBuyerAccount 
             <table className="w-full text-left text-xs border-collapse">
               <thead>
                 <tr className="bg-slate-100/80 dark:bg-gray-900/90 text-slate-700 dark:text-gray-300 border-b border-slate-200 dark:border-gray-800">
+                  <th className="px-3 py-3 text-[10px] uppercase font-bold text-slate-500 dark:text-gray-400 w-12 text-center">
+                    s.no
+                  </th>
                   <th className="px-3.5 py-3 text-[10px] uppercase font-bold text-slate-500 dark:text-gray-400 min-w-[200px]">
                     Item Description & Specs
                   </th>
-                  <th className="px-3 py-3 text-[10px] uppercase font-bold text-slate-500 dark:text-gray-400 min-w-[80px] text-center">
-                    RFQ Qty
+                  <th className="px-3 py-3 text-[10px] uppercase font-bold text-slate-500 dark:text-gray-400 min-w-[70px] text-center">
+                    Qty
+                  </th>
+                  <th className="px-3 py-3 text-[10px] uppercase font-bold text-slate-500 dark:text-gray-400 min-w-[60px] text-center">
+                    UOM
                   </th>
                   {quotes.map((quote) => (
                     <th
@@ -730,6 +774,9 @@ export default function QuoteMatrix({ onBackToDashboard, scopeToOwnBuyerAccount 
 
                   return (
                     <tr key={item.id || itemIdx} className="hover:bg-slate-50/60 dark:hover:bg-gray-800/30">
+                      <td className="px-3 py-3 text-center mono text-xs text-slate-500 dark:text-gray-400 font-medium">
+                        {itemIdx + 1}
+                      </td>
                       <td className="px-3.5 py-3">
                         <div className="font-semibold text-slate-900 dark:text-white text-xs">{itemTitle}</div>
                         {item.technicalSpecs && item.technicalSpecs !== itemTitle && (
@@ -737,7 +784,10 @@ export default function QuoteMatrix({ onBackToDashboard, scopeToOwnBuyerAccount 
                         )}
                       </td>
                       <td className="px-3 py-3 text-center mono font-medium text-slate-700 dark:text-gray-300">
-                        {item.quantity} {item.unit || 'Nos'}
+                        {item.quantity ?? '-'}
+                      </td>
+                      <td className="px-3 py-3 text-center mono font-medium text-slate-500 dark:text-gray-400 text-xs">
+                        {item.unit || 'Nos'}
                       </td>
                       {prices.map(({ quote, matched, effectivePrice }) => {
                         const isL1 = effectivePrice !== null && lowestPrice !== null && effectivePrice === lowestPrice;
@@ -856,6 +906,103 @@ export default function QuoteMatrix({ onBackToDashboard, scopeToOwnBuyerAccount 
                   );
                 })}
               </tbody>
+              <tfoot className="bg-slate-50/90 dark:bg-gray-900/90 font-semibold border-t-2 border-slate-300 dark:border-gray-700 text-xs divide-y divide-slate-200 dark:divide-gray-800">
+                {/* BasicAmount */}
+                <tr>
+                  <td colSpan={4} className="px-3.5 py-2.5 font-bold text-slate-700 dark:text-gray-300 uppercase text-[10px]">
+                    BasicAmount
+                  </td>
+                  {quotes.map((quote) => {
+                    const basic = quote.totalPrice || (quote.unitPrice ? quote.unitPrice * (totalQuantity || 1) : 0);
+                    return (
+                      <td key={quote.vendorId} className="px-3.5 py-2.5 mono font-bold text-slate-900 dark:text-white">
+                        {formatCurrency(basic)}
+                      </td>
+                    );
+                  })}
+                </tr>
+
+                {/* GSTAmount */}
+                <tr>
+                  <td colSpan={4} className="px-3.5 py-2.5 font-bold text-slate-700 dark:text-gray-300 uppercase text-[10px]">
+                    GSTAmount
+                  </td>
+                  {quotes.map((quote) => {
+                    const taxes = typeof quote.taxes === 'number' && quote.taxes > 0
+                      ? quote.taxes
+                      : typeof quote.taxRate === 'number' && quote.taxRate > 0
+                      ? Math.round(((quote.totalPrice || (quote.unitPrice * (totalQuantity || 1))) * quote.taxRate) / 100)
+                      : null;
+                    return (
+                      <td key={quote.vendorId} className="px-3.5 py-2.5 mono text-slate-700 dark:text-gray-300">
+                        {taxes !== null ? formatCurrency(taxes) : UI_STRINGS.rfqDetails.unsetValue}
+                      </td>
+                    );
+                  })}
+                </tr>
+
+                {/* TotalAmount */}
+                <tr className="bg-slate-100/70 dark:bg-gray-800/50">
+                  <td colSpan={4} className="px-3.5 py-2.5 font-extrabold text-slate-900 dark:text-white uppercase text-[11px]">
+                    TotalAmount
+                  </td>
+                  {quotes.map((quote) => {
+                    const r = vendorRankMap.get(quote.vendorId);
+                    const isL1 = r ? r.rank === 1 : quote.isBestPrice;
+                    const comparable = getComparableAmount(quote);
+                    return (
+                      <td key={quote.vendorId} className="px-3.5 py-2.5 mono font-black text-sm text-slate-900 dark:text-white">
+                        <div className="flex items-center gap-1.5">
+                          <span className={isL1 ? 'text-emerald-600 dark:text-emerald-400' : ''}>
+                            {formatCurrency(comparable || quote.totalPrice)}
+                          </span>
+                          {isL1 && (
+                            <span className="px-1.5 py-0.2 rounded bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 text-[9px] font-bold border border-emerald-300 dark:border-emerald-800">
+                              L1 Lowest
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                    );
+                  })}
+                </tr>
+
+                {/* Warranty */}
+                <tr>
+                  <td colSpan={4} className="px-3.5 py-2 text-[10px] uppercase font-bold text-slate-500 dark:text-gray-400">
+                    Warranty
+                  </td>
+                  {quotes.map((quote) => (
+                    <td key={quote.vendorId} className="px-3.5 py-2 text-xs text-slate-700 dark:text-gray-300">
+                      {typeof quote.warrantyYears === 'number' && quote.warrantyYears > 0 ? `${quote.warrantyYears} Year(s)` : (quote.warrantyYears === 0 ? 'None' : UI_STRINGS.dataLoad.emptyCell)}
+                    </td>
+                  ))}
+                </tr>
+
+                {/* Payment Terms */}
+                <tr>
+                  <td colSpan={4} className="px-3.5 py-2 text-[10px] uppercase font-bold text-slate-500 dark:text-gray-400">
+                    Payment Terms
+                  </td>
+                  {quotes.map((quote) => (
+                    <td key={quote.vendorId} className="px-3.5 py-2 text-xs text-slate-700 dark:text-gray-300">
+                      {quote.paymentTerms || UI_STRINGS.dataLoad.emptyCell}
+                    </td>
+                  ))}
+                </tr>
+
+                {/* Remarks */}
+                <tr>
+                  <td colSpan={4} className="px-3.5 py-2 text-[10px] uppercase font-bold text-slate-500 dark:text-gray-400">
+                    Remarks
+                  </td>
+                  {quotes.map((quote) => (
+                    <td key={quote.vendorId} className="px-3.5 py-2 text-xs text-slate-500 dark:text-gray-400">
+                      {quote.remarks || UI_STRINGS.dataLoad.emptyCell}
+                    </td>
+                  ))}
+                </tr>
+              </tfoot>
             </table>
           </div>
         </div>
