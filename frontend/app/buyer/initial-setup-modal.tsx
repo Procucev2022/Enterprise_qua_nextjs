@@ -647,7 +647,6 @@ export default function InitialSetupModal() {
     // Moving forward to Step 3 or 4 requires all Vendor Master rows to pass required-field validation
     if (invalidVendors.length > 0) {
       const msg = `Cannot proceed: ${invalidVendors.length} vendor record(s) contain missing or invalid required fields (Company Name, Email, or Mobile). Please click 'Edit Data' to fix them before continuing.`;
-      setVendorUploadError(msg);
       showToast('Validation Error in Vendor Master', msg, 'warning');
       setStep(2);
       return false;
@@ -1250,11 +1249,9 @@ export default function InitialSetupModal() {
         if (invalidMobiles.length > 0) {
           const sample = invalidMobiles[0].phone;
           const errMsg = `${invalidMobiles.length} vendor record(s) contain invalid or alphanumeric mobile numbers (e.g. "${sample}"). Mobile numbers must be numeric values with exactly 10 digits. Please click 'Edit Data' to correct them.`;
-          setVendorUploadError(errMsg);
           showToast('Invalid Mobile Numbers', errMsg, 'warning');
-        } else {
-          setVendorUploadError(null);
         }
+        setVendorUploadError(null);
 
         setStoredVendors(parsedVendors);
         setVendorMasterUploaded(true);
@@ -2073,7 +2070,6 @@ export default function InitialSetupModal() {
     }
     if (invalidVendors.length > 0) {
       const msg = `Cannot proceed: ${invalidVendors.length} vendor record(s) contain missing or invalid required fields (Company Name, Email, or Mobile). Please fix them before continuing.`;
-      setVendorUploadError(msg);
       showToast('Validation Error in Vendor Master', msg, 'warning');
       setStep(2);
       return;
@@ -2400,8 +2396,8 @@ export default function InitialSetupModal() {
               </div>
             </div>
 
-            {/* Error Banner if Vendor Upload has issues */}
-            {vendorUploadError && (
+            {/* Error Banner if Vendor Upload has issues (only shown when not already covered by validation warning banner) */}
+            {vendorUploadError && !(storedVendors.length > 0 && invalidVendors.length > 0) && (
               <div
                 data-testid="vendor-upload-error-banner"
                 className="p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-800 text-rose-800 dark:text-rose-200 text-xs flex items-start gap-2.5 shadow-xs animate-shake"

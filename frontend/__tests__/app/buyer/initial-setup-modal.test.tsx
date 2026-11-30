@@ -3576,17 +3576,17 @@ describe('app/buyer/initial-setup-modal.tsx', () => {
       });
     }
 
-    // Displays clear upload error banner and toast for invalid/alphanumeric mobile numbers
+    // Displays clear warning toast and a single validation banner (no duplicate error banners)
     expect(mockShowToast).toHaveBeenCalledWith(
       'Invalid Mobile Numbers',
       expect.stringContaining('vendor record(s) contain invalid or alphanumeric mobile numbers'),
       'warning'
     );
-    expect(screen.getByTestId('vendor-upload-error-banner')).toBeInTheDocument();
-    expect(screen.getByText(/Mobile numbers must be numeric values with exactly 10 digits/i)).toBeInTheDocument();
+    expect(screen.queryByTestId('vendor-upload-error-banner')).not.toBeInTheDocument();
 
-    // Warning banner reports records missing required fields or invalid data
+    // Single warning banner reports records missing required fields or invalid data
     expect(screen.getByTestId('vendor-validation-warning-banner')).toBeInTheDocument();
+    expect(screen.getByText(/mobile numbers must be 10-digit numeric values/i)).toBeInTheDocument();
 
     // Read-only table displays invalid mobile badge
     expect(screen.getByText(/Invalid Mobile \(98765abcde\)/i)).toBeInTheDocument();
