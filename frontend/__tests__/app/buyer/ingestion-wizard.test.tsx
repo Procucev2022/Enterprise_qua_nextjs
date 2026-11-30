@@ -463,7 +463,7 @@ describe('IngestionWizard (Direct Manual Form with Top Document Upload)', () => 
     fireEvent.change(locationInput, { target: { value: 'Location A' } });
     expect(locationInput).toHaveValue('Location A');
 
-    // Click Clear Form
+    // Click Clear Form without files
     const clearButtons = screen.getAllByRole('button', { name: /Clear Form/i });
     fireEvent.click(clearButtons[0]);
 
@@ -471,11 +471,25 @@ describe('IngestionWizard (Direct Manual Form with Top Document Upload)', () => 
     expect(locationInput).toHaveValue('');
   });
 
+  it('resets uploaded files when Clear Form is clicked with files', () => {
+    renderWizard();
+
+    // Upload a document
+    const docFile = new File(['content'], 'test-spec.docx', { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' });
+    uploadFile(docFile);
+    expect(screen.getByText('test-spec.docx')).toBeInTheDocument();
+
+    const clearButtons = screen.getAllByRole('button', { name: /Clear Form/i });
+    fireEvent.click(clearButtons[0]);
+
+    expect(screen.queryByText('test-spec.docx')).not.toBeInTheDocument();
+  });
+
   it('handles file input triggers and file additions', () => {
     renderWizard();
 
-    // Clicking Select Files button triggers file input
-    const selectFilesBtn = screen.getByRole('button', { name: /Select Files/i });
+    // Clicking Select Document button triggers file input
+    const selectFilesBtn = screen.getByRole('button', { name: /Select (Document|Files)/i });
     fireEvent.click(selectFilesBtn);
 
     // Add document file

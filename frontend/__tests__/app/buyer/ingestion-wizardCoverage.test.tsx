@@ -385,6 +385,23 @@ describe('IngestionWizard coverage: category detection and plan fallbacks', () =
     }
     expect(store.showToast).toHaveBeenCalledWith(
       'Form Cleared',
+      'All form fields and line items have been reset.',
+      'info'
+    );
+  });
+
+  it('clears all fields, line items, and uploaded files when files are present', async () => {
+    const store = setupStore();
+    renderWizard();
+    const file = new File(['dummy'], 'specs.pdf', { type: 'application/pdf' });
+    const dropzone = screen.getByText(/Drag and drop BOQ/i).closest('div')!;
+    fireEvent.drop(dropzone, { dataTransfer: { files: [file] } });
+    expect(screen.getByText('specs.pdf')).toBeInTheDocument();
+
+    fireEvent.click(screen.getAllByRole('button', { name: /Clear Form/i })[0]);
+    expect(screen.queryByText('specs.pdf')).not.toBeInTheDocument();
+    expect(store.showToast).toHaveBeenCalledWith(
+      'Form Cleared',
       'All fields, line items, and uploaded files have been reset.',
       'info'
     );
@@ -794,7 +811,7 @@ describe('IngestionWizard coverage: delivery pincode lookups', () => {
       expect(mockValidatePincode).not.toHaveBeenCalled();
     });
 
-    it('leaves the location alone when the postal service rejects the pincode', async () => {
+    it('clears the location when the postal service rejects the pincode', async () => {
       mockValidatePincode.mockResolvedValue({
         isValid: false,
         message: 'PIN Code is not found or invalid in postal records.',
@@ -808,8 +825,7 @@ describe('IngestionWizard coverage: delivery pincode lookups', () => {
 
       expect(mockValidatePincode).toHaveBeenCalledTimes(1);
       expect(mockValidatePincode).toHaveBeenCalledWith('411001');
-      expect(locationInput()).toHaveValue('Hazira Works');
-      expect(screen.queryByText('Invalid')).not.toBeInTheDocument();
+      expect(locationInput()).toHaveValue('');
     });
 
     it('leaves the location blank on blur when the lookup lists no post offices', async () => {
@@ -843,18 +859,30 @@ describe('IngestionWizard coverage: delivery pincode lookups', () => {
 // ------------------------------------------------------------------------------
 
 describe('IngestionWizard coverage: documents and manual recovery', () => {
-  it('keeps the other document listed when one of two uploads is removed', () => {
+  it('replaces the existing document when a new document is dropped or selected', () => {
+    const store = setupStore();
     renderWizard();
     dropFiles([textFile('first-requisition.txt')]);
+    expect(screen.getByText(/Uploaded Documents \(1\)/)).toBeInTheDocument();
+    expect(screen.getByText('first-requisition.txt')).toBeInTheDocument();
+
+    // Dropping a second document replaces the first
     dropFiles([textFile('second-requisition.txt')]);
-    expect(screen.getByText(/Uploaded Documents \(2\)/)).toBeInTheDocument();
-
-    fireEvent.click(screen.getAllByTitle('Remove file')[0]);
-
     expect(screen.getByText(/Uploaded Documents \(1\)/)).toBeInTheDocument();
     expect(screen.queryByText('first-requisition.txt')).not.toBeInTheDocument();
     expect(screen.getByText('second-requisition.txt')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Extract Line Items with AI/i })).toBeEnabled();
+
+    // Dropping multiple files at once notifies and selects the first
+    dropFiles([textFile('multi-1.txt'), textFile('multi-2.txt')]);
+    expect(store.showToast).toHaveBeenCalledWith(
+      'Single Document Supported',
+      expect.stringContaining('Only 1 source document can be uploaded'),
+      'info'
+    );
+    expect(screen.getByText('multi-1.txt')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTitle('Remove file'));
+    expect(screen.queryByText('multi-1.txt')).not.toBeInTheDocument();
   });
 
   it('shows the plain-text cause when extraction is rejected with a non-error value', async () => {
