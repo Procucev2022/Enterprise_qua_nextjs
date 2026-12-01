@@ -174,7 +174,7 @@ function formatRatingValue(value, suffix = '') {
 
 function fromAddress() {
   // No default sender. A personal mailbox must never be used when SMTP_FROM / SMTP_USER are unset.
-  const user = process.env.SMTP_FROM || process.env.SMTP_USER || '';
+  const user = getEnv('SMTP_FROM') || getEnv('SMTP_USER') || '';
   if (!user) return '';
   if (user.includes('<') && user.includes('>')) {
     return user;
@@ -981,7 +981,7 @@ function deliveryPlan(channel, critical, vendorChannel = null) {
       label: provider.key,
       run: (message) => provider.send(
         message,
-        provider.fromAddress() || (channel === DELIVERY_CHANNEL.VENDOR ? vendorFromAddress({ channel: vendorChannel, from: message.from }) : fromAddress())
+        provider.fromAddress() || (channel === DELIVERY_CHANNEL.VENDOR ? vendorFromAddress({ channel: vendorChannel, from: message.from }) : (fromAddress() || buyerReplyAddress()))
       ),
     });
   });
@@ -1015,7 +1015,7 @@ function deliveryPlan(channel, critical, vendorChannel = null) {
 
   // Raw SMTP cannot open a socket on Cloudflare Workers; it is only a step off it.
   if (!mailTransport.isWorkersRuntime()) {
-    const step = smtpStep('smtp:buyer', 'SMTP', Boolean(process.env.SMTP_USER && process.env.SMTP_PASSWORD), getTransporter);
+    const step = smtpStep('smtp:buyer', 'SMTP', Boolean(getEnv('SMTP_USER') && getEnv('SMTP_PASSWORD')), getTransporter);
     if (step) steps.push(step);
     if (channel === DELIVERY_CHANNEL.BUYER && !step && Boolean(getEnv('VENDOR_SMTP_USER') && getEnv('VENDOR_SMTP_PASSWORD'))) {
       const fallback = smtpStep('smtp:vendor:fallback', 'vendor SMTP (buyer fallback)', true, getVendorTransporter);
@@ -1263,7 +1263,7 @@ function normalizeToAndContext(toOrParams, maybeContext) {
 }
 
 function emailGatewayAddress() {
-  return process.env.EMAIL_GATEWAY_ADDRESS || process.env.EMAIL_GATEWAY_USER || '';
+  return getEnv('EMAIL_GATEWAY_ADDRESS') || getEnv('EMAIL_GATEWAY_USER') || '';
 }
 
 /**

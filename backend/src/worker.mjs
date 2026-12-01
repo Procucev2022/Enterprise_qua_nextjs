@@ -154,7 +154,7 @@ async function scheduled(controller, workerEnv, ctx) {
     }
   }
   const cron = controller.cron;
-  const isEmailGateway = cron === EMAIL_GATEWAY_CRON || cron === '* * * * *' || cron === '*/5 * * * *';
+  const isEmailGateway = cron === EMAIL_GATEWAY_CRON;
   const { default: storeService } = await import('./services/storeService.js');
   const loggerModule = await import('./services/loggerService.js');
   const logger = loggerModule.logger || loggerModule.default?.logger;
