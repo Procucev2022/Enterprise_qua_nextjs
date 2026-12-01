@@ -10935,3 +10935,154 @@ continue
 ```text
 create the new pr and pass all the covergaes
 ```
+
+---
+
+### Prompt 494
+
+**Timestamp**: 2026-12-01T15:14:44+05:30
+
+```text
+without create the rfq it is goes to proceesed label in production please check 
+i want the RFQ create in category manager and that buyer account  in production?
+```
+
+---
+
+### Prompt 495
+
+**Timestamp**: 2026-12-01T15:34:12+05:30
+
+```text
+invitations@procucev.store is okay to send from this email to put cc of the buyer email is created the rfq to send rfq@procucev.com
+```
+
+---
+
+### Prompt 496
+
+**Timestamp**: 2026-12-01T15:43:03+05:30
+
+```text
+Buyer account is not there ?
+unable to connect the buyer i want the rfq and buyer account for this client tell me the way  to solve this problem
+```
+
+---
+
+### Prompt 497
+
+**Timestamp**: 2026-12-01T16:01:26+05:30
+
+```text
+processed with 1 invitations@procucev.com
+```
+
+---
+
+### Prompt 498
+
+**Timestamp**: 2026-12-01T17:55:31+05:30
+
+```text
+continue
+```
+
+
+---
+
+### Prompt 492
+
+**Timestamp**: 2026-12-01T13:12:33+05:30
+
+```text
+Reuse the existing **Division → 3-Character Category Search Popup** and **Pincode Auto-Fill (City & State)** functionality from the **Buyer Portal → Vendor Directory → Add Vendor** modal inside the **Category Manager Portal → Add New Vendor** modal (`Register vendor on Procucev and dispatch credentials`).
+
+### 1. Strict Code Reuse (Zero Duplication)
+- **Inspect & Reuse Existing Buyer Portal Logic:** Locate the existing Buyer Portal **Add Vendor** modal (`Add a vendor you deal with directly to your vendor directory only`) and reuse its exact existing:
+  1. Master Division & Category search state/hooks and backend endpoint (`MATCHING CATEGORIES` / `305+ IN MASTER`).
+  2. Pincode lookup helper/API and validation logic (`✓ Valid` state + automatic City & State resolution).
+- **Share Rather Than Duplicate:** Extract the Division/Category autocomplete popup and Pincode auto-fill logic into shared reusable hooks/components (or import them directly) so both **Buyer Portal → Vendor Directory → Add Vendor** and **Category Manager Portal → Add New Vendor** use the exact same code and API endpoints.
+- **Preserve Existing Category Manager Backend Flow:** Do NOT alter the existing Category Manager vendor creation API, DB persistence, credential email dispatch, or `Create & Select Vendor` callback behavior.
+
+---
+
+### 2. Category Manager "Add New Vendor" Modal Updates
+Update the **Add New Vendor** modal (`Register vendor on Procucev and dispatch credentials`) with the following behavior:
+
+1. **Division Selection + 3-Character Category Popup:**
+   - Keep `DIVISION *` selection wired to the master divisions list (support selecting division(s) before searching categories; disable or prompt to select a division first if none is chosen).
+   - Replace the plain `CATEGORY` text input with the existing **Category autocomplete input + dropdown popup** from Buyer Portal:
+     - Once a `Division` is selected and the user types **at least 3 characters** in `Category`, open the floating **`MATCHING CATEGORIES`** popup filtered to the selected division(s) (showing category name and its parent division).
+     - Clicking an item in the popup selects/adds the category cleanly (supporting tag selection if multiple categories are allowed by the existing backend payload, or setting the selected category value cleanly).
+     - Close the popup on outside click or `Escape`.
+
+2. **Pincode Auto-Fill for State & City:**
+   - Wire the `PINCODE` field to the exact same pincode lookup handler used in Buyer Portal's **Add Vendor** modal (place `Pincode` first or trigger immediately on 6-digit entry so the user can enter Pincode and watch `City` and `State` populate automatically).
+   - When a valid 6-digit Indian PIN code is entered, show the `✓ Valid` indicator and **automatically fill `STATE` and `CITY`** from the lookup response (while keeping `City` and `State` editable if needed).
+
+3. **Preserve Existing Form Fields & Submission:**
+   - Keep `COMPANY / VENDOR NAME *`, `CONTACT PERSON *`, `CONTACT NUMBER *` (with 10-digit Indian mobile validation), `EMAIL ADDRESS (CREDENTIALS WILL BE SENT HERE) *`, `Cancel`, and **`Create & Select Vendor`** working identically to before, passing the selected `division`, `category`, `city`, `state`, and `pincode` in the payload.
+
+---
+
+### 3. Verification
+- **Category Manager → Add New Vendor:**
+  - Select a `Division` → type 3 characters in `Category` → verify the matching categories popup opens and selects cleanly.
+  - Enter a valid 6-digit `Pincode` (e.g., `560037`) → verify `State` (`Karnataka`) and `City` (`Bangalore`) auto-fill immediately.
+  - Click `Create & Select Vendor` → verify the vendor is saved in the DB with Division, Category, Pincode, City, and State, credentials are dispatched, and the vendor is selected.
+- **Buyer Portal → Vendor Directory → Add Vendor:** Confirm zero regressions in existing single-vendor creation.
+- Run `tsc --noEmit`, lint, tests, and production build.
+```
+
+---
+
+### Prompt 493
+
+**Timestamp**: 2026-12-01T14:39:25+05:30
+
+```text
+Create a pr and pass all the coverages and ready to merge in test-v3 and i can merge the pr manually?
+```
+
+---
+
+### Prompt 494
+
+**Timestamp**: 2026-12-01T15:16:22+05:30
+
+```text
+2 point wait for that pr onces it done  u continue
+```
+
+---
+
+### Prompt 495
+
+**Timestamp**: 2026-12-01T15:24:21+05:30
+
+```text
+continue
+```
+
+
+---
+
+### Prompt 498
+
+**Timestamp**: 2026-12-01T16:03:56+05:30
+
+```text
+i want the same copy of category manager to admin tell me the process and extra some features i add in admin after copy?
+```
+
+
+---
+
+### Prompt 499
+
+**Timestamp**: 2026-12-01T17:55:39+05:30
+
+```text
+continue
+```

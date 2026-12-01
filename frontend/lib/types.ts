@@ -4014,3 +4014,89 @@ export interface CategoryManagerDashboardRecordsResponse {
   records: CategoryManagerDashboardPopupRecord[];
   error?: string;
 }
+
+/** Configuration options for the shared Indian PIN code lookup and auto-fill hook. */
+export interface UsePincodeAutoFillOptions {
+  /** Initial PIN code value (defaults to empty string). */
+  initialPincode?: string;
+  /** True to overwrite City and State on verified 6-digit lookup (Add forms); false to fill empty fields only (Edit forms). */
+  initialFillLocationOnMatch?: boolean;
+  /** Current city text, read when deciding whether to fill empty fields in non-overwrite mode. */
+  city?: string;
+  /** Current state text, read when deciding whether to fill empty fields in non-overwrite mode. */
+  state?: string;
+  /** Callback invoked when postal lookup resolves a City and/or State to apply. */
+  onLocationResolved: (resolved: { city?: string; state?: string }) => void;
+  /** Debounce duration in milliseconds before calling the postal lookup API (default 350). */
+  debounceMs?: number;
+}
+
+/** Reactive state and handlers returned by usePincodeAutoFill. */
+export interface UsePincodeAutoFillResult {
+  pincode: string;
+  setPincode: (next: string) => void;
+  handlePincodeChange: (rawInput: string) => void;
+  resetPincode: (initialValue?: string, fillLocationOnMatch?: boolean) => void;
+  pincodeError: string | null;
+  pincodeValidating: boolean;
+  pincodePostOffices: Array<{
+    Name: string;
+    Description?: string | null;
+    BranchType?: string;
+    DeliveryStatus?: string;
+    Circle?: string;
+    District: string;
+    Division?: string;
+    Region?: string;
+    State: string;
+    Country?: string;
+    Pincode?: string;
+  }>;
+  pincodeNotice: string | null;
+  isPincodeVerified: boolean;
+}
+
+/** Props for the shared PincodeAutoFillField component. */
+export interface PincodeAutoFillFieldProps {
+  inputId: string;
+  label?: string;
+  required?: boolean;
+  placeholder?: string;
+  uppercaseLabel?: boolean;
+  labelClassName?: string;
+  inputClassName?: string;
+  value: string;
+  onChange: (rawInput: string) => void;
+  validating: boolean;
+  verified: boolean;
+  error: string | null;
+  notice: string | null;
+}
+
+/** Props for the shared Division multi-select and 3-character Category search selector component. */
+export interface VendorDivisionCategorySelectorProps {
+  idPrefix: string;
+  availableDivisions: string[];
+  selectedDivisions: string[];
+  onAddDivision: (division: string) => void;
+  onRemoveDivision: (division: string) => void;
+  categoryGroups: MajorMinorCategory[];
+  selectedCategories: string[];
+  onAddCategory: (category: string) => void;
+  onRemoveCategory: (category: string) => void;
+  categoryInputValue: string;
+  onCategoryInputChange: (value: string) => void;
+  divisionLabel?: string;
+  categoryLabel?: string;
+  divisionRequired?: boolean;
+  categoryRequired?: boolean;
+  /** When true, prompts/disables Category search until at least one Division is chosen. */
+  requireDivisionBeforeCategorySearch?: boolean;
+  /** Controls the <select> controlled value: 'empty-prompt' keeps value="" (Buyer tags), 'primary' keeps value=selectedDivisions[0] (CM modal). */
+  divisionSelectValueMode?: 'empty-prompt' | 'primary';
+  categoryPlaceholder?: string;
+  uppercaseLabels?: boolean;
+  labelClassName?: string;
+  selectClassName?: string;
+  inputClassName?: string;
+}
