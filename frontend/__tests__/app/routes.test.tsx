@@ -118,6 +118,7 @@ jest.mock('@/app/buyer/RFQEditModal', () => ({
     ) : null,
 }));
 jest.mock('@/app/buyer/quote-matrix', () => stub('quote-matrix', ['onBackToDashboard']));
+jest.mock('@/app/components/SharedBidComparisonMatrix', () => stub('quote-matrix', ['onBackToDashboard']));
 jest.mock('@/app/buyer/vendor-evaluation-summary', () => stub('evaluation-summary', ['onBack']));
 jest.mock('@/app/buyer/vendor-summary', () =>
   stub('vendor-summary', ['onViewEvaluation', 'onNavigateToWizard'])
@@ -295,26 +296,46 @@ describe('Role screen routes', () => {
       expect(mockPush).toHaveBeenCalledWith('/buyer/dashboard');
     });
 
-    it('quote matrix returns to the previous page / dashboard', () => {
-      Object.defineProperty(window.history, 'length', { value: 2, configurable: true, writable: true });
-      render(<BuyerQuoteMatrixPage />);
-      clickCallback('quote-matrix:onBackToDashboard');
-      expect(mockBack).toHaveBeenCalled();
+    it('quote matrix returns to the previous page / rfq summary or dashboard', () => {
+      const historyDesc = Object.getOwnPropertyDescriptor(window.history, 'length');
+      try {
+        Object.defineProperty(window.history, 'length', { value: 2, configurable: true, writable: true });
+        const { rerender } = render(<BuyerQuoteMatrixPage />);
+        clickCallback('quote-matrix:onBackToDashboard');
+        expect(mockBack).toHaveBeenCalled();
 
-      mockBack.mockClear();
-      mockPush.mockClear();
-      Object.defineProperty(window.history, 'length', { value: 1, configurable: true, writable: true });
-      clickCallback('quote-matrix:onBackToDashboard');
-      expect(mockPush).toHaveBeenCalledWith('/buyer/dashboard');
+        mockBack.mockClear();
+        mockPush.mockClear();
+        Object.defineProperty(window.history, 'length', { value: 1, configurable: true, writable: true });
+        clickCallback('quote-matrix:onBackToDashboard');
+        expect(mockPush).toHaveBeenCalledWith('/buyer/rfq-summary');
+
+        mockPush.mockClear();
+        mockSearchParams.set('from', 'rfq-summary');
+        Object.defineProperty(window.history, 'length', { value: 3, configurable: true, writable: true });
+        rerender(<BuyerQuoteMatrixPage />);
+        clickCallback('quote-matrix:onBackToDashboard');
+        expect(mockPush).toHaveBeenCalledWith('/buyer/rfq-summary');
+
+        mockPush.mockClear();
+        mockSearchParams.set('from', 'dashboard');
+        Object.defineProperty(window.history, 'length', { value: 1, configurable: true, writable: true });
+        rerender(<BuyerQuoteMatrixPage />);
+        clickCallback('quote-matrix:onBackToDashboard');
+        expect(mockPush).toHaveBeenCalledWith('/buyer/dashboard');
+      } finally {
+        mockSearchParams.delete('from');
+        if (historyDesc) Object.defineProperty(window.history, 'length', historyDesc);
+      }
     });
 
     it('rfq summary opens the quote matrix and the wizard', () => {
       render(<BuyerRFQSummaryPage />);
 
       clickCallback('rfq-summary:onViewQuotes');
-      // The matrix reads its RFQ from the store, so the selection is recorded first.
+      // The matrix reads its RFQ from the store and URL query string.
       expect(setSelectedRFQForMatrix).toHaveBeenCalled();
-      expect(mockPush).toHaveBeenCalledWith('/buyer/quote-matrix');
+      expect(mockPush).toHaveBeenCalledWith('/buyer/quote-matrix?rfq=RFQ-1&from=rfq-summary');
 
       clickCallback('rfq-summary:onCreateRFQ');
       expect(mockPush).toHaveBeenCalledWith('/buyer/ingestion-wizard');
@@ -787,7 +808,7 @@ describe('Role screen routes', () => {
     });
 
     it.each<[string, () => React.ReactElement, string]>([
-      ['buyer dashboard', () => BuyerDashboardPage({}) as React.ReactElement, '/buyer/quote-matrix'],
+      ['buyer dashboard', () => BuyerDashboardPage({}) as React.ReactElement, '/buyer/quote-matrix?rfq=RFQ-1&from=dashboard'],
       ['kanban board', () => CmKanbanPage({}) as React.ReactElement, '/category-manager/quote-matrix?rfq=RFQ-1'],
       ['buyer console', () => CmBuyerConsolePage({}) as React.ReactElement, '/category-manager/quote-matrix?rfq=RFQ-1'],
       ['vendor console', () => CmVendorConsolePage({}) as React.ReactElement, '/category-manager/quote-matrix?rfq=RFQ-1'],

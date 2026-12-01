@@ -10935,3 +10935,62 @@ continue
 ```text
 create the new pr and pass all the covergaes
 ```
+
+
+---
+
+### Prompt 492
+
+**Timestamp**: 2026-12-01T12:52:49+05:30
+
+```text
+Refactor the **Bid Comparison / Quote Matrix** UI into a **single shared component** matching the two attached UI mockups, and connect it to **both** the **Category Manager Portal** (`All RFQs` → `Quote Matrix`) and the **Buyer Portal** (`RFQ Summary` at `/buyer/rfq-summary` → `Quotes ->`).
+
+### 1. Reuse Existing Backend — Zero Duplication
+- **Do NOT create duplicate backend routes, controllers, or services.** Reuse the existing backend quote comparison, vendor ranking (`L1`, `L2`, `L3`), line-item calculation, and Excel export endpoints/logic.
+- **Single Shared Frontend Component:** Build one reusable component (e.g., `SharedBidComparisonMatrix.tsx`) used by both portals, passing portal-specific props (`portal="category_manager" | "buyer"`, `backHref`, `onSelectVendor`, etc.) rather than duplicating UI code.
+- **Sync Excel Export:** Ensure `Download Full Quotes (Excel)` and `Download Excel` reuse the existing export logic and match the exact same column/row structure without a `Best Price` row or blank rows.
+
+---
+
+### 2. Dynamic Table Height & Unified Spreadsheet Layout
+- **Dynamic Height Based on Line Item Count:** Do **NOT** put any fixed `height` or `min-height` on the table, `<tbody>`, or outer `Bid Comparison Matrix` card. The table height must wrap its rows naturally (`h-auto`) so an RFQ with **1 line item** collapses tightly right after `Selection Action` with **zero vertical empty gap** between Row 1 and `Basic Amount`, while multi-item RFQs expand smoothly.
+- **Two-Tier Table Header:**
+  - **Row 1 (Merged Headers):** `S.No` | `Item / Vendor Description` | `Qty` | `UOM` | merged vendor column header per supplier showing company name + rank badge (`L1 - Best Price`, `L2`, `L3`, etc.) at the top.
+  - **Row 2 (Sub-Headers):** Split each vendor column into `Rate (₹)` and `Amount (₹)`.
+- **Line Item Rows (`1` to `N`):**
+  - Render `S.No`, item title & specification subtitle, `Qty`, `UOM`, and each vendor's `Rate (₹)` and `Amount (₹)` aligned in the grid.
+- **Bottom Summary & Commercial Rows (Exact Order — NO `Best Price` Row, NO Blank Rows):**
+  - Do **NOT** include a `Best Price` row (since `L1`, `L2`, `L3` badges are already in the top vendor headers).
+  - Do **NOT** add any blank spacer rows anywhere in the table.
+  - Render these exact rows consecutively immediately after the last line item:
+    1. `Basic Amount`
+    2. `GST Amount`
+    3. `Total Amount`
+    4. `Warranty`
+    5. `Payment Terms`
+    6. `Submitted`
+    7. `Remarks`
+    8. `Selection Action` (`Select <Vendor>` action button aligned under each vendor column, preserving existing selection/award logic for both portals).
+
+---
+
+### 3. Entry Points & Verification
+- **Category Manager Portal:** Clicking `Quote Matrix` / `View Comparative Quote Matrix` from **All RFQs** opens this shared Bid Comparison Matrix UI.
+- **Buyer Portal (`/buyer/rfq-summary`):** Clicking **`Quotes ->`** on any RFQ row in **RFQ Summary** opens this exact same shared Bid Comparison Matrix UI (returning to `/buyer/rfq-summary` on back).
+- Verify both a **1-line-item RFQ** (tight card height, no empty gap below Row 1) and a **multi-line-item RFQ**, run `tsc --noEmit`, lint, tests, and production build.
+
+
+
+After fix this issue run locally i can verify it then raise the pr and pass all the coverages and ready to merge in test-v3 i can merge the pr manually?
+```
+
+---
+
+### Prompt 493
+
+**Timestamp**: 2026-12-01T15:00:56+05:30
+
+```text
+continue to step 5
+```
