@@ -53,9 +53,7 @@ export default function SupportChatWidget() {
   const [isSending, setIsSending] = useState(false);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [inputMsg, setInputMsg] = useState('');
-  const [messages, setMessages] = useState<SupportChatMessage[]>(() => [
-    { id: 'msg-intro', sender: 'notice', text: strings.intro, timestamp: currentTime() },
-  ]);
+  const [messages, setMessages] = useState<SupportChatMessage[]>([]);
   const messageCounter = useRef(0);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -130,7 +128,7 @@ export default function SupportChatWidget() {
   };
 
   const handleResetChat = () => {
-    setMessages([createMessage('notice', strings.intro)]);
+    setMessages([]);
   };
 
   return (
