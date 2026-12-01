@@ -453,9 +453,10 @@ const rootResolvers = {
     const buyerAccount = user.role === 'buyer' ? await storeService.getBuyerAccountByEmail(user.email) : null;
     const buyerId = user.role === 'buyer' ? (buyerAccount ? buyerAccount.id : user.sub || user.email) : null;
     const vendorInput = { ...input };
-    if (user.role === 'category_manager') {
-      vendorInput.source = 'procucev_network';
-      vendorInput.createdByRole = 'category_manager';
+    const isCmOrAdmin = user.role === 'category_manager' || user.role === 'admin';
+    if (isCmOrAdmin) {
+      vendorInput.source = vendorInput.source || 'procucev_network';
+      vendorInput.createdByRole = user.role;
       vendorInput.isCmCreated = true;
     } else if (user.role === 'buyer') {
       if (buyerAccount?.organizationName) {
@@ -474,7 +475,7 @@ const rootResolvers = {
       await storeService.provisionVendorOnboarding(
         created,
         user.email,
-        user.role === 'category_manager'
+        isCmOrAdmin
           ? { isCmCreated: true, mailboxChannel: 'direct' }
           : undefined
       );

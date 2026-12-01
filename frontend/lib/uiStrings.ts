@@ -922,6 +922,9 @@ export const UI_STRINGS = {
       vendorQualification: 'Qualification & Catalogue',
       vendorAccount: 'Subscription & Profile',
       adminPlatform: 'Platform Control Plane',
+      adminOperations: 'Operational Desk',
+      adminConsoles: 'Buyer & Vendor Consoles',
+      adminGovernance: 'Category Governance',
     },
     items: {
       commandCenter: {

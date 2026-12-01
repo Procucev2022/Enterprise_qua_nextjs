@@ -2,6 +2,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useApp } from '@/lib/store';
+import { useWorkspaceBasePath } from '@/lib/useWorkspaceBasePath';
 import { authClient } from '@/lib/authClient';
 import { logger } from '@/lib/logger';
 import { normalizeAttachmentBlob, parseEmlContent, readBlobAsText } from '@/lib/attachmentPreview';
@@ -768,10 +769,11 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
     rfqs = [],
   } = useApp();
   const isVendor = Boolean(isVendorView || currentUserSession?.role === 'vendor' || currentRole === 'vendor');
-  // The category manager is an internal oversight role: it sees full vendor
+  // Category managers and admins are internal oversight roles: they see full vendor
   // contact details (no double-blind) and a tabbed Procucev / Buyer's-own split
   // in the assigned-suppliers panel. The buyer keeps the confidential view.
-  const isCategoryManager = currentRole === 'category_manager' && !isVendor;
+  const isCategoryManager = (currentRole === 'category_manager' || currentRole === 'admin') && !isVendor;
+  const oversightBasePath = useWorkspaceBasePath();
   const [localRfq, setLocalRfq] = useState<RFQItem | null>(rfq);
   const [locallyDownloaded, setLocallyDownloaded] = useState(false);
   const [isDownloading, setIsDownloading] = useState(false);
@@ -2268,7 +2270,7 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
             type="button"
             onClick={() => {
               const matrixRoute = (currentRole === 'category_manager' || currentRole === 'admin')
-                ? `/category-manager/quote-matrix?rfq=${encodeURIComponent(activeRfq.rfqNumber)}`
+                ? `${oversightBasePath}/quote-matrix?rfq=${encodeURIComponent(activeRfq.rfqNumber)}`
                 : `/buyer/quote-matrix?rfq=${encodeURIComponent(activeRfq.rfqNumber)}`;
               router.push(matrixRoute);
             }}
@@ -3201,7 +3203,7 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
               <button
                 onClick={() => {
                   const matrixRoute = (currentRole === 'category_manager' || currentRole === 'admin')
-                    ? `/category-manager/quote-matrix?rfq=${encodeURIComponent(activeRfq.rfqNumber)}`
+                    ? `${oversightBasePath}/quote-matrix?rfq=${encodeURIComponent(activeRfq.rfqNumber)}`
                     : `/buyer/quote-matrix?rfq=${encodeURIComponent(activeRfq.rfqNumber)}`;
                   router.push(matrixRoute);
                 }}

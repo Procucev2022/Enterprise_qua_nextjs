@@ -193,6 +193,31 @@ describe('Header', () => {
 
     rerender(<Header />);
     expect(screen.queryByText(UI_STRINGS.headerNav.vendorDirectory)).not.toBeInTheDocument();
+
+    (storeModule.useApp as jest.Mock).mockReturnValue({
+      currentRole: 'admin',
+      isLoggedIn: true,
+      currentUserSession: {
+        id: 'adm-1',
+        email: 'admin@procucev.com',
+        role: 'admin',
+        orgName: 'Procucev Admin',
+      },
+      aiFeed: [],
+      theme: 'light',
+      toggleTheme: mockToggleTheme,
+      showToast: mockShowToast,
+      addAuditLog: mockAddAuditLog,
+      setCurrentUserSession: mockSetCurrentUserSession,
+    });
+
+    rerender(<Header />);
+    expect(screen.getByText(UI_STRINGS.headerNav.vendorDirectory)).toBeInTheDocument();
+
+    mockCurrentPath = '/admin/vendor-console';
+    rerender(<Header />);
+    expect(screen.queryByText(UI_STRINGS.headerNav.vendorDirectory)).not.toBeInTheDocument();
+    mockCurrentPath = '/login';
   });
 
   it('renders no sourcing-mode or vendor-tier quick-switcher for either role', () => {

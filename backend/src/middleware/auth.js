@@ -158,7 +158,7 @@ function requireRole(...roles) {
 
 /**
  * Vendor Directory session middleware.
- * Must run after authenticate() and requireRole('category_manager').
+ * Must run after authenticate() and requireRole('admin', 'category_manager').
  * Verifies:
  *  - req.user.scope is 'vendor_directory'
  *  - req.user.sessionId exists

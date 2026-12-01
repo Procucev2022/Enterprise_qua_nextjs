@@ -4142,3 +4142,11 @@ export interface VendorDivisionCategorySelectorProps {
   selectClassName?: string;
   inputClassName?: string;
 }
+
+/** Route prefix for internal oversight portals sharing the Category Manager views. */
+export type WorkspaceBasePath = '/admin' | '/category-manager';
+
+/** Shared props for route-prefix-aware oversight view adapters. */
+export interface WorkspaceViewProps {
+  basePath?: WorkspaceBasePath;
+}

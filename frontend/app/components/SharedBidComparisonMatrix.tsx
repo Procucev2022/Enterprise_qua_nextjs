@@ -17,6 +17,7 @@ import {
   Smartphone,
 } from 'lucide-react';
 import { useApp } from '@/lib/store';
+import { useWorkspaceBasePath } from '@/lib/useWorkspaceBasePath';
 import {
   BID_COMPARISON_DEFAULT_UOM,
   formatCurrency,
@@ -145,6 +146,7 @@ export default function SharedBidComparisonMatrix({
 
   const searchParams = useSearchParams();
   const rfqParam = searchParams?.get('rfq') || null;
+  const oversightBasePath = useWorkspaceBasePath();
   const rfqs = useMemo(() => allRfqs || [], [allRfqs]);
 
   const resolvedPortal: BidComparisonPortal =
@@ -244,7 +246,7 @@ export default function SharedBidComparisonMatrix({
       onBackToDashboard();
       return;
     }
-    const fallbackHref = backHref || (isBuyerPortal ? '/buyer/rfq-summary' : '/category-manager/all-rfqs');
+    const fallbackHref = backHref || (isBuyerPortal ? '/buyer/rfq-summary' : `${oversightBasePath}/all-rfqs`);
     navigateTo(fallbackHref);
   };
 
@@ -281,7 +283,7 @@ export default function SharedBidComparisonMatrix({
   const isPOFinalised =
     currentRFQ.status === 'PO Generated' || Boolean((currentRFQ as RFQItem & { poFinalised?: boolean }).poFinalised);
 
-  const detailsRoutePrefix = isExplicitCM ? '/category-manager/rfq-details' : '/buyer/rfq-details';
+  const detailsRoutePrefix = isExplicitCM ? `${oversightBasePath}/rfq-details` : '/buyer/rfq-details';
   const detailsRoute = `${detailsRoutePrefix}?rfq=${encodeURIComponent(currentRFQ.rfqNumber)}`;
 
   const quoteSummaries = quotes.map((quote) =>
