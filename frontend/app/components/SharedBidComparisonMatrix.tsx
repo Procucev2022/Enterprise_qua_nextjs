@@ -51,6 +51,14 @@ import {
 const QM = UI_STRINGS.screens.quoteMatrix;
 const EMPTY_CELL = UI_STRINGS.dataLoad.emptyCell;
 
+/** Sums matched line-item pre-tax amounts for one vendor quote. */
+function computeLineItemsBasicTotal(quote: QuoteComparison, lineItems: ReturnType<typeof getRfqLineItems>): number {
+  return lineItems.reduce((sum, item) => {
+    const { amount } = resolveLineItemPricing(quote, item, lineItems.length);
+    return typeof amount === 'number' ? sum + amount : sum;
+  }, 0);
+}
+
 /** Extracts legacy delivery date fallbacks safely from an RFQ object. */
 function resolveDeliveryDateDisplay(rfq: RFQItem): string {
   const rawRecord = rfq as RFQItem & { target_delivery_date?: string | number | Date; deadline?: string | number | Date };
@@ -258,6 +266,12 @@ export default function SharedBidComparisonMatrix({
   const detailsRoutePrefix = isExplicitCM ? '/category-manager/rfq-details' : '/buyer/rfq-details';
   const detailsRoute = `${detailsRoutePrefix}?rfq=${encodeURIComponent(currentRFQ.rfqNumber)}`;
 
+  const quoteSummaries = quotes.map((quote) =>
+    computeQuoteSummary(currentRFQ, quote, computeLineItemsBasicTotal(quote, lineItems))
+  );
+
+  const poMetaRfq = currentRFQ as RFQItem & { poNumber?: string; poFinalised?: boolean };
+
   const handleSelectVendorClick = (quote: QuoteComparison) => {
     logger.info(
       'Vendor selected in Bid Comparison Matrix',
@@ -282,16 +296,6 @@ export default function SharedBidComparisonMatrix({
     await refreshRFQs?.();
     navigateTo(detailsRoute);
   };
-
-  const quoteSummaries = quotes.map((quote) => {
-    const lineTotal = lineItems.reduce((sum, item) => {
-      const { amount } = resolveLineItemPricing(quote, item, lineItems.length);
-      return typeof amount === 'number' ? sum + amount : sum;
-    }, 0);
-    return computeQuoteSummary(currentRFQ, quote, lineTotal);
-  });
-
-  const poMetaRfq = currentRFQ as RFQItem & { poNumber?: string; poFinalised?: boolean };
 
   return (
     <div className="space-y-2.5 animate-fade-in pb-4">
