@@ -382,6 +382,7 @@ describe('PostgreSQL migration runner', () => {
         '0042_v0_vendor_quote_tracking_and_dispatch',
         '0043_rfq_vendor_invite_mailbox_tracking',
         '0044_vendors_paid_subscription_index',
+        '0045_obd_call_campaigns',
       ]);
     } finally {
       fs.rmSync(directory, { recursive: true, force: true });

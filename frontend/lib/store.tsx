@@ -3194,8 +3194,43 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return sentCount > 0;
   };
 
-  // The server has no route that chases one vendor, and the batch route contacts every assigned vendor. So a
-  // single-vendor chaser is never sent from here. It resolves false and tells the user nothing was sent.
+  // Asks the server to place an automated reminder call to one vendor of the RFQ. Only a call the voice gateway
+  // accepted is reported as placed; the RFQ is then reloaded so the vendor's call status comes from the server.
+  const placeVendorCall = async (rfqNumber: string, vendorName: string, suppressToast: boolean): Promise<boolean> => {
+    let res: Response;
+    try {
+      res = await fetch(`/api/rfqs/${encodeURIComponent(rfqNumber)}/call-vendor`, {
+        method: 'POST',
+        headers: authFetchHeaders(),
+        body: JSON.stringify({ vendorName }),
+      });
+    } catch (e) {
+      logger.log('ERROR', 'Vendor call request could not reach the backend', { error: e, rfqNumber }, 'CHASER');
+      if (!suppressToast) showToast(STORE_MESSAGES.callNotPlacedTitle, STORE_MESSAGES.chaserUnreachable, 'warning');
+      return false;
+    }
+    const json = await res.json().catch(() => null);
+    if (!res.ok || !json?.success) {
+      logApiResponseFailure('Vendor call request failed', res, 'CHASER', { rfqNumber, responseError: json?.error });
+      if (!suppressToast) {
+        showToast(STORE_MESSAGES.callNotPlacedTitle, json?.error || STORE_MESSAGES.callRequestFailed, 'warning');
+      }
+      return false;
+    }
+    void refreshRFQs();
+    if (!suppressToast) {
+      showToast(
+        STORE_MESSAGES.callPlacedTitle,
+        formatString(STORE_MESSAGES.callPlacedMessage, { vendorName: json.vendorName || vendorName, rfqNumber }),
+        'success'
+      );
+    }
+    return true;
+  };
+
+  // A single-vendor call goes through POST /api/rfqs/:id/call-vendor, which dials the vendor's number on record.
+  // The server has no single-vendor route for WhatsApp, SMS or email, and the batch route contacts every assigned
+  // vendor, so those are never sent from here: they resolve false and tell the user nothing was sent.
   const triggerChannelChaser = async (
     rfqNumber: string,
     channel: 'call' | 'whatsapp' | 'sms' | 'email',
@@ -3203,6 +3238,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     customNote?: string,
     suppressToast = false
   ): Promise<boolean> => {
+    if (channel === 'call') {
+      return placeVendorCall(rfqNumber, vendorName, suppressToast);
+    }
     logger.log(
       'WARN',
       'Single-vendor chaser requested. No per-vendor chaser route exists, so nothing was sent.',
