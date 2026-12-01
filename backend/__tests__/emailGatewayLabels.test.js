@@ -344,6 +344,23 @@ describe('Gmail Label-Handling Workflow (Processed & Error Labels)', () => {
       });
     });
 
+    test('falls back to marking read without applying Processed when findProcessed rejects', async () => {
+      const api = mockGmailApi({ messages: [{ id: 'dup_find_err' }] });
+      jest.spyOn(google, 'gmail').mockReturnValue(api);
+      jest.spyOn(emailGatewayQueries, 'hasProcessed').mockResolvedValue(true);
+      jest.spyOn(emailGatewayQueries, 'findProcessed').mockRejectedValue(new Error('D1 read timeout'));
+
+      const result = await emailGatewayService.pollViaGmailApi(enabledConfig());
+
+      expect(result.outcomes[0].status).toBe(EMAIL_GATEWAY_MESSAGES.ALREADY_PROCESSED);
+      expect(result.outcomes[0].labelApplied).toBeNull();
+      expect(api.users.messages.modify).toHaveBeenCalledWith({
+        userId: 'me',
+        id: 'dup_find_err',
+        requestBody: { removeLabelIds: ['UNREAD'] },
+      });
+    });
+
     test('falls back to removeLabelIds UNREAD when processed label id cannot be resolved', async () => {
       const api = mockGmailApi({ messages: [{ id: 'msg_no_labels' }] });
       api.users.labels.list.mockRejectedValue(new Error('Labels API unavailable'));
