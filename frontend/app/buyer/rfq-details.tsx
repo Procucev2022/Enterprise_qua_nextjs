@@ -2285,11 +2285,13 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
           title={DETAILS.submittedHeading}
           icon={<ClipboardList size={15} className="text-indigo-600 dark:text-indigo-400" />}
         >
-          <Row label={DETAILS.requestedByLabel || 'Requested By'}>
-            <span className="font-semibold text-slate-900 dark:text-white">
-              {requestedByName}
-            </span>
-          </Row>
+          {!isVendor && (
+            <Row label={DETAILS.requestedByLabel || 'Requested By'}>
+              <span className="font-semibold text-slate-900 dark:text-white">
+                {requestedByName}
+              </span>
+            </Row>
+          )}
           {requestedByEmail && (!isVendor || canViewBuyerDetails) && (
             <Row label={DETAILS.userEmailLabel || 'User Email'}>
               <span className="mono text-indigo-600 dark:text-indigo-400">
