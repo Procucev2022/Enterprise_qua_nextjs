@@ -452,4 +452,27 @@ describe('mailerService delivery routing', () => {
     expect(sends[2].raw).toContain('To: valid.vendor@example.com');
     expect(sends[2].raw).toContain('Reply-To: quotes@procucev.com');
   });
+
+  test('fromAddress and emailGatewayAddress read Worker __CF_ENV__ bindings and HTTP fallback uses GMAIL_SENDER_EMAIL', async () => {
+    const { mailer } = loadMailer({
+      GMAIL_REFRESH_TOKEN: 'buyer',
+      GMAIL_SENDER_EMAIL: 'rfq@procucev.com',
+      RESEND_API_KEY: 'rk',
+    }, { buyer: rateLimited });
+
+    globalThis.__CF_ENV__ = {
+      SMTP_FROM: 'rfq@procucev.com',
+      EMAIL_GATEWAY_ADDRESS: 'rfq@procucev.com',
+    };
+    expect(mailer.fromAddress()).toBe('"Procucev Enterprise" <rfq@procucev.com>');
+    expect(mailer.emailGatewayAddress()).toBe('rfq@procucev.com');
+
+    delete globalThis.__CF_ENV__;
+    global.fetch = jest.fn().mockResolvedValue({ ok: true, status: 200, json: async () => ({ id: 'resend-cf' }) });
+
+    const res = await mailer.sendRfqAcknowledgementEmail({ to: 'buyer@example.com', ...ACK, rfqNumber: 'R-CF' });
+    expect(res).toEqual({ sent: true, success: true, status: 'sent', messageId: 'resend-cf' });
+    const resendPayload = JSON.parse(global.fetch.mock.calls[0][1].body);
+    expect(resendPayload.from).toBe('rfq@procucev.com');
+  });
 });
