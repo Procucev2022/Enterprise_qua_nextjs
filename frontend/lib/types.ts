@@ -619,6 +619,7 @@ export interface AttachmentPreviewState {
   previewKind: AttachmentPreviewKind;
   resolvedMime: string;
   objectUrl: string | null;
+  blob?: Blob | null;
   textContent: string | null;
   emailPreview: ParsedEmlPreview | null;
   errorMessage: string | null;

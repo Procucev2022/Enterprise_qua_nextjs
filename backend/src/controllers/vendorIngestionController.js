@@ -135,6 +135,15 @@ async function uploadPoDump(req, res, next) {
   }
 }
 
+async function clearPoDump(req, res, next) {
+  try {
+    const result = await vendorIngestionService.clearSessionPoDump(req.user, req.params.sessionId);
+    return res.json({ success: true, data: result });
+  } catch (err) {
+    return respondWithError(err, res, next, 'Unexpected error clearing the PO dump');
+  }
+}
+
 // ------------------------------------------------------------------------------
 // JOIN & AI
 // ------------------------------------------------------------------------------
@@ -484,6 +493,7 @@ module.exports = {
   uploadVendorMaster,
   getVendorMasterPreview,
   uploadPoDump,
+  clearPoDump,
   runJoin,
   categorizeBatch,
   startCategorizationJob,

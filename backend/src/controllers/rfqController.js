@@ -159,16 +159,24 @@ async function resolveVendorForUser(user) {
  * (quote-matrix.tsx's own CM route depends on this).
  */
 async function resolveRfqReadScope(req) {
+  if (req && req._resolvedRfqScope) return req._resolvedRfqScope;
   const role = req.user && req.user.role;
   if (role === 'buyer') {
     const account = await storeService.ensureBuyerAccountForUser(req.user);
-    return { role, restricted: true, buyerAccountId: account ? account.id : null };
+    const scope = { role, restricted: true, buyerAccountId: account ? account.id : null };
+    if (req) req._resolvedRfqScope = scope;
+    return scope;
   }
   if (role === 'vendor') {
-    const vendor = await resolveVendorForUser(req.user);
-    return { role, restricted: true, vendor: vendor || null };
+    const vendor = (req && req._resolvedVendor) || (await resolveVendorForUser(req.user));
+    if (req) req._resolvedVendor = vendor;
+    const scope = { role, restricted: true, vendor: vendor || null };
+    if (req) req._resolvedRfqScope = scope;
+    return scope;
   }
-  return { role, restricted: false };
+  const scope = { role, restricted: false };
+  if (req) req._resolvedRfqScope = scope;
+  return scope;
 }
 
 /**
@@ -335,6 +343,24 @@ function applyVendorBuyerPrivacy(rfq, vendorRecord) {
       );
     }
   );
+
+  if (rfq.buyerDetailsHidden) {
+    return {
+      ...rfq,
+      quotes: vendorQuotes,
+      buyerName: '',
+      buyerAccountName: '',
+      buyerCompany: '',
+      buyerEmail: '',
+      sourceEmail: '',
+      buyerContact: '',
+      buyerPhone: '',
+      buyerContactPerson: '',
+      buyerDetailsHidden: true,
+      buyerDetailsHiddenUntil: rfq.buyerDetailsHiddenUntil,
+      buyerDetailsHiddenReason: rfq.buyerDetailsHiddenReason || 'Buyer contact details are protected.',
+    };
+  }
 
   if (vendorQuotes.length === 0) {
     return {
@@ -917,18 +943,18 @@ async function getRFQById(req, res, next) {
       logger.warn(`RFQ not found for ID: ${id}`, { id }, 'RFQ_CONTROLLER');
       return res.status(404).json({ success: false, error: `RFQ with ID ${id} not found.` });
     }
+    const role = req.user && req.user.role;
     const mode = String(rfq.sourcingMode || '');
-    if ((!Array.isArray(rfq.assignedVendors) || rfq.assignedVendors.length === 0) && typeof storeService.autoAssignVendorsFromDB === 'function' && !isD1Overloaded()) {
+    if (role !== 'vendor' && (!Array.isArray(rfq.assignedVendors) || rfq.assignedVendors.length === 0) && typeof storeService.autoAssignVendorsFromDB === 'function' && !isD1Overloaded()) {
       try {
         rfq = await storeService.autoAssignVendorsFromDB(rfq);
       } catch (assignErr) {
         logger.warn('Auto-assignment on RFQ view failed', { id, error: assignErr.message }, 'RFQ_CONTROLLER');
       }
     }
-    const role = req.user && req.user.role;
     let data = applyQuotesVisibility(rfq, role);
     if (role === 'vendor') {
-      const vendorRecord = await resolveVendorForUser(req.user);
+      const vendorRecord = (req && req._resolvedVendor) || (await resolveVendorForUser(req.user));
       data = applyVendorBuyerPrivacy(data, vendorRecord);
     }
     res.json({ success: true, data });
@@ -2302,6 +2328,10 @@ function respondToVendorUnlockFailure(res, unlockResult) {
   if (creditsExhausted) {
     payload.freeCreditsRemaining = unlockResult.freeCreditsRemaining ?? 0;
     payload.exhausted = true;
+    payload.creditsExhausted = true;
+  }
+  if (unlockResult && unlockResult.unauthorized) {
+    payload.unauthorized = true;
   }
   res.status(status).json(payload);
   return true;
@@ -2443,7 +2473,7 @@ async function dispatchBatchCalls(rfq, result) {
 async function triggerBatchChaser(req, res, next) {
   try {
     const { id } = req.params;
-    const { channels } = req.body || {};
+    const { channels, vendorName, vendorId, customNote } = req.body || {};
     if (!req.user) {
       logger.warn(`Batch chaser for RFQ ${id} rejected: no signed-in user`, { id }, 'RFQ_CONTROLLER');
       return res.status(401).json({ success: false, error: AUTH_MESSAGES.NO_SESSION_TOKEN });
@@ -2457,13 +2487,16 @@ async function triggerBatchChaser(req, res, next) {
       logger.warn(`RFQ not found or out of scope for batch chasers: ${id}`, { id }, 'RFQ_CONTROLLER');
       return res.status(404).json({ success: false, error: `RFQ with ID ${id} not found.` });
     }
-    const { isValid, errors } = validatePayload(VALIDATION_SCHEMAS.batchChaserChannels, { channels });
+    const { isValid, errors } = validatePayload(VALIDATION_SCHEMAS.batchChaserChannels, { channels, vendorName, vendorId });
     if (!isValid) {
       logger.warn(`Batch chaser for RFQ ${id} rejected: payload validation failed`, { id, errors }, 'RFQ_CONTROLLER');
       return res.status(400).json({ success: false, error: Object.values(errors)[0], fieldErrors: errors });
     }
-    logger.info(`Triggering batch chasers for RFQ ${id}`, { id, channels, actor: req.user.email }, 'RFQ_CONTROLLER');
-    const result = await storeService.triggerBatchChaser(id, channels, req.user);
+    logger.info(`Triggering batch chasers for RFQ ${id}`, { id, channels, vendorName, vendorId, actor: req.user.email }, 'RFQ_CONTROLLER');
+    const target = (vendorName || vendorId || customNote) ? { vendorName, vendorId, customNote } : null;
+    const result = target
+      ? await storeService.triggerBatchChaser(id, channels, req.user, target)
+      : await storeService.triggerBatchChaser(id, channels, req.user);
     if (!result) {
       logger.warn(`RFQ not found for batch chasers: ${id}`, { id }, 'RFQ_CONTROLLER');
       return res.status(404).json({ success: false, error: `RFQ with ID ${id} not found.` });
@@ -2474,7 +2507,7 @@ async function triggerBatchChaser(req, res, next) {
     if (result.sentCount > 0) {
       return res.json(result);
     }
-    const nothingAttempted = result.results.every((row) => (
+    const nothingAttempted = result.results.length === 0 || result.results.every((row) => (
       row.status === CHASER_OUTCOME_STATUS.SKIPPED || row.status === CHASER_OUTCOME_STATUS.NOT_CONFIGURED
     ));
     logger.warn(`Batch chaser for RFQ ${id} sent nothing`, { id, nothingAttempted, sentCount: result.sentCount }, 'RFQ_CONTROLLER');
@@ -2520,12 +2553,15 @@ async function approvePO(req, res, next) {
 async function addInquiry(req, res, next) {
   try {
     const { id } = req.params;
-    const { message, vendorName, vendorEmail } = req.body;
+    const { message, vendorName, vendorEmail, rfqNumber } = req.body;
     if (!message || typeof message !== 'string' || !message.trim()) {
       return res.status(400).json({ success: false, error: 'Clarification message is required.' });
     }
 
-    const rfq = await storeService.getRFQByIdAsync(id);
+    let rfq = await storeService.getRFQByIdAsync(id);
+    if (!rfq && rfqNumber) {
+      rfq = await storeService.getRFQByIdAsync(rfqNumber);
+    }
     if (!rfq) {
       return res.status(404).json({ success: false, error: 'RFQ not found.' });
     }
@@ -2593,12 +2629,15 @@ async function addInquiry(req, res, next) {
 async function replyInquiry(req, res, next) {
   try {
     const { id, inquiryId } = req.params;
-    const { reply } = req.body;
+    const { reply, rfqNumber } = req.body;
     if (!reply || typeof reply !== 'string' || !reply.trim()) {
       return res.status(400).json({ success: false, error: 'Reply message is required.' });
     }
 
-    const rfq = await storeService.getRFQByIdAsync(id);
+    let rfq = await storeService.getRFQByIdAsync(id);
+    if (!rfq && rfqNumber) {
+      rfq = await storeService.getRFQByIdAsync(rfqNumber);
+    }
     if (!rfq) {
       return res.status(404).json({ success: false, error: 'RFQ not found.' });
     }

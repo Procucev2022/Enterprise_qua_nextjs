@@ -955,8 +955,30 @@ describe('free trial credits, moved message objects and ticket constants', () =>
     expect(rawWrangler).not.toContain('gmtrfq@procucev.com');
     expect(constantsSource).toContain('EXCLUDED_DAILY_REPORT_RECIPIENTS');
 
+    expect(wrangler.triggers?.crons).toContain('* * * * *');
+    expect(wrangler.triggers?.crons).not.toContain('*/5 * * * *');
+
+    const prodVars = wrangler.env?.prod?.vars || {};
+    expect(prodVars.EMAIL_GATEWAY_ENABLED).toBe('true');
+    expect(prodVars.EMAIL_GATEWAY_POLL_MS).toBe('60000');
+    expect(prodVars.EMAIL_GATEWAY_USER).toBe('rfq@procucev.com');
+    expect(prodVars.EMAIL_GATEWAY_ADDRESS).toBe('rfq@procucev.com');
+    expect(prodVars.GMAIL_SENDER_EMAIL).toBe('rfq@procucev.com');
+    expect(prodVars.EMAIL_GATEWAY_AUTO_REGISTER).toBe('true');
+
+    const productionVars = wrangler.env?.production?.vars || {};
+    expect(productionVars.EMAIL_GATEWAY_ENABLED).toBe('true');
+    expect(productionVars.EMAIL_GATEWAY_POLL_MS).toBe('60000');
+    expect(productionVars.EMAIL_GATEWAY_USER).toBe('rfq@procucev.com');
+    expect(productionVars.EMAIL_GATEWAY_ADDRESS).toBe('rfq@procucev.com');
+    expect(productionVars.GMAIL_SENDER_EMAIL).toBe('rfq@procucev.com');
+    expect(productionVars.EMAIL_GATEWAY_AUTO_REGISTER).toBe('true');
+    expect(wrangler.env?.production?.r2_buckets?.[0]?.bucket_name).toBe('procucev-prod');
+
     const testVars = wrangler.env?.test?.vars || {};
     expect(testVars.EMAIL_GATEWAY_ENABLED).toBe('true');
+    expect(testVars.EMAIL_GATEWAY_POLL_MS).toBe('60000');
+    expect(testVars.EMAIL_GATEWAY_AUTO_REGISTER).toBe('true');
     expect(testVars.EMAIL_GATEWAY_USER).toBe('rfqprocucev1@gmail.com');
     expect(testVars.EMAIL_GATEWAY_ADDRESS).toBe('rfqprocucev1@gmail.com');
     expect(testVars.GMAIL_SENDER_EMAIL).toBe('rfqprocucev1@gmail.com');

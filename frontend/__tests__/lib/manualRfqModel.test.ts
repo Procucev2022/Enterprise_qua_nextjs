@@ -218,6 +218,31 @@ describe('validateManualRFQForm', () => {
     expect(formErrors.title).toContain('between 3 and 200');
   });
 
+  it('rejects titles containing unallowed special characters', () => {
+    const invalidTitle = 'jfuehui8744827992008!@@#$*7*(|_+/?*@@@@&^@22(@(876787556';
+    const { isValid, formErrors } = validateManualRFQForm(completeForm({ title: invalidTitle }));
+    expect(isValid).toBe(false);
+    expect(formErrors.title).toBe(MANUAL.titleInvalidCharacters);
+  });
+
+  it('accepts titles with allowed procurement punctuation', () => {
+    const validTitle = 'Pump (P-101): SS316 & Allied Parts - Phase 2, Lot.3 / Model "A"';
+    const { isValid, formErrors } = validateManualRFQForm(completeForm({ title: validTitle }));
+    expect(isValid).toBe(true);
+    expect(formErrors.title).toBeUndefined();
+  });
+
+  it('marks form invalid when apiPincodeError is provided', () => {
+    const { isValid, formErrors } = validateManualRFQForm(
+      completeForm(),
+      'PIN code not found in postal directory. Please enter a valid delivery PIN code.'
+    );
+    expect(isValid).toBe(false);
+    expect(formErrors.deliveryPincode).toBe(
+      'PIN code not found in postal directory. Please enter a valid delivery PIN code.'
+    );
+  });
+
   it('requires a delivery location', () => {
     const { isValid, formErrors } = validateManualRFQForm(completeForm({ deliveryLocation: '  ' }));
     expect(isValid).toBe(false);

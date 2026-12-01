@@ -245,8 +245,8 @@ function makeD1VendorQuoteSubmissionStatements(options) {
       {
         text: `UPDATE vendors SET raw = json_set(
           raw,
-          '$.freeQuotationCredits', CASE WHEN ${chargeOnVendorUpdate} = 1 AND lower(COALESCE(json_extract(raw, '$.subscriptionPlan'), '')) NOT IN ('connect', 'select') THEN ${currentBalance} - 1 ELSE CAST(COALESCE(json_extract(raw, '$.freeQuotationCredits'), 0) AS INTEGER) END,
-          '$.freeRfqDownloadCredits', CASE WHEN ${chargeOnVendorUpdate} = 1 AND lower(COALESCE(json_extract(raw, '$.subscriptionPlan'), '')) NOT IN ('connect', 'select') THEN ${currentBalance} - 1 ELSE CAST(COALESCE(json_extract(raw, '$.freeRfqDownloadCredits'), 0) AS INTEGER) END,
+          '$.freeQuotationCredits', CASE WHEN ${chargeOnVendorUpdate} = 1 AND lower(COALESCE(json_extract(raw, '$.subscriptionPlan'), '')) NOT IN ('connect', 'select') THEN ${currentBalance} - 1 ELSE ${currentBalance} END,
+          '$.freeRfqDownloadCredits', CASE WHEN ${chargeOnVendorUpdate} = 1 AND lower(COALESCE(json_extract(raw, '$.subscriptionPlan'), '')) NOT IN ('connect', 'select') THEN ${currentBalance} - 1 ELSE ${currentBalance} END,
           '$.rfqDownloadsUsed', COALESCE(CAST(json_extract(raw, '$.rfqDownloadsUsed') AS INTEGER), 0) + CASE WHEN ${chargeOnVendorUpdate} = 1 THEN 1 ELSE 0 END,
           '$.quotedRfqIds', ${quotedIdsJson},
           '$.unlockedRfqIds', ${unlockedIdsJson}

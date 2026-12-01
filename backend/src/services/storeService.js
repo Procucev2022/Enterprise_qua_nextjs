@@ -328,8 +328,8 @@ function toChannelOutcome(sendResult) {
   const raw = sendResult && typeof sendResult === 'object' ? sendResult : {};
   const providerStatus = typeof raw.status === 'string' && raw.status.trim() ? raw.status.trim() : null;
   const accepted = raw.success === true || raw.sent === true;
-  if (accepted && raw.throttled !== true && (providerStatus === null || providerStatus === CHASER_OUTCOME_STATUS.SENT)) {
-    return { success: true, status: CHASER_OUTCOME_STATUS.SENT, messageId: raw.messageId || null, error: null };
+  if (accepted && raw.throttled !== true && (providerStatus === null || providerStatus === CHASER_OUTCOME_STATUS.SENT || providerStatus === 'delivered')) {
+    return { success: true, status: providerStatus || CHASER_OUTCOME_STATUS.SENT, messageId: raw.messageId || null, error: null };
   }
   let status = providerStatus || (raw.throttled === true ? CHASER_OUTCOME_STATUS.THROTTLED : CHASER_OUTCOME_STATUS.FAILED);
   if (status === CHASER_OUTCOME_STATUS.SENT) status = CHASER_OUTCOME_STATUS.FAILED;
@@ -3187,6 +3187,49 @@ class StoreService {
   }
 
   /**
+   * Evaluates comprehensive access permission for a vendor to an RFQ.
+   * Ensures that any RFQ visible to a vendor in opportunities / enquiries
+   * can be accessed and unlocked according to business rules.
+   */
+  canVendorAccessRfq(vendor, rfq) {
+    if (!vendor || !rfq) return false;
+    const isPublic = this.isPublicRfq(rfq);
+    const mode = String(rfq.sourcingMode || '').trim().toLowerCase();
+    const cleanMode = mode.replace(/[\s_-]+/g, '');
+    const isNetworkMode = cleanMode === 'mode0' || cleanMode === 'v0' || cleanMode === 'version0' ||
+      cleanMode === 'mode2' || cleanMode === 'v2' || cleanMode === 'version2' ||
+      cleanMode === 'mode3' || cleanMode === 'v3' || cleanMode === 'version3';
+
+    const isInvited = this._isInvitedVendor(vendor, rfq);
+    if (!isPublic && !isNetworkMode && this.isVendorPrivateToDifferentBuyer(vendor, rfq) && !isInvited) {
+      return false;
+    }
+    if (hasUnlimitedDownloadAccess(vendor) || hasUnlimitedQuoteAccess(vendor)) {
+      return true;
+    }
+    if (isInvited || this.isVendorMappedToRfqBuyer(vendor, rfq)) {
+      return true;
+    }
+
+    const vId = vendor.id ? String(vendor.id).toLowerCase() : null;
+    const vEmail = vendor.email ? String(vendor.email).toLowerCase() : null;
+    if (Array.isArray(rfq.quotes) && rfq.quotes.some((q) => {
+      if (!q) return false;
+      const qvId = q.vendorId ? String(q.vendorId).toLowerCase() : null;
+      const qvEmail = q.vendorEmail ? String(q.vendorEmail).toLowerCase() : null;
+      return (vId && qvId === vId) || (vEmail && qvEmail === vEmail);
+    })) {
+      return true;
+    }
+
+    if (this.vendorCoversRFQ(vendor, rfq) || this._vendorCoversRFQCategories(vendor, rfq)) {
+      return true;
+    }
+
+    return Boolean(isNetworkMode || isPublic);
+  }
+
+  /**
    * Atomically unlocks / downloads an RFQ for a vendor, consuming 1 credit if using free allowance.
    * Re-downloading an already-unlocked RFQ does NOT deduct another credit.
    */
@@ -3235,28 +3278,18 @@ class StoreService {
     const hasUnlimitedDownloads = hasUnlimitedDownloadAccess(vendor);
 
     // Check if vendor has permission to access the RFQ
-    const mode = String(rfq.sourcingMode || '').trim().toLowerCase();
-    const isV0 = mode === 'mode_0' || mode === 'v0' || mode === 'version_0';
-    const isV2 = mode === 'mode_2' || mode === 'v2' || mode === 'version_2';
-    const isV3 = mode === 'mode_3' || mode === 'v3' || mode === 'version_3';
-    const isNetworkMode = isV0 || isV2 || isV3;
     const isPublicRfq = this.isPublicRfq(rfq);
     const isBuyerMapped = this.isVendorMappedToRfqBuyer(vendor, rfq);
     const isDirect = !isPublicRfq && isBuyerMapped;
-    const isInvited = this._isInvitedVendor(vendor, rfq);
-    const coversRfq = this.vendorCoversRFQ(vendor, rfq);
     const unlockedList = Array.isArray(vendor.unlockedRfqIds) ? [...vendor.unlockedRfqIds] : [];
     const normRfqId = String(rfq.id);
     const normRfqNum = rfq.rfqNumber ? String(rfq.rfqNumber) : normRfqId;
     const isAlreadyUnlocked = unlockedList.includes(normRfqId) || unlockedList.includes(normRfqNum) || isDirect;
 
     const hasAccess =
-      hasUnlimitedDownloads ||
       isAlreadyUnlocked ||
       isDirect ||
-      isInvited ||
-      isNetworkMode ||
-      coversRfq;
+      this.canVendorAccessRfq(vendor, rfq);
 
     if (!hasAccess) {
       return {
@@ -4708,13 +4741,28 @@ class StoreService {
     };
   }
 
+  _matchRfqId(record, id) {
+    if (!record || !id) return false;
+    const strId = String(id);
+    if (record.id === strId || record.rfqNumber === strId) return true;
+    if (strId.startsWith('opp-')) {
+      const stripped = strId.slice(4);
+      return record.id === stripped || record.rfqNumber === stripped;
+    }
+    return false;
+  }
+
   async getRFQByIdAsync(id) {
     if (!pool.hasStorage()) return this.getRFQById(id);
 
     try {
-      const dbRfq = await domainQueries.getRFQByIdFromDB(id);
+      const cleanId = typeof id === 'string' && id.startsWith('opp-') ? id.slice(4) : id;
+      let dbRfq = await domainQueries.getRFQByIdFromDB(cleanId);
+      if (!dbRfq && cleanId !== id) {
+        dbRfq = await domainQueries.getRFQByIdFromDB(id);
+      }
       if (!dbRfq) {
-        this.rfqs = this.rfqs.filter((rfq) => rfq.id !== id && rfq.rfqNumber !== id);
+        this.rfqs = this.rfqs.filter((rfq) => !this._matchRfqId(rfq, id));
         return undefined;
       }
 
@@ -4741,7 +4789,8 @@ class StoreService {
   }
 
   getRFQById(id) {
-    const found = this.rfqs.find((r) => r.id === id || r.rfqNumber === id);
+    if (!id) return undefined;
+    const found = this.rfqs.find((r) => this._matchRfqId(r, id));
     if (!found) return undefined;
     const rfq = this._reconcileRFQFollowUpStats(normalizeRFQForRead(found));
     return rfq.quotes
@@ -5722,7 +5771,7 @@ class StoreService {
   }
 
   updateRFQ(id, updates, { persist = true, notify = true } = {}) {
-    const idx = this.rfqs.findIndex((r) => r.id === id || r.rfqNumber === id);
+    const idx = this.rfqs.findIndex((r) => this._matchRfqId(r, id));
     if (idx === -1) return null;
 
     const oldStatus = this.rfqs[idx].status;
@@ -5745,7 +5794,7 @@ class StoreService {
   }
 
   async updateRFQDurably(id, updates, options = {}) {
-    const idx = this.rfqs.findIndex((rfq) => rfq.id === id || rfq.rfqNumber === id);
+    const idx = this.rfqs.findIndex((rfq) => this._matchRfqId(rfq, id));
     const resolveUpdates = typeof updates === 'function' ? updates : () => updates;
     if (!pool.hasStorage()) {
       if (idx === -1) return null;
@@ -5766,7 +5815,8 @@ class StoreService {
     let previous = null;
     let appliedUpdates = updates;
     try {
-      snapshot = await domainQueries.getRFQSnapshotByIdFromDB(id);
+      const cleanId = typeof id === 'string' && id.startsWith('opp-') ? id.slice(4) : id;
+      snapshot = (await domainQueries.getRFQSnapshotByIdFromDB(cleanId)) || (cleanId !== id ? await domainQueries.getRFQSnapshotByIdFromDB(id) : null);
       if (!snapshot) return null;
 
       for (let attempt = 0; attempt < RFQ_STATE_WRITE_RETRIES; attempt += 1) {
@@ -7078,7 +7128,7 @@ class StoreService {
   }
 
   deleteRFQ(id) {
-    const rfq = this.rfqs.find((record) => record.id === id || record.rfqNumber === id);
+    const rfq = this.rfqs.find((record) => this._matchRfqId(record, id));
     if (!rfq) return false;
 
     // The database delete is keyed by the persisted row ID. Callers may use
@@ -7090,7 +7140,7 @@ class StoreService {
   }
 
   async deleteRFQDurably(id) {
-    const rfq = this.rfqs.find((record) => record.id === id || record.rfqNumber === id);
+    const rfq = this.rfqs.find((record) => this._matchRfqId(record, id));
     if (!rfq) return false;
 
     if (pool.hasStorage()) {
@@ -12317,13 +12367,13 @@ class StoreService {
    * @param {{ email?: string }|null} actor The authenticated user who triggered the batch.
    * @returns {Promise<null|object>} null when the RFQ does not exist.
    */
-  async triggerBatchChaser(rfqId, channels, actor = null) {
+  async triggerBatchChaser(rfqId, channels, actor = null, target = null) {
     const rfq = this.getRFQById(rfqId);
     if (!rfq) return null;
 
     // Only the vendors actually invited to this RFQ. Nobody outside the assignment
     // list is contacted.
-    const vendors = Array.isArray(rfq.assignedVendors) ? rfq.assignedVendors : [];
+    let vendors = Array.isArray(rfq.assignedVendors) ? rfq.assignedVendors : [];
     if (vendors.length === 0) {
       return {
         success: false,
@@ -12333,6 +12383,25 @@ class StoreService {
         sentCount: 0,
         error: CHASER_OUTREACH_MESSAGES.NO_VENDORS_ASSIGNED,
       };
+    }
+
+    const targetVendorId = target && target.vendorId;
+    const targetVendorName = target && target.vendorName;
+    if (targetVendorId || targetVendorName) {
+      vendors = vendors.filter((v) =>
+        (targetVendorId && v.id === targetVendorId) ||
+        (targetVendorName && v.name === targetVendorName)
+      );
+      if (vendors.length === 0) {
+        return {
+          success: false,
+          count: 0,
+          logs: [],
+          results: [],
+          sentCount: 0,
+          error: 'Target vendor is not assigned to this RFQ.',
+        };
+      }
     }
 
     const requestedChannels = Array.isArray(channels) ? [...new Set(channels)] : [];
@@ -12463,7 +12532,12 @@ class StoreService {
     const recordedAt = new Date().toISOString();
     sends.forEach(({ vendor, channel, outcome }) => {
       const stats = channel === 'whatsapp' ? followUp.whatsappStats : followUp.smsStats;
-      if (stats && outcome.success) stats.delivered = recordedCount(stats.delivered) + 1;
+      if (stats && outcome.success) {
+        stats.sent = recordedCount(stats.sent) + 1;
+        if (outcome.status === 'delivered') {
+          stats.delivered = recordedCount(stats.delivered) + 1;
+        }
+      }
 
       const record = this._followUpVendorRecord(followUp, vendor);
       record[channel] = {

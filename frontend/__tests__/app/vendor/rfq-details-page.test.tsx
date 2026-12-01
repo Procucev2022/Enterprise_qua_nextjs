@@ -284,4 +284,39 @@ describe('Vendor RFQ Details page', () => {
       expect(screen.getByText('Steel Bottle RFQ Requirement')).toBeInTheDocument(),
     );
   });
+
+  test('renders instantly from cached rfqs without waiting for network request', async () => {
+    (useApp as jest.Mock).mockReturnValue({
+      showToast: jest.fn(),
+      currentUserSession: { email: 'me@vendor.com' },
+      rfqs: [BASE_RFQ],
+    });
+    // fetchRFQById is unresolved (hanging network request)
+    mockedFetchRFQById.mockReturnValue(new Promise(() => {}));
+
+    render(<VendorRFQDetailsPage />);
+
+    // Should immediately display the RFQ requirement without showing the loading spinner
+    expect(screen.getByText('Steel Bottle RFQ Requirement')).toBeInTheDocument();
+    expect(screen.queryByText(UI_STRINGS.rfqDetails.loadingTitle)).not.toBeInTheDocument();
+  });
+
+  test('reuses cached vendor profile ID on consecutive loads', async () => {
+    mockedFetchRFQById.mockResolvedValue({ success: true, rfq: BASE_RFQ });
+    let fetchCallCount = 0;
+    global.fetch = jest.fn().mockImplementation(async () => {
+      fetchCallCount++;
+      return {
+        ok: true,
+        json: async () => ({ success: true, data: { id: 'v-me' } }),
+      };
+    });
+
+    const { unmount } = render(<VendorRFQDetailsPage />);
+    await waitFor(() =>
+      expect(screen.getByText('Steel Bottle RFQ Requirement')).toBeInTheDocument(),
+    );
+    expect(fetchCallCount).toBe(1);
+    unmount();
+  });
 });

@@ -2577,4 +2577,21 @@ describe('OpportunityFeed: filter handlers and onboarding source resolution', ()
       (process.env as any).NODE_ENV = origEnv;
     }
   });
+
+  test('protects buyer privacy on open network RFQs by showing Procucev instead of private company names', async () => {
+    await renderFeed();
+    const allTabBtn = screen.getByRole('button', { name: /All Enquiries/i });
+    fireEvent.click(allTabBtn);
+
+    // Open Network RFQs (like Tata Motors or Adani Enterprises) must NOT expose the buyer's private name
+    expect(screen.queryByText('Tata Motors Ltd.')).not.toBeInTheDocument();
+    expect(screen.queryByText('Adani Enterprises Ltd.')).not.toBeInTheDocument();
+
+    // Instead, they are shielded under Procucev
+    const procucevBadges = screen.getAllByText('Procucev');
+    expect(procucevBadges.length).toBeGreaterThan(0);
+
+    // Direct own-roster RFQ displays the real buyer name
+    expect(screen.getByText(OWN_ROSTER_BUYER)).toBeInTheDocument();
+  });
 });

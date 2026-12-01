@@ -69,6 +69,17 @@ const {
 
 const { INGESTION_OUTCOME } = emailGatewayQueries;
 
+// Ledger outcomes representing an email that succeeded (or was accepted for RFQ/quote delivery)
+// rather than failing or being rejected/skipped. Duplicate re-encounters check this so a
+// previously failed or rejected message is never mislabeled as Gmail "Processed".
+const SUCCESS_LEDGER_STATUSES = new Set([
+  INGESTION_OUTCOME.INGESTED,
+  INGESTION_OUTCOME.QUOTE_INGESTED,
+  INGESTION_OUTCOME.RFQ_GROUP_CREATED,
+  INGESTION_OUTCOME.ACK_PENDING,
+  INGESTION_OUTCOME.ACK_SENT,
+]);
+
 // A poll that never clears its flag (a Gmail or Gemini call that hangs) must not
 // block every later run on a warm Worker isolate. The flag only counts as held
 // for this long; each external call is also bounded so a hang ends the poll.
@@ -2618,16 +2629,26 @@ function checkRfqCredits(buyerAccount, sourcingMode, needed) {
  * portal upload is stored. Best-effort: a file that is the wrong type, too large,
  * or cannot be written is logged and left off — it never stops the RFQ.
  */
-async function storeEmailAttachments(message, { saveFn = null, contextLabel = 'RFQ' } = {}) {
+async function storeEmailAttachments(message, { saveFn = null, contextLabel = 'RFQ', excludeFileNames = [] } = {}) {
   const saved = [];
   const persist = typeof saveFn === 'function' ? saveFn : (input) => rfqAttachmentService.saveAttachment(input);
+  const excludedSet = new Set(
+    (Array.isArray(excludeFileNames) ? excludeFileNames : [])
+      .map((name) => String(name || '').trim().toLowerCase())
+      .filter(Boolean)
+  );
   for (const attachment of (message && message.attachments) || []) {
     // Every role is kept; saveAttachment's MIME allow-list decides what is
     // storable, resolving generic octet-stream uploads via filename extension.
     if (!attachment || !attachment.content) continue;
     const attachmentName = attachment.fileName || attachment.filename;
     // Signature graphics, company logos, social icons, and tracking pixels are never RFQ documents.
-    const isSig = attachment.isSignature || attachment.role === 'signature' || (typeof emailIngestionService.isSignatureAttachment === 'function' && emailIngestionService.isSignatureAttachment(attachment));
+    // Meaningful inline/body images (isBodyImage: true) are preserved unless they were parsed as line items.
+    const isSig = !attachment.isBodyImage && (
+      attachment.isSignature ||
+      attachment.role === 'signature' ||
+      (typeof emailIngestionService.isSignatureAttachment === 'function' && emailIngestionService.isSignatureAttachment(attachment))
+    );
     if (isSig) {
       logger.info(
         `Skipped email signature graphic from ${contextLabel} attachments: ${attachmentName || 'unnamed'}`,
@@ -2640,6 +2661,18 @@ async function storeEmailAttachments(message, { saveFn = null, contextLabel = 'R
       attachment.contentType || attachment.mimeType,
       attachmentName
     );
+    if (
+      attachmentName &&
+      resolvedMime.startsWith('image/') &&
+      excludedSet.has(String(attachmentName).trim().toLowerCase())
+    ) {
+      logger.info(
+        `Skipped requirement-screenshot image from ${contextLabel} supporting documents (parsed as line items): ${attachmentName}`,
+        { fileName: attachmentName, contentType: resolvedMime },
+        'EMAIL_GATEWAY'
+      );
+      continue;
+    }
     try {
       const result = await withTimeout(
         persist({
@@ -3860,7 +3893,11 @@ async function processMessage(rawSource, config = resolveConfig()) {
   // RFQ the email raises.
   let attachmentsPromise = null;
   const emailAttachments = () => {
-    if (!attachmentsPromise) attachmentsPromise = storeEmailAttachments(message);
+    if (!attachmentsPromise) {
+      attachmentsPromise = storeEmailAttachments(message, {
+        excludeFileNames: Array.isArray(extraction?.requirementImageNames) ? extraction.requirementImageNames : [],
+      });
+    }
     return attachmentsPromise;
   };
 
@@ -4289,6 +4326,31 @@ async function pollViaGmailApi(config = resolveConfig(), options = {}) {
         logger.warn(`${label} failed for message ${id}`, markReadError, 'EMAIL_GATEWAY');
       });
 
+    // Preserve the true recorded outcome when an unread/duplicate message already has a ledger row
+    // so rejected/failed mail is routed to Error and skipped outbound notices are only marked read.
+    const applyAlreadyProcessedDisposition = async (id, matchedKey, fallbackMarkReadLabel) => {
+      const existingEntry = await emailGatewayQueries.findProcessed(matchedKey).catch(() => null);
+      const recordedStatus = existingEntry && existingEntry.status;
+      if (recordedStatus === INGESTION_OUTCOME.SKIPPED_OUTBOUND) {
+        await markRead(id, fallbackMarkReadLabel);
+        return null;
+      }
+      if (recordedStatus && !SUCCESS_LEDGER_STATUSES.has(recordedStatus)) {
+        if (errorLabelId) {
+          await moveMessageToLabel(id, errorLabelId, errorLabelName, 'Gmail move to Error (already recorded failure)');
+          return errorLabelName;
+        }
+        await markRead(id, fallbackMarkReadLabel);
+        return null;
+      }
+      if (processedLabelId) {
+        await moveMessageToLabel(id, processedLabelId, processedLabelName, 'Gmail move to Processed (already processed)');
+        return processedLabelName;
+      }
+      await markRead(id, fallbackMarkReadLabel);
+      return null;
+    };
+
     let pageToken;
     let pages = 0;
     let workDone = 0;
@@ -4343,16 +4405,12 @@ async function pollViaGmailApi(config = resolveConfig(), options = {}) {
           break;
         }
         if (alreadyProcessed) {
-          if (processedLabelId) {
-            await moveMessageToLabel(ref.id, processedLabelId, processedLabelName, 'Gmail move to Processed (already processed)');
-          } else {
-            await markRead(ref.id, 'Gmail mark-read');
-          }
+          const labelApplied = await applyAlreadyProcessedDisposition(ref.id, dedupeKey, 'Gmail mark-read');
           outcomes.push({
             uid: ref.id,
             messageId: dedupeKey,
             status: EMAIL_GATEWAY_MESSAGES.ALREADY_PROCESSED,
-            labelApplied: processedLabelId ? processedLabelName : null,
+            labelApplied,
           });
           continue;
         }
@@ -4397,16 +4455,12 @@ async function pollViaGmailApi(config = resolveConfig(), options = {}) {
             headerMessageId &&
             (await withTimeout(emailGatewayQueries.hasProcessed(headerMessageId, { strict: true }), POLL_CALL_TIMEOUT_MS, 'Ledger check'))
           ) {
-            if (processedLabelId) {
-              await moveMessageToLabel(ref.id, processedLabelId, processedLabelName, 'Gmail move to Processed (duplicate)');
-            } else {
-              await markRead(ref.id, 'Gmail mark-read (duplicate)');
-            }
+            const labelApplied = await applyAlreadyProcessedDisposition(ref.id, headerMessageId, 'Gmail mark-read (duplicate)');
             outcomes.push({
               uid: ref.id,
               messageId: headerMessageId,
               status: EMAIL_GATEWAY_MESSAGES.ALREADY_PROCESSED,
-              labelApplied: processedLabelId ? processedLabelName : null,
+              labelApplied,
             });
             continue;
           }
@@ -4602,7 +4656,7 @@ async function pollViaGmailApi(config = resolveConfig(), options = {}) {
   } catch (err) {
     // An API or auth failure (e.g. an insufficiently-scoped refresh token).
     // Record auth/rate-limit cooldowns in the shared mail_provider_cooldowns
-    // table so subsequent 5-minute crons skip polling until credentials are rotated.
+    // table so subsequent 1-minute crons skip polling until credentials are rotated.
     if (providerKey && typeof mailTransport.noteProviderFailure === 'function') {
       mailTransport.noteProviderFailure(providerKey, err);
       if (typeof mailTransport.flushPendingCooldownWrites === 'function') {

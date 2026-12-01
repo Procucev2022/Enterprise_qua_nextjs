@@ -38,6 +38,21 @@ describe('Evaluation Service & Scoring Math', () => {
       expect(evaluateQuotes([])).toEqual([]);
       expect(evaluateQuotes(null)).toEqual([]);
     });
+
+    test('preserves null warrantyYears when not specified by vendor instead of defaulting to 2 years', () => {
+      const quotes = [
+        { vendorName: 'Vendor Without Warranty', totalPrice: 22500, leadTimeDays: 7 },
+        { vendorName: 'Vendor Zero Warranty', totalPrice: 25000, leadTimeDays: 7, warrantyYears: 0 },
+        { vendorName: 'Vendor With 3y Warranty', totalPrice: 26000, leadTimeDays: 7, warrantyYears: 3 },
+      ];
+      const evaluated = evaluateQuotes(quotes);
+      expect(evaluated[0].warrantyYears).toBeNull();
+      expect(evaluated[0].scoreBreakdown.warranty.score).toBe(50);
+      expect(evaluated[1].warrantyYears).toBe(0);
+      expect(evaluated[1].scoreBreakdown.warranty.score).toBe(50);
+      expect(evaluated[2].warrantyYears).toBe(3);
+      expect(evaluated[2].scoreBreakdown.warranty.score).toBe(80);
+    });
   });
 
   describe('calculate360Evaluation', () => {

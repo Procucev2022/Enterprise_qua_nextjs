@@ -749,7 +749,15 @@ const VALIDATION_SCHEMAS = {
   },
 
   createRFQ: {
-    title: { type: 'string', required: true, minLength: 3, maxLength: 200 },
+    title: {
+      type: 'string',
+      required: true,
+      minLength: 3,
+      maxLength: 200,
+      pattern: /^[A-Za-z0-9\s\-–—_.,/&'"+():]+$/,
+      message: 'Title must be 3 to 200 characters and contain only letters, numbers, spaces, and standard punctuation.',
+      custom: (val) => (!/[A-Za-z0-9]/.test(val || '') ? 'Title must contain letters or numbers.' : null),
+    },
     // A buyer may not know the exact taxonomy slot for every line item up
     // front (see ingestion-wizard.tsx / manualRfqModel.ts) — an RFQ dispatched
     // with no line item categorized ends up with no derivable top-level
@@ -819,7 +827,15 @@ const VALIDATION_SCHEMAS = {
   // (closingDeadline, isExtended, extensionHours, extendedAt) are absent too: only
   // the extension endpoint writes them.
   updateRFQ: {
-    title: { type: 'string', required: false, minLength: 3, maxLength: 200 },
+    title: {
+      type: 'string',
+      required: false,
+      minLength: 3,
+      maxLength: 200,
+      pattern: /^[A-Za-z0-9\s\-–—_.,/&'"+():]+$/,
+      message: 'Title must be 3 to 200 characters and contain only letters, numbers, spaces, and standard punctuation.',
+      custom: (val) => (val && !/[A-Za-z0-9]/.test(val) ? 'Title must contain letters or numbers.' : null),
+    },
     category: { type: 'string', required: false, minLength: 2 },
     status: { type: 'string', required: false, minLength: 2, maxLength: 40 },
     sourcingMode: { type: 'string', required: false, minLength: 2, maxLength: 20 },
@@ -1590,6 +1606,7 @@ const VALIDATION_SCHEMAS = {
 
   // Channels for POST /api/rfqs/:id/batch-chaser. The request must name at least one channel,
   // each channel at most once, and no more channels than BATCH_CHASER_CHANNELS holds.
+  // Optional vendorName / vendorId allows targeting a single vendor.
   batchChaserChannels: {
     channels: {
       type: 'array',
@@ -1613,6 +1630,8 @@ const VALIDATION_SCHEMAS = {
         return null;
       },
     },
+    vendorName: { type: 'string', required: false, maxLength: 250 },
+    vendorId: { type: 'string', required: false, maxLength: 100 },
   },
 
   approvalAction: {

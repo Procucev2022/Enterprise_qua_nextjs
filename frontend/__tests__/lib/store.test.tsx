@@ -1699,6 +1699,31 @@ describe('lib/store.tsx - AppProvider and useApp', () => {
       // Revise vendor with score 0
       mockFetch.mockResolvedValueOnce(mockRevisionResponse({ vendorId: 'v-003' }));
       await contextValue.reviseVendorRating('v-003', 70, 70, 70, 'Revised score 0 vendor');
+
+      // Revise synthetic master vendor with vendorDetails and synthetic hints
+      mockFetch.mockResolvedValueOnce(
+        mockRevisionResponse({
+          vendorId: 'v-master-vmr-f43a98f1-33a4-4bbc-9364-754414c99da0',
+          vendorName: 'Srinu Solutions Pvt LTD',
+          newRating: 3.9,
+          newCompositeScore: 78,
+        })
+      );
+      const syntheticRevision = await contextValue.reviseVendorRating(
+        'v-master-vmr-f43a98f1-33a4-4bbc-9364-754414c99da0',
+        81,
+        83,
+        71,
+        'Overall performance is satisfactory',
+        {
+          id: 'v-master-vmr-f43a98f1-33a4-4bbc-9364-754414c99da0',
+          name: 'Srinu Solutions Pvt LTD',
+          email: 'srinivas.mukku@procucev.com',
+          majorCategory: 'Motors',
+        }
+      );
+      expect(syntheticRevision).toBeDefined();
+      expect(syntheticRevision.newRating).toBe(3.9);
     });
     expect(contextValue.ratingRevisionEmailModalOpen).toBe(true);
 

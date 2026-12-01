@@ -13,7 +13,7 @@ const strings = UI_STRINGS.supportChat;
 
 // The refusal the support endpoint sends when no support service is connected.
 const NOT_CONFIGURED_MESSAGE =
-  'The AI support assistant is not connected to this server. Your message was not answered and no support ticket was created.';
+  "I don't have any information regarding this. Please contact our support executive at info@procucev.com.";
 const NOT_CONFIGURED_BODY = { success: false, status: 'not_configured', reply: null, error: NOT_CONFIGURED_MESSAGE };
 
 function jsonResponse(body: unknown, status = 200) {
@@ -52,12 +52,12 @@ describe('SupportChatWidget', () => {
     jest.clearAllMocks();
   });
 
-  it('opens with a notice that replies come only from the support service', () => {
+  it('opens with an empty conversation without any default notice', () => {
     render(<SupportChatWidget />);
     openChat();
 
     expect(screen.getByText(strings.headerTitle)).toBeInTheDocument();
-    expect(screen.getByText(strings.intro)).toBeInTheDocument();
+    expect(screen.queryByText(strings.intro)).not.toBeInTheDocument();
     expect(screen.getByText(strings.roleBuyer)).toBeInTheDocument();
 
     fireEvent.click(screen.getByTitle(strings.closeTitle));
@@ -230,7 +230,7 @@ describe('SupportChatWidget', () => {
     expect(global.fetch).not.toHaveBeenCalled();
   });
 
-  it('restart clears the conversation and shows the intro notice again', async () => {
+  it('restart clears the conversation without showing any default notice', async () => {
     render(<SupportChatWidget />);
     openChat();
 
@@ -240,7 +240,7 @@ describe('SupportChatWidget', () => {
     fireEvent.click(screen.getByTitle(strings.restartTitle));
     expect(screen.queryByText('Remember this')).not.toBeInTheDocument();
     expect(screen.queryByText(NOT_CONFIGURED_MESSAGE)).not.toBeInTheDocument();
-    expect(screen.getByText(strings.intro)).toBeInTheDocument();
+    expect(screen.queryByText(strings.intro)).not.toBeInTheDocument();
   });
 
   it('maximizes and restores the window', () => {

@@ -378,12 +378,21 @@ export default function Header() {
           {/* Vendor Free RFQ Download Credits Display */}
           {currentRole === 'vendor' && (
             <div
-              className={`flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1 rounded-xl border shadow-xs transition-colors ${
+              className={`flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1 rounded-xl border shadow-xs transition-all cursor-pointer hover:opacity-90 active:scale-95 ${
                 !vendorCreditsExhausted
                   ? 'bg-emerald-50/80 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800'
                   : 'bg-rose-50/80 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800'
               }`}
-              title={vendorFreeCreditsRemaining == null ? 'RFQ Credits: loading' : `RFQ Credits: ${vendorFreeCreditsRemaining} remaining`}
+              title={vendorFreeCreditsRemaining == null ? 'RFQ Credits: loading' : `RFQ Credits: ${vendorFreeCreditsRemaining} remaining. Click to view credit usage history.`}
+              role="button"
+              tabIndex={0}
+              onClick={() => router.push('/vendor/billing-history?tab=credits')}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  router.push('/vendor/billing-history?tab=credits');
+                }
+              }}
             >
               <span
                 className={`text-[11px] font-bold ${

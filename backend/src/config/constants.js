@@ -231,7 +231,7 @@ const SUPPORT_CHAT_STATUS = Object.freeze({
   NOT_CONFIGURED: 'not_configured',
 });
 const SUPPORT_CHAT_MESSAGES = Object.freeze({
-  NOT_CONFIGURED: 'The AI support assistant is not connected to this server. Your message was not answered and no support ticket was created.',
+  NOT_CONFIGURED: "I don't have any information regarding this. Please contact our support executive at info@procucev.com.",
   PROMPT_REQUIRED: 'prompt is required.',
 });
 

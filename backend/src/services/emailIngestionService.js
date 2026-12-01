@@ -151,6 +151,38 @@ function resolveBodyText(parsed) {
   return typeof parsed.text === 'string' ? parsed.text : '';
 }
 
+const EXPLICIT_SIGNATURE_ICON_PATTERN =
+  /^(?:logo\d*|signature\d*|banner\d*|icon\d*|footer\d*|header\d*|outlook\w*|spacer\w*|facebook|twitter|linkedin|instagram|youtube)\./i;
+const MIN_BODY_IMAGE_BYTES = 2048;
+
+/**
+ * True when an inline/CID image in the email body is a meaningful image
+ * (e.g. requirement screenshot, labeled product photo, or diagram) rather
+ * than a tiny tracking pixel or small footer signature/social icon.
+ */
+function isBodyImageAttachment(attachment) {
+  if (!attachment) return false;
+  const disposition = String(attachment.contentDisposition || '').toLowerCase();
+  const contentType = String(attachment.contentType || '').toLowerCase();
+  const fileName = String(attachment.filename || attachment.fileName || '').trim().toLowerCase();
+  const cid = String(attachment.cid || '').trim();
+  const isRelated = Boolean(attachment.related);
+  const size = Number(attachment.size || (attachment.content && attachment.content.length) || 0);
+
+  if (!contentType.startsWith('image/')) return false;
+  if (!(disposition === 'inline' || isRelated || cid.length > 0)) return false;
+  if (size > 0 && size < MIN_BODY_IMAGE_BYTES) return false;
+  if (
+    size > 0 &&
+    size <= EMAIL_INGESTION_CONFIG.SIGNATURE_IMAGE_MAX_BYTES &&
+    fileName &&
+    EXPLICIT_SIGNATURE_ICON_PATTERN.test(fileName)
+  ) {
+    return false;
+  }
+  return true;
+}
+
 /**
  * Detect whether an attachment is an inline email signature graphic, company logo,
  * tracking pixel, or social icon, rather than an intentional procurement document.
@@ -390,13 +422,17 @@ async function parseEmailMessage(rawBuffer) {
   const attachments = (parsed.attachments || [])
     .filter((attachment) => attachment && attachment.content)
     .slice(0, EMAIL_INGESTION_CONFIG.MAX_ATTACHMENTS)
-    .map((attachment) => ({
-      fileName: String(attachment.filename || 'attachment').trim(),
-      contentType: String(attachment.contentType || 'application/octet-stream').toLowerCase(),
-      size: attachment.content.length,
-      role: classifyAttachment(attachment),
-      content: attachment.content,
-    }));
+    .map((attachment) => {
+      const isBodyImage = isBodyImageAttachment(attachment);
+      return {
+        fileName: String(attachment.filename || 'attachment').trim(),
+        contentType: String(attachment.contentType || 'application/octet-stream').toLowerCase(),
+        size: attachment.content.length,
+        role: isBodyImage ? 'inline' : classifyAttachment(attachment),
+        ...(isBodyImage ? { isBodyImage: true } : {}),
+        content: attachment.content,
+      };
+    });
 
   const rawSubject = (parsed && typeof parsed.subject === 'string' && parsed.subject.trim())
     ? parsed.subject
@@ -496,8 +532,21 @@ async function prepareEmailForExtraction({ fileName, content }) {
 
   const documentText = buildDocumentText(message);
   // A PDF requisition attached to a covering note is the common shape, so the
-  // first natively readable attachment is passed through as inline data.
-  const inlineAttachment = message.attachments.find((attachment) => attachment.role === 'inline');
+  // first non-image natively readable attachment (or first inline attachment)
+  // is passed as primary inlineData, and any additional inline/body images are
+  // passed via additionalInlineParts so Gemini can parse requirement screenshots.
+  const inlineAttachments = message.attachments.filter((attachment) => attachment.role === 'inline');
+  const inlineAttachment =
+    inlineAttachments.find((attachment) => !String(attachment.contentType || '').startsWith('image/')) ||
+    inlineAttachments[0];
+  const additionalInlineParts = inlineAttachments
+    .filter((attachment) => attachment !== inlineAttachment && attachment.content)
+    .slice(0, 5)
+    .map((attachment) => ({
+      fileName: attachment.fileName,
+      mimeType: attachment.contentType,
+      inlineData: attachment.content.toString('base64'),
+    }));
   const unreadableAttachments = message.attachments
     .filter((attachment) => attachment.role === 'manual')
     .map((attachment) => attachment.fileName);
@@ -564,6 +613,7 @@ async function prepareEmailForExtraction({ fileName, content }) {
             mimeType: inlineAttachment.contentType,
           }
         : {}),
+      ...(additionalInlineParts.length > 0 ? { additionalInlineParts } : {}),
     },
     unreadableAttachments,
   };
@@ -578,6 +628,7 @@ const emailIngestion = {
   flattenHtmlBody,
   resolveBodyText,
   isSignatureAttachment,
+  isBodyImageAttachment,
   classifyAttachment,
   buildDocumentText,
   parseEmailMessage,

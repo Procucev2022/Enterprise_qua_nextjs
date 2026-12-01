@@ -236,6 +236,10 @@ describe('Gmail Label-Handling Workflow (Processed & Error Labels)', () => {
         if (id === '<unique-hdr-123@example.com>') return true;
         return false;
       });
+      jest.spyOn(emailGatewayQueries, 'findProcessed').mockResolvedValue({
+        message_id: '<unique-hdr-123@example.com>',
+        status: INGESTION_OUTCOME.INGESTED,
+      });
 
       const result = await emailGatewayService.pollViaGmailApi(enabledConfig());
 
@@ -246,6 +250,95 @@ describe('Gmail Label-Handling Workflow (Processed & Error Labels)', () => {
         id: 'msg_hdr_dup',
         requestBody: {
           addLabelIds: [PROCESSED_LABEL_ID],
+          removeLabelIds: ['UNREAD', 'INBOX'],
+        },
+      });
+    });
+
+    test('routes duplicate ledger hits with failed status to Error instead of Processed', async () => {
+      const api = mockGmailApi({ messages: [{ id: 'dup_failed_msg' }] });
+      jest.spyOn(google, 'gmail').mockReturnValue(api);
+      jest.spyOn(emailGatewayQueries, 'hasProcessed').mockResolvedValue(true);
+      jest.spyOn(emailGatewayQueries, 'findProcessed').mockResolvedValue({
+        message_id: 'gmail-dup_failed_msg',
+        status: INGESTION_OUTCOME.INVALID_RFQ,
+      });
+
+      const result = await emailGatewayService.pollViaGmailApi(enabledConfig());
+
+      expect(result.outcomes[0].status).toBe(EMAIL_GATEWAY_MESSAGES.ALREADY_PROCESSED);
+      expect(result.outcomes[0].labelApplied).toBe('Error');
+      expect(api.users.messages.modify).toHaveBeenCalledWith({
+        userId: 'me',
+        id: 'dup_failed_msg',
+        requestBody: {
+          addLabelIds: [ERROR_LABEL_ID],
+          removeLabelIds: ['UNREAD', 'INBOX'],
+        },
+      });
+    });
+
+    test('falls back to marking read when duplicate failed status has no error label id', async () => {
+      const api = mockGmailApi({ messages: [{ id: 'dup_failed_no_label' }] });
+      api.users.labels.list.mockRejectedValue(new Error('Labels unavailable'));
+      api.users.labels.create.mockRejectedValue(new Error('Labels unavailable'));
+      jest.spyOn(google, 'gmail').mockReturnValue(api);
+      jest.spyOn(emailGatewayQueries, 'hasProcessed').mockResolvedValue(true);
+      jest.spyOn(emailGatewayQueries, 'findProcessed').mockResolvedValue({
+        message_id: 'gmail-dup_failed_no_label',
+        status: INGESTION_OUTCOME.FAILED,
+      });
+
+      const result = await emailGatewayService.pollViaGmailApi(enabledConfig());
+
+      expect(result.outcomes[0].status).toBe(EMAIL_GATEWAY_MESSAGES.ALREADY_PROCESSED);
+      expect(result.outcomes[0].labelApplied).toBeNull();
+      expect(api.users.messages.modify).toHaveBeenCalledWith({
+        userId: 'me',
+        id: 'dup_failed_no_label',
+        requestBody: { removeLabelIds: ['UNREAD'] },
+      });
+    });
+
+    test('marks already-recorded SKIPPED_OUTBOUND message read without applying Processed or Error', async () => {
+      const api = mockGmailApi({ messages: [{ id: 'dup_outbound_msg' }] });
+      jest.spyOn(google, 'gmail').mockReturnValue(api);
+      jest.spyOn(emailGatewayQueries, 'hasProcessed').mockResolvedValue(true);
+      jest.spyOn(emailGatewayQueries, 'findProcessed').mockResolvedValue({
+        message_id: 'gmail-dup_outbound_msg',
+        status: INGESTION_OUTCOME.SKIPPED_OUTBOUND,
+      });
+
+      const result = await emailGatewayService.pollViaGmailApi(enabledConfig());
+
+      expect(result.outcomes[0].status).toBe(EMAIL_GATEWAY_MESSAGES.ALREADY_PROCESSED);
+      expect(result.outcomes[0].labelApplied).toBeNull();
+      expect(api.users.messages.modify).toHaveBeenCalledWith({
+        userId: 'me',
+        id: 'dup_outbound_msg',
+        requestBody: { removeLabelIds: ['UNREAD'] },
+      });
+    });
+
+    test('routes Message-ID duplicate with failed ledger status to Error instead of Processed', async () => {
+      const rawContent = 'Message-ID: <hdr-failed-1@example.com>\r\nFrom: vendor@corp.com\r\nSubject: Bad Quote\r\n\r\nEmpty';
+      const api = mockGmailApi({ messages: [{ id: 'msg_hdr_failed' }], rawContent });
+      jest.spyOn(google, 'gmail').mockReturnValue(api);
+      jest.spyOn(emailGatewayQueries, 'hasProcessed').mockImplementation(async (id) => id === '<hdr-failed-1@example.com>');
+      jest.spyOn(emailGatewayQueries, 'findProcessed').mockResolvedValue({
+        message_id: '<hdr-failed-1@example.com>',
+        status: INGESTION_OUTCOME.NO_LINE_ITEMS,
+      });
+
+      const result = await emailGatewayService.pollViaGmailApi(enabledConfig());
+
+      expect(result.outcomes[0].status).toBe(EMAIL_GATEWAY_MESSAGES.ALREADY_PROCESSED);
+      expect(result.outcomes[0].labelApplied).toBe('Error');
+      expect(api.users.messages.modify).toHaveBeenCalledWith({
+        userId: 'me',
+        id: 'msg_hdr_failed',
+        requestBody: {
+          addLabelIds: [ERROR_LABEL_ID],
           removeLabelIds: ['UNREAD', 'INBOX'],
         },
       });

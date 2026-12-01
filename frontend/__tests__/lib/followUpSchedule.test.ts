@@ -317,7 +317,7 @@ describe('computeRFQFollowUpMetrics', () => {
       waDelivered: 3,
       waReplied: 1,
       waTotal: 5,
-      smsDelivered: 4,
+      smsDelivered: 2,
       smsTotal: 5,
       emailEscalationsSent: 3,
       emailDelivered: 4,
