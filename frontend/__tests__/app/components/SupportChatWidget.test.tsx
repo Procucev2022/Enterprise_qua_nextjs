@@ -13,7 +13,7 @@ const strings = UI_STRINGS.supportChat;
 
 // The refusal the support endpoint sends when no support service is connected.
 const NOT_CONFIGURED_MESSAGE =
-  'The AI support assistant is not connected to this server. Your message was not answered and no support ticket was created.';
+  "I don't have any information regarding this. Please contact our support executive at info@procucev.com.";
 const NOT_CONFIGURED_BODY = { success: false, status: 'not_configured', reply: null, error: NOT_CONFIGURED_MESSAGE };
 
 function jsonResponse(body: unknown, status = 200) {
