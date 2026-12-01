@@ -1243,5 +1243,114 @@ describe('CC-Based Buyer Identification & Multi-Buyer Email-to-RFQ Scenarios', (
       });
       expect(refResult).toEqual({ targetRfq: null, referencedNumber: null });
     });
+
+    test('notifyRfqNotCreated safely catches queueFailedEmailGatewayDelivery rejections and verifies all registered/unregistered CC permutations E2E', async () => {
+      // 1. Safe error handling when credential dispatch AND retry queuing both reject
+      jest.spyOn(mailerService, 'sendBuyerCredentialsEmail').mockRejectedValueOnce(new Error('SMTP down'));
+      jest.spyOn(mailerService, 'sendRfqNotCreatedEmail').mockRejectedValueOnce(new Error('Resend down'));
+      const queueSpy = jest
+        .spyOn(emailGatewayService, 'queueFailedEmailGatewayDelivery')
+        .mockRejectedValue(new Error('D1 retry queue unavailable'));
+
+      jest.spyOn(storeService, 'getBuyerAccountByEmail').mockResolvedValue(null);
+      jest.spyOn(emailGatewayService, 'getOrCreateBuyerAccount').mockResolvedValue({
+        buyerAccount: { id: 'b-qfail', corporateEmail: 'qfail@client.com', mobileNumber: '9876543210' },
+        isNew: true,
+        isOnboardingPending: true,
+        tempPassword: 'TempQFail#123',
+      });
+      jest.spyOn(geminiService, 'extractLineItems').mockResolvedValueOnce({
+        status: geminiService.EXTRACTION_STATUS.NO_ITEMS_FOUND,
+        lineItems: [],
+      });
+
+      const qFailEml = [
+        'From: invitations@procucev.com',
+        'To: rfq@procucev.com',
+        'Cc: qfail@client.com',
+        'Subject: Queue failure guard test',
+        '',
+        'Requirement details.',
+      ].join('\r\n');
+      const qFailRes = await emailGatewayService.processMessage(Buffer.from(qFailEml, 'utf8'), config());
+      expect(qFailRes.status).toBe(INGESTION_OUTCOME.NO_LINE_ITEMS);
+      expect(queueSpy).toHaveBeenCalledTimes(2);
+      queueSpy.mockRestore();
+
+      // 2. Trusted forwarder + mixed Registered CC & Unregistered CC routes strictly to Registered CC without registering the extra unregistered CC
+      mockExtraction();
+      jest.spyOn(storeService, 'getBuyerAccountByEmail').mockImplementation(async (email) =>
+        String(email).toLowerCase() === REG_BUYER_1.corporateEmail ? REG_BUYER_1 : null
+      );
+      const getOrCreateMixedSpy = jest.spyOn(emailGatewayService, 'getOrCreateBuyerAccount');
+      getOrCreateMixedSpy.mockClear();
+      const createMixedSpy = jest.spyOn(storeService, 'createRFQDurably').mockResolvedValue({
+        id: 'rfq-mixed-cc-1',
+        rfqNumber: 'RFQ2601120099',
+        title: 'Mixed CC Procurement',
+        category: 'Electrical Components & Equipment',
+        status: 'Quotes Pending',
+        buyerAccountId: REG_BUYER_1.id,
+        buyerEmail: REG_BUYER_1.corporateEmail,
+        targetDeliveryDate: '2027-01-15',
+        extractedEntities: [{ itemName: 'Transformer', quantity: 2, unit: 'Nos' }],
+      });
+      const ackMixedSpy = jest.spyOn(mailerService, 'sendRfqAcknowledgementEmail').mockResolvedValue({ sent: true });
+
+      const mixedFwdEml = [
+        'From: invitations@procucev.com',
+        'To: rfq@procucev.com',
+        `Cc: unknown.other@client.com, ${REG_BUYER_1.corporateEmail}`,
+        'Subject: Mixed CC Forwarded RFQ',
+        '',
+        '500 kVA Step-Down Transformer - 2 Nos',
+      ].join('\r\n');
+      const mixedRes = await emailGatewayService.processMessage(Buffer.from(mixedFwdEml, 'utf8'), config());
+      expect(mixedRes.status).toBe(INGESTION_OUTCOME.INGESTED);
+      expect(getOrCreateMixedSpy).not.toHaveBeenCalled();
+      expect(createMixedSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          buyerEmail: REG_BUYER_1.corporateEmail,
+          forwardedByEmail: 'invitations@procucev.com',
+          emailRfqScenario: EMAIL_RFQ_SCENARIOS.UNREGISTERED_TO_REGISTERED_CC,
+        }),
+        REG_BUYER_1
+      );
+      expect(ackMixedSpy).toHaveBeenCalledTimes(1);
+      expect(ackMixedSpy).toHaveBeenCalledWith(expect.objectContaining({ to: REG_BUYER_1.corporateEmail }));
+
+      // 3. Regular registered buyer + unregistered CC keeps RFQ strictly under registered buyer and never auto-registers CC
+      mockExtraction();
+      const createBaseSpy = jest.spyOn(storeService, 'createRFQDurably').mockResolvedValue({
+        id: 'rfq-base-unreg-cc',
+        rfqNumber: 'RFQ2601120100',
+        title: 'Registered Sender Unregistered CC',
+        category: 'Electrical Components & Equipment',
+        status: 'Quotes Pending',
+        buyerAccountId: REG_BUYER_1.id,
+        buyerEmail: REG_BUYER_1.corporateEmail,
+        targetDeliveryDate: '2027-01-15',
+        extractedEntities: [{ itemName: 'Transformer', quantity: 2, unit: 'Nos' }],
+      });
+      getOrCreateMixedSpy.mockClear();
+      const baseEml = [
+        `From: ${REG_BUYER_1.corporateEmail}`,
+        'To: rfq@procucev.com',
+        `Cc: ${UNREG_CC_EMAIL}`,
+        'Subject: Registered TO + Unregistered CC RFQ',
+        '',
+        '500 kVA Step-Down Transformer - 2 Nos',
+      ].join('\r\n');
+      const baseRes = await emailGatewayService.processMessage(Buffer.from(baseEml, 'utf8'), config());
+      expect(baseRes.status).toBe(INGESTION_OUTCOME.INGESTED);
+      expect(getOrCreateMixedSpy).not.toHaveBeenCalled();
+      expect(createBaseSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          buyerEmail: REG_BUYER_1.corporateEmail,
+          emailRfqScenario: EMAIL_RFQ_SCENARIOS.REGISTERED_TO_ONLY,
+        }),
+        REG_BUYER_1
+      );
+    });
   });
 });

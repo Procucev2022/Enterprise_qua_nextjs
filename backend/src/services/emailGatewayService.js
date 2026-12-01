@@ -2714,6 +2714,19 @@ async function notifyRfqNotCreated(
     ? { ...message, fromAddress: targetAddress }
     : message;
 
+  const queueFailedNoticeSafely = async (deliveryKind, delivery) => {
+    try {
+      await emailGateway.queueFailedEmailGatewayDelivery(targetMessage, deliveryKind, delivery);
+    } catch (queueError) {
+      logger.error('Failed to persist retry record for failed gateway notice', {
+        error: queueError,
+        messageId: message.messageId || null,
+        deliveryKind,
+        fromAddress: targetAddress,
+      }, 'EMAIL_GATEWAY');
+    }
+  };
+
   // If the buyer is unverified / pending onboarding and has a temporary password, dispatch their credentials too!
   if (
     authorisation &&
@@ -2735,7 +2748,7 @@ async function notifyRfqNotCreated(
         fromAddress: targetAddress || null,
         deliveryKind: EMAIL_GATEWAY_DELIVERY_KIND.BUYER_CREDENTIALS,
       }, 'EMAIL_GATEWAY');
-      await queueFailedEmailGatewayDelivery(targetMessage, EMAIL_GATEWAY_DELIVERY_KIND.BUYER_CREDENTIALS, {
+      await queueFailedNoticeSafely(EMAIL_GATEWAY_DELIVERY_KIND.BUYER_CREDENTIALS, {
         buyerName: credentials.recipientName,
         tempPassword: credentials.tempPassword,
         contactPhone: credentials.contactPhone,
@@ -2766,7 +2779,7 @@ async function notifyRfqNotCreated(
           fromAddress: targetAddress || null,
           reason: notice.reason,
         }, 'EMAIL_GATEWAY');
-        await queueFailedEmailGatewayDelivery(targetMessage, EMAIL_GATEWAY_DELIVERY_KIND.RFQ_NOT_CREATED, {
+        await queueFailedNoticeSafely(EMAIL_GATEWAY_DELIVERY_KIND.RFQ_NOT_CREATED, {
           buyerName: notice.buyerName,
           reason: notice.reason,
           originalSubject: notice.originalSubject,
@@ -5253,6 +5266,7 @@ const emailGateway = {
   checkRfqCredits,
   resolveBuyerSourcingMode,
   storeEmailAttachments,
+  queueFailedEmailGatewayDelivery,
   queueAcknowledgement,
   retryPendingAcknowledgements,
   RetryableIngestionError,
