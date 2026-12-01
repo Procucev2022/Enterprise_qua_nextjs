@@ -171,6 +171,22 @@ export function sanitize10DigitMobile(value: string): string {
   }
   return val.slice(0, 10);
 }
+
+/**
+ * Validates user-entered Indian mobile numbers (accepting formatted inputs like "+91 98765 43210"
+ * or "09876543210") without stripping non-numeric alphabetic mistakes, returning normalized 10-digit output.
+ */
+export function validateIndianMobileInput(raw: string): { isValid: boolean; normalized: string } {
+  const compact = String(raw || '').trim().replace(/[\s()-]/g, '');
+  if (!compact || !/^\+?\d+$/.test(compact)) {
+    return { isValid: false, normalized: '' };
+  }
+  const normalized = sanitize10DigitMobile(compact);
+  return {
+    isValid: EXACT_10_DIGIT_MOBILE_PATTERN.test(normalized),
+    normalized,
+  };
+}
 export const PROCUCEV_EMAIL_PATTERN = /^[a-zA-Z0-9._%+-]+@procucev\.com$/i;
 export const PROCUCEV_EMAIL_MESSAGE = 'Must be a valid Procucev corporate email address ending in @procucev.com';
 export const OTP_CODE_PATTERN = /^\d{6}$/;

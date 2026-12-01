@@ -27,10 +27,14 @@ import { useApp } from '@/lib/store';
 import { fetchAllVendors, fetchVendorCandidates, inviteVendorsToRFQ } from '@/lib/rfqClient';
 import { withVendorFetchSignal } from '@/lib/vendorFetchSignal';
 import { fetchCategoryTaxonomy } from '@/lib/buyerProfileClient';
-import { getMajorCategories, getMinorCategories } from '@/lib/categoryTaxonomy';
+import { getCategoryTaxonomy, getMajorCategories, getMinorCategories } from '@/lib/categoryTaxonomy';
 import { authClient } from '@/lib/authClient';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
-import { MAX_INVITE_VENDORS, createBackdropClickHandler, getIndianStates, getCitiesForState, isPlaceholderVendorCategory, isVendorActive, parseSearchTokens } from '@/lib/constants';
+import { MAX_INVITE_VENDORS, createBackdropClickHandler, getIndianStates, getCitiesForState, isPlaceholderVendorCategory, isVendorActive, normalizeVendorCategoryList, parseSearchTokens } from '@/lib/constants';
+import { usePincodeAutoFill } from '@/lib/usePincodeAutoFill';
+import { validateIndianMobileInput } from '@/lib/validationSchemas';
+import PincodeAutoFillField from '@/app/components/PincodeAutoFillField';
+import VendorDivisionCategorySelector from '@/app/components/VendorDivisionCategorySelector';
 import type { MajorMinorCategory, RFQItem, RFQVendorCandidate, VendorPageMeta } from '@/lib/types';
 import { minorNamesMatch, normalizeCategory } from '@/lib/vendorMatching';
 
@@ -232,11 +236,29 @@ export default function InviteVendorsModal({ isOpen, rfq, onClose, onInvited }: 
   const [newVendorContactPerson, setNewVendorContactPerson] = useState('');
   const [newVendorEmail, setNewVendorEmail] = useState('');
   const [newVendorPhone, setNewVendorPhone] = useState('');
-  const [newVendorMajorCategory, setNewVendorMajorCategory] = useState('');
-  const [newVendorMinorCategory, setNewVendorMinorCategory] = useState('');
+  const [newVendorPhoneError, setNewVendorPhoneError] = useState<string | null>(null);
+  const [newVendorMajorCategories, setNewVendorMajorCategories] = useState<string[]>([]);
+  const [newVendorMinorCategories, setNewVendorMinorCategories] = useState<string[]>([]);
+  const [newVendorMinorInput, setNewVendorMinorInput] = useState('');
   const [newVendorCity, setNewVendorCity] = useState('');
   const [newVendorState, setNewVendorState] = useState('');
-  const [newVendorPincode, setNewVendorPincode] = useState('');
+  const {
+    pincode: newVendorPincode,
+    handlePincodeChange: handleNewVendorPincodeChange,
+    resetPincode: resetNewVendorPincode,
+    pincodeError: newVendorPincodeError,
+    pincodeValidating: newVendorPincodeValidating,
+    pincodeNotice: newVendorPincodeNotice,
+    isPincodeVerified: isNewVendorPincodeVerified,
+  } = usePincodeAutoFill({
+    initialFillLocationOnMatch: true,
+    city: newVendorCity,
+    state: newVendorState,
+    onLocationResolved: ({ city, state }) => {
+      if (city) setNewVendorCity(city);
+      if (state) setNewVendorState(state);
+    },
+  });
 
   useEffect(() => {
     if (!isOpen || !rfq) return;
@@ -458,6 +480,40 @@ export default function InviteVendorsModal({ isOpen, rfq, onClose, onInvited }: 
 
     return Array.from(set).sort((a, b) => a.localeCompare(b));
   }, [categoryOptions, categoryTaxonomy, rfq, allVendors, candidates]);
+
+  const selectorCategoryGroups = useMemo(() => {
+    const byMajor = new Map<string, Set<string>>();
+    const addGroup = (major: string, minors: string[]) => {
+      const cleanMajor = major.trim();
+      if (!cleanMajor || isPlaceholderVendorCategory(cleanMajor)) return;
+      let set = byMajor.get(cleanMajor);
+      if (!set) {
+        set = new Set<string>();
+        byMajor.set(cleanMajor, set);
+      }
+      for (const minor of minors) {
+        const cleanMinor = minor.trim();
+        if (cleanMinor && !isPlaceholderVendorCategory(cleanMinor)) {
+          set.add(cleanMinor);
+        }
+      }
+    };
+
+    const masterTaxonomy = typeof getCategoryTaxonomy === 'function' ? getCategoryTaxonomy() : [];
+    for (const group of [...taxonomyGroups, ...(Array.isArray(categoryTaxonomy) ? categoryTaxonomy : []), ...masterTaxonomy]) {
+      if (group?.majorCategory) {
+        addGroup(group.majorCategory, Array.isArray(group.minorCategories) ? group.minorCategories : []);
+      }
+    }
+    for (const major of effectiveCategoryOptions) {
+      addGroup(major, typeof getMinorCategories === 'function' ? getMinorCategories(major) : []);
+    }
+
+    return Array.from(byMajor.entries()).map(([majorCategory, minors]) => ({
+      majorCategory,
+      minorCategories: Array.from(minors).sort((a, b) => a.localeCompare(b)),
+    }));
+  }, [taxonomyGroups, categoryTaxonomy, effectiveCategoryOptions]);
 
   const effectiveMinorCategoryOptions = useMemo(() => {
     const options = buildMinorCategoryOptions({
@@ -743,29 +799,84 @@ export default function InviteVendorsModal({ isOpen, rfq, onClose, onInvited }: 
     }
   };
 
+  const handleAddNewVendorDivision = (division: string) => {
+    const trimmed = division.trim();
+    if (!trimmed || isPlaceholderVendorCategory(trimmed)) return;
+    if (!newVendorMajorCategories.some((d) => d.toLowerCase() === trimmed.toLowerCase())) {
+      setNewVendorMajorCategories((prev) => [...prev, trimmed]);
+    }
+    setAddVendorError(null);
+  };
+
+  const handleRemoveNewVendorDivision = (division: string) => {
+    setNewVendorMajorCategories((prev) => prev.filter((d) => d !== division));
+  };
+
+  const handleAddNewVendorCategory = (category: string) => {
+    const trimmed = category.trim();
+    if (!trimmed) {
+      setNewVendorMinorInput('');
+      return;
+    }
+    if (isPlaceholderVendorCategory(trimmed)) {
+      setAddVendorError(UI_STRINGS.addVendorModal.invalidDivisionError);
+      return;
+    }
+    if (!newVendorMinorCategories.some((c) => c.toLowerCase() === trimmed.toLowerCase())) {
+      setNewVendorMinorCategories((prev) => [...prev, trimmed]);
+    }
+    setNewVendorMinorInput('');
+    setAddVendorError(null);
+  };
+
+  const handleRemoveNewVendorCategory = (category: string) => {
+    setNewVendorMinorCategories((prev) => prev.filter((c) => c !== category));
+  };
+
   const handleCreateVendorSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setAddVendorError(null);
+    setNewVendorPhoneError(null);
 
     const name = newVendorName.trim();
     const contactPerson = newVendorContactPerson.trim();
     const email = newVendorEmail.trim().toLowerCase();
     const phone = newVendorPhone.trim();
-    const majorCategory = resolveDefaultVendorDivision(
-      newVendorMajorCategory,
-      rfq?.category,
-      effectiveCategoryOptions
-    );
+    const primaryDivision = newVendorMajorCategories[0] || '';
 
-    if (!name || !contactPerson || !email || !phone || !majorCategory) {
-      setAddVendorError('Please fill in all required fields (Name, Contact Person, Email, Phone, Division).');
+    if (!name || !contactPerson || !email || !phone || !primaryDivision) {
+      setAddVendorError(UI_STRINGS.vendorFormValidation.requiredFieldsError);
+      return;
+    }
+
+    const phoneValidation = validateIndianMobileInput(phone);
+    if (!phoneValidation.isValid) {
+      setNewVendorPhoneError(UI_STRINGS.vendorFormValidation.invalidPhoneError);
+      setAddVendorError(UI_STRINGS.vendorFormValidation.invalidPhoneError);
       return;
     }
 
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      setAddVendorError('Please enter a valid email address.');
+      setAddVendorError(UI_STRINGS.vendorFormValidation.invalidEmailError);
       return;
     }
+
+    const pendingMinor = newVendorMinorInput.trim();
+    if (pendingMinor && isPlaceholderVendorCategory(pendingMinor) && newVendorMinorCategories.length === 0) {
+      setAddVendorError(UI_STRINGS.addVendorModal.invalidDivisionError);
+      return;
+    }
+
+    if (newVendorPincode.trim() && newVendorPincodeError) {
+      setAddVendorError(newVendorPincodeError);
+      return;
+    }
+
+    const submittedMinorCategories = normalizeVendorCategoryList(
+      pendingMinor && !isPlaceholderVendorCategory(pendingMinor)
+        ? [...newVendorMinorCategories, pendingMinor]
+        : newVendorMinorCategories
+    );
 
     setCreatingVendor(true);
     try {
@@ -780,9 +891,10 @@ export default function InviteVendorsModal({ isOpen, rfq, onClose, onInvited }: 
           name,
           contactPerson,
           email,
-          phone,
-          majorCategory,
-          minorCategories: newVendorMinorCategory.trim() ? [newVendorMinorCategory.trim()] : [],
+          phone: phoneValidation.normalized,
+          majorCategory: primaryDivision,
+          ...(newVendorMajorCategories.length > 1 ? { majorCategories: newVendorMajorCategories } : {}),
+          minorCategories: submittedMinorCategories,
           city: newVendorCity.trim() || undefined,
           state: newVendorState.trim() || undefined,
           pincode: newVendorPincode.trim() || undefined,
@@ -817,10 +929,10 @@ export default function InviteVendorsModal({ isOpen, rfq, onClose, onInvited }: 
         id: candidateId,
         name: created?.name || name,
         email: created?.email || email,
-        phone: created?.phone || phone,
+        phone: created?.phone || phoneValidation.normalized,
         contactPerson: created?.contactPerson || contactPerson,
-        majorCategory: created?.majorCategory || majorCategory,
-        minorCategories: created?.minorCategories || (newVendorMinorCategory.trim() ? [newVendorMinorCategory.trim()] : []),
+        majorCategory: created?.majorCategory || primaryDivision,
+        minorCategories: created?.minorCategories || submittedMinorCategories,
         city: newVendorCity.trim() || undefined,
         state: newVendorState.trim() || undefined,
         pincode: newVendorPincode.trim() || undefined,
@@ -1018,19 +1130,23 @@ export default function InviteVendorsModal({ isOpen, rfq, onClose, onInvited }: 
             type="button"
             data-testid="add-new-vendor-button"
             onClick={() => {
+              const defaultDivision = resolveDefaultVendorDivision('', rfq?.category, effectiveCategoryOptions);
+              const initialMinor = rfq?.extractedEntities?.[0]?.minorCategory?.trim() || '';
               setShowAddVendorModal(true);
               setAddVendorError(null);
               setNewVendorName('');
               setNewVendorContactPerson('');
               setNewVendorEmail('');
               setNewVendorPhone('');
-              setNewVendorMajorCategory(
-                resolveDefaultVendorDivision('', rfq?.category, effectiveCategoryOptions)
+              setNewVendorPhoneError(null);
+              setNewVendorMajorCategories(defaultDivision ? [defaultDivision] : []);
+              setNewVendorMinorCategories(
+                initialMinor && !isPlaceholderVendorCategory(initialMinor) ? [initialMinor] : []
               );
-              setNewVendorMinorCategory(rfq?.extractedEntities?.[0]?.minorCategory || '');
+              setNewVendorMinorInput('');
               setNewVendorCity('');
               setNewVendorState('');
-              setNewVendorPincode('');
+              resetNewVendorPincode('', true);
             }}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-indigo-50 dark:bg-indigo-950/70 text-indigo-600 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-800 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 transition-colors"
           >
@@ -1468,7 +1584,7 @@ export default function InviteVendorsModal({ isOpen, rfq, onClose, onInvited }: 
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-2xl bg-white dark:bg-gray-900 shadow-2xl border border-slate-200 dark:border-gray-800 overflow-hidden animate-scale-up"
+            className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-2xl bg-white dark:bg-gray-900 shadow-2xl border border-slate-200 dark:border-gray-800 animate-scale-up"
           >
             <header className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200 dark:border-gray-800">
               <div className="flex items-center gap-2">
@@ -1538,10 +1654,23 @@ export default function InviteVendorsModal({ isOpen, rfq, onClose, onInvited }: 
                     type="tel"
                     required
                     value={newVendorPhone}
-                    onChange={(e) => setNewVendorPhone(e.target.value)}
+                    onChange={(e) => {
+                      const nextPhone = e.target.value;
+                      setNewVendorPhone(nextPhone);
+                      if (nextPhone.trim() && !validateIndianMobileInput(nextPhone).isValid) {
+                        setNewVendorPhoneError(UI_STRINGS.vendorFormValidation.invalidPhoneError);
+                      } else {
+                        setNewVendorPhoneError(null);
+                      }
+                    }}
                     placeholder={UI_STRINGS.inviteVendors.contactNumberPlaceholder}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-gray-800 bg-white dark:bg-gray-950 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                    className={`w-full px-3 py-2 rounded-xl border bg-white dark:bg-gray-950 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-indigo-500 ${
+                      newVendorPhoneError ? 'border-rose-400 dark:border-rose-700' : 'border-slate-200 dark:border-gray-800'
+                    }`}
                   />
+                  {newVendorPhoneError && (
+                    <p className="mt-1 text-[10px] font-medium text-rose-500">{newVendorPhoneError}</p>
+                  )}
                 </div>
               </div>
 
@@ -1559,48 +1688,48 @@ export default function InviteVendorsModal({ isOpen, rfq, onClose, onInvited }: 
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block mb-1">
-                    Division *
-                  </label>
-                  <select
-                    value={newVendorMajorCategory}
-                    onChange={(e) => setNewVendorMajorCategory(e.target.value)}
-                    className="w-full px-2 py-2 rounded-xl border border-slate-200 dark:border-gray-800 bg-white dark:bg-gray-950 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                  >
-                    {effectiveCategoryOptions.map((c) => (
-                      <option key={c} value={c}>
-                        {c}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block mb-1">
-                    Category
-                  </label>
-                  <input
-                    type="text"
-                    value={newVendorMinorCategory}
-                    onChange={(e) => setNewVendorMinorCategory(e.target.value)}
-                    placeholder={UI_STRINGS.inviteVendors.minorCategoryPlaceholder}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-gray-800 bg-white dark:bg-gray-950 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                  />
-                </div>
-              </div>
+              <VendorDivisionCategorySelector
+                idPrefix="cm-add-vendor"
+                availableDivisions={effectiveCategoryOptions}
+                selectedDivisions={newVendorMajorCategories}
+                onAddDivision={handleAddNewVendorDivision}
+                onRemoveDivision={handleRemoveNewVendorDivision}
+                categoryGroups={selectorCategoryGroups}
+                selectedCategories={newVendorMinorCategories}
+                onAddCategory={handleAddNewVendorCategory}
+                onRemoveCategory={handleRemoveNewVendorCategory}
+                categoryInputValue={newVendorMinorInput}
+                onCategoryInputChange={(val) => {
+                  setNewVendorMinorInput(val);
+                  setAddVendorError(null);
+                }}
+                divisionRequired={true}
+                categoryRequired={false}
+                requireDivisionBeforeCategorySearch={true}
+                divisionSelectValueMode="primary"
+                categoryPlaceholder={UI_STRINGS.inviteVendors.minorCategoryPlaceholder}
+                uppercaseLabels={true}
+                labelClassName="text-[10px] font-bold uppercase tracking-wider text-slate-400 block mb-1"
+                selectClassName="w-full px-2 py-2 rounded-xl border border-slate-200 dark:border-gray-800 bg-white dark:bg-gray-950 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                inputClassName="w-full pl-8 pr-3 py-2 rounded-xl border border-slate-200 dark:border-gray-800 bg-white dark:bg-gray-950 text-xs text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-1 focus:ring-indigo-500 disabled:opacity-60 disabled:cursor-not-allowed"
+              />
 
               <div className="grid grid-cols-3 gap-2">
-                <div>
-                  <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block mb-1">City</label>
-                  <input
-                    type="text"
-                    value={newVendorCity}
-                    onChange={(e) => setNewVendorCity(e.target.value)}
-                    placeholder={UI_STRINGS.inviteVendors.cityPlaceholder}
-                    className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-gray-800 bg-white dark:bg-gray-950 text-xs text-slate-900 dark:text-white"
-                  />
-                </div>
+                <PincodeAutoFillField
+                  inputId="cm-add-vendor-pincode"
+                  placeholder={UI_STRINGS.inviteVendors.pincodePlaceholder}
+                  uppercaseLabel={true}
+                  labelClassName="text-[10px] font-bold uppercase tracking-wider text-slate-400 block"
+                  inputClassName={`w-full px-2.5 py-1.5 rounded-xl border font-mono text-xs text-slate-900 dark:text-white bg-white dark:bg-gray-950 ${
+                    newVendorPincodeError ? 'border-rose-400 dark:border-rose-700' : 'border-slate-200 dark:border-gray-800'
+                  }`}
+                  value={newVendorPincode}
+                  onChange={handleNewVendorPincodeChange}
+                  validating={newVendorPincodeValidating}
+                  verified={isNewVendorPincodeVerified}
+                  error={newVendorPincodeError}
+                  notice={newVendorPincodeNotice}
+                />
                 <div>
                   <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block mb-1">State</label>
                   <input
@@ -1612,12 +1741,12 @@ export default function InviteVendorsModal({ isOpen, rfq, onClose, onInvited }: 
                   />
                 </div>
                 <div>
-                  <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block mb-1">Pincode</label>
+                  <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block mb-1">City</label>
                   <input
                     type="text"
-                    value={newVendorPincode}
-                    onChange={(e) => setNewVendorPincode(e.target.value)}
-                    placeholder={UI_STRINGS.inviteVendors.pincodePlaceholder}
+                    value={newVendorCity}
+                    onChange={(e) => setNewVendorCity(e.target.value)}
+                    placeholder={UI_STRINGS.inviteVendors.cityPlaceholder}
                     className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-gray-800 bg-white dark:bg-gray-950 text-xs text-slate-900 dark:text-white"
                   />
                 </div>
