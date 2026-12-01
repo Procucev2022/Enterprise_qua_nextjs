@@ -184,8 +184,8 @@ function makeD1VendorQuoteCreditStatements(options) {
       {
         text: `UPDATE vendors SET raw = json_set(
           raw,
-          '$.freeQuotationCredits', CASE WHEN ${D1_CHARGE} = 1 AND lower(COALESCE(json_extract(raw, '$.subscriptionPlan'), '')) NOT IN ('connect', 'select') THEN ${D1_BALANCE} - 1 ELSE CAST(COALESCE(json_extract(raw, '$.freeQuotationCredits'), 0) AS INTEGER) END,
-          '$.freeRfqDownloadCredits', CASE WHEN ${D1_CHARGE} = 1 AND lower(COALESCE(json_extract(raw, '$.subscriptionPlan'), '')) NOT IN ('connect', 'select') THEN ${D1_BALANCE} - 1 ELSE CAST(COALESCE(json_extract(raw, '$.freeRfqDownloadCredits'), 0) AS INTEGER) END,
+          '$.freeQuotationCredits', CASE WHEN ${D1_CHARGE} = 1 AND lower(COALESCE(json_extract(raw, '$.subscriptionPlan'), '')) NOT IN ('connect', 'select') THEN ${D1_BALANCE} - 1 ELSE ${D1_BALANCE} END,
+          '$.freeRfqDownloadCredits', CASE WHEN ${D1_CHARGE} = 1 AND lower(COALESCE(json_extract(raw, '$.subscriptionPlan'), '')) NOT IN ('connect', 'select') THEN ${D1_BALANCE} - 1 ELSE ${D1_BALANCE} END,
           '$.rfqDownloadsUsed', COALESCE(CAST(json_extract(raw, '$.rfqDownloadsUsed') AS INTEGER), 0) + CASE WHEN ${D1_CHARGE} = 1 THEN 1 ELSE 0 END,
           '$.quotedRfqIds', json(CASE
             WHEN json_type(raw, '$.quotedRfqIds') = 'array' THEN (

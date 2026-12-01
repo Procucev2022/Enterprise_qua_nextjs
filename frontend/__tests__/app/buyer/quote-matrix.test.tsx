@@ -1374,5 +1374,103 @@ describe('QuoteMatrix Component Tests', () => {
       expect(parseRfqTimestamp('2026-11-20 12:00:00 UTC')).not.toBeNull();
       expect(parseRfqTimestamp('not-a-date')).toBeNull();
     });
+
+    it('removes Direct Site Delivery text, displays Quantity field, and aligns with Excel format', () => {
+      const excelAlignedRfq = {
+        ...mockRFQs[0],
+        id: 'rfq-excel-layout',
+        rfqNumber: 'RFQ-EXCEL-001',
+        extractedEntities: [
+          { id: 'item-1', itemName: 'Laptop Core i7', quantity: 10, unit: 'Nos', technicalSpecs: '16GB RAM, 512GB SSD' },
+        ],
+        quotes: [
+          {
+            vendorId: 'v-101',
+            vendorName: 'Veera Solutions',
+            vendorCategory: 'Client List',
+            unitPrice: 50000,
+            totalPrice: 500000,
+            leadTimeDays: 15,
+            warrantyYears: 2,
+            paymentTerms: '45 days',
+            remarks: 'OEM warranty',
+            attachments: [],
+            lineItemQuotes: [
+              { lineItemId: 'item-1', itemName: 'Laptop Core i7', quantity: 10, unitPrice: 50000, totalPrice: 500000 },
+            ],
+          },
+        ],
+      };
+
+      (useApp as jest.Mock).mockReturnValue({
+        rfqs: [excelAlignedRfq],
+        selectedRFQForMatrix: excelAlignedRfq,
+        setSelectedRFQForMatrix: mockSetSelectedRFQForMatrix,
+        showToast: mockShowToast,
+      });
+
+      render(<QuoteMatrix onBackToDashboard={mockOnBackToDashboard} />);
+
+      // 1. "Direct site delivery" must be removed
+      expect(screen.queryByText(/direct site delivery/i)).not.toBeInTheDocument();
+
+      // 2. Quantity field is displayed in header and evaluation matrix
+      expect(screen.getAllByText(/Quantity/i).length).toBeGreaterThanOrEqual(1);
+      expect(screen.getAllByText('10 Nos').length).toBeGreaterThanOrEqual(1);
+
+      // 3. Line items and summary rows matching Excel sheet
+      expect(screen.getByText('s.no')).toBeInTheDocument();
+      expect(screen.getByText('Qty')).toBeInTheDocument();
+      expect(screen.getByText('UOM')).toBeInTheDocument();
+      expect(screen.getByText('BasicAmount')).toBeInTheDocument();
+      expect(screen.getByText('GSTAmount')).toBeInTheDocument();
+      expect(screen.getByText('TotalAmount')).toBeInTheDocument();
+    });
+
+    it("displays 'Not Specified' when quotation has no warranty period provided instead of defaulting to 2 Years", () => {
+      const rfqWithUnspecifiedWarranty: any = {
+        id: 'rfq-unspec-war',
+        rfqNumber: 'RFQ-UNSPEC-WAR',
+        title: 'Security System Procurement',
+        status: 'Closed',
+        sourcingMode: 'mode_1',
+        category: 'Security',
+        createdAt: '2026-03-01T10:00:00.000Z',
+        quotes: [
+          {
+            vendorId: 'v-unspec',
+            vendorName: 'Jmv Fire Security System',
+            unitPrice: 22500,
+            totalPrice: 22500,
+            leadTimeDays: 7,
+            warrantyYears: null as any,
+            complianceStatus: 'Pending Review',
+            paymentTerms: 'GST-18 EXTRA',
+            remarks: 'SHIPPING CHARGES 250',
+          },
+          {
+            vendorId: 'v-zero',
+            vendorName: 'Zero War Co',
+            unitPrice: 23000,
+            totalPrice: 23000,
+            leadTimeDays: 5,
+            warrantyYears: 0,
+            complianceStatus: 'Compliant',
+          },
+        ],
+      } as any;
+
+      (useApp as jest.Mock).mockReturnValue({
+        rfqs: [rfqWithUnspecifiedWarranty],
+        selectedRFQForMatrix: rfqWithUnspecifiedWarranty,
+        setSelectedRFQForMatrix: mockSetSelectedRFQForMatrix,
+        showToast: mockShowToast,
+      });
+
+      render(<QuoteMatrix onBackToDashboard={mockOnBackToDashboard} />);
+
+      expect(screen.getByText('Not Specified')).toBeInTheDocument();
+      expect(screen.getByText('None')).toBeInTheDocument();
+    });
   });
 });

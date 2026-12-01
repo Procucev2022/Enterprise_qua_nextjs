@@ -1952,8 +1952,8 @@ describe('Modals.tsx', () => {
           totalInvited: 125,
           respondedCount: 0,
           callStats: { total: 0, connected: 0, avgDuration: '0s' },
-          whatsappStats: { total: 125, sent: 40, delivered: 0, read: 10, replied: 0 },
-          smsStats: { total: 125, sent: 125, delivered: 0, clicked: 0 },
+          whatsappStats: { total: 125, sent: 40, delivered: 40, read: 10, replied: 0 },
+          smsStats: { total: 125, sent: 125, delivered: 125, clicked: 0 },
           emailStats: { total: 125, sent24h: 12, delivered: 0, opened: 0 },
           vendors: [
             {

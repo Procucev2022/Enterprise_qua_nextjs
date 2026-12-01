@@ -1032,6 +1032,8 @@ export const UI_STRINGS = {
     // Header
     titleRequired: 'Enter an RFQ title. It is the first thing vendors read about this requirement.',
     titleLength: 'The RFQ title must be between {min} and {max} characters.',
+    titleInvalidCharacters:
+      'The RFQ title contains invalid characters. Use letters, numbers, spaces, and standard punctuation (-, _, /, &, ., ,, \', ", (), :).',
     deliveryLocationRequired:
       'Enter the delivery location. Vendors price freight against it, so it cannot be left blank.',
     deliveryLocationLength: 'The delivery location must be between {min} and {max} characters.',
@@ -1992,6 +1994,8 @@ export const UI_STRINGS = {
     // Validation. Same rules as creation, so an edit cannot introduce a value that
     // could not have been created.
     titleRequired: 'RFQ Title is required and must be at least 3 characters.',
+    titleInvalidCharacters:
+      'The RFQ title contains invalid characters. Use letters, numbers, spaces, and standard punctuation (-, _, /, &, ., ,, \', ", (), :).',
     categoryRequired: 'Division is required.',
     budgetNegative: 'Estimated Budget cannot be negative. Leave it blank if no ceiling is set.',
     deliveryLocationRequired: 'Delivery Location is required so vendors can price freight.',

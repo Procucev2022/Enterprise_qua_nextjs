@@ -647,7 +647,6 @@ export default function InitialSetupModal() {
     // Moving forward to Step 3 or 4 requires all Vendor Master rows to pass required-field validation
     if (invalidVendors.length > 0) {
       const msg = `Cannot proceed: ${invalidVendors.length} vendor record(s) contain missing or invalid required fields (Company Name, Email, or Mobile). Please click 'Edit Data' to fix them before continuing.`;
-      setVendorUploadError(msg);
       showToast('Validation Error in Vendor Master', msg, 'warning');
       setStep(2);
       return false;
@@ -852,13 +851,20 @@ export default function InitialSetupModal() {
       return;
     }
 
-    // Always start Vendor Master upload section clean on open without rendering old uploaded vendors
+    // Always start Vendor Master and PO Dump upload sections clean on open without rendering old uploaded data
     setStoredVendors([]);
     setVendorMasterUploaded(false);
     setVendorFileName('');
     setVendorUploadError(null);
     setSkippedDuplicateVendors([]);
     setSkippedDuplicatePoRows([]);
+    setPoLineItems([]);
+    setPoDataUploaded(false);
+    setPoFileName(`PO_Purchase_Dump_${selectedPeriod}.xlsx`);
+    setPoUploadError(null);
+    setApiJoinedVendors(null);
+    setAiJob(null);
+    setPoJob(null);
     poDedupeSummaryRef.current = null;
     currentUploadBatchIdRef.current = null;
 
@@ -871,7 +877,7 @@ export default function InitialSetupModal() {
           setExistingOrgPoRecords(json.data.existingPoRecords);
         }
         let sess: VendorIngestionSession | null = json?.data?.session ?? null;
-        if (!sess?.id) {
+        if (!sess?.id || sess.status === 'AI_COMPLETED' || sess.status === 'DISPATCHED') {
           const created = await fetch('/api/vendor-ingestion/session', {
             method: 'POST',
             headers: authFetchHeaders(),
@@ -888,11 +894,7 @@ export default function InitialSetupModal() {
           setSelectedPeriod(savedPeriod);
           setHistoricalPurchaseDataPeriod(savedPeriod);
         }
-        // Do not hydrate old uploaded vendor master records into storedVendors so the vendor master section starts fresh
-        if (sess.poFileName && sess.poRowCount > 0) {
-          setPoFileName(sess.poFileName);
-          setPoDataUploaded(true);
-        }
+        // Neither Vendor Master nor PO Dump hydrates old records, ensuring each setup session starts clean and fresh
       } catch (err) {
         logger.log('WARN', 'Could not initialize vendor ingestion session', { error: err }, 'VENDOR_INGESTION');
       }
@@ -1250,11 +1252,9 @@ export default function InitialSetupModal() {
         if (invalidMobiles.length > 0) {
           const sample = invalidMobiles[0].phone;
           const errMsg = `${invalidMobiles.length} vendor record(s) contain invalid or alphanumeric mobile numbers (e.g. "${sample}"). Mobile numbers must be numeric values with exactly 10 digits. Please click 'Edit Data' to correct them.`;
-          setVendorUploadError(errMsg);
           showToast('Invalid Mobile Numbers', errMsg, 'warning');
-        } else {
-          setVendorUploadError(null);
         }
+        setVendorUploadError(null);
 
         setStoredVendors(parsedVendors);
         setVendorMasterUploaded(true);
@@ -1866,6 +1866,12 @@ export default function InitialSetupModal() {
     if (blockIfAiRunning()) return;
     clearPoDumpState(selectedPeriod);
     showToast('Reset Complete', 'PO Dump line items cleared. Please upload your spreadsheet.', 'info');
+    if (sessionId) {
+      fetch(`/api/vendor-ingestion/${sessionId}/po-dump/clear`, {
+        method: 'POST',
+        headers: authFetchHeaders(),
+      }).catch(() => {});
+    }
   };
 
   /**
@@ -2073,13 +2079,12 @@ export default function InitialSetupModal() {
     }
     if (invalidVendors.length > 0) {
       const msg = `Cannot proceed: ${invalidVendors.length} vendor record(s) contain missing or invalid required fields (Company Name, Email, or Mobile). Please fix them before continuing.`;
-      setVendorUploadError(msg);
       showToast('Validation Error in Vendor Master', msg, 'warning');
       setStep(2);
       return;
     }
 
-    if (!hasPoDump) {
+    if (!hasPoDump || poLineItems.length === 0) {
       const msg = UI_STRINGS.vendorPoIngestion.poDump.requiredError;
       setPoUploadError(msg);
       showToast(UI_STRINGS.vendorPoIngestion.poDump.requiredTitle, msg, 'warning');
@@ -2400,8 +2405,8 @@ export default function InitialSetupModal() {
               </div>
             </div>
 
-            {/* Error Banner if Vendor Upload has issues */}
-            {vendorUploadError && (
+            {/* Error Banner if Vendor Upload has issues (only shown when not already covered by validation warning banner) */}
+            {vendorUploadError && !(storedVendors.length > 0 && invalidVendors.length > 0) && (
               <div
                 data-testid="vendor-upload-error-banner"
                 className="p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-800 text-rose-800 dark:text-rose-200 text-xs flex items-start gap-2.5 shadow-xs animate-shake"
@@ -3184,7 +3189,7 @@ export default function InitialSetupModal() {
             )}
 
             {/* Progress of the AI category job, read from the server while it runs */}
-            {aiJob && (
+            {hasPoDump && aiJob && (
               <IngestionProgressCard
                 job={aiJob}
                 title={UI_STRINGS.vendorPoIngestion.aiCategory.progressTitle}

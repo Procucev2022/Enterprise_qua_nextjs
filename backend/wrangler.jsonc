@@ -25,7 +25,7 @@
   "main": "src/worker.mjs",
   "alias": {
     "iconv-lite": "./src/workerShims/iconvLiteShim.js",
-    "pdfkit": "./node_modules/pdfkit/js/pdfkit.js"
+    "pdfkit": "./node_modules/pdfkit/js/pdfkit.standalone.js"
   },
   "d1_databases": [
     {

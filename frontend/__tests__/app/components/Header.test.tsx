@@ -717,6 +717,8 @@ describe('Header Session Timer and Auto Logout', () => {
     });
     rerender(<Header />);
     expect(screen.getByText('0')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('0'));
+    expect(mockPush).toHaveBeenCalledWith('/vendor/billing-history?tab=credits');
 
     (storeModule.useApp as jest.Mock).mockReturnValue({
       ...base,

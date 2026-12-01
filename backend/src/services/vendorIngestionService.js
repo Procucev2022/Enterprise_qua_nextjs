@@ -512,6 +512,19 @@ async function confirmVendorMaster(sessionUser, sessionId, { rows, fileName, rep
   if (replaceExisting) {
     await queries.deleteVendorMasterRecords(sessionId, context.organizationId);
     await queries.deleteCategoryMappingsForSession(sessionId, context.organizationId);
+    await queries.deletePoLineItems(sessionId, context.organizationId);
+    await queries.updateSession(sessionId, context.organizationId, {
+      poFileName: null,
+      poRowCount: 0,
+      poInHorizonCount: 0,
+      poOutsideHorizonCount: 0,
+      matchedVendorCount: 0,
+      unmatchedVendorCount: 0,
+      aiStatus: VENDOR_INGESTION_AI_STATUS.IDLE,
+      aiProcessedCount: 0,
+      aiTotalCount: 0,
+      aiFailedCount: 0,
+    });
   }
 
   if (storable.length === 0) {
@@ -728,6 +741,31 @@ async function confirmPoDump(sessionUser, sessionId, { rows, fileName, replaceEx
     totalStored: counts.total,
     rejected,
   };
+}
+
+/** Clear all PO dump line items and mapping progress from an in-progress session. */
+async function clearSessionPoDump(sessionUser, sessionId) {
+  const context = await resolveBuyerContext(sessionUser);
+  const session = await requireSession(context, sessionId);
+  await queries.deletePoLineItems(sessionId, context.organizationId);
+  await queries.deleteCategoryMappingsForSession(sessionId, context.organizationId);
+  const updated = await queries.updateSession(sessionId, context.organizationId, {
+    poFileName: null,
+    poRowCount: 0,
+    poInHorizonCount: 0,
+    poOutsideHorizonCount: 0,
+    matchedVendorCount: 0,
+    unmatchedVendorCount: 0,
+    status: session.vendorMasterRowCount > 0
+      ? VENDOR_INGESTION_SESSION_STATUS.VENDOR_MASTER_STORED
+      : VENDOR_INGESTION_SESSION_STATUS.DRAFT,
+    currentStep: VENDOR_INGESTION_STEP.PO_DUMP,
+    aiStatus: VENDOR_INGESTION_AI_STATUS.IDLE,
+    aiProcessedCount: 0,
+    aiTotalCount: 0,
+    aiFailedCount: 0,
+  });
+  return updated;
 }
 
 // ------------------------------------------------------------------------------
@@ -2306,6 +2344,7 @@ module.exports = {
   confirmVendorMaster,
   getVendorMasterPreview,
   confirmPoDump,
+  clearSessionPoDump,
   // join & AI
   runVendorPoJoin,
   processCategorizationBatch,

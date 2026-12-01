@@ -584,6 +584,55 @@ describe('enquiry rows', () => {
     expect(row.queryByRole('button', { name: /Buyer Details/i })).not.toBeInTheDocument();
   });
 
+  test('harmonizes open network buyer identity to Procucev in quotation form', async () => {
+    const rfq = makeRfq({
+      id: 'rfq-public-net',
+      rfqNumber: 'RFQ-PUB-001',
+      title: 'Public marketplace requirement',
+      sourcingMode: 'mode_3',
+      buyerAccountName: 'Confidential Client Ltd',
+    });
+    installApp({
+      rfqs: [rfq],
+      vendorOpportunities: [
+        makeOpportunity(rfq, {
+          buyer: 'Confidential Client Ltd',
+          sourcingMode: 'mode_3',
+          type: 'network_marketplace',
+        }),
+      ],
+      currentUserSession: SESSION,
+    });
+    await renderForm();
+
+    const row = within(rowFor('RFQ-PUB-001'));
+    // Must display "Procucev" with "P" badge, NOT "Procucev Buyer"
+    expect(row.getByText('Procucev')).toBeInTheDocument();
+    expect(row.queryByText('Procucev Buyer')).not.toBeInTheDocument();
+    expect(row.queryByText('Confidential Client Ltd')).not.toBeInTheDocument();
+  });
+
+  test('has a single View action button per row and no duplicate RFQ Documents column', async () => {
+    const rfq = makeRfq({ id: 'rfq-single-view', rfqNumber: 'RFQ-SV-001', title: 'Single view requirement' });
+    installApp({
+      rfqs: [rfq],
+      vendorOpportunities: [makeOpportunity(rfq)],
+      currentUserSession: SESSION,
+    });
+    await renderForm();
+
+    // Must not have duplicate RFQ Documents column header
+    expect(screen.queryByRole('columnheader', { name: /RFQ Documents/i })).not.toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: /^View$/i })).toBeInTheDocument();
+
+    const row = within(rowFor('RFQ-SV-001'));
+    // Only one "View" button in the row
+    const viewButtons = row.getAllByRole('button', { name: /View Details/i });
+    expect(viewButtons).toHaveLength(1);
+    fireEvent.click(viewButtons[0]);
+    expect(mockPush).toHaveBeenCalledWith('/vendor/rfq-details?rfq=RFQ-SV-001');
+  });
+
   test('shows a dash, not a made-up amount, when this vendor quote carries no total price', async () => {
     const rfq = makeRfq({
       id: 'rfq-quoted',
@@ -1355,7 +1404,7 @@ describe('upgrade and payment modals', () => {
       expect(mockPush).toHaveBeenCalledWith('/vendor/rfq-details?rfq=RFQ-NAV-1');
 
       mockPush.mockReset();
-      fireEvent.click(screen.getByRole('button', { name: 'View RFQ' }));
+      fireEvent.click(screen.getByRole('button', { name: /View Details|View RFQ/i }));
       expect(mockPush).toHaveBeenCalledWith('/vendor/rfq-details?rfq=RFQ-NAV-1');
     });
 

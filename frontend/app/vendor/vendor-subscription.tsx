@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useRef, useState } from 'react';
+import Link from 'next/link';
 import { useApp } from '@/lib/store';
 import { SubscriptionPaymentModal } from '@/app/components/Modals';
 import { fetchSubscriptionPricing, type SubscriptionPricingResponse } from '@/lib/subscriptionPaymentClient';
@@ -326,9 +327,12 @@ export default function VendorSubscriptionCenter() {
                 }}
               />
             </div>
-            <span className="text-[10px] text-slate-400 block text-right font-medium">
-              {remainingDownloadsText}
-            </span>
+            <div className="flex justify-between items-center text-[10px] text-slate-400 font-medium pt-0.5">
+              <Link href="/vendor/billing-history?tab=credits" className="text-indigo-650 dark:text-indigo-400 hover:underline font-bold">
+                Credit History &rarr;
+              </Link>
+              <span>{remainingDownloadsText}</span>
+            </div>
           </div>
         ) : (
           <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900/60 min-w-[220px] text-center">
@@ -338,6 +342,9 @@ export default function VendorSubscriptionCenter() {
             <span className="text-[10px] text-emerald-600 dark:text-emerald-400 block mt-0.5">
               Buyer Roster Ingestion Active
             </span>
+            <Link href="/vendor/billing-history?tab=credits" className="text-[10px] text-emerald-700 dark:text-emerald-300 hover:underline block mt-1 font-bold">
+              View RFQ Credit History &rarr;
+            </Link>
           </div>
         )}
       </div>

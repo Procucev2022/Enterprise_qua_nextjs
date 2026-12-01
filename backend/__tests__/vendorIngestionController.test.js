@@ -135,4 +135,32 @@ describe('vendorIngestionController unit tests', () => {
       expect(mockNext).toHaveBeenCalledWith(err);
     });
   });
+
+  describe('clearPoDump', () => {
+    it('clears PO dump and returns 200 with updated session', async () => {
+      const vendorIngestionService = require('../src/services/vendorIngestionService');
+      jest.spyOn(vendorIngestionService, 'clearSessionPoDump').mockResolvedValueOnce({
+        id: 'sess-1',
+        poRowCount: 0,
+        poFileName: null,
+      });
+
+      await controller.clearPoDump(mockReq, mockRes, mockNext);
+
+      expect(mockRes.json).toHaveBeenCalledWith({
+        success: true,
+        data: expect.objectContaining({ poRowCount: 0, poFileName: null }),
+      });
+    });
+
+    it('handles error in clearPoDump and passes to error responder', async () => {
+      const vendorIngestionService = require('../src/services/vendorIngestionService');
+      const err = new Error('Clear failed');
+      jest.spyOn(vendorIngestionService, 'clearSessionPoDump').mockRejectedValueOnce(err);
+
+      await controller.clearPoDump(mockReq, mockRes, mockNext);
+
+      expect(mockNext).toHaveBeenCalledWith(err);
+    });
+  });
 });

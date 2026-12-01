@@ -99,8 +99,11 @@ function resolveOpportunityForBid(opp: VendorOpportunity, rfqs: RFQItem[]): Vend
   if (Array.isArray(opp.lineItems) && opp.lineItems.length > 0) {
     return opp;
   }
+  const strippedId = opp.id ? opp.id.replace(/^opp-/, '') : '';
   const rfqRecord = rfqs.find(
-    (r) => (Boolean(opp.rfqNumber) && r.rfqNumber === opp.rfqNumber) || (Boolean(opp.id) && r.id === opp.id)
+    (r) =>
+      (Boolean(opp.rfqNumber) && r.rfqNumber === opp.rfqNumber) ||
+      (Boolean(opp.id) && (r.id === opp.id || (Boolean(strippedId) && r.id === strippedId)))
   );
   if (!rfqRecord) return opp;
   const rawEntities: RawLineEntity[] = rfqRecord.extractedEntities?.length
@@ -729,6 +732,7 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
           opp.rfqNumber,
           opp.title,
           opp.buyer,
+          'procucev',
           opp.status,
           opp.majorCategory,
           rfqRecord?.category || '',
@@ -736,7 +740,8 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
           rfqRecord?.deliveryLocation || '',
           ...itemNames,
         ]
-          .some((value) => value.toLocaleLowerCase().includes(query));
+          .filter(Boolean)
+          .some((value) => String(value).toLocaleLowerCase().includes(query));
       })
       .sort((a, b) => {
         const aRecord = (rfqs || []).find((r) => r.rfqNumber === a.rfqNumber || r.id === a.id);
@@ -1219,10 +1224,25 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
       });
       const data = await res.json();
       if (!res.ok || !data.success) {
-        if (data.exhausted || res.status === 403) {
+        const isCreditExhausted = Boolean(
+          data.exhausted ||
+          data.creditsExhausted ||
+          (typeof data.error === 'string' &&
+            /credit|allowance|quota|subscription required|upgrade required/i.test(data.error) &&
+            !/permission|unauthorized|forbidden|not allowed/i.test(data.error))
+        );
+        if (isCreditExhausted) {
           showToast(
             'Free Credits Exhausted',
             data.error || UI_STRINGS.vendorSubscriptionModal.subscriptionRequiredToastDesc,
+            'warning'
+          );
+          return;
+        }
+        if (res.status === 403 || data.unauthorized) {
+          showToast(
+            'Access Restricted',
+            data.error || 'You do not have permission to access this RFQ.',
             'warning'
           );
           return;
@@ -1671,7 +1691,6 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                     <th className="py-3 px-3">Buyer</th>
                     <th className="py-3 px-3">Category</th>
                     <th className="py-3 px-3 text-center">Deadline</th>
-                    <th className="py-3 px-3 text-center">RFQ Documents</th>
                     <th className="py-3 px-3">Your Bid</th>
                     <th className="py-3 px-3 text-center">Clarifications</th>
                     <th className="py-3 px-3 text-center">Status</th>
@@ -1811,7 +1830,7 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                                 P
                               </div>
                               <span className="font-semibold text-slate-700 dark:text-gray-300">
-                                Procucev Buyer
+                                Procucev
                               </span>
                             </div>
                           )}
@@ -1832,21 +1851,7 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                           </div>
                         </td>
 
-                        {/* 7. RFQ Documents */}
-                        <td data-label="RFQ Documents" className="py-3 px-3 text-center">
-                          <button
-                            type="button"
-                            onClick={() => router.push(`/vendor/rfq-details?rfq=${encodeURIComponent(opp.rfqNumber)}`)}
-                            className="btn btn-secondary btn-xs py-1 px-2.5 inline-flex items-center gap-1 text-[11px] font-bold border border-slate-200 hover:bg-slate-50 dark:border-slate-700"
-                            title="View RFQ Documents"
-                            aria-label="View Details"
-                          >
-                            <FileText size={12} className="text-blue-600" />
-                            <span>View</span>
-                          </button>
-                        </td>
-
-                        {/* 8. Your Bid */}
+                        {/* 7. Your Bid */}
                         <td data-label="Your Bid" className="py-3 px-3">
                           {quote ? (
                             <div>
@@ -1905,14 +1910,14 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                           )}
                         </td>
 
-                        {/* 11. View */}
+                        {/* 10. View */}
                         <td data-label="View" className="py-3 px-3 text-center">
                           <button
                             type="button"
                             onClick={() => router.push(`/vendor/rfq-details?rfq=${encodeURIComponent(opp.rfqNumber)}`)}
                             className="btn btn-secondary btn-xs py-1 px-2.5 inline-flex items-center gap-1 text-[11px] font-bold border border-slate-200 hover:bg-slate-50 dark:border-slate-700"
-                            title="View Full RFQ"
-                            aria-label="View RFQ"
+                            title="View Full RFQ Details"
+                            aria-label="View Details"
                           >
                             <Eye size={12} className="text-blue-600" />
                             <span>View</span>
@@ -2152,7 +2157,13 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
 
             <div className="space-y-3">
               {(() => {
-                const rfqRecord = rfqs.find((r) => r.rfqNumber === inquiryModal.rfqNumber || r.id === inquiryModal.id);
+                const strippedModalId = inquiryModal.id ? inquiryModal.id.replace(/^opp-/, '') : '';
+                const rfqRecord = rfqs.find(
+                  (r) =>
+                    r.rfqNumber === inquiryModal.rfqNumber ||
+                    r.id === inquiryModal.id ||
+                    (Boolean(strippedModalId) && r.id === strippedModalId)
+                );
                 const rawInquiries = rfqRecord?.inquiries || [];
                 const myInquiries = rawInquiries.filter(
                   (inq: any) =>

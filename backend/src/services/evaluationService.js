@@ -50,9 +50,10 @@ function evaluateQuotes(quotes = []) {
     const leadTime = Number(q.leadTimeDays !== undefined && q.leadTimeDays !== null ? q.leadTimeDays : 14);
     const leadTimeScore = Math.max(0, Math.min(100, Math.round(100 - leadTime * 2)));
 
-    // Warranty score (more years of coverage yields higher score)
-    const warranty = Number(q.warrantyYears !== undefined && q.warrantyYears !== null ? q.warrantyYears : 1);
-    const warrantyScore = Math.min(100, Math.max(0, 50 + warranty * 10));
+    // Warranty score (more years of coverage yields higher score; missing warranty gets baseline score)
+    const hasWarranty = q.warrantyYears !== undefined && q.warrantyYears !== null && q.warrantyYears !== '' && Number.isFinite(Number(q.warrantyYears));
+    const warranty = hasWarranty ? Math.max(0, Number(q.warrantyYears)) : 0;
+    const warrantyScore = hasWarranty ? Math.min(100, Math.max(0, 50 + warranty * 10)) : 50;
 
     // Weighted composite AI Match Score
     const priceWeight = Math.round(priceScore * 0.45);
@@ -73,7 +74,7 @@ function evaluateQuotes(quotes = []) {
         warranty: { score: warrantyScore, weighted: warrantyWeight, maxWeight: 25 },
       },
       complianceStatus: q.complianceStatus || 'Pending Review',
-      warrantyYears: q.warrantyYears !== undefined && q.warrantyYears !== null ? q.warrantyYears : 2,
+      warrantyYears: hasWarranty ? Number(q.warrantyYears) : null,
     };
   });
 }

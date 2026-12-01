@@ -35,6 +35,7 @@ router.post('/:sessionId/vendor-master/upload', vendorIngestionController.upload
 router.get('/:sessionId/vendor-master', vendorIngestionController.getVendorMasterPreview);
 router.get('/:sessionId/vendor-master/preview', vendorIngestionController.getVendorMasterPreview);
 router.post('/:sessionId/po-dump/upload', vendorIngestionController.uploadPoDump);
+router.post('/:sessionId/po-dump/clear', vendorIngestionController.clearPoDump);
 router.post('/:sessionId/join', vendorIngestionController.runJoin);
 router.post('/:sessionId/ai-categorize', vendorIngestionController.categorizeBatch);
 router.post('/:sessionId/ai-categorize-job', vendorIngestionController.startCategorizationJob);

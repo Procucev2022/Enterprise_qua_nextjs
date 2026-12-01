@@ -68,6 +68,9 @@ const TITLE_MAX_LENGTH = 200;
 const LOCATION_MIN_LENGTH = 3;
 const LOCATION_MAX_LENGTH = 200;
 
+/** Allowed characters in RFQ title: letters, numbers, spaces, and safe procurement punctuation. */
+export const RFQ_TITLE_PATTERN = /^[A-Za-z0-9\s\-–—_.,/&'"+():]+$/;
+
 /** Monotonic row ids without colliding when two rows are added in the same millisecond. */
 let rowCounter = 0;
 
@@ -181,7 +184,7 @@ export function isManualRFQLineItemComplete(item: ManualRFQLineItem): boolean {
  * Reports every problem at once rather than the first one, so the buyer can fix a
  * screenful in one pass instead of rediscovering the next error on each attempt.
  */
-export function validateManualRFQForm(form: ManualRFQForm): ManualRFQValidation {
+export function validateManualRFQForm(form: ManualRFQForm, apiPincodeError?: string | null): ManualRFQValidation {
   const formErrors: ManualRFQValidation['formErrors'] = {};
   const lineItemErrors: Record<string, ManualRFQLineItemErrors> = {};
 
@@ -201,6 +204,8 @@ export function validateManualRFQForm(form: ManualRFQForm): ManualRFQValidation 
       min: TITLE_MIN_LENGTH,
       max: TITLE_MAX_LENGTH,
     });
+  } else if (!RFQ_TITLE_PATTERN.test(title) || !/[A-Za-z0-9]/.test(title)) {
+    formErrors.title = MANUAL.titleInvalidCharacters;
   }
 
   const location = clean(form.deliveryLocation);
@@ -220,6 +225,8 @@ export function validateManualRFQForm(form: ManualRFQForm): ManualRFQValidation 
     formErrors.deliveryPincode = MANUAL.deliveryPincodeInvalid;
   } else if (isDummyPincode(pincode)) {
     formErrors.deliveryPincode = MANUAL.deliveryPincodeDummy;
+  } else if (apiPincodeError) {
+    formErrors.deliveryPincode = apiPincodeError;
   }
 
   // The buyer chooses the sourcing mode. Nothing is preselected for them, so an unchosen mode blocks dispatch.

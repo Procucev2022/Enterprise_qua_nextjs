@@ -21,6 +21,7 @@ export interface AttachmentPreviewModalProps {
   preview: AttachmentPreviewState | null;
   onClose: () => void;
   onRetry: (file: RFQAttachment) => void;
+  onDownload?: (file: RFQAttachment) => void;
 }
 
 /**
@@ -33,6 +34,7 @@ export default function AttachmentPreviewModal({
   preview,
   onClose,
   onRetry,
+  onDownload,
 }: AttachmentPreviewModalProps) {
   const [showRawEmail, setShowRawEmail] = useState(false);
 
@@ -40,7 +42,7 @@ export default function AttachmentPreviewModal({
     return null;
   }
 
-  const { file, status, previewKind, resolvedMime, objectUrl, textContent, emailPreview, errorMessage } = preview;
+  const { file, status, previewKind, resolvedMime, objectUrl, blob, textContent, emailPreview, errorMessage } = preview;
   const emailHeaders = emailPreview
     ? [
         { label: DETAILS.attachmentEmailSubject, value: emailPreview.subject },
@@ -50,6 +52,37 @@ export default function AttachmentPreviewModal({
         { label: DETAILS.attachmentEmailDate, value: emailPreview.date },
       ].filter((row): row is { label: string; value: string } => Boolean(row.value))
     : [];
+
+  const handleDownload = (e: React.MouseEvent<HTMLAnchorElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+
+    if (typeof onDownload === 'function') {
+      onDownload(file);
+      return;
+    }
+
+    const downloadUrl = blob
+      ? URL.createObjectURL(new Blob([blob], { type: 'application/octet-stream' }))
+      : objectUrl;
+
+    if (downloadUrl) {
+      const link = document.createElement('a');
+      link.style.display = 'none';
+      link.href = downloadUrl;
+      link.download = file.fileName;
+      document.body.appendChild(link);
+      link.click();
+      setTimeout(() => {
+        if (document.body.contains(link)) {
+          document.body.removeChild(link);
+        }
+        if (blob) {
+          URL.revokeObjectURL(downloadUrl);
+        }
+      }, 1000);
+    }
+  };
 
   return (
     <div
@@ -85,7 +118,7 @@ export default function AttachmentPreviewModal({
                 <a
                   href={objectUrl}
                   target="_blank"
-                  rel="noopener noreferrer"
+                  rel="noopener"
                   className="btn btn-secondary btn-xs font-bold inline-flex items-center gap-1"
                 >
                   <ExternalLink size={12} />
@@ -94,6 +127,7 @@ export default function AttachmentPreviewModal({
                 <a
                   href={objectUrl}
                   download={file.fileName}
+                  onClick={handleDownload}
                   className="btn btn-primary btn-xs font-bold inline-flex items-center gap-1"
                 >
                   <Download size={12} />
@@ -266,6 +300,7 @@ export default function AttachmentPreviewModal({
               <a
                 href={objectUrl}
                 download={file.fileName}
+                onClick={handleDownload}
                 className="btn btn-primary btn-sm font-bold inline-flex items-center gap-1.5"
               >
                 <Download size={14} />

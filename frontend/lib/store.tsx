@@ -134,7 +134,8 @@ function buildOpportunityFromRFQ(rfq: RFQItem): VendorOpportunity {
     mode === 'version_3' ||
     mode === 'mode_0' ||
     mode === 'v0' ||
-    mode === 'version_0';
+    mode === 'version_0' ||
+    Boolean((rfq as any).isPublic);
 
   const isBuyerHidden = Boolean(rfq.buyerDetailsHidden);
 
@@ -142,8 +143,12 @@ function buildOpportunityFromRFQ(rfq: RFQItem): VendorOpportunity {
     id: `opp-${rfq.id}`,
     rfqNumber: rfq.rfqNumber,
     title: rfq.title,
-    buyer: isBuyerHidden ? 'Buyer details protected for 48 hours' : (rfq.buyerAccountName || 'Buyer identity not disclosed'),
-    buyerAccountId: isBuyerHidden ? undefined : rfq.buyerAccountId,
+    buyer: isBuyerHidden
+      ? 'Buyer details protected for 48 hours'
+      : isNetwork
+      ? 'Procucev'
+      : (rfq.buyerAccountName || 'Invited Buyer'),
+    buyerAccountId: isBuyerHidden || isNetwork ? undefined : rfq.buyerAccountId,
     buyerDetailsHidden: isBuyerHidden,
     buyerDetailsHiddenUntil: rfq.buyerDetailsHiddenUntil,
     deadline: rfq.targetDeliveryDate || '',
@@ -288,7 +293,14 @@ interface AppContextType {
   openStandardEmailModal: (rfq: RFQItem, vendor?: VendorEntry) => void;
 
   // Buyer Vendor Rating Revision Engine
-  reviseVendorRating: (vendorId: string, qualityScore: number, costScore: number, deliveryScore: number, remarks: string) => Promise<VendorRatingRevisionRecord | null>;
+  reviseVendorRating: (
+    vendorId: string,
+    qualityScore: number,
+    costScore: number,
+    deliveryScore: number,
+    remarks: string,
+    vendorDetails?: Partial<VendorEntry>
+  ) => Promise<VendorRatingRevisionRecord | null>;
   requestVendorEvaluation: (vendorId: string, notes?: string, vendorDetails?: Partial<VendorEntry>) => Promise<VendorEvaluationRequestResult>;
   selectedRatingRevisionEmail: VendorRatingRevisionEmailPayload | null;
   setSelectedRatingRevisionEmail: (email: VendorRatingRevisionEmailPayload | null) => void;
@@ -1944,13 +1956,22 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     qualityScore: number,
     costScore: number,
     deliveryScore: number,
-    remarks: string
+    remarks: string,
+    vendorDetails?: Partial<VendorEntry>
   ): Promise<VendorRatingRevisionRecord | null> => {
     const buyerCompany = activeBuyerAccount?.organizationName ?? '';
     const buyerName = activeBuyerAccount?.contactPerson ?? '';
     const buyerEmail = activeBuyerAccount?.corporateEmail ?? '';
-    // Only the vendor that was asked for. There is no fallback to another vendor in the list.
-    const targetVendor = buyerVendors.find((v) => v.id === vendorId);
+    const directVendor = buyerVendors.find((v) => v.id === vendorId);
+    const targetVendor =
+      directVendor ||
+      (vendorDetails
+        ? ({
+          ...vendorDetails,
+          id: vendorDetails.id || vendorId,
+          name: vendorDetails.name || vendorDetails.email || vendorId,
+        } as VendorEntry)
+        : undefined);
     const trimmedRemarks = remarks.trim();
 
     // Persist rating revision to the backend and use ITS canonical result —
@@ -1968,6 +1989,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     let res: Response;
     const resolvedTarget = resolveVendorMutationTarget(vendorId, targetVendor);
     const targetVendorId = resolvedTarget.targetVendorId || targetVendor?.id || vendorId;
+    const effectiveVendor = resolvedTarget.matchedVendor || targetVendor;
     try {
       res = await fetch(`/api/vendors/${encodeURIComponent(targetVendorId)}/rating-revision`, {
         method: 'POST',
@@ -1980,12 +2002,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           buyerCompany,
           buyerName,
           buyerEmail,
-          vendorEmail: targetVendor?.email,
-          vendorName: targetVendor?.name,
-          vendorCode: targetVendor?.vendorCode,
-          contactPerson: targetVendor?.contactPerson,
-          majorCategory: targetVendor?.majorCategory,
-          minorCategories: targetVendor?.minorCategories,
+          vendorEmail: effectiveVendor?.email,
+          vendorName: effectiveVendor?.name,
+          vendorCode: effectiveVendor?.vendorCode,
+          contactPerson: effectiveVendor?.contactPerson,
+          majorCategory: effectiveVendor?.majorCategory,
+          minorCategories: effectiveVendor?.minorCategories,
+          ...resolvedTarget.syntheticHints,
         }),
       });
     } catch (e) {
@@ -2010,7 +2033,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     // Update in buyerVendors list (accessible across all buyer accounts & directories)
     setBuyerVendors((prev) =>
       prev.map((v) => {
-        if (v.id === vendorId || v.name === targetVendor?.name) {
+        if (
+          v.id === vendorId ||
+          v.id === targetVendorId ||
+          (updatedVendorFromServer?.id && v.id === updatedVendorFromServer.id) ||
+          (effectiveVendor?.name && v.name === effectiveVendor.name) ||
+          (effectiveVendor?.email && v.email && v.email.toLowerCase() === effectiveVendor.email.toLowerCase())
+        ) {
           return { ...v, ...updatedVendorFromServer };
         }
         return v;

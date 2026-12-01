@@ -3773,6 +3773,10 @@ function makeInquiry(overrides: any = {}): any {
         expect(within(dialog).getByRole('link', { name: DETAILS.attachmentDownloadAction })).toBeInTheDocument();
       });
 
+      // Download from within open preview modal (exercises cached blob download branch)
+      const modalDownloadLink = within(dialog).getByRole('link', { name: DETAILS.attachmentDownloadAction });
+      fireEvent.click(modalDownloadLink);
+
       // 2. Fetch returns ok: false
       global.fetch = jest.fn().mockResolvedValue({
         ok: false,
