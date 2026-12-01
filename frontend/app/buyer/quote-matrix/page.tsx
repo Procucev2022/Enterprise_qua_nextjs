@@ -1,22 +1,36 @@
 'use client';
 
 import React, { Suspense } from 'react';
-import { useRouter } from 'next/navigation';
-import QuoteMatrix from '@/app/buyer/quote-matrix';
+import { useRouter, useSearchParams } from 'next/navigation';
+import SharedBidComparisonMatrix from '@/app/components/SharedBidComparisonMatrix';
 import { QuoteMatrixErrorBoundary } from '@/app/components/QuoteMatrixErrorBoundary';
 
 function BuyerQuoteMatrixView() {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const fromParam = searchParams?.get('from');
+  const backHref = fromParam === 'dashboard' ? '/buyer/dashboard' : '/buyer/rfq-summary';
+
   const handleBack = () => {
+    if (fromParam === 'rfq-summary') {
+      router.push('/buyer/rfq-summary');
+      return;
+    }
     if (window.history.length > 1) {
       router.back();
     } else {
-      router.push('/buyer/dashboard');
+      router.push(backHref);
     }
   };
+
   return (
     <QuoteMatrixErrorBoundary onBack={handleBack}>
-      <QuoteMatrix onBackToDashboard={handleBack} scopeToOwnBuyerAccount />
+      <SharedBidComparisonMatrix
+        portal="buyer"
+        backHref={backHref}
+        onBackToDashboard={handleBack}
+        scopeToOwnBuyerAccount
+      />
     </QuoteMatrixErrorBoundary>
   );
 }
