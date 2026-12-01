@@ -112,6 +112,7 @@ describe('account creation on D1 binds every placeholder to its own value', () =
       'Acme Components',
       ORG_TYPE_UUID,
       'buyer@example.com',
+      '+919876543210',
     ]);
   });
 
@@ -154,6 +155,7 @@ describe('account creation on D1 binds every placeholder to its own value', () =
       'Supplier Works',
       ORG_TYPE_UUID,
       'supplier@example.com',
+      '+919876543210',
     ]);
   });
 });

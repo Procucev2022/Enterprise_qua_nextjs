@@ -1185,7 +1185,7 @@ const VALIDATION_SCHEMAS = {
     email: { type: 'string', required: true, message: 'Email is required for registration.' },
     name: { type: 'string', required: false },
     password: { type: 'string', required: false },
-    mobile: { type: 'string', required: false, pattern: INDIAN_MOBILE_REGEX, message: INDIAN_MOBILE_MESSAGE },
+    mobile: { type: 'string', required: true, pattern: INDIAN_MOBILE_REGEX, message: INDIAN_MOBILE_MESSAGE },
     role: { type: 'string', required: false },
     orgName: { type: 'string', required: false },
     street: { type: 'string', required: false },
