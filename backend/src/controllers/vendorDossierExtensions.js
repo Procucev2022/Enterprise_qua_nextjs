@@ -189,6 +189,26 @@ async function getCreditHistory(req, res, next) {
       subscriptionPlan: creditInfo.subscriptionPlan || vendor.subscriptionPlan || 'Free Tier',
     };
 
+    const rfqNumberMap = new Map();
+    const uniqueRfqIds = [...new Set((transactions || []).map((t) => t?.rfq_id).filter(Boolean).map(String))];
+    if (uniqueRfqIds.length > 0) {
+      await Promise.all(
+        uniqueRfqIds.map(async (rid) => {
+          try {
+            const rfq = (typeof storeService.getRFQByIdAsync === 'function'
+              ? await storeService.getRFQByIdAsync(rid)
+              : null) || (typeof storeService.getRFQById === 'function' ? storeService.getRFQById(rid) : null);
+            if (rfq && rfq.rfqNumber) {
+              rfqNumberMap.set(rid, String(rfq.rfqNumber));
+            }
+          } catch (_) {
+            // Keep raw rfq_id fallback if lookup fails
+          }
+        })
+      );
+    }
+
+    let runningSubscribedBal = liveAvailableCredits;
     const formattedTransactions = (transactions || []).map((t, idx) => {
       const amt = Number(t.amount || 0);
       const typeStr = String(t.transaction_type || '').toUpperCase();
@@ -210,12 +230,23 @@ async function getCreditHistory(req, res, next) {
       let displayedBalance = t.balance_after ?? t.balanceAfter ?? null;
       if (isSubscribed && planQuota && displayedBalance !== null) {
         if (Number(displayedBalance) <= (alloc || 5) && planQuota > (alloc || 5)) {
-          displayedBalance = planQuota - ((alloc || 5) - Number(displayedBalance));
+          displayedBalance = runningSubscribedBal;
+          runningSubscribedBal = Math.max(
+            0,
+            runningSubscribedBal + (isDeduction ? absAmt : -absAmt)
+          );
         }
       }
-      if (idx === 0 && liveAvailableCredits !== undefined && displayedBalance !== null && !isSubscribed) {
+      if (
+        idx === 0 &&
+        liveAvailableCredits !== undefined &&
+        displayedBalance !== null &&
+        (!isSubscribed || planQuota !== undefined)
+      ) {
         displayedBalance = liveAvailableCredits;
       }
+
+      const resolvedRfqId = t.rfq_id ? (rfqNumberMap.get(String(t.rfq_id)) || t.rfq_id) : null;
 
       return {
         id: t.id,
@@ -227,7 +258,7 @@ async function getCreditHistory(req, res, next) {
         creditsConsumed: isDeduction ? absAmt : 0,
         previousBalance: t.balance_after ? Number(t.balance_after) + (isDeduction ? absAmt : -absAmt) : null,
         updatedBalance: displayedBalance,
-        relatedRfqId: t.rfq_id || null,
+        relatedRfqId: resolvedRfqId,
         status: 'COMPLETED',
         notes: t.notes || null,
         description: t.description || (isDeduction ? `Quotation Unlock / Deduction (${absAmt} Credits)` : `Credit top-up (${absAmt} Credits)`),
