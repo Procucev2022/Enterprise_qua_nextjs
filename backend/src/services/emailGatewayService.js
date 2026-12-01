@@ -4513,12 +4513,14 @@ async function pollViaGmailApi(config = resolveConfig(), options = {}) {
     // so rejected/failed mail is routed to Error and skipped outbound notices are only marked read.
     const applyAlreadyProcessedDisposition = async (id, matchedKey, fallbackMarkReadLabel) => {
       let lookupFailed = false;
-      const existingEntry = await emailGatewayQueries.findProcessed(matchedKey).catch(() => {
+      const existingEntry = await emailGatewayQueries.findProcessed(matchedKey).catch((err) => {
         lookupFailed = true;
+        logger.warn(`Failed to look up recorded outcome for already-processed email "${matchedKey}": ${err}`, {
+          messageId: matchedKey,
+        }, 'EMAIL_GATEWAY');
         return null;
       });
       if (lookupFailed) {
-        await markRead(id, fallbackMarkReadLabel);
         return null;
       }
       const recordedStatus = existingEntry && existingEntry.status;
