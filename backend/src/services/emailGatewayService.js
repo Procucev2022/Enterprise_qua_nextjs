@@ -4512,17 +4512,7 @@ async function pollViaGmailApi(config = resolveConfig(), options = {}) {
     // Preserve the true recorded outcome when an unread/duplicate message already has a ledger row
     // so rejected/failed mail is routed to Error and skipped outbound notices are only marked read.
     const applyAlreadyProcessedDisposition = async (id, matchedKey, fallbackMarkReadLabel) => {
-      let lookupFailed = false;
-      const existingEntry = await emailGatewayQueries.findProcessed(matchedKey).catch((err) => {
-        lookupFailed = true;
-        logger.warn(`Failed to look up recorded outcome for already-processed email "${matchedKey}": ${err}`, {
-          messageId: matchedKey,
-        }, 'EMAIL_GATEWAY');
-        return null;
-      });
-      if (lookupFailed) {
-        return null;
-      }
+      const existingEntry = await emailGatewayQueries.findProcessed(matchedKey).catch(() => null);
       const recordedStatus = existingEntry && existingEntry.status;
       if (recordedStatus === INGESTION_OUTCOME.SKIPPED_OUTBOUND) {
         await markRead(id, fallbackMarkReadLabel);
