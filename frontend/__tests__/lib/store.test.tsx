@@ -2890,9 +2890,109 @@ describe('lib/store.tsx - channel chasers and bids', () => {
     jest.clearAllMocks();
   });
 
+  describe('triggerChannelChaser — single-vendor call', () => {
+    const callRequests = () =>
+      mockFetch.mock.calls.filter(([url]) => String(url).includes('/call-vendor'));
+
+    /** Serves the RFQ list as usual and answers the call-vendor POST with `reply`. */
+    function serveCall(rfq: RFQItem, reply: () => Promise<unknown>) {
+      mockFetch.mockImplementation((url: string) => {
+        if (String(url).includes('/call-vendor')) return reply();
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => (/\/api\/rfqs(\?|$)/.test(String(url)) ? { success: true, data: [rfq] } : { success: true, data: {} }),
+        });
+      });
+    }
+
+    it('asks the server to call the named vendor and reports the placed call', async () => {
+      const ctx = await mountStore();
+      serveCall(withTelemetry(), () => Promise.resolve({
+        ok: true, status: 200, json: async () => ({ success: true, campaignId: 'C-1', vendorName: 'Apex Supplies' }),
+      }));
+      let placed: boolean | undefined;
+
+      await act(async () => {
+        placed = await ctx().triggerChannelChaser('RFQ260409000900', 'call', VENDOR, 'script');
+      });
+
+      expect(placed).toBe(true);
+      const [url, init] = callRequests()[0];
+      expect(url).toBe('/api/rfqs/RFQ260409000900/call-vendor');
+      expect(init.method).toBe('POST');
+      expect(JSON.parse(init.body)).toEqual({ vendorName: VENDOR });
+      expect(ctx().toastMessage?.title).toBe(STORE_MESSAGES.callPlacedTitle);
+      expect(ctx().toastMessage?.description).toContain('Apex Supplies');
+    });
+
+    it('names the requested vendor when the server does not echo one, and can stay silent', async () => {
+      const ctx = await mountStore();
+      serveCall(withTelemetry(), () => Promise.resolve({ ok: true, status: 200, json: async () => ({ success: true }) }));
+
+      await act(async () => {
+        await ctx().triggerChannelChaser('RFQ260409000900', 'call', VENDOR);
+      });
+      expect(ctx().toastMessage?.description).toContain(VENDOR);
+
+      const before = ctx().toastMessage;
+      await act(async () => {
+        expect(await ctx().triggerChannelChaser('RFQ260409000900', 'call', VENDOR, undefined, true)).toBe(true);
+      });
+      expect(ctx().toastMessage).toBe(before);
+    });
+
+    it('shows the server error when the call is refused', async () => {
+      const ctx = await mountStore();
+      serveCall(withTelemetry(), () => Promise.resolve({
+        ok: false, status: 503, json: async () => ({ success: false, error: 'OBD voice calling gateway is not configured' }),
+      }));
+
+      await act(async () => {
+        expect(await ctx().triggerChannelChaser('RFQ260409000900', 'call', VENDOR)).toBe(false);
+      });
+
+      expect(ctx().toastMessage?.title).toBe(STORE_MESSAGES.callNotPlacedTitle);
+      expect(ctx().toastMessage?.description).toBe('OBD voice calling gateway is not configured');
+    });
+
+    it('falls back to a generic message for an unreadable or unsuccessful reply, and stays silent when asked', async () => {
+      const ctx = await mountStore();
+      serveCall(withTelemetry(), () => Promise.resolve({ ok: true, status: 200, json: async () => { throw new Error('bad json'); } }));
+
+      await act(async () => {
+        expect(await ctx().triggerChannelChaser('RFQ260409000900', 'call', VENDOR)).toBe(false);
+      });
+      expect(ctx().toastMessage?.description).toBe(STORE_MESSAGES.callRequestFailed);
+
+      const before = ctx().toastMessage;
+      await act(async () => {
+        expect(await ctx().triggerChannelChaser('RFQ260409000900', 'call', VENDOR, undefined, true)).toBe(false);
+      });
+      expect(ctx().toastMessage).toBe(before);
+    });
+
+    it('reports an unreachable server', async () => {
+      const ctx = await mountStore();
+      serveCall(withTelemetry(), () => Promise.reject(new Error('offline')));
+
+      await act(async () => {
+        expect(await ctx().triggerChannelChaser('RFQ260409000900', 'call', VENDOR)).toBe(false);
+      });
+      expect(ctx().toastMessage?.title).toBe(STORE_MESSAGES.callNotPlacedTitle);
+      expect(ctx().toastMessage?.description).toBe(STORE_MESSAGES.chaserUnreachable);
+
+      const before = ctx().toastMessage;
+      await act(async () => {
+        expect(await ctx().triggerChannelChaser('RFQ260409000900', 'call', VENDOR, undefined, true)).toBe(false);
+      });
+      expect(ctx().toastMessage).toBe(before);
+    });
+  });
+
   describe('triggerChannelChaser', () => {
-    // The server has no per-vendor chaser route, so a single-vendor chase is never sent. The record stays as it was.
-    it.each(['call', 'whatsapp', 'sms', 'email'] as const)('sends nothing and leaves the record unchanged for a %s chase on one vendor', async (channel) => {
+    // The server has no per-vendor WhatsApp/SMS/email route, so those single-vendor chases are never sent. The record stays as it was.
+    it.each(['whatsapp', 'sms', 'email'] as const)('sends nothing and leaves the record unchanged for a %s chase on one vendor', async (channel) => {
       const ctx = await mountStore();
       const before = JSON.stringify(vendorRecord(ctx));
       let sent: boolean | undefined;
@@ -2934,7 +3034,7 @@ describe('lib/store.tsx - channel chasers and bids', () => {
       const before = ctx().rfqs[0].followUpData.callStats.total;
 
       await act(async () => {
-        expect(await ctx().triggerChannelChaser('RFQ260409000900', 'call', VENDOR)).toBe(false);
+        expect(await ctx().triggerChannelChaser('RFQ260409000900', 'sms', VENDOR)).toBe(false);
       });
 
       expect(ctx().rfqs[0].followUpData.callStats.total).toBe(before);
@@ -2957,7 +3057,7 @@ describe('lib/store.tsx - channel chasers and bids', () => {
       const before = vendorRecord(ctx).attemptsCount;
 
       await act(async () => {
-        expect(await ctx().triggerChannelChaser('RFQ260409000900', 'call', VENDOR, 'Chasing the revised price', true)).toBe(false);
+        expect(await ctx().triggerChannelChaser('RFQ260409000900', 'whatsapp', VENDOR, 'Chasing the revised price', true)).toBe(false);
       });
 
       expect(vendorRecord(ctx).attemptsCount).toBe(before);

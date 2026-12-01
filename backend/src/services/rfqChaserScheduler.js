@@ -661,19 +661,53 @@ async function _dispatchReminderEmail(rfq, vendor, creditInfo = {}, jobId, attem
 }
 
 /**
- * Fire-and-forget call reminder step for one vendor.
- * Kept in the flow/logic as required; actual telephony calling is deferred for now.
+ * Call reminder step for one vendor, placed through the OBD voice gateway.
+ * When the gateway is not configured (or OBD_AUTO_REMINDER_CALLS=false), or
+ * the vendor has no phone, the job is closed as skipped without calling.
  */
-async function _dispatchCall(rfq, vendor, jobId, followUpOptions = {}) {
-  if (process.env.NODE_ENV === 'test') return { channel: 'call', skipped: true };
+async function _dispatchCall(rfq, vendor, jobId, followUpOptions = {}, attempt = 1) {
+  if (process.env.NODE_ENV === 'test' && !process.env.OBD_TEST_LIVE) return { channel: 'call', skipped: true };
+  const obdVoiceService = require('./obdVoiceService');
   const phone = vendor.phone || vendor.mobile || vendor.mobileNumber;
-  logger.info(
-    `[CHASER] Call reminder triggered for ${vendor.name} (${phone || 'no phone'}) on ${rfq.rfqNumber} (calling deferred)`,
-    { rfqNumber: rfq.rfqNumber, vendorId: vendor.id, phone },
-    'RFQ_CHASER'
-  );
-  await _recordChaserJobFired(jobId, followUpOptions);
-  return { channel: 'call', skipped: true, reason: 'calling_not_implemented' };
+  if (!obdVoiceService.isConfigured() || !obdVoiceService.OBD_CONFIG.AUTO_REMINDER_CALLS_ENABLED || !phone) {
+    const reason = !phone ? 'no_phone' : 'calling_not_configured';
+    logger.info(
+      `[CHASER] Call reminder for ${vendor.name} on ${rfq.rfqNumber} skipped (${reason})`,
+      { rfqNumber: rfq.rfqNumber, vendorId: vendor.id, reason },
+      'RFQ_CHASER'
+    );
+    await _recordChaserJobFired(jobId, followUpOptions);
+    return { channel: 'call', skipped: true, reason };
+  }
+
+  try {
+    const result = await obdVoiceService.dispatchVendorCall({ rfq, vendor, source: 'scheduler' });
+    logger.info(
+      `[CHASER] Call → ${vendor.name} for ${rfq.rfqNumber}: ${result.success ? `queued (${result.campaignId})` : `not placed — ${result.error || result.status}`}`,
+      { rfqNumber: rfq.rfqNumber, vendorId: vendor.id, success: result.success, campaignId: result.campaignId },
+      'RFQ_CHASER'
+    );
+    if (jobId) {
+      if (result.success || result.status === 'skipped') await _recordChaserJobFired(jobId, followUpOptions);
+      else await domainQueries.markChaserJobFailedInDB(jobId, result.error || 'voice gateway error', attempt).catch(_ignoreError);
+    }
+    if (result.status !== 'skipped' && followUpOptions.updatedRfqNumbers instanceof Set) {
+      // Cron batch: the cached RFQ is saved once at the end of the batch, so the
+      // attempt is written onto it (a separate save would be overwritten).
+      obdVoiceService.recordCallAttempt(rfq, vendor, result);
+      followUpOptions.updatedRfqNumbers.add(rfq.rfqNumber);
+    } else if (result.status !== 'skipped') {
+      const storeService = require('./storeService');
+      await storeService.applyRfqCallUpdate(rfq.id || rfq.rfqNumber, (stored) => {
+        obdVoiceService.recordCallAttempt(stored, vendor, result);
+      }).catch((err) => logger.error(`[CHASER] Call result for ${rfq.rfqNumber} not recorded on the RFQ: ${err.message}`, err, 'RFQ_CHASER'));
+    }
+    return { channel: 'call', success: result.success, campaignId: result.campaignId, ...(result.success ? {} : { error: result.error }) };
+  } catch (err) {
+    logger.error(`[CHASER] Call error for ${vendor.name} on ${rfq.rfqNumber}: ${err.message}`, err, 'RFQ_CHASER');
+    if (jobId) await domainQueries.markChaserJobFailedInDB(jobId, err.message, attempt).catch(_ignoreError);
+    return { channel: 'call', success: false, error: err.message };
+  }
 }
 
 /**
@@ -985,7 +1019,7 @@ async function dispatchDueChaserJobs(limit = 25) {
           : job.channel === 'sms'
             ? await _dispatchSms(rfq, vendor, job.id, job.attempts, followUpOptions)
             : job.channel === 'call'
-              ? await _dispatchCall(rfq, vendor, job.id, followUpOptions)
+              ? await _dispatchCall(rfq, vendor, job.id, followUpOptions, job.attempts)
               : null;
 
       if (!result) {

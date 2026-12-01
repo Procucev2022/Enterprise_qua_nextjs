@@ -72,11 +72,6 @@ import {
   Settings,
 } from 'lucide-react';
 import {
-  validatePincode,
-  resolveCityAndStateFromPostalResult,
-  PostOfficeDetail,
-  PINCODE_PATTERN,
-  isDummyPincode,
   usablePan,
   EXACT_10_DIGIT_MOBILE_PATTERN,
   sanitize10DigitMobile,
@@ -85,6 +80,9 @@ import {
 } from '@/lib/validationSchemas';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import { logger } from '@/lib/logger';
+import { usePincodeAutoFill } from '@/lib/usePincodeAutoFill';
+import PincodeAutoFillField from '@/app/components/PincodeAutoFillField';
+import VendorDivisionCategorySelector from '@/app/components/VendorDivisionCategorySelector';
 
 /**
  * Feature flag: Controls visibility of "Revise Rating" button in Vendor Directory
@@ -289,7 +287,6 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
   const [formMajorCategories, setFormMajorCategories] = useState<string[]>([]); // Multi-select divisions
   const [formMinorCategories, setFormMinorCategories] = useState<string[]>([]);
   const [formMinorInput, setFormMinorInput] = useState('');
-  const [showCategorySuggestions, setShowCategorySuggestions] = useState(false);
   const [formContactPerson, setFormContactPerson] = useState('');
   const [formContactDesignation, setFormContactDesignation] = useState('');
   const [formEmail, setFormEmail] = useState('');
@@ -300,82 +297,23 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
   const [formCity, setFormCity] = useState('');
   const [formState, setFormState] = useState('');
   const [formCountry, setFormCountry] = useState('India');
-  const [formPincode, setFormPincode] = useState('');
-  const [formPincodeError, setFormPincodeError] = useState<string | null>(null);
-  const [formPincodeValidating, setFormPincodeValidating] = useState(false);
-  const [formPincodePostOffices, setFormPincodePostOffices] = useState<PostOfficeDetail[]>([]);
-  // The PIN the form holds now. A lookup that returns after the PIN has changed is ignored.
-  const formPincodeLatestRef = useRef('');
-  // True while the Add Vendor form is open, so a verified PIN fills its City and State. Opening an existing vendor's
-  // edit form turns it off, so a lookup never overwrites the City and State already on record.
-  const pincodeFillsLocationRef = useRef(false);
-  // Shown when the postal service could not verify the PIN. The PIN is not treated as invalid.
-  const [formPincodeNotice, setFormPincodeNotice] = useState<string | null>(null);
-
-  useEffect(() => {
-    const raw = formPincode.trim();
-    formPincodeLatestRef.current = raw;
-    setFormPincodeNotice(null);
-    if (!raw) {
-      setFormPincodeError(null);
-      setFormPincodeValidating(false);
-      setFormPincodePostOffices([]);
-      return;
-    }
-    if (isDummyPincode(raw)) {
-      setFormPincodeError('Invalid or dummy PIN code');
-      setFormPincodeValidating(false);
-      setFormPincodePostOffices([]);
-      return;
-    }
-    if (raw.length >= 3 && !PINCODE_PATTERN.test(raw)) {
-      setFormPincodeError('Invalid PIN code format');
-      setFormPincodeValidating(false);
-      setFormPincodePostOffices([]);
-      return;
-    }
-    if (/^\d{6}$/.test(raw)) {
-      setFormPincodeValidating(true);
-      const lookupTimer = setTimeout(async () => {
-        try {
-          // The same postal lookup the Create RFQ page uses for its delivery PIN code.
-          const res = await validatePincode(raw);
-          // A PIN typed after this lookup started has replaced it, so this result must not fill the form.
-          if (formPincodeLatestRef.current !== raw) return;
-          if (!res.isValid && res.unverified) {
-            // The postal service could not be reached. The PIN is not judged invalid, and the form can still be saved.
-            setFormPincodeError(null);
-            setFormPincodeNotice(UI_STRINGS.pincodeVerification.unverifiedFillManually);
-            setFormPincodePostOffices([]);
-          } else if (!res.isValid) {
-            setFormPincodeError(res.message || 'Invalid PIN code');
-            setFormPincodePostOffices([]);
-          } else {
-            const offices = res.postOffices || [];
-            setFormPincodeError(null);
-            setFormPincodePostOffices(offices);
-            const { city, state } = resolveCityAndStateFromPostalResult(raw, offices);
-            if (pincodeFillsLocationRef.current) {
-              if (city) setFormCity(city);
-              if (state) setFormState(state);
-            } else {
-              if (city) setFormCity((prev) => (prev.trim() ? prev : city));
-              if (state) setFormState((prev) => (prev.trim() ? prev : state));
-            }
-          }
-        } catch {
-          setFormPincodeError(null);
-        } finally {
-          if (formPincodeLatestRef.current === raw) setFormPincodeValidating(false);
-        }
-      }, 350);
-      // Cancels the pending lookup when the PIN changes again or the form unmounts, so it cannot run afterwards.
-      return () => clearTimeout(lookupTimer);
-    }
-    setFormPincodeError(null);
-    setFormPincodeValidating(false);
-    setFormPincodePostOffices([]);
-  }, [formPincode]);
+  const {
+    pincode: formPincode,
+    handlePincodeChange: handleFormPincodeChange,
+    resetPincode: resetFormPincode,
+    pincodeError: formPincodeError,
+    pincodeValidating: formPincodeValidating,
+    pincodeNotice: formPincodeNotice,
+    isPincodeVerified: isFormPincodeVerified,
+  } = usePincodeAutoFill({
+    initialFillLocationOnMatch: false,
+    city: formCity,
+    state: formState,
+    onLocationResolved: ({ city, state }) => {
+      if (city) setFormCity(city);
+      if (state) setFormState(state);
+    },
+  });
   const [formGst, setFormGst] = useState('');
   const [formGstError, setFormGstError] = useState<string | null>(null);
   const [formPan, setFormPan] = useState('');
@@ -495,31 +433,6 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
     [categoryTaxonomy]
   );
 
-  const allAvailableMinorCategories = useMemo(() => {
-    const list: string[] = [];
-    // If divisions are selected, only show categories from those divisions
-    const divisionsToFilter = formMajorCategories.length > 0 ? formMajorCategories : null;
-    
-    (categoryTaxonomy || []).forEach((c) => {
-      // If divisions selected, only include categories from those divisions
-      if (divisionsToFilter && !divisionsToFilter.includes(c.majorCategory)) {
-        return;
-      }
-      (c.minorCategories || []).forEach((m) => {
-        if (m && !list.includes(m)) {
-          list.push(m);
-        }
-      });
-    });
-    return list.sort((a, b) => a.localeCompare(b));
-  }, [categoryTaxonomy, formMajorCategories]);
-
-  const filteredCategorySuggestions = useMemo(() => {
-    const q = formMinorInput.trim().toLowerCase();
-    if (q.length < 3) return [];
-    return allAvailableMinorCategories.filter((cat) => cat.toLowerCase().includes(q));
-  }, [formMinorInput, allAvailableMinorCategories]);
-
   const clearVendorModalErrors = () => {
     setFormValidationError(null);
     setPhoneFieldError(null);
@@ -608,184 +521,43 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
     </div>
   );
 
-  const renderDivisionSelectField = (id: string, clearMinorsOnChange: boolean) => (
-    <div>
-      <label htmlFor={id} className="block font-semibold text-slate-700 dark:text-gray-300 mb-1">
-        {UI_STRINGS.vendorCategorySelect.divisionLabel} <span className="text-rose-500">*</span>
-      </label>
-      
-      {/* Display selected divisions as tags */}
-      {formMajorCategories.length > 0 && (
-        <div className="flex flex-wrap gap-1.5 mb-2">
-          {formMajorCategories.map((division) => (
-            <span
-              key={division}
-              className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 text-[11px] font-semibold border border-indigo-200/50 dark:border-indigo-800"
-            >
-              {division}
-              <button
-                type="button"
-                aria-label={`Remove ${division}`}
-                onClick={() => {
-                  const updated = formMajorCategories.filter((d) => d !== division);
-                  setFormMajorCategories(updated);
-                  if (clearMinorsOnChange && updated.length === 0) {
-                    setFormMinorCategories([]);
-                  }
-                }}
-                className="hover:text-rose-500 ml-0.5"
-              >
-                <X size={10} />
-              </button>
-            </span>
-          ))}
-        </div>
-      )}
-      
-      {/* Dropdown to add divisions */}
-      <select
-        id={id}
-        aria-label={UI_STRINGS.vendorCategorySelect.divisionLabel}
-        value=""
-        onChange={(e) => {
-          const selectedDivision = e.target.value;
-          if (selectedDivision && !formMajorCategories.includes(selectedDivision)) {
-            setFormMajorCategories([...formMajorCategories, selectedDivision]);
-            // Keep backward compatibility: set single major category to first selected
-            if (formMajorCategories.length === 0) {
-              setFormMajorCategory(selectedDivision);
-            }
+  const renderVendorDivisionCategorySelector = (idPrefix: string, clearMinorsOnChange: boolean) => (
+    <VendorDivisionCategorySelector
+      idPrefix={idPrefix}
+      availableDivisions={availableMajorCategories}
+      selectedDivisions={formMajorCategories}
+      onAddDivision={(selectedDivision) => {
+        if (!formMajorCategories.includes(selectedDivision)) {
+          setFormMajorCategories([...formMajorCategories, selectedDivision]);
+          if (formMajorCategories.length === 0) {
+            setFormMajorCategory(selectedDivision);
           }
-          setFormValidationError(null);
-        }}
-        className="w-full text-xs p-2 rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-900"
-      >
-        <option value="">
-          {formMajorCategories.length > 0 
-            ? 'Add another division...' 
-            : UI_STRINGS.vendorCategorySelect.divisionSelectPlaceholder}
-        </option>
-        {availableMajorCategories
-          .filter((cat) => !formMajorCategories.includes(cat))
-          .map((cat) => (
-            <option key={cat} value={cat}>
-              {cat}
-            </option>
-          ))}
-      </select>
-    </div>
-  );
-
-  const renderCategoryTagsField = (idPrefix: string) => (
-    <div>
-      <label htmlFor={`${idPrefix}-category-input`} className="block font-semibold text-slate-700 dark:text-gray-300 mb-1">
-        {UI_STRINGS.vendorCategorySelect.categoryLabel} <span className="text-rose-500">*</span>
-      </label>
-      {formMinorCategories.length > 0 && (
-        <div className="flex flex-wrap gap-1.5 mb-2">
-          {formMinorCategories.map((tag) => (
-            <span
-              key={tag}
-              className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 text-[11px] font-semibold border border-indigo-200/50 dark:border-indigo-800"
-            >
-              {tag}
-              <button
-                type="button"
-                aria-label={`Remove ${tag}`}
-                onClick={() => handleRemoveMinorCategoryTag(tag)}
-                className="hover:text-rose-500 ml-0.5"
-              >
-                <X size={10} />
-              </button>
-            </span>
-          ))}
-        </div>
-      )}
-      <div className="relative">
-        <div className="flex items-center gap-2">
-          <input
-            id={`${idPrefix}-category-input`}
-            type="text"
-            aria-label={UI_STRINGS.vendorCategorySelect.categoryLabel}
-            value={formMinorInput}
-            onChange={(e) => {
-              setFormMinorInput(e.target.value);
-              setFormValidationError(null);
-              setShowCategorySuggestions(true);
-            }}
-            onFocus={() => {
-              if (formMinorInput.trim().length >= 3) {
-                setShowCategorySuggestions(true);
-              }
-            }}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                e.preventDefault();
-                if (filteredCategorySuggestions.length > 0 && showCategorySuggestions) {
-                  handleAddMinorCategoryTag(filteredCategorySuggestions[0]);
-                } else if (formMinorInput.trim()) {
-                  handleAddMinorCategoryTag(formMinorInput);
-                }
-              } else if (e.key === 'Escape') {
-                setShowCategorySuggestions(false);
-              }
-            }}
-            placeholder={UI_STRINGS.vendorCategorySelect.searchPlaceholder}
-            className="flex-1 text-xs p-2 rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-slate-900 dark:text-white"
-          />
-          <button
-            type="button"
-            onClick={() => handleAddMinorCategoryTag(formMinorInput)}
-            className="btn btn-secondary btn-xs font-semibold px-3 py-2 shrink-0"
-          >
-            Add Tag
-          </button>
-        </div>
-        {formMinorInput.trim().length > 0 && formMinorInput.trim().length < 3 && (
-          <p className="text-[11px] text-amber-600 dark:text-amber-400 mt-1 font-medium">
-            {UI_STRINGS.vendorCategorySelect.minCharsHint}
-          </p>
-        )}
-        {showCategorySuggestions && formMinorInput.trim().length >= 3 && (
-          <div
-            id={`${idPrefix}-category-suggestions`}
-            role="listbox"
-            className="absolute z-30 left-0 right-0 mt-1 max-h-52 overflow-y-auto rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 shadow-xl divide-y divide-slate-100 dark:divide-gray-700/60"
-          >
-            <div className="px-3 py-1.5 bg-slate-50 dark:bg-gray-900/80 text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-gray-400 flex items-center justify-between">
-              <span>{UI_STRINGS.vendorCategorySelect.matchingCategories} ({filteredCategorySuggestions.length})</span>
-              <span className="text-[9px] text-indigo-600 dark:text-indigo-400 font-semibold">{UI_STRINGS.vendorCategorySelect.masterCountBadge}</span>
-            </div>
-            {filteredCategorySuggestions.length > 0 ? (
-              filteredCategorySuggestions.map((category) => (
-                <button
-                  key={category}
-                  type="button"
-                  role="option"
-                  aria-selected={formMinorCategories.includes(category)}
-                  onClick={() => handleAddMinorCategoryTag(category)}
-                  className="w-full text-left px-3 py-2 text-xs hover:bg-indigo-50 dark:hover:bg-indigo-950/60 flex items-center justify-between text-slate-700 dark:text-gray-200 transition-colors"
-                >
-                  <span className="font-medium text-slate-800 dark:text-slate-100">{category}</span>
-                  <span className="text-[10px] text-slate-400 italic">{getMajorForCategory(category)}</span>
-                </button>
-              ))
-            ) : (
-              <div className="p-3 text-center">
-                <p className="text-xs text-slate-500 dark:text-gray-400 mb-1.5">{UI_STRINGS.vendorCategorySelect.noMatches}</p>
-                <button
-                  type="button"
-                  onClick={() => handleAddMinorCategoryTag(formMinorInput.trim())}
-                  className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:underline"
-                >
-                  + Add &quot;{formMinorInput.trim()}&quot; as custom category
-                </button>
-              </div>
-            )}
-          </div>
-        )}
-      </div>
-    </div>
+        }
+        setFormValidationError(null);
+      }}
+      onRemoveDivision={(division) => {
+        const updated = formMajorCategories.filter((d) => d !== division);
+        setFormMajorCategories(updated);
+        if (updated.length === 0) {
+          setFormMajorCategory('');
+          if (clearMinorsOnChange) {
+            setFormMinorCategories([]);
+          }
+        } else if (formMajorCategory === division) {
+          setFormMajorCategory(updated[0]);
+        }
+      }}
+      categoryGroups={categoryTaxonomy || []}
+      selectedCategories={formMinorCategories}
+      onAddCategory={handleAddMinorCategoryTag}
+      onRemoveCategory={handleRemoveMinorCategoryTag}
+      categoryInputValue={formMinorInput}
+      onCategoryInputChange={(value) => {
+        setFormMinorInput(value);
+        setFormValidationError(null);
+      }}
+      categoryPlaceholder={UI_STRINGS.vendorCategorySelect.searchPlaceholder}
+    />
   );
 
   // Open Add Vendor Modal — reuses the same form field state as Edit, reset
@@ -801,7 +573,6 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
     setFormMajorCategories([]); // Reset multi-select divisions
     setFormMinorCategories([]);
     setFormMinorInput('');
-    setShowCategorySuggestions(false);
     setFormContactPerson('');
     setFormContactDesignation('');
     setFormEmail('');
@@ -810,13 +581,12 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
     setFormCity('');
     setFormState('');
     setFormCountry('India');
-    setFormPincode('');
+    resetFormPincode('', true);
     setFormGst('');
     setFormPan('');
     setFormMsme('');
     setFormAnnualTurnover('');
     setFormRating(null);
-    pincodeFillsLocationRef.current = true;
     setAddModalOpen(true);
   };
 
@@ -984,7 +754,6 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
     setFormMajorCategory(initialMajor);
     setFormMinorCategories(cleanedMinors);
     setFormMinorInput('');
-    setShowCategorySuggestions(false);
     setFormContactPerson(vendor.contactPerson || '');
     setFormContactDesignation(vendor.contactDesignation || '');
     setFormEmail(vendor.email || '');
@@ -1000,8 +769,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
     setFormCity(normalizedLoc.city);
     setFormState(normalizedLoc.state);
     setFormCountry(vendor.country || 'India');
-    pincodeFillsLocationRef.current = false;
-    setFormPincode(normalizedLoc.pincode);
+    resetFormPincode(normalizedLoc.pincode, false);
     setFormRating(typeof vendor.rating === 'number' ? vendor.rating : null);
     setEditModalOpen(true);
   };
@@ -1075,7 +843,6 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
     setFormMajorCategory(initialMajor);
     setFormMinorCategories(cleanedMinors);
     setFormMinorInput('');
-    setShowCategorySuggestions(false);
     setCategoryModalOpen(true);
   };
 
@@ -1164,7 +931,6 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
     const trimmed = tag.trim();
     if (!trimmed) {
       setFormMinorInput('');
-      setShowCategorySuggestions(false);
       return;
     }
     if (isPlaceholderVendorCategory(trimmed)) {
@@ -1184,7 +950,6 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
       }
     }
     setFormMinorInput('');
-    setShowCategorySuggestions(false);
   };
 
   // Remove Minor Category Tag
@@ -2817,9 +2582,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
                 />
               </div>
 
-              {renderDivisionSelectField('add-vendor-major-category', true)}
-
-              {renderCategoryTagsField('add-vendor')}
+              {renderVendorDivisionCategorySelector('add-vendor', true)}
 
               <div className="grid grid-cols-3 gap-3">
                 <div>
@@ -2850,45 +2613,16 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
                     className="w-full text-xs p-2 rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-900"
                   />
                 </div>
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label htmlFor="add-vendor-pincode" className="block font-semibold text-slate-700 dark:text-gray-300">
-                      Pincode <span className="text-rose-500">*</span>
-                    </label>
-                    {formPincodeValidating && (
-                      <span className="text-[10px] text-indigo-500 font-bold flex items-center gap-1">
-                        <Loader2 size={10} className="animate-spin" /> {UI_STRINGS.pincodeVerification.checking}
-                      </span>
-                    )}
-                    {!formPincodeValidating && formPincodePostOffices.length > 0 && !formPincodeError && (
-                      <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 flex items-center gap-0.5">
-                        <CheckCircle2 size={10} /> Valid
-                      </span>
-                    )}
-                    {!formPincodeValidating && formPincodeError && formPincode.trim().length >= 6 && (
-                      <span className="text-[10px] font-bold text-rose-500 flex items-center gap-0.5">
-                        <AlertCircle size={10} /> Invalid
-                      </span>
-                    )}
-                  </div>
-                  <input
-                    id="add-vendor-pincode"
-                    type="text"
-                    required
-                    placeholder="6-digit PIN code"
-                    maxLength={6}
-                    value={formPincode}
-                    onChange={(e) => setFormPincode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                    className={`w-full text-xs p-2 rounded-lg border font-mono ${formPincodeError ? 'border-rose-400 dark:border-rose-700' : 'border-slate-200 dark:border-gray-700'
-                      } bg-white dark:bg-gray-900`}
-                  />
-                  {formPincodeError && formPincode.trim().length >= 6 && (
-                    <p className="text-[10px] text-rose-500 mt-0.5 font-medium">{formPincodeError}</p>
-                  )}
-                  {formPincodeNotice && formPincode.trim().length >= 6 && (
-                    <p className="text-[10px] text-amber-700 dark:text-amber-400 mt-0.5 font-medium">{formPincodeNotice}</p>
-                  )}
-                </div>
+                <PincodeAutoFillField
+                  inputId="add-vendor-pincode"
+                  required={true}
+                  value={formPincode}
+                  onChange={handleFormPincodeChange}
+                  validating={formPincodeValidating}
+                  verified={isFormPincodeVerified}
+                  error={formPincodeError}
+                  notice={formPincodeNotice}
+                />
               </div>
 
               <div>
@@ -3037,32 +2771,27 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {renderDivisionSelectField('edit-vendor-major-category', false)}
+                {renderVendorDivisionCategorySelector('edit-vendor', false)}
 
-                  <div>
-                    <label className="block font-semibold text-slate-700 dark:text-gray-300 mb-1">
-                      Rating (1.0 - 5.0)
-                    </label>
-                    <div className="flex items-center gap-2">
-                      <input
-                        type="number"
-                        min="1.0"
-                        max="5.0"
-                        step="0.1"
-                        value={formRating ?? ''}
-                        onChange={(e) => setFormRating(e.target.value === '' ? null : Number(e.target.value))}
-                        className="w-24 text-xs p-2 font-mono font-bold rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-900"
-                      />
-                      <span className="text-amber-500 font-bold flex items-center gap-1">
-                        <Star size={13} className="fill-amber-500" /> {formRating !== null ? `${formRating} / 5.0` : '—'}
-                      </span>
-                    </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-gray-300 mb-1">
+                    Rating (1.0 - 5.0)
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="number"
+                      min="1.0"
+                      max="5.0"
+                      step="0.1"
+                      value={formRating ?? ''}
+                      onChange={(e) => setFormRating(e.target.value === '' ? null : Number(e.target.value))}
+                      className="w-24 text-xs p-2 font-mono font-bold rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-900"
+                    />
+                    <span className="text-amber-500 font-bold flex items-center gap-1">
+                      <Star size={13} className="fill-amber-500" /> {formRating !== null ? `${formRating} / 5.0` : '—'}
+                    </span>
                   </div>
                 </div>
-
-                {/* Category Chips & Searchable Dropdown */}
-                {renderCategoryTagsField('edit-vendor')}
               </div>
 
               {/* Section 2: Contact & Location */}
@@ -3146,41 +2875,15 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
                       className="w-full text-xs p-2 rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-900"
                     />
                   </div>
-                  <div>
-                    <div className="flex items-center justify-between mb-1">
-                      <label htmlFor="edit-vendor-pincode" className="block font-semibold text-slate-700 dark:text-gray-300">Pincode</label>
-                      {formPincodeValidating && (
-                        <span className="text-[10px] text-indigo-500 font-bold flex items-center gap-1">
-                          <Loader2 size={10} className="animate-spin" /> {UI_STRINGS.pincodeVerification.checking}
-                        </span>
-                      )}
-                      {!formPincodeValidating && formPincodePostOffices.length > 0 && !formPincodeError && (
-                        <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 flex items-center gap-0.5">
-                          <CheckCircle2 size={10} /> Valid
-                        </span>
-                      )}
-                      {!formPincodeValidating && formPincodeError && formPincode.trim().length >= 6 && (
-                        <span className="text-[10px] font-bold text-rose-500 flex items-center gap-0.5">
-                          <AlertCircle size={10} /> Invalid
-                        </span>
-                      )}
-                    </div>
-                    <input
-                      id="edit-vendor-pincode"
-                      type="text"
-                      maxLength={6}
-                      value={formPincode}
-                      onChange={(e) => setFormPincode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                      className={`w-full text-xs p-2 rounded-lg border font-mono ${formPincodeError ? 'border-rose-400 dark:border-rose-700' : 'border-slate-200 dark:border-gray-700'
-                        } bg-white dark:bg-gray-900`}
-                    />
-                    {formPincodeError && formPincode.trim().length >= 6 && (
-                      <p className="text-[10px] text-rose-500 mt-0.5 font-medium">{formPincodeError}</p>
-                    )}
-                    {formPincodeNotice && formPincode.trim().length >= 6 && (
-                      <p className="text-[10px] text-amber-700 dark:text-amber-400 mt-0.5 font-medium">{formPincodeNotice}</p>
-                    )}
-                  </div>
+                  <PincodeAutoFillField
+                    inputId="edit-vendor-pincode"
+                    value={formPincode}
+                    onChange={handleFormPincodeChange}
+                    validating={formPincodeValidating}
+                    verified={isFormPincodeVerified}
+                    error={formPincodeError}
+                    notice={formPincodeNotice}
+                  />
                   <div>
                     <label className="block font-semibold text-slate-700 dark:text-gray-300 mb-1">Country</label>
                     <input
@@ -3677,8 +3380,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
                 )}
               </div>
 
-              {renderDivisionSelectField('category-modal-major-category', false)}
-              {renderCategoryTagsField('category-modal')}
+              {renderVendorDivisionCategorySelector('category-modal', false)}
 
               <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-200 dark:border-gray-800">
                 <button

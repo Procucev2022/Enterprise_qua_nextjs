@@ -364,9 +364,12 @@ export default function BuyerDossierDrawer({
 
   // Toast feedback
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
+  // One dismissal timer at a time: an earlier toast's timer must not clear a newer toast early.
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const showToast = useCallback((message: string, type: 'success' | 'error' = 'success') => {
     setToast({ message, type });
-    setTimeout(() => setToast(null), 3500);
+    clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToast(null), 3500);
   }, []);
 
   // A local attachment gets its id from the platform's secure random source. Math.random is not used.
