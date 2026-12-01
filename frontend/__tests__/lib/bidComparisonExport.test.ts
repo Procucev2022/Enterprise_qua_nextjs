@@ -1,5 +1,18 @@
 import * as XLSX from 'xlsx';
-import { downloadBidComparisonExcel, downloadVendorQuotationExcel, downloadFullQuotesExcel, downloadSingleVendorQuoteExcel, downloadMultiSheetWorkbook, buildBidComparisonWorksheet } from '@/lib/bidComparisonExport';
+import {
+  downloadBidComparisonExcel,
+  downloadVendorQuotationExcel,
+  downloadFullQuotesExcel,
+  downloadSingleVendorQuoteExcel,
+  downloadMultiSheetWorkbook,
+  buildBidComparisonWorksheet,
+  computeQuoteSummary,
+  resolveLineItemPricing,
+  rankComparisonQuotes,
+  formatWarrantyLabel,
+  getRfqLineItems,
+  getDistinctItemSubtitle,
+} from '@/lib/bidComparisonExport';
 import type { RFQItem, QuoteComparison, LineItemBid } from '@/lib/types';
 import { UI_STRINGS } from '@/lib/uiStrings';
 
@@ -106,19 +119,22 @@ describe('downloadBidComparisonExcel and buildBidComparisonWorksheet', () => {
     downloadBidComparisonExcel(makeRfq(), [quote]);
 
     expect(XLSX.utils.aoa_to_sheet).toHaveBeenCalledWith([
-      ['s.no', 'Item/Vendor', 'Qty', 'UOM', 'Acme Co', ''],
-      ['', '', '', '', 'Rate', 'Amount'],
+      ['S.No', 'Item / Vendor Description', 'Qty', 'UOM', 'Acme Co (L1 - Best Price)', ''],
+      ['', '', '', '', 'Rate (₹)', 'Amount (₹)'],
       [1, 'Pump', 2, 'Nos', 500, 1000],
       [2, 'Valve', 5, 'Nos', 50, 250],
-      ['', 'BasicAmount', '', '', '', 1250],
-      ['', 'GSTAmount', '', '', '', ''],
-      ['', 'TotalAmount', '', '', '', ''],
+      ['', 'Basic Amount', '', '', '', 1250],
+      ['', 'GST Amount', '', '', '', ''],
+      ['', 'Total Amount', '', '', '', ''],
       ['', 'Warranty', '', '', '1 Year(s)', ''],
-      ['', 'Best Price', '', '', UI_STRINGS.dataLoad.emptyCell, ''],
       ['', 'Payment Terms', '', '', 'Net 30', ''],
       ['', 'Submitted', '', '', UI_STRINGS.dataLoad.emptyCell, ''],
       ['', 'Remarks', '', '', UI_STRINGS.dataLoad.emptyCell, ''],
     ]);
+
+    const passedAoa = (XLSX.utils.aoa_to_sheet as jest.Mock).mock.calls[0][0] as unknown[][];
+    expect(passedAoa.some((row) => row.includes('Best Price'))).toBe(false);
+    expect(passedAoa.some((row) => row.every((cell) => cell === ''))).toBe(false);
 
     expect(XLSX.write).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -140,9 +156,9 @@ describe('downloadBidComparisonExcel and buildBidComparisonWorksheet', () => {
 
     expect(XLSX.utils.aoa_to_sheet).toHaveBeenCalledWith(
       expect.arrayContaining([
-        ['', 'BasicAmount', '', '', '', 1400],
-        ['', 'GSTAmount', '', '', '', 252],
-        ['', 'TotalAmount', '', '', '', 1652],
+        ['', 'Basic Amount', '', '', '', 1400],
+        ['', 'GST Amount', '', '', '', 252],
+        ['', 'Total Amount', '', '', '', 1652],
       ])
     );
   });
@@ -555,6 +571,77 @@ describe('bidComparisonExport Additional Branch Coverage', () => {
     downloadSingleVendorQuoteExcel({ rfqNumber: 'RFQ-000', extractedEntities: undefined } as any, emptyQuote);
 
     expect(XLSX.utils.json_to_sheet).toHaveBeenCalled();
+  });
+
+  test('covers shared quote summary, line-item fallback, tax rate, and warranty edge cases', () => {
+    const emptyRfq = makeRfq({ extractedEntities: [], lineItems: [{ id: 'leg-1', itemName: 'Legacy Valve', quantity: 2, unit: 'Nos' }] } as any);
+    expect(getRfqLineItems(emptyRfq)).toHaveLength(1);
+    expect(getDistinctItemSubtitle({ itemName: 'Motor', technicalSpecs: 'Motor' })).toBeNull();
+    expect(getDistinctItemSubtitle({ itemName: 'Motor', itemDescription: '3-Phase IE3' })).toBe('3-Phase IE3');
+
+    const taxableOnlyQuote = makeQuote({
+      taxableAmount: 1000,
+      subtotal: undefined,
+      totalPrice: undefined as any,
+      unitPrice: undefined as any,
+      taxRate: 18,
+      taxes: undefined,
+      lineItemQuotes: [],
+    });
+    expect(computeQuoteSummary({ rfqNumber: 'R1', extractedEntities: [] } as any, taxableOnlyQuote)).toEqual({
+      basicAmount: 1000,
+      gstAmount: 180,
+      totalAmount: 1180,
+      deliveryCharges: 0,
+    });
+
+    const subtotalOnlyQuote = makeQuote({
+      taxableAmount: undefined,
+      subtotal: 800,
+      totalPrice: undefined as any,
+      unitPrice: undefined as any,
+      lineItemQuotes: [{ itemName: 'Part', quantity: 1, unitPrice: 800, totalPrice: 800, taxAmount: 144 }],
+    });
+    expect(computeQuoteSummary({ rfqNumber: 'R1', extractedEntities: [] } as any, subtotalOnlyQuote)).toEqual({
+      basicAmount: 800,
+      gstAmount: 144,
+      totalAmount: 944,
+      deliveryCharges: 0,
+    });
+
+    const unitOnlyQuote = makeQuote({
+      taxableAmount: undefined,
+      subtotal: undefined,
+      totalPrice: undefined as any,
+      unitPrice: 250,
+      taxes: undefined,
+      lineItemQuotes: [],
+    });
+    expect(computeQuoteSummary({ rfqNumber: 'R1', quantity: 4, extractedEntities: [] } as any, unitOnlyQuote)).toEqual({
+      basicAmount: 1000,
+      gstAmount: null,
+      totalAmount: 1000,
+      deliveryCharges: 0,
+    });
+
+    const partialQuote = makeQuote({
+      unitPrice: 500,
+      lineItemQuotes: [{ lineItemId: 'other', itemName: 'Other Item', quantity: 1, unitPrice: 500, totalPrice: 500 }],
+    });
+    expect(resolveLineItemPricing(partialQuote, { id: 'x', itemName: 'Named Item', quantity: 2 } as any, 2)).toEqual({
+      rate: null,
+      amount: null,
+      matched: undefined,
+    });
+    expect(resolveLineItemPricing({ unitPrice: 0, totalPrice: 600, lineItemQuotes: [] } as any, { id: 'x', itemName: 'Single', quantity: 3 } as any, 1)).toEqual({
+      rate: 200,
+      amount: 600,
+      matched: undefined,
+    });
+
+    expect(formatWarrantyLabel(0)).toBe(UI_STRINGS.screens.quoteMatrix.warrantyNone);
+    expect(formatWarrantyLabel(null)).toBe(UI_STRINGS.screens.quoteMatrix.warrantyNotSpecified);
+    expect(rankComparisonQuotes(null, []).size).toBe(0);
   });
 
 });

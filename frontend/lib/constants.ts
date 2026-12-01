@@ -3556,3 +3556,30 @@ export const STANDARDIZED_COMMUNICATION_SCENARIO_IDS = {
   INTERNAL_OPERATIONS: 'internal_operations',
 } as const;
 
+/** Generic placeholder specs omitted from bid comparison item subtitles. */
+export const BID_COMPARISON_PLACEHOLDER_SPECS: readonly string[] = [
+  'standard specification',
+  'standard enterprise specification',
+  'industrial grade',
+];
+
+export const BID_COMPARISON_DEFAULT_UOM = 'Nos';
+
+/** Formats a numeric rupee amount in Indian locale grouping without currency symbol. */
+export function formatIndianNumber(amount: number): string {
+  const safe = Number.isFinite(amount) ? amount : 0;
+  return Math.round(safe).toLocaleString(CURRENCY.LOCALE);
+}
+
+/** Formats a timestamp as DD/MM/YYYY in IST for Bid Comparison Submitted cells. */
+export function formatIndianSlashDate(value?: string | number | Date | null): string {
+  const parsed = parseRfqTimestamp(value);
+  if (parsed === null) return '';
+  return new Intl.DateTimeFormat(CURRENCY.LOCALE, {
+    timeZone: DISPLAY_TIMEZONE,
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+  }).format(new Date(parsed));
+}
+

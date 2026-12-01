@@ -4015,6 +4015,48 @@ export interface CategoryManagerDashboardRecordsResponse {
   error?: string;
 }
 
+/** Portal context driving Bid Comparison / Quote Matrix permissions and routes. */
+export type BidComparisonPortal = 'category_manager' | 'buyer';
+
+/** Props for the unified Bid Comparison / Quote Matrix component shared across portals. */
+export interface SharedBidComparisonMatrixProps {
+  portal?: BidComparisonPortal;
+  backHref?: string;
+  backLabel?: string;
+  onBackToDashboard?: () => void;
+  onSelectVendor?: (quote: QuoteComparison, rfq: RFQItem) => void;
+  /**
+   * True only for the buyer's own quote-matrix route: restricts the RFQ
+   * switcher and fallback selection to the logged-in buyer's own company.
+   */
+  scopeToOwnBuyerAccount?: boolean;
+  /** Optional direct RFQ override for embedded previews or unit tests. */
+  rfq?: RFQItem;
+}
+
+/** Computed commercial rank entry for one supplier quote. */
+export interface BidComparisonVendorRank {
+  rank: number;
+  label: string;
+  badgeText: string;
+  comparableTotal: number;
+}
+
+/** Resolved rate & amount for one RFQ line item and one vendor quote. */
+export interface BidComparisonLineItemPricing {
+  rate: number | null;
+  amount: number | null;
+  matched: LineItemQuote | undefined;
+}
+
+/** Computed commercial summary values for one vendor quote column. */
+export interface BidComparisonQuoteSummary {
+  basicAmount: number | null;
+  gstAmount: number | null;
+  totalAmount: number | null;
+  deliveryCharges: number;
+}
+
 /** Configuration options for the shared Indian PIN code lookup and auto-fill hook. */
 export interface UsePincodeAutoFillOptions {
   /** Initial PIN code value (defaults to empty string). */

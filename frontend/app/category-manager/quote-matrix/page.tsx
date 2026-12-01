@@ -2,7 +2,7 @@
 
 import React, { Suspense } from 'react';
 import { useRouter } from 'next/navigation';
-import QuoteMatrix from '@/app/buyer/quote-matrix';
+import SharedBidComparisonMatrix from '@/app/components/SharedBidComparisonMatrix';
 import { QuoteMatrixErrorBoundary } from '@/app/components/QuoteMatrixErrorBoundary';
 
 function CategoryManagerQuoteMatrixView() {
@@ -16,7 +16,11 @@ function CategoryManagerQuoteMatrixView() {
   };
   return (
     <QuoteMatrixErrorBoundary onBack={handleBack}>
-      <QuoteMatrix onBackToDashboard={handleBack} />
+      <SharedBidComparisonMatrix
+        portal="category_manager"
+        backHref="/category-manager/all-rfqs"
+        onBackToDashboard={handleBack}
+      />
     </QuoteMatrixErrorBoundary>
   );
 }
@@ -28,4 +32,3 @@ export default function CategoryManagerQuoteMatrixPage() {
     </Suspense>
   );
 }
-
