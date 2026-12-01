@@ -786,6 +786,19 @@ describe('IngestionWizard (Direct Manual Form with Top Document Upload)', () => 
   });
 
   it('refreshes delivery location, pincode, and target date from a re-extracted document without requiring Clear Form first', async () => {
+    // The extracted pincode starts a debounced postal lookup that rewrites the
+    // location to "City, State". That race made this test pass or fail with
+    // machine load; it is about re-extraction, so the lookup is held off here.
+    const realValidatePincode = (validatePincode as jest.Mock).getMockImplementation();
+    (validatePincode as jest.Mock).mockImplementation(async () => ({ isValid: false, message: '' }));
+    try {
+      await runReExtractionScenario();
+    } finally {
+      (validatePincode as jest.Mock).mockImplementation(realValidatePincode);
+    }
+  });
+
+  async function runReExtractionScenario() {
     renderWizard();
 
     // First document: extraction fills delivery location/pincode/date.
@@ -838,7 +851,7 @@ describe('IngestionWizard (Direct Manual Form with Top Document Upload)', () => 
     });
     expect(screen.getByPlaceholderText(MODAL.deliveryPincodePlaceholder)).toHaveValue('411001');
     expect(screen.getByLabelText(/Target Delivery Date/i)).toHaveValue('2026-11-20');
-  });
+  }
 
   it('falls back to a default message when extraction fails without an error string', async () => {
     renderWizard();

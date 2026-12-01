@@ -1,6 +1,65 @@
 const obdVoiceService = require('../src/services/obdVoiceService');
+const obdCallQueries = require('../src/db/obdCallQueries');
 const storeService = require('../src/services/storeService');
 const rfqController = require('../src/controllers/rfqController');
+const rfqChaserScheduler = require('../src/services/rfqChaserScheduler');
+const domainQueries = require('../src/db/domainQueries');
+
+// A JWT whose payload is {"exp": <seconds>}; the signature is irrelevant here.
+function makeJwt(payload) {
+  const b64 = (obj) => Buffer.from(JSON.stringify(obj)).toString('base64').replace(/=+$/, '').replace(/\+/g, '-').replace(/\//g, '_');
+  return `${b64({ alg: 'HS256' })}.${b64(payload)}.sig`;
+}
+
+function jsonResponse(body, { ok = true, status = 200 } = {}) {
+  return {
+    ok,
+    status,
+    json: jest.fn().mockResolvedValue(body),
+    text: jest.fn().mockResolvedValue(typeof body === 'string' ? body : JSON.stringify(body)),
+  };
+}
+
+function mockRes() {
+  return { status: jest.fn().mockReturnThis(), json: jest.fn() };
+}
+
+function configureGateway(extra = {}) {
+  Object.assign(process.env, {
+    OBD_USERNAME: 'user',
+    OBD_PASSWORD: 'pass',
+    OBD_USER_ID: '500128',
+    OBD_DEFAULT_PROMPT_ID: '5555',
+    OBD_LOCATION: '{"locationList":[{"locationId":1,"locationName":"ahmedabad"}]}',
+    OBD_TEST_LIVE: '1',
+    OBD_BALANCE_CHECK: 'false',
+    OBD_AUTO_REMINDER_CALLS: 'true',
+    ...extra,
+  });
+}
+
+/**
+ * Routes fetch calls by URL: login, checkBalance and outdial.
+ * Each handler may be a response or a function returning one.
+ */
+function routeFetch({ login, balance, outdial } = {}) {
+  const pick = (handler, fallback) => {
+    const h = handler === undefined ? fallback : handler;
+    return typeof h === 'function' ? h() : h;
+  };
+  global.fetch = jest.fn(async (url) => {
+    if (String(url).includes('/api/obd/login')) return pick(login, jsonResponse({ token: 'tok', userid: '500128' }));
+    if (String(url).includes('/checkBalance/')) return pick(balance, jsonResponse({ balance: 100 }));
+    if (String(url).includes('/compose/outdial')) return pick(outdial, jsonResponse({ campaignId: 'C-1', message: 'Campaign Created Successfully' }));
+    throw new Error(`unexpected url ${url}`);
+  });
+  return global.fetch;
+}
+
+async function sentCampaign(fetchMock) {
+  const call = fetchMock.mock.calls.find(([url]) => String(url).includes('/compose/outdial'));
+  return JSON.parse(call[1].body.get('campaign'));
+}
 
 describe('OBD Voice Calling Service (obdVoiceService)', () => {
   const originalEnv = { ...process.env };
@@ -10,6 +69,9 @@ describe('OBD Voice Calling Service (obdVoiceService)', () => {
   beforeEach(() => {
     obdVoiceService.clearTokenCache();
     process.env = { ...originalEnv };
+    for (const key of Object.keys(process.env)) {
+      if (key.startsWith('OBD_')) delete process.env[key];
+    }
     originalFetch = global.fetch;
     originalCfEnv = globalThis.__CF_ENV__;
   });
@@ -22,1050 +84,913 @@ describe('OBD Voice Calling Service (obdVoiceService)', () => {
     jest.restoreAllMocks();
   });
 
-  describe('getEnv() and OBD_CONFIG getters', () => {
-    test('resolves from process.env', () => {
+  describe('configuration', () => {
+    test('getEnv reads process.env, then the Worker env, then the fallback', () => {
       process.env.TEST_MY_KEY = 'env_val';
-      expect(obdVoiceService.getEnv('TEST_MY_KEY', 'default')).toBe('env_val');
-    });
-
-    test('resolves from globalThis.__CF_ENV__ when process.env is missing', () => {
-      delete process.env.TEST_CF_KEY;
+      expect(obdVoiceService.getEnv('TEST_MY_KEY', 'd')).toBe('env_val');
       globalThis.__CF_ENV__ = { TEST_CF_KEY: 'cf_val' };
-      expect(obdVoiceService.getEnv('TEST_CF_KEY', 'default')).toBe('cf_val');
-    });
-
-    test('returns fallback when neither process.env nor CF_ENV is set', () => {
-      delete process.env.TEST_NONE_KEY;
-      globalThis.__CF_ENV__ = {};
-      expect(obdVoiceService.getEnv('TEST_NONE_KEY', 'fallback_val')).toBe('fallback_val');
+      expect(obdVoiceService.getEnv('TEST_CF_KEY', 'd')).toBe('cf_val');
+      globalThis.__CF_ENV__ = undefined;
+      expect(obdVoiceService.getEnv('TEST_NONE_KEY', 'fallback')).toBe('fallback');
       expect(obdVoiceService.getEnv('TEST_NONE_KEY')).toBe('');
     });
 
-    test('accesses all OBD_CONFIG property getters with defaults', () => {
-      delete process.env.OBD_API_BASE_URL;
-      delete process.env.OBD_USERNAME;
-      delete process.env.OBD_PASSWORD;
-      delete process.env.OBD_USER_ID;
-      delete process.env.OBD_WEBHOOK_ID;
-      delete process.env.OBD_DEFAULT_PROMPT_ID;
-      delete process.env.OBD_DEFAULT_LANGUAGE;
-      delete process.env.OBD_DEFAULT_GENDER;
-
-      expect(obdVoiceService.OBD_CONFIG.BASE_URL).toBe('https://obdapi2.ivrsms.com');
-      expect(obdVoiceService.OBD_CONFIG.USERNAME).toBe('');
-      expect(obdVoiceService.OBD_CONFIG.PASSWORD).toBe('');
-      expect(obdVoiceService.OBD_CONFIG.USER_ID).toBe('');
-      expect(obdVoiceService.OBD_CONFIG.WEBHOOK_ID).toBe('764');
-      expect(obdVoiceService.OBD_CONFIG.DEFAULT_PROMPT_ID).toBe('320940');
-      expect(obdVoiceService.OBD_CONFIG.DEFAULT_LANGUAGE).toBe('en-IN');
-      expect(obdVoiceService.OBD_CONFIG.DEFAULT_GENDER).toBe('FEMALE');
+    test('account-specific IDs have no defaults', () => {
+      const c = obdVoiceService.OBD_CONFIG;
+      expect(c.BASE_URL).toBe('https://obdapi2.ivrsms.com');
+      expect(c.BALANCE_BASE_URL).toBe('https://api.cloudobd.in');
+      expect(c.USERNAME).toBe('');
+      expect(c.PASSWORD).toBe('');
+      expect(c.USER_ID).toBe('');
+      expect(c.WEBHOOK_ID).toBe('');
+      expect(c.DEFAULT_PROMPT_ID).toBe('');
+      expect(c.DEFAULT_LANGUAGE).toBe('en-IN');
+      expect(c.DEFAULT_GENDER).toBe('FEMALE');
+      expect(c.LOCATION).toBe('');
+      expect(c.CLIS).toBe('');
+      expect(c.RETRIES).toBe(0);
+      expect(c.RETRY_INTERVAL).toBe(0);
+      expect(c.TIMEZONE_OFFSET_MINUTES).toBe(330);
+      expect(c.BALANCE_CHECK_ENABLED).toBe(false);
+      expect(c.MIN_BALANCE).toBe(0);
+      expect(c.AUTO_REMINDER_CALLS_ENABLED).toBe(false);
     });
-  });
 
-  describe('isConfigured()', () => {
-    test('returns false when credentials are empty', () => {
-      delete process.env.OBD_USERNAME;
-      delete process.env.OBD_PASSWORD;
-      delete process.env.OBD_USER_ID;
+    test('numeric settings parse, clamp negatives and ignore garbage', () => {
+      process.env.OBD_RETRIES = '2';
+      process.env.OBD_RETRY_INTERVAL = '-5';
+      process.env.OBD_TIMEZONE_OFFSET_MINUTES = 'abc';
+      process.env.OBD_MIN_BALANCE = 'x';
+      process.env.OBD_BALANCE_CHECK = 'TRUE';
+      process.env.OBD_AUTO_REMINDER_CALLS = 'true';
+      const c = obdVoiceService.OBD_CONFIG;
+      expect(c.RETRIES).toBe(2);
+      expect(c.RETRY_INTERVAL).toBe(0);
+      expect(c.TIMEZONE_OFFSET_MINUTES).toBe(330);
+      expect(c.MIN_BALANCE).toBe(0);
+      expect(c.BALANCE_CHECK_ENABLED).toBe(true);
+      expect(c.AUTO_REMINDER_CALLS_ENABLED).toBe(true);
+    });
+
+    test('getConfigProblem names the missing setting', () => {
+      expect(obdVoiceService.getConfigProblem()).toMatch(/OBD_USERNAME/);
       expect(obdVoiceService.isConfigured()).toBe(false);
-    });
-
-    test('returns true when all required credentials are set', () => {
-      process.env.OBD_USERNAME = 'test_user';
-      process.env.OBD_PASSWORD = 'test_pass';
-      process.env.OBD_USER_ID = '500128';
+      process.env.OBD_USERNAME = 'u';
+      process.env.OBD_PASSWORD = 'p';
+      expect(obdVoiceService.getConfigProblem()).toMatch(/OBD_DEFAULT_PROMPT_ID/);
+      process.env.OBD_DEFAULT_PROMPT_ID = '1';
+      expect(obdVoiceService.getConfigProblem()).toMatch(/OBD_LOCATION/);
+      process.env.OBD_LOCATION = '{"locationList":[{"locationId":1,"locationName":"ahmedabad"}]}';
+      expect(obdVoiceService.getConfigProblem()).toBeNull();
       expect(obdVoiceService.isConfigured()).toBe(true);
     });
   });
 
   describe('formatScheduleTime()', () => {
-    test('formats a date as YYYY-MM-DD HH:MM:SS', () => {
-      const fixedDate = new Date('2026-09-01T14:27:05');
-      const formatted = obdVoiceService.formatScheduleTime(fixedDate);
-      expect(formatted).toBe('2026-09-01 14:27:05');
+    test('formats in IST by default regardless of the server time zone', () => {
+      expect(obdVoiceService.formatScheduleTime(new Date('2026-11-30T20:45:07Z'))).toBe('2026-12-01 02:15:07');
     });
 
-    test('uses current date when no argument provided', () => {
-      const formatted = obdVoiceService.formatScheduleTime();
-      expect(formatted).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
+    test('accepts an explicit offset and defaults to now', () => {
+      expect(obdVoiceService.formatScheduleTime(new Date('2026-01-02T03:04:05Z'), 0)).toBe('2026-01-02 03:04:05');
+      expect(obdVoiceService.formatScheduleTime()).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
+    });
+  });
+
+  describe('readTokenExpiry()', () => {
+    test('reads the exp claim in milliseconds', () => {
+      expect(obdVoiceService.readTokenExpiry(makeJwt({ exp: 1000 }))).toBe(1000000);
+    });
+
+    test('returns null without a usable exp', () => {
+      expect(obdVoiceService.readTokenExpiry(makeJwt({ sub: 'x' }))).toBeNull();
+      expect(obdVoiceService.readTokenExpiry('no-dots')).toBeNull();
+      expect(obdVoiceService.readTokenExpiry('a.!!!notjson.c')).toBeNull();
     });
   });
 
   describe('getAuthToken()', () => {
-    test('throws if username or password are missing', async () => {
-      delete process.env.OBD_USERNAME;
-      delete process.env.OBD_PASSWORD;
+    test('throws when credentials are missing', async () => {
       await expect(obdVoiceService.getAuthToken()).rejects.toThrow('OBD credentials not configured');
     });
 
-    test('logs in and returns token on success, then reuses cached token', async () => {
-      process.env.OBD_USERNAME = 'test_user';
-      process.env.OBD_PASSWORD = 'test_password';
-      process.env.OBD_API_BASE_URL = 'https://obdapi2.ivrsms.com';
-
-      const mockFetch = jest.fn().mockResolvedValue({
-        ok: true,
-        json: async () => ({
-          message: 'Success',
-          token: 'jwt-mock-token-xyz',
-          userid: '500128',
-        }),
-      });
-      global.fetch = mockFetch;
-
-      const token1 = await obdVoiceService.getAuthToken();
-      expect(token1).toBe('jwt-mock-token-xyz');
-      expect(mockFetch).toHaveBeenCalledTimes(1);
-      expect(mockFetch).toHaveBeenCalledWith(
-        'https://obdapi2.ivrsms.com/api/obd/login',
-        expect.objectContaining({
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ username: 'test_user', password: 'test_password' }),
-        })
-      );
-
-      const token2 = await obdVoiceService.getAuthToken();
-      expect(token2).toBe('jwt-mock-token-xyz');
-      expect(mockFetch).toHaveBeenCalledTimes(1);
+    test('logs in, caches the token, and keeps the user ID from the login', async () => {
+      configureGateway({ OBD_USER_ID: '' });
+      const fetchMock = routeFetch({ login: jsonResponse({ token: 'tok-a', userid: '777' }) });
+      expect(await obdVoiceService.getAuthToken()).toBe('tok-a');
+      expect(await obdVoiceService.getAuthToken()).toBe('tok-a');
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(obdVoiceService.getUserId()).toBe('777');
     });
 
-    test('throws if OBD login response is missing token', async () => {
-      process.env.OBD_USERNAME = 'test_user';
-      process.env.OBD_PASSWORD = 'test_password';
-
-      global.fetch = jest.fn().mockResolvedValue({
-        ok: true,
-        json: async () => ({ message: 'No token here' }),
-      });
-
-      await expect(obdVoiceService.getAuthToken()).rejects.toThrow('missing auth token');
+    test('accepts userId spelled in camelCase, and prefers the configured user ID', async () => {
+      configureGateway();
+      routeFetch({ login: jsonResponse({ token: 'tok', userId: '888' }) });
+      await obdVoiceService.getAuthToken();
+      expect(obdVoiceService.getUserId()).toBe('500128');
     });
 
-    test('throws if OBD login HTTP response is not ok', async () => {
-      process.env.OBD_USERNAME = 'bad_user';
-      process.env.OBD_PASSWORD = 'bad_password';
+    test('expires the cached token shortly before the JWT exp', async () => {
+      configureGateway();
+      const now = Date.now();
+      const token = makeJwt({ exp: Math.floor((now + 10 * 60 * 1000) / 1000) });
+      const fetchMock = routeFetch({ login: () => jsonResponse({ token }) });
+      await obdVoiceService.getAuthToken();
+      jest.spyOn(Date, 'now').mockReturnValue(now + 6 * 60 * 1000);
+      await obdVoiceService.getAuthToken();
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
 
-      global.fetch = jest.fn().mockResolvedValue({
-        ok: false,
-        status: 401,
-        text: async () => 'Unauthorized user',
-      });
+    test('reports a failed login with its HTTP status and body', async () => {
+      configureGateway();
+      routeFetch({ login: { ok: false, status: 401, text: jest.fn().mockResolvedValue('bad creds') } });
+      await expect(obdVoiceService.getAuthToken()).rejects.toThrow('OBD login failed with HTTP 401: bad creds');
+    });
 
-      await expect(obdVoiceService.getAuthToken()).rejects.toThrow('OBD login failed with HTTP 401');
+    test('reports a failed login whose body cannot be read', async () => {
+      configureGateway();
+      routeFetch({ login: { ok: false, status: 500, text: jest.fn().mockRejectedValue(new Error('x')) } });
+      await expect(obdVoiceService.getAuthToken()).rejects.toThrow('OBD login failed with HTTP 500: ');
+    });
+
+    test('rejects a login response without a token', async () => {
+      configureGateway();
+      routeFetch({ login: jsonResponse({ message: 'Success' }) });
+      await expect(obdVoiceService.getAuthToken()).rejects.toThrow('OBD login response missing auth token');
+    });
+  });
+
+  describe('checkBalance()', () => {
+    test.each([
+      [{ balance: 42 }, 42],
+      [{ availableBalance: '7.5' }, 7.5],
+      [{ data: { credits: 3 } }, 3],
+      [{ message: 'ok' }, null],
+      [{ balance: '' }, null],
+      [12, 12],
+    ])('reads the balance from %j', async (body, expected) => {
+      configureGateway();
+      routeFetch({ balance: jsonResponse(body) });
+      expect(await obdVoiceService.checkBalance()).toEqual({ ok: true, balance: expected });
+    });
+
+    test('reads a plain-text number and a non-JSON string', async () => {
+      configureGateway();
+      routeFetch({ balance: { ok: true, status: 200, text: jest.fn().mockResolvedValue('99') } });
+      expect((await obdVoiceService.checkBalance()).balance).toBe(99);
+      routeFetch({ balance: { ok: true, status: 200, text: jest.fn().mockResolvedValue('n/a') } });
+      expect((await obdVoiceService.checkBalance({ force: true })).balance).toBeNull();
+    });
+
+    test('caches the balance for five minutes unless forced', async () => {
+      configureGateway();
+      const fetchMock = routeFetch();
+      await obdVoiceService.checkBalance();
+      await obdVoiceService.checkBalance();
+      const balanceCalls = () => fetchMock.mock.calls.filter(([u]) => String(u).includes('checkBalance')).length;
+      expect(balanceCalls()).toBe(1);
+      await obdVoiceService.checkBalance({ force: true });
+      expect(balanceCalls()).toBe(2);
+    });
+
+    test('calls the balance host with the user ID', async () => {
+      configureGateway();
+      const fetchMock = routeFetch();
+      await obdVoiceService.checkBalance();
+      expect(fetchMock.mock.calls.some(([u]) => u === 'https://api.cloudobd.in/api/obd/checkBalance/500128')).toBe(true);
+    });
+
+    test('reports an HTTP failure, a thrown error and an unknown user ID', async () => {
+      configureGateway();
+      routeFetch({ balance: jsonResponse({}, { ok: false, status: 500 }) });
+      expect(await obdVoiceService.checkBalance()).toEqual({ ok: false, balance: null, error: 'Balance check failed with HTTP 500' });
+
+      routeFetch({ balance: () => { throw new Error('offline'); } });
+      expect(await obdVoiceService.checkBalance()).toEqual({ ok: false, balance: null, error: 'offline' });
+
+      obdVoiceService.clearTokenCache();
+      process.env.OBD_USER_ID = '';
+      routeFetch({ login: jsonResponse({ token: 'tok' }) });
+      expect((await obdVoiceService.checkBalance()).error).toMatch(/user ID is unknown/);
     });
   });
 
   describe('sendRfqVoiceReminder()', () => {
-    beforeEach(() => {
+    test('returns a stub success in tests unless OBD_TEST_LIVE is set', async () => {
+      expect(await obdVoiceService.sendRfqVoiceReminder({ phone: '9876543210' }))
+        .toEqual({ success: true, status: 'sent', campaignId: 'obd-test-camp-id' });
+    });
+
+    test('reports not_configured with the reason', async () => {
       process.env.OBD_TEST_LIVE = '1';
-      process.env.OBD_USERNAME = 'test_obd_user';
-      process.env.OBD_PASSWORD = 'test_obd_pass';
-      process.env.OBD_USER_ID = '500128';
-      process.env.OBD_WEBHOOK_ID = '93';
+      const result = await obdVoiceService.sendRfqVoiceReminder({ phone: '9876543210' });
+      expect(result.status).toBe('not_configured');
+      expect(result.error).toMatch(/OBD_USERNAME/);
     });
 
-    test('bypasses outdial when NODE_ENV=test and OBD_TEST_LIVE is unset', async () => {
-      delete process.env.OBD_TEST_LIVE;
-      process.env.NODE_ENV = 'test';
-      const res = await obdVoiceService.sendRfqVoiceReminder({ phone: '9876543210' });
-      expect(res.success).toBe(true);
-      expect(res.status).toBe('sent');
-      expect(res.campaignId).toBe('obd-test-camp-id');
-      const resEmpty = await obdVoiceService.sendRfqVoiceReminder();
-      expect(resEmpty.success).toBe(true);
+    test('rejects numbers that are not 10 digits', async () => {
+      configureGateway();
+      expect((await obdVoiceService.sendRfqVoiceReminder({ phone: '123' })).status).toBe('skipped');
+      expect((await obdVoiceService.sendRfqVoiceReminder({})).status).toBe('skipped');
     });
 
-    test('returns not_configured when credentials are not configured', async () => {
-      delete process.env.OBD_USERNAME;
-      const res = await obdVoiceService.sendRfqVoiceReminder({
-        phone: '9876543210',
-        vendorName: 'Acme Corp',
-        rfqNumber: 'RFQ-001',
+    test('sends the ICS Action 2 / Template 0 payload in IST with no webhook when none is configured', async () => {
+      configureGateway();
+      const fetchMock = routeFetch();
+      const result = await obdVoiceService.sendRfqVoiceReminder({ phone: '+91 98765-43210', vendorName: 'Acme & Co', rfqNumber: 'RFQ-1/2' });
+      expect(result).toEqual({ success: true, status: 'sent', campaignId: 'C-1', message: 'Campaign Created Successfully' });
+      const campaign = await sentCampaign(fetchMock);
+      expect(campaign).toMatchObject({
+        action: 2,
+        userId: '500128',
+        templateId: 0,
+        contactList: 'mobile_number\n9876543210',
+        welcomePId: 5555,
+        menuPId: '',
+        retries: 0,
+        retryInterval: 0,
+        location: '{"locationList":[{"locationId":1,"locationName":"ahmedabad"}]}',
+        clis: '',
+        webhook: false,
+        webhookId: '',
+        ttsRows: '[]',
       });
-      expect(res.success).toBe(false);
-      expect(res.status).toBe('not_configured');
+      expect(campaign.campaignName.startsWith('RFQ_RFQ-12_')).toBe(true);
+      const expected = obdVoiceService.formatScheduleTime(new Date(), 330).slice(0, 13);
+      expect(campaign.scheduleTime.slice(0, 13)).toBe(expected);
+      const outdial = fetchMock.mock.calls.find(([u]) => String(u).includes('outdial'));
+      expect(outdial[1].headers.Authorization).toBe('Bearer tok');
     });
 
-    test('validates phone number and rejects non-10 digit numbers', async () => {
-      const res = await obdVoiceService.sendRfqVoiceReminder({
-        phone: '12345',
-        vendorName: 'Acme Corp',
-        rfqNumber: 'RFQ-001',
+    test('sends the configured webhook, location, caller numbers and retries', async () => {
+      configureGateway({
+        OBD_WEBHOOK_ID: '93',
+        OBD_LOCATION: '{"locationList":[{"locationId":1,"locationName":"ahmedabad"}]}',
+        OBD_CLIS: '{"cliList":[{"cliId":"1","cli":"8787777771"}]}',
+        OBD_RETRIES: '2',
+        OBD_RETRY_INTERVAL: '900',
       });
-      expect(res.success).toBe(false);
-      expect(res.status).toBe('skipped');
-      expect(res.error).toContain('10-digit');
+      const fetchMock = routeFetch();
+      await obdVoiceService.sendRfqVoiceReminder({ phone: '9876543210' });
+      const campaign = await sentCampaign(fetchMock);
+      expect(campaign).toMatchObject({
+        webhook: true,
+        webhookId: '93',
+        location: '{"locationList":[{"locationId":1,"locationName":"ahmedabad"}]}',
+        clis: '{"cliList":[{"cliId":"1","cli":"8787777771"}]}',
+        retries: 2,
+        retryInterval: 900,
+      });
     });
 
-    test('successfully composes and sends Action 2 Template 0 outdial campaign with voice file', async () => {
-      let loginDone = false;
-      let outdialPayload = null;
+    test('uses template 1 for DTMF and 7/8 for TTS', async () => {
+      configureGateway();
+      let fetchMock = routeFetch();
+      await obdVoiceService.sendRfqVoiceReminder({ phone: '9876543210', dtmf: '1', promptId: '77' });
+      let campaign = await sentCampaign(fetchMock);
+      expect(campaign).toMatchObject({ templateId: 1, dtmf: '1', welcomePId: 77, menuPId: '77', menuWaitTime: '5', rePrompt: '1' });
 
-      global.fetch = jest.fn().mockImplementation((url, opts) => {
-        if (url.includes('/api/obd/login')) {
-          loginDone = true;
-          return Promise.resolve({
-            ok: true,
-            json: async () => ({ token: 'mock-outdial-jwt' }),
-          });
-        }
-        if (url.includes('/api/obd/campaign/compose/outdial')) {
-          outdialPayload = opts;
-          return Promise.resolve({
-            ok: true,
-            json: async () => ({
-              campaignId: '1165142',
-              message: 'Campaign Created Successfully',
-            }),
-          });
-        }
-        return Promise.reject(new Error(`Unknown endpoint: ${url}`));
-      });
+      obdVoiceService.clearTokenCache();
+      fetchMock = routeFetch();
+      await obdVoiceService.sendRfqVoiceReminder({ phone: '9876543211', useTts: true, vendorName: 'V', rfqNumber: 'R1', gender: 'male', language: 'hi-IN' });
+      campaign = await sentCampaign(fetchMock);
+      expect(campaign.templateId).toBe(7);
+      expect(campaign.contactList).toBe('mobile_number,tts_1,tts_2\n9876543211,V,R1');
+      expect(campaign.gender).toBe('MALE');
+      expect(campaign.language).toBe('hi-IN');
+      expect(JSON.parse(campaign.ttsRows).ttsList[0]).toEqual({ ttsType: 'prompt', value: '5555', variableType: '' });
 
-      const res = await obdVoiceService.sendRfqVoiceReminder({
-        phone: '+91 98765 43210',
-      });
-
-      expect(res.success).toBe(true);
-      expect(res.status).toBe('sent');
-      expect(res.campaignId).toBe('1165142');
-      expect(res.message).toBe('Campaign Created Successfully');
-      expect(loginDone).toBe(true);
-      expect(outdialPayload).toBeDefined();
-      expect(outdialPayload.headers.Authorization).toBe('Bearer mock-outdial-jwt');
+      obdVoiceService.clearTokenCache();
+      process.env.OBD_USE_TTS = 'true';
+      fetchMock = routeFetch();
+      await obdVoiceService.sendRfqVoiceReminder({ phone: '9876543212', dtmf: '2' });
+      campaign = await sentCampaign(fetchMock);
+      expect(campaign).toMatchObject({ templateId: 8, welcomePId: '', menuPId: '5555', gender: 'FEMALE', language: 'en-IN' });
     });
 
-    test('uses Template 1 (DTMF with Voice File) when dtmf key is specified', async () => {
-      let composedBody = null;
-
-      global.fetch = jest.fn().mockImplementation((url, opts) => {
-        if (url.includes('/api/obd/login')) {
-          return Promise.resolve({
-            ok: true,
-            json: async () => ({ token: 'mock-dtmf-jwt' }),
-          });
-        }
-        if (url.includes('/api/obd/campaign/compose/outdial')) {
-          composedBody = opts.body;
-          return Promise.resolve({
-            ok: true,
-            json: async () => ({ campaignId: '223344', message: 'Campaign Created Successfully' }),
-          });
-        }
-        return Promise.reject(new Error(url));
-      });
-
-      const res = await obdVoiceService.sendRfqVoiceReminder({
-        phone: '9876543210',
-        vendorName: 'Apex Tools',
-        rfqNumber: 'RFQ-DTMF-01',
-        dtmf: '1',
-      });
-
-      expect(res.success).toBe(true);
-      expect(res.campaignId).toBe('223344');
-      expect(composedBody).toBeDefined();
+    test('throttles a second call to the same number within 30 seconds', async () => {
+      configureGateway();
+      routeFetch();
+      expect((await obdVoiceService.sendRfqVoiceReminder({ phone: '9876543210' })).success).toBe(true);
+      expect((await obdVoiceService.sendRfqVoiceReminder({ phone: '9876543210' })).status).toBe('throttled');
     });
 
-    test('uses Template 7 (TTS Simple) and Template 8 (TTS DTMF) when useTts is true', async () => {
-      global.fetch = jest.fn().mockImplementation((url) => {
-        if (url.includes('/api/obd/login')) {
-          return Promise.resolve({ ok: true, json: async () => ({ token: 'mock-tts-jwt' }) });
-        }
-        if (url.includes('/api/obd/campaign/compose/outdial')) {
-          return Promise.resolve({ ok: true, json: async () => ({ campaignId: '334455', message: 'Campaign Created Successfully' }) });
-        }
-        return Promise.reject(new Error(url));
-      });
-
-      const res7 = await obdVoiceService.sendRfqVoiceReminder({
-        phone: '9876543210',
-        useTts: true,
-      });
-      expect(res7.success).toBe(true);
-
-      const res8 = await obdVoiceService.sendRfqVoiceReminder({
-        phone: '9876543211',
-        dtmf: '1',
-        useTts: true,
-      });
-      expect(res8.success).toBe(true);
+    test('does not place a call when the balance is at or below the minimum', async () => {
+      configureGateway({ OBD_BALANCE_CHECK: 'true', OBD_MIN_BALANCE: '5' });
+      const fetchMock = routeFetch({ balance: jsonResponse({ balance: 5 }) });
+      const result = await obdVoiceService.sendRfqVoiceReminder({ phone: '9876543210' });
+      expect(result.status).toBe('insufficient_balance');
+      expect(fetchMock.mock.calls.some(([u]) => String(u).includes('outdial'))).toBe(false);
     });
 
-    test('enforces 30-second throttle on repeated calls to the same phone', async () => {
-      global.fetch = jest.fn().mockImplementation((url) => {
-        if (url.includes('/api/obd/login')) {
-          return Promise.resolve({ ok: true, json: async () => ({ token: 'mock-jwt' }) });
-        }
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({ campaignId: '556677', message: 'Success' }),
-        });
-      });
+    test('places the call when the balance is enough or cannot be checked', async () => {
+      configureGateway({ OBD_BALANCE_CHECK: 'true' });
+      routeFetch({ balance: jsonResponse({ balance: 50 }) });
+      expect((await obdVoiceService.sendRfqVoiceReminder({ phone: '9876543210' })).success).toBe(true);
 
-      const res1 = await obdVoiceService.sendRfqVoiceReminder({
-        phone: '9988776655',
-        vendorName: 'Vendor One',
-        rfqNumber: 'RFQ-THR-01',
-      });
-      expect(res1.success).toBe(true);
-
-      const res2 = await obdVoiceService.sendRfqVoiceReminder({
-        phone: '9988776655',
-        vendorName: 'Vendor One',
-        rfqNumber: 'RFQ-THR-01',
-      });
-      expect(res2.success).toBe(false);
-      expect(res2.status).toBe('throttled');
+      obdVoiceService.clearTokenCache();
+      routeFetch({ balance: jsonResponse({}, { ok: false, status: 404 }) });
+      expect((await obdVoiceService.sendRfqVoiceReminder({ phone: '9876543210' })).success).toBe(true);
     });
 
-    test('handles gateway error responses with message', async () => {
-      global.fetch = jest.fn().mockImplementation((url) => {
-        if (url.includes('/api/obd/login')) {
-          return Promise.resolve({ ok: true, json: async () => ({ token: 'mock-jwt' }) });
-        }
-        return Promise.resolve({
-          ok: false,
-          status: 400,
-          json: async () => ({ message: 'Invalid Contact List' }),
-        });
+    test('logs in again and retries once when the gateway rejects the token', async () => {
+      configureGateway();
+      let outdialCalls = 0;
+      let logins = 0;
+      routeFetch({
+        login: () => { logins += 1; return jsonResponse({ token: `tok-${logins}` }); },
+        outdial: () => {
+          outdialCalls += 1;
+          return outdialCalls === 1 ? jsonResponse({ message: 'expired' }, { ok: false, status: 401 }) : jsonResponse({ campaignId: 'C-2' });
+        },
       });
-
-      const res = await obdVoiceService.sendRfqVoiceReminder({
-        phone: '9123456780',
-        vendorName: 'Error Vendor',
-        rfqNumber: 'RFQ-ERR-01',
-      });
-
-      expect(res.success).toBe(false);
-      expect(res.status).toBe('failed');
-      expect(res.error).toBe('Invalid Contact List');
+      const result = await obdVoiceService.sendRfqVoiceReminder({ phone: '9876543210' });
+      expect(result).toMatchObject({ success: true, campaignId: 'C-2', message: 'Campaign Created Successfully' });
+      expect(logins).toBe(2);
     });
 
-    test('handles gateway error responses with non-JSON body', async () => {
-      global.fetch = jest.fn().mockImplementation((url) => {
-        if (url.includes('/api/obd/login')) {
-          return Promise.resolve({ ok: true, json: async () => ({ token: 'mock-jwt' }) });
-        }
-        return Promise.resolve({
-          ok: false,
-          status: 502,
-          json: async () => { throw new Error('Bad gateway HTML'); },
-        });
-      });
-
-      const res = await obdVoiceService.sendRfqVoiceReminder({
-        phone: '9123456780',
-        vendorName: 'Error Vendor',
-        rfqNumber: 'RFQ-ERR-02',
-      });
-
-      expect(res.success).toBe(false);
-      expect(res.status).toBe('failed');
-      expect(res.error).toBe('HTTP 502');
+    test('reports not_configured when no user ID is configured or returned', async () => {
+      configureGateway({ OBD_USER_ID: '' });
+      routeFetch({ login: jsonResponse({ token: 'tok' }) });
+      expect((await obdVoiceService.sendRfqVoiceReminder({ phone: '9876543210' })).status).toBe('not_configured');
     });
 
-    test('catches fetch network errors and returns failure', async () => {
-      global.fetch = jest.fn().mockImplementation((url) => {
-        if (url.includes('/api/obd/login')) {
-          return Promise.resolve({ ok: true, json: async () => ({ token: 'mock-jwt' }) });
-        }
-        return Promise.reject(new Error('Network timeout connecting to OBD gateway'));
-      });
+    test('reports gateway rejections and network errors as failed', async () => {
+      configureGateway();
+      routeFetch({ outdial: jsonResponse({ message: 'Insufficient credits' }, { ok: false, status: 400 }) });
+      expect(await obdVoiceService.sendRfqVoiceReminder({ phone: '9876543210' }))
+        .toEqual({ success: false, status: 'failed', error: 'Insufficient credits' });
 
-      const res = await obdVoiceService.sendRfqVoiceReminder({
-        phone: '9123456780',
-        vendorName: 'Timeout Vendor',
-        rfqNumber: 'RFQ-TIMEOUT-01',
-      });
+      routeFetch({ outdial: { ok: false, status: 502, json: jest.fn().mockRejectedValue(new Error('html')) } });
+      expect((await obdVoiceService.sendRfqVoiceReminder({ phone: '9876543210' })).error).toBe('HTTP 502');
 
-      expect(res.success).toBe(false);
-      expect(res.status).toBe('failed');
-      expect(res.error).toContain('Network timeout');
+      routeFetch({ outdial: () => { throw new Error('socket hang up'); } });
+      expect((await obdVoiceService.sendRfqVoiceReminder({ phone: '9876543210' })).error).toBe('socket hang up');
     });
   });
 
-  describe('obdVoiceService.recordCallOutcome()', () => {
-    test('updates rfq follow-up telemetry with call status and DTMF without prior followUpData', () => {
-      const mockRfq = {
-        id: 'rfq-obd-rec-0',
-        rfqNumber: 'RFQ-REC-000',
-      };
-
-      expect(obdVoiceService.recordCallOutcome(mockRfq, { phone: '9876543210' })).toBeNull();
-      expect(mockRfq.followUpData).toBeDefined();
+  describe('call status and stats', () => {
+    test.each([
+      ['ANSWERED', undefined, 'answered'],
+      ['Connected', undefined, 'answered'],
+      ['No Answer', undefined, 'no_answer'],
+      ['busy', undefined, 'busy'],
+      ['CONGESTION', undefined, 'failed'],
+      ['', 12, 'answered'],
+      [undefined, 0, 'completed'],
+      ['completed', undefined, 'completed'],
+      ['Some New State', undefined, 'some_new_state'],
+    ])('normalizes %p (duration %p) to %p', (raw, duration, expected) => {
+      expect(obdVoiceService.normalizeCallStatus(raw, duration)).toBe(expected);
     });
 
-    test('updates rfq follow-up telemetry with call status and DTMF with duration', () => {
-      const mockRfq = {
-        id: 'rfq-obd-rec-1',
-        rfqNumber: 'RFQ-REC-001',
-        followUpData: {
-          vendors: [
-            {
-              vendorId: 'v-rec-1',
-              vendorName: 'Direct Rec Supplies',
-              phone: '9876543210',
-              call: { messageId: 'camp-rec-99', status: 'sent' },
-            },
-          ],
-          callStats: { total: 1, connected: 0, avgDuration: null },
-        },
-      };
-
-      const vendorRecord = obdVoiceService.recordCallOutcome(mockRfq, {
-        campaignId: 'camp-rec-99',
-        status: 'ANSWERED',
-        duration: 25,
-        dtmf: '1',
-      });
-
-      expect(vendorRecord).toBeDefined();
-      expect(vendorRecord.call.status).toBe('answered');
-      expect(vendorRecord.call.duration).toBe(25);
-      expect(vendorRecord.call.dtmf).toBe('1');
-      expect(mockRfq.followUpData.callStats.connected).toBe(1);
-      expect(mockRfq.followUpData.callStats.avgDuration).toBe(25);
-    });
-
-    test('handles unanswered/failed call status without duration and non-array vendors', () => {
-      const mockRfq = {
-        id: 'rfq-obd-rec-2',
-        rfqNumber: 'RFQ-REC-002',
-        followUpData: {
-          vendors: 'not-an-array',
-        },
-      };
-
-      const result = obdVoiceService.recordCallOutcome(mockRfq, {
-        campaignId: 'camp-rec-fail',
-        status: 'BUSY',
-      });
-      expect(result).toBeNull();
-    });
-
-    test('returns null if rfq is null or no match', () => {
-      expect(obdVoiceService.recordCallOutcome(null, {})).toBeNull();
-      const emptyRfq = { followUpData: { vendors: [] } };
-      expect(obdVoiceService.recordCallOutcome(emptyRfq, { phone: '9999999999' })).toBeNull();
-    });
-
-    test('updates rfq follow-up telemetry with mobileNumber, status answered without duration, and default outcome', () => {
-      const mockRfq = {
-        id: 'rfq-mob-1',
-        rfqNumber: 'RFQ-MOB-1',
-        followUpData: {
-          vendors: [
-            {
-              vendorId: 'v-mob-1',
-              mobileNumber: '9988776655',
-            },
-          ],
-        },
-      };
-
-      expect(obdVoiceService.recordCallOutcome(mockRfq)).toBeNull();
-
-      const rec = obdVoiceService.recordCallOutcome(mockRfq, {
-        phone: '9988776655',
-        status: 'answered',
-      });
-      expect(rec).toBeDefined();
-      expect(rec.call.status).toBe('answered');
-      expect(rec.call.duration).toBeUndefined();
+    test('summarizeCallStats counts placed and answered calls and averages durations', () => {
+      expect(obdVoiceService.summarizeCallStats(undefined)).toEqual({ total: 0, connected: 0, avgDuration: null });
+      expect(obdVoiceService.summarizeCallStats([
+        null,
+        { call: { status: 'pending' } },
+        { call: { status: 'queued', campaignId: 'c1' } },
+        { call: { status: 'answered', duration: 10 } },
+        { call: { status: 'answered', duration: 21 } },
+        { call: { status: 'answered' } },
+        { call: { status: 'no_answer' } },
+      ])).toEqual({ total: 5, connected: 3, avgDuration: 16 });
     });
   });
 
-  describe('rfqController.handleCallWebhook()', () => {
-    test('handles inbound call webhook and returns 200', async () => {
-      const mockRfq = {
-        id: 'rfq-wb-1',
-        rfqNumber: 'RFQ-WB-001',
-        followUpData: {
-          vendors: [{ vendorId: 'v-1', phone: '9876543210', call: { messageId: '1165142' } }],
-          callStats: { total: 1, connected: 0, avgDuration: null },
-        },
-      };
-      storeService.rfqs = [mockRfq];
+  describe('recordCallAttempt()', () => {
+    test('creates the follow-up record and counts attempts', () => {
+      const rfq = {};
+      const record = obdVoiceService.recordCallAttempt(rfq, { id: 'v1', name: 'V1' }, { success: true, campaignId: 'C9' });
+      expect(record).toMatchObject({ vendorId: 'v1', call: { status: 'queued', campaignId: 'C9', attempts: 1 } });
+      expect(rfq.followUpData.callStats).toEqual({ total: 1, connected: 0, avgDuration: null });
 
-      const req = {
-        body: {
-          campaignId: '1165142',
-          mobile: '9876543210',
-          status: 'ANSWERED',
-          duration: 30,
-          dtmf: '1',
-        },
-      };
-      const res = {
-        status: jest.fn().mockReturnThis(),
-        json: jest.fn(),
-      };
-      const next = jest.fn();
-
-      await rfqController.handleCallWebhook(req, res, next);
-      expect(res.status).toHaveBeenCalledWith(200);
-      expect(res.json).toHaveBeenCalledWith(
-        expect.objectContaining({
-          success: true,
-          message: 'Call webhook processed',
-          updated: true,
-        })
-      );
+      obdVoiceService.recordCallAttempt(rfq, { vendorId: 'v1', vendorName: 'V1' }, { success: false, status: 'throttled', error: 'wait' });
+      expect(rfq.followUpData.vendors).toHaveLength(1);
+      expect(rfq.followUpData.vendors[0].call).toMatchObject({ status: 'throttled', attempts: 2, error: 'wait', campaignId: null });
     });
 
-    test('returns 400 if phone and campaignId are missing', async () => {
-      const req = { body: {} };
-      const res = {
-        status: jest.fn().mockReturnThis(),
-        json: jest.fn(),
-      };
-      const next = jest.fn();
-
-      await rfqController.handleCallWebhook(req, res, next);
-      expect(res.status).toHaveBeenCalledWith(400);
-      expect(res.json).toHaveBeenCalledWith(
-        expect.objectContaining({
-          success: false,
-          error: expect.stringContaining('Missing phone or campaignId'),
-        })
-      );
-    });
-
-    test('handles exact portal webhook payload with snake_case keys', async () => {
-      const mockRfq = {
-        id: 'rfq-wb-portal',
-        rfqNumber: 'RFQ-PORTAL-001',
-        followUpData: {
-          vendors: [{ vendorId: 'v-portal-1', phone: '9876543210', call: { messageId: 'camp-portal-1' } }],
-          callStats: { total: 1, connected: 0, avgDuration: null },
-        },
-      };
-      storeService.rfqs = [mockRfq];
-
-      const req = {
-        body: {
-          campaign_id: 'camp-portal-1',
-          user_id: '506155',
-          cli: '917090170801',
-          mobile: '9876543210',
-          answer_status: 'ANSWERED',
-          dtmf: '1',
-          billing_duration: 35,
-          hangup_cause: 'NORMAL_CLEARING',
-          dtmf_sequence: '1',
-        },
-      };
-      const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
-      const next = jest.fn();
-
-      await rfqController.handleCallWebhook(req, res, next);
-      expect(res.status).toHaveBeenCalledWith(200);
-      expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ success: true, updated: true }));
-    });
-
-    test('handles variations in payload keys (campId, mobile_number, callStatus, keypress)', async () => {
-      const mockRfq = {
-        id: 'rfq-wb-2',
-        rfqNumber: 'RFQ-WB-002',
-        followUpData: {
-          vendors: [{ vendorId: 'v-2', phone: '9876543211', call: { messageId: 'camp-alt-1' } }],
-          callStats: { total: 1, connected: 0, avgDuration: null },
-        },
-      };
-      storeService.rfqs = [mockRfq];
-      const persistSpy = jest.fn();
-      storeService._persistRFQ = persistSpy;
-
-      const req = {
-        body: {
-          campId: 'camp-alt-1',
-          mobile_number: '9876543211',
-          callStatus: 'COMPLETED',
-          callDuration: 45,
-          keypress: '2',
-        },
-      };
-      const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
-      const next = jest.fn();
-
-      await rfqController.handleCallWebhook(req, res, next);
-      expect(res.status).toHaveBeenCalledWith(200);
-      expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ success: true, updated: true }));
-      expect(persistSpy).toHaveBeenCalledWith(mockRfq);
-    });
-
-    test('handles webhook when no matching RFQ is found', async () => {
-      storeService.rfqs = [];
-      const req = {
-        body: {
-          campid: 'camp-unmatched',
-          phone: '9876543299',
-        },
-      };
-      const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
-      const next = jest.fn();
-
-      await rfqController.handleCallWebhook(req, res, next);
-      expect(res.status).toHaveBeenCalledWith(200);
-      expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ success: true, updated: false }));
-    });
-
-    test('handles fallback when storeService.getRFQs is undefined and _persistRFQ is absent', async () => {
-      const originalGetRFQs = storeService.getRFQs;
-      const originalPersist = storeService._persistRFQ;
-      try {
-        delete storeService.getRFQs;
-        delete storeService._persistRFQ;
-        const mockRfq = {
-          id: 'rfq-wb-3',
-          rfqNumber: 'RFQ-WB-003',
-          followUpData: {
-            vendors: [{ vendorId: 'v-3', phone: '9876543212', call: { messageId: 'camp-3' } }],
-          },
-        };
-        storeService.rfqs = [mockRfq];
-
-        const req = { body: { campaignId: 'camp-3', phone: '9876543212' } };
-        const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
-        const next = jest.fn();
-
-        await rfqController.handleCallWebhook(req, res, next);
-        expect(res.status).toHaveBeenCalledWith(200);
-        expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ success: true, updated: true }));
-      } finally {
-        storeService.getRFQs = originalGetRFQs;
-        storeService._persistRFQ = originalPersist;
-      }
-    });
-
-    test('calls next(err) if webhook handling throws an error', async () => {
-      const originalGetRFQs = storeService.getRFQs;
-      try {
-        storeService.getRFQs = () => {
-          throw new Error('Database connection failed');
-        };
-        const req = { body: { campaignId: 'camp-err', phone: '9876543210' } };
-        const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
-        const next = jest.fn();
-
-        await rfqController.handleCallWebhook(req, res, next);
-        expect(next).toHaveBeenCalledWith(expect.any(Error));
-      } finally {
-        storeService.getRFQs = originalGetRFQs;
-      }
-    });
-
-    test('enforces webhook authentication and signature validation when OBD_WEBHOOK_SECRET is configured', async () => {
-      process.env.OBD_WEBHOOK_SECRET = 'test_webhook_secret_key';
-      process.env.OBD_USER_ID = '506155';
-
-      // 1. Missing secret / signature returns 401
-      const reqMissing = { body: { campaignId: 'c1', phone: '9876543210' } };
-      const resMissing = { status: jest.fn().mockReturnThis(), json: jest.fn() };
-      await rfqController.handleCallWebhook(reqMissing, resMissing, jest.fn());
-      expect(resMissing.status).toHaveBeenCalledWith(401);
-
-      // 2. Invalid secret returns 401
-      const reqInvalid = {
-        headers: { 'x-webhook-secret': 'wrong_secret' },
-        body: { campaignId: 'c1', phone: '9876543210' },
-      };
-      const resInvalid = { status: jest.fn().mockReturnThis(), json: jest.fn() };
-      await rfqController.handleCallWebhook(reqInvalid, resInvalid, jest.fn());
-      expect(resInvalid.status).toHaveBeenCalledWith(401);
-
-      // 3. User ID account mismatch returns 401
-      const reqMismatch = {
-        headers: { 'x-webhook-secret': 'test_webhook_secret_key' },
-        body: { user_id: '999999', campaignId: 'c1', phone: '9876543210' },
-      };
-      const resMismatch = { status: jest.fn().mockReturnThis(), json: jest.fn() };
-      await rfqController.handleCallWebhook(reqMismatch, resMismatch, jest.fn());
-      expect(resMismatch.status).toHaveBeenCalledWith(401);
-
-      // 4. Valid secret returns 200
-      const reqValid = {
-        headers: { 'x-webhook-secret': 'test_webhook_secret_key' },
-        body: { user_id: '506155', campaignId: 'c1', phone: '9876543210' },
-      };
-      const resValid = { status: jest.fn().mockReturnThis(), json: jest.fn() };
-      await rfqController.handleCallWebhook(reqValid, resValid, jest.fn());
-      expect(resValid.status).toHaveBeenCalledWith(200);
-
-      // 5. Valid HMAC signature in x-signature returns 200
-      const crypto = require('crypto');
-      const payload = { user_id: '506155', campaignId: 'c1', phone: '9876543210' };
-      const hmac = crypto.createHmac('sha256', 'test_webhook_secret_key').update(JSON.stringify(payload)).digest('hex');
-      const reqHmac = {
-        headers: { 'x-signature': hmac },
-        body: payload,
-      };
-      const resHmac = { status: jest.fn().mockReturnThis(), json: jest.fn() };
-      await rfqController.handleCallWebhook(reqHmac, resHmac, jest.fn());
-      expect(resHmac.status).toHaveBeenCalledWith(200);
-
-      // 6. verifyCallWebhookSignature middleware
-      const nextFn = jest.fn();
-      rfqController.verifyCallWebhookSignature(reqValid, {}, nextFn);
-      expect(nextFn).toHaveBeenCalled();
-
-      const resMwInvalid = { status: jest.fn().mockReturnThis(), json: jest.fn() };
-      rfqController.verifyCallWebhookSignature(reqInvalid, resMwInvalid, jest.fn());
-      expect(resMwInvalid.status).toHaveBeenCalledWith(401);
+    test('matches an existing record by name and defaults a failure status', () => {
+      const rfq = { followUpData: { vendors: 'bad' } };
+      obdVoiceService.recordCallAttempt(rfq, { name: 'Named' }, { success: true, campaignId: 'C1' });
+      const record = obdVoiceService.recordCallAttempt(rfq, { name: ' named ' }, { success: false });
+      expect(rfq.followUpData.vendors).toHaveLength(1);
+      expect(record.call).toMatchObject({ status: 'failed', error: null });
     });
   });
 
-  describe('rfqController.initiateVendorCall()', () => {
-    test('refuses unauthenticated caller (401)', async () => {
-      const req = { params: { id: 'rfq-1' }, body: {} };
-      const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
-      const next = jest.fn();
-
-      await rfqController.initiateVendorCall(req, res, next);
-      expect(res.status).toHaveBeenCalledWith(401);
-    });
-
-    test('refuses unauthorized role (403)', async () => {
-      const req = { user: { role: 'vendor' }, params: { id: 'rfq-1' }, body: {} };
-      const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
-      const next = jest.fn();
-
-      await rfqController.initiateVendorCall(req, res, next);
-      expect(res.status).toHaveBeenCalledWith(403);
-    });
-
-    test('returns 404 if RFQ is not found or not accessible', async () => {
-      storeService.rfqs = [];
-      const req = { user: { role: 'admin' }, params: { id: 'rfq-missing' }, body: {} };
-      const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
-      const next = jest.fn();
-
-      await rfqController.initiateVendorCall(req, res, next);
-      expect(res.status).toHaveBeenCalledWith(404);
-    });
-
-    test('returns 404 if buyer cannot access RFQ from another account', async () => {
-      const mockRfq = { id: 'rfq-other-acc', buyerAccountId: 'acc-other' };
-      storeService.rfqs = [mockRfq];
-      const req = {
-        user: { role: 'buyer', email: 'buyer@example.com' },
-        params: { id: 'rfq-other-acc' },
-        body: {},
-      };
-      const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
-      const next = jest.fn();
-
-      await rfqController.initiateVendorCall(req, res, next);
-      expect(res.status).toHaveBeenCalledWith(404);
-    });
-
-    test('returns 503 if OBD is not configured', async () => {
-      const mockRfq = { id: 'rfq-init-1', rfqNumber: 'RFQ-INIT-1', buyerAccountId: 'acc-1' };
-      storeService.rfqs = [mockRfq];
-      jest.spyOn(obdVoiceService, 'isConfigured').mockReturnValue(false);
-
-      const req = { user: { role: 'admin' }, params: { id: 'rfq-init-1' }, body: { phone: '9876543210' } };
-      const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
-      const next = jest.fn();
-
-      await rfqController.initiateVendorCall(req, res, next);
-      expect(res.status).toHaveBeenCalledWith(503);
-    });
-
-    test('returns 400 if phone is missing for vendor and body', async () => {
-      const mockRfq = {
-        id: 'rfq-init-2',
-        rfqNumber: 'RFQ-INIT-2',
-        assignedVendors: [{ id: 'v-no-ph', name: 'No Phone' }],
-      };
-      storeService.rfqs = [mockRfq];
-      jest.spyOn(obdVoiceService, 'isConfigured').mockReturnValue(true);
-
-      const req = { user: { role: 'admin' }, params: { id: 'rfq-init-2' }, body: { vendorId: 'v-no-ph' } };
-      const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
-      const next = jest.fn();
-
-      await rfqController.initiateVendorCall(req, res, next);
-      expect(res.status).toHaveBeenCalledWith(400);
-      expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ error: expect.stringContaining('No phone number') }));
-    });
-
-    test('initiates outbound call successfully with vendorId match and updates rfq stats (200)', async () => {
-      const mockRfq = {
-        id: 'rfq-init-3',
-        rfqNumber: 'RFQ-CALL-INSTANT-3',
-        title: 'Instant Calling',
-        assignedVendors: [{ id: 'v-inst-1', name: 'Instant Vendor', phone: '9876543210' }],
-        followUpData: {
-          vendors: [{ id: 'v-inst-1', vendorId: 'v-inst-1' }],
-          callStats: { total: 0, connected: 0, avgDuration: null },
-        },
-      };
-      storeService.rfqs = [mockRfq];
-      jest.spyOn(obdVoiceService, 'isConfigured').mockReturnValue(true);
-      jest.spyOn(obdVoiceService, 'sendRfqVoiceReminder').mockResolvedValue({
-        success: true,
-        campaignId: 'camp-inst-1',
-      });
-
-      const req = {
-        user: { role: 'category_manager' },
-        params: { id: 'rfq-init-3' },
-        body: { vendorId: 'v-inst-1', phone: '9876543210', dtmf: '1' },
-      };
-      const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
-      const next = jest.fn();
-
-      await rfqController.initiateVendorCall(req, res, next);
-      expect(res.status).toHaveBeenCalledWith(200);
-      expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ success: true, campaignId: 'camp-inst-1' }));
-    });
-
-    test('initiates call using fallback vendor and initializes missing callStats when followUpData present', async () => {
-      const mockRfq = {
-        id: 'rfq-init-fallback',
-        rfqNumber: 'RFQ-CALL-FB',
-        title: 'Fallback Calling',
-        assignedVendors: null,
-        followUpData: {},
-      };
-      storeService.rfqs = [mockRfq];
-      jest.spyOn(obdVoiceService, 'isConfigured').mockReturnValue(true);
-      jest.spyOn(obdVoiceService, 'sendRfqVoiceReminder').mockResolvedValue({
-        success: true,
-        campaignId: 'camp-fb-1',
-      });
-
-      const req = {
-        user: { role: 'admin' },
-        params: { id: 'rfq-init-fallback' },
-        body: { phone: '9876543210' },
-      };
-      const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
-      const next = jest.fn();
-
-      await rfqController.initiateVendorCall(req, res, next);
-      expect(res.status).toHaveBeenCalledWith(200);
-      expect(mockRfq.followUpData.callStats.total).toBe(1);
-    });
-
-    test('resolves phone from mobile and mobileNumber when phone property is missing', async () => {
-      const mockRfq = {
-        id: 'rfq-init-mob',
-        rfqNumber: 'RFQ-CALL-MOB',
-        assignedVendors: [
-          { vendorId: 'v-mob', name: 'Mobile Vendor', mobile: '9876543211' },
-          { vendorId: 'v-num', name: 'Num Vendor', mobileNumber: '9876543212' },
+  describe('recordCallOutcome()', () => {
+    const baseRfq = () => ({
+      followUpData: {
+        vendors: [
+          { vendorId: 'v1', vendorName: 'One', phone: '9000000001', call: { status: 'queued', campaignId: 'C1', attempts: 1 } },
+          { id: 'v2', name: 'Two', mobile: '+91 9000000002', call: { messageId: 'C2' } },
+          { vendorId: 'v3', vendorName: 'Three', mobileNumber: '9000000003' },
         ],
-      };
-      storeService.rfqs = [mockRfq];
-      jest.spyOn(obdVoiceService, 'isConfigured').mockReturnValue(true);
-      const callSpy = jest.spyOn(obdVoiceService, 'sendRfqVoiceReminder').mockResolvedValue({
-        success: true,
-        campaignId: 'camp-mob',
-      });
-
-      const req1 = {
-        user: { role: 'admin' },
-        params: { id: 'rfq-init-mob' },
-        body: { vendorId: 'v-mob' },
-      };
-      const res1 = { status: jest.fn().mockReturnThis(), json: jest.fn() };
-      await rfqController.initiateVendorCall(req1, res1, jest.fn());
-      expect(res1.status).toHaveBeenCalledWith(200);
-
-      const req2 = {
-        user: { role: 'admin' },
-        params: { id: 'rfq-init-mob' },
-        body: { vendorId: 'v-num' },
-      };
-      const res2 = { status: jest.fn().mockReturnThis(), json: jest.fn() };
-      await rfqController.initiateVendorCall(req2, res2, jest.fn());
-      expect(res2.status).toHaveBeenCalledWith(200);
-      expect(callSpy).toHaveBeenCalledTimes(2);
+      },
     });
 
-    test('returns 422 if call dispatch fails', async () => {
-      const mockRfq = {
-        id: 'rfq-init-4',
-        rfqNumber: 'RFQ-CALL-FAIL',
-        assignedVendors: [{ id: 'v-fail-1', name: 'Fail Vendor', phone: '9876543210' }],
-      };
-      storeService.rfqs = [mockRfq];
-      jest.spyOn(obdVoiceService, 'isConfigured').mockReturnValue(true);
-      jest.spyOn(obdVoiceService, 'sendRfqVoiceReminder').mockResolvedValue({
-        success: false,
-        status: 'failed',
-        error: 'Out of quota',
-      });
-
-      const req = {
-        user: { role: 'admin' },
-        params: { id: 'rfq-init-4' },
-        body: { vendorId: 'v-fail-1', phone: '9876543210' },
-      };
-      const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
-      const next = jest.fn();
-
-      await rfqController.initiateVendorCall(req, res, next);
-      expect(res.status).toHaveBeenCalledWith(422);
-      expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ success: false, error: 'Out of quota' }));
+    test('returns null without an RFQ or a matching vendor', () => {
+      expect(obdVoiceService.recordCallOutcome(null, {})).toBeNull();
+      expect(obdVoiceService.recordCallOutcome(baseRfq(), { campaignId: 'nope' })).toBeNull();
+      const empty = {};
+      expect(obdVoiceService.recordCallOutcome(empty)).toBeNull();
+      expect(empty.followUpData.vendors).toEqual([]);
     });
 
-    test('calls next(err) if initiateVendorCall throws an unexpected error', async () => {
-      jest.spyOn(storeService, 'getRFQByIdAsync').mockRejectedValueOnce(new Error('Async error'));
-      const req = { user: { role: 'admin' }, params: { id: 'rfq-err' }, body: {} };
-      const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
-      const next = jest.fn();
+    test('matches by vendor ID and records an answered call with duration', () => {
+      const rfq = baseRfq();
+      const record = obdVoiceService.recordCallOutcome(rfq, { vendorId: 'v1', campaignId: 'C1', status: 'ANSWERED', duration: '30', dtmf: 1 });
+      expect(record.call).toMatchObject({ status: 'answered', duration: 30, dtmf: '1', campaignId: 'C1', attempts: 1 });
+      expect(record.call.answeredAt).toBeDefined();
+      expect(rfq.followUpData.callStats).toEqual({ total: 2, connected: 1, avgDuration: 30 });
+    });
 
-      await rfqController.initiateVendorCall(req, res, next);
+    test('matches by campaign ID (messageId), by name and by phone', () => {
+      const rfq = baseRfq();
+      expect(obdVoiceService.recordCallOutcome(rfq, { vendorId: 'missing', campaignId: 'C2', status: 'busy' }).id).toBe('v2');
+      expect(rfq.followUpData.vendors[1].call.campaignId).toBe('C2');
+      expect(obdVoiceService.recordCallOutcome(rfq, { vendorName: 'THREE', status: 'no answer' }).vendorId).toBe('v3');
+      expect(obdVoiceService.recordCallOutcome(baseRfq(), { phone: '919000000002' }).id).toBe('v2');
+      const r = obdVoiceService.recordCallOutcome(baseRfq(), { phone: '9000000003', duration: 'x' });
+      expect(r.call).toMatchObject({ status: 'completed', duration: undefined, campaignId: null });
+    });
+  });
+
+  describe('dispatchVendorCall()', () => {
+    const rfq = { id: 'rfq-d', rfqNumber: 'RFQ-D', title: 'T', buyerAccountId: 'acc' };
+
+    test('skips a vendor without a phone number', async () => {
+      expect(await obdVoiceService.dispatchVendorCall({ rfq, vendor: { id: 'v' } }))
+        .toMatchObject({ success: false, status: 'skipped', tracked: false });
+      expect((await obdVoiceService.dispatchVendorCall()).status).toBe('skipped');
+    });
+
+    test('does not track a call the gateway did not accept', async () => {
+      process.env.OBD_TEST_LIVE = '1';
+      const result = await obdVoiceService.dispatchVendorCall({ rfq, vendor: { id: 'v', phone: '9876543210' } });
+      expect(result).toMatchObject({ success: false, status: 'not_configured', tracked: false });
+    });
+
+    test('stores the campaign in memory when no database is configured', async () => {
+      const result = await obdVoiceService.dispatchVendorCall({ rfq, vendor: { vendorId: 'v', vendorName: 'Vee', mobile: '9876543210' }, source: 'batch' });
+      expect(result).toMatchObject({ success: true, campaignId: 'obd-test-camp-id', tracked: true });
+      const { campaign } = await obdVoiceService.findCallCampaign({ campaignId: 'obd-test-camp-id' });
+      expect(campaign).toMatchObject({ rfq_id: 'rfq-d', vendor_id: 'v', vendor_name: 'Vee', phone: '9876543210' });
+    });
+
+    test('stores the campaign in the database when one is configured', async () => {
+      const insert = jest.spyOn(obdCallQueries, 'insertCallCampaign').mockResolvedValue(true);
+      const result = await obdVoiceService.dispatchVendorCall({ rfq: { rfqNumber: 'RFQ-N' }, vendor: { phone: '9876543210' } });
+      expect(result.tracked).toBe(true);
+      expect(insert).toHaveBeenCalledWith(expect.objectContaining({
+        campaignId: 'obd-test-camp-id', rfqId: 'RFQ-N', vendorId: null, vendorName: null, buyerAccountId: null, source: 'manual',
+      }));
+    });
+
+    test('still reports the call as placed when storing the campaign fails', async () => {
+      jest.spyOn(obdCallQueries, 'insertCallCampaign').mockRejectedValue(new Error('db down'));
+      const result = await obdVoiceService.dispatchVendorCall({ rfq, vendor: { id: 'v', name: 'N', phone: '9876543210' } });
+      expect(result).toMatchObject({ success: true, tracked: false });
+    });
+  });
+
+  describe('findCallCampaign() and completeCallCampaign()', () => {
+    test('finds by campaign ID in the database', async () => {
+      jest.spyOn(obdCallQueries, 'getCallCampaign').mockResolvedValue({ campaign_id: 'DB1' });
+      expect(await obdVoiceService.findCallCampaign({ campaignId: 'DB1' })).toEqual({ campaign: { campaign_id: 'DB1' } });
+    });
+
+    test('reports an unknown campaign and a missing identifier', async () => {
+      expect(await obdVoiceService.findCallCampaign({ campaignId: 'nope' })).toEqual({ campaign: null, reason: 'unknown_campaign' });
+      expect(await obdVoiceService.findCallCampaign({ phone: 'abc' })).toEqual({ campaign: null, reason: 'no_identifier' });
+    });
+
+    test('matches a phone only when exactly one call to it is waiting', async () => {
+      const dbRows = jest.spyOn(obdCallQueries, 'getOpenCallCampaignsForPhone');
+      dbRows.mockResolvedValueOnce([{ campaign_id: 'P1' }]);
+      expect((await obdVoiceService.findCallCampaign({ phone: '9876543210' })).campaign).toEqual({ campaign_id: 'P1' });
+
+      dbRows.mockResolvedValueOnce([{ campaign_id: 'P1' }, { campaign_id: 'P2' }]);
+      expect(await obdVoiceService.findCallCampaign({ phone: '9876543210' })).toEqual({ campaign: null, reason: 'ambiguous_phone' });
+
+      dbRows.mockResolvedValue([]);
+      expect(await obdVoiceService.findCallCampaign({ phone: '9876543210' })).toEqual({ campaign: null, reason: 'unknown_phone' });
+
+      await obdVoiceService.dispatchVendorCall({ rfq: { id: 'r' }, vendor: { id: 'v', phone: '9876543299' } });
+      expect((await obdVoiceService.findCallCampaign({ phone: '9876543299' })).campaign.campaign_id).toBe('obd-test-camp-id');
+    });
+
+    test('completes an in-memory campaign, or delegates to the database', async () => {
+      await obdVoiceService.dispatchVendorCall({ rfq: { id: 'r' }, vendor: { id: 'v', phone: '9876543298' } });
+      expect(await obdVoiceService.completeCallCampaign('obd-test-camp-id', { status: 'answered', duration: 5 })).toBe(true);
+      expect((await obdVoiceService.findCallCampaign({ campaignId: 'obd-test-camp-id' })).campaign.status).toBe('answered');
+      expect((await obdVoiceService.findCallCampaign({ phone: '9876543298' })).reason).toBe('unknown_phone');
+
+      const complete = jest.spyOn(obdCallQueries, 'completeCallCampaign').mockResolvedValue(true);
+      expect(await obdVoiceService.completeCallCampaign('DB9', { status: 'busy' })).toBe(true);
+      expect(complete).toHaveBeenCalledWith('DB9', { status: 'busy' });
+    });
+  });
+
+  describe('rfqController call webhook', () => {
+    const SECRET = 'whsec_test';
+
+    test('refuses every callback when OBD_WEBHOOK_SECRET is not set, even if other webhook secrets are', () => {
+      process.env.WEBHOOK_SECRET = 'other';
+      process.env.ACTION_CENTER_COMM_WEBHOOK_SECRET = 'other2';
+      const res = mockRes();
+      const next = jest.fn();
+      rfqController.verifyCallWebhookSignature({ headers: { 'x-webhook-secret': 'other' }, body: {} }, res, next);
+      expect(res.status).toHaveBeenCalledWith(503);
+      expect(next).not.toHaveBeenCalled();
+    });
+
+    test('accepts the secret from headers, a Bearer token, the query string or an HMAC of the body', () => {
+      process.env.OBD_WEBHOOK_SECRET = SECRET;
+      const verify = rfqController.verifyCallWebhookAuthenticity;
+      expect(verify({ headers: { 'x-webhook-secret': SECRET }, body: {} }).valid).toBe(true);
+      expect(verify({ headers: { 'x-gateway-secret': SECRET } }).valid).toBe(true);
+      expect(verify({ headers: { authorization: `Bearer ${SECRET}` }, body: {} }).valid).toBe(true);
+      expect(verify({ headers: {}, query: { secret: SECRET }, body: {} }).valid).toBe(true);
+      const crypto = require('crypto');
+      const rawBody = '{"campaignId":"1"}';
+      const hmac = crypto.createHmac('sha256', SECRET).update(rawBody).digest('hex');
+      expect(verify({ headers: { 'x-signature': hmac }, rawBody, body: {} }).valid).toBe(true);
+      const hmacOfParsed = crypto.createHmac('sha256', SECRET).update('{}').digest('hex');
+      expect(verify({ headers: { 'x-obd-signature': hmacOfParsed } }).valid).toBe(true);
+    });
+
+    test('rejects a missing or wrong secret and a mismatched account', () => {
+      process.env.OBD_WEBHOOK_SECRET = SECRET;
+      process.env.OBD_USER_ID = '500128';
+      const verify = rfqController.verifyCallWebhookAuthenticity;
+      expect(verify({ headers: { authorization: 'Basic x' }, body: {} })).toMatchObject({ valid: false, status: 401, error: expect.stringMatching(/Missing/) });
+      expect(verify({ headers: { 'x-webhook-secret': 'wrong' }, body: {} })).toMatchObject({ valid: false, error: expect.stringMatching(/Invalid/) });
+      expect(verify({ headers: { 'x-webhook-secret': SECRET }, body: { user_id: '1' } })).toMatchObject({ valid: false, error: expect.stringMatching(/account mismatch/) });
+      expect(verify({ headers: { 'x-webhook-secret': SECRET }, body: { userId: '500128' } }).valid).toBe(true);
+
+      const res = mockRes();
+      rfqController.verifyCallWebhookSignature({ headers: {}, body: {} }, res, jest.fn());
+      expect(res.status).toHaveBeenCalledWith(401);
+      const next = jest.fn();
+      rfqController.verifyCallWebhookSignature({ headers: { 'x-webhook-secret': SECRET } }, mockRes(), next);
+      expect(next).toHaveBeenCalled();
+    });
+
+    test('returns 400 without a phone or campaign ID', async () => {
+      const res = mockRes();
+      await rfqController.handleCallWebhook({ body: {} }, res, jest.fn());
+      expect(res.status).toHaveBeenCalledWith(400);
+      const res2 = mockRes();
+      await rfqController.handleCallWebhook({}, res2, jest.fn());
+      expect(res2.status).toHaveBeenCalledWith(400);
+    });
+
+    test('acknowledges a callback that matches no placed call without changing anything', async () => {
+      const apply = jest.spyOn(storeService, 'applyRfqCallUpdate');
+      const res = mockRes();
+      await rfqController.handleCallWebhook({ body: { campid: 'unknown-camp', mobile_no: '9876543210' } }, res, jest.fn());
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ updated: false, reason: 'unknown_campaign' }));
+      expect(apply).not.toHaveBeenCalled();
+    });
+
+    test('updates the RFQ and vendor the campaign was placed for', async () => {
+      const rfq = {
+        id: 'rfq-wh-1',
+        rfqNumber: 'RFQ-WH-1',
+        status: 'Open',
+        assignedVendors: [{ id: 'v-wh', name: 'Webhook Vendor', phone: '9876543210' }],
+      };
+      storeService.rfqs = [rfq];
+      await obdVoiceService.dispatchVendorCall({ rfq, vendor: rfq.assignedVendors[0] });
+
+      const res = mockRes();
+      await rfqController.handleCallWebhook({
+        body: { campaign_id: 'obd-test-camp-id', call_status: 'ANSWERED', call_duration: '42', keypress: '1' },
+      }, res, jest.fn());
+
+      expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ updated: true, rfqNumber: 'RFQ-WH-1', status: 'answered' }));
+      const stored = storeService.rfqs.find((r) => r.id === 'rfq-wh-1');
+      const vendor = stored.followUpData.vendors.find((v) => v.vendorId === 'v-wh');
+      expect(vendor.call).toMatchObject({ status: 'answered', duration: 42, dtmf: '1' });
+      expect(storeService.getRFQById('rfq-wh-1').followUpData.callStats).toEqual({ total: 1, connected: 1, avgDuration: 42 });
+    });
+
+    test('matches by phone alone and reports updated:false when the RFQ is gone', async () => {
+      jest.spyOn(obdVoiceService, 'findCallCampaign').mockResolvedValue({
+        campaign: { campaign_id: 'C-GONE', rfq_id: 'rfq-gone', phone: '9876543210' },
+      });
+      jest.spyOn(obdVoiceService, 'completeCallCampaign').mockResolvedValue(true);
+      jest.spyOn(storeService, 'applyRfqCallUpdate').mockResolvedValue(null);
+      const res = mockRes();
+      await rfqController.handleCallWebhook({ body: { phone: '9876543210', hangup_cause: 'busy', billing_duration: 0, dtmf_sequence: '' } }, res, jest.fn());
+      expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ updated: false, rfqNumber: null, status: 'busy' }));
+    });
+
+    test('reads the call result from answer_status ahead of a generic status field', async () => {
+      jest.spyOn(obdVoiceService, 'findCallCampaign').mockResolvedValue({
+        campaign: { campaign_id: 'C-AS', rfq_id: 'rfq-as', phone: '9876543210' },
+      });
+      jest.spyOn(obdVoiceService, 'completeCallCampaign').mockResolvedValue(true);
+      jest.spyOn(storeService, 'applyRfqCallUpdate').mockResolvedValue(null);
+      const res = mockRes();
+      await rfqController.handleCallWebhook({ body: { campaignId: 'C-AS', status: 'completed', answer_status: 'ANSWERED' } }, res, jest.fn());
+      expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ status: 'answered' }));
+    });
+
+    test('passes errors to next()', async () => {
+      jest.spyOn(obdVoiceService, 'findCallCampaign').mockRejectedValue(new Error('db'));
+      const next = jest.fn();
+      await rfqController.handleCallWebhook({ body: { campaignId: 'x' } }, mockRes(), next);
       expect(next).toHaveBeenCalledWith(expect.any(Error));
     });
   });
 
-  describe('rfqController.triggerBatchChaser() with call channel', () => {
-    test('dispatches OBD voice call chaser when channels includes call and obdVoiceService is configured', async () => {
-      const mockRfq = {
-        id: 'rfq-chaser-obd-1',
-        rfqNumber: 'RFQ-CHASER-001',
-        title: 'Chaser RFQ',
-        assignedVendors: [
-          { id: 'v-chaser-1', name: 'Vendor 1', phone: '9876543210' },
-          { id: 'v-chaser-2', name: 'Vendor 2', mobile: '9876543211' },
-          { id: 'v-chaser-3', name: 'Vendor 3', mobileNumber: '9876543212' },
-          { id: 'v-chaser-4', name: 'Vendor 4' },
-        ],
-      };
-      storeService.rfqs = [mockRfq];
-
-      jest.spyOn(obdVoiceService, 'isConfigured').mockReturnValue(true);
-      const voiceSpy = jest.spyOn(obdVoiceService, 'sendRfqVoiceReminder').mockImplementation(async ({ phone }) => {
-        if (phone === '9876543211') {
-          return { success: false, error: 'Line busy' };
-        }
-        return { success: true, campaignId: `camp-${phone}` };
-      });
-
-      const req = {
-        user: { role: 'admin', email: 'admin@example.com' },
-        params: { id: 'rfq-chaser-obd-1' },
-        body: { channels: ['call'] },
-      };
-      const res = {
-        status: jest.fn().mockReturnThis(),
-        json: jest.fn(),
-      };
-      const next = jest.fn();
-
-      await rfqController.triggerBatchChaser(req, res, next);
-      expect(res.json).toHaveBeenCalled();
-      const responseData = res.json.mock.calls[0][0];
-      expect(responseData.sentCount).toBeGreaterThan(0);
-      expect(voiceSpy).toHaveBeenCalled();
+  describe('rfqController.initiateVendorCall()', () => {
+    const admin = { role: 'admin', email: 'admin@example.com' };
+    const callRfq = () => ({
+      id: 'rfq-call-1',
+      rfqNumber: 'RFQ-CALL-1',
+      title: 'Call RFQ',
+      status: 'Open',
+      buyerAccountId: 'acc-1',
+      assignedVendors: [
+        { id: 'v-1', name: 'Vendor One', phone: '9876543210' },
+        { id: 'v-nophone', name: 'No Phone' },
+      ],
     });
 
-    test('handles triggerBatchChaser when obdVoiceService is not configured', async () => {
-      const mockRfq = {
-        id: 'rfq-chaser-obd-2',
-        rfqNumber: 'RFQ-CHASER-002',
-        title: 'Chaser RFQ Unconfigured',
-        assignedVendors: [{ id: 'v-chaser-5', name: 'Vendor 5', phone: '9876543210' }],
-      };
-      storeService.rfqs = [mockRfq];
-
-      jest.spyOn(obdVoiceService, 'isConfigured').mockReturnValue(false);
-      const voiceSpy = jest.spyOn(obdVoiceService, 'sendRfqVoiceReminder');
-
-      const req = {
-        user: { role: 'admin', email: 'admin@example.com' },
-        params: { id: 'rfq-chaser-obd-2' },
-        body: { channels: ['call'] },
-      };
-      const res = {
-        status: jest.fn().mockReturnThis(),
-        json: jest.fn(),
-      };
-      const next = jest.fn();
-
-      await rfqController.triggerBatchChaser(req, res, next);
-      expect(voiceSpy).not.toHaveBeenCalled();
-      expect(res.status).toHaveBeenCalledWith(422);
+    beforeEach(() => {
+      configureGateway();
+      delete process.env.OBD_TEST_LIVE;
     });
 
-    test('catches unexpected error in sendRfqVoiceReminder and records row as failed without crashing', async () => {
-      const mockRfq = {
-        id: 'rfq-chaser-err-1',
-        rfqNumber: 'RFQ-CHASER-ERR',
-        title: 'Chaser Err RFQ',
-        assignedVendors: [
-          { id: 'v-chaser-err', name: 'Vendor Err', phone: '9876543210' },
-        ],
-      };
-      storeService.rfqs = [mockRfq];
+    test('refuses a missing session (401) and a vendor role (403)', async () => {
+      const res = mockRes();
+      await rfqController.initiateVendorCall({ params: { id: 'x' } }, res, jest.fn());
+      expect(res.status).toHaveBeenCalledWith(401);
+      const res2 = mockRes();
+      await rfqController.initiateVendorCall({ user: { role: 'vendor' }, params: { id: 'x' }, body: {} }, res2, jest.fn());
+      expect(res2.status).toHaveBeenCalledWith(403);
+    });
 
-      jest.spyOn(obdVoiceService, 'isConfigured').mockReturnValue(true);
-      jest.spyOn(obdVoiceService, 'sendRfqVoiceReminder').mockRejectedValue(new Error('Network connection aborted'));
+    test('returns 404 for an unknown RFQ', async () => {
+      storeService.rfqs = [];
+      const res = mockRes();
+      await rfqController.initiateVendorCall({ user: admin, params: { id: 'missing' }, body: {} }, res, jest.fn());
+      expect(res.status).toHaveBeenCalledWith(404);
+    });
 
-      const req = {
-        user: { role: 'admin', email: 'admin@example.com' },
-        params: { id: 'rfq-chaser-err-1' },
-        body: { channels: ['call'] },
-      };
-      const res = {
-        status: jest.fn().mockReturnThis(),
-        json: jest.fn(),
-      };
-      const next = jest.fn();
-
-      await rfqController.triggerBatchChaser(req, res, next);
+    test('returns 503 with the reason when the gateway is not configured', async () => {
+      storeService.rfqs = [callRfq()];
+      delete process.env.OBD_DEFAULT_PROMPT_ID;
+      const res = mockRes();
+      await rfqController.initiateVendorCall({ user: admin, params: { id: 'rfq-call-1' }, body: { vendorId: 'v-1' } }, res, jest.fn());
       expect(res.status).toHaveBeenCalledWith(503);
-      const resData = res.json.mock.calls[0][0];
-      expect(resData.results[0].status).toBe('failed');
-      expect(resData.results[0].error).toContain('Network connection aborted');
+      expect(res.json.mock.calls[0][0].error).toMatch(/OBD_DEFAULT_PROMPT_ID/);
+    });
+
+    test('refuses to call a number that does not belong to a vendor on the RFQ', async () => {
+      storeService.rfqs = [callRfq()];
+      const dispatch = jest.spyOn(obdVoiceService, 'dispatchVendorCall');
+      const res = mockRes();
+      await rfqController.initiateVendorCall({ user: admin, params: { id: 'rfq-call-1' }, body: { phone: '9999999999' } }, res, jest.fn());
+      expect(res.status).toHaveBeenCalledWith(404);
+      const res2 = mockRes();
+      await rfqController.initiateVendorCall({ user: admin, params: { id: 'rfq-call-1' }, body: { vendorId: 'not-on-rfq', phone: '9999999999' } }, res2, jest.fn());
+      expect(res2.status).toHaveBeenCalledWith(404);
+      expect(dispatch).not.toHaveBeenCalled();
+    });
+
+    test('returns 400 when the vendor has no phone on record', async () => {
+      storeService.rfqs = [callRfq()];
+      const res = mockRes();
+      await rfqController.initiateVendorCall({ user: admin, params: { id: 'rfq-call-1' }, body: { vendorId: 'v-nophone', phone: '9999999999' } }, res, jest.fn());
+      expect(res.status).toHaveBeenCalledWith(400);
+    });
+
+    test('dials the vendor number on record, ignoring a phone in the body, and records the attempt', async () => {
+      storeService.rfqs = [callRfq()];
+      const dispatch = jest.spyOn(obdVoiceService, 'dispatchVendorCall');
+      const res = mockRes();
+      await rfqController.initiateVendorCall({ user: admin, params: { id: 'rfq-call-1' }, body: { vendorId: 'v-1', phone: '9999999999', dtmf: '1' } }, res, jest.fn());
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ success: true, campaignId: 'obd-test-camp-id', vendorName: 'Vendor One' }));
+      expect(dispatch.mock.calls[0][0].vendor.phone).toBe('9876543210');
+      expect(dispatch.mock.calls[0][0].dtmf).toBe('1');
+      const stored = storeService.rfqs.find((r) => r.id === 'rfq-call-1');
+      const record = stored.followUpData.vendors.find((v) => v.vendorId === 'v-1');
+      expect(record.call).toMatchObject({ status: 'queued', campaignId: 'obd-test-camp-id', attempts: 1 });
+    });
+
+    test('finds a roster vendor by name and takes the phone from the vendor master', async () => {
+      const rfq = callRfq();
+      rfq.followUpData = { vendors: [{ vendorId: 'v-net', vendorName: 'Network Vendor' }] };
+      storeService.rfqs = [rfq];
+      jest.spyOn(storeService, 'getVendorById').mockReturnValue({ id: 'v-net', name: 'Network Vendor', mobile: '9876500000' });
+      const dispatch = jest.spyOn(obdVoiceService, 'dispatchVendorCall');
+      const res = mockRes();
+      await rfqController.initiateVendorCall({ user: admin, params: { id: 'rfq-call-1' }, body: { vendorName: ' network vendor ' } }, res, jest.fn());
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(dispatch.mock.calls[0][0].vendor).toMatchObject({ id: 'v-net', name: 'Network Vendor', phone: '9876500000' });
+    });
+
+    test('still reports a placed call as placed when saving it on the RFQ fails, so it is not retried', async () => {
+      storeService.rfqs = [callRfq()];
+      jest.spyOn(storeService, 'applyRfqCallUpdate').mockRejectedValue(new Error('db down'));
+      const res = mockRes();
+      const next = jest.fn();
+      await rfqController.initiateVendorCall({ user: admin, params: { id: 'rfq-call-1' }, body: { vendorId: 'v-1' } }, res, next);
+      expect(next).not.toHaveBeenCalled();
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ success: true, recorded: false, campaignId: 'obd-test-camp-id' }));
+    });
+
+    test('returns 422 when the gateway does not accept the call', async () => {
+      storeService.rfqs = [callRfq()];
+      jest.spyOn(obdVoiceService, 'dispatchVendorCall').mockResolvedValue({ success: false, status: 'failed', error: 'Line busy' });
+      const res = mockRes();
+      await rfqController.initiateVendorCall({ user: admin, params: { id: 'rfq-call-1' }, body: { vendorName: 'Vendor One' } }, res, jest.fn());
+      expect(res.status).toHaveBeenCalledWith(422);
+      expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ success: false, error: 'Line busy', vendorName: 'Vendor One' }));
+    });
+
+    test('passes errors to next()', async () => {
+      jest.spyOn(storeService, 'getRFQByIdAsync').mockRejectedValueOnce(new Error('Async error'));
+      const next = jest.fn();
+      await rfqController.initiateVendorCall({ user: admin, params: { id: 'x' }, body: {} }, mockRes(), next);
+      expect(next).toHaveBeenCalledWith(expect.any(Error));
     });
   });
 
-  describe('rfqController helper coverage boosters', () => {
-    test('isPastDate handles various date inputs and nulls', () => {
-      expect(rfqController.isPastDate(null)).toBe(false);
-      expect(rfqController.isPastDate('')).toBe(false);
-      expect(rfqController.isPastDate('invalid')).toBe(false);
-      expect(rfqController.isPastDate('2000-01-01')).toBe(true);
-      expect(rfqController.isPastDate('2099-01-01')).toBe(false);
+  describe('rfqController.triggerBatchChaser() with the call channel', () => {
+    const admin = { role: 'admin', email: 'admin@example.com' };
+    const batchRfq = () => ({
+      id: 'rfq-batch-1',
+      rfqNumber: 'RFQ-BATCH-1',
+      title: 'Batch RFQ',
+      status: 'Open',
+      assignedVendors: [
+        { id: 'v-b1', name: 'Vendor 1', phone: '9876543210' },
+        { id: 'v-b2', name: 'Vendor 2', mobile: '9876543211' },
+        { id: 'v-b3', name: 'Vendor 3' },
+      ],
     });
 
-    test('resolveVendorForUser handles user resolution branches', async () => {
-      expect(await rfqController.resolveVendorForUser(null)).toBeNull();
-      expect(await rfqController.resolveVendorForUser({})).toBeNull();
-      expect(await rfqController.resolveVendorForUser({ email: 'none@vendor.com', role: 'admin' })).toBeNull();
+    beforeEach(() => {
+      configureGateway();
     });
 
-    test('applyVendorBuyerPrivacy masks buyer details appropriately', () => {
-      const rfq = {
-        id: 'rfq-priv',
-        buyerAccountId: 'acc-1',
-        buyerName: 'Buyer Inc',
-        buyerEmail: 'buyer@inc.com',
-        buyerPhone: '1234567890',
-        shippingAddress: { city: 'Mumbai', state: 'MH' },
-        quotes: [
-          {
-            vendorId: 'v-priv',
-            submittedAt: new Date().toISOString(),
-          },
-        ],
-      };
-      const masked = rfqController.applyVendorBuyerPrivacy(rfq, { id: 'v-priv' });
-      expect(masked.buyerName).toBe('');
-      expect(masked.buyerEmail).toBe('');
-      expect(masked.buyerPhone).toBe('');
-      expect(masked.buyerDetailsHidden).toBe(true);
+    test('places each call, reports per-vendor outcomes and records campaign IDs on the RFQ', async () => {
+      storeService.rfqs = [batchRfq()];
+      jest.spyOn(storeService, 'getVendorById').mockReturnValue(null);
+      jest.spyOn(obdVoiceService, 'dispatchVendorCall').mockImplementation(async ({ vendor, source }) => {
+        expect(source).toBe('batch');
+        if (vendor.id === 'v-b2') return { success: false, status: 'failed', error: 'Line busy' };
+        if (vendor.id === 'v-b3') return { success: false, status: 'skipped', error: 'No phone number on record for this vendor' };
+        return { success: true, status: 'sent', campaignId: 'CB-1' };
+      });
+      const res = mockRes();
+      await rfqController.triggerBatchChaser({ user: admin, params: { id: 'rfq-batch-1' }, body: { channels: ['call'] } }, res, jest.fn());
 
-      const unmasked = rfqController.applyVendorBuyerPrivacy(rfq, null);
-      expect(unmasked.buyerName).toBe('Buyer Inc');
-      expect(rfqController.applyVendorBuyerPrivacy(null)).toBeNull();
+      const body = res.json.mock.calls[0][0];
+      expect(body.sentCount).toBe(1);
+      expect(body.error).toBeUndefined();
+      const byVendor = Object.fromEntries(body.results.map((r) => [r.vendorId, r]));
+      expect(byVendor['v-b1']).toMatchObject({ status: 'sent', success: true, messageId: 'CB-1' });
+      expect(byVendor['v-b2']).toMatchObject({ status: 'failed', error: 'Line busy' });
+      expect(byVendor['v-b3']).toMatchObject({ status: 'skipped' });
+
+      const stored = storeService.rfqs.find((r) => r.id === 'rfq-batch-1');
+      const calls = Object.fromEntries(stored.followUpData.vendors.map((v) => [v.vendorId, v.call]));
+      expect(calls['v-b1']).toMatchObject({ status: 'queued', campaignId: 'CB-1' });
+      expect(calls['v-b2']).toMatchObject({ status: 'failed', error: 'Line busy' });
+      expect(calls['v-b3']).toBeUndefined();
+    });
+
+    test('marks a call that throws as failed, and survives a failed save', async () => {
+      storeService.rfqs = [batchRfq()];
+      jest.spyOn(obdVoiceService, 'dispatchVendorCall').mockRejectedValue(new Error(''));
+      jest.spyOn(storeService, 'applyRfqCallUpdate').mockRejectedValue(new Error('db down'));
+      const res = mockRes();
+      await rfqController.triggerBatchChaser({ user: admin, params: { id: 'rfq-batch-1' }, body: { channels: ['call'] } }, res, jest.fn());
+      expect(res.status).toHaveBeenCalledWith(503);
+      expect(res.json.mock.calls[0][0].results.every((r) => r.status === 'failed' && r.error === 'Call failed')).toBe(true);
+    });
+
+    test('leaves call rows as not configured when the gateway is not configured', async () => {
+      storeService.rfqs = [batchRfq()];
+      delete process.env.OBD_USERNAME;
+      const dispatch = jest.spyOn(obdVoiceService, 'dispatchVendorCall');
+      const res = mockRes();
+      await rfqController.triggerBatchChaser({ user: admin, params: { id: 'rfq-batch-1' }, body: { channels: ['call'] } }, res, jest.fn());
+      expect(res.status).toHaveBeenCalledWith(422);
+      expect(dispatch).not.toHaveBeenCalled();
+    });
+
+    test('records nothing when every vendor is skipped', async () => {
+      storeService.rfqs = [batchRfq()];
+      jest.spyOn(obdVoiceService, 'dispatchVendorCall').mockResolvedValue({ success: false, status: 'skipped' });
+      const apply = jest.spyOn(storeService, 'applyRfqCallUpdate');
+      const res = mockRes();
+      await rfqController.triggerBatchChaser({ user: admin, params: { id: 'rfq-batch-1' }, body: { channels: ['call'] } }, res, jest.fn());
+      expect(apply).not.toHaveBeenCalled();
+      expect(res.json.mock.calls[0][0].results.every((r) => r.status === 'skipped' && r.error === null)).toBe(true);
+    });
+  });
+
+  describe('storeService.applyRfqCallUpdate()', () => {
+    test('returns null for an unknown RFQ', async () => {
+      storeService.rfqs = [];
+      expect(await storeService.applyRfqCallUpdate('nope', jest.fn())).toBeNull();
+    });
+
+    test('mutates the stored RFQ and keeps derived call stats on later reads', async () => {
+      storeService.rfqs = [{ id: 'rfq-ap', rfqNumber: 'RFQ-AP', status: 'Open', assignedVendors: [{ id: 'va', name: 'A' }] }];
+      const updated = await storeService.applyRfqCallUpdate('RFQ-AP', (rfq) => {
+        obdVoiceService.recordCallAttempt(rfq, { id: 'va', name: 'A' }, { success: true, campaignId: 'CA' });
+      });
+      expect(updated).toBe(storeService.rfqs[0]);
+      expect(storeService.getRFQById('rfq-ap').followUpData.callStats).toEqual({ total: 1, connected: 0, avgDuration: null });
+    });
+  });
+
+  describe('rfqChaserScheduler._dispatchCall()', () => {
+    const rfq = { id: 'rfq-s', rfqNumber: 'RFQ-S', title: 'Sched' };
+    const vendor = { id: 'v-s', name: 'Sched Vendor', phone: '9876543210' };
+
+    beforeEach(() => {
+      jest.spyOn(domainQueries, 'markChaserJobFiredInDB').mockResolvedValue(undefined);
+      jest.spyOn(domainQueries, 'markChaserJobFailedInDB').mockResolvedValue(undefined);
+    });
+
+    test('is skipped in tests unless OBD_TEST_LIVE is set', async () => {
+      expect(await rfqChaserScheduler._dispatchCall(rfq, vendor, 'job')).toEqual({ channel: 'call', skipped: true });
+    });
+
+    test('closes the job without calling when the gateway is off, auto calls are disabled, or there is no phone', async () => {
+      process.env.OBD_TEST_LIVE = '1';
+      expect(await rfqChaserScheduler._dispatchCall(rfq, vendor, 'job-1')).toMatchObject({ skipped: true, reason: 'calling_not_configured' });
+      configureGateway({ OBD_AUTO_REMINDER_CALLS: 'false' });
+      expect(await rfqChaserScheduler._dispatchCall(rfq, vendor, 'job-2')).toMatchObject({ skipped: true, reason: 'calling_not_configured' });
+      process.env.OBD_AUTO_REMINDER_CALLS = 'true';
+      expect(await rfqChaserScheduler._dispatchCall(rfq, { id: 'v' }, 'job-3')).toMatchObject({ skipped: true, reason: 'no_phone' });
+      expect(domainQueries.markChaserJobFiredInDB).toHaveBeenCalledTimes(3);
+    });
+
+    test('places the call and records it on the RFQ (timer path)', async () => {
+      configureGateway();
+      jest.spyOn(obdVoiceService, 'dispatchVendorCall').mockResolvedValue({ success: true, status: 'sent', campaignId: 'CS-1' });
+      const apply = jest.spyOn(storeService, 'applyRfqCallUpdate').mockImplementation(async (id, mutate) => {
+        const target = {};
+        mutate(target);
+        expect(target.followUpData.vendors[0].call.campaignId).toBe('CS-1');
+        return target;
+      });
+      const result = await rfqChaserScheduler._dispatchCall(rfq, vendor, 'job-ok');
+      expect(result).toEqual({ channel: 'call', success: true, campaignId: 'CS-1' });
+      expect(apply).toHaveBeenCalledWith('rfq-s', expect.any(Function));
+      expect(domainQueries.markChaserJobFiredInDB).toHaveBeenCalledWith('job-ok');
+    });
+
+    test('writes the attempt onto the cached RFQ in a cron batch', async () => {
+      configureGateway();
+      jest.spyOn(obdVoiceService, 'dispatchVendorCall').mockResolvedValue({ success: false, status: 'failed', error: 'busy' });
+      const apply = jest.spyOn(storeService, 'applyRfqCallUpdate');
+      const cached = { rfqNumber: 'RFQ-C' };
+      const options = { updatedRfqNumbers: new Set(), firedJobIds: [] };
+      const result = await rfqChaserScheduler._dispatchCall(cached, vendor, 'job-c', options, 2);
+      expect(result).toEqual({ channel: 'call', success: false, campaignId: undefined, error: 'busy' });
+      expect(cached.followUpData.vendors[0].call).toMatchObject({ status: 'failed', error: 'busy' });
+      expect(options.updatedRfqNumbers.has('RFQ-C')).toBe(true);
+      expect(apply).not.toHaveBeenCalled();
+      expect(domainQueries.markChaserJobFailedInDB).toHaveBeenCalledWith('job-c', 'busy', 2);
+    });
+
+    test('closes a skipped job, uses a default error, and logs a failed RFQ save', async () => {
+      configureGateway();
+      const dispatch = jest.spyOn(obdVoiceService, 'dispatchVendorCall');
+      dispatch.mockResolvedValueOnce({ success: false, status: 'skipped' });
+      await rfqChaserScheduler._dispatchCall(rfq, vendor, 'job-skip');
+      expect(domainQueries.markChaserJobFiredInDB).toHaveBeenCalledWith('job-skip');
+
+      dispatch.mockResolvedValueOnce({ success: false, status: 'failed' });
+      jest.spyOn(storeService, 'applyRfqCallUpdate').mockRejectedValue(new Error('save failed'));
+      await rfqChaserScheduler._dispatchCall({ rfqNumber: 'RFQ-NOID' }, vendor, 'job-f');
+      expect(domainQueries.markChaserJobFailedInDB).toHaveBeenCalledWith('job-f', 'voice gateway error', 1);
+
+      dispatch.mockResolvedValueOnce({ success: true, status: 'sent', campaignId: 'X' });
+      await rfqChaserScheduler._dispatchCall(rfq, vendor, null);
+    });
+
+    test('marks the job failed when dispatch throws', async () => {
+      configureGateway();
+      jest.spyOn(obdVoiceService, 'dispatchVendorCall').mockRejectedValue(new Error('boom'));
+      expect(await rfqChaserScheduler._dispatchCall(rfq, vendor, 'job-x')).toEqual({ channel: 'call', success: false, error: 'boom' });
+      expect(domainQueries.markChaserJobFailedInDB).toHaveBeenCalledWith('job-x', 'boom', 1);
+      expect(await rfqChaserScheduler._dispatchCall(rfq, vendor, null)).toMatchObject({ success: false });
     });
   });
 });

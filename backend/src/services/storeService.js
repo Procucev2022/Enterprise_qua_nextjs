@@ -85,6 +85,7 @@ const mailerService = require('./mailerService');
 // configured, matching the same pattern mailerService uses above.
 const whatsAppService = require('./whatsAppService');
 const smsService = require('./smsService');
+const obdVoiceService = require('./obdVoiceService');
 const rfqChaserScheduler = require('./rfqChaserScheduler');
 const rfqIngestionService = require('./rfqIngestionService');
 const purchaseOrderService = require('./purchaseOrderService');
@@ -4488,8 +4489,9 @@ class StoreService {
 
     // Channel counts and per-vendor statuses come only from what the chaser services
     // recorded. The age of an RFQ is not evidence that a message went out, so no
-    // delivered count or sent flag is derived from elapsed time.
-    fup.callStats = { total: 0, connected: 0, avgDuration: null };
+    // delivered count or sent flag is derived from elapsed time. Call totals are
+    // derived from each vendor's recorded voice call (placed and answered).
+    fup.callStats = obdVoiceService.summarizeCallStats(fup.vendors);
 
     fup.emailStats = fup.emailStats || { total: vCount, delivered: 0, sent24h: 0, opened: 0 };
     fup.emailStats.total = Math.max(fup.emailStats.total || 0, vCount);
@@ -12472,6 +12474,23 @@ class StoreService {
       };
     });
     this._persistRFQ(stored);
+  }
+
+  /**
+   * Loads an RFQ from authoritative storage (so a freshly started Worker sees
+   * it), lets `mutate` change it, then saves it durably. Used for voice call
+   * attempts and results. Returns the updated RFQ, or null when it is not found.
+   * @param {string} rfqIdOrNumber
+   * @param {(rfq: object) => unknown} mutate
+   */
+  async applyRfqCallUpdate(rfqIdOrNumber, mutate) {
+    const loaded = await this.getRFQByIdAsync(rfqIdOrNumber);
+    if (!loaded) return null;
+    const stored = this.rfqs.find((candidate) => candidate.id === loaded.id || candidate.rfqNumber === loaded.rfqNumber) || loaded;
+    this._reconcileRFQFollowUpStats(stored);
+    mutate(stored);
+    await this.persistRFQDurably(stored);
+    return stored;
   }
 
   /** The follow-up entry for one vendor, created when the RFQ does not have one yet. */
