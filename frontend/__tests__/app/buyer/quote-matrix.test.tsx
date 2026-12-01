@@ -1678,5 +1678,43 @@ describe('QuoteMatrix Component Tests', () => {
       expect(screen.getByText('Not Specified')).toBeInTheDocument();
       expect(screen.getByText('None')).toBeInTheDocument();
     });
+
+    it('fetches a missing standalone RFQ at most once when fetchRFQById fails or rejects', async () => {
+      mockFetchRFQById.mockClear();
+      mockFetchRFQById.mockResolvedValueOnce({ success: false, error: 'Not found' });
+      mockRfqParam = 'RFQ-DOES-NOT-EXIST';
+
+      (useApp as jest.Mock).mockReturnValue({
+        currentRole: 'buyer',
+        rfqs: [],
+        selectedRFQForMatrix: null,
+        setSelectedRFQForMatrix: mockSetSelectedRFQForMatrix,
+        showToast: mockShowToast,
+      });
+
+      const { rerender, unmount } = render(<SharedBidComparisonMatrix portal="buyer" />);
+
+      await waitFor(() => {
+        expect(screen.getByText(UI_STRINGS.screens.quoteMatrix.noRfqsTitle)).toBeInTheDocument();
+      });
+      expect(mockFetchRFQById).toHaveBeenCalledTimes(1);
+
+      // Re-rendering with unchanged rfqParam while rfqs remains empty must not loop
+      rerender(<SharedBidComparisonMatrix portal="buyer" />);
+      expect(mockFetchRFQById).toHaveBeenCalledTimes(1);
+      unmount();
+
+      // Rejection case must also settle cleanly without infinite retries
+      mockFetchRFQById.mockClear();
+      mockFetchRFQById.mockRejectedValueOnce(new Error('Network unavailable'));
+      mockRfqParam = 'RFQ-NETWORK-FAIL';
+
+      render(<SharedBidComparisonMatrix portal="buyer" />);
+      await waitFor(() => {
+        expect(screen.getByText(UI_STRINGS.screens.quoteMatrix.noRfqsTitle)).toBeInTheDocument();
+      });
+      expect(mockFetchRFQById).toHaveBeenCalledTimes(1);
+      mockRfqParam = null;
+    });
   });
 });

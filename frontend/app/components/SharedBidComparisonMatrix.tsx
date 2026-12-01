@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
   AlertCircle,
@@ -50,6 +50,11 @@ import {
 
 const QM = UI_STRINGS.screens.quoteMatrix;
 const EMPTY_CELL = UI_STRINGS.dataLoad.emptyCell;
+
+/** Matches an RFQ by either its human-readable number or internal ID. */
+function matchesRfqKey(rfq: RFQItem | null | undefined, key: string | null): boolean {
+  return Boolean(rfq && key && (rfq.rfqNumber === key || rfq.id === key));
+}
 
 /** Sums matched line-item pre-tax amounts for one vendor quote. */
 function computeLineItemsBasicTotal(quote: QuoteComparison, lineItems: ReturnType<typeof getRfqLineItems>): number {
@@ -155,9 +160,15 @@ export default function SharedBidComparisonMatrix({
   const [overrideRfqId, setOverrideRfqId] = useState<string | null>(null);
   const [poModalOpen, setPoModalOpen] = useState<boolean>(false);
   const [selectedVendorForPO, setSelectedVendorForPO] = useState<QuoteComparison | null>(null);
+  const attemptedStandaloneRef = useRef<string | null>(null);
+  const latestRfqParamRef = useRef<string | null>(rfqParam);
+  latestRfqParamRef.current = rfqParam;
 
   useEffect(() => {
     setOverrideRfqId(null);
+    if (!rfqParam) {
+      attemptedStandaloneRef.current = null;
+    }
   }, [rfqParam]);
 
   useEffect(() => {
@@ -169,7 +180,7 @@ export default function SharedBidComparisonMatrix({
   useEffect(() => {
     if (!rfqParam || directRfqProp) return;
     if (rfqs.length > 0) {
-      const match = rfqs.find((r) => r.rfqNumber === rfqParam || r.id === rfqParam);
+      const match = rfqs.find((r) => matchesRfqKey(r, rfqParam));
       if (match) {
         if (match.id !== selectedRFQForMatrix?.id) {
           setSelectedRFQForMatrix(match);
@@ -177,38 +188,45 @@ export default function SharedBidComparisonMatrix({
         return;
       }
     }
-    const alreadyLoadedStandalone =
-      standaloneRFQ && (standaloneRFQ.rfqNumber === rfqParam || standaloneRFQ.id === rfqParam);
-    if (!alreadyLoadedStandalone && !isLoadingStandalone) {
-      setIsLoadingStandalone(true);
-      fetchRFQById(rfqParam)
-        .then((res) => {
-          if (res.success && res.rfq) {
-            setStandaloneRFQ(res.rfq);
-            setSelectedRFQForMatrix(res.rfq);
-          }
-        })
-        .finally(() => {
-          setIsLoadingStandalone(false);
-        });
+    if (matchesRfqKey(standaloneRFQ, rfqParam) || attemptedStandaloneRef.current === rfqParam) {
+      return;
     }
-  }, [rfqParam, rfqs, directRfqProp, selectedRFQForMatrix?.id, setSelectedRFQForMatrix, standaloneRFQ, isLoadingStandalone]);
+
+    const requestedParam = rfqParam;
+    attemptedStandaloneRef.current = requestedParam;
+    setIsLoadingStandalone(true);
+    fetchRFQById(requestedParam)
+      .then((res) => {
+        if (latestRfqParamRef.current !== requestedParam) return;
+        if (res.success && res.rfq) {
+          setStandaloneRFQ(res.rfq);
+          setSelectedRFQForMatrix(res.rfq);
+        }
+      })
+      .catch(() => {
+        // Standalone fetch errors resolve cleanly without triggering a retry loop
+      })
+      .finally(() => {
+        if (latestRfqParamRef.current === requestedParam) {
+          setIsLoadingStandalone(false);
+        }
+      });
+  }, [rfqParam, rfqs, directRfqProp, selectedRFQForMatrix?.id, setSelectedRFQForMatrix, standaloneRFQ]);
 
   const availableRfqs =
-    standaloneRFQ && !rfqs.some((r) => r.id === standaloneRFQ.id)
-      ? [standaloneRFQ, ...rfqs]
-      : rfqs;
+    standaloneRFQ && !rfqs.some((r) => r.id === standaloneRFQ.id) ? [standaloneRFQ, ...rfqs] : rfqs;
 
   const overrideMatch = overrideRfqId ? availableRfqs.find((r) => r.id === overrideRfqId) || null : null;
-  const paramMatch = rfqParam ? rfqs.find((r) => r.rfqNumber === rfqParam || r.id === rfqParam) || null : null;
+  const paramMatch = rfqParam ? rfqs.find((r) => matchesRfqKey(r, rfqParam)) || null : null;
+  const standaloneMatch = matchesRfqKey(standaloneRFQ, rfqParam) ? standaloneRFQ : null;
   const selectionInScope =
-    !effectiveScopeToOwnBuyer ||
-    (Boolean(selectedRFQForMatrix) && rfqs.some((r) => r.id === selectedRFQForMatrix?.id));
+    !effectiveScopeToOwnBuyer || (Boolean(selectedRFQForMatrix) && rfqs.some((r) => r.id === selectedRFQForMatrix?.id));
 
+  // Precedence: explicit prop > switcher override > standalone fetch > URL match > in-scope store selection
   const currentRFQ =
     directRfqProp ||
     overrideMatch ||
-    (standaloneRFQ && (standaloneRFQ.rfqNumber === rfqParam || standaloneRFQ.id === rfqParam) ? standaloneRFQ : null) ||
+    standaloneMatch ||
     paramMatch ||
     (selectionInScope ? selectedRFQForMatrix : null) ||
     (rfqs.length > 0 ? rfqs[0] : null);
