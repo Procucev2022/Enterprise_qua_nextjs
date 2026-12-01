@@ -2406,8 +2406,10 @@ export default function InitialSetupModal() {
               </div>
             </div>
 
-            {/* Error Banner if Vendor Upload has issues (only shown when not already covered by validation warning banner) */}
-            {vendorUploadError && !(storedVendors.length > 0 && invalidVendors.length > 0) && (
+            {/* Error Banner if Vendor Upload has issues (only shown when not already covered by validation warning or duplicate banner) */}
+            {vendorUploadError &&
+              !(storedVendors.length > 0 && invalidVendors.length > 0) &&
+              !(storedVendors.length === 0 && skippedDuplicateVendors.length > 0) && (
               <div
                 data-testid="vendor-upload-error-banner"
                 className="p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-800 text-rose-800 dark:text-rose-200 text-xs flex items-start gap-2.5 shadow-xs animate-shake"
@@ -2492,9 +2494,24 @@ export default function InitialSetupModal() {
                     >
                       <Download size={12} /> {UI_STRINGS.vendorPoIngestion.vendorMaster.downloadDuplicatesCsv}
                     </button>
+                    {storedVendors.length === 0 && (
+                      <button
+                        type="button"
+                        onClick={() => vendorFileInputRef.current?.click()}
+                        className="btn btn-secondary btn-xs text-[10px] font-bold flex items-center gap-1 border-slate-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-slate-700 dark:text-gray-200"
+                      >
+                        <UploadCloud size={12} /> Choose Another File
+                      </button>
+                    )}
                     <button
                       type="button"
-                      onClick={() => setSkippedDuplicateVendors([])}
+                      onClick={() => {
+                        setSkippedDuplicateVendors([]);
+                        if (storedVendors.length === 0) {
+                          clearVendorMasterData();
+                          setVendorJob(null);
+                        }
+                      }}
                       className="btn btn-secondary btn-xs text-[10px] font-bold border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-300"
                     >
                       {UI_STRINGS.vendorPoIngestion.vendorMaster.dismissDuplicatesAction}
@@ -2545,40 +2562,19 @@ export default function InitialSetupModal() {
             )}
 
             {/* Drag & Drop Vendor Master Area or Uploaded State Banner */}
-            {storedVendors.length > 0 || vendorJob?.status === 'COMPLETED' ? (
+            {storedVendors.length > 0 || (vendorJob?.status === 'COMPLETED' && skippedDuplicateVendors.length === 0 && !(vendorJob?.skippedRecords)) ? (
               <div
                 data-testid="vendor-master-uploaded-card"
-                className={`p-5 rounded-2xl border-2 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 shadow-sm animate-fade-in ${storedVendors.length === 0 && (vendorJob?.skippedRecords || skippedDuplicateVendors.length) > 0
-                  ? 'bg-amber-50/70 dark:bg-amber-950/30 border-amber-400/60 dark:border-amber-600/40'
-                  : 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-500/40 dark:border-emerald-500/30'
-                  }`}
+                className="p-5 rounded-2xl border-2 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 shadow-sm animate-fade-in bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-500/40 dark:border-emerald-500/30"
               >
                 <div className="flex items-center gap-3.5">
-                  <div
-                    className={`w-12 h-12 rounded-2xl border flex items-center justify-center shrink-0 shadow-sm ${storedVendors.length === 0 && (vendorJob?.skippedRecords || skippedDuplicateVendors.length) > 0
-                      ? 'bg-amber-500/20 text-amber-700 dark:text-amber-400 border-amber-500/30'
-                      : 'bg-emerald-600/20 text-emerald-700 dark:text-emerald-400 border-emerald-500/30'
-                      }`}
-                  >
-                    {storedVendors.length === 0 && (vendorJob?.skippedRecords || skippedDuplicateVendors.length) > 0 ? (
-                      <AlertTriangle size={24} />
-                    ) : (
-                      <CheckCircle2 size={24} />
-                    )}
+                  <div className="w-12 h-12 rounded-2xl border flex items-center justify-center shrink-0 shadow-sm bg-emerald-600/20 text-emerald-700 dark:text-emerald-400 border-emerald-500/30">
+                    <CheckCircle2 size={24} />
                   </div>
                   <div className="space-y-0.5">
                     <div className="flex items-center gap-2 flex-wrap">
-                      <span
-                        className={`text-xs font-black uppercase tracking-wider ${storedVendors.length === 0 && (vendorJob?.skippedRecords || skippedDuplicateVendors.length) > 0
-                          ? 'text-amber-900 dark:text-amber-300'
-                          : 'text-emerald-800 dark:text-emerald-300'
-                          }`}
-                      >
-                        {storedVendors.length === 0 && (vendorJob?.skippedRecords || skippedDuplicateVendors.length) > 0
-                          ? formatString(UI_STRINGS.vendorPoIngestion.vendorMaster.allDuplicatesBannerTitle, {
-                            count: vendorJob?.skippedRecords || skippedDuplicateVendors.length,
-                          })
-                          : 'Vendor Master Uploaded Successfully'}
+                      <span className="text-xs font-black uppercase tracking-wider text-emerald-800 dark:text-emerald-300">
+                        Vendor Master Uploaded Successfully
                       </span>
                       {storedVendors.length > 0 && (
                         <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-200/60 dark:bg-emerald-900/60 text-emerald-900 dark:text-emerald-200 border border-emerald-400/40">
@@ -2589,22 +2585,13 @@ export default function InitialSetupModal() {
                     <p className="text-sm font-black font-mono text-slate-900 dark:text-white">
                       {vendorFileName || vendorJob?.fileName || '—'}
                     </p>
-                    <p
-                      className={`text-[11px] font-medium ${storedVendors.length === 0 && (vendorJob?.skippedRecords || skippedDuplicateVendors.length) > 0
-                        ? 'text-amber-800/90 dark:text-amber-300/90'
-                        : 'text-emerald-800/80 dark:text-emerald-300/80'
-                        }`}
-                    >
-                      {storedVendors.length === 0 && (vendorJob?.skippedRecords || skippedDuplicateVendors.length) > 0
-                        ? formatString(UI_STRINGS.vendorPoIngestion.vendorMaster.allDuplicatesBannerHint, {
-                          fileName: vendorFileName || vendorJob?.fileName || '—',
+                    <p className="text-[11px] font-medium text-emerald-800/80 dark:text-emerald-300/80">
+                      {`${(vendorJob?.importedRecords || storedVendors.length).toLocaleString('en-IN')} suppliers parsed and loaded into vendor master${Math.max(vendorJob?.skippedRecords || 0, skippedDuplicateVendors.length) > 0
+                        ? formatString(UI_STRINGS.vendorPoIngestion.vendorMaster.duplicatesSummaryInline, {
+                          count: Math.max(vendorJob?.skippedRecords || 0, skippedDuplicateVendors.length),
                         })
-                        : `${(vendorJob?.importedRecords || storedVendors.length).toLocaleString('en-IN')} suppliers parsed and loaded into vendor master${Math.max(vendorJob?.skippedRecords || 0, skippedDuplicateVendors.length) > 0
-                          ? formatString(UI_STRINGS.vendorPoIngestion.vendorMaster.duplicatesSummaryInline, {
-                            count: Math.max(vendorJob?.skippedRecords || 0, skippedDuplicateVendors.length),
-                          })
-                          : ''
-                        }`}
+                        : ''
+                      }`}
                     </p>
                   </div>
                 </div>

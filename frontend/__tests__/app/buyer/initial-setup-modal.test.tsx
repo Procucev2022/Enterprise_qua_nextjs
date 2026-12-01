@@ -4779,9 +4779,14 @@ describe('app/buyer/initial-setup-modal.tsx', () => {
     });
 
     expect(await screen.findByTestId('vendor-duplicate-skipped-banner')).toBeInTheDocument();
+    expect(screen.queryByTestId('vendor-upload-error-banner')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('vendor-master-uploaded-card')).not.toBeInTheDocument();
     expect(
       screen.getByText(
-        formatString(UI_STRINGS.vendorPoIngestion.vendorMaster.allDuplicatesBannerTitle, { count: 2 })
+        formatString(UI_STRINGS.vendorPoIngestion.vendorMaster.duplicatesSkippedBannerTitle, {
+          count: 2,
+          rowWord: UI_STRINGS.vendorPoIngestion.vendorMaster.duplicateRowPlural,
+        })
       )
     ).toBeInTheDocument();
     expect(screen.queryByText(/Stored Vendor Master Records/i)).not.toBeInTheDocument();
@@ -4789,6 +4794,9 @@ describe('app/buyer/initial-setup-modal.tsx', () => {
     expect(uploadedCard).toHaveTextContent('2');
     expect(screen.queryByText('4')).not.toBeInTheDocument();
     expect(screen.getByText('All Duplicates')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Choose Another File/i }));
+    fireEvent.click(screen.getByRole('button', { name: new RegExp(UI_STRINGS.vendorPoIngestion.vendorMaster.dismissDuplicatesAction, 'i') }));
+    expect(screen.queryByTestId('vendor-duplicate-skipped-banner')).not.toBeInTheDocument();
   });
 
   it('populates skipped duplicate banner when polling returns backend duplicate_skipped errorDetails', async () => {
