@@ -392,6 +392,21 @@ describe('Buyer RFQ Details (Screen 1.4)', () => {
       const card = sectionFor(screen.getByText(DETAILS.submittedHeading));
       expect(within(card).getByText(DETAILS.unsetValue)).toBeInTheDocument();
     });
+
+    it('hides the Requested By field on the vendor portal side', () => {
+      renderDetails(
+        buildRFQ({
+          requestedBy: 'Jagdish Chander Bhatt',
+          raisedByName: 'Jagdish Chander Bhatt',
+          buyerEmail: 'jagdish@acme.com',
+        } as any),
+        { isVendorView: true }
+      );
+
+      const card = sectionFor(screen.getByText(DETAILS.submittedHeading));
+      expect(within(card).queryByText(DETAILS.requestedByLabel || 'Requested By')).not.toBeInTheDocument();
+      expect(within(card).queryByText('Jagdish Chander Bhatt')).not.toBeInTheDocument();
+    });
   });
 
   describe('commercial and delivery card', () => {

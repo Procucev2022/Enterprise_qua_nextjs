@@ -2618,16 +2618,26 @@ function checkRfqCredits(buyerAccount, sourcingMode, needed) {
  * portal upload is stored. Best-effort: a file that is the wrong type, too large,
  * or cannot be written is logged and left off — it never stops the RFQ.
  */
-async function storeEmailAttachments(message, { saveFn = null, contextLabel = 'RFQ' } = {}) {
+async function storeEmailAttachments(message, { saveFn = null, contextLabel = 'RFQ', excludeFileNames = [] } = {}) {
   const saved = [];
   const persist = typeof saveFn === 'function' ? saveFn : (input) => rfqAttachmentService.saveAttachment(input);
+  const excludedSet = new Set(
+    (Array.isArray(excludeFileNames) ? excludeFileNames : [])
+      .map((name) => String(name || '').trim().toLowerCase())
+      .filter(Boolean)
+  );
   for (const attachment of (message && message.attachments) || []) {
     // Every role is kept; saveAttachment's MIME allow-list decides what is
     // storable, resolving generic octet-stream uploads via filename extension.
     if (!attachment || !attachment.content) continue;
     const attachmentName = attachment.fileName || attachment.filename;
     // Signature graphics, company logos, social icons, and tracking pixels are never RFQ documents.
-    const isSig = attachment.isSignature || attachment.role === 'signature' || (typeof emailIngestionService.isSignatureAttachment === 'function' && emailIngestionService.isSignatureAttachment(attachment));
+    // Meaningful inline/body images (isBodyImage: true) are preserved unless they were parsed as line items.
+    const isSig = !attachment.isBodyImage && (
+      attachment.isSignature ||
+      attachment.role === 'signature' ||
+      (typeof emailIngestionService.isSignatureAttachment === 'function' && emailIngestionService.isSignatureAttachment(attachment))
+    );
     if (isSig) {
       logger.info(
         `Skipped email signature graphic from ${contextLabel} attachments: ${attachmentName || 'unnamed'}`,
@@ -2640,6 +2650,18 @@ async function storeEmailAttachments(message, { saveFn = null, contextLabel = 'R
       attachment.contentType || attachment.mimeType,
       attachmentName
     );
+    if (
+      attachmentName &&
+      resolvedMime.startsWith('image/') &&
+      excludedSet.has(String(attachmentName).trim().toLowerCase())
+    ) {
+      logger.info(
+        `Skipped requirement-screenshot image from ${contextLabel} supporting documents (parsed as line items): ${attachmentName}`,
+        { fileName: attachmentName, contentType: resolvedMime },
+        'EMAIL_GATEWAY'
+      );
+      continue;
+    }
     try {
       const result = await withTimeout(
         persist({
@@ -3860,7 +3882,11 @@ async function processMessage(rawSource, config = resolveConfig()) {
   // RFQ the email raises.
   let attachmentsPromise = null;
   const emailAttachments = () => {
-    if (!attachmentsPromise) attachmentsPromise = storeEmailAttachments(message);
+    if (!attachmentsPromise) {
+      attachmentsPromise = storeEmailAttachments(message, {
+        excludeFileNames: Array.isArray(extraction?.requirementImageNames) ? extraction.requirementImageNames : [],
+      });
+    }
     return attachmentsPromise;
   };
 

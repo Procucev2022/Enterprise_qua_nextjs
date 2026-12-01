@@ -135,4 +135,35 @@ describe('Gemini request hygiene and per-model rejections', () => {
       'GEMINI'
     );
   });
+
+  test('extractLineItems forwards additionalInlineParts and returns requirementImageNames', async () => {
+    let sentBody = '';
+    global.fetch = jest.fn(async (url, options) => {
+      sentBody = options.body;
+      return geminiReply(
+        JSON.stringify({
+          category: 'Industrial Valves',
+          majorCategory: 'Engineering Spares',
+          minorCategory: 'Valves & Actuators',
+          requirementImageNames: ['req_table.png'],
+          items: [['Ball Valve 2 inch', 5, 'Nos', 'SS316', null, null, 'Valves & Actuators']],
+        })
+      );
+    });
+
+    const res = await gemini.extractLineItems({
+      documentText: 'Please quote.',
+      fileName: 'enquiry.eml',
+      additionalInlineParts: [
+        { fileName: 'req_table.png', mimeType: 'image/png', inlineData: Buffer.from('img1').toString('base64') },
+        { fileName: 'diagram.png', mimeType: 'image/png', inlineData: Buffer.from('img2').toString('base64') },
+      ],
+    });
+
+    const parts = JSON.parse(sentBody).contents[0].parts;
+    expect(parts.some((p) => p.text && p.text.includes('req_table.png'))).toBe(true);
+    expect(parts.some((p) => p.inline_data && p.inline_data.mime_type === 'image/png')).toBe(true);
+    expect(res.status).toBe('SUCCESS');
+    expect(res.requirementImageNames).toEqual(['req_table.png']);
+  });
 });

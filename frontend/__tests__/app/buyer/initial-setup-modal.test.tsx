@@ -4785,6 +4785,10 @@ describe('app/buyer/initial-setup-modal.tsx', () => {
       )
     ).toBeInTheDocument();
     expect(screen.queryByText(/Stored Vendor Master Records/i)).not.toBeInTheDocument();
+    const uploadedCard = screen.getByText(UI_STRINGS.vendorPoIngestion.vendorMaster.jobUploadedStat).parentElement!;
+    expect(uploadedCard).toHaveTextContent('2');
+    expect(screen.queryByText('4')).not.toBeInTheDocument();
+    expect(screen.getByText('All Duplicates')).toBeInTheDocument();
   });
 
   it('populates skipped duplicate banner when polling returns backend duplicate_skipped errorDetails', async () => {

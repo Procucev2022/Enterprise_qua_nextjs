@@ -718,7 +718,8 @@ describe('Vendor RFQ Details download and submit quote interaction', () => {
     const { unmount: unmount3 } = render(<RFQDetails rfq={rfqWithBuyerEmail} onBack={jest.fn()} isVendorView={true} />);
     expect(screen.queryByText('buyer.procurement@example.com')).not.toBeInTheDocument();
     expect(screen.queryByText('User Email')).not.toBeInTheDocument();
-    expect(screen.getByText('Procurement Team')).toBeInTheDocument();
+    expect(screen.queryByText('Requested By')).not.toBeInTheDocument();
+    expect(screen.queryByText('Procurement Team')).not.toBeInTheDocument();
     unmount3();
   });
 });
