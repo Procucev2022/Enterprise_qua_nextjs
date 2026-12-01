@@ -766,8 +766,6 @@ export const UI_STRINGS = {
       matrixHeading: 'Bid Comparison Matrix',
       downloadFullQuotesExcel: 'Download Full Quotes (Excel)',
       downloadFullQuotesTitle: 'Download quote comparison matrix in standard enterprise format',
-      downloadExcel: 'Download Excel',
-      downloadExcelTitle: 'Download item-by-vendor comparison matrix',
       colSno: 'S.No',
       colItemDescription: 'Item / Vendor Description',
       colQty: 'Qty',

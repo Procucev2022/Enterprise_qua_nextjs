@@ -40,7 +40,6 @@ import QuoteAttachmentLink from '@/app/components/QuoteAttachmentLink';
 import { fetchRFQById } from '@/lib/rfqClient';
 import {
   computeQuoteSummary,
-  downloadBidComparisonExcel,
   downloadFullQuotesExcel,
   formatWarrantyLabel,
   getDistinctItemSubtitle,
@@ -517,14 +516,6 @@ export default function SharedBidComparisonMatrix({
                 title={QM.downloadFullQuotesTitle}
               >
                 <Download size={13} /> {QM.downloadFullQuotesExcel}
-              </button>
-              <button
-                type="button"
-                onClick={() => downloadBidComparisonExcel(currentRFQ, quotes)}
-                className="btn btn-secondary btn-sm text-xs px-3 py-1.5 flex items-center gap-1.5 shadow-xs"
-                title={QM.downloadExcelTitle}
-              >
-                <Download size={13} /> {QM.downloadExcel}
               </button>
             </div>
           </div>

@@ -10994,3 +10994,24 @@ After fix this issue run locally i can verify it then raise the pr and pass all 
 ```text
 continue to step 5
 ```
+
+---
+
+### Prompt 494
+
+**Timestamp**: 2026-12-01T15:23:48+05:30
+
+```text
+what is the purpose of this 2 Download execl button  is it same both buttons or different?
+```
+
+---
+
+### Prompt 495
+
+**Timestamp**: 2026-12-01T15:31:35+05:30
+
+```text
+remove the Download execl button and keep the Download Full Quotes (Excel)
+and push the code change to that open pr  549
+```

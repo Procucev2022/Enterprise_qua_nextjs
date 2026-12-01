@@ -232,8 +232,9 @@ describe('QuoteMatrix Component Tests', () => {
     expect(screen.getByText('12,000')).toBeInTheDocument();
     expect(screen.queryByText(/not itemized/i)).not.toBeInTheDocument();
 
-    const downloadBtn = screen.getByText(UI_STRINGS.screens.quoteMatrix.downloadExcel);
+    const downloadBtn = screen.getByText(UI_STRINGS.screens.quoteMatrix.downloadFullQuotesExcel);
     expect(downloadBtn).toBeInTheDocument();
+    expect(screen.queryByText('Download Excel')).not.toBeInTheDocument();
 
     const originalCreateObjectURL = URL.createObjectURL;
     URL.createObjectURL = jest.fn(() => 'blob:mock');
