@@ -209,25 +209,45 @@ async function getSellerDirectoryKPIStatsFromDB() {
   const pgSql = `
     SELECT 
       COUNT(*)::int AS total_suppliers,
-      COUNT(CASE WHEN (raw->>'subscriptionPlan' IS NOT NULL AND raw->>'subscriptionPlan' NOT IN ('none', 'free_tier')) OR (raw->>'subscribedPlan' IS NOT NULL AND raw->>'subscribedPlan' NOT IN ('none', 'free_tier')) OR (raw->>'plan' IS NOT NULL AND raw->>'plan' NOT IN ('none', 'free_tier')) OR raw->>'isSubscribed' = 'true' THEN 1 END)::int AS subscription_vendors,
       COUNT(CASE WHEN ${PAID_VENDOR_SQL_PG} THEN 1 END)::int AS subscription_vendors,
       COUNT(CASE WHEN raw->>'source' = 'procucev_network' OR (raw->>'buyerId' IS NULL AND raw->>'buyerAccountId' IS NULL) THEN 1 END)::int AS network_suppliers,
       COUNT(CASE WHEN raw->>'source' = 'buyer_uploaded' OR raw->>'buyerId' IS NOT NULL OR raw->>'buyerAccountId' IS NOT NULL THEN 1 END)::int AS buyer_uploaded,
       COUNT(CASE WHEN status IN ('ACTIVE_VERIFIED', 'VERIFIED', 'ACTIVE') OR raw->>'status' ILIKE '%ACTIVE%' OR raw->>'status' ILIKE '%VERIFIED%' THEN 1 END)::int AS verified_active
     FROM vendors
   `;
+  // Avoid scanning all 600k+ vendor rows on D1:
+  // - total_suppliers uses O(1) MAX(rowid) (1 row read)
+  // - subscription_vendors uses partial index idx_vendors_subscribed (migration 0041)
+  // - buyer_uploaded counts only the small subset via idx_vendors_source + 0025 owner indexes
+  // - verified_active subtracts the small non-active subset via idx_vendors_status
   const d1Sql = `
-    SELECT 
-      CAST(COUNT(*) AS INTEGER) AS total_suppliers,
-      CAST(COUNT(CASE WHEN (json_extract(raw, '$.subscriptionPlan') IS NOT NULL AND json_extract(raw, '$.subscriptionPlan') NOT IN ('none', 'free_tier')) OR (json_extract(raw, '$.subscribedPlan') IS NOT NULL AND json_extract(raw, '$.subscribedPlan') NOT IN ('none', 'free_tier')) OR (json_extract(raw, '$.plan') IS NOT NULL AND json_extract(raw, '$.plan') NOT IN ('none', 'free_tier')) OR json_extract(raw, '$.isSubscribed') = 1 OR json_extract(raw, '$.isSubscribed') = 'true' THEN 1 END) AS INTEGER) AS subscription_vendors,
-      CAST(COUNT(CASE WHEN ${PAID_VENDOR_SQL_D1} THEN 1 END) AS INTEGER) AS subscription_vendors,
-      CAST(COUNT(CASE WHEN json_extract(raw, '$.source') = 'procucev_network' OR (json_extract(raw, '$.buyerId') IS NULL AND json_extract(raw, '$.buyerAccountId') IS NULL) THEN 1 END) AS INTEGER) AS network_suppliers,
-      CAST(COUNT(CASE WHEN json_extract(raw, '$.source') = 'buyer_uploaded' OR json_extract(raw, '$.buyerId') IS NOT NULL OR json_extract(raw, '$.buyerAccountId') IS NOT NULL THEN 1 END) AS INTEGER) AS buyer_uploaded,
-      CAST(COUNT(CASE WHEN status IN ('ACTIVE_VERIFIED', 'VERIFIED', 'ACTIVE') OR json_extract(raw, '$.status') LIKE '%ACTIVE%' OR json_extract(raw, '$.status') LIKE '%VERIFIED%' THEN 1 END) AS INTEGER) AS verified_active
-    FROM vendors
+    SELECT
+      total_suppliers,
+      subscription_vendors,
+      MAX(0, total_suppliers - buyer_uploaded) AS network_suppliers,
+      buyer_uploaded,
+      MAX(0, total_suppliers - inactive_suppliers) AS verified_active
+    FROM (
+      SELECT
+        CAST(COALESCE((SELECT MAX(rowid) FROM vendors), 0) AS INTEGER) AS total_suppliers,
+        CAST((SELECT COUNT(*) FROM vendors WHERE ${PAID_VENDOR_SQL_D1}) AS INTEGER) AS subscription_vendors,
+        CAST((
+          SELECT COUNT(*) FROM (
+            SELECT id FROM vendors WHERE source IN ('buyer_manual', 'buyer_uploaded', 'buyer_excel', 'historical_purchase_dump')
+            UNION
+            SELECT id FROM vendors WHERE lower(json_extract(raw, '$.buyerId')) IS NOT NULL
+            UNION
+            SELECT id FROM vendors WHERE lower(json_extract(raw, '$.buyerAccountId')) IS NOT NULL
+          )
+        ) AS INTEGER) AS buyer_uploaded,
+        CAST((
+          SELECT COUNT(*) FROM vendors
+          WHERE status IN ('INACTIVE', 'inactive', 'REJECTED', 'rejected', 'SUSPENDED', 'suspended', 'PENDING', 'pending')
+        ) AS INTEGER) AS inactive_suppliers
+    )
   `;
   try {
-    const result = await pool.query(pgSql, [], { d1: true, d1Text: d1Sql, useCache: true, tag: 'vendors', ttlMs: 15000 });
+    const result = await pool.query(pgSql, [], { d1: true, d1Text: d1Sql, useCache: true, tag: 'vendors', ttlMs: 300000 });
     const row = result.rows?.[0] || {};
     const outreachAnalytics = await getCommunicationOutreachAnalyticsFromDB({ accountType: 'seller' });
     return {
