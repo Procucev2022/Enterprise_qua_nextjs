@@ -118,7 +118,9 @@ jest.mock('@/app/buyer/RFQEditModal', () => ({
     ) : null,
 }));
 jest.mock('@/app/buyer/quote-matrix', () => stub('quote-matrix', ['onBackToDashboard']));
-jest.mock('@/app/components/SharedBidComparisonMatrix', () => stub('quote-matrix', ['onBackToDashboard']));
+jest.mock('@/app/components/SharedBidComparisonMatrix', () =>
+  stub('shared-bid-comparison-matrix', ['onBackToDashboard'])
+);
 jest.mock('@/app/buyer/vendor-evaluation-summary', () => stub('evaluation-summary', ['onBack']));
 jest.mock('@/app/buyer/vendor-summary', () =>
   stub('vendor-summary', ['onViewEvaluation', 'onNavigateToWizard'])
@@ -301,27 +303,27 @@ describe('Role screen routes', () => {
       try {
         Object.defineProperty(window.history, 'length', { value: 2, configurable: true, writable: true });
         const { rerender } = render(<BuyerQuoteMatrixPage />);
-        clickCallback('quote-matrix:onBackToDashboard');
+        clickCallback('shared-bid-comparison-matrix:onBackToDashboard');
         expect(mockBack).toHaveBeenCalled();
 
         mockBack.mockClear();
         mockPush.mockClear();
         Object.defineProperty(window.history, 'length', { value: 1, configurable: true, writable: true });
-        clickCallback('quote-matrix:onBackToDashboard');
+        clickCallback('shared-bid-comparison-matrix:onBackToDashboard');
         expect(mockPush).toHaveBeenCalledWith('/buyer/rfq-summary');
 
         mockPush.mockClear();
         mockSearchParams.set('from', 'rfq-summary');
         Object.defineProperty(window.history, 'length', { value: 3, configurable: true, writable: true });
         rerender(<BuyerQuoteMatrixPage />);
-        clickCallback('quote-matrix:onBackToDashboard');
+        clickCallback('shared-bid-comparison-matrix:onBackToDashboard');
         expect(mockPush).toHaveBeenCalledWith('/buyer/rfq-summary');
 
         mockPush.mockClear();
         mockSearchParams.set('from', 'dashboard');
         Object.defineProperty(window.history, 'length', { value: 1, configurable: true, writable: true });
         rerender(<BuyerQuoteMatrixPage />);
-        clickCallback('quote-matrix:onBackToDashboard');
+        clickCallback('shared-bid-comparison-matrix:onBackToDashboard');
         expect(mockPush).toHaveBeenCalledWith('/buyer/dashboard');
       } finally {
         mockSearchParams.delete('from');
@@ -532,13 +534,13 @@ describe('Role screen routes', () => {
     it('quote matrix returns to the previous route / All RFQs console', () => {
       Object.defineProperty(window.history, 'length', { value: 2, configurable: true, writable: true });
       render(<CmQuoteMatrixPage />);
-      clickCallback('quote-matrix:onBackToDashboard');
+      clickCallback('shared-bid-comparison-matrix:onBackToDashboard');
       expect(mockBack).toHaveBeenCalled();
 
       mockBack.mockClear();
       mockPush.mockClear();
       Object.defineProperty(window.history, 'length', { value: 1, configurable: true, writable: true });
-      clickCallback('quote-matrix:onBackToDashboard');
+      clickCallback('shared-bid-comparison-matrix:onBackToDashboard');
       expect(mockPush).toHaveBeenCalledWith('/category-manager/all-rfqs');
     });
 
