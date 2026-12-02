@@ -1030,8 +1030,9 @@ class StoreService {
     const id = user.sub || user.id;
     const targetEmail = user.email.toLowerCase().trim();
     const normalizePhoneDigits = (raw) => String(raw || '').replace(/\D/g, '').slice(-10);
-    const userPhoneDigits = normalizePhoneDigits(user.phone || user.mobileNumber);
+    const userPhoneDigits = normalizePhoneDigits(user.phone || user.mobileNumber || user.mobile);
     const userOrgId = user.orgId || null;
+    const isUuid = (val) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(val || ''));
 
     let existing = null;
 
@@ -1099,7 +1100,8 @@ class StoreService {
             const accPhoneDigits = normalizePhoneDigits(a.mobileNumber);
             const hasDifferentOrg = Boolean(userOrgId && a.organizationId && a.organizationId !== userOrgId);
             const hasDifferentPhone = Boolean(userPhoneDigits && accPhoneDigits && accPhoneDigits !== userPhoneDigits);
-            return !hasDifferentOrg && !hasDifferentPhone;
+            const belongsToDifferentUser = Boolean(id && isUuid(a.id) && a.id !== id && (!userOrgId || a.organizationId !== userOrgId));
+            return !hasDifferentOrg && !hasDifferentPhone && !belongsToDifferentUser;
           }) ||
           null;
 
@@ -1211,7 +1213,7 @@ class StoreService {
       corporateEmail: profile?.contactEmail || user.email.toLowerCase(),
       contactPerson: profile?.contactName || user.name || '',
       contactDesignation: profile?.contactDesignation || null,
-      mobileNumber: profile?.contactPhone || user.phone || '',
+      mobileNumber: profile?.contactPhone || user.phone || user.mobileNumber || user.mobile || '',
       organizationId: user.orgId || profile?.organizationId || null,
       gstin: profile?.gstNumber || '',
       pan: profile?.panNumber || '',

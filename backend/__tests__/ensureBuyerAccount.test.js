@@ -439,5 +439,26 @@ describe('updateBuyerAccountDurably PK preservation & ensureBuyerAccountForUser 
     const listB = await request(app).get('/api/rfqs').set(headerFor(userB));
     expect(listB.statusCode).toBe(200);
     expect(listB.body.data.map((r) => r.title)).not.toContain('Account A Pump RFQ');
+
+    // Also verify isolation when the session uses `mobile` (JWT shape) and the legacy account lacks `organizationId`
+    storeService.buyerAccounts.unshift({
+      id: 'c30347d4-ee9c-4025-a309-b9bee8978a1a',
+      corporateEmail: 'navin.procucev@gmail.com',
+      organizationName: 'procucev',
+      mobileNumber: '+919157154504',
+    });
+    const newSessionUser = {
+      id: 'a100551b-20ac-4caa-823e-b0a8b426e40d',
+      email: 'navin.procucev@gmail.com',
+      mobile: '+919381877013',
+      name: 'refhvdj',
+      orgId: 'ffdf2b20-306a-43a8-82de-2931d3dc4311',
+      orgName: 'ewjd',
+      role: 'buyer',
+    };
+    const newAcc = await storeService.ensureBuyerAccountForUser(newSessionUser);
+    expect(newAcc.id).toBe('a100551b-20ac-4caa-823e-b0a8b426e40d');
+    expect(newAcc.mobileNumber).toBe('+919381877013');
+    expect(newAcc.organizationName).toBe('ewjd');
   });
 });
