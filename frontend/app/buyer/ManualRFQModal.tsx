@@ -43,7 +43,7 @@ import {
   ExternalLink,
   Zap,
 } from 'lucide-react';
-import { getMajorCategories, getMinorCategories, dominantMajorCategory, hasMajorCategory, hasMinorCategory } from '@/lib/categoryTaxonomy';
+import { getMajorCategories, getMinorCategories, dominantMajorCategory, hasMajorCategory, hasMinorCategory, isPlaceholderMajor, needsAutoCategorize } from '@/lib/categoryTaxonomy';
 import {
   createBackdropClickHandler,
   CURRENCY,
@@ -359,9 +359,7 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
     setIsCategorizing(true);
     setCategorizingProgress(null);
     try {
-      const toClassify = form.lineItems.filter(
-        (item) => !item.majorCategory && item.itemName.trim() !== ''
-      );
+      const toClassify = form.lineItems.filter(needsAutoCategorize);
 
       if (toClassify.length === 0) {
         store?.showToast?.(EXTRACTION.classifySuccessTitle, 'All line items already have a category.', 'info');
@@ -394,8 +392,8 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
       const classified = new Map(result.data.extractedEntities.map((e) => [e.id, e]));
       let detectedMajor = '';
       const updatedLineItems = form.lineItems.map((item) => {
-        if (item.majorCategory) {
-          if (!detectedMajor) detectedMajor = item.majorCategory;
+        if (!needsAutoCategorize(item)) {
+          if (!detectedMajor && item.majorCategory) detectedMajor = item.majorCategory;
           return item;
         }
         const matched = classified.get(item.id);
@@ -414,7 +412,7 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
       const dominant = dominantMajorCategory(updatedLineItems);
       setForm((prev) => ({
         ...prev,
-        majorCategory: prev.majorCategory || dominant || detectedMajor,
+        majorCategory: (isPlaceholderMajor(prev.majorCategory) ? '' : prev.majorCategory) || dominant || detectedMajor || prev.majorCategory,
         lineItems: updatedLineItems,
       }));
     } catch {

@@ -863,6 +863,33 @@ export function hasMinorCategory(major: string, minor: string): boolean {
 }
 
 /**
+ * 'Others – New Product' is what the server falls back to when it could not
+ * classify an item. With no minor beside it, it is a placeholder, not a choice.
+ */
+export function isPlaceholderMajor(major: string | undefined | null): boolean {
+  return String(major || '')
+    .replace(/[–—]/g, '-')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase() === 'others - new product';
+}
+
+/**
+ * Whether "Auto-Categorize All" should (re)classify this row: it has a
+ * description and either no division yet, or only the unclassified placeholder
+ * division with no category — so a retry after a failed classification works.
+ */
+export function needsAutoCategorize(item: {
+  itemName?: string;
+  majorCategory?: string;
+  minorCategory?: string;
+}): boolean {
+  if (String(item.itemName || '').trim() === '') return false;
+  if (!item.majorCategory) return true;
+  return isPlaceholderMajor(item.majorCategory) && String(item.minorCategory || '').trim() === '';
+}
+
+/**
  * The major category the master owns a minor under, or an empty string.
  * Returns display name from majorsByKey. First major wins for duplicate minors.
  * Returns '' when not found or registry not loaded.

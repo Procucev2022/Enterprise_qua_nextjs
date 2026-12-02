@@ -38,7 +38,7 @@ import {
   getAllowedUnitsForCategory,
 } from '@/lib/manualRfqModel';
 import { PINCODE_PATTERN, isDummyPincode, validatePincode, PostOfficeDetail, resolveLocationFromPostalResult } from '@/lib/validationSchemas';
-import { getMajorCategories, getMinorCategories, dominantMajorCategory, hasMajorCategory, hasMinorCategory } from '@/lib/categoryTaxonomy';
+import { getMajorCategories, getMinorCategories, dominantMajorCategory, hasMajorCategory, hasMinorCategory, isPlaceholderMajor, needsAutoCategorize } from '@/lib/categoryTaxonomy';
 import { isBuyerUploaded, isProcucevVendor } from './vendor-summary';
 import {
   extractRfqCategoryFilters,
@@ -1242,10 +1242,9 @@ export default function IngestionWizard({
     setIsCategorizing(true);
     setCategorizingProgress(null);
     try {
-      // Only the rows still missing a category are classified. Keep the rest.
-      const toClassify = form.lineItems.filter(
-        (item) => !item.majorCategory && item.itemName.trim() !== ''
-      );
+      // Only the rows still missing a category (or holding the unclassified
+      // placeholder) are classified. Keep the rest.
+      const toClassify = form.lineItems.filter(needsAutoCategorize);
 
       if (toClassify.length === 0) {
         showToast(
@@ -1283,8 +1282,8 @@ export default function IngestionWizard({
       const classified = new Map(result.data.extractedEntities.map((e) => [e.id, e]));
       let detectedMajor = '';
       const updatedLineItems = form.lineItems.map((item) => {
-        if (item.majorCategory) {
-          if (!detectedMajor) detectedMajor = item.majorCategory;
+        if (!needsAutoCategorize(item)) {
+          if (!detectedMajor && item.majorCategory) detectedMajor = item.majorCategory;
           return item;
         }
         const matched = classified.get(item.id);
@@ -1304,11 +1303,14 @@ export default function IngestionWizard({
       const dominant = dominantMajorCategory(updatedLineItems);
       setForm((prev) => ({
         ...prev,
-        majorCategory: prev.majorCategory || dominant || detectedMajor,
+        majorCategory: (isPlaceholderMajor(prev.majorCategory) ? '' : prev.majorCategory) || dominant || detectedMajor || prev.majorCategory,
         lineItems: updatedLineItems,
       }));
 
-      const categorizedCount = updatedLineItems.filter((item) => (item.majorCategory || '').trim() !== '').length;
+      // A row left on the unclassified placeholder does not count as categorized.
+      const categorizedCount = updatedLineItems.filter(
+        (item) => (item.majorCategory || '').trim() !== '' && !needsAutoCategorize(item)
+      ).length;
       const uncategorizedCount = updatedLineItems.length - categorizedCount;
       showToast(
         EXTRACTION.classifySuccessTitle,
