@@ -973,9 +973,43 @@ class StoreService {
    * other in-process paths that still iterate `this.buyerAccounts` directly
    * (e.g. `getBuyerAccounts()`) stay consistent with what was just read.
    */
-  async getBuyerAccountByEmail(email, { fresh = false } = {}) {
+  async getBuyerAccountByEmail(email, { fresh = false, user = null } = {}) {
     if (!email) return null;
     const target = email.toLowerCase();
+
+    if (user && (user.sub || user.id || user.orgId || user.mobile || user.phone || user.mobileNumber)) {
+      const id = user.sub || user.id;
+      const normalizeDigits = (raw) => String(raw || '').replace(/\D/g, '').slice(-10);
+      const userPhoneDigits = normalizeDigits(user.phone || user.mobileNumber || user.mobile);
+      const userOrgId = user.orgId || null;
+      const isUuid = (val) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(val || ''));
+
+      if (id) {
+        const byId = pool.hasStorage()
+          ? await domainQueries.getBuyerAccountByIdFromDB(id, ...(fresh ? [{ fresh: true }] : []))
+          : this.buyerAccounts.find((a) => a.id === id) || null;
+        if (byId) return byId;
+      }
+
+      const candidates = pool.hasStorage()
+        ? (typeof domainQueries.getBuyerAccountsByEmailFromDB === 'function'
+            ? await domainQueries.getBuyerAccountsByEmailFromDB(email, ...(fresh ? [{ fresh: true }] : []))
+            : [await domainQueries.getBuyerAccountByEmailFromDB(email, ...(fresh ? [{ fresh: true }] : []))].filter(Boolean))
+        : this.buyerAccounts.filter((a) => (a.corporateEmail || '').toLowerCase() === target);
+
+      const matched =
+        candidates.find((a) => userOrgId && a.organizationId && a.organizationId === userOrgId) ||
+        candidates.find((a) => userPhoneDigits && normalizeDigits(a.mobileNumber) === userPhoneDigits) ||
+        candidates.find((a) => {
+          const accDigits = normalizeDigits(a.mobileNumber);
+          const hasDifferentOrg = Boolean(userOrgId && a.organizationId && a.organizationId !== userOrgId);
+          const hasDifferentPhone = Boolean(userPhoneDigits && accDigits && accDigits !== userPhoneDigits);
+          const belongsToDifferentUser = Boolean(id && isUuid(a.id) && a.id !== id && (!userOrgId || a.organizationId !== userOrgId));
+          return !hasDifferentOrg && !hasDifferentPhone && !belongsToDifferentUser;
+        }) ||
+        null;
+      return matched;
+    }
 
     if (pool.hasStorage()) {
       try {

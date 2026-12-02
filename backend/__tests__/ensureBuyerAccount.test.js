@@ -460,5 +460,83 @@ describe('updateBuyerAccountDurably PK preservation & ensureBuyerAccountForUser 
     expect(newAcc.id).toBe('a100551b-20ac-4caa-823e-b0a8b426e40d');
     expect(newAcc.mobileNumber).toBe('+919381877013');
     expect(newAcc.organizationName).toBe('ewjd');
+
+    // Notifications and buyer-uploaded vendors of the old account must not leak to the new account
+    storeService.notifications.push({
+      id: 'notif-old-navin-1',
+      recipientId: 'c30347d4-ee9c-4025-a309-b9bee8978a1a',
+      recipientEmail: 'navin.procucev@gmail.com',
+      title: 'Old account notification',
+      message: 'Should not appear in new account',
+      createdAt: new Date().toISOString(),
+    });
+    storeService.vendors.push({
+      id: 'vendor-old-navin-1',
+      companyName: 'ur3ewfrdh',
+      vendorName: 'ur3ewfrdh',
+      email: 'gotaja66@example.com',
+      buyerId: 'c30347d4-ee9c-4025-a309-b9bee8978a1a',
+      buyerAccountId: 'c30347d4-ee9c-4025-a309-b9bee8978a1a',
+      buyerEmail: 'navin.procucev@gmail.com',
+      source: 'buyer_upload',
+      status: 'inactive',
+    });
+
+    const notifRes = await request(app).get('/api/notifications').set(headerFor(newSessionUser));
+    expect(notifRes.statusCode).toBe(200);
+    expect((notifRes.body.data || []).map((n) => n.id)).not.toContain('notif-old-navin-1');
+
+    const vendorRes = await request(app).get('/api/vendors?scope=buyer').set(headerFor(newSessionUser));
+    expect(vendorRes.statusCode).toBe(200);
+    expect((vendorRes.body.data || []).map((v) => v.id)).not.toContain('vendor-old-navin-1');
+
+    // Also cover storeService.getBuyerAccountByEmail({ fresh: true, user }) with storage enabled
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+    const byIdSpy = jest.spyOn(domainQueries, 'getBuyerAccountByIdFromDB').mockResolvedValueOnce({ id: 'u-by-id', corporateEmail: 'a@b.com' });
+    const foundById = await storeService.getBuyerAccountByEmail('a@b.com', { fresh: true, user: { id: 'u-by-id' } });
+    expect(foundById.id).toBe('u-by-id');
+    expect(byIdSpy).toHaveBeenCalledWith('u-by-id', { fresh: true });
+
+    byIdSpy.mockResolvedValueOnce(null);
+    jest.spyOn(domainQueries, 'getBuyerAccountsByEmailFromDB').mockResolvedValueOnce([
+      { id: 'c30347d4-ee9c-4025-a309-b9bee8978a1a', corporateEmail: 'a@b.com', organizationId: 'other-org', mobileNumber: '+911111111111' },
+      { id: 'u-matched-org', corporateEmail: 'a@b.com', organizationId: 'target-org', mobileNumber: '+912222222222' },
+    ]);
+    const foundByOrg = await storeService.getBuyerAccountByEmail('a@b.com', { fresh: true, user: { id: 'u-miss', orgId: 'target-org', phone: '9999999999' } });
+    expect(foundByOrg.id).toBe('u-matched-org');
+
+    byIdSpy.mockResolvedValueOnce(null);
+    jest.spyOn(domainQueries, 'getBuyerAccountsByEmailFromDB').mockResolvedValueOnce([
+      { id: 'legacy-1', corporateEmail: 'a@b.com', organizationId: null, mobileNumber: null },
+    ]);
+    const foundLegacy = await storeService.getBuyerAccountByEmail('a@b.com', { user: { id: 'u-miss', orgId: 'target-org' } });
+    expect(foundLegacy.id).toBe('legacy-1');
+  });
+
+  test('vendorController ownership filter ignores null/foreign accounts and explicit foreign buyerId', async () => {
+    const user = {
+      id: 'a100551b-20ac-4caa-823e-b0a8b426e40d',
+      email: 'navin.procucev@gmail.com',
+      mobile: '+919381877013',
+      orgId: 'ffdf2b20-306a-43a8-82de-2931d3dc4311',
+      orgName: 'ewjd',
+      role: 'buyer',
+    };
+    jest.spyOn(domainQueries, 'getBuyerAccountsByEmailFromDB').mockResolvedValue([
+      null,
+      { id: 'other-org-acc', organizationId: 'different-org', mobileNumber: '+919381877013' },
+      { id: 'other-phone-acc', organizationId: 'ffdf2b20-306a-43a8-82de-2931d3dc4311', mobileNumber: '+919157154504' },
+      { id: 'a100551b-20ac-4caa-823e-b0a8b426e40d', organizationId: 'ffdf2b20-306a-43a8-82de-2931d3dc4311', mobileNumber: '+919381877013' },
+    ]);
+    storeService.vendors.push({
+      id: 'vendor-foreign-explicit-id',
+      companyName: 'Foreign Explicit',
+      buyerId: 'someone-else-id',
+      buyerEmail: 'navin.procucev@gmail.com',
+      source: 'buyer_upload',
+    });
+    const res = await request(app).get('/api/vendors?scope=buyer').set(headerFor(user));
+    expect(res.statusCode).toBe(200);
+    expect((res.body.data || []).map((v) => v.id)).not.toContain('vendor-foreign-explicit-id');
   });
 });
