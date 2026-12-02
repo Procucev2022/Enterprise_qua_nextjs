@@ -46,7 +46,15 @@ async function mapProfileToBuyerAccount(profile, extras = {}) {
   // buyer-account creation flow — has no such record, so it starts on the
   // free_trial plan with the same credit allowance a brand new account gets
   // (BUYER_FREE_TRIAL_RFQ_CREDITS), rather than reporting nothing at all.
-  const legacyAccount = await storeService.getBuyerAccountByEmail(profile.contactEmail);
+  const userIdentity = extras.user || (
+    (profile.userId || profile.organizationId || profile.contactPhone)
+      ? { id: profile.userId, orgId: profile.organizationId, phone: profile.contactPhone, email: profile.contactEmail }
+      : null
+  );
+  const legacyAccount = await storeService.getBuyerAccountByEmail(
+    profile.contactEmail,
+    userIdentity ? { user: userIdentity } : undefined
+  );
   const parsedPlant = parsePrimaryPlantLocation(legacyAccount?.primaryPlantLocation);
   const resolvedGst = (
     profile.gstNumber ||
@@ -189,7 +197,7 @@ async function resolveActiveBuyerAccount(sessionUser) {
     };
   }
 
-  return { ok: true, account: await mapProfileToBuyerAccount(result.profile) };
+  return { ok: true, account: await mapProfileToBuyerAccount(result.profile, { user: sessionUser }) };
 }
 
 module.exports = {
