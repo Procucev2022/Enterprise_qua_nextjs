@@ -9076,24 +9076,7 @@ class StoreService {
           { channel: 'email', vendor, rfqNumber: updated.rfqNumber, buyerAccountId: updated.buyerAccountId }
         );
       }
-
-      if (vendor.phone) {
-        v0ChannelTasks.push(() => {
-          const bidUrl = whatsAppService.generateOneClickBidUrl(updated.rfqNumber, vendor.email);
-          return {
-            promise: smsService.sendRFQChaserSms({
-              mobile: vendor.phone,
-              vendorName: vendor.name,
-              rfqNumber: updated.rfqNumber,
-              rfqTitle: updated.title,
-              bidLink: bidUrl,
-            }),
-            errorMessage: 'Failed to dispatch initial SMS alert',
-            metadata: {},
-            feedDetails: { channel: 'sms', vendor, rfqNumber: updated.rfqNumber, buyerAccountId: updated.buyerAccountId },
-          };
-        });
-      }
+      // Initial SMS is scheduled 5 minutes after RFQ creation by rfqChaserScheduler.scheduleRFQChasers above.
     }
     this._dispatchChannelWave(v0ChannelTasks);
 
@@ -9466,40 +9449,23 @@ class StoreService {
             );
           }
 
-          if (vendor.phone) {
-            autoChannelTasks.push(() => {
-              const bidUrl = whatsAppService.generateOneClickBidUrl(updated.rfqNumber, vendor.email);
-              return {
-                promise: smsService.sendRFQChaserSms({
-                  mobile: vendor.phone,
-                  vendorName: vendor.name,
-                  rfqNumber: updated.rfqNumber,
-                  rfqTitle: updated.title,
-                  bidLink: bidUrl,
-                }),
-                errorMessage: 'Failed to dispatch initial SMS alert',
-                metadata: {},
-                feedDetails: { channel: 'sms', vendor, rfqNumber: updated.rfqNumber, buyerAccountId: updated.buyerAccountId },
-              };
-            });
-
-            if (updated.sourcingMode === 'mode_2' || updated.sourcingMode === 'mode_3') {
-              autoChannelTasks.push(() => ({
-                promise: whatsAppService.sendRFQInvitationWhatsApp({
-                  phone: vendor.phone,
-                  vendorName: vendor.name,
-                  contactPerson: vendor.contactPerson,
-                  rfqNumber: updated.rfqNumber,
-                  rfqTitle: updated.title,
-                  vendorEmail: vendor.email,
-                  deliveryDate: updated.targetDeliveryDate || updated.deadline,
-                  deliveryLocation: updated.deliveryLocation || updated.deliveryCity,
-                }),
-                errorMessage: 'Failed to dispatch initial WhatsApp prompt',
-                metadata: {},
-                feedDetails: { channel: 'whatsapp', vendor, rfqNumber: updated.rfqNumber, buyerAccountId: updated.buyerAccountId },
-              }));
-            }
+          if (vendor.phone && (updated.sourcingMode === 'mode_2' || updated.sourcingMode === 'mode_3')) {
+            // Initial SMS is scheduled 5 minutes after RFQ creation by rfqChaserScheduler.scheduleRFQChasers above.
+            autoChannelTasks.push(() => ({
+              promise: whatsAppService.sendRFQInvitationWhatsApp({
+                phone: vendor.phone,
+                vendorName: vendor.name,
+                contactPerson: vendor.contactPerson,
+                rfqNumber: updated.rfqNumber,
+                rfqTitle: updated.title,
+                vendorEmail: vendor.email,
+                deliveryDate: updated.targetDeliveryDate || updated.deadline,
+                deliveryLocation: updated.deliveryLocation || updated.deliveryCity,
+              }),
+              errorMessage: 'Failed to dispatch initial WhatsApp prompt',
+              metadata: {},
+              feedDetails: { channel: 'whatsapp', vendor, rfqNumber: updated.rfqNumber, buyerAccountId: updated.buyerAccountId },
+            }));
           }
         }
         this._dispatchChannelWave(autoChannelTasks);
