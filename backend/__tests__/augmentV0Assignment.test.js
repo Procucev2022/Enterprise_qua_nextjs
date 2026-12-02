@@ -184,4 +184,33 @@ describe('augmentV0AssignmentsFromDB', () => {
       expect(result.needsCategoryManagerAssignment).toBe(true);
     });
   });
+
+  describe('SMS chaser delay on DB vendor assignment', () => {
+    test('does not dispatch immediate SMS in augmentV0AssignmentsFromDB or autoAssignVendorsFromDB (defers to 5-minute scheduler)', async () => {
+      const smsService = require('../src/services/smsService');
+      const smsSpy = jest.spyOn(smsService, 'sendRFQChaserSms').mockResolvedValue({ success: true, messageId: 'sms-1' });
+      rfqChaserScheduler.scheduleRFQChasers.mockClear();
+
+      const rfqV0 = newV0Rfq({ rfqNumber: 'RFQ-DELAY-V0' });
+
+      const vendorWithPhone = {
+        id: 'v-sms-delay-1',
+        name: 'Delayed SMS Vendor',
+        phone: '9876543210',
+        email: 'delayed@vendor.com',
+        majorCategory: 'Engineering Spares - Mechanical',
+        source: 'procucev_network',
+      };
+      jest.spyOn(domainQueries, 'getPublicVendorsByMajorCategoryFromDB').mockResolvedValue([vendorWithPhone]);
+      jest.spyOn(domainQueries, 'getVendorsPageFromDB').mockResolvedValue({ rows: [], total: 0 });
+      jest.spyOn(storeService, '_dispatchChannelWave').mockImplementation((tasks) => {
+        for (const t of tasks) t();
+      });
+
+      await storeService.augmentV0AssignmentsFromDB(rfqV0);
+
+      expect(rfqChaserScheduler.scheduleRFQChasers).toHaveBeenCalledTimes(1);
+      expect(smsSpy).not.toHaveBeenCalled();
+    });
+  });
 });

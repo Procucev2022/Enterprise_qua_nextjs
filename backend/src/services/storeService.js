@@ -973,9 +973,43 @@ class StoreService {
    * other in-process paths that still iterate `this.buyerAccounts` directly
    * (e.g. `getBuyerAccounts()`) stay consistent with what was just read.
    */
-  async getBuyerAccountByEmail(email, { fresh = false } = {}) {
+  async getBuyerAccountByEmail(email, { fresh = false, user = null } = {}) {
     if (!email) return null;
     const target = email.toLowerCase();
+
+    if (user && (user.sub || user.id || user.orgId || user.mobile || user.phone || user.mobileNumber)) {
+      const id = user.sub || user.id;
+      const normalizeDigits = (raw) => String(raw || '').replace(/\D/g, '').slice(-10);
+      const userPhoneDigits = normalizeDigits(user.phone || user.mobileNumber || user.mobile);
+      const userOrgId = user.orgId || null;
+      const isUuid = (val) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(val || ''));
+
+      if (id) {
+        const byId = pool.hasStorage()
+          ? await domainQueries.getBuyerAccountByIdFromDB(id, ...(fresh ? [{ fresh: true }] : []))
+          : this.buyerAccounts.find((a) => a.id === id) || null;
+        if (byId) return byId;
+      }
+
+      const candidates = pool.hasStorage()
+        ? (typeof domainQueries.getBuyerAccountsByEmailFromDB === 'function'
+            ? await domainQueries.getBuyerAccountsByEmailFromDB(email, ...(fresh ? [{ fresh: true }] : []))
+            : [await domainQueries.getBuyerAccountByEmailFromDB(email, ...(fresh ? [{ fresh: true }] : []))].filter(Boolean))
+        : this.buyerAccounts.filter((a) => (a.corporateEmail || '').toLowerCase() === target);
+
+      const matched =
+        candidates.find((a) => userOrgId && a.organizationId && a.organizationId === userOrgId) ||
+        candidates.find((a) => userPhoneDigits && normalizeDigits(a.mobileNumber) === userPhoneDigits) ||
+        candidates.find((a) => {
+          const accDigits = normalizeDigits(a.mobileNumber);
+          const hasDifferentOrg = Boolean(userOrgId && a.organizationId && a.organizationId !== userOrgId);
+          const hasDifferentPhone = Boolean(userPhoneDigits && accDigits && accDigits !== userPhoneDigits);
+          const belongsToDifferentUser = Boolean(id && isUuid(a.id) && a.id !== id && (!userOrgId || a.organizationId !== userOrgId));
+          return !hasDifferentOrg && !hasDifferentPhone && !belongsToDifferentUser;
+        }) ||
+        null;
+      return matched;
+    }
 
     if (pool.hasStorage()) {
       try {
@@ -9042,24 +9076,7 @@ class StoreService {
           { channel: 'email', vendor, rfqNumber: updated.rfqNumber, buyerAccountId: updated.buyerAccountId }
         );
       }
-
-      if (vendor.phone) {
-        v0ChannelTasks.push(() => {
-          const bidUrl = whatsAppService.generateOneClickBidUrl(updated.rfqNumber, vendor.email);
-          return {
-            promise: smsService.sendRFQChaserSms({
-              mobile: vendor.phone,
-              vendorName: vendor.name,
-              rfqNumber: updated.rfqNumber,
-              rfqTitle: updated.title,
-              bidLink: bidUrl,
-            }),
-            errorMessage: 'Failed to dispatch initial SMS alert',
-            metadata: {},
-            feedDetails: { channel: 'sms', vendor, rfqNumber: updated.rfqNumber, buyerAccountId: updated.buyerAccountId },
-          };
-        });
-      }
+      // Initial SMS is scheduled 5 minutes after RFQ creation by rfqChaserScheduler.scheduleRFQChasers above.
     }
     this._dispatchChannelWave(v0ChannelTasks);
 
@@ -9432,40 +9449,23 @@ class StoreService {
             );
           }
 
-          if (vendor.phone) {
-            autoChannelTasks.push(() => {
-              const bidUrl = whatsAppService.generateOneClickBidUrl(updated.rfqNumber, vendor.email);
-              return {
-                promise: smsService.sendRFQChaserSms({
-                  mobile: vendor.phone,
-                  vendorName: vendor.name,
-                  rfqNumber: updated.rfqNumber,
-                  rfqTitle: updated.title,
-                  bidLink: bidUrl,
-                }),
-                errorMessage: 'Failed to dispatch initial SMS alert',
-                metadata: {},
-                feedDetails: { channel: 'sms', vendor, rfqNumber: updated.rfqNumber, buyerAccountId: updated.buyerAccountId },
-              };
-            });
-
-            if (updated.sourcingMode === 'mode_2' || updated.sourcingMode === 'mode_3') {
-              autoChannelTasks.push(() => ({
-                promise: whatsAppService.sendRFQInvitationWhatsApp({
-                  phone: vendor.phone,
-                  vendorName: vendor.name,
-                  contactPerson: vendor.contactPerson,
-                  rfqNumber: updated.rfqNumber,
-                  rfqTitle: updated.title,
-                  vendorEmail: vendor.email,
-                  deliveryDate: updated.targetDeliveryDate || updated.deadline,
-                  deliveryLocation: updated.deliveryLocation || updated.deliveryCity,
-                }),
-                errorMessage: 'Failed to dispatch initial WhatsApp prompt',
-                metadata: {},
-                feedDetails: { channel: 'whatsapp', vendor, rfqNumber: updated.rfqNumber, buyerAccountId: updated.buyerAccountId },
-              }));
-            }
+          if (vendor.phone && (updated.sourcingMode === 'mode_2' || updated.sourcingMode === 'mode_3')) {
+            // Initial SMS is scheduled 5 minutes after RFQ creation by rfqChaserScheduler.scheduleRFQChasers above.
+            autoChannelTasks.push(() => ({
+              promise: whatsAppService.sendRFQInvitationWhatsApp({
+                phone: vendor.phone,
+                vendorName: vendor.name,
+                contactPerson: vendor.contactPerson,
+                rfqNumber: updated.rfqNumber,
+                rfqTitle: updated.title,
+                vendorEmail: vendor.email,
+                deliveryDate: updated.targetDeliveryDate || updated.deadline,
+                deliveryLocation: updated.deliveryLocation || updated.deliveryCity,
+              }),
+              errorMessage: 'Failed to dispatch initial WhatsApp prompt',
+              metadata: {},
+              feedDetails: { channel: 'whatsapp', vendor, rfqNumber: updated.rfqNumber, buyerAccountId: updated.buyerAccountId },
+            }));
           }
         }
         this._dispatchChannelWave(autoChannelTasks);

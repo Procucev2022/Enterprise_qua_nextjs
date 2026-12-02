@@ -60,25 +60,28 @@ const vendorPresenceService = require('../services/vendorPresenceService');
  * and rate vendors elsewhere but have no business editing a vendor's own
  * registration details.
  */
+async function resolveBuyerAccountForUser(user) {
+  return storeService.getBuyerAccountByEmail(user.email, { user });
+}
+
 async function buildBuyerOwnershipContext(user) {
-  const buyerAccount = await storeService.getBuyerAccountByEmail(user.email);
+  const buyerAccount = await resolveBuyerAccountForUser(user);
   const resolvedOrgId = await resolveBuyerOrgIdForScope(user, buyerAccount);
   const buyerScope = buyerScopeIdsFor(user, buyerAccount, resolvedOrgId);
   const buyerId = buyerAccount ? buyerAccount.id : user.sub || user.email;
-  // A buyer can have more than one buyer_accounts row under the same
-  // corporate_email (re-registration, org re-provisioning, etc.), and
-  // `is_active` is a single global pointer rather than a per-user flag —
-  // getBuyerAccountByEmail above only ever resolves the current active (or
-  // most recently touched) row. A vendor imported while a different one of
-  // the buyer's own rows was active still carries that other row's id as its
-  // buyerId/buyerAccountId, so scope must include every row sharing this
-  // email, not just the one currently resolved, or the buyer gets locked out
-  // of editing their own historical vendors the moment the active row changes.
+  const userPhoneDigits = String(user.mobile || user.phone || '').replace(/\D/g, '').slice(-10);
+  const userOrgId = resolvedOrgId || user.orgId;
   let allOwnAccountIds = [];
-  if (typeof domainQueries.getBuyerAccountsByEmailFromDB === 'function' && user?.email) {
+  if (typeof domainQueries.getBuyerAccountsByEmailFromDB === 'function' && user.email) {
     try {
       const ownAccounts = await domainQueries.getBuyerAccountsByEmailFromDB(user.email);
-      allOwnAccountIds = ownAccounts.flatMap((acc) => [acc?.id, acc?.corporateEmail, acc?.organizationId]);
+      const matchingAccounts = ownAccounts.filter(Boolean).filter((acc) => {
+        if (buyerAccount && acc.id === buyerAccount.id) return true;
+        if (userOrgId && acc.organizationId && acc.organizationId !== userOrgId) return false;
+        const accDigits = String(acc.mobileNumber || '').replace(/\D/g, '').slice(-10);
+        return !(userPhoneDigits && accDigits && accDigits !== userPhoneDigits);
+      });
+      allOwnAccountIds = matchingAccounts.flatMap((acc) => [acc.id, acc.organizationId]);
     } catch (err) {
       logger.warn('Failed to load all buyer accounts for ownership scope; continuing with the single resolved account', {
         error: err,
@@ -86,7 +89,7 @@ async function buildBuyerOwnershipContext(user) {
     }
   }
   const scopeSet = new Set(
-    [...buyerScope, buyerAccount?.email, ...allOwnAccountIds]
+    [...buyerScope, ...allOwnAccountIds]
       .map((id) => String(id || '').trim().toLowerCase())
       .filter(Boolean)
   );
@@ -125,13 +128,18 @@ function checkVendorOwnershipWithContext(user, vendorOrEmail, buyerContext = nul
       const vBuyerEmail = vendorOrEmail.buyerEmail ? String(vendorOrEmail.buyerEmail).toLowerCase() : '';
       const vCompany = vendorOrEmail.addedByBuyerCompany ? String(vendorOrEmail.addedByBuyerCompany).toLowerCase() : '';
 
+      const hasExplicitOwnerId = Boolean(vBuyerId || vBuyerAccountId);
       const matchesBuyerId = (vBuyerId && (vBuyerId === sId || scopeSet.has(vBuyerId))) ||
         (vBuyerAccountId && (vBuyerAccountId === sId || scopeSet.has(vBuyerAccountId)));
-      const matchesBuyerEmail = Boolean(vBuyerEmail && (vBuyerEmail === uEmail || vBuyerEmail === sId || scopeSet.has(vBuyerEmail)));
-      const matchesCompany = Boolean(vCompany && orgName && vCompany === orgName);
-
-      if (matchesBuyerId || matchesBuyerEmail || matchesCompany) {
+      if (matchesBuyerId) {
         return true;
+      }
+      if (!hasExplicitOwnerId) {
+        const matchesBuyerEmail = vBuyerEmail && (vBuyerEmail === uEmail || vBuyerEmail === sId || scopeSet.has(vBuyerEmail));
+        const matchesCompany = vCompany && orgName && vCompany === orgName;
+        if (matchesBuyerEmail || matchesCompany) {
+          return true;
+        }
       }
 
       // If it belongs to a different buyer explicitly, deny
@@ -667,7 +675,7 @@ async function getVendors(req, res, next) {
     let buyerId = null;
     if (!publicOnly) {
       if (user && user.role === 'buyer') {
-        const buyerAccount = await storeService.getBuyerAccountByEmail(user.email);
+        const buyerAccount = await resolveBuyerAccountForUser(user);
         buyerId = buyerAccount ? buyerAccount.id : user.sub || user.email;
       } else if (cleanQuery.buyerId) {
         buyerId = cleanQuery.buyerId;
@@ -910,7 +918,7 @@ async function getVendorById(req, res, next) {
       }
       buyerId = 'all';
     } else if (user && user.role === 'buyer') {
-      const buyerAccount = await storeService.getBuyerAccountByEmail(user.email);
+      const buyerAccount = await resolveBuyerAccountForUser(user);
       buyerId = buyerAccount ? buyerAccount.id : user.sub || user.email;
     } else if (req.query && req.query.buyerId) {
       buyerId = req.query.buyerId;
@@ -966,7 +974,7 @@ async function createVendor(req, res, next) {
       body.isCmCreated = true;
       clearDummyPanFields(body);
     } else if (req.user.role === 'buyer') {
-      const buyerAccount = await storeService.getBuyerAccountByEmail(req.user.email);
+      const buyerAccount = await resolveBuyerAccountForUser(req.user);
       if (!buyerAccount) {
         return res.status(403).json({
           success: false,
@@ -1137,7 +1145,7 @@ async function updateVendor(req, res, next) {
       if (hasActiveFlag) {
         Object.assign(kept, storeService.buildVendorActiveStatusUpdates(null, kept.isActive, req.user.email));
       }
-      const buyerAccount = await storeService.getBuyerAccountByEmail(req.user.email);
+      const buyerAccount = await resolveBuyerAccountForUser(req.user);
       const resolvedOrgId = await resolveBuyerOrgIdForScope(req.user, buyerAccount);
       const buyerScope = buyerScopeIdsFor(req.user, buyerAccount, resolvedOrgId);
       const buyerCompany = buyerAccount?.organizationName || req.user.orgName || req.user.name || 'Buyer';
@@ -1769,7 +1777,7 @@ async function reviseRating(req, res, next) {
     let buyerAccount = null;
     let resolvedOrgId = null;
     if (req.user.role === 'buyer') {
-      buyerAccount = await storeService.getBuyerAccountByEmail(req.user.email);
+      buyerAccount = await resolveBuyerAccountForUser(req.user);
       resolvedOrgId = await resolveBuyerOrgIdForScope(req.user, buyerAccount);
       buyerScope = buyerScopeIdsFor(req.user, buyerAccount, resolvedOrgId);
       if (buyerAccount) {
@@ -2169,7 +2177,7 @@ async function requestEvaluation(req, res, next) {
 
     // A buyer may request an evaluation only from a supplier on that buyer's roster. The roster and this check read the
     // same buyer identifiers, and a supplier that is stored in vendor_master_records or storage is resolved cleanly.
-    const buyerAccount = req.user.role === 'buyer' ? await storeService.getBuyerAccountByEmail(req.user.email) : null;
+    const buyerAccount = req.user.role === 'buyer' ? await resolveBuyerAccountForUser(req.user) : null;
     const resolvedOrgId = req.user.role === 'buyer' ? await resolveBuyerOrgIdForScope(req.user, buyerAccount) : null;
     const buyerScope = req.user.role === 'buyer' ? buyerScopeIdsFor(req.user, buyerAccount, resolvedOrgId) : 'all';
     const buyerCompany = buyerAccount?.organizationName || req.user.orgName || req.user.name || 'Buyer';
@@ -2539,7 +2547,7 @@ async function updateCategories(req, res, next) {
     // the profile PUT right before this one (same save action) succeeded.
     let existing = await storeService.getVendorByIdWithDBFallback(id, 'all');
     if (!existing && isBuyerActor && isSyntheticFallbackVendorId(id)) {
-      const buyerAccount = await storeService.getBuyerAccountByEmail(req.user.email);
+      const buyerAccount = await resolveBuyerAccountForUser(req.user);
       const resolvedOrgId = await resolveBuyerOrgIdForScope(req.user, buyerAccount);
       const buyerScope = buyerScopeIdsFor(req.user, buyerAccount, resolvedOrgId);
       const buyerCompany = buyerAccount?.organizationName || req.user.orgName || req.user.name || 'Buyer';
@@ -2636,7 +2644,7 @@ async function bulkImportVendors(req, res, next) {
     // buyer's own account, never trusted from the request body.
     let buyerAttribution = null;
     if (req.user.role === 'buyer') {
-      const buyerAccount = await storeService.getBuyerAccountByEmail(req.user.email);
+      const buyerAccount = await resolveBuyerAccountForUser(req.user);
       if (!buyerAccount) {
         return res.status(403).json({
           success: false,
