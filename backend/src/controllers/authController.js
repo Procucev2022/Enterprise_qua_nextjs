@@ -116,6 +116,15 @@ async function requestOtp(req, res, next) {
       hasMobile: Boolean(req.body?.mobile),
     }, 'AUTH_CONTROLLER');
     if (respondIfAuthStorageUnavailable(res, err)) return;
+    if (err?.code === 'ACCOUNT_VERIFICATION_REQUIRED' || err?.requiresVerification === true) {
+      return res.status(err.statusCode || 403).json({
+        success: false,
+        code: 'ACCOUNT_VERIFICATION_REQUIRED',
+        requiresVerification: true,
+        message: err.message || AUTH_MESSAGES.ACCOUNT_VERIFICATION_REQUIRED,
+        error: err.message || AUTH_MESSAGES.ACCOUNT_VERIFICATION_REQUIRED,
+      });
+    }
     return res.status(400).json({ success: false, error: err.message || AUTH_MESSAGES.OTP_REQUEST_EMAIL_REQUIRED });
   }
 }

@@ -2707,6 +2707,8 @@ export interface AuthResponse {
   token?: string;
   user?: UserSession;
   error?: string;
+  code?: string;
+  requiresVerification?: boolean;
   expiresInSeconds?: number;
   passwordChangeRequired?: boolean;
   /** Present on a successful OTP request: the email and SMS channel outcomes. */
