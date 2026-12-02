@@ -27,6 +27,7 @@ import {
 } from '@/lib/rfqClient';
 import { withVendorFetchSignal } from '@/lib/vendorFetchSignal';
 import { buildExtractionRequest } from '@/lib/documentExtraction';
+import ExpandableCellInput from '@/app/components/ExpandableCellInput';
 import {
   addManualRFQLineItem,
   createEmptyManualRFQForm,
@@ -2215,11 +2216,10 @@ export default function IngestionWizard({
                       <tr key={item.id} className="hover:bg-slate-50/50 dark:hover:bg-gray-800/40 transition-colors">
                         {/* Item Name */}
                         <td className="px-3 py-2.5 align-top">
-                          <input
-                            type="text"
-                            aria-label={MODAL.colItem}
+                          <ExpandableCellInput
+                            label={MODAL.colItem}
                             value={item.itemName}
-                            onChange={(e) => patchItem(item.id, { itemName: e.target.value })}
+                            onChange={(val) => patchItem(item.id, { itemName: val })}
                             placeholder={MODAL.itemPlaceholder}
                             className="w-56 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 font-medium focus:ring-2 focus:ring-indigo-500"
                           />
@@ -2228,13 +2228,12 @@ export default function IngestionWizard({
 
                         {/* Specs */}
                         <td className="px-3 py-2.5 align-top">
-                          <input
-                            type="text"
-                            aria-label={MODAL.colSpecs}
-                            aria-required
-                            aria-invalid={!!errors.technicalSpecs}
+                          <ExpandableCellInput
+                            label={MODAL.colSpecs}
+                            required
+                            invalid={!!errors.technicalSpecs}
                             value={item.technicalSpecs}
-                            onChange={(e) => patchItem(item.id, { technicalSpecs: e.target.value })}
+                            onChange={(val) => patchItem(item.id, { technicalSpecs: val })}
                             placeholder={MODAL.specsPlaceholder}
                             className="w-48 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 focus:ring-2 focus:ring-indigo-500"
                           />

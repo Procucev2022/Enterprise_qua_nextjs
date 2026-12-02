@@ -214,6 +214,7 @@ describe('authService OTP delivery confirmation', () => {
     });
 
     test('never returns the issued code in a registration response either', async () => {
+      identityQueries.findUserByEmailAndPhone.mockResolvedValueOnce(null);
       const emailSend = jest.spyOn(mailerService, 'sendOtpEmail').mockResolvedValue({ success: true, status: 'sent' });
       const smsSend = jest.spyOn(smsService, 'sendOtpSms').mockResolvedValue({ success: true, status: 'sent' });
       const res = await authService.requestOtp(EMAIL, MOBILE, 'buyer', '::1', true);
@@ -270,6 +271,17 @@ describe('authService OTP delivery confirmation', () => {
   });
 
   describe('requestOtp (registration)', () => {
+    beforeEach(() => {
+      identityQueries.findUserByEmailAndPhone.mockResolvedValue(null);
+    });
+
+    test('blocks registration OTP when an account already exists for the same email and mobile', async () => {
+      identityQueries.findUserByEmailAndPhone.mockResolvedValueOnce(activeBuyer());
+      await expect(authService.requestOtp(EMAIL, MOBILE, 'buyer', '::1', true)).rejects.toThrow(
+        AUTH_MESSAGES.ACCOUNT_ALREADY_EXISTS
+      );
+    });
+
     test('requires the email to go out, since registration verifies the email code', async () => {
       jest.spyOn(mailerService, 'sendOtpEmail').mockRejectedValue(new Error('invalid_grant'));
       jest.spyOn(smsService, 'sendOtpSms').mockResolvedValue({ success: true });

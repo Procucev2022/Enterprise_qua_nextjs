@@ -178,11 +178,11 @@ export function computeRFQFollowUpMetrics(
     (v) => v?.whatsapp?.status === 'read' || v?.whatsapp?.status === 'replied'
   ).length;
   const vendorWaDelivered = vendors.filter((v) =>
-    ['delivered', 'read', 'replied'].includes(v?.whatsapp?.status || '')
+    ['sent', 'delivered', 'read', 'replied'].includes(v?.whatsapp?.status || '')
   ).length;
   const vendorWaReplied = vendors.filter((v) => v?.whatsapp?.status === 'replied').length;
   const vendorSmsDelivered = vendors.filter((v) =>
-    ['delivered', 'clicked'].includes(v?.sms?.status || '')
+    ['sent', 'delivered', 'clicked'].includes(v?.sms?.status || '')
   ).length;
   const vendorEmailEscalated = vendors.filter((v) => v && isEmailEscalationDispatched(v)).length;
   const vendorEmailDelivered = vendors.filter(
@@ -223,6 +223,7 @@ export function computeRFQFollowUpMetrics(
         : undefined,
     waDelivered: hasFollowUp
       ? Math.max(
+          followUp?.whatsappStats?.sent || 0,
           followUp?.whatsappStats?.read || 0,
           followUp?.whatsappStats?.delivered || 0,
           vendorWaDelivered
@@ -241,6 +242,7 @@ export function computeRFQFollowUpMetrics(
       : undefined,
     smsDelivered: hasFollowUp
       ? Math.max(
+          followUp?.smsStats?.sent || 0,
           followUp?.smsStats?.delivered || 0,
           vendorSmsDelivered
         )

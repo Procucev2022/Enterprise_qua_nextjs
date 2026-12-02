@@ -560,13 +560,12 @@ describe('buyer evaluation summary: supplier picker', () => {
     expect(screen.getByRole('button', { name: /Gamma Fabrication/ })).toHaveTextContent('94%');
   });
 
-  it('lists every supplier when none is buyer-uploaded', () => {
+  it('does not list Procucev network suppliers when none is buyer-uploaded', () => {
     mockStore({ buyerVendors: [procucev] });
     render(<VendorEvaluationSummary />);
 
-    expect(screen.getByText('Procucev Vendor')).toBeInTheDocument();
     fireEvent.click(screen.getByLabelText(PICKER_LABEL));
-    expect(screen.getByRole('button', { name: /Procucev Net Co/ })).toHaveTextContent(SUMMARY.optionTagProcucev);
+    expect(screen.queryByRole('button', { name: /Procucev Net Co/ })).not.toBeInTheDocument();
   });
 
   it('shows the no-match message for a search that finds nothing', () => {

@@ -228,6 +228,7 @@ const SYSTEM_CONFIG_MESSAGES = Object.freeze({
 // AI support chat. No model grounded in this application's data is connected, so
 // every question gets an explicit not_configured result instead of a canned reply.
 const SUPPORT_CHAT_STATUS = Object.freeze({
+  ANSWERED: 'answered',
   NOT_CONFIGURED: 'not_configured',
 });
 const SUPPORT_CHAT_MESSAGES = Object.freeze({
