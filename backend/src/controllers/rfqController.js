@@ -159,16 +159,24 @@ async function resolveVendorForUser(user) {
  * (quote-matrix.tsx's own CM route depends on this).
  */
 async function resolveRfqReadScope(req) {
+  if (req && req._resolvedRfqScope) return req._resolvedRfqScope;
   const role = req.user && req.user.role;
   if (role === 'buyer') {
     const account = await storeService.ensureBuyerAccountForUser(req.user);
-    return { role, restricted: true, buyerAccountId: account ? account.id : null };
+    const scope = { role, restricted: true, buyerAccountId: account ? account.id : null };
+    if (req) req._resolvedRfqScope = scope;
+    return scope;
   }
   if (role === 'vendor') {
-    const vendor = await resolveVendorForUser(req.user);
-    return { role, restricted: true, vendor: vendor || null };
+    const vendor = (req && req._resolvedVendor) || (await resolveVendorForUser(req.user));
+    if (req) req._resolvedVendor = vendor;
+    const scope = { role, restricted: true, vendor: vendor || null };
+    if (req) req._resolvedRfqScope = scope;
+    return scope;
   }
-  return { role, restricted: false };
+  const scope = { role, restricted: false };
+  if (req) req._resolvedRfqScope = scope;
+  return scope;
 }
 
 /**
@@ -335,6 +343,24 @@ function applyVendorBuyerPrivacy(rfq, vendorRecord) {
       );
     }
   );
+
+  if (rfq.buyerDetailsHidden) {
+    return {
+      ...rfq,
+      quotes: vendorQuotes,
+      buyerName: '',
+      buyerAccountName: '',
+      buyerCompany: '',
+      buyerEmail: '',
+      sourceEmail: '',
+      buyerContact: '',
+      buyerPhone: '',
+      buyerContactPerson: '',
+      buyerDetailsHidden: true,
+      buyerDetailsHiddenUntil: rfq.buyerDetailsHiddenUntil,
+      buyerDetailsHiddenReason: rfq.buyerDetailsHiddenReason || 'Buyer contact details are protected.',
+    };
+  }
 
   if (vendorQuotes.length === 0) {
     return {
@@ -917,18 +943,18 @@ async function getRFQById(req, res, next) {
       logger.warn(`RFQ not found for ID: ${id}`, { id }, 'RFQ_CONTROLLER');
       return res.status(404).json({ success: false, error: `RFQ with ID ${id} not found.` });
     }
+    const role = req.user && req.user.role;
     const mode = String(rfq.sourcingMode || '');
-    if ((!Array.isArray(rfq.assignedVendors) || rfq.assignedVendors.length === 0) && typeof storeService.autoAssignVendorsFromDB === 'function' && !isD1Overloaded()) {
+    if (role !== 'vendor' && (!Array.isArray(rfq.assignedVendors) || rfq.assignedVendors.length === 0) && typeof storeService.autoAssignVendorsFromDB === 'function' && !isD1Overloaded()) {
       try {
         rfq = await storeService.autoAssignVendorsFromDB(rfq);
       } catch (assignErr) {
         logger.warn('Auto-assignment on RFQ view failed', { id, error: assignErr.message }, 'RFQ_CONTROLLER');
       }
     }
-    const role = req.user && req.user.role;
     let data = applyQuotesVisibility(rfq, role);
     if (role === 'vendor') {
-      const vendorRecord = await resolveVendorForUser(req.user);
+      const vendorRecord = (req && req._resolvedVendor) || (await resolveVendorForUser(req.user));
       data = applyVendorBuyerPrivacy(data, vendorRecord);
     }
     res.json({ success: true, data });
@@ -2302,6 +2328,10 @@ function respondToVendorUnlockFailure(res, unlockResult) {
   if (creditsExhausted) {
     payload.freeCreditsRemaining = unlockResult.freeCreditsRemaining ?? 0;
     payload.exhausted = true;
+    payload.creditsExhausted = true;
+  }
+  if (unlockResult && unlockResult.unauthorized) {
+    payload.unauthorized = true;
   }
   res.status(status).json(payload);
   return true;
@@ -2377,6 +2407,51 @@ async function generateEmailPreview(req, res, next) {
 }
 
 /**
+ * Places the voice calls of a batch chaser. The store reports every 'call' row
+ * as not configured; when the OBD gateway is configured, each of those vendors
+ * is called here, the row is updated with the real outcome, and every attempt
+ * (with its campaign ID) is written onto the RFQ so call results can be matched.
+ */
+async function dispatchBatchCalls(rfq, result) {
+  const obdVoiceService = require('../services/obdVoiceService');
+  if (!obdVoiceService.isConfigured()) return;
+  const attempts = [];
+  for (const row of result.results || []) {
+    if (row.channel !== 'call' || row.status !== CHASER_OUTCOME_STATUS.NOT_CONFIGURED) continue;
+    const vendor = findVendorOnRfq(rfq, { vendorId: row.vendorId, vendorName: row.vendorName })
+      || { id: row.vendorId, name: row.vendorName };
+    let callRes;
+    try {
+      callRes = await obdVoiceService.dispatchVendorCall({ rfq, vendor, source: 'batch' });
+    } catch (callErr) {
+      logger.error('[RFQ_CONTROLLER] Error sending voice reminder in batch chaser', callErr, 'RFQ_CONTROLLER');
+      callRes = { success: false, status: 'failed', error: callErr.message || 'Call failed' };
+    }
+    if (callRes.success) {
+      row.status = CHASER_OUTCOME_STATUS.SENT;
+      row.success = true;
+      row.error = null;
+      row.messageId = callRes.campaignId || null;
+      result.sentCount = (result.sentCount || 0) + 1;
+      result.success = true;
+      delete result.error;
+    } else {
+      row.status = callRes.status === 'skipped' ? CHASER_OUTCOME_STATUS.SKIPPED : CHASER_OUTCOME_STATUS.FAILED;
+      row.error = callRes.error || null;
+    }
+    if (callRes.status !== 'skipped') attempts.push({ vendor, callRes });
+  }
+  if (attempts.length === 0) return;
+  try {
+    await storeService.applyRfqCallUpdate(rfq.id || rfq.rfqNumber, (stored) => {
+      attempts.forEach(({ vendor, callRes }) => obdVoiceService.recordCallAttempt(stored, vendor, callRes));
+    });
+  } catch (persistErr) {
+    logger.error('[RFQ_CONTROLLER] Batch voice calls placed but not recorded on the RFQ', persistErr, 'RFQ_CONTROLLER');
+  }
+}
+
+/**
  * POST /api/rfqs/:id/batch-chaser
  *
  * Status contract. Every outcome returns `count`, `logs`, `results` and `sentCount`, so
@@ -2398,7 +2473,7 @@ async function generateEmailPreview(req, res, next) {
 async function triggerBatchChaser(req, res, next) {
   try {
     const { id } = req.params;
-    const { channels } = req.body || {};
+    const { channels, vendorName, vendorId, customNote } = req.body || {};
     if (!req.user) {
       logger.warn(`Batch chaser for RFQ ${id} rejected: no signed-in user`, { id }, 'RFQ_CONTROLLER');
       return res.status(401).json({ success: false, error: AUTH_MESSAGES.NO_SESSION_TOKEN });
@@ -2412,21 +2487,27 @@ async function triggerBatchChaser(req, res, next) {
       logger.warn(`RFQ not found or out of scope for batch chasers: ${id}`, { id }, 'RFQ_CONTROLLER');
       return res.status(404).json({ success: false, error: `RFQ with ID ${id} not found.` });
     }
-    const { isValid, errors } = validatePayload(VALIDATION_SCHEMAS.batchChaserChannels, { channels });
+    const { isValid, errors } = validatePayload(VALIDATION_SCHEMAS.batchChaserChannels, { channels, vendorName, vendorId });
     if (!isValid) {
       logger.warn(`Batch chaser for RFQ ${id} rejected: payload validation failed`, { id, errors }, 'RFQ_CONTROLLER');
       return res.status(400).json({ success: false, error: Object.values(errors)[0], fieldErrors: errors });
     }
-    logger.info(`Triggering batch chasers for RFQ ${id}`, { id, channels, actor: req.user.email }, 'RFQ_CONTROLLER');
-    const result = await storeService.triggerBatchChaser(id, channels, req.user);
+    logger.info(`Triggering batch chasers for RFQ ${id}`, { id, channels, vendorName, vendorId, actor: req.user.email }, 'RFQ_CONTROLLER');
+    const target = (vendorName || vendorId || customNote) ? { vendorName, vendorId, customNote } : null;
+    const result = target
+      ? await storeService.triggerBatchChaser(id, channels, req.user, target)
+      : await storeService.triggerBatchChaser(id, channels, req.user);
     if (!result) {
       logger.warn(`RFQ not found for batch chasers: ${id}`, { id }, 'RFQ_CONTROLLER');
       return res.status(404).json({ success: false, error: `RFQ with ID ${id} not found.` });
     }
+    if (Array.isArray(channels) && channels.includes('call')) {
+      await dispatchBatchCalls(rfq, result);
+    }
     if (result.sentCount > 0) {
       return res.json(result);
     }
-    const nothingAttempted = result.results.every((row) => (
+    const nothingAttempted = result.results.length === 0 || result.results.every((row) => (
       row.status === CHASER_OUTCOME_STATUS.SKIPPED || row.status === CHASER_OUTCOME_STATUS.NOT_CONFIGURED
     ));
     logger.warn(`Batch chaser for RFQ ${id} sent nothing`, { id, nothingAttempted, sentCount: result.sentCount }, 'RFQ_CONTROLLER');
@@ -2472,12 +2553,15 @@ async function approvePO(req, res, next) {
 async function addInquiry(req, res, next) {
   try {
     const { id } = req.params;
-    const { message, vendorName, vendorEmail } = req.body;
+    const { message, vendorName, vendorEmail, rfqNumber } = req.body;
     if (!message || typeof message !== 'string' || !message.trim()) {
       return res.status(400).json({ success: false, error: 'Clarification message is required.' });
     }
 
-    const rfq = await storeService.getRFQByIdAsync(id);
+    let rfq = await storeService.getRFQByIdAsync(id);
+    if (!rfq && rfqNumber) {
+      rfq = await storeService.getRFQByIdAsync(rfqNumber);
+    }
     if (!rfq) {
       return res.status(404).json({ success: false, error: 'RFQ not found.' });
     }
@@ -2545,12 +2629,15 @@ async function addInquiry(req, res, next) {
 async function replyInquiry(req, res, next) {
   try {
     const { id, inquiryId } = req.params;
-    const { reply } = req.body;
+    const { reply, rfqNumber } = req.body;
     if (!reply || typeof reply !== 'string' || !reply.trim()) {
       return res.status(400).json({ success: false, error: 'Reply message is required.' });
     }
 
-    const rfq = await storeService.getRFQByIdAsync(id);
+    let rfq = await storeService.getRFQByIdAsync(id);
+    if (!rfq && rfqNumber) {
+      rfq = await storeService.getRFQByIdAsync(rfqNumber);
+    }
     if (!rfq) {
       return res.status(404).json({ success: false, error: 'RFQ not found.' });
     }
@@ -2630,6 +2717,251 @@ async function addBroadcast(req, res, next) {
   }
 }
 
+function timingSafeCompare(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  const hashA = crypto.createHash('sha256').update(a).digest();
+  const hashB = crypto.createHash('sha256').update(b).digest();
+  return crypto.timingSafeEqual(hashA, hashB);
+}
+
+/**
+ * Verifies authenticity of inbound OBD call webhooks.
+ * OBD_WEBHOOK_SECRET is required: without it every callback is refused (503),
+ * because an open endpoint would let anyone rewrite RFQ call results. The
+ * secret is accepted as a header, a Bearer token, a ?secret= query parameter
+ * (for a webhook URL registered with the gateway), or as an HMAC-SHA256 of the
+ * raw body. Other services' webhook secrets are deliberately not reused.
+ */
+function verifyCallWebhookAuthenticity(req) {
+  const obdVoiceService = require('../services/obdVoiceService');
+  const expectedSecret = obdVoiceService.getEnv('OBD_WEBHOOK_SECRET');
+  if (!expectedSecret) {
+    return { valid: false, status: 503, error: 'Call webhook is not configured (OBD_WEBHOOK_SECRET is not set).' };
+  }
+
+  const configuredUserId = obdVoiceService.getUserId();
+  const payload = req.body || {};
+  const incomingUserId = payload.user_id || payload.userId;
+
+  // Account boundary verification: If user_id is in payload, ensure it matches account
+  if (configuredUserId && incomingUserId && String(incomingUserId) !== String(configuredUserId)) {
+    return { valid: false, status: 401, error: 'Unauthorized webhook payload: account mismatch.' };
+  }
+
+  const providedSecret =
+    req?.headers?.['x-webhook-secret'] ||
+    req?.headers?.['x-signature'] ||
+    req?.headers?.['x-obd-signature'] ||
+    req?.headers?.['x-gateway-secret'] ||
+    (req?.headers?.authorization && req.headers.authorization.startsWith('Bearer ')
+      ? req.headers.authorization.slice(7)
+      : null) ||
+    req?.query?.secret;
+
+  if (!providedSecret) {
+    return { valid: false, status: 401, error: 'Missing webhook authentication signature or secret.' };
+  }
+
+  const providedSecretStr = String(providedSecret);
+  if (timingSafeCompare(providedSecretStr, expectedSecret)) {
+    return { valid: true };
+  }
+
+  const rawBody = typeof req.rawBody === 'string' ? req.rawBody : JSON.stringify(req.body || {});
+  const computedHmac = crypto.createHmac('sha256', expectedSecret).update(rawBody).digest('hex');
+  if (timingSafeCompare(providedSecretStr, computedHmac)) {
+    return { valid: true };
+  }
+
+  return { valid: false, status: 401, error: 'Invalid webhook authentication signature.' };
+}
+
+/**
+ * Express middleware enforcing webhook signature and authenticity verification.
+ */
+function verifyCallWebhookSignature(req, res, next) {
+  const auth = verifyCallWebhookAuthenticity(req);
+  if (!auth.valid) {
+    logger.warn(`[RFQ_CONTROLLER] Rejected call webhook: ${auth.error}`, { error: auth.error }, 'RFQ_CONTROLLER');
+    return res.status(auth.status || 401).json({ success: false, error: auth.error });
+  }
+  return next();
+}
+
+/**
+ * POST /api/rfqs/call-webhook
+ * Inbound result of an OBD call. The campaign is looked up in the stored call
+ * log (obd_call_campaigns), which names the RFQ and vendor it was placed for;
+ * the RFQ is then loaded from storage and updated. A callback that cannot be
+ * tied to exactly one stored call is acknowledged but changes nothing.
+ */
+async function handleCallWebhook(req, res, next) {
+  try {
+    const payload = req.body || {};
+    const effectiveCampId = payload.campaignId || payload.campId || payload.campid || payload.campaign_id || payload.camp_id;
+    const effectivePhone = payload.mobile || payload.phone || payload.mobile_number || payload.mobile_no;
+    // The ICS webhook body carries the call result in answer_status; a generic
+    // `status` field (if also present) may describe the campaign, so it comes last.
+    const status = payload.answer_status || payload.call_status || payload.callStatus || payload.status || payload.hangup_cause;
+    const duration = payload.duration || payload.callDuration || payload.call_duration || payload.billing_duration;
+    const dtmf = payload.dtmf || payload.keypress || payload.dtmf_sequence;
+
+    logger.info('[RFQ_CONTROLLER] Received OBD call webhook', {
+      campaignId: effectiveCampId,
+      phone: effectivePhone,
+      status,
+      duration,
+      dtmf,
+    }, 'RFQ_CONTROLLER');
+
+    if (!effectivePhone && !effectiveCampId) {
+      return res.status(400).json({ success: false, error: 'Missing phone or campaignId in webhook payload' });
+    }
+
+    const obdVoiceService = require('../services/obdVoiceService');
+    const { campaign, reason } = await obdVoiceService.findCallCampaign({
+      campaignId: effectiveCampId,
+      phone: effectivePhone,
+    });
+    if (!campaign) {
+      logger.warn(`[RFQ_CONTROLLER] Call webhook not matched to a placed call (${reason})`, {
+        campaignId: effectiveCampId,
+        reason,
+      }, 'RFQ_CONTROLLER');
+      return res.status(200).json({ success: true, message: 'Call webhook received', updated: false, reason });
+    }
+
+    const normalizedStatus = obdVoiceService.normalizeCallStatus(status, duration);
+    let matchedVendor = null;
+    const updatedRfq = await storeService.applyRfqCallUpdate(campaign.rfq_id, (rfq) => {
+      matchedVendor = obdVoiceService.recordCallOutcome(rfq, {
+        campaignId: campaign.campaign_id,
+        vendorId: campaign.vendor_id,
+        vendorName: campaign.vendor_name,
+        phone: campaign.phone,
+        status: normalizedStatus,
+        duration,
+        dtmf,
+      });
+    });
+    await obdVoiceService.completeCallCampaign(campaign.campaign_id, { status: normalizedStatus, duration, dtmf });
+
+    return res.status(200).json({
+      success: true,
+      message: 'Call webhook processed',
+      updated: Boolean(updatedRfq && matchedVendor),
+      rfqNumber: campaign.rfq_number || null,
+      status: normalizedStatus,
+    });
+  } catch (err) {
+    logger.error('[RFQ_CONTROLLER] Error processing OBD call webhook', err, 'RFQ_CONTROLLER');
+    next(err);
+  }
+}
+
+/**
+ * The vendor on this RFQ that a call request names, by vendorId or exact
+ * vendor name, from the assigned vendors or the RFQ's follow-up roster.
+ * The vendor master record fills in a phone number the RFQ copy lacks.
+ */
+function findVendorOnRfq(rfq, { vendorId, vendorName }) {
+  const id = vendorId ? String(vendorId) : '';
+  const name = vendorName ? String(vendorName).trim().toLowerCase() : '';
+  if (!id && !name) return null;
+  const matches = (v) => v && (
+    (id && (String(v.id || '') === id || String(v.vendorId || '') === id)) ||
+    (!id && String(v.name || v.vendorName || '').trim().toLowerCase() === name)
+  );
+  const assigned = Array.isArray(rfq.assignedVendors) ? rfq.assignedVendors : [];
+  const roster = Array.isArray(rfq.followUpData?.vendors) ? rfq.followUpData.vendors : [];
+  const onRfq = assigned.find(matches) || roster.find(matches);
+  if (!onRfq) return null;
+
+  const resolvedId = onRfq.id || onRfq.vendorId;
+  const master = resolvedId ? storeService.getVendorById(resolvedId, 'all') : null;
+  return {
+    ...onRfq,
+    id: resolvedId,
+    name: onRfq.name || onRfq.vendorName || master?.name,
+    phone: onRfq.phone || onRfq.mobile || onRfq.mobileNumber || master?.phone || master?.mobile || null,
+  };
+}
+
+/**
+ * POST /api/rfqs/:id/call-vendor
+ * Places a reminder call to one vendor on this RFQ. The number dialled is
+ * always the vendor's number on record; a phone number in the request body is
+ * ignored, so the endpoint cannot be used to call arbitrary numbers.
+ */
+async function initiateVendorCall(req, res, next) {
+  try {
+    const { id } = req.params;
+    const { vendorId, vendorName, dtmf } = req.body || {};
+
+    if (!req.user) {
+      return res.status(401).json({ success: false, error: AUTH_MESSAGES.NO_SESSION_TOKEN });
+    }
+    if (!['buyer', 'category_manager', 'admin'].includes(req.user.role)) {
+      return res.status(403).json({ success: false, error: 'Permission denied to initiate vendor call.' });
+    }
+
+    const rfq = await storeService.getRFQByIdAsync(id);
+    if (!rfq || !(await canAccessRfq(req, rfq))) {
+      return res.status(404).json({ success: false, error: `RFQ with ID ${id} not found.` });
+    }
+
+    const obdVoiceService = require('../services/obdVoiceService');
+    if (!obdVoiceService.isConfigured()) {
+      return res.status(503).json({
+        success: false,
+        status: 'not_configured',
+        error: `OBD voice calling gateway is not configured: ${obdVoiceService.getConfigProblem()}`,
+      });
+    }
+
+    const targetVendor = findVendorOnRfq(rfq, { vendorId, vendorName });
+    if (!targetVendor) {
+      return res.status(404).json({ success: false, error: 'That vendor is not on this RFQ.' });
+    }
+    if (!targetVendor.phone) {
+      return res.status(400).json({ success: false, error: 'No phone number on record for this vendor.' });
+    }
+
+    const callResult = await obdVoiceService.dispatchVendorCall({
+      rfq,
+      vendor: targetVendor,
+      source: 'manual',
+      dtmf,
+    });
+
+    // The call is already placed (and billed). A failed save must not turn into an
+    // error response, or the buyer retries and pays for a second call.
+    let recorded = true;
+    try {
+      await storeService.applyRfqCallUpdate(rfq.id || id, (stored) => {
+        obdVoiceService.recordCallAttempt(stored, targetVendor, callResult);
+      });
+    } catch (persistErr) {
+      recorded = false;
+      logger.error(`Vendor call for RFQ ${rfq.rfqNumber} was not recorded on the RFQ`, persistErr, 'RFQ_CONTROLLER');
+    }
+    logger.info(`Vendor call for RFQ ${rfq.rfqNumber}: ${callResult.status}`, {
+      rfqNumber: rfq.rfqNumber,
+      vendorId: targetVendor.id,
+      campaignId: callResult.campaignId,
+      actor: req.user.email,
+    }, 'RFQ_CONTROLLER');
+
+    if (callResult.success) {
+      return res.status(200).json({ ...callResult, success: true, vendorName: targetVendor.name, recorded });
+    }
+    return res.status(422).json({ ...callResult, success: false, vendorName: targetVendor.name, recorded });
+  } catch (err) {
+    logger.error(`Error initiating vendor call for RFQ ${req.params.id}`, err, 'RFQ_CONTROLLER');
+    next(err);
+  }
+}
+
 module.exports = {
   getRFQs,
   getAllRFQs,
@@ -2668,4 +3000,8 @@ module.exports = {
   canVendorViewRfq,
   applyVendorBuyerPrivacy,
   applyQuotesVisibility,
+  handleCallWebhook,
+  verifyCallWebhookAuthenticity,
+  verifyCallWebhookSignature,
+  initiateVendorCall,
 };

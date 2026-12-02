@@ -139,6 +139,7 @@ describe('mapProfileToBuyerAccount', () => {
     });
     const unlimitedAccount = await buyerAccountResolver.mapProfileToBuyerAccount(profile());
     expect(unlimitedAccount.sourcingMode).toBe('mode_1');
+    expect(unlimitedAccount.subscriptionPlan).toBe('unlimited');
   });
 });
 

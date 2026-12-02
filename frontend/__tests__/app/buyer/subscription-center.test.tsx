@@ -285,6 +285,10 @@ describe('app/buyer/subscription-center.tsx', () => {
     mockStore({ activeSubscription: 'version_3' });
     rerender(<SubscriptionCenter />);
     expect(screen.getByText(/Active Premium Plan: Diamond Plan/i)).toBeInTheDocument();
+
+    mockStore({ activeSubscription: 'unlimited' });
+    rerender(<SubscriptionCenter />);
+    expect(screen.getByText(/Active Premium Plan: Unlimited Plan/i)).toBeInTheDocument();
   });
 
   it('switches between 12-month and 6-month durations and updates prices dynamically', async () => {

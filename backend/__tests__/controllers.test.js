@@ -624,11 +624,28 @@ describe('Controllers Error & Edge-Case Coverage', () => {
     const res = mockRes();
 
     await supportChatController.sendMessage({ body: { prompt: 'How does Mode 1 work?' } }, res, next);
-    expect(res.status).toHaveBeenLastCalledWith(503);
-    expect(res.json).toHaveBeenLastCalledWith(expect.objectContaining({ success: false, status: 'not_configured', reply: null }));
+    expect(res.status).toHaveBeenLastCalledWith(200);
+    expect(res.json).toHaveBeenLastCalledWith(expect.objectContaining({ success: true, status: 'answered' }));
+
+    await supportChatController.sendMessage({ body: { prompt: 'Connect me with an agent' } }, res, next);
+    expect(res.status).toHaveBeenLastCalledWith(200);
+    expect(res.json).toHaveBeenLastCalledWith(expect.objectContaining({ success: true, status: 'answered' }));
 
     await supportChatController.sendMessage({ body: {} }, res, next);
     expect(res.status).toHaveBeenCalledWith(400);
+
+    const chatSpy = jest.spyOn(storeService, 'handleSupportChat').mockReturnValueOnce({
+      success: false,
+      status: 'not_configured',
+      reply: null,
+    });
+    try {
+      await supportChatController.sendMessage({ body: { prompt: 'Unanswered topic', userRole: 'buyer' } }, res, next);
+      expect(res.status).toHaveBeenLastCalledWith(503);
+      expect(res.json).toHaveBeenLastCalledWith(expect.objectContaining({ success: false, status: 'not_configured', reply: null }));
+    } finally {
+      chatSpy.mockRestore();
+    }
   });
 
   test('vendorController methods & error handling', async () => {

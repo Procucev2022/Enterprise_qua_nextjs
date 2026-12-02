@@ -1,0 +1,101 @@
+jest.mock('../src/db/pool', () => ({
+  hasStorage: jest.fn(),
+  query: jest.fn(),
+}));
+
+const pool = require('../src/db/pool');
+const obdCallQueries = require('../src/db/obdCallQueries');
+
+const missingTable = () => Object.assign(new Error('no such table: obd_call_campaigns'), {});
+
+describe('obdCallQueries', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    pool.hasStorage.mockReturnValue(true);
+    pool.query.mockResolvedValue({ rows: [] });
+  });
+
+  test('every function is a no-op without storage', async () => {
+    pool.hasStorage.mockReturnValue(false);
+    expect(await obdCallQueries.insertCallCampaign({})).toBe(false);
+    expect(await obdCallQueries.getCallCampaign('c')).toBeNull();
+    expect(await obdCallQueries.getOpenCallCampaignsForPhone('9876543210', 'x')).toEqual([]);
+    expect(await obdCallQueries.completeCallCampaign('c', {})).toBe(false);
+    expect(pool.query).not.toHaveBeenCalled();
+  });
+
+  test('ignores missing identifiers', async () => {
+    expect(await obdCallQueries.getCallCampaign('')).toBeNull();
+    expect(await obdCallQueries.getOpenCallCampaignsForPhone('', 'x')).toEqual([]);
+    expect(await obdCallQueries.completeCallCampaign('', {})).toBe(false);
+    expect(pool.query).not.toHaveBeenCalled();
+  });
+
+  test('inserts a campaign with defaults for optional fields', async () => {
+    expect(await obdCallQueries.insertCallCampaign({ campaignId: 1, rfqId: 'r', phone: 9876543210 })).toBe(true);
+    const [sql, params, options] = pool.query.mock.calls[0];
+    expect(sql).toMatch(/INSERT INTO obd_call_campaigns/);
+    expect(sql).toMatch(/ON CONFLICT \(campaign_id\) DO NOTHING/);
+    expect(params.slice(0, 8)).toEqual(['1', 'r', null, null, null, '9876543210', null, 'manual']);
+    expect(options).toEqual({ d1: true });
+  });
+
+  test('inserts every provided field', async () => {
+    await obdCallQueries.insertCallCampaign({
+      campaignId: 'C', rfqId: 'r', rfqNumber: 'RFQ', vendorId: 'v', vendorName: 'V', phone: '1', buyerAccountId: 'b', source: 'batch',
+    });
+    expect(pool.query.mock.calls[0][1].slice(0, 8)).toEqual(['C', 'r', 'RFQ', 'v', 'V', '1', 'b', 'batch']);
+  });
+
+  test('creates the table and retries once when it does not exist yet', async () => {
+    pool.query
+      .mockRejectedValueOnce(missingTable())
+      .mockResolvedValue({ rows: [{ campaign_id: 'C' }] });
+    expect(await obdCallQueries.getCallCampaign('C')).toEqual({ campaign_id: 'C' });
+    const sqls = pool.query.mock.calls.map(([sql]) => sql);
+    expect(sqls[1]).toMatch(/CREATE TABLE IF NOT EXISTS obd_call_campaigns/);
+    expect(pool.query.mock.calls[1][2].d1Text).toMatch(/campaign_id TEXT PRIMARY KEY/);
+    expect(sqls[2]).toMatch(/CREATE INDEX IF NOT EXISTS idx_obd_call_campaigns_phone_created/);
+    expect(sqls[3]).toMatch(/SELECT/);
+  });
+
+  test('rethrows errors other than a missing table', async () => {
+    pool.query.mockRejectedValueOnce(new Error('disk full'));
+    await expect(obdCallQueries.getCallCampaign('C')).rejects.toThrow('disk full');
+  });
+
+  test('recognises missing-table errors from Postgres and D1', () => {
+    expect(obdCallQueries.isMissingTableError({ code: '42P01' })).toBe(true);
+    expect(obdCallQueries.isMissingTableError(new Error('relation "x" does not exist'))).toBe(true);
+    expect(obdCallQueries.isMissingTableError(new Error('other'))).toBe(false);
+    expect(obdCallQueries.isMissingTableError(null)).toBe(false);
+  });
+
+  test('getCallCampaign returns null when no row matches or rows are absent', async () => {
+    expect(await obdCallQueries.getCallCampaign('C')).toBeNull();
+    pool.query.mockResolvedValueOnce(undefined);
+    expect(await obdCallQueries.getCallCampaign('C')).toBeNull();
+  });
+
+  test('lists open campaigns for a phone since a time', async () => {
+    pool.query.mockResolvedValueOnce({ rows: [{ campaign_id: 'A' }] });
+    expect(await obdCallQueries.getOpenCallCampaignsForPhone(9876543210, '2026-01-01')).toEqual([{ campaign_id: 'A' }]);
+    expect(pool.query.mock.calls[0][1]).toEqual(['9876543210', '2026-01-01']);
+    pool.query.mockResolvedValueOnce(null);
+    expect(await obdCallQueries.getOpenCallCampaignsForPhone('9876543210', 'x')).toEqual([]);
+  });
+
+  test('completes a campaign, rounding duration and trimming fields', async () => {
+    expect(await obdCallQueries.completeCallCampaign('C', { status: 'answered', duration: '12.6', dtmf: 1 })).toBe(true);
+    expect(pool.query.mock.calls[0][1].slice(0, 4)).toEqual(['C', 'answered', 13, '1']);
+    await obdCallQueries.completeCallCampaign('C', { duration: 'abc' });
+    expect(pool.query.mock.calls[1][1].slice(0, 4)).toEqual(['C', 'completed', null, null]);
+    await obdCallQueries.completeCallCampaign('C');
+    expect(pool.query.mock.calls[2][1][1]).toBe('completed');
+  });
+
+  test('ensureTable runs the create statements', async () => {
+    await obdCallQueries.ensureTable();
+    expect(pool.query).toHaveBeenCalledTimes(2);
+  });
+});

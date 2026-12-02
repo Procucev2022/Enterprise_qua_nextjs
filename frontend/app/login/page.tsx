@@ -146,6 +146,7 @@ function LoginPageContent() {
   const [loginAuthMode, setLoginAuthMode] = useState<'password' | 'email_otp'>('password');
   const [loginOtpSent, setLoginOtpSent] = useState(false);
   const [loginOtpInput, setLoginOtpInput] = useState('');
+  const [otpVerificationWarning, setOtpVerificationWarning] = useState(false);
 
   const [regName, setRegName] = useState('');
   const [regOrgName, setRegOrgName] = useState('');
@@ -321,6 +322,7 @@ function LoginPageContent() {
       const response = await authClient.loginWithPassword(email.toLowerCase(), loginPassword, mobile);
       if (response.success && response.user) {
         if (response.user.role === 'buyer' && !response.user.vendorMasterUploaded && !redirectParam) {
+          if (typeof window !== 'undefined') sessionStorage.setItem('procucev_initial_setup_auto_open', '1');
           setInitialSetupModalOpen(true);
         }
         establishSession(response.user);
@@ -348,11 +350,16 @@ function LoginPageContent() {
       return;
     }
 
+    setOtpVerificationWarning(false);
     setSubmitting(true);
     try {
       const email = loginEmail.trim().toLowerCase();
       const response = await authClient.requestOtp(email, mobile);
       if (!response.success) {
+        if (response.code === 'ACCOUNT_VERIFICATION_REQUIRED' || response.requiresVerification === true) {
+          setOtpVerificationWarning(true);
+          return;
+        }
         failOtpRequest(AUTH.otpRequestFailedTitle, response.error);
         return;
       }
@@ -414,6 +421,7 @@ function LoginPageContent() {
       );
       if (response.success && response.user) {
         if (response.user.role === 'buyer' && !response.user.vendorMasterUploaded && !redirectParam) {
+          if (typeof window !== 'undefined') sessionStorage.setItem('procucev_initial_setup_auto_open', '1');
           setInitialSetupModalOpen(true);
         }
         establishSession(response.user);
@@ -666,27 +674,6 @@ function LoginPageContent() {
       className="login-root w-full bg-[#F0F4FA] dark:bg-[#070B14] flex flex-col overflow-x-hidden"
       style={{ ['--hdr' as any]: `${headerH}px` }}
     >
-      <style>{`
-        /* Page is at least the free viewport height, but GROWS with content (never clips or overlaps). */
-        .login-root { min-height: calc(100dvh - var(--hdr)); }
-        @media (min-width: 1024px) and (min-height: 720px) { .login-root { height: calc(100dvh - var(--hdr)); overflow: hidden; } }
-        /* Fixed, comfortable vertical rhythm between stacked form blocks. */
-        .fluid-stack > * + * { margin-top: clamp(6px, 1.4dvh, 14px); }
-        .fluid-stack-sm > * + * { margin-top: clamp(6px, 1.2dvh, 12px); }
-        /* Hide scrollbars on this page; scrolling still works. */
-        html, body, .login-root, .no-scrollbar { scrollbar-width: none; -ms-overflow-style: none; }
-        html::-webkit-scrollbar, body::-webkit-scrollbar,
-        .login-root::-webkit-scrollbar, .no-scrollbar::-webkit-scrollbar { display: none; width: 0; height: 0; }
-        .register-form-scroll { scrollbar-width: thin !important; scrollbar-color: #94a3b8 #f1f5f9 !important; }
-        .dark .register-form-scroll { scrollbar-color: #64748b #1e293b !important; }
-        .register-form-scroll::-webkit-scrollbar { display: block !important; width: 6px !important; }
-        .register-form-scroll::-webkit-scrollbar-track { background: #f1f5f9 !important; border-radius: 9999px; }
-        .dark .register-form-scroll::-webkit-scrollbar-track { background: #1e293b !important; }
-        .register-form-scroll::-webkit-scrollbar-thumb { background: #94a3b8 !important; border-radius: 9999px; }
-        .register-form-scroll::-webkit-scrollbar-thumb:hover { background: #64748b !important; }
-        .dark .register-form-scroll::-webkit-scrollbar-thumb { background: #64748b !important; }
-        .dark .register-form-scroll::-webkit-scrollbar-thumb:hover { background: #94a3b8 !important; }
-      `}</style>
 
       {/* ── Main Hero Section: takes the free space, content vertically centred, modest padding ── */}
       <div className="flex-1 min-h-0 flex">
@@ -780,14 +767,14 @@ function LoginPageContent() {
               <div className="flex items-center gap-6 border-b border-slate-200 dark:border-gray-800">
                 <button
                   type="button"
-                  onClick={() => { setAuthTab('login'); setLoginOtpSent(false); }}
+                  onClick={() => { setAuthTab('login'); setLoginOtpSent(false); setOtpVerificationWarning(false); }}
                   className={tabClass(authTab === 'login')}
                 >
                   Sign In
                 </button>
                 <button
                   type="button"
-                  onClick={() => { setAuthTab('register'); setLoginOtpSent(false); }}
+                  onClick={() => { setAuthTab('register'); setLoginOtpSent(false); setOtpVerificationWarning(false); }}
                   className={tabClass(authTab === 'register')}
                 >
                   Create Account
@@ -805,14 +792,14 @@ function LoginPageContent() {
                     <div className="flex rounded-xl bg-[#EEF2F6] dark:bg-gray-800/80 p-1">
                       <button
                         type="button"
-                        onClick={() => { setLoginAuthMode('password'); setLoginOtpSent(false); }}
+                        onClick={() => { setLoginAuthMode('password'); setLoginOtpSent(false); setOtpVerificationWarning(false); }}
                         className={modeClass(loginAuthMode === 'password')}
                       >
                         Password
                       </button>
                       <button
                         type="button"
-                        onClick={() => { setLoginAuthMode('email_otp'); setLoginOtpSent(false); }}
+                        onClick={() => { setLoginAuthMode('email_otp'); setLoginOtpSent(false); setOtpVerificationWarning(false); }}
                         className={modeClass(loginAuthMode === 'email_otp')}
                       >
                         Email OTP
@@ -885,7 +872,10 @@ function LoginPageContent() {
                             autoComplete="username"
                             placeholder={AUTH.fieldPlaceholders.corporateEmail}
                             value={loginEmail}
-                            onChange={(e) => setLoginEmail(e.target.value)}
+                            onChange={(e) => {
+                              setLoginEmail(e.target.value);
+                              setOtpVerificationWarning(false);
+                            }}
                             className={fieldInput}
                             required
                           />
@@ -910,6 +900,36 @@ function LoginPageContent() {
                             {OTP_EXPIRY_MINUTES} minutes. The code is tied to this email and mobile number pair.
                           </span>
                         </div>
+
+                        {otpVerificationWarning && (
+                          <div
+                            role="alert"
+                            className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700/60 text-amber-900 dark:text-amber-200 text-xs space-y-1.5"
+                          >
+                            <div className="flex items-start gap-2">
+                              <AlertCircle size={15} className="text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                              <div className="space-y-1">
+                                <p className="font-bold text-amber-950 dark:text-amber-100">
+                                  {AUTH.accountVerificationRequiredTitle}
+                                </p>
+                                <p className="leading-relaxed">
+                                  {AUTH.accountVerificationRequiredMessage}
+                                </p>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setLoginAuthMode('password');
+                                    setLoginOtpSent(false);
+                                    setOtpVerificationWarning(false);
+                                  }}
+                                  className="inline-flex items-center font-semibold text-amber-800 dark:text-amber-300 hover:underline pt-0.5"
+                                >
+                                  {AUTH.switchToPasswordLogin}
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        )}
 
                         <div className="pt-1 pb-2">
                           <button type="submit" disabled={submitting} className={primaryBtn}>

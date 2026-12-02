@@ -518,6 +518,35 @@ describe('Dossier Tab Enhancements', () => {
       expect(res.body.transactions[3].description).toBe('Manual credit added');
     });
 
+    it('preserves existing RFQ number pattern and aligns subscribed Balance After to live available credits (94 instead of 95)', async () => {
+      const mockSeller = { id: 'v-select', name: 'Veera Solutions', subscriptionPlan: 'select', rfqDownloadsUsed: 6 };
+      jest.spyOn(storeService, 'getVendorById').mockReturnValue(mockSeller);
+      jest.spyOn(storeService, 'getVendorRfqCredits').mockReturnValue({
+        freeCreditsAllocated: 5,
+        freeCreditsRemaining: 94,
+        unlockedRfqIds: [],
+        isSubscribed: true,
+        subscriptionPlan: 'select',
+      });
+      jest.spyOn(storeService, 'getRFQByIdAsync').mockImplementation(async (id) => {
+        if (id === 'rfq-1796040913000') return { id, rfqNumber: 'RFQ260112005709' };
+        return null;
+      });
+      jest.spyOn(domainQueries, 'getVendorCreditTransactionsFromDB').mockResolvedValue([
+        { id: 'tx-1', amount: 0, balance_after: 0, transaction_type: 'RFQ_QUOTE', rfq_id: 'rfq-1796040913000' },
+        { id: 'tx-2', amount: 0, balance_after: 0, transaction_type: 'RFQ_QUOTE', rfq_id: 'rfq-unknown-fallback' },
+      ]);
+
+      const req = createMockReq({ params: { id: 'v-select' } });
+      const res = createMockRes();
+      await vendorDossierExtensions.getCreditHistory(req, res, jest.fn());
+      expect(res.statusCode).toBe(200);
+      expect(res.body.transactions[0].relatedRfqId).toBe('RFQ260112005709');
+      expect(res.body.transactions[0].updatedBalance).toBe(94);
+      expect(res.body.transactions[1].relatedRfqId).toBe('rfq-unknown-fallback');
+      expect(res.body.transactions[1].updatedBalance).toBe(94);
+    });
+
     it('covers recordVendorCommunication delivery and error handling branches', async () => {
       const paymentDuesQueries = require('../src/db/paymentDuesQueries');
       const eventOutboxService = require('../src/services/eventOutboxService');

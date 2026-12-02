@@ -61,6 +61,22 @@ export const RFQ_MODE_MAP: Record<string, SourcingMode> = {
   version_3: RFQ_MODES.MODE_3,
 };
 
+/** Normalizes any sourcing mode alias (e.g. `mode_0`, `version_0`, `v0`) to a canonical `SourcingMode`. */
+export function normalizeSourcingMode(mode?: string | null): SourcingMode | null {
+  if (!mode) return null;
+  const key = String(mode).trim().toLowerCase();
+  return RFQ_MODE_MAP[key] || null;
+}
+
+/** Shared compact pill sizing & typography used by Buyer Dashboard status and vendor breakdown pills. */
+export const COMPACT_STATUS_PILL_BASE_CLASS = 'px-1.5 py-0.5 rounded text-[9px] font-semibold';
+
+/** Static non-interactive vendor breakdown pill classes contrasting cleanly with WA (green), SMS (blue), Email (orange). */
+export const RFQ_VENDOR_BREAKDOWN_PILL_CLASSES = {
+  buyer: `${COMPACT_STATUS_PILL_BASE_CLASS} inline-flex items-center whitespace-nowrap cursor-default select-none bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/50 dark:text-indigo-300 dark:border-indigo-800`,
+  procucev: `${COMPACT_STATUS_PILL_BASE_CLASS} inline-flex items-center whitespace-nowrap cursor-default select-none bg-teal-50 text-teal-700 border border-teal-200 dark:bg-teal-950/50 dark:text-teal-300 dark:border-teal-800`,
+} as const;
+
 export const SOURCING_MODES: SourcingModeDetail[] = [
   {
     id: RFQ_MODES.MODE_0,
@@ -781,6 +797,116 @@ export const ROLE_SIDEBAR_NAV: Record<UserRole, SidebarNavItem[]> = {
       icon: 'ShieldCheck',
       group: NAV_GROUPS.adminPlatform,
       route: '/admin/audit-log',
+    },
+    {
+      id: 'dashboard',
+      screenTag: 'Screen 4.3',
+      shortTag: '4.3',
+      label: NAV_ITEMS.dashboard.label,
+      description: NAV_ITEMS.dashboard.description,
+      icon: 'Kanban',
+      group: NAV_GROUPS.adminOperations,
+      route: '/admin/dashboard',
+    },
+    {
+      id: 'whatsapp_analytics',
+      screenTag: 'Screen 4.4',
+      shortTag: '4.4',
+      label: NAV_ITEMS.whatsappAnalytics.label,
+      description: NAV_ITEMS.whatsappAnalytics.description,
+      icon: 'MessageSquare',
+      group: NAV_GROUPS.adminOperations,
+      route: '/admin/whatsapp-analytics',
+    },
+    {
+      id: 'internal_tasks',
+      screenTag: 'Screen 4.5',
+      shortTag: '4.5',
+      label: NAV_ITEMS.internalTasks.label,
+      description: NAV_ITEMS.internalTasks.description,
+      icon: 'ClipboardList',
+      group: NAV_GROUPS.adminOperations,
+      route: '/admin/internal-tasks',
+    },
+    {
+      id: 'spend_dashboard',
+      screenTag: 'Screen 4.6',
+      shortTag: '4.6',
+      label: NAV_ITEMS.spendAnalytics.label,
+      description: NAV_ITEMS.spendAnalytics.description,
+      icon: 'TrendingUp',
+      group: NAV_GROUPS.adminOperations,
+      route: '/admin/spend-dashboard',
+    },
+    {
+      id: 'buyer_console',
+      screenTag: 'Screen 4.7',
+      shortTag: '4.7',
+      label: NAV_ITEMS.buyerRfqConsole.label,
+      description: NAV_ITEMS.buyerRfqConsole.description,
+      icon: 'Building2',
+      group: NAV_GROUPS.adminConsoles,
+      route: '/admin/buyer-console',
+    },
+    {
+      id: 'vendor_evaluation_summary',
+      screenTag: 'Screen 4.8',
+      shortTag: '4.8',
+      label: NAV_ITEMS.modeEvaluations.label,
+      description: NAV_ITEMS.modeEvaluations.description,
+      icon: 'FileCheck',
+      group: NAV_GROUPS.adminConsoles,
+      route: '/admin/vendor-evaluation-summary',
+    },
+    {
+      id: 'vendor_console',
+      screenTag: 'Screen 4.9',
+      shortTag: '4.9',
+      label: NAV_ITEMS.vendorPerformance.label,
+      description: NAV_ITEMS.vendorPerformance.description,
+      icon: 'Truck',
+      group: NAV_GROUPS.adminConsoles,
+      route: '/admin/vendor-console',
+    },
+    {
+      id: 'category_summary',
+      screenTag: 'Screen 4.10',
+      shortTag: '4.10',
+      label: NAV_ITEMS.categoryTrends.label,
+      description: NAV_ITEMS.categoryTrends.description,
+      icon: 'Layers',
+      group: NAV_GROUPS.adminGovernance,
+      route: '/admin/category-summary',
+    },
+    {
+      id: 'all_rfqs',
+      screenTag: 'Screen 4.11',
+      shortTag: '4.11',
+      label: NAV_ITEMS.allRfqsConsole.label,
+      description: NAV_ITEMS.allRfqsConsole.description,
+      icon: 'ClipboardList',
+      group: NAV_GROUPS.adminGovernance,
+      route: '/admin/all-rfqs',
+    },
+    {
+      id: 'enterprise_inquiries',
+      screenTag: 'Screen 4.12',
+      shortTag: '4.12',
+      label: NAV_ITEMS.enterpriseInquiries.label,
+      description: NAV_ITEMS.enterpriseInquiries.description,
+      icon: 'Building2',
+      group: NAV_GROUPS.adminGovernance,
+      route: '/admin/enterprise-inquiries',
+    },
+    {
+      id: 'daily_reports',
+      screenTag: 'Screen 4.13',
+      shortTag: '4.13',
+      label: NAV_ITEMS.dailyReports.label,
+      description: NAV_ITEMS.dailyReports.description,
+      icon: 'FileSpreadsheet',
+      group: NAV_GROUPS.adminGovernance,
+      route: '/admin/daily-reports',
     },
   ],
 };
@@ -1535,6 +1661,10 @@ export const STORE_MESSAGES = {
   chaserSentTitle: 'Chasers Sent',
   chaserSentMessage: '{sent} of {total} chaser messages for {rfqNumber} were accepted by a messaging provider ({channels}).',
   chaserVendorNotConnected: 'Single-vendor chasers are not connected to the server, so nothing was sent. Use the batch chaser for this RFQ.',
+  callPlacedTitle: 'Call Placed',
+  callPlacedMessage: 'An automated reminder call to {vendorName} for {rfqNumber} was accepted by the voice gateway.',
+  callNotPlacedTitle: 'Call Not Placed',
+  callRequestFailed: 'The server did not place the call. No call was made.',
   rfqCreatedTitle: 'RFQ Saved',
   rfqCreatedMessage: '{rfqNumber} is saved. The server assigned {count} vendor(s).',
   rfqCreatedFeedTitle: 'RFQ Created: {rfqNumber}',
@@ -1954,7 +2084,11 @@ export function resolveVendorDisplayName(
 
 /** Classification helper: Uploaded by Buyer using ownership & ingestion source attributes. */
 export function isBuyerUploadedVendor(v: VendorOwnershipShape | null | undefined): boolean {
-  if (!v || v.isProcucevNetwork) return false;
+  if (!v || v.isProcucevNetwork || v.isBuyerUploaded === false) return false;
+  if (v.isBuyerUploaded === true) return true;
+  const vendorCategory = String(v.vendorCategory || '').toLowerCase().trim();
+  if (vendorCategory === 'procucev network' || vendorCategory === 'procucev - ai rec') return false;
+  if (vendorCategory === 'client list') return true;
   const s = String(v.source || '').toLowerCase().trim();
   return (
     s === 'buyer_uploaded' ||
@@ -2528,14 +2662,18 @@ export function parseSearchTokens(search?: string | null): string[] {
   if (!raw) return [];
 
   if (/[\n\r,;\t]/.test(raw)) {
-    return Array.from(
-      new Set(
-        raw
-          .split(/[\n\r,;\t]+/)
-          .map((s) => s.trim())
-          .filter(Boolean)
-      )
-    ).slice(0, 50);
+    const expanded: string[] = [];
+    for (const segment of raw.split(/[\n\r,;\t]+/)) {
+      const trimmed = segment.trim();
+      if (!trimmed) continue;
+      const spaceParts = trimmed.split(/\s+/).map((s) => s.trim()).filter(Boolean);
+      if (spaceParts.length > 1 && spaceParts.every((p) => p.includes('@'))) {
+        expanded.push(...spaceParts);
+      } else {
+        expanded.push(trimmed);
+      }
+    }
+    return Array.from(new Set(expanded)).slice(0, 50);
   }
 
   const parts = raw.split(/\s+/).map((s) => s.trim()).filter(Boolean);
@@ -2544,6 +2682,23 @@ export function parseSearchTokens(search?: string | null): string[] {
   }
 
   return [raw];
+}
+
+/**
+ * Keeps as many whole search tokens as fit within `maxLength` when joined with `', '`.
+ */
+export function fitSearchTokensToMaxLength(tokens: string[], maxLength: number): string[] {
+  const fitted: string[] = [];
+  let length = 0;
+  for (const token of tokens) {
+    const clean = token.trim();
+    if (!clean) continue;
+    const addition = fitted.length === 0 ? clean.length : clean.length + 2;
+    if (length + addition > maxLength) break;
+    fitted.push(clean);
+    length += addition;
+  }
+  return fitted;
 }
 
 
@@ -2562,6 +2717,7 @@ export const USER_PREFERENCE_KEYS = Object.freeze({
   SELLER_DIRECTORY_COLUMNS: 'seller_directory_columns_pref',
   APPROVALS_COLUMNS: 'qua_approvals_columns',
   DOC_VAULT_COLUMNS: 'qua_doc_vault_col_prefs',
+  VENDOR_EVALUATION_360_COLUMNS: 'qua_vendor_eval_360_col_prefs',
   LOGIN_LOGS_COLUMNS: 'qua_login_logs_col_prefs',
   PAYMENT_DUES_COLUMNS: 'qua_payment_dues_column_prefs',
   REGISTRATION_COLUMNS: 'registration_columns_pref',
@@ -2579,6 +2735,7 @@ export const LEGACY_LOCAL_STORAGE_KEYS: ReadonlyArray<string> = [
   'buyer_directory_columns_pref',
   'seller_directory_columns_pref',
   'qua_doc_vault_col_prefs',
+  'qua_vendor_eval_360_col_prefs',
   'qua_login_logs_col_prefs',
   'qua_payment_dues_column_prefs',
   'registration_columns_pref',
@@ -2597,6 +2754,24 @@ export const LEGACY_SESSION_STORAGE_KEYS: ReadonlyArray<string> = [
   'buyer_directory_state',
   'procucev_buyer_profile_reminder_dismissed',
 ];
+
+export const VENDOR_EVALUATION_360_DEFAULT_COLUMNS = [
+  { key: 'vendor', label: 'Vendor Details', visible: true, required: true },
+  { key: 'buyer', label: 'Requested By (Buyer)', visible: true },
+  { key: 'contact', label: 'Vendor Contact', visible: true },
+  { key: 'category', label: 'Category', visible: true },
+  { key: 'status', label: 'Evaluation Status', visible: true },
+  { key: 'score', label: '360° Score', visible: true },
+  { key: 'documents', label: 'Buyer Documents', visible: true },
+  { key: 'requestedAt', label: 'Request / Eval Date', visible: true },
+  { key: 'actions', label: 'Actions', visible: true, required: true },
+];
+
+export const VENDOR_EVALUATION_360_STATUS_FILTER_OPTIONS = [
+  { id: 'all', label: 'All Statuses' },
+  { id: 'completed', label: 'Evaluation Completed' },
+  { id: 'pending', label: 'Pending Evaluation' },
+] as const;
 
 export const DEFAULT_REGISTRATION_COLUMNS: RegistrationColumnConfig[] = [
   { key: 'userName', label: 'User Name', visible: true, required: true },
@@ -3551,4 +3726,31 @@ export const STANDARDIZED_COMMUNICATION_SCENARIO_IDS = {
   REGISTRATION_TASK: 'registration_task',
   INTERNAL_OPERATIONS: 'internal_operations',
 } as const;
+
+/** Generic placeholder specs omitted from bid comparison item subtitles. */
+export const BID_COMPARISON_PLACEHOLDER_SPECS: readonly string[] = [
+  'standard specification',
+  'standard enterprise specification',
+  'industrial grade',
+];
+
+export const BID_COMPARISON_DEFAULT_UOM = 'Nos';
+
+/** Formats a numeric rupee amount in Indian locale grouping without currency symbol. */
+export function formatIndianNumber(amount: number): string {
+  const safe = Number.isFinite(amount) ? amount : 0;
+  return Math.round(safe).toLocaleString(CURRENCY.LOCALE);
+}
+
+/** Formats a timestamp as DD/MM/YYYY in IST for Bid Comparison Submitted cells. */
+export function formatIndianSlashDate(value?: string | number | Date | null): string {
+  const parsed = parseRfqTimestamp(value);
+  if (parsed === null) return '';
+  return new Intl.DateTimeFormat(CURRENCY.LOCALE, {
+    timeZone: DISPLAY_TIMEZONE,
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+  }).format(new Date(parsed));
+}
 

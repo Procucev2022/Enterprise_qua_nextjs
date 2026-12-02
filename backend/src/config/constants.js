@@ -228,10 +228,11 @@ const SYSTEM_CONFIG_MESSAGES = Object.freeze({
 // AI support chat. No model grounded in this application's data is connected, so
 // every question gets an explicit not_configured result instead of a canned reply.
 const SUPPORT_CHAT_STATUS = Object.freeze({
+  ANSWERED: 'answered',
   NOT_CONFIGURED: 'not_configured',
 });
 const SUPPORT_CHAT_MESSAGES = Object.freeze({
-  NOT_CONFIGURED: 'The AI support assistant is not connected to this server. Your message was not answered and no support ticket was created.',
+  NOT_CONFIGURED: "I don't have any information regarding this. Please contact our support executive at info@procucev.com.",
   PROMPT_REQUIRED: 'prompt is required.',
 });
 
@@ -582,6 +583,8 @@ const AUTH_MESSAGES = {
   AUTH_FAILED_FALLBACK: 'Authentication failed',
   OTP_EMAIL_REQUIRED: 'Email is required to dispatch OTP.',
   OTP_REQUEST_EMAIL_REQUIRED: 'Email is required to request OTP.',
+  ACCOUNT_VERIFICATION_REQUIRED:
+    'Please verify your account first before logging in with Email OTP. Check your email for the temporary password sent with mobile 9999999999, sign in via the Password tab, and update and verify your mobile number and email in your profile.',
   ACCOUNT_NOT_FOUND: 'No account found for this email. Please register first.',
   OTP_CODE_REQUIRED: 'Email and verification code are required.',
   INVALID_OTP: 'Invalid or expired OTP code.',
@@ -840,13 +843,33 @@ const RFQ_CATEGORY_CLASSIFICATION = {
   CONFIDENCE: {
     EXPLICIT: 0.95,
     KEYWORD: 0.9,
+    // Ceiling for an AI classification, so it always ranks below a keyword match.
+    AI_MAX: 0.8,
+    // Used when the model returns a valid pair but no usable confidence figure.
+    AI_DEFAULT: 0.7,
+    // An AI classification below this is kept but flagged for buyer review.
+    AI_REVIEW_THRESHOLD: 0.6,
     DEFAULT: 0.5,
   },
 
   STATUS: {
     EXPLICIT: 'AI_EXTRACTED',
     KEYWORD: 'DOMAIN_KEYWORD_MATCHED',
+    AI: 'AI_CLASSIFIED',
     DEFAULT: 'DEFAULT',
+  },
+
+  // AI fallback for line items that neither an explicit category nor a domain
+  // keyword could classify (e.g. "Lenovo" + "L480"). The model may only pick a
+  // pair from the category_division taxonomy; anything else is discarded.
+  AI_CLASSIFICATION: {
+    // Hard cap on how long one ingest waits for the model before falling back.
+    TIMEOUT_MS: 8000,
+    // Items sent per model call, and the most calls one ingest makes.
+    BATCH_SIZE: 50,
+    MAX_BATCHES: 4,
+    // Classified item texts remembered per worker, so repeats skip the model.
+    CACHE_SIZE: 2000,
   },
 
   // Values that look like a category but carry no routing information, so they
@@ -1514,12 +1537,15 @@ const VENDOR_ASSIGNMENT_LIMITS = {
   },
 };
 
+const { VENDOR_DIRECTORY_SEARCH_MAX_LENGTH } = require('./validationSchemas');
+
 const VENDOR_DIRECTORY_QUERY_CONFIG = Object.freeze({
   DEFAULT_PAGE_SIZE: 50,
   MAX_PAGE_SIZE: 200,
   MAX_CATEGORY_FILTERS: 25,
   MAX_FILTER_STRING_LENGTH: 1000,
-  MAX_SEARCH_LENGTH: 200,
+  MAX_SEARCH_LENGTH: VENDOR_DIRECTORY_SEARCH_MAX_LENGTH,
+  MAX_D1_SEARCH_PARAMS: 85,
   MIN_MINOR_POOL_FACTOR: 5,
   MAX_POOL_LIMIT: PUBLIC_VENDOR_MAJOR_LOOKUP_CONFIG.MAX_LIMIT,
   ALL_CATEGORIES_LABEL: 'All Categories',
@@ -1984,6 +2010,9 @@ const EMAIL_GATEWAY_CONFIG = {
   MAX_LINE_ITEMS_PER_RFQ: 49,
   LABEL_PROCESSED: 'Processed',
   LABEL_ERROR: 'Error',
+  // Trusted internal mailboxes allowed to forward buyer requisitions to rfq@procucev.com
+  // with the client's email in CC (auto-registering and attributing the RFQ to the CC buyer).
+  DEFAULT_TRUSTED_FORWARDERS: ['invitations@procucev.com', 'invitations@procucev.store'],
 };
 
 const EMAIL_RFQ_SCENARIOS = Object.freeze({
@@ -1991,6 +2020,7 @@ const EMAIL_RFQ_SCENARIOS = Object.freeze({
   REGISTERED_TO_REGISTERED_CC: 'REGISTERED_TO_REGISTERED_CC',
   UNREGISTERED_TO_REGISTERED_CC: 'UNREGISTERED_TO_REGISTERED_CC',
   UNREGISTERED_TO_UNREGISTERED_CC: 'UNREGISTERED_TO_UNREGISTERED_CC',
+  TRUSTED_FORWARDER_CC: 'TRUSTED_FORWARDER_CC',
 });
 
 const GMAIL_GATEWAY_LABELS = Object.freeze({
@@ -2462,6 +2492,8 @@ const EMAIL_GATEWAY_MESSAGES = {
   // security one.
   SENDER_NO_ACCOUNT:
     'No buyer account is registered against {address}. Add it as a buyer account before requisitions from that address can be raised.',
+  TRUSTED_FORWARDER_NO_CC_BUYER:
+    'Trusted forwarder {address} did not include a valid buyer email in CC, so no RFQ was raised.',
   PREPARE_REFUSED: 'The message could not be read for extraction ({status}).',
   EXTRACTION_FAILED: 'AI extraction produced no line items ({status}).',
   NO_ITEMS_ACCEPTED: 'No usable procurement line items were found in the message.',
@@ -3775,14 +3807,18 @@ function parseSearchTokens(search) {
   if (!raw) return [];
 
   if (/[\n\r,;\t]/.test(raw)) {
-    return Array.from(
-      new Set(
-        raw
-          .split(/[\n\r,;\t]+/)
-          .map((s) => s.trim())
-          .filter(Boolean)
-      )
-    ).slice(0, 50);
+    const expanded = [];
+    for (const segment of raw.split(/[\n\r,;\t]+/)) {
+      const trimmed = segment.trim();
+      if (!trimmed) continue;
+      const spaceParts = trimmed.split(/\s+/).map((s) => s.trim()).filter(Boolean);
+      if (spaceParts.length > 1 && spaceParts.every((p) => p.includes('@'))) {
+        expanded.push(...spaceParts);
+      } else {
+        expanded.push(trimmed);
+      }
+    }
+    return Array.from(new Set(expanded)).slice(0, 50);
   }
 
   const parts = raw.split(/\s+/).map((s) => s.trim()).filter(Boolean);
@@ -4769,6 +4805,7 @@ module.exports = {
   VENDOR_PRESENCE_VENDOR_ID_MAX_LENGTH,
   VENDOR_ASSIGNMENT_LIMITS,
   VENDOR_DIRECTORY_QUERY_CONFIG,
+  VENDOR_DIRECTORY_SEARCH_MAX_LENGTH,
   RFQ_MINOR_INVITE_LOOKUP,
   INTERNAL_NOTIFICATION_DEFAULT_RECIPIENTS,
   EXCLUDED_NOTIFICATION_RECIPIENTS,

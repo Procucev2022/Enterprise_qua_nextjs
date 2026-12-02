@@ -10862,3 +10862,702 @@ create the pr for this code and pass all the coverages and ready to merge in tes
 ```text
 continue
 ```
+
+---
+
+### Prompt 485
+
+**Timestamp**: 2026-12-01T07:05:22+05:30
+
+```text
+One buyer has raised an RFQ through the RFQ email ID. The email was sent to Proceed, but the RFQ is not being created in the portal. 
+
+please check the root cause of this issue in production
+that buyer is exist or not ? check is there buyer account creation for unregister buyer flow email is configured or not ? in production
+```
+
+---
+
+### Prompt 486
+
+**Timestamp**: 2026-12-01T07:10:25+05:30
+
+```text
+servicedelhi@rxinfotech.in this email
+```
+
+---
+
+### Prompt 487
+
+**Timestamp**: 2026-12-01T07:40:07+05:30
+
+```text
+fix if any gap is there?
+```
+
+---
+
+### Prompt 488
+
+**Timestamp**: 2026-12-01T11:14:48+05:30
+
+```text
+continue
+```
+
+---
+
+### Prompt 489
+
+**Timestamp**: 2026-12-01T11:20:36+05:30
+
+```text
+change the rfq create rfq via email time 5 mins to 1 min only
+```
+
+---
+
+### Prompt 490
+
+**Timestamp**: 2026-12-01T11:57:08+05:30
+
+```text
+continue
+```
+
+---
+
+### Prompt 491
+
+**Timestamp**: 2026-12-01T12:13:27+05:30
+
+```text
+create the new pr and pass all the covergaes
+```
+
+
+---
+
+### Prompt 492
+
+**Timestamp**: 2026-12-01T12:52:49+05:30
+
+```text
+Refactor the **Bid Comparison / Quote Matrix** UI into a **single shared component** matching the two attached UI mockups, and connect it to **both** the **Category Manager Portal** (`All RFQs` → `Quote Matrix`) and the **Buyer Portal** (`RFQ Summary` at `/buyer/rfq-summary` → `Quotes ->`).
+
+### 1. Reuse Existing Backend — Zero Duplication
+- **Do NOT create duplicate backend routes, controllers, or services.** Reuse the existing backend quote comparison, vendor ranking (`L1`, `L2`, `L3`), line-item calculation, and Excel export endpoints/logic.
+- **Single Shared Frontend Component:** Build one reusable component (e.g., `SharedBidComparisonMatrix.tsx`) used by both portals, passing portal-specific props (`portal="category_manager" | "buyer"`, `backHref`, `onSelectVendor`, etc.) rather than duplicating UI code.
+- **Sync Excel Export:** Ensure `Download Full Quotes (Excel)` and `Download Excel` reuse the existing export logic and match the exact same column/row structure without a `Best Price` row or blank rows.
+
+---
+
+### 2. Dynamic Table Height & Unified Spreadsheet Layout
+- **Dynamic Height Based on Line Item Count:** Do **NOT** put any fixed `height` or `min-height` on the table, `<tbody>`, or outer `Bid Comparison Matrix` card. The table height must wrap its rows naturally (`h-auto`) so an RFQ with **1 line item** collapses tightly right after `Selection Action` with **zero vertical empty gap** between Row 1 and `Basic Amount`, while multi-item RFQs expand smoothly.
+- **Two-Tier Table Header:**
+  - **Row 1 (Merged Headers):** `S.No` | `Item / Vendor Description` | `Qty` | `UOM` | merged vendor column header per supplier showing company name + rank badge (`L1 - Best Price`, `L2`, `L3`, etc.) at the top.
+  - **Row 2 (Sub-Headers):** Split each vendor column into `Rate (₹)` and `Amount (₹)`.
+- **Line Item Rows (`1` to `N`):**
+  - Render `S.No`, item title & specification subtitle, `Qty`, `UOM`, and each vendor's `Rate (₹)` and `Amount (₹)` aligned in the grid.
+- **Bottom Summary & Commercial Rows (Exact Order — NO `Best Price` Row, NO Blank Rows):**
+  - Do **NOT** include a `Best Price` row (since `L1`, `L2`, `L3` badges are already in the top vendor headers).
+  - Do **NOT** add any blank spacer rows anywhere in the table.
+  - Render these exact rows consecutively immediately after the last line item:
+    1. `Basic Amount`
+    2. `GST Amount`
+    3. `Total Amount`
+    4. `Warranty`
+    5. `Payment Terms`
+    6. `Submitted`
+    7. `Remarks`
+    8. `Selection Action` (`Select <Vendor>` action button aligned under each vendor column, preserving existing selection/award logic for both portals).
+
+---
+
+### 3. Entry Points & Verification
+- **Category Manager Portal:** Clicking `Quote Matrix` / `View Comparative Quote Matrix` from **All RFQs** opens this shared Bid Comparison Matrix UI.
+- **Buyer Portal (`/buyer/rfq-summary`):** Clicking **`Quotes ->`** on any RFQ row in **RFQ Summary** opens this exact same shared Bid Comparison Matrix UI (returning to `/buyer/rfq-summary` on back).
+- Verify both a **1-line-item RFQ** (tight card height, no empty gap below Row 1) and a **multi-line-item RFQ**, run `tsc --noEmit`, lint, tests, and production build.
+
+
+
+After fix this issue run locally i can verify it then raise the pr and pass all the coverages and ready to merge in test-v3 i can merge the pr manually?
+---
+
+### Prompt 494
+
+**Timestamp**: 2026-12-01T15:14:44+05:30
+
+```text
+without create the rfq it is goes to proceesed label in production please check 
+i want the RFQ create in category manager and that buyer account  in production?
+```
+
+---
+
+### Prompt 495
+
+**Timestamp**: 2026-12-01T15:34:12+05:30
+
+```text
+invitations@procucev.store is okay to send from this email to put cc of the buyer email is created the rfq to send rfq@procucev.com
+```
+
+---
+
+### Prompt 496
+
+**Timestamp**: 2026-12-01T15:43:03+05:30
+
+```text
+Buyer account is not there ?
+unable to connect the buyer i want the rfq and buyer account for this client tell me the way  to solve this problem
+```
+
+---
+
+### Prompt 497
+
+**Timestamp**: 2026-12-01T16:01:26+05:30
+
+```text
+processed with 1 invitations@procucev.com
+```
+
+---
+
+### Prompt 498
+
+**Timestamp**: 2026-12-01T17:55:31+05:30
+
+```text
+continue
+```
+
+
+---
+
+### Prompt 492
+
+**Timestamp**: 2026-12-01T13:12:33+05:30
+
+```text
+Reuse the existing **Division → 3-Character Category Search Popup** and **Pincode Auto-Fill (City & State)** functionality from the **Buyer Portal → Vendor Directory → Add Vendor** modal inside the **Category Manager Portal → Add New Vendor** modal (`Register vendor on Procucev and dispatch credentials`).
+
+### 1. Strict Code Reuse (Zero Duplication)
+- **Inspect & Reuse Existing Buyer Portal Logic:** Locate the existing Buyer Portal **Add Vendor** modal (`Add a vendor you deal with directly to your vendor directory only`) and reuse its exact existing:
+  1. Master Division & Category search state/hooks and backend endpoint (`MATCHING CATEGORIES` / `305+ IN MASTER`).
+  2. Pincode lookup helper/API and validation logic (`✓ Valid` state + automatic City & State resolution).
+- **Share Rather Than Duplicate:** Extract the Division/Category autocomplete popup and Pincode auto-fill logic into shared reusable hooks/components (or import them directly) so both **Buyer Portal → Vendor Directory → Add Vendor** and **Category Manager Portal → Add New Vendor** use the exact same code and API endpoints.
+- **Preserve Existing Category Manager Backend Flow:** Do NOT alter the existing Category Manager vendor creation API, DB persistence, credential email dispatch, or `Create & Select Vendor` callback behavior.
+
+---
+
+### 2. Category Manager "Add New Vendor" Modal Updates
+Update the **Add New Vendor** modal (`Register vendor on Procucev and dispatch credentials`) with the following behavior:
+
+1. **Division Selection + 3-Character Category Popup:**
+   - Keep `DIVISION *` selection wired to the master divisions list (support selecting division(s) before searching categories; disable or prompt to select a division first if none is chosen).
+   - Replace the plain `CATEGORY` text input with the existing **Category autocomplete input + dropdown popup** from Buyer Portal:
+     - Once a `Division` is selected and the user types **at least 3 characters** in `Category`, open the floating **`MATCHING CATEGORIES`** popup filtered to the selected division(s) (showing category name and its parent division).
+     - Clicking an item in the popup selects/adds the category cleanly (supporting tag selection if multiple categories are allowed by the existing backend payload, or setting the selected category value cleanly).
+     - Close the popup on outside click or `Escape`.
+
+2. **Pincode Auto-Fill for State & City:**
+   - Wire the `PINCODE` field to the exact same pincode lookup handler used in Buyer Portal's **Add Vendor** modal (place `Pincode` first or trigger immediately on 6-digit entry so the user can enter Pincode and watch `City` and `State` populate automatically).
+   - When a valid 6-digit Indian PIN code is entered, show the `✓ Valid` indicator and **automatically fill `STATE` and `CITY`** from the lookup response (while keeping `City` and `State` editable if needed).
+
+3. **Preserve Existing Form Fields & Submission:**
+   - Keep `COMPANY / VENDOR NAME *`, `CONTACT PERSON *`, `CONTACT NUMBER *` (with 10-digit Indian mobile validation), `EMAIL ADDRESS (CREDENTIALS WILL BE SENT HERE) *`, `Cancel`, and **`Create & Select Vendor`** working identically to before, passing the selected `division`, `category`, `city`, `state`, and `pincode` in the payload.
+
+---
+
+### 3. Verification
+- **Category Manager → Add New Vendor:**
+  - Select a `Division` → type 3 characters in `Category` → verify the matching categories popup opens and selects cleanly.
+  - Enter a valid 6-digit `Pincode` (e.g., `560037`) → verify `State` (`Karnataka`) and `City` (`Bangalore`) auto-fill immediately.
+  - Click `Create & Select Vendor` → verify the vendor is saved in the DB with Division, Category, Pincode, City, and State, credentials are dispatched, and the vendor is selected.
+- **Buyer Portal → Vendor Directory → Add Vendor:** Confirm zero regressions in existing single-vendor creation.
+- Run `tsc --noEmit`, lint, tests, and production build.
+```
+
+---
+
+### Prompt 493
+
+**Timestamp**: 2026-12-01T15:00:56+05:30
+
+```text
+continue to step 5
+```
+
+---
+
+### Prompt 494
+
+**Timestamp**: 2026-12-01T15:23:48+05:30
+
+```text
+what is the purpose of this 2 Download execl button  is it same both buttons or different?
+```
+
+---
+
+### Prompt 495
+
+**Timestamp**: 2026-12-01T15:31:35+05:30
+
+```text
+remove the Download execl button and keep the Download Full Quotes (Excel)
+and push the code change to that open pr  549
+```
+
+---
+
+### Prompt 496
+
+**Timestamp**: 2026-12-01T14:39:25+05:30
+
+```text
+Create a pr and pass all the coverages and ready to merge in test-v3 and i can merge the pr manually?
+```
+
+---
+
+### Prompt 497
+
+**Timestamp**: 2026-12-01T15:16:22+05:30
+
+```text
+2 point wait for that pr onces it done  u continue
+```
+
+---
+
+### Prompt 498
+
+**Timestamp**: 2026-12-01T15:24:21+05:30
+
+```text
+continue
+```
+
+
+---
+
+### Prompt 499
+
+**Timestamp**: 2026-12-01T16:03:56+05:30
+
+```text
+i want the same copy of category manager to admin tell me the process and extra some features i add in admin after copy?
+```
+
+
+---
+
+### Prompt 500
+
+**Timestamp**: 2026-12-01T17:55:39+05:30
+
+```text
+continue
+```
+
+---
+
+### Prompt 500
+
+**Timestamp**: 2026-12-01T18:55:16+05:30
+
+```text
+create the pr for this code and ready to merge state to test-v3
+```
+
+---
+
+### Prompt 501
+
+**Timestamp**: 2026-12-01T21:23:50+05:30
+
+```text
+continue
+```
+
+---
+
+### Prompt 501
+
+**Timestamp**: 2026-12-01T19:10:34+05:30
+
+```text
+please fix the gemini pr check remaining all are pass?
+```
+
+
+---
+
+### Prompt 502
+### Prompt 499
+
+**Timestamp**: 2026-12-01T22:21:19+05:30
+
+```text
+Mirror the entire Category Manager workspace into Admin (`/admin/*`) by reusing existing view components, linking all backend APIs and mutations, and ensuring Admin sees every row across every section with >= 90% test coverage.
+
+Execute these steps in order:
+
+1. Extract Shared View & Dynamic Route Prefix:
+   - Extract the UI from `frontend/app/category-manager/vendor-evaluation-summary/page.tsx` into `frontend/app/category-manager/VendorEvaluationSummaryView.tsx` so both roles wrap a shared view component.
+   - Create `frontend/lib/useWorkspaceBasePath.ts` returning `'/admin'` when the active role/pathname is `/admin` and `'/category-manager'` otherwise.
+   - Search the entire `frontend/` directory for hardcoded `"/category-manager` strings (in `router.push`, `router.replace`, `<Link href>`, breadcrumbs, and back buttons) and replace them with `${basePath}/...` (or pass `basePath` where hooks cannot be called).
+
+2. Create Thin Admin Route Wrappers (`frontend/app/admin/<module>/page.tsx`):
+   - Rely on existing `frontend/app/admin/layout.tsx` (`<WorkspaceShell role="admin">`).
+   - Create thin `page.tsx` wrappers importing the existing components from `frontend/app/category-manager/` for all 11 sidebar sections:
+     `dashboard`, `whatsapp-analytics`, `internal-tasks`, `spend-dashboard`, `buyer-console`, `vendor-evaluation-summary`, `vendor-console`, `category-summary`, `all-rfqs`, `enterprise-inquiries`, `daily-reports`
+   - Create matching thin wrappers for all 7 drill-down/supporting routes so internal navigation never drops out of `/admin`:
+     `kanban-board`, `quote-matrix`, `rfq-details`, `buyers-directory`, `sellers-directory`, `document-vault`, `login-logs`
+
+3. Wire Admin Navigation, Strings & Store Hydration:
+   - In `frontend/lib/uiStrings.ts`, add any new Admin sidebar section/label keys required by the centralized `UI_STRINGS` standard.
+   - In `constants.ts`, update `ROLE_SIDEBAR_NAV.admin` to include all 11 Category Manager items mapped to `/admin/<module>` grouped cleanly alongside `infra_control` (`/admin/infra-control`) and `audit_log` (`/admin/audit-log`). Keep `ROLE_LANDING_ROUTE.admin` as `/admin/infra-control`.
+   - Verify `store.tsx` (`ensureRouteData`) loads full RFQs, vendors, evaluations, tasks, inquiries, and category taxonomy for `admin` identically to `category_manager`.
+
+4. Link Backend APIs & Remove Row-Level User Filtering for Admin:
+   - In `backend/routes/vendors.js`, update `GET /api/vendors/public`, `GET /api/vendors/public/filters`, and `GET /api/vendors/public/:id` from `requireRole('category_manager')` to `requireRole('admin', 'category_manager')`.
+   - Audit all shared controllers (`categoryManager.js`, `rfqs.js`, `approvals.js`, `internalTasks.js`, `tickets.js`, `scorecard.js`, `paymentDues.js`, `documentVault.js`, `loginLogs.js`, `enterpriseInquiries.js`, `reports.js`, `actionCenterCommunications.js`, `buyerAccounts.js`) so that:
+     a) `GET` queries do NOT restrict rows by `assigned_to = req.user.id` (or manager ownership) when `req.user.role === 'admin'`, ensuring Admin sees every row across the organization.
+     b) `POST`/`PATCH`/`DELETE` actions (status updates, task actions, RFQ/quote operations, inquiry handling, report exports) allow `req.user.role === 'admin'` without failing CM ownership checks.
+
+5. Tests & Quality Gate:
+   - Add unit tests in `frontend/__tests__/` covering all new `app/admin/*/page.tsx` wrappers and both `/admin` and `/category-manager` branches in `useWorkspaceBasePath`.
+   - Update `backend/__tests__/` for `vendors.js` (`admin` allowed on `/api/vendors/public*`) and Admin full-row visibility.
+   - Run `npm run qc` and verify >= 90% coverage across statements, branches, functions, and lines.
+```
+
+---
+
+### Prompt 503
+
+**Timestamp**: 2026-12-01T22:21:47+05:30
+
+```text
+create the pr and pass all the coverages and ready to merge in test-v3 ?
+```
+
+---
+
+### Prompt 504
+
+**Timestamp**: 2026-12-01T22:18:27+05:30
+
+```text
+pass gemini pr check and ready to merge and check the CC functionality is working or not for unregister , register emails
+```
+
+---
+
+### Prompt 505
+
+**Timestamp**: 2026-12-02T12:33:15+05:30
+
+```text
+In this daily report template please check why it is showin division as category i want the category only not division?
+```
+
+---
+
+### Prompt 506
+
+**Timestamp**: 2026-12-02T12:50:23+05:30
+
+```text
+give me the sample report template here to understand?
+```
+
+---
+
+### Prompt 507
+
+**Timestamp**: 2026-12-02T12:53:22+05:30
+
+```text
+create the pr for this issue separately and pass all the coverages and merge in test-v3
+```
+
+---
+
+### Prompt 508
+
+**Timestamp**: 2026-12-02T14:59:53+05:30
+
+```text
+please check the issue in invite 20 vendors in category manager why it is showing error it taking only 7 vendors?
+```
+
+---
+
+### Prompt 509
+
+**Timestamp**: 2026-12-02T15:36:52+05:30
+
+```text
+continue
+```
+
+---
+
+### Prompt 510
+
+**Timestamp**: 2026-12-02T15:50:10+05:30
+
+```text
+continue
+```
+
+---
+
+### Prompt 511
+
+**Timestamp**: 2026-12-02T16:24:23+05:30
+
+```text
+create the pr and pass all the coverages and ready to merge the pr to test-v3 i can merge the pr manually?
+```
+
+---
+
+### Prompt 512
+
+**Timestamp**: 2026-12-02T07:37:38+05:30
+
+```text
+Implement a new **360 Vendor Evaluation** section inside the **Action Center** for both the **Category Manager Portal** and the **Admin Portal**, strictly reusing existing Action Center UI patterns and existing vendor evaluation code.
+
+### 1. Navigation & Placement
+- In **Category Manager → Action Center**, add a new tab named **`360 Vendor Evaluation`** in the top horizontal tab bar, positioned strictly between **`Document Vault`** and **`Login Logs`**.
+- Replicate this exact tab and placement inside the **Admin Portal → Action Center**.
+
+### 2. Data & Functional Requirements
+Fetch and display vendor evaluation requests using existing vendor evaluation database schemas, queries, and API endpoints (do not duplicate backend logic):
+- **Buyer Details:** Buyer name/ID who requested the evaluation, Buyer Company Name, and Buyer Email ID.
+- **Vendor Details:** Vendor Company Name, Vendor Email ID, Vendor Phone Number, and any additional vendor profile metadata available in the evaluation record.
+- **Evaluation Status & Data:** Indicator/badge showing whether an evaluation is present/completed, along with full evaluation details when opened.
+- **Buyer-Uploaded Documents:** If the buyer uploaded any document(s) for that vendor evaluation, display/link those files in the record and detail popup with view/download support.
+- **Timestamps:** Include request/evaluation date fields for chronological sorting and display.
+
+### 3. Strict Action Center UI & Feature Reuse
+Do not build new table, filter, or modal primitives from scratch—reuse the existing Action Center shared components, hooks, and utilities:
+- **Layout & Styling:** Strictly match the existing Action Center UI (summary KPI cards at the top, search bar, filter controls, refresh button, Export CSV button, and standardized table styling).
+- **Column Sorting:** Enable ascending and descending sorting on **every column**, including date-based ascending/descending sorting.
+- **Gear Icon (Column Manager):** Reuse the existing gear icon functionality supporting drag-and-drop column reordering and column visibility toggles.
+- **Detail Popup / Modal:** Clicking a row or view action opens the detail modal displaying complete buyer info, full vendor details, evaluation breakdown, and buyer-uploaded documents. Ensure **clicking outside the popup (backdrop click) closes the modal**, matching existing Action Center modal behavior.
+- **Toolbar Utilities:** Reuse existing search, filter dropdowns, refresh trigger, and CSV export logic.
+
+### 4. Code Reuse & Cross-Portal Sync
+- Inspect the codebase first and reuse existing vendor evaluation services, APIs, types, and UI components.
+- Ensure the **Admin Portal** receives the exact same **360 Vendor Evaluation** implementation and shared utilities as the **Category Manager Portal**.
+
+### 5. Git & Pull Request Workflow
+1. **Admin Portal PR (Existing Open PR):**
+   - Check out the existing open PR branch for the Admin Portal.
+   - Commit and push the Admin Portal `360 Vendor Evaluation` changes to that open PR.
+2. **Category Manager PR (New PR):**
+   - Create a separate new branch from the base branch for the Category Manager changes.
+   - Commit the Category Manager `360 Vendor Evaluation` changes, push the branch, and raise a new Pull Request.
+```
+
+---
+
+### Prompt 513
+
+**Timestamp**: 2026-12-02T17:15:26+05:30
+
+```text
+continue
+```
+
+---
+
+### Prompt 514
+
+**Timestamp**: 2026-12-02T18:03:45+05:30
+
+```text
+Do it fast it is running from 12 hr please as soon as possible create the pr continue
+```
+
+---
+
+### Prompt 515
+
+**Timestamp**: 2026-12-02T19:45:42+05:30
+
+```text
+what is this 23 files is it merge in pr or not ?
+is it okay to delete this files are what is the status ?
+```
+
+---
+
+### Prompt 516
+
+**Timestamp**: 2026-12-02T19:48:47+05:30
+
+```text
+i am saying discard the changes is it okay are raise the pr if they is any issue are there and these code can fix?
+```
+
+---
+
+### Prompt 517
+
+**Timestamp**: 2026-12-02T19:52:06+05:30
+
+```text
+proceesed
+```
+
+---
+
+### Prompt 518
+
+**Timestamp**: 2026-12-02T20:08:34+05:30
+
+```text
+tell me description for create rfq in all modes and all sources
+```
+
+---
+
+### Prompt 519
+
+**Timestamp**: 2026-12-02T20:43:34+05:30
+
+```text
+Task: In the Procucev Enterprise (QUA AI 2.0) Buyer Dashboard (`Active Procurement Pipeline` RFQ list), add two static, non-interactive pill badges immediately after the Sourcing Mode badge (`Mode 0`, `Mode 1`, `Mode 2`, `Mode 3`) on each RFQ row:
+1. `Buyer Vendors: <count>`
+2. `Procucev Vendors: <count>`
+
+Strict Architecture & Code-Reuse Constraints:
+- DO NOT duplicate existing vendor-counting, mode-checking, or badge-styling code.
+- Inspect the existing RFQ card component on the Buyer Dashboard and reuse the exact same invited-vendor list / outreach total denominator already used to render the `WA x/N`, `SMS x/N`, and `Email x/N` pills.
+- Reuse the existing `SourcingMode` constants (`mode_0`, `mode_1`, `mode_2`, `mode_3` from `constants.ts` / `constants.js`) and the existing vendor flag (`isBuyerUploaded`) by extracting or extending a single shared helper function (e.g., `getRfqVendorBreakdown(rfq)`) in the existing RFQ utility/model file so it can be reused without duplication.
+
+Exact Vendor Count Calculation Rules (Invariant: `buyerVendors + procucevVendors === totalInvitedVendors`):
+Let `totalInvited` be the exact total vendor count (`N`) displayed as the denominator in the row's `WA`, `SMS`, and `Email` outreach pills:
+- If `sourcingMode === 'mode_0'` (or `version_0`):
+  - `buyerVendors = 0`
+  - `procucevVendors = totalInvited`
+- If `sourcingMode === 'mode_1'` (or `version_1`):
+  - `buyerVendors = totalInvited`
+  - `procucevVendors = 0`
+- If `sourcingMode === 'mode_2'` or `sourcingMode === 'mode_3'` (or `version_2` / `version_3`):
+  - Count `buyerVendors` from the RFQ's invited/assigned vendor records where `isBuyerUploaded === true` (clamped between `0` and `totalInvited`).
+  - Set `procucevVendors = Math.max(0, totalInvited - buyerVendors)` so that `buyerVendors + procucevVendors` always equals `totalInvited` (`N` in `WA`/`SMS`/`Email`) even when legacy/aggregated RFQ payloads only expose summary counts.
+
+UI & Styling Requirements:
+- Position: Render both pills inline right after the `Mode X` badge in the RFQ header row (`RFQ#` -> `Intake Badge` -> `Mode Badge` -> `Buyer Vendors` -> `Procucev Vendors`).
+- Behavior: Make both pills strictly static (`<span>` with `cursor-default select-none`, no `onClick` handler, and no interference with the parent RFQ card's click-to-open navigation).
+- Visual Design & Two Distinct Colors: Reuse the compact pill sizing, border radius, and typography of the existing `WA` / `SMS` / `Email` status badges, using two distinct colors that contrast cleanly with existing green (`WA`), blue (`SMS`), and orange (`Email`) pills:
+  - `Buyer Vendors`: Soft Indigo/Purple (`bg-indigo-50 text-indigo-700 border border-indigo-200`)
+  - `Procucev Vendors`: Soft Teal/Cyan (`bg-teal-50 text-teal-700 border border-teal-200`)
+
+Regression Guardrails:
+- Do NOT alter backend API contracts (`POST /api/rfqs`), `applyQuotesVisibility`, `resolveBuyerSourcingMode`, credit deduction logic, outreach channel counters (`WA`/`SMS`/`Email`), pipeline search/source filters, or RFQ detail navigation.
+```
+
+---
+
+### Prompt 520
+
+**Timestamp**: 2026-12-02T21:10:19+05:30
+
+```text
+create the pr and pass all the coverages and merge in test-v3
+```
+
+
+---
+
+### Prompt 521
+
+**Timestamp**: 2026-12-02T21:13:56+05:30
+
+```text
+Analyize and give the description for create rfq and account for unregister buyer via emaik
+```
+
+---
+
+### Prompt 522
+**Timestamp**: 2026-12-02T22:25:50+05:30
+
+```text
+Procucev Enterprise CI Quality & Coverage Summary
+Strict 90% per-file coverage gate: PASSED
+
+401 / 401 application files passed source verification.
+Every executable file must meet at least 90% statements, branches, functions and lines. The source inventory rejects absent runtime files or invalid metrics.
+
+Unit test results
+Project	Total	Passed	Failed	Skipped / Todo
+backend	7767	7765	2	0
+frontend	5147	5147	0	0
+Workspace	12914	12912	2	0
+Coverage
+Project	Statements	Branches	Functions	Lines	Files passed
+backend	98.10%	92.17%	98.37%	98.92%	177 / 177
+frontend	97.19%	92.24%	96.83%	98.13%	224 / 224
+Workspace	97.69%	92.20%	97.43%	98.57%	401 / 401
+Declaration-only modules (frontend/lib/types.ts) have no executable coverage metrics. Their parsed source is inventoried and their declarations are verified by TypeScript typecheck.
+
+Quality checks
+Check	Actual step status
+Backend unit tests	FAILED
+Backend per-file coverage	PASSED
+Frontend unit tests	PASSED
+Frontend per-file coverage	PASSED
+Production build	PASSED
+TypeScript typecheck	PASSED
+Lint	PASSED
+Database migrations	PASSED
+PostgreSQL / D1 schema parity	PASSED
+Schema parity checker tests	PASSED
+
+pass all the test cases
+```
+
+
+---
+
+### Prompt 517
+
+**Timestamp**: 2026-12-02T22:16:53+05:30
+
+```text
+Task: Fix the Email OTP login flow on the Sign-In page so that auto-registered buyers (provisioned via the Email-to-RFQ gateway with `PENDING_ONBOARDING` status and `PLACEHOLDER_MOBILE_NUMBER` `9999999999`) receive a clear account-verification warning banner—not a generic credential/mobile mismatch error—when they click "Request Login OTP" using their email ID and real mobile number.
+```
+
+---
+
+### Prompt 523
+
+**Timestamp**: 2026-12-02T22:58:40+05:30
+
+```text
+create the pr and pass all the coverrages and ready to merge in test-v3 i can merge manually?
+```
+
+Strict Code-Reuse & Architecture Constraints:
+- DO NOT duplicate account-lookup queries, onboarding-status checks, constants, or alert/banner UI components.
+- Reuse existing backend constants and helpers in `storeService.js` / `emailGatewayService.js` / `identityQueries` (`PLACEHOLDER_MOBILE_NUMBER`, `isBuyerProfileUpdateRequired`, `verificationStatus === 'PENDING_ONBOARDING'`, `onboardingRequired`, `tempPasswordRequired`, `phoneVerified`).
+- Reuse existing frontend Sign-In tab state (`Password` vs. `Email OTP`), email input state, and existing warning/alert UI components (and `uiStrings.ts` if auth messages are centralized).
+
+1. Backend Changes (Request Login OTP Endpoint):
+- In the Request Login OTP handler, look up the user/buyer record by normalized `email` FIRST before checking whether `(email, mobile)` matches or dispatching an OTP.
+- If an account exists for that email and is still pending onboarding/verification—determined by reusing `isBuyerProfileUpdateRequired(buyer)` or checking `verificationStatus === 'PENDING_ONBOARDING' || onboardingRequired === true || tempPasswordRequired === true || phone === PLACEHOLDER_MOBILE_NUMBER || !phoneVerified`:
+  - Abort OTP generation immediately (do not send an OTP and do not fall through to the generic `"Invalid email or mobile number"` error).
+... [truncated for diff preview]

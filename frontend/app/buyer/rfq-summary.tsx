@@ -205,7 +205,8 @@ export default function RFQSummary({ onViewQuotes, onCreateRFQ, onViewDetails }:
   const resetToFirstPage = () => setPage(1);
 
   const handleViewQuotes = (rfq: RFQItem) => {
-    if ((rfq.quotesCount || 0) === 0) {
+    const quoteCount = Math.max(rfq.quotesCount || 0, Array.isArray(rfq.quotes) ? rfq.quotes.length : 0);
+    if (quoteCount === 0) {
       showToast(RFQ.noQuotesYetTitle, formatString(RFQ.noQuotesYetMessage, { rfqNumber: rfq.rfqNumber }), 'info');
       return;
     }

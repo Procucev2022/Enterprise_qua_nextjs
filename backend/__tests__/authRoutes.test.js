@@ -543,7 +543,7 @@ describe('Authentication against the account records (/api/auth)', () => {
       ).rejects.toThrow(AUTH_MESSAGES.INVALID_USERNAME_OR_MOBILE);
     });
 
-    test('permits OTP request for onboarding buyer when mobile in database is a placeholder', async () => {
+    test('blocks OTP request with ACCOUNT_VERIFICATION_REQUIRED for onboarding buyer with placeholder mobile', async () => {
       jest.spyOn(identityQueries, 'findUserByEmailAndPhone').mockResolvedValue(null);
       jest.spyOn(identityQueries, 'findUserByEmail').mockResolvedValue({
         id: 'user-onboarding-1',
@@ -552,17 +552,43 @@ describe('Authentication against the account records (/api/auth)', () => {
         role: 'buyer',
         isActive: true,
         isApproved: true,
+        verificationStatus: 'PENDING_ONBOARDING',
         resetPasswordRequired: true,
       });
 
-      const res = await authService.requestOtp('onboarding.buyer@example.com', '9876543210', 'buyer', '::1');
-      expect(res.success).toBe(true);
-      expect(mailerService.sendOtpEmail).toHaveBeenCalledWith(
-        'onboarding.buyer@example.com',
-        expect.any(String),
-        expect.any(Number),
-        expect.any(Object)
+      await expect(
+        authService.requestOtp('onboarding.buyer@example.com', '9876543210', 'buyer', '::1')
+      ).rejects.toMatchObject({
+        code: 'ACCOUNT_VERIFICATION_REQUIRED',
+        requiresVerification: true,
+        statusCode: 403,
+        message: AUTH_MESSAGES.ACCOUNT_VERIFICATION_REQUIRED,
+      });
+      expect(mailerService.sendOtpEmail).not.toHaveBeenCalled();
+    });
+
+    test('requestOtp controller returns 403 with ACCOUNT_VERIFICATION_REQUIRED for pending onboarding account', async () => {
+      const err = new Error(AUTH_MESSAGES.ACCOUNT_VERIFICATION_REQUIRED);
+      err.code = 'ACCOUNT_VERIFICATION_REQUIRED';
+      err.requiresVerification = true;
+      err.statusCode = 403;
+      jest.spyOn(authService, 'requestOtp').mockRejectedValue(err);
+      const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+
+      await authController.requestOtp(
+        { body: { email: 'onboarding.buyer@example.com', mobile: '9876543210' } },
+        res,
+        jest.fn()
       );
+
+      expect(res.status).toHaveBeenCalledWith(403);
+      expect(res.json).toHaveBeenCalledWith({
+        success: false,
+        code: 'ACCOUNT_VERIFICATION_REQUIRED',
+        requiresVerification: true,
+        message: AUTH_MESSAGES.ACCOUNT_VERIFICATION_REQUIRED,
+        error: AUTH_MESSAGES.ACCOUNT_VERIFICATION_REQUIRED,
+      });
     });
 
     test('returns a retryable persistence error when the sign-in account lookup fails', async () => {
@@ -1711,6 +1737,142 @@ describe('Changing your own password', () => {
         .send({ resetToken: 'invalid.token.here', newPassword: NEXT });
 
       expect(res.status).toBe(400);
+    });
+  });
+
+  describe('Composite email + mobile account identification', () => {
+    test('allows same email with different mobile numbers for separate Buyer and Vendor accounts without overwriting profiles', async () => {
+      const sharedEmail = 'shared.identity@acme.test';
+      const buyerMobile = '9876543210';
+      const vendorMobile = '9876543211';
+
+      const existingAccounts = new Map();
+      jest.spyOn(identityQueries, 'insertBuyerAccount').mockImplementation(async ({ email, phone }) => {
+        const key = `${email}:${identityQueries.normalizePhone(phone)}`;
+        if (existingAccounts.has(key)) return { created: false, reason: 'ALREADY_EXISTS', user: existingAccounts.get(key) };
+        const user = { id: 'u-buyer-1', email, mobile: identityQueries.normalizePhone(phone), role: 'buyer', orgId: 'org-b1', orgName: 'Acme Buyer' };
+        existingAccounts.set(key, user);
+        return { created: true, user };
+      });
+      jest.spyOn(identityQueries, 'insertVendorAccount').mockImplementation(async ({ email, phone }) => {
+        const key = `${email}:${identityQueries.normalizePhone(phone)}`;
+        if (existingAccounts.has(key)) return { created: false, reason: 'ALREADY_EXISTS', user: existingAccounts.get(key) };
+        const user = { id: 'u-vendor-1', email, mobile: identityQueries.normalizePhone(phone), role: 'vendor', orgId: 'org-v1', orgName: 'Acme Vendor' };
+        existingAccounts.set(key, user);
+        return { created: true, user };
+      });
+      jest.spyOn(storeService, 'getBuyerAccounts').mockReturnValue([
+        { id: 'ba-1', corporateEmail: sharedEmail, mobileNumber: '+919876543210' },
+      ]);
+      const addBuyerSpy = jest.spyOn(storeService, 'addBuyerAccountDurably').mockResolvedValue({});
+      const updateBuyerSpy = jest.spyOn(storeService, 'updateBuyerAccountDurably').mockResolvedValue({});
+      jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValue({
+        id: 'v-existing',
+        email: sharedEmail,
+        phone: '+919876543210',
+      });
+      const addVendorSpy = jest.spyOn(storeService, 'addVendorDurably').mockResolvedValue({});
+      const updateVendorSpy = jest.spyOn(storeService, 'updateVendorDurably').mockResolvedValue({});
+
+      // 1. Register Buyer with sharedEmail + buyerMobile
+      const buyerRes = await authService.registerUser({
+        name: 'Buyer One',
+        email: sharedEmail,
+        password: PASSWORD,
+        mobile: buyerMobile,
+        role: 'buyer',
+        orgName: 'Acme Buyer',
+      }, '::1');
+      expect(buyerRes.success).toBe(true);
+      expect(buyerRes.user.role).toBe('buyer');
+      expect(updateBuyerSpy).toHaveBeenCalledTimes(1);
+      expect(addBuyerSpy).not.toHaveBeenCalled();
+
+      // 2. Same email + same mobile -> blocked
+      await expect(authService.registerUser({
+        name: 'Buyer Dup',
+        email: sharedEmail,
+        password: PASSWORD,
+        mobile: buyerMobile,
+        role: 'buyer',
+        orgName: 'Acme Buyer',
+      }, '::1')).rejects.toThrow(AUTH_MESSAGES.ACCOUNT_ALREADY_EXISTS);
+
+      // 3. Same email + different mobile -> allowed as separate Vendor account without overwriting existing vendor
+      const vendorRes = await authService.registerUser({
+        name: 'Vendor One',
+        email: sharedEmail,
+        password: PASSWORD,
+        mobile: vendorMobile,
+        role: 'vendor',
+        orgName: 'Acme Vendor',
+      }, '::1');
+      expect(vendorRes.success).toBe(true);
+      expect(vendorRes.user.role).toBe('vendor');
+      expect(addVendorSpy).toHaveBeenCalledTimes(1);
+      expect(updateVendorSpy).not.toHaveBeenCalled();
+    });
+
+    test('allows same mobile number with different emails for separate Buyer and Vendor accounts', async () => {
+      const sharedMobile = '9876500001';
+      const existingAccounts = new Map();
+      jest.spyOn(identityQueries, 'insertBuyerAccount').mockImplementation(async ({ email, phone }) => {
+        const key = `${email}:${identityQueries.normalizePhone(phone)}`;
+        if (existingAccounts.has(key)) return { created: false, reason: 'ALREADY_EXISTS' };
+        const user = { id: 'u-b2', email, mobile: identityQueries.normalizePhone(phone), role: 'buyer', orgId: 'org-b2', orgName: 'Buyer Two' };
+        existingAccounts.set(key, user);
+        return { created: true, user };
+      });
+      jest.spyOn(identityQueries, 'insertVendorAccount').mockImplementation(async ({ email, phone }) => {
+        const key = `${email}:${identityQueries.normalizePhone(phone)}`;
+        if (existingAccounts.has(key)) return { created: false, reason: 'ALREADY_EXISTS' };
+        const user = { id: 'u-v2', email, mobile: identityQueries.normalizePhone(phone), role: 'vendor', orgId: 'org-v2', orgName: 'Vendor Two' };
+        existingAccounts.set(key, user);
+        return { created: true, user };
+      });
+      jest.spyOn(storeService, 'getBuyerAccounts').mockReturnValue([]);
+      jest.spyOn(storeService, 'addBuyerAccountDurably').mockResolvedValue({});
+      jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValue(null);
+      jest.spyOn(storeService, 'addVendorDurably').mockResolvedValue({});
+
+      const r1 = await authService.registerUser({
+        name: 'Buyer Two',
+        email: 'buyer.two@acme.test',
+        password: PASSWORD,
+        mobile: sharedMobile,
+        role: 'buyer',
+        orgName: 'Buyer Two',
+      }, '::1');
+      const r2 = await authService.registerUser({
+        name: 'Vendor Two',
+        email: 'vendor.two@acme.test',
+        password: PASSWORD,
+        mobile: sharedMobile,
+        role: 'vendor',
+        orgName: 'Vendor Two',
+      }, '::1');
+      expect(r1.success).toBe(true);
+      expect(r1.user.role).toBe('buyer');
+      expect(r2.success).toBe(true);
+      expect(r2.user.role).toBe('vendor');
+    });
+
+    test('requestOtp rejects mismatched email + mobile when account already has a real mobile number', async () => {
+      jest.spyOn(identityQueries, 'findUserByEmailAndPhone').mockResolvedValue(null);
+      jest.spyOn(identityQueries, 'findUserByEmail').mockResolvedValue({
+        id: 'u-real-1',
+        email: 'real.user@acme.test',
+        mobile: '+919876543210',
+        role: 'vendor',
+        isActive: true,
+        isApproved: true,
+        verificationStatus: 'VERIFIED',
+        resetPasswordRequired: false,
+      });
+
+      await expect(
+        authService.requestOtp('real.user@acme.test', '9998887776', 'vendor', '::1')
+      ).rejects.toThrow(AUTH_MESSAGES.INVALID_USERNAME_OR_MOBILE);
     });
   });
 });

@@ -37,9 +37,42 @@ export type CatalogueParseResult =
   | { success: true; rows: CatalogueUploadRow[]; error: null }
   | { success: false; rows: []; error: string };
 
-/** Builds and downloads a catalogue template that contains only the column headers. No sample rows. */
+export const CATALOGUE_TEMPLATE_SAMPLE_ROWS: (string | number)[][] = [
+  [
+    'Centrifugal Water Pump 5HP',
+    'SKU-PUMP-001',
+    'Engineering Spares - Mechanical',
+    'Cast iron body, 5HP three phase motor, 1450 RPM',
+    12500,
+    7,
+    1,
+  ],
+  [
+    'Industrial Flanged Ball Valve 2 Inch',
+    'SKU-VALVE-002',
+    'Heavy Industrial Fluid Dynamics & Valves',
+    'SS316 body, Class 150 flanged connection, PTFE seal',
+    3450,
+    5,
+    5,
+  ],
+  [
+    'Deep Groove Ball Bearing 6205-2RS',
+    'SKU-BRG-003',
+    'Bearings & Power Transmission',
+    'Chrome steel, rubber sealed, 25x52x15 mm',
+    450,
+    3,
+    10,
+  ],
+];
+
+/** Builds and downloads a catalogue template that contains column headers and sample product rows. */
 export function downloadCatalogueTemplate(): void {
-  const worksheet = XLSX.utils.aoa_to_sheet([[...CATALOGUE_TEMPLATE_HEADERS]]);
+  const worksheet = XLSX.utils.aoa_to_sheet([
+    [...CATALOGUE_TEMPLATE_HEADERS],
+    ...CATALOGUE_TEMPLATE_SAMPLE_ROWS,
+  ]);
   const workbook = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(workbook, worksheet, 'Catalogue');
   XLSX.writeFile(workbook, 'catalogue-template.xlsx');

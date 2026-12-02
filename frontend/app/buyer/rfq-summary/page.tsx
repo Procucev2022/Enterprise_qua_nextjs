@@ -13,15 +13,11 @@ export default function BuyerRFQSummaryPage() {
   return (
     <RFQSummary
       onViewQuotes={(rfq: RFQItem) => {
-        // The matrix reads the selected RFQ from the store, so it is set before
-        // navigating to keep the deep view reload-safe within the session.
         setSelectedRFQForMatrix(rfq);
-        router.push('/buyer/quote-matrix');
+        router.push(`/buyer/quote-matrix?rfq=${encodeURIComponent(rfq.rfqNumber)}&from=rfq-summary`);
       }}
       onCreateRFQ={() => router.push('/buyer/ingestion-wizard')}
       onViewDetails={(rfq: RFQItem) => {
-        // Addressable by RFQ number so the detail view survives a reload and can
-        // be linked to, rather than depending on transient store state.
         router.push(`/buyer/rfq-details?rfq=${encodeURIComponent(rfq.rfqNumber)}`);
       }}
     />

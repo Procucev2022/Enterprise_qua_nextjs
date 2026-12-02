@@ -163,6 +163,13 @@ export interface VendorFollowUpRecord {
   vendorName: string;
   phone: string;
   contactPerson: string;
+  isBuyerUploaded?: boolean | null;
+  source?: string | null;
+  buyerId?: string | null;
+  buyerAccountId?: string | null;
+  addedByBuyerCompany?: string | boolean | null;
+  vendorCategory?: string | null;
+  isProcucevNetwork?: boolean | null;
   call: VendorChannelCall;
   whatsapp: VendorChannelWhatsApp;
   sms: VendorChannelSMS;
@@ -236,6 +243,13 @@ export interface RFQNextFollowUpTimes {
   whatsapp: string | null;
   sms: string | null;
   email: string | null;
+}
+
+/** Per-RFQ breakdown of total invited vendors into buyer-uploaded and Procucev network counts. */
+export interface RfqVendorBreakdown {
+  totalInvited: number;
+  buyerVendors: number;
+  procucevVendors: number;
 }
 
 /** The categories a category search matched. `shown` is capped at the result limit, and `total` counts every match. */
@@ -619,6 +633,7 @@ export interface AttachmentPreviewState {
   previewKind: AttachmentPreviewKind;
   resolvedMime: string;
   objectUrl: string | null;
+  blob?: Blob | null;
   textContent: string | null;
   emailPreview: ParsedEmlPreview | null;
   errorMessage: string | null;
@@ -786,6 +801,8 @@ export interface RFQAssignedVendor {
   id?: string;
   name: string;
   /** Ownership fields copied from the vendor record. isBuyerUploaded (vendor-summary) reads them. */
+  isBuyerUploaded?: boolean | null;
+  isProcucevNetwork?: boolean | null;
   source?: string | null;
   buyerId?: string | null;
   buyerAccountId?: string | null;
@@ -1691,6 +1708,8 @@ export interface VendorUploadHistoryBatch {
 
 export interface VendorOwnershipShape {
   id?: string | null;
+  isBuyerUploaded?: boolean | null;
+  vendorCategory?: string | null;
   source?: string | null;
   buyerId?: string | null;
   buyerAccountId?: string | null;
@@ -2477,7 +2496,7 @@ export interface BuyerOnboardingPayload {
 // ═══════════════════════════════════════════════════════════════════════
 
 /** Why an ingested line item landed in its category, surfaced in the review grid. */
-export type RFQClassificationStatus = 'AI_EXTRACTED' | 'DOMAIN_KEYWORD_MATCHED' | 'DEFAULT';
+export type RFQClassificationStatus = 'AI_EXTRACTED' | 'DOMAIN_KEYWORD_MATCHED' | 'AI_CLASSIFIED' | 'DEFAULT';
 
 /** Per-ingest breakdown returned by POST /api/rfqs/ingest. */
 export interface RFQIngestionClassification {
@@ -2688,6 +2707,8 @@ export interface AuthResponse {
   token?: string;
   user?: UserSession;
   error?: string;
+  code?: string;
+  requiresVerification?: boolean;
   expiresInSeconds?: number;
   passwordChangeRequired?: boolean;
   /** Present on a successful OTP request: the email and SMS channel outcomes. */
@@ -2909,7 +2930,77 @@ export type ActionCenterTabKey =
   | 'registrations'
   | 'payment_dues'
   | 'document_vault'
+  | 'vendor_evaluation_360'
   | 'login_logs';
+
+export interface VendorEvaluation360Document {
+  id: string;
+  documentName: string;
+  fileName: string;
+  fileSize?: number | null;
+  mimeType?: string | null;
+  category?: string | null;
+  fileUrl?: string | null;
+  description?: string | null;
+  uploadedBy?: string | null;
+  uploadedAt?: string | null;
+  source: 'seller_dossier' | 'buyer_upload' | 'evaluation' | 'vendor_upload_history';
+  verified?: boolean;
+  records?: Record<string, unknown>[];
+}
+
+export interface VendorEvaluation360Record {
+  id: string;
+  vendorId: string | null;
+  vendorCode: string | null;
+  vendorName: string;
+  contactPerson: string | null;
+  vendorEmail: string | null;
+  vendorPhone: string | null;
+  majorCategory: string | null;
+  minorCategories: string[];
+  gstin: string | null;
+  city: string | null;
+  state: string | null;
+  pincode: string | null;
+  location: string | null;
+  rating: number | null;
+  vendorSource: string | null;
+  vendorStatus: string | null;
+  buyerId: string | null;
+  buyerName: string | null;
+  buyerCompanyName: string | null;
+  buyerEmail: string | null;
+  buyerPhone: string | null;
+  evaluationNotes: string | null;
+  hasEvaluation: boolean;
+  evaluationStatus: 'COMPLETED' | 'PENDING';
+  evaluationGradeStatus: string | null;
+  overallScore: number | null;
+  evaluation: VendorEvaluationRecord | null;
+  documents: VendorEvaluation360Document[];
+  documentsCount: number;
+  requestedAt: string | null;
+  evaluatedAt: string | null;
+  vendorCreatedAt: string | null;
+  latestActivityAt: string | null;
+}
+
+export interface VendorEvaluation360Summary {
+  total: number;
+  completed: number;
+  pending: number;
+  withDocuments: number;
+  avgScore: number | null;
+}
+
+export interface VendorEvaluation360FilterParams {
+  search?: string;
+  status?: 'all' | 'completed' | 'pending';
+  startDate?: string;
+  endDate?: string;
+  limit?: number;
+}
 
 export type LoginLogUserType = 'buyer' | 'vendor' | 'category_manager';
 export type LoginLogStatus = 'ACTIVE' | 'LOGGED_OUT' | 'TIMED_OUT';
@@ -4012,4 +4103,140 @@ export interface CategoryManagerDashboardRecordsResponse {
   total: number;
   records: CategoryManagerDashboardPopupRecord[];
   error?: string;
+}
+
+/** Portal context driving Bid Comparison / Quote Matrix permissions and routes. */
+export type BidComparisonPortal = 'category_manager' | 'buyer';
+
+/** Props for the unified Bid Comparison / Quote Matrix component shared across portals. */
+export interface SharedBidComparisonMatrixProps {
+  portal?: BidComparisonPortal;
+  backHref?: string;
+  backLabel?: string;
+  onBackToDashboard?: () => void;
+  onSelectVendor?: (quote: QuoteComparison, rfq: RFQItem) => void;
+  /**
+   * True only for the buyer's own quote-matrix route: restricts the RFQ
+   * switcher and fallback selection to the logged-in buyer's own company.
+   */
+  scopeToOwnBuyerAccount?: boolean;
+  /** Optional direct RFQ override for embedded previews or unit tests. */
+  rfq?: RFQItem;
+}
+
+/** Computed commercial rank entry for one supplier quote. */
+export interface BidComparisonVendorRank {
+  rank: number;
+  label: string;
+  badgeText: string;
+  comparableTotal: number;
+}
+
+/** Resolved rate & amount for one RFQ line item and one vendor quote. */
+export interface BidComparisonLineItemPricing {
+  rate: number | null;
+  amount: number | null;
+  matched: LineItemQuote | undefined;
+}
+
+/** Computed commercial summary values for one vendor quote column. */
+export interface BidComparisonQuoteSummary {
+  basicAmount: number | null;
+  gstAmount: number | null;
+  totalAmount: number | null;
+  deliveryCharges: number;
+}
+
+/** Configuration options for the shared Indian PIN code lookup and auto-fill hook. */
+export interface UsePincodeAutoFillOptions {
+  /** Initial PIN code value (defaults to empty string). */
+  initialPincode?: string;
+  /** True to overwrite City and State on verified 6-digit lookup (Add forms); false to fill empty fields only (Edit forms). */
+  initialFillLocationOnMatch?: boolean;
+  /** Current city text, read when deciding whether to fill empty fields in non-overwrite mode. */
+  city?: string;
+  /** Current state text, read when deciding whether to fill empty fields in non-overwrite mode. */
+  state?: string;
+  /** Callback invoked when postal lookup resolves a City and/or State to apply. */
+  onLocationResolved: (resolved: { city?: string; state?: string }) => void;
+  /** Debounce duration in milliseconds before calling the postal lookup API (default 350). */
+  debounceMs?: number;
+}
+
+/** Reactive state and handlers returned by usePincodeAutoFill. */
+export interface UsePincodeAutoFillResult {
+  pincode: string;
+  setPincode: (next: string) => void;
+  handlePincodeChange: (rawInput: string) => void;
+  resetPincode: (initialValue?: string, fillLocationOnMatch?: boolean) => void;
+  pincodeError: string | null;
+  pincodeValidating: boolean;
+  pincodePostOffices: Array<{
+    Name: string;
+    Description?: string | null;
+    BranchType?: string;
+    DeliveryStatus?: string;
+    Circle?: string;
+    District: string;
+    Division?: string;
+    Region?: string;
+    State: string;
+    Country?: string;
+    Pincode?: string;
+  }>;
+  pincodeNotice: string | null;
+  isPincodeVerified: boolean;
+}
+
+/** Props for the shared PincodeAutoFillField component. */
+export interface PincodeAutoFillFieldProps {
+  inputId: string;
+  label?: string;
+  required?: boolean;
+  placeholder?: string;
+  uppercaseLabel?: boolean;
+  labelClassName?: string;
+  inputClassName?: string;
+  value: string;
+  onChange: (rawInput: string) => void;
+  validating: boolean;
+  verified: boolean;
+  error: string | null;
+  notice: string | null;
+}
+
+/** Props for the shared Division multi-select and 3-character Category search selector component. */
+export interface VendorDivisionCategorySelectorProps {
+  idPrefix: string;
+  availableDivisions: string[];
+  selectedDivisions: string[];
+  onAddDivision: (division: string) => void;
+  onRemoveDivision: (division: string) => void;
+  categoryGroups: MajorMinorCategory[];
+  selectedCategories: string[];
+  onAddCategory: (category: string) => void;
+  onRemoveCategory: (category: string) => void;
+  categoryInputValue: string;
+  onCategoryInputChange: (value: string) => void;
+  divisionLabel?: string;
+  categoryLabel?: string;
+  divisionRequired?: boolean;
+  categoryRequired?: boolean;
+  /** When true, prompts/disables Category search until at least one Division is chosen. */
+  requireDivisionBeforeCategorySearch?: boolean;
+  /** Controls the <select> controlled value: 'empty-prompt' keeps value="" (Buyer tags), 'primary' keeps value=selectedDivisions[0] (CM modal). */
+  divisionSelectValueMode?: 'empty-prompt' | 'primary';
+  categoryPlaceholder?: string;
+  uppercaseLabels?: boolean;
+  labelClassName?: string;
+  selectClassName?: string;
+  inputClassName?: string;
+}
+
+/** Route prefix for internal oversight portals sharing the Category Manager views. */
+export type WorkspaceBasePath = '/admin' | '/category-manager';
+
+/** Shared props for route-prefix-aware oversight view adapters. */
+export interface WorkspaceViewProps {
+  basePath?: WorkspaceBasePath;
 }

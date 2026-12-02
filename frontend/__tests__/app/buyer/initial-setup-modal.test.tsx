@@ -490,7 +490,7 @@ describe('app/buyer/initial-setup-modal.tsx', () => {
     // Jumping to Step 4 before the AI run is refused, because the stored PO dump needs its categories first
     fireEvent.click(screen.getByText('4. Dispatch Emails'));
     expect(screen.getByText(/Step 3: Upload File 2/i)).toBeInTheDocument();
-    expect(screen.getByText(UI_STRINGS.vendorPoIngestion.aiCategory.runFirst)).toBeInTheDocument();
+    expect(screen.queryByTestId('po-upload-error-banner')).not.toBeInTheDocument();
 
     // Run the AI Category Cross-Match; the server job finishes and Step 4 opens
     fireEvent.click(screen.getByText(/Run AI Category Cross-Match/i));
@@ -1095,9 +1095,11 @@ describe('app/buyer/initial-setup-modal.tsx', () => {
     if (poInput) fireEvent.change(poInput, { target: { files: [poFile] } });
 
     fireEvent.click(screen.getByText(/Run AI Category Cross-Match/i));
-    expect(await screen.findByText('Upload and confirm your PO dump before running the category match.')).toBeInTheDocument();
+    await waitFor(() =>
+      expect(mockShowToast).toHaveBeenCalledWith('AI Category Cross-Match', 'Upload and confirm your PO dump before running the category match.', 'warning')
+    );
     expect(screen.getByText(/Step 3: Upload File 2/i)).toBeInTheDocument();
-    expect(mockShowToast).toHaveBeenCalledWith('AI Category Cross-Match', 'Upload and confirm your PO dump before running the category match.', 'warning');
+    expect(screen.queryByTestId('po-upload-error-banner')).not.toBeInTheDocument();
     jest.useRealTimers();
     expect(server).toHaveBeenCalled();
   });
@@ -1124,16 +1126,18 @@ describe('app/buyer/initial-setup-modal.tsx', () => {
     if (poInput) fireEvent.change(poInput, { target: { files: [poFile] } });
 
     fireEvent.click(screen.getByText(/Run AI Category Cross-Match/i));
-    expect(await screen.findByText(UI_STRINGS.vendorPoIngestion.aiCategory.startFailed)).toBeInTheDocument();
+    await waitFor(() =>
+      expect(logger.buffer).toEqual(expect.arrayContaining([
+        expect.objectContaining({
+          level: 'ERROR',
+          category: 'VENDOR_INGESTION',
+          message: 'Could not start the AI category job',
+          metadata: expect.objectContaining({ error: expect.any(Error) }),
+        }),
+      ]))
+    );
     expect(screen.getByText(/Step 3: Upload File 2/i)).toBeInTheDocument();
-    expect(logger.buffer).toEqual(expect.arrayContaining([
-      expect.objectContaining({
-        level: 'ERROR',
-        category: 'VENDOR_INGESTION',
-        message: 'Could not start the AI category job',
-        metadata: expect.objectContaining({ error: expect.any(Error) }),
-      }),
-    ]));
+    expect(screen.queryByTestId('po-upload-error-banner')).not.toBeInTheDocument();
     jest.useRealTimers();
   });
 
@@ -1974,7 +1978,7 @@ describe('app/buyer/initial-setup-modal.tsx', () => {
       expect.stringContaining(UI_STRINGS.vendorPoIngestion.poDump.missingColumnsTemplate.split('{columns}')[0]),
       'warning'
     );
-    expect(screen.getByTestId('po-upload-error-banner')).toBeInTheDocument();
+    expect(screen.queryByTestId('po-upload-error-banner')).not.toBeInTheDocument();
   });
 
   it('displays a clear submission error banner on Step 4 when final ingestion fails', async () => {
@@ -2154,15 +2158,7 @@ describe('app/buyer/initial-setup-modal.tsx', () => {
       });
     }
 
-    // PO upload error banner should be displayed
-    const poErrorBanner = screen.getByTestId('po-upload-error-banner');
-    expect(poErrorBanner).toBeInTheDocument();
-
-    // Click X button on po-upload-error-banner (line 2311)
-    const dismissPoErrorBtn = poErrorBanner.querySelector('button');
-    if (dismissPoErrorBtn) {
-      fireEvent.click(dismissPoErrorBtn);
-    }
+    // PO upload error banner card is intentionally removed from PO dump section
     expect(screen.queryByTestId('po-upload-error-banner')).not.toBeInTheDocument();
   });
 
@@ -2184,7 +2180,7 @@ describe('app/buyer/initial-setup-modal.tsx', () => {
     fireEvent.click(screen.getByText('3. PO Dump'));
     fireEvent.click(screen.getByText('4. Dispatch Emails'));
     expect(screen.getByText(/Step 3: Upload File 2/i)).toBeInTheDocument();
-    expect(screen.getByText(UI_STRINGS.vendorPoIngestion.poDump.requiredError)).toBeInTheDocument();
+    expect(screen.queryByTestId('po-upload-error-banner')).not.toBeInTheDocument();
     expect(mockShowToast).toHaveBeenCalledWith(
       UI_STRINGS.vendorPoIngestion.poDump.requiredTitle,
       UI_STRINGS.vendorPoIngestion.poDump.requiredError,
@@ -2325,7 +2321,12 @@ describe('app/buyer/initial-setup-modal.tsx', () => {
     const runAiBtn = screen.getByRole('button', { name: new RegExp(UI_STRINGS.vendorPoIngestion.aiCategory.runAction, 'i') });
     expect(runAiBtn).toBeInTheDocument();
     fireEvent.click(runAiBtn);
-    expect(screen.getByText(UI_STRINGS.vendorPoIngestion.poDump.requiredError)).toBeInTheDocument();
+    expect(mockShowToast).toHaveBeenCalledWith(
+      UI_STRINGS.vendorPoIngestion.poDump.requiredTitle,
+      UI_STRINGS.vendorPoIngestion.poDump.requiredError,
+      'warning'
+    );
+    expect(screen.queryByTestId('po-upload-error-banner')).not.toBeInTheDocument();
 
     // Upload PO dump
     const poFile = createValidPoDumpFile();
@@ -3001,7 +3002,8 @@ describe('app/buyer/initial-setup-modal.tsx', () => {
     if (poInput) {
       fireEvent.change(poInput, { target: { files: [badRowFile] } });
     }
-    expect(screen.getByText(new RegExp(`Row 2: ${UI_STRINGS.vendorPoIngestion.poDump.fieldDescription}`))).toBeInTheDocument();
+    expect(screen.getByText(/Step 3: Upload File 2/i)).toBeInTheDocument();
+    expect(screen.queryByTestId('po-upload-error-banner')).not.toBeInTheDocument();
 
     // 2. Upload PO Dump without Specifications on row 1 (empty date / 0 unitPrice render as '—') -> accepted
     const diversePoWb = XLSX.utils.book_new();
@@ -3351,7 +3353,7 @@ describe('app/buyer/initial-setup-modal.tsx', () => {
     // PO dump is NOT optional: jumping directly to Step 4 is blocked with clear required guidance
     fireEvent.click(screen.getByText('4. Dispatch Emails'));
     expect(screen.getByText(/Step 3: Upload File 2/i)).toBeInTheDocument();
-    expect(screen.getByText(UI_STRINGS.vendorPoIngestion.poDump.requiredError)).toBeInTheDocument();
+    expect(screen.queryByTestId('po-upload-error-banner')).not.toBeInTheDocument();
     expect(mockShowToast).toHaveBeenCalledWith(
       UI_STRINGS.vendorPoIngestion.poDump.requiredTitle,
       UI_STRINGS.vendorPoIngestion.poDump.requiredError,
@@ -3435,7 +3437,12 @@ describe('app/buyer/initial-setup-modal.tsx', () => {
 
     fireEvent.click(screen.getByText('4. Dispatch Emails'));
     expect(screen.getByText(/Step 3: Upload File 2/i)).toBeInTheDocument();
-    expect(screen.getByText(UI_STRINGS.vendorPoIngestion.poDump.requiredError)).toBeInTheDocument();
+    expect(mockShowToast).toHaveBeenCalledWith(
+      UI_STRINGS.vendorPoIngestion.poDump.requiredTitle,
+      UI_STRINGS.vendorPoIngestion.poDump.requiredError,
+      'warning'
+    );
+    expect(screen.queryByTestId('po-upload-error-banner')).not.toBeInTheDocument();
 
     jest.useRealTimers();
   });
@@ -3576,17 +3583,17 @@ describe('app/buyer/initial-setup-modal.tsx', () => {
       });
     }
 
-    // Displays clear upload error banner and toast for invalid/alphanumeric mobile numbers
+    // Displays clear warning toast and a single validation banner (no duplicate error banners)
     expect(mockShowToast).toHaveBeenCalledWith(
       'Invalid Mobile Numbers',
       expect.stringContaining('vendor record(s) contain invalid or alphanumeric mobile numbers'),
       'warning'
     );
-    expect(screen.getByTestId('vendor-upload-error-banner')).toBeInTheDocument();
-    expect(screen.getByText(/Mobile numbers must be numeric values with exactly 10 digits/i)).toBeInTheDocument();
+    expect(screen.queryByTestId('vendor-upload-error-banner')).not.toBeInTheDocument();
 
-    // Warning banner reports records missing required fields or invalid data
+    // Single warning banner reports records missing required fields or invalid data
     expect(screen.getByTestId('vendor-validation-warning-banner')).toBeInTheDocument();
+    expect(screen.getByText(/mobile numbers must be 10-digit numeric values/i)).toBeInTheDocument();
 
     // Read-only table displays invalid mobile badge
     expect(screen.getByText(/Invalid Mobile \(98765abcde\)/i)).toBeInTheDocument();
@@ -4161,8 +4168,10 @@ describe('app/buyer/initial-setup-modal.tsx', () => {
     uploadVendorAndPoDump(container);
     runAiCategoryJob();
 
-    expect(await screen.findByText(UI_STRINGS.vendorPoIngestion.aiCategory.resultsFailed)).toBeInTheDocument();
-    expect(mockShowToast).toHaveBeenCalledWith('AI Category Results', UI_STRINGS.vendorPoIngestion.aiCategory.resultsFailed, 'warning');
+    await waitFor(() =>
+      expect(mockShowToast).toHaveBeenCalledWith('AI Category Results', UI_STRINGS.vendorPoIngestion.aiCategory.resultsFailed, 'warning')
+    );
+    expect(screen.queryByTestId('po-upload-error-banner')).not.toBeInTheDocument();
     expect(logger.buffer).toEqual(expect.arrayContaining([
       expect.objectContaining({ level: 'ERROR', message: 'Could not load AI category results' }),
     ]));
@@ -4271,7 +4280,10 @@ describe('app/buyer/initial-setup-modal.tsx', () => {
     uploadVendorAndPoDump(container);
     runAiCategoryJob();
 
-    expect(await screen.findByText(UI_STRINGS.vendorPoIngestion.aiCategory.startFailed)).toBeInTheDocument();
+    await waitFor(() =>
+      expect(mockShowToast).toHaveBeenCalledWith('AI Category Cross-Match', UI_STRINGS.vendorPoIngestion.aiCategory.startFailed, 'warning')
+    );
+    expect(screen.queryByTestId('po-upload-error-banner')).not.toBeInTheDocument();
   });
 
   it('asks the buyer to reload when no ingestion session exists for the AI run', async () => {
@@ -4281,8 +4293,8 @@ describe('app/buyer/initial-setup-modal.tsx', () => {
     uploadVendorAndPoDump(container);
     runAiCategoryJob();
 
-    expect(screen.getByText(UI_STRINGS.vendorPoIngestion.aiCategory.sessionNotReady)).toBeInTheDocument();
     expect(screen.getByText(/Step 3: Upload File 2/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Step 4: Confirm Ingestion/i)).not.toBeInTheDocument();
   });
 
   it('leaves the wizard without a session when the created session has no id', async () => {
@@ -4296,7 +4308,8 @@ describe('app/buyer/initial-setup-modal.tsx', () => {
     uploadVendorAndPoDump(container);
     runAiCategoryJob();
 
-    expect(screen.getByText(UI_STRINGS.vendorPoIngestion.aiCategory.sessionNotReady)).toBeInTheDocument();
+    expect(screen.getByText(/Step 3: Upload File 2/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Step 4: Confirm Ingestion/i)).not.toBeInTheDocument();
   });
 
   it('executes direct AI categorization in a single API call and opens Step 4 directly', async () => {
@@ -4316,7 +4329,9 @@ describe('app/buyer/initial-setup-modal.tsx', () => {
     uploadVendorAndPoDump(container);
     runAiCategoryJob();
 
-    expect(await screen.findByText('Direct AI categorization failed on server')).toBeInTheDocument();
+    await waitFor(() =>
+      expect(mockShowToast).toHaveBeenCalledWith('AI Category Cross-Match', 'Direct AI categorization failed on server', 'warning')
+    );
     expect(screen.getByText(/Step 3: Upload File 2/i)).toBeInTheDocument();
   });
 
@@ -4327,7 +4342,9 @@ describe('app/buyer/initial-setup-modal.tsx', () => {
     uploadVendorAndPoDump(container);
     runAiCategoryJob();
 
-    expect(await screen.findByText(UI_STRINGS.vendorPoIngestion.aiCategory.startFailed)).toBeInTheDocument();
+    await waitFor(() =>
+      expect(mockShowToast).toHaveBeenCalledWith('AI Category Cross-Match', UI_STRINGS.vendorPoIngestion.aiCategory.startFailed, 'warning')
+    );
     expect(screen.getByText(/Step 3: Upload File 2/i)).toBeInTheDocument();
   });
 
@@ -4437,7 +4454,7 @@ describe('app/buyer/initial-setup-modal.tsx', () => {
     await screen.findByText(/AI Category Ingestion/i);
 
     fireEvent.click(screen.getByText('Reset Template'));
-    expect(screen.getByText(UI_STRINGS.vendorPoIngestion.aiCategory.blockedWhileRunning)).toBeInTheDocument();
+    expect(screen.queryByTestId('po-upload-error-banner')).not.toBeInTheDocument();
 
     const poInputs = container.querySelectorAll('input[type="file"]');
     fireEvent.change(poInputs[poInputs.length - 1], { target: { files: [createValidPoDumpFile()] } });
@@ -4461,6 +4478,34 @@ describe('app/buyer/initial-setup-modal.tsx', () => {
     expect(screen.queryByText('Hydrated Csv Supplier')).not.toBeInTheDocument();
     expect(screen.queryByText('Testing data.csv')).not.toBeInTheDocument();
     expect(screen.getByText('No Vendor Master file selected')).toBeInTheDocument();
+  });
+
+  it('does not render old uploaded PO records or AI category progress card on setup open when no PO file has been uploaded', async () => {
+    installIngestionServer({
+      session: {
+        id: SESSION_ID,
+        horizonType: 'LAST_1_YEAR',
+        vendorMasterFileName: 'Testing data.csv',
+        vendorMasterRowCount: 2,
+        poFileName: 'PO tested data.csv',
+        poRowCount: 10,
+      },
+    });
+
+    const { container } = render(<InitialSetupModal />);
+    await settleOpeningRequests();
+    fireEvent.click(screen.getByText('2. Vendor Master'));
+
+    // Upload only vendor master
+    const vInput = container.querySelector('input[type="file"]');
+    if (vInput) fireEvent.change(vInput, { target: { files: [createValidVendorMasterFile()] } });
+    fireEvent.click(screen.getByText('3. PO Dump'));
+
+    // Step 3 starts clean without hydrating old PO file or showing AI category ingestion
+    expect(screen.queryByText('PO tested data.csv')).not.toBeInTheDocument();
+    expect(screen.queryByText(/AI Category Ingestion/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/Click to browse or drag & drop PO Purchase Dump/i)).toBeInTheDocument();
+    expect(screen.getByText(/PO LINE ITEMS PREVIEW \(0 LINE ITEMS\)/i)).toBeInTheDocument();
   });
 
   it('extracts and persists city, state, and pincode from combined addresses and explicit columns during upload and inline edits', async () => {
@@ -4751,12 +4796,24 @@ describe('app/buyer/initial-setup-modal.tsx', () => {
     });
 
     expect(await screen.findByTestId('vendor-duplicate-skipped-banner')).toBeInTheDocument();
+    expect(screen.queryByTestId('vendor-upload-error-banner')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('vendor-master-uploaded-card')).not.toBeInTheDocument();
     expect(
       screen.getByText(
-        formatString(UI_STRINGS.vendorPoIngestion.vendorMaster.allDuplicatesBannerTitle, { count: 2 })
+        formatString(UI_STRINGS.vendorPoIngestion.vendorMaster.duplicatesSkippedBannerTitle, {
+          count: 2,
+          rowWord: UI_STRINGS.vendorPoIngestion.vendorMaster.duplicateRowPlural,
+        })
       )
     ).toBeInTheDocument();
     expect(screen.queryByText(/Stored Vendor Master Records/i)).not.toBeInTheDocument();
+    const uploadedCard = screen.getByText(UI_STRINGS.vendorPoIngestion.vendorMaster.jobUploadedStat).parentElement!;
+    expect(uploadedCard).toHaveTextContent('2');
+    expect(screen.queryByText('4')).not.toBeInTheDocument();
+    expect(screen.getByText('All Duplicates')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Choose Another File/i }));
+    fireEvent.click(screen.getByRole('button', { name: new RegExp(UI_STRINGS.vendorPoIngestion.vendorMaster.dismissDuplicatesAction, 'i') }));
+    expect(screen.queryByTestId('vendor-duplicate-skipped-banner')).not.toBeInTheDocument();
   });
 
   it('populates skipped duplicate banner when polling returns backend duplicate_skipped errorDetails', async () => {
@@ -5491,12 +5548,7 @@ describe('app/buyer/initial-setup-modal.tsx', () => {
       );
       expect(dupBanner).toHaveTextContent('Previously Uploaded Supplier');
       expect(dupBanner).toHaveTextContent('Stainless Bolts M10');
-      expect(screen.getByTestId('po-upload-error-banner')).toHaveTextContent(
-        formatString(UI_STRINGS.vendorPoIngestion.poDump.allDuplicatesError, {
-          count: 1,
-          fileName: 'same-po-again.xlsx',
-        })
-      );
+      expect(screen.queryByTestId('po-upload-error-banner')).not.toBeInTheDocument();
       expect(screen.getByTestId('po-dump-uploaded-card')).toHaveTextContent(
         formatString(UI_STRINGS.vendorPoIngestion.poDump.allDuplicatesBannerTitle, { count: 1 })
       );
@@ -5741,12 +5793,7 @@ describe('app/buyer/initial-setup-modal.tsx', () => {
       });
 
       expect(screen.getByTestId('skipped-duplicate-pos-banner')).toHaveTextContent('Hydraulic Hose');
-      expect(screen.getByTestId('po-upload-error-banner')).toHaveTextContent(
-        formatString(UI_STRINGS.vendorPoIngestion.poDump.allDuplicatesError, {
-          count: 1,
-          fileName: 'server-dup.xlsx',
-        })
-      );
+      expect(screen.queryByTestId('po-upload-error-banner')).not.toBeInTheDocument();
 
       // Now upload CSV PO file and let live polling resolve with server-detected all-duplicate PO
       const csvText = 'Vendor/Supplier Name,Item Description,Specifications\nStream Existing Vendor,Copper Gasket,2mm\n';
@@ -5765,12 +5812,7 @@ describe('app/buyer/initial-setup-modal.tsx', () => {
         },
         { timeout: 5000 }
       );
-      expect(screen.getByTestId('po-upload-error-banner')).toHaveTextContent(
-        formatString(UI_STRINGS.vendorPoIngestion.poDump.allDuplicatesError, {
-          count: 1,
-          fileName: 'dup-stream.csv',
-        })
-      );
+      expect(screen.queryByTestId('po-upload-error-banner')).not.toBeInTheDocument();
     } finally {
       global.fetch = origFetch;
     }
@@ -5928,6 +5970,51 @@ describe('app/buyer/initial-setup-modal.tsx', () => {
       global.fetch = origFetch;
       localStorage.removeItem('procucev_vendor_upload_history');
     }
+  });
+
+  it('auto-closes when opened on login if buyer already has an uploaded vendor, and hides while loading', () => {
+    const mockSetOpen = jest.fn();
+    sessionStorage.setItem('procucev_initial_setup_auto_open', '1');
+    (useApp as jest.Mock).mockReturnValue({
+      initialSetupModalOpen: true,
+      setInitialSetupModalOpen: mockSetOpen,
+      historicalPurchaseDataPeriod: '1_year',
+      setHistoricalPurchaseDataPeriod: jest.fn(),
+      processHistoricalPurchaseData: jest.fn(),
+      lastIngestionSummary: null,
+      lastIngestionError: null,
+      initialSetupCompleted: false,
+      setInitialSetupCompleted: jest.fn(),
+      currentUserSession: { role: 'buyer', vendorMasterUploaded: false },
+      activeBuyerAccount: null,
+      buyerVendors: [],
+      isLoadingDB: true,
+      isLoadingVendors: false,
+      showToast: jest.fn(),
+    });
+    const { container, rerender } = render(<InitialSetupModal />);
+    expect(container).toBeEmptyDOMElement();
+
+    (useApp as jest.Mock).mockReturnValue({
+      initialSetupModalOpen: true,
+      setInitialSetupModalOpen: mockSetOpen,
+      historicalPurchaseDataPeriod: '1_year',
+      setHistoricalPurchaseDataPeriod: jest.fn(),
+      processHistoricalPurchaseData: jest.fn(),
+      lastIngestionSummary: null,
+      lastIngestionError: null,
+      initialSetupCompleted: false,
+      setInitialSetupCompleted: jest.fn(),
+      currentUserSession: { role: 'buyer', vendorMasterUploaded: false },
+      activeBuyerAccount: null,
+      buyerVendors: [{ id: 'v-own-1', name: 'Own Vendor', source: 'buyer_manual' }],
+      isLoadingDB: false,
+      isLoadingVendors: false,
+      showToast: jest.fn(),
+    });
+    rerender(<InitialSetupModal />);
+    expect(mockSetOpen).toHaveBeenCalledWith(false);
+    sessionStorage.removeItem('procucev_initial_setup_auto_open');
   });
 });
 

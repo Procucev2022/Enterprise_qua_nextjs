@@ -542,7 +542,7 @@ describe('buyerProfileEnhancements & buyerAccountController 360 Dossier APIs', (
       const next = jest.fn();
 
       await buyerAccountController.getBuyerPaymentHistory(req, res, next);
-      expect(storeService.getBuyerAccountByEmail).toHaveBeenCalledWith('buyer@test.com');
+      expect(storeService.getBuyerAccountByEmail).toHaveBeenCalledWith('buyer@test.com', { user: buyerUser });
       expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ success: true }));
     });
 
@@ -921,15 +921,17 @@ describe('buyerProfileEnhancements & buyerAccountController 360 Dossier APIs', (
 
       const hasStorage = jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
       const missingBuyer = response();
-      jest.spyOn(domainQueries, 'getBuyerAccountByEmailFromDB').mockResolvedValueOnce(null);
+      jest.spyOn(domainQueries, 'getBuyerAccountByIdFromDB').mockResolvedValue(null);
+      const getByEmailSpy = jest.spyOn(storeService, 'getBuyerAccountByEmail').mockResolvedValueOnce(null);
       await buyerAccountController.getBuyerAccounts({ user: buyerUser, query: {} }, missingBuyer, next);
       expect(missingBuyer.json).toHaveBeenCalledWith(expect.objectContaining({ data: [] }));
 
       hasStorage.mockReturnValue(true);
-      jest.spyOn(domainQueries, 'getBuyerAccountByEmailFromDB').mockResolvedValueOnce(mockBuyer);
+      getByEmailSpy.mockResolvedValueOnce(mockBuyer);
       const persistedBuyer = response();
       await buyerAccountController.getBuyerAccounts({ user: buyerUser, query: {} }, persistedBuyer, next);
       expect(persistedBuyer.json).toHaveBeenCalledWith(expect.objectContaining({ data: [mockBuyer] }));
+      getByEmailSpy.mockRestore();
 
       jest.spyOn(domainQueries, 'getBuyerAccountsFromDB').mockResolvedValueOnce({ accounts: [mockBuyer] });
       const persistedAdmins = response();

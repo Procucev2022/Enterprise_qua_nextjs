@@ -43,8 +43,8 @@ export default function CompanyHoverTooltip({
   const displayName = name && name.trim() ? name.trim() : UI_STRINGS.recordPlaceholders.notRecorded;
   const hasContactDetails = !!(contact?.contactPerson || contact?.mobile || contact?.email);
 
-  // Strictly enforce hover contact card visibility ONLY for Category Manager role
-  if (currentRole !== 'category_manager') {
+  // Strictly enforce hover contact card visibility ONLY for Category Manager and Admin roles
+  if (currentRole !== 'category_manager' && currentRole !== 'admin') {
     return <span className={className}>{children || name}</span>;
   }
 

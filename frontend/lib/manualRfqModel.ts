@@ -25,8 +25,14 @@ import {
   hasMinorCategory,
   autoCategorizeItem,
   findMajorForMinor,
+  dominantMajorCategory,
 } from './categoryTaxonomy';
-import { PINCODE_PATTERN, isDummyPincode } from './validationSchemas';
+import {
+  PINCODE_PATTERN,
+  isDummyPincode,
+  doesLocationMatchPostOffices,
+  type PostOfficeDetail,
+} from './validationSchemas';
 import { UI_STRINGS, formatString } from './uiStrings';
 import type {
   ExtractedEntity,
@@ -67,6 +73,121 @@ const TITLE_MIN_LENGTH = 3;
 const TITLE_MAX_LENGTH = 200;
 const LOCATION_MIN_LENGTH = 3;
 const LOCATION_MAX_LENGTH = 200;
+
+/** Allowed characters in RFQ title: letters, numbers, spaces, and safe procurement punctuation. */
+export const RFQ_TITLE_PATTERN = /^[A-Za-z0-9\s\-–—_.,/&'"+():]+$/;
+
+const DEFAULT_ALLOWED_UOMS = [
+  'Nos', 'Pcs', 'Set', 'Unit', 'Kg', 'Gm', 'MT', 'Ltr', 'Ml', 'Mtr', 'Ft', 'Sqft', 'Sqm',
+  'Cum', 'Cft', 'Roll', 'Box', 'Bag', 'Pack', 'Pair', 'Kit', 'Lot', 'Drum', 'LS',
+  // Paper (copier paper, stationery) is bought by the ream of 500 sheets.
+  'Ream',
+];
+
+const DISCRETE_HARDWARE_UOMS = ['Nos', 'Pcs', 'Set', 'Unit', 'Box', 'Kit', 'Pair', 'Pack', 'Lot'];
+const SOFTWARE_UOMS = ['License', 'User', 'Seat', 'Nos', 'Set', 'Unit', 'Month', 'Year', 'Lot'];
+const NETWORKING_UOMS = ['Nos', 'Pcs', 'Set', 'Unit', 'Mtr', 'Ft', 'Roll', 'Box', 'Kit', 'Lot'];
+
+const MAJOR_CATEGORY_UOMS: Record<string, string[]> = {
+  it: DISCRETE_HARDWARE_UOMS,
+  'capex - equipment & machinery': ['Nos', 'Set', 'Unit', 'Pcs', 'Kit', 'System', 'Lot'],
+  'civil works': ['Sqft', 'Sqm', 'Cft', 'Cum', 'Rmt', 'Mtr', 'Ft', 'Kg', 'MT', 'Bag', 'Roll', 'Nos', 'Pcs', 'Unit', 'Ltr', 'Lot', 'LS'],
+  'engineering spares - electrical': ['Nos', 'Pcs', 'Set', 'Unit', 'Mtr', 'Ft', 'Km', 'Roll', 'Coil', 'Box', 'Pair', 'Kit', 'Lot'],
+  'engineering spares - mechanical': ['Nos', 'Pcs', 'Set', 'Unit', 'Mtr', 'Ft', 'Kg', 'MT', 'Ltr', 'Roll', 'Pair', 'Kit', 'Box', 'Lot'],
+  'occuptional health and safety': ['Nos', 'Pcs', 'Pair', 'Set', 'Kit', 'Box', 'Pack', 'Roll', 'Unit', 'Ltr', 'Kg', 'Lot'],
+  'occupational health and safety': ['Nos', 'Pcs', 'Pair', 'Set', 'Kit', 'Box', 'Pack', 'Roll', 'Unit', 'Ltr', 'Kg', 'Lot'],
+  'packing material': ['Nos', 'Pcs', 'Roll', 'Box', 'Bag', 'Kg', 'MT', 'Mtr', 'Pack', 'Bundle', 'Sheet', 'Ream', 'Carton', 'Set', 'Lot'],
+  'raw material': ['Kg', 'Gm', 'MT', 'Ton', 'Ltr', 'Ml', 'Kl', 'Mtr', 'Sqm', 'Sqft', 'Cum', 'Bag', 'Drum', 'Barrel', 'Sheet', 'Roll', 'Nos', 'Pcs', 'Lot'],
+  logistics: ['Trip', 'MT', 'Ton', 'Kg', 'Km', 'Cbm', 'Cft', 'Container', 'Pallet', 'Box', 'Lot', 'Nos', 'Day', 'Month', 'Hrs', 'LS'],
+  'professional services': ['LS', 'Lot', 'Hrs', 'Day', 'Week', 'Month', 'Year', 'Manday', 'Visit', 'Project', 'Nos', 'Set', 'Unit', 'License', 'User', 'Sqft', 'Sqm'],
+  'others – new service': ['LS', 'Lot', 'Hrs', 'Day', 'Week', 'Month', 'Year', 'Manday', 'Visit', 'Project', 'Nos', 'Set', 'Unit', 'License', 'User', 'Sqft', 'Sqm'],
+  'others - new service': ['LS', 'Lot', 'Hrs', 'Day', 'Week', 'Month', 'Year', 'Manday', 'Visit', 'Project', 'Nos', 'Set', 'Unit', 'License', 'User', 'Sqft', 'Sqm'],
+};
+
+const UOM_ALIASES: Record<string, string> = {
+  no: 'nos', nos: 'nos', number: 'nos', numbers: 'nos', ea: 'nos', each: 'nos',
+  pc: 'pcs', pcs: 'pcs', piece: 'pcs', pieces: 'pcs',
+  unit: 'unit', units: 'unit',
+  set: 'set', sets: 'set',
+  box: 'box', boxes: 'box',
+  kit: 'kit', kits: 'kit',
+  pair: 'pair', pairs: 'pair',
+  pack: 'pack', packs: 'pack', pkt: 'pack',
+  lot: 'lot', lots: 'lot',
+  system: 'system', systems: 'system',
+  license: 'license', licenses: 'license', licence: 'license', licences: 'license',
+  user: 'user', users: 'user',
+  seat: 'seat', seats: 'seat',
+  mtr: 'mtr', mtrs: 'mtr', m: 'mtr', meter: 'mtr', meters: 'mtr', metre: 'mtr', metres: 'mtr',
+  ft: 'ft', feet: 'ft', foot: 'ft',
+  km: 'km', kms: 'km',
+  rmt: 'rmt',
+  sqft: 'sqft', 'sq.ft': 'sqft',
+  sqm: 'sqm', 'sq.m': 'sqm',
+  cft: 'cft',
+  cum: 'cum', cbm: 'cbm',
+  kg: 'kg', kgs: 'kg', kilogram: 'kg', kilograms: 'kg',
+  gm: 'gm', gms: 'gm', g: 'gm', gram: 'gm', grams: 'gm',
+  mt: 'mt', ton: 'ton', tons: 'ton', tonne: 'ton', tonnes: 'ton',
+  ltr: 'ltr', ltrs: 'ltr', l: 'ltr', liter: 'ltr', liters: 'ltr', litre: 'ltr', litres: 'ltr',
+  ml: 'ml', kl: 'kl',
+  roll: 'roll', rolls: 'roll',
+  coil: 'coil', coils: 'coil',
+  bag: 'bag', bags: 'bag',
+  bundle: 'bundle', bundles: 'bundle',
+  sheet: 'sheet', sheets: 'sheet',
+  ream: 'ream', reams: 'ream',
+  carton: 'carton', cartons: 'carton',
+  drum: 'drum', drums: 'drum',
+  barrel: 'barrel', barrels: 'barrel',
+  trip: 'trip', trips: 'trip',
+  container: 'container', containers: 'container',
+  pallet: 'pallet', pallets: 'pallet',
+  hr: 'hrs', hrs: 'hrs', hour: 'hrs', hours: 'hrs',
+  day: 'day', days: 'day',
+  week: 'week', weeks: 'week',
+  month: 'month', months: 'month',
+  year: 'year', years: 'year',
+  manday: 'manday', mandays: 'manday',
+  visit: 'visit', visits: 'visit',
+  project: 'project', projects: 'project',
+  ls: 'ls', lumpsum: 'ls',
+};
+
+function normalizeUomToken(raw: string): string {
+  const cleaned = clean(raw).toLowerCase();
+  return UOM_ALIASES[cleaned] || cleaned;
+}
+
+/** Returns the valid Units of Measure (UOM) for a given major/minor procurement category. */
+export function getAllowedUnitsForCategory(majorCategory?: string, minorCategory?: string): string[] {
+  const majorKey = clean(majorCategory).toLowerCase();
+  const minorKey = clean(minorCategory).toLowerCase();
+
+  if (!majorKey || majorKey === ALL_CATEGORIES.toLowerCase()) {
+    return DEFAULT_ALLOWED_UOMS;
+  }
+
+  if (majorKey === 'it') {
+    if (minorKey === 'software') return SOFTWARE_UOMS;
+    if (minorKey === 'networking equipment') return NETWORKING_UOMS;
+    return DISCRETE_HARDWARE_UOMS;
+  }
+
+  return MAJOR_CATEGORY_UOMS[majorKey] || DEFAULT_ALLOWED_UOMS;
+}
+
+/** True when the supplied UOM is valid for the item's category. */
+export function isUnitAllowedForCategory(unit: string, majorCategory?: string, minorCategory?: string): boolean {
+  const cleanedUnit = clean(unit);
+  if (!cleanedUnit) return true;
+  const majorKey = clean(majorCategory).toLowerCase();
+  if (!majorKey || majorKey === ALL_CATEGORIES.toLowerCase()) return true;
+
+  const allowed = getAllowedUnitsForCategory(majorCategory, minorCategory);
+  const normalizedInput = normalizeUomToken(cleanedUnit);
+  return allowed.some((candidate) => normalizeUomToken(candidate) === normalizedInput);
+}
 
 /** Monotonic row ids without colliding when two rows are added in the same millisecond. */
 let rowCounter = 0;
@@ -141,6 +262,13 @@ export function validateManualRFQLineItem(item: ManualRFQLineItem): ManualRFQLin
   }
   if (clean(item.unit) === '') {
     errors.unit = MANUAL.unitRequired;
+  } else if (
+    clean(item.majorCategory) !== '' &&
+    clean(item.majorCategory) !== ALL_CATEGORIES &&
+    !isUnitAllowedForCategory(item.unit, item.majorCategory, item.minorCategory)
+  ) {
+    const allowed = getAllowedUnitsForCategory(item.majorCategory, item.minorCategory);
+    errors.unit = `Unit "${clean(item.unit)}" is not valid for ${clean(item.minorCategory) || clean(item.majorCategory)}. Use: ${allowed.slice(0, 5).join(', ')}.`;
   }
 
   // A row routes to vendors by its major category, and its minor category narrows that
@@ -181,7 +309,11 @@ export function isManualRFQLineItemComplete(item: ManualRFQLineItem): boolean {
  * Reports every problem at once rather than the first one, so the buyer can fix a
  * screenful in one pass instead of rediscovering the next error on each attempt.
  */
-export function validateManualRFQForm(form: ManualRFQForm): ManualRFQValidation {
+export function validateManualRFQForm(
+  form: ManualRFQForm,
+  apiPincodeError?: string | null,
+  expectedPostOffices?: PostOfficeDetail[]
+): ManualRFQValidation {
   const formErrors: ManualRFQValidation['formErrors'] = {};
   const lineItemErrors: Record<string, ManualRFQLineItemErrors> = {};
 
@@ -201,6 +333,8 @@ export function validateManualRFQForm(form: ManualRFQForm): ManualRFQValidation 
       min: TITLE_MIN_LENGTH,
       max: TITLE_MAX_LENGTH,
     });
+  } else if (!RFQ_TITLE_PATTERN.test(title) || !/[A-Za-z0-9]/.test(title)) {
+    formErrors.title = MANUAL.titleInvalidCharacters;
   }
 
   const location = clean(form.deliveryLocation);
@@ -220,6 +354,17 @@ export function validateManualRFQForm(form: ManualRFQForm): ManualRFQValidation 
     formErrors.deliveryPincode = MANUAL.deliveryPincodeInvalid;
   } else if (isDummyPincode(pincode)) {
     formErrors.deliveryPincode = MANUAL.deliveryPincodeDummy;
+  } else if (apiPincodeError) {
+    formErrors.deliveryPincode = apiPincodeError;
+  }
+
+  if (!formErrors.deliveryLocation && !formErrors.deliveryPincode && expectedPostOffices && expectedPostOffices.length > 0) {
+    const locMatch = doesLocationMatchPostOffices(location, expectedPostOffices);
+    if (!locMatch.matches) {
+      formErrors.deliveryLocation = locMatch.expectedLocation
+        ? `Delivery location does not match pincode ${pincode} (expected ${locMatch.expectedLocation}).`
+        : `Delivery location does not match pincode ${pincode}.`;
+    }
   }
 
   // The buyer chooses the sourcing mode. Nothing is preselected for them, so an unchosen mode blocks dispatch.
@@ -283,6 +428,73 @@ export function toExtractedEntity(item: ManualRFQLineItem): ExtractedEntity {
 }
 
 /**
+ * The RFQ-level major/minor pair, derived from the line items as they are now.
+ *
+ * The form's own header fields are not shown in the wizard and are not updated
+ * when rows are edited, deleted or re-categorized, so they can go stale (e.g.
+ * "Engineering Spares - Mechanical" left over from an earlier row while the only
+ * row is now Stationery). Sending that stale major with a row's minor produced an
+ * "Invalid category combination" rejection. The rows are the source of truth:
+ * the major is the most common row major, and the minor is only ever one that
+ * belongs to it.
+ */
+export function deriveHeaderCategory(
+  form: Pick<ManualRFQForm, 'majorCategory' | 'minorCategory'>,
+  items: ReadonlyArray<Pick<ExtractedEntity, 'majorCategory' | 'minorCategory'>>
+): { majorCategory: string; minorCategory: string } {
+  const rowMajor =
+    dominantMajorCategory(items, [ALL_CATEGORIES]) ||
+    (items.some((item) => clean(item.majorCategory) === ALL_CATEGORIES) ? ALL_CATEGORIES : '');
+  const majorCategory = rowMajor || clean(form.majorCategory);
+  if (!majorCategory || majorCategory === ALL_CATEGORIES) {
+    return { majorCategory, minorCategory: '' };
+  }
+
+  const headerMinor = clean(form.minorCategory);
+  if (headerMinor && hasMinorCategory(majorCategory, headerMinor)) {
+    return { majorCategory, minorCategory: headerMinor };
+  }
+
+  // The most common minor among the rows that carry this major.
+  const counts = new Map<string, number>();
+  items.forEach((item) => {
+    const minor = clean(item.minorCategory);
+    if (minor && clean(item.majorCategory) === majorCategory) {
+      counts.set(minor, (counts.get(minor) || 0) + 1);
+    }
+  });
+  let minorCategory = '';
+  let best = 0;
+  counts.forEach((count, minor) => {
+    if (count > best) {
+      minorCategory = minor;
+      best = count;
+    }
+  });
+  return { majorCategory, minorCategory };
+}
+
+/**
+ * The form with its hidden RFQ-level category brought in line with its rows.
+ *
+ * Returns the same object when nothing changes, so it is safe to run from an
+ * effect on every row change without causing a render loop. When no row has a
+ * division yet there is nothing to derive from, and the header is left alone.
+ */
+export function syncHeaderCategory(form: ManualRFQForm): ManualRFQForm {
+  if (!form.lineItems.some((item) => clean(item.majorCategory) !== '')) return form;
+  // The stale header major is deliberately not offered as a fallback here.
+  const next = deriveHeaderCategory(
+    { majorCategory: '', minorCategory: form.minorCategory },
+    form.lineItems
+  );
+  if (next.majorCategory === clean(form.majorCategory) && next.minorCategory === clean(form.minorCategory)) {
+    return form;
+  }
+  return { ...form, majorCategory: next.majorCategory, minorCategory: next.minorCategory };
+}
+
+/**
  * Build the POST /api/rfqs body.
  *
  * Carries no RFQ number. The server allocates it so the id follows the same
@@ -316,15 +528,14 @@ export function toRFQCreatePayload(
     throw new Error(MANUAL.sourcingModeRequired);
   }
   const items = form.lineItems.map(toExtractedEntity);
-  const leading = items[0];
+  // Derived from the rows, never a stale header paired with a row's minor.
+  const header = deriveHeaderCategory(form, items);
 
   return {
     title: clean(form.title),
-    // Taken from the leading row rather than the header field: validation
-    // guarantees every row carries a major category, so this is always set.
-    category: clean(form.majorCategory) || (leading ? leading.majorCategory : ''),
-    majorCategory: clean(form.majorCategory) || (leading ? leading.majorCategory : ''),
-    minorCategory: clean(form.minorCategory) || (leading ? leading.minorCategory : ''),
+    category: header.majorCategory,
+    majorCategory: header.majorCategory,
+    minorCategory: header.minorCategory,
     sourcingMode: form.sourcingMode,
     status: MANUAL.defaultStatus,
     source: source || 'manual_entry',

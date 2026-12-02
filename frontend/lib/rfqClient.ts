@@ -2,6 +2,7 @@ import { authClient } from './authClient';
 import { logger } from './logger';
 import { resolveAttachmentMimeType } from './constants';
 import { UI_STRINGS, formatString } from './uiStrings';
+import { VENDOR_DIRECTORY_QUERY_SCHEMA } from './validationSchemas';
 import { getPendingVendorFetchSignal, withVendorFetchSignal } from './vendorFetchSignal';
 import { isAbortOrPageUnloadError } from './errorUtils';
 import type {
@@ -755,9 +756,21 @@ export async function fetchAllVendors(
   const cleanMinors = cleanFilterValues(minors);
   const cleanCategory = toStoredCategory(category);
 
+  const trimmedSearch = search.trim();
+  if (trimmedSearch.length > VENDOR_DIRECTORY_QUERY_SCHEMA.search.maxLength) {
+    return {
+      success: false,
+      reason: 'SERVER',
+      error: formatString(UI_STRINGS.inviteVendors.searchTooLong, {
+        length: trimmedSearch.length,
+        max: VENDOR_DIRECTORY_QUERY_SCHEMA.search.maxLength,
+      }),
+    };
+  }
+
   const params = new URLSearchParams({ buyerId: 'all', page: String(page), pageSize: String(pageSize) });
   if (publicOnly) params.set('publicOnly', 'true');
-  if (search.trim()) params.set('search', search.trim());
+  if (trimmedSearch) params.set('search', trimmedSearch);
   if (cleanCategory) params.set('category', cleanCategory);
   if (cleanMajors.length > 0) params.set('majors', cleanMajors.join(','));
   if (cleanMinors.length > 0) params.set('minors', cleanMinors.join(','));
@@ -786,7 +799,7 @@ export async function fetchAllVendors(
     return { success: false, reason: 'NETWORK', error: UI_STRINGS.auth.networkUnreachable };
   }
 
-  let body: { success?: boolean; data?: RFQVendorCandidate[]; error?: string; pagination?: VendorPageMeta } = {};
+  let body: { success?: boolean; data?: RFQVendorCandidate[]; error?: string; errors?: Record<string, string>; pagination?: VendorPageMeta } = {};
   try {
     body = await res.json();
   } catch {
@@ -804,7 +817,15 @@ export async function fetchAllVendors(
     return { success: false, reason: 'UNAUTHORIZED', error: body.error || UI_STRINGS.auth.sessionExpired };
   }
   if (!res.ok || !body.success || !Array.isArray(body.data) || !body.pagination) {
-    return { success: false, reason: 'SERVER', error: body.error || UI_STRINGS.rfqDetails.loadFailed };
+    const fieldErrors =
+      body.errors && typeof body.errors === 'object'
+        ? Object.values(body.errors).filter(Boolean).join(' ')
+        : '';
+    const baseError = body.error || UI_STRINGS.rfqDetails.loadFailed;
+    const errorMessage = fieldErrors && !baseError.includes(fieldErrors)
+      ? `${baseError} ${fieldErrors}`
+      : baseError;
+    return { success: false, reason: 'SERVER', error: errorMessage };
   }
 
   // alreadyInvited isn't computed server-side for this endpoint (unlike
@@ -1068,7 +1089,7 @@ export async function deleteRFQ(identifier: string): Promise<RFQDeleteResult> {
  */
 export async function submitRFQInquiry(
   rfqIdOrNumber: string,
-  payload: { message: string; vendorName?: string; vendorEmail?: string | null }
+  payload: { message: string; vendorName?: string; vendorEmail?: string | null; rfqNumber?: string }
 ): Promise<{ success: boolean; data?: any; rfq?: any; error?: string }> {
   const token = authClient.getToken();
 

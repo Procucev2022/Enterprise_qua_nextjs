@@ -53,8 +53,8 @@ describe('bootstrapController 100% Branch Coverage', () => {
     expect(res.data.success).toBe(true);
     expect(res.data.data.evaluations).toEqual([evaluation]);
     expect(getBootSpy).toHaveBeenCalledWith(
-      ['acc-full-1', 'buyer@full.com', 'org-full-1', 'sub-1', 'user-id-1', 'buyer@full.com', 'org-full-1'],
-      'buyer@full.com',
+      ['acc-full-1', 'org-full-1', 'sub-1', 'user-id-1', 'org-full-1'],
+      null,
       { includeManagementCollections: false }
     );
 
@@ -77,7 +77,7 @@ describe('bootstrapController 100% Branch Coverage', () => {
     const resSub = mockRes();
     await bootstrapController.getBootstrap(reqSub, resSub, jest.fn());
     expect(resSub.statusCode).toBe(200);
-    expect(getBootSpy).toHaveBeenCalledWith(['sub-only'], undefined, { includeManagementCollections: false });
+    expect(getBootSpy).toHaveBeenCalledWith(['sub-only'], null, { includeManagementCollections: false });
 
     // Without sub, with email
     const reqEmail = {

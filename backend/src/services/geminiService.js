@@ -59,7 +59,10 @@ ACCURACY IS MORE IMPORTANT THAN COMPLETENESS. DO NOT GUESS.
 - DO NOT default a missing quantity to 1. Return null instead.
 - DO NOT invent items, units, dates or specifications that are not stated.
 - A spreadsheet may be flattened with cells separated by " | ", one row per line. A label may sit in one cell with its value in the next cell on the same line, or as a column header with values in the rows beneath it. Read both layouts.
-- If the document is an image or a scan, read the table structure and match each quantity to the row it sits on.
+- If the document is an image or a scan, read the table structure, paragraphs, or bulleted list and match each quantity to the item it sits on.
+- If multiple attachments/images are supplied (such as inline email body images):
+  - Any screenshot of requirements (table, paragraphs, or bulleted format) MUST be parsed as procurement line items, and its filename MUST be included in "requirementImageNames".
+  - Any pure image with labeling (e.g. product photo, labeled part diagram, schematic) or image that cannot be read as a requirement list MUST NOT have line items invented from it and MUST NOT be listed in "requirementImageNames" (so it goes straight to Supporting Documents).
 
 CRITICAL QUANTITY AND UNIT EXTRACTION:
 - Extract both the purchase quantity and the unit of measure (e.g. "Nos", "Mtr", "Set", "Kg", "Units", "Pcs", "Boxes", "Bags") for every line item.
@@ -97,6 +100,7 @@ Return a SINGLE JSON object with this shape and no surrounding prose or markdown
   "deliveryState": "Optional destination state if stated",
   "deliveryPincode": "Optional postal code if stated",
   "estimatedBudget": 500000,
+  "requirementImageNames": ["Optional array of image filenames from which requirement line items were extracted"],
   "items": [
     ["itemDescription", quantity, "unit", "specification", unitPrice, totalPrice, "minorCategory"]
   ]
@@ -364,6 +368,9 @@ const CANONICAL_UNITS_MAP = {
   unit: 'Units',
   ea: 'EA',
   each: 'EA',
+  // Paper is bought by the ream (500 sheets).
+  ream: 'Ream',
+  reams: 'Ream',
   mtr: 'Mtr',
   mtrs: 'Mtr',
   meter: 'Mtr',
@@ -1065,7 +1072,7 @@ function inferMinorCategoryFromLineItems(lineItems = [], resolvedMajor = null) {
  * Build the generateContent request body, sending the document either as text or
  * as inline base64 data depending on what the caller could produce.
  */
-function buildRequestBody({ documentText, inlineData, mimeType, fileName }) {
+function buildRequestBody({ documentText, inlineData, mimeType, fileName, additionalInlineParts = [] }) {
   const parts = [{ text: EXTRACTION_PROMPT + categoryPromptBlock() }];
 
   if (fileName) {
@@ -1076,6 +1083,16 @@ function buildRequestBody({ documentText, inlineData, mimeType, fileName }) {
   }
   if (inlineData) {
     parts.push({ inline_data: { mime_type: mimeType, data: inlineData } });
+  }
+  if (Array.isArray(additionalInlineParts)) {
+    for (const part of additionalInlineParts) {
+      if (part && part.inlineData && part.mimeType) {
+        if (part.fileName) {
+          parts.push({ text: `\n[IMAGE/DOCUMENT ATTACHMENT: ${part.fileName}]` });
+        }
+        parts.push({ inline_data: { mime_type: part.mimeType, data: part.inlineData } });
+      }
+    }
   }
 
   return {
@@ -1657,7 +1674,7 @@ async function callModel(
  *   estimatedBudget: number|null, error: string|null}>}
  */
 async function extractLineItems(input = {}) {
-  const { documentText, inlineData, mimeType, fileName } = input;
+  const { documentText, inlineData, mimeType, fileName, additionalInlineParts = [] } = input;
   checkDailyModelReset();
 
   const base = {
@@ -1667,13 +1684,20 @@ async function extractLineItems(input = {}) {
     category: null,
     deliveryDate: null,
     estimatedBudget: null,
+    requirementImageNames: [],
     error: null,
   };
 
   const keys = resolveApiKeys();
   const trimmedText = typeof documentText === 'string' ? documentText.trim() : '';
-  const hasInline = Boolean(inlineData);
-  const approxBytes = hasInline ? Math.floor((inlineData.length * 3) / 4) : 0;
+  const validAdditionalParts = Array.isArray(additionalInlineParts)
+    ? additionalInlineParts.filter(
+        (p) => p && p.inlineData && p.mimeType && GEMINI_INLINE_MIME_TYPES.includes(p.mimeType)
+      )
+    : [];
+  const hasInline = Boolean(inlineData) || validAdditionalParts.length > 0;
+  const approxBytes = (inlineData ? Math.floor((inlineData.length * 3) / 4) : 0) +
+    validAdditionalParts.reduce((sum, p) => sum + Math.floor((String(p.inlineData).length * 3) / 4), 0);
 
   logger.info(
     `[GEMINI] Initiating line items extraction for "${fileName || 'unnamed document'}"`,
@@ -1697,7 +1721,7 @@ async function extractLineItems(input = {}) {
     return { ...base, status: EXTRACTION_STATUS.NOT_CONFIGURED };
   }
 
-  if (!trimmedText && !inlineData) {
+  if (!trimmedText && !hasInline) {
     logger.warn(
       `[GEMINI] Extraction aborted: Document contains no readable text or inline data ("${fileName || 'unnamed'}")`,
       { fileName },
@@ -1752,6 +1776,7 @@ async function extractLineItems(input = {}) {
     inlineData,
     mimeType,
     fileName: sanitizeTextForModel(fileName || '').text || undefined,
+    additionalInlineParts: validAdditionalParts,
   });
   // Sizes only, never content. Logged with a failure so the cause can be read from the logs.
   const requestDiagnostics = {
@@ -1935,6 +1960,9 @@ async function extractLineItems(input = {}) {
         deliveryState: typeof parsed.deliveryState === 'string' ? parsed.deliveryState : null,
         deliveryPincode: typeof parsed.deliveryPincode === 'string' ? parsed.deliveryPincode : null,
         estimatedBudget: normalizeAmount(parsed.estimatedBudget),
+        requirementImageNames: Array.isArray(parsed.requirementImageNames)
+          ? parsed.requirementImageNames.map((n) => String(n || '').trim()).filter(Boolean)
+          : [],
         error: null,
       };
     } catch (err) {

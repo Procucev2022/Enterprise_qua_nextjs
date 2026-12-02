@@ -36,6 +36,7 @@ const {
   DATABASE_QUERY_CACHE,
   PUBLIC_VENDOR_MAJOR_LOOKUP_CONFIG,
   PINCODE_LOOKUP_CONFIG,
+  VENDOR_DIRECTORY_QUERY_CONFIG,
   DEFAULT_CATEGORY_TAXONOMY,
   MAJOR_CATEGORY_ALIASES,
   clearDummyPanFields,
@@ -273,35 +274,52 @@ async function getVendorsFromDB(limit = null) {
  * pagination. This does the LIMIT/OFFSET/search filtering in SQL instead, so
  * a page request only ever touches the rows it actually returns.
  */
-async function getVendorsPageFromDB({ limit, offset, search = '', email = '', category = '', minorTerms = [], state = '', city = '', pincode = '', publicOnly = false, scopedBuyerId = '', skipCount = false, activeOnly = false, subscriptionOnly = false } = {}) {
-  // Pincode prefix (3–6 digits). Anything else is ignored rather than turned into a LIKE pattern.
-  const cleanPincode = /^\d{3,6}$/.test(String(pincode || '').replace(/\s+/g, '')) ? String(pincode).replace(/\s+/g, '') : '';
-  if (!pool.hasStorage()) return { rows: [], total: 0 };
-  // Lower-case minor names plus singular/plural stems (storeService.minorSearchTerms).
-  const cleanMinorTerms = Array.from(
-    new Set((Array.isArray(minorTerms) ? minorTerms : []).map((s) => String(s || '').trim().toLowerCase()).filter(Boolean))
-  ).slice(0, PUBLIC_VENDOR_MAJOR_LOOKUP_CONFIG.MAX_SIGNALS);
-  const cacheKey = queryCache.generateKey('vendors_page', [
-    limit,
-    offset,
-    search,
-    email,
-    category,
-    state,
-    city,
-    publicOnly,
-    scopedBuyerId,
-    skipCount,
-    // Appended only when set so existing (minor-less / activeOnly-less) cache keys are unchanged.
-    ...(cleanMinorTerms.length > 0 ? [`minors:${cleanMinorTerms.join('|')}`] : []),
-    ...(cleanPincode ? [`pincode:${cleanPincode}`] : []),
-    ...(activeOnly ? ['activeOnly'] : []),
-    ...(subscriptionOnly ? ['subscriptionOnly'] : []),
-  ]);
-  if (cacheKey) {
-    const cached = queryCache.get(cacheKey, []);
-    if (cached) return cached;
+function countD1WhereParamOccurrences(d1Where) {
+  return (d1Where.match(/\$(\d+)/g) || []).length + 2;
+}
+
+function partitionSearchTokensForD1(searchTokens, buildSpec, maxD1Params) {
+  const chunks = [];
+  let current = [];
+  for (const token of searchTokens) {
+    if (current.length === 0) {
+      current.push(token);
+      continue;
+    }
+    const candidateSpec = buildSpec([...current, token]);
+    if (countD1WhereParamOccurrences(candidateSpec.d1Where) <= maxD1Params) {
+      current.push(token);
+    } else {
+      chunks.push(current);
+      current = [token];
+    }
   }
+  chunks.push(current);
+  return chunks;
+}
+
+function vendorMatchesAnyMinorTerm(vendor, cleanMinorTerms) {
+  const serialized = JSON.stringify([
+    vendor?.minorCategories || [],
+    vendor?.vendorSelectedCategories || [],
+    vendor?.clientMappedCategories || [],
+  ]).toLowerCase();
+  return cleanMinorTerms.some((term) => serialized.includes(`"${term}"`));
+}
+
+function buildVendorsPageQuerySpec({
+  searchTokens,
+  email,
+  category,
+  cleanMinorTerms,
+  state,
+  city,
+  cleanPincode,
+  publicOnly,
+  scopedBuyerId,
+  activeOnly,
+  subscriptionOnly,
+}) {
   const params = [];
   // Two parallel condition lists, not one translated after the fact: ILIKE
   // has no SQLite equivalent (LIKE + lower() instead), raw->>'x' is Postgres
@@ -313,119 +331,116 @@ async function getVendorsPageFromDB({ limit, offset, search = '', email = '', ca
   const d1Conditions = [];
   const d1ParamOverrides = new Map();
   const d1ExtraParams = [];
-  if (search) {
-    const tokens = parseSearchTokens(search);
-    if (tokens.length > 0) {
-      const tokenConditions = [];
-      const d1TokenConditions = [];
+  if (searchTokens.length > 0) {
+    const tokenConditions = [];
+    const d1TokenConditions = [];
 
-      for (const token of tokens) {
-        const trimmed = token.trim();
-        if (!trimmed) continue;
+    for (const token of searchTokens) {
+      const trimmed = String(token || '').trim();
+      if (!trimmed) continue;
 
-        params.push(`%${trimmed}%`);
-        const p = params.length;
+      params.push(`%${trimmed}%`);
+      const p = params.length;
 
-        // For short search tokens (<= 3 characters, e.g. "IT", "HR"), fields
-        // must match on discrete word boundaries or exact match, not substring '%it%', which erroneously
-        // matches "switches" (sw-IT-ches), "commoditiess" (commod-IT-iess), "limited", "solitaire", etc.
-        if (trimmed.includes('@')) {
-          // Discrete email search: match via D1's email/corporateEmail NOCASE B-tree indexes
-          // (prefix range UNION ALL subquery) instead of full-scanning 600k+ rows.
-          tokenConditions.push(`(email ILIKE $${p} OR raw->>'email' ILIKE $${p} OR raw->>'corporateEmail' ILIKE $${p})`);
-          appendD1EmailCondition(trimmed, p, d1TokenConditions, d1ParamOverrides, d1ExtraParams);
-          continue;
-        }
-
-        let catCondition = `major_category ILIKE $${p}`;
-        let d1CatCondition = `lower(coalesce(major_category, json_extract(raw,\'$.majorCategory\'), json_extract(raw,\'$.category\'), \'\')) LIKE lower($${p})`;
-        let nameCondition = `raw->>'name' ILIKE $${p}`;
-        let d1NameCondition = `lower(json_extract(raw,'$.name')) LIKE lower($${p})`;
-        let minorCatCondition = `(raw->'minorCategories')::text ILIKE $${p}`;
-        let d1MinorCatCondition = `lower(json_extract(raw,'$.minorCategories')) LIKE lower($${p})`;
-        let contactCondition = `raw->>'contactPerson' ILIKE $${p}`;
-        let d1ContactCondition = `lower(json_extract(raw,'$.contactPerson')) LIKE lower($${p})`;
-
-        if (trimmed.length <= 3) {
-          params.push(trimmed.toLowerCase());
-          const pExact = params.length;
-          catCondition = `(
-            lower(coalesce(major_category, raw->>\'majorCategory\', raw->>\'category\', \'\')) = $${pExact}
-            OR lower(coalesce(major_category, raw->>\'majorCategory\', raw->>\'category\', \'\')) LIKE ($${pExact} || ' %')
-            OR lower(coalesce(major_category, raw->>\'majorCategory\', raw->>\'category\', \'\')) LIKE ('% ' || $${pExact})
-            OR lower(coalesce(major_category, raw->>\'majorCategory\', raw->>\'category\', \'\')) LIKE ('% ' || $${pExact} || ' %')
-            OR lower(raw->>'majorCategory') = $${pExact}
-          )`;
-          d1CatCondition = `(
-            lower(coalesce(major_category, json_extract(raw,\'$.majorCategory\'), json_extract(raw,\'$.category\'), \'\')) = $${pExact}
-            OR lower(coalesce(major_category, json_extract(raw,\'$.majorCategory\'), json_extract(raw,\'$.category\'), \'\')) LIKE ($${pExact} || ' %')
-            OR lower(coalesce(major_category, json_extract(raw,\'$.majorCategory\'), json_extract(raw,\'$.category\'), \'\')) LIKE ('% ' || $${pExact})
-            OR lower(coalesce(major_category, json_extract(raw,\'$.majorCategory\'), json_extract(raw,\'$.category\'), \'\')) LIKE ('% ' || $${pExact} || ' %')
-            OR lower(json_extract(raw,'$.majorCategory')) = $${pExact}
-          )`;
-          nameCondition = `(
-            lower(raw->>'name') = $${pExact}
-            OR lower(raw->>'name') LIKE ($${pExact} || ' %')
-            OR lower(raw->>'name') LIKE ('% ' || $${pExact})
-            OR lower(raw->>'name') LIKE ('% ' || $${pExact} || ' %')
-          )`;
-          d1NameCondition = `(
-            lower(json_extract(raw,'$.name')) = $${pExact}
-            OR lower(json_extract(raw,'$.name')) LIKE ($${pExact} || ' %')
-            OR lower(json_extract(raw,'$.name')) LIKE ('% ' || $${pExact})
-            OR lower(json_extract(raw,'$.name')) LIKE ('% ' || $${pExact} || ' %')
-          )`;
-          minorCatCondition = `(
-            (raw->'minorCategories')::text ILIKE '%"' || $${pExact} || '"%'
-            OR (raw->'minorCategories')::text ILIKE '% ' || $${pExact} || ' %'
-            OR (raw->'minorCategories')::text ILIKE '%[' || $${pExact} || ']%'
-          )`;
-          d1MinorCatCondition = `(
-            lower(json_extract(raw,'$.minorCategories')) LIKE ('%"' || $${pExact} || '"%')
-            OR lower(json_extract(raw,'$.minorCategories')) LIKE ('% ' || $${pExact} || ' %')
-            OR lower(json_extract(raw,'$.minorCategories')) LIKE ('%[' || $${pExact} || ']%')
-          )`;
-          contactCondition = `(
-            lower(raw->>'contactPerson') = $${pExact}
-            OR lower(raw->>'contactPerson') LIKE ($${pExact} || ' %')
-            OR lower(raw->>'contactPerson') LIKE ('% ' || $${pExact})
-            OR lower(raw->>'contactPerson') LIKE ('% ' || $${pExact} || ' %')
-          )`;
-          d1ContactCondition = `(
-            lower(json_extract(raw,'$.contactPerson')) = $${pExact}
-            OR lower(json_extract(raw,'$.contactPerson')) LIKE ($${pExact} || ' %')
-            OR lower(json_extract(raw,'$.contactPerson')) LIKE ('% ' || $${pExact})
-            OR lower(json_extract(raw,'$.contactPerson')) LIKE ('% ' || $${pExact} || ' %')
-          )`;
-        }
-
-        tokenConditions.push(`(${catCondition}
-          OR email ILIKE $${p}
-          OR ${nameCondition}
-          OR ${minorCatCondition}
-          OR ${contactCondition}
-          OR raw->>'contact' ILIKE $${p}
-          OR raw->>'location' ILIKE $${p}
-          OR raw->>'city' ILIKE $${p}
-          OR raw->>'deliveryLocation' ILIKE $${p})`);
-
-        const d1SearchPrefilter = `(raw LIKE $${p} OR major_category LIKE $${p} OR email LIKE $${p})`;
-        const d1SearchCondition = `(${d1SearchPrefilter} AND (${d1CatCondition}
-          OR lower(email) LIKE lower($${p})
-          OR ${d1NameCondition}
-          OR ${d1MinorCatCondition}
-          OR ${d1ContactCondition}
-          OR lower(json_extract(raw,'$.contact')) LIKE lower($${p})
-          OR lower(json_extract(raw,'$.location')) LIKE lower($${p})
-          OR lower(json_extract(raw,'$.city')) LIKE lower($${p})
-          OR lower(json_extract(raw,'$.deliveryLocation')) LIKE lower($${p})))`;
-        d1TokenConditions.push(d1SearchCondition);
+      // For short search tokens (<= 3 characters, e.g. "IT", "HR"), fields
+      // must match on discrete word boundaries or exact match, not substring '%it%', which erroneously
+      // matches "switches" (sw-IT-ches), "commoditiess" (commod-IT-iess), "limited", "solitaire", etc.
+      if (trimmed.includes('@')) {
+        // Discrete email search: match via D1's email/corporateEmail NOCASE B-tree indexes
+        // (prefix range UNION ALL subquery) instead of full-scanning 600k+ rows.
+        tokenConditions.push(`(email ILIKE $${p} OR raw->>'email' ILIKE $${p} OR raw->>'corporateEmail' ILIKE $${p})`);
+        appendD1EmailCondition(trimmed, p, d1TokenConditions, d1ParamOverrides, d1ExtraParams);
+        continue;
       }
 
-      if (tokenConditions.length > 0) {
-        conditions.push(`(${tokenConditions.join(' OR ')})`);
-        d1Conditions.push(`(${d1TokenConditions.join(' OR ')})`);
+      let catCondition = `major_category ILIKE $${p}`;
+      let d1CatCondition = `lower(coalesce(major_category, json_extract(raw,\'$.majorCategory\'), json_extract(raw,\'$.category\'), \'\')) LIKE lower($${p})`;
+      let nameCondition = `raw->>'name' ILIKE $${p}`;
+      let d1NameCondition = `lower(json_extract(raw,'$.name')) LIKE lower($${p})`;
+      let minorCatCondition = `(raw->'minorCategories')::text ILIKE $${p}`;
+      let d1MinorCatCondition = `lower(json_extract(raw,'$.minorCategories')) LIKE lower($${p})`;
+      let contactCondition = `raw->>'contactPerson' ILIKE $${p}`;
+      let d1ContactCondition = `lower(json_extract(raw,'$.contactPerson')) LIKE lower($${p})`;
+
+      if (trimmed.length <= 3) {
+        params.push(trimmed.toLowerCase());
+        const pExact = params.length;
+        catCondition = `(
+          lower(coalesce(major_category, raw->>\'majorCategory\', raw->>\'category\', \'\')) = $${pExact}
+          OR lower(coalesce(major_category, raw->>\'majorCategory\', raw->>\'category\', \'\')) LIKE ($${pExact} || ' %')
+          OR lower(coalesce(major_category, raw->>\'majorCategory\', raw->>\'category\', \'\')) LIKE ('% ' || $${pExact})
+          OR lower(coalesce(major_category, raw->>\'majorCategory\', raw->>\'category\', \'\')) LIKE ('% ' || $${pExact} || ' %')
+          OR lower(raw->>'majorCategory') = $${pExact}
+        )`;
+        d1CatCondition = `(
+          lower(coalesce(major_category, json_extract(raw,\'$.majorCategory\'), json_extract(raw,\'$.category\'), \'\')) = $${pExact}
+          OR lower(coalesce(major_category, json_extract(raw,\'$.majorCategory\'), json_extract(raw,\'$.category\'), \'\')) LIKE ($${pExact} || ' %')
+          OR lower(coalesce(major_category, json_extract(raw,\'$.majorCategory\'), json_extract(raw,\'$.category\'), \'\')) LIKE ('% ' || $${pExact})
+          OR lower(coalesce(major_category, json_extract(raw,\'$.majorCategory\'), json_extract(raw,\'$.category\'), \'\')) LIKE ('% ' || $${pExact} || ' %')
+          OR lower(json_extract(raw,'$.majorCategory')) = $${pExact}
+        )`;
+        nameCondition = `(
+          lower(raw->>'name') = $${pExact}
+          OR lower(raw->>'name') LIKE ($${pExact} || ' %')
+          OR lower(raw->>'name') LIKE ('% ' || $${pExact})
+          OR lower(raw->>'name') LIKE ('% ' || $${pExact} || ' %')
+        )`;
+        d1NameCondition = `(
+          lower(json_extract(raw,'$.name')) = $${pExact}
+          OR lower(json_extract(raw,'$.name')) LIKE ($${pExact} || ' %')
+          OR lower(json_extract(raw,'$.name')) LIKE ('% ' || $${pExact})
+          OR lower(json_extract(raw,'$.name')) LIKE ('% ' || $${pExact} || ' %')
+        )`;
+        minorCatCondition = `(
+          (raw->'minorCategories')::text ILIKE '%"' || $${pExact} || '"%'
+          OR (raw->'minorCategories')::text ILIKE '% ' || $${pExact} || ' %'
+          OR (raw->'minorCategories')::text ILIKE '%[' || $${pExact} || ']%'
+        )`;
+        d1MinorCatCondition = `(
+          lower(json_extract(raw,'$.minorCategories')) LIKE ('%"' || $${pExact} || '"%')
+          OR lower(json_extract(raw,'$.minorCategories')) LIKE ('% ' || $${pExact} || ' %')
+          OR lower(json_extract(raw,'$.minorCategories')) LIKE ('%[' || $${pExact} || ']%')
+        )`;
+        contactCondition = `(
+          lower(raw->>'contactPerson') = $${pExact}
+          OR lower(raw->>'contactPerson') LIKE ($${pExact} || ' %')
+          OR lower(raw->>'contactPerson') LIKE ('% ' || $${pExact})
+          OR lower(raw->>'contactPerson') LIKE ('% ' || $${pExact} || ' %')
+        )`;
+        d1ContactCondition = `(
+          lower(json_extract(raw,'$.contactPerson')) = $${pExact}
+          OR lower(json_extract(raw,'$.contactPerson')) LIKE ($${pExact} || ' %')
+          OR lower(json_extract(raw,'$.contactPerson')) LIKE ('% ' || $${pExact})
+          OR lower(json_extract(raw,'$.contactPerson')) LIKE ('% ' || $${pExact} || ' %')
+        )`;
       }
+
+      tokenConditions.push(`(${catCondition}
+        OR email ILIKE $${p}
+        OR ${nameCondition}
+        OR ${minorCatCondition}
+        OR ${contactCondition}
+        OR raw->>'contact' ILIKE $${p}
+        OR raw->>'location' ILIKE $${p}
+        OR raw->>'city' ILIKE $${p}
+        OR raw->>'deliveryLocation' ILIKE $${p})`);
+
+      const d1SearchPrefilter = `(raw LIKE $${p} OR major_category LIKE $${p} OR email LIKE $${p})`;
+      const d1SearchCondition = `(${d1SearchPrefilter} AND (${d1CatCondition}
+        OR lower(email) LIKE lower($${p})
+        OR ${d1NameCondition}
+        OR ${d1MinorCatCondition}
+        OR ${d1ContactCondition}
+        OR lower(json_extract(raw,'$.contact')) LIKE lower($${p})
+        OR lower(json_extract(raw,'$.location')) LIKE lower($${p})
+        OR lower(json_extract(raw,'$.city')) LIKE lower($${p})
+        OR lower(json_extract(raw,'$.deliveryLocation')) LIKE lower($${p})))`;
+      d1TokenConditions.push(d1SearchCondition);
+    }
+
+    if (tokenConditions.length > 0) {
+      conditions.push(`(${tokenConditions.join(' OR ')})`);
+      d1Conditions.push(`(${d1TokenConditions.join(' OR ')})`);
     }
   }
   if (email) {
@@ -585,19 +600,57 @@ async function getVendorsPageFromDB({ limit, offset, search = '', email = '', ca
     ]
     : null;
 
+  return {
+    params,
+    conditions,
+    where,
+    d1Where,
+    d1BaseParams,
+    pgOrderPrefix,
+    d1OrderPrefix,
+  };
+}
+
+async function executeVendorsPageSingleQuery({
+  spec,
+  searchText = '',
+  effectiveLimit,
+  effectiveOffset,
+  cleanMinorTerms,
+  cleanPincode,
+  publicOnly,
+  scopedBuyerId,
+  activeOnly,
+  skipCount,
+  cacheKey,
+  email,
+  category,
+  state,
+  city,
+}) {
+  const {
+    params,
+    conditions,
+    where,
+    d1Where,
+    d1BaseParams,
+    pgOrderPrefix,
+    d1OrderPrefix,
+  } = spec;
+
   let total = 0;
   // Set when the count query fails: the page is still returned, but the response must not be
   // cached (that would pin a wrong total for the cache TTL) and the total is only an estimate.
   let countFailed = false;
   const isD1SearchWithoutCount = Boolean(
     !skipCount &&
-    search &&
-    !String(search).includes('@') &&
+    searchText &&
+    !String(searchText).includes('@') &&
     !cleanPincode &&
     (d1Bridge.getD1Binding() || d1Bridge.getD1HttpClient())
   );
   if (!skipCount && !isD1SearchWithoutCount) {
-    const isUnfiltered = conditions.length === 0 || (publicOnly && conditions.length === 1) || (scopedBuyerId && !search && !category && cleanMinorTerms.length === 0 && !cleanPincode && !email && !state && !city);
+    const isUnfiltered = conditions.length === 0 || (publicOnly && conditions.length === 1) || (scopedBuyerId && !searchText && !category && cleanMinorTerms.length === 0 && !cleanPincode && !email && !state && !city);
     if (
       isUnfiltered &&
       cachedUnfilteredVendorsTotal !== null &&
@@ -629,7 +682,7 @@ async function getVendorsPageFromDB({ limit, offset, search = '', email = '', ca
         }
       } catch (err) {
         const staleResponse = getRetryableStaleCacheValue(cacheKey, err, 'getVendorsPageFromDB');
-        if (staleResponse !== null) return staleResponse;
+        if (staleResponse !== null) return { ...staleResponse, fromStaleCache: true };
         logger.warn('Vendor count query failed; using the last cached count when available', {
           error: err,
           isUnfiltered,
@@ -643,8 +696,6 @@ async function getVendorsPageFromDB({ limit, offset, search = '', email = '', ca
     }
   }
 
-  const effectiveLimit = Number.isInteger(Number(limit)) && Number(limit) > 0 ? Math.min(Number(limit), 1000) : (limit !== undefined ? limit : 50);
-  const effectiveOffset = Number.isInteger(Number(offset)) && Number(offset) >= 0 ? Number(offset) : (offset !== undefined ? offset : 0);
   const queryLimit = isD1SearchWithoutCount ? effectiveLimit + 1 : effectiveLimit;
   const dataParams = [...params, queryLimit, effectiveOffset];
   let dataResult;
@@ -666,12 +717,13 @@ async function getVendorsPageFromDB({ limit, offset, search = '', email = '', ca
     );
   } catch (err) {
     const staleResponse = getRetryableStaleCacheValue(cacheKey, err, 'getVendorsPageFromDB');
-    if (staleResponse !== null) return staleResponse;
+    if (staleResponse !== null) return { ...staleResponse, fromStaleCache: true };
     throw err;
   }
-  const slicedRows = isD1SearchWithoutCount ? dataResult.rows.slice(0, effectiveLimit) : dataResult.rows;
+  const rawRows = Array.isArray(dataResult?.rows) ? dataResult.rows : [];
+  const slicedRows = isD1SearchWithoutCount ? rawRows.slice(0, effectiveLimit) : rawRows;
   if (isD1SearchWithoutCount) {
-    const hasMoreRows = dataResult.rows.length > effectiveLimit;
+    const hasMoreRows = rawRows.length > effectiveLimit;
     total = Number(effectiveOffset) + slicedRows.length + (hasMoreRows ? 1 : 0);
   }
   const mappedRows = slicedRows.map((row) => {
@@ -686,15 +738,166 @@ async function getVendorsPageFromDB({ limit, offset, search = '', email = '', ca
   const response = {
     rows: (publicOnly || activeOnly) ? mappedRows.filter((v) => !isVendorInactive(v)) : mappedRows,
     total,
+    rawRowCount: rawRows.length,
+    countFailed,
   };
-  if (countFailed) {
+  return response;
+}
+
+/**
+ * One page of vendors, filtered and counted entirely in Postgres.
+ *
+ * getVendorsFromDB() fetches every row's full `raw` JSONB — fine for a
+ * one-time boot hydration, but a real request hit it on every single "Load
+ * more" click once the vendor table reached 80k+ rows (a bulk Vendor Master
+ * import): each click re-fetched and re-serialized the entire table just to
+ * throw away all but 50 rows, slow/heavy enough to hang the browser mid-
+ * pagination. This does the LIMIT/OFFSET/search filtering in SQL instead, so
+ * a page request only ever touches the rows it actually returns.
+ */
+async function getVendorsPageFromDB({ limit, offset, search = '', email = '', category = '', minorTerms = [], state = '', city = '', pincode = '', publicOnly = false, scopedBuyerId = '', skipCount = false, activeOnly = false, subscriptionOnly = false } = {}) {
+  // Pincode prefix (3–6 digits). Anything else is ignored rather than turned into a LIKE pattern.
+  const cleanPincode = /^\d{3,6}$/.test(String(pincode || '').replace(/\s+/g, '')) ? String(pincode).replace(/\s+/g, '') : '';
+  if (!pool.hasStorage()) return { rows: [], total: 0 };
+  // Lower-case minor names plus singular/plural stems (storeService.minorSearchTerms).
+  const cleanMinorTerms = Array.from(
+    new Set((Array.isArray(minorTerms) ? minorTerms : []).map((s) => String(s || '').trim().toLowerCase()).filter(Boolean))
+  ).slice(0, PUBLIC_VENDOR_MAJOR_LOOKUP_CONFIG.MAX_SIGNALS);
+  const cacheKey = queryCache.generateKey('vendors_page', [
+    limit,
+    offset,
+    search,
+    email,
+    category,
+    state,
+    city,
+    publicOnly,
+    scopedBuyerId,
+    skipCount,
+    // Appended only when set so existing (minor-less / activeOnly-less) cache keys are unchanged.
+    ...(cleanMinorTerms.length > 0 ? [`minors:${cleanMinorTerms.join('|')}`] : []),
+    ...(cleanPincode ? [`pincode:${cleanPincode}`] : []),
+    ...(activeOnly ? ['activeOnly'] : []),
+    ...(subscriptionOnly ? ['subscriptionOnly'] : []),
+  ]);
+  if (cacheKey) {
+    const cached = queryCache.get(cacheKey, []);
+    if (cached) return cached;
+  }
+
+  const effectiveLimit = Number.isInteger(Number(limit)) && Number(limit) > 0 ? Math.min(Number(limit), 1000) : (limit !== undefined ? limit : 50);
+  const effectiveOffset = Number.isInteger(Number(offset)) && Number(offset) >= 0 ? Number(offset) : (offset !== undefined ? offset : 0);
+  const searchTokens = search ? parseSearchTokens(search) : [];
+  const buildSpec = (tokensSubset) => buildVendorsPageQuerySpec({
+    searchTokens: tokensSubset,
+    email,
+    category,
+    cleanMinorTerms,
+    state,
+    city,
+    cleanPincode,
+    publicOnly,
+    scopedBuyerId,
+    activeOnly,
+    subscriptionOnly,
+  });
+
+  const fullSpec = buildSpec(searchTokens);
+  const isD1Runtime = Boolean(d1Bridge.getD1Binding() || d1Bridge.getD1HttpClient());
+  const maxD1Params = VENDOR_DIRECTORY_QUERY_CONFIG.MAX_D1_SEARCH_PARAMS;
+
+  if (isD1Runtime && searchTokens.length > 1 && countD1WhereParamOccurrences(fullSpec.d1Where) > maxD1Params) {
+    const tokenChunks = partitionSearchTokensForD1(searchTokens, buildSpec, maxD1Params);
+    if (tokenChunks.length > 1) {
+      const chunkLimit = Math.min(1000, Number(effectiveOffset) + Number(effectiveLimit) + 1);
+      const dedupedByKey = new Map();
+      let anyChunkTruncated = false;
+
+      for (const chunkTokens of tokenChunks) {
+        const chunkResult = await executeVendorsPageSingleQuery({
+          spec: buildSpec(chunkTokens),
+          searchText: chunkTokens.join(', '),
+          effectiveLimit: chunkLimit,
+          effectiveOffset: 0,
+          cleanMinorTerms,
+          cleanPincode,
+          publicOnly,
+          scopedBuyerId,
+          activeOnly,
+          skipCount: true,
+          cacheKey,
+          email,
+          category,
+          state,
+          city,
+        });
+        if (chunkResult.fromStaleCache) {
+          return { rows: chunkResult.rows, total: chunkResult.total };
+        }
+        if (chunkResult.rawRowCount >= chunkLimit) {
+          anyChunkTruncated = true;
+        }
+        for (const vendor of chunkResult.rows) {
+          const dedupeKey = vendor?.id || String(vendor?.email || '').trim().toLowerCase();
+          if (dedupeKey && !dedupedByKey.has(dedupeKey)) {
+            dedupedByKey.set(dedupeKey, vendor);
+          }
+        }
+      }
+
+      const sortedRows = Array.from(dedupedByKey.values()).sort((a, b) => {
+        if (cleanMinorTerms.length > 0) {
+          const rankDiff = (vendorMatchesAnyMinorTerm(a, cleanMinorTerms) ? 0 : 1)
+            - (vendorMatchesAnyMinorTerm(b, cleanMinorTerms) ? 0 : 1);
+          if (rankDiff !== 0) return rankDiff;
+        }
+        const aTs = String(a?.created_at || a?.createdAt || '');
+        const bTs = String(b?.created_at || b?.createdAt || '');
+        if (bTs !== aTs) return bTs > aTs ? 1 : -1;
+        return 0;
+      });
+      const slicedRows = sortedRows.slice(effectiveOffset, effectiveOffset + effectiveLimit);
+      const total = anyChunkTruncated
+        ? Math.max(sortedRows.length, Number(effectiveOffset) + slicedRows.length + 1)
+        : sortedRows.length;
+      const response = { rows: slicedRows, total };
+      queryCache.set(cacheKey, [], response, { tag: 'vendors', ttlMs: 120000 });
+      return response;
+    }
+  }
+
+  const singleResult = await executeVendorsPageSingleQuery({
+    spec: fullSpec,
+    searchText: search,
+    effectiveLimit,
+    effectiveOffset,
+    cleanMinorTerms,
+    cleanPincode,
+    publicOnly,
+    scopedBuyerId,
+    activeOnly,
+    skipCount,
+    cacheKey,
+    email,
+    category,
+    state,
+    city,
+  });
+  if (singleResult.fromStaleCache) {
+    return { rows: singleResult.rows, total: singleResult.total };
+  }
+  const response = {
+    rows: singleResult.rows,
+    total: singleResult.total,
+  };
+  if (singleResult.countFailed) {
     // Never report fewer vendors than are already on screen: offset + this page, plus one more
     // page's worth when this page came back full so "Load more" stays available.
     const shown = Number(effectiveOffset) + response.rows.length;
     const floor = response.rows.length >= Number(effectiveLimit) ? shown + 1 : shown;
     response.total = Math.max(response.total, floor);
   }
-  if (cacheKey && !countFailed) {
+  if (cacheKey && !singleResult.countFailed) {
     queryCache.set(cacheKey, [], response, { tag: 'vendors', ttlMs: 120000 });
   }
   return response;

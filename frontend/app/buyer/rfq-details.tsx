@@ -2,6 +2,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useApp } from '@/lib/store';
+import { useWorkspaceBasePath } from '@/lib/useWorkspaceBasePath';
 import { authClient } from '@/lib/authClient';
 import { logger } from '@/lib/logger';
 import { normalizeAttachmentBlob, parseEmlContent, readBlobAsText } from '@/lib/attachmentPreview';
@@ -768,10 +769,11 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
     rfqs = [],
   } = useApp();
   const isVendor = Boolean(isVendorView || currentUserSession?.role === 'vendor' || currentRole === 'vendor');
-  // The category manager is an internal oversight role: it sees full vendor
+  // Category managers and admins are internal oversight roles: they see full vendor
   // contact details (no double-blind) and a tabbed Procucev / Buyer's-own split
   // in the assigned-suppliers panel. The buyer keeps the confidential view.
-  const isCategoryManager = currentRole === 'category_manager' && !isVendor;
+  const isCategoryManager = (currentRole === 'category_manager' || currentRole === 'admin') && !isVendor;
+  const oversightBasePath = useWorkspaceBasePath();
   const [localRfq, setLocalRfq] = useState<RFQItem | null>(rfq);
   const [locallyDownloaded, setLocallyDownloaded] = useState(false);
   const [isDownloading, setIsDownloading] = useState(false);
@@ -1125,23 +1127,37 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
 
   const handleDownloadAttachment = async (att: RFQAttachment) => {
     try {
-      const token = authClient.getToken();
-      const res = await fetch(rfqAttachmentUrl(att.id), {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-      });
-      if (!res.ok) {
-        showToast('Download Failed', 'Could not download the requested document.', 'warning');
-        return;
+      let downloadBlob =
+        attachmentPreview?.file?.id === att.id && attachmentPreview.blob
+          ? attachmentPreview.blob
+          : null;
+
+      if (!downloadBlob) {
+        const token = authClient.getToken();
+        const res = await fetch(rfqAttachmentUrl(att.id), {
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+        });
+        if (!res.ok) {
+          showToast('Download Failed', 'Could not download the requested document.', 'warning');
+          return;
+        }
+        downloadBlob = await res.blob();
       }
-      const blob = await res.blob();
-      const url = window.URL.createObjectURL(blob);
+
+      const octetBlob = new Blob([downloadBlob], { type: 'application/octet-stream' });
+      const url = window.URL.createObjectURL(octetBlob);
       const link = document.createElement('a');
+      link.style.display = 'none';
       link.href = url;
       link.download = att.fileName || 'attachment';
       document.body.appendChild(link);
       link.click();
-      document.body.removeChild(link);
-      window.URL.revokeObjectURL(url);
+      setTimeout(() => {
+        if (document.body.contains(link)) {
+          document.body.removeChild(link);
+        }
+        window.URL.revokeObjectURL(url);
+      }, 1000);
     } catch {
       showToast('Download Error', 'An error occurred while downloading the attachment.', 'warning');
     }
@@ -1777,6 +1793,7 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
         previewKind: normalized.previewKind,
         resolvedMime: normalized.resolvedMime,
         objectUrl,
+        blob: normalized.blob,
         textContent,
         emailPreview,
         errorMessage: null,
@@ -1930,18 +1947,66 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
     return false;
   };
 
-  const candidateNames = [
-    (activeRfq as any).raisedByName,
-    (activeRfq as any).buyerName,
-    (activeRfq as any).buyerContact,
-    (activeRfq as any).contactPerson,
-    (activeRfq as any).userName,
-    (activeRfq as any).requestedBy,
-    activeBuyerAccount?.contactPerson,
-    currentUserSession?.name,
-    activeBuyerAccount?.organizationName,
-    (activeRfq as any).buyerAccountName,
-  ];
+  const isVendorQuote = (q: any) => {
+    if (!q) return false;
+    const sessionEmail = (currentUserSession?.email ?? '').toLowerCase().trim();
+    const qEmail = (q.vendorEmail ?? '').toLowerCase().trim();
+    if (sessionEmail && qEmail === sessionEmail) return true;
+    const myVendorId = String(currentUserSession?.orgId ?? (currentUserSession as any)?.vendorId ?? '').trim().toLowerCase();
+    const qVendorId = String(q.vendorId ?? '').trim().toLowerCase();
+    if (myVendorId && qVendorId === myVendorId) return true;
+    const myVendorName = (currentUserSession?.orgName ?? currentUserSession?.name ?? '').toLowerCase().trim();
+    const qName = (q.vendorName ?? '').toLowerCase().trim();
+    if (myVendorName && qName === myVendorName) return true;
+    return false;
+  };
+
+  const myQuote = (quotes || []).find(isVendorQuote);
+  const myQuoteSubmittedAt = myQuote?.submittedAt || (myQuote as any)?.createdAt;
+  const isSubmittedQuote = Boolean(myQuote);
+  const isWithin48h = Boolean(
+    isSubmittedQuote && myQuoteSubmittedAt && Date.now() - new Date(myQuoteSubmittedAt).getTime() < 48 * 60 * 60 * 1000
+  );
+  const isBuyerHidden =
+    Boolean((activeRfq as any)?.buyerDetailsHidden) || isWithin48h;
+
+  const rawMode = String(activeRfq.sourcingMode || '').toLowerCase().trim();
+  const isPublicMode =
+    isV0 ||
+    rawMode === 'mode_0' ||
+    rawMode === 'v0' ||
+    rawMode === 'version_0' ||
+    rawMode === 'mode_3' ||
+    rawMode === 'v3' ||
+    rawMode === 'version_3' ||
+    Boolean((activeRfq as any)?.isPublic);
+
+  const canViewBuyerDetails = !isVendor || (!isBuyerHidden && !isPublicMode && (isSubmittedQuote ? !isWithin48h : false));
+
+  const candidateNames = isVendor
+    ? [
+        (activeRfq as any).raisedByName,
+        (activeRfq as any).buyerName,
+        (activeRfq as any).buyerContact,
+        (activeRfq as any).contactPerson,
+        (activeRfq as any).userName,
+        (activeRfq as any).requestedBy,
+        activeBuyerAccount?.contactPerson,
+        activeBuyerAccount?.organizationName,
+        (activeRfq as any).buyerAccountName,
+      ]
+    : [
+        (activeRfq as any).raisedByName,
+        (activeRfq as any).buyerName,
+        (activeRfq as any).buyerContact,
+        (activeRfq as any).contactPerson,
+        (activeRfq as any).userName,
+        (activeRfq as any).requestedBy,
+        activeBuyerAccount?.contactPerson,
+        currentUserSession?.name,
+        activeBuyerAccount?.organizationName,
+        (activeRfq as any).buyerAccountName,
+      ];
 
   const validName = candidateNames.find(
     (name) => typeof name === 'string' && name.trim().length > 0 && !isDateValue(name)
@@ -1954,24 +2019,35 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
     (activeRfq as any).userEmail ||
     (activeRfq as any).sourceEmail ||
     activeBuyerAccount?.corporateEmail ||
-    currentUserSession?.email ||
+    (!isVendor ? currentUserSession?.email : '') ||
     ''
   )
     .split('@')[0]
     ?.replace(/[._-]/g, ' ')
     ?.replace(/\b\w/g, (c: string) => c.toUpperCase());
 
-  const requestedByName = validName || fallbackFromEmail || 'Buyer';
+  const requestedByName = isVendor && !canViewBuyerDetails
+    ? 'Procurement Team'
+    : (validName || fallbackFromEmail || 'Buyer');
 
-  const candidateEmails = [
-    (activeRfq as any).buyerEmail,
-    activeRfq.raisedByEmail,
-    (activeRfq as any).corporateEmail,
-    (activeRfq as any).userEmail,
-    (activeRfq as any).sourceEmail,
-    activeBuyerAccount?.corporateEmail,
-    currentUserSession?.email,
-  ];
+  const candidateEmails = isVendor
+    ? [
+        (activeRfq as any).buyerEmail,
+        activeRfq.raisedByEmail,
+        (activeRfq as any).corporateEmail,
+        (activeRfq as any).userEmail,
+        (activeRfq as any).sourceEmail,
+        activeBuyerAccount?.corporateEmail,
+      ]
+    : [
+        (activeRfq as any).buyerEmail,
+        activeRfq.raisedByEmail,
+        (activeRfq as any).corporateEmail,
+        (activeRfq as any).userEmail,
+        (activeRfq as any).sourceEmail,
+        activeBuyerAccount?.corporateEmail,
+        currentUserSession?.email,
+      ];
   const requestedByEmail =
     candidateEmails.find((email) => typeof email === 'string' && email.includes('@'))?.trim() || '';
 
@@ -2194,7 +2270,7 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
             type="button"
             onClick={() => {
               const matrixRoute = (currentRole === 'category_manager' || currentRole === 'admin')
-                ? `/category-manager/quote-matrix?rfq=${encodeURIComponent(activeRfq.rfqNumber)}`
+                ? `${oversightBasePath}/quote-matrix?rfq=${encodeURIComponent(activeRfq.rfqNumber)}`
                 : `/buyer/quote-matrix?rfq=${encodeURIComponent(activeRfq.rfqNumber)}`;
               router.push(matrixRoute);
             }}
@@ -2211,12 +2287,14 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
           title={DETAILS.submittedHeading}
           icon={<ClipboardList size={15} className="text-indigo-600 dark:text-indigo-400" />}
         >
-          <Row label={DETAILS.requestedByLabel || 'Requested By'}>
-            <span className="font-semibold text-slate-900 dark:text-white">
-              {requestedByName}
-            </span>
-          </Row>
-          {requestedByEmail && (!isVendor || isDownloaded) && (
+          {!isVendor && (
+            <Row label={DETAILS.requestedByLabel || 'Requested By'}>
+              <span className="font-semibold text-slate-900 dark:text-white">
+                {requestedByName}
+              </span>
+            </Row>
+          )}
+          {requestedByEmail && (!isVendor || canViewBuyerDetails) && (
             <Row label={DETAILS.userEmailLabel || 'User Email'}>
               <span className="mono text-indigo-600 dark:text-indigo-400">
                 {requestedByEmail}
@@ -3125,7 +3203,7 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
               <button
                 onClick={() => {
                   const matrixRoute = (currentRole === 'category_manager' || currentRole === 'admin')
-                    ? `/category-manager/quote-matrix?rfq=${encodeURIComponent(activeRfq.rfqNumber)}`
+                    ? `${oversightBasePath}/quote-matrix?rfq=${encodeURIComponent(activeRfq.rfqNumber)}`
                     : `/buyer/quote-matrix?rfq=${encodeURIComponent(activeRfq.rfqNumber)}`;
                   router.push(matrixRoute);
                 }}
@@ -3196,7 +3274,7 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
                   {quotes.map((quote: QuoteComparison, index: number) => {
                     const pricePts = quote.scoreBreakdown?.price?.weighted ?? Math.round((quote.isBestPrice ? 100 : 80) * 0.45);
                     const leadPts = quote.scoreBreakdown?.leadTime?.weighted ?? Math.round(Math.max(0, Math.min(100, 100 - (quote.leadTimeDays || 14) * 2)) * 0.3);
-                    const warPts = quote.scoreBreakdown?.warranty?.weighted ?? Math.round(Math.min(100, Math.max(0, 50 + (quote.warrantyYears || 1) * 10)) * 0.25);
+                    const warPts = quote.scoreBreakdown?.warranty?.weighted ?? Math.round((typeof quote.warrantyYears === 'number' && Number.isFinite(quote.warrantyYears) ? Math.min(100, Math.max(0, 50 + quote.warrantyYears * 10)) : 50) * 0.25);
                     const displayScore = quote.aiMatchScore ?? (pricePts + leadPts + warPts);
                     const hasLineItems = Array.isArray(quote.lineItemQuotes) && quote.lineItemQuotes.length > 0;
                     const isExpanded = expandedQuoteIds.has(quote.vendorId);
@@ -3323,7 +3401,7 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
               {quotes.map((quote: QuoteComparison) => {
                 const pricePts = quote.scoreBreakdown?.price?.weighted ?? Math.round((quote.isBestPrice ? 100 : 80) * 0.45);
                 const leadPts = quote.scoreBreakdown?.leadTime?.weighted ?? Math.round(Math.max(0, Math.min(100, 100 - (quote.leadTimeDays || 14) * 2)) * 0.3);
-                const warPts = quote.scoreBreakdown?.warranty?.weighted ?? Math.round(Math.min(100, Math.max(0, 50 + (quote.warrantyYears || 1) * 10)) * 0.25);
+                const warPts = quote.scoreBreakdown?.warranty?.weighted ?? Math.round((typeof quote.warrantyYears === 'number' && Number.isFinite(quote.warrantyYears) ? Math.min(100, Math.max(0, 50 + quote.warrantyYears * 10)) : 50) * 0.25);
                 const displayScore = quote.aiMatchScore ?? (pricePts + leadPts + warPts);
                 const hasLineItems = Array.isArray(quote.lineItemQuotes) && quote.lineItemQuotes.length > 0;
                 const isExpanded = expandedQuoteIds.has(quote.vendorId);
@@ -4372,7 +4450,11 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
                 <div className="p-3 rounded-xl bg-slate-50 dark:bg-gray-800/60 border border-slate-200 dark:border-gray-700">
                   <span className="text-[10px] text-slate-400 block uppercase font-bold">Warranty</span>
                   <span className="font-semibold text-slate-800 dark:text-gray-200 text-sm mt-0.5 block">
-                    {myQuote.warrantyYears != null ? `${myQuote.warrantyYears} Years` : 'Standard'}
+                    {typeof myQuote.warrantyYears === 'number' && myQuote.warrantyYears > 0
+                      ? `${myQuote.warrantyYears} ${myQuote.warrantyYears === 1 ? 'Year' : 'Years'}`
+                      : myQuote.warrantyYears === 0
+                        ? 'None'
+                        : 'Not Specified'}
                   </span>
                 </div>
               </div>
@@ -4765,6 +4847,7 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
           preview={attachmentPreview}
           onClose={handleCloseAttachmentPreview}
           onRetry={handleViewAttachment}
+          onDownload={handleDownloadAttachment}
         />
       )}
     </div>

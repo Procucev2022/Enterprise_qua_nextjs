@@ -2,11 +2,21 @@ import { render, screen, fireEvent, waitFor, act, within } from '@testing-librar
 import InviteVendorsModal from '@/app/category-manager/InviteVendorsModal';
 import { useApp } from '@/lib/store';
 import * as rfqClient from '@/lib/rfqClient';
+import * as validationSchemas from '@/lib/validationSchemas';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import { MAX_INVITE_VENDORS } from '@/lib/constants';
 import type { RFQItem, RFQVendorCandidate } from '@/lib/types';
 
 jest.setTimeout(35000);
+
+jest.mock('@/lib/validationSchemas', () => {
+  const actual = jest.requireActual('@/lib/validationSchemas');
+  return {
+    __esModule: true,
+    ...actual,
+    validatePincode: jest.fn().mockResolvedValue({ isValid: false, unverified: true }),
+  };
+});
 
 jest.mock('@/lib/store', () => ({
   useApp: jest.fn(),
@@ -813,6 +823,190 @@ describe('InviteVendorsModal — All Vendors tab', () => {
       expect(screen.queryByTestId('invite-paste-summary')).not.toBeInTheDocument();
     });
 
+    test('All Vendors tab: pasting 20 vendor emails searches server, auto-selects all 20, shows email fallback in chips when name is blank, and invites all 20', async () => {
+      const twentyVendors = Array.from({ length: 20 }, (_, i) =>
+        candidate({
+          id: `v-all-20-${i + 1}`,
+          name: i < 5 ? '' : `Cable Supplier ${i + 1}`,
+          email: `sales.vendor${i + 1}@kwalitycableindia.com`,
+          majorCategory: 'Electricals',
+        })
+      );
+      const initialPage = [candidate({ id: 'v-init-1', name: 'Initial Vendor', email: 'init@example.com' })];
+      const pastedEmailsText = twentyVendors.map((v) => v.email).join('\r\n');
+
+      mockFetchAllVendors.mockImplementation(async (opts: { search?: string } = {}) => {
+        if (!opts.search) {
+          return {
+            success: true,
+            candidates: initialPage,
+            pagination: { page: 1, pageSize: 50, total: 80000, totalPages: 1600 },
+          };
+        }
+        return {
+          success: true,
+          candidates: twentyVendors,
+          pagination: { page: 1, pageSize: 100, total: 20, totalPages: 1 },
+        };
+      });
+      mockInvite.mockResolvedValue({ success: true, rfq: RFQ, invitedCount: 20 });
+
+      render(<InviteVendorsModal isOpen={true} rfq={RFQ} onClose={mockOnClose} onInvited={mockOnInvited} />);
+      await waitFor(() => expect(screen.getByText(S.noCandidates)).toBeInTheDocument());
+
+      fireEvent.click(screen.getByTestId('invite-tab-all'));
+      await waitFor(() => expect(screen.getByText('Initial Vendor')).toBeInTheDocument());
+
+      const searchInput = screen.getByTestId('invite-vendors-search');
+      fireEvent.paste(searchInput, {
+        clipboardData: {
+          getData: () => pastedEmailsText,
+        },
+      });
+
+      await waitFor(() => {
+        expect(mockFetchAllVendors).toHaveBeenCalledWith(
+          expect.objectContaining({
+            page: 1,
+            pageSize: 100,
+            search: twentyVendors.map((v) => v.email).join(', '),
+          })
+        );
+      });
+
+      await waitFor(() => {
+        expect(screen.getByTestId('invite-paste-summary')).toHaveTextContent(
+          formatString(S.pasteSummaryAllMatched, { matched: 20 })
+        );
+      });
+
+      // Selected chips show email instead of raw UUID when vendor name is blank
+      const selectedBar = screen.getByTestId('selected-vendors-bar');
+      expect(within(selectedBar).getByText(`✓ ${twentyVendors[0].email}`)).toBeInTheDocument();
+      expect(within(selectedBar).getByText('✓ Cable Supplier 6')).toBeInTheDocument();
+      expect(screen.getByTestId('selected-vendor-count')).toHaveTextContent('20/20');
+
+      fireEvent.click(screen.getByTestId('invite-selected-vendors-btn'));
+      await waitFor(() => {
+        expect(mockInvite).toHaveBeenCalledWith(
+          RFQ.id,
+          twentyVendors.map((v) => v.id)
+        );
+      });
+    });
+
+    test('All Vendors tab: pasting 20 emails with missing records reports matched & not found after server search, and clears summary on search failure', async () => {
+      const eighteenVendors = Array.from({ length: 18 }, (_, i) =>
+        candidate({
+          id: `v-found-${i + 1}`,
+          name: `Found Supplier ${i + 1}`,
+          email: `found${i + 1}@domain.com`,
+        })
+      );
+      const pastedTwenty = [
+        ...eighteenVendors.map((v) => v.email),
+        'missing1@domain.com',
+        'missing2@domain.com',
+      ].join('\n');
+
+      mockFetchAllVendors
+        .mockResolvedValueOnce({
+          success: true,
+          candidates: [candidate({ id: 'v-page-1', name: 'Page One', email: 'p1@domain.com' })],
+          pagination: { page: 1, pageSize: 50, total: 100, totalPages: 2 },
+        })
+        .mockResolvedValueOnce({
+          success: true,
+          candidates: eighteenVendors,
+          pagination: { page: 1, pageSize: 100, total: 18, totalPages: 1 },
+        })
+        .mockResolvedValueOnce({
+          success: false,
+          reason: 'SERVER',
+          error: 'Invalid vendor directory query parameters.',
+        });
+
+      render(<InviteVendorsModal isOpen={true} rfq={RFQ} onClose={mockOnClose} onInvited={mockOnInvited} />);
+      await waitFor(() => expect(screen.getByText(S.noCandidates)).toBeInTheDocument());
+
+      fireEvent.click(screen.getByTestId('invite-tab-all'));
+      await waitFor(() => expect(screen.getByText('Page One')).toBeInTheDocument());
+
+      const searchInput = screen.getByTestId('invite-vendors-search');
+      fireEvent.paste(searchInput, {
+        clipboardData: {
+          getData: () => pastedTwenty,
+        },
+      });
+
+      await waitFor(() => {
+        expect(screen.getByTestId('invite-paste-summary')).toHaveTextContent(
+          formatString(S.pasteSummary, { matched: 18, notFound: 2 })
+        );
+      });
+
+      // Subsequent paste that hits an API error clears pasteSummary and displays error cleanly
+      fireEvent.paste(searchInput, {
+        clipboardData: {
+          getData: () => 'fail1@domain.com\nfail2@domain.com',
+        },
+      });
+
+      await waitFor(() => {
+        expect(screen.getByText('Invalid vendor directory query parameters.')).toBeInTheDocument();
+        expect(screen.queryByTestId('invite-paste-summary')).not.toBeInTheDocument();
+      });
+    });
+
+    test('All Vendors tab: resolves pasted tokens immediately when results for that search are already loaded and handles >20 limit', async () => {
+      const twentyTwoVendors = Array.from({ length: 22 }, (_, i) =>
+        candidate({
+          id: `v-cap-${i + 1}`,
+          name: `Cap Supplier ${i + 1}`,
+          email: `cap${i + 1}@domain.com`,
+        })
+      );
+      const pastedEmails = twentyTwoVendors.map((v) => v.email).join(', ');
+
+      mockFetchAllVendors
+        .mockResolvedValueOnce({
+          success: true,
+          candidates: twentyTwoVendors,
+          pagination: { page: 1, pageSize: 50, total: 22, totalPages: 1 },
+        })
+        .mockResolvedValueOnce({
+          success: true,
+          candidates: twentyTwoVendors,
+          pagination: { page: 1, pageSize: 110, total: 22, totalPages: 1 },
+        });
+
+      render(<InviteVendorsModal isOpen={true} rfq={RFQ} onClose={mockOnClose} onInvited={mockOnInvited} />);
+      await waitFor(() => expect(screen.getByText(S.noCandidates)).toBeInTheDocument());
+
+      fireEvent.click(screen.getByTestId('invite-tab-all'));
+      await waitFor(() => expect(screen.getByText('Cap Supplier 1')).toBeInTheDocument());
+
+      const searchInput = screen.getByTestId('invite-vendors-search');
+      fireEvent.paste(searchInput, { clipboardData: { getData: () => pastedEmails } });
+
+      await waitFor(() => {
+        expect(screen.getByTestId('selected-vendor-count')).toHaveTextContent('20/20');
+      });
+      expect(mockShowToast).toHaveBeenCalledWith(
+        'Limit Reached',
+        formatString(S.maxSelectionWarning, { max: MAX_INVITE_VENDORS }),
+        'warning'
+      );
+
+      // Pasting exact same search again resolves synchronously from already-loaded results
+      fireEvent.paste(searchInput, { clipboardData: { getData: () => pastedEmails } });
+      await waitFor(() => {
+        expect(screen.getByTestId('invite-paste-summary')).toHaveTextContent(
+          formatString(S.pasteSummaryAllMatched, { matched: 22 })
+        );
+      });
+    });
+
     test('handles Excel paste where all entries match', async () => {
       const candidatesList = [
         candidate({ id: 'v-p1', name: 'P1 Vendor', email: 'p1@test.com' }),
@@ -995,6 +1189,176 @@ describe('InviteVendorsModal — All Vendors tab', () => {
         '/api/vendors',
         expect.objectContaining({
           body: expect.not.stringContaining('"majorCategory":"Uncategorized"'),
+        })
+      );
+    });
+
+    test('supports Division multi-select, 3-character Category search popup, Escape, and outside-click dismissal', async () => {
+      (useApp as jest.Mock).mockReturnValue({
+        showToast: mockShowToast,
+        categoryTaxonomy: [
+          { majorCategory: 'IT', minorCategories: ['Computer', 'Networking Equipment'] },
+          { majorCategory: 'Engineering Spares - Mechanical', minorCategories: ['Compressors & Accessories', 'Bearings'] },
+        ],
+      });
+
+      const itRfq: RFQItem = { ...RFQ, id: 'rfq-it-1', category: 'IT', sourcingMode: 'mode_2', extractedEntities: [] };
+      render(<InviteVendorsModal isOpen={true} rfq={itRfq} onClose={mockOnClose} onInvited={mockOnInvited} />);
+
+      fireEvent.click(screen.getByTestId('add-new-vendor-button'));
+      const modal = screen.getByTestId('add-vendor-modal');
+
+      // Remove pre-selected Division -> Category input is disabled and shows prompt
+      fireEvent.click(within(modal).getByRole('button', { name: 'Remove IT' }));
+      const categoryInput = within(modal).getByLabelText(UI_STRINGS.vendorCategorySelect.categoryLabel) as HTMLInputElement;
+      expect(categoryInput).toBeDisabled();
+      expect(within(modal).getByText(UI_STRINGS.vendorSelector.selectDivisionFirstHint)).toBeInTheDocument();
+
+      // Re-select IT division -> Category search enabled and filtered to IT
+      const divisionSelect = within(modal).getByRole('combobox', { name: UI_STRINGS.vendorCategorySelect.divisionLabel });
+      fireEvent.change(divisionSelect, { target: { value: 'IT' } });
+      expect(categoryInput).not.toBeDisabled();
+
+      fireEvent.change(categoryInput, { target: { value: 'com' } });
+      expect(within(modal).getByRole('option', { name: /Computer/i })).toBeInTheDocument();
+      expect(within(modal).queryByRole('option', { name: /Compressors/i })).not.toBeInTheDocument();
+
+      // Add second division Engineering Spares - Mechanical -> popup updates across both selected divisions
+      fireEvent.change(divisionSelect, { target: { value: 'Engineering Spares - Mechanical' } });
+      fireEvent.focus(categoryInput);
+      expect(within(modal).getByRole('option', { name: /Compressors & Accessories/i })).toBeInTheDocument();
+
+      // Escape closes popup cleanly; outside click closes popup cleanly
+      fireEvent.keyDown(categoryInput, { key: 'Escape' });
+      expect(within(modal).queryByRole('listbox')).not.toBeInTheDocument();
+      fireEvent.focus(categoryInput);
+      expect(within(modal).getByRole('listbox')).toBeInTheDocument();
+      fireEvent.mouseDown(document.body);
+      expect(within(modal).queryByRole('listbox')).not.toBeInTheDocument();
+
+      // Empty Add Tag, placeholder Add Tag guard, tag add, and tag remove
+      fireEvent.change(categoryInput, { target: { value: '   ' } });
+      fireEvent.click(within(modal).getByRole('button', { name: UI_STRINGS.vendorSelector.addTagButton }));
+      fireEvent.change(categoryInput, { target: { value: 'Uncategorized' } });
+      fireEvent.click(within(modal).getByRole('button', { name: UI_STRINGS.vendorSelector.addTagButton }));
+      expect(within(modal).getByText(UI_STRINGS.addVendorModal.invalidDivisionError)).toBeInTheDocument();
+
+      fireEvent.change(categoryInput, { target: { value: 'com' } });
+      fireEvent.click(within(modal).getByRole('option', { name: /Computer/i }));
+      expect(within(modal).getByRole('button', { name: 'Remove Computer' })).toBeInTheDocument();
+
+      fireEvent.change(categoryInput, { target: { value: 'com' } });
+      fireEvent.click(within(modal).getByRole('option', { name: /Compressors & Accessories/i }));
+      fireEvent.click(within(modal).getByRole('button', { name: 'Remove Computer' }));
+      expect(within(modal).queryByRole('button', { name: 'Remove Computer' })).not.toBeInTheDocument();
+      expect(within(modal).getByRole('button', { name: 'Remove Compressors & Accessories' })).toBeInTheDocument();
+    });
+
+    test('validates 10-digit Indian mobile and dummy pincode before Create & Select Vendor submit', () => {
+      render(<InviteVendorsModal isOpen={true} rfq={RFQ} onClose={mockOnClose} onInvited={mockOnInvited} />);
+      fireEvent.click(screen.getByTestId('add-new-vendor-button'));
+      const modal = screen.getByTestId('add-vendor-modal');
+      const form = modal.querySelector('form') as HTMLFormElement;
+
+      fireEvent.change(within(modal).getByPlaceholderText(S.companyNamePlaceholder), { target: { value: 'Tech Mech Pvt Ltd' } });
+      fireEvent.change(within(modal).getByPlaceholderText(S.contactPersonPlaceholder), { target: { value: 'Kavita Rao' } });
+      fireEvent.change(within(modal).getByPlaceholderText(S.emailPlaceholder), { target: { value: 'kavita@techmech.test' } });
+      fireEvent.change(within(modal).getByPlaceholderText(S.contactNumberPlaceholder), { target: { value: '12345' } });
+      expect(within(modal).getByText(UI_STRINGS.vendorFormValidation.invalidPhoneError)).toBeInTheDocument();
+      fireEvent.submit(form);
+      expect(within(modal).getAllByText(UI_STRINGS.vendorFormValidation.invalidPhoneError).length).toBeGreaterThan(0);
+
+      fireEvent.change(within(modal).getByPlaceholderText(S.contactNumberPlaceholder), { target: { value: '+91 98765 43210' } });
+      fireEvent.change(within(modal).getByLabelText(/Pincode/i), { target: { value: '111111' } });
+      fireEvent.submit(form);
+      expect(within(modal).getAllByText(UI_STRINGS.pincodeVerification.invalidDummyPincode).length).toBeGreaterThan(0);
+
+      fireEvent.change(within(modal).getByLabelText(/Pincode/i), { target: { value: '' } });
+      fireEvent.change(within(modal).getByLabelText(UI_STRINGS.vendorCategorySelect.categoryLabel), { target: { value: 'Uncategorized' } });
+      fireEvent.submit(form);
+      expect(within(modal).getByText(UI_STRINGS.addVendorModal.invalidDivisionError)).toBeInTheDocument();
+    });
+
+    test('auto-fills State and City on valid 6-digit Pincode, preserves editability, and submits complete payload', async () => {
+      const mockValidatePin = validationSchemas.validatePincode as jest.Mock;
+      mockValidatePin.mockResolvedValueOnce({
+        isValid: true,
+        postOffices: [{ Name: 'Marathahalli', Pincode: '560037', District: 'Bangalore', State: 'Karnataka' }],
+      });
+
+      (useApp as jest.Mock).mockReturnValue({
+        showToast: mockShowToast,
+        categoryTaxonomy: [
+          { majorCategory: 'IT', minorCategories: ['Computer'] },
+          { majorCategory: 'Engineering Spares - Mechanical', minorCategories: ['Compressors & Accessories'] },
+        ],
+      });
+
+      const itRfq: RFQItem = { ...RFQ, id: 'rfq-it-2', category: 'IT', sourcingMode: 'mode_2', extractedEntities: [] };
+      render(<InviteVendorsModal isOpen={true} rfq={itRfq} onClose={mockOnClose} onInvited={mockOnInvited} />);
+
+      fireEvent.click(screen.getByTestId('add-new-vendor-button'));
+      const modal = screen.getByTestId('add-vendor-modal');
+
+      const divisionSelect = within(modal).getByRole('combobox', { name: UI_STRINGS.vendorCategorySelect.divisionLabel });
+      fireEvent.change(divisionSelect, { target: { value: 'Engineering Spares - Mechanical' } });
+      const categoryInput = within(modal).getByLabelText(UI_STRINGS.vendorCategorySelect.categoryLabel);
+      fireEvent.change(categoryInput, { target: { value: 'com' } });
+      fireEvent.click(within(modal).getByRole('option', { name: /Compressors & Accessories/i }));
+
+      fireEvent.change(within(modal).getByLabelText(/Pincode/i), { target: { value: '560037' } });
+      await waitFor(() => expect(mockValidatePin).toHaveBeenCalledWith('560037'));
+      await waitFor(() => expect(within(modal).getByText(UI_STRINGS.pincodeVerification.validBadge)).toBeInTheDocument());
+      expect(within(modal).getByPlaceholderText(S.statePlaceholder)).toHaveValue('Karnataka');
+      expect(within(modal).getByPlaceholderText(S.cityPlaceholder)).toHaveValue('Bangalore');
+
+      fireEvent.change(within(modal).getByPlaceholderText(S.cityPlaceholder), { target: { value: 'Bengaluru' } });
+      fireEvent.change(within(modal).getByPlaceholderText(S.companyNamePlaceholder), { target: { value: 'Tech Mech Pvt Ltd' } });
+      fireEvent.change(within(modal).getByPlaceholderText(S.contactPersonPlaceholder), { target: { value: 'Kavita Rao' } });
+      fireEvent.change(within(modal).getByPlaceholderText(S.emailPlaceholder), { target: { value: 'kavita@techmech.test' } });
+      fireEvent.change(within(modal).getByPlaceholderText(S.contactNumberPlaceholder), { target: { value: '+91 98765 43210' } });
+
+      global.fetch = jest.fn().mockResolvedValueOnce({
+        status: 201,
+        ok: true,
+        json: async () => ({
+          success: true,
+          vendor: {
+            id: 'v-cm-new-1',
+            name: 'Tech Mech Pvt Ltd',
+            email: 'kavita@techmech.test',
+            phone: '9876543210',
+            contactPerson: 'Kavita Rao',
+            majorCategory: 'IT',
+            minorCategories: ['Compressors & Accessories'],
+            city: 'Bengaluru',
+            state: 'Karnataka',
+            pincode: '560037',
+          },
+        }),
+      } as unknown as Response);
+
+      await act(async () => {
+        fireEvent.submit(modal.querySelector('form') as HTMLFormElement);
+      });
+
+      await waitFor(() => expect(screen.queryByTestId('add-vendor-modal')).not.toBeInTheDocument());
+      expect(global.fetch).toHaveBeenCalledWith(
+        '/api/vendors',
+        expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify({
+            name: 'Tech Mech Pvt Ltd',
+            contactPerson: 'Kavita Rao',
+            email: 'kavita@techmech.test',
+            phone: '9876543210',
+            majorCategory: 'IT',
+            majorCategories: ['IT', 'Engineering Spares - Mechanical'],
+            minorCategories: ['Compressors & Accessories'],
+            city: 'Bengaluru',
+            state: 'Karnataka',
+            pincode: '560037',
+          }),
         })
       );
     });

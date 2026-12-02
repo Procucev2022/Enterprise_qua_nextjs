@@ -18,6 +18,7 @@ import {
   normalizeVendorCategoryList,
 } from '@/lib/constants';
 import { autoCategorizeItem, resolveMinorCategory } from '@/lib/categoryTaxonomy';
+import { isBuyerUploaded } from '@/app/buyer/vendor-evaluation-summary';
 import type {
   ExistingPoDedupeCandidate,
   HistoricalPurchaseVendorRecord,
@@ -447,6 +448,8 @@ export default function InitialSetupModal() {
     currentUserSession,
     activeBuyerAccount,
     buyerVendors,
+    isLoadingDB,
+    isLoadingVendors,
     showToast,
   } = useApp();
 
@@ -467,7 +470,7 @@ export default function InitialSetupModal() {
   const [vendorJob, setVendorJob] = useState<IngestionJobState | null>(null);
   const [submissionError, setSubmissionError] = useState<string | null>(null);
   const [vendorUploadError, setVendorUploadError] = useState<string | null>(null);
-  const [poUploadError, setPoUploadError] = useState<string | null>(null);
+  const [, setPoUploadError] = useState<string | null>(null);
   const [poJob, setPoJob] = useState<IngestionJobState | null>(null);
 
   // Separate Upload States & File Handlers
@@ -647,7 +650,6 @@ export default function InitialSetupModal() {
     // Moving forward to Step 3 or 4 requires all Vendor Master rows to pass required-field validation
     if (invalidVendors.length > 0) {
       const msg = `Cannot proceed: ${invalidVendors.length} vendor record(s) contain missing or invalid required fields (Company Name, Email, or Mobile). Please click 'Edit Data' to fix them before continuing.`;
-      setVendorUploadError(msg);
       showToast('Validation Error in Vendor Master', msg, 'warning');
       setStep(2);
       return false;
@@ -839,6 +841,9 @@ export default function InitialSetupModal() {
     setVendorJob(null);
     setPoJob(null);
     setAiJob(null);
+    if (typeof window !== 'undefined') {
+      sessionStorage.removeItem('procucev_initial_setup_auto_open');
+    }
     setInitialSetupModalOpen(false);
   };
 
@@ -852,13 +857,20 @@ export default function InitialSetupModal() {
       return;
     }
 
-    // Always start Vendor Master upload section clean on open without rendering old uploaded vendors
+    // Always start Vendor Master and PO Dump upload sections clean on open without rendering old uploaded data
     setStoredVendors([]);
     setVendorMasterUploaded(false);
     setVendorFileName('');
     setVendorUploadError(null);
     setSkippedDuplicateVendors([]);
     setSkippedDuplicatePoRows([]);
+    setPoLineItems([]);
+    setPoDataUploaded(false);
+    setPoFileName(`PO_Purchase_Dump_${selectedPeriod}.xlsx`);
+    setPoUploadError(null);
+    setApiJoinedVendors(null);
+    setAiJob(null);
+    setPoJob(null);
     poDedupeSummaryRef.current = null;
     currentUploadBatchIdRef.current = null;
 
@@ -871,7 +883,7 @@ export default function InitialSetupModal() {
           setExistingOrgPoRecords(json.data.existingPoRecords);
         }
         let sess: VendorIngestionSession | null = json?.data?.session ?? null;
-        if (!sess?.id) {
+        if (!sess?.id || sess.status === 'AI_COMPLETED' || sess.status === 'DISPATCHED') {
           const created = await fetch('/api/vendor-ingestion/session', {
             method: 'POST',
             headers: authFetchHeaders(),
@@ -888,11 +900,7 @@ export default function InitialSetupModal() {
           setSelectedPeriod(savedPeriod);
           setHistoricalPurchaseDataPeriod(savedPeriod);
         }
-        // Do not hydrate old uploaded vendor master records into storedVendors so the vendor master section starts fresh
-        if (sess.poFileName && sess.poRowCount > 0) {
-          setPoFileName(sess.poFileName);
-          setPoDataUploaded(true);
-        }
+        // Neither Vendor Master nor PO Dump hydrates old records, ensuring each setup session starts clean and fresh
       } catch (err) {
         logger.log('WARN', 'Could not initialize vendor ingestion session', { error: err }, 'VENDOR_INGESTION');
       }
@@ -904,7 +912,30 @@ export default function InitialSetupModal() {
 
 
 
-  if (!initialSetupModalOpen) return null;
+  const isAutoOpenedFromLogin =
+    typeof window !== 'undefined' && sessionStorage.getItem('procucev_initial_setup_auto_open') === '1';
+
+  React.useEffect(() => {
+    if (!initialSetupModalOpen || !isAutoOpenedFromLogin) return;
+    if (isLoadingDB || isLoadingVendors) return;
+    sessionStorage.removeItem('procucev_initial_setup_auto_open');
+    const hasUploadedVendor =
+      currentUserSession?.vendorMasterUploaded === true ||
+      (buyerVendors || []).some((v) => isBuyerUploaded(v));
+    if (hasUploadedVendor) {
+      setInitialSetupModalOpen(false);
+    }
+  }, [
+    initialSetupModalOpen,
+    isAutoOpenedFromLogin,
+    isLoadingDB,
+    isLoadingVendors,
+    currentUserSession,
+    buyerVendors,
+    setInitialSetupModalOpen,
+  ]);
+
+  if (!initialSetupModalOpen || (isAutoOpenedFromLogin && (isLoadingDB || isLoadingVendors))) return null;
 
   const ALLOWED_UPLOAD_EXTENSIONS = ['.xlsx', '.xls', '.csv', '.tsv', '.txt'];
   const isAllowedSpreadsheetFile = (file: File): boolean => {
@@ -1214,8 +1245,9 @@ export default function InitialSetupModal() {
             jobType: 'VENDOR_MASTER',
             fileName: file.name,
             status: 'COMPLETED',
-            totalRecords: totalCandidateCount,
-            processedRecords: totalCandidateCount,
+            uploadedRecords: totalCandidateCount,
+            totalRecords: 0,
+            processedRecords: 0,
             importedRecords: 0,
             skippedRecords: skippedDuplicates.length,
             failedRecords: 0,
@@ -1250,11 +1282,9 @@ export default function InitialSetupModal() {
         if (invalidMobiles.length > 0) {
           const sample = invalidMobiles[0].phone;
           const errMsg = `${invalidMobiles.length} vendor record(s) contain invalid or alphanumeric mobile numbers (e.g. "${sample}"). Mobile numbers must be numeric values with exactly 10 digits. Please click 'Edit Data' to correct them.`;
-          setVendorUploadError(errMsg);
           showToast('Invalid Mobile Numbers', errMsg, 'warning');
-        } else {
-          setVendorUploadError(null);
         }
+        setVendorUploadError(null);
 
         setStoredVendors(parsedVendors);
         setVendorMasterUploaded(true);
@@ -1866,6 +1896,12 @@ export default function InitialSetupModal() {
     if (blockIfAiRunning()) return;
     clearPoDumpState(selectedPeriod);
     showToast('Reset Complete', 'PO Dump line items cleared. Please upload your spreadsheet.', 'info');
+    if (sessionId) {
+      fetch(`/api/vendor-ingestion/${sessionId}/po-dump/clear`, {
+        method: 'POST',
+        headers: authFetchHeaders(),
+      }).catch(() => {});
+    }
   };
 
   /**
@@ -2073,13 +2109,12 @@ export default function InitialSetupModal() {
     }
     if (invalidVendors.length > 0) {
       const msg = `Cannot proceed: ${invalidVendors.length} vendor record(s) contain missing or invalid required fields (Company Name, Email, or Mobile). Please fix them before continuing.`;
-      setVendorUploadError(msg);
       showToast('Validation Error in Vendor Master', msg, 'warning');
       setStep(2);
       return;
     }
 
-    if (!hasPoDump) {
+    if (!hasPoDump || poLineItems.length === 0) {
       const msg = UI_STRINGS.vendorPoIngestion.poDump.requiredError;
       setPoUploadError(msg);
       showToast(UI_STRINGS.vendorPoIngestion.poDump.requiredTitle, msg, 'warning');
@@ -2400,8 +2435,10 @@ export default function InitialSetupModal() {
               </div>
             </div>
 
-            {/* Error Banner if Vendor Upload has issues */}
-            {vendorUploadError && (
+            {/* Error Banner if Vendor Upload has issues (only shown when not already covered by validation warning or duplicate banner) */}
+            {vendorUploadError &&
+              !(storedVendors.length > 0 && invalidVendors.length > 0) &&
+              !(storedVendors.length === 0 && skippedDuplicateVendors.length > 0) && (
               <div
                 data-testid="vendor-upload-error-banner"
                 className="p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-800 text-rose-800 dark:text-rose-200 text-xs flex items-start gap-2.5 shadow-xs animate-shake"
@@ -2486,9 +2523,24 @@ export default function InitialSetupModal() {
                     >
                       <Download size={12} /> {UI_STRINGS.vendorPoIngestion.vendorMaster.downloadDuplicatesCsv}
                     </button>
+                    {storedVendors.length === 0 && (
+                      <button
+                        type="button"
+                        onClick={() => vendorFileInputRef.current?.click()}
+                        className="btn btn-secondary btn-xs text-[10px] font-bold flex items-center gap-1 border-slate-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-slate-700 dark:text-gray-200"
+                      >
+                        <UploadCloud size={12} /> Choose Another File
+                      </button>
+                    )}
                     <button
                       type="button"
-                      onClick={() => setSkippedDuplicateVendors([])}
+                      onClick={() => {
+                        setSkippedDuplicateVendors([]);
+                        if (storedVendors.length === 0) {
+                          clearVendorMasterData();
+                          setVendorJob(null);
+                        }
+                      }}
                       className="btn btn-secondary btn-xs text-[10px] font-bold border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-300"
                     >
                       {UI_STRINGS.vendorPoIngestion.vendorMaster.dismissDuplicatesAction}
@@ -2539,40 +2591,19 @@ export default function InitialSetupModal() {
             )}
 
             {/* Drag & Drop Vendor Master Area or Uploaded State Banner */}
-            {storedVendors.length > 0 || vendorJob?.status === 'COMPLETED' ? (
+            {storedVendors.length > 0 || (vendorJob?.status === 'COMPLETED' && skippedDuplicateVendors.length === 0 && !(vendorJob?.skippedRecords)) ? (
               <div
                 data-testid="vendor-master-uploaded-card"
-                className={`p-5 rounded-2xl border-2 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 shadow-sm animate-fade-in ${storedVendors.length === 0 && (vendorJob?.skippedRecords || skippedDuplicateVendors.length) > 0
-                  ? 'bg-amber-50/70 dark:bg-amber-950/30 border-amber-400/60 dark:border-amber-600/40'
-                  : 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-500/40 dark:border-emerald-500/30'
-                  }`}
+                className="p-5 rounded-2xl border-2 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 shadow-sm animate-fade-in bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-500/40 dark:border-emerald-500/30"
               >
                 <div className="flex items-center gap-3.5">
-                  <div
-                    className={`w-12 h-12 rounded-2xl border flex items-center justify-center shrink-0 shadow-sm ${storedVendors.length === 0 && (vendorJob?.skippedRecords || skippedDuplicateVendors.length) > 0
-                      ? 'bg-amber-500/20 text-amber-700 dark:text-amber-400 border-amber-500/30'
-                      : 'bg-emerald-600/20 text-emerald-700 dark:text-emerald-400 border-emerald-500/30'
-                      }`}
-                  >
-                    {storedVendors.length === 0 && (vendorJob?.skippedRecords || skippedDuplicateVendors.length) > 0 ? (
-                      <AlertTriangle size={24} />
-                    ) : (
-                      <CheckCircle2 size={24} />
-                    )}
+                  <div className="w-12 h-12 rounded-2xl border flex items-center justify-center shrink-0 shadow-sm bg-emerald-600/20 text-emerald-700 dark:text-emerald-400 border-emerald-500/30">
+                    <CheckCircle2 size={24} />
                   </div>
                   <div className="space-y-0.5">
                     <div className="flex items-center gap-2 flex-wrap">
-                      <span
-                        className={`text-xs font-black uppercase tracking-wider ${storedVendors.length === 0 && (vendorJob?.skippedRecords || skippedDuplicateVendors.length) > 0
-                          ? 'text-amber-900 dark:text-amber-300'
-                          : 'text-emerald-800 dark:text-emerald-300'
-                          }`}
-                      >
-                        {storedVendors.length === 0 && (vendorJob?.skippedRecords || skippedDuplicateVendors.length) > 0
-                          ? formatString(UI_STRINGS.vendorPoIngestion.vendorMaster.allDuplicatesBannerTitle, {
-                            count: vendorJob?.skippedRecords || skippedDuplicateVendors.length,
-                          })
-                          : 'Vendor Master Uploaded Successfully'}
+                      <span className="text-xs font-black uppercase tracking-wider text-emerald-800 dark:text-emerald-300">
+                        Vendor Master Uploaded Successfully
                       </span>
                       {storedVendors.length > 0 && (
                         <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-200/60 dark:bg-emerald-900/60 text-emerald-900 dark:text-emerald-200 border border-emerald-400/40">
@@ -2583,22 +2614,13 @@ export default function InitialSetupModal() {
                     <p className="text-sm font-black font-mono text-slate-900 dark:text-white">
                       {vendorFileName || vendorJob?.fileName || '—'}
                     </p>
-                    <p
-                      className={`text-[11px] font-medium ${storedVendors.length === 0 && (vendorJob?.skippedRecords || skippedDuplicateVendors.length) > 0
-                        ? 'text-amber-800/90 dark:text-amber-300/90'
-                        : 'text-emerald-800/80 dark:text-emerald-300/80'
-                        }`}
-                    >
-                      {storedVendors.length === 0 && (vendorJob?.skippedRecords || skippedDuplicateVendors.length) > 0
-                        ? formatString(UI_STRINGS.vendorPoIngestion.vendorMaster.allDuplicatesBannerHint, {
-                          fileName: vendorFileName || vendorJob?.fileName || '—',
+                    <p className="text-[11px] font-medium text-emerald-800/80 dark:text-emerald-300/80">
+                      {`${(vendorJob?.importedRecords || storedVendors.length).toLocaleString('en-IN')} suppliers parsed and loaded into vendor master${Math.max(vendorJob?.skippedRecords || 0, skippedDuplicateVendors.length) > 0
+                        ? formatString(UI_STRINGS.vendorPoIngestion.vendorMaster.duplicatesSummaryInline, {
+                          count: Math.max(vendorJob?.skippedRecords || 0, skippedDuplicateVendors.length),
                         })
-                        : `${(vendorJob?.importedRecords || storedVendors.length).toLocaleString('en-IN')} suppliers parsed and loaded into vendor master${Math.max(vendorJob?.skippedRecords || 0, skippedDuplicateVendors.length) > 0
-                          ? formatString(UI_STRINGS.vendorPoIngestion.vendorMaster.duplicatesSummaryInline, {
-                            count: Math.max(vendorJob?.skippedRecords || 0, skippedDuplicateVendors.length),
-                          })
-                          : ''
-                        }`}
+                        : ''
+                      }`}
                     </p>
                   </div>
                 </div>
@@ -3119,27 +3141,6 @@ export default function InitialSetupModal() {
               </div>
             </div>
 
-            {/* Error Banner if PO Upload has issues */}
-            {poUploadError && (
-              <div
-                data-testid="po-upload-error-banner"
-                className="p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-800 text-rose-800 dark:text-rose-200 text-xs flex items-start gap-2.5 shadow-xs animate-shake"
-              >
-                <AlertCircle className="text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" size={16} />
-                <div className="flex-1 min-w-0">
-                  <p className="font-bold text-rose-900 dark:text-rose-100">PO Dump Upload / Validation Error</p>
-                  <p className="mt-0.5 text-[11px] leading-relaxed">{poUploadError}</p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setPoUploadError(null)}
-                  className="text-rose-500 hover:text-rose-700 dark:text-rose-400 p-0.5"
-                >
-                  <X size={14} />
-                </button>
-              </div>
-            )}
-
             {/* Failure of the AI category job, with the server's reason */}
             {(aiJob?.status === 'FAILED' || (aiJob?.failedRecords ?? 0) > 0) && (
               <div
@@ -3184,7 +3185,7 @@ export default function InitialSetupModal() {
             )}
 
             {/* Progress of the AI category job, read from the server while it runs */}
-            {aiJob && (
+            {hasPoDump && aiJob && (
               <IngestionProgressCard
                 job={aiJob}
                 title={UI_STRINGS.vendorPoIngestion.aiCategory.progressTitle}

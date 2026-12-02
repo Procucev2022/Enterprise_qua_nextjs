@@ -294,13 +294,12 @@ export default function VendorEvaluationSummary({
     return Array.from(optionById.values()).filter((opt) => !isRfqOrPoSummaryEntity(opt));
   }, [reconciledBuyerVendors, vendorEvaluations, evaluationRecord]);
 
-  // Buyer-uploaded suppliers when there are any. Otherwise every supplier.
+  // Only buyer-uploaded suppliers (or an explicitly opened evaluation record) belong in the buyer evaluation picker.
   const companyOptions = useMemo(() => {
     const validOptions = allOptions.filter((c) => !isRfqOrPoSummaryEntity(c));
-    const buyerUploaded = validOptions.filter(
+    return validOptions.filter(
       (c) => c.isBuyerUploaded || (evaluationRecord ? c.id === evaluationRecord.vendorId : false)
     );
-    return buyerUploaded.length > 0 ? buyerUploaded : validOptions;
   }, [allOptions, evaluationRecord]);
 
   const initialVendorId =
@@ -313,7 +312,6 @@ export default function VendorEvaluationSummary({
       ? activeRecord.vendorId
       : '') ||
     companyOptions[0]?.id ||
-    reconciledBuyerVendors.find((v) => !isRfqOrPoSummaryEntity(v))?.id ||
     vendorEvaluations?.find(
       (e) => !isRfqOrPoSummaryEntity({ id: e.vendorId, name: e.vendorName, category: e.category })
     )?.vendorId ||

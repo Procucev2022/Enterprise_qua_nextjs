@@ -8,6 +8,7 @@ import {
   INDIAN_MOBILE_PATTERN,
   EXACT_10_DIGIT_MOBILE_PATTERN,
   sanitize10DigitMobile,
+  validateIndianMobileInput,
   PINCODE_PATTERN,
   INDIAN_PINCODE_PATTERN,
   isDummyPincode,
@@ -28,6 +29,7 @@ import {
   CIN_PATTERN,
   WEBSITE_PATTERN,
   PUBLIC_VENDOR_QUERY_SCHEMA,
+  VENDOR_DIRECTORY_QUERY_SCHEMA,
   INDIAN_STATES,
   VENDOR_DIRECTORY_AUTH_SCHEMA,
   PAYMENT_DUES_COMMUNICATION_SCHEMA,
@@ -946,5 +948,21 @@ describe('resolveCityAndStateFromPostalResult', () => {
     expect(EMAIL_PATTERN.test('http://www.google.co.in/maps/@17.038,82.123')).toBe(false);
     expect(EMAIL_PATTERN.test('https://maps.example.com/@coord/place')).toBe(false);
     expect(EMAIL_PATTERN.test('buyer.team+rfq@procucev.co.in')).toBe(true);
+  });
+
+  test('validateIndianMobileInput validates and normalizes 10-digit Indian mobile numbers', () => {
+    expect(validateIndianMobileInput('+91 98765 43210')).toEqual({ isValid: true, normalized: '9876543210' });
+    expect(validateIndianMobileInput('09876543210')).toEqual({ isValid: true, normalized: '9876543210' });
+    expect(validateIndianMobileInput('6123456789')).toEqual({ isValid: true, normalized: '6123456789' });
+    expect(validateIndianMobileInput('5123456789')).toEqual({ isValid: false, normalized: '5123456789' });
+    expect(validateIndianMobileInput('98abc43210')).toEqual({ isValid: false, normalized: '' });
+    expect(validateIndianMobileInput('')).toEqual({ isValid: false, normalized: '' });
+  });
+
+  test('VENDOR_DIRECTORY_QUERY_SCHEMA allows 20+ vendor emails while bounding pageSize', () => {
+    const twentyEmails = Array.from({ length: 20 }, (_, i) => `vendor${i + 1}@cable-company.example.com`).join(', ');
+    expect(twentyEmails.length).toBeGreaterThan(200);
+    expect(twentyEmails.length).toBeLessThanOrEqual(VENDOR_DIRECTORY_QUERY_SCHEMA.search.maxLength);
+    expect(VENDOR_DIRECTORY_QUERY_SCHEMA.pageSize.max).toBe(200);
   });
 });

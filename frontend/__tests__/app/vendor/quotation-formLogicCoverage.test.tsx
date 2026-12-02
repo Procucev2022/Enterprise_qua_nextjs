@@ -1571,6 +1571,25 @@ describe('RFQ specification download', () => {
     expect(mockRefreshVendorCredits).not.toHaveBeenCalled();
   });
 
+  test('shows Access Restricted when download returns 403 permission error without quota exhaustion', async () => {
+    stubFetch({
+      preview: () => ({ ok: false, status: 403, body: { success: false, error: 'You do not have permission to access this RFQ.' } }),
+    });
+    await renderForm({ vendorOpportunities: [opportunity()] });
+
+    await clickDownload();
+
+    await waitFor(() =>
+      expect(mockShowToast).toHaveBeenCalledWith(
+        'Access Restricted',
+        'You do not have permission to access this RFQ.',
+        'warning'
+      )
+    );
+    expect(downloadedFileNames).toEqual([]);
+    expect(mockRefreshVendorCredits).not.toHaveBeenCalled();
+  });
+
   test('uses the default allowance message when the server only flags the quota as exhausted', async () => {
     stubFetch({ preview: () => ({ ok: false, status: 200, body: { success: false, exhausted: true } }) });
     await renderForm({ vendorOpportunities: [opportunity()] });

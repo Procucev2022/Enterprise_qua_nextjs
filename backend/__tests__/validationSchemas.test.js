@@ -307,6 +307,40 @@ describe('Backend Validation Schemas Unit Tests', () => {
     expect(res.errors.targetDeliveryDate).toBeDefined();
   });
 
+  test('validates RFQ title special characters and alphanumeric requirements', () => {
+    const invalidTitleRFQ = {
+      title: 'jfuehui8744827992008!@@#$*7*(|_+/?*@@@@&^@22(@(876787556t',
+      budget: 1000,
+      deliveryLocation: 'Mumbai',
+      deliveryPincode: '400701',
+      targetDeliveryDate: '2026-05-01',
+    };
+    const res = validatePayload(VALIDATION_SCHEMAS.createRFQ, invalidTitleRFQ);
+    expect(res.isValid).toBe(false);
+    expect(res.errors.title).toBeDefined();
+
+    const symbolsOnly = {
+      title: '--- ... & ()',
+      budget: 1000,
+      deliveryLocation: 'Mumbai',
+      deliveryPincode: '400701',
+      targetDeliveryDate: '2026-05-01',
+    };
+    const symbolsRes = validatePayload(VALIDATION_SCHEMAS.createRFQ, symbolsOnly);
+    expect(symbolsRes.isValid).toBe(false);
+    expect(symbolsRes.errors.title).toContain('letters or numbers');
+
+    const validTitle = {
+      title: 'Electrical Cable Supply & Installation - Phase 1 (2026)',
+      budget: 1000,
+      deliveryLocation: 'Mumbai',
+      deliveryPincode: '400701',
+      targetDeliveryDate: '2026-05-01',
+    };
+    const validRes = validatePayload(VALIDATION_SCHEMAS.createRFQ, validTitle);
+    expect(validRes.errors.title).toBeUndefined();
+  });
+
   // Major/Minor Category are optional per line item (manualRfqModel.ts) — an
   // RFQ with no categorized line item has no derivable top-level category
   // either, and that must not block dispatch.
@@ -792,6 +826,28 @@ describe('Ticket and batch chaser schema contract', () => {
       expect(res.sanitizedData.startDate).toBe('2026-11-06');
       expect(res.sanitizedData.endDate).toBe('2026-11-16');
       expect(res.sanitizedData.dateRangePreset).toBe('last10');
+    });
+
+    test('validates vendorDirectoryQuery search length for 20+ vendor email queries', () => {
+      const { VENDOR_DIRECTORY_SEARCH_MAX_LENGTH } = require('../src/config/validationSchemas');
+      const twentyEmails = Array.from(
+        { length: 20 },
+        (_, i) => `sales.vendor${i + 1}@enterprise-cable-supplier.example.com`
+      ).join(', ');
+      expect(twentyEmails.length).toBeGreaterThan(200);
+      expect(twentyEmails.length).toBeLessThanOrEqual(VENDOR_DIRECTORY_SEARCH_MAX_LENGTH);
+
+      const validRes = validatePayload(VALIDATION_SCHEMAS.vendorDirectoryQuery, {
+        buyerId: 'all',
+        search: twentyEmails,
+      });
+      expect(validRes.isValid).toBe(true);
+
+      const tooLongRes = validatePayload(VALIDATION_SCHEMAS.vendorDirectoryQuery, {
+        search: 'x'.repeat(VENDOR_DIRECTORY_SEARCH_MAX_LENGTH + 1),
+      });
+      expect(tooLongRes.isValid).toBe(false);
+      expect(tooLongRes.errors.search).toContain(String(VENDOR_DIRECTORY_SEARCH_MAX_LENGTH));
     });
   });
 });

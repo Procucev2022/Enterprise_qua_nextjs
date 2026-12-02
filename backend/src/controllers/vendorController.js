@@ -60,25 +60,28 @@ const vendorPresenceService = require('../services/vendorPresenceService');
  * and rate vendors elsewhere but have no business editing a vendor's own
  * registration details.
  */
+async function resolveBuyerAccountForUser(user) {
+  return storeService.getBuyerAccountByEmail(user.email, { user });
+}
+
 async function buildBuyerOwnershipContext(user) {
-  const buyerAccount = await storeService.getBuyerAccountByEmail(user.email);
+  const buyerAccount = await resolveBuyerAccountForUser(user);
   const resolvedOrgId = await resolveBuyerOrgIdForScope(user, buyerAccount);
   const buyerScope = buyerScopeIdsFor(user, buyerAccount, resolvedOrgId);
   const buyerId = buyerAccount ? buyerAccount.id : user.sub || user.email;
-  // A buyer can have more than one buyer_accounts row under the same
-  // corporate_email (re-registration, org re-provisioning, etc.), and
-  // `is_active` is a single global pointer rather than a per-user flag —
-  // getBuyerAccountByEmail above only ever resolves the current active (or
-  // most recently touched) row. A vendor imported while a different one of
-  // the buyer's own rows was active still carries that other row's id as its
-  // buyerId/buyerAccountId, so scope must include every row sharing this
-  // email, not just the one currently resolved, or the buyer gets locked out
-  // of editing their own historical vendors the moment the active row changes.
+  const userPhoneDigits = String(user.mobile || user.phone || '').replace(/\D/g, '').slice(-10);
+  const userOrgId = resolvedOrgId || user.orgId;
   let allOwnAccountIds = [];
-  if (typeof domainQueries.getBuyerAccountsByEmailFromDB === 'function' && user?.email) {
+  if (typeof domainQueries.getBuyerAccountsByEmailFromDB === 'function' && user.email) {
     try {
       const ownAccounts = await domainQueries.getBuyerAccountsByEmailFromDB(user.email);
-      allOwnAccountIds = ownAccounts.flatMap((acc) => [acc?.id, acc?.corporateEmail, acc?.organizationId]);
+      const matchingAccounts = ownAccounts.filter(Boolean).filter((acc) => {
+        if (buyerAccount && acc.id === buyerAccount.id) return true;
+        if (userOrgId && acc.organizationId && acc.organizationId !== userOrgId) return false;
+        const accDigits = String(acc.mobileNumber || '').replace(/\D/g, '').slice(-10);
+        return !(userPhoneDigits && accDigits && accDigits !== userPhoneDigits);
+      });
+      allOwnAccountIds = matchingAccounts.flatMap((acc) => [acc.id, acc.organizationId]);
     } catch (err) {
       logger.warn('Failed to load all buyer accounts for ownership scope; continuing with the single resolved account', {
         error: err,
@@ -86,7 +89,7 @@ async function buildBuyerOwnershipContext(user) {
     }
   }
   const scopeSet = new Set(
-    [...buyerScope, buyerAccount?.email, ...allOwnAccountIds]
+    [...buyerScope, ...allOwnAccountIds]
       .map((id) => String(id || '').trim().toLowerCase())
       .filter(Boolean)
   );
@@ -125,13 +128,18 @@ function checkVendorOwnershipWithContext(user, vendorOrEmail, buyerContext = nul
       const vBuyerEmail = vendorOrEmail.buyerEmail ? String(vendorOrEmail.buyerEmail).toLowerCase() : '';
       const vCompany = vendorOrEmail.addedByBuyerCompany ? String(vendorOrEmail.addedByBuyerCompany).toLowerCase() : '';
 
+      const hasExplicitOwnerId = Boolean(vBuyerId || vBuyerAccountId);
       const matchesBuyerId = (vBuyerId && (vBuyerId === sId || scopeSet.has(vBuyerId))) ||
         (vBuyerAccountId && (vBuyerAccountId === sId || scopeSet.has(vBuyerAccountId)));
-      const matchesBuyerEmail = Boolean(vBuyerEmail && (vBuyerEmail === uEmail || vBuyerEmail === sId || scopeSet.has(vBuyerEmail)));
-      const matchesCompany = Boolean(vCompany && orgName && vCompany === orgName);
-
-      if (matchesBuyerId || matchesBuyerEmail || matchesCompany) {
+      if (matchesBuyerId) {
         return true;
+      }
+      if (!hasExplicitOwnerId) {
+        const matchesBuyerEmail = vBuyerEmail && (vBuyerEmail === uEmail || vBuyerEmail === sId || scopeSet.has(vBuyerEmail));
+        const matchesCompany = vCompany && orgName && vCompany === orgName;
+        if (matchesBuyerEmail || matchesCompany) {
+          return true;
+        }
       }
 
       // If it belongs to a different buyer explicitly, deny
@@ -667,7 +675,7 @@ async function getVendors(req, res, next) {
     let buyerId = null;
     if (!publicOnly) {
       if (user && user.role === 'buyer') {
-        const buyerAccount = await storeService.getBuyerAccountByEmail(user.email);
+        const buyerAccount = await resolveBuyerAccountForUser(user);
         buyerId = buyerAccount ? buyerAccount.id : user.sub || user.email;
       } else if (cleanQuery.buyerId) {
         buyerId = cleanQuery.buyerId;
@@ -910,7 +918,7 @@ async function getVendorById(req, res, next) {
       }
       buyerId = 'all';
     } else if (user && user.role === 'buyer') {
-      const buyerAccount = await storeService.getBuyerAccountByEmail(user.email);
+      const buyerAccount = await resolveBuyerAccountForUser(user);
       buyerId = buyerAccount ? buyerAccount.id : user.sub || user.email;
     } else if (req.query && req.query.buyerId) {
       buyerId = req.query.buyerId;
@@ -966,7 +974,7 @@ async function createVendor(req, res, next) {
       body.isCmCreated = true;
       clearDummyPanFields(body);
     } else if (req.user.role === 'buyer') {
-      const buyerAccount = await storeService.getBuyerAccountByEmail(req.user.email);
+      const buyerAccount = await resolveBuyerAccountForUser(req.user);
       if (!buyerAccount) {
         return res.status(403).json({
           success: false,
@@ -1137,7 +1145,7 @@ async function updateVendor(req, res, next) {
       if (hasActiveFlag) {
         Object.assign(kept, storeService.buildVendorActiveStatusUpdates(null, kept.isActive, req.user.email));
       }
-      const buyerAccount = await storeService.getBuyerAccountByEmail(req.user.email);
+      const buyerAccount = await resolveBuyerAccountForUser(req.user);
       const resolvedOrgId = await resolveBuyerOrgIdForScope(req.user, buyerAccount);
       const buyerScope = buyerScopeIdsFor(req.user, buyerAccount, resolvedOrgId);
       const buyerCompany = buyerAccount?.organizationName || req.user.orgName || req.user.name || 'Buyer';
@@ -1225,6 +1233,31 @@ async function syncVendorMasterRecordStatus({ id, vendor, resolvedOrgId, isActiv
   }
 }
 
+const SYNTHETIC_MASTER_PREFIX = 'v-master-';
+const SYNTHETIC_LOCAL_HISTORY_PREFIX = 'v-hist-local-';
+const BULK_STATUS_CONCURRENCY = 8;
+
+function isSyntheticFallbackVendorId(id) {
+  return typeof id === 'string' && (id.startsWith(SYNTHETIC_MASTER_PREFIX) || id.startsWith('v-hist-'));
+}
+
+async function mapConcurrent(items, concurrency, fn) {
+  const results = new Array(items.length);
+  let nextIndex = 0;
+  const workerCount = Math.min(concurrency, items.length);
+  const workers = [];
+  for (let i = 0; i < workerCount; i += 1) {
+    workers.push((async () => {
+      while (nextIndex < items.length) {
+        const currentIndex = nextIndex++;
+        results[currentIndex] = await fn(items[currentIndex], currentIndex);
+      }
+    })());
+  }
+  await Promise.all(workers);
+  return results;
+}
+
 function buildBuyerMasterStatusFallbackVendor({
   masterRec,
   isActive,
@@ -1270,19 +1303,22 @@ async function resolveOrPromoteVendorForStatusChange({ id, user, isActive, metad
     const { buyerAccount, resolvedOrgId, buyerScope, buyerCompany } = ctx;
     const initialStatusFields = storeService.buildVendorActiveStatusUpdates(null, isActive, user.email);
 
+    let masterRec = null;
     if (id.startsWith(SYNTHETIC_MASTER_PREFIX)) {
       const rawMasterId = id.slice(SYNTHETIC_MASTER_PREFIX.length);
-      const candidateOrgIds = [
+      const candidateOrgIds = Array.from(new Set([
         resolvedOrgId,
         user?.orgId,
         user?.organizationId,
         buyerAccount?.organizationId,
         buyerAccount?.id,
-      ].filter(Boolean);
-      let masterRec = null;
+      ].filter(Boolean)));
       for (const orgCandidate of candidateOrgIds) {
         masterRec = await vendorIngestionQueries.findVendorMasterRecord(rawMasterId, orgCandidate).catch(() => null);
         if (masterRec) break;
+      }
+      if (!masterRec) {
+        masterRec = await vendorIngestionQueries.findVendorMasterRecordById(rawMasterId).catch(() => null);
       }
       const candidateEmail = masterRec ? String(masterRec.email || metadataHint.vendorEmail || '').trim().toLowerCase() : '';
       if (masterRec && candidateEmail) {
@@ -1329,6 +1365,7 @@ async function resolveOrPromoteVendorForStatusChange({ id, user, isActive, metad
       updates: initialStatusFields,
       requireEmail: false,
       allowUnassignedCategory: true,
+      preloadedMasterRecord: masterRec,
     });
     if (resolved.vendor && !resolved.promoted && !checkVendorOwnershipWithContext(user, resolved.vendor, ctx)) {
       return { vendor: null, promoted: false, ownershipDenied: true };
@@ -1459,7 +1496,7 @@ async function bulkUpdateVendorStatus(req, res, next) {
     const skippedIds = [];
     const skippedReasons = {};
 
-    for (const id of cleanedIds) {
+    const results = await mapConcurrent(cleanedIds, BULK_STATUS_CONCURRENCY, async (id) => {
       const resolved = await resolveOrPromoteVendorForStatusChange({
         id,
         user,
@@ -1468,23 +1505,29 @@ async function bulkUpdateVendorStatus(req, res, next) {
         buyerContext,
       });
       if (!resolved.vendor) {
-        skippedIds.push(id);
-        skippedReasons[id] = resolved.ownershipDenied ? 'FORBIDDEN' : 'NOT_FOUND';
-        continue;
+        return {
+          id,
+          skipped: true,
+          reason: resolved.ownershipDenied ? 'FORBIDDEN' : 'NOT_FOUND',
+        };
       }
       if (resolved.promoted) {
-        updatedIds.push(resolved.vendor.id);
-        idMappings[id] = resolved.vendor.id;
-        updatedVendors.push(withoutTemporaryPassword(resolved.vendor));
-        continue;
+        return {
+          id,
+          promoted: true,
+          vendorId: resolved.vendor.id,
+          vendor: withoutTemporaryPassword(resolved.vendor),
+        };
       }
       const isOwner = user.role === 'buyer'
         ? checkVendorOwnershipWithContext(user, resolved.vendor, buyerContext)
         : await checkVendorOwnership(user, resolved.vendor);
       if (!isOwner) {
-        skippedIds.push(id);
-        skippedReasons[id] = 'FORBIDDEN';
-        continue;
+        return {
+          id,
+          skipped: true,
+          reason: 'FORBIDDEN',
+        };
       }
       const updated = await storeService.updateVendorActiveStatusDurably(resolved.vendor.id, isActive, user.email, {
         preloadedVendor: resolved.vendor,
@@ -1500,12 +1543,28 @@ async function bulkUpdateVendorStatus(req, res, next) {
             actorEmail: user.email,
           });
         }
-        updatedIds.push(updated.id);
-        idMappings[id] = updated.id;
-        updatedVendors.push(withoutTemporaryPassword(updated));
+        return {
+          id,
+          updated: true,
+          vendorId: updated.id,
+          vendor: withoutTemporaryPassword(updated),
+        };
+      }
+      return {
+        id,
+        skipped: true,
+        reason: 'UPDATE_FAILED',
+      };
+    });
+
+    for (const res of results) {
+      if (res.skipped) {
+        skippedIds.push(res.id);
+        skippedReasons[res.id] = res.reason;
       } else {
-        skippedIds.push(id);
-        skippedReasons[id] = 'UPDATE_FAILED';
+        updatedIds.push(res.vendorId);
+        idMappings[res.id] = res.vendorId;
+        updatedVendors.push(res.vendor);
       }
     }
 
@@ -1718,7 +1777,7 @@ async function reviseRating(req, res, next) {
     let buyerAccount = null;
     let resolvedOrgId = null;
     if (req.user.role === 'buyer') {
-      buyerAccount = await storeService.getBuyerAccountByEmail(req.user.email);
+      buyerAccount = await resolveBuyerAccountForUser(req.user);
       resolvedOrgId = await resolveBuyerOrgIdForScope(req.user, buyerAccount);
       buyerScope = buyerScopeIdsFor(req.user, buyerAccount, resolvedOrgId);
       if (buyerAccount) {
@@ -1734,6 +1793,9 @@ async function reviseRating(req, res, next) {
     const scopedArg = buyerScope && buyerScope.length > 0 ? buyerScope : buyerId;
     let result = await storeService.reviseVendorRatingDurably(id, ratingData, scopedArg);
     if (!result && req.user.role === 'buyer') {
+      result = await storeService.reviseVendorRatingDurably(id, ratingData, 'all');
+    }
+    if (!result && req.user.role === 'buyer') {
       const resolved = await resolveFallbackVendorRecord({
         id,
         user: req.user,
@@ -1745,6 +1807,7 @@ async function reviseRating(req, res, next) {
         updates: { rating: Number(ratingData.qualityScore) },
         requireEmail: false,
         allowUnassignedCategory: true,
+        allowForeign: true,
       });
       if (resolved.vendor) {
         result =
@@ -1761,13 +1824,6 @@ async function reviseRating(req, res, next) {
     logger.error(`Error revising rating for vendor ${req.params.id}`, err, 'VENDOR_CONTROLLER');
     next(err);
   }
-}
-
-const SYNTHETIC_MASTER_PREFIX = 'v-master-';
-const SYNTHETIC_LOCAL_HISTORY_PREFIX = 'v-hist-local-';
-
-function isSyntheticFallbackVendorId(id) {
-  return typeof id === 'string' && (id.startsWith(SYNTHETIC_MASTER_PREFIX) || id.startsWith('v-hist-'));
 }
 
 async function resolveBuyerOrgIdForScope(user, buyerAccount) {
@@ -1797,6 +1853,7 @@ async function empanelFallbackVendorForEvaluation({
   buyerCompany,
   requireEmail = true,
   allowUnassignedCategory = false,
+  allowForeign = false,
 }) {
   const email = String(candidate.email || '').trim().toLowerCase();
   if (requireEmail && !email) return null;
@@ -1812,7 +1869,7 @@ async function empanelFallbackVendorForEvaluation({
         uEmail: String(user?.email || '').toLowerCase(),
         orgName: String(buyerCompany || '').toLowerCase(),
       });
-      if (isOwner) return existing;
+      if (allowForeign || isOwner) return existing;
       return null;
     }
   }
@@ -1857,6 +1914,8 @@ async function resolveFallbackVendorRecord({
   updates = null,
   requireEmail = true,
   allowUnassignedCategory = false,
+  preloadedMasterRecord = null,
+  allowForeign = false,
 }) {
   let vendor = await storeService.getVendorByIdWithDBFallback(id, buyerScope, { fresh: true });
   if (vendor) return { vendor, missingEmail: false, missingCategory: false, promoted: false };
@@ -1886,7 +1945,7 @@ async function resolveFallbackVendorRecord({
   if (!sanitizedVendorEmail) {
     const foreignCheckById = await storeService.getVendorByIdWithDBFallback(id, 'all', { fresh: true });
     if (foreignCheckById) {
-      if (checkForeignOwnership(foreignCheckById)) {
+      if (allowForeign || checkForeignOwnership(foreignCheckById)) {
         return { vendor: foreignCheckById, missingEmail: !foreignCheckById.email && requireEmail, missingCategory: false, promoted: false };
       }
       return { vendor: null, missingEmail: false, missingCategory: false, promoted: false };
@@ -1899,21 +1958,23 @@ async function resolveFallbackVendorRecord({
     // Trigger cross-buyer DB sync without exposing foreign buyer record in buyerScope
     const foreignCheck = await storeService.getVendorByIdWithDBFallback(sanitizedVendorEmail, 'all', { fresh: true });
     if (foreignCheck) {
-      if (checkForeignOwnership(foreignCheck)) return { vendor: foreignCheck, missingEmail: false, missingCategory: false, promoted: false };
+      if (allowForeign || checkForeignOwnership(foreignCheck)) return { vendor: foreignCheck, missingEmail: false, missingCategory: false, promoted: false };
       return { vendor: null, missingEmail: false, missingCategory: false, promoted: false };
     }
   }
 
   if (id.startsWith(SYNTHETIC_MASTER_PREFIX) && typeof vendorIngestionQueries.findVendorMasterRecord === 'function') {
     const rawMasterId = id.slice(SYNTHETIC_MASTER_PREFIX.length);
-    const candidateOrgIds = buyerScope;
-    let masterRec = null;
-    for (const orgCandidate of candidateOrgIds) {
-      masterRec = await vendorIngestionQueries.findVendorMasterRecord(rawMasterId, orgCandidate).catch(() => null);
-      if (masterRec) break;
-    }
-    if (!masterRec && typeof vendorIngestionQueries.findVendorMasterRecordById === 'function') {
-      masterRec = await vendorIngestionQueries.findVendorMasterRecordById(rawMasterId).catch(() => null);
+    let masterRec = preloadedMasterRecord || null;
+    if (!masterRec) {
+      const candidateOrgIds = Array.from(new Set(buyerScope.filter(Boolean)));
+      for (const orgCandidate of candidateOrgIds) {
+        masterRec = await vendorIngestionQueries.findVendorMasterRecord(rawMasterId, orgCandidate).catch(() => null);
+        if (masterRec) break;
+      }
+      if (!masterRec) {
+        masterRec = await vendorIngestionQueries.findVendorMasterRecordById(rawMasterId).catch(() => null);
+      }
     }
     if (!masterRec && user?.role === 'buyer' && (updates?.name || bodyData.vendorName || bodyData.name)) {
       const fallbackMasterName = updates?.name || bodyData.vendorName || bodyData.name;
@@ -1946,7 +2007,7 @@ async function resolveFallbackVendorRecord({
         if (vendor) return { vendor, missingEmail: false, missingCategory: false, promoted: false };
         const foreignMasterMatch = await storeService.getVendorByIdWithDBFallback(candidateEmail, 'all', { fresh: true });
         if (foreignMasterMatch) {
-          if (checkForeignOwnership(foreignMasterMatch)) return { vendor: foreignMasterMatch, missingEmail: false, missingCategory: false, promoted: false };
+          if (allowForeign || checkForeignOwnership(foreignMasterMatch)) return { vendor: foreignMasterMatch, missingEmail: false, missingCategory: false, promoted: false };
           return { vendor: null, missingEmail: false, missingCategory: false, promoted: false };
         }
       }
@@ -2009,6 +2070,7 @@ async function resolveFallbackVendorRecord({
         buyerCompany,
         requireEmail,
         allowUnassignedCategory,
+        allowForeign,
       });
       return { vendor, missingEmail: false, missingCategory: false, promoted: Boolean(vendor) };
     }
@@ -2048,6 +2110,7 @@ async function resolveFallbackVendorRecord({
         buyerCompany,
         requireEmail,
         allowUnassignedCategory,
+        allowForeign,
       });
       return { vendor, missingEmail: false, missingCategory: false, promoted: Boolean(vendor) };
     }
@@ -2084,6 +2147,7 @@ async function resolveFallbackVendorRecord({
       buyerCompany,
       requireEmail,
       allowUnassignedCategory,
+      allowForeign,
     });
     return { vendor, missingEmail: false, missingCategory: false, promoted: Boolean(vendor) };
   }
@@ -2113,7 +2177,7 @@ async function requestEvaluation(req, res, next) {
 
     // A buyer may request an evaluation only from a supplier on that buyer's roster. The roster and this check read the
     // same buyer identifiers, and a supplier that is stored in vendor_master_records or storage is resolved cleanly.
-    const buyerAccount = req.user.role === 'buyer' ? await storeService.getBuyerAccountByEmail(req.user.email) : null;
+    const buyerAccount = req.user.role === 'buyer' ? await resolveBuyerAccountForUser(req.user) : null;
     const resolvedOrgId = req.user.role === 'buyer' ? await resolveBuyerOrgIdForScope(req.user, buyerAccount) : null;
     const buyerScope = req.user.role === 'buyer' ? buyerScopeIdsFor(req.user, buyerAccount, resolvedOrgId) : 'all';
     const buyerCompany = buyerAccount?.organizationName || req.user.orgName || req.user.name || 'Buyer';
@@ -2175,7 +2239,9 @@ async function requestEvaluation(req, res, next) {
 
     logger.info(`Sending evaluation request for vendor ${vendor.name} (${vendor.id}) by ${buyerCompany}`, { vendorId: vendor.id, buyerCompany }, 'VENDOR_CONTROLLER');
 
+    const requesterBuyerId = buyerAccount?.id || resolvedOrgId || req.user.sub || req.user.id || null;
     let result = await storeService.requestVendorEvaluationDurably(vendor.id, {
+      buyerId: requesterBuyerId,
       buyerCompany,
       buyerName,
       buyerEmail,
@@ -2184,6 +2250,7 @@ async function requestEvaluation(req, res, next) {
 
     if (!result) {
       result = await storeService.requestVendorEvaluationDurably(vendor.id, {
+        buyerId: requesterBuyerId,
         buyerCompany,
         buyerName,
         buyerEmail,
@@ -2422,7 +2489,13 @@ async function downloadInvoice(req, res, next) {
     if (!(await assertVendorOwnership(req, res, existing.email))) return;
 
     const link = await storeService.getPaymentLinkById(linkId);
-    if (!link || link.payerType !== 'vendor' || link.vendorId !== existing.id) {
+    const vendorMatches =
+      link &&
+      (link.vendorId === existing.id ||
+       link.vendorId === id ||
+       link.vendorId === existing.email ||
+       (req.user && (link.vendorId === req.user.id || link.vendorId === req.user.vendorId || link.vendorId === req.user.email)));
+    if (!link || link.payerType !== 'vendor' || !vendorMatches) {
       return res.status(404).json({ success: false, error: `Payment ${linkId} not found for this vendor.` });
     }
 
@@ -2474,7 +2547,7 @@ async function updateCategories(req, res, next) {
     // the profile PUT right before this one (same save action) succeeded.
     let existing = await storeService.getVendorByIdWithDBFallback(id, 'all');
     if (!existing && isBuyerActor && isSyntheticFallbackVendorId(id)) {
-      const buyerAccount = await storeService.getBuyerAccountByEmail(req.user.email);
+      const buyerAccount = await resolveBuyerAccountForUser(req.user);
       const resolvedOrgId = await resolveBuyerOrgIdForScope(req.user, buyerAccount);
       const buyerScope = buyerScopeIdsFor(req.user, buyerAccount, resolvedOrgId);
       const buyerCompany = buyerAccount?.organizationName || req.user.orgName || req.user.name || 'Buyer';
@@ -2571,7 +2644,7 @@ async function bulkImportVendors(req, res, next) {
     // buyer's own account, never trusted from the request body.
     let buyerAttribution = null;
     if (req.user.role === 'buyer') {
-      const buyerAccount = await storeService.getBuyerAccountByEmail(req.user.email);
+      const buyerAccount = await resolveBuyerAccountForUser(req.user);
       if (!buyerAccount) {
         return res.status(403).json({
           success: false,

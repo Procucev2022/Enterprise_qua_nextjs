@@ -1,6 +1,7 @@
 import React from 'react';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import QuoteMatrix from '../../../app/buyer/quote-matrix';
+import SharedBidComparisonMatrix from '../../../app/components/SharedBidComparisonMatrix';
 import { useApp } from '../../../lib/store';
 import { formatCurrency, formatIndianDate, formatIndianDateTime, parseRfqTimestamp } from '../../../lib/constants';
 import { useRouter, useSearchParams } from 'next/navigation';
@@ -162,8 +163,9 @@ describe('QuoteMatrix Component Tests', () => {
     expect(screen.getByText(/Apex Supplies Ltd./i)).toBeInTheDocument();
     expect(screen.getByText(/Kiran Valve Industries/i)).toBeInTheDocument();
     expect(screen.getByText(formatCurrency(85000))).toBeInTheDocument();
-    expect(screen.getByText(/L1 • Best Price/i)).toBeInTheDocument();
+    expect(screen.getByText(UI_STRINGS.screens.quoteMatrix.rankL1Badge)).toBeInTheDocument();
     expect(screen.getByText('L2')).toBeInTheDocument();
+    expect(screen.getByText(UI_STRINGS.screens.quoteMatrix.matrixHeading)).toBeInTheDocument();
   });
 
   test('syncs RFQ from query parameter rfq when present in URL and matches an RFQ', () => {
@@ -224,14 +226,15 @@ describe('QuoteMatrix Component Tests', () => {
 
     render(<QuoteMatrix onBackToDashboard={mockOnBackToDashboard} />);
 
-    expect(screen.getByText('Line-Item-Wise Bid Comparison')).toBeInTheDocument();
+    expect(screen.getByText(UI_STRINGS.screens.quoteMatrix.matrixHeading)).toBeInTheDocument();
     expect(screen.getByText('Centrifugal Pump 500 GPM')).toBeInTheDocument();
     expect(screen.getByText('Mounting Bracket')).toBeInTheDocument();
-    expect(screen.getByText(formatCurrency(12000))).toBeInTheDocument();
+    expect(screen.getByText('12,000')).toBeInTheDocument();
     expect(screen.queryByText(/not itemized/i)).not.toBeInTheDocument();
 
-    const downloadBtn = screen.getByText(/Download Excel/i);
+    const downloadBtn = screen.getByText(UI_STRINGS.screens.quoteMatrix.downloadFullQuotesExcel);
     expect(downloadBtn).toBeInTheDocument();
+    expect(screen.queryByText('Download Excel')).not.toBeInTheDocument();
 
     const originalCreateObjectURL = URL.createObjectURL;
     URL.createObjectURL = jest.fn(() => 'blob:mock');
@@ -249,18 +252,19 @@ describe('QuoteMatrix Component Tests', () => {
     fireEvent.change(select, { target: { value: 'unknown-id' } });
   });
 
-  test('triggers PO generator modal for preferred and non-preferred vendors and closes modal', () => {
+  test('triggers PO generator modal for all vendor columns and closes modal', () => {
     render(<QuoteMatrix onBackToDashboard={mockOnBackToDashboard} />);
 
-    const approveBtn = screen.getByText(/\[ APPROVE & GENERATE PRE-PURCHASE ORDER \]/i);
-    fireEvent.click(approveBtn);
+    const selectApexBtn = screen.getByRole('button', { name: 'Select Apex' });
+    fireEvent.click(selectApexBtn);
 
     expect(screen.getByTestId('po-modal')).toBeInTheDocument();
     const closeBtn = screen.getByText(/Close PO Modal/i);
     fireEvent.click(closeBtn);
 
-    const selectKiranBtn = screen.getByText(/Select Kiran/i);
+    const selectKiranBtn = screen.getByRole('button', { name: 'Select Kiran' });
     fireEvent.click(selectKiranBtn);
+    expect(screen.getByText(/PO Modal for Kiran Valve Industries/i)).toBeInTheDocument();
   });
 
   test('handles PO finalized flow, triggers toast, refreshRFQs, and router push', async () => {
@@ -277,8 +281,8 @@ describe('QuoteMatrix Component Tests', () => {
     });
 
     render(<QuoteMatrix onBackToDashboard={mockOnBackToDashboard} />);
-    const approveBtn = screen.getByText(/\[ APPROVE & GENERATE PRE-PURCHASE ORDER \]/i);
-    fireEvent.click(approveBtn);
+    const selectApexBtn = screen.getByRole('button', { name: 'Select Apex' });
+    fireEvent.click(selectApexBtn);
 
     const finalizeBtn = screen.getByText('Finalize PO');
     fireEvent.click(finalizeBtn);
@@ -514,12 +518,12 @@ describe('QuoteMatrix Component Tests', () => {
     const downloadFullBtn = screen.getByText('Download Full Quotes (Excel)');
     fireEvent.click(downloadFullBtn);
 
-    const selectAlphaBtn = screen.getByText(/\[ APPROVE & GENERATE PRE-PURCHASE ORDER \]/i);
+    const selectAlphaBtn = screen.getByRole('button', { name: 'Select Alpha' });
     fireEvent.click(selectAlphaBtn);
     expect(screen.getByText(/PO Modal for Alpha Supplies/i)).toBeInTheDocument();
   });
 
-  test('shows the GST estimate as not provided when a quote has no tax rate', () => {
+  test('shows the GST Amount as unset dash when a quote has no tax rate', () => {
     const noRateRfq = {
       ...mockRFQs[0],
       extractedEntities: [
@@ -554,12 +558,11 @@ describe('QuoteMatrix Component Tests', () => {
 
     render(<QuoteMatrix onBackToDashboard={mockOnBackToDashboard} />);
 
-    const gstLabel = screen.getByText('GST:');
-    expect(gstLabel.nextElementSibling).toHaveTextContent(UI_STRINGS.rfqDetails.unsetValue);
-    expect(screen.queryByText(/GST \(\d+%\)/)).not.toBeInTheDocument();
+    const gstRow = screen.getByText(UI_STRINGS.screens.quoteMatrix.rowGstAmount).closest('tr') as HTMLElement;
+    expect(within(gstRow).getByText(UI_STRINGS.dataLoad.emptyCell)).toBeInTheDocument();
   });
 
-  test('renders Discount and GST correctly in Line-Item-Wise Bid Comparison', () => {
+  test('renders Basic Amount, GST Amount, and Total Amount accurately without double-counting tax', () => {
     const discountedRfq = {
       ...mockRFQs[0],
       extractedEntities: [
@@ -611,10 +614,13 @@ describe('QuoteMatrix Component Tests', () => {
 
     render(<QuoteMatrix onBackToDashboard={mockOnBackToDashboard} />);
 
-    expect(screen.getByText('Discount (20%):')).toBeInTheDocument();
-    expect(screen.getByText('-₹40')).toBeInTheDocument();
-    expect(screen.getByText('GST (18%):')).toBeInTheDocument();
-    expect(screen.getByText('+₹29')).toBeInTheDocument();
+    const basicRow = screen.getByText(UI_STRINGS.screens.quoteMatrix.rowBasicAmount).closest('tr') as HTMLElement;
+    const gstRow = screen.getByText(UI_STRINGS.screens.quoteMatrix.rowGstAmount).closest('tr') as HTMLElement;
+    const totalRow = screen.getByText(UI_STRINGS.screens.quoteMatrix.rowTotalAmount).closest('tr') as HTMLElement;
+
+    expect(within(basicRow).getByText('160')).toBeInTheDocument();
+    expect(within(gstRow).getByText('29')).toBeInTheDocument();
+    expect(within(totalRow).getByText(formatCurrency(189))).toBeInTheDocument();
   });
 
   test('handles awarded vendor matching by awardedVendorId, awardedVendor name, and poFinalised flags', () => {
@@ -993,21 +999,50 @@ describe('QuoteMatrix Component Tests', () => {
       expect(screen.queryByText('W: 25')).not.toBeInTheDocument();
     });
 
-    test('renders source badges correctly for both Portal and Email quotes', () => {
+    test('renders unified Bid Comparison Matrix columns and bottom rows for Portal and Email quotes without a Best Price row', () => {
       const rfqWithMixedSources = {
         ...mockRFQs[0],
+        extractedEntities: [
+          {
+            id: 'li-m1',
+            itemName: 'MPL-B320P-SJ72AA',
+            technicalSpecs: 'MP-Series MPL Low-Inertia Brushless Servo Motor',
+            quantity: 2,
+            unit: 'Nos',
+          },
+        ],
         quotes: [
           {
             ...mockRFQs[0].quotes[0],
             vendorId: 'v-portal-1',
-            vendorName: 'Apex Portal Vendor',
+            vendorName: 'Plc Control Systems',
             source: 'portal' as const,
+            unitPrice: 160000,
+            totalPrice: 320000,
+            taxes: 57600,
+            warrantyYears: 2,
+            paymentTerms: '',
+            submittedAt: '2026-11-30T10:00:00.000Z',
+            remarks: 'Quotation provided for items 1, 2, and 3 only.',
+            lineItemQuotes: [
+              { lineItemId: 'li-m1', itemName: 'MPL-B320P-SJ72AA', quantity: 2, unitPrice: 160000, totalPrice: 320000 },
+            ],
           },
           {
             ...mockRFQs[0].quotes[1],
             vendorId: 'v-email-2',
-            vendorName: 'Kiran Email Vendor',
+            vendorName: 'Zancot Electronics',
             source: 'email' as const,
+            unitPrice: 128799,
+            totalPrice: 257598,
+            taxes: 46368,
+            warrantyYears: 2,
+            paymentTerms: '100% prior to dispatch (50% against PI for order initiation)',
+            submittedAt: '2026-12-01T10:00:00.000Z',
+            remarks: '18% GST Extra, Freight and packing charges Extra.',
+            lineItemQuotes: [
+              { lineItemId: 'li-m1', itemName: 'MPL-B320P-SJ72AA', quantity: 2, unitPrice: 128799, totalPrice: 257598 },
+            ],
           },
         ],
       };
@@ -1025,13 +1060,39 @@ describe('QuoteMatrix Component Tests', () => {
 
       render(<QuoteMatrix onBackToDashboard={mockOnBackToDashboard} />);
 
-      const portalBadge = screen.getByTestId('quote-source-v-portal-1');
-      expect(portalBadge).toBeInTheDocument();
-      expect(portalBadge).toHaveTextContent('🌐 Portal');
+      const card = screen.getByTestId('bid-comparison-matrix-card');
+      expect(card).toHaveClass('h-auto');
+      const table = within(card).getByRole('table');
+      expect(table).toHaveClass('h-auto');
 
-      const emailBadge = screen.getByTestId('quote-source-v-email-2');
-      expect(emailBadge).toBeInTheDocument();
-      expect(emailBadge).toHaveTextContent('✉️ Email');
+      // Two-tier headers & merged vendor columns
+      expect(screen.getByText(UI_STRINGS.screens.quoteMatrix.colSno)).toBeInTheDocument();
+      expect(screen.getByText(UI_STRINGS.screens.quoteMatrix.colItemDescription)).toBeInTheDocument();
+      expect(screen.getAllByText(UI_STRINGS.screens.quoteMatrix.colRate)).toHaveLength(2);
+      expect(screen.getAllByText(UI_STRINGS.screens.quoteMatrix.colAmount)).toHaveLength(2);
+      expect(screen.getByText('L2')).toBeInTheDocument();
+      expect(screen.getByText(UI_STRINGS.screens.quoteMatrix.rankL1Badge)).toBeInTheDocument();
+
+      // Exact row order: 2 header rows + 1 line item + 8 bottom rows = 11 rows total (zero blank rows, zero Best Price row)
+      const allRows = within(table).getAllByRole('row');
+      expect(allRows).toHaveLength(11);
+      const tbodyRows = allRows.slice(2);
+      expect(tbodyRows.map((row) => row.querySelectorAll('td')[1]?.textContent?.trim())).toEqual([
+        'MPL-B320P-SJ72AA(MP-Series MPL Low-Inertia Brushless Servo Motor)',
+        UI_STRINGS.screens.quoteMatrix.rowBasicAmount,
+        UI_STRINGS.screens.quoteMatrix.rowGstAmount,
+        UI_STRINGS.screens.quoteMatrix.rowTotalAmount,
+        UI_STRINGS.screens.quoteMatrix.rowWarranty,
+        UI_STRINGS.screens.quoteMatrix.rowPaymentTerms,
+        UI_STRINGS.screens.quoteMatrix.rowSubmitted,
+        UI_STRINGS.screens.quoteMatrix.rowRemarks,
+        UI_STRINGS.screens.quoteMatrix.rowSelectionAction,
+      ]);
+      expect(screen.queryByText(/^Best Price$/)).not.toBeInTheDocument();
+      expect(screen.getByText('30/11/2026')).toBeInTheDocument();
+      expect(screen.getByText('01/12/2026')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Select Plc' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Select Zancot' })).toBeInTheDocument();
     });
 
     it('renders followUpData AI strip with accurate responded and total invited counts and L2 rank badge', () => {
@@ -1373,6 +1434,287 @@ describe('QuoteMatrix Component Tests', () => {
       expect(parseRfqTimestamp('2026-11-20 12:00:00')).not.toBeNull();
       expect(parseRfqTimestamp('2026-11-20 12:00:00 UTC')).not.toBeNull();
       expect(parseRfqTimestamp('not-a-date')).toBeNull();
+    });
+
+    it('removes Direct Site Delivery text, displays Quantity field, and aligns with Excel format', () => {
+      const excelAlignedRfq = {
+        ...mockRFQs[0],
+        id: 'rfq-excel-layout',
+        rfqNumber: 'RFQ-EXCEL-001',
+        extractedEntities: [
+          { id: 'item-1', itemName: 'Laptop Core i7', quantity: 10, unit: 'Nos', technicalSpecs: '16GB RAM, 512GB SSD' },
+        ],
+        quotes: [
+          {
+            vendorId: 'v-101',
+            vendorName: 'Veera Solutions',
+            vendorCategory: 'Client List',
+            unitPrice: 50000,
+            totalPrice: 500000,
+            leadTimeDays: 15,
+            warrantyYears: 2,
+            paymentTerms: '45 days',
+            remarks: 'OEM warranty',
+            attachments: [],
+            lineItemQuotes: [
+              { lineItemId: 'item-1', itemName: 'Laptop Core i7', quantity: 10, unitPrice: 50000, totalPrice: 500000 },
+            ],
+          },
+        ],
+      };
+
+      (useApp as jest.Mock).mockReturnValue({
+        rfqs: [excelAlignedRfq],
+        selectedRFQForMatrix: excelAlignedRfq,
+        setSelectedRFQForMatrix: mockSetSelectedRFQForMatrix,
+        showToast: mockShowToast,
+      });
+
+      render(<QuoteMatrix onBackToDashboard={mockOnBackToDashboard} />);
+
+      // 1. "Direct site delivery" must be removed
+      expect(screen.queryByText(/direct site delivery/i)).not.toBeInTheDocument();
+
+      // 2. Quantity field is displayed in header and evaluation matrix
+      expect(screen.getAllByText(/Quantity/i).length).toBeGreaterThanOrEqual(1);
+      expect(screen.getAllByText('10 Nos').length).toBeGreaterThanOrEqual(1);
+
+      // 3. Line items and summary rows matching Excel sheet
+      expect(screen.getByText(UI_STRINGS.screens.quoteMatrix.colSno)).toBeInTheDocument();
+      expect(screen.getByText(UI_STRINGS.screens.quoteMatrix.colQty)).toBeInTheDocument();
+      expect(screen.getByText(UI_STRINGS.screens.quoteMatrix.colUom)).toBeInTheDocument();
+      expect(screen.getByText(UI_STRINGS.screens.quoteMatrix.rowBasicAmount)).toBeInTheDocument();
+      expect(screen.getByText(UI_STRINGS.screens.quoteMatrix.rowGstAmount)).toBeInTheDocument();
+      expect(screen.getByText(UI_STRINGS.screens.quoteMatrix.rowTotalAmount)).toBeInTheDocument();
+    });
+
+    it('supports SharedBidComparisonMatrix portal-specific backHref, onSelectVendor callback, and multi-item dynamic expansion', () => {
+      const multiItemRfq = {
+        ...mockRFQs[0],
+        id: 'rfq-multi-1',
+        rfqNumber: 'RFQ-MULTI-001',
+        sourcingMode: 'mode_0',
+        extractedEntities: [
+          { id: 'm-1', itemName: 'Servo Motor', quantity: 2, unit: 'Nos', targetDate: '', technicalSpecs: '400W', confidence: 1, category: 'Automation', majorCategory: 'Automation', minorCategory: 'Motors' },
+          { id: 'm-2', itemName: 'Servo Drive', quantity: 2, unit: 'Nos', targetDate: '', technicalSpecs: '230V', confidence: 1, category: 'Automation', majorCategory: 'Automation', minorCategory: 'Drives' },
+          { id: 'm-3', itemName: 'Encoder Cable', quantity: 4, unit: 'Meters', targetDate: '', technicalSpecs: '5m Shielded', confidence: 1, category: 'Automation', majorCategory: 'Automation', minorCategory: 'Cables' },
+        ],
+        quotes: [
+          {
+            ...mockRFQs[0].quotes[0],
+            vendorCategory: 'Procucev - AI Rec' as const,
+            complianceStatus: 'Fully Compliant' as const,
+            vendorId: 'v-m1',
+            vendorName: 'Automation Prime',
+            unitPrice: 1000,
+            totalPrice: 2000,
+            lineItemQuotes: [
+              { lineItemId: 'm-1', itemName: 'Servo Motor', quantity: 2, unitPrice: 1000, totalPrice: 2000 },
+            ],
+          },
+        ],
+      } as unknown as RFQItem;
+
+      const onSelectVendor = jest.fn();
+      (useApp as jest.Mock).mockReturnValue({
+        currentRole: 'category_manager',
+        rfqs: [multiItemRfq],
+        selectedRFQForMatrix: multiItemRfq,
+        setSelectedRFQForMatrix: mockSetSelectedRFQForMatrix,
+        showToast: mockShowToast,
+      });
+
+      const { unmount } = render(
+        <SharedBidComparisonMatrix
+          portal="category_manager"
+          backHref="/category-manager/all-rfqs"
+          onSelectVendor={onSelectVendor}
+        />
+      );
+
+      const table = within(screen.getByTestId('bid-comparison-matrix-card')).getByRole('table');
+      // 2 header rows + 3 line items + 8 bottom rows = 13 rows
+      expect(within(table).getAllByRole('row')).toHaveLength(13);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Select Automation' }));
+      expect(onSelectVendor).toHaveBeenCalledWith(multiItemRfq.quotes[0], multiItemRfq);
+
+      fireEvent.click(screen.getByRole('button', { name: /Back to Command Center/i }));
+      expect(mockPush).toHaveBeenCalledWith('/category-manager/all-rfqs');
+      unmount();
+
+      // Buyer portal fallback backHref -> /buyer/rfq-summary when onBackToDashboard omitted
+      mockPush.mockClear();
+      render(
+        <SharedBidComparisonMatrix
+          portal="buyer"
+          rfq={{ ...multiItemRfq, sourcingMode: 'mode_1' }}
+        />
+      );
+      fireEvent.click(screen.getByRole('button', { name: /Back to Command Center/i }));
+      expect(mockPush).toHaveBeenCalledWith('/buyer/rfq-summary');
+    });
+
+    it('handles router fallback, nullish totals, loading state, and standalone RFQ switching branches', () => {
+      // 1. Loading spinner when no RFQ is ready yet
+      (useApp as jest.Mock).mockReturnValue({
+        currentRole: 'buyer',
+        rfqs: undefined,
+        selectedRFQForMatrix: null,
+        setSelectedRFQForMatrix: mockSetSelectedRFQForMatrix,
+        showToast: mockShowToast,
+        isLoadingRFQs: true,
+      });
+      const { unmount: unmountLoading } = render(<SharedBidComparisonMatrix />);
+      expect(screen.getByText(UI_STRINGS.screens.quoteMatrix.loadingTitle)).toBeInTheDocument();
+      unmountLoading();
+
+      // 2. Router unavailable (throws) + nullish totals + missing followUp channel counts + backLabel prop
+      (useRouter as jest.Mock).mockImplementationOnce(() => {
+        throw new Error('router unavailable');
+      });
+      const sparseFollowUpRfq = {
+        id: 'rfq-sparse',
+        rfqNumber: 'RFQ-SPARSE-01',
+        title: undefined,
+        category: '',
+        status: 'In Evaluation' as const,
+        budget: 0,
+        quotesCount: undefined,
+        followUpData: {
+          rfqNumber: 'RFQ-SPARSE-01',
+          autoChasingEnabled: false,
+          totalInvited: 0,
+          respondedCount: 0,
+          callStats: { total: 0, connected: 0, avgDuration: '0s' },
+          whatsappStats: { total: 0, delivered: 0, read: 0, replied: 0 },
+          smsStats: { total: 0, delivered: 0, clicked: 0 },
+          vendors: [],
+        },
+        extractedEntities: [
+          { id: 's-1', itemName: 'Item One', quantity: undefined, unit: undefined },
+        ],
+        quotes: [
+          {
+            vendorId: '',
+            vendorName: '',
+            vendorCategory: 'Client List' as const,
+            unitPrice: undefined as any,
+            totalPrice: undefined as any,
+            leadTimeDays: 5,
+            aiMatchScore: 0,
+            warrantyYears: undefined as any,
+            complianceStatus: 'Pending Review' as const,
+            paymentTerms: '',
+            remarks: '',
+            lineItemQuotes: [],
+          },
+        ],
+      } as unknown as RFQItem;
+
+      (useApp as jest.Mock).mockReturnValue({
+        currentRole: 'category_manager',
+        rfqs: [sparseFollowUpRfq],
+        selectedRFQForMatrix: sparseFollowUpRfq,
+        setSelectedRFQForMatrix: mockSetSelectedRFQForMatrix,
+        openRFQDeepDive: mockOpenRFQDeepDive,
+        showToast: mockShowToast,
+      });
+
+      render(
+        <SharedBidComparisonMatrix
+          backLabel="Back to All RFQs"
+          backHref="/category-manager/all-rfqs"
+        />
+      );
+      expect(screen.getByRole('button', { name: /Back to All RFQs/i })).toBeInTheDocument();
+      expect(screen.getAllByText(UI_STRINGS.dataLoad.emptyCell).length).toBeGreaterThan(0);
+      // Clicking back button with null router uses window.location fallback cleanly without throwing
+      fireEvent.click(screen.getByRole('button', { name: /Back to All RFQs/i }));
+    });
+
+    it("displays 'Not Specified' when quotation has no warranty period provided instead of defaulting to 2 Years", () => {
+      const rfqWithUnspecifiedWarranty: any = {
+        id: 'rfq-unspec-war',
+        rfqNumber: 'RFQ-UNSPEC-WAR',
+        title: 'Security System Procurement',
+        status: 'Closed',
+        sourcingMode: 'mode_1',
+        category: 'Security',
+        createdAt: '2026-03-01T10:00:00.000Z',
+        quotes: [
+          {
+            vendorId: 'v-unspec',
+            vendorName: 'Jmv Fire Security System',
+            unitPrice: 22500,
+            totalPrice: 22500,
+            leadTimeDays: 7,
+            warrantyYears: null as any,
+            complianceStatus: 'Pending Review',
+            paymentTerms: 'GST-18 EXTRA',
+            remarks: 'SHIPPING CHARGES 250',
+          },
+          {
+            vendorId: 'v-zero',
+            vendorName: 'Zero War Co',
+            unitPrice: 23000,
+            totalPrice: 23000,
+            leadTimeDays: 5,
+            warrantyYears: 0,
+            complianceStatus: 'Compliant',
+          },
+        ],
+      } as any;
+
+      (useApp as jest.Mock).mockReturnValue({
+        rfqs: [rfqWithUnspecifiedWarranty],
+        selectedRFQForMatrix: rfqWithUnspecifiedWarranty,
+        setSelectedRFQForMatrix: mockSetSelectedRFQForMatrix,
+        showToast: mockShowToast,
+      });
+
+      render(<QuoteMatrix onBackToDashboard={mockOnBackToDashboard} />);
+
+      expect(screen.getByText('Not Specified')).toBeInTheDocument();
+      expect(screen.getByText('None')).toBeInTheDocument();
+    });
+
+    it('fetches a missing standalone RFQ at most once when fetchRFQById fails or rejects', async () => {
+      mockFetchRFQById.mockClear();
+      mockFetchRFQById.mockResolvedValueOnce({ success: false, error: 'Not found' });
+      mockRfqParam = 'RFQ-DOES-NOT-EXIST';
+
+      (useApp as jest.Mock).mockReturnValue({
+        currentRole: 'buyer',
+        rfqs: [],
+        selectedRFQForMatrix: null,
+        setSelectedRFQForMatrix: mockSetSelectedRFQForMatrix,
+        showToast: mockShowToast,
+      });
+
+      const { rerender, unmount } = render(<SharedBidComparisonMatrix portal="buyer" />);
+
+      await waitFor(() => {
+        expect(screen.getByText(UI_STRINGS.screens.quoteMatrix.noRfqsTitle)).toBeInTheDocument();
+      });
+      expect(mockFetchRFQById).toHaveBeenCalledTimes(1);
+
+      // Re-rendering with unchanged rfqParam while rfqs remains empty must not loop
+      rerender(<SharedBidComparisonMatrix portal="buyer" />);
+      expect(mockFetchRFQById).toHaveBeenCalledTimes(1);
+      unmount();
+
+      // Rejection case must also settle cleanly without infinite retries
+      mockFetchRFQById.mockClear();
+      mockFetchRFQById.mockRejectedValueOnce(new Error('Network unavailable'));
+      mockRfqParam = 'RFQ-NETWORK-FAIL';
+
+      render(<SharedBidComparisonMatrix portal="buyer" />);
+      await waitFor(() => {
+        expect(screen.getByText(UI_STRINGS.screens.quoteMatrix.noRfqsTitle)).toBeInTheDocument();
+      });
+      expect(mockFetchRFQById).toHaveBeenCalledTimes(1);
+      mockRfqParam = null;
     });
   });
 });

@@ -563,8 +563,10 @@ describe('lib/store.tsx Dedicated Booster Suite', () => {
           await capturedApp?.ensureRouteData(p, 'buyer');
         }
         await capturedApp?.ensureRouteData('/vendor/dashboard', 'vendor');
+        await capturedApp?.ensureRouteData('/vendor/rfq-details?rfq=123', 'vendor');
         await capturedApp?.ensureRouteData('/admin/overview', 'admin');
         await capturedApp?.ensureRouteData('/category-manager/kanban', 'category_manager');
+        await capturedApp?.ensureRouteData('/category-manager/rfq-details?rfq=123', 'category_manager');
       });
 
       expect(screen.getByTestId('ready')).toBeInTheDocument();

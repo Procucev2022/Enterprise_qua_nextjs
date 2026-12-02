@@ -839,10 +839,13 @@ describe('_dispatchCall', () => {
     expect(result.skipped).toBe(true);
   });
 
-  test('returns skipped:true with reason calling_not_implemented in production', async () => {
+  test('returns skipped:true with reason calling_not_configured in production without OBD credentials', async () => {
+    const saved = process.env.OBD_USERNAME;
+    delete process.env.OBD_USERNAME;
     const result = await scheduler._dispatchCall(RFQ, VENDOR);
     expect(result.skipped).toBe(true);
-    expect(result.reason).toBe('calling_not_implemented');
+    expect(result.reason).toBe('calling_not_configured');
+    if (saved !== undefined) process.env.OBD_USERNAME = saved;
   });
 });
 

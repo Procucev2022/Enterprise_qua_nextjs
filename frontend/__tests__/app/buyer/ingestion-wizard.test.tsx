@@ -463,7 +463,7 @@ describe('IngestionWizard (Direct Manual Form with Top Document Upload)', () => 
     fireEvent.change(locationInput, { target: { value: 'Location A' } });
     expect(locationInput).toHaveValue('Location A');
 
-    // Click Clear Form
+    // Click Clear Form without files
     const clearButtons = screen.getAllByRole('button', { name: /Clear Form/i });
     fireEvent.click(clearButtons[0]);
 
@@ -471,11 +471,25 @@ describe('IngestionWizard (Direct Manual Form with Top Document Upload)', () => 
     expect(locationInput).toHaveValue('');
   });
 
+  it('resets uploaded files when Clear Form is clicked with files', () => {
+    renderWizard();
+
+    // Upload a document
+    const docFile = new File(['content'], 'test-spec.docx', { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' });
+    uploadFile(docFile);
+    expect(screen.getByText('test-spec.docx')).toBeInTheDocument();
+
+    const clearButtons = screen.getAllByRole('button', { name: /Clear Form/i });
+    fireEvent.click(clearButtons[0]);
+
+    expect(screen.queryByText('test-spec.docx')).not.toBeInTheDocument();
+  });
+
   it('handles file input triggers and file additions', () => {
     renderWizard();
 
-    // Clicking Select Files button triggers file input
-    const selectFilesBtn = screen.getByRole('button', { name: /Select Files/i });
+    // Clicking Select Document button triggers file input
+    const selectFilesBtn = screen.getByRole('button', { name: /Select (Document|Files)/i });
     fireEvent.click(selectFilesBtn);
 
     // Add document file
@@ -786,6 +800,19 @@ describe('IngestionWizard (Direct Manual Form with Top Document Upload)', () => 
   });
 
   it('refreshes delivery location, pincode, and target date from a re-extracted document without requiring Clear Form first', async () => {
+    // The extracted pincode starts a debounced postal lookup that rewrites the
+    // location to "City, State". That race made this test pass or fail with
+    // machine load; it is about re-extraction, so the lookup is held off here.
+    const realValidatePincode = (validatePincode as jest.Mock).getMockImplementation();
+    (validatePincode as jest.Mock).mockImplementation(async () => ({ isValid: false, message: '' }));
+    try {
+      await runReExtractionScenario();
+    } finally {
+      (validatePincode as jest.Mock).mockImplementation(realValidatePincode);
+    }
+  });
+
+  async function runReExtractionScenario() {
     renderWizard();
 
     // First document: extraction fills delivery location/pincode/date.
@@ -838,7 +865,7 @@ describe('IngestionWizard (Direct Manual Form with Top Document Upload)', () => 
     });
     expect(screen.getByPlaceholderText(MODAL.deliveryPincodePlaceholder)).toHaveValue('411001');
     expect(screen.getByLabelText(/Target Delivery Date/i)).toHaveValue('2026-11-20');
-  });
+  }
 
   it('falls back to a default message when extraction fails without an error string', async () => {
     renderWizard();

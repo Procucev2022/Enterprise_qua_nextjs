@@ -9,6 +9,8 @@ const PHONE_REGEX = /^[+]?[(]?[0-9]{1,4}[)]?[-\s./0-9]{7,15}$/;
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const BULK_IMPORT_SESSION_ID_REGEX = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}|bulk-import-\d+-[a-z0-9]{1,12})$/i;
 const VENDOR_BULK_INVITATION_MAX_IDS = 15;
+// Enough headroom for 20-50 pasted vendor emails/names in Invite Vendors "All Vendors" search.
+const VENDOR_DIRECTORY_SEARCH_MAX_LENGTH = 2500;
 const BOT_EMAIL_RECIPIENT_LIMIT = 50;
 const BOT_EMAIL_ATTACHMENT_LIMIT = 10;
 const BOT_EMAIL_ATTACHMENT_MAX_BYTES = 5 * 1024 * 1024;
@@ -400,6 +402,13 @@ const VALIDATION_SCHEMAS = {
   evaluationListQuery: {
     vendorId: { type: 'string', required: false, minLength: 1, maxLength: 128 },
   },
+  evaluationRequestsQuery: {
+    search: { type: 'string', required: false, maxLength: 255 },
+    status: { type: 'string', required: false, enum: ['all', 'completed', 'pending'] },
+    startDate: { type: 'string', required: false, maxLength: 64 },
+    endDate: { type: 'string', required: false, maxLength: 64 },
+    limit: { type: 'string', required: false, maxLength: 16 },
+  },
   clientLogEntry: {
       level: { type: 'string', required: false, enum: ['DEBUG', 'INFO', 'WARN', 'ERROR', 'FATAL', 'AUDIT'] },
     message: {
@@ -749,7 +758,15 @@ const VALIDATION_SCHEMAS = {
   },
 
   createRFQ: {
-    title: { type: 'string', required: true, minLength: 3, maxLength: 200 },
+    title: {
+      type: 'string',
+      required: true,
+      minLength: 3,
+      maxLength: 200,
+      pattern: /^[A-Za-z0-9\s\-–—_.,/&'"+():]+$/,
+      message: 'Title must be 3 to 200 characters and contain only letters, numbers, spaces, and standard punctuation.',
+      custom: (val) => (!/[A-Za-z0-9]/.test(val || '') ? 'Title must contain letters or numbers.' : null),
+    },
     // A buyer may not know the exact taxonomy slot for every line item up
     // front (see ingestion-wizard.tsx / manualRfqModel.ts) — an RFQ dispatched
     // with no line item categorized ends up with no derivable top-level
@@ -819,7 +836,15 @@ const VALIDATION_SCHEMAS = {
   // (closingDeadline, isExtended, extensionHours, extendedAt) are absent too: only
   // the extension endpoint writes them.
   updateRFQ: {
-    title: { type: 'string', required: false, minLength: 3, maxLength: 200 },
+    title: {
+      type: 'string',
+      required: false,
+      minLength: 3,
+      maxLength: 200,
+      pattern: /^[A-Za-z0-9\s\-–—_.,/&'"+():]+$/,
+      message: 'Title must be 3 to 200 characters and contain only letters, numbers, spaces, and standard punctuation.',
+      custom: (val) => (val && !/[A-Za-z0-9]/.test(val) ? 'Title must contain letters or numbers.' : null),
+    },
     category: { type: 'string', required: false, minLength: 2 },
     status: { type: 'string', required: false, minLength: 2, maxLength: 40 },
     sourcingMode: { type: 'string', required: false, minLength: 2, maxLength: 20 },
@@ -1169,7 +1194,7 @@ const VALIDATION_SCHEMAS = {
     email: { type: 'string', required: true, message: 'Email is required for registration.' },
     name: { type: 'string', required: false },
     password: { type: 'string', required: false },
-    mobile: { type: 'string', required: false, pattern: INDIAN_MOBILE_REGEX, message: INDIAN_MOBILE_MESSAGE },
+    mobile: { type: 'string', required: true, pattern: INDIAN_MOBILE_REGEX, message: INDIAN_MOBILE_MESSAGE },
     role: { type: 'string', required: false },
     orgName: { type: 'string', required: false },
     street: { type: 'string', required: false },
@@ -1475,7 +1500,7 @@ const VALIDATION_SCHEMAS = {
   // Authenticated vendor directory — search, pagination, and indexed public category filters
   vendorDirectoryQuery: {
     buyerId: { type: 'string', required: false, maxLength: 128 },
-    search: { type: 'string', required: false, maxLength: 200 },
+    search: { type: 'string', required: false, maxLength: VENDOR_DIRECTORY_SEARCH_MAX_LENGTH },
     email: { type: 'string', required: false, maxLength: 200 },
     category: { type: 'string', required: false, maxLength: 200 },
     majors: { type: 'string', required: false, maxLength: 1000 },
@@ -1590,6 +1615,7 @@ const VALIDATION_SCHEMAS = {
 
   // Channels for POST /api/rfqs/:id/batch-chaser. The request must name at least one channel,
   // each channel at most once, and no more channels than BATCH_CHASER_CHANNELS holds.
+  // Optional vendorName / vendorId allows targeting a single vendor.
   batchChaserChannels: {
     channels: {
       type: 'array',
@@ -1613,6 +1639,8 @@ const VALIDATION_SCHEMAS = {
         return null;
       },
     },
+    vendorName: { type: 'string', required: false, maxLength: 250 },
+    vendorId: { type: 'string', required: false, maxLength: 100 },
   },
 
   approvalAction: {
@@ -2133,4 +2161,5 @@ module.exports = {
   VALIDATION_SCHEMAS,
   validatePayload,
   VENDOR_BULK_INVITATION_MAX_IDS,
+  VENDOR_DIRECTORY_SEARCH_MAX_LENGTH,
 };

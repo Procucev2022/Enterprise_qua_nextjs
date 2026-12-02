@@ -69,6 +69,17 @@ const {
 
 const { INGESTION_OUTCOME } = emailGatewayQueries;
 
+// Ledger outcomes representing an email that succeeded (or was accepted for RFQ/quote delivery)
+// rather than failing or being rejected/skipped. Duplicate re-encounters check this so a
+// previously failed or rejected message is never mislabeled as Gmail "Processed".
+const SUCCESS_LEDGER_STATUSES = new Set([
+  INGESTION_OUTCOME.INGESTED,
+  INGESTION_OUTCOME.QUOTE_INGESTED,
+  INGESTION_OUTCOME.RFQ_GROUP_CREATED,
+  INGESTION_OUTCOME.ACK_PENDING,
+  INGESTION_OUTCOME.ACK_SENT,
+]);
+
 // A poll that never clears its flag (a Gmail or Gemini call that hangs) must not
 // block every later run on a warm Worker isolate. The flag only counts as held
 // for this long; each external call is also bounded so a hang ends the poll.
@@ -283,6 +294,11 @@ function resolveConfig(env = process.env) {
     // Optional extra restriction on top of the buyer-account requirement.
     allowedDomains: splitList(env.EMAIL_GATEWAY_ALLOWED_DOMAINS),
     allowedSenders: splitList(env.EMAIL_GATEWAY_ALLOWED_SENDERS),
+    trustedForwarders: splitList(
+      env.EMAIL_GATEWAY_TRUSTED_FORWARDERS !== undefined
+        ? env.EMAIL_GATEWAY_TRUSTED_FORWARDERS
+        : (EMAIL_GATEWAY_CONFIG.DEFAULT_TRUSTED_FORWARDERS || []).join(',')
+    ),
     autoRegisterUnregisteredBuyers: String(env.EMAIL_GATEWAY_AUTO_REGISTER || 'true').toLowerCase() !== 'false',
     labelProcessed: (env.GMAIL_LABEL_PROCESSED || EMAIL_GATEWAY_CONFIG.LABEL_PROCESSED).trim(),
     labelError: (env.GMAIL_LABEL_ERROR || EMAIL_GATEWAY_CONFIG.LABEL_ERROR).trim(),
@@ -644,6 +660,67 @@ function isGatewayOrSystemEmail(email, config = {}) {
 }
 
 /**
+ * True when `email` belongs to the configured internal trusted-forwarder list
+ * (e.g. invitations@procucev.com / invitations@procucev.store) allowed to forward
+ * buyer requisitions to rfq@procucev.com with the buyer email in CC.
+ */
+function isTrustedForwarderAddress(email, config) {
+  const normalized = normalizeSingleMailbox(email);
+  if (!normalized) return false;
+  const configured = config?.trustedForwarders || resolveConfig().trustedForwarders;
+  return configured.map(normalizeSingleMailbox).includes(normalized);
+}
+
+/**
+ * Extracts normalized, non-gateway, non-system CC recipient emails for a message.
+ */
+function collectForwarderCcCandidates(message, config) {
+  const senderAddress = normalizeSingleMailbox(message?.fromAddress);
+  const toSet = new Set(collectRecipientAddresses(message));
+  const rawCcList = [
+    ...(Array.isArray(message?.ccAddresses) ? message.ccAddresses : []),
+    ...(Array.isArray(message?.cc) ? message.cc : (message?.cc ? [message.cc] : [])),
+  ];
+  return normalizeRecipientList(rawCcList).filter(
+    (addr) =>
+      addr !== senderAddress &&
+      !toSet.has(addr) &&
+      !isGatewayOrSystemEmail(addr, config) &&
+      !isTrustedForwarderAddress(addr, config)
+  );
+}
+
+/**
+ * True only when a trusted internal forwarder sends a non-automated, non-notice
+ * email directly to the buyer RFQ mailbox with at least one eligible buyer in CC.
+ */
+function hasTrustedForwarderBuyerContext(message, config) {
+  if (!message || config?.isVendorMailbox === true) return false;
+  if (!isTrustedForwarderAddress(message.fromAddress, config)) return false;
+  if (message.automatedReason || isBounceOrAutoReplyMessage(message) || isOwnNoticeSubject(message.subject)) {
+    return false;
+  }
+  if (!isStrictBuyerRfqMailbox(message, config)) return false;
+  return collectForwarderCcCandidates(message, config).length > 0;
+}
+
+function trustedForwarderDenied(reason, forwardedByEmail, extra = {}) {
+  return {
+    allowed: false,
+    reason,
+    scenario: EMAIL_RFQ_SCENARIOS.TRUSTED_FORWARDER_CC,
+    primaryBuyerAccount: null,
+    sharedBuyerAccounts: [],
+    sharedBuyerAccountIds: [],
+    sharedBuyerEmails: [],
+    shouldAutoRegisterSender: false,
+    isTrustedForwarder: true,
+    forwardedByEmail,
+    ...extra,
+  };
+}
+
+/**
  * Look up a registered buyer account by email address.
  * An account is considered "registered" if it exists in storeService or identity DB
  * and is NOT an unverified auto-registered placeholder waiting for initial onboarding.
@@ -709,8 +786,11 @@ async function resolveMultiBuyerAttribution(message, config = resolveConfig(), p
 
   const allowedSenders = Array.isArray(config?.allowedSenders) ? config.allowedSenders : [];
   const allowedDomains = Array.isArray(config?.allowedDomains) ? config.allowedDomains : [];
+  const isTrustedForwarderSender =
+    config?.isVendorMailbox !== true &&
+    isTrustedForwarderAddress(senderAddress, config);
 
-  if (allowedSenders.length > 0 && !allowedSenders.includes(senderAddress)) {
+  if (!isTrustedForwarderSender && allowedSenders.length > 0 && !allowedSenders.includes(senderAddress)) {
     return {
       allowed: false,
       reason: EMAIL_GATEWAY_MESSAGES.SENDER_NOT_LISTED.replace('{address}', senderAddress),
@@ -723,7 +803,7 @@ async function resolveMultiBuyerAttribution(message, config = resolveConfig(), p
     };
   }
 
-  if (allowedDomains.length > 0) {
+  if (!isTrustedForwarderSender && allowedDomains.length > 0) {
     const domain = senderAddress.split('@')[1] || '';
     if (!allowedDomains.includes(domain)) {
       return {
@@ -739,14 +819,17 @@ async function resolveMultiBuyerAttribution(message, config = resolveConfig(), p
     }
   }
 
-  let senderAccount = preloadedSenderAccount !== undefined
-    ? preloadedSenderAccount
-    : (await storeService.getBuyerAccountByEmail(senderAddress));
+  let senderAccount = null;
+  if (!isTrustedForwarderSender) {
+    senderAccount = preloadedSenderAccount !== undefined
+      ? preloadedSenderAccount
+      : (await storeService.getBuyerAccountByEmail(senderAddress));
 
-  if (!senderAccount) {
-    const linked = await linkExistingIdentityBuyer(senderAddress);
-    if (linked && linked.buyerAccount) {
-      senderAccount = linked.buyerAccount;
+    if (!senderAccount) {
+      const linked = await linkExistingIdentityBuyer(senderAddress);
+      if (linked && linked.buyerAccount) {
+        senderAccount = linked.buyerAccount;
+      }
     }
   }
 
@@ -811,6 +894,7 @@ async function resolveMultiBuyerAttribution(message, config = resolveConfig(), p
       sharedBuyerEmails: additionalCcBuyers.map((b) => b.corporateEmail).filter(Boolean),
       isSharedRfq: additionalCcBuyers.length > 0,
       shouldAutoRegisterSender: false,
+      ...(isTrustedForwarderSender ? { isTrustedForwarder: true, forwardedByEmail: senderAddress } : {}),
       authorisation: {
         allowed: true,
         reason: null,
@@ -822,7 +906,94 @@ async function resolveMultiBuyerAttribution(message, config = resolveConfig(), p
         { email: primaryCcBuyer.corporateEmail, buyer: primaryCcBuyer, isPrimary: true },
         ...additionalCcBuyers.map((b) => ({ email: b.corporateEmail, buyer: b, isPrimary: false })),
       ],
-      senderAddress,
+      senderAddress: isTrustedForwarderSender ? (primaryCcBuyer.corporateEmail || senderAddress) : senderAddress,
+      toAddresses: toRecipients,
+      ccAddresses: ccRecipients,
+    };
+  }
+
+  // Scenario 3b: Trusted internal forwarder (e.g. invitations@procucev.com) -> rfq@procucev.com
+  // with an unregistered or pending-onboarding buyer email in CC.
+  if (isTrustedForwarderSender && registeredCcBuyers.length === 0) {
+    const ccCandidates = ccRecipients.filter((addr) => !isTrustedForwarderAddress(addr, config));
+    if (
+      !isStrictBuyerRfqMailbox(message, config) ||
+      message?.automatedReason ||
+      ccCandidates.length === 0 ||
+      config?.autoRegisterUnregisteredBuyers === false
+    ) {
+      return trustedForwarderDenied(
+        EMAIL_GATEWAY_MESSAGES.TRUSTED_FORWARDER_NO_CC_BUYER.replace('{address}', senderAddress),
+        senderAddress
+      );
+    }
+
+    let primaryCcEmail = null;
+    for (const candidate of ccCandidates) {
+      const candidateVendor = await emailGateway.resolveVendorFromEmail(candidate, null).catch(() => null);
+      if (!candidateVendor) {
+        primaryCcEmail = candidate;
+        break;
+      }
+    }
+
+    if (!primaryCcEmail) {
+      return trustedForwarderDenied(EMAIL_GATEWAY_MESSAGES.EXISTING_VENDOR_BLOCKED, senderAddress);
+    }
+
+    if (allowedSenders.length > 0 && !allowedSenders.includes(primaryCcEmail)) {
+      return trustedForwarderDenied(
+        EMAIL_GATEWAY_MESSAGES.SENDER_NOT_LISTED.replace('{address}', primaryCcEmail),
+        senderAddress
+      );
+    }
+
+    if (allowedDomains.length > 0) {
+      const ccDomain = primaryCcEmail.split('@')[1] || '';
+      if (!allowedDomains.includes(ccDomain)) {
+        return trustedForwarderDenied(
+          EMAIL_GATEWAY_MESSAGES.DOMAIN_NOT_LISTED.replace('{domain}', ccDomain),
+          senderAddress
+        );
+      }
+    }
+
+    const onboardResult = await emailGateway.getOrCreateBuyerAccount(primaryCcEmail, {
+      isStrictBuyerMailbox: true,
+    });
+    if (onboardResult?.blocked) {
+      return trustedForwarderDenied(
+        onboardResult.reason === 'existing_vendor'
+          ? EMAIL_GATEWAY_MESSAGES.EXISTING_VENDOR_BLOCKED
+          : EMAIL_GATEWAY_MESSAGES.SKIPPED_NON_BUYER_MAILBOX,
+        senderAddress,
+        { blocked: true, blockReason: onboardResult.reason }
+      );
+    }
+    return {
+      allowed: true,
+      reason: null,
+      scenario: EMAIL_RFQ_SCENARIOS.TRUSTED_FORWARDER_CC,
+      primaryBuyerAccount: onboardResult.buyerAccount,
+      sharedBuyerAccounts: [],
+      sharedBuyerAccountIds: [],
+      sharedBuyerEmails: [],
+      isSharedRfq: false,
+      shouldAutoRegisterSender: true,
+      isTrustedForwarder: true,
+      forwardedByEmail: senderAddress,
+      authorisation: {
+        allowed: true,
+        reason: null,
+        buyerAccount: onboardResult.buyerAccount,
+        isAutoRegistered: Boolean(onboardResult.isNew || onboardResult.isAutoRegistered),
+        isOnboardingPending: Boolean(onboardResult.isNew || onboardResult.isOnboardingPending),
+        tempPassword: onboardResult.tempPassword,
+      },
+      eligibleNotificationRecipients: [
+        { email: primaryCcEmail, buyer: onboardResult.buyerAccount, isPrimary: true },
+      ],
+      senderAddress: primaryCcEmail,
       toAddresses: toRecipients,
       ccAddresses: ccRecipients,
     };
@@ -1645,7 +1816,10 @@ async function extractRfqReferenceFromEmail(message, { vendorRecord = null, allo
     if (foundRfq) return { targetRfq: foundRfq, referencedNumber: foundRfq.rfqNumber || cand };
   }
 
-  const firstReferencedNumber = primaryCandidates[0] || fallbackCandidates[0] || null;
+  const firstReferencedNumber =
+    primaryCandidates.find((cand) => /\d/.test(cand)) ||
+    fallbackCandidates.find((cand) => /\d/.test(cand)) ||
+    null;
 
   // Priority 3: Unambiguous single active open invite within the last 48h
   if (!firstReferencedNumber && allowInviteFallback) {
@@ -2530,7 +2704,29 @@ async function queueFailedEmailGatewayDelivery(message, deliveryKind, delivery) 
 }
 
 /** Tell a registered buyer their email did not become an RFQ, within the auto-reply guards. */
-async function notifyRfqNotCreated(message, reason, { buyerAccount = null, config = {}, count, max, authorisation = null } = {}) {
+async function notifyRfqNotCreated(
+  message,
+  reason,
+  { buyerAccount = null, config = {}, count, max, authorisation = null, recipientEmail = null } = {}
+) {
+  const targetAddress = recipientEmail || message.fromAddress;
+  const targetMessage = targetAddress && targetAddress !== message.fromAddress
+    ? { ...message, fromAddress: targetAddress }
+    : message;
+
+  const queueFailedNoticeSafely = async (deliveryKind, delivery) => {
+    try {
+      await emailGateway.queueFailedEmailGatewayDelivery(targetMessage, deliveryKind, delivery);
+    } catch (queueError) {
+      logger.error('Failed to persist retry record for failed gateway notice', {
+        error: queueError,
+        messageId: message.messageId || null,
+        deliveryKind,
+        fromAddress: targetAddress,
+      }, 'EMAIL_GATEWAY');
+    }
+  };
+
   // If the buyer is unverified / pending onboarding and has a temporary password, dispatch their credentials too!
   if (
     authorisation &&
@@ -2538,8 +2734,8 @@ async function notifyRfqNotCreated(message, reason, { buyerAccount = null, confi
     authorisation.tempPassword
   ) {
     const credentials = {
-      to: message.fromAddress,
-      recipientName: buyerDisplayName(buyerAccount, message),
+      to: targetAddress,
+      recipientName: buyerDisplayName(buyerAccount, targetMessage),
       tempPassword: authorisation.tempPassword,
       contactPhone: buyerAccount?.mobileNumber || PLACEHOLDER_MOBILE_NUMBER,
     };
@@ -2549,10 +2745,10 @@ async function notifyRfqNotCreated(message, reason, { buyerAccount = null, confi
       logger.error('Failed to dispatch buyer credentials on failed RFQ creation', {
         error,
         messageId: message.messageId || null,
-        fromAddress: message.fromAddress || null,
+        fromAddress: targetAddress || null,
         deliveryKind: EMAIL_GATEWAY_DELIVERY_KIND.BUYER_CREDENTIALS,
       }, 'EMAIL_GATEWAY');
-      await queueFailedEmailGatewayDelivery(message, EMAIL_GATEWAY_DELIVERY_KIND.BUYER_CREDENTIALS, {
+      await queueFailedNoticeSafely(EMAIL_GATEWAY_DELIVERY_KIND.BUYER_CREDENTIALS, {
         buyerName: credentials.recipientName,
         tempPassword: credentials.tempPassword,
         contactPhone: credentials.contactPhone,
@@ -2561,12 +2757,12 @@ async function notifyRfqNotCreated(message, reason, { buyerAccount = null, confi
   }
 
   return sendAutoReply(
-    message,
+    targetMessage,
     AUTO_REPLY_KIND.RFQ_NOT_CREATED,
     async () => {
       const notice = {
-        to: message.fromAddress,
-        buyerName: buyerDisplayName(buyerAccount, message),
+        to: targetAddress,
+        buyerName: buyerDisplayName(buyerAccount, targetMessage),
         reason,
         originalSubject: message.subject,
         count,
@@ -2580,10 +2776,10 @@ async function notifyRfqNotCreated(message, reason, { buyerAccount = null, confi
         logger.error('RFQ-not-created email provider did not accept the notice', {
           error,
           messageId: message.messageId || null,
-          fromAddress: message.fromAddress || null,
+          fromAddress: targetAddress || null,
           reason: notice.reason,
         }, 'EMAIL_GATEWAY');
-        await queueFailedEmailGatewayDelivery(message, EMAIL_GATEWAY_DELIVERY_KIND.RFQ_NOT_CREATED, {
+        await queueFailedNoticeSafely(EMAIL_GATEWAY_DELIVERY_KIND.RFQ_NOT_CREATED, {
           buyerName: notice.buyerName,
           reason: notice.reason,
           originalSubject: notice.originalSubject,
@@ -2618,16 +2814,26 @@ function checkRfqCredits(buyerAccount, sourcingMode, needed) {
  * portal upload is stored. Best-effort: a file that is the wrong type, too large,
  * or cannot be written is logged and left off — it never stops the RFQ.
  */
-async function storeEmailAttachments(message, { saveFn = null, contextLabel = 'RFQ' } = {}) {
+async function storeEmailAttachments(message, { saveFn = null, contextLabel = 'RFQ', excludeFileNames = [] } = {}) {
   const saved = [];
   const persist = typeof saveFn === 'function' ? saveFn : (input) => rfqAttachmentService.saveAttachment(input);
+  const excludedSet = new Set(
+    (Array.isArray(excludeFileNames) ? excludeFileNames : [])
+      .map((name) => String(name || '').trim().toLowerCase())
+      .filter(Boolean)
+  );
   for (const attachment of (message && message.attachments) || []) {
     // Every role is kept; saveAttachment's MIME allow-list decides what is
     // storable, resolving generic octet-stream uploads via filename extension.
     if (!attachment || !attachment.content) continue;
     const attachmentName = attachment.fileName || attachment.filename;
     // Signature graphics, company logos, social icons, and tracking pixels are never RFQ documents.
-    const isSig = attachment.isSignature || attachment.role === 'signature' || (typeof emailIngestionService.isSignatureAttachment === 'function' && emailIngestionService.isSignatureAttachment(attachment));
+    // Meaningful inline/body images (isBodyImage: true) are preserved unless they were parsed as line items.
+    const isSig = !attachment.isBodyImage && (
+      attachment.isSignature ||
+      attachment.role === 'signature' ||
+      (typeof emailIngestionService.isSignatureAttachment === 'function' && emailIngestionService.isSignatureAttachment(attachment))
+    );
     if (isSig) {
       logger.info(
         `Skipped email signature graphic from ${contextLabel} attachments: ${attachmentName || 'unnamed'}`,
@@ -2640,6 +2846,18 @@ async function storeEmailAttachments(message, { saveFn = null, contextLabel = 'R
       attachment.contentType || attachment.mimeType,
       attachmentName
     );
+    if (
+      attachmentName &&
+      resolvedMime.startsWith('image/') &&
+      excludedSet.has(String(attachmentName).trim().toLowerCase())
+    ) {
+      logger.info(
+        `Skipped requirement-screenshot image from ${contextLabel} supporting documents (parsed as line items): ${attachmentName}`,
+        { fileName: attachmentName, contentType: resolvedMime },
+        'EMAIL_GATEWAY'
+      );
+      continue;
+    }
     try {
       const result = await withTimeout(
         persist({
@@ -3518,7 +3736,7 @@ async function processMessage(rawSource, config = resolveConfig()) {
   // check doesn't look at. Both report the same outcome (SKIPPED_OUTBOUND) —
   // there is nothing behaviourally different about "own address" vs "own
   // system message" once either is true, both stop here with no reply sent.
-  if (isOutgoingSystemMessage(message, config)) {
+  if (isOutgoingSystemMessage(message, config) && !hasTrustedForwarderBuyerContext(message, config)) {
     logger.info(`Skipping outbound system message from ${message.fromAddress}`, { subject: message.subject }, 'EMAIL_GATEWAY');
     return {
       status: INGESTION_OUTCOME.SKIPPED_OUTBOUND,
@@ -3725,26 +3943,28 @@ async function processMessage(rawSource, config = resolveConfig()) {
 
   if (!authorisation || !authorisation.allowed) {
     const reason = (attribution && attribution.reason) || EMAIL_GATEWAY_MESSAGES.SENDER_NO_ACCOUNT.replace('{address}', message.fromAddress || 'unknown');
-    await sendAutoReply(
-      message,
-      AUTO_REPLY_KIND.UNAUTHORIZED_SENDER,
-      () =>
-        mailerService.sendUnauthorizedBuyerNotificationEmail(message.fromAddress, {
-          subject: message.subject,
-          gatewayAddress: config.user || null,
-        }),
-      {
-        config,
-        failureLog: 'Failed to dispatch registration notification to unauthorized sender',
-        retryDelivery: {
-          deliveryKind: EMAIL_GATEWAY_DELIVERY_KIND.BUYER_UNAUTHORIZED_SENDER,
-          payload: {
-            originalSubject: message.subject,
+    if (!isTrustedForwarderAddress(message.fromAddress, config)) {
+      await sendAutoReply(
+        message,
+        AUTO_REPLY_KIND.UNAUTHORIZED_SENDER,
+        () =>
+          mailerService.sendUnauthorizedBuyerNotificationEmail(message.fromAddress, {
+            subject: message.subject,
             gatewayAddress: config.user || null,
+          }),
+        {
+          config,
+          failureLog: 'Failed to dispatch registration notification to unauthorized sender',
+          retryDelivery: {
+            deliveryKind: EMAIL_GATEWAY_DELIVERY_KIND.BUYER_UNAUTHORIZED_SENDER,
+            payload: {
+              originalSubject: message.subject,
+              gatewayAddress: config.user || null,
+            },
           },
-        },
-      }
-    );
+        }
+      );
+    }
     return { status: INGESTION_OUTCOME.SENDER_NOT_ALLOWED, detail: reason, message };
   }
 
@@ -3752,7 +3972,15 @@ async function processMessage(rawSource, config = resolveConfig()) {
   // nothing about the email. It is thrown so the poller retries it; once the
   // retries run out the buyer is told, instead of the requirement being
   // recorded as "no line items" and dropped after one try.
-  const notifyContext = { buyerAccount: authorisation.buyerAccount, config, authorisation };
+  const effectiveBuyerEmail = attribution.isTrustedForwarder
+    ? (attribution.primaryBuyerAccount?.corporateEmail || message.fromAddress)
+    : message.fromAddress;
+  const notifyContext = {
+    buyerAccount: authorisation.buyerAccount,
+    config,
+    authorisation,
+    recipientEmail: attribution.isTrustedForwarder ? effectiveBuyerEmail : null,
+  };
   const giveUpNotice = () => notifyRfqNotCreated(message, 'PROCESSING_FAILED', notifyContext);
   const extractionTimeoutMs = Number(config?.extractionTimeoutMs || EXTRACTION_TIMEOUT_MS);
   let extraction;
@@ -3860,7 +4088,11 @@ async function processMessage(rawSource, config = resolveConfig()) {
   // RFQ the email raises.
   let attachmentsPromise = null;
   const emailAttachments = () => {
-    if (!attachmentsPromise) attachmentsPromise = storeEmailAttachments(message);
+    if (!attachmentsPromise) {
+      attachmentsPromise = storeEmailAttachments(message, {
+        excludeFileNames: Array.isArray(extraction?.requirementImageNames) ? extraction.requirementImageNames : [],
+      });
+    }
     return attachmentsPromise;
   };
 
@@ -3880,7 +4112,7 @@ async function processMessage(rawSource, config = resolveConfig()) {
       category: extraction.category,
       estimatedBudget: extraction.estimatedBudget,
       source: 'email_gateway',
-      sourceEmail: message.fromAddress,
+      sourceEmail: effectiveBuyerEmail,
       deliveryLocation: group.deliveryLocation,
       deliveryCity: group.deliveryCity,
       deliveryState: group.deliveryState,
@@ -3910,10 +4142,11 @@ async function processMessage(rawSource, config = resolveConfig()) {
         // buyer sourcing plan; the create workflow handles routing after save.
         status: EMAIL_GATEWAY_CONFIG.INGESTED_STATUS,
         source: 'email_gateway',
-        sourceEmail: message.fromAddress,
-        buyerEmail: attribution.primaryBuyerAccount?.corporateEmail || message.fromAddress,
+        sourceEmail: effectiveBuyerEmail,
+        buyerEmail: attribution.primaryBuyerAccount?.corporateEmail || effectiveBuyerEmail,
         sourceFileName: draft.title || message.subject || EMAIL_GATEWAY_CONFIG.SYNTHETIC_FILE_NAME,
-        raisedByEmail: message.fromAddress,
+        raisedByEmail: effectiveBuyerEmail,
+        ...(attribution.isTrustedForwarder ? { forwardedByEmail: attribution.forwardedByEmail || message.fromAddress } : {}),
         budget: draft.estimatedBudget ?? null,
         targetDeliveryDate: draft.targetDeliveryDate || group.targetDate || rfqIngestionService.defaultTargetDate(5),
         extractedEntities: draft.extractedEntities,
@@ -4289,6 +4522,31 @@ async function pollViaGmailApi(config = resolveConfig(), options = {}) {
         logger.warn(`${label} failed for message ${id}`, markReadError, 'EMAIL_GATEWAY');
       });
 
+    // Preserve the true recorded outcome when an unread/duplicate message already has a ledger row
+    // so rejected/failed mail is routed to Error and skipped outbound notices are only marked read.
+    const applyAlreadyProcessedDisposition = async (id, matchedKey, fallbackMarkReadLabel) => {
+      const existingEntry = await emailGatewayQueries.findProcessed(matchedKey).catch(() => null);
+      const recordedStatus = existingEntry && existingEntry.status;
+      if (recordedStatus === INGESTION_OUTCOME.SKIPPED_OUTBOUND) {
+        await markRead(id, fallbackMarkReadLabel);
+        return null;
+      }
+      if (recordedStatus && !SUCCESS_LEDGER_STATUSES.has(recordedStatus)) {
+        if (errorLabelId) {
+          await moveMessageToLabel(id, errorLabelId, errorLabelName, 'Gmail move to Error (already recorded failure)');
+          return errorLabelName;
+        }
+        await markRead(id, fallbackMarkReadLabel);
+        return null;
+      }
+      if (processedLabelId) {
+        await moveMessageToLabel(id, processedLabelId, processedLabelName, 'Gmail move to Processed (already processed)');
+        return processedLabelName;
+      }
+      await markRead(id, fallbackMarkReadLabel);
+      return null;
+    };
+
     let pageToken;
     let pages = 0;
     let workDone = 0;
@@ -4343,16 +4601,12 @@ async function pollViaGmailApi(config = resolveConfig(), options = {}) {
           break;
         }
         if (alreadyProcessed) {
-          if (processedLabelId) {
-            await moveMessageToLabel(ref.id, processedLabelId, processedLabelName, 'Gmail move to Processed (already processed)');
-          } else {
-            await markRead(ref.id, 'Gmail mark-read');
-          }
+          const labelApplied = await applyAlreadyProcessedDisposition(ref.id, dedupeKey, 'Gmail mark-read');
           outcomes.push({
             uid: ref.id,
             messageId: dedupeKey,
             status: EMAIL_GATEWAY_MESSAGES.ALREADY_PROCESSED,
-            labelApplied: processedLabelId ? processedLabelName : null,
+            labelApplied,
           });
           continue;
         }
@@ -4397,16 +4651,12 @@ async function pollViaGmailApi(config = resolveConfig(), options = {}) {
             headerMessageId &&
             (await withTimeout(emailGatewayQueries.hasProcessed(headerMessageId, { strict: true }), POLL_CALL_TIMEOUT_MS, 'Ledger check'))
           ) {
-            if (processedLabelId) {
-              await moveMessageToLabel(ref.id, processedLabelId, processedLabelName, 'Gmail move to Processed (duplicate)');
-            } else {
-              await markRead(ref.id, 'Gmail mark-read (duplicate)');
-            }
+            const labelApplied = await applyAlreadyProcessedDisposition(ref.id, headerMessageId, 'Gmail mark-read (duplicate)');
             outcomes.push({
               uid: ref.id,
               messageId: headerMessageId,
               status: EMAIL_GATEWAY_MESSAGES.ALREADY_PROCESSED,
-              labelApplied: processedLabelId ? processedLabelName : null,
+              labelApplied,
             });
             continue;
           }
@@ -4602,7 +4852,7 @@ async function pollViaGmailApi(config = resolveConfig(), options = {}) {
   } catch (err) {
     // An API or auth failure (e.g. an insufficiently-scoped refresh token).
     // Record auth/rate-limit cooldowns in the shared mail_provider_cooldowns
-    // table so subsequent 5-minute crons skip polling until credentials are rotated.
+    // table so subsequent 1-minute crons skip polling until credentials are rotated.
     if (providerKey && typeof mailTransport.noteProviderFailure === 'function') {
       mailTransport.noteProviderFailure(providerKey, err);
       if (typeof mailTransport.flushPendingCooldownWrites === 'function') {
@@ -5016,6 +5266,7 @@ const emailGateway = {
   checkRfqCredits,
   resolveBuyerSourcingMode,
   storeEmailAttachments,
+  queueFailedEmailGatewayDelivery,
   queueAcknowledgement,
   retryPendingAcknowledgements,
   RetryableIngestionError,
@@ -5043,6 +5294,8 @@ const emailGateway = {
   getStatus,
   getOrCreateBuyerAccount,
   isStrictBuyerRfqMailbox,
+  isTrustedForwarderAddress,
+  hasTrustedForwarderBuyerContext,
   normalizeRecipientList,
   resolveRegisteredBuyerAccount,
   resolveMultiBuyerAttribution,

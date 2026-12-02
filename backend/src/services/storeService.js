@@ -9,6 +9,9 @@ const {
   CHASER_OUTREACH_MESSAGES,
   SUPPORT_CHAT_STATUS,
   SUPPORT_CHAT_MESSAGES,
+  RFQ_MODES,
+  SOURCING_MODES,
+  BUYER_SUBSCRIPTION_PLANS,
   formatMessage,
   RFQ_DEFAULTS,
   resolveBuyerSourcingMode,
@@ -85,6 +88,7 @@ const mailerService = require('./mailerService');
 // configured, matching the same pattern mailerService uses above.
 const whatsAppService = require('./whatsAppService');
 const smsService = require('./smsService');
+const obdVoiceService = require('./obdVoiceService');
 const rfqChaserScheduler = require('./rfqChaserScheduler');
 const rfqIngestionService = require('./rfqIngestionService');
 const purchaseOrderService = require('./purchaseOrderService');
@@ -327,8 +331,8 @@ function toChannelOutcome(sendResult) {
   const raw = sendResult && typeof sendResult === 'object' ? sendResult : {};
   const providerStatus = typeof raw.status === 'string' && raw.status.trim() ? raw.status.trim() : null;
   const accepted = raw.success === true || raw.sent === true;
-  if (accepted && raw.throttled !== true && (providerStatus === null || providerStatus === CHASER_OUTCOME_STATUS.SENT)) {
-    return { success: true, status: CHASER_OUTCOME_STATUS.SENT, messageId: raw.messageId || null, error: null };
+  if (accepted && raw.throttled !== true && (providerStatus === null || providerStatus === CHASER_OUTCOME_STATUS.SENT || providerStatus === 'delivered')) {
+    return { success: true, status: providerStatus || CHASER_OUTCOME_STATUS.SENT, messageId: raw.messageId || null, error: null };
   }
   let status = providerStatus || (raw.throttled === true ? CHASER_OUTCOME_STATUS.THROTTLED : CHASER_OUTCOME_STATUS.FAILED);
   if (status === CHASER_OUTCOME_STATUS.SENT) status = CHASER_OUTCOME_STATUS.FAILED;
@@ -484,7 +488,7 @@ class StoreService {
       const paymentLinks = await domainQueries.getPaymentLinksFromDB(100);
 
       this.vendors = vendorPage.rows;
-      this.vendorsTotal = vendorPage.total ?? vendorPage.rows.length;
+      this.vendorsTotal = vendorPage.total || vendorPage.rows.length;
       this.rfqs = rfqs.map((rfq) => {
         return this._reconcileRFQFollowUpStats(normalizeRFQForRead(rfq));
       });
@@ -972,9 +976,43 @@ class StoreService {
    * other in-process paths that still iterate `this.buyerAccounts` directly
    * (e.g. `getBuyerAccounts()`) stay consistent with what was just read.
    */
-  async getBuyerAccountByEmail(email, { fresh = false } = {}) {
+  async getBuyerAccountByEmail(email, { fresh = false, user = null } = {}) {
     if (!email) return null;
     const target = email.toLowerCase();
+
+    if (user && (user.sub || user.id || user.orgId || user.mobile || user.phone || user.mobileNumber)) {
+      const id = user.sub || user.id;
+      const normalizeDigits = (raw) => String(raw || '').replace(/\D/g, '').slice(-10);
+      const userPhoneDigits = normalizeDigits(user.phone || user.mobileNumber || user.mobile);
+      const userOrgId = user.orgId || null;
+      const isUuid = (val) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(val || ''));
+
+      if (id) {
+        const byId = pool.hasStorage()
+          ? await domainQueries.getBuyerAccountByIdFromDB(id, ...(fresh ? [{ fresh: true }] : []))
+          : this.buyerAccounts.find((a) => a.id === id) || null;
+        if (byId) return byId;
+      }
+
+      const candidates = pool.hasStorage()
+        ? (typeof domainQueries.getBuyerAccountsByEmailFromDB === 'function'
+            ? await domainQueries.getBuyerAccountsByEmailFromDB(email, ...(fresh ? [{ fresh: true }] : []))
+            : [await domainQueries.getBuyerAccountByEmailFromDB(email, ...(fresh ? [{ fresh: true }] : []))].filter(Boolean))
+        : this.buyerAccounts.filter((a) => (a.corporateEmail || '').toLowerCase() === target);
+
+      const matched =
+        candidates.find((a) => userOrgId && a.organizationId && a.organizationId === userOrgId) ||
+        candidates.find((a) => userPhoneDigits && normalizeDigits(a.mobileNumber) === userPhoneDigits) ||
+        candidates.find((a) => {
+          const accDigits = normalizeDigits(a.mobileNumber);
+          const hasDifferentOrg = Boolean(userOrgId && a.organizationId && a.organizationId !== userOrgId);
+          const hasDifferentPhone = Boolean(userPhoneDigits && accDigits && accDigits !== userPhoneDigits);
+          const belongsToDifferentUser = Boolean(id && isUuid(a.id) && a.id !== id && (!userOrgId || a.organizationId !== userOrgId));
+          return !hasDifferentOrg && !hasDifferentPhone && !belongsToDifferentUser;
+        }) ||
+        null;
+      return matched;
+    }
 
     if (pool.hasStorage()) {
       try {
@@ -1026,18 +1064,90 @@ class StoreService {
    */
   async ensureBuyerAccountForUser(user) {
     if (!user || user.role !== 'buyer' || !user.email) return null;
-    let existing = await this.getBuyerAccountByEmail(user.email);
     const id = user.sub || user.id;
+    const targetEmail = user.email.toLowerCase().trim();
+    const normalizePhoneDigits = (raw) => String(raw || '').replace(/\D/g, '').slice(-10);
+    const userPhoneDigits = normalizePhoneDigits(user.phone || user.mobileNumber || user.mobile);
+    const userOrgId = user.orgId || null;
+    const isUuid = (val) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(val || ''));
 
-    if (!existing && id && pool.hasStorage()) {
-      existing = await domainQueries.getBuyerAccountByIdFromDB(id, { fresh: true });
+    let existing = null;
+
+    // 1. Always match by exact user/account ID first so accounts sharing an email stay isolated.
+    if (id) {
+      if (pool.hasStorage()) {
+        try {
+          existing = await domainQueries.getBuyerAccountByIdFromDB(id, { fresh: true });
+        } catch (error) {
+          logger.error('Buyer account database lookup by ID failed; refusing to use stale in-memory identity data', {
+            error,
+            operation: 'ensure-buyer-account-by-id',
+          }, 'STORE_SERVICE');
+          const unavailable = new Error('Buyer account storage is temporarily unavailable.');
+          unavailable.code = 'PERSISTENCE_UNAVAILABLE';
+          unavailable.status = 503;
+          unavailable.statusCode = 503;
+          unavailable.cause = error;
+          throw unavailable;
+        }
+      } else {
+        existing = this.buyerAccounts.find((a) => a.id === id) || null;
+      }
       if (existing) {
         const existingIndex = this.buyerAccounts.findIndex((account) => account.id === existing.id);
         if (existingIndex >= 0) this.buyerAccounts[existingIndex] = existing;
         else this.buyerAccounts.unshift(existing);
       }
-    } else if (!existing && id) {
-      existing = this.buyerAccounts.find((a) => a.id === id) || null;
+    }
+
+    // 2. Fall back to email-matched rows only if they match this user's org/phone (or are unowned legacy rows).
+    if (!existing) {
+      let candidates = [];
+      if (pool.hasStorage()) {
+        try {
+          candidates = typeof domainQueries.getBuyerAccountsByEmailFromDB === 'function'
+            ? await domainQueries.getBuyerAccountsByEmailFromDB(user.email)
+            : [await domainQueries.getBuyerAccountByEmailFromDB(user.email)].filter(Boolean);
+        } catch (error) {
+          logger.error('Buyer account database lookup by email failed; refusing to use stale in-memory identity data', {
+            error,
+            operation: 'ensure-buyer-account-by-email',
+          }, 'STORE_SERVICE');
+          const unavailable = new Error('Buyer account storage is temporarily unavailable.');
+          unavailable.code = 'PERSISTENCE_UNAVAILABLE';
+          unavailable.status = 503;
+          unavailable.statusCode = 503;
+          unavailable.cause = error;
+          throw unavailable;
+        }
+      } else {
+        candidates = this.buyerAccounts.filter((a) => (a.corporateEmail || '').toLowerCase() === targetEmail);
+      }
+
+      if (candidates.length === 0) {
+        const emailMatch = await this.getBuyerAccountByEmail(user.email);
+        if (emailMatch) candidates = [emailMatch];
+      }
+
+      if (candidates.length > 0) {
+        existing =
+          candidates.find((a) => userOrgId && a.organizationId && a.organizationId === userOrgId) ||
+          candidates.find((a) => userPhoneDigits && normalizePhoneDigits(a.mobileNumber) === userPhoneDigits) ||
+          candidates.find((a) => {
+            const accPhoneDigits = normalizePhoneDigits(a.mobileNumber);
+            const hasDifferentOrg = Boolean(userOrgId && a.organizationId && a.organizationId !== userOrgId);
+            const hasDifferentPhone = Boolean(userPhoneDigits && accPhoneDigits && accPhoneDigits !== userPhoneDigits);
+            const belongsToDifferentUser = Boolean(id && isUuid(a.id) && a.id !== id && (!userOrgId || a.organizationId !== userOrgId));
+            return !hasDifferentOrg && !hasDifferentPhone && !belongsToDifferentUser;
+          }) ||
+          null;
+
+        if (existing) {
+          const existingIndex = this.buyerAccounts.findIndex((account) => account.id === existing.id);
+          if (existingIndex >= 0) this.buyerAccounts[existingIndex] = existing;
+          else this.buyerAccounts.unshift(existing);
+        }
+      }
     }
 
     let profile = null;
@@ -1132,7 +1242,7 @@ class StoreService {
     }
 
     logger.info('Auto-creating missing buyer account', { id, email: user.email }, 'STORE_SERVICE');
-    return this.addBuyerAccountDurably({
+    const accountPayload = {
       id,
       organizationName: profile?.companyName || user.orgName || user.email,
       brandName: profile?.brandName || '',
@@ -1140,7 +1250,7 @@ class StoreService {
       corporateEmail: profile?.contactEmail || user.email.toLowerCase(),
       contactPerson: profile?.contactName || user.name || '',
       contactDesignation: profile?.contactDesignation || null,
-      mobileNumber: profile?.contactPhone || user.phone || '',
+      mobileNumber: profile?.contactPhone || user.phone || user.mobileNumber || user.mobile || '',
       organizationId: user.orgId || profile?.organizationId || null,
       gstin: profile?.gstNumber || '',
       pan: profile?.panNumber || '',
@@ -1152,7 +1262,18 @@ class StoreService {
       pincode: profile?.pincode || '',
       country: profile?.country || 'India',
       categories: profile?.categories || [],
-    });
+    };
+    try {
+      return await this.addBuyerAccountDurably(accountPayload);
+    } catch (error) {
+      if (error && error.code === 'BUYER_EMAIL_CONFLICT') {
+        const record = this._buildBuyerAccountRecord(accountPayload);
+        await domainQueries.upsertBuyerAccountInDB({ ...record, corporateEmail: null });
+        this.buyerAccounts.unshift(record);
+        return record;
+      }
+      throw error;
+    }
   }
 
   /**
@@ -3186,6 +3307,49 @@ class StoreService {
   }
 
   /**
+   * Evaluates comprehensive access permission for a vendor to an RFQ.
+   * Ensures that any RFQ visible to a vendor in opportunities / enquiries
+   * can be accessed and unlocked according to business rules.
+   */
+  canVendorAccessRfq(vendor, rfq) {
+    if (!vendor || !rfq) return false;
+    const isPublic = this.isPublicRfq(rfq);
+    const mode = String(rfq.sourcingMode || '').trim().toLowerCase();
+    const cleanMode = mode.replace(/[\s_-]+/g, '');
+    const isNetworkMode = cleanMode === 'mode0' || cleanMode === 'v0' || cleanMode === 'version0' ||
+      cleanMode === 'mode2' || cleanMode === 'v2' || cleanMode === 'version2' ||
+      cleanMode === 'mode3' || cleanMode === 'v3' || cleanMode === 'version3';
+
+    const isInvited = this._isInvitedVendor(vendor, rfq);
+    if (!isPublic && !isNetworkMode && this.isVendorPrivateToDifferentBuyer(vendor, rfq) && !isInvited) {
+      return false;
+    }
+    if (hasUnlimitedDownloadAccess(vendor) || hasUnlimitedQuoteAccess(vendor)) {
+      return true;
+    }
+    if (isInvited || this.isVendorMappedToRfqBuyer(vendor, rfq)) {
+      return true;
+    }
+
+    const vId = vendor.id ? String(vendor.id).toLowerCase() : null;
+    const vEmail = vendor.email ? String(vendor.email).toLowerCase() : null;
+    if (Array.isArray(rfq.quotes) && rfq.quotes.some((q) => {
+      if (!q) return false;
+      const qvId = q.vendorId ? String(q.vendorId).toLowerCase() : null;
+      const qvEmail = q.vendorEmail ? String(q.vendorEmail).toLowerCase() : null;
+      return (vId && qvId === vId) || (vEmail && qvEmail === vEmail);
+    })) {
+      return true;
+    }
+
+    if (this.vendorCoversRFQ(vendor, rfq) || this._vendorCoversRFQCategories(vendor, rfq)) {
+      return true;
+    }
+
+    return Boolean(isNetworkMode || isPublic);
+  }
+
+  /**
    * Atomically unlocks / downloads an RFQ for a vendor, consuming 1 credit if using free allowance.
    * Re-downloading an already-unlocked RFQ does NOT deduct another credit.
    */
@@ -3234,28 +3398,18 @@ class StoreService {
     const hasUnlimitedDownloads = hasUnlimitedDownloadAccess(vendor);
 
     // Check if vendor has permission to access the RFQ
-    const mode = String(rfq.sourcingMode || '').trim().toLowerCase();
-    const isV0 = mode === 'mode_0' || mode === 'v0' || mode === 'version_0';
-    const isV2 = mode === 'mode_2' || mode === 'v2' || mode === 'version_2';
-    const isV3 = mode === 'mode_3' || mode === 'v3' || mode === 'version_3';
-    const isNetworkMode = isV0 || isV2 || isV3;
     const isPublicRfq = this.isPublicRfq(rfq);
     const isBuyerMapped = this.isVendorMappedToRfqBuyer(vendor, rfq);
     const isDirect = !isPublicRfq && isBuyerMapped;
-    const isInvited = this._isInvitedVendor(vendor, rfq);
-    const coversRfq = this.vendorCoversRFQ(vendor, rfq);
     const unlockedList = Array.isArray(vendor.unlockedRfqIds) ? [...vendor.unlockedRfqIds] : [];
     const normRfqId = String(rfq.id);
     const normRfqNum = rfq.rfqNumber ? String(rfq.rfqNumber) : normRfqId;
     const isAlreadyUnlocked = unlockedList.includes(normRfqId) || unlockedList.includes(normRfqNum) || isDirect;
 
     const hasAccess =
-      hasUnlimitedDownloads ||
       isAlreadyUnlocked ||
       isDirect ||
-      isInvited ||
-      isNetworkMode ||
-      coversRfq;
+      this.canVendorAccessRfq(vendor, rfq);
 
     if (!hasAccess) {
       return {
@@ -4195,22 +4349,41 @@ class StoreService {
     return { updatedVendor, revisionRecord: prepared.revisionRecord };
   }
 
-  requestVendorEvaluation(vendorId, options = {}, scopedBuyerId = null) {
-    const vendor = this.getVendorById(vendorId, scopedBuyerId);
-    if (!vendor) return null;
-
-    const requestedAt = new Date().toISOString();
+  /**
+   * Builds normalized vendor evaluation request metadata and vendor update fields.
+   */
+  _buildEvaluationRequestPayload(vendor, options = {}, requestedAt = new Date().toISOString()) {
+    const buyerId = options.buyerId || vendor.buyerId || vendor.buyerAccountId || null;
     const buyerCompany = options.buyerCompany || 'A buyer on Procucev';
     const buyerName = options.buyerName || '';
     const buyerEmail = options.buyerEmail || '';
     const notes = options.notes || '';
 
-    const updates = {
-      evaluationRequested: true,
-      evaluationRequestedAt: requestedAt,
-      evaluationRequestedBy: buyerCompany,
-      status: vendor.status || 'PENDING EVALUATION',
+    return {
+      buyerCompany,
+      buyerName,
+      buyerEmail,
+      notes,
+      updates: {
+        evaluationRequested: true,
+        evaluationRequestedAt: requestedAt,
+        evaluationRequestedBy: buyerCompany,
+        ...(buyerId ? { evaluationRequestedById: buyerId } : {}),
+        ...(buyerName ? { evaluationRequestedByName: buyerName } : {}),
+        ...(buyerEmail ? { evaluationRequestedByEmail: buyerEmail } : {}),
+        ...(notes ? { evaluationRequestNotes: notes } : {}),
+        status: vendor.status || 'PENDING EVALUATION',
+      },
     };
+  }
+
+  requestVendorEvaluation(vendorId, options = {}, scopedBuyerId = null) {
+    const vendor = this.getVendorById(vendorId, scopedBuyerId);
+    if (!vendor) return null;
+
+    const requestedAt = new Date().toISOString();
+    const { buyerCompany, buyerName, buyerEmail, notes, updates } =
+      this._buildEvaluationRequestPayload(vendor, options, requestedAt);
 
     const updatedVendor = this.updateVendor(vendor.id, updates);
 
@@ -4261,17 +4434,8 @@ class StoreService {
     if (!vendor) return null;
 
     const requestedAt = new Date().toISOString();
-    const buyerCompany = options.buyerCompany || 'A buyer on Procucev';
-    const buyerName = options.buyerName || '';
-    const buyerEmail = options.buyerEmail || '';
-    const notes = options.notes || '';
-
-    const updates = {
-      evaluationRequested: true,
-      evaluationRequestedAt: requestedAt,
-      evaluationRequestedBy: buyerCompany,
-      status: vendor.status || 'PENDING EVALUATION',
-    };
+    const { buyerCompany, buyerName, buyerEmail, notes, updates } =
+      this._buildEvaluationRequestPayload(vendor, options, requestedAt);
 
     const updatedVendor = await this.updateVendorDurably(vendor.id, () => updates);
 
@@ -4408,18 +4572,23 @@ class StoreService {
   _reconcileRFQFollowUpStats(rfq) {
     if (!rfq) return rfq;
     const hasAssigned = Array.isArray(rfq.assignedVendors) && rfq.assignedVendors.length > 0;
+    const hasFollowUpVendors = Array.isArray(rfq.followUpData?.vendors) && rfq.followUpData.vendors.length > 0;
     const assigned = hasAssigned
       ? rfq.assignedVendors
-      : (Array.isArray(rfq.followUpData?.vendors) && rfq.followUpData.vendors.length > 0 ? rfq.followUpData.vendors : []);
+      : (hasFollowUpVendors ? rfq.followUpData.vendors : []);
 
     let vCount = assigned.length;
     const fupExisting = rfq.followUpData;
+    const inflatedByProcucevCount =
+      vCount > 0 &&
+      rfq.procucevVendorCount > vCount &&
+      fupExisting?.totalInvited === rfq.procucevVendorCount;
+
     if (vCount === 0) {
       vCount = fupExisting?.totalInvited || fupExisting?.whatsappStats?.total || fupExisting?.smsStats?.total || fupExisting?.emailStats?.total || rfq.procucevVendorCount || 0;
-    } else {
+    } else if (!inflatedByProcucevCount) {
       vCount = Math.max(
         vCount,
-        rfq.procucevVendorCount || 0,
         fupExisting?.totalInvited || 0,
         fupExisting?.whatsappStats?.total || 0,
         fupExisting?.smsStats?.total || 0,
@@ -4449,16 +4618,18 @@ class StoreService {
     }
 
     const fup = rfq.followUpData;
-    fup.totalInvited = Math.max(
-      fup.totalInvited || 0,
-      vCount,
-      fup.whatsappStats?.total || 0,
-      fup.smsStats?.total || 0,
-      fup.emailStats?.total || 0
-    );
     if (!Array.isArray(fup.vendors) || fup.vendors.length === 0) {
       fup.vendors = [...assigned];
     }
+    fup.totalInvited = inflatedByProcucevCount
+      ? vCount
+      : Math.max(
+          fup.totalInvited || 0,
+          vCount,
+          fup.whatsappStats?.total || 0,
+          fup.smsStats?.total || 0,
+          fup.emailStats?.total || 0
+        );
 
     const quotesCount = Math.max(
       Array.isArray(rfq.quotes) ? rfq.quotes.length : 0,
@@ -4488,19 +4659,20 @@ class StoreService {
 
     // Channel counts and per-vendor statuses come only from what the chaser services
     // recorded. The age of an RFQ is not evidence that a message went out, so no
-    // delivered count or sent flag is derived from elapsed time.
-    fup.callStats = { total: 0, connected: 0, avgDuration: null };
+    // delivered count or sent flag is derived from elapsed time. Call totals are
+    // derived from each vendor's recorded voice call (placed and answered).
+    fup.callStats = obdVoiceService.summarizeCallStats(fup.vendors);
 
     fup.emailStats = fup.emailStats || { total: vCount, delivered: 0, sent24h: 0, opened: 0 };
-    fup.emailStats.total = Math.max(fup.emailStats.total || 0, vCount);
+    fup.emailStats.total = inflatedByProcucevCount ? vCount : Math.max(fup.emailStats.total || 0, vCount);
     fup.emailStats.delivered = recordedCount(fup.emailStats.delivered);
 
     fup.smsStats = fup.smsStats || { total: vCount, delivered: 0, clicked: 0 };
-    fup.smsStats.total = Math.max(fup.smsStats.total || 0, vCount);
+    fup.smsStats.total = inflatedByProcucevCount ? vCount : Math.max(fup.smsStats.total || 0, vCount);
     fup.smsStats.delivered = recordedCount(fup.smsStats.delivered);
 
     fup.whatsappStats = fup.whatsappStats || { total: vCount, delivered: 0, read: 0, replied: 0 };
-    fup.whatsappStats.total = Math.max(fup.whatsappStats.total || 0, vCount);
+    fup.whatsappStats.total = inflatedByProcucevCount ? vCount : Math.max(fup.whatsappStats.total || 0, vCount);
     fup.whatsappStats.delivered = recordedCount(fup.whatsappStats.delivered);
 
     if (Array.isArray(fup.vendors)) {
@@ -4706,13 +4878,28 @@ class StoreService {
     };
   }
 
+  _matchRfqId(record, id) {
+    if (!record || !id) return false;
+    const strId = String(id);
+    if (record.id === strId || record.rfqNumber === strId) return true;
+    if (strId.startsWith('opp-')) {
+      const stripped = strId.slice(4);
+      return record.id === stripped || record.rfqNumber === stripped;
+    }
+    return false;
+  }
+
   async getRFQByIdAsync(id) {
     if (!pool.hasStorage()) return this.getRFQById(id);
 
     try {
-      const dbRfq = await domainQueries.getRFQByIdFromDB(id);
+      const cleanId = typeof id === 'string' && id.startsWith('opp-') ? id.slice(4) : id;
+      let dbRfq = await domainQueries.getRFQByIdFromDB(cleanId);
+      if (!dbRfq && cleanId !== id) {
+        dbRfq = await domainQueries.getRFQByIdFromDB(id);
+      }
       if (!dbRfq) {
-        this.rfqs = this.rfqs.filter((rfq) => rfq.id !== id && rfq.rfqNumber !== id);
+        this.rfqs = this.rfqs.filter((rfq) => !this._matchRfqId(rfq, id));
         return undefined;
       }
 
@@ -4739,7 +4926,8 @@ class StoreService {
   }
 
   getRFQById(id) {
-    const found = this.rfqs.find((r) => r.id === id || r.rfqNumber === id);
+    if (!id) return undefined;
+    const found = this.rfqs.find((r) => this._matchRfqId(r, id));
     if (!found) return undefined;
     const rfq = this._reconcileRFQFollowUpStats(normalizeRFQForRead(found));
     return rfq.quotes
@@ -5720,7 +5908,7 @@ class StoreService {
   }
 
   updateRFQ(id, updates, { persist = true, notify = true } = {}) {
-    const idx = this.rfqs.findIndex((r) => r.id === id || r.rfqNumber === id);
+    const idx = this.rfqs.findIndex((r) => this._matchRfqId(r, id));
     if (idx === -1) return null;
 
     const oldStatus = this.rfqs[idx].status;
@@ -5743,7 +5931,7 @@ class StoreService {
   }
 
   async updateRFQDurably(id, updates, options = {}) {
-    const idx = this.rfqs.findIndex((rfq) => rfq.id === id || rfq.rfqNumber === id);
+    const idx = this.rfqs.findIndex((rfq) => this._matchRfqId(rfq, id));
     const resolveUpdates = typeof updates === 'function' ? updates : () => updates;
     if (!pool.hasStorage()) {
       if (idx === -1) return null;
@@ -5764,7 +5952,8 @@ class StoreService {
     let previous = null;
     let appliedUpdates = updates;
     try {
-      snapshot = await domainQueries.getRFQSnapshotByIdFromDB(id);
+      const cleanId = typeof id === 'string' && id.startsWith('opp-') ? id.slice(4) : id;
+      snapshot = (await domainQueries.getRFQSnapshotByIdFromDB(cleanId)) || (cleanId !== id ? await domainQueries.getRFQSnapshotByIdFromDB(id) : null);
       if (!snapshot) return null;
 
       for (let attempt = 0; attempt < RFQ_STATE_WRITE_RETRIES; attempt += 1) {
@@ -7076,7 +7265,7 @@ class StoreService {
   }
 
   deleteRFQ(id) {
-    const rfq = this.rfqs.find((record) => record.id === id || record.rfqNumber === id);
+    const rfq = this.rfqs.find((record) => this._matchRfqId(record, id));
     if (!rfq) return false;
 
     // The database delete is keyed by the persisted row ID. Callers may use
@@ -7088,7 +7277,7 @@ class StoreService {
   }
 
   async deleteRFQDurably(id) {
-    const rfq = this.rfqs.find((record) => record.id === id || record.rfqNumber === id);
+    const rfq = this.rfqs.find((record) => this._matchRfqId(record, id));
     if (!rfq) return false;
 
     if (pool.hasStorage()) {
@@ -8911,24 +9100,7 @@ class StoreService {
           { channel: 'email', vendor, rfqNumber: updated.rfqNumber, buyerAccountId: updated.buyerAccountId }
         );
       }
-
-      if (vendor.phone) {
-        v0ChannelTasks.push(() => {
-          const bidUrl = whatsAppService.generateOneClickBidUrl(updated.rfqNumber, vendor.email);
-          return {
-            promise: smsService.sendRFQChaserSms({
-              mobile: vendor.phone,
-              vendorName: vendor.name,
-              rfqNumber: updated.rfqNumber,
-              rfqTitle: updated.title,
-              bidLink: bidUrl,
-            }),
-            errorMessage: 'Failed to dispatch initial SMS alert',
-            metadata: {},
-            feedDetails: { channel: 'sms', vendor, rfqNumber: updated.rfqNumber, buyerAccountId: updated.buyerAccountId },
-          };
-        });
-      }
+      // Initial SMS is scheduled 5 minutes after RFQ creation by rfqChaserScheduler.scheduleRFQChasers above.
     }
     this._dispatchChannelWave(v0ChannelTasks);
 
@@ -9301,40 +9473,23 @@ class StoreService {
             );
           }
 
-          if (vendor.phone) {
-            autoChannelTasks.push(() => {
-              const bidUrl = whatsAppService.generateOneClickBidUrl(updated.rfqNumber, vendor.email);
-              return {
-                promise: smsService.sendRFQChaserSms({
-                  mobile: vendor.phone,
-                  vendorName: vendor.name,
-                  rfqNumber: updated.rfqNumber,
-                  rfqTitle: updated.title,
-                  bidLink: bidUrl,
-                }),
-                errorMessage: 'Failed to dispatch initial SMS alert',
-                metadata: {},
-                feedDetails: { channel: 'sms', vendor, rfqNumber: updated.rfqNumber, buyerAccountId: updated.buyerAccountId },
-              };
-            });
-
-            if (updated.sourcingMode === 'mode_2' || updated.sourcingMode === 'mode_3') {
-              autoChannelTasks.push(() => ({
-                promise: whatsAppService.sendRFQInvitationWhatsApp({
-                  phone: vendor.phone,
-                  vendorName: vendor.name,
-                  contactPerson: vendor.contactPerson,
-                  rfqNumber: updated.rfqNumber,
-                  rfqTitle: updated.title,
-                  vendorEmail: vendor.email,
-                  deliveryDate: updated.targetDeliveryDate || updated.deadline,
-                  deliveryLocation: updated.deliveryLocation || updated.deliveryCity,
-                }),
-                errorMessage: 'Failed to dispatch initial WhatsApp prompt',
-                metadata: {},
-                feedDetails: { channel: 'whatsapp', vendor, rfqNumber: updated.rfqNumber, buyerAccountId: updated.buyerAccountId },
-              }));
-            }
+          if (vendor.phone && (updated.sourcingMode === 'mode_2' || updated.sourcingMode === 'mode_3')) {
+            // Initial SMS is scheduled 5 minutes after RFQ creation by rfqChaserScheduler.scheduleRFQChasers above.
+            autoChannelTasks.push(() => ({
+              promise: whatsAppService.sendRFQInvitationWhatsApp({
+                phone: vendor.phone,
+                vendorName: vendor.name,
+                contactPerson: vendor.contactPerson,
+                rfqNumber: updated.rfqNumber,
+                rfqTitle: updated.title,
+                vendorEmail: vendor.email,
+                deliveryDate: updated.targetDeliveryDate || updated.deadline,
+                deliveryLocation: updated.deliveryLocation || updated.deliveryCity,
+              }),
+              errorMessage: 'Failed to dispatch initial WhatsApp prompt',
+              metadata: {},
+              feedDetails: { channel: 'whatsapp', vendor, rfqNumber: updated.rfqNumber, buyerAccountId: updated.buyerAccountId },
+            }));
           }
         }
         this._dispatchChannelWave(autoChannelTasks);
@@ -12080,20 +12235,158 @@ class StoreService {
   // 11. AI SUPPORT CHAT ASSISTANT & ESCALATION
   // ==========================================
   /**
-   * AI support chat. No assistant grounded in this application's data is connected,
-   * so no reply is composed. Every message gets the not_configured result, and no
-   * support ticket is created or claimed.
+   * Grounded support chat assistant for Procucev workflows (greetings, sourcing modes,
+   * buyer/vendor subscription plans, RFQ creation & quoting, vendor management, and support contact).
+   * Never fabricates fake tickets or live human escalations.
    */
-  handleSupportChat() {
-    return {
-      success: false,
-      status: SUPPORT_CHAT_STATUS.NOT_CONFIGURED,
-      reply: null,
+  handleSupportChat(prompt = '', userRole = 'buyer') {
+    const normalized = String(prompt || '').trim().toLowerCase();
+    const role = String(userRole || 'buyer').toLowerCase();
+    const timestamp = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const answered = (reply) => ({
+      success: true,
+      status: SUPPORT_CHAT_STATUS.ANSWERED,
+      reply,
       isEscalated: false,
       ticketId: null,
-      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      error: SUPPORT_CHAT_MESSAGES.NOT_CONFIGURED,
-    };
+      timestamp,
+    });
+
+    if (!normalized) {
+      return {
+        success: false,
+        status: SUPPORT_CHAT_STATUS.NOT_CONFIGURED,
+        reply: null,
+        isEscalated: false,
+        ticketId: null,
+        timestamp,
+        error: SUPPORT_CHAT_MESSAGES.NOT_CONFIGURED,
+      };
+    }
+
+    const asksAboutModes =
+      /\bsourcing\s+modes?\b/.test(normalized) ||
+      /\bmode[\s_-]*[0-3]\b/.test(normalized) ||
+      (/\bmodes?\b/.test(normalized) && /\b[0-3]\b/.test(normalized));
+
+    if (asksAboutModes) {
+      const explicitNumbers = [...new Set(normalized.match(/\b[0-3]\b/g) || [])];
+      const includeAllCore =
+        explicitNumbers.length !== 1 ||
+        /\bsourcing\s+modes?\b/.test(normalized) ||
+        /\bdifference\b|\bcompare\b|\bvs\b/.test(normalized);
+
+      const targetIds = includeAllCore
+        ? [
+            ...(explicitNumbers.includes('0') ? [RFQ_MODES.MODE_0] : []),
+            RFQ_MODES.MODE_1,
+            RFQ_MODES.MODE_2,
+            RFQ_MODES.MODE_3,
+          ]
+        : [RFQ_MODES[`MODE_${explicitNumbers[0]}`]].filter(Boolean);
+
+      const lines = SOURCING_MODES
+        .filter((def) => targetIds.includes(def.id))
+        .map((def) => `• ${def.name}: ${def.description}`);
+
+      if (lines.length > 0) {
+        return answered(`Here is how Procucev sourcing modes work:\n\n${lines.join('\n\n')}`);
+      }
+    }
+
+    if (/^(hi|hello|hey|hii+|namaste|good\s+(morning|afternoon|evening)|how\s+are\s+you|thanks?|thank\s+you|help|what\s+can\s+you\s+do)\b/.test(normalized)) {
+      if (role === 'vendor') {
+        return answered(
+          'Hello! Welcome to Procucev Vendor Support. I can help you with:\n' +
+          '• Downloading RFQs and submitting quotes\n' +
+          '• Vendor subscription plans (Connect / Select) & RFQ quotas\n' +
+          '• Sourcing Modes (Mode 1, Mode 2, Mode 3)\n' +
+          '• Contacting our support team'
+        );
+      }
+      return answered(
+        'Hello! Welcome to Procucev Support. I can help you with:\n' +
+        '• Sourcing Modes (Mode 0, Mode 1, Mode 2, Mode 3)\n' +
+        '• Creating & sending RFQs (AI RFQ Create / Manual RFQ)\n' +
+        '• Buyer subscription plans & free RFQ credits\n' +
+        '• Vendor Directory, Evaluation Summary & Purchase Orders'
+      );
+    }
+
+    if (/\b(agent|human|executive|helpdesk)\b|\b(connect|speak)\b.*\b(support|agent|human)\b|\bcontact\s+support\b/.test(normalized)) {
+      return answered(
+        'You can reach our Procucev support team directly at info@procucev.com. Please include your registered email, organization name, and RFQ number (if applicable) so our team can assist you quickly.'
+      );
+    }
+
+    if (/\b(subscription|plan|plans|pricing|credit|credits|quota|quotas|free\s*trial|select|upgrade)\b|\bconnect\s+plan\b/.test(normalized)) {
+      const explicitlyAsksVendor = /\bvendor\s+(subscription|plan|plans|quota|quotas|pricing)\b/.test(normalized);
+      const explicitlyAsksBuyer = /\bbuyer\s+(subscription|plan|plans|credit|credits|pricing)\b/.test(normalized);
+      const showVendorPlans =
+        explicitlyAsksVendor ||
+        (role === 'vendor' && !explicitlyAsksBuyer) ||
+        (role !== 'buyer' && /\b(connect\s+plan|select|quota|download)\b/.test(normalized));
+      if (showVendorPlans) {
+        return answered(
+          `Vendor Subscription Plans & RFQ Quotas:\n` +
+          `• Free Trial: Includes ${VENDOR_FREE_CREDITS_LIMIT} free quotation credits.\n` +
+          `• Connect Plan: ${VENDOR_PLAN_RFQ_QUOTA.connect} RFQ downloads per 3-month period.\n` +
+          `• Select Plan: ${VENDOR_PLAN_RFQ_QUOTA.select} RFQ downloads per 3-month period.\n` +
+          `You can manage your plan from Vendor Subscription in the sidebar.`
+        );
+      }
+      const planLines = BUYER_SUBSCRIPTION_PLANS.map(
+        (p) => `• ${p.name} (${p.price} ${p.billing}): ${p.description}`
+      );
+      return answered(
+        `Buyer Subscription Plans (${BUYER_FREE_TRIAL_RFQ_CREDITS} free V1/V2/V3 credits + unlimited V0 on Free Trial):\n\n${planLines.join('\n\n')}`
+      );
+    }
+
+    if (/\b(download|quote|quotes|quotation|bid|bidding|opportunity)\b/.test(normalized) && !/\bcreate\s+rfq\b|\braise\s+rfq\b|\bmatrix\b/.test(normalized)) {
+      if (role === 'buyer') {
+        return answered(
+          'To review supplier quotes and issue a Purchase Order:\n' +
+          '• Open Dashboard or RFQ Summary and select your RFQ to view incoming vendor quotes.\n' +
+          '• Use the Quote Matrix to compare line-item prices and generate a 1-click Purchase Order (PO).'
+        );
+      }
+      return answered(
+        'How vendors download RFQs and submit quotes:\n' +
+        '1. Open Opportunity Feed from the Vendor Portal to see matched RFQs.\n' +
+        '2. Click Download RFQ / BOQ (uses 1 download from your plan quota or free credits).\n' +
+        '3. Submit line-item pricing and terms via the Quotation Form or the 1-click bid link sent by email/WhatsApp/SMS.'
+      );
+    }
+
+    if (/\b(create|raise|new|send|upload|ai)\b.*\brfq\b|\brfq\b.*\b(create|raise|send|workflow)\b|\bboq\b/.test(normalized)) {
+      return answered(
+        'How to create and send an RFQ:\n' +
+        '1. Go to AI RFQ Create in the sidebar.\n' +
+        '2. Upload a BOQ/PDF/Excel/email or add line items manually.\n' +
+        '3. Choose your Sourcing Mode (Mode 0, Mode 1, Mode 2, or Mode 3) and target delivery date.\n' +
+        '4. Submit the RFQ — matched vendors receive an email invite immediately and an SMS follow-up after 5 minutes.'
+      );
+    }
+
+    if (/\b(vendor|supplier|directory|evaluation|scorecard|po|purchase\s+order)\b/.test(normalized) && !/\bagent|human|executive\b/.test(normalized)) {
+      return answered(
+        'Buyer Vendor & PO Management:\n' +
+        '• Vendor Directory: Add individual suppliers (+ Add Vendor) or upload your Vendor Master & PO Dump.\n' +
+        '• Evaluation Summary: Review 6-pillar supplier scorecards for your active uploaded suppliers.\n' +
+        '• Quote Matrix & PO: Compare vendor quotes side-by-side and generate Purchase Orders.'
+      );
+    }
+
+    if (/\b(agent|human|support|contact|executive|helpdesk|email|call)\b/.test(normalized)) {
+      return answered(
+        'You can reach our Procucev support team directly at info@procucev.com. Please include your registered email, organization name, and RFQ number (if applicable) so our team can assist you quickly.'
+      );
+    }
+
+    return answered(
+      'I can help with Procucev Sourcing Modes (Mode 0–3), creating RFQs, subscription plans & credits, vendor directory/evaluation, quotes & POs, or connecting you with support (info@procucev.com). Try asking about one of those topics!'
+    );
   }
 
   // ==========================================
@@ -12315,13 +12608,13 @@ class StoreService {
    * @param {{ email?: string }|null} actor The authenticated user who triggered the batch.
    * @returns {Promise<null|object>} null when the RFQ does not exist.
    */
-  async triggerBatchChaser(rfqId, channels, actor = null) {
+  async triggerBatchChaser(rfqId, channels, actor = null, target = null) {
     const rfq = this.getRFQById(rfqId);
     if (!rfq) return null;
 
     // Only the vendors actually invited to this RFQ. Nobody outside the assignment
     // list is contacted.
-    const vendors = Array.isArray(rfq.assignedVendors) ? rfq.assignedVendors : [];
+    let vendors = Array.isArray(rfq.assignedVendors) ? rfq.assignedVendors : [];
     if (vendors.length === 0) {
       return {
         success: false,
@@ -12331,6 +12624,25 @@ class StoreService {
         sentCount: 0,
         error: CHASER_OUTREACH_MESSAGES.NO_VENDORS_ASSIGNED,
       };
+    }
+
+    const targetVendorId = target && target.vendorId;
+    const targetVendorName = target && target.vendorName;
+    if (targetVendorId || targetVendorName) {
+      vendors = vendors.filter((v) =>
+        (targetVendorId && v.id === targetVendorId) ||
+        (targetVendorName && v.name === targetVendorName)
+      );
+      if (vendors.length === 0) {
+        return {
+          success: false,
+          count: 0,
+          logs: [],
+          results: [],
+          sentCount: 0,
+          error: 'Target vendor is not assigned to this RFQ.',
+        };
+      }
     }
 
     const requestedChannels = Array.isArray(channels) ? [...new Set(channels)] : [];
@@ -12461,7 +12773,12 @@ class StoreService {
     const recordedAt = new Date().toISOString();
     sends.forEach(({ vendor, channel, outcome }) => {
       const stats = channel === 'whatsapp' ? followUp.whatsappStats : followUp.smsStats;
-      if (stats && outcome.success) stats.delivered = recordedCount(stats.delivered) + 1;
+      if (stats && outcome.success) {
+        stats.sent = recordedCount(stats.sent) + 1;
+        if (outcome.status === 'delivered') {
+          stats.delivered = recordedCount(stats.delivered) + 1;
+        }
+      }
 
       const record = this._followUpVendorRecord(followUp, vendor);
       record[channel] = {
@@ -12472,6 +12789,23 @@ class StoreService {
       };
     });
     this._persistRFQ(stored);
+  }
+
+  /**
+   * Loads an RFQ from authoritative storage (so a freshly started Worker sees
+   * it), lets `mutate` change it, then saves it durably. Used for voice call
+   * attempts and results. Returns the updated RFQ, or null when it is not found.
+   * @param {string} rfqIdOrNumber
+   * @param {(rfq: object) => unknown} mutate
+   */
+  async applyRfqCallUpdate(rfqIdOrNumber, mutate) {
+    const loaded = await this.getRFQByIdAsync(rfqIdOrNumber);
+    if (!loaded) return null;
+    const stored = this.rfqs.find((candidate) => candidate.id === loaded.id || candidate.rfqNumber === loaded.rfqNumber) || loaded;
+    this._reconcileRFQFollowUpStats(stored);
+    mutate(stored);
+    await this.persistRFQDurably(stored);
+    return stored;
   }
 
   /** The follow-up entry for one vendor, created when the RFQ does not have one yet. */
@@ -12777,8 +13111,20 @@ class StoreService {
     let auditLogs = this.auditLogs;
     if (includeManagementCollections && pool.hasStorage()) {
       try {
-        auditLogs = await domainQueries.getAuditLogsFromDB(100);
-        this.auditLogs = auditLogs || [];
+        const dbAuditLogs = await domainQueries.getAuditLogsFromDB(100);
+        if (Array.isArray(dbAuditLogs) && dbAuditLogs.length > 0) {
+          auditLogs = dbAuditLogs;
+          this.auditLogs = dbAuditLogs;
+        } else {
+          const chainRows = await auditLogQueries.readAuditLogPageInDB();
+          const chainLogs = Array.isArray(chainRows)
+            ? chainRows.map((row) => row && row.entry).filter(Boolean).slice(0, 100)
+            : [];
+          auditLogs = chainLogs.length > 0
+            ? chainLogs
+            : (Array.isArray(this.auditLogs) ? this.auditLogs : []);
+          this.auditLogs = auditLogs;
+        }
       } catch {
         auditLogs = this.auditLogs || [];
       }

@@ -43,7 +43,7 @@ import {
   ExternalLink,
   Zap,
 } from 'lucide-react';
-import { getMajorCategories, getMinorCategories, dominantMajorCategory, hasMajorCategory, hasMinorCategory } from '@/lib/categoryTaxonomy';
+import { getMajorCategories, getMinorCategories, dominantMajorCategory, hasMajorCategory, hasMinorCategory, isPlaceholderMajor, needsAutoCategorize } from '@/lib/categoryTaxonomy';
 import {
   createBackdropClickHandler,
   CURRENCY,
@@ -60,15 +60,18 @@ import { buildExtractionRequest } from '@/lib/documentExtraction';
 import RfqUpgradePlanModal from './RfqUpgradePlanModal';
 import RequiredMarker from '@/app/components/RequiredMarker';
 import CategorySearchInput from '@/app/components/CategorySearchInput';
+import ExpandableCellInput from '@/app/components/ExpandableCellInput';
 import {
   addManualRFQLineItem,
   createEmptyManualRFQForm,
   removeManualRFQLineItem,
   toRFQCreatePayload,
+  syncHeaderCategory,
   fromExtractedEntity,
   updateManualRFQLineItem,
   validateManualRFQForm,
   isPastDateString,
+  getAllowedUnitsForCategory,
 } from '@/lib/manualRfqModel';
 import { PINCODE_PATTERN, isDummyPincode, validatePincode, PostOfficeDetail, resolveLocationFromPostalResult } from '@/lib/validationSchemas';
 import { UI_STRINGS, formatString, extractionReasonMessage } from '@/lib/uiStrings';
@@ -182,6 +185,11 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
     ? ALL_SOURCING_MODES
     : entitledSourcingModes(reportedPlan, reportedBalance ?? undefined, hasUnlimited);
   const [form, setForm] = useState<ManualRFQForm>(createEmptyManualRFQForm);
+  // Keep the RFQ-level category in step with the rows so vendor matching and the
+  // submitted RFQ never use a stale one.
+  useEffect(() => {
+    setForm((prev) => syncHeaderCategory(prev));
+  }, [form.lineItems]);
   const isPaidPlan = hasUnlimited || (reportedPlan !== null && PAID_PLANS.includes(reportedPlan));
   // The upgrade prompt appears only when the store reports the free balance as used up.
   const isQuotaExhausted = !isPaidPlan && reportedBalance !== null && reportedBalance <= 0 && form.sourcingMode !== 'mode_0';
@@ -330,7 +338,7 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
   const [pincodePostOffices, setPincodePostOffices] = useState<PostOfficeDetail[]>([]);
   const pincodeDebounceRef = useRef<NodeJS.Timeout | null>(null);
 
-  const validation = useMemo(() => validateManualRFQForm(form), [form]);
+  const validation = useMemo(() => validateManualRFQForm(form, pincodeError, pincodePostOffices), [form, pincodeError, pincodePostOffices]);
 
   // Held back until the buyer tries to save. Validating on open would greet them
   // with a screen of red against fields they have not reached.
@@ -358,9 +366,7 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
     setIsCategorizing(true);
     setCategorizingProgress(null);
     try {
-      const toClassify = form.lineItems.filter(
-        (item) => !item.majorCategory && item.itemName.trim() !== ''
-      );
+      const toClassify = form.lineItems.filter(needsAutoCategorize);
 
       if (toClassify.length === 0) {
         store?.showToast?.(EXTRACTION.classifySuccessTitle, 'All line items already have a category.', 'info');
@@ -393,8 +399,8 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
       const classified = new Map(result.data.extractedEntities.map((e) => [e.id, e]));
       let detectedMajor = '';
       const updatedLineItems = form.lineItems.map((item) => {
-        if (item.majorCategory) {
-          if (!detectedMajor) detectedMajor = item.majorCategory;
+        if (!needsAutoCategorize(item)) {
+          if (!detectedMajor && item.majorCategory) detectedMajor = item.majorCategory;
           return item;
         }
         const matched = classified.get(item.id);
@@ -413,7 +419,7 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
       const dominant = dominantMajorCategory(updatedLineItems);
       setForm((prev) => ({
         ...prev,
-        majorCategory: prev.majorCategory || dominant || detectedMajor,
+        majorCategory: (isPlaceholderMajor(prev.majorCategory) ? '' : prev.majorCategory) || dominant || detectedMajor || prev.majorCategory,
         lineItems: updatedLineItems,
       }));
     } catch {
@@ -440,6 +446,7 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
       setPincodeError(UI_STRINGS.manualRfq.deliveryPincodeDummy);
       setPincodeValidating(false);
       setPincodePostOffices([]);
+      setForm((prev) => ({ ...prev, deliveryLocation: '' }));
       return;
     }
 
@@ -447,6 +454,7 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
       setPincodeError(UI_STRINGS.manualRfq.deliveryPincodeInvalid);
       setPincodeValidating(false);
       setPincodePostOffices([]);
+      setForm((prev) => ({ ...prev, deliveryLocation: '' }));
       return;
     }
 
@@ -458,6 +466,7 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
           if (!res.isValid) {
             setPincodeError(res.message || UI_STRINGS.manualRfq.deliveryPincodeInvalid);
             setPincodePostOffices([]);
+            setForm((prev) => ({ ...prev, deliveryLocation: '' }));
           } else {
             setPincodeError(null);
             const offices = res.postOffices || [];
@@ -485,7 +494,13 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
 
   const handlePincodeBlur = useCallback(async () => {
     const raw = form.deliveryPincode.trim();
-    if (/^\d{6}$/.test(raw) && !isDummyPincode(raw)) {
+    if (!raw) return;
+    if (isDummyPincode(raw) || (raw.length >= 3 && !PINCODE_PATTERN.test(raw))) {
+      setPincodePostOffices([]);
+      setForm((prev) => ({ ...prev, deliveryLocation: '' }));
+      return;
+    }
+    if (/^\d{6}$/.test(raw)) {
       try {
         const res = await validatePincode(raw);
         if (res.isValid) {
@@ -499,10 +514,18 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
               deliveryLocation: resolvedLoc,
             }));
           }
+        } else {
+          setPincodeError(res.message || UI_STRINGS.manualRfq.deliveryPincodeInvalid);
+          setPincodePostOffices([]);
+          setForm((prev) => ({ ...prev, deliveryLocation: '' }));
         }
       } catch {
         // silent
       }
+    } else if (raw.length < 6) {
+      setPincodeError(UI_STRINGS.manualRfq.deliveryPincodeInvalid);
+      setPincodePostOffices([]);
+      setForm((prev) => ({ ...prev, deliveryLocation: '' }));
     }
   }, [form.deliveryPincode]);
 
@@ -660,7 +683,7 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
       return;
     }
 
-    if (!validateManualRFQForm(form).isValid) return;
+    if (!validateManualRFQForm(form, pincodeError, pincodePostOffices).isValid || !!pincodeError) return;
 
     setIsSaving(true);
     let mode1AssignedVendors: Array<{
@@ -1237,7 +1260,7 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
                   )}
                 </div>
               </div>
-              <FieldError message={formErrors.deliveryPincode} />
+              <FieldError message={formErrors.deliveryPincode || pincodeError || undefined} />
             </div>
 
             {/* Delivery Location */}
@@ -1320,7 +1343,7 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
                 {MODAL.noItemsMessage}
               </p>
             ) : (
-              <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-gray-800">
+              <div className="overflow-x-auto lg:overflow-visible rounded-xl border border-slate-200 dark:border-gray-800">
                 <table className="w-full text-left min-w-[1080px]">
                   <thead className="bg-slate-50 dark:bg-gray-950/60 text-[10px] uppercase tracking-wide text-slate-500 dark:text-gray-400">
                     <tr>
@@ -1339,25 +1362,23 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
                       return (
                         <tr key={item.id} data-testid={`manual-row-${item.id}`}>
                           <td className="px-2 py-2 align-top">
-                            <input
-                              type="text"
-                              aria-label={MODAL.colItem}
-                              aria-invalid={!!errors.itemName}
+                            <ExpandableCellInput
+                              label={MODAL.colItem}
+                              invalid={!!errors.itemName}
                               value={item.itemName}
-                              onChange={(e) => patchItem(item.id, { itemName: e.target.value })}
+                              onChange={(val) => patchItem(item.id, { itemName: val })}
                               placeholder={MODAL.itemPlaceholder}
                               className="font-medium w-56"
                             />
                             <FieldError message={errors.itemName} />
                           </td>
                           <td className="px-2 py-2 align-top">
-                            <input
-                              type="text"
-                              aria-label={MODAL.colSpecs}
-                              aria-required
-                              aria-invalid={!!errors.technicalSpecs}
+                            <ExpandableCellInput
+                              label={MODAL.colSpecs}
+                              required
+                              invalid={!!errors.technicalSpecs}
                               value={item.technicalSpecs}
-                              onChange={(e) => patchItem(item.id, { technicalSpecs: e.target.value })}
+                              onChange={(val) => patchItem(item.id, { technicalSpecs: val })}
                               placeholder={MODAL.specsPlaceholder}
                               className="w-48"
                             />
@@ -1424,6 +1445,7 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
                               type="text"
                               aria-label={MODAL.colUnit}
                               aria-invalid={!!errors.unit}
+                              title={`Allowed units: ${getAllowedUnitsForCategory(item.majorCategory, item.minorCategory).join(', ')}`}
                               value={item.unit}
                               onChange={(e) => patchItem(item.id, { unit: e.target.value })}
                               placeholder={MODAL.unitPlaceholder}

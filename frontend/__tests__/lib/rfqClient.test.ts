@@ -1427,6 +1427,26 @@ describe('rfqClient RFQ persistence', () => {
       expect(url.searchParams.get('search')).toBe('pen – blue');
     });
 
+    test('sends en/em dash category names with the plain hyphen the database stores', async () => {
+      global.fetch = reply(200, { success: true, data: [], pagination: { ...pagination, total: 0 } });
+
+      await fetchAllVendors({
+        page: 1,
+        pageSize: 20,
+        category: 'Others – New Product',
+        majors: ['Others — New Service', 'Others - New Service'],
+        minors: ['Stationery'],
+        search: 'pen – blue',
+      });
+
+      const url = new URL(lastPath(), 'http://localhost');
+      expect(url.searchParams.get('category')).toBe('Others - New Product');
+      expect(url.searchParams.get('majors')).toBe('Others - New Service');
+      expect(url.searchParams.get('minors')).toBe('Stationery');
+      // Free-text search is left exactly as typed.
+      expect(url.searchParams.get('search')).toBe('pen – blue');
+    });
+
     test('attaches the session token when one is held', async () => {
       signIn();
       global.fetch = reply(200, { success: true, data: [], pagination });
@@ -1501,6 +1521,29 @@ describe('rfqClient RFQ persistence', () => {
       const res = await fetchAllVendors();
 
       expect(res.success === false && res.reason).toBe('SERVER');
+    });
+
+    test('forwards 20+ vendor email searches cleanly and surfaces field validation errors or over-limit client guards', async () => {
+      const twentyEmails = Array.from({ length: 20 }, (_, i) => `sales${i + 1}@cable-vendor.example.com`).join(', ');
+      global.fetch = reply(200, { success: true, data: [], pagination });
+
+      const okRes = await fetchAllVendors({ page: 1, pageSize: 100, search: twentyEmails });
+      expect(okRes.success).toBe(true);
+
+      const overLimitSearch = 'a'.repeat(2501);
+      const localBlocked = await fetchAllVendors({ page: 1, pageSize: 50, search: overLimitSearch });
+      expect(localBlocked.success).toBe(false);
+      expect(localBlocked.success === false && localBlocked.error).toContain('2500');
+
+      global.fetch = reply(400, {
+        error: 'Invalid vendor directory query parameters.',
+        errors: { search: 'search must not exceed 2500 characters.' },
+      });
+      const fieldErrRes = await fetchAllVendors({ page: 1, pageSize: 50, search: 'abc' });
+      expect(fieldErrRes.success).toBe(false);
+      expect(fieldErrRes.success === false && fieldErrRes.error).toBe(
+        'Invalid vendor directory query parameters. search must not exceed 2500 characters.'
+      );
     });
   });
 

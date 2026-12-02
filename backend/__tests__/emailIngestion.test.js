@@ -638,6 +638,114 @@ describe('emailIngestionService.extractCcAddresses and resolveBodyText edge case
       // The inlineData sent to Gemini must be the PDF, NOT the signature logo!
       expect(prepared.extractionInput.mimeType).toBe('application/pdf');
     });
+
+    test('isBodyImageAttachment distinguishes meaningful inline body images from tiny pixels/icons', () => {
+      expect(emailIngestionService.isBodyImageAttachment(null)).toBe(false);
+      expect(emailIngestionService.isBodyImageAttachment({ contentType: 'application/pdf' })).toBe(false);
+      // Tiny 1x1 tracking pixel (< 2KB) -> false
+      expect(emailIngestionService.isBodyImageAttachment({
+        contentType: 'image/png',
+        contentDisposition: 'inline',
+        filename: 'pixel.png',
+        size: 120,
+      })).toBe(false);
+      // Small explicit footer logo -> false
+      expect(emailIngestionService.isBodyImageAttachment({
+        contentType: 'image/png',
+        contentDisposition: 'inline',
+        filename: 'logo.png',
+        size: 10000,
+      })).toBe(false);
+      // Meaningful inline body image (e.g. Outlook/Gmail pasted screenshot image001.png >= 2KB) -> true
+      expect(emailIngestionService.isBodyImageAttachment({
+        contentType: 'image/png',
+        contentDisposition: 'inline',
+        cid: 'ii_body_shot',
+        filename: 'image001.png',
+        size: 12000,
+      })).toBe(true);
+    });
+
+    test('prepareEmailForExtraction preserves meaningful body images and passes them in additionalInlineParts', async () => {
+      const largePngBuffer = Buffer.alloc(3500, 0x41);
+      const sampleEml = [
+        'From: buyer@test.com',
+        'To: rfq@qua.ai',
+        'Subject: Requisition with Body Screenshot and Diagram',
+        'MIME-Version: 1.0',
+        'Content-Type: multipart/related; boundary="bodyimgboundary"',
+        '',
+        '--bodyimgboundary',
+        'Content-Type: text/plain; charset="utf-8"',
+        '',
+        'Please quote based on attached spec and body image.',
+        '',
+        '--bodyimgboundary',
+        'Content-Type: image/png',
+        'Content-Disposition: inline; filename="image001.png"',
+        'Content-ID: <bodyimg@cid>',
+        'Content-Transfer-Encoding: base64',
+        '',
+        largePngBuffer.toString('base64'),
+        '',
+        '--bodyimgboundary',
+        'Content-Type: application/pdf',
+        'Content-Disposition: attachment; filename="TechnicalSpec.pdf"',
+        'Content-Transfer-Encoding: base64',
+        '',
+        'JVBERi0xLjQKJcTl8uXrp/Og0MTGCjEgMCBvYmoKPDwK...==',
+        '--bodyimgboundary--',
+      ].join('\r\n');
+
+      const prepared = await emailIngestionService.prepareEmailForExtraction({
+        fileName: 'enquiry_body_img.eml',
+        content: Buffer.from(sampleEml).toString('base64'),
+      });
+
+      expect(prepared.status).toBe('READY');
+      expect(prepared.extractionInput.mimeType).toBe('application/pdf');
+      expect(prepared.extractionInput.additionalInlineParts).toEqual([
+        expect.objectContaining({
+          fileName: 'image001.png',
+          mimeType: 'image/png',
+        }),
+      ]);
+      const bodyAtt = prepared.message.attachments.find((a) => a.fileName === 'image001.png');
+      expect(bodyAtt).toBeDefined();
+      expect(bodyAtt.isBodyImage).toBe(true);
+      expect(bodyAtt.role).toBe('inline');
+    });
+
+    test('prepareEmailForExtraction extracts embedded base64 data-URI body images and skips tiny tracking pixels', async () => {
+      const largePngBase64 = Buffer.alloc(3200, 0x42).toString('base64');
+      const tinyPngBase64 = Buffer.alloc(64, 0x01).toString('base64');
+      const sampleEml = [
+        'From: buyer@test.com',
+        'To: rfq@procucev.com',
+        'Subject: Cable Tray Screenshot via Data URI',
+        'MIME-Version: 1.0',
+        'Content-Type: text/html; charset="utf-8"',
+        '',
+        `<p>Please quote:</p><img src="data:image/png;base64,${tinyPngBase64}"><img src="data:image/jpg;base64,${largePngBase64}">`,
+      ].join('\r\n');
+
+      const prepared = await emailIngestionService.prepareEmailForExtraction({
+        fileName: 'data_uri_img.eml',
+        content: Buffer.from(sampleEml).toString('base64'),
+      });
+
+      expect(prepared.status).toBe('READY');
+      expect(prepared.extractionInput.mimeType).toBe('image/jpeg');
+      expect(prepared.message.attachments).toHaveLength(1);
+      expect(prepared.message.attachments[0]).toEqual(
+        expect.objectContaining({
+          fileName: 'body-image-1.jpeg',
+          contentType: 'image/jpeg',
+          isBodyImage: true,
+          role: 'inline',
+        })
+      );
+    });
   });
 });
 

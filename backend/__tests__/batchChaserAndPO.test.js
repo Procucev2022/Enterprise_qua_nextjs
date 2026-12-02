@@ -396,5 +396,153 @@ describe('Batch Chaser & Purchase Order API', () => {
       expect(latest.action).toContain('2 sent, 0 not sent');
       expect(latest.userEmail).not.toBe('chaser.bot@procucev.com');
     });
+
+    test('targets a single vendor when vendorName or vendorId is specified, updating sent count without inflating delivered', async () => {
+      const smsSpy = jest.spyOn(smsService, 'sendRFQChaserSms').mockResolvedValue({ success: true, messageId: 'sms-single' });
+      const targetVendor = storedRfq().assignedVendors[0];
+      const otherVendor = storedRfq().assignedVendors[1];
+
+      const outcome = await storeService.triggerBatchChaser(
+        chaserRfqId,
+        ['sms'],
+        { email: 'buyer@procucev.com' },
+        { vendorId: targetVendor.id }
+      );
+
+      expect(outcome.success).toBe(true);
+      expect(outcome.sentCount).toBe(1);
+      expect(outcome.results).toHaveLength(1);
+      expect(outcome.results[0].vendorId).toBe(targetVendor.id);
+      expect(smsSpy).toHaveBeenCalledTimes(1);
+
+      const fup = storedRfq().followUpData;
+      const targetRecord = fup.vendors.find((v) => (v.vendorId || v.id) === targetVendor.id);
+      expect(targetRecord.sms.status).toBe('sent');
+      // Delivered count must not be incremented for unconfirmed delivery
+      expect(fup.smsStats.delivered).toBe(0);
+      expect(fup.smsStats.sent).toBeGreaterThanOrEqual(1);
+    });
+
+    test('targets a single vendor by vendorName and increments delivered count when provider confirms delivery', async () => {
+      jest.spyOn(smsService, 'sendRFQChaserSms').mockResolvedValue({ success: true, status: 'delivered', messageId: 'sms-deliv-single' });
+      const targetVendor = storedRfq().assignedVendors[0];
+
+      const outcome = await storeService.triggerBatchChaser(
+        chaserRfqId,
+        ['sms'],
+        { email: 'buyer@procucev.com' },
+        { vendorName: targetVendor.name }
+      );
+
+      expect(outcome.success).toBe(true);
+      expect(outcome.sentCount).toBe(1);
+      const fup = storedRfq().followUpData;
+      expect(fup.smsStats.delivered).toBeGreaterThanOrEqual(1);
+    });
+
+    test('handles empty requested channels and unsupported channel dispatch safely', async () => {
+      const outcomeEmpty = await storeService.triggerBatchChaser(chaserRfqId, []);
+      expect(outcomeEmpty.success).toBe(false);
+      expect(outcomeEmpty.error).toBe(CHASER_OUTREACH_MESSAGES.NO_CHANNELS_SELECTED);
+
+      const rfq = storedRfq();
+      const vendor = rfq.assignedVendors[0];
+      const unsupportedAttempt = await storeService._dispatchChaserChannel(rfq, vendor, 'fax');
+      expect(unsupportedAttempt.outcome.status).toBe('skipped');
+    });
+
+    test('returns error when targeted vendor is not assigned to the RFQ', async () => {
+      const outcome = await storeService.triggerBatchChaser(
+        chaserRfqId,
+        ['sms'],
+        { email: 'buyer@procucev.com' },
+        { vendorName: 'NonExistent Vendor 9999' }
+      );
+
+      expect(outcome.success).toBe(false);
+      expect(outcome.sentCount).toBe(0);
+      expect(outcome.error).toBe('Target vendor is not assigned to this RFQ.');
+    });
+  });
+
+  describe('POST /api/rfqs/:id/batch-chaser with single-vendor target', () => {
+    test('dispatches single-vendor chaser and returns 200', async () => {
+      jest.spyOn(smsService, 'sendRFQChaserSms').mockResolvedValue({ success: true, messageId: 'sms-api-single' });
+      const targetVendor = storeService.rfqs.find((r) => r.id === chaserRfqId).assignedVendors[0];
+
+      const res = await request(app)
+        .post(`/api/rfqs/${chaserRfqId}/batch-chaser`)
+        .set(authHeader('buyer'))
+        .send({ channels: ['sms'], vendorName: targetVendor.name });
+
+      expect(res.statusCode).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(res.body.sentCount).toBe(1);
+      expect(res.body.results).toHaveLength(1);
+      expect(res.body.results[0].status).toBe('sent');
+    });
+  });
+
+  describe('RFQ Opportunity opp- prefix resolution and clarification inquiry dispatch', () => {
+    test('storeService._matchRfqId covers all branches', () => {
+      const record = { id: 'rfq-real-123', rfqNumber: 'RFQ260101000001' };
+      expect(storeService._matchRfqId(null, 'rfq-real-123')).toBe(false);
+      expect(storeService._matchRfqId(record, null)).toBe(false);
+      expect(storeService._matchRfqId(record, 'rfq-real-123')).toBe(true);
+      expect(storeService._matchRfqId(record, 'RFQ260101000001')).toBe(true);
+      expect(storeService._matchRfqId(record, 'opp-rfq-real-123')).toBe(true);
+      expect(storeService._matchRfqId(record, 'opp-RFQ260101000001')).toBe(true);
+      expect(storeService._matchRfqId(record, 'opp-other-id')).toBe(false);
+      expect(storeService._matchRfqId(record, 'other-id')).toBe(false);
+    });
+
+    test('getRFQById and getRFQByIdAsync resolve RFQ when prefixed with opp-', async () => {
+      const rfq = storeService.rfqs.find((r) => r.id === chaserRfqId);
+      expect(rfq).toBeDefined();
+
+      const byOppId = storeService.getRFQById(`opp-${rfq.id}`);
+      expect(byOppId).toBeDefined();
+      expect(byOppId.id).toBe(rfq.id);
+
+      const byOppNum = storeService.getRFQById(`opp-${rfq.rfqNumber}`);
+      expect(byOppNum).toBeDefined();
+      expect(byOppNum.id).toBe(rfq.id);
+
+      const byOppAsync = await storeService.getRFQByIdAsync(`opp-${rfq.id}`);
+      expect(byOppAsync).toBeDefined();
+      expect(byOppAsync.id).toBe(rfq.id);
+    });
+
+    test('POST /api/rfqs/:id/inquiries resolves RFQ when id has opp- prefix', async () => {
+      const rfq = storeService.rfqs.find((r) => r.id === chaserRfqId);
+      const res = await request(app)
+        .post(`/api/rfqs/opp-${rfq.id}/inquiries`)
+        .set(authHeader('vendor'))
+        .send({
+          message: 'Could you please confirm the exact product specifications?',
+          vendorName: 'Apex Tools Ltd',
+          vendorEmail: 'sales@apextools.test',
+        });
+
+      expect(res.statusCode).toBe(201);
+      expect(res.body.success).toBe(true);
+      expect(res.body.data).toBeDefined();
+      expect(res.body.data.message).toBe('Could you please confirm the exact product specifications?');
+    });
+
+    test('POST /api/rfqs/:id/inquiries resolves RFQ when id has opp- prefix with RFQ number', async () => {
+      const rfq = storeService.rfqs.find((r) => r.id === chaserRfqId);
+      const res = await request(app)
+        .post(`/api/rfqs/opp-${rfq.rfqNumber}/inquiries`)
+        .set(authHeader('vendor'))
+        .send({
+          message: 'What is the required delivery schedule?',
+          vendorName: 'Apex Tools Ltd',
+        });
+
+      expect(res.statusCode).toBe(201);
+      expect(res.body.success).toBe(true);
+      expect(res.body.data.message).toBe('What is the required delivery schedule?');
+    });
   });
 });

@@ -6,6 +6,8 @@ import {
   rfqVersionLabel,
   CURRENCY,
   formatCurrency,
+  formatIndianNumber,
+  formatIndianSlashDate,
   formatFileSize,
   STORE_MESSAGES,
   AES_CONFIG,
@@ -49,6 +51,8 @@ import {
   isVendorInactive,
   setVendorsActiveStateInStorage,
   normalizeVendorRating,
+  parseSearchTokens,
+  fitSearchTokensToMaxLength,
 } from '@/lib/constants';
 import type { BuyerAccount } from '@/lib/types';
 
@@ -852,6 +856,10 @@ describe('Indian address location extraction helpers', () => {
 
     expect(isBuyerUploadedVendor(null)).toBe(false);
     expect(isBuyerUploadedVendor({ isProcucevNetwork: true, source: 'buyer_uploaded' })).toBe(false);
+    expect(isBuyerUploadedVendor({ isBuyerUploaded: false, source: 'buyer_uploaded' })).toBe(false);
+    expect(isBuyerUploadedVendor({ isBuyerUploaded: true })).toBe(true);
+    expect(isBuyerUploadedVendor({ vendorCategory: 'Procucev Network', source: 'buyer_uploaded' })).toBe(false);
+    expect(isBuyerUploadedVendor({ vendorCategory: 'Client List' })).toBe(true);
     expect(isBuyerUploadedVendor({ source: 'buyer_uploaded' })).toBe(true);
     expect(isProcucevNetworkVendor({ source: 'procucev_network' })).toBe(true);
 
@@ -1537,6 +1545,47 @@ describe('Indian address location extraction helpers', () => {
       expect(normalizeVendorRating('')).toBeNull();
       expect(normalizeVendorRating('abc')).toBeNull();
       expect(normalizeVendorRating(NaN)).toBeNull();
+    });
+  });
+
+  describe('formatIndianNumber and formatIndianSlashDate', () => {
+    it('formats numbers in Indian locale without symbol and handles non-finite inputs', () => {
+      expect(formatIndianNumber(160000)).toBe('1,60,000');
+      expect(formatIndianNumber(NaN)).toBe('0');
+    });
+
+    it('formats ISO timestamps into DD/MM/YYYY in IST and returns empty string for invalid inputs', () => {
+      expect(formatIndianSlashDate('2026-11-30T10:00:00.000Z')).toBe('30/11/2026');
+      expect(formatIndianSlashDate(null)).toBe('');
+      expect(formatIndianSlashDate('not-a-date')).toBe('');
+    });
+  });
+
+  describe('parseSearchTokens and fitSearchTokensToMaxLength', () => {
+    it('parses delimited, space-separated email, and mixed segments cleanly', () => {
+      expect(parseSearchTokens(null)).toEqual([]);
+      expect(parseSearchTokens('  ')).toEqual([]);
+      expect(parseSearchTokens('a@b.com c@d.com, e@f.com')).toEqual(['a@b.com', 'c@d.com', 'e@f.com']);
+      expect(parseSearchTokens('u1@x.com u2@y.com')).toEqual(['u1@x.com', 'u2@y.com']);
+      expect(parseSearchTokens('Single Supplier Name')).toEqual(['Single Supplier Name']);
+    });
+
+    it('fits whole tokens within maxLength without cutting a token in half', () => {
+      expect(fitSearchTokensToMaxLength(['a@x.com', '  ', 'b@y.com', 'c@z.com'], 16)).toEqual(['a@x.com', 'b@y.com']);
+      expect(fitSearchTokensToMaxLength(['toolong@example.com'], 10)).toEqual([]);
+    });
+  });
+
+  describe('normalizeSourcingMode', () => {
+    it('normalizes canonical and version aliases and returns null for empty or unknown values', () => {
+      const { normalizeSourcingMode } = require('@/lib/constants');
+      expect(normalizeSourcingMode(null)).toBeNull();
+      expect(normalizeSourcingMode('')).toBeNull();
+      expect(normalizeSourcingMode('mode_0')).toBe('mode_0');
+      expect(normalizeSourcingMode('version_1')).toBe('mode_1');
+      expect(normalizeSourcingMode('V2')).toBe('mode_2');
+      expect(normalizeSourcingMode('mode 3')).toBe('mode_3');
+      expect(normalizeSourcingMode('unknown_mode')).toBeNull();
     });
   });
 });

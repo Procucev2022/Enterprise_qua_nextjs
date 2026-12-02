@@ -2,6 +2,7 @@ import React from 'react';
 import { render, screen, fireEvent, act } from '@testing-library/react';
 import CommandCenter from '@/app/buyer/command-center';
 import { useApp } from '@/lib/store';
+import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import { RFQItem, AIBotFeedItem } from '@/lib/types';
 
 // Mock useApp
@@ -1617,5 +1618,179 @@ describe('app/buyer/command-center.tsx outreach figures come only from server da
     renderCommandCenter();
     const quotesCard = screen.getByTitle('Click to view Supplier Quotes');
     expect(quotesCard).toHaveTextContent('01 in evaluation');
+  });
+
+  it('renders static Buyer Vendors and Procucev Vendors pills immediately after the Mode badge across all modes', () => {
+    const {
+      buyerVendorsPill,
+      procucevVendorsPill,
+    } = UI_STRINGS.screens.commandCenter;
+
+    const testRfqs: RFQItem[] = [
+      {
+        id: 'rfq-pill-m0',
+        rfqNumber: 'RFQ-PILL-M0',
+        title: 'Mode 0 Network RFQ',
+        category: 'Electrical',
+        createdAt: '2026-08-29',
+        targetDeliveryDate: '2026-12-20',
+        status: 'Quotes Pending',
+        sourcingMode: 'mode_0',
+        quotesCount: 0,
+        budget: 0,
+        chasingActive: true,
+        quotes: [],
+        source: 'email_gateway',
+        extractedEntities: [],
+        assignedVendors: [{ id: 'b1', name: 'Ignored Buyer', isBuyerUploaded: true }],
+        followUpData: {
+          rfqNumber: 'RFQ-PILL-M0',
+          autoChasingEnabled: true,
+          totalInvited: 10,
+          respondedCount: 0,
+          callStats: { total: 0, connected: 0, avgDuration: '0s' },
+          whatsappStats: { total: 10, delivered: 0, read: 0, replied: 0 },
+          smsStats: { total: 10, delivered: 10, clicked: 0 },
+          emailStats: { total: 10, sent24h: 0, delivered: 0, opened: 0 },
+          vendors: [],
+        },
+      },
+      {
+        id: 'rfq-pill-m1',
+        rfqNumber: 'RFQ-PILL-M1',
+        title: 'Mode 1 Roster RFQ',
+        category: 'IT',
+        createdAt: '2026-08-29',
+        targetDeliveryDate: '2026-12-20',
+        status: 'Quotes Pending',
+        sourcingMode: 'mode_1',
+        quotesCount: 0,
+        budget: 0,
+        chasingActive: true,
+        quotes: [],
+        source: 'manual_entry',
+        extractedEntities: [],
+        assignedVendors: [],
+        followUpData: {
+          rfqNumber: 'RFQ-PILL-M1',
+          autoChasingEnabled: true,
+          totalInvited: 5,
+          respondedCount: 1,
+          callStats: { total: 0, connected: 0, avgDuration: '0s' },
+          whatsappStats: { total: 5, delivered: 4, read: 0, replied: 0 },
+          smsStats: { total: 5, delivered: 5, clicked: 0 },
+          emailStats: { total: 5, sent24h: 4, delivered: 4, opened: 0 },
+          vendors: [],
+        },
+      },
+      {
+        id: 'rfq-pill-m2',
+        rfqNumber: 'RFQ-PILL-M2',
+        title: 'Mode 2 Hybrid RFQ',
+        category: 'Piping',
+        createdAt: '2026-08-29',
+        targetDeliveryDate: '2026-12-20',
+        status: 'In Evaluation',
+        sourcingMode: 'version_2' as RFQItem['sourcingMode'],
+        quotesCount: 0,
+        budget: 0,
+        chasingActive: true,
+        quotes: [],
+        source: 'ai_extraction',
+        extractedEntities: [],
+        assignedVendors: [
+          { id: 'b1', name: 'Buyer One', isBuyerUploaded: true },
+          { id: 'b2', name: 'Buyer Two', vendorCategory: 'Client List' },
+          { id: 'p1', name: 'Network One', isBuyerUploaded: false },
+        ],
+        followUpData: {
+          rfqNumber: 'RFQ-PILL-M2',
+          autoChasingEnabled: true,
+          totalInvited: 8,
+          respondedCount: 0,
+          callStats: { total: 0, connected: 0, avgDuration: '0s' },
+          whatsappStats: { total: 8, delivered: 2, read: 0, replied: 0 },
+          smsStats: { total: 8, delivered: 8, clicked: 0 },
+          emailStats: { total: 8, sent24h: 1, delivered: 1, opened: 0 },
+          vendors: [],
+        },
+      },
+      {
+        id: 'rfq-pill-m3',
+        rfqNumber: 'RFQ-PILL-M3',
+        title: 'Mode 3 Autonomous RFQ',
+        category: 'Services',
+        createdAt: '2026-08-29',
+        targetDeliveryDate: '2026-12-20',
+        status: 'Quotes Pending',
+        sourcingMode: 'mode_3',
+        quotesCount: 0,
+        budget: 0,
+        chasingActive: true,
+        quotes: [],
+        source: 'web_portal',
+        extractedEntities: [],
+        assignedVendors: [{ id: 'b3', name: 'Buyer Three', source: 'buyer_uploaded' }],
+        followUpData: {
+          rfqNumber: 'RFQ-PILL-M3',
+          autoChasingEnabled: true,
+          totalInvited: 4,
+          respondedCount: 0,
+          callStats: { total: 0, connected: 0, avgDuration: '0s' },
+          whatsappStats: { total: 4, delivered: 0, read: 0, replied: 0 },
+          smsStats: { total: 4, delivered: 0, clicked: 0 },
+          emailStats: { total: 4, sent24h: 0, delivered: 0, opened: 0 },
+          vendors: [],
+        },
+      },
+    ];
+
+    (useApp as jest.Mock).mockReturnValue({
+      ...baseApp,
+      rfqs: testRfqs,
+      aiFeed: [],
+    });
+
+    renderCommandCenter();
+
+    const expectedCounts = [
+      { rfqNumber: 'RFQ-PILL-M0', modeText: 'Mode 0', buyer: 0, procucev: 10 },
+      { rfqNumber: 'RFQ-PILL-M1', modeText: 'Mode 1', buyer: 5, procucev: 0 },
+      { rfqNumber: 'RFQ-PILL-M2', modeText: 'Mode 2', buyer: 2, procucev: 6 },
+      { rfqNumber: 'RFQ-PILL-M3', modeText: 'Mode 3', buyer: 1, procucev: 3 },
+    ];
+
+    expectedCounts.forEach(({ rfqNumber, modeText, buyer, procucev }) => {
+      const rfqNumberEl = screen.getByText(rfqNumber);
+      const headerRow = rfqNumberEl.parentElement as HTMLElement;
+      const childrenText = Array.from(headerRow.children).map((el) => el.textContent);
+      const expectedBuyerText = formatString(buyerVendorsPill, { count: buyer });
+      const expectedProcucevText = formatString(procucevVendorsPill, { count: procucev });
+
+      expect(childrenText[0]).toBe(rfqNumber);
+      expect(childrenText[2]).toBe(modeText);
+      expect(childrenText[3]).toBe(expectedBuyerText);
+      expect(childrenText[4]).toBe(expectedProcucevText);
+
+      const buyerPill = headerRow.querySelector('[data-testid="rfq-buyer-vendors-pill"]') as HTMLElement;
+      const procucevPill = headerRow.querySelector('[data-testid="rfq-procucev-vendors-pill"]') as HTMLElement;
+      expect(buyerPill.tagName).toBe('SPAN');
+      expect(procucevPill.tagName).toBe('SPAN');
+      expect(buyerPill.className).toContain('bg-indigo-50');
+      expect(buyerPill.className).toContain('text-indigo-700');
+      expect(buyerPill.className).toContain('border-indigo-200');
+      expect(buyerPill.className).toContain('cursor-default');
+      expect(buyerPill.className).toContain('select-none');
+      expect(procucevPill.className).toContain('bg-teal-50');
+      expect(procucevPill.className).toContain('text-teal-700');
+      expect(procucevPill.className).toContain('border-teal-200');
+      expect(procucevPill.className).toContain('cursor-default');
+      expect(procucevPill.className).toContain('select-none');
+    });
+
+    // Clicking the static pill does not block parent card click-to-open navigation
+    const firstBuyerPill = screen.getAllByTestId('rfq-buyer-vendors-pill')[0];
+    fireEvent.click(firstBuyerPill);
+    expect(baseApp.openRFQDeepDive).toHaveBeenCalledWith(testRfqs[0]);
   });
 });

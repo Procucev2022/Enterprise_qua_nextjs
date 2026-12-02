@@ -13,14 +13,20 @@ import {
   MILLISECONDS_PER_DAY,
   MILLISECONDS_PER_MINUTE,
   RFQ_FOLLOW_UP_DELAY_MINUTES,
+  RFQ_MODES,
+  isBuyerUploadedVendor,
+  normalizeSourcingMode,
   parseRfqTimestamp,
 } from './constants';
 import type {
+  RFQAssignedVendor,
   RFQFollowUpMetrics,
   RFQItem,
   RFQNextFollowUpTimes,
+  RfqVendorBreakdown,
   VendorChannelEmail,
   VendorFollowUpRecord,
+  VendorOwnershipShape,
 } from './types';
 import { UI_STRINGS } from './uiStrings';
 
@@ -223,9 +229,9 @@ export function computeRFQFollowUpMetrics(
         : undefined,
     waDelivered: hasFollowUp
       ? Math.max(
+          followUp?.whatsappStats?.sent || 0,
           followUp?.whatsappStats?.read || 0,
           followUp?.whatsappStats?.delivered || 0,
-          followUp?.whatsappStats?.sent || 0,
           vendorWaDelivered
         )
       : undefined,
@@ -242,8 +248,8 @@ export function computeRFQFollowUpMetrics(
       : undefined,
     smsDelivered: hasFollowUp
       ? Math.max(
-          followUp?.smsStats?.delivered || 0,
           followUp?.smsStats?.sent || 0,
+          followUp?.smsStats?.delivered || 0,
           vendorSmsDelivered
         )
       : undefined,
@@ -267,5 +273,106 @@ export function computeRFQFollowUpMetrics(
     emailTotal: hasFollowUp
       ? Math.max(followUp?.emailStats?.total ?? 0, followUp?.totalInvited ?? 0, vendors.length)
       : undefined,
+  };
+}
+
+type InvitedVendorEntry = RFQAssignedVendor | VendorFollowUpRecord | string;
+
+function toOwnershipShape(entry: InvitedVendorEntry): VendorOwnershipShape | null {
+  return typeof entry === 'string' ? null : (entry as VendorOwnershipShape);
+}
+
+function findMatchingOwnershipRecord(
+  entry: InvitedVendorEntry,
+  secondary: InvitedVendorEntry[]
+): VendorOwnershipShape | null {
+  if (secondary.length === 0) return null;
+  const entryObj = typeof entry === 'string' ? null : (entry as RFQAssignedVendor & VendorFollowUpRecord);
+  const entryId = String(entryObj?.id || entryObj?.vendorId || '').trim().toLowerCase();
+  const entryName = String(
+    typeof entry === 'string' ? entry : (entryObj?.name || entryObj?.vendorName || '')
+  ).trim().toLowerCase();
+
+  for (const candidate of secondary) {
+    if (!candidate || typeof candidate === 'string') continue;
+    const candObj = candidate as RFQAssignedVendor & VendorFollowUpRecord;
+    const candId = String(candObj.id || candObj.vendorId || '').trim().toLowerCase();
+    const candName = String(candObj.name || candObj.vendorName || '').trim().toLowerCase();
+    if ((entryId && candId && entryId === candId) || (entryName && candName && entryName === candName)) {
+      return candObj as VendorOwnershipShape;
+    }
+  }
+  return null;
+}
+
+function countBuyerUploadedInvitedVendors(
+  rfq: Pick<RFQItem, 'assignedVendors' | 'followUpData'>
+): number {
+  const assigned = Array.isArray(rfq.assignedVendors) ? rfq.assignedVendors.filter(Boolean) : [];
+  const followUpVendors = Array.isArray(rfq.followUpData?.vendors) ? rfq.followUpData.vendors.filter(Boolean) : [];
+  const primary = assigned.length >= followUpVendors.length ? assigned : followUpVendors;
+  const secondary = primary === assigned ? followUpVendors : assigned;
+
+  return primary.reduce((count, entry) => {
+    const shape = toOwnershipShape(entry);
+    if (isBuyerUploadedVendor(shape)) return count + 1;
+    if (shape && (shape.isBuyerUploaded === false || shape.isProcucevNetwork)) return count;
+    const matched = findMatchingOwnershipRecord(entry, secondary);
+    return isBuyerUploadedVendor(matched) ? count + 1 : count;
+  }, 0);
+}
+
+/**
+ * Resolves the exact total invited vendor denominator (`N`) displayed in the
+ * Buyer Dashboard's `WA x/N`, `SMS x/N`, `Email x/N`, and `responded/N` pills.
+ */
+export function resolveOutreachTotalInvited(metrics: RFQFollowUpMetrics): number {
+  return Math.max(
+    metrics.totalInvited ?? 0,
+    metrics.totalVendors,
+    metrics.waTotal ?? 0,
+    metrics.smsTotal ?? 0,
+    metrics.emailTotal ?? 0
+  );
+}
+
+/**
+ * Computes the Buyer vs. Procucev vendor breakdown for an RFQ row while enforcing
+ * the invariant `buyerVendors + procucevVendors === totalInvited`.
+ */
+export function getRfqVendorBreakdown(
+  rfq: Pick<
+    RFQItem,
+    'sourcingMode' | 'followUpData' | 'assignedVendors' | 'procucevVendorCount' | 'quotesCount' | 'quotes'
+  >,
+  precomputedMetrics?: RFQFollowUpMetrics
+): RfqVendorBreakdown {
+  const metrics = precomputedMetrics ?? computeRFQFollowUpMetrics(rfq);
+  const totalInvited = resolveOutreachTotalInvited(metrics);
+  const mode = normalizeSourcingMode(rfq.sourcingMode);
+
+  if (mode === RFQ_MODES.MODE_0) {
+    return {
+      totalInvited,
+      buyerVendors: 0,
+      procucevVendors: totalInvited,
+    };
+  }
+
+  if (mode === RFQ_MODES.MODE_1) {
+    return {
+      totalInvited,
+      buyerVendors: totalInvited,
+      procucevVendors: 0,
+    };
+  }
+
+  const rawBuyerCount = countBuyerUploadedInvitedVendors(rfq);
+  const buyerVendors = Math.min(totalInvited, Math.max(0, rawBuyerCount));
+  const procucevVendors = Math.max(0, totalInvited - buyerVendors);
+  return {
+    totalInvited,
+    buyerVendors,
+    procucevVendors,
   };
 }

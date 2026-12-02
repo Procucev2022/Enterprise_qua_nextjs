@@ -14,7 +14,11 @@ export default function BuyerDashboardPage() {
     <CommandCenter
       onNavigateToWizard={() => router.push('/buyer/ingestion-wizard')}
       onNavigateToMatrix={(rfq?: RFQItem) => {
-        if (rfq) setSelectedRFQForMatrix(rfq);
+        if (rfq) {
+          setSelectedRFQForMatrix(rfq);
+          router.push(`/buyer/quote-matrix?rfq=${encodeURIComponent(rfq.rfqNumber)}&from=dashboard`);
+          return;
+        }
         router.push('/buyer/quote-matrix');
       }}
       onNavigateToSubscription={() => router.push('/buyer/subscription-center')}

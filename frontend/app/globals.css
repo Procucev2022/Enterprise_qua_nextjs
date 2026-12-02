@@ -176,67 +176,55 @@ body {
 }
 
 /*
- * Vendor Directory: main table container — hide ONLY the bottom horizontal
- * scrollbar while keeping the right-side vertical scrollbar and all scroll
- * behaviour (top scroller sync, trackpad, Shift+wheel) intact across
- * Chrome, Edge, Safari, and Firefox.
+ * Vendor Directory: main table container — hide the bottom horizontal
+ * scrollbar across all browsers while keeping horizontal scrolling
+ * (top scroller sync, trackpad, Shift+wheel) and the right-side vertical
+ * scrollbar fully functional.
  *
  * Strategy:
- *  - Chrome, Edge, Safari: reset scrollbar-width/color to auto so modern
- *    Chromium (121+) and Safari (18.2+) do not ignore ::-webkit-scrollbar
- *    rules inherited from .vendor-directory-table-scroll. Then collapse only
- *    the horizontal scrollbar to 0px while keeping the 9px vertical bar.
- *  - Firefox (@supports not selector(::-webkit-scrollbar)): Firefox cannot
- *    suppress only one axis via CSS scrollbar-width, so hide both native
- *    scrollbars on the main container and display the synced right-side
- *    vertical scroller (.vendor-directory-firefox-vscroll) instead.
+ *  - Suppress native scrollbars on the main table container completely across
+ *    Chrome, Edge, Safari, and Firefox via scrollbar-width: none and
+ *    ::-webkit-scrollbar { display: none }.
+ *  - Top horizontal scroller (.vendor-directory-top-scroller) provides the
+ *    visible styled horizontal scrollbar across all browsers.
+ *  - Right-side vertical scroller (.vendor-directory-firefox-vscroll /
+ *    vendor-directory-vertical-scroller) provides the styled vertical
+ *    scrollbar whenever vertical content overflows.
  */
 .vendor-directory-main-scroll {
   overflow-x: auto;
   overflow-y: auto;
-  scrollbar-width: auto;
-  scrollbar-color: auto;
-  -ms-overflow-style: auto;
+  scrollbar-width: none !important;
+  -ms-overflow-style: none !important;
 }
 .dark .vendor-directory-main-scroll {
-  scrollbar-color: auto;
+  scrollbar-width: none !important;
+  -ms-overflow-style: none !important;
 }
 .vendor-directory-main-scroll::-webkit-scrollbar {
-  width: 9px;
-  height: 0;
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
 }
-.vendor-directory-main-scroll::-webkit-scrollbar:horizontal {
-  width: 0;
-  height: 0;
-  display: none;
-}
-.vendor-directory-main-scroll::-webkit-scrollbar:vertical {
-  width: 9px;
-}
-.vendor-directory-main-scroll::-webkit-scrollbar-track {
-  margin: 4px 0;
-}
+.vendor-directory-main-scroll::-webkit-scrollbar:horizontal,
+.vendor-directory-main-scroll::-webkit-scrollbar:vertical,
+.vendor-directory-main-scroll::-webkit-scrollbar-track,
+.vendor-directory-main-scroll::-webkit-scrollbar-thumb,
 .vendor-directory-main-scroll::-webkit-scrollbar-corner {
-  background: transparent;
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
+  background: transparent !important;
 }
 
-.vendor-directory-firefox-corner,
+.vendor-directory-firefox-corner {
+  display: block;
+}
+
 .vendor-directory-firefox-vscroll {
-  display: none;
-}
-
-@supports not selector(::-webkit-scrollbar) {
-  .vendor-directory-main-scroll {
-    scrollbar-width: none;
-  }
-  .vendor-directory-firefox-corner {
-    display: block;
-  }
-  .vendor-directory-firefox-vscroll {
-    display: block;
-    overflow-x: hidden;
-    overflow-y: auto;
-  }
+  display: block;
+  overflow-x: hidden;
+  overflow-y: auto;
 }
 
 /* Typography */
@@ -846,4 +834,67 @@ input[type="range"] {
     background: #ffffff !important;
     color: #000000 !important;
   }
+}
+
+/* Login page scoped layout & scrollbar styles (moved from JSX <style> to prevent SSR > escaping hydration errors) */
+.login-root {
+  min-height: calc(100dvh - var(--hdr));
+}
+@media (min-width: 1024px) and (min-height: 720px) {
+  .login-root {
+    height: calc(100dvh - var(--hdr));
+    overflow: hidden;
+  }
+}
+.fluid-stack > * + * {
+  margin-top: clamp(6px, 1.4dvh, 14px);
+}
+.fluid-stack-sm > * + * {
+  margin-top: clamp(6px, 1.2dvh, 12px);
+}
+html:has(.login-root),
+body:has(.login-root),
+.login-root,
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+html:has(.login-root)::-webkit-scrollbar,
+body:has(.login-root)::-webkit-scrollbar,
+.login-root::-webkit-scrollbar,
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+.register-form-scroll {
+  scrollbar-width: thin !important;
+  scrollbar-color: #94a3b8 #f1f5f9 !important;
+}
+.dark .register-form-scroll {
+  scrollbar-color: #64748b #1e293b !important;
+}
+.register-form-scroll::-webkit-scrollbar {
+  display: block !important;
+  width: 6px !important;
+}
+.register-form-scroll::-webkit-scrollbar-track {
+  background: #f1f5f9 !important;
+  border-radius: 9999px;
+}
+.dark .register-form-scroll::-webkit-scrollbar-track {
+  background: #1e293b !important;
+}
+.register-form-scroll::-webkit-scrollbar-thumb {
+  background: #94a3b8 !important;
+  border-radius: 9999px;
+}
+.register-form-scroll::-webkit-scrollbar-thumb:hover {
+  background: #64748b !important;
+}
+.dark .register-form-scroll::-webkit-scrollbar-thumb {
+  background: #64748b !important;
+}
+.dark .register-form-scroll::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8 !important;
 }
