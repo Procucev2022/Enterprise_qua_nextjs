@@ -63,7 +63,7 @@ jest.mock('@/app/buyer/vendor-evaluation-summary', () => stub('evaluation-summar
 jest.mock('@/app/components/SharedBidComparisonMatrix', () =>
   stub('shared-bid-comparison-matrix', ['onBackToDashboard'])
 );
-jest.mock('@/app/buyer/rfq-details', () => stub('rfq-details', ['onBack', 'onEdit', 'onDelete']));
+jest.mock('@/app/buyer/rfq-details', () => stub('rfq-details', ['onBack', 'onEdit', 'onDelete', 'onUpdate']));
 jest.mock('@/app/buyer/RFQEditModal', () => ({
   __esModule: true,
   RFQEditModal: ({
@@ -345,9 +345,29 @@ describe('Admin mirrored Category Manager routes', () => {
     unmountError();
 
     mockFetchRFQById.mockResolvedValueOnce({ success: false, reason: 'NOT_FOUND', error: 'missing' });
-    render(<AdminRFQDetailsPage />);
+    const { unmount: unmountNotFound } = render(<AdminRFQDetailsPage />);
     await waitFor(() => expect(screen.getByText(UI_STRINGS.rfqDetails.notFoundTitle)).toBeInTheDocument());
     fireEvent.click(screen.getByRole('button', { name: UI_STRINGS.rfqDetails.backAction }));
     expect(mockPush).toHaveBeenCalledWith('/admin/all-rfqs');
+    unmountNotFound();
+
+    // Seed directly from store cache when RFQ already exists in context (match by rfqNumber and by id)
+    (storeModule.useApp as jest.Mock).mockReturnValue({
+      currentRole: 'admin',
+      rfqs: [RFQ_FIXTURE],
+      setSelectedRFQForMatrix,
+      updateRFQ,
+      deleteRFQ,
+    });
+    mockFetchRFQById.mockResolvedValue({ success: true, rfq: RFQ_FIXTURE });
+    const { unmount: unmountCachedNum } = render(<AdminRFQDetailsPage />);
+    await waitFor(() => expect(screen.getByTestId('rfq-details')).toBeInTheDocument());
+    clickCallback('rfq-details:onUpdate');
+    unmountCachedNum();
+
+    mockSearchParams.set('rfq', 'rfq-1');
+    const { unmount: unmountCachedId } = render(<AdminRFQDetailsPage />);
+    await waitFor(() => expect(screen.getByTestId('rfq-details')).toBeInTheDocument());
+    unmountCachedId();
   });
 });
