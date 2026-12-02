@@ -18,6 +18,7 @@ import {
   normalizeVendorCategoryList,
 } from '@/lib/constants';
 import { autoCategorizeItem, resolveMinorCategory } from '@/lib/categoryTaxonomy';
+import { isBuyerUploaded } from '@/app/buyer/vendor-evaluation-summary';
 import type {
   ExistingPoDedupeCandidate,
   HistoricalPurchaseVendorRecord,
@@ -447,6 +448,8 @@ export default function InitialSetupModal() {
     currentUserSession,
     activeBuyerAccount,
     buyerVendors,
+    isLoadingDB,
+    isLoadingVendors,
     showToast,
   } = useApp();
 
@@ -838,6 +841,9 @@ export default function InitialSetupModal() {
     setVendorJob(null);
     setPoJob(null);
     setAiJob(null);
+    if (typeof window !== 'undefined') {
+      sessionStorage.removeItem('procucev_initial_setup_auto_open');
+    }
     setInitialSetupModalOpen(false);
   };
 
@@ -906,7 +912,30 @@ export default function InitialSetupModal() {
 
 
 
-  if (!initialSetupModalOpen) return null;
+  const isAutoOpenedFromLogin =
+    typeof window !== 'undefined' && sessionStorage.getItem('procucev_initial_setup_auto_open') === '1';
+
+  React.useEffect(() => {
+    if (!initialSetupModalOpen || !isAutoOpenedFromLogin) return;
+    if (isLoadingDB || isLoadingVendors) return;
+    sessionStorage.removeItem('procucev_initial_setup_auto_open');
+    const hasUploadedVendor =
+      currentUserSession?.vendorMasterUploaded === true ||
+      (buyerVendors || []).some((v) => isBuyerUploaded(v));
+    if (hasUploadedVendor) {
+      setInitialSetupModalOpen(false);
+    }
+  }, [
+    initialSetupModalOpen,
+    isAutoOpenedFromLogin,
+    isLoadingDB,
+    isLoadingVendors,
+    currentUserSession,
+    buyerVendors,
+    setInitialSetupModalOpen,
+  ]);
+
+  if (!initialSetupModalOpen || (isAutoOpenedFromLogin && (isLoadingDB || isLoadingVendors))) return null;
 
   const ALLOWED_UPLOAD_EXTENSIONS = ['.xlsx', '.xls', '.csv', '.tsv', '.txt'];
   const isAllowedSpreadsheetFile = (file: File): boolean => {

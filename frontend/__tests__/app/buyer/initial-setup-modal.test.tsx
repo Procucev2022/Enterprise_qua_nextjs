@@ -5971,5 +5971,50 @@ describe('app/buyer/initial-setup-modal.tsx', () => {
       localStorage.removeItem('procucev_vendor_upload_history');
     }
   });
+
+  it('auto-closes when opened on login if buyer already has an uploaded vendor, and hides while loading', () => {
+    const mockSetOpen = jest.fn();
+    sessionStorage.setItem('procucev_initial_setup_auto_open', '1');
+    (useApp as jest.Mock).mockReturnValue({
+      initialSetupModalOpen: true,
+      setInitialSetupModalOpen: mockSetOpen,
+      historicalPurchaseDataPeriod: '1_year',
+      setHistoricalPurchaseDataPeriod: jest.fn(),
+      processHistoricalPurchaseData: jest.fn(),
+      lastIngestionSummary: null,
+      lastIngestionError: null,
+      initialSetupCompleted: false,
+      setInitialSetupCompleted: jest.fn(),
+      currentUserSession: { role: 'buyer', vendorMasterUploaded: false },
+      activeBuyerAccount: null,
+      buyerVendors: [],
+      isLoadingDB: true,
+      isLoadingVendors: false,
+      showToast: jest.fn(),
+    });
+    const { container, rerender } = render(<InitialSetupModal />);
+    expect(container).toBeEmptyDOMElement();
+
+    (useApp as jest.Mock).mockReturnValue({
+      initialSetupModalOpen: true,
+      setInitialSetupModalOpen: mockSetOpen,
+      historicalPurchaseDataPeriod: '1_year',
+      setHistoricalPurchaseDataPeriod: jest.fn(),
+      processHistoricalPurchaseData: jest.fn(),
+      lastIngestionSummary: null,
+      lastIngestionError: null,
+      initialSetupCompleted: false,
+      setInitialSetupCompleted: jest.fn(),
+      currentUserSession: { role: 'buyer', vendorMasterUploaded: false },
+      activeBuyerAccount: null,
+      buyerVendors: [{ id: 'v-own-1', name: 'Own Vendor', source: 'buyer_manual' }],
+      isLoadingDB: false,
+      isLoadingVendors: false,
+      showToast: jest.fn(),
+    });
+    rerender(<InitialSetupModal />);
+    expect(mockSetOpen).toHaveBeenCalledWith(false);
+    sessionStorage.removeItem('procucev_initial_setup_auto_open');
+  });
 });
 

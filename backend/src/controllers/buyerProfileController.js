@@ -300,7 +300,11 @@ async function getBuyerProfileDetails(req, res, next) {
       state: dbProfile?.state || account?.state || '',
       pincode: dbProfile?.pincode || account?.pincode || account?.zip_code || '',
       country: dbProfile?.country || account?.country || '',
-      categories: dbProfile?.categories || account?.categories || [],
+      categories: (Array.isArray(dbProfile?.categories) && dbProfile.categories.length > 0)
+        ? dbProfile.categories
+        : (account?.categories || []),
+      supportedMajorCategories: account?.supportedMajorCategories || [],
+      supportedMinorCategories: account?.supportedMinorCategories || [],
       sourcingMode: account?.sourcingMode || null,
       subscriptionPlan: account?.subscriptionPlan || null,
       totalRFQsCreated: numberOrNull(account?.totalRFQsCreated),

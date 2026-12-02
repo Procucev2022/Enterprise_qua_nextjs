@@ -321,6 +321,7 @@ function LoginPageContent() {
       const response = await authClient.loginWithPassword(email.toLowerCase(), loginPassword, mobile);
       if (response.success && response.user) {
         if (response.user.role === 'buyer' && !response.user.vendorMasterUploaded && !redirectParam) {
+          if (typeof window !== 'undefined') sessionStorage.setItem('procucev_initial_setup_auto_open', '1');
           setInitialSetupModalOpen(true);
         }
         establishSession(response.user);
@@ -414,6 +415,7 @@ function LoginPageContent() {
       );
       if (response.success && response.user) {
         if (response.user.role === 'buyer' && !response.user.vendorMasterUploaded && !redirectParam) {
+          if (typeof window !== 'undefined') sessionStorage.setItem('procucev_initial_setup_auto_open', '1');
           setInitialSetupModalOpen(true);
         }
         establishSession(response.user);
