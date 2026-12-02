@@ -921,6 +921,7 @@ describe('buyerProfileEnhancements & buyerAccountController 360 Dossier APIs', (
 
       const hasStorage = jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
       const missingBuyer = response();
+      jest.spyOn(domainQueries, 'getBuyerAccountByIdFromDB').mockResolvedValue(null);
       jest.spyOn(domainQueries, 'getBuyerAccountByEmailFromDB').mockResolvedValueOnce(null);
       await buyerAccountController.getBuyerAccounts({ user: buyerUser, query: {} }, missingBuyer, next);
       expect(missingBuyer.json).toHaveBeenCalledWith(expect.objectContaining({ data: [] }));

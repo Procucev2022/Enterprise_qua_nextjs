@@ -1027,18 +1027,88 @@ class StoreService {
    */
   async ensureBuyerAccountForUser(user) {
     if (!user || user.role !== 'buyer' || !user.email) return null;
-    let existing = await this.getBuyerAccountByEmail(user.email);
     const id = user.sub || user.id;
+    const targetEmail = user.email.toLowerCase().trim();
+    const normalizePhoneDigits = (raw) => String(raw || '').replace(/\D/g, '').slice(-10);
+    const userPhoneDigits = normalizePhoneDigits(user.phone || user.mobileNumber);
+    const userOrgId = user.orgId || null;
 
-    if (!existing && id && pool.hasStorage()) {
-      existing = await domainQueries.getBuyerAccountByIdFromDB(id, { fresh: true });
+    let existing = null;
+
+    // 1. Always match by exact user/account ID first so accounts sharing an email stay isolated.
+    if (id) {
+      if (pool.hasStorage()) {
+        try {
+          existing = await domainQueries.getBuyerAccountByIdFromDB(id, { fresh: true });
+        } catch (error) {
+          logger.error('Buyer account database lookup by ID failed; refusing to use stale in-memory identity data', {
+            error,
+            operation: 'ensure-buyer-account-by-id',
+          }, 'STORE_SERVICE');
+          const unavailable = new Error('Buyer account storage is temporarily unavailable.');
+          unavailable.code = 'PERSISTENCE_UNAVAILABLE';
+          unavailable.status = 503;
+          unavailable.statusCode = 503;
+          unavailable.cause = error;
+          throw unavailable;
+        }
+      } else {
+        existing = this.buyerAccounts.find((a) => a.id === id) || null;
+      }
       if (existing) {
         const existingIndex = this.buyerAccounts.findIndex((account) => account.id === existing.id);
         if (existingIndex >= 0) this.buyerAccounts[existingIndex] = existing;
         else this.buyerAccounts.unshift(existing);
       }
-    } else if (!existing && id) {
-      existing = this.buyerAccounts.find((a) => a.id === id) || null;
+    }
+
+    // 2. Fall back to email-matched rows only if they match this user's org/phone (or are unowned legacy rows).
+    if (!existing) {
+      let candidates = [];
+      if (pool.hasStorage()) {
+        try {
+          candidates = typeof domainQueries.getBuyerAccountsByEmailFromDB === 'function'
+            ? await domainQueries.getBuyerAccountsByEmailFromDB(user.email)
+            : [await domainQueries.getBuyerAccountByEmailFromDB(user.email)].filter(Boolean);
+        } catch (error) {
+          logger.error('Buyer account database lookup by email failed; refusing to use stale in-memory identity data', {
+            error,
+            operation: 'ensure-buyer-account-by-email',
+          }, 'STORE_SERVICE');
+          const unavailable = new Error('Buyer account storage is temporarily unavailable.');
+          unavailable.code = 'PERSISTENCE_UNAVAILABLE';
+          unavailable.status = 503;
+          unavailable.statusCode = 503;
+          unavailable.cause = error;
+          throw unavailable;
+        }
+      } else {
+        candidates = this.buyerAccounts.filter((a) => (a.corporateEmail || '').toLowerCase() === targetEmail);
+      }
+
+      if (candidates.length === 0) {
+        const emailMatch = await this.getBuyerAccountByEmail(user.email);
+        if (emailMatch) candidates = [emailMatch];
+      }
+
+      if (candidates.length > 0) {
+        existing =
+          candidates.find((a) => userOrgId && a.organizationId && a.organizationId === userOrgId) ||
+          candidates.find((a) => userPhoneDigits && normalizePhoneDigits(a.mobileNumber) === userPhoneDigits) ||
+          candidates.find((a) => {
+            const accPhoneDigits = normalizePhoneDigits(a.mobileNumber);
+            const hasDifferentOrg = Boolean(userOrgId && a.organizationId && a.organizationId !== userOrgId);
+            const hasDifferentPhone = Boolean(userPhoneDigits && accPhoneDigits && accPhoneDigits !== userPhoneDigits);
+            return !hasDifferentOrg && !hasDifferentPhone;
+          }) ||
+          null;
+
+        if (existing) {
+          const existingIndex = this.buyerAccounts.findIndex((account) => account.id === existing.id);
+          if (existingIndex >= 0) this.buyerAccounts[existingIndex] = existing;
+          else this.buyerAccounts.unshift(existing);
+        }
+      }
     }
 
     let profile = null;
