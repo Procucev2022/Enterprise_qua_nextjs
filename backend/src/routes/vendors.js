@@ -41,6 +41,7 @@ router.get('/:id/payment-links', authenticate, vendorController.getPaymentLinks)
 router.get('/:id/payment-links/:linkId/invoice', authenticate, vendorController.downloadInvoice);
 router.get('/:id/onboarding-email', authenticate, vendorController.generateOnboardingEmailPreview);
 
+router.get('/credit-history', authenticate, vendorController.getCreditHistory);
 router.get('/:id/credit-history', authenticate, vendorController.getCreditHistory);
 router.post('/:id/add-quote-credits', authenticate, vendorController.addQuoteCredits);
 router.post('/:id/request-credit-approval', authenticate, vendorController.requestCreditApproval);

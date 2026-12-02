@@ -193,7 +193,7 @@ function makeFollowUp(): RFQItem['followUpData'] {
     respondedCount: 1,
     callStats: { total: 0, connected: 0, avgDuration: '' },
     whatsappStats: { total: 2, delivered: 1, read: 0, replied: 0 },
-    smsStats: { total: 2, delivered: 1, clicked: 0 },
+    smsStats: { total: 2, delivered: 2, clicked: 0 },
     emailStats: { total: 2, sent24h: 1, delivered: 1, opened: 0 },
     vendors: [
       {
@@ -203,7 +203,7 @@ function makeFollowUp(): RFQItem['followUpData'] {
         contactPerson: '',
         call: { status: 'pending', lastAttempt: '' },
         whatsapp: { status: 'delivered', lastAttempt: '' },
-        sms: { status: 'sent', lastAttempt: '' },
+        sms: { status: 'delivered', lastAttempt: '' },
         email: { status: 'delivered', lastAttempt: '', is24hReminderSent: false },
         emailSent: true,
         overallStatus: 'Pending',

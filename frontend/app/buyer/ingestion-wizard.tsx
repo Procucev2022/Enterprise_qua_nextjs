@@ -35,6 +35,7 @@ import {
   fromExtractedEntity,
   updateManualRFQLineItem,
   validateManualRFQForm,
+  getAllowedUnitsForCategory,
 } from '@/lib/manualRfqModel';
 import { PINCODE_PATTERN, isDummyPincode, validatePincode, PostOfficeDetail, resolveLocationFromPostalResult } from '@/lib/validationSchemas';
 import { getMajorCategories, getMinorCategories, dominantMajorCategory, hasMajorCategory, hasMinorCategory } from '@/lib/categoryTaxonomy';
@@ -946,8 +947,8 @@ export default function IngestionWizard({
   const pincodeDebounceRef = useRef<NodeJS.Timeout | null>(null);
   const lineItemsSectionRef = useRef<HTMLElement | null>(null);
 
-  const validation = useMemo(() => validateManualRFQForm(form), [form]);
-  const formErrors = submitAttempted ? validation.formErrors : {};
+  const validation = useMemo(() => validateManualRFQForm(form, pincodeError, pincodePostOffices), [form, pincodeError, pincodePostOffices]);
+  const formErrors = submitAttempted ? validation.formErrors : (pincodeError ? { deliveryPincode: pincodeError } : {});
   const lineItemErrors = submitAttempted ? validation.lineItemErrors : {};
 
   const patchForm = useCallback(<K extends keyof ManualRFQForm>(key: K, value: ManualRFQForm[K]) => {
@@ -973,6 +974,7 @@ export default function IngestionWizard({
       setPincodeError(UI_STRINGS.manualRfq.deliveryPincodeDummy);
       setPincodeValidating(false);
       setPincodePostOffices([]);
+      setForm((prev) => ({ ...prev, deliveryLocation: '' }));
       return;
     }
 
@@ -980,6 +982,7 @@ export default function IngestionWizard({
       setPincodeError(UI_STRINGS.manualRfq.deliveryPincodeInvalid);
       setPincodeValidating(false);
       setPincodePostOffices([]);
+      setForm((prev) => ({ ...prev, deliveryLocation: '' }));
       return;
     }
 
@@ -991,6 +994,10 @@ export default function IngestionWizard({
           if (!res.isValid) {
             setPincodeError(res.message || UI_STRINGS.manualRfq.deliveryPincodeInvalid);
             setPincodePostOffices([]);
+            setForm((prev) => ({
+              ...prev,
+              deliveryLocation: '',
+            }));
           } else {
             setPincodeError(null);
             const offices = res.postOffices || [];
@@ -1018,7 +1025,13 @@ export default function IngestionWizard({
 
   const handlePincodeBlur = useCallback(async () => {
     const raw = form.deliveryPincode.trim();
-    if (/^\d{6}$/.test(raw) && !isDummyPincode(raw)) {
+    if (!raw) return;
+    if (isDummyPincode(raw) || (raw.length >= 3 && !PINCODE_PATTERN.test(raw))) {
+      setPincodePostOffices([]);
+      setForm((prev) => ({ ...prev, deliveryLocation: '' }));
+      return;
+    }
+    if (/^\d{6}$/.test(raw)) {
       try {
         const res = await validatePincode(raw);
         if (res.isValid) {
@@ -1032,10 +1045,24 @@ export default function IngestionWizard({
               deliveryLocation: resolvedLoc,
             }));
           }
+        } else {
+          setPincodeError(res.message || UI_STRINGS.manualRfq.deliveryPincodeInvalid);
+          setPincodePostOffices([]);
+          setForm((prev) => ({
+            ...prev,
+            deliveryLocation: '',
+          }));
         }
       } catch {
         // silent
       }
+    } else if (raw.length < 6) {
+      setPincodeError(UI_STRINGS.manualRfq.deliveryPincodeInvalid);
+      setPincodePostOffices([]);
+      setForm((prev) => ({
+        ...prev,
+        deliveryLocation: '',
+      }));
     }
   }, [form.deliveryPincode]);
 
@@ -1049,24 +1076,29 @@ export default function IngestionWizard({
     const fileList = Array.from(files);
     if (fileList.length === 0) return;
 
-    const validFiles: File[] = [];
-    for (const file of fileList) {
-      if (file.size > RFQ_DOCUMENT_LIMITS.MAX_FILE_SIZE_BYTES) {
-        showToast(
-          'File Too Large',
-          `"${file.name}" exceeds the 15 MB file size limit (${formatFileSize(file.size)}).`,
-          'warning'
-        );
-      } else {
-        validFiles.push(file);
-      }
+    if (fileList.length > 1) {
+      showToast(
+        'Single Document Supported',
+        'Only 1 source document can be uploaded for line item extraction at a time. The first document was selected.',
+        'info'
+      );
     }
 
-    if (validFiles.length > 0) {
-      setUploadedFiles((prev) => [...prev, ...validFiles]);
-      setExtractionError(null);
-      setExtractionDetail(null);
+    const selectedFile = fileList[0];
+    if (selectedFile.size > RFQ_DOCUMENT_LIMITS.MAX_FILE_SIZE_BYTES) {
+      showToast(
+        'File Too Large',
+        `"${selectedFile.name}" exceeds the 15 MB file size limit (${formatFileSize(selectedFile.size)}).`,
+        'warning'
+      );
+      return;
     }
+
+    // Single source document model: replaces the existing document
+    setUploadedFiles([selectedFile]);
+    setExtractionError(null);
+    setExtractionDetail(null);
+    setExtractionSummary(null);
   };
 
   const handleRemoveFile = (index: number) => {
@@ -1384,14 +1416,14 @@ export default function IngestionWizard({
       return;
     }
 
-    const validation = validateManualRFQForm(form);
+    const validation = validateManualRFQForm(form, pincodeError, pincodePostOffices);
     // The mode check narrows the type for the dispatch below. Validation already reports an unchosen mode.
-    if (!validation.isValid || form.sourcingMode === null) {
+    if (!validation.isValid || form.sourcingMode === null || !!pincodeError) {
       const missing: string[] = [];
       if (validation.formErrors.sourcingMode) missing.push(MODAL.sourcingModeLabel);
       if (validation.formErrors.title) missing.push(MODAL.titleLabel);
-      if (validation.formErrors.deliveryLocation) missing.push('Delivery Location');
-      if (validation.formErrors.deliveryPincode) missing.push('Delivery Pincode');
+      if (validation.formErrors.deliveryLocation || !form.deliveryLocation.trim()) missing.push('Delivery Location');
+      if (validation.formErrors.deliveryPincode || pincodeError) missing.push('Valid Delivery Pincode');
       if (validation.formErrors.targetDeliveryDate) missing.push(MODAL.targetDateMissingLabel);
       if (validation.formErrors.lineItems) missing.push('At least 1 complete line item');
       const lineItemErrCount = Object.keys(validation.lineItemErrors).length;
@@ -1614,6 +1646,7 @@ export default function IngestionWizard({
 
   /** Clears all form fields, line items, and uploaded documents */
   const handleClearForm = () => {
+    const hasFiles = uploadedFiles.length > 0 || (form.attachments && form.attachments.length > 0);
     setForm(createEmptyManualRFQForm());
     setUploadedFiles([]);
     setExtractionSummary(null);
@@ -1624,9 +1657,17 @@ export default function IngestionWizard({
     setSupportingDocsError(null);
     setSelectedVendorIds([]);
     setHasExplicitVendorSelection(false);
+    setPincodeError(null);
+    setPincodePostOffices([]);
     if (fileInputRef.current) fileInputRef.current.value = '';
     if (supportingDocsInputRef.current) supportingDocsInputRef.current.value = '';
-    showToast('Form Cleared', 'All fields, line items, and uploaded files have been reset.', 'info');
+    showToast(
+      'Form Cleared',
+      hasFiles
+        ? 'All fields, line items, and uploaded files have been reset.'
+        : 'All form fields and line items have been reset.',
+      'info'
+    );
   };
 
   return (
@@ -1699,7 +1740,7 @@ export default function IngestionWizard({
               disabled={isExtracting}
               className="btn btn-secondary btn-sm font-semibold inline-flex items-center gap-1.5"
             >
-              <Paperclip size={13} /> Select Files
+              <Paperclip size={13} /> {uploadedFiles.length > 0 ? 'Replace Document' : 'Select Document'}
             </button>
             <button
               onClick={handleExtractFromFiles}
@@ -1716,7 +1757,6 @@ export default function IngestionWizard({
         <input
           type="file"
           ref={fileInputRef}
-          multiple
           className="hidden"
           accept=".xlsx,.xls,.csv,.pdf,.docx,.doc,.txt,.eml,.msg"
           onChange={(e) => {
@@ -1799,13 +1839,23 @@ export default function IngestionWizard({
                       <p className="text-[10px] text-slate-400">{formatFileSize(file.size)}</p>
                     </div>
                   </div>
-                  <button
-                    onClick={() => handleRemoveFile(idx)}
-                    className="p-1 rounded hover:bg-rose-50 dark:hover:bg-rose-950/40 text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 transition-colors"
-                    title="Remove file"
-                  >
-                    <Trash2 size={13} />
-                  </button>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="px-2 py-0.5 rounded text-[11px] font-semibold text-indigo-600 hover:text-indigo-700 bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:text-indigo-300 dark:hover:bg-indigo-900/60 border border-indigo-200 dark:border-indigo-800 transition-colors"
+                      title="Replace document"
+                    >
+                      Replace
+                    </button>
+                    <button
+                      onClick={() => handleRemoveFile(idx)}
+                      className="p-1 rounded hover:bg-rose-50 dark:hover:bg-rose-950/40 text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 transition-colors"
+                      title="Remove file"
+                    >
+                      <Trash2 size={13} />
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>
@@ -1973,7 +2023,7 @@ export default function IngestionWizard({
                 )}
               </div>
             </div>
-            <FieldError message={formErrors.deliveryPincode} />
+            <FieldError message={formErrors.deliveryPincode || pincodeError || undefined} />
           </div>
 
           {/* Delivery Location */}
@@ -2143,7 +2193,7 @@ export default function IngestionWizard({
               </button>
             </div>
           ) : (
-            <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-gray-800">
+            <div className="overflow-x-auto lg:overflow-visible rounded-xl border border-slate-200 dark:border-gray-800">
               <table className="w-full text-left min-w-[1080px] text-xs">
                 <thead className="bg-slate-50 dark:bg-gray-950/60 text-[10px] uppercase tracking-wide text-slate-500 dark:text-gray-400 border-b border-slate-200 dark:border-gray-800">
                   <tr>
@@ -2214,6 +2264,8 @@ export default function IngestionWizard({
                           <input
                             type="text"
                             aria-label={MODAL.colUnit}
+                            aria-invalid={!!errors.unit}
+                            title={`Allowed units: ${getAllowedUnitsForCategory(item.majorCategory, item.minorCategory).join(', ')}`}
                             value={item.unit}
                             onChange={(e) => patchItem(item.id, { unit: e.target.value })}
                             placeholder={MODAL.unitPlaceholder}

@@ -1,12 +1,53 @@
 import * as XLSX from 'xlsx';
-import type { ExtractedEntity, LineItemBid, QuoteComparison, RFQItem } from './types';
-import { UI_STRINGS } from './uiStrings';
+import type {
+  BidComparisonLineItemPricing,
+  BidComparisonQuoteSummary,
+  BidComparisonVendorRank,
+  ExtractedEntity,
+  LineItemBid,
+  LineItemQuote,
+  QuoteComparison,
+  RFQItem,
+} from './types';
+import {
+  BID_COMPARISON_DEFAULT_UOM,
+  BID_COMPARISON_PLACEHOLDER_SPECS,
+  formatIndianSlashDate,
+} from './constants';
+import { UI_STRINGS, formatString } from './uiStrings';
 
-/** A quote that may carry a tax rate, as sent by the quote endpoint. */
-type QuoteWithTaxRate = QuoteComparison & { taxRate?: number };
+/** A quote that may carry extended tax fields from portal or email ingestion. */
+type QuoteWithTaxFields = QuoteComparison & {
+  taxRate?: number;
+  gstPercent?: number;
+  taxAmount?: number;
+  gstAmount?: number;
+};
 
 /** Cell shown where the quote does not record a value. Never a substitute number or label. */
 const EMPTY_CELL = UI_STRINGS.dataLoad.emptyCell;
+const QM = UI_STRINGS.screens.quoteMatrix;
+
+/** Returns the RFQ's normalized line items array (`extractedEntities` with `lineItems` fallback). */
+export function getRfqLineItems(rfq?: RFQItem | null): ExtractedEntity[] {
+  if (!rfq) return [];
+  if (Array.isArray(rfq.extractedEntities) && rfq.extractedEntities.length > 0) {
+    return rfq.extractedEntities;
+  }
+  const legacyItems = (rfq as { lineItems?: ExtractedEntity[] }).lineItems;
+  return Array.isArray(legacyItems) ? legacyItems : [];
+}
+
+/** Extracts a non-placeholder technical specification subtitle for an RFQ line item, or null. */
+export function getDistinctItemSubtitle(item: Partial<ExtractedEntity>): string | null {
+  const rawSpecs = (item.technicalSpecs || item.itemDescription || '').trim();
+  if (!rawSpecs) return null;
+  const lowerSpecs = rawSpecs.toLowerCase();
+  if (BID_COMPARISON_PLACEHOLDER_SPECS.includes(lowerSpecs)) return null;
+  const itemName = (item.itemName || '').trim().toLowerCase();
+  if (itemName && lowerSpecs === itemName) return null;
+  return rawSpecs;
+}
 
 /** Shared build-workbook-and-download-it tail for single-sheet exports. */
 function downloadWorkbook(sheetName: string, rows: Record<string, string | number>[], header: string[], fileName: string): void {
@@ -26,14 +67,13 @@ function downloadWorkbook(sheetName: string, rows: Record<string, string | numbe
 
 /** Multi-sheet workbook downloader for full RFQ quote packages. */
 export function downloadMultiSheetWorkbook(
-  sheets: Array<{ name: string; rows?: Record<string, any>[]; header?: string[]; worksheet?: XLSX.WorkSheet }>,
+  sheets: Array<{ name: string; rows?: Record<string, unknown>[]; header?: string[]; worksheet?: XLSX.WorkSheet }>,
   fileName: string
 ): void {
   const sheetsObj: Record<string, XLSX.WorkSheet> = {};
   const sheetNames: string[] = [];
 
   sheets.forEach(({ name, rows, header, worksheet }) => {
-    // Excel sheet names cannot exceed 31 chars
     const safeName = name.slice(0, 31);
     const ws = worksheet || (rows ? (header ? XLSX.utils.json_to_sheet(rows, { header }) : XLSX.utils.json_to_sheet(rows)) : XLSX.utils.aoa_to_sheet([]));
     sheetsObj[safeName] = ws;
@@ -55,11 +95,9 @@ export function downloadMultiSheetWorkbook(
 
 /**
  * Finds a vendor's priced line item matching an RFQ line item — by
- * lineItemId first (the real link once both sides carry it), falling back
- * to a case-insensitive description match for quotes that only have the
- * item name (e.g. older email-extracted quotes).
+ * lineItemId first, falling back to a case-insensitive itemName match.
  */
-export function findVendorLineItemPrice(quote: QuoteComparison, rfqItem: ExtractedEntity) {
+export function findVendorLineItemPrice(quote: QuoteComparison, rfqItem: ExtractedEntity): LineItemQuote | undefined {
   const items = quote.lineItemQuotes || [];
   const byId = rfqItem.id ? items.find((li) => li.lineItemId === rfqItem.id) : undefined;
   if (byId) return byId;
@@ -68,37 +106,237 @@ export function findVendorLineItemPrice(quote: QuoteComparison, rfqItem: Extract
   return items.find((li) => (li.itemName || '').trim().toLowerCase() === name);
 }
 
+function parseOptionalFiniteNumber(value: unknown): number | null {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value : null;
+  }
+  if (typeof value === 'string' && value.trim() !== '') {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
 /**
- * Builds a styled 2D bid comparison worksheet matching enterprise quote export template:
- * - Header Row 1: s.no, Item/Vendor, Qty, UOM, followed by merged vendor names across Rate & Amount
- * - Header Row 2: Rate, Amount under each vendor
- * - Line item rows: S.No (1, 2, ...), Item Description, Qty, UOM, and Rate & Amount per vendor
- * - Bottom summary rows:
- *   - BasicAmount (vendor item subtotal, or the quote total when no line prices exist)
- *   - GSTAmount (the quote's tax amount, or its tax rate applied to the basic amount; blank when neither is recorded)
- *   - TotalAmount (basic plus GST; blank when GST is not known)
- * A value the quote does not record is left blank or shown as a dash. No default rate or label is used.
+ * Resolves a vendor's pre-tax unit rate and line amount for one RFQ line item.
+ * Keeps UI grid cells and Excel export calculations strictly identical.
+ */
+export function resolveLineItemPricing(
+  quote: QuoteComparison,
+  item: ExtractedEntity,
+  lineItemsCount: number
+): BidComparisonLineItemPricing {
+  const matched = findVendorLineItemPrice(quote, item);
+  const rawQty = parseOptionalFiniteNumber(item.quantity);
+  const qty = rawQty !== null && rawQty > 0 ? rawQty : 0;
+
+  if (matched) {
+    const rate = parseOptionalFiniteNumber(matched.unitPrice);
+    const lineTax = parseOptionalFiniteNumber(matched.taxAmount ?? matched.gstAmount);
+    const taxableAmt = parseOptionalFiniteNumber(matched.taxableAmount);
+    const totalPrice = parseOptionalFiniteNumber(matched.totalPrice);
+
+    let amount: number | null = null;
+    if (lineTax !== null && lineTax > 0) {
+      amount = taxableAmt !== null ? taxableAmt : rate !== null && qty > 0 ? rate * qty : totalPrice;
+    } else if (totalPrice !== null) {
+      amount = totalPrice;
+    } else if (rate !== null && qty > 0) {
+      amount = rate * qty;
+    }
+
+    return { rate, amount, matched };
+  }
+
+  const lineQuotes = quote.lineItemQuotes || [];
+  const hasNamedItem = Boolean((item.itemName || '').trim());
+  if (lineQuotes.length > 0 && hasNamedItem) {
+    return { rate: null, amount: null, matched: undefined };
+  }
+
+  const quoteUnit = parseOptionalFiniteNumber(quote.unitPrice);
+  const quoteTotal = parseOptionalFiniteNumber(quote.totalPrice);
+  if (quoteUnit !== null && quoteUnit > 0) {
+    const amount = qty > 0 ? quoteUnit * qty : quoteTotal;
+    return { rate: quoteUnit, amount, matched: undefined };
+  }
+  if (quoteTotal !== null && quoteTotal > 0 && lineItemsCount === 1) {
+    const derivedRate = qty > 0 ? Math.round(quoteTotal / qty) : quoteTotal;
+    return { rate: derivedRate, amount: quoteTotal, matched: undefined };
+  }
+
+  return { rate: null, amount: null, matched: undefined };
+}
+
+/**
+ * Computes Basic Amount, GST Amount, and Total Amount for one supplier quote
+ * without double-counting GST when `totalPrice` already includes tax.
+ */
+export function computeQuoteSummary(
+  rfq: RFQItem | null | undefined,
+  quote: QuoteComparison,
+  precomputedLineTotal?: number
+): BidComparisonQuoteSummary {
+  const lineItems = getRfqLineItems(rfq);
+  const computedLineTotal =
+    typeof precomputedLineTotal === 'number'
+      ? precomputedLineTotal
+      : lineItems.reduce((sum, item) => {
+          const { amount } = resolveLineItemPricing(quote, item, lineItems.length);
+          return typeof amount === 'number' ? sum + amount : sum;
+        }, 0);
+
+  const totalQty =
+    lineItems.reduce((acc, it) => acc + (parseOptionalFiniteNumber(it.quantity) || 0), 0) ||
+    parseOptionalFiniteNumber((rfq as { quantity?: unknown } | null)?.quantity) ||
+    parseOptionalFiniteNumber((rfq as { totalQuantity?: unknown } | null)?.totalQuantity) ||
+    parseOptionalFiniteNumber(rfq?.aiSummary?.totalQuantity) ||
+    0;
+
+  const quoteTaxable = parseOptionalFiniteNumber(quote.taxableAmount);
+  const quoteSubtotal = parseOptionalFiniteNumber(quote.subtotal);
+  const quoteTotal = parseOptionalFiniteNumber(quote.totalPrice);
+  const quoteUnit = parseOptionalFiniteNumber(quote.unitPrice);
+
+  let basicAmount: number | null = null;
+  if (computedLineTotal > 0) {
+    basicAmount = computedLineTotal;
+  } else if (quoteTaxable !== null && quoteTaxable > 0) {
+    basicAmount = quoteTaxable;
+  } else if (quoteSubtotal !== null && quoteSubtotal > 0) {
+    basicAmount = quoteSubtotal;
+  } else if (quoteTotal !== null) {
+    basicAmount = quoteTotal;
+  } else if (quoteUnit !== null && quoteUnit > 0) {
+    basicAmount = quoteUnit * (totalQty > 0 ? totalQty : 1);
+  }
+
+  const extQuote = quote as QuoteWithTaxFields;
+  const explicitTax = parseOptionalFiniteNumber(extQuote.taxes ?? extQuote.taxAmount ?? extQuote.gstAmount);
+  const taxRate = parseOptionalFiniteNumber(extQuote.taxRate ?? extQuote.gstPercent);
+  const lineItemTaxSum = (quote.lineItemQuotes || []).reduce((acc, li) => {
+    const liTax = parseOptionalFiniteNumber(li.taxAmount ?? li.gstAmount);
+    return liTax !== null && liTax > 0 ? acc + liTax : acc;
+  }, 0);
+
+  let gstAmount: number | null = null;
+  if (explicitTax !== null && explicitTax > 0) {
+    gstAmount = explicitTax;
+  } else if (taxRate !== null && taxRate > 0 && basicAmount !== null && basicAmount > 0) {
+    gstAmount = Math.round((basicAmount * taxRate) / 100);
+  } else if (lineItemTaxSum > 0) {
+    gstAmount = lineItemTaxSum;
+  }
+
+  const deliveryCharges = Math.max(0, parseOptionalFiniteNumber(quote.deliveryCharges) || 0);
+  let totalAmount: number | null = null;
+  if (basicAmount !== null) {
+    if (
+      quoteTotal !== null &&
+      gstAmount !== null &&
+      (quoteTaxable !== null || quoteSubtotal !== null) &&
+      Math.abs(quoteTotal - (basicAmount + gstAmount)) <= 2
+    ) {
+      totalAmount = quoteTotal + deliveryCharges;
+    } else {
+      totalAmount = basicAmount + (gstAmount ?? 0) + deliveryCharges;
+    }
+  }
+
+  return {
+    basicAmount,
+    gstAmount,
+    totalAmount,
+    deliveryCharges,
+  };
+}
+
+/**
+ * Ranks supplier quotes in ascending order of comparable total quotation amount
+ * (L1 - Best Price, L2, L3, ...), breaking ties by shorter lead time.
+ */
+export function rankComparisonQuotes(
+  rfq: RFQItem | null | undefined,
+  quotes: QuoteComparison[]
+): Map<string, BidComparisonVendorRank> {
+  const entries = (quotes || []).map((quote, idx) => {
+    const summary = computeQuoteSummary(rfq, quote);
+    const comparableTotal = summary.totalAmount ?? parseOptionalFiniteNumber(quote.totalPrice) ?? 0;
+    return {
+      key: quote.vendorId || `idx-${idx}`,
+      quote,
+      comparableTotal,
+      leadTime: parseOptionalFiniteNumber(quote.leadTimeDays) ?? 0,
+    };
+  });
+
+  entries.sort((a, b) => {
+    const diff = a.comparableTotal - b.comparableTotal;
+    if (diff !== 0) return diff;
+    return a.leadTime - b.leadTime;
+  });
+
+  const rankMap = new Map<string, BidComparisonVendorRank>();
+  entries.forEach((entry, idx) => {
+    const rank = idx + 1;
+    const label = `L${rank}`;
+    const badgeText = rank === 1 ? QM.rankL1Badge : label;
+    rankMap.set(entry.key, {
+      rank,
+      label,
+      badgeText,
+      comparableTotal: entry.comparableTotal,
+    });
+  });
+
+  return rankMap;
+}
+
+/** Resolves formatted warranty text for both the UI table and Excel export. */
+export function formatWarrantyLabel(warrantyYears: unknown, emptyFallback: string = QM.warrantyNotSpecified): string {
+  const num = parseOptionalFiniteNumber(warrantyYears);
+  if (num !== null && num > 0) {
+    return formatString(QM.warrantyYearsFormat, { count: num });
+  }
+  if (num === 0) return QM.warrantyNone;
+  return emptyFallback;
+}
+
+/**
+ * Builds a styled 2D bid comparison worksheet matching the unified Bid Comparison Matrix UI:
+ * - Header Row 1: S.No, Item / Vendor Description, Qty, UOM, merged vendor names with rank badges
+ * - Header Row 2: Rate (₹), Amount (₹) under each vendor
+ * - Line item rows: S.No (1..N), Item Description & Specs, Qty, UOM, Rate & Amount per vendor
+ * - Bottom summary & commercial rows (NO Best Price row, NO blank rows):
+ *   Basic Amount, GST Amount, Total Amount, Warranty, Payment Terms, Submitted, Remarks.
  */
 export function buildBidComparisonWorksheet(rfq: RFQItem, quotes: QuoteComparison[]): XLSX.WorkSheet {
   const safeQuotes = quotes || [];
-  const lineItems = rfq?.extractedEntities || [];
+  const lineItems = getRfqLineItems(rfq);
+  const rankMap = rankComparisonQuotes(rfq, safeQuotes);
 
-  // Row 0: Header 1 (vendor names spanning across 2 columns)
-  const headerRow1: (string | number)[] = ['s.no', 'Item/Vendor', 'Qty', 'UOM'];
-  // Row 1: Header 2 (Rate, Amount underneath each vendor)
+  const headerRow1: (string | number)[] = [
+    QM.colSno,
+    QM.colItemDescription,
+    QM.colQty,
+    QM.colUom,
+  ];
   const headerRow2: (string | number)[] = ['', '', '', ''];
 
   const merges: XLSX.Range[] = [
-    { s: { r: 0, c: 0 }, e: { r: 1, c: 0 } }, // s.no
-    { s: { r: 0, c: 1 }, e: { r: 1, c: 1 } }, // Item/Vendor
-    { s: { r: 0, c: 2 }, e: { r: 1, c: 2 } }, // Qty
-    { s: { r: 0, c: 3 }, e: { r: 1, c: 3 } }, // UOM
+    { s: { r: 0, c: 0 }, e: { r: 1, c: 0 } },
+    { s: { r: 0, c: 1 }, e: { r: 1, c: 1 } },
+    { s: { r: 0, c: 2 }, e: { r: 1, c: 2 } },
+    { s: { r: 0, c: 3 }, e: { r: 1, c: 3 } },
   ];
 
   safeQuotes.forEach((quote, qIdx) => {
     const startCol = 4 + qIdx * 2;
-    headerRow1.push(quote.vendorName || EMPTY_CELL, '');
-    headerRow2.push('Rate', 'Amount');
+    const rankInfo = rankMap.get(quote.vendorId || `idx-${qIdx}`);
+    const vendorName = quote.vendorName || EMPTY_CELL;
+    const headerTitle = quote.vendorName && rankInfo ? `${vendorName} (${rankInfo.badgeText})` : vendorName;
+    headerRow1.push(headerTitle, '');
+    headerRow2.push(QM.colRate, QM.colAmount);
     merges.push({
       s: { r: 0, c: startCol },
       e: { r: 0, c: startCol + 1 },
@@ -106,52 +344,21 @@ export function buildBidComparisonWorksheet(rfq: RFQItem, quotes: QuoteCompariso
   });
 
   const aoa: (string | number)[][] = [headerRow1, headerRow2];
-
-  // Track totals per vendor for BasicAmount
   const vendorTotals: number[] = new Array(safeQuotes.length).fill(0);
 
-  // Line item rows
   lineItems.forEach((item, itemIdx) => {
     const sNo = itemIdx + 1;
-    const rawSpecs = (item.technicalSpecs || '').trim();
-    // Generic filler specs ("standard specification" and similar) are placeholder text, not
-    // real technical detail, so they are left out of the item name.
-    const isPlaceholderSpec = !rawSpecs || rawSpecs.toLowerCase() === 'standard specification' || rawSpecs.toLowerCase() === 'standard enterprise specification' || rawSpecs.toLowerCase() === 'industrial grade';
-    const hasDistinctSpecs = !isPlaceholderSpec && rawSpecs.toLowerCase() !== (item.itemName || '').trim().toLowerCase();
-    const itemName = hasDistinctSpecs ? `${item.itemName} (${rawSpecs})` : (item.itemName || '');
-    // A quantity the RFQ does not record is left blank in the sheet. It is never written out as zero.
+    const subtitle = getDistinctItemSubtitle(item);
+    const itemName = subtitle ? `${item.itemName || ''} (${subtitle})` : item.itemName || '';
     const quantity = typeof item.quantity === 'number' ? item.quantity : Number(item.quantity);
     const hasQuantity = Number.isFinite(quantity);
-    const qty = hasQuantity ? quantity : 0;
-    const uom = item.unit || '';
+    const uom = item.unit || BID_COMPARISON_DEFAULT_UOM;
 
-    const row: (string | number)[] = [sNo, itemName, hasQuantity ? qty : '', uom];
+    const row: (string | number)[] = [sNo, itemName, hasQuantity ? quantity : '', uom];
 
     safeQuotes.forEach((quote, qIdx) => {
-      const matched = findVendorLineItemPrice(quote, item);
-      let rate: number | '' = '';
-      let amount: number | '' = '';
-
-      if (matched) {
-        if (typeof matched.unitPrice === 'number') {
-          rate = matched.unitPrice;
-        } else if (matched.unitPrice) {
-          rate = Number(matched.unitPrice) || '';
-        }
-
-        if (typeof matched.totalPrice === 'number') {
-          amount = matched.totalPrice;
-        } else if (matched.totalPrice) {
-          amount = Number(matched.totalPrice) || '';
-        } else if (typeof rate === 'number' && qty > 0) {
-          amount = rate * qty;
-        }
-      } else if (typeof quote.unitPrice === 'number' && quote.unitPrice > 0) {
-        rate = quote.unitPrice;
-        amount = qty > 0 ? quote.unitPrice * qty : quote.totalPrice || '';
-      }
-
-      row.push(rate, amount);
+      const { rate, amount } = resolveLineItemPricing(quote, item, lineItems.length);
+      row.push(rate !== null ? rate : '', amount !== null ? amount : '');
       if (typeof amount === 'number') {
         vendorTotals[qIdx] += amount;
       }
@@ -160,41 +367,27 @@ export function buildBidComparisonWorksheet(rfq: RFQItem, quotes: QuoteCompariso
     aoa.push(row);
   });
 
-  // Footer summary rows (matching enterprise template)
-  const basicAmountFor = (quote: QuoteComparison, qIdx: number): number | '' => {
-    if (vendorTotals[qIdx] > 0) return vendorTotals[qIdx];
-    return typeof quote.totalPrice === 'number' ? quote.totalPrice : '';
-  };
-  const gstAmountFor = (quote: QuoteComparison, basic: number | ''): number | '' => {
-    const { taxes, taxRate } = quote as QuoteWithTaxRate;
-    if (typeof taxes === 'number' && taxes > 0) return taxes;
-    if (typeof taxRate === 'number' && taxRate > 0 && typeof basic === 'number' && basic > 0) {
-      return Math.round((basic * taxRate) / 100);
-    }
-    return '';
-  };
+  const basicRow: (string | number)[] = ['', QM.rowBasicAmount, '', ''];
+  const gstRow: (string | number)[] = ['', QM.rowGstAmount, '', ''];
+  const totalRow: (string | number)[] = ['', QM.rowTotalAmount, '', ''];
 
-  const basicRow: (string | number)[] = ['', 'BasicAmount', '', ''];
-  const gstRow: (string | number)[] = ['', 'GSTAmount', '', ''];
-  const totalRow: (string | number)[] = ['', 'TotalAmount', '', ''];
   safeQuotes.forEach((quote, qIdx) => {
-    const basic = basicAmountFor(quote, qIdx);
-    const gst = gstAmountFor(quote, basic);
-    const total = typeof basic === 'number' && typeof gst === 'number' ? basic + gst : '';
-    basicRow.push('', basic);
-    gstRow.push('', gst);
-    totalRow.push('', total);
+    const summary = computeQuoteSummary(rfq, quote, vendorTotals[qIdx]);
+    const basicVal = summary.basicAmount !== null ? summary.basicAmount : '';
+    const gstVal = summary.gstAmount !== null ? summary.gstAmount : '';
+    const totalVal = summary.basicAmount !== null && summary.gstAmount !== null ? summary.totalAmount ?? '' : '';
+    basicRow.push('', basicVal);
+    gstRow.push('', gstVal);
+    totalRow.push('', totalVal);
   });
   aoa.push(basicRow, gstRow, totalRow);
 
-  // Commercial & bid info rows at the bottom (Warranty, Best Price, Payment Terms, Submitted, Remarks)
   const addMergedInfoRow = (label: string, getValue: (q: QuoteComparison) => string | number) => {
     const row: (string | number)[] = ['', label, '', ''];
     const rowIdx = aoa.length;
     safeQuotes.forEach((quote, qIdx) => {
       const startCol = 4 + qIdx * 2;
-      const val = getValue(quote);
-      row.push(val, '');
+      row.push(getValue(quote), '');
       merges.push({
         s: { r: rowIdx, c: startCol },
         e: { r: rowIdx, c: startCol + 1 },
@@ -203,50 +396,31 @@ export function buildBidComparisonWorksheet(rfq: RFQItem, quotes: QuoteCompariso
     aoa.push(row);
   };
 
-  addMergedInfoRow('Warranty', (q) => {
-    if (typeof q.warrantyYears === 'number' && q.warrantyYears > 0) return `${q.warrantyYears} Year(s)`;
-    return q.warrantyYears === 0 ? 'None' : EMPTY_CELL;
-  });
-
-  addMergedInfoRow('Best Price', (q) => {
-    if (q.isBestPrice === true) return 'Yes';
-    return q.isBestPrice === false ? 'No' : EMPTY_CELL;
-  });
-
-  addMergedInfoRow('Payment Terms', (q) => q.paymentTerms || EMPTY_CELL);
-
-  addMergedInfoRow('Submitted', (q) =>
-    q.submittedAt ? new Date(q.submittedAt).toLocaleDateString('en-IN') : EMPTY_CELL
-  );
-
-  addMergedInfoRow('Remarks', (q) => q.remarks || EMPTY_CELL);
+  addMergedInfoRow(QM.rowWarranty, (q) => formatWarrantyLabel(q.warrantyYears, EMPTY_CELL));
+  addMergedInfoRow(QM.rowPaymentTerms, (q) => q.paymentTerms || EMPTY_CELL);
+  addMergedInfoRow(QM.rowSubmitted, (q) => formatIndianSlashDate(q.submittedAt) || EMPTY_CELL);
+  addMergedInfoRow(QM.rowRemarks, (q) => q.remarks || EMPTY_CELL);
 
   const worksheet = XLSX.utils.aoa_to_sheet(aoa);
   worksheet['!merges'] = merges;
 
-  // Professional column widths
   const cols: { wch: number }[] = [
-    { wch: 8 },  // s.no
-    { wch: 45 }, // Item/Vendor
-    { wch: 10 }, // Qty
-    { wch: 10 }, // UOM
+    { wch: 8 },
+    { wch: 45 },
+    { wch: 10 },
+    { wch: 10 },
   ];
   safeQuotes.forEach((quote) => {
     const nameLen = (quote.vendorName || '').length;
-    cols.push({ wch: Math.max(12, Math.floor(nameLen / 2)) }); // Rate
-    cols.push({ wch: Math.max(14, Math.ceil(nameLen / 2)) });  // Amount
+    cols.push({ wch: Math.max(14, Math.floor(nameLen / 2)) });
+    cols.push({ wch: Math.max(16, Math.ceil(nameLen / 2)) });
   });
   worksheet['!cols'] = cols;
 
   return worksheet;
 }
 
-/**
- * Builds and downloads a line-item-by-vendor bid comparison workbook:
- * Uses the exact enterprise format with 2 header rows, Rate & Amount columns per vendor,
- * and BasicAmount / GSTAmount / TotalAmount bottom summary rows on Sheet1.
- */
-export function downloadBidComparisonExcel(rfq: RFQItem, quotes: QuoteComparison[]): void {
+function downloadComparisonWorkbook(rfq: RFQItem, quotes: QuoteComparison[], filePrefix: string): void {
   const worksheet = buildBidComparisonWorksheet(rfq, quotes);
   const sheetName = 'Sheet1';
   const workbook: XLSX.WorkBook = { Sheets: { [sheetName]: worksheet }, SheetNames: [sheetName] };
@@ -255,7 +429,7 @@ export function downloadBidComparisonExcel(rfq: RFQItem, quotes: QuoteComparison
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
-  link.download = `Bid_Comparison_${rfq?.rfqNumber || 'RFQ'}.xlsx`;
+  link.download = `${filePrefix}_${rfq?.rfqNumber || 'RFQ'}.xlsx`;
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
@@ -263,27 +437,19 @@ export function downloadBidComparisonExcel(rfq: RFQItem, quotes: QuoteComparison
 }
 
 /**
- * Single-sheet quote comparison Excel export:
- * Strictly follows the enterprise layout (Rate & Amount per vendor) with
- * BasicAmount, GSTAmount, TotalAmount, Warranty, Best Price, Payment Terms,
- * Submitted, and Remarks at the bottom.
- * Exactly one sheet ('Sheet1') is generated, with AI match score omitted/hidden.
+ * Builds and downloads a line-item-by-vendor bid comparison workbook
+ * matching the Bid Comparison Matrix spreadsheet layout.
+ */
+export function downloadBidComparisonExcel(rfq: RFQItem, quotes: QuoteComparison[]): void {
+  downloadComparisonWorkbook(rfq, quotes, 'Bid_Comparison');
+}
+
+/**
+ * Single-sheet full quotes Excel export reusing the unified Bid Comparison Matrix structure
+ * without Best Price or blank rows.
  */
 export function downloadFullQuotesExcel(rfq: RFQItem, quotes: QuoteComparison[]): void {
-  const safeQuotes = quotes || [];
-  const worksheet = buildBidComparisonWorksheet(rfq, safeQuotes);
-  const sheetName = 'Sheet1';
-  const workbook: XLSX.WorkBook = { Sheets: { [sheetName]: worksheet }, SheetNames: [sheetName] };
-  const buffer = XLSX.write(workbook, { bookType: 'xlsx', type: 'array' });
-  const blob = new Blob([buffer], { type: 'application/octet-stream' });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = `Full_Quotes_${rfq?.rfqNumber || 'RFQ'}.xlsx`;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  URL.revokeObjectURL(url);
+  downloadComparisonWorkbook(rfq, quotes || [], 'Full_Quotes');
 }
 
 /**
@@ -303,8 +469,8 @@ export function downloadSingleVendorQuoteExcel(rfq: RFQItem, quote: QuoteCompari
         'Unit': item.unit || '',
         'Unit Price (INR)': item.unitPrice ?? '',
         'Total Price (INR)': item.totalPrice ?? '',
-        'Lead Time (Days)': (item as any).leadTimeDays ?? '',
-        'Warranty (Years)': (item as any).warrantyYears ?? '',
+        'Lead Time (Days)': (item as { leadTimeDays?: number }).leadTimeDays ?? '',
+        'Warranty (Years)': (item as { warrantyYears?: number }).warrantyYears ?? '',
       }))
     : (rfq.extractedEntities || []).map((entity, idx) => ({
         'S.No': idx + 1,
@@ -318,7 +484,6 @@ export function downloadSingleVendorQuoteExcel(rfq: RFQItem, quote: QuoteCompari
         'Warranty (Years)': '',
       }));
 
-  // Append summary row
   rows.push({
     'S.No': '',
     'Item ID': '',
@@ -352,9 +517,7 @@ export function downloadSingleVendorQuoteExcel(rfq: RFQItem, quote: QuoteCompari
 
 /**
  * Builds and downloads the vendor's own line-item quotation as it currently
- * stands in the bid form — Item / Qty / UOM / Rate / Amount, same shape as
- * the on-screen table — so a vendor has a real record of exactly what
- * they're about to submit (or just submitted).
+ * stands in the bid form — Item / Qty / UOM / Rate / Amount.
  */
 export function downloadVendorQuotationExcel(
   rfqNumber: string,

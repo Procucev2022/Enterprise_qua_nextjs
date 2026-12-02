@@ -171,6 +171,22 @@ export function sanitize10DigitMobile(value: string): string {
   }
   return val.slice(0, 10);
 }
+
+/**
+ * Validates user-entered Indian mobile numbers (accepting formatted inputs like "+91 98765 43210"
+ * or "09876543210") without stripping non-numeric alphabetic mistakes, returning normalized 10-digit output.
+ */
+export function validateIndianMobileInput(raw: string): { isValid: boolean; normalized: string } {
+  const compact = String(raw || '').trim().replace(/[\s()-]/g, '');
+  if (!compact || !/^\+?\d+$/.test(compact)) {
+    return { isValid: false, normalized: '' };
+  }
+  const normalized = sanitize10DigitMobile(compact);
+  return {
+    isValid: EXACT_10_DIGIT_MOBILE_PATTERN.test(normalized),
+    normalized,
+  };
+}
 export const PROCUCEV_EMAIL_PATTERN = /^[a-zA-Z0-9._%+-]+@procucev\.com$/i;
 export const PROCUCEV_EMAIL_MESSAGE = 'Must be a valid Procucev corporate email address ending in @procucev.com';
 export const OTP_CODE_PATTERN = /^\d{6}$/;
@@ -801,6 +817,45 @@ export function resolveLocationFromPostalResult(
 ): string {
   const { city, state } = resolveCityAndStateFromPostalResult(pincode, offices);
   return [city, state].filter(Boolean).join(', ');
+}
+
+/**
+ * Checks whether a manually edited delivery location still matches the city/district/post-office
+ * resolved for a validated Indian pincode.
+ */
+export function doesLocationMatchPostOffices(
+  location: string,
+  offices?: PostOfficeDetail[]
+): { matches: boolean; expectedLocation?: string } {
+  if (!offices || offices.length === 0) return { matches: true };
+  const normalizedLocation = (location || '').trim().toLowerCase();
+  if (!normalizedLocation) return { matches: true };
+
+  const primary = offices[0];
+  const expectedLocation = [primary?.District, primary?.State].filter(Boolean).join(', ');
+
+  const cityTokens = new Set<string>();
+  const stateTokens = new Set<string>();
+  offices.forEach((office) => {
+    [office.District, office.Division, office.Name, office.Region].forEach((token) => {
+      const cleaned = (token || '').trim().toLowerCase();
+      if (cleaned.length >= 3) cityTokens.add(cleaned);
+    });
+    const state = (office.State || '').trim().toLowerCase();
+    if (state.length >= 3) stateTokens.add(state);
+  });
+
+  if (cityTokens.size > 0) {
+    if (Array.from(cityTokens).some((token) => normalizedLocation.includes(token))) {
+      return { matches: true };
+    }
+    return { matches: false, expectedLocation: expectedLocation || undefined };
+  }
+
+  if (Array.from(stateTokens).some((state) => normalizedLocation.includes(state))) {
+    return { matches: true };
+  }
+  return { matches: false, expectedLocation: expectedLocation || undefined };
 }
 
 /** Public vendor directory search/filter query parameter limits. */

@@ -341,6 +341,23 @@ describe('vendor and purchase order uploads', () => {
     expect(queries.bulkInsertPoLineItems).toHaveBeenCalledTimes(1);
     expect(queries.bulkInsertPoLineItems.mock.calls[0][2]).toHaveLength(1);
   });
+
+  test('clearSessionPoDump deletes po line items, category mappings, and resets po session counters', async () => {
+    queries.findSession.mockResolvedValueOnce({ ...SESSION, vendorMasterRowCount: 5 });
+    const result = await service.clearSessionPoDump(USER, SESSION.id);
+    expect(queries.deletePoLineItems).toHaveBeenCalledWith(SESSION.id, CONTEXT.organizationId);
+    expect(queries.deleteCategoryMappingsForSession).toHaveBeenCalledWith(SESSION.id, CONTEXT.organizationId);
+    expect(queries.updateSession).toHaveBeenCalledWith(
+      SESSION.id,
+      CONTEXT.organizationId,
+      expect.objectContaining({
+        poFileName: null,
+        poRowCount: 0,
+        status: SESSION_STATUS.VENDOR_MASTER_STORED,
+      })
+    );
+    expect(result).toBeDefined();
+  });
 });
 
 describe('vendor history matching and AI progress', () => {

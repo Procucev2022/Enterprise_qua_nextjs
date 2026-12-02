@@ -35,6 +35,19 @@ describe('catalogueUploadClient', () => {
     expect(CATALOGUE_TEMPLATE_HEADERS).toContain('Unit Price');
   });
 
+  test('downloaded template can be parsed successfully when uploaded without modifications', () => {
+    (XLSX.writeFile as jest.Mock).mockClear();
+    downloadCatalogueTemplate();
+    expect(XLSX.writeFile).toHaveBeenCalled();
+    const workbookArg = (XLSX.writeFile as jest.Mock).mock.calls[0][0];
+    const bytes = XLSX.write(workbookArg, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer;
+    const parsed = parseCatalogueWorkbook(bytes);
+    expect(parsed.success).toBe(true);
+    if (!parsed.success) return;
+    expect(parsed.rows.length).toBeGreaterThanOrEqual(1);
+    expect(parsed.rows.every((row) => row.errors.length === 0)).toBe(true);
+  });
+
   test('parses and validates valid rows and flags duplicate SKUs', () => {
     const headers = [...CATALOGUE_TEMPLATE_HEADERS];
     const parsed = parseCatalogueWorkbook(workbookBuffer(headers, [

@@ -24,7 +24,7 @@ import { getMajorCategories, getMinorCategories, hasMajorCategory, hasMinorCateg
 import { CURRENCY, RFQ_STATUSES, createBackdropClickHandler, formatFileSize, formatIndianDateTime } from '@/lib/constants';
 import { PINCODE_PATTERN, isDummyPincode, validatePincode, PostOfficeDetail, resolveLocationFromPostalResult } from '@/lib/validationSchemas';
 import { uploadRFQAttachment, classifyLineItems } from '@/lib/rfqClient';
-import { isPastDateString } from '@/lib/manualRfqModel';
+import { isPastDateString, RFQ_TITLE_PATTERN } from '@/lib/manualRfqModel';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import CategorySearchInput from '@/app/components/CategorySearchInput';
 import type {
@@ -180,7 +180,11 @@ export function toFormState(rfq: RFQItem | any): RFQEditFormState {
 export function validateRFQEdit(form: RFQEditFormState, apiPincodeError?: string | null): RFQEditFormErrors {
   const errors: RFQEditFormErrors = {};
 
-  if (form.title.trim().length < 3) errors.title = EDIT.titleRequired;
+  if (form.title.trim().length < 3) {
+    errors.title = EDIT.titleRequired;
+  } else if (!RFQ_TITLE_PATTERN.test(form.title.trim()) || !/[A-Za-z0-9]/.test(form.title.trim())) {
+    errors.title = EDIT.titleInvalidCharacters;
+  }
   if (form.category.trim() === '') errors.category = EDIT.categoryRequired;
   if (form.budget !== null && form.budget < 0) errors.budget = EDIT.budgetNegative;
   if (form.targetDeliveryDate && isPastDateString(form.targetDeliveryDate)) {

@@ -464,6 +464,38 @@ describe('documents attached to the email are stored on the RFQ', () => {
     await expect(emailGatewayService.storeEmailAttachments(null)).resolves.toEqual([]);
   });
 
+  test('storeEmailAttachments routes non-requirement body images to supporting documents and skips requirement screenshots', async () => {
+    const save = jest
+      .spyOn(rfqAttachmentService, 'saveAttachment')
+      .mockResolvedValue({ status: rfqAttachmentService.ATTACHMENT_STATUS.SAVED, attachment: { id: 'img-doc' } });
+    const saved = await emailGatewayService.storeEmailAttachments(
+      {
+        attachments: [
+          {
+            fileName: 'req_table.png',
+            contentType: 'image/png',
+            role: 'inline',
+            isBodyImage: true,
+            content: Buffer.alloc(3000, 1),
+          },
+          {
+            fileName: 'labeled_valve_photo.png',
+            contentType: 'image/png',
+            role: 'inline',
+            isBodyImage: true,
+            content: Buffer.alloc(4000, 2),
+          },
+        ],
+      },
+      { excludeFileNames: ['req_table.png'] }
+    );
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(save).toHaveBeenCalledWith(
+      expect.objectContaining({ fileName: 'labeled_valve_photo.png', mimeType: 'image/png' })
+    );
+    expect(saved).toEqual([{ id: 'img-doc' }]);
+  });
+
   test('attachments are uploaded once and shared by every RFQ the email raises', async () => {
     mockExtraction();
     jest.spyOn(emailGatewayService, 'processLineItemsAndGroups').mockReturnValue(twoGroups());

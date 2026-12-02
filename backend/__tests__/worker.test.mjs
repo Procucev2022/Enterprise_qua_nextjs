@@ -246,9 +246,9 @@ describe('Worker cron jobs', () => {
     expect(reconciliation.reconcileOnce).not.toHaveBeenCalled();
   });
 
-  test('runs all jobs for an unrecognized trigger and reports rejected jobs', async () => {
+  test('runs all jobs for an unrecognized or legacy 5-minute trigger and reports rejected jobs', async () => {
     const worker = await loadWorker();
-    await worker.scheduled({ cron: 'custom' }, {}, {});
+    await worker.scheduled({ cron: '*/5 * * * *' }, {}, {});
     expect(reconciliation.reconcileOnce).toHaveBeenCalledTimes(1);
     expect(emailGateway.pollBothInboxesOnce).toHaveBeenCalledTimes(1);
     expect(chasers.dispatchDueChaserJobs).toHaveBeenCalledTimes(1);

@@ -787,7 +787,14 @@ async function requestOtp(email, mobile, roleHint, ipAddress, isRegistration = f
     if (!user) {
       try {
         const userByEmail = await loadIdentityUser(normalizedEmail);
-        if (userByEmail) {
+        const rawUserMobile = String(userByEmail?.mobile || '').replace(/\D/g, '');
+        const isPlaceholderMobile = !rawUserMobile || rawUserMobile.endsWith('9999999999');
+        const isPendingOnboardingWithoutRealMobile =
+          userByEmail &&
+          (isPlaceholderMobile ||
+            userByEmail.verificationStatus === 'PENDING_ONBOARDING' ||
+            userByEmail.resetPasswordRequired === true);
+        if (isPendingOnboardingWithoutRealMobile) {
           user = userByEmail;
           isOnboardingUser = true;
         }
@@ -1382,7 +1389,19 @@ async function registerUser(payload, ipAddress) {
         userId: result.user?.id || undefined,
         id: result.user?.id || undefined,
       };
-      const updatedBuyer = await storeService.updateBuyerAccountDurably(normalizedEmail, buyerData);
+      const normalizedRegisteredPhone = identityQueries.normalizePhone(mobile);
+      const existingBuyerAccounts = typeof storeService.getBuyerAccounts === 'function'
+        ? storeService.getBuyerAccounts()
+        : [];
+      const matchingBuyerByEmailAndPhone = existingBuyerAccounts.find(
+        (b) =>
+          b &&
+          String(b.corporateEmail || '').trim().toLowerCase() === normalizedEmail &&
+          identityQueries.normalizePhone(b.mobileNumber) === normalizedRegisteredPhone
+      );
+      const updatedBuyer = matchingBuyerByEmailAndPhone
+        ? await storeService.updateBuyerAccountDurably(matchingBuyerByEmailAndPhone.id || normalizedEmail, buyerData)
+        : null;
       if (!updatedBuyer) {
         await storeService.addBuyerAccountDurably(buyerData);
       }
@@ -1398,7 +1417,14 @@ async function registerUser(payload, ipAddress) {
 
   if (isVendor) {
     try {
-      const existingVendor = await storeService.getVendorByIdWithDBFallback(normalizedEmail, 'all', { fresh: true });
+      const normalizedRegisteredPhone = identityQueries.normalizePhone(mobile);
+      const existingVendorByEmail = await storeService.getVendorByIdWithDBFallback(normalizedEmail, 'all', { fresh: true });
+      const existingVendor =
+        existingVendorByEmail &&
+        (!existingVendorByEmail.phone ||
+          identityQueries.normalizePhone(existingVendorByEmail.phone) === normalizedRegisteredPhone)
+          ? existingVendorByEmail
+          : null;
       if (!existingVendor) {
         const vendorData = {
           name: orgName || name,

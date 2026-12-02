@@ -231,7 +231,7 @@ const SUPPORT_CHAT_STATUS = Object.freeze({
   NOT_CONFIGURED: 'not_configured',
 });
 const SUPPORT_CHAT_MESSAGES = Object.freeze({
-  NOT_CONFIGURED: 'The AI support assistant is not connected to this server. Your message was not answered and no support ticket was created.',
+  NOT_CONFIGURED: "I don't have any information regarding this. Please contact our support executive at info@procucev.com.",
   PROMPT_REQUIRED: 'prompt is required.',
 });
 
@@ -1984,6 +1984,9 @@ const EMAIL_GATEWAY_CONFIG = {
   MAX_LINE_ITEMS_PER_RFQ: 49,
   LABEL_PROCESSED: 'Processed',
   LABEL_ERROR: 'Error',
+  // Trusted internal mailboxes allowed to forward buyer requisitions to rfq@procucev.com
+  // with the client's email in CC (auto-registering and attributing the RFQ to the CC buyer).
+  DEFAULT_TRUSTED_FORWARDERS: ['invitations@procucev.com', 'invitations@procucev.store'],
 };
 
 const EMAIL_RFQ_SCENARIOS = Object.freeze({
@@ -1991,6 +1994,7 @@ const EMAIL_RFQ_SCENARIOS = Object.freeze({
   REGISTERED_TO_REGISTERED_CC: 'REGISTERED_TO_REGISTERED_CC',
   UNREGISTERED_TO_REGISTERED_CC: 'UNREGISTERED_TO_REGISTERED_CC',
   UNREGISTERED_TO_UNREGISTERED_CC: 'UNREGISTERED_TO_UNREGISTERED_CC',
+  TRUSTED_FORWARDER_CC: 'TRUSTED_FORWARDER_CC',
 });
 
 const GMAIL_GATEWAY_LABELS = Object.freeze({
@@ -2462,6 +2466,8 @@ const EMAIL_GATEWAY_MESSAGES = {
   // security one.
   SENDER_NO_ACCOUNT:
     'No buyer account is registered against {address}. Add it as a buyer account before requisitions from that address can be raised.',
+  TRUSTED_FORWARDER_NO_CC_BUYER:
+    'Trusted forwarder {address} did not include a valid buyer email in CC, so no RFQ was raised.',
   PREPARE_REFUSED: 'The message could not be read for extraction ({status}).',
   EXTRACTION_FAILED: 'AI extraction produced no line items ({status}).',
   NO_ITEMS_ACCEPTED: 'No usable procurement line items were found in the message.',

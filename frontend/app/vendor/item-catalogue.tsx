@@ -63,9 +63,9 @@ export default function ItemCatalogue() {
 
   const navigateToSubscription = () => {
     if (router) {
-      router.push('/vendor/subscription');
+      router.push('/vendor/vendor-subscription');
     } else if (typeof window !== 'undefined') {
-      window.location.href = '/vendor/subscription';
+      window.location.href = '/vendor/vendor-subscription';
     }
   };
 

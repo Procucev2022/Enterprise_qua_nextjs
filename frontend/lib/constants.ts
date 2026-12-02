@@ -1535,6 +1535,10 @@ export const STORE_MESSAGES = {
   chaserSentTitle: 'Chasers Sent',
   chaserSentMessage: '{sent} of {total} chaser messages for {rfqNumber} were accepted by a messaging provider ({channels}).',
   chaserVendorNotConnected: 'Single-vendor chasers are not connected to the server, so nothing was sent. Use the batch chaser for this RFQ.',
+  callPlacedTitle: 'Call Placed',
+  callPlacedMessage: 'An automated reminder call to {vendorName} for {rfqNumber} was accepted by the voice gateway.',
+  callNotPlacedTitle: 'Call Not Placed',
+  callRequestFailed: 'The server did not place the call. No call was made.',
   rfqCreatedTitle: 'RFQ Saved',
   rfqCreatedMessage: '{rfqNumber} is saved. The server assigned {count} vendor(s).',
   rfqCreatedFeedTitle: 'RFQ Created: {rfqNumber}',
@@ -3551,4 +3555,31 @@ export const STANDARDIZED_COMMUNICATION_SCENARIO_IDS = {
   REGISTRATION_TASK: 'registration_task',
   INTERNAL_OPERATIONS: 'internal_operations',
 } as const;
+
+/** Generic placeholder specs omitted from bid comparison item subtitles. */
+export const BID_COMPARISON_PLACEHOLDER_SPECS: readonly string[] = [
+  'standard specification',
+  'standard enterprise specification',
+  'industrial grade',
+];
+
+export const BID_COMPARISON_DEFAULT_UOM = 'Nos';
+
+/** Formats a numeric rupee amount in Indian locale grouping without currency symbol. */
+export function formatIndianNumber(amount: number): string {
+  const safe = Number.isFinite(amount) ? amount : 0;
+  return Math.round(safe).toLocaleString(CURRENCY.LOCALE);
+}
+
+/** Formats a timestamp as DD/MM/YYYY in IST for Bid Comparison Submitted cells. */
+export function formatIndianSlashDate(value?: string | number | Date | null): string {
+  const parsed = parseRfqTimestamp(value);
+  if (parsed === null) return '';
+  return new Intl.DateTimeFormat(CURRENCY.LOCALE, {
+    timeZone: DISPLAY_TIMEZONE,
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+  }).format(new Date(parsed));
+}
 

@@ -218,6 +218,31 @@ describe('validateManualRFQForm', () => {
     expect(formErrors.title).toContain('between 3 and 200');
   });
 
+  it('rejects titles containing unallowed special characters', () => {
+    const invalidTitle = 'jfuehui8744827992008!@@#$*7*(|_+/?*@@@@&^@22(@(876787556';
+    const { isValid, formErrors } = validateManualRFQForm(completeForm({ title: invalidTitle }));
+    expect(isValid).toBe(false);
+    expect(formErrors.title).toBe(MANUAL.titleInvalidCharacters);
+  });
+
+  it('accepts titles with allowed procurement punctuation', () => {
+    const validTitle = 'Pump (P-101): SS316 & Allied Parts - Phase 2, Lot.3 / Model "A"';
+    const { isValid, formErrors } = validateManualRFQForm(completeForm({ title: validTitle }));
+    expect(isValid).toBe(true);
+    expect(formErrors.title).toBeUndefined();
+  });
+
+  it('marks form invalid when apiPincodeError is provided', () => {
+    const { isValid, formErrors } = validateManualRFQForm(
+      completeForm(),
+      'PIN code not found in postal directory. Please enter a valid delivery PIN code.'
+    );
+    expect(isValid).toBe(false);
+    expect(formErrors.deliveryPincode).toBe(
+      'PIN code not found in postal directory. Please enter a valid delivery PIN code.'
+    );
+  });
+
   it('requires a delivery location', () => {
     const { isValid, formErrors } = validateManualRFQForm(completeForm({ deliveryLocation: '  ' }));
     expect(isValid).toBe(false);
@@ -698,6 +723,102 @@ describe('fromExtractedEntity', () => {
       );
       expect(row.quantity).toBe(20);
       expect(row.unit).toBe('Nos');
+    });
+  });
+
+  describe('pincode-location consistency & category-UOM validation', () => {
+    const {
+      validateManualRFQForm: validateForm,
+      validateManualRFQLineItem: validateItem,
+      getAllowedUnitsForCategory,
+      isUnitAllowedForCategory,
+      createEmptyManualRFQForm,
+      createEmptyManualRFQLineItem,
+    } = require('@/lib/manualRfqModel');
+    const { doesLocationMatchPostOffices } = require('@/lib/validationSchemas');
+
+    it('rejects a manually changed delivery location that does not match the validated pincode', () => {
+      const form = {
+        ...createEmptyManualRFQForm(),
+        title: 'CCTV Camera Supply',
+        deliveryPincode: '560001',
+        deliveryLocation: 'Mumbai, Maharashtra',
+        targetDeliveryDate: '2099-12-31',
+        sourcingMode: 'mode_2' as const,
+        lineItems: [
+          {
+            ...createEmptyManualRFQLineItem(),
+            itemName: 'Dome CCTV Camera',
+            technicalSpecs: '4MP IP67',
+            quantity: 4,
+            unit: 'Nos',
+            majorCategory: 'All Categories',
+            minorCategory: '',
+          },
+        ],
+      };
+      const offices = [
+        { Name: 'Bengaluru GPO', District: 'Bengaluru', State: 'Karnataka', Division: 'Bengaluru East' },
+      ];
+
+      const res = validateForm(form, null, offices);
+      expect(res.isValid).toBe(false);
+      expect(res.formErrors.deliveryLocation).toContain('does not match pincode 560001');
+
+      // Matching city/plant address within Bengaluru passes
+      const okRes = validateForm(
+        { ...form, deliveryLocation: 'Plot 42, Peenya Industrial Area, Bengaluru, Karnataka' },
+        null,
+        offices
+      );
+      expect(okRes.formErrors.deliveryLocation).toBeUndefined();
+
+      // Empty offices or state-only fallback coverage
+      expect(doesLocationMatchPostOffices('Anywhere', [])).toEqual({ matches: true });
+      expect(doesLocationMatchPostOffices('', offices)).toEqual({ matches: true });
+      expect(
+        doesLocationMatchPostOffices('Karnataka', [{ Name: '', District: '', State: 'Karnataka' }])
+      ).toEqual({ matches: true });
+      expect(
+        doesLocationMatchPostOffices('Delhi', [{ Name: '', District: '', State: 'Karnataka' }])
+      ).toEqual({ matches: false, expectedLocation: 'Karnataka' });
+    });
+
+    it('rejects incompatible UOM for category (e.g. 4 mtr of CCTV) and accepts valid category UOMs', () => {
+      const { setCategoryTaxonomy } = require('@/lib/categoryTaxonomy');
+      setCategoryTaxonomy([
+        { majorCategory: 'IT', minorCategories: ['CCTV', 'Software', 'Networking Equipment'] },
+        { majorCategory: 'Engineering Spares - Electrical', minorCategories: ['Cables & Wires'] },
+      ]);
+
+      expect(getAllowedUnitsForCategory('IT', 'CCTV')).not.toContain('Mtr');
+      expect(getAllowedUnitsForCategory('IT', 'Software')).toContain('License');
+      expect(getAllowedUnitsForCategory('IT', 'Networking Equipment')).toContain('Mtr');
+      expect(getAllowedUnitsForCategory('Unknown Category')).toContain('Nos');
+      expect(isUnitAllowedForCategory('', 'IT', 'CCTV')).toBe(true);
+      expect(isUnitAllowedForCategory('Mtr', 'All Categories')).toBe(true);
+
+      const badCctv = validateItem({
+        ...createEmptyManualRFQLineItem(),
+        itemName: 'CCTV Camera',
+        technicalSpecs: '4MP Dome',
+        quantity: 4,
+        unit: 'Mtr',
+        majorCategory: 'IT',
+        minorCategory: 'CCTV',
+      });
+      expect(badCctv.unit).toContain('not valid for CCTV');
+
+      const goodCctv = validateItem({
+        ...createEmptyManualRFQLineItem(),
+        itemName: 'CCTV Camera',
+        technicalSpecs: '4MP Dome',
+        quantity: 4,
+        unit: 'Nos',
+        majorCategory: 'IT',
+        minorCategory: 'CCTV',
+      });
+      expect(goodCctv.unit).toBeUndefined();
     });
   });
 });

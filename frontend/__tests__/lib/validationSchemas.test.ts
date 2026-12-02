@@ -8,6 +8,7 @@ import {
   INDIAN_MOBILE_PATTERN,
   EXACT_10_DIGIT_MOBILE_PATTERN,
   sanitize10DigitMobile,
+  validateIndianMobileInput,
   PINCODE_PATTERN,
   INDIAN_PINCODE_PATTERN,
   isDummyPincode,
@@ -946,5 +947,14 @@ describe('resolveCityAndStateFromPostalResult', () => {
     expect(EMAIL_PATTERN.test('http://www.google.co.in/maps/@17.038,82.123')).toBe(false);
     expect(EMAIL_PATTERN.test('https://maps.example.com/@coord/place')).toBe(false);
     expect(EMAIL_PATTERN.test('buyer.team+rfq@procucev.co.in')).toBe(true);
+  });
+
+  test('validateIndianMobileInput validates and normalizes 10-digit Indian mobile numbers', () => {
+    expect(validateIndianMobileInput('+91 98765 43210')).toEqual({ isValid: true, normalized: '9876543210' });
+    expect(validateIndianMobileInput('09876543210')).toEqual({ isValid: true, normalized: '9876543210' });
+    expect(validateIndianMobileInput('6123456789')).toEqual({ isValid: true, normalized: '6123456789' });
+    expect(validateIndianMobileInput('5123456789')).toEqual({ isValid: false, normalized: '5123456789' });
+    expect(validateIndianMobileInput('98abc43210')).toEqual({ isValid: false, normalized: '' });
+    expect(validateIndianMobileInput('')).toEqual({ isValid: false, normalized: '' });
   });
 });

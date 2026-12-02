@@ -3576,17 +3576,17 @@ describe('app/buyer/initial-setup-modal.tsx', () => {
       });
     }
 
-    // Displays clear upload error banner and toast for invalid/alphanumeric mobile numbers
+    // Displays clear warning toast and a single validation banner (no duplicate error banners)
     expect(mockShowToast).toHaveBeenCalledWith(
       'Invalid Mobile Numbers',
       expect.stringContaining('vendor record(s) contain invalid or alphanumeric mobile numbers'),
       'warning'
     );
-    expect(screen.getByTestId('vendor-upload-error-banner')).toBeInTheDocument();
-    expect(screen.getByText(/Mobile numbers must be numeric values with exactly 10 digits/i)).toBeInTheDocument();
+    expect(screen.queryByTestId('vendor-upload-error-banner')).not.toBeInTheDocument();
 
-    // Warning banner reports records missing required fields or invalid data
+    // Single warning banner reports records missing required fields or invalid data
     expect(screen.getByTestId('vendor-validation-warning-banner')).toBeInTheDocument();
+    expect(screen.getByText(/mobile numbers must be 10-digit numeric values/i)).toBeInTheDocument();
 
     // Read-only table displays invalid mobile badge
     expect(screen.getByText(/Invalid Mobile \(98765abcde\)/i)).toBeInTheDocument();
@@ -4463,6 +4463,34 @@ describe('app/buyer/initial-setup-modal.tsx', () => {
     expect(screen.getByText('No Vendor Master file selected')).toBeInTheDocument();
   });
 
+  it('does not render old uploaded PO records or AI category progress card on setup open when no PO file has been uploaded', async () => {
+    installIngestionServer({
+      session: {
+        id: SESSION_ID,
+        horizonType: 'LAST_1_YEAR',
+        vendorMasterFileName: 'Testing data.csv',
+        vendorMasterRowCount: 2,
+        poFileName: 'PO tested data.csv',
+        poRowCount: 10,
+      },
+    });
+
+    const { container } = render(<InitialSetupModal />);
+    await settleOpeningRequests();
+    fireEvent.click(screen.getByText('2. Vendor Master'));
+
+    // Upload only vendor master
+    const vInput = container.querySelector('input[type="file"]');
+    if (vInput) fireEvent.change(vInput, { target: { files: [createValidVendorMasterFile()] } });
+    fireEvent.click(screen.getByText('3. PO Dump'));
+
+    // Step 3 starts clean without hydrating old PO file or showing AI category ingestion
+    expect(screen.queryByText('PO tested data.csv')).not.toBeInTheDocument();
+    expect(screen.queryByText(/AI Category Ingestion/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/Click to browse or drag & drop PO Purchase Dump/i)).toBeInTheDocument();
+    expect(screen.getByText(/PO LINE ITEMS PREVIEW \(0 LINE ITEMS\)/i)).toBeInTheDocument();
+  });
+
   it('extracts and persists city, state, and pincode from combined addresses and explicit columns during upload and inline edits', async () => {
     installIngestionServer();
     localStorage.removeItem('procucev_vendor_upload_history');
@@ -4751,12 +4779,24 @@ describe('app/buyer/initial-setup-modal.tsx', () => {
     });
 
     expect(await screen.findByTestId('vendor-duplicate-skipped-banner')).toBeInTheDocument();
+    expect(screen.queryByTestId('vendor-upload-error-banner')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('vendor-master-uploaded-card')).not.toBeInTheDocument();
     expect(
       screen.getByText(
-        formatString(UI_STRINGS.vendorPoIngestion.vendorMaster.allDuplicatesBannerTitle, { count: 2 })
+        formatString(UI_STRINGS.vendorPoIngestion.vendorMaster.duplicatesSkippedBannerTitle, {
+          count: 2,
+          rowWord: UI_STRINGS.vendorPoIngestion.vendorMaster.duplicateRowPlural,
+        })
       )
     ).toBeInTheDocument();
     expect(screen.queryByText(/Stored Vendor Master Records/i)).not.toBeInTheDocument();
+    const uploadedCard = screen.getByText(UI_STRINGS.vendorPoIngestion.vendorMaster.jobUploadedStat).parentElement!;
+    expect(uploadedCard).toHaveTextContent('2');
+    expect(screen.queryByText('4')).not.toBeInTheDocument();
+    expect(screen.getByText('All Duplicates')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Choose Another File/i }));
+    fireEvent.click(screen.getByRole('button', { name: new RegExp(UI_STRINGS.vendorPoIngestion.vendorMaster.dismissDuplicatesAction, 'i') }));
+    expect(screen.queryByTestId('vendor-duplicate-skipped-banner')).not.toBeInTheDocument();
   });
 
   it('populates skipped duplicate banner when polling returns backend duplicate_skipped errorDetails', async () => {

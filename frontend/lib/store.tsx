@@ -134,7 +134,8 @@ function buildOpportunityFromRFQ(rfq: RFQItem): VendorOpportunity {
     mode === 'version_3' ||
     mode === 'mode_0' ||
     mode === 'v0' ||
-    mode === 'version_0';
+    mode === 'version_0' ||
+    Boolean((rfq as any).isPublic);
 
   const isBuyerHidden = Boolean(rfq.buyerDetailsHidden);
 
@@ -142,8 +143,12 @@ function buildOpportunityFromRFQ(rfq: RFQItem): VendorOpportunity {
     id: `opp-${rfq.id}`,
     rfqNumber: rfq.rfqNumber,
     title: rfq.title,
-    buyer: isBuyerHidden ? 'Buyer details protected for 48 hours' : (rfq.buyerAccountName || 'Buyer identity not disclosed'),
-    buyerAccountId: isBuyerHidden ? undefined : rfq.buyerAccountId,
+    buyer: isBuyerHidden
+      ? 'Buyer details protected for 48 hours'
+      : isNetwork
+      ? 'Procucev'
+      : (rfq.buyerAccountName || 'Invited Buyer'),
+    buyerAccountId: isBuyerHidden || isNetwork ? undefined : rfq.buyerAccountId,
     buyerDetailsHidden: isBuyerHidden,
     buyerDetailsHiddenUntil: rfq.buyerDetailsHiddenUntil,
     deadline: rfq.targetDeliveryDate || '',
@@ -288,7 +293,14 @@ interface AppContextType {
   openStandardEmailModal: (rfq: RFQItem, vendor?: VendorEntry) => void;
 
   // Buyer Vendor Rating Revision Engine
-  reviseVendorRating: (vendorId: string, qualityScore: number, costScore: number, deliveryScore: number, remarks: string) => Promise<VendorRatingRevisionRecord | null>;
+  reviseVendorRating: (
+    vendorId: string,
+    qualityScore: number,
+    costScore: number,
+    deliveryScore: number,
+    remarks: string,
+    vendorDetails?: Partial<VendorEntry>
+  ) => Promise<VendorRatingRevisionRecord | null>;
   requestVendorEvaluation: (vendorId: string, notes?: string, vendorDetails?: Partial<VendorEntry>) => Promise<VendorEvaluationRequestResult>;
   selectedRatingRevisionEmail: VendorRatingRevisionEmailPayload | null;
   setSelectedRatingRevisionEmail: (email: VendorRatingRevisionEmailPayload | null) => void;
@@ -1208,48 +1220,65 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const tasks: Promise<unknown>[] = [];
 
     if (r === 'buyer') {
-      tasks.push(loaders.ensureActiveBuyerAccount(true));
-
-      if (path === '/buyer' || path === '/buyer/dashboard' || path.startsWith('/buyer/command-center')) {
-        tasks.push(loaders.ensureRFQs(true));
-        tasks.push(loaders.ensureAIFeed(true));
-      } else if (path.startsWith('/buyer/rfq-summary') || path.startsWith('/buyer/rfqs')) {
-        tasks.push(loaders.ensureRFQs(true));
-      } else if (path.startsWith('/buyer/rfq-details')) {
-        tasks.push(loaders.ensureRFQs(true));
-      } else if (path.startsWith('/buyer/quote-matrix')) {
-        tasks.push(loaders.ensureRFQs(true));
-        tasks.push(loaders.ensureVendors(true));
-      } else if (path.startsWith('/buyer/vendor-summary')) {
-        tasks.push(loaders.ensureVendors(true));
-        tasks.push(loaders.ensureVendorEvaluations(true));
-      } else if (path.startsWith('/buyer/vendor-evaluation-summary')) {
-        tasks.push(loaders.ensureVendorEvaluations(true));
-        tasks.push(loaders.ensureVendors(true));
-      } else if (path.startsWith('/buyer/profile')) {
-        tasks.push(loaders.ensureCategoryTaxonomy());
-      } else if (path.startsWith('/buyer/ingestion-wizard')) {
-        tasks.push(loaders.ensureRFQs(true));
-        tasks.push(loaders.ensureCategoryTaxonomy());
-        tasks.push(loaders.ensureVendors(true));
-      } else if (path.startsWith('/buyer/buyer-directory')) {
-        tasks.push(loaders.ensureVendors(true));
-      } else if (path.startsWith('/buyer/subscription-center') || path.startsWith('/buyer/billing-history')) {
-        // Essential activeBuyerAccount already queued
+      if (path.startsWith('/buyer/rfq-details')) {
+        // Detail view fetches the single RFQ via /api/rfqs/:id; avoid forcing full-list refetches.
+        tasks.push(loaders.ensureActiveBuyerAccount());
+        tasks.push(loaders.ensureRFQs());
       } else {
-        tasks.push(loaders.ensureRFQs(true));
+        tasks.push(loaders.ensureActiveBuyerAccount(true));
+
+        if (path === '/buyer' || path === '/buyer/dashboard' || path.startsWith('/buyer/command-center')) {
+          tasks.push(loaders.ensureRFQs(true));
+          tasks.push(loaders.ensureAIFeed(true));
+        } else if (path.startsWith('/buyer/rfq-summary') || path.startsWith('/buyer/rfqs')) {
+          tasks.push(loaders.ensureRFQs(true));
+        } else if (path.startsWith('/buyer/quote-matrix')) {
+          tasks.push(loaders.ensureRFQs(true));
+          tasks.push(loaders.ensureVendors(true));
+        } else if (path.startsWith('/buyer/vendor-summary')) {
+          tasks.push(loaders.ensureVendors(true));
+          tasks.push(loaders.ensureVendorEvaluations(true));
+        } else if (path.startsWith('/buyer/vendor-evaluation-summary')) {
+          tasks.push(loaders.ensureVendorEvaluations(true));
+          tasks.push(loaders.ensureVendors(true));
+        } else if (path.startsWith('/buyer/profile')) {
+          tasks.push(loaders.ensureCategoryTaxonomy());
+        } else if (path.startsWith('/buyer/ingestion-wizard')) {
+          tasks.push(loaders.ensureRFQs(true));
+          tasks.push(loaders.ensureCategoryTaxonomy());
+          tasks.push(loaders.ensureVendors(true));
+        } else if (path.startsWith('/buyer/buyer-directory')) {
+          tasks.push(loaders.ensureVendors(true));
+        } else if (path.startsWith('/buyer/subscription-center') || path.startsWith('/buyer/billing-history')) {
+          // Essential activeBuyerAccount already queued
+        } else {
+          tasks.push(loaders.ensureRFQs(true));
+        }
       }
     } else if (r === 'vendor') {
-      tasks.push(loaders.refreshVendorCredits());
-      tasks.push(loaders.ensureRFQs(true));
-      tasks.push(loaders.ensureVendors(true));
-      tasks.push(loaders.ensureCategoryTaxonomy());
+      if (path.startsWith('/vendor/rfq-details')) {
+        // Detail view fetches the single RFQ via /api/rfqs/:id; avoid forcing full-list refetches.
+        tasks.push(loaders.ensureRFQs());
+        tasks.push(loaders.ensureCategoryTaxonomy());
+      } else {
+        tasks.push(loaders.refreshVendorCredits());
+        tasks.push(loaders.ensureRFQs(true));
+        tasks.push(loaders.ensureVendors(true));
+        tasks.push(loaders.ensureCategoryTaxonomy());
+      }
     } else if (r === 'category_manager' || r === 'admin') {
-      tasks.push(loaders.ensureRFQs(true));
-      tasks.push(loaders.ensureVendors(true));
-      tasks.push(loaders.ensureVendorEvaluations(true));
-      tasks.push(loaders.ensureCategoryTaxonomy());
-      tasks.push(loaders.refreshFromDB());
+      if (path.startsWith('/category-manager/rfq-details')) {
+        // Detail view fetches the single RFQ via /api/rfqs/:id; avoid forcing 5+ full-table refetches.
+        tasks.push(loaders.ensureRFQs());
+        tasks.push(loaders.ensureVendors());
+        tasks.push(loaders.ensureCategoryTaxonomy());
+      } else {
+        tasks.push(loaders.ensureRFQs(true));
+        tasks.push(loaders.ensureVendors(true));
+        tasks.push(loaders.ensureVendorEvaluations(true));
+        tasks.push(loaders.ensureCategoryTaxonomy());
+        tasks.push(loaders.refreshFromDB());
+      }
     } else {
       tasks.push(loaders.ensureRFQs(true));
       tasks.push(loaders.refreshFromDB());
@@ -1944,13 +1973,22 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     qualityScore: number,
     costScore: number,
     deliveryScore: number,
-    remarks: string
+    remarks: string,
+    vendorDetails?: Partial<VendorEntry>
   ): Promise<VendorRatingRevisionRecord | null> => {
     const buyerCompany = activeBuyerAccount?.organizationName ?? '';
     const buyerName = activeBuyerAccount?.contactPerson ?? '';
     const buyerEmail = activeBuyerAccount?.corporateEmail ?? '';
-    // Only the vendor that was asked for. There is no fallback to another vendor in the list.
-    const targetVendor = buyerVendors.find((v) => v.id === vendorId);
+    const directVendor = buyerVendors.find((v) => v.id === vendorId);
+    const targetVendor =
+      directVendor ||
+      (vendorDetails
+        ? ({
+          ...vendorDetails,
+          id: vendorDetails.id || vendorId,
+          name: vendorDetails.name || vendorDetails.email || vendorId,
+        } as VendorEntry)
+        : undefined);
     const trimmedRemarks = remarks.trim();
 
     // Persist rating revision to the backend and use ITS canonical result —
@@ -1968,6 +2006,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     let res: Response;
     const resolvedTarget = resolveVendorMutationTarget(vendorId, targetVendor);
     const targetVendorId = resolvedTarget.targetVendorId || targetVendor?.id || vendorId;
+    const effectiveVendor = resolvedTarget.matchedVendor || targetVendor;
     try {
       res = await fetch(`/api/vendors/${encodeURIComponent(targetVendorId)}/rating-revision`, {
         method: 'POST',
@@ -1980,12 +2019,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           buyerCompany,
           buyerName,
           buyerEmail,
-          vendorEmail: targetVendor?.email,
-          vendorName: targetVendor?.name,
-          vendorCode: targetVendor?.vendorCode,
-          contactPerson: targetVendor?.contactPerson,
-          majorCategory: targetVendor?.majorCategory,
-          minorCategories: targetVendor?.minorCategories,
+          vendorEmail: effectiveVendor?.email,
+          vendorName: effectiveVendor?.name,
+          vendorCode: effectiveVendor?.vendorCode,
+          contactPerson: effectiveVendor?.contactPerson,
+          majorCategory: effectiveVendor?.majorCategory,
+          minorCategories: effectiveVendor?.minorCategories,
+          ...resolvedTarget.syntheticHints,
         }),
       });
     } catch (e) {
@@ -2010,7 +2050,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     // Update in buyerVendors list (accessible across all buyer accounts & directories)
     setBuyerVendors((prev) =>
       prev.map((v) => {
-        if (v.id === vendorId || v.name === targetVendor?.name) {
+        if (
+          v.id === vendorId ||
+          v.id === targetVendorId ||
+          (updatedVendorFromServer?.id && v.id === updatedVendorFromServer.id) ||
+          (effectiveVendor?.name && v.name === effectiveVendor.name) ||
+          (effectiveVendor?.email && v.email && v.email.toLowerCase() === effectiveVendor.email.toLowerCase())
+        ) {
           return { ...v, ...updatedVendorFromServer };
         }
         return v;
@@ -3165,8 +3211,43 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return sentCount > 0;
   };
 
-  // The server has no route that chases one vendor, and the batch route contacts every assigned vendor. So a
-  // single-vendor chaser is never sent from here. It resolves false and tells the user nothing was sent.
+  // Asks the server to place an automated reminder call to one vendor of the RFQ. Only a call the voice gateway
+  // accepted is reported as placed; the RFQ is then reloaded so the vendor's call status comes from the server.
+  const placeVendorCall = async (rfqNumber: string, vendorName: string, suppressToast: boolean): Promise<boolean> => {
+    let res: Response;
+    try {
+      res = await fetch(`/api/rfqs/${encodeURIComponent(rfqNumber)}/call-vendor`, {
+        method: 'POST',
+        headers: authFetchHeaders(),
+        body: JSON.stringify({ vendorName }),
+      });
+    } catch (e) {
+      logger.log('ERROR', 'Vendor call request could not reach the backend', { error: e, rfqNumber }, 'CHASER');
+      if (!suppressToast) showToast(STORE_MESSAGES.callNotPlacedTitle, STORE_MESSAGES.chaserUnreachable, 'warning');
+      return false;
+    }
+    const json = await res.json().catch(() => null);
+    if (!res.ok || !json?.success) {
+      logApiResponseFailure('Vendor call request failed', res, 'CHASER', { rfqNumber, responseError: json?.error });
+      if (!suppressToast) {
+        showToast(STORE_MESSAGES.callNotPlacedTitle, json?.error || STORE_MESSAGES.callRequestFailed, 'warning');
+      }
+      return false;
+    }
+    void refreshRFQs();
+    if (!suppressToast) {
+      showToast(
+        STORE_MESSAGES.callPlacedTitle,
+        formatString(STORE_MESSAGES.callPlacedMessage, { vendorName: json.vendorName || vendorName, rfqNumber }),
+        'success'
+      );
+    }
+    return true;
+  };
+
+  // A single-vendor call goes through POST /api/rfqs/:id/call-vendor, which dials the vendor's number on record.
+  // The server has no single-vendor route for WhatsApp, SMS or email, and the batch route contacts every assigned
+  // vendor, so those are never sent from here: they resolve false and tell the user nothing was sent.
   const triggerChannelChaser = async (
     rfqNumber: string,
     channel: 'call' | 'whatsapp' | 'sms' | 'email',
@@ -3174,6 +3255,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     customNote?: string,
     suppressToast = false
   ): Promise<boolean> => {
+    if (channel === 'call') {
+      return placeVendorCall(rfqNumber, vendorName, suppressToast);
+    }
     logger.log(
       'WARN',
       'Single-vendor chaser requested. No per-vendor chaser route exists, so nothing was sent.',

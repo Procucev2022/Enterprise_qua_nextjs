@@ -274,6 +274,44 @@ describe('storeService comprehensive branch boost tests', () => {
       expect(res.unauthorized).toBe(true);
     });
 
+    test('allows download when vendor covers category or has quoted even with non-standard mode', async () => {
+      expect(storeService.canVendorAccessRfq(null, null)).toBe(false);
+      expect(storeService.canVendorAccessRfq({}, null)).toBe(false);
+      expect(storeService.canVendorAccessRfq(null, {})).toBe(false);
+
+      const vendor = {
+        id: 'v-laptop-1',
+        email: 'laptop@ex.com',
+        category: 'Laptop',
+        categories: ['Laptop'],
+        freeQuotationCredits: 5,
+        unlockedRfqIds: [],
+      };
+      const rfq = {
+        id: 'rfq-laptop-1',
+        rfqNumber: 'RFQ-LAPTOP-1',
+        sourcingMode: 'Mode 2',
+        category: 'Laptop',
+        assignedVendors: [],
+        quotes: [],
+      };
+      storeService.vendors = [vendor];
+      storeService.rfqs = [rfq];
+
+      expect(storeService.canVendorAccessRfq(vendor, rfq)).toBe(true);
+
+      // Quote email matching branch
+      const rfqQuoted = { ...rfq, quotes: [null, { vendorEmail: 'LAPTOP@EX.COM' }] };
+      expect(storeService.canVendorAccessRfq(vendor, rfqQuoted)).toBe(true);
+
+      // Unlimited quotes branch
+      expect(storeService.canVendorAccessRfq({ unlimitedQuoteAccess: true }, rfq)).toBe(true);
+
+      const res = await storeService.unlockRFQForVendor(vendor.id, rfq.id);
+      expect(res.success).toBe(true);
+      expect(res.unlocked).toBe(true);
+    });
+
     test('returns alreadyUnlocked when RFQ id is already in vendor unlockedRfqIds', async () => {
       const vendor = {
         id: 'v-already-1',

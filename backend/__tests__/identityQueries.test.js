@@ -992,7 +992,7 @@ describe('Identity queries (Neon PostgreSQL)', () => {
       jest.spyOn(dbPool, 'rows').mockImplementation(async (sql) => {
         if (sql.includes('from "user"')) {
           userLookupCount += 1;
-          return userLookupCount === 3
+          return userLookupCount === 2
             ? [{ uuid: 'concurrent-user', username: 'race@example.com', role_name: 'ClientInitiator' }]
             : [];
         }

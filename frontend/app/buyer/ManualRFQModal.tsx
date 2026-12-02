@@ -69,6 +69,7 @@ import {
   updateManualRFQLineItem,
   validateManualRFQForm,
   isPastDateString,
+  getAllowedUnitsForCategory,
 } from '@/lib/manualRfqModel';
 import { PINCODE_PATTERN, isDummyPincode, validatePincode, PostOfficeDetail, resolveLocationFromPostalResult } from '@/lib/validationSchemas';
 import { UI_STRINGS, formatString, extractionReasonMessage } from '@/lib/uiStrings';
@@ -330,7 +331,7 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
   const [pincodePostOffices, setPincodePostOffices] = useState<PostOfficeDetail[]>([]);
   const pincodeDebounceRef = useRef<NodeJS.Timeout | null>(null);
 
-  const validation = useMemo(() => validateManualRFQForm(form), [form]);
+  const validation = useMemo(() => validateManualRFQForm(form, pincodeError, pincodePostOffices), [form, pincodeError, pincodePostOffices]);
 
   // Held back until the buyer tries to save. Validating on open would greet them
   // with a screen of red against fields they have not reached.
@@ -440,6 +441,7 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
       setPincodeError(UI_STRINGS.manualRfq.deliveryPincodeDummy);
       setPincodeValidating(false);
       setPincodePostOffices([]);
+      setForm((prev) => ({ ...prev, deliveryLocation: '' }));
       return;
     }
 
@@ -447,6 +449,7 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
       setPincodeError(UI_STRINGS.manualRfq.deliveryPincodeInvalid);
       setPincodeValidating(false);
       setPincodePostOffices([]);
+      setForm((prev) => ({ ...prev, deliveryLocation: '' }));
       return;
     }
 
@@ -458,6 +461,7 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
           if (!res.isValid) {
             setPincodeError(res.message || UI_STRINGS.manualRfq.deliveryPincodeInvalid);
             setPincodePostOffices([]);
+            setForm((prev) => ({ ...prev, deliveryLocation: '' }));
           } else {
             setPincodeError(null);
             const offices = res.postOffices || [];
@@ -485,7 +489,13 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
 
   const handlePincodeBlur = useCallback(async () => {
     const raw = form.deliveryPincode.trim();
-    if (/^\d{6}$/.test(raw) && !isDummyPincode(raw)) {
+    if (!raw) return;
+    if (isDummyPincode(raw) || (raw.length >= 3 && !PINCODE_PATTERN.test(raw))) {
+      setPincodePostOffices([]);
+      setForm((prev) => ({ ...prev, deliveryLocation: '' }));
+      return;
+    }
+    if (/^\d{6}$/.test(raw)) {
       try {
         const res = await validatePincode(raw);
         if (res.isValid) {
@@ -499,10 +509,18 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
               deliveryLocation: resolvedLoc,
             }));
           }
+        } else {
+          setPincodeError(res.message || UI_STRINGS.manualRfq.deliveryPincodeInvalid);
+          setPincodePostOffices([]);
+          setForm((prev) => ({ ...prev, deliveryLocation: '' }));
         }
       } catch {
         // silent
       }
+    } else if (raw.length < 6) {
+      setPincodeError(UI_STRINGS.manualRfq.deliveryPincodeInvalid);
+      setPincodePostOffices([]);
+      setForm((prev) => ({ ...prev, deliveryLocation: '' }));
     }
   }, [form.deliveryPincode]);
 
@@ -660,7 +678,7 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
       return;
     }
 
-    if (!validateManualRFQForm(form).isValid) return;
+    if (!validateManualRFQForm(form, pincodeError, pincodePostOffices).isValid || !!pincodeError) return;
 
     setIsSaving(true);
     let mode1AssignedVendors: Array<{
@@ -1237,7 +1255,7 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
                   )}
                 </div>
               </div>
-              <FieldError message={formErrors.deliveryPincode} />
+              <FieldError message={formErrors.deliveryPincode || pincodeError || undefined} />
             </div>
 
             {/* Delivery Location */}
@@ -1320,7 +1338,7 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
                 {MODAL.noItemsMessage}
               </p>
             ) : (
-              <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-gray-800">
+              <div className="overflow-x-auto lg:overflow-visible rounded-xl border border-slate-200 dark:border-gray-800">
                 <table className="w-full text-left min-w-[1080px]">
                   <thead className="bg-slate-50 dark:bg-gray-950/60 text-[10px] uppercase tracking-wide text-slate-500 dark:text-gray-400">
                     <tr>
@@ -1424,6 +1442,7 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
                               type="text"
                               aria-label={MODAL.colUnit}
                               aria-invalid={!!errors.unit}
+                              title={`Allowed units: ${getAllowedUnitsForCategory(item.majorCategory, item.minorCategory).join(', ')}`}
                               value={item.unit}
                               onChange={(e) => patchItem(item.id, { unit: e.target.value })}
                               placeholder={MODAL.unitPlaceholder}

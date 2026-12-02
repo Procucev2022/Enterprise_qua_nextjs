@@ -7,5 +7,6 @@ describe('lib/featureFlags', () => {
     expect(FEATURE_FLAGS.ENABLE_VENDOR_RATING).toBe(true);
     expect(FEATURE_FLAGS.ENABLE_VENDOR_EVALUATION_REQUEST).toBe(false);
     expect(FEATURE_FLAGS.ENABLE_VENDOR_EVALUATION).toBe(true);
+    expect(FEATURE_FLAGS.ENABLE_VIEW_360_EVALUATION).toBe(false);
   });
 });

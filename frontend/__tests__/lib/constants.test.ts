@@ -6,6 +6,8 @@ import {
   rfqVersionLabel,
   CURRENCY,
   formatCurrency,
+  formatIndianNumber,
+  formatIndianSlashDate,
   formatFileSize,
   STORE_MESSAGES,
   AES_CONFIG,
@@ -1537,6 +1539,19 @@ describe('Indian address location extraction helpers', () => {
       expect(normalizeVendorRating('')).toBeNull();
       expect(normalizeVendorRating('abc')).toBeNull();
       expect(normalizeVendorRating(NaN)).toBeNull();
+    });
+  });
+
+  describe('formatIndianNumber and formatIndianSlashDate', () => {
+    it('formats numbers in Indian locale without symbol and handles non-finite inputs', () => {
+      expect(formatIndianNumber(160000)).toBe('1,60,000');
+      expect(formatIndianNumber(NaN)).toBe('0');
+    });
+
+    it('formats ISO timestamps into DD/MM/YYYY in IST and returns empty string for invalid inputs', () => {
+      expect(formatIndianSlashDate('2026-11-30T10:00:00.000Z')).toBe('30/11/2026');
+      expect(formatIndianSlashDate(null)).toBe('');
+      expect(formatIndianSlashDate('not-a-date')).toBe('');
     });
   });
 });

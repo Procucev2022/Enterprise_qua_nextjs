@@ -274,6 +274,19 @@ async function findUserByEmailAndPhone(email, phone) {
 }
 
 /**
+ * Look up an existing account for registration / duplicate prevention.
+ * When a mobile number is provided, uniqueness is strictly composite on
+ * (email, phone) so the same email with a different mobile or the same mobile
+ * with a different email are both allowed as separate accounts.
+ */
+async function findExistingUserForAccount(email, normalizedPhone) {
+  if (normalizedPhone) {
+    return findUserByEmailAndPhone(email, normalizedPhone);
+  }
+  return findUserByEmail(email);
+}
+
+/**
  * Look up a single account by UUID primary key.
  */
 async function findUserByUuid(uuid) {
@@ -420,7 +433,7 @@ async function insertBuyerAccount({
   const taxGstin = (gstin || '').trim().toUpperCase();
   const taxPan = (pan || '').trim().toUpperCase();
 
-  const existing = (await findUserByEmail(normalizedEmail)) || (await findUserByEmailAndPhone(normalizedEmail, normalizedPhone));
+  const existing = await findExistingUserForAccount(normalizedEmail, normalizedPhone);
   if (existing) {
     return { created: false, reason: 'ALREADY_EXISTS', user: existing };
   }
@@ -485,7 +498,7 @@ async function insertBuyerAccount({
                  select ${valueRefs},
                         strftime('%Y-%m-%dT%H:%M:%fZ','now'), strftime('%Y-%m-%dT%H:%M:%fZ','now')
                   where not exists (select 1 from organization where organization_name = $2 COLLATE NOCASE and org_type_uuid = ${orgTypeParamRef})
-                    and not exists (select 1 from "user" where lower(username) = lower($4))
+                    and not exists (select 1 from "user" where lower(username) = lower($4) and coalesce(phone, '') = $5)
                  returning uuid`,
           params: insertParams,
         });
@@ -506,11 +519,12 @@ async function insertBuyerAccount({
         ];
         const whereUuidRef = `$${includePincode ? 10 : 9}`;
         const notExistsEmailRef = `$${includePincode ? 11 : 10}`;
+        const notExistsPhoneRef = `$${includePincode ? 12 : 11}`;
         statements.push({
           text: `update organization
               set ${updateClauses.join(',\n                  ')}
             where uuid = ${whereUuidRef}
-              and not exists (select 1 from "user" where lower(username) = lower(${notExistsEmailRef}))`,
+              and not exists (select 1 from "user" where lower(username) = lower(${notExistsEmailRef}) and coalesce(phone, '') = ${notExistsPhoneRef})`,
           params: [
             streetAddress,
             addressCity,
@@ -542,7 +556,7 @@ async function insertBuyerAccount({
                       $9, 1, 1, 0, $10, $11, $13,
                       strftime('%Y-%m-%dT%H:%M:%fZ','now'), strftime('%Y-%m-%dT%H:%M:%fZ','now')
                 where exists (select 1 from organization where organization_name = $8 COLLATE NOCASE and org_type_uuid = $12)
-                  and not exists (select 1 from "user" where lower(username) = lower($2))
+                  and not exists (select 1 from "user" where lower(username) = lower($2) and coalesce(phone, '') = $7)
                returning uuid, org_uuid`,
         params: [
           userUuid,
@@ -585,9 +599,7 @@ async function insertBuyerAccount({
     }
     const createdRow = results[userInsertIndex]?.rows?.[0];
     if (!createdRow) {
-      const concurrentlyCreatedUser =
-        (await findUserByEmail(normalizedEmail)) ||
-        (await findUserByEmailAndPhone(normalizedEmail, normalizedPhone));
+      const concurrentlyCreatedUser = await findExistingUserForAccount(normalizedEmail, normalizedPhone);
       if (concurrentlyCreatedUser) {
         return { created: false, reason: 'ALREADY_EXISTS', user: concurrentlyCreatedUser };
       }
@@ -1025,7 +1037,7 @@ async function insertVendorAccount({
   const orgName = organizationName || `${normalizedEmail.split('@')[0]} Vendor`;
   const displayName = fullName || normalizedEmail.split('@')[0];
 
-  const existing = await findUserByEmail(normalizedEmail);
+  const existing = await findExistingUserForAccount(normalizedEmail, normalizedPhone);
   if (existing) {
     if (password && resetExisting) {
       const phoneAssignment = phone ? ', phone = $4' : '';
@@ -1080,7 +1092,7 @@ async function insertVendorAccount({
                select $1, $2, $3, $4, $5, $6,
                       strftime('%Y-%m-%dT%H:%M:%fZ','now'), strftime('%Y-%m-%dT%H:%M:%fZ','now')
                 where not exists (select 1 from organization where organization_name = $2 and org_type_uuid = $6)
-                  and not exists (select 1 from "user" where lower(username) = lower($4))
+                  and not exists (select 1 from "user" where lower(username) = lower($4) and coalesce(phone, '') = $5)
                returning uuid`,
         params: [crypto.randomUUID(), orgName, displayName, normalizedEmail, normalizedPhone, orgTypeUuid],
       });
@@ -1101,7 +1113,7 @@ async function insertVendorAccount({
                     $9, 1, 1, 0, $10, $11,
                     strftime('%Y-%m-%dT%H:%M:%fZ','now'), strftime('%Y-%m-%dT%H:%M:%fZ','now')
               where exists (select 1 from organization where organization_name = $8 and org_type_uuid = $12)
-                and not exists (select 1 from "user" where lower(username) = lower($2))
+                and not exists (select 1 from "user" where lower(username) = lower($2) and coalesce(phone, '') = $7)
              returning uuid, org_uuid`,
       params: [
         userUuid,
@@ -1137,7 +1149,7 @@ async function insertVendorAccount({
     const results = await runAtomicD1AccountBatch('insertVendorAccount', statements);
     const createdRow = results[userInsertIndex]?.rows?.[0];
     if (!createdRow) {
-      const concurrentlyCreatedUser = await findUserByEmail(normalizedEmail);
+      const concurrentlyCreatedUser = await findExistingUserForAccount(normalizedEmail, normalizedPhone);
       if (concurrentlyCreatedUser) {
         return { created: false, reason: 'ALREADY_EXISTS', user: concurrentlyCreatedUser };
       }
