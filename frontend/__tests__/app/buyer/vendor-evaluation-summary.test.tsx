@@ -564,8 +564,8 @@ describe('buyer evaluation summary: supplier picker', () => {
     mockStore({ buyerVendors: [procucev] });
     render(<VendorEvaluationSummary />);
 
-    fireEvent.click(screen.getByLabelText(PICKER_LABEL));
-    expect(screen.queryByRole('button', { name: /Procucev Net Co/ })).not.toBeInTheDocument();
+    expect(screen.getByText('No evaluation record selected.')).toBeInTheDocument();
+    expect(screen.queryByText(/Procucev Net Co/)).not.toBeInTheDocument();
   });
 
   it('shows the no-match message for a search that finds nothing', () => {
