@@ -83,16 +83,20 @@ async function mapProfileToBuyerAccount(profile, extras = {}) {
     legacyAccount?.registeredAddress ||
     (resolvedCity && resolvedState ? `${resolvedCity}, ${resolvedState}` : resolvedCity || '')
   );
-  const subscriptionPlan = legacyAccount?.subscriptionPlan || 'free_trial';
+  const unlimitedRfqAccess = Boolean(
+    profile?.unlimitedRfqAccess ||
+      legacyAccount?.unlimitedRfqAccess ||
+      legacyAccount?.unlimitedAccess ||
+      legacyAccount?.isUnlimited ||
+      legacyAccount?.subscriptionPlan === 'unlimited'
+  );
+  const subscriptionPlan = unlimitedRfqAccess
+    ? 'unlimited'
+    : (legacyAccount?.subscriptionPlan || 'free_trial');
   const remainingFreeRFQs =
     legacyAccount?.remainingFreeRFQs !== undefined
       ? legacyAccount.remainingFreeRFQs
       : BUYER_FREE_TRIAL_RFQ_CREDITS;
-  const unlimitedRfqAccess = Boolean(
-    profile?.unlimitedRfqAccess ||
-      legacyAccount?.unlimitedRfqAccess ||
-      legacyAccount?.unlimitedAccess
-  );
   const sourcingMode = resolveBuyerSourcingMode(
     {
       subscriptionPlan,

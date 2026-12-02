@@ -1357,7 +1357,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   // refreshFromDB already does for vendorSubscription/vendorRfqDownloadsUsed.
   useEffect(() => {
     if (!activeBuyerAccount) return;
-    if (activeBuyerAccount.subscriptionPlan) {
+    const hasUnlimited = Boolean(
+      activeBuyerAccount.unlimitedRfqAccess ||
+        activeBuyerAccount.unlimitedAccess ||
+        activeBuyerAccount.subscriptionPlan === 'unlimited'
+    );
+    if (hasUnlimited) {
+      setActiveSubscription('unlimited');
+    } else if (activeBuyerAccount.subscriptionPlan) {
       setActiveSubscription(activeBuyerAccount.subscriptionPlan);
     }
     if (activeBuyerAccount.remainingFreeRFQs !== undefined) {
@@ -3502,7 +3509,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         showToast('Upgrade Required', `${RFQ_MODE_LABELS[RFQ_MODES.MODE_2]} Sourcing requires a ${RFQ_MODE_LABELS[RFQ_MODES.MODE_2]} (Hybrid Network) Plan subscription.`, 'warning');
         throw new Error('Subscription required');
       }
-      if (rfqData.sourcingMode === RFQ_MODES.MODE_3 && activeSubscription !== 'version_3') {
+      if (rfqData.sourcingMode === RFQ_MODES.MODE_3 && activeSubscription !== 'version_3' && activeSubscription !== 'unlimited') {
         showToast('Upgrade Required', `${RFQ_MODE_LABELS[RFQ_MODES.MODE_3]} Sourcing requires a ${RFQ_MODE_LABELS[RFQ_MODES.MODE_3]} (Autonomous AI) Plan subscription.`, 'warning');
         throw new Error('Subscription required');
       }
