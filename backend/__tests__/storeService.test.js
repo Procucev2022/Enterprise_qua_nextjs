@@ -164,6 +164,7 @@ describe('Store Service & Business Operations', () => {
 
     test('requestVendorEvaluation sends request and updates status', async () => {
       const res = storeService.requestVendorEvaluation(testVendorId, {
+        buyerId: 'buyer-req-01',
         buyerCompany: 'Test Buyer Corp',
         buyerName: 'Buyer Lead',
         buyerEmail: 'lead@buyer.test',
@@ -172,6 +173,12 @@ describe('Store Service & Business Operations', () => {
       expect(res).toBeDefined();
       expect(res.evaluationRequested).toBe(true);
       expect(res.evaluationRequestedBy).toBe('Test Buyer Corp');
+      expect(storeService.getVendorById(testVendorId)).toMatchObject({
+        evaluationRequestedById: 'buyer-req-01',
+        evaluationRequestedByName: 'Buyer Lead',
+        evaluationRequestedByEmail: 'lead@buyer.test',
+        evaluationRequestNotes: 'Please submit evaluation form',
+      });
 
       const nullReq = storeService.requestVendorEvaluation('nonexistent', {});
       expect(nullReq).toBeNull();
@@ -181,6 +188,17 @@ describe('Store Service & Business Operations', () => {
       });
       expect(durableRes).toBeDefined();
       expect(durableRes.evaluationRequested).toBe(true);
+
+      const fallbackVendor = storeService.addVendor({
+        name: 'Fallback Buyer Account Vendor',
+        email: 'fallback-eval@example.com',
+        majorCategory: 'Fasteners',
+        buyerAccountId: 'acct-fallback-99',
+      });
+      storeService.requestVendorEvaluation(fallbackVendor.id, {}, 'acct-fallback-99');
+      expect(storeService.getVendorById(fallbackVendor.id, 'acct-fallback-99')).toMatchObject({
+        evaluationRequestedById: 'acct-fallback-99',
+      });
 
       const nullDurable = await storeService.requestVendorEvaluationDurably('nonexistent', {});
       expect(nullDurable).toBeNull();
