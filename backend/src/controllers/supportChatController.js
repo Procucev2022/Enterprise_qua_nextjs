@@ -11,8 +11,10 @@ function sendMessage(req, res, next) {
     }
     logger.info(`Handling support chat query from ${userRole || 'buyer'}`, { prompt, userRole }, 'SUPPORT_CHAT_CONTROLLER');
     const response = storeService.handleSupportChat(prompt, userRole);
-    // No assistant is connected, so the message was not answered. The response is
-    // 503 with status not_configured, never a 200 that looks like a reply.
+    if (response && response.success) {
+      return res.status(200).json(response);
+    }
+    // No assistant is connected for other topics, so the message was not answered.
     logger.warn('Support chat is not connected; the message was not answered', { status: response.status }, 'SUPPORT_CHAT_CONTROLLER');
     res.status(503).json({ ...response });
   } catch (err) {

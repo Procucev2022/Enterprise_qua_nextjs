@@ -11286,4 +11286,28 @@ Do not build new table, filter, or modal primitives from scratch—reuse the exi
 2. **Category Manager PR (New PR):**
    - Create a separate new branch from the base branch for the Category Manager changes.
    - Commit the Category Manager `360 Vendor Evaluation` changes, push the branch, and raise a new Pull Request.
+**Timestamp**: 2026-12-02T12:33:15+05:30
+
+```text
+In this daily report template please check why it is showin division as category i want the category only not division?
+```
+
+---
+
+### Prompt 504
+
+**Timestamp**: 2026-12-02T12:50:23+05:30
+
+```text
+give me the sample report template here to understand?
+```
+
+---
+
+### Prompt 505
+
+**Timestamp**: 2026-12-02T12:53:22+05:30
+
+```text
+create the pr for this issue separately and pass all the coverages and merge in test-v3
 ```
