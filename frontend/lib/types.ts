@@ -163,6 +163,13 @@ export interface VendorFollowUpRecord {
   vendorName: string;
   phone: string;
   contactPerson: string;
+  isBuyerUploaded?: boolean | null;
+  source?: string | null;
+  buyerId?: string | null;
+  buyerAccountId?: string | null;
+  addedByBuyerCompany?: string | boolean | null;
+  vendorCategory?: string | null;
+  isProcucevNetwork?: boolean | null;
   call: VendorChannelCall;
   whatsapp: VendorChannelWhatsApp;
   sms: VendorChannelSMS;
@@ -236,6 +243,13 @@ export interface RFQNextFollowUpTimes {
   whatsapp: string | null;
   sms: string | null;
   email: string | null;
+}
+
+/** Per-RFQ breakdown of total invited vendors into buyer-uploaded and Procucev network counts. */
+export interface RfqVendorBreakdown {
+  totalInvited: number;
+  buyerVendors: number;
+  procucevVendors: number;
 }
 
 /** The categories a category search matched. `shown` is capped at the result limit, and `total` counts every match. */
@@ -787,6 +801,8 @@ export interface RFQAssignedVendor {
   id?: string;
   name: string;
   /** Ownership fields copied from the vendor record. isBuyerUploaded (vendor-summary) reads them. */
+  isBuyerUploaded?: boolean | null;
+  isProcucevNetwork?: boolean | null;
   source?: string | null;
   buyerId?: string | null;
   buyerAccountId?: string | null;
@@ -1692,6 +1708,8 @@ export interface VendorUploadHistoryBatch {
 
 export interface VendorOwnershipShape {
   id?: string | null;
+  isBuyerUploaded?: boolean | null;
+  vendorCategory?: string | null;
   source?: string | null;
   buyerId?: string | null;
   buyerAccountId?: string | null;
