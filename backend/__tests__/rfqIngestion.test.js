@@ -956,7 +956,6 @@ describe('RFQ ingestion & summary HTTP routes', () => {
       // mode_1 deliberately: V3 (mode_3) is now publicly visible to category-matched
       // vendors. mode_1 still requires an explicit CM invite, which is what
       // is under test here.
-      const futureDate = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
       const inCat = await request(app).post('/api/rfqs').set(authHeader('buyer')).send({
         title: 'Vendor-visible scoped enquiry',
         category: 'Civil Works',
