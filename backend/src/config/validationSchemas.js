@@ -400,6 +400,13 @@ const VALIDATION_SCHEMAS = {
   evaluationListQuery: {
     vendorId: { type: 'string', required: false, minLength: 1, maxLength: 128 },
   },
+  evaluationRequestsQuery: {
+    search: { type: 'string', required: false, maxLength: 255 },
+    status: { type: 'string', required: false, enum: ['all', 'completed', 'pending'] },
+    startDate: { type: 'string', required: false, maxLength: 64 },
+    endDate: { type: 'string', required: false, maxLength: 64 },
+    limit: { type: 'string', required: false, maxLength: 16 },
+  },
   clientLogEntry: {
       level: { type: 'string', required: false, enum: ['DEBUG', 'INFO', 'WARN', 'ERROR', 'FATAL', 'AUDIT'] },
     message: {
