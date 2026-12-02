@@ -9,6 +9,8 @@ const {
   CHASER_OUTREACH_MESSAGES,
   SUPPORT_CHAT_STATUS,
   SUPPORT_CHAT_MESSAGES,
+  RFQ_MODES,
+  SOURCING_MODES,
   formatMessage,
   RFQ_DEFAULTS,
   resolveBuyerSourcingMode,
@@ -12215,7 +12217,45 @@ class StoreService {
    * so no reply is composed. Every message gets the not_configured result, and no
    * support ticket is created or claimed.
    */
-  handleSupportChat() {
+  handleSupportChat(prompt = '') {
+    const normalized = String(prompt || '').trim().toLowerCase();
+    const asksAboutModes =
+      /\bsourcing\s+modes?\b/.test(normalized) ||
+      /\bmode[\s_-]*[0-3]\b/.test(normalized) ||
+      (/\bmodes?\b/.test(normalized) && /\b[0-3]\b/.test(normalized));
+
+    if (asksAboutModes) {
+      const explicitNumbers = [...new Set(normalized.match(/\b[0-3]\b/g) || [])];
+      const includeAllCore =
+        explicitNumbers.length !== 1 ||
+        /\bsourcing\s+modes?\b/.test(normalized) ||
+        /\bdifference\b|\bcompare\b|\bvs\b/.test(normalized);
+
+      const targetIds = includeAllCore
+        ? [
+            ...(explicitNumbers.includes('0') ? [RFQ_MODES.MODE_0] : []),
+            RFQ_MODES.MODE_1,
+            RFQ_MODES.MODE_2,
+            RFQ_MODES.MODE_3,
+          ]
+        : [RFQ_MODES[`MODE_${explicitNumbers[0]}`]].filter(Boolean);
+
+      const lines = SOURCING_MODES
+        .filter((def) => targetIds.includes(def.id))
+        .map((def) => `• ${def.name}: ${def.description}`);
+
+      if (lines.length > 0) {
+        return {
+          success: true,
+          status: SUPPORT_CHAT_STATUS.ANSWERED,
+          reply: `Here is how Procucev sourcing modes work:\n\n${lines.join('\n\n')}`,
+          isEscalated: false,
+          ticketId: null,
+          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        };
+      }
+    }
+
     return {
       success: false,
       status: SUPPORT_CHAT_STATUS.NOT_CONFIGURED,

@@ -65,6 +65,40 @@ describe('Support Chat & AI Assistant API', () => {
     expect(res.status).not.toHaveBeenCalled();
   });
 
+  test('POST /api/support-chat returns accurate answers for Mode 1, Mode 2, and Mode 3 queries', async () => {
+    const res = await request(app).post('/api/support-chat').set(authHeader('buyer')).send({
+      prompt: 'What is the difference between Mode 1, 2, and 3?',
+      userRole: 'buyer',
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.body).toMatchObject({
+      success: true,
+      status: SUPPORT_CHAT_STATUS.ANSWERED,
+      isEscalated: false,
+      ticketId: null,
+    });
+    expect(res.body.reply).toContain('Mode 1: Client Roster Sourcing Plan');
+    expect(res.body.reply).toContain('Mode 2: Hybrid Sourcing Plan');
+    expect(res.body.reply).toContain('Mode 3: AI Autonomous Sourcing Plan');
+
+    const mode2Res = await request(app).post('/api/support-chat').set(authHeader('buyer')).send({
+      prompt: 'Tell me about Mode 2',
+      userRole: 'buyer',
+    });
+    expect(mode2Res.statusCode).toBe(200);
+    expect(mode2Res.body.reply).toContain('Mode 2: Hybrid Sourcing Plan');
+    expect(mode2Res.body.reply).not.toContain('Mode 3: AI Autonomous Sourcing Plan');
+
+    const mode0Res = await request(app).post('/api/support-chat').set(authHeader('buyer')).send({
+      prompt: 'Explain sourcing modes including mode 0',
+      userRole: 'buyer',
+    });
+    expect(mode0Res.statusCode).toBe(200);
+    expect(mode0Res.body.reply).toContain('Mode 0');
+    expect(mode0Res.body.reply).toContain('Mode 1: Client Roster Sourcing Plan');
+  });
+
   test('POST /api/support-chat requires authentication', async () => {
     const res = await request(app).post('/api/support-chat').send({ prompt: 'hi' });
     expect(res.statusCode).toBe(401);
