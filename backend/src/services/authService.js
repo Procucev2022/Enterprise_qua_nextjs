@@ -781,7 +781,22 @@ async function requestOtp(email, mobile, roleHint, ipAddress, isRegistration = f
   let user = null;
   let isOnboardingUser = false;
   if (isRegistration) {
-    // For account creation / registration, do not block OTP dispatch on existing or non-existing accounts ("dont check existing vendor and buyer").
+    // Reject duplicate registration only when the exact (email, mobile) pair already exists;
+    // the same email with a different mobile number is allowed as a separate account.
+    let existingAccount = null;
+    try {
+      existingAccount = await loadIdentityUser(normalizedEmail, submittedMobile);
+    } catch {
+      // Transient lookup failure must not block registration OTP; registerUser enforces uniqueness too.
+    }
+    if (existingAccount) {
+      logger.warn(
+        'Registration OTP blocked because account already exists for email + mobile',
+        { ipAddress, hasEmail: Boolean(normalizedEmail), hasMobile: Boolean(submittedMobile) },
+        'AUTH_SERVICE'
+      );
+      throw new Error(AUTH_MESSAGES.ACCOUNT_ALREADY_EXISTS);
+    }
   } else {
     user = await loadIdentityUser(normalizedEmail, submittedMobile);
     if (!user) {

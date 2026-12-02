@@ -14,11 +14,13 @@ async function resolveScopeForUser(user) {
   if (role === 'buyer') {
     let buyerAccount = null;
     if (email && typeof storeService.getBuyerAccountByEmail === 'function') {
-      buyerAccount = await storeService.getBuyerAccountByEmail(email).catch(() => null);
+      buyerAccount = await storeService.getBuyerAccountByEmail(email, { user }).catch(() => null);
     }
     const buyerId = buyerAccount?.id || orgId || userId || null;
-    const ownerKey = buyerId || email || userId;
-    const ownerKeys = [ownerKey, buyerId, orgId, email, userId].filter(Boolean);
+    const ownerKey = buyerId || userId || email;
+    const ownerKeys = buyerId || orgId || userId
+      ? [ownerKey, buyerId, orgId, userId].filter(Boolean)
+      : [email].filter(Boolean);
     const buyerIds = [buyerId, orgId].filter(Boolean);
     return {
       ownerKey,

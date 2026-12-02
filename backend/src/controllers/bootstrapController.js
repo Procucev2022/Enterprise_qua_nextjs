@@ -219,7 +219,9 @@ async function getBootstrap(req, res, next) {
           userId: user.sub || user.id || null,
         }, 'BOOTSTRAP_CONTROLLER');
       }
-      candidateBuyerIds.push(...buyerScopeIdsFor(user, resolvedBuyerAccount));
+      const rawScopeIds = buyerScopeIdsFor(user, resolvedBuyerAccount);
+      const nonEmailScopeIds = rawScopeIds.filter((val) => val && !String(val).includes('@'));
+      candidateBuyerIds.push(...(nonEmailScopeIds.length > 0 ? nonEmailScopeIds : rawScopeIds));
       buyerId = resolvedBuyerAccount ? resolvedBuyerAccount.id : user.sub || user.email;
     } else if (req.query && req.query.buyerId) {
       buyerId = req.query.buyerId;
@@ -288,10 +290,21 @@ async function getBootstrap(req, res, next) {
     ]
       .filter(Boolean)
       .map((value) => String(value).toLowerCase());
+    const buyerFallbackIdentityValues = [
+      ...buyerIdentityValues,
+      resolvedBuyerAccount?.corporateEmail,
+      user?.email,
+    ]
+      .filter(Boolean)
+      .map((value) => String(value).toLowerCase());
     const buyerOwnedVendors = rawVendors.filter((vendor) => {
-      const vendorOwnerValues = [
-        vendor.buyerId,
-        vendor.buyerAccountId,
+      const explicitOwnerIds = [vendor.buyerId, vendor.buyerAccountId]
+        .filter(Boolean)
+        .map((value) => String(value).toLowerCase());
+      if (explicitOwnerIds.length > 0) {
+        return explicitOwnerIds.some((value) => buyerIdentityValues.includes(value));
+      }
+      const fallbackOwnerValues = [
         vendor.buyerEmail,
         vendor.addedByBuyerCompany,
         vendor.organizationId,
@@ -299,7 +312,7 @@ async function getBootstrap(req, res, next) {
       ]
         .filter(Boolean)
         .map((value) => String(value).toLowerCase());
-      return vendorOwnerValues.some((value) => buyerIdentityValues.includes(value));
+      return fallbackOwnerValues.some((value) => buyerFallbackIdentityValues.includes(value));
     });
     const buyerOwnedVendorIdSet = new Set(buyerOwnedVendors.map((v) => v.id).filter(Boolean));
     const buyerOwnedVendorEmailSet = new Set(
