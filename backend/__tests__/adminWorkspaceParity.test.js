@@ -11,6 +11,9 @@ const enterpriseInquiryQueries = require('../src/db/enterpriseInquiryQueries');
 const scorecardQueries = require('../src/db/scorecardQueries');
 const paymentDuesQueries = require('../src/db/paymentDuesQueries');
 const documentVaultQueries = require('../src/db/documentVaultQueries');
+const evaluation360Queries = require('../src/db/evaluation360Queries');
+const accountDocumentQueries = require('../src/db/accountDocumentQueries');
+const vendorUploadHistoryQueries = require('../src/db/vendorUploadHistoryQueries');
 const rootResolvers = require('../src/graphql/resolvers');
 const { authHeader, getTestToken } = require('./testHelpers');
 
@@ -100,8 +103,41 @@ describe('Admin Workspace Parity & Unfiltered Oversight', () => {
       limit: 25,
     });
     jest.spyOn(documentVaultQueries, 'listDocuments').mockResolvedValue([{ id: 'doc-1' }, { id: 'doc-2' }]);
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+    jest.spyOn(storeService, 'hydrateFromDB').mockResolvedValue({ hydrated: true });
+    storeService.isHydratedFromDB = true;
+    jest.spyOn(evaluation360Queries, 'getEvaluationRequestedVendorsFromDB').mockResolvedValue([
+      {
+        id: 'v-360-a',
+        name: 'Alpha Forgings',
+        email: 'alpha@forgings.test',
+        evaluationRequested: true,
+        evaluationRequestedAt: '2026-12-01T10:00:00.000Z',
+        evaluationRequestedBy: 'Org A',
+        buyerId: 'buyer-a',
+      },
+      {
+        id: 'v-360-b',
+        name: 'Beta Castings',
+        email: 'beta@castings.test',
+        evaluationRequested: true,
+        evaluationRequestedAt: '2026-12-01T09:00:00.000Z',
+        evaluationRequestedBy: 'Org B',
+        buyerId: 'buyer-b',
+      },
+    ]);
+    jest.spyOn(domainQueries, 'getEvaluationsFromDB').mockResolvedValue([]);
+    jest.spyOn(domainQueries, 'getBuyerAccountsFromDB').mockResolvedValue({
+      accounts: [
+        { id: 'buyer-a', organizationName: 'Org A', corporateEmail: 'a@org.test', contactPerson: 'Buyer A' },
+        { id: 'buyer-b', organizationName: 'Org B', corporateEmail: 'b@org.test', contactPerson: 'Buyer B' },
+      ],
+      total: 2,
+    });
+    jest.spyOn(accountDocumentQueries, 'getAllAccountDocuments').mockResolvedValue([]);
+    jest.spyOn(vendorUploadHistoryQueries, 'listAllUploadHistory').mockResolvedValue([]);
 
-    const [tasksRes, ticketsRes, approvalsRes, inquiriesRes, scorecardRes, duesRes, vaultRes] = await Promise.all([
+    const [tasksRes, ticketsRes, approvalsRes, inquiriesRes, scorecardRes, duesRes, vaultRes, eval360Res] = await Promise.all([
       request(app).get('/api/internal-tasks').set(authHeader('admin')),
       request(app).get('/api/tickets').set(authHeader('admin')),
       request(app).get('/api/approvals').set(authHeader('admin')),
@@ -109,6 +145,7 @@ describe('Admin Workspace Parity & Unfiltered Oversight', () => {
       request(app).get('/api/scorecard').set(authHeader('admin')),
       request(app).get('/api/payment-dues').set(authHeader('admin')),
       request(app).get('/api/document-vault').set(authHeader('admin')),
+      request(app).get('/api/evaluations/requests').set(authHeader('admin')),
     ]);
 
     expect(tasksRes.status).toBe(200);
@@ -131,6 +168,9 @@ describe('Admin Workspace Parity & Unfiltered Oversight', () => {
     expect(duesRes.body.accounts).toHaveLength(2);
     expect(vaultRes.status).toBe(200);
     expect(vaultRes.body.documents).toHaveLength(2);
+    expect(eval360Res.status).toBe(200);
+    expect(eval360Res.body.data).toHaveLength(2);
+    expect(eval360Res.body.data.map((r) => r.buyerCompanyName)).toEqual(['Org A', 'Org B']);
   });
 
   test('admin can mutate tasks, enterprise inquiries, and GraphQL vendors without CM ownership blocks', async () => {
