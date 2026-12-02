@@ -354,7 +354,7 @@ CREATE INDEX IF NOT EXISTS idx_vendor_catalogue_sku ON vendor_catalogue (sku);
 
 CREATE TABLE IF NOT EXISTS buyer_accounts (
   id VARCHAR(64) PRIMARY KEY,
-  corporate_email VARCHAR(255),
+  corporate_email VARCHAR(255) UNIQUE,
   status VARCHAR(100),
   -- activeBuyerAccount is a pointer into this same table, not a separate
   -- record — exactly one row should carry is_active=true at a time.

@@ -317,7 +317,7 @@ CREATE INDEX IF NOT EXISTS idx_vendor_catalogue_created_at ON vendor_catalogue (
 
 CREATE TABLE IF NOT EXISTS buyer_accounts (
   id TEXT PRIMARY KEY,
-  corporate_email TEXT,
+  corporate_email TEXT UNIQUE,
   status TEXT,
   is_active INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
