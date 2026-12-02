@@ -467,7 +467,7 @@ export default function InitialSetupModal() {
   const [vendorJob, setVendorJob] = useState<IngestionJobState | null>(null);
   const [submissionError, setSubmissionError] = useState<string | null>(null);
   const [vendorUploadError, setVendorUploadError] = useState<string | null>(null);
-  const [poUploadError, setPoUploadError] = useState<string | null>(null);
+  const [, setPoUploadError] = useState<string | null>(null);
   const [poJob, setPoJob] = useState<IngestionJobState | null>(null);
 
   // Separate Upload States & File Handlers
@@ -3111,27 +3111,6 @@ export default function InitialSetupModal() {
                 </button>
               </div>
             </div>
-
-            {/* Error Banner if PO Upload has issues */}
-            {poUploadError && (
-              <div
-                data-testid="po-upload-error-banner"
-                className="p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-800 text-rose-800 dark:text-rose-200 text-xs flex items-start gap-2.5 shadow-xs animate-shake"
-              >
-                <AlertCircle className="text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" size={16} />
-                <div className="flex-1 min-w-0">
-                  <p className="font-bold text-rose-900 dark:text-rose-100">PO Dump Upload / Validation Error</p>
-                  <p className="mt-0.5 text-[11px] leading-relaxed">{poUploadError}</p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setPoUploadError(null)}
-                  className="text-rose-500 hover:text-rose-700 dark:text-rose-400 p-0.5"
-                >
-                  <X size={14} />
-                </button>
-              </div>
-            )}
 
             {/* Failure of the AI category job, with the server's reason */}
             {(aiJob?.status === 'FAILED' || (aiJob?.failedRecords ?? 0) > 0) && (

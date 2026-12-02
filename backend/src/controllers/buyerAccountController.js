@@ -279,7 +279,11 @@ async function getBuyerAccounts(req, res, next) {
     const limit = Number.isInteger(parsedLimit) && parsedLimit > 0 ? Math.min(parsedLimit, 500) : 100;
     let accounts;
     if (user.role === 'buyer') {
-      const account = await domainQueries.getBuyerAccountByEmailFromDB(user.email);
+      const userId = user.sub || user.id;
+      let account = userId ? await domainQueries.getBuyerAccountByIdFromDB(userId) : null;
+      if (!account) {
+        account = await domainQueries.getBuyerAccountByEmailFromDB(user.email);
+      }
       accounts = account ? [account] : [];
     } else {
       const persisted = await domainQueries.getBuyerAccountsFromDB(limit);

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { Suspense, useCallback, useEffect, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { AlertCircle, Loader2, RefreshCw } from 'lucide-react';
 import { fetchRFQById } from '@/lib/rfqClient';
@@ -61,13 +61,26 @@ function CategoryManagerRFQDetailsView() {
   const searchParams = useSearchParams();
   const rfqNumber = searchParams.get(RFQ_PARAM);
 
-  const { updateRFQ, deleteRFQ } = useApp();
-  const [state, setState] = useState<LoadState>({ status: 'idle' });
+  const { rfqs, updateRFQ, deleteRFQ } = useApp();
+
+  const cachedRfq = useMemo(() => {
+    if (!rfqNumber || !Array.isArray(rfqs)) return null;
+    return rfqs.find((r) => r.rfqNumber === rfqNumber || r.id === rfqNumber) || null;
+  }, [rfqNumber, rfqs]);
+
+  const [state, setState] = useState<LoadState>(() =>
+    cachedRfq ? { status: 'loaded', rfq: cachedRfq } : { status: 'idle' }
+  );
   const [isEditing, setIsEditing] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
 
   const load = useCallback(async (identifier: string) => {
-    setState({ status: 'loading' });
+    setState((prev) => {
+      if (prev.status === 'loaded' && (prev.rfq.rfqNumber === identifier || prev.rfq.id === identifier)) {
+        return prev;
+      }
+      return { status: 'loading' };
+    });
     const result = await fetchRFQById(identifier);
     if (result.success) {
       setState({ status: 'loaded', rfq: result.rfq });
