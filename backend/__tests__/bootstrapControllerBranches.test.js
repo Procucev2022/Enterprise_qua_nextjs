@@ -77,7 +77,7 @@ describe('bootstrapController 100% Branch Coverage', () => {
     const resSub = mockRes();
     await bootstrapController.getBootstrap(reqSub, resSub, jest.fn());
     expect(resSub.statusCode).toBe(200);
-    expect(getBootSpy).toHaveBeenCalledWith(['sub-only'], undefined, { includeManagementCollections: false });
+    expect(getBootSpy).toHaveBeenCalledWith(['sub-only'], null, { includeManagementCollections: false });
 
     // Without sub, with email
     const reqEmail = {
