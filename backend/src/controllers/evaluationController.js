@@ -404,11 +404,12 @@ async function loadEvaluationRequestsSources(hasStorage, limit) {
 
 function applyRequestFilters(records, cleanQuery) {
   let filtered = records;
-  if (cleanQuery.status === 'completed') {
+  const statusFilter = cleanQuery.status || 'all';
+  if (statusFilter === 'completed') {
     filtered = filtered.filter((r) => r.hasEvaluation);
-  } else if (cleanQuery.status === 'pending') {
+  } else if (statusFilter === 'pending') {
     filtered = filtered.filter((r) => !r.hasEvaluation);
-  }
+  } // 'all' (or omitted) returns all matching records regardless of completion status.
 
   if (cleanQuery.search) {
     const q = cleanQuery.search.toLowerCase();
