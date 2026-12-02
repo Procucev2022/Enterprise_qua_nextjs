@@ -12299,8 +12299,13 @@ class StoreService {
     }
 
     if (/\b(subscription|plan|plans|pricing|credit|credits|quota|quotas|free\s*trial|select|upgrade)\b|\bconnect\s+plan\b/.test(normalized)) {
-      const asksVendorPlan = role === 'vendor' || /\b(vendor|connect\s+plan|select|quota|download)\b/.test(normalized);
-      if (asksVendorPlan && !/\bbuyer\b/.test(normalized)) {
+      const explicitlyAsksVendor = /\bvendor\s+(subscription|plan|plans|quota|quotas|pricing)\b/.test(normalized);
+      const explicitlyAsksBuyer = /\bbuyer\s+(subscription|plan|plans|credit|credits|pricing)\b/.test(normalized);
+      const showVendorPlans =
+        explicitlyAsksVendor ||
+        (role === 'vendor' && !explicitlyAsksBuyer) ||
+        (role !== 'buyer' && /\b(connect\s+plan|select|quota|download)\b/.test(normalized));
+      if (showVendorPlans) {
         return answered(
           `Vendor Subscription Plans & RFQ Quotas:\n` +
           `• Free Trial: Includes ${VENDOR_FREE_CREDITS_LIMIT} free quotation credits.\n` +
@@ -12318,7 +12323,7 @@ class StoreService {
     }
 
     if (/\b(download|quote|quotes|quotation|bid|bidding|opportunity)\b/.test(normalized) && !/\bcreate\s+rfq\b|\braise\s+rfq\b|\bmatrix\b/.test(normalized)) {
-      if (role === 'buyer' && /\bquote|quotes|matrix\b/.test(normalized)) {
+      if (role === 'buyer') {
         return answered(
           'To review supplier quotes and issue a Purchase Order:\n' +
           '• Open Dashboard or RFQ Summary and select your RFQ to view incoming vendor quotes.\n' +
