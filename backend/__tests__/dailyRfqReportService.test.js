@@ -277,6 +277,148 @@ describe('dailyRfqReportService Suite', () => {
       expect(report.summary.totalRFQs).toBe(1);
       expect(report.rfqs[0].rfqNumber).toBe('RFQ-IN');
     });
+
+    test('resolves category-only values and strips divisions across all ingestion channels', async () => {
+      const sampleRfqs = [
+        {
+          id: 'rfq-ai-1',
+          rfqNumber: 'RFQ-AI-01',
+          title: 'Automation Equipment Supply',
+          category: 'CAPEX - Equipment & Machinery',
+          majorCategory: 'CAPEX - Equipment & Machinery',
+          minorCategory: 'Material Handling Equipments',
+          sourcingMode: RFQ_MODES.MODE_0,
+          source: 'ai_extraction',
+          buyerAccountName: 'Procucev',
+          createdAt: '2026-12-01T06:00:00.000Z',
+          extractedEntities: [
+            {
+              itemName: 'Automation Equipment',
+              majorCategory: 'CAPEX - Equipment & Machinery',
+              minorCategory: 'Material Handling Equipments',
+              category: 'Material Handling Equipments',
+            },
+          ],
+        },
+        {
+          id: 'rfq-manual-1',
+          rfqNumber: 'RFQ-MAN-01',
+          title: 'Galvanised steel tubing 20 mm NB',
+          category: 'Engineering Spares - Mechanical',
+          majorCategory: 'Engineering Spares - Mechanical',
+          minorCategory: 'Pipes & Pipe Fittings',
+          sourcingMode: RFQ_MODES.MODE_1,
+          source: 'manual_entry',
+          buyerAccountName: 'Procucev',
+          createdAt: '2026-12-01T06:30:00.000Z',
+        },
+        {
+          id: 'rfq-gateway-1',
+          rfqNumber: 'RFQ-GW-01',
+          title: 'ELECTRIC MOP Procurement',
+          // Email gateway stores header division in rfq.category and leaves top-level minorCategory unset
+          category: 'Others – New Product',
+          sourcingMode: RFQ_MODES.MODE_0,
+          source: 'email_gateway',
+          buyerAccountName: 'Info Enterprise',
+          createdAt: '2026-12-01T07:00:00.000Z',
+          extractedEntities: [
+            {
+              itemName: 'Electric Mop',
+              majorCategory: 'Others – New Product',
+              minorCategory: 'Home Appliances',
+              category: 'Home Appliances',
+            },
+          ],
+        },
+        {
+          id: 'rfq-multi-cat',
+          rfqNumber: 'RFQ-MULTI-01',
+          title: 'Mixed Spares Order',
+          category: 'Engineering Spares - Mechanical',
+          minorCategories: ['Bearings & Accessories', 'Fasteners', 'bearings & accessories'],
+          sourcingMode: RFQ_MODES.MODE_2,
+          source: 'web_portal',
+          buyerAccountName: 'Multi Corp',
+          createdAt: '2026-12-01T07:30:00.000Z',
+          lineItems: [
+            null,
+            { majorCategory: 'Engineering Spares - Mechanical', subCategory: 'Fasteners', category: 'Engineering Spares - Mechanical' },
+            { majorCategory: 'Engineering Spares - Mechanical', minorCategory: 'Pipes & Pipe Fittings' },
+          ],
+        },
+        {
+          id: 'rfq-division-only',
+          rfqNumber: 'RFQ-DIV-01',
+          title: 'Division Only Requisition',
+          category: 'Others - New Service',
+          majorCategory: 'Others - New Service',
+          minorCategory: 'Not specified',
+          sourcingMode: RFQ_MODES.MODE_0,
+          source: 'manual_entry',
+          buyerAccountName: 'Supply Zone',
+          createdAt: '2026-12-01T08:00:00.000Z',
+          extractedEntities: [
+            {
+              itemName: 'Unclassified Service',
+              majorCategory: 'Others - New Service',
+              minorCategory: '',
+              category: 'Others - New Service',
+            },
+          ],
+        },
+      ];
+
+      jest.spyOn(storeService, 'syncRFQsFromDB').mockResolvedValueOnce();
+      jest.spyOn(storeService, 'getRFQs').mockReturnValue(sampleRfqs);
+
+      const report = await dailyRfqReportService.getDailyRfqReportData({
+        targetDate: '2026-12-01',
+        timezone: 'Asia/Kolkata',
+      });
+
+      expect(report.summary.totalRFQs).toBe(5);
+      expect(report.rfqs[0].category).toBe('Material Handling Equipments');
+      expect(report.rfqs[1].category).toBe('Pipes & Pipe Fittings');
+      expect(report.rfqs[2].category).toBe('Home Appliances');
+      expect(report.rfqs[3].category).toBe('Bearings & Accessories, Fasteners, Pipes & Pipe Fittings');
+      expect(report.rfqs[4].category).toBe('Not specified');
+      expect(report.summary.byCategory).toEqual({
+        'Material Handling Equipments': 1,
+        'Pipes & Pipe Fittings': 1,
+        'Home Appliances': 1,
+        'Bearings & Accessories, Fasteners, Pipes & Pipe Fittings': 1,
+        'Not specified': 1,
+      });
+    });
+  });
+
+  describe('resolveRfqCategory', () => {
+    test('handles invalid inputs, placeholders, All Categories, custom divisions, and non-string fields safely', () => {
+      expect(dailyRfqReportService.resolveRfqCategory(null)).toBe('Not specified');
+      expect(dailyRfqReportService.resolveRfqCategory('invalid')).toBe('Not specified');
+      expect(
+        dailyRfqReportService.resolveRfqCategory({
+          category: 'All Categories',
+          majorCategory: 'Custom Unlisted Division',
+          minorCategory: 123,
+          subCategory: 'Uncategorized',
+          minorCategories: ['N/A', '   '],
+          extractedEntities: [null, { minorCategory: 'Custom Unlisted Division', category: 'Valves & Pumps' }],
+        })
+      ).toBe('Valves & Pumps');
+      expect(
+        dailyRfqReportService.resolveRfqCategory({
+          category: 'Custom Unlisted Division',
+          majorCategory: 'Custom Unlisted Division',
+        })
+      ).toBe('Not specified');
+      expect(
+        dailyRfqReportService.resolveRfqCategory({
+          category: 'Occupational Health and Safety',
+        })
+      ).toBe('Not specified');
+    });
   });
 
   describe('Email Template Builders', () => {
@@ -328,6 +470,29 @@ describe('dailyRfqReportService Suite', () => {
 
       expect(html).toContain('Steel Fasteners');
       expect(html).toContain("Yesterday's RFQs");
+
+      const htmlWithDivisionFallback = dailyRfqReportService.buildDailyRfqEmailHtml({
+        reportDateFormatted: 'Tuesday, 03 November 2026',
+        reportDate: '2026-11-03',
+        summary: { totalRFQs: 1, bySourcingMode: {}, bySource: {} },
+        rfqs: [
+          {
+            index: 1,
+            rfqNumber: 'RFQ-102',
+            title: 'Pneumatic Cylinders',
+            sourcingModeLabel: 'Mode 1',
+            sourceLabel: 'Email Gateway',
+            category: 'Engineering Spares - Mechanical',
+            minorCategory: 'Cylinders',
+            buyerAccountName: 'Buyer Beta',
+            createdAtFormatted: '11:00:00',
+            status: 'Quotes Pending',
+          },
+        ],
+        recipients: ['veerababu.v@procucev.com'],
+      });
+      expect(htmlWithDivisionFallback).toContain('Cylinders');
+      expect(htmlWithDivisionFallback).not.toContain('Engineering Spares - Mechanical');
     });
 
     test('buildDailyRfqEmailText generates plain text manifest with and without rows', () => {
@@ -360,6 +525,28 @@ describe('dailyRfqReportService Suite', () => {
       });
       expect(text2).toContain('RFQ-TXT');
       expect(text2).toContain('Flange Joint');
+
+      const textWithDivisionStrip = dailyRfqReportService.buildDailyRfqEmailText({
+        reportDateFormatted: 'Tuesday, 03 November 2026',
+        reportDate: '2026-11-03',
+        summary: { totalRFQs: 1, bySourcingMode: {}, bySource: {} },
+        rfqs: [
+          {
+            index: 1,
+            rfqNumber: 'RFQ-TXT-2',
+            title: 'Switchgear Panel',
+            sourcingModeLabel: 'Mode 2',
+            sourceLabel: 'Manual Entry',
+            category: 'Engineering Spares - Electrical',
+            minorCategory: 'Electrical-Lv Switch Gears',
+            buyerAccountName: 'Buyer Two',
+            createdAtFormatted: '13:00:00',
+          },
+        ],
+        recipients: ['veerababu.v@procucev.com'],
+      });
+      expect(textWithDivisionStrip).toContain('Category: Electrical-Lv Switch Gears');
+      expect(textWithDivisionStrip).not.toContain('Engineering Spares - Electrical');
     });
   });
 
