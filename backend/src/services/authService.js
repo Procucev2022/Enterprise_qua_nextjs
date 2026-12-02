@@ -7,6 +7,7 @@ const {
   AUTH_MESSAGES,
   IDENTITY_OTP_CONFIG,
   PASSWORD_MIN_LENGTH,
+  PLACEHOLDER_MOBILE_NUMBER,
   VENDOR_DIRECTORY_AUTH_CONFIG,
   VENDOR_FREE_CREDITS_LIMIT,
   BUYER_FREE_TRIAL_RFQ_CREDITS,
@@ -761,6 +762,34 @@ async function dispatchOtpCodes({ email, emailCode, mobile, mobileCode, isRegist
 }
 
 /**
+ * Determine whether an account resolved by email is still pending onboarding /
+ * mobile verification (e.g. auto-registered via Email-to-RFQ).
+ */
+function isAccountPendingOnboarding(identityUser, buyerAccount) {
+  if (
+    buyerAccount &&
+    typeof storeService.isBuyerProfileUpdateRequired === 'function' &&
+    storeService.isBuyerProfileUpdateRequired(buyerAccount)
+  ) {
+    return true;
+  }
+  if (!identityUser) {
+    return false;
+  }
+  const rawUserMobile = String(identityUser.mobile || identityUser.phone || '').replace(/\D/g, '');
+  const isPlaceholderMobile =
+    rawUserMobile === PLACEHOLDER_MOBILE_NUMBER || rawUserMobile.endsWith(PLACEHOLDER_MOBILE_NUMBER);
+  return Boolean(
+    identityUser.verificationStatus === 'PENDING_ONBOARDING' ||
+    identityUser.onboardingRequired === true ||
+    identityUser.tempPasswordRequired === true ||
+    identityUser.resetPasswordRequired === true ||
+    identityUser.phoneVerified === false ||
+    isPlaceholderMobile
+  );
+}
+
+/**
  * Generate and dispatch a 6-digit email and SMS OTP.
  *
  * Supports both:
@@ -779,7 +808,6 @@ async function requestOtp(email, mobile, roleHint, ipAddress, isRegistration = f
   const submittedMobile = String(mobile).trim();
 
   let user = null;
-  let isOnboardingUser = false;
   if (isRegistration) {
     // Reject duplicate registration only when the exact (email, mobile) pair already exists;
     // the same email with a different mobile number is allowed as a separate account.
@@ -798,25 +826,33 @@ async function requestOtp(email, mobile, roleHint, ipAddress, isRegistration = f
       throw new Error(AUTH_MESSAGES.ACCOUNT_ALREADY_EXISTS);
     }
   } else {
-    user = await loadIdentityUser(normalizedEmail, submittedMobile);
-    if (!user) {
-      try {
-        const userByEmail = await loadIdentityUser(normalizedEmail);
-        const rawUserMobile = String(userByEmail?.mobile || '').replace(/\D/g, '');
-        const isPlaceholderMobile = !rawUserMobile || rawUserMobile.endsWith('9999999999');
-        const isPendingOnboardingWithoutRealMobile =
-          userByEmail &&
-          (isPlaceholderMobile ||
-            userByEmail.verificationStatus === 'PENDING_ONBOARDING' ||
-            userByEmail.resetPasswordRequired === true);
-        if (isPendingOnboardingWithoutRealMobile) {
-          user = userByEmail;
-          isOnboardingUser = true;
-        }
-      } catch {
-        // Fallback lookup failed; proceed to reject invalid credentials
-      }
+    let userByEmail = null;
+    let buyerAccount = null;
+    try {
+      [userByEmail, buyerAccount] = await Promise.all([
+        loadIdentityUser(normalizedEmail),
+        typeof storeService.getBuyerAccountByEmail === 'function'
+          ? storeService.getBuyerAccountByEmail(normalizedEmail).catch(() => null)
+          : Promise.resolve(null),
+      ]);
+    } catch {
+      // Fall through to the primary (email, mobile) lookup which enforces fail-closed persistence checks.
     }
+
+    if (isAccountPendingOnboarding(userByEmail, buyerAccount)) {
+      logger.warn(
+        'Email OTP request blocked: account is pending onboarding verification',
+        { ipAddress, hasEmail: Boolean(normalizedEmail) },
+        'AUTH_SERVICE'
+      );
+      const verificationError = new Error(AUTH_MESSAGES.ACCOUNT_VERIFICATION_REQUIRED);
+      verificationError.code = 'ACCOUNT_VERIFICATION_REQUIRED';
+      verificationError.requiresVerification = true;
+      verificationError.statusCode = 403;
+      throw verificationError;
+    }
+
+    user = await loadIdentityUser(normalizedEmail, submittedMobile);
     if (!user) {
       logger.warn(
         'OTP requested for an unrecognised email and mobile pair',
@@ -845,7 +881,7 @@ async function requestOtp(email, mobile, roleHint, ipAddress, isRegistration = f
     // on the live D1 schema, so an insert without it fails and the failure is logged on every request.
     await authSessionQueries.saveOtp(buildOtpKey(normalizedEmail, submittedMobile), emailCode, expiresAt, normalizedEmail);
     await authSessionQueries.saveOtp(`otp:${normalizedEmail}`, emailCode, expiresAt, normalizedEmail);
-    if (isRegistration || isOnboardingUser) {
+    if (isRegistration) {
       await authSessionQueries.saveOtp(buildOtpKey(normalizedEmail, `${submittedMobile}_email`), emailCode, expiresAt, normalizedEmail);
       await authSessionQueries.saveOtp(buildOtpKey(normalizedEmail, `${submittedMobile}_mobile`), mobileCode, expiresAt, normalizedEmail);
       await authSessionQueries.saveOtp(buildOtpKey(normalizedEmail, 'email'), emailCode, expiresAt, normalizedEmail);

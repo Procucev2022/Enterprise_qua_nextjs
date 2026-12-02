@@ -1390,6 +1390,50 @@ describe('LoginPage', () => {
         );
       });
     });
+
+    it('shows account verification warning banner for unverified auto-registered buyer and switches to Password tab preserving email', async () => {
+      (authClient.requestOtp as jest.Mock).mockResolvedValue({
+        success: false,
+        code: 'ACCOUNT_VERIFICATION_REQUIRED',
+        requiresVerification: true,
+        error: 'Please verify your account first.',
+      });
+
+      render(<LoginPage />);
+      fireEvent.click(screen.getByRole('button', { name: 'Email OTP' }));
+
+      const emailInput = screen.getByLabelText(/Registered Email ID/i);
+      const mobileInput = screen.getByLabelText(/Registered Mobile Number/i);
+      fireEvent.change(emailInput, { target: { value: 'unverified.buyer@company.com' } });
+      fireEvent.change(mobileInput, { target: { value: '9876543210' } });
+
+      fireEvent.click(screen.getByRole('button', { name: /Request Login OTP/i }));
+
+      await waitFor(() => {
+        expect(screen.getByText(AUTH.accountVerificationRequiredTitle)).toBeInTheDocument();
+        expect(screen.getByText(AUTH.accountVerificationRequiredMessage)).toBeInTheDocument();
+      });
+      expect(showToast).not.toHaveBeenCalled();
+
+      // Editing email clears the warning banner
+      fireEvent.change(screen.getByLabelText(/Registered Email ID/i), {
+        target: { value: 'another.buyer@company.com' },
+      });
+      expect(screen.queryByText(AUTH.accountVerificationRequiredTitle)).not.toBeInTheDocument();
+
+      // Trigger banner again, then switch to Password tab preserving email
+      fireEvent.click(screen.getByRole('button', { name: /Request Login OTP/i }));
+      await waitFor(() => {
+        expect(screen.getByText(AUTH.accountVerificationRequiredTitle)).toBeInTheDocument();
+      });
+
+      fireEvent.click(screen.getByRole('button', { name: AUTH.switchToPasswordLogin }));
+      expect(screen.queryByText(AUTH.accountVerificationRequiredTitle)).not.toBeInTheDocument();
+      expect(screen.getByPlaceholderText(AUTH.fieldPlaceholders.password)).toBeInTheDocument();
+      expect((screen.getByLabelText(/Registered Email ID/i) as HTMLInputElement).value).toBe(
+        'another.buyer@company.com'
+      );
+    });
   });
 });
 

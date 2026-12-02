@@ -11479,10 +11479,20 @@ Regression Guardrails:
 create the pr and pass all the coverages and merge in test-v3
 ```
 
+
 ---
 
 ### Prompt 521
 
+**Timestamp**: 2026-12-02T21:13:56+05:30
+
+```text
+Analyize and give the description for create rfq and account for unregister buyer via emaik
+```
+
+---
+
+### Prompt 522
 **Timestamp**: 2026-12-02T22:25:50+05:30
 
 ```text
@@ -11529,6 +11539,17 @@ pass all the test cases
 
 ```text
 Task: Fix the Email OTP login flow on the Sign-In page so that auto-registered buyers (provisioned via the Email-to-RFQ gateway with `PENDING_ONBOARDING` status and `PLACEHOLDER_MOBILE_NUMBER` `9999999999`) receive a clear account-verification warning banner—not a generic credential/mobile mismatch error—when they click "Request Login OTP" using their email ID and real mobile number.
+```
+
+---
+
+### Prompt 523
+
+**Timestamp**: 2026-12-02T22:58:40+05:30
+
+```text
+create the pr and pass all the coverrages and ready to merge in test-v3 i can merge manually?
+```
 
 Strict Code-Reuse & Architecture Constraints:
 - DO NOT duplicate account-lookup queries, onboarding-status checks, constants, or alert/banner UI components.
