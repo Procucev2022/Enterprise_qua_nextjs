@@ -2,6 +2,7 @@ const request = require('supertest');
 const app = require('../src/app');
 const pool = require('../src/db/pool');
 const domainQueries = require('../src/db/domainQueries');
+const evaluation360Queries = require('../src/db/evaluation360Queries');
 const accountDocumentQueries = require('../src/db/accountDocumentQueries');
 const vendorUploadHistoryQueries = require('../src/db/vendorUploadHistoryQueries');
 const authSessionQueries = require('../src/db/authSessionQueries');
@@ -57,7 +58,7 @@ describe('360 Vendor Evaluation Requests API (/api/evaluations/requests)', () =>
   test('aggregates evaluation requests, completed evaluations, buyer details, and buyer-uploaded documents from DB for both category_manager and admin', async () => {
     jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
 
-    jest.spyOn(domainQueries, 'getEvaluationRequestedVendorsFromDB').mockResolvedValue([
+    jest.spyOn(evaluation360Queries, 'getEvaluationRequestedVendorsFromDB').mockResolvedValue([
       {
         id: 'vnd-pending-1',
         vendorCode: 'VND-101',
@@ -323,7 +324,7 @@ describe('360 Vendor Evaluation Requests API (/api/evaluations/requests)', () =>
 
   test('handles DB errors through Express error handler', async () => {
     jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
-    jest.spyOn(domainQueries, 'getEvaluationRequestedVendorsFromDB').mockRejectedValue(new Error('DB failure'));
+    jest.spyOn(evaluation360Queries, 'getEvaluationRequestedVendorsFromDB').mockRejectedValue(new Error('DB failure'));
 
     const res = await request(app)
       .get('/api/evaluations/requests')
@@ -331,19 +332,39 @@ describe('360 Vendor Evaluation Requests API (/api/evaluations/requests)', () =>
     expect(res.status).toBe(500);
   });
 
-  test('domainQueries.getEvaluationRequestedVendorsFromDB queries PG/D1 and vendorUploadHistoryQueries.listAllUploadHistory returns mapped batches', async () => {
+  test('evaluation360Queries.getEvaluationRequestedVendorsFromDB queries PG/D1 and vendorUploadHistoryQueries.listAllUploadHistory returns mapped batches', async () => {
     const queryMock = jest.fn().mockResolvedValue({
-      rows: [{ raw: JSON.stringify({ id: 'v-db-1', name: 'DB Vendor', evaluationRequested: true }) }],
+      rows: [
+        {
+          raw: JSON.stringify({
+            id: 'v-db-1',
+            name: 'DB Vendor',
+            gstNumber: '27aabcu9603r1zm',
+            tempPassword: 'secret',
+            evaluationRequested: true,
+          }),
+        },
+        { raw: '{invalid-json' },
+        { raw: ['not-an-object'] },
+        null,
+      ],
     });
     pool.pool = { query: queryMock };
 
-    const vendors = await domainQueries.getEvaluationRequestedVendorsFromDB(50);
+    const vendors = await evaluation360Queries.getEvaluationRequestedVendorsFromDB(50);
     expect(vendors).toHaveLength(1);
     expect(vendors[0].id).toBe('v-db-1');
+    expect(vendors[0].gstin).toBe('27AABCU9603R1ZM');
+    expect(vendors[0].tempPassword).toBeUndefined();
     expect(queryMock).toHaveBeenCalledWith(
       expect.stringContaining('FROM vendors'),
       [50]
     );
+
+    const defaultedMock = jest.fn().mockResolvedValue({ rows: null });
+    pool.pool = { query: defaultedMock };
+    await expect(evaluation360Queries.getEvaluationRequestedVendorsFromDB('invalid')).resolves.toEqual([]);
+    expect(defaultedMock).toHaveBeenCalledWith(expect.stringContaining('FROM vendors'), [500]);
 
     const historyQueryMock = jest.fn().mockResolvedValue({
       rows: [
@@ -364,9 +385,9 @@ describe('360 Vendor Evaluation Requests API (/api/evaluations/requests)', () =>
     expect(batches[0].records).toEqual([{ name: 'V1' }]);
   });
 
-  test('returns empty arrays when storage is unavailable for domainQueries.getEvaluationRequestedVendorsFromDB and listAllUploadHistory', async () => {
+  test('returns empty arrays when storage is unavailable for evaluation360Queries.getEvaluationRequestedVendorsFromDB and listAllUploadHistory', async () => {
     pool.pool = null;
-    await expect(domainQueries.getEvaluationRequestedVendorsFromDB()).resolves.toEqual([]);
+    await expect(evaluation360Queries.getEvaluationRequestedVendorsFromDB()).resolves.toEqual([]);
     await expect(vendorUploadHistoryQueries.listAllUploadHistory()).resolves.toEqual([]);
   });
 
@@ -415,7 +436,7 @@ describe('360 Vendor Evaluation Requests API (/api/evaluations/requests)', () =>
     expect(errCreate.status).toBe(500);
 
     // 3. getEvaluationRequests edge cases: attachments, duplicate docs, requestedAt newer than evaluatedAt, standalone eval with no vendor
-    jest.spyOn(domainQueries, 'getEvaluationRequestedVendorsFromDB').mockResolvedValue([
+    jest.spyOn(evaluation360Queries, 'getEvaluationRequestedVendorsFromDB').mockResolvedValue([
       {
         id: 'v-edge-1',
         name: 'Edge Supplier',
@@ -506,7 +527,7 @@ describe('360 Vendor Evaluation Requests API (/api/evaluations/requests)', () =>
 
     // 5. Null DB shapes & no-completed avgScore=null branch
     jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
-    jest.spyOn(domainQueries, 'getEvaluationRequestedVendorsFromDB').mockResolvedValueOnce(null);
+    jest.spyOn(evaluation360Queries, 'getEvaluationRequestedVendorsFromDB').mockResolvedValueOnce(null);
     jest.spyOn(domainQueries, 'getEvaluationsFromDB').mockResolvedValueOnce(null);
     jest.spyOn(domainQueries, 'getBuyerAccountsFromDB').mockResolvedValueOnce(null);
     jest.spyOn(accountDocumentQueries, 'getAllAccountDocuments').mockResolvedValueOnce([
@@ -533,7 +554,7 @@ describe('360 Vendor Evaluation Requests API (/api/evaluations/requests)', () =>
 
     // 6. Cover remaining fallback branches: rejected doc/upload promises, empty vendors/buyers in memory, missing getBuyerAccounts
     jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
-    jest.spyOn(domainQueries, 'getEvaluationRequestedVendorsFromDB').mockResolvedValueOnce([
+    jest.spyOn(evaluation360Queries, 'getEvaluationRequestedVendorsFromDB').mockResolvedValueOnce([
       {
         id: 'v-doc-min',
         corporateEmail: 'corp@min.test',

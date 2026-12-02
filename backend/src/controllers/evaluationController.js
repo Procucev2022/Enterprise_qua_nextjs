@@ -1,5 +1,6 @@
 const storeService = require('../services/storeService');
 const domainQueries = require('../db/domainQueries');
+const evaluation360Queries = require('../db/evaluation360Queries');
 const accountDocumentQueries = require('../db/accountDocumentQueries');
 const vendorUploadHistoryQueries = require('../db/vendorUploadHistoryQueries');
 const pool = require('../db/pool');
@@ -371,7 +372,7 @@ async function loadEvaluationRequestsSources(hasStorage, limit) {
   }
 
   const [dbRequestedVendors, dbEvaluations, dbBuyersRes, dbAccountDocs, dbUploadBatches] = await Promise.all([
-    domainQueries.getEvaluationRequestedVendorsFromDB(limit),
+    evaluation360Queries.getEvaluationRequestedVendorsFromDB(limit),
     domainQueries.getEvaluationsFromDB(limit),
     domainQueries.getBuyerAccountsFromDB(1000),
     accountDocumentQueries.getAllAccountDocuments({ activeOnly: true }).catch(() => []),
