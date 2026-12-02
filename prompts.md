@@ -11478,3 +11478,65 @@ Regression Guardrails:
 ```text
 create the pr and pass all the coverages and merge in test-v3
 ```
+
+---
+
+### Prompt 521
+
+**Timestamp**: 2026-12-02T22:25:50+05:30
+
+```text
+Procucev Enterprise CI Quality & Coverage Summary
+Strict 90% per-file coverage gate: PASSED
+
+401 / 401 application files passed source verification.
+Every executable file must meet at least 90% statements, branches, functions and lines. The source inventory rejects absent runtime files or invalid metrics.
+
+Unit test results
+Project	Total	Passed	Failed	Skipped / Todo
+backend	7767	7765	2	0
+frontend	5147	5147	0	0
+Workspace	12914	12912	2	0
+Coverage
+Project	Statements	Branches	Functions	Lines	Files passed
+backend	98.10%	92.17%	98.37%	98.92%	177 / 177
+frontend	97.19%	92.24%	96.83%	98.13%	224 / 224
+Workspace	97.69%	92.20%	97.43%	98.57%	401 / 401
+Declaration-only modules (frontend/lib/types.ts) have no executable coverage metrics. Their parsed source is inventoried and their declarations are verified by TypeScript typecheck.
+
+Quality checks
+Check	Actual step status
+Backend unit tests	FAILED
+Backend per-file coverage	PASSED
+Frontend unit tests	PASSED
+Frontend per-file coverage	PASSED
+Production build	PASSED
+TypeScript typecheck	PASSED
+Lint	PASSED
+Database migrations	PASSED
+PostgreSQL / D1 schema parity	PASSED
+Schema parity checker tests	PASSED
+
+pass all the test cases
+```
+
+
+---
+
+### Prompt 517
+
+**Timestamp**: 2026-12-02T22:16:53+05:30
+
+```text
+Task: Fix the Email OTP login flow on the Sign-In page so that auto-registered buyers (provisioned via the Email-to-RFQ gateway with `PENDING_ONBOARDING` status and `PLACEHOLDER_MOBILE_NUMBER` `9999999999`) receive a clear account-verification warning banner—not a generic credential/mobile mismatch error—when they click "Request Login OTP" using their email ID and real mobile number.
+
+Strict Code-Reuse & Architecture Constraints:
+- DO NOT duplicate account-lookup queries, onboarding-status checks, constants, or alert/banner UI components.
+- Reuse existing backend constants and helpers in `storeService.js` / `emailGatewayService.js` / `identityQueries` (`PLACEHOLDER_MOBILE_NUMBER`, `isBuyerProfileUpdateRequired`, `verificationStatus === 'PENDING_ONBOARDING'`, `onboardingRequired`, `tempPasswordRequired`, `phoneVerified`).
+- Reuse existing frontend Sign-In tab state (`Password` vs. `Email OTP`), email input state, and existing warning/alert UI components (and `uiStrings.ts` if auth messages are centralized).
+
+1. Backend Changes (Request Login OTP Endpoint):
+- In the Request Login OTP handler, look up the user/buyer record by normalized `email` FIRST before checking whether `(email, mobile)` matches or dispatching an OTP.
+- If an account exists for that email and is still pending onboarding/verification—determined by reusing `isBuyerProfileUpdateRequired(buyer)` or checking `verificationStatus === 'PENDING_ONBOARDING' || onboardingRequired === true || tempPasswordRequired === true || phone === PLACEHOLDER_MOBILE_NUMBER || !phoneVerified`:
+  - Abort OTP generation immediately (do not send an OTP and do not fall through to the generic `"Invalid email or mobile number"` error).
+... [truncated for diff preview]
