@@ -275,13 +275,10 @@ async function getVendorsFromDB(limit = null) {
  * a page request only ever touches the rows it actually returns.
  */
 function countD1WhereParamOccurrences(d1Where) {
-  return (d1Where ? (d1Where.match(/\$(\d+)/g) || []).length : 0) + 2;
+  return (d1Where.match(/\$(\d+)/g) || []).length + 2;
 }
 
 function partitionSearchTokensForD1(searchTokens, buildSpec, maxD1Params) {
-  if (!Array.isArray(searchTokens) || searchTokens.length <= 1) {
-    return searchTokens.length === 1 ? [searchTokens] : [];
-  }
   const chunks = [];
   let current = [];
   for (const token of searchTokens) {
@@ -297,34 +294,31 @@ function partitionSearchTokensForD1(searchTokens, buildSpec, maxD1Params) {
       current = [token];
     }
   }
-  if (current.length > 0) {
-    chunks.push(current);
-  }
+  chunks.push(current);
   return chunks;
 }
 
 function vendorMatchesAnyMinorTerm(vendor, cleanMinorTerms) {
-  if (!vendor || cleanMinorTerms.length === 0) return false;
   const serialized = JSON.stringify([
-    vendor.minorCategories || [],
-    vendor.vendorSelectedCategories || [],
-    vendor.clientMappedCategories || [],
+    vendor?.minorCategories || [],
+    vendor?.vendorSelectedCategories || [],
+    vendor?.clientMappedCategories || [],
   ]).toLowerCase();
   return cleanMinorTerms.some((term) => serialized.includes(`"${term}"`));
 }
 
 function buildVendorsPageQuerySpec({
-  searchTokens = [],
-  email = '',
-  category = '',
-  cleanMinorTerms = [],
-  state = '',
-  city = '',
-  cleanPincode = '',
-  publicOnly = false,
-  scopedBuyerId = '',
-  activeOnly = false,
-  subscriptionOnly = false,
+  searchTokens,
+  email,
+  category,
+  cleanMinorTerms,
+  state,
+  city,
+  cleanPincode,
+  publicOnly,
+  scopedBuyerId,
+  activeOnly,
+  subscriptionOnly,
 }) {
   const params = [];
   // Two parallel condition lists, not one translated after the fact: ILIKE
@@ -837,13 +831,13 @@ async function getVendorsPageFromDB({ limit, offset, search = '', email = '', ca
           state,
           city,
         });
-        if (chunkResult?.fromStaleCache) {
+        if (chunkResult.fromStaleCache) {
           return { rows: chunkResult.rows, total: chunkResult.total };
         }
-        if ((chunkResult.rawRowCount || 0) >= chunkLimit) {
+        if (chunkResult.rawRowCount >= chunkLimit) {
           anyChunkTruncated = true;
         }
-        for (const vendor of chunkResult.rows || []) {
+        for (const vendor of chunkResult.rows) {
           const dedupeKey = vendor?.id || String(vendor?.email || '').trim().toLowerCase();
           if (dedupeKey && !dedupedByKey.has(dedupeKey)) {
             dedupedByKey.set(dedupeKey, vendor);
@@ -867,9 +861,7 @@ async function getVendorsPageFromDB({ limit, offset, search = '', email = '', ca
         ? Math.max(sortedRows.length, Number(effectiveOffset) + slicedRows.length + 1)
         : sortedRows.length;
       const response = { rows: slicedRows, total };
-      if (cacheKey) {
-        queryCache.set(cacheKey, [], response, { tag: 'vendors', ttlMs: 120000 });
-      }
+      queryCache.set(cacheKey, [], response, { tag: 'vendors', ttlMs: 120000 });
       return response;
     }
   }

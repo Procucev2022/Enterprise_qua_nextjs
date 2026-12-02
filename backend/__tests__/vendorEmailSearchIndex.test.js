@@ -314,6 +314,52 @@ describeWithSqlite('D1 indexed vendor email search in getVendorsPageFromDB', () 
       expect(namePage.total).toBe(12);
       expect(namePage.rows).toHaveLength(12);
       expect(boundCounts.every((c) => c <= 85)).toBe(true);
+
+      // Equal timestamps & mixed minorTerms (0 vs 1 rank) across chunked D1 query
+      insert.run(
+        'v-tie-1',
+        'tie1@example.com',
+        'Engineering Spares - Electrical',
+        'verified',
+        'self',
+        '2026-12-01T00:00:00Z',
+        '2026-12-01T00:00:00Z',
+        JSON.stringify({ id: 'v-tie-1', name: 'Tie One', email: 'tie1@example.com', minorCategories: ['Armoured Cable'] })
+      );
+      insert.run(
+        'v-tie-2',
+        'tie2@example.com',
+        'Engineering Spares - Electrical',
+        'verified',
+        'self',
+        '2026-12-01T00:00:00Z',
+        '2026-12-01T00:00:00Z',
+        JSON.stringify({ id: 'v-tie-2', name: 'Tie Two', email: 'tie2@example.com', minorCategories: ['Copper Cable'] })
+      );
+      const tieAndMinorPage = await domainQueries.getVendorsPageFromDB({
+        limit: 50,
+        offset: 0,
+        search: [...batchEmails.slice(0, 22), 'tie1@example.com', 'tie2@example.com'].join(', '),
+        minorTerms: ['copper cable', 'armoured cable'],
+      });
+      expect(tieAndMinorPage.rows.length).toBeGreaterThanOrEqual(2);
+
+      // Chunked D1 query falls back to stale cache on retryable D1 error
+      const staleSpy = jest.spyOn(queryCache, 'getStale').mockReturnValueOnce({
+        rows: [{ id: 'v-stale', name: 'Stale Vendor' }],
+        total: 1,
+      });
+      const poolQuerySpy = jest.spyOn(pool, 'query').mockRejectedValueOnce(
+        new Error('D1 storage temporarily unavailable')
+      );
+      const staleChunked = await domainQueries.getVendorsPageFromDB({
+        limit: 50,
+        offset: 0,
+        search: [...batchEmails, 'extra.stale@example.com'].join(', '),
+      });
+      expect(staleChunked).toEqual({ rows: [{ id: 'v-stale', name: 'Stale Vendor' }], total: 1 });
+      poolQuerySpy.mockRestore();
+      staleSpy.mockRestore();
     } finally {
       db.close();
     }
