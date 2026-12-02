@@ -219,7 +219,9 @@ async function getBootstrap(req, res, next) {
           userId: user.sub || user.id || null,
         }, 'BOOTSTRAP_CONTROLLER');
       }
-      candidateBuyerIds.push(...buyerScopeIdsFor(user, resolvedBuyerAccount));
+      const rawScopeIds = buyerScopeIdsFor(user, resolvedBuyerAccount);
+      const nonEmailScopeIds = rawScopeIds.filter((val) => val && !String(val).includes('@'));
+      candidateBuyerIds.push(...(nonEmailScopeIds.length > 0 ? nonEmailScopeIds : rawScopeIds));
       buyerId = resolvedBuyerAccount ? resolvedBuyerAccount.id : user.sub || user.email;
     } else if (req.query && req.query.buyerId) {
       buyerId = req.query.buyerId;
@@ -234,9 +236,13 @@ async function getBootstrap(req, res, next) {
 
     const scopedBuyerArg = candidateBuyerIds.length > 0 ? candidateBuyerIds : buyerId;
     const isManagementUser = Boolean(user && (user.role === 'admin' || user.role === 'category_manager'));
+    const hasNonEmailBuyerScope = candidateBuyerIds.some((val) => val && !String(val).includes('@'));
+    const bootstrapSessionEmail = (resolvedBuyerAccount || (user && user.role === 'buyer' && hasNonEmailBuyerScope))
+      ? null
+      : (user && user.email);
     let data;
     try {
-      data = await storeService.getBootstrapData(scopedBuyerArg, resolvedBuyerAccount ? null : (user && user.email), {
+      data = await storeService.getBootstrapData(scopedBuyerArg, bootstrapSessionEmail, {
         includeManagementCollections: isManagementUser,
       });
     } catch (error) {
@@ -288,10 +294,21 @@ async function getBootstrap(req, res, next) {
     ]
       .filter(Boolean)
       .map((value) => String(value).toLowerCase());
+    const buyerFallbackIdentityValues = [
+      ...buyerIdentityValues,
+      resolvedBuyerAccount?.corporateEmail,
+      user?.email,
+    ]
+      .filter(Boolean)
+      .map((value) => String(value).toLowerCase());
     const buyerOwnedVendors = rawVendors.filter((vendor) => {
-      const vendorOwnerValues = [
-        vendor.buyerId,
-        vendor.buyerAccountId,
+      const explicitOwnerIds = [vendor.buyerId, vendor.buyerAccountId]
+        .filter(Boolean)
+        .map((value) => String(value).toLowerCase());
+      if (explicitOwnerIds.length > 0) {
+        return explicitOwnerIds.some((value) => buyerIdentityValues.includes(value));
+      }
+      const fallbackOwnerValues = [
         vendor.buyerEmail,
         vendor.addedByBuyerCompany,
         vendor.organizationId,
@@ -299,7 +316,7 @@ async function getBootstrap(req, res, next) {
       ]
         .filter(Boolean)
         .map((value) => String(value).toLowerCase());
-      return vendorOwnerValues.some((value) => buyerIdentityValues.includes(value));
+      return fallbackOwnerValues.some((value) => buyerFallbackIdentityValues.includes(value));
     });
     const buyerOwnedVendorIdSet = new Set(buyerOwnedVendors.map((v) => v.id).filter(Boolean));
     const buyerOwnedVendorEmailSet = new Set(
@@ -336,11 +353,17 @@ async function getBootstrap(req, res, next) {
       ]
         .filter(Boolean)
         .map((value) => String(value).toLowerCase());
+      const explicitVendorOwnerIds = [vendor.buyerId, vendor.buyerAccountId]
+        .filter(Boolean)
+        .map((value) => String(value).toLowerCase());
+      const matchesExplicitOwner = explicitVendorOwnerIds.some((value) => buyerIdentityValues.includes(value));
       const isBuyerOwnedVendor =
         isBuyer &&
-        (vendorOwnerValues.some((value) => buyerIdentityValues.includes(value)) ||
-          (vendor.source && ['buyer_uploaded', 'vendor_master_ingestion', 'buyer_manual'].includes(vendor.source)) ||
-          vendor.isBuyerEmpanelled === true);
+        (explicitVendorOwnerIds.length > 0
+          ? matchesExplicitOwner
+          : (vendorOwnerValues.some((value) => buyerFallbackIdentityValues.includes(value)) ||
+            (vendor.source && ['buyer_uploaded', 'vendor_master_ingestion', 'buyer_manual'].includes(vendor.source)) ||
+            vendor.isBuyerEmpanelled === true));
       return isManagementUser || isOwnVendor || isBuyerOwnedVendor ? vendor : sanitizePublicVendor(vendor);
     }).filter(Boolean);
 

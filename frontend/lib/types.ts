@@ -2478,7 +2478,7 @@ export interface BuyerOnboardingPayload {
 // ═══════════════════════════════════════════════════════════════════════
 
 /** Why an ingested line item landed in its category, surfaced in the review grid. */
-export type RFQClassificationStatus = 'AI_EXTRACTED' | 'DOMAIN_KEYWORD_MATCHED' | 'DEFAULT';
+export type RFQClassificationStatus = 'AI_EXTRACTED' | 'DOMAIN_KEYWORD_MATCHED' | 'AI_CLASSIFIED' | 'DEFAULT';
 
 /** Per-ingest breakdown returned by POST /api/rfqs/ingest. */
 export interface RFQIngestionClassification {

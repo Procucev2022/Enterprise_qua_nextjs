@@ -2642,14 +2642,18 @@ export function parseSearchTokens(search?: string | null): string[] {
   if (!raw) return [];
 
   if (/[\n\r,;\t]/.test(raw)) {
-    return Array.from(
-      new Set(
-        raw
-          .split(/[\n\r,;\t]+/)
-          .map((s) => s.trim())
-          .filter(Boolean)
-      )
-    ).slice(0, 50);
+    const expanded: string[] = [];
+    for (const segment of raw.split(/[\n\r,;\t]+/)) {
+      const trimmed = segment.trim();
+      if (!trimmed) continue;
+      const spaceParts = trimmed.split(/\s+/).map((s) => s.trim()).filter(Boolean);
+      if (spaceParts.length > 1 && spaceParts.every((p) => p.includes('@'))) {
+        expanded.push(...spaceParts);
+      } else {
+        expanded.push(trimmed);
+      }
+    }
+    return Array.from(new Set(expanded)).slice(0, 50);
   }
 
   const parts = raw.split(/\s+/).map((s) => s.trim()).filter(Boolean);
@@ -2658,6 +2662,23 @@ export function parseSearchTokens(search?: string | null): string[] {
   }
 
   return [raw];
+}
+
+/**
+ * Keeps as many whole search tokens as fit within `maxLength` when joined with `', '`.
+ */
+export function fitSearchTokensToMaxLength(tokens: string[], maxLength: number): string[] {
+  const fitted: string[] = [];
+  let length = 0;
+  for (const token of tokens) {
+    const clean = token.trim();
+    if (!clean) continue;
+    const addition = fitted.length === 0 ? clean.length : clean.length + 2;
+    if (length + addition > maxLength) break;
+    fitted.push(clean);
+    length += addition;
+  }
+  return fitted;
 }
 
 

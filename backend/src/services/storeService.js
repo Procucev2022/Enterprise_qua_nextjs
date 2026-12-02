@@ -11,6 +11,7 @@ const {
   SUPPORT_CHAT_MESSAGES,
   RFQ_MODES,
   SOURCING_MODES,
+  BUYER_SUBSCRIPTION_PLANS,
   formatMessage,
   RFQ_DEFAULTS,
   resolveBuyerSourcingMode,
@@ -12213,12 +12214,35 @@ class StoreService {
   // 11. AI SUPPORT CHAT ASSISTANT & ESCALATION
   // ==========================================
   /**
-   * AI support chat. No assistant grounded in this application's data is connected,
-   * so no reply is composed. Every message gets the not_configured result, and no
-   * support ticket is created or claimed.
+   * Grounded support chat assistant for Procucev workflows (greetings, sourcing modes,
+   * buyer/vendor subscription plans, RFQ creation & quoting, vendor management, and support contact).
+   * Never fabricates fake tickets or live human escalations.
    */
-  handleSupportChat(prompt = '') {
+  handleSupportChat(prompt = '', userRole = 'buyer') {
     const normalized = String(prompt || '').trim().toLowerCase();
+    const role = String(userRole || 'buyer').toLowerCase();
+    const timestamp = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const answered = (reply) => ({
+      success: true,
+      status: SUPPORT_CHAT_STATUS.ANSWERED,
+      reply,
+      isEscalated: false,
+      ticketId: null,
+      timestamp,
+    });
+
+    if (!normalized) {
+      return {
+        success: false,
+        status: SUPPORT_CHAT_STATUS.NOT_CONFIGURED,
+        reply: null,
+        isEscalated: false,
+        ticketId: null,
+        timestamp,
+        error: SUPPORT_CHAT_MESSAGES.NOT_CONFIGURED,
+      };
+    }
+
     const asksAboutModes =
       /\bsourcing\s+modes?\b/.test(normalized) ||
       /\bmode[\s_-]*[0-3]\b/.test(normalized) ||
@@ -12245,26 +12269,103 @@ class StoreService {
         .map((def) => `• ${def.name}: ${def.description}`);
 
       if (lines.length > 0) {
-        return {
-          success: true,
-          status: SUPPORT_CHAT_STATUS.ANSWERED,
-          reply: `Here is how Procucev sourcing modes work:\n\n${lines.join('\n\n')}`,
-          isEscalated: false,
-          ticketId: null,
-          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        };
+        return answered(`Here is how Procucev sourcing modes work:\n\n${lines.join('\n\n')}`);
       }
     }
 
-    return {
-      success: false,
-      status: SUPPORT_CHAT_STATUS.NOT_CONFIGURED,
-      reply: null,
-      isEscalated: false,
-      ticketId: null,
-      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      error: SUPPORT_CHAT_MESSAGES.NOT_CONFIGURED,
-    };
+    if (/^(hi|hello|hey|hii+|namaste|good\s+(morning|afternoon|evening)|how\s+are\s+you|thanks?|thank\s+you|help|what\s+can\s+you\s+do)\b/.test(normalized)) {
+      if (role === 'vendor') {
+        return answered(
+          'Hello! Welcome to Procucev Vendor Support. I can help you with:\n' +
+          '• Downloading RFQs and submitting quotes\n' +
+          '• Vendor subscription plans (Connect / Select) & RFQ quotas\n' +
+          '• Sourcing Modes (Mode 1, Mode 2, Mode 3)\n' +
+          '• Contacting our support team'
+        );
+      }
+      return answered(
+        'Hello! Welcome to Procucev Support. I can help you with:\n' +
+        '• Sourcing Modes (Mode 0, Mode 1, Mode 2, Mode 3)\n' +
+        '• Creating & sending RFQs (AI RFQ Create / Manual RFQ)\n' +
+        '• Buyer subscription plans & free RFQ credits\n' +
+        '• Vendor Directory, Evaluation Summary & Purchase Orders'
+      );
+    }
+
+    if (/\b(agent|human|executive|helpdesk)\b|\b(connect|speak)\b.*\b(support|agent|human)\b|\bcontact\s+support\b/.test(normalized)) {
+      return answered(
+        'You can reach our Procucev support team directly at info@procucev.com. Please include your registered email, organization name, and RFQ number (if applicable) so our team can assist you quickly.'
+      );
+    }
+
+    if (/\b(subscription|plan|plans|pricing|credit|credits|quota|quotas|free\s*trial|select|upgrade)\b|\bconnect\s+plan\b/.test(normalized)) {
+      const explicitlyAsksVendor = /\bvendor\s+(subscription|plan|plans|quota|quotas|pricing)\b/.test(normalized);
+      const explicitlyAsksBuyer = /\bbuyer\s+(subscription|plan|plans|credit|credits|pricing)\b/.test(normalized);
+      const showVendorPlans =
+        explicitlyAsksVendor ||
+        (role === 'vendor' && !explicitlyAsksBuyer) ||
+        (role !== 'buyer' && /\b(connect\s+plan|select|quota|download)\b/.test(normalized));
+      if (showVendorPlans) {
+        return answered(
+          `Vendor Subscription Plans & RFQ Quotas:\n` +
+          `• Free Trial: Includes ${VENDOR_FREE_CREDITS_LIMIT} free quotation credits.\n` +
+          `• Connect Plan: ${VENDOR_PLAN_RFQ_QUOTA.connect} RFQ downloads per 3-month period.\n` +
+          `• Select Plan: ${VENDOR_PLAN_RFQ_QUOTA.select} RFQ downloads per 3-month period.\n` +
+          `You can manage your plan from Vendor Subscription in the sidebar.`
+        );
+      }
+      const planLines = BUYER_SUBSCRIPTION_PLANS.map(
+        (p) => `• ${p.name} (${p.price} ${p.billing}): ${p.description}`
+      );
+      return answered(
+        `Buyer Subscription Plans (${BUYER_FREE_TRIAL_RFQ_CREDITS} free V1/V2/V3 credits + unlimited V0 on Free Trial):\n\n${planLines.join('\n\n')}`
+      );
+    }
+
+    if (/\b(download|quote|quotes|quotation|bid|bidding|opportunity)\b/.test(normalized) && !/\bcreate\s+rfq\b|\braise\s+rfq\b|\bmatrix\b/.test(normalized)) {
+      if (role === 'buyer') {
+        return answered(
+          'To review supplier quotes and issue a Purchase Order:\n' +
+          '• Open Dashboard or RFQ Summary and select your RFQ to view incoming vendor quotes.\n' +
+          '• Use the Quote Matrix to compare line-item prices and generate a 1-click Purchase Order (PO).'
+        );
+      }
+      return answered(
+        'How vendors download RFQs and submit quotes:\n' +
+        '1. Open Opportunity Feed from the Vendor Portal to see matched RFQs.\n' +
+        '2. Click Download RFQ / BOQ (uses 1 download from your plan quota or free credits).\n' +
+        '3. Submit line-item pricing and terms via the Quotation Form or the 1-click bid link sent by email/WhatsApp/SMS.'
+      );
+    }
+
+    if (/\b(create|raise|new|send|upload|ai)\b.*\brfq\b|\brfq\b.*\b(create|raise|send|workflow)\b|\bboq\b/.test(normalized)) {
+      return answered(
+        'How to create and send an RFQ:\n' +
+        '1. Go to AI RFQ Create in the sidebar.\n' +
+        '2. Upload a BOQ/PDF/Excel/email or add line items manually.\n' +
+        '3. Choose your Sourcing Mode (Mode 0, Mode 1, Mode 2, or Mode 3) and target delivery date.\n' +
+        '4. Submit the RFQ — matched vendors receive an email invite immediately and an SMS follow-up after 5 minutes.'
+      );
+    }
+
+    if (/\b(vendor|supplier|directory|evaluation|scorecard|po|purchase\s+order)\b/.test(normalized) && !/\bagent|human|executive\b/.test(normalized)) {
+      return answered(
+        'Buyer Vendor & PO Management:\n' +
+        '• Vendor Directory: Add individual suppliers (+ Add Vendor) or upload your Vendor Master & PO Dump.\n' +
+        '• Evaluation Summary: Review 6-pillar supplier scorecards for your active uploaded suppliers.\n' +
+        '• Quote Matrix & PO: Compare vendor quotes side-by-side and generate Purchase Orders.'
+      );
+    }
+
+    if (/\b(agent|human|support|contact|executive|helpdesk|email|call)\b/.test(normalized)) {
+      return answered(
+        'You can reach our Procucev support team directly at info@procucev.com. Please include your registered email, organization name, and RFQ number (if applicable) so our team can assist you quickly.'
+      );
+    }
+
+    return answered(
+      'I can help with Procucev Sourcing Modes (Mode 0–3), creating RFQs, subscription plans & credits, vendor directory/evaluation, quotes & POs, or connecting you with support (info@procucev.com). Try asking about one of those topics!'
+    );
   }
 
   // ==========================================

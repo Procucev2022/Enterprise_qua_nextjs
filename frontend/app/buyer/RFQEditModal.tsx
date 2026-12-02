@@ -20,7 +20,7 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, Loader2, Paperclip, Plus, Save, Sparkles, Trash2, X } from 'lucide-react';
-import { getMajorCategories, getMinorCategories, hasMajorCategory, hasMinorCategory } from '@/lib/categoryTaxonomy';
+import { getMajorCategories, getMinorCategories, hasMajorCategory, hasMinorCategory, isPlaceholderMajor, needsAutoCategorize } from '@/lib/categoryTaxonomy';
 import { CURRENCY, RFQ_STATUSES, createBackdropClickHandler, formatFileSize, formatIndianDateTime } from '@/lib/constants';
 import { PINCODE_PATTERN, isDummyPincode, validatePincode, PostOfficeDetail, resolveLocationFromPostalResult } from '@/lib/validationSchemas';
 import { uploadRFQAttachment, classifyLineItems } from '@/lib/rfqClient';
@@ -483,9 +483,7 @@ export function RFQEditModal({ rfq, onClose, onSave }: RFQEditModalProps) {
     setIsCategorizing(true);
     setSaveError(null);
     try {
-      const toClassify = form.lineItems.filter(
-        (item) => !item.majorCategory && item.itemName.trim() !== ''
-      );
+      const toClassify = form.lineItems.filter(needsAutoCategorize);
       if (toClassify.length === 0) return;
 
       const result = await classifyLineItems(
@@ -505,8 +503,8 @@ export function RFQEditModal({ rfq, onClose, onSave }: RFQEditModalProps) {
       const classified = new Map(result.data.extractedEntities.map((e) => [e.id, e]));
       let detectedMajor = '';
       const updatedLineItems = form.lineItems.map((item) => {
-        if (item.majorCategory) {
-          if (!detectedMajor) detectedMajor = item.majorCategory;
+        if (!needsAutoCategorize(item)) {
+          if (!detectedMajor && item.majorCategory) detectedMajor = item.majorCategory;
           return item;
         }
         const matched = classified.get(item.id);
@@ -524,7 +522,7 @@ export function RFQEditModal({ rfq, onClose, onSave }: RFQEditModalProps) {
 
       setForm((prev) => (prev ? {
         ...prev,
-        category: prev.category || detectedMajor,
+        category: (isPlaceholderMajor(prev.category) ? '' : prev.category) || detectedMajor || prev.category,
         lineItems: updatedLineItems,
       } : prev));
     } catch {

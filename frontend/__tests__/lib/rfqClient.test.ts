@@ -1522,6 +1522,29 @@ describe('rfqClient RFQ persistence', () => {
 
       expect(res.success === false && res.reason).toBe('SERVER');
     });
+
+    test('forwards 20+ vendor email searches cleanly and surfaces field validation errors or over-limit client guards', async () => {
+      const twentyEmails = Array.from({ length: 20 }, (_, i) => `sales${i + 1}@cable-vendor.example.com`).join(', ');
+      global.fetch = reply(200, { success: true, data: [], pagination });
+
+      const okRes = await fetchAllVendors({ page: 1, pageSize: 100, search: twentyEmails });
+      expect(okRes.success).toBe(true);
+
+      const overLimitSearch = 'a'.repeat(2501);
+      const localBlocked = await fetchAllVendors({ page: 1, pageSize: 50, search: overLimitSearch });
+      expect(localBlocked.success).toBe(false);
+      expect(localBlocked.success === false && localBlocked.error).toContain('2500');
+
+      global.fetch = reply(400, {
+        error: 'Invalid vendor directory query parameters.',
+        errors: { search: 'search must not exceed 2500 characters.' },
+      });
+      const fieldErrRes = await fetchAllVendors({ page: 1, pageSize: 50, search: 'abc' });
+      expect(fieldErrRes.success).toBe(false);
+      expect(fieldErrRes.success === false && fieldErrRes.error).toBe(
+        'Invalid vendor directory query parameters. search must not exceed 2500 characters.'
+      );
+    });
   });
 
   describe('inviteVendorsToRFQ', () => {

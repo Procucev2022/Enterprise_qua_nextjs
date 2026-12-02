@@ -841,13 +841,33 @@ const RFQ_CATEGORY_CLASSIFICATION = {
   CONFIDENCE: {
     EXPLICIT: 0.95,
     KEYWORD: 0.9,
+    // Ceiling for an AI classification, so it always ranks below a keyword match.
+    AI_MAX: 0.8,
+    // Used when the model returns a valid pair but no usable confidence figure.
+    AI_DEFAULT: 0.7,
+    // An AI classification below this is kept but flagged for buyer review.
+    AI_REVIEW_THRESHOLD: 0.6,
     DEFAULT: 0.5,
   },
 
   STATUS: {
     EXPLICIT: 'AI_EXTRACTED',
     KEYWORD: 'DOMAIN_KEYWORD_MATCHED',
+    AI: 'AI_CLASSIFIED',
     DEFAULT: 'DEFAULT',
+  },
+
+  // AI fallback for line items that neither an explicit category nor a domain
+  // keyword could classify (e.g. "Lenovo" + "L480"). The model may only pick a
+  // pair from the category_division taxonomy; anything else is discarded.
+  AI_CLASSIFICATION: {
+    // Hard cap on how long one ingest waits for the model before falling back.
+    TIMEOUT_MS: 8000,
+    // Items sent per model call, and the most calls one ingest makes.
+    BATCH_SIZE: 50,
+    MAX_BATCHES: 4,
+    // Classified item texts remembered per worker, so repeats skip the model.
+    CACHE_SIZE: 2000,
   },
 
   // Values that look like a category but carry no routing information, so they
@@ -1515,12 +1535,15 @@ const VENDOR_ASSIGNMENT_LIMITS = {
   },
 };
 
+const { VENDOR_DIRECTORY_SEARCH_MAX_LENGTH } = require('./validationSchemas');
+
 const VENDOR_DIRECTORY_QUERY_CONFIG = Object.freeze({
   DEFAULT_PAGE_SIZE: 50,
   MAX_PAGE_SIZE: 200,
   MAX_CATEGORY_FILTERS: 25,
   MAX_FILTER_STRING_LENGTH: 1000,
-  MAX_SEARCH_LENGTH: 200,
+  MAX_SEARCH_LENGTH: VENDOR_DIRECTORY_SEARCH_MAX_LENGTH,
+  MAX_D1_SEARCH_PARAMS: 85,
   MIN_MINOR_POOL_FACTOR: 5,
   MAX_POOL_LIMIT: PUBLIC_VENDOR_MAJOR_LOOKUP_CONFIG.MAX_LIMIT,
   ALL_CATEGORIES_LABEL: 'All Categories',
@@ -3782,14 +3805,18 @@ function parseSearchTokens(search) {
   if (!raw) return [];
 
   if (/[\n\r,;\t]/.test(raw)) {
-    return Array.from(
-      new Set(
-        raw
-          .split(/[\n\r,;\t]+/)
-          .map((s) => s.trim())
-          .filter(Boolean)
-      )
-    ).slice(0, 50);
+    const expanded = [];
+    for (const segment of raw.split(/[\n\r,;\t]+/)) {
+      const trimmed = segment.trim();
+      if (!trimmed) continue;
+      const spaceParts = trimmed.split(/\s+/).map((s) => s.trim()).filter(Boolean);
+      if (spaceParts.length > 1 && spaceParts.every((p) => p.includes('@'))) {
+        expanded.push(...spaceParts);
+      } else {
+        expanded.push(trimmed);
+      }
+    }
+    return Array.from(new Set(expanded)).slice(0, 50);
   }
 
   const parts = raw.split(/\s+/).map((s) => s.trim()).filter(Boolean);
@@ -4776,6 +4803,7 @@ module.exports = {
   VENDOR_PRESENCE_VENDOR_ID_MAX_LENGTH,
   VENDOR_ASSIGNMENT_LIMITS,
   VENDOR_DIRECTORY_QUERY_CONFIG,
+  VENDOR_DIRECTORY_SEARCH_MAX_LENGTH,
   RFQ_MINOR_INVITE_LOOKUP,
   INTERNAL_NOTIFICATION_DEFAULT_RECIPIENTS,
   EXCLUDED_NOTIFICATION_RECIPIENTS,

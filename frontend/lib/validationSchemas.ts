@@ -869,6 +869,13 @@ export const PUBLIC_VENDOR_QUERY_SCHEMA = {
   verifiedOnly: { type: 'boolean' },
 } as const;
 
+/** Authenticated vendor directory search and pagination limits (mirrors backend vendorDirectoryQuery). */
+export const VENDOR_DIRECTORY_QUERY_SCHEMA = {
+  search: { maxLength: 2500 },
+  page: { min: 1 },
+  pageSize: { min: 1, max: 200 },
+} as const;
+
 /** Indian states list for the public vendor directory state filter. */
 export const INDIAN_STATES: readonly string[] = [
   'Andhra Pradesh', 'Arunachal Pradesh', 'Assam', 'Bihar', 'Chhattisgarh',

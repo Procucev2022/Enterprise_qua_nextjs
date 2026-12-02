@@ -30,9 +30,19 @@ import { fetchCategoryTaxonomy } from '@/lib/buyerProfileClient';
 import { getCategoryTaxonomy, getMajorCategories, getMinorCategories } from '@/lib/categoryTaxonomy';
 import { authClient } from '@/lib/authClient';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
-import { MAX_INVITE_VENDORS, createBackdropClickHandler, getIndianStates, getCitiesForState, isPlaceholderVendorCategory, isVendorActive, normalizeVendorCategoryList, parseSearchTokens } from '@/lib/constants';
+import {
+  MAX_INVITE_VENDORS,
+  createBackdropClickHandler,
+  fitSearchTokensToMaxLength,
+  getIndianStates,
+  getCitiesForState,
+  isPlaceholderVendorCategory,
+  isVendorActive,
+  normalizeVendorCategoryList,
+  parseSearchTokens,
+} from '@/lib/constants';
 import { usePincodeAutoFill } from '@/lib/usePincodeAutoFill';
-import { validateIndianMobileInput } from '@/lib/validationSchemas';
+import { VENDOR_DIRECTORY_QUERY_SCHEMA, validateIndianMobileInput } from '@/lib/validationSchemas';
 import PincodeAutoFillField from '@/app/components/PincodeAutoFillField';
 import VendorDivisionCategorySelector from '@/app/components/VendorDivisionCategorySelector';
 import type { MajorMinorCategory, RFQItem, RFQVendorCandidate, VendorPageMeta } from '@/lib/types';
@@ -52,6 +62,69 @@ function resolveAllVendorsErrorMessage(
 ): string {
   const message = rawError || fallbackMessage;
   return VENDOR_QUERY_TIMEOUT_PATTERN.test(message) ? timeoutMessage : message;
+}
+
+function getAllVendorsRequestPageSize(searchText: string): number {
+  const tokenCount = parseSearchTokens(searchText).length;
+  if (tokenCount <= 1) return ALL_VENDORS_PAGE_SIZE;
+  return Math.min(
+    VENDOR_DIRECTORY_QUERY_SCHEMA.pageSize.max,
+    Math.max(ALL_VENDORS_PAGE_SIZE, tokenCount * 5)
+  );
+}
+
+function resolveVendorChipLabel(vendor: RFQVendorCandidate | undefined, fallbackId: string): string {
+  const trimmedName = String(vendor?.name || '').trim();
+  if (trimmedName) return trimmedName;
+  const trimmedEmail = String(vendor?.email || '').trim();
+  return trimmedEmail || fallbackId;
+}
+
+function matchVendorBySearchToken(
+  vendor: RFQVendorCandidate,
+  normalizedToken: string,
+  exactOnly: boolean
+): boolean {
+  const vEmail = String(vendor.email || '').toLowerCase().trim();
+  const vCorpEmail = String((vendor as RFQVendorCandidate & { corporateEmail?: string }).corporateEmail || '').toLowerCase().trim();
+  const vName = String(vendor.name || '').toLowerCase().trim();
+  const vContact = String(vendor.contactPerson || '').toLowerCase().trim();
+
+  if (normalizedToken.includes('@')) {
+    if (vEmail === normalizedToken || vCorpEmail === normalizedToken) return true;
+    return !exactOnly && (vEmail.includes(normalizedToken) || vCorpEmail.includes(normalizedToken));
+  }
+  if (vName === normalizedToken || vContact === normalizedToken) return true;
+  return !exactOnly && (vName.includes(normalizedToken) || vContact.includes(normalizedToken));
+}
+
+function matchPasteTokensAgainstPool(
+  tokens: string[],
+  pool: Iterable<RFQVendorCandidate>,
+  isAssigned: (candidate: { id?: string; email?: string } | undefined | null) => boolean
+): { matchedVendors: RFQVendorCandidate[]; notFoundCount: number } {
+  const availablePool = Array.from(pool).filter((v) => isVendorActive(v) && !isAssigned(v));
+  const matchedVendors: RFQVendorCandidate[] = [];
+  const matchedVendorIds = new Set<string>();
+  let notFoundCount = 0;
+
+  for (const token of tokens) {
+    const q = token.toLowerCase().trim();
+    if (!q) continue;
+
+    const found =
+      availablePool.find((v) => !matchedVendorIds.has(v.id) && matchVendorBySearchToken(v, q, true)) ||
+      availablePool.find((v) => !matchedVendorIds.has(v.id) && matchVendorBySearchToken(v, q, false));
+
+    if (found) {
+      matchedVendors.push(found);
+      matchedVendorIds.add(found.id);
+    } else {
+      notFoundCount++;
+    }
+  }
+
+  return { matchedVendors, notFoundCount };
 }
 
 interface InviteVendorsModalProps {
@@ -227,6 +300,9 @@ export default function InviteVendorsModal({ isOpen, rfq, onClose, onInvited }: 
 
   // Persistent registry of all seen vendor records to resolve names in selected chips
   const knownVendorsRef = useRef<Map<string, RFQVendorCandidate>>(new Map());
+  const selectedRef = useRef<Set<string>>(selected);
+  selectedRef.current = selected;
+  const pendingPasteRef = useRef<{ searchKey: string; tokens: string[] } | null>(null);
 
   // Add New Vendor (V0 & V2 feature)
   const [showAddVendorModal, setShowAddVendorModal] = useState(false);
@@ -275,6 +351,7 @@ export default function InviteVendorsModal({ isOpen, rfq, onClose, onInvited }: 
     setSelected(new Set());
     setSubmitFeedback(null);
     setPasteSummary(null);
+    pendingPasteRef.current = null;
     setAllVendors(null);
     setAllVendorsError(null);
     setAllVendorsPagination(null);
@@ -379,6 +456,39 @@ export default function InviteVendorsModal({ isOpen, rfq, onClose, onInvited }: 
   const allVendorsAbortRef = useRef<AbortController | null>(null);
   useEffect(() => () => allVendorsAbortRef.current?.abort(), []);
 
+  const applyPasteMatches = (tokens: string[], pool: Iterable<RFQVendorCandidate>) => {
+    const { matchedVendors, notFoundCount } = matchPasteTokensAgainstPool(
+      tokens,
+      pool,
+      buildAssignedMatcher(rfq)
+    );
+
+    if (matchedVendors.length > 0) {
+      const nextSelected = new Set(selectedRef.current);
+      let reachedLimit = false;
+      for (const v of matchedVendors) {
+        if (nextSelected.has(v.id)) continue;
+        if (nextSelected.size >= MAX_INVITE_VENDORS) {
+          reachedLimit = true;
+          break;
+        }
+        nextSelected.add(v.id);
+      }
+      selectedRef.current = nextSelected;
+      setSelected(nextSelected);
+
+      if (reachedLimit || matchedVendors.length > MAX_INVITE_VENDORS) {
+        showToast('Limit Reached', formatString(S.maxSelectionWarning, { max: MAX_INVITE_VENDORS }), 'warning');
+      }
+    }
+
+    const summary = notFoundCount > 0
+      ? formatString(S.pasteSummary, { matched: matchedVendors.length, notFound: notFoundCount })
+      : formatString(S.pasteSummaryAllMatched, { matched: matchedVendors.length });
+    setPasteSummary(summary);
+    return { matchedVendors, notFoundCount };
+  };
+
   useEffect(() => {
     if (!isOpen || !rfq || tab !== 'all') {
       allVendorsAbortRef.current?.abort();
@@ -391,12 +501,13 @@ export default function InviteVendorsModal({ isOpen, rfq, onClose, onInvited }: 
     const controller = new AbortController();
     allVendorsAbortRef.current = controller;
     const seq = ++fetchSeqRef.current;
+    const requestPageSize = getAllVendorsRequestPageSize(debouncedSearch);
     setAllVendorsLoading(true);
     setAllVendorsError(null);
     void withVendorFetchSignal(controller.signal, () =>
       fetchAllVendors({
         page: 1,
-        pageSize: ALL_VENDORS_PAGE_SIZE,
+        pageSize: requestPageSize,
         search: debouncedSearch,
         category: categoryFilter,
         ...(minorCategoryFilter ? { minors: [minorCategoryFilter] } : {}),
@@ -406,9 +517,28 @@ export default function InviteVendorsModal({ isOpen, rfq, onClose, onInvited }: 
     ).then((result) => {
       if (seq !== fetchSeqRef.current) return;
       if (result.success) {
-        setAllVendors(stampInvited(result.candidates));
+        const stamped = stampInvited(result.candidates);
+        stamped.forEach((v) => {
+          if (v?.id) knownVendorsRef.current.set(v.id, v);
+        });
+        setAllVendors(stamped);
         setAllVendorsPagination(result.pagination);
+
+        const pendingPaste = pendingPasteRef.current;
+        if (pendingPaste && pendingPaste.searchKey === debouncedSearch) {
+          pendingPasteRef.current = null;
+          const poolMap = new Map<string, RFQVendorCandidate>();
+          candidates.forEach((c) => poolMap.set(c.id, c));
+          stamped.forEach((v) => poolMap.set(v.id, v));
+          knownVendorsRef.current.forEach((v, id) => poolMap.set(id, v));
+          applyPasteMatches(pendingPaste.tokens, poolMap.values());
+        }
       } else {
+        lastFetchedKeyRef.current = null;
+        if (pendingPasteRef.current && pendingPasteRef.current.searchKey === debouncedSearch) {
+          pendingPasteRef.current = null;
+          setPasteSummary(null);
+        }
         setAllVendorsError(resolveAllVendorsErrorMessage(result.error, S.allVendorsLoadFailed, S.dbQueryTimeout));
       }
       setAllVendorsLoading(false);
@@ -424,7 +554,7 @@ export default function InviteVendorsModal({ isOpen, rfq, onClose, onInvited }: 
     setAllVendorsLoadingMore(true);
     void fetchAllVendors({
       page: nextPage,
-      pageSize: ALL_VENDORS_PAGE_SIZE,
+      pageSize: getAllVendorsRequestPageSize(debouncedSearch),
       search: debouncedSearch,
       category: categoryFilter,
       ...(minorCategoryFilter ? { minors: [minorCategoryFilter] } : {}),
@@ -985,7 +1115,7 @@ export default function InviteVendorsModal({ isOpen, rfq, onClose, onInvited }: 
     const found = knownVendorsRef.current.get(id);
     return {
       id,
-      name: found?.name || id,
+      name: resolveVendorChipLabel(found, id),
     };
   });
 
@@ -1000,7 +1130,11 @@ export default function InviteVendorsModal({ isOpen, rfq, onClose, onInvited }: 
     if (tokens.length === 0) return;
 
     e.preventDefault();
-    setSearch(pastedText.replace(/[\r\n\t]+/g, ' ').trim());
+    const fittedTokens = fitSearchTokensToMaxLength(tokens, VENDOR_DIRECTORY_QUERY_SCHEMA.search.maxLength);
+    const activeTokens = fittedTokens.length > 0 ? fittedTokens : [tokens[0].slice(0, VENDOR_DIRECTORY_QUERY_SCHEMA.search.maxLength)];
+    const nextSearch = activeTokens.join(', ');
+    setSearch(nextSearch);
+    setDebouncedSearch(nextSearch);
 
     // Build the deduplicated pool of all available vendors known in the modal
     const poolMap = new Map<string, RFQVendorCandidate>();
@@ -1008,60 +1142,21 @@ export default function InviteVendorsModal({ isOpen, rfq, onClose, onInvited }: 
     (allVendors || []).forEach((v) => poolMap.set(v.id, v));
     knownVendorsRef.current.forEach((v, id) => poolMap.set(id, v));
 
-    const isAssigned = buildAssignedMatcher(rfq);
-    const availablePool = Array.from(poolMap.values()).filter((v) => isVendorActive(v) && !isAssigned(v));
-
-    const matchedVendors: RFQVendorCandidate[] = [];
-    const matchedVendorIds = new Set<string>();
-    let notFoundCount = 0;
-
-    for (const token of tokens) {
-      const q = token.toLowerCase().trim();
-      if (!q) continue;
-
-      const found = availablePool.find((v) => {
-        if (matchedVendorIds.has(v.id)) return false;
-        const vEmail = String(v.email || '').toLowerCase().trim();
-        const vName = String(v.name || '').toLowerCase().trim();
-        const vContact = String(v.contactPerson || '').toLowerCase().trim();
-
-        if (q.includes('@')) {
-          return vEmail === q || vEmail.includes(q);
-        }
-        return vName === q || vName.includes(q) || vContact === q || vContact.includes(q);
-      });
-
-      if (found) {
-        matchedVendors.push(found);
-        matchedVendorIds.add(found.id);
-      } else {
-        notFoundCount++;
+    if (tab === 'all') {
+      const targetKey = `${nextSearch}|${categoryFilter}|${minorCategoryFilter}|${stateFilter}|${cityFilter}`;
+      const alreadyLoadedForKey = allVendors !== null && !allVendorsLoading && lastFetchedKeyRef.current === targetKey;
+      if (alreadyLoadedForKey) {
+        pendingPasteRef.current = null;
+        applyPasteMatches(activeTokens, poolMap.values());
+        return;
       }
+      pendingPasteRef.current = { searchKey: nextSearch, tokens: activeTokens };
+      setPasteSummary(formatString(S.pasteSearching, { count: activeTokens.length }));
+      return;
     }
 
-    if (matchedVendors.length > 0) {
-      let reachedLimit = false;
-      setSelected((prev) => {
-        const next = new Set(prev);
-        for (const v of matchedVendors) {
-          if (next.size >= MAX_INVITE_VENDORS) {
-            reachedLimit = true;
-            break;
-          }
-          next.add(v.id);
-        }
-        return next;
-      });
-
-      if (reachedLimit || matchedVendors.length > MAX_INVITE_VENDORS) {
-        showToast('Limit Reached', formatString(S.maxSelectionWarning, { max: MAX_INVITE_VENDORS }), 'warning');
-      }
-    }
-
-    const summary = notFoundCount > 0
-      ? formatString(S.pasteSummary, { matched: matchedVendors.length, notFound: notFoundCount })
-      : formatString(S.pasteSummaryAllMatched, { matched: matchedVendors.length });
-    setPasteSummary(summary);
+    const { notFoundCount } = applyPasteMatches(activeTokens, poolMap.values());
+    pendingPasteRef.current = notFoundCount > 0 ? { searchKey: nextSearch, tokens: activeTokens } : null;
   };
 
   return (
@@ -1166,6 +1261,7 @@ export default function InviteVendorsModal({ isOpen, rfq, onClose, onInvited }: 
                 data-testid="invite-vendors-search"
                 value={search}
                 onChange={(e) => {
+                  pendingPasteRef.current = null;
                   setSearch(e.target.value);
                   if (!e.target.value) setPasteSummary(null);
                 }}
@@ -1178,7 +1274,9 @@ export default function InviteVendorsModal({ isOpen, rfq, onClose, onInvited }: 
                   type="button"
                   data-testid="clear-search-btn"
                   onClick={() => {
+                    pendingPasteRef.current = null;
                     setSearch('');
+                    setDebouncedSearch('');
                     setPasteSummary(null);
                   }}
                   className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-0.5"

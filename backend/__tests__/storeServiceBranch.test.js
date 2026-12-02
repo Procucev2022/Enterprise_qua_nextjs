@@ -133,12 +133,11 @@ describe('Store Service Deep Branch & Fallback Tests', () => {
     expect(histRes.importedCount).toBe(1);
 
     // 9. Support Chat
-    // No assistant is connected: every question gets not_configured, never a canned reply or a ticket.
+    // Answers grounded queries without creating fake tickets or escalations.
     for (const question of ['I am unsatisfied and want to connect with agent', 'tell me about subscription plans', 'generic question']) {
       expect(storeService.handleSupportChat(question)).toMatchObject({
-        success: false,
-        status: 'not_configured',
-        reply: null,
+        success: true,
+        status: 'answered',
         isEscalated: false,
         ticketId: null,
       });

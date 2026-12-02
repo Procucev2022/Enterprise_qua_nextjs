@@ -14,6 +14,8 @@ import {
   dominantMajorCategory,
   KNOWN_KEYWORD_RULES,
   resolveMinorCategory,
+  isPlaceholderMajor,
+  needsAutoCategorize,
 } from '@/lib/categoryTaxonomy';
 import { MASTER_CATEGORY_TAXONOMY, MASTER_CATEGORY_GROUPS } from '@/lib/categoryTaxonomySeed';
 
@@ -345,5 +347,26 @@ describe('resolveMinorCategory', () => {
   it('returns empty string when all arguments are empty or no match is found', () => {
     expect(resolveMinorCategory('', '', '')).toBe('');
     expect(resolveMinorCategory('Unknown Gizmo XYZ123', 'Model 999', '')).toBe('');
+  });
+});
+
+describe('needsAutoCategorize', () => {
+  it('treats the unclassified Others – New Product placeholder as a placeholder', () => {
+    expect(isPlaceholderMajor('Others – New Product')).toBe(true);
+    expect(isPlaceholderMajor('Others - New Product')).toBe(true);
+    expect(isPlaceholderMajor('Others – New Service')).toBe(false);
+    expect(isPlaceholderMajor('IT')).toBe(false);
+    expect(isPlaceholderMajor(undefined)).toBe(false);
+  });
+
+  it('classifies rows with no division, or only the placeholder division and no category', () => {
+    expect(needsAutoCategorize({ itemName: 'Lenovo', majorCategory: '' })).toBe(true);
+    expect(needsAutoCategorize({ itemName: 'Lenovo', majorCategory: 'Others – New Product', minorCategory: '' })).toBe(true);
+  });
+
+  it('leaves rows that are already categorized or have no description', () => {
+    expect(needsAutoCategorize({ itemName: 'Lenovo', majorCategory: 'IT', minorCategory: '' })).toBe(false);
+    expect(needsAutoCategorize({ itemName: 'Office cabin', majorCategory: 'Others – New Product', minorCategory: 'Office & security Cabins' })).toBe(false);
+    expect(needsAutoCategorize({ itemName: '  ', majorCategory: '' })).toBe(false);
   });
 });
