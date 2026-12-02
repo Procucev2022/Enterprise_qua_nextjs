@@ -633,6 +633,19 @@ describe('Controllers Error & Edge-Case Coverage', () => {
 
     await supportChatController.sendMessage({ body: {} }, res, next);
     expect(res.status).toHaveBeenCalledWith(400);
+
+    const chatSpy = jest.spyOn(storeService, 'handleSupportChat').mockReturnValueOnce({
+      success: false,
+      status: 'not_configured',
+      reply: null,
+    });
+    try {
+      await supportChatController.sendMessage({ body: { prompt: 'Unanswered topic', userRole: 'buyer' } }, res, next);
+      expect(res.status).toHaveBeenLastCalledWith(503);
+      expect(res.json).toHaveBeenLastCalledWith(expect.objectContaining({ success: false, status: 'not_configured', reply: null }));
+    } finally {
+      chatSpy.mockRestore();
+    }
   });
 
   test('vendorController methods & error handling', async () => {

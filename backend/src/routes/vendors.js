@@ -18,10 +18,10 @@ router.get('/rfq-credits', authenticate, vendorController.getVendorRfqCredits);
 router.get('/presence', authenticate, requireRole('admin', 'category_manager', 'buyer', 'vendor'), vendorController.getVendorsPresence);
 router.post('/heartbeat', authenticate, requireRole('vendor'), vendorController.recordVendorHeartbeat);
 router.get('/bulk-import/:sessionId', authenticate, vendorController.getBulkImportSessionStatus);
-// Protected Vendor Directory — Category Manager with active directory session only.
-router.get('/public', authenticate, requireRole('category_manager'), requireVendorDirectorySession, vendorController.getPublicVendors);
-router.get('/public/filters', authenticate, requireRole('category_manager'), requireVendorDirectorySession, vendorController.getPublicVendorFilters);
-router.get('/public/:id', authenticate, requireRole('category_manager'), requireVendorDirectorySession, vendorController.getPublicVendorById);
+// Protected Vendor Directory — Category Manager or Admin with active directory session only.
+router.get('/public', authenticate, requireRole('admin', 'category_manager'), requireVendorDirectorySession, vendorController.getPublicVendors);
+router.get('/public/filters', authenticate, requireRole('admin', 'category_manager'), requireVendorDirectorySession, vendorController.getPublicVendorFilters);
+router.get('/public/:id', authenticate, requireRole('admin', 'category_manager'), requireVendorDirectorySession, vendorController.getPublicVendorById);
 
 router.get('/subscription-pricing', vendorController.getSubscriptionPricing);
 router.get('/kpi-stats', authenticate, requireRole('admin', 'category_manager'), vendorController.getSellerDirectoryKPIStats);

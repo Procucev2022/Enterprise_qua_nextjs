@@ -1,10 +1,8 @@
 'use client';
 
 import React from 'react';
-import { useRouter } from 'next/navigation';
-import VendorEvaluationSummary from '@/app/buyer/vendor-evaluation-summary';
+import VendorEvaluationSummaryView from '@/app/category-manager/VendorEvaluationSummaryView';
 
 export default function CategoryManagerEvaluationSummaryPage() {
-  const router = useRouter();
-  return <VendorEvaluationSummary onBack={() => router.push('/category-manager/kanban-board')} />;
+  return <VendorEvaluationSummaryView />;
 }

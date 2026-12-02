@@ -286,6 +286,12 @@ describe('360 Vendor Evaluation Requests API (/api/evaluations/requests)', () =>
       .set(authHeader('category_manager'));
     expect(completedRes.status).toBe(200);
     expect(completedRes.body.data).toHaveLength(2);
+
+    const allRes = await request(app)
+      .get('/api/evaluations/requests?status=all')
+      .set(authHeader('admin'));
+    expect(allRes.status).toBe(200);
+    expect(allRes.body.data).toHaveLength(3);
   });
 
   test('falls back cleanly to in-memory store when storage is not configured', async () => {

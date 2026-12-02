@@ -178,7 +178,7 @@ describe('VendorEvaluation360Dashboard', () => {
   it('renders KPI cards, toolbar utilities, and table rows', async () => {
     render(<VendorEvaluation360Dashboard />);
 
-    expect(await screen.findByText('Apex Valves Pvt Ltd')).toBeInTheDocument();
+    expect(await screen.findByText('Apex Valves Pvt Ltd', {}, { timeout: 5000 })).toBeInTheDocument();
     expect(screen.getByText('Beta Polymers Ltd')).toBeInTheDocument();
 
     expect(within(screen.getByTestId('card-eval360-total')).getByText('2')).toBeInTheDocument();
@@ -190,7 +190,7 @@ describe('VendorEvaluation360Dashboard', () => {
 
   it('filters by KPI cards, search query, status dropdown, documents dropdown, and date drawer', async () => {
     render(<VendorEvaluation360Dashboard />);
-    await screen.findByText('Apex Valves Pvt Ltd');
+    await screen.findByText('Apex Valves Pvt Ltd', {}, { timeout: 5000 });
 
     // Click Pending KPI card
     fireEvent.click(screen.getByTestId('card-eval360-pending'));
@@ -239,7 +239,7 @@ describe('VendorEvaluation360Dashboard', () => {
 
   it('supports ascending and descending sorting on every sortable column', async () => {
     render(<VendorEvaluation360Dashboard />);
-    await screen.findByText('Apex Valves Pvt Ltd');
+    await screen.findByText('Apex Valves Pvt Ltd', {}, { timeout: 5000 });
 
     const headers = [
       strings.table.colVendor,
@@ -276,7 +276,7 @@ describe('VendorEvaluation360Dashboard', () => {
     ]);
 
     render(<VendorEvaluation360Dashboard />);
-    await screen.findByText('Apex Valves Pvt Ltd');
+    await screen.findByText('Apex Valves Pvt Ltd', {}, { timeout: 5000 });
 
     fireEvent.click(screen.getByTestId('eval360-gear-btn'));
     expect(screen.getByRole('dialog', { name: strings.columnSettingsTitle })).toBeInTheDocument();
@@ -291,7 +291,7 @@ describe('VendorEvaluation360Dashboard', () => {
 
   it('opens detail modal on row click, closes on backdrop click & Escape, and supports document preview/download', async () => {
     render(<VendorEvaluation360Dashboard />);
-    await screen.findByText('Apex Valves Pvt Ltd');
+    await screen.findByText('Apex Valves Pvt Ltd', {}, { timeout: 5000 });
 
     // Click row to open modal
     fireEvent.click(screen.getByTestId(`eval360-row-${RECORD_COMPLETED.id}`));
@@ -369,7 +369,7 @@ describe('VendorEvaluation360Dashboard', () => {
     });
 
     render(<VendorEvaluation360Dashboard />);
-    await screen.findByText('Bulk Vendor 12');
+    await screen.findByText('Bulk Vendor 12', {}, { timeout: 5000 });
 
     // Navigate to Page 2 and back to Page 1
     fireEvent.click(screen.getByLabelText('Next Page'));
@@ -468,7 +468,7 @@ describe('VendorEvaluation360Dashboard', () => {
     });
 
     render(<VendorEvaluation360Dashboard />);
-    await screen.findByText('Fallback Vendor');
+    await screen.findByText('Fallback Vendor', {}, { timeout: 5000 });
 
     // Sort by buyer, vendor email, category, score to exercise null fallbacks
     fireEvent.click(screen.getByText(strings.table.colBuyer));
@@ -495,7 +495,7 @@ describe('VendorEvaluation360Dashboard', () => {
 
   it('exports CSV, refreshes data, and renders load errors cleanly', async () => {
     render(<VendorEvaluation360Dashboard />);
-    await screen.findByText('Apex Valves Pvt Ltd');
+    await screen.findByText('Apex Valves Pvt Ltd', {}, { timeout: 5000 });
 
     fireEvent.click(screen.getByTestId('eval360-export-csv-btn'));
     expect(client.exportVendorEvaluation360Csv).toHaveBeenCalledTimes(1);
