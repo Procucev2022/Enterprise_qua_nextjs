@@ -169,6 +169,7 @@ const {
   DOMAIN_KEYWORD_MAP,
   MATERIAL_ONLY_KEYWORDS,
   TAXONOMY_CACHE_TTL_MS,
+  AI_CLASSIFICATION,
 } = RFQ_CATEGORY_CLASSIFICATION;
 
 const {
@@ -830,6 +831,226 @@ function normalizeLineItems(rawItems, options = {}) {
  * the first item's description, pluralised when the RFQ covers several items,
  * and truncated so it fits the RFQ header.
  */
+// ==============================================================================
+// AI CLASSIFICATION FALLBACK
+// ==============================================================================
+// Keyword matching only knows the words in DOMAIN_KEYWORD_MAP, so an item such as
+// "Lenovo" with spec "L480" falls through to DEFAULT. For those items only, the
+// model is asked to choose a pair from the category_division taxonomy. Its answer
+// is validated against the same index the review grid uses, so it can never
+// produce a category the grid cannot render. Any failure (no key, timeout, bad
+// JSON, invented category) leaves the item exactly as it was.
+
+const aiClassificationCache = new Map();
+
+function aiCacheKey(entity) {
+  return taxonomyKey(`${entity.itemName || ''} | ${entity.technicalSpecs || ''} | ${entity.brand || ''}`);
+}
+
+function rememberAiClassification(key, value) {
+  if (aiClassificationCache.has(key)) aiClassificationCache.delete(key);
+  aiClassificationCache.set(key, value);
+  while (aiClassificationCache.size > AI_CLASSIFICATION.CACHE_SIZE) {
+    aiClassificationCache.delete(aiClassificationCache.keys().next().value);
+  }
+}
+
+function resetAiClassificationCache() {
+  aiClassificationCache.clear();
+}
+
+/** Off only when RFQ_AI_CLASSIFICATION=false or the caller opts out. */
+function isAiClassificationEnabled(options = {}) {
+  if (options.aiClassification === false) return false;
+  const flag =
+    (typeof process !== 'undefined' && process.env && process.env.RFQ_AI_CLASSIFICATION) ||
+    (typeof globalThis !== 'undefined' && globalThis.__CF_ENV__ && globalThis.__CF_ENV__.RFQ_AI_CLASSIFICATION) ||
+    '';
+  return String(flag).trim().toLowerCase() !== 'false';
+}
+
+/** The taxonomy's own spelling of a minor under a major, or '' (exact match only). */
+function exactMinorUnderMajor(major, minor) {
+  if (!major || !minor) return '';
+  const minorMap = taxonomyIndex.minorsByMajorKey.get(taxonomyKey(major));
+  return (minorMap && minorMap.get(taxonomyKey(minor))) || '';
+}
+
+/**
+ * Turn one model answer into a taxonomy-valid classification, or null.
+ * A valid major with an invalid minor keeps the major and leaves the minor blank
+ * for review; an invalid major is rejected outright.
+ */
+function validateAiClassification(answer) {
+  if (!answer || typeof answer !== 'object') return null;
+  const major = canonicalMajor(answer.majorCategory || answer.major);
+  if (!major) return null;
+  const minor = exactMinorUnderMajor(major, answer.minorCategory || answer.minor);
+  const raw = Number(answer.confidence);
+  const stated = Number.isFinite(raw) ? (raw > 1 ? raw / 100 : raw) : CONFIDENCE.AI_DEFAULT;
+  let confidence = Math.max(0, Math.min(stated, CONFIDENCE.AI_MAX));
+  // Without a minor the item still needs a buyer's decision.
+  if (!minor) confidence = Math.min(confidence, CONFIDENCE.AI_REVIEW_THRESHOLD - 0.01);
+  return { major, minor, confidence: Math.round(confidence * 100) / 100 };
+}
+
+function buildAiClassificationPrompt(items) {
+  const taxonomyLines = [];
+  taxonomyIndex.majorByKey.forEach((major, majorKey) => {
+    const minors = Array.from((taxonomyIndex.minorsByMajorKey.get(majorKey) || new Map()).values());
+    if (minors.length > 0) taxonomyLines.push(`- ${major}: ${minors.join(' | ')}`);
+  });
+  const itemLines = items.map((item, index) => {
+    const parts = [`${index + 1}. item: "${String(item.itemName || '').trim()}"`];
+    if (item.technicalSpecs) parts.push(`specs: "${String(item.technicalSpecs).trim()}"`);
+    if (item.brand) parts.push(`brand: "${String(item.brand).trim()}"`);
+    return parts.join(' | ');
+  });
+  return `You classify procurement line items for an Indian B2B purchasing platform.
+
+For each item choose exactly ONE majorCategory and ONE minorCategory from the CATEGORY LIST.
+Rules:
+- Copy category names exactly as written in the list. Never invent a category.
+- minorCategory must be one of the minors listed under the chosen majorCategory.
+- Use your product knowledge: brand names and model codes identify the product
+  (e.g. "Lenovo L480" is a laptop, "Amaron 150AH" is a battery, "SKF 6205" is a bearing).
+- Classify the item being bought, not a material it is made of.
+- confidence is 0 to 1: how sure you are of the minorCategory. Use below 0.6 when
+  the description is ambiguous (e.g. a brand name alone that makes several products).
+- If you cannot tell even the majorCategory, return null for both.
+
+CATEGORY LIST
+${taxonomyLines.join('\n')}
+
+ITEMS
+${itemLines.join('\n')}
+
+Reply with JSON only:
+{"items":[{"index":1,"majorCategory":"...","minorCategory":"...","confidence":0.9}]}`;
+}
+
+/** Default model call: the shared Gemini chain. Required lazily — geminiService requires this module. */
+async function defaultAiClassifier(prompt) {
+  const gemini = require('./geminiService');
+  if (typeof gemini.isConfigured === 'function' && !gemini.isConfigured()) return null;
+  const result = await gemini.generateJson({
+    prompt,
+    label: 'rfq line item classification',
+    budgetMs: AI_CLASSIFICATION.TIMEOUT_MS,
+  });
+  return result && result.status === 'SUCCESS' ? result.data : null;
+}
+
+function withTimeout(promise, ms) {
+  let timer;
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(null), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+/**
+ * The model's answers as an array, whatever shape it chose. Asked for
+ * {"items":[...]}, it sometimes returns a bare array, or — for a single item —
+ * just the one object, or {"items": {...}}.
+ */
+function aiAnswersFrom(data) {
+  if (!data) return [];
+  if (Array.isArray(data)) return data;
+  if (typeof data !== 'object') return [];
+  if (Array.isArray(data.items)) return data.items;
+  if (data.items && typeof data.items === 'object') return [data.items];
+  if (data.majorCategory || data.major) return [data];
+  return [];
+}
+
+function applyAiClassification(entity, result) {
+  // An item whose stated major the model disagrees with keeps its stated major.
+  if (entity.majorCategory && canonicalMajor(entity.majorCategory) !== result.major) return false;
+  entity.majorCategory = result.major;
+  entity.minorCategory = result.minor;
+  entity.category = result.minor;
+  entity.categoryConfidence = result.confidence;
+  entity.classificationStatus = STATUS.AI;
+  entity.confidence = Math.round(result.confidence * 1000) / 10;
+  return true;
+}
+
+/**
+ * Classify, in place, the entities that fell through to DEFAULT.
+ * Never throws; returns how many entities it classified.
+ */
+async function classifyUnmatchedWithAi(entities, options = {}) {
+  if (!isAiClassificationEnabled(options) || taxonomyIndex.groupCount === 0) return 0;
+  const pending = entities.filter(
+    (e) => e && e.classificationStatus === STATUS.DEFAULT && String(e.itemName || '').trim() !== ''
+  );
+  if (pending.length === 0) return 0;
+
+  let classified = 0;
+  const uncached = [];
+  pending.forEach((entity) => {
+    const cached = aiClassificationCache.get(aiCacheKey(entity));
+    if (cached) {
+      if (applyAiClassification(entity, cached)) classified += 1;
+    } else {
+      uncached.push(entity);
+    }
+  });
+
+  // One request per distinct text, however many rows repeat it.
+  const byKey = new Map();
+  uncached.forEach((entity) => {
+    const key = aiCacheKey(entity);
+    if (!byKey.has(key)) byKey.set(key, []);
+    byKey.get(key).push(entity);
+  });
+  const groups = Array.from(byKey.entries());
+  const batches = [];
+  for (let i = 0; i < groups.length && batches.length < AI_CLASSIFICATION.MAX_BATCHES; i += AI_CLASSIFICATION.BATCH_SIZE) {
+    batches.push(groups.slice(i, i + AI_CLASSIFICATION.BATCH_SIZE));
+  }
+  if (batches.length === 0) return classified;
+
+  const classifier = typeof options.aiClassifier === 'function' ? options.aiClassifier : defaultAiClassifier;
+  const startedAt = Date.now();
+
+  const outcomes = await Promise.all(
+    batches.map(async (batch) => {
+      try {
+        const prompt = buildAiClassificationPrompt(batch.map(([, rows]) => rows[0]));
+        const data = await withTimeout(Promise.resolve(classifier(prompt)), AI_CLASSIFICATION.TIMEOUT_MS);
+        const answers = aiAnswersFrom(data);
+        let count = 0;
+        answers.forEach((answer, position) => {
+          const index = Number.isInteger(Number(answer && answer.index)) ? Number(answer.index) - 1 : position;
+          const group = batch[index];
+          if (!group) return;
+          const result = validateAiClassification(answer);
+          if (!result) return;
+          const [key, rows] = group;
+          rememberAiClassification(key, result);
+          rows.forEach((entity) => {
+            if (applyAiClassification(entity, result)) count += 1;
+          });
+        });
+        return count;
+      } catch (err) {
+        logger.warn('AI line item classification failed; items stay unclassified', { error: err && err.message }, 'RFQ_INGESTION');
+        return 0;
+      }
+    })
+  );
+
+  classified += outcomes.reduce((sum, n) => sum + n, 0);
+  logger.info(
+    `AI classified ${classified} of ${pending.length} unmatched line items`,
+    { pending: pending.length, classified, batches: batches.length, elapsedMs: Date.now() - startedAt },
+    'RFQ_INGESTION'
+  );
+  return classified;
+}
+
 function deriveTitle(entities) {
   if (entities.length === 0) return '';
   const lead = entities[0].itemName;
@@ -876,6 +1097,13 @@ async function buildRFQDraft(payload = {}, options = {}) {
     ensureFutureDate: Boolean(payload.ensureFutureDate || options.ensureFutureDate),
     allowEmptyDeliveryDate,
     source: payload.source || options.source,
+  });
+
+  // Items no explicit category or keyword could place get one AI attempt, before
+  // the header vote below, so a classified item counts towards the RFQ category.
+  await classifyUnmatchedWithAi(entities, {
+    aiClassification: payload.aiClassification ?? options.aiClassification,
+    aiClassifier: options.aiClassifier,
   });
 
   // A declared major category (e.g. the email's "Category: Civil Works") is the
@@ -934,16 +1162,26 @@ entity.minorCategory = (declaredMinor && isMinorUnderMajor(entity.majorCategory,
     : '';
   const headerCategory = declaredMajor || dominantMajor || fallbackCategory;
 
+  // When nothing classified, the 'Others – New Product' fallback is only a
+  // placeholder major: no minor is guessed for it (it used to become 'Office &
+  // security Cabins' for any unknown item), so the buyer picks it in review.
+  const isFallbackHeader = Boolean(fallbackCategory) && headerCategory === fallbackCategory;
+
   // When a header category is resolved, assign it to line items that have no major category
   if (headerCategory) {
     entities.forEach((entity) => {
-      if (!entity.majorCategory) {
+      const hadNoMajor = !entity.majorCategory;
+      if (hadNoMajor) {
         entity.majorCategory = headerCategory;
       }
       if (!entity.minorCategory || entity.minorCategory === entity.majorCategory) {
-entity.minorCategory = (declaredMinor && isMinorUnderMajor(entity.majorCategory, declaredMinor))
-          ? declaredMinor
-          : defaultMinorForMajor(entity.majorCategory);
+        if (isFallbackHeader && hadNoMajor) {
+          entity.minorCategory = '';
+        } else {
+          entity.minorCategory = (declaredMinor && isMinorUnderMajor(entity.majorCategory, declaredMinor))
+            ? declaredMinor
+            : defaultMinorForMajor(entity.majorCategory);
+        }
         entity.category = entity.minorCategory;
       }
     });
@@ -961,10 +1199,11 @@ entity.minorCategory = (declaredMinor && isMinorUnderMajor(entity.majorCategory,
     ? declaredMinor
     : (dominantMinor && (!headerCategory || isMinorUnderMajor(headerCategory, dominantMinor))
         ? dominantMinor
-        : defaultMinorForMajor(headerCategory));
+        : (isFallbackHeader ? '' : defaultMinorForMajor(headerCategory)));
 
   const needsReview = entities.filter(
-    (e) => !e.majorCategory || !e.minorCategory || e.categoryMismatch || e.minorCategory === e.majorCategory || e.classificationStatus === STATUS.DEFAULT || e.majorCategory === 'Others – New Product'
+    (e) => !e.majorCategory || !e.minorCategory || e.categoryMismatch || e.minorCategory === e.majorCategory || e.classificationStatus === STATUS.DEFAULT || e.majorCategory === 'Others – New Product' ||
+      (e.classificationStatus === STATUS.AI && e.categoryConfidence < CONFIDENCE.AI_REVIEW_THRESHOLD)
   ).length;
   const estimatedBudget = deriveEstimatedBudget(payload.estimatedBudget, lineValues);
 
@@ -1043,4 +1282,8 @@ module.exports = {
   getMinorsForMajor,
   deriveTitle,
   buildRFQDraft,
+  classifyUnmatchedWithAi,
+  validateAiClassification,
+  buildAiClassificationPrompt,
+  resetAiClassificationCache,
 };

@@ -841,13 +841,33 @@ const RFQ_CATEGORY_CLASSIFICATION = {
   CONFIDENCE: {
     EXPLICIT: 0.95,
     KEYWORD: 0.9,
+    // Ceiling for an AI classification, so it always ranks below a keyword match.
+    AI_MAX: 0.8,
+    // Used when the model returns a valid pair but no usable confidence figure.
+    AI_DEFAULT: 0.7,
+    // An AI classification below this is kept but flagged for buyer review.
+    AI_REVIEW_THRESHOLD: 0.6,
     DEFAULT: 0.5,
   },
 
   STATUS: {
     EXPLICIT: 'AI_EXTRACTED',
     KEYWORD: 'DOMAIN_KEYWORD_MATCHED',
+    AI: 'AI_CLASSIFIED',
     DEFAULT: 'DEFAULT',
+  },
+
+  // AI fallback for line items that neither an explicit category nor a domain
+  // keyword could classify (e.g. "Lenovo" + "L480"). The model may only pick a
+  // pair from the category_division taxonomy; anything else is discarded.
+  AI_CLASSIFICATION: {
+    // Hard cap on how long one ingest waits for the model before falling back.
+    TIMEOUT_MS: 8000,
+    // Items sent per model call, and the most calls one ingest makes.
+    BATCH_SIZE: 50,
+    MAX_BATCHES: 4,
+    // Classified item texts remembered per worker, so repeats skip the model.
+    CACHE_SIZE: 2000,
   },
 
   // Values that look like a category but carry no routing information, so they
