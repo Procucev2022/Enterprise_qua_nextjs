@@ -2239,7 +2239,9 @@ async function requestEvaluation(req, res, next) {
 
     logger.info(`Sending evaluation request for vendor ${vendor.name} (${vendor.id}) by ${buyerCompany}`, { vendorId: vendor.id, buyerCompany }, 'VENDOR_CONTROLLER');
 
+    const requesterBuyerId = buyerAccount?.id || resolvedOrgId || req.user.sub || req.user.id || null;
     let result = await storeService.requestVendorEvaluationDurably(vendor.id, {
+      buyerId: requesterBuyerId,
       buyerCompany,
       buyerName,
       buyerEmail,
@@ -2248,6 +2250,7 @@ async function requestEvaluation(req, res, next) {
 
     if (!result) {
       result = await storeService.requestVendorEvaluationDurably(vendor.id, {
+        buyerId: requesterBuyerId,
         buyerCompany,
         buyerName,
         buyerEmail,

@@ -1,0 +1,613 @@
+const request = require('supertest');
+const app = require('../src/app');
+const pool = require('../src/db/pool');
+const domainQueries = require('../src/db/domainQueries');
+const evaluation360Queries = require('../src/db/evaluation360Queries');
+const accountDocumentQueries = require('../src/db/accountDocumentQueries');
+const vendorUploadHistoryQueries = require('../src/db/vendorUploadHistoryQueries');
+const authSessionQueries = require('../src/db/authSessionQueries');
+const storeService = require('../src/services/storeService');
+const { authHeader } = require('./testHelpers');
+
+describe('360 Vendor Evaluation Requests API (/api/evaluations/requests)', () => {
+  const originalVendors = storeService.vendors;
+  const originalEvaluations = storeService.evaluations;
+  const originalBuyers = storeService.buyerAccounts;
+  const originalHydrated = storeService.isHydratedFromDB;
+  let originalPool;
+
+  beforeEach(() => {
+    originalPool = pool.pool;
+    jest.spyOn(authSessionQueries, 'isTokenRevoked').mockResolvedValue(false);
+    jest.spyOn(storeService, 'hydrateFromDB').mockResolvedValue({ hydrated: true });
+    storeService.isHydratedFromDB = true;
+  });
+
+  afterEach(() => {
+    pool.pool = originalPool;
+    storeService.vendors = originalVendors;
+    storeService.evaluations = originalEvaluations;
+    storeService.buyerAccounts = originalBuyers;
+    storeService.isHydratedFromDB = originalHydrated;
+    jest.restoreAllMocks();
+  });
+
+  test('rejects unauthenticated and non-management roles', async () => {
+    const unauthRes = await request(app).get('/api/evaluations/requests');
+    expect(unauthRes.status).toBe(401);
+
+    const buyerRes = await request(app)
+      .get('/api/evaluations/requests')
+      .set(authHeader('buyer'));
+    expect(buyerRes.status).toBe(403);
+
+    const vendorRes = await request(app)
+      .get('/api/evaluations/requests')
+      .set(authHeader('vendor'));
+    expect(vendorRes.status).toBe(403);
+  });
+
+  test('validates query parameters via centralized schema', async () => {
+    const badStatus = await request(app)
+      .get('/api/evaluations/requests?status=invalid_status')
+      .set(authHeader('category_manager'));
+    expect(badStatus.status).toBe(400);
+    expect(badStatus.body.success).toBe(false);
+  });
+
+  test('aggregates evaluation requests, completed evaluations, buyer details, and buyer-uploaded documents from DB for both category_manager and admin', async () => {
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+
+    jest.spyOn(evaluation360Queries, 'getEvaluationRequestedVendorsFromDB').mockResolvedValue([
+      {
+        id: 'vnd-pending-1',
+        vendorCode: 'VND-101',
+        name: 'Apex Valves Pvt Ltd',
+        email: 'sales@apexvalves.test',
+        phone: '+919876543210',
+        contactPerson: 'Rajesh Sharma',
+        majorCategory: 'Mechanical',
+        minorCategories: ['Valves'],
+        gstin: '27AABCU9603R1ZM',
+        city: 'Pune',
+        state: 'Maharashtra',
+        pincode: '411001',
+        location: 'Pune, Maharashtra',
+        rating: 4.5,
+        source: 'buyer_uploaded',
+        status: 'PENDING EVALUATION',
+        evaluationRequested: true,
+        evaluationRequestedAt: '2026-11-28T10:00:00.000Z',
+        evaluationRequestedBy: 'Tata Procurement Corp',
+        evaluationRequestedById: 'buyer-1',
+        evaluationRequestedByName: 'Anita Desai',
+        evaluationRequestedByEmail: 'anita@tata.test',
+        evaluationRequestNotes: 'Urgent Q4 qualification',
+        createdAt: '2026-11-20T08:00:00.000Z',
+        documents: [
+          {
+            id: 'vdoc-1',
+            name: 'ISO 9001 Certificate.pdf',
+            fileUrl: 'https://cdn.test/iso-9001.pdf',
+            mimeType: 'application/pdf',
+            fileSize: 204800,
+            uploadedAt: '2026-11-20T08:05:00.000Z',
+          },
+        ],
+      },
+      {
+        id: 'vnd-completed-1',
+        name: 'Sigma Electricals',
+        email: 'contact@sigma.test',
+        phone: '+919900112233',
+        contactPerson: 'Vikram Nair',
+        majorCategory: 'Electrical',
+        source: 'procucev_network',
+        status: 'PREFERRED ENTERPRISE SUPPLIER',
+        evaluationRequested: true,
+        evaluationRequestedAt: '2026-11-25T09:00:00.000Z',
+        evaluationRequestedBy: 'Reliance Retail',
+        buyerId: 'buyer-2',
+      },
+    ]);
+
+    jest.spyOn(domainQueries, 'getEvaluationsFromDB').mockResolvedValue([
+      {
+        id: 'eval-completed-1',
+        vendorId: 'vnd-completed-1',
+        vendorName: 'Sigma Electricals',
+        contactPerson: 'Vikram Nair',
+        email: 'contact@sigma.test',
+        phone: '+919900112233',
+        category: 'Electrical',
+        submissionDate: '2026-11-29T12:00:00.000Z',
+        status: 'PREFERRED ENTERPRISE SUPPLIER',
+        overallScore: 88,
+        systemAction: 'Auto-Approved',
+        moduleScores: {
+          commercial: { weightedScore: 22, weight: 25, remarks: 'Competitive pricing' },
+          technical: { weightedScore: 14, weight: 15, remarks: 'Strong engineering' },
+        },
+        documents: [
+          {
+            id: 'ed-1',
+            name: 'GST Certificate.pdf',
+            type: 'GST',
+            uploadDate: '2026-11-29T12:00:00.000Z',
+            verified: true,
+            status: 'Verified',
+          },
+        ],
+        questionBreakdown: [],
+      },
+      {
+        id: 'eval-standalone-2',
+        vendorId: 'vnd-extra-2',
+        vendorName: 'Orbit Logistics',
+        contactPerson: 'Meera Iyer',
+        email: 'info@orbit.test',
+        phone: '+919112233445',
+        category: 'Logistics',
+        submissionDate: '2026-11-26T15:30:00.000Z',
+        status: 'CONDITIONAL / UNDER REVIEW',
+        overallScore: 72,
+        buyerCompanyName: 'Mahindra Supply',
+        documents: [],
+      },
+    ]);
+
+    jest.spyOn(domainQueries, 'getVendorsByIdsFromDB').mockResolvedValue([
+      {
+        id: 'vnd-extra-2',
+        name: 'Orbit Logistics',
+        email: 'info@orbit.test',
+        phone: '+919112233445',
+        city: 'Chennai',
+        state: 'Tamil Nadu',
+        buyerEmail: 'procurement@mahindra.test',
+        addedByBuyerCompany: 'Mahindra Supply',
+      },
+    ]);
+
+    jest.spyOn(domainQueries, 'getBuyerAccountsFromDB').mockResolvedValue({
+      accounts: [
+        {
+          id: 'buyer-1',
+          organizationName: 'Tata Procurement Corp',
+          contactPerson: 'Anita Desai',
+          corporateEmail: 'anita@tata.test',
+          mobileNumber: '+919811112222',
+        },
+        {
+          id: 'buyer-2',
+          organizationName: 'Reliance Retail',
+          contactPerson: 'Suresh Menon',
+          corporateEmail: 'suresh@reliance.test',
+        },
+      ],
+    });
+
+    jest.spyOn(accountDocumentQueries, 'getAllAccountDocuments').mockResolvedValue([
+      {
+        id: 'adoc-seller-1',
+        accountType: 'seller',
+        accountId: 'vnd-pending-1',
+        documentName: 'Vendor Profile Deck',
+        fileName: 'apex-profile.pdf',
+        fileSize: 512000,
+        mimeType: 'application/pdf',
+        category: 'Company Profile',
+        fileUrl: 'https://cdn.test/apex-profile.pdf',
+        uploadedBy: 'Anita Desai',
+        uploadDate: '2026-11-28T09:30:00.000Z',
+      },
+      {
+        id: 'adoc-buyer-1',
+        accountType: 'buyer',
+        accountId: 'buyer-1',
+        documentName: 'Apex Valves Due Diligence',
+        fileName: 'apex-dd.xlsx',
+        fileSize: 102400,
+        mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        category: 'Vendor Evaluation',
+        fileUrl: 'https://cdn.test/apex-dd.xlsx',
+        description: 'Uploaded by buyer for Apex Valves Pvt Ltd',
+        uploadedBy: 'anita@tata.test',
+        uploadDate: '2026-11-28T09:45:00.000Z',
+      },
+    ]);
+
+    jest.spyOn(vendorUploadHistoryQueries, 'listAllUploadHistory').mockResolvedValue([
+      {
+        id: 'up-batch-1',
+        buyerId: 'buyer-1',
+        buyerEmail: 'anita@tata.test',
+        fileName: 'q4-vendors.xlsx',
+        total: 1,
+        imported: 1,
+        createdAt: '2026-11-20T07:55:00.000Z',
+        records: [
+          {
+            name: 'Apex Valves Pvt Ltd',
+            email: 'sales@apexvalves.test',
+            vendorCode: 'VND-101',
+          },
+        ],
+      },
+    ]);
+
+    const cmRes = await request(app)
+      .get('/api/evaluations/requests')
+      .set(authHeader('category_manager'));
+
+    expect(cmRes.status).toBe(200);
+    expect(cmRes.body.success).toBe(true);
+    expect(cmRes.body.source).toBe('persisted');
+    expect(cmRes.body.summary).toEqual({
+      total: 3,
+      completed: 2,
+      pending: 1,
+      withDocuments: 2,
+      avgScore: 80,
+    });
+    expect(cmRes.body.data).toHaveLength(3);
+
+    // Chronological newest first: eval-completed-1 (Nov 29) -> vnd-pending-1 (Nov 28) -> eval-standalone-2 (Nov 26)
+    expect(cmRes.body.data[0].vendorName).toBe('Sigma Electricals');
+    expect(cmRes.body.data[0].hasEvaluation).toBe(true);
+    expect(cmRes.body.data[0].overallScore).toBe(88);
+    expect(cmRes.body.data[0].buyerCompanyName).toBe('Reliance Retail');
+
+    const apex = cmRes.body.data[1];
+    expect(apex.vendorName).toBe('Apex Valves Pvt Ltd');
+    expect(apex.hasEvaluation).toBe(false);
+    expect(apex.evaluationStatus).toBe('PENDING');
+    expect(apex.buyerName).toBe('Anita Desai');
+    expect(apex.buyerEmail).toBe('anita@tata.test');
+    expect(apex.documents).toHaveLength(4); // vdoc-1 + adoc-seller-1 + adoc-buyer-1 + batch_up-batch-1
+
+    // Admin role receives exact same unfiltered dataset
+    const adminRes = await request(app)
+      .get('/api/evaluations/requests')
+      .set(authHeader('admin'));
+    expect(adminRes.status).toBe(200);
+    expect(adminRes.body.data).toHaveLength(3);
+
+    // Search, status, and date filters
+    const pendingRes = await request(app)
+      .get('/api/evaluations/requests?status=pending&search=Apex&startDate=2026-11-27&endDate=2026-11-29')
+      .set(authHeader('admin'));
+    expect(pendingRes.status).toBe(200);
+    expect(pendingRes.body.data).toHaveLength(1);
+    expect(pendingRes.body.data[0].vendorId).toBe('vnd-pending-1');
+
+    const completedRes = await request(app)
+      .get('/api/evaluations/requests?status=completed')
+      .set(authHeader('category_manager'));
+    expect(completedRes.status).toBe(200);
+    expect(completedRes.body.data).toHaveLength(2);
+  });
+
+  test('falls back cleanly to in-memory store when storage is not configured', async () => {
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(false);
+    storeService.vendors = [
+      {
+        id: 'v-mem-1',
+        name: 'Mem Supplier',
+        email: 'mem@supplier.test',
+        phone: '+919000000001',
+        evaluationRequested: true,
+        evaluationRequestedAt: '2026-12-01T10:00:00.000Z',
+        evaluationRequestedBy: 'Mem Buyer Co',
+      },
+    ];
+    storeService.evaluations = [];
+    storeService.buyerAccounts = [
+      {
+        id: 'b-mem-1',
+        organizationName: 'Mem Buyer Co',
+        contactPerson: 'Kiran Rao',
+        corporateEmail: 'kiran@membuyer.test',
+      },
+    ];
+
+    const res = await request(app)
+      .get('/api/evaluations/requests')
+      .set(authHeader('category_manager'));
+
+    expect(res.status).toBe(200);
+    expect(res.body.source).toBe('in_memory');
+    expect(res.body.data).toHaveLength(1);
+    expect(res.body.data[0].buyerName).toBe('Kiran Rao');
+    expect(res.body.data[0].buyerEmail).toBe('kiran@membuyer.test');
+  });
+
+  test('handles DB errors through Express error handler', async () => {
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+    jest.spyOn(evaluation360Queries, 'getEvaluationRequestedVendorsFromDB').mockRejectedValue(new Error('DB failure'));
+
+    const res = await request(app)
+      .get('/api/evaluations/requests')
+      .set(authHeader('admin'));
+    expect(res.status).toBe(500);
+  });
+
+  test('evaluation360Queries.getEvaluationRequestedVendorsFromDB queries PG/D1 and vendorUploadHistoryQueries.listAllUploadHistory returns mapped batches', async () => {
+    const queryMock = jest.fn().mockResolvedValue({
+      rows: [
+        {
+          raw: JSON.stringify({
+            id: 'v-db-1',
+            name: 'DB Vendor',
+            gstNumber: '27aabcu9603r1zm',
+            tempPassword: 'secret',
+            evaluationRequested: true,
+          }),
+        },
+        { raw: '{invalid-json' },
+        { raw: ['not-an-object'] },
+        null,
+      ],
+    });
+    pool.pool = { query: queryMock };
+
+    const vendors = await evaluation360Queries.getEvaluationRequestedVendorsFromDB(50);
+    expect(vendors).toHaveLength(1);
+    expect(vendors[0].id).toBe('v-db-1');
+    expect(vendors[0].gstin).toBe('27AABCU9603R1ZM');
+    expect(vendors[0].tempPassword).toBeUndefined();
+    expect(queryMock).toHaveBeenCalledWith(
+      expect.stringContaining('FROM vendors'),
+      [50]
+    );
+
+    const defaultedMock = jest.fn().mockResolvedValue({ rows: null });
+    pool.pool = { query: defaultedMock };
+    await expect(evaluation360Queries.getEvaluationRequestedVendorsFromDB('invalid')).resolves.toEqual([]);
+    expect(defaultedMock).toHaveBeenCalledWith(expect.stringContaining('FROM vendors'), [500]);
+
+    const historyQueryMock = jest.fn().mockResolvedValue({
+      rows: [
+        {
+          id: 'up-1',
+          file_name: 'vendors.xlsx',
+          buyer_id: 'b-1',
+          buyer_email: 'b@test.local',
+          records_json: JSON.stringify([{ name: 'V1' }]),
+          created_at: new Date('2026-12-01T00:00:00.000Z'),
+        },
+      ],
+    });
+    pool.pool = { query: historyQueryMock };
+    const batches = await vendorUploadHistoryQueries.listAllUploadHistory(100);
+    expect(batches).toHaveLength(1);
+    expect(batches[0].fileName).toBe('vendors.xlsx');
+    expect(batches[0].records).toEqual([{ name: 'V1' }]);
+  });
+
+  test('returns empty arrays when storage is unavailable for evaluation360Queries.getEvaluationRequestedVendorsFromDB and listAllUploadHistory', async () => {
+    pool.pool = null;
+    await expect(evaluation360Queries.getEvaluationRequestedVendorsFromDB()).resolves.toEqual([]);
+    await expect(vendorUploadHistoryQueries.listAllUploadHistory()).resolves.toEqual([]);
+  });
+
+  test('covers createEvaluation, getEvaluations error/limit branches, and deduplicated/attachment/date edge cases', async () => {
+    // 1. getEvaluations DB error branch
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+    jest.spyOn(domainQueries, 'getEvaluationsFromDB').mockRejectedValueOnce(new Error('Eval read error'));
+    const evalErrRes = await request(app)
+      .get('/api/evaluations?limit=25')
+      .set(authHeader('admin'));
+    expect(evalErrRes.status).toBe(500);
+
+    // 2. createEvaluation role, validation, success, and error branches
+    const nonVendorCreate = await request(app)
+      .post('/api/evaluations')
+      .set(authHeader('buyer'))
+      .send({ documents: [{ name: 'cert.pdf' }] });
+    expect(nonVendorCreate.status).toBe(403);
+
+    const missingEvidenceCreate = await request(app)
+      .post('/api/evaluations')
+      .set(authHeader('vendor'))
+      .send({ documents: [] });
+    expect(missingEvidenceCreate.status).toBe(400);
+
+    jest.spyOn(storeService, 'getVendorById').mockReturnValueOnce(null);
+    jest.spyOn(storeService, 'createEvaluationDurably').mockResolvedValueOnce({ id: 'ev-new-1', overallScore: 84 });
+    const okCreate = await request(app)
+      .post('/api/evaluations')
+      .set(authHeader('vendor'))
+      .send({ documents: [{ name: 'gst.pdf' }], overallScore: 84 });
+    expect(okCreate.status).toBe(201);
+
+    jest.spyOn(storeService, 'getVendorById').mockReturnValueOnce({
+      id: 'v-owned-1',
+      name: 'Owned Supplier',
+      contactPerson: 'Sam',
+      phone: '+919988776655',
+      majorCategory: 'Packaging',
+    });
+    jest.spyOn(storeService, 'createEvaluationDurably').mockRejectedValueOnce(new Error('Insert failed'));
+    const errCreate = await request(app)
+      .post('/api/evaluations')
+      .set(authHeader('vendor'))
+      .send({ documents: [{ name: 'pan.pdf' }] });
+    expect(errCreate.status).toBe(500);
+
+    // 3. getEvaluationRequests edge cases: attachments, duplicate docs, requestedAt newer than evaluatedAt, standalone eval with no vendor
+    jest.spyOn(evaluation360Queries, 'getEvaluationRequestedVendorsFromDB').mockResolvedValue([
+      {
+        id: 'v-edge-1',
+        name: 'Edge Supplier',
+        email: 'edge@supplier.test',
+        source: 'vendor_master_ingestion',
+        evaluationRequested: true,
+        evaluationRequestedAt: '2026-12-01T10:00:00.000Z',
+        evaluationRequestedBy: 'Unknown Org',
+        attachments: [
+          { name: 'AttachmentA.pdf', url: 'https://cdn.test/a.pdf', size: 1024, type: 'application/pdf' },
+          { name: 'AttachmentA.pdf', url: 'https://cdn.test/a.pdf', size: 1024, type: 'application/pdf' },
+        ],
+      },
+    ]);
+    jest.spyOn(domainQueries, 'getEvaluationsFromDB').mockResolvedValue([
+      {
+        id: 'ev-edge-1',
+        vendorId: 'v-edge-1',
+        vendorName: 'Edge Supplier',
+        email: 'edge@supplier.test',
+        submissionDate: '2026-11-20T10:00:00.000Z', // older than requestedAt
+        overallScore: 76,
+        documents: [{ name: 'EvalDoc.pdf', url: 'https://cdn.test/eval.pdf' }],
+      },
+      {
+        id: 'ev-orphan-1',
+        vendorName: 'Orphan Evaluated Supplier',
+        overallScore: 'not-a-number',
+        submissionDate: 'invalid-date',
+        documents: [{ id: 'od-1', name: 'OrphanDoc.pdf', status: 'Pending Review' }],
+      },
+    ]);
+    jest.spyOn(domainQueries, 'getVendorsByIdsFromDB').mockResolvedValue([]);
+    jest.spyOn(domainQueries, 'getBuyerAccountsFromDB').mockResolvedValue({ accounts: [] });
+    jest.spyOn(accountDocumentQueries, 'getAllAccountDocuments').mockResolvedValue([]);
+    jest.spyOn(vendorUploadHistoryQueries, 'listAllUploadHistory').mockResolvedValue([
+      {
+        id: 'up-edge-1',
+        buyerId: 'other-buyer',
+        fileName: 'edge-batch.csv',
+        records: [{ email: 'edge@supplier.test' }],
+      },
+      {
+        id: 'up-other-1',
+        buyerId: 'unrelated',
+        fileName: 'unrelated.csv',
+        records: [{ email: 'someone@else.test' }],
+      },
+    ]);
+
+    const edgeRes = await request(app)
+      .get('/api/evaluations/requests?limit=10&startDate=not-a-date&endDate=not-a-date')
+      .set(authHeader('category_manager'));
+    expect(edgeRes.status).toBe(200);
+    expect(edgeRes.body.data).toHaveLength(2);
+    const edgeItem = edgeRes.body.data.find((r) => r.vendorId === 'v-edge-1');
+    expect(edgeItem.latestActivityAt).toBe('2026-12-01T10:00:00.000Z');
+    expect(edgeItem.documents.length).toBeGreaterThanOrEqual(3);
+
+    // 4. Direct controller invocations for undefined req.query/req.body, !hasStorage getEvaluations, and null DB shapes
+    const evaluationController = require('../src/controllers/evaluationController');
+    const mockRes = () => {
+      const r = { status: jest.fn(), json: jest.fn() };
+      r.status.mockReturnValue(r);
+      return r;
+    };
+
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(false);
+    storeService.isHydratedFromDB = false;
+    jest.spyOn(storeService, 'getEvaluations').mockReturnValueOnce([{ id: 'e-mem' }]);
+    const resMem = mockRes();
+    await evaluationController.getEvaluations({ user: { role: 'admin' } }, resMem, jest.fn());
+    expect(resMem.json).toHaveBeenCalledWith(expect.objectContaining({ source: 'in_memory' }));
+
+    const resNullBody = mockRes();
+    await evaluationController.createEvaluation({ user: { role: 'vendor', email: 'v@test.local' } }, resNullBody, jest.fn());
+    expect(resNullBody.status).toHaveBeenCalledWith(400);
+
+    jest.spyOn(storeService, 'getVendorById').mockReturnValueOnce(null);
+    jest.spyOn(storeService, 'createEvaluationDurably').mockResolvedValueOnce({ id: 'e-min' });
+    const resMinCreate = mockRes();
+    await evaluationController.createEvaluation(
+      { user: { role: 'vendor', email: 'v2@test.local' }, body: { documents: [{ name: 'doc.pdf' }] } },
+      resMinCreate,
+      jest.fn()
+    );
+    expect(resMinCreate.status).toHaveBeenCalledWith(201);
+
+    // 5. Null DB shapes & no-completed avgScore=null branch
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+    jest.spyOn(evaluation360Queries, 'getEvaluationRequestedVendorsFromDB').mockResolvedValueOnce(null);
+    jest.spyOn(domainQueries, 'getEvaluationsFromDB').mockResolvedValueOnce(null);
+    jest.spyOn(domainQueries, 'getBuyerAccountsFromDB').mockResolvedValueOnce(null);
+    jest.spyOn(accountDocumentQueries, 'getAllAccountDocuments').mockResolvedValueOnce([
+      null,
+      {
+        accountType: 'buyer',
+        accountId: 'b-empty',
+        documentName: 'Buyer Eval',
+        fileName: 'eval.pdf',
+        category: 'Vendor Evaluation',
+      },
+    ]);
+    jest.spyOn(vendorUploadHistoryQueries, 'listAllUploadHistory').mockResolvedValueOnce([
+      null,
+      { id: 'b-null', records: [null] },
+    ]);
+    const emptyDbRes = mockRes();
+    await evaluationController.getEvaluationRequests({ user: { role: 'admin' } }, emptyDbRes, jest.fn());
+    expect(emptyDbRes.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        summary: expect.objectContaining({ total: 0, avgScore: null }),
+      })
+    );
+
+    // 6. Cover remaining fallback branches: rejected doc/upload promises, empty vendors/buyers in memory, missing getBuyerAccounts
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+    jest.spyOn(evaluation360Queries, 'getEvaluationRequestedVendorsFromDB').mockResolvedValueOnce([
+      {
+        id: 'v-doc-min',
+        corporateEmail: 'corp@min.test',
+        companyName: 'Minimal Corp',
+        source: 'buyer_uploaded',
+        evaluationRequested: true,
+        documents: [{ fileName: 'only-file.pdf' }],
+      },
+    ]);
+    jest.spyOn(domainQueries, 'getEvaluationsFromDB').mockResolvedValueOnce([
+      {
+        id: 'ev-doc-min',
+        vendorId: 'v-doc-min',
+        vendorName: 'Minimal Corp',
+        overallScore: 80,
+        documents: [{ documentName: 'Doc By DocumentName' }],
+      },
+      {
+        id: 'ev-unmatched-extra',
+        vendorId: 'v-missing-extra',
+        vendorName: 'Extra Unmatched',
+        overallScore: 70,
+        documents: [],
+      },
+    ]);
+    jest.spyOn(domainQueries, 'getVendorsByIdsFromDB').mockRejectedValueOnce(new Error('vendor ids error'));
+    jest.spyOn(domainQueries, 'getBuyerAccountsFromDB').mockResolvedValueOnce({ accounts: null });
+    jest.spyOn(accountDocumentQueries, 'getAllAccountDocuments').mockRejectedValueOnce(new Error('docs err'));
+    jest.spyOn(vendorUploadHistoryQueries, 'listAllUploadHistory').mockRejectedValueOnce(new Error('hist err'));
+
+    const resilientRes = mockRes();
+    await evaluationController.getEvaluationRequests({ user: { role: 'category_manager' } }, resilientRes, jest.fn());
+    expect(resilientRes.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        success: true,
+        summary: expect.objectContaining({ total: 2 }),
+      })
+    );
+
+    // 7. In-memory null collections & missing getBuyerAccounts
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(false);
+    const origGetBuyers = storeService.getBuyerAccounts;
+    storeService.vendors = null;
+    storeService.getBuyerAccounts = undefined;
+    jest.spyOn(storeService, 'getEvaluations').mockReturnValueOnce(null);
+    const memNullRes = mockRes();
+    await evaluationController.getEvaluationRequests({ user: { role: 'admin' } }, memNullRes, jest.fn());
+    storeService.getBuyerAccounts = origGetBuyers;
+    expect(memNullRes.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        source: 'in_memory',
+        summary: expect.objectContaining({ total: 0 }),
+      })
+    );
+  });
+});
