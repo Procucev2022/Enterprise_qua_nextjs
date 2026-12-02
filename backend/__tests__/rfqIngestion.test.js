@@ -956,13 +956,14 @@ describe('RFQ ingestion & summary HTTP routes', () => {
       // mode_1 deliberately: V3 (mode_3) is now publicly visible to category-matched
       // vendors. mode_1 still requires an explicit CM invite, which is what
       // is under test here.
+      const futureDate = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
       const inCat = await request(app).post('/api/rfqs').set(authHeader('buyer')).send({
         title: 'Vendor-visible scoped enquiry',
         category: 'Civil Works',
         extractedEntities: [{ itemName: 'GI pipe fitting set', technicalSpecs: 'Threaded, 50 mm, galvanised', quantity: 4, unit: 'Nos', majorCategory: 'Civil Works', minorCategory: 'Plumbing' }],
         budget: 1000,
-        targetDeliveryDate: '2026-12-01',
-        deadline: '2026-12-01',
+        targetDeliveryDate: futureDate,
+        deadline: futureDate,
         sourcingMode: 'mode_1',
         deliveryLocation: 'Plant A',
         deliveryPincode: '400001',
@@ -975,8 +976,8 @@ describe('RFQ ingestion & summary HTTP routes', () => {
         category: 'Logistics',
         extractedEntities: [{ itemName: 'DOL motor starter', technicalSpecs: '5.5 kW, 415 V, three phase', quantity: 2, unit: 'Nos', majorCategory: 'Engineering Spares - Electrical', minorCategory: 'Motors' }],
         budget: 1000,
-        targetDeliveryDate: '2026-12-01',
-        deadline: '2026-12-01',
+        targetDeliveryDate: futureDate,
+        deadline: futureDate,
         sourcingMode: 'mode_1',
         deliveryLocation: 'Plant A',
         deliveryPincode: '400001',

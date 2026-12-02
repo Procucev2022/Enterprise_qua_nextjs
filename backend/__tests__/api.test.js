@@ -645,7 +645,7 @@ describe('API Route Endpoints', () => {
         category: 'Mechanical',
         deliveryLocation: 'Pune',
         deliveryPincode: '411001',
-        targetDeliveryDate: '2026-12-01',
+        targetDeliveryDate: A_FUTURE_DATE,
         sourcingMode: 'mode_1',
         extractedEntities: [{ ...COMPLETE_LINE_ITEM }],
       });
@@ -1197,7 +1197,7 @@ describe('API Route Endpoints', () => {
           title: 'Invalid Category RFQ',
           deliveryLocation: 'Mumbai Site',
           deliveryPincode: '400701',
-          targetDeliveryDate: '2026-12-01',
+          targetDeliveryDate: A_FUTURE_DATE,
           category: 'Nonexistent Major Category 12345',
           extractedEntities: [{ ...COMPLETE_LINE_ITEM }],
         });
@@ -1213,7 +1213,7 @@ describe('API Route Endpoints', () => {
           title: 'Mismatched Category RFQ',
           deliveryLocation: 'Mumbai Site',
           deliveryPincode: '400701',
-          targetDeliveryDate: '2026-12-01',
+          targetDeliveryDate: A_FUTURE_DATE,
           category: 'Engineering Spares - Electrical',
           minorCategory: 'Food & Beverages',
           extractedEntities: [{ ...COMPLETE_LINE_ITEM }],
@@ -1230,7 +1230,7 @@ describe('API Route Endpoints', () => {
           title: 'Mismatched Line Item Category RFQ',
           deliveryLocation: 'Mumbai Site',
           deliveryPincode: '400701',
-          targetDeliveryDate: '2026-12-01',
+          targetDeliveryDate: A_FUTURE_DATE,
           category: 'Others – New Product',
           extractedEntities: [
             {
