@@ -35,6 +35,7 @@ import {
   fromExtractedEntity,
   updateManualRFQLineItem,
   validateManualRFQForm,
+  getAllowedUnitsForCategory,
 } from '@/lib/manualRfqModel';
 import { PINCODE_PATTERN, isDummyPincode, validatePincode, PostOfficeDetail, resolveLocationFromPostalResult } from '@/lib/validationSchemas';
 import { getMajorCategories, getMinorCategories, dominantMajorCategory, hasMajorCategory, hasMinorCategory } from '@/lib/categoryTaxonomy';
@@ -946,7 +947,7 @@ export default function IngestionWizard({
   const pincodeDebounceRef = useRef<NodeJS.Timeout | null>(null);
   const lineItemsSectionRef = useRef<HTMLElement | null>(null);
 
-  const validation = useMemo(() => validateManualRFQForm(form, pincodeError), [form, pincodeError]);
+  const validation = useMemo(() => validateManualRFQForm(form, pincodeError, pincodePostOffices), [form, pincodeError, pincodePostOffices]);
   const formErrors = submitAttempted ? validation.formErrors : (pincodeError ? { deliveryPincode: pincodeError } : {});
   const lineItemErrors = submitAttempted ? validation.lineItemErrors : {};
 
@@ -1415,7 +1416,7 @@ export default function IngestionWizard({
       return;
     }
 
-    const validation = validateManualRFQForm(form, pincodeError);
+    const validation = validateManualRFQForm(form, pincodeError, pincodePostOffices);
     // The mode check narrows the type for the dispatch below. Validation already reports an unchosen mode.
     if (!validation.isValid || form.sourcingMode === null || !!pincodeError) {
       const missing: string[] = [];
@@ -2263,6 +2264,8 @@ export default function IngestionWizard({
                           <input
                             type="text"
                             aria-label={MODAL.colUnit}
+                            aria-invalid={!!errors.unit}
+                            title={`Allowed units: ${getAllowedUnitsForCategory(item.majorCategory, item.minorCategory).join(', ')}`}
                             value={item.unit}
                             onChange={(e) => patchItem(item.id, { unit: e.target.value })}
                             placeholder={MODAL.unitPlaceholder}

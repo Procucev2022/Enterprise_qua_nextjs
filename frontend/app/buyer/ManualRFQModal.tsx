@@ -69,6 +69,7 @@ import {
   updateManualRFQLineItem,
   validateManualRFQForm,
   isPastDateString,
+  getAllowedUnitsForCategory,
 } from '@/lib/manualRfqModel';
 import { PINCODE_PATTERN, isDummyPincode, validatePincode, PostOfficeDetail, resolveLocationFromPostalResult } from '@/lib/validationSchemas';
 import { UI_STRINGS, formatString, extractionReasonMessage } from '@/lib/uiStrings';
@@ -330,7 +331,7 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
   const [pincodePostOffices, setPincodePostOffices] = useState<PostOfficeDetail[]>([]);
   const pincodeDebounceRef = useRef<NodeJS.Timeout | null>(null);
 
-  const validation = useMemo(() => validateManualRFQForm(form, pincodeError), [form, pincodeError]);
+  const validation = useMemo(() => validateManualRFQForm(form, pincodeError, pincodePostOffices), [form, pincodeError, pincodePostOffices]);
 
   // Held back until the buyer tries to save. Validating on open would greet them
   // with a screen of red against fields they have not reached.
@@ -677,7 +678,7 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
       return;
     }
 
-    if (!validateManualRFQForm(form, pincodeError).isValid || !!pincodeError) return;
+    if (!validateManualRFQForm(form, pincodeError, pincodePostOffices).isValid || !!pincodeError) return;
 
     setIsSaving(true);
     let mode1AssignedVendors: Array<{
@@ -1441,6 +1442,7 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
                               type="text"
                               aria-label={MODAL.colUnit}
                               aria-invalid={!!errors.unit}
+                              title={`Allowed units: ${getAllowedUnitsForCategory(item.majorCategory, item.minorCategory).join(', ')}`}
                               value={item.unit}
                               onChange={(e) => patchItem(item.id, { unit: e.target.value })}
                               placeholder={MODAL.unitPlaceholder}
