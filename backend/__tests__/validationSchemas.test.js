@@ -827,5 +827,27 @@ describe('Ticket and batch chaser schema contract', () => {
       expect(res.sanitizedData.endDate).toBe('2026-11-16');
       expect(res.sanitizedData.dateRangePreset).toBe('last10');
     });
+
+    test('validates vendorDirectoryQuery search length for 20+ vendor email queries', () => {
+      const { VENDOR_DIRECTORY_SEARCH_MAX_LENGTH } = require('../src/config/validationSchemas');
+      const twentyEmails = Array.from(
+        { length: 20 },
+        (_, i) => `sales.vendor${i + 1}@enterprise-cable-supplier.example.com`
+      ).join(', ');
+      expect(twentyEmails.length).toBeGreaterThan(200);
+      expect(twentyEmails.length).toBeLessThanOrEqual(VENDOR_DIRECTORY_SEARCH_MAX_LENGTH);
+
+      const validRes = validatePayload(VALIDATION_SCHEMAS.vendorDirectoryQuery, {
+        buyerId: 'all',
+        search: twentyEmails,
+      });
+      expect(validRes.isValid).toBe(true);
+
+      const tooLongRes = validatePayload(VALIDATION_SCHEMAS.vendorDirectoryQuery, {
+        search: 'x'.repeat(VENDOR_DIRECTORY_SEARCH_MAX_LENGTH + 1),
+      });
+      expect(tooLongRes.isValid).toBe(false);
+      expect(tooLongRes.errors.search).toContain(String(VENDOR_DIRECTORY_SEARCH_MAX_LENGTH));
+    });
   });
 });

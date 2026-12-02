@@ -51,6 +51,8 @@ import {
   isVendorInactive,
   setVendorsActiveStateInStorage,
   normalizeVendorRating,
+  parseSearchTokens,
+  fitSearchTokensToMaxLength,
 } from '@/lib/constants';
 import type { BuyerAccount } from '@/lib/types';
 
@@ -1552,6 +1554,21 @@ describe('Indian address location extraction helpers', () => {
       expect(formatIndianSlashDate('2026-11-30T10:00:00.000Z')).toBe('30/11/2026');
       expect(formatIndianSlashDate(null)).toBe('');
       expect(formatIndianSlashDate('not-a-date')).toBe('');
+    });
+  });
+
+  describe('parseSearchTokens and fitSearchTokensToMaxLength', () => {
+    it('parses delimited, space-separated email, and mixed segments cleanly', () => {
+      expect(parseSearchTokens(null)).toEqual([]);
+      expect(parseSearchTokens('  ')).toEqual([]);
+      expect(parseSearchTokens('a@b.com c@d.com, e@f.com')).toEqual(['a@b.com', 'c@d.com', 'e@f.com']);
+      expect(parseSearchTokens('u1@x.com u2@y.com')).toEqual(['u1@x.com', 'u2@y.com']);
+      expect(parseSearchTokens('Single Supplier Name')).toEqual(['Single Supplier Name']);
+    });
+
+    it('fits whole tokens within maxLength without cutting a token in half', () => {
+      expect(fitSearchTokensToMaxLength(['a@x.com', '  ', 'b@y.com', 'c@z.com'], 16)).toEqual(['a@x.com', 'b@y.com']);
+      expect(fitSearchTokensToMaxLength(['toolong@example.com'], 10)).toEqual([]);
     });
   });
 });

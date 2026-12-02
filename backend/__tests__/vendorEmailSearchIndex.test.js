@@ -219,4 +219,103 @@ describeWithSqlite('D1 indexed vendor email search in getVendorsPageFromDB', () 
       db.close();
     }
   });
+
+  test('chunks 25+ emails and 12+ company names on D1 to stay within D1 100-parameter cap without losing rows or pagination', async () => {
+    const db = setupSqliteVendorDb();
+    const insert = db.prepare(
+      'INSERT INTO vendors (id, email, major_category, status, source, created_at, updated_at, raw) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+    );
+    const batchEmails = [];
+    const batchNames = [];
+    for (let i = 1; i <= 26; i += 1) {
+      const padded = String(i).padStart(2, '0');
+      const email = `bulk.cable.${padded}@supplier-domain-${padded}.example.com`;
+      const name = `Bulk Cable Supplier ${padded}`;
+      batchEmails.push(email);
+      batchNames.push(name);
+      insert.run(
+        `v-bulk-${i}`,
+        email,
+        'Engineering Spares - Electrical',
+        'verified',
+        'self',
+        `2026-12-01T00:${padded}:00Z`,
+        '2026-12-01T00:00:00Z',
+        JSON.stringify({
+          id: `v-bulk-${i}`,
+          name,
+          email,
+          corporateEmail: email,
+          majorCategory: 'Engineering Spares - Electrical',
+          minorCategories: i % 2 === 0 ? ['Copper Cable'] : ['Armoured Cable'],
+        })
+      );
+    }
+
+    const boundCounts = [];
+    const mockD1StrictParamCap = {
+      prepare(sql) {
+        return {
+          bind(...args) {
+            return {
+              async all() {
+                if (args.length > 99) {
+                  throw new Error(`D1_ERROR: too many SQL variables (${args.length} > 99)`);
+                }
+                boundCounts.push(args.length);
+                const results = db.prepare(sql).all(...args);
+                return { results, success: true, meta: {} };
+              },
+            };
+          },
+        };
+      },
+    };
+    pool.pool = null;
+    globalThis.__CF_ENV__ = { DB: mockD1StrictParamCap };
+
+    try {
+      // 26 emails (26 * 4 + 2 = 106 > 100 if unchunked) must succeed cleanly
+      const emailPage = await domainQueries.getVendorsPageFromDB({
+        limit: 50,
+        offset: 0,
+        search: batchEmails.join(', '),
+      });
+      expect(emailPage.total).toBe(26);
+      expect(emailPage.rows).toHaveLength(26);
+      expect(boundCounts.every((c) => c <= 85)).toBe(true);
+
+      // Verify pagination slicing & minorTerms ranking on chunked D1 query (13 of 26 rows have 'Copper Cable', offset 5 -> 8 left)
+      const pagedMinor = await domainQueries.getVendorsPageFromDB({
+        limit: 10,
+        offset: 5,
+        search: batchEmails.join(' '),
+        minorTerms: ['copper cable'],
+      });
+      expect(pagedMinor.rows).toHaveLength(8);
+      expect(pagedMinor.total).toBe(13);
+
+      // Verify pagination slicing when more rows remain (triggers truncated floor total)
+      const pagedFirstPage = await domainQueries.getVendorsPageFromDB({
+        limit: 5,
+        offset: 0,
+        search: batchEmails.join(', '),
+      });
+      expect(pagedFirstPage.rows).toHaveLength(5);
+      expect(pagedFirstPage.total).toBeGreaterThanOrEqual(6);
+
+      // 12 non-email company names (12 * 12 = 144 > 100 if unchunked) must succeed cleanly
+      boundCounts.length = 0;
+      const namePage = await domainQueries.getVendorsPageFromDB({
+        limit: 50,
+        offset: 0,
+        search: batchNames.slice(0, 12).join(', '),
+      });
+      expect(namePage.total).toBe(12);
+      expect(namePage.rows).toHaveLength(12);
+      expect(boundCounts.every((c) => c <= 85)).toBe(true);
+    } finally {
+      db.close();
+    }
+  });
 });

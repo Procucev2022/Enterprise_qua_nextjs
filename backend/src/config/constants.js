@@ -1515,12 +1515,15 @@ const VENDOR_ASSIGNMENT_LIMITS = {
   },
 };
 
+const { VENDOR_DIRECTORY_SEARCH_MAX_LENGTH } = require('./validationSchemas');
+
 const VENDOR_DIRECTORY_QUERY_CONFIG = Object.freeze({
   DEFAULT_PAGE_SIZE: 50,
   MAX_PAGE_SIZE: 200,
   MAX_CATEGORY_FILTERS: 25,
   MAX_FILTER_STRING_LENGTH: 1000,
-  MAX_SEARCH_LENGTH: 200,
+  MAX_SEARCH_LENGTH: VENDOR_DIRECTORY_SEARCH_MAX_LENGTH,
+  MAX_D1_SEARCH_PARAMS: 85,
   MIN_MINOR_POOL_FACTOR: 5,
   MAX_POOL_LIMIT: PUBLIC_VENDOR_MAJOR_LOOKUP_CONFIG.MAX_LIMIT,
   ALL_CATEGORIES_LABEL: 'All Categories',
@@ -3782,14 +3785,18 @@ function parseSearchTokens(search) {
   if (!raw) return [];
 
   if (/[\n\r,;\t]/.test(raw)) {
-    return Array.from(
-      new Set(
-        raw
-          .split(/[\n\r,;\t]+/)
-          .map((s) => s.trim())
-          .filter(Boolean)
-      )
-    ).slice(0, 50);
+    const expanded = [];
+    for (const segment of raw.split(/[\n\r,;\t]+/)) {
+      const trimmed = segment.trim();
+      if (!trimmed) continue;
+      const spaceParts = trimmed.split(/\s+/).map((s) => s.trim()).filter(Boolean);
+      if (spaceParts.length > 1 && spaceParts.every((p) => p.includes('@'))) {
+        expanded.push(...spaceParts);
+      } else {
+        expanded.push(trimmed);
+      }
+    }
+    return Array.from(new Set(expanded)).slice(0, 50);
   }
 
   const parts = raw.split(/\s+/).map((s) => s.trim()).filter(Boolean);
@@ -4776,6 +4783,7 @@ module.exports = {
   VENDOR_PRESENCE_VENDOR_ID_MAX_LENGTH,
   VENDOR_ASSIGNMENT_LIMITS,
   VENDOR_DIRECTORY_QUERY_CONFIG,
+  VENDOR_DIRECTORY_SEARCH_MAX_LENGTH,
   RFQ_MINOR_INVITE_LOOKUP,
   INTERNAL_NOTIFICATION_DEFAULT_RECIPIENTS,
   EXCLUDED_NOTIFICATION_RECIPIENTS,
