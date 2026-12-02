@@ -823,6 +823,190 @@ describe('InviteVendorsModal — All Vendors tab', () => {
       expect(screen.queryByTestId('invite-paste-summary')).not.toBeInTheDocument();
     });
 
+    test('All Vendors tab: pasting 20 vendor emails searches server, auto-selects all 20, shows email fallback in chips when name is blank, and invites all 20', async () => {
+      const twentyVendors = Array.from({ length: 20 }, (_, i) =>
+        candidate({
+          id: `v-all-20-${i + 1}`,
+          name: i < 5 ? '' : `Cable Supplier ${i + 1}`,
+          email: `sales.vendor${i + 1}@kwalitycableindia.com`,
+          majorCategory: 'Electricals',
+        })
+      );
+      const initialPage = [candidate({ id: 'v-init-1', name: 'Initial Vendor', email: 'init@example.com' })];
+      const pastedEmailsText = twentyVendors.map((v) => v.email).join('\r\n');
+
+      mockFetchAllVendors.mockImplementation(async (opts: { search?: string } = {}) => {
+        if (!opts.search) {
+          return {
+            success: true,
+            candidates: initialPage,
+            pagination: { page: 1, pageSize: 50, total: 80000, totalPages: 1600 },
+          };
+        }
+        return {
+          success: true,
+          candidates: twentyVendors,
+          pagination: { page: 1, pageSize: 100, total: 20, totalPages: 1 },
+        };
+      });
+      mockInvite.mockResolvedValue({ success: true, rfq: RFQ, invitedCount: 20 });
+
+      render(<InviteVendorsModal isOpen={true} rfq={RFQ} onClose={mockOnClose} onInvited={mockOnInvited} />);
+      await waitFor(() => expect(screen.getByText(S.noCandidates)).toBeInTheDocument());
+
+      fireEvent.click(screen.getByTestId('invite-tab-all'));
+      await waitFor(() => expect(screen.getByText('Initial Vendor')).toBeInTheDocument());
+
+      const searchInput = screen.getByTestId('invite-vendors-search');
+      fireEvent.paste(searchInput, {
+        clipboardData: {
+          getData: () => pastedEmailsText,
+        },
+      });
+
+      await waitFor(() => {
+        expect(mockFetchAllVendors).toHaveBeenCalledWith(
+          expect.objectContaining({
+            page: 1,
+            pageSize: 100,
+            search: twentyVendors.map((v) => v.email).join(', '),
+          })
+        );
+      });
+
+      await waitFor(() => {
+        expect(screen.getByTestId('invite-paste-summary')).toHaveTextContent(
+          formatString(S.pasteSummaryAllMatched, { matched: 20 })
+        );
+      });
+
+      // Selected chips show email instead of raw UUID when vendor name is blank
+      const selectedBar = screen.getByTestId('selected-vendors-bar');
+      expect(within(selectedBar).getByText(`✓ ${twentyVendors[0].email}`)).toBeInTheDocument();
+      expect(within(selectedBar).getByText('✓ Cable Supplier 6')).toBeInTheDocument();
+      expect(screen.getByTestId('selected-vendor-count')).toHaveTextContent('20/20');
+
+      fireEvent.click(screen.getByTestId('invite-selected-vendors-btn'));
+      await waitFor(() => {
+        expect(mockInvite).toHaveBeenCalledWith(
+          RFQ.id,
+          twentyVendors.map((v) => v.id)
+        );
+      });
+    });
+
+    test('All Vendors tab: pasting 20 emails with missing records reports matched & not found after server search, and clears summary on search failure', async () => {
+      const eighteenVendors = Array.from({ length: 18 }, (_, i) =>
+        candidate({
+          id: `v-found-${i + 1}`,
+          name: `Found Supplier ${i + 1}`,
+          email: `found${i + 1}@domain.com`,
+        })
+      );
+      const pastedTwenty = [
+        ...eighteenVendors.map((v) => v.email),
+        'missing1@domain.com',
+        'missing2@domain.com',
+      ].join('\n');
+
+      mockFetchAllVendors
+        .mockResolvedValueOnce({
+          success: true,
+          candidates: [candidate({ id: 'v-page-1', name: 'Page One', email: 'p1@domain.com' })],
+          pagination: { page: 1, pageSize: 50, total: 100, totalPages: 2 },
+        })
+        .mockResolvedValueOnce({
+          success: true,
+          candidates: eighteenVendors,
+          pagination: { page: 1, pageSize: 100, total: 18, totalPages: 1 },
+        })
+        .mockResolvedValueOnce({
+          success: false,
+          reason: 'SERVER',
+          error: 'Invalid vendor directory query parameters.',
+        });
+
+      render(<InviteVendorsModal isOpen={true} rfq={RFQ} onClose={mockOnClose} onInvited={mockOnInvited} />);
+      await waitFor(() => expect(screen.getByText(S.noCandidates)).toBeInTheDocument());
+
+      fireEvent.click(screen.getByTestId('invite-tab-all'));
+      await waitFor(() => expect(screen.getByText('Page One')).toBeInTheDocument());
+
+      const searchInput = screen.getByTestId('invite-vendors-search');
+      fireEvent.paste(searchInput, {
+        clipboardData: {
+          getData: () => pastedTwenty,
+        },
+      });
+
+      await waitFor(() => {
+        expect(screen.getByTestId('invite-paste-summary')).toHaveTextContent(
+          formatString(S.pasteSummary, { matched: 18, notFound: 2 })
+        );
+      });
+
+      // Subsequent paste that hits an API error clears pasteSummary and displays error cleanly
+      fireEvent.paste(searchInput, {
+        clipboardData: {
+          getData: () => 'fail1@domain.com\nfail2@domain.com',
+        },
+      });
+
+      await waitFor(() => {
+        expect(screen.getByText('Invalid vendor directory query parameters.')).toBeInTheDocument();
+        expect(screen.queryByTestId('invite-paste-summary')).not.toBeInTheDocument();
+      });
+    });
+
+    test('All Vendors tab: resolves pasted tokens immediately when results for that search are already loaded and handles >20 limit', async () => {
+      const twentyTwoVendors = Array.from({ length: 22 }, (_, i) =>
+        candidate({
+          id: `v-cap-${i + 1}`,
+          name: `Cap Supplier ${i + 1}`,
+          email: `cap${i + 1}@domain.com`,
+        })
+      );
+      const pastedEmails = twentyTwoVendors.map((v) => v.email).join(', ');
+
+      mockFetchAllVendors
+        .mockResolvedValueOnce({
+          success: true,
+          candidates: twentyTwoVendors,
+          pagination: { page: 1, pageSize: 50, total: 22, totalPages: 1 },
+        })
+        .mockResolvedValueOnce({
+          success: true,
+          candidates: twentyTwoVendors,
+          pagination: { page: 1, pageSize: 110, total: 22, totalPages: 1 },
+        });
+
+      render(<InviteVendorsModal isOpen={true} rfq={RFQ} onClose={mockOnClose} onInvited={mockOnInvited} />);
+      await waitFor(() => expect(screen.getByText(S.noCandidates)).toBeInTheDocument());
+
+      fireEvent.click(screen.getByTestId('invite-tab-all'));
+      await waitFor(() => expect(screen.getByText('Cap Supplier 1')).toBeInTheDocument());
+
+      const searchInput = screen.getByTestId('invite-vendors-search');
+      fireEvent.paste(searchInput, { clipboardData: { getData: () => pastedEmails } });
+
+      await waitFor(() => {
+        expect(screen.getByTestId('selected-vendor-count')).toHaveTextContent('20/20');
+      });
+      expect(mockShowToast).toHaveBeenCalledWith(
+        'Limit Reached',
+        formatString(S.maxSelectionWarning, { max: MAX_INVITE_VENDORS }),
+        'warning'
+      );
+
+      // Pasting exact same search again resolves synchronously from already-loaded results
+      fireEvent.paste(searchInput, { clipboardData: { getData: () => pastedEmails } });
+      await waitFor(() => {
+        expect(screen.getByTestId('invite-paste-summary')).toHaveTextContent(
+          formatString(S.pasteSummaryAllMatched, { matched: 22 })
+        );
+      });
+    });
+
     test('handles Excel paste where all entries match', async () => {
       const candidatesList = [
         candidate({ id: 'v-p1', name: 'P1 Vendor', email: 'p1@test.com' }),

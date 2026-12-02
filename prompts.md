@@ -11275,3 +11275,43 @@ give me the sample report template here to understand?
 ```text
 create the pr for this issue separately and pass all the coverages and merge in test-v3
 ```
+
+---
+
+### Prompt 506
+
+**Timestamp**: 2026-12-02T14:59:53+05:30
+
+```text
+please check the issue in invite 20 vendors in category manager why it is showing error it taking only 7 vendors?
+```
+
+---
+
+### Prompt 507
+
+**Timestamp**: 2026-12-02T15:36:52+05:30
+
+```text
+continue
+```
+
+---
+
+### Prompt 508
+
+**Timestamp**: 2026-12-02T15:50:10+05:30
+
+```text
+continue
+```
+
+---
+
+### Prompt 509
+
+**Timestamp**: 2026-12-02T16:24:23+05:30
+
+```text
+create the pr and pass all the coverages and ready to merge the pr to test-v3 i can merge the pr manually?
+```

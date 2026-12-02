@@ -1824,6 +1824,8 @@ export const UI_STRINGS = {
     categoryOptionsLoadFailed: 'The category list could not be loaded from the server, so the category options may be incomplete. Reload to try again.',
     pasteSummary: '{matched} matched & selected, {notFound} not found',
     pasteSummaryAllMatched: '{matched} matched & selected',
+    pasteSearching: 'Searching vendor directory for {count} pasted entries…',
+    searchTooLong: 'Search query is too long ({length} characters). Narrow your list to under {max} characters.',
     successWithAccountsMessage: '{count} vendor(s) invited to {rfqNumber}. {provisioned} new login account(s) created with credentials delivered.',
     onboardingDeliveryWarning: '{count} vendor account(s) had issues receiving credentials.',
     onboardingDeliveryWarningTitle: 'Credential Delivery Warning',
