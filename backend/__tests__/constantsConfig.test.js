@@ -965,6 +965,7 @@ describe('free trial credits, moved message objects and ticket constants', () =>
     expect(prodVars.EMAIL_GATEWAY_ADDRESS).toBe('rfq@procucev.com');
     expect(prodVars.GMAIL_SENDER_EMAIL).toBe('rfq@procucev.com');
     expect(prodVars.EMAIL_GATEWAY_AUTO_REGISTER).toBe('true');
+    expect(prodVars.EMAIL_GATEWAY_TRUSTED_FORWARDERS).toBe('invitations@procucev.com,invitations@procucev.store');
 
     const productionVars = wrangler.env?.production?.vars || {};
     expect(productionVars.EMAIL_GATEWAY_ENABLED).toBe('true');
@@ -973,6 +974,7 @@ describe('free trial credits, moved message objects and ticket constants', () =>
     expect(productionVars.EMAIL_GATEWAY_ADDRESS).toBe('rfq@procucev.com');
     expect(productionVars.GMAIL_SENDER_EMAIL).toBe('rfq@procucev.com');
     expect(productionVars.EMAIL_GATEWAY_AUTO_REGISTER).toBe('true');
+    expect(productionVars.EMAIL_GATEWAY_TRUSTED_FORWARDERS).toBe('invitations@procucev.com,invitations@procucev.store');
     expect(wrangler.env?.production?.r2_buckets?.[0]?.bucket_name).toBe('procucev-prod');
 
     const testVars = wrangler.env?.test?.vars || {};

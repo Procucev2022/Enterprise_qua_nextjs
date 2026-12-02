@@ -9,6 +9,8 @@ const {
   CHASER_OUTREACH_MESSAGES,
   SUPPORT_CHAT_STATUS,
   SUPPORT_CHAT_MESSAGES,
+  RFQ_MODES,
+  SOURCING_MODES,
   formatMessage,
   RFQ_DEFAULTS,
   resolveBuyerSourcingMode,
@@ -973,9 +975,43 @@ class StoreService {
    * other in-process paths that still iterate `this.buyerAccounts` directly
    * (e.g. `getBuyerAccounts()`) stay consistent with what was just read.
    */
-  async getBuyerAccountByEmail(email, { fresh = false } = {}) {
+  async getBuyerAccountByEmail(email, { fresh = false, user = null } = {}) {
     if (!email) return null;
     const target = email.toLowerCase();
+
+    if (user && (user.sub || user.id || user.orgId || user.mobile || user.phone || user.mobileNumber)) {
+      const id = user.sub || user.id;
+      const normalizeDigits = (raw) => String(raw || '').replace(/\D/g, '').slice(-10);
+      const userPhoneDigits = normalizeDigits(user.phone || user.mobileNumber || user.mobile);
+      const userOrgId = user.orgId || null;
+      const isUuid = (val) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(val || ''));
+
+      if (id) {
+        const byId = pool.hasStorage()
+          ? await domainQueries.getBuyerAccountByIdFromDB(id, ...(fresh ? [{ fresh: true }] : []))
+          : this.buyerAccounts.find((a) => a.id === id) || null;
+        if (byId) return byId;
+      }
+
+      const candidates = pool.hasStorage()
+        ? (typeof domainQueries.getBuyerAccountsByEmailFromDB === 'function'
+            ? await domainQueries.getBuyerAccountsByEmailFromDB(email, ...(fresh ? [{ fresh: true }] : []))
+            : [await domainQueries.getBuyerAccountByEmailFromDB(email, ...(fresh ? [{ fresh: true }] : []))].filter(Boolean))
+        : this.buyerAccounts.filter((a) => (a.corporateEmail || '').toLowerCase() === target);
+
+      const matched =
+        candidates.find((a) => userOrgId && a.organizationId && a.organizationId === userOrgId) ||
+        candidates.find((a) => userPhoneDigits && normalizeDigits(a.mobileNumber) === userPhoneDigits) ||
+        candidates.find((a) => {
+          const accDigits = normalizeDigits(a.mobileNumber);
+          const hasDifferentOrg = Boolean(userOrgId && a.organizationId && a.organizationId !== userOrgId);
+          const hasDifferentPhone = Boolean(userPhoneDigits && accDigits && accDigits !== userPhoneDigits);
+          const belongsToDifferentUser = Boolean(id && isUuid(a.id) && a.id !== id && (!userOrgId || a.organizationId !== userOrgId));
+          return !hasDifferentOrg && !hasDifferentPhone && !belongsToDifferentUser;
+        }) ||
+        null;
+      return matched;
+    }
 
     if (pool.hasStorage()) {
       try {
@@ -1027,18 +1063,90 @@ class StoreService {
    */
   async ensureBuyerAccountForUser(user) {
     if (!user || user.role !== 'buyer' || !user.email) return null;
-    let existing = await this.getBuyerAccountByEmail(user.email);
     const id = user.sub || user.id;
+    const targetEmail = user.email.toLowerCase().trim();
+    const normalizePhoneDigits = (raw) => String(raw || '').replace(/\D/g, '').slice(-10);
+    const userPhoneDigits = normalizePhoneDigits(user.phone || user.mobileNumber || user.mobile);
+    const userOrgId = user.orgId || null;
+    const isUuid = (val) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(val || ''));
 
-    if (!existing && id && pool.hasStorage()) {
-      existing = await domainQueries.getBuyerAccountByIdFromDB(id, { fresh: true });
+    let existing = null;
+
+    // 1. Always match by exact user/account ID first so accounts sharing an email stay isolated.
+    if (id) {
+      if (pool.hasStorage()) {
+        try {
+          existing = await domainQueries.getBuyerAccountByIdFromDB(id, { fresh: true });
+        } catch (error) {
+          logger.error('Buyer account database lookup by ID failed; refusing to use stale in-memory identity data', {
+            error,
+            operation: 'ensure-buyer-account-by-id',
+          }, 'STORE_SERVICE');
+          const unavailable = new Error('Buyer account storage is temporarily unavailable.');
+          unavailable.code = 'PERSISTENCE_UNAVAILABLE';
+          unavailable.status = 503;
+          unavailable.statusCode = 503;
+          unavailable.cause = error;
+          throw unavailable;
+        }
+      } else {
+        existing = this.buyerAccounts.find((a) => a.id === id) || null;
+      }
       if (existing) {
         const existingIndex = this.buyerAccounts.findIndex((account) => account.id === existing.id);
         if (existingIndex >= 0) this.buyerAccounts[existingIndex] = existing;
         else this.buyerAccounts.unshift(existing);
       }
-    } else if (!existing && id) {
-      existing = this.buyerAccounts.find((a) => a.id === id) || null;
+    }
+
+    // 2. Fall back to email-matched rows only if they match this user's org/phone (or are unowned legacy rows).
+    if (!existing) {
+      let candidates = [];
+      if (pool.hasStorage()) {
+        try {
+          candidates = typeof domainQueries.getBuyerAccountsByEmailFromDB === 'function'
+            ? await domainQueries.getBuyerAccountsByEmailFromDB(user.email)
+            : [await domainQueries.getBuyerAccountByEmailFromDB(user.email)].filter(Boolean);
+        } catch (error) {
+          logger.error('Buyer account database lookup by email failed; refusing to use stale in-memory identity data', {
+            error,
+            operation: 'ensure-buyer-account-by-email',
+          }, 'STORE_SERVICE');
+          const unavailable = new Error('Buyer account storage is temporarily unavailable.');
+          unavailable.code = 'PERSISTENCE_UNAVAILABLE';
+          unavailable.status = 503;
+          unavailable.statusCode = 503;
+          unavailable.cause = error;
+          throw unavailable;
+        }
+      } else {
+        candidates = this.buyerAccounts.filter((a) => (a.corporateEmail || '').toLowerCase() === targetEmail);
+      }
+
+      if (candidates.length === 0) {
+        const emailMatch = await this.getBuyerAccountByEmail(user.email);
+        if (emailMatch) candidates = [emailMatch];
+      }
+
+      if (candidates.length > 0) {
+        existing =
+          candidates.find((a) => userOrgId && a.organizationId && a.organizationId === userOrgId) ||
+          candidates.find((a) => userPhoneDigits && normalizePhoneDigits(a.mobileNumber) === userPhoneDigits) ||
+          candidates.find((a) => {
+            const accPhoneDigits = normalizePhoneDigits(a.mobileNumber);
+            const hasDifferentOrg = Boolean(userOrgId && a.organizationId && a.organizationId !== userOrgId);
+            const hasDifferentPhone = Boolean(userPhoneDigits && accPhoneDigits && accPhoneDigits !== userPhoneDigits);
+            const belongsToDifferentUser = Boolean(id && isUuid(a.id) && a.id !== id && (!userOrgId || a.organizationId !== userOrgId));
+            return !hasDifferentOrg && !hasDifferentPhone && !belongsToDifferentUser;
+          }) ||
+          null;
+
+        if (existing) {
+          const existingIndex = this.buyerAccounts.findIndex((account) => account.id === existing.id);
+          if (existingIndex >= 0) this.buyerAccounts[existingIndex] = existing;
+          else this.buyerAccounts.unshift(existing);
+        }
+      }
     }
 
     let profile = null;
@@ -1141,7 +1249,7 @@ class StoreService {
       corporateEmail: profile?.contactEmail || user.email.toLowerCase(),
       contactPerson: profile?.contactName || user.name || '',
       contactDesignation: profile?.contactDesignation || null,
-      mobileNumber: profile?.contactPhone || user.phone || '',
+      mobileNumber: profile?.contactPhone || user.phone || user.mobileNumber || user.mobile || '',
       organizationId: user.orgId || profile?.organizationId || null,
       gstin: profile?.gstNumber || '',
       pan: profile?.panNumber || '',
@@ -4442,18 +4550,23 @@ class StoreService {
   _reconcileRFQFollowUpStats(rfq) {
     if (!rfq) return rfq;
     const hasAssigned = Array.isArray(rfq.assignedVendors) && rfq.assignedVendors.length > 0;
+    const hasFollowUpVendors = Array.isArray(rfq.followUpData?.vendors) && rfq.followUpData.vendors.length > 0;
     const assigned = hasAssigned
       ? rfq.assignedVendors
-      : (Array.isArray(rfq.followUpData?.vendors) && rfq.followUpData.vendors.length > 0 ? rfq.followUpData.vendors : []);
+      : (hasFollowUpVendors ? rfq.followUpData.vendors : []);
 
     let vCount = assigned.length;
     const fupExisting = rfq.followUpData;
+    const inflatedByProcucevCount =
+      vCount > 0 &&
+      rfq.procucevVendorCount > vCount &&
+      fupExisting?.totalInvited === rfq.procucevVendorCount;
+
     if (vCount === 0) {
       vCount = fupExisting?.totalInvited || fupExisting?.whatsappStats?.total || fupExisting?.smsStats?.total || fupExisting?.emailStats?.total || rfq.procucevVendorCount || 0;
-    } else {
+    } else if (!inflatedByProcucevCount) {
       vCount = Math.max(
         vCount,
-        rfq.procucevVendorCount || 0,
         fupExisting?.totalInvited || 0,
         fupExisting?.whatsappStats?.total || 0,
         fupExisting?.smsStats?.total || 0,
@@ -4483,16 +4596,18 @@ class StoreService {
     }
 
     const fup = rfq.followUpData;
-    fup.totalInvited = Math.max(
-      fup.totalInvited || 0,
-      vCount,
-      fup.whatsappStats?.total || 0,
-      fup.smsStats?.total || 0,
-      fup.emailStats?.total || 0
-    );
     if (!Array.isArray(fup.vendors) || fup.vendors.length === 0) {
       fup.vendors = [...assigned];
     }
+    fup.totalInvited = inflatedByProcucevCount
+      ? vCount
+      : Math.max(
+          fup.totalInvited || 0,
+          vCount,
+          fup.whatsappStats?.total || 0,
+          fup.smsStats?.total || 0,
+          fup.emailStats?.total || 0
+        );
 
     const quotesCount = Math.max(
       Array.isArray(rfq.quotes) ? rfq.quotes.length : 0,
@@ -4527,15 +4642,15 @@ class StoreService {
     fup.callStats = obdVoiceService.summarizeCallStats(fup.vendors);
 
     fup.emailStats = fup.emailStats || { total: vCount, delivered: 0, sent24h: 0, opened: 0 };
-    fup.emailStats.total = Math.max(fup.emailStats.total || 0, vCount);
+    fup.emailStats.total = inflatedByProcucevCount ? vCount : Math.max(fup.emailStats.total || 0, vCount);
     fup.emailStats.delivered = recordedCount(fup.emailStats.delivered);
 
     fup.smsStats = fup.smsStats || { total: vCount, delivered: 0, clicked: 0 };
-    fup.smsStats.total = Math.max(fup.smsStats.total || 0, vCount);
+    fup.smsStats.total = inflatedByProcucevCount ? vCount : Math.max(fup.smsStats.total || 0, vCount);
     fup.smsStats.delivered = recordedCount(fup.smsStats.delivered);
 
     fup.whatsappStats = fup.whatsappStats || { total: vCount, delivered: 0, read: 0, replied: 0 };
-    fup.whatsappStats.total = Math.max(fup.whatsappStats.total || 0, vCount);
+    fup.whatsappStats.total = inflatedByProcucevCount ? vCount : Math.max(fup.whatsappStats.total || 0, vCount);
     fup.whatsappStats.delivered = recordedCount(fup.whatsappStats.delivered);
 
     if (Array.isArray(fup.vendors)) {
@@ -8963,24 +9078,7 @@ class StoreService {
           { channel: 'email', vendor, rfqNumber: updated.rfqNumber, buyerAccountId: updated.buyerAccountId }
         );
       }
-
-      if (vendor.phone) {
-        v0ChannelTasks.push(() => {
-          const bidUrl = whatsAppService.generateOneClickBidUrl(updated.rfqNumber, vendor.email);
-          return {
-            promise: smsService.sendRFQChaserSms({
-              mobile: vendor.phone,
-              vendorName: vendor.name,
-              rfqNumber: updated.rfqNumber,
-              rfqTitle: updated.title,
-              bidLink: bidUrl,
-            }),
-            errorMessage: 'Failed to dispatch initial SMS alert',
-            metadata: {},
-            feedDetails: { channel: 'sms', vendor, rfqNumber: updated.rfqNumber, buyerAccountId: updated.buyerAccountId },
-          };
-        });
-      }
+      // Initial SMS is scheduled 5 minutes after RFQ creation by rfqChaserScheduler.scheduleRFQChasers above.
     }
     this._dispatchChannelWave(v0ChannelTasks);
 
@@ -9353,40 +9451,23 @@ class StoreService {
             );
           }
 
-          if (vendor.phone) {
-            autoChannelTasks.push(() => {
-              const bidUrl = whatsAppService.generateOneClickBidUrl(updated.rfqNumber, vendor.email);
-              return {
-                promise: smsService.sendRFQChaserSms({
-                  mobile: vendor.phone,
-                  vendorName: vendor.name,
-                  rfqNumber: updated.rfqNumber,
-                  rfqTitle: updated.title,
-                  bidLink: bidUrl,
-                }),
-                errorMessage: 'Failed to dispatch initial SMS alert',
-                metadata: {},
-                feedDetails: { channel: 'sms', vendor, rfqNumber: updated.rfqNumber, buyerAccountId: updated.buyerAccountId },
-              };
-            });
-
-            if (updated.sourcingMode === 'mode_2' || updated.sourcingMode === 'mode_3') {
-              autoChannelTasks.push(() => ({
-                promise: whatsAppService.sendRFQInvitationWhatsApp({
-                  phone: vendor.phone,
-                  vendorName: vendor.name,
-                  contactPerson: vendor.contactPerson,
-                  rfqNumber: updated.rfqNumber,
-                  rfqTitle: updated.title,
-                  vendorEmail: vendor.email,
-                  deliveryDate: updated.targetDeliveryDate || updated.deadline,
-                  deliveryLocation: updated.deliveryLocation || updated.deliveryCity,
-                }),
-                errorMessage: 'Failed to dispatch initial WhatsApp prompt',
-                metadata: {},
-                feedDetails: { channel: 'whatsapp', vendor, rfqNumber: updated.rfqNumber, buyerAccountId: updated.buyerAccountId },
-              }));
-            }
+          if (vendor.phone && (updated.sourcingMode === 'mode_2' || updated.sourcingMode === 'mode_3')) {
+            // Initial SMS is scheduled 5 minutes after RFQ creation by rfqChaserScheduler.scheduleRFQChasers above.
+            autoChannelTasks.push(() => ({
+              promise: whatsAppService.sendRFQInvitationWhatsApp({
+                phone: vendor.phone,
+                vendorName: vendor.name,
+                contactPerson: vendor.contactPerson,
+                rfqNumber: updated.rfqNumber,
+                rfqTitle: updated.title,
+                vendorEmail: vendor.email,
+                deliveryDate: updated.targetDeliveryDate || updated.deadline,
+                deliveryLocation: updated.deliveryLocation || updated.deliveryCity,
+              }),
+              errorMessage: 'Failed to dispatch initial WhatsApp prompt',
+              metadata: {},
+              feedDetails: { channel: 'whatsapp', vendor, rfqNumber: updated.rfqNumber, buyerAccountId: updated.buyerAccountId },
+            }));
           }
         }
         this._dispatchChannelWave(autoChannelTasks);
@@ -12136,7 +12217,45 @@ class StoreService {
    * so no reply is composed. Every message gets the not_configured result, and no
    * support ticket is created or claimed.
    */
-  handleSupportChat() {
+  handleSupportChat(prompt = '') {
+    const normalized = String(prompt || '').trim().toLowerCase();
+    const asksAboutModes =
+      /\bsourcing\s+modes?\b/.test(normalized) ||
+      /\bmode[\s_-]*[0-3]\b/.test(normalized) ||
+      (/\bmodes?\b/.test(normalized) && /\b[0-3]\b/.test(normalized));
+
+    if (asksAboutModes) {
+      const explicitNumbers = [...new Set(normalized.match(/\b[0-3]\b/g) || [])];
+      const includeAllCore =
+        explicitNumbers.length !== 1 ||
+        /\bsourcing\s+modes?\b/.test(normalized) ||
+        /\bdifference\b|\bcompare\b|\bvs\b/.test(normalized);
+
+      const targetIds = includeAllCore
+        ? [
+            ...(explicitNumbers.includes('0') ? [RFQ_MODES.MODE_0] : []),
+            RFQ_MODES.MODE_1,
+            RFQ_MODES.MODE_2,
+            RFQ_MODES.MODE_3,
+          ]
+        : [RFQ_MODES[`MODE_${explicitNumbers[0]}`]].filter(Boolean);
+
+      const lines = SOURCING_MODES
+        .filter((def) => targetIds.includes(def.id))
+        .map((def) => `• ${def.name}: ${def.description}`);
+
+      if (lines.length > 0) {
+        return {
+          success: true,
+          status: SUPPORT_CHAT_STATUS.ANSWERED,
+          reply: `Here is how Procucev sourcing modes work:\n\n${lines.join('\n\n')}`,
+          isEscalated: false,
+          ticketId: null,
+          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        };
+      }
+    }
+
     return {
       success: false,
       status: SUPPORT_CHAT_STATUS.NOT_CONFIGURED,

@@ -54,7 +54,7 @@ describe('bootstrapController 100% Branch Coverage', () => {
     expect(res.data.data.evaluations).toEqual([evaluation]);
     expect(getBootSpy).toHaveBeenCalledWith(
       ['acc-full-1', 'buyer@full.com', 'org-full-1', 'sub-1', 'user-id-1', 'buyer@full.com', 'org-full-1'],
-      'buyer@full.com',
+      null,
       { includeManagementCollections: false }
     );
 

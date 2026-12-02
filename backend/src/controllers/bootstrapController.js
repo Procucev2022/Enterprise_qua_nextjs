@@ -236,7 +236,7 @@ async function getBootstrap(req, res, next) {
     const isManagementUser = Boolean(user && (user.role === 'admin' || user.role === 'category_manager'));
     let data;
     try {
-      data = await storeService.getBootstrapData(scopedBuyerArg, user && user.email, {
+      data = await storeService.getBootstrapData(scopedBuyerArg, resolvedBuyerAccount ? null : (user && user.email), {
         includeManagementCollections: isManagementUser,
       });
     } catch (error) {

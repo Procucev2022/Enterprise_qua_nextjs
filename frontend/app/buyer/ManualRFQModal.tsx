@@ -60,6 +60,7 @@ import { buildExtractionRequest } from '@/lib/documentExtraction';
 import RfqUpgradePlanModal from './RfqUpgradePlanModal';
 import RequiredMarker from '@/app/components/RequiredMarker';
 import CategorySearchInput from '@/app/components/CategorySearchInput';
+import ExpandableCellInput from '@/app/components/ExpandableCellInput';
 import {
   addManualRFQLineItem,
   createEmptyManualRFQForm,
@@ -69,6 +70,7 @@ import {
   updateManualRFQLineItem,
   validateManualRFQForm,
   isPastDateString,
+  getAllowedUnitsForCategory,
 } from '@/lib/manualRfqModel';
 import { PINCODE_PATTERN, isDummyPincode, validatePincode, PostOfficeDetail, resolveLocationFromPostalResult } from '@/lib/validationSchemas';
 import { UI_STRINGS, formatString, extractionReasonMessage } from '@/lib/uiStrings';
@@ -330,7 +332,7 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
   const [pincodePostOffices, setPincodePostOffices] = useState<PostOfficeDetail[]>([]);
   const pincodeDebounceRef = useRef<NodeJS.Timeout | null>(null);
 
-  const validation = useMemo(() => validateManualRFQForm(form, pincodeError), [form, pincodeError]);
+  const validation = useMemo(() => validateManualRFQForm(form, pincodeError, pincodePostOffices), [form, pincodeError, pincodePostOffices]);
 
   // Held back until the buyer tries to save. Validating on open would greet them
   // with a screen of red against fields they have not reached.
@@ -677,7 +679,7 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
       return;
     }
 
-    if (!validateManualRFQForm(form, pincodeError).isValid || !!pincodeError) return;
+    if (!validateManualRFQForm(form, pincodeError, pincodePostOffices).isValid || !!pincodeError) return;
 
     setIsSaving(true);
     let mode1AssignedVendors: Array<{
@@ -1337,7 +1339,7 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
                 {MODAL.noItemsMessage}
               </p>
             ) : (
-              <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-gray-800">
+              <div className="overflow-x-auto lg:overflow-visible rounded-xl border border-slate-200 dark:border-gray-800">
                 <table className="w-full text-left min-w-[1080px]">
                   <thead className="bg-slate-50 dark:bg-gray-950/60 text-[10px] uppercase tracking-wide text-slate-500 dark:text-gray-400">
                     <tr>
@@ -1356,25 +1358,23 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
                       return (
                         <tr key={item.id} data-testid={`manual-row-${item.id}`}>
                           <td className="px-2 py-2 align-top">
-                            <input
-                              type="text"
-                              aria-label={MODAL.colItem}
-                              aria-invalid={!!errors.itemName}
+                            <ExpandableCellInput
+                              label={MODAL.colItem}
+                              invalid={!!errors.itemName}
                               value={item.itemName}
-                              onChange={(e) => patchItem(item.id, { itemName: e.target.value })}
+                              onChange={(val) => patchItem(item.id, { itemName: val })}
                               placeholder={MODAL.itemPlaceholder}
                               className="font-medium w-56"
                             />
                             <FieldError message={errors.itemName} />
                           </td>
                           <td className="px-2 py-2 align-top">
-                            <input
-                              type="text"
-                              aria-label={MODAL.colSpecs}
-                              aria-required
-                              aria-invalid={!!errors.technicalSpecs}
+                            <ExpandableCellInput
+                              label={MODAL.colSpecs}
+                              required
+                              invalid={!!errors.technicalSpecs}
                               value={item.technicalSpecs}
-                              onChange={(e) => patchItem(item.id, { technicalSpecs: e.target.value })}
+                              onChange={(val) => patchItem(item.id, { technicalSpecs: val })}
                               placeholder={MODAL.specsPlaceholder}
                               className="w-48"
                             />
@@ -1441,6 +1441,7 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
                               type="text"
                               aria-label={MODAL.colUnit}
                               aria-invalid={!!errors.unit}
+                              title={`Allowed units: ${getAllowedUnitsForCategory(item.majorCategory, item.minorCategory).join(', ')}`}
                               value={item.unit}
                               onChange={(e) => patchItem(item.id, { unit: e.target.value })}
                               placeholder={MODAL.unitPlaceholder}

@@ -18,10 +18,14 @@ const pool = require('../db/pool');
 const { logger } = require('./loggerService');
 const {
   DAILY_RFQ_REPORT_CONFIG,
+  DEFAULT_CATEGORY_TAXONOMY,
   EXCLUDED_DAILY_REPORT_RECIPIENTS,
   EVENT_OUTBOX_TYPES,
+  MAJOR_CATEGORY_ALIASES,
   RFQ_MODE_LABELS,
   RFQ_MODES,
+  foldCategoryDashes,
+  isPlaceholderVendorCategory,
 } = require('../config/constants');
 
 const LOG_CATEGORY = 'DAILY_RFQ_REPORT';
@@ -40,6 +44,98 @@ const DAILY_REPORT_MESSAGES = Object.freeze({
   NOT_SPECIFIED: 'Not specified',
   NO_RECIPIENTS: 'No recipients are configured. Set DAILY_RFQ_REPORT_EMAILS to a comma-separated list of addresses, then retry.',
 });
+
+const ALL_CATEGORIES_TOKEN = 'all categories';
+
+/**
+ * Normalizes a category or division string for dash- and case-insensitive matching.
+ */
+function normalizeCategoryToken(value) {
+  return foldCategoryDashes(String(value || ''))
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+}
+
+const KNOWN_DIVISION_KEYS = new Set(
+  [
+    ...DEFAULT_CATEGORY_TAXONOMY.map((group) => group.majorCategory),
+    ...Object.values(MAJOR_CATEGORY_ALIASES),
+    'Occupational Health and Safety',
+  ]
+    .map(normalizeCategoryToken)
+    .filter(Boolean)
+);
+
+/**
+ * Resolves the RFQ's procurement category ("minor category") for daily reporting,
+ * excluding division ("major category") labels so the Category column never displays divisions.
+ */
+function resolveRfqCategory(rfq) {
+  if (!rfq || typeof rfq !== 'object') {
+    return DAILY_REPORT_MESSAGES.NOT_SPECIFIED;
+  }
+
+  const divisionKeys = new Set(KNOWN_DIVISION_KEYS);
+  const addDivisionKey = (value) => {
+    const key = normalizeCategoryToken(value);
+    if (key) divisionKeys.add(key);
+  };
+
+  addDivisionKey(rfq.majorCategory);
+
+  const items = [
+    ...(Array.isArray(rfq.extractedEntities) ? rfq.extractedEntities : []),
+    ...(Array.isArray(rfq.lineItems) ? rfq.lineItems : []),
+  ];
+  for (const item of items) {
+    if (item && typeof item === 'object') {
+      addDivisionKey(item.majorCategory);
+    }
+  }
+
+  const resolved = [];
+  const seenKeys = new Set();
+  const notSpecifiedKey = normalizeCategoryToken(DAILY_REPORT_MESSAGES.NOT_SPECIFIED);
+
+  const addCategoryCandidate = (raw) => {
+    if (typeof raw !== 'string') return;
+    const trimmed = raw.trim();
+    if (!trimmed || isPlaceholderVendorCategory(trimmed)) return;
+    const key = normalizeCategoryToken(trimmed);
+    if (
+      !key ||
+      key === ALL_CATEGORIES_TOKEN ||
+      key === notSpecifiedKey ||
+      divisionKeys.has(key) ||
+      seenKeys.has(key)
+    ) {
+      return;
+    }
+    seenKeys.add(key);
+    resolved.push(trimmed);
+  };
+
+  addCategoryCandidate(rfq.minorCategory);
+  addCategoryCandidate(rfq.subCategory);
+  if (Array.isArray(rfq.minorCategories)) {
+    rfq.minorCategories.forEach(addCategoryCandidate);
+  }
+  for (const item of items) {
+    if (!item || typeof item !== 'object') continue;
+    addCategoryCandidate(item.minorCategory);
+    addCategoryCandidate(item.subCategory);
+    addCategoryCandidate(item.category);
+  }
+
+  if (resolved.length > 0) {
+    return resolved.join(', ');
+  }
+
+  // Fallback to top-level rfq.category only when it is not a Division (majorCategory)
+  addCategoryCandidate(rfq.category);
+  return resolved.length > 0 ? resolved.join(', ') : DAILY_REPORT_MESSAGES.NOT_SPECIFIED;
+}
 
 function getTzDateParts(date = new Date(), timezone = DAILY_RFQ_REPORT_CONFIG.DEFAULT_TIMEZONE) {
   const safeDate = date instanceof Date && !isNaN(date.getTime()) ? date : new Date();
@@ -220,7 +316,7 @@ async function getDailyRfqReportData({
     const sourceKey = bySource[rawSource] !== undefined ? rawSource : 'web_portal';
     bySource[sourceKey] = (bySource[sourceKey] || 0) + 1;
 
-    const category = rfq.category || DAILY_REPORT_MESSAGES.NOT_SPECIFIED;
+    const category = resolveRfqCategory(rfq);
     byCategory[category] = (byCategory[category] || 0) + 1;
 
     const quotes = Array.isArray(rfq.quotes) ? rfq.quotes : [];
@@ -299,7 +395,7 @@ function buildDailyRfqEmailHtml({ reportDateFormatted, reportDate, summary, rfqs
               ${r.sourceLabel}
             </span>
           </td>
-          <td style="padding: 10px 12px; color: #334155;">${r.category}</td>
+          <td style="padding: 10px 12px; color: #334155;">${resolveRfqCategory(r)}</td>
           <td style="padding: 10px 12px; color: #334155;">${r.buyerAccountName}</td>
           <td style="padding: 10px 12px; text-align: center; color: #64748b; font-size: 12px;">${r.createdAtFormatted}</td>
           <td style="padding: 10px 12px; text-align: center;">
@@ -492,7 +588,7 @@ function buildDailyRfqEmailText({ reportDateFormatted, reportDate, summary, rfqs
   } else {
     rfqs.forEach((r) => {
       lines.push(
-        `${r.index}. [${r.rfqNumber}] ${r.title} | Mode: ${r.sourcingModeLabel} | Channel: ${r.sourceLabel} | Category: ${r.category} | Buyer: ${r.buyerAccountName} | Time: ${r.createdAtFormatted} IST`
+        `${r.index}. [${r.rfqNumber}] ${r.title} | Mode: ${r.sourcingModeLabel} | Channel: ${r.sourceLabel} | Category: ${resolveRfqCategory(r)} | Buyer: ${r.buyerAccountName} | Time: ${r.createdAtFormatted} IST`
       );
     });
   }
@@ -732,6 +828,7 @@ module.exports = {
   formatRfqTime,
   formatDateLabel,
   resolveRecipients,
+  resolveRfqCategory,
   getDailyRfqReportData,
   buildDailyRfqEmailHtml,
   buildDailyRfqEmailText,

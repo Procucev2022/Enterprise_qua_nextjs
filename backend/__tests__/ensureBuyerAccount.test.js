@@ -66,6 +66,7 @@ describe('storeService.ensureBuyerAccountForUser', () => {
     storeService.buyerAccounts = [];
     jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
     jest.spyOn(domainQueries, 'getBuyerAccountByEmailFromDB').mockResolvedValue(null);
+    jest.spyOn(domainQueries, 'getBuyerAccountsByEmailFromDB').mockResolvedValue([]);
     const byId = jest.spyOn(domainQueries, 'getBuyerAccountByIdFromDB').mockResolvedValue(null);
     jest.spyOn(buyerProfileQueries, 'findProfileByIdentifier').mockResolvedValue({ found: false, profile: null });
     const upsert = jest.spyOn(domainQueries, 'upsertBuyerAccountInDB').mockImplementation(async (account) => account);
@@ -86,6 +87,7 @@ describe('storeService.ensureBuyerAccountForUser', () => {
     storeService.buyerAccounts = [];
     jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
     jest.spyOn(domainQueries, 'getBuyerAccountByEmailFromDB').mockResolvedValue(null);
+    jest.spyOn(domainQueries, 'getBuyerAccountsByEmailFromDB').mockResolvedValue([]);
     jest.spyOn(domainQueries, 'getBuyerAccountByIdFromDB').mockResolvedValue(null);
     jest.spyOn(buyerProfileQueries, 'findProfileByIdentifier').mockResolvedValue({ found: false, profile: null });
     jest.spyOn(domainQueries, 'upsertBuyerAccountInDB').mockRejectedValue(new Error('D1 unavailable'));
@@ -226,6 +228,7 @@ describe('storeService.ensureBuyerAccountForUser', () => {
       city: '',
     };
     jest.spyOn(storeService, 'getBuyerAccountByEmail').mockResolvedValue(existing);
+    jest.spyOn(domainQueries, 'getBuyerAccountByIdFromDB').mockResolvedValue(existing);
     jest.spyOn(buyerProfileQueries, 'findProfileByIdentifier').mockResolvedValue({
       found: true,
       profile: {
@@ -390,5 +393,150 @@ describe('updateBuyerAccountDurably PK preservation & ensureBuyerAccountForUser 
     expect(enriched.organizationId).toBe('org-enrich-1');
     expect(enriched.pan).toBe('AAACK3921P');
     expect(enriched.pincode).toBe('560037');
+  });
+
+  test('isolates buyer accounts and RFQs when two accounts share an email with different mobile numbers', async () => {
+    const userA = {
+      id: 'u-shared-a',
+      email: 'shared-buyer@example.com',
+      phone: '9381877013',
+      orgId: 'org-shared-a',
+      orgName: 'Org A',
+      role: 'buyer',
+    };
+    const userB = {
+      id: 'u-shared-b',
+      email: 'shared-buyer@example.com',
+      phone: '9966766905',
+      orgId: 'org-shared-b',
+      orgName: 'Org B',
+      role: 'buyer',
+    };
+
+    const accA = await storeService.ensureBuyerAccountForUser(userA);
+    const accB = await storeService.ensureBuyerAccountForUser(userB);
+
+    expect(accA.id).toBe('u-shared-a');
+    expect(accB.id).toBe('u-shared-b');
+    expect(accA.id).not.toBe(accB.id);
+
+    const createA = await request(app)
+      .post('/api/rfqs')
+      .set(headerFor(userA))
+      .send({
+        title: 'Account A Pump RFQ',
+        category: 'Engineering Spares - Mechanical',
+        targetDeliveryDate: A_FUTURE_DATE,
+        sourcingMode: 'mode_1',
+        deliveryLocation: 'Pune Plant',
+        deliveryPincode: '411001',
+        extractedEntities: [
+          { itemName: 'Pump A', quantity: 2, unit: 'Nos', technicalSpecs: 'SS316', majorCategory: 'Engineering Spares - Mechanical', minorCategory: 'Pumps & Accessories' },
+        ],
+      });
+    expect(createA.statusCode).toBe(201);
+
+    const listB = await request(app).get('/api/rfqs').set(headerFor(userB));
+    expect(listB.statusCode).toBe(200);
+    expect(listB.body.data.map((r) => r.title)).not.toContain('Account A Pump RFQ');
+
+    // Also verify isolation when the session uses `mobile` (JWT shape) and the legacy account lacks `organizationId`
+    storeService.buyerAccounts.unshift({
+      id: 'c30347d4-ee9c-4025-a309-b9bee8978a1a',
+      corporateEmail: 'navin.procucev@gmail.com',
+      organizationName: 'procucev',
+      mobileNumber: '+919157154504',
+    });
+    const newSessionUser = {
+      id: 'a100551b-20ac-4caa-823e-b0a8b426e40d',
+      email: 'navin.procucev@gmail.com',
+      mobile: '+919381877013',
+      name: 'refhvdj',
+      orgId: 'ffdf2b20-306a-43a8-82de-2931d3dc4311',
+      orgName: 'ewjd',
+      role: 'buyer',
+    };
+    const newAcc = await storeService.ensureBuyerAccountForUser(newSessionUser);
+    expect(newAcc.id).toBe('a100551b-20ac-4caa-823e-b0a8b426e40d');
+    expect(newAcc.mobileNumber).toBe('+919381877013');
+    expect(newAcc.organizationName).toBe('ewjd');
+
+    // Notifications and buyer-uploaded vendors of the old account must not leak to the new account
+    storeService.notifications.push({
+      id: 'notif-old-navin-1',
+      recipientId: 'c30347d4-ee9c-4025-a309-b9bee8978a1a',
+      recipientEmail: 'navin.procucev@gmail.com',
+      title: 'Old account notification',
+      message: 'Should not appear in new account',
+      createdAt: new Date().toISOString(),
+    });
+    storeService.vendors.push({
+      id: 'vendor-old-navin-1',
+      companyName: 'ur3ewfrdh',
+      vendorName: 'ur3ewfrdh',
+      email: 'gotaja66@example.com',
+      buyerId: 'c30347d4-ee9c-4025-a309-b9bee8978a1a',
+      buyerAccountId: 'c30347d4-ee9c-4025-a309-b9bee8978a1a',
+      buyerEmail: 'navin.procucev@gmail.com',
+      source: 'buyer_upload',
+      status: 'inactive',
+    });
+
+    const notifRes = await request(app).get('/api/notifications').set(headerFor(newSessionUser));
+    expect(notifRes.statusCode).toBe(200);
+    expect((notifRes.body.data || []).map((n) => n.id)).not.toContain('notif-old-navin-1');
+
+    const vendorRes = await request(app).get('/api/vendors?scope=buyer').set(headerFor(newSessionUser));
+    expect(vendorRes.statusCode).toBe(200);
+    expect((vendorRes.body.data || []).map((v) => v.id)).not.toContain('vendor-old-navin-1');
+
+    // Also cover storeService.getBuyerAccountByEmail({ fresh: true, user }) with storage enabled
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+    const byIdSpy = jest.spyOn(domainQueries, 'getBuyerAccountByIdFromDB').mockResolvedValueOnce({ id: 'u-by-id', corporateEmail: 'a@b.com' });
+    const foundById = await storeService.getBuyerAccountByEmail('a@b.com', { fresh: true, user: { id: 'u-by-id' } });
+    expect(foundById.id).toBe('u-by-id');
+    expect(byIdSpy).toHaveBeenCalledWith('u-by-id', { fresh: true });
+
+    byIdSpy.mockResolvedValueOnce(null);
+    jest.spyOn(domainQueries, 'getBuyerAccountsByEmailFromDB').mockResolvedValueOnce([
+      { id: 'c30347d4-ee9c-4025-a309-b9bee8978a1a', corporateEmail: 'a@b.com', organizationId: 'other-org', mobileNumber: '+911111111111' },
+      { id: 'u-matched-org', corporateEmail: 'a@b.com', organizationId: 'target-org', mobileNumber: '+912222222222' },
+    ]);
+    const foundByOrg = await storeService.getBuyerAccountByEmail('a@b.com', { fresh: true, user: { id: 'u-miss', orgId: 'target-org', phone: '9999999999' } });
+    expect(foundByOrg.id).toBe('u-matched-org');
+
+    byIdSpy.mockResolvedValueOnce(null);
+    jest.spyOn(domainQueries, 'getBuyerAccountsByEmailFromDB').mockResolvedValueOnce([
+      { id: 'legacy-1', corporateEmail: 'a@b.com', organizationId: null, mobileNumber: null },
+    ]);
+    const foundLegacy = await storeService.getBuyerAccountByEmail('a@b.com', { user: { id: 'u-miss', orgId: 'target-org' } });
+    expect(foundLegacy.id).toBe('legacy-1');
+  });
+
+  test('vendorController ownership filter ignores null/foreign accounts and explicit foreign buyerId', async () => {
+    const user = {
+      id: 'a100551b-20ac-4caa-823e-b0a8b426e40d',
+      email: 'navin.procucev@gmail.com',
+      mobile: '+919381877013',
+      orgId: 'ffdf2b20-306a-43a8-82de-2931d3dc4311',
+      orgName: 'ewjd',
+      role: 'buyer',
+    };
+    jest.spyOn(domainQueries, 'getBuyerAccountsByEmailFromDB').mockResolvedValue([
+      null,
+      { id: 'other-org-acc', organizationId: 'different-org', mobileNumber: '+919381877013' },
+      { id: 'other-phone-acc', organizationId: 'ffdf2b20-306a-43a8-82de-2931d3dc4311', mobileNumber: '+919157154504' },
+      { id: 'a100551b-20ac-4caa-823e-b0a8b426e40d', organizationId: 'ffdf2b20-306a-43a8-82de-2931d3dc4311', mobileNumber: '+919381877013' },
+    ]);
+    storeService.vendors.push({
+      id: 'vendor-foreign-explicit-id',
+      companyName: 'Foreign Explicit',
+      buyerId: 'someone-else-id',
+      buyerEmail: 'navin.procucev@gmail.com',
+      source: 'buyer_upload',
+    });
+    const res = await request(app).get('/api/vendors?scope=buyer').set(headerFor(user));
+    expect(res.statusCode).toBe(200);
+    expect((res.body.data || []).map((v) => v.id)).not.toContain('vendor-foreign-explicit-id');
   });
 });

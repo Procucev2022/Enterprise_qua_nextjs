@@ -819,6 +819,45 @@ export function resolveLocationFromPostalResult(
   return [city, state].filter(Boolean).join(', ');
 }
 
+/**
+ * Checks whether a manually edited delivery location still matches the city/district/post-office
+ * resolved for a validated Indian pincode.
+ */
+export function doesLocationMatchPostOffices(
+  location: string,
+  offices?: PostOfficeDetail[]
+): { matches: boolean; expectedLocation?: string } {
+  if (!offices || offices.length === 0) return { matches: true };
+  const normalizedLocation = (location || '').trim().toLowerCase();
+  if (!normalizedLocation) return { matches: true };
+
+  const primary = offices[0];
+  const expectedLocation = [primary?.District, primary?.State].filter(Boolean).join(', ');
+
+  const cityTokens = new Set<string>();
+  const stateTokens = new Set<string>();
+  offices.forEach((office) => {
+    [office.District, office.Division, office.Name, office.Region].forEach((token) => {
+      const cleaned = (token || '').trim().toLowerCase();
+      if (cleaned.length >= 3) cityTokens.add(cleaned);
+    });
+    const state = (office.State || '').trim().toLowerCase();
+    if (state.length >= 3) stateTokens.add(state);
+  });
+
+  if (cityTokens.size > 0) {
+    if (Array.from(cityTokens).some((token) => normalizedLocation.includes(token))) {
+      return { matches: true };
+    }
+    return { matches: false, expectedLocation: expectedLocation || undefined };
+  }
+
+  if (Array.from(stateTokens).some((state) => normalizedLocation.includes(state))) {
+    return { matches: true };
+  }
+  return { matches: false, expectedLocation: expectedLocation || undefined };
+}
+
 /** Public vendor directory search/filter query parameter limits. */
 export const PUBLIC_VENDOR_QUERY_SCHEMA = {
   search: { maxLength: 200 },
