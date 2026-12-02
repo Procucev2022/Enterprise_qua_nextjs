@@ -1242,7 +1242,7 @@ class StoreService {
     }
 
     logger.info('Auto-creating missing buyer account', { id, email: user.email }, 'STORE_SERVICE');
-    return this.addBuyerAccountDurably({
+    const accountPayload = {
       id,
       organizationName: profile?.companyName || user.orgName || user.email,
       brandName: profile?.brandName || '',
@@ -1262,7 +1262,18 @@ class StoreService {
       pincode: profile?.pincode || '',
       country: profile?.country || 'India',
       categories: profile?.categories || [],
-    });
+    };
+    try {
+      return await this.addBuyerAccountDurably(accountPayload);
+    } catch (error) {
+      if (error && error.code === 'BUYER_EMAIL_CONFLICT') {
+        const record = this._buildBuyerAccountRecord(accountPayload);
+        await domainQueries.upsertBuyerAccountInDB({ ...record, corporateEmail: null });
+        this.buyerAccounts.unshift(record);
+        return record;
+      }
+      throw error;
+    }
   }
 
   /**

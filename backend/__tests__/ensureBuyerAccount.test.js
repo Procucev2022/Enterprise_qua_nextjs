@@ -539,4 +539,32 @@ describe('updateBuyerAccountDurably PK preservation & ensureBuyerAccountForUser 
     expect(res.statusCode).toBe(200);
     expect((res.body.data || []).map((v) => v.id)).not.toContain('vendor-foreign-explicit-id');
   });
+
+  test('ensureBuyerAccountForUser retries with nullableEmailColumn when DB has legacy unique corporate_email constraint', async () => {
+    storeService.buyerAccounts = [];
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+    jest.spyOn(domainQueries, 'getBuyerAccountByIdFromDB').mockResolvedValue(null);
+    jest.spyOn(domainQueries, 'getBuyerAccountsByEmailFromDB').mockResolvedValue([]);
+    jest.spyOn(domainQueries, 'getBuyerAccountByEmailFromDB').mockResolvedValue(null);
+    jest.spyOn(buyerProfileQueries, 'findProfileByIdentifier').mockResolvedValue({ found: false, profile: null });
+    const upsertSpy = jest.spyOn(domainQueries, 'upsertBuyerAccountInDB')
+      .mockRejectedValueOnce(Object.assign(new Error('UNIQUE constraint failed: buyer_accounts.corporate_email'), { code: '23505' }))
+      .mockImplementationOnce(async (account) => account);
+
+    const acc = await storeService.ensureBuyerAccountForUser({
+      id: 'a100551b-20ac-4caa-823e-b0a8b426e40d',
+      email: 'navin.procucev@gmail.com',
+      mobile: '+919381877013',
+      orgId: 'ffdf2b20-306a-43a8-82de-2931d3dc4311',
+      orgName: 'ewjd',
+      role: 'buyer',
+    });
+
+    expect(acc.id).toBe('a100551b-20ac-4caa-823e-b0a8b426e40d');
+    expect(acc.corporateEmail).toBe('navin.procucev@gmail.com');
+    expect(upsertSpy).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ id: 'a100551b-20ac-4caa-823e-b0a8b426e40d', corporateEmail: null })
+    );
+  });
 });
