@@ -1220,48 +1220,65 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const tasks: Promise<unknown>[] = [];
 
     if (r === 'buyer') {
-      tasks.push(loaders.ensureActiveBuyerAccount(true));
-
-      if (path === '/buyer' || path === '/buyer/dashboard' || path.startsWith('/buyer/command-center')) {
-        tasks.push(loaders.ensureRFQs(true));
-        tasks.push(loaders.ensureAIFeed(true));
-      } else if (path.startsWith('/buyer/rfq-summary') || path.startsWith('/buyer/rfqs')) {
-        tasks.push(loaders.ensureRFQs(true));
-      } else if (path.startsWith('/buyer/rfq-details')) {
-        tasks.push(loaders.ensureRFQs(true));
-      } else if (path.startsWith('/buyer/quote-matrix')) {
-        tasks.push(loaders.ensureRFQs(true));
-        tasks.push(loaders.ensureVendors(true));
-      } else if (path.startsWith('/buyer/vendor-summary')) {
-        tasks.push(loaders.ensureVendors(true));
-        tasks.push(loaders.ensureVendorEvaluations(true));
-      } else if (path.startsWith('/buyer/vendor-evaluation-summary')) {
-        tasks.push(loaders.ensureVendorEvaluations(true));
-        tasks.push(loaders.ensureVendors(true));
-      } else if (path.startsWith('/buyer/profile')) {
-        tasks.push(loaders.ensureCategoryTaxonomy());
-      } else if (path.startsWith('/buyer/ingestion-wizard')) {
-        tasks.push(loaders.ensureRFQs(true));
-        tasks.push(loaders.ensureCategoryTaxonomy());
-        tasks.push(loaders.ensureVendors(true));
-      } else if (path.startsWith('/buyer/buyer-directory')) {
-        tasks.push(loaders.ensureVendors(true));
-      } else if (path.startsWith('/buyer/subscription-center') || path.startsWith('/buyer/billing-history')) {
-        // Essential activeBuyerAccount already queued
+      if (path.startsWith('/buyer/rfq-details')) {
+        // Detail view fetches the single RFQ via /api/rfqs/:id; avoid forcing full-list refetches.
+        tasks.push(loaders.ensureActiveBuyerAccount());
+        tasks.push(loaders.ensureRFQs());
       } else {
-        tasks.push(loaders.ensureRFQs(true));
+        tasks.push(loaders.ensureActiveBuyerAccount(true));
+
+        if (path === '/buyer' || path === '/buyer/dashboard' || path.startsWith('/buyer/command-center')) {
+          tasks.push(loaders.ensureRFQs(true));
+          tasks.push(loaders.ensureAIFeed(true));
+        } else if (path.startsWith('/buyer/rfq-summary') || path.startsWith('/buyer/rfqs')) {
+          tasks.push(loaders.ensureRFQs(true));
+        } else if (path.startsWith('/buyer/quote-matrix')) {
+          tasks.push(loaders.ensureRFQs(true));
+          tasks.push(loaders.ensureVendors(true));
+        } else if (path.startsWith('/buyer/vendor-summary')) {
+          tasks.push(loaders.ensureVendors(true));
+          tasks.push(loaders.ensureVendorEvaluations(true));
+        } else if (path.startsWith('/buyer/vendor-evaluation-summary')) {
+          tasks.push(loaders.ensureVendorEvaluations(true));
+          tasks.push(loaders.ensureVendors(true));
+        } else if (path.startsWith('/buyer/profile')) {
+          tasks.push(loaders.ensureCategoryTaxonomy());
+        } else if (path.startsWith('/buyer/ingestion-wizard')) {
+          tasks.push(loaders.ensureRFQs(true));
+          tasks.push(loaders.ensureCategoryTaxonomy());
+          tasks.push(loaders.ensureVendors(true));
+        } else if (path.startsWith('/buyer/buyer-directory')) {
+          tasks.push(loaders.ensureVendors(true));
+        } else if (path.startsWith('/buyer/subscription-center') || path.startsWith('/buyer/billing-history')) {
+          // Essential activeBuyerAccount already queued
+        } else {
+          tasks.push(loaders.ensureRFQs(true));
+        }
       }
     } else if (r === 'vendor') {
-      tasks.push(loaders.refreshVendorCredits());
-      tasks.push(loaders.ensureRFQs(true));
-      tasks.push(loaders.ensureVendors(true));
-      tasks.push(loaders.ensureCategoryTaxonomy());
+      if (path.startsWith('/vendor/rfq-details')) {
+        // Detail view fetches the single RFQ via /api/rfqs/:id; avoid forcing full-list refetches.
+        tasks.push(loaders.ensureRFQs());
+        tasks.push(loaders.ensureCategoryTaxonomy());
+      } else {
+        tasks.push(loaders.refreshVendorCredits());
+        tasks.push(loaders.ensureRFQs(true));
+        tasks.push(loaders.ensureVendors(true));
+        tasks.push(loaders.ensureCategoryTaxonomy());
+      }
     } else if (r === 'category_manager' || r === 'admin') {
-      tasks.push(loaders.ensureRFQs(true));
-      tasks.push(loaders.ensureVendors(true));
-      tasks.push(loaders.ensureVendorEvaluations(true));
-      tasks.push(loaders.ensureCategoryTaxonomy());
-      tasks.push(loaders.refreshFromDB());
+      if (path.startsWith('/category-manager/rfq-details')) {
+        // Detail view fetches the single RFQ via /api/rfqs/:id; avoid forcing 5+ full-table refetches.
+        tasks.push(loaders.ensureRFQs());
+        tasks.push(loaders.ensureVendors());
+        tasks.push(loaders.ensureCategoryTaxonomy());
+      } else {
+        tasks.push(loaders.ensureRFQs(true));
+        tasks.push(loaders.ensureVendors(true));
+        tasks.push(loaders.ensureVendorEvaluations(true));
+        tasks.push(loaders.ensureCategoryTaxonomy());
+        tasks.push(loaders.refreshFromDB());
+      }
     } else {
       tasks.push(loaders.ensureRFQs(true));
       tasks.push(loaders.refreshFromDB());
