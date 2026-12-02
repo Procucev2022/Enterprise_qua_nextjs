@@ -2566,6 +2566,7 @@ export const USER_PREFERENCE_KEYS = Object.freeze({
   SELLER_DIRECTORY_COLUMNS: 'seller_directory_columns_pref',
   APPROVALS_COLUMNS: 'qua_approvals_columns',
   DOC_VAULT_COLUMNS: 'qua_doc_vault_col_prefs',
+  VENDOR_EVALUATION_360_COLUMNS: 'qua_vendor_eval_360_col_prefs',
   LOGIN_LOGS_COLUMNS: 'qua_login_logs_col_prefs',
   PAYMENT_DUES_COLUMNS: 'qua_payment_dues_column_prefs',
   REGISTRATION_COLUMNS: 'registration_columns_pref',
@@ -2583,6 +2584,7 @@ export const LEGACY_LOCAL_STORAGE_KEYS: ReadonlyArray<string> = [
   'buyer_directory_columns_pref',
   'seller_directory_columns_pref',
   'qua_doc_vault_col_prefs',
+  'qua_vendor_eval_360_col_prefs',
   'qua_login_logs_col_prefs',
   'qua_payment_dues_column_prefs',
   'registration_columns_pref',
@@ -2601,6 +2603,24 @@ export const LEGACY_SESSION_STORAGE_KEYS: ReadonlyArray<string> = [
   'buyer_directory_state',
   'procucev_buyer_profile_reminder_dismissed',
 ];
+
+export const VENDOR_EVALUATION_360_DEFAULT_COLUMNS = [
+  { key: 'vendor', label: 'Vendor Details', visible: true, required: true },
+  { key: 'buyer', label: 'Requested By (Buyer)', visible: true },
+  { key: 'contact', label: 'Vendor Contact', visible: true },
+  { key: 'category', label: 'Category', visible: true },
+  { key: 'status', label: 'Evaluation Status', visible: true },
+  { key: 'score', label: '360° Score', visible: true },
+  { key: 'documents', label: 'Buyer Documents', visible: true },
+  { key: 'requestedAt', label: 'Request / Eval Date', visible: true },
+  { key: 'actions', label: 'Actions', visible: true, required: true },
+];
+
+export const VENDOR_EVALUATION_360_STATUS_FILTER_OPTIONS = [
+  { id: 'all', label: 'All Statuses' },
+  { id: 'completed', label: 'Evaluation Completed' },
+  { id: 'pending', label: 'Pending Evaluation' },
+] as const;
 
 export const DEFAULT_REGISTRATION_COLUMNS: RegistrationColumnConfig[] = [
   { key: 'userName', label: 'User Name', visible: true, required: true },

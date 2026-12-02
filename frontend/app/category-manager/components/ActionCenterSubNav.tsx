@@ -12,6 +12,7 @@ import {
   Users,
   TrendingUp,
   FolderOpen,
+  Radar,
   ShieldCheck,
 } from 'lucide-react';
 import { UI_STRINGS } from '@/lib/uiStrings';
@@ -100,6 +101,11 @@ export default function ActionCenterSubNav({
       id: 'document_vault',
       label: tabs.documentVault,
       icon: FolderOpen,
+    },
+    {
+      id: 'vendor_evaluation_360',
+      label: tabs.vendorEvaluation360,
+      icon: Radar,
     },
     {
       id: 'login_logs',

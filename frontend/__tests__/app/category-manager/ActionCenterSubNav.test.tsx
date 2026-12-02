@@ -32,7 +32,17 @@ describe('ActionCenterSubNav', () => {
     expect(screen.getByText(UI_STRINGS.actionCenter.tabs.registrations)).toBeInTheDocument();
     expect(screen.getByText(UI_STRINGS.actionCenter.tabs.paymentDues)).toBeInTheDocument();
     expect(screen.getByText(UI_STRINGS.actionCenter.tabs.documentVault)).toBeInTheDocument();
+    expect(screen.getByText(UI_STRINGS.actionCenter.tabs.vendorEvaluation360)).toBeInTheDocument();
     expect(screen.getByText(UI_STRINGS.actionCenter.tabs.loginLogs)).toBeInTheDocument();
+
+    // Verify 360 Vendor Evaluation is positioned strictly between Document Vault and Login Logs
+    const renderedTabs = screen.getAllByRole('tab').map((el) => el.textContent?.trim() || '');
+    const docVaultIdx = renderedTabs.findIndex((t) => t.includes(UI_STRINGS.actionCenter.tabs.documentVault));
+    const eval360Idx = renderedTabs.findIndex((t) => t.includes(UI_STRINGS.actionCenter.tabs.vendorEvaluation360));
+    const loginLogsIdx = renderedTabs.findIndex((t) => t.includes(UI_STRINGS.actionCenter.tabs.loginLogs));
+    expect(docVaultIdx).toBeGreaterThan(-1);
+    expect(eval360Idx).toBe(docVaultIdx + 1);
+    expect(loginLogsIdx).toBe(eval360Idx + 1);
 
     // Verify removed features are explicitly NOT present in the Action Center navigation
     expect(screen.queryByText('Document Tracker')).not.toBeInTheDocument();
@@ -79,6 +89,10 @@ describe('ActionCenterSubNav', () => {
     const documentVaultTab = screen.getByText(UI_STRINGS.actionCenter.tabs.documentVault);
     fireEvent.click(documentVaultTab);
     expect(mockOnSelectTab).toHaveBeenCalledWith('document_vault');
+
+    const eval360Tab = screen.getByText(UI_STRINGS.actionCenter.tabs.vendorEvaluation360);
+    fireEvent.click(eval360Tab);
+    expect(mockOnSelectTab).toHaveBeenCalledWith('vendor_evaluation_360');
 
     const loginLogsTab = screen.getByText(UI_STRINGS.actionCenter.tabs.loginLogs);
     fireEvent.click(loginLogsTab);
