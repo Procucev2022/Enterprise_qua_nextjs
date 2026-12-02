@@ -428,6 +428,28 @@ describe('Role screen routes', () => {
       mockSearchParams.delete('rfq');
     });
 
+    it('rfq details renders immediately from store cache while fetchRFQById refreshes in the background', async () => {
+      mockStore({ rfqs: [RFQ] });
+      mockSearchParams.set('rfq', 'RFQ-1');
+      let resolveFetch!: (val: { success: true; rfq: RFQItem }) => void;
+      mockFetchRFQById.mockReturnValue(
+        new Promise((resolve) => {
+          resolveFetch = resolve;
+        })
+      );
+
+      render(<BuyerRFQDetailsPage />);
+      expect(screen.getByTestId('rfq-details')).toBeInTheDocument();
+
+      mockSearchParams.set('rfq', 'rfq-1');
+      render(<CmRFQDetailsPage />);
+      expect(screen.getAllByTestId('rfq-details').length).toBe(2);
+
+      resolveFetch({ success: true, rfq: RFQ });
+      await waitFor(() => expect(mockFetchRFQById).toHaveBeenCalledWith('rfq-1'));
+      mockSearchParams.delete('rfq');
+    });
+
     it('evaluation summary clears the selection and returns to the vendor list', () => {
       render(<BuyerEvaluationSummaryPage />);
       clickCallback('evaluation-summary:onBack');

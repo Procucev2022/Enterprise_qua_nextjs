@@ -29,7 +29,7 @@ async function resolveRecipient(req) {
     if (req.user.buyerAccountId || req.user.buyerId) {
       return { type: 'buyer', id: req.user.buyerAccountId || req.user.buyerId };
     }
-    const account = await storeService.getBuyerAccountByEmail(req.user.email);
+    const account = await storeService.getBuyerAccountByEmail(req.user.email, { user: req.user });
     if (account) {
       req.user.buyerAccountId = account.id;
       return { type: 'buyer', id: account.id };

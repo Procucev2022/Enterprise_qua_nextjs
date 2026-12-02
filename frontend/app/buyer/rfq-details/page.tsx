@@ -1,10 +1,11 @@
 'use client';
 
-import React, { Suspense, useCallback, useEffect, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { AlertCircle, Loader2, RefreshCw } from 'lucide-react';
 import { fetchRFQById } from '@/lib/rfqClient';
 import { UI_STRINGS } from '@/lib/uiStrings';
+import { useApp } from '@/lib/store';
 import RFQDetails from '@/app/buyer/rfq-details';
 import type { RFQItem } from '@/lib/types';
 
@@ -57,11 +58,24 @@ function BuyerRFQDetailsView() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const rfqNumber = searchParams.get(RFQ_PARAM);
+  const { rfqs } = useApp();
 
-  const [state, setState] = useState<LoadState>({ status: 'idle' });
+  const cachedRfq = useMemo(() => {
+    if (!rfqNumber || !Array.isArray(rfqs)) return null;
+    return rfqs.find((r) => r.rfqNumber === rfqNumber || r.id === rfqNumber) || null;
+  }, [rfqNumber, rfqs]);
+
+  const [state, setState] = useState<LoadState>(() =>
+    cachedRfq ? { status: 'loaded', rfq: cachedRfq } : { status: 'idle' }
+  );
 
   const load = useCallback(async (identifier: string) => {
-    setState({ status: 'loading' });
+    setState((prev) => {
+      if (prev.status === 'loaded' && (prev.rfq.rfqNumber === identifier || prev.rfq.id === identifier)) {
+        return prev;
+      }
+      return { status: 'loading' };
+    });
     const result = await fetchRFQById(identifier);
 
     if (result.success) {

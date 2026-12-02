@@ -27,6 +27,7 @@ import {
 } from '@/lib/rfqClient';
 import { withVendorFetchSignal } from '@/lib/vendorFetchSignal';
 import { buildExtractionRequest } from '@/lib/documentExtraction';
+import ExpandableCellInput from '@/app/components/ExpandableCellInput';
 import {
   addManualRFQLineItem,
   createEmptyManualRFQForm,
@@ -35,6 +36,7 @@ import {
   fromExtractedEntity,
   updateManualRFQLineItem,
   validateManualRFQForm,
+  getAllowedUnitsForCategory,
 } from '@/lib/manualRfqModel';
 import { PINCODE_PATTERN, isDummyPincode, validatePincode, PostOfficeDetail, resolveLocationFromPostalResult } from '@/lib/validationSchemas';
 import { getMajorCategories, getMinorCategories, dominantMajorCategory, hasMajorCategory, hasMinorCategory } from '@/lib/categoryTaxonomy';
@@ -946,7 +948,7 @@ export default function IngestionWizard({
   const pincodeDebounceRef = useRef<NodeJS.Timeout | null>(null);
   const lineItemsSectionRef = useRef<HTMLElement | null>(null);
 
-  const validation = useMemo(() => validateManualRFQForm(form, pincodeError), [form, pincodeError]);
+  const validation = useMemo(() => validateManualRFQForm(form, pincodeError, pincodePostOffices), [form, pincodeError, pincodePostOffices]);
   const formErrors = submitAttempted ? validation.formErrors : (pincodeError ? { deliveryPincode: pincodeError } : {});
   const lineItemErrors = submitAttempted ? validation.lineItemErrors : {};
 
@@ -1415,7 +1417,7 @@ export default function IngestionWizard({
       return;
     }
 
-    const validation = validateManualRFQForm(form, pincodeError);
+    const validation = validateManualRFQForm(form, pincodeError, pincodePostOffices);
     // The mode check narrows the type for the dispatch below. Validation already reports an unchosen mode.
     if (!validation.isValid || form.sourcingMode === null || !!pincodeError) {
       const missing: string[] = [];
@@ -2192,7 +2194,7 @@ export default function IngestionWizard({
               </button>
             </div>
           ) : (
-            <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-gray-800">
+            <div className="overflow-x-auto lg:overflow-visible rounded-xl border border-slate-200 dark:border-gray-800">
               <table className="w-full text-left min-w-[1080px] text-xs">
                 <thead className="bg-slate-50 dark:bg-gray-950/60 text-[10px] uppercase tracking-wide text-slate-500 dark:text-gray-400 border-b border-slate-200 dark:border-gray-800">
                   <tr>
@@ -2212,11 +2214,10 @@ export default function IngestionWizard({
                       <tr key={item.id} className="hover:bg-slate-50/50 dark:hover:bg-gray-800/40 transition-colors">
                         {/* Item Name */}
                         <td className="px-3 py-2.5 align-top">
-                          <input
-                            type="text"
-                            aria-label={MODAL.colItem}
+                          <ExpandableCellInput
+                            label={MODAL.colItem}
                             value={item.itemName}
-                            onChange={(e) => patchItem(item.id, { itemName: e.target.value })}
+                            onChange={(val) => patchItem(item.id, { itemName: val })}
                             placeholder={MODAL.itemPlaceholder}
                             className="w-56 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 font-medium focus:ring-2 focus:ring-indigo-500"
                           />
@@ -2225,13 +2226,12 @@ export default function IngestionWizard({
 
                         {/* Specs */}
                         <td className="px-3 py-2.5 align-top">
-                          <input
-                            type="text"
-                            aria-label={MODAL.colSpecs}
-                            aria-required
-                            aria-invalid={!!errors.technicalSpecs}
+                          <ExpandableCellInput
+                            label={MODAL.colSpecs}
+                            required
+                            invalid={!!errors.technicalSpecs}
                             value={item.technicalSpecs}
-                            onChange={(e) => patchItem(item.id, { technicalSpecs: e.target.value })}
+                            onChange={(val) => patchItem(item.id, { technicalSpecs: val })}
                             placeholder={MODAL.specsPlaceholder}
                             className="w-48 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 focus:ring-2 focus:ring-indigo-500"
                           />
@@ -2263,6 +2263,8 @@ export default function IngestionWizard({
                           <input
                             type="text"
                             aria-label={MODAL.colUnit}
+                            aria-invalid={!!errors.unit}
+                            title={`Allowed units: ${getAllowedUnitsForCategory(item.majorCategory, item.minorCategory).join(', ')}`}
                             value={item.unit}
                             onChange={(e) => patchItem(item.id, { unit: e.target.value })}
                             placeholder={MODAL.unitPlaceholder}
