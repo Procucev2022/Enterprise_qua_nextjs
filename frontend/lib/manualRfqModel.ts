@@ -25,6 +25,7 @@ import {
   hasMinorCategory,
   autoCategorizeItem,
   findMajorForMinor,
+  dominantMajorCategory,
 } from './categoryTaxonomy';
 import {
   PINCODE_PATTERN,
@@ -79,6 +80,8 @@ export const RFQ_TITLE_PATTERN = /^[A-Za-z0-9\s\-–—_.,/&'"+():]+$/;
 const DEFAULT_ALLOWED_UOMS = [
   'Nos', 'Pcs', 'Set', 'Unit', 'Kg', 'Gm', 'MT', 'Ltr', 'Ml', 'Mtr', 'Ft', 'Sqft', 'Sqm',
   'Cum', 'Cft', 'Roll', 'Box', 'Bag', 'Pack', 'Pair', 'Kit', 'Lot', 'Drum', 'LS',
+  // Paper (copier paper, stationery) is bought by the ream of 500 sheets.
+  'Ream',
 ];
 
 const DISCRETE_HARDWARE_UOMS = ['Nos', 'Pcs', 'Set', 'Unit', 'Box', 'Kit', 'Pair', 'Pack', 'Lot'];
@@ -93,7 +96,7 @@ const MAJOR_CATEGORY_UOMS: Record<string, string[]> = {
   'engineering spares - mechanical': ['Nos', 'Pcs', 'Set', 'Unit', 'Mtr', 'Ft', 'Kg', 'MT', 'Ltr', 'Roll', 'Pair', 'Kit', 'Box', 'Lot'],
   'occuptional health and safety': ['Nos', 'Pcs', 'Pair', 'Set', 'Kit', 'Box', 'Pack', 'Roll', 'Unit', 'Ltr', 'Kg', 'Lot'],
   'occupational health and safety': ['Nos', 'Pcs', 'Pair', 'Set', 'Kit', 'Box', 'Pack', 'Roll', 'Unit', 'Ltr', 'Kg', 'Lot'],
-  'packing material': ['Nos', 'Pcs', 'Roll', 'Box', 'Bag', 'Kg', 'MT', 'Mtr', 'Pack', 'Bundle', 'Sheet', 'Carton', 'Set', 'Lot'],
+  'packing material': ['Nos', 'Pcs', 'Roll', 'Box', 'Bag', 'Kg', 'MT', 'Mtr', 'Pack', 'Bundle', 'Sheet', 'Ream', 'Carton', 'Set', 'Lot'],
   'raw material': ['Kg', 'Gm', 'MT', 'Ton', 'Ltr', 'Ml', 'Kl', 'Mtr', 'Sqm', 'Sqft', 'Cum', 'Bag', 'Drum', 'Barrel', 'Sheet', 'Roll', 'Nos', 'Pcs', 'Lot'],
   logistics: ['Trip', 'MT', 'Ton', 'Kg', 'Km', 'Cbm', 'Cft', 'Container', 'Pallet', 'Box', 'Lot', 'Nos', 'Day', 'Month', 'Hrs', 'LS'],
   'professional services': ['LS', 'Lot', 'Hrs', 'Day', 'Week', 'Month', 'Year', 'Manday', 'Visit', 'Project', 'Nos', 'Set', 'Unit', 'License', 'User', 'Sqft', 'Sqm'],
@@ -133,6 +136,7 @@ const UOM_ALIASES: Record<string, string> = {
   bag: 'bag', bags: 'bag',
   bundle: 'bundle', bundles: 'bundle',
   sheet: 'sheet', sheets: 'sheet',
+  ream: 'ream', reams: 'ream',
   carton: 'carton', cartons: 'carton',
   drum: 'drum', drums: 'drum',
   barrel: 'barrel', barrels: 'barrel',
@@ -424,6 +428,73 @@ export function toExtractedEntity(item: ManualRFQLineItem): ExtractedEntity {
 }
 
 /**
+ * The RFQ-level major/minor pair, derived from the line items as they are now.
+ *
+ * The form's own header fields are not shown in the wizard and are not updated
+ * when rows are edited, deleted or re-categorized, so they can go stale (e.g.
+ * "Engineering Spares - Mechanical" left over from an earlier row while the only
+ * row is now Stationery). Sending that stale major with a row's minor produced an
+ * "Invalid category combination" rejection. The rows are the source of truth:
+ * the major is the most common row major, and the minor is only ever one that
+ * belongs to it.
+ */
+export function deriveHeaderCategory(
+  form: Pick<ManualRFQForm, 'majorCategory' | 'minorCategory'>,
+  items: ReadonlyArray<Pick<ExtractedEntity, 'majorCategory' | 'minorCategory'>>
+): { majorCategory: string; minorCategory: string } {
+  const rowMajor =
+    dominantMajorCategory(items, [ALL_CATEGORIES]) ||
+    (items.some((item) => clean(item.majorCategory) === ALL_CATEGORIES) ? ALL_CATEGORIES : '');
+  const majorCategory = rowMajor || clean(form.majorCategory);
+  if (!majorCategory || majorCategory === ALL_CATEGORIES) {
+    return { majorCategory, minorCategory: '' };
+  }
+
+  const headerMinor = clean(form.minorCategory);
+  if (headerMinor && hasMinorCategory(majorCategory, headerMinor)) {
+    return { majorCategory, minorCategory: headerMinor };
+  }
+
+  // The most common minor among the rows that carry this major.
+  const counts = new Map<string, number>();
+  items.forEach((item) => {
+    const minor = clean(item.minorCategory);
+    if (minor && clean(item.majorCategory) === majorCategory) {
+      counts.set(minor, (counts.get(minor) || 0) + 1);
+    }
+  });
+  let minorCategory = '';
+  let best = 0;
+  counts.forEach((count, minor) => {
+    if (count > best) {
+      minorCategory = minor;
+      best = count;
+    }
+  });
+  return { majorCategory, minorCategory };
+}
+
+/**
+ * The form with its hidden RFQ-level category brought in line with its rows.
+ *
+ * Returns the same object when nothing changes, so it is safe to run from an
+ * effect on every row change without causing a render loop. When no row has a
+ * division yet there is nothing to derive from, and the header is left alone.
+ */
+export function syncHeaderCategory(form: ManualRFQForm): ManualRFQForm {
+  if (!form.lineItems.some((item) => clean(item.majorCategory) !== '')) return form;
+  // The stale header major is deliberately not offered as a fallback here.
+  const next = deriveHeaderCategory(
+    { majorCategory: '', minorCategory: form.minorCategory },
+    form.lineItems
+  );
+  if (next.majorCategory === clean(form.majorCategory) && next.minorCategory === clean(form.minorCategory)) {
+    return form;
+  }
+  return { ...form, majorCategory: next.majorCategory, minorCategory: next.minorCategory };
+}
+
+/**
  * Build the POST /api/rfqs body.
  *
  * Carries no RFQ number. The server allocates it so the id follows the same
@@ -457,15 +528,14 @@ export function toRFQCreatePayload(
     throw new Error(MANUAL.sourcingModeRequired);
   }
   const items = form.lineItems.map(toExtractedEntity);
-  const leading = items[0];
+  // Derived from the rows, never a stale header paired with a row's minor.
+  const header = deriveHeaderCategory(form, items);
 
   return {
     title: clean(form.title),
-    // Taken from the leading row rather than the header field: validation
-    // guarantees every row carries a major category, so this is always set.
-    category: clean(form.majorCategory) || (leading ? leading.majorCategory : ''),
-    majorCategory: clean(form.majorCategory) || (leading ? leading.majorCategory : ''),
-    minorCategory: clean(form.minorCategory) || (leading ? leading.minorCategory : ''),
+    category: header.majorCategory,
+    majorCategory: header.majorCategory,
+    minorCategory: header.minorCategory,
     sourcingMode: form.sourcingMode,
     status: MANUAL.defaultStatus,
     source: source || 'manual_entry',
