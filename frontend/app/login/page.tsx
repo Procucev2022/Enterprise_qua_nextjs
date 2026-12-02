@@ -666,27 +666,6 @@ function LoginPageContent() {
       className="login-root w-full bg-[#F0F4FA] dark:bg-[#070B14] flex flex-col overflow-x-hidden"
       style={{ ['--hdr' as any]: `${headerH}px` }}
     >
-      <style>{`
-        /* Page is at least the free viewport height, but GROWS with content (never clips or overlaps). */
-        .login-root { min-height: calc(100dvh - var(--hdr)); }
-        @media (min-width: 1024px) and (min-height: 720px) { .login-root { height: calc(100dvh - var(--hdr)); overflow: hidden; } }
-        /* Fixed, comfortable vertical rhythm between stacked form blocks. */
-        .fluid-stack > * + * { margin-top: clamp(6px, 1.4dvh, 14px); }
-        .fluid-stack-sm > * + * { margin-top: clamp(6px, 1.2dvh, 12px); }
-        /* Hide scrollbars on this page; scrolling still works. */
-        html, body, .login-root, .no-scrollbar { scrollbar-width: none; -ms-overflow-style: none; }
-        html::-webkit-scrollbar, body::-webkit-scrollbar,
-        .login-root::-webkit-scrollbar, .no-scrollbar::-webkit-scrollbar { display: none; width: 0; height: 0; }
-        .register-form-scroll { scrollbar-width: thin !important; scrollbar-color: #94a3b8 #f1f5f9 !important; }
-        .dark .register-form-scroll { scrollbar-color: #64748b #1e293b !important; }
-        .register-form-scroll::-webkit-scrollbar { display: block !important; width: 6px !important; }
-        .register-form-scroll::-webkit-scrollbar-track { background: #f1f5f9 !important; border-radius: 9999px; }
-        .dark .register-form-scroll::-webkit-scrollbar-track { background: #1e293b !important; }
-        .register-form-scroll::-webkit-scrollbar-thumb { background: #94a3b8 !important; border-radius: 9999px; }
-        .register-form-scroll::-webkit-scrollbar-thumb:hover { background: #64748b !important; }
-        .dark .register-form-scroll::-webkit-scrollbar-thumb { background: #64748b !important; }
-        .dark .register-form-scroll::-webkit-scrollbar-thumb:hover { background: #94a3b8 !important; }
-      `}</style>
 
       {/* ── Main Hero Section: takes the free space, content vertically centred, modest padding ── */}
       <div className="flex-1 min-h-0 flex">
