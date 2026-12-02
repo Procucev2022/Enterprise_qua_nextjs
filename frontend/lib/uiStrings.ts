@@ -4042,12 +4042,16 @@ export const UI_STRINGS = {
     unexpectedResponse: 'The support chat service returned an unexpected response. Your message was not answered.',
     quickSubscriptionsLabel: '📦 Subscriptions',
     quickSubscriptionsPrompt: 'Explain vendor subscription plans and RFQ quotas.',
+    quickBuyerSubscriptionsLabel: '💳 Subscriptions',
+    quickBuyerSubscriptionsPrompt: 'Explain buyer subscription plans and RFQ credits.',
     quickSourcingModesLabel: '⚡ Sourcing Modes',
     quickSourcingModesPrompt: 'What is the difference between Mode 1, 2, and 3?',
+    quickCreateRfqLabel: '📝 Create RFQ',
+    quickCreateRfqPrompt: 'How do I create and send an RFQ?',
     quickRfqDownloadLabel: '📄 RFQ Download',
     quickRfqDownloadPrompt: 'How do vendors download RFQs and submit quotes?',
     quickAgentLabel: '🎧 Agent Support',
-    quickAgentPrompt: 'Connect me with a support agent.',
+    quickAgentPrompt: 'How can I contact a support agent?',
   },
 
   vendorStatusControl: {

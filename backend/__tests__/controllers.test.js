@@ -628,8 +628,8 @@ describe('Controllers Error & Edge-Case Coverage', () => {
     expect(res.json).toHaveBeenLastCalledWith(expect.objectContaining({ success: true, status: 'answered' }));
 
     await supportChatController.sendMessage({ body: { prompt: 'Connect me with an agent' } }, res, next);
-    expect(res.status).toHaveBeenLastCalledWith(503);
-    expect(res.json).toHaveBeenLastCalledWith(expect.objectContaining({ success: false, status: 'not_configured', reply: null }));
+    expect(res.status).toHaveBeenLastCalledWith(200);
+    expect(res.json).toHaveBeenLastCalledWith(expect.objectContaining({ success: true, status: 'answered' }));
 
     await supportChatController.sendMessage({ body: {} }, res, next);
     expect(res.status).toHaveBeenCalledWith(400);
