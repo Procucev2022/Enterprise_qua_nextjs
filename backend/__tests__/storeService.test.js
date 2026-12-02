@@ -4945,18 +4945,18 @@ describe('Honest store state (no invented counts, ratings, outcomes or health ro
     expect(sentEntry).toMatchObject({ status: 'sent', title: 'Email invitation sent to Feed Outcome Vendor' });
   });
 
-  test('the support chat answers every message with not_configured and creates no ticket', () => {
+  test('the support chat answers grounded queries and creates no fake ticket', () => {
     const auditBefore = storeService.getAuditLogs().length;
 
     const reply = storeService.handleSupportChat('I want to speak to a human agent');
 
     expect(reply).toMatchObject({
-      success: false,
-      status: SUPPORT_CHAT_STATUS.NOT_CONFIGURED,
-      reply: null,
+      success: true,
+      status: SUPPORT_CHAT_STATUS.ANSWERED,
       isEscalated: false,
       ticketId: null,
     });
+    expect(reply.reply).toContain('info@procucev.com');
     expect(storeService.getAuditLogs().length).toBe(auditBefore);
   });
 

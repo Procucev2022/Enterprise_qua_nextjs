@@ -782,6 +782,116 @@ export const ROLE_SIDEBAR_NAV: Record<UserRole, SidebarNavItem[]> = {
       group: NAV_GROUPS.adminPlatform,
       route: '/admin/audit-log',
     },
+    {
+      id: 'dashboard',
+      screenTag: 'Screen 4.3',
+      shortTag: '4.3',
+      label: NAV_ITEMS.dashboard.label,
+      description: NAV_ITEMS.dashboard.description,
+      icon: 'Kanban',
+      group: NAV_GROUPS.adminOperations,
+      route: '/admin/dashboard',
+    },
+    {
+      id: 'whatsapp_analytics',
+      screenTag: 'Screen 4.4',
+      shortTag: '4.4',
+      label: NAV_ITEMS.whatsappAnalytics.label,
+      description: NAV_ITEMS.whatsappAnalytics.description,
+      icon: 'MessageSquare',
+      group: NAV_GROUPS.adminOperations,
+      route: '/admin/whatsapp-analytics',
+    },
+    {
+      id: 'internal_tasks',
+      screenTag: 'Screen 4.5',
+      shortTag: '4.5',
+      label: NAV_ITEMS.internalTasks.label,
+      description: NAV_ITEMS.internalTasks.description,
+      icon: 'ClipboardList',
+      group: NAV_GROUPS.adminOperations,
+      route: '/admin/internal-tasks',
+    },
+    {
+      id: 'spend_dashboard',
+      screenTag: 'Screen 4.6',
+      shortTag: '4.6',
+      label: NAV_ITEMS.spendAnalytics.label,
+      description: NAV_ITEMS.spendAnalytics.description,
+      icon: 'TrendingUp',
+      group: NAV_GROUPS.adminOperations,
+      route: '/admin/spend-dashboard',
+    },
+    {
+      id: 'buyer_console',
+      screenTag: 'Screen 4.7',
+      shortTag: '4.7',
+      label: NAV_ITEMS.buyerRfqConsole.label,
+      description: NAV_ITEMS.buyerRfqConsole.description,
+      icon: 'Building2',
+      group: NAV_GROUPS.adminConsoles,
+      route: '/admin/buyer-console',
+    },
+    {
+      id: 'vendor_evaluation_summary',
+      screenTag: 'Screen 4.8',
+      shortTag: '4.8',
+      label: NAV_ITEMS.modeEvaluations.label,
+      description: NAV_ITEMS.modeEvaluations.description,
+      icon: 'FileCheck',
+      group: NAV_GROUPS.adminConsoles,
+      route: '/admin/vendor-evaluation-summary',
+    },
+    {
+      id: 'vendor_console',
+      screenTag: 'Screen 4.9',
+      shortTag: '4.9',
+      label: NAV_ITEMS.vendorPerformance.label,
+      description: NAV_ITEMS.vendorPerformance.description,
+      icon: 'Truck',
+      group: NAV_GROUPS.adminConsoles,
+      route: '/admin/vendor-console',
+    },
+    {
+      id: 'category_summary',
+      screenTag: 'Screen 4.10',
+      shortTag: '4.10',
+      label: NAV_ITEMS.categoryTrends.label,
+      description: NAV_ITEMS.categoryTrends.description,
+      icon: 'Layers',
+      group: NAV_GROUPS.adminGovernance,
+      route: '/admin/category-summary',
+    },
+    {
+      id: 'all_rfqs',
+      screenTag: 'Screen 4.11',
+      shortTag: '4.11',
+      label: NAV_ITEMS.allRfqsConsole.label,
+      description: NAV_ITEMS.allRfqsConsole.description,
+      icon: 'ClipboardList',
+      group: NAV_GROUPS.adminGovernance,
+      route: '/admin/all-rfqs',
+    },
+    {
+      id: 'enterprise_inquiries',
+      screenTag: 'Screen 4.12',
+      shortTag: '4.12',
+      label: NAV_ITEMS.enterpriseInquiries.label,
+      description: NAV_ITEMS.enterpriseInquiries.description,
+      icon: 'Building2',
+      group: NAV_GROUPS.adminGovernance,
+      route: '/admin/enterprise-inquiries',
+    },
+    {
+      id: 'daily_reports',
+      screenTag: 'Screen 4.13',
+      shortTag: '4.13',
+      label: NAV_ITEMS.dailyReports.label,
+      description: NAV_ITEMS.dailyReports.description,
+      icon: 'FileSpreadsheet',
+      group: NAV_GROUPS.adminGovernance,
+      route: '/admin/daily-reports',
+    },
   ],
 };
 
@@ -2532,14 +2642,18 @@ export function parseSearchTokens(search?: string | null): string[] {
   if (!raw) return [];
 
   if (/[\n\r,;\t]/.test(raw)) {
-    return Array.from(
-      new Set(
-        raw
-          .split(/[\n\r,;\t]+/)
-          .map((s) => s.trim())
-          .filter(Boolean)
-      )
-    ).slice(0, 50);
+    const expanded: string[] = [];
+    for (const segment of raw.split(/[\n\r,;\t]+/)) {
+      const trimmed = segment.trim();
+      if (!trimmed) continue;
+      const spaceParts = trimmed.split(/\s+/).map((s) => s.trim()).filter(Boolean);
+      if (spaceParts.length > 1 && spaceParts.every((p) => p.includes('@'))) {
+        expanded.push(...spaceParts);
+      } else {
+        expanded.push(trimmed);
+      }
+    }
+    return Array.from(new Set(expanded)).slice(0, 50);
   }
 
   const parts = raw.split(/\s+/).map((s) => s.trim()).filter(Boolean);
@@ -2548,6 +2662,23 @@ export function parseSearchTokens(search?: string | null): string[] {
   }
 
   return [raw];
+}
+
+/**
+ * Keeps as many whole search tokens as fit within `maxLength` when joined with `', '`.
+ */
+export function fitSearchTokensToMaxLength(tokens: string[], maxLength: number): string[] {
+  const fitted: string[] = [];
+  let length = 0;
+  for (const token of tokens) {
+    const clean = token.trim();
+    if (!clean) continue;
+    const addition = fitted.length === 0 ? clean.length : clean.length + 2;
+    if (length + addition > maxLength) break;
+    fitted.push(clean);
+    length += addition;
+  }
+  return fitted;
 }
 
 
@@ -2566,6 +2697,7 @@ export const USER_PREFERENCE_KEYS = Object.freeze({
   SELLER_DIRECTORY_COLUMNS: 'seller_directory_columns_pref',
   APPROVALS_COLUMNS: 'qua_approvals_columns',
   DOC_VAULT_COLUMNS: 'qua_doc_vault_col_prefs',
+  VENDOR_EVALUATION_360_COLUMNS: 'qua_vendor_eval_360_col_prefs',
   LOGIN_LOGS_COLUMNS: 'qua_login_logs_col_prefs',
   PAYMENT_DUES_COLUMNS: 'qua_payment_dues_column_prefs',
   REGISTRATION_COLUMNS: 'registration_columns_pref',
@@ -2583,6 +2715,7 @@ export const LEGACY_LOCAL_STORAGE_KEYS: ReadonlyArray<string> = [
   'buyer_directory_columns_pref',
   'seller_directory_columns_pref',
   'qua_doc_vault_col_prefs',
+  'qua_vendor_eval_360_col_prefs',
   'qua_login_logs_col_prefs',
   'qua_payment_dues_column_prefs',
   'registration_columns_pref',
@@ -2601,6 +2734,24 @@ export const LEGACY_SESSION_STORAGE_KEYS: ReadonlyArray<string> = [
   'buyer_directory_state',
   'procucev_buyer_profile_reminder_dismissed',
 ];
+
+export const VENDOR_EVALUATION_360_DEFAULT_COLUMNS = [
+  { key: 'vendor', label: 'Vendor Details', visible: true, required: true },
+  { key: 'buyer', label: 'Requested By (Buyer)', visible: true },
+  { key: 'contact', label: 'Vendor Contact', visible: true },
+  { key: 'category', label: 'Category', visible: true },
+  { key: 'status', label: 'Evaluation Status', visible: true },
+  { key: 'score', label: '360° Score', visible: true },
+  { key: 'documents', label: 'Buyer Documents', visible: true },
+  { key: 'requestedAt', label: 'Request / Eval Date', visible: true },
+  { key: 'actions', label: 'Actions', visible: true, required: true },
+];
+
+export const VENDOR_EVALUATION_360_STATUS_FILTER_OPTIONS = [
+  { id: 'all', label: 'All Statuses' },
+  { id: 'completed', label: 'Evaluation Completed' },
+  { id: 'pending', label: 'Pending Evaluation' },
+] as const;
 
 export const DEFAULT_REGISTRATION_COLUMNS: RegistrationColumnConfig[] = [
   { key: 'userName', label: 'User Name', visible: true, required: true },

@@ -109,6 +109,7 @@ import { fetchTicketSummary } from '@/lib/ticketClient';
 import { fetchApprovalSummary } from '@/lib/approvalClient';
 import ActionCenterComposeModal from './components/ActionCenterComposeModal';
 import DocumentVaultDashboard from './components/DocumentVaultDashboard';
+import VendorEvaluation360Dashboard from './components/VendorEvaluation360Dashboard';
 import LoginLogsDashboard from './components/LoginLogsDashboard';
 import ActionCenterSummaryPopupModal from './components/ActionCenterSummaryPopupModal';
 import ColumnSettingsPopup, { type ColumnDef } from './components/ColumnSettingsPopup';
@@ -295,6 +296,7 @@ export default function InternalTasksDashboard() {
       'registrations',
       'payment_dues',
       'document_vault',
+      'vendor_evaluation_360',
       'login_logs',
     ];
     if (tabParam && validTabs.includes(tabParam)) {
@@ -1401,6 +1403,11 @@ export default function InternalTasksDashboard() {
       {activeTab === 'document_vault' && (
         <div className="w-full min-w-0 max-w-full overflow-x-hidden">
           <DocumentVaultDashboard />
+        </div>
+      )}
+      {activeTab === 'vendor_evaluation_360' && (
+        <div className="w-full min-w-0 max-w-full overflow-x-hidden">
+          <VendorEvaluation360Dashboard />
         </div>
       )}
       {activeTab === 'login_logs' && (

@@ -28,12 +28,32 @@ const WORKSPACE_LABEL: Record<UserRole, string> = {
   admin: UI_STRINGS.supportChat.roleAdmin,
 };
 
-const QUICK_PROMPTS = [
-  { label: UI_STRINGS.supportChat.quickSubscriptionsLabel, prompt: UI_STRINGS.supportChat.quickSubscriptionsPrompt },
-  { label: UI_STRINGS.supportChat.quickSourcingModesLabel, prompt: UI_STRINGS.supportChat.quickSourcingModesPrompt },
-  { label: UI_STRINGS.supportChat.quickRfqDownloadLabel, prompt: UI_STRINGS.supportChat.quickRfqDownloadPrompt },
-  { label: UI_STRINGS.supportChat.quickAgentLabel, prompt: UI_STRINGS.supportChat.quickAgentPrompt },
-];
+const QUICK_PROMPTS_BY_ROLE: Record<UserRole, Array<{ label: string; prompt: string }>> = {
+  buyer: [
+    { label: UI_STRINGS.supportChat.quickSourcingModesLabel, prompt: UI_STRINGS.supportChat.quickSourcingModesPrompt },
+    { label: UI_STRINGS.supportChat.quickCreateRfqLabel, prompt: UI_STRINGS.supportChat.quickCreateRfqPrompt },
+    { label: UI_STRINGS.supportChat.quickBuyerSubscriptionsLabel, prompt: UI_STRINGS.supportChat.quickBuyerSubscriptionsPrompt },
+    { label: UI_STRINGS.supportChat.quickAgentLabel, prompt: UI_STRINGS.supportChat.quickAgentPrompt },
+  ],
+  vendor: [
+    { label: UI_STRINGS.supportChat.quickRfqDownloadLabel, prompt: UI_STRINGS.supportChat.quickRfqDownloadPrompt },
+    { label: UI_STRINGS.supportChat.quickSubscriptionsLabel, prompt: UI_STRINGS.supportChat.quickSubscriptionsPrompt },
+    { label: UI_STRINGS.supportChat.quickSourcingModesLabel, prompt: UI_STRINGS.supportChat.quickSourcingModesPrompt },
+    { label: UI_STRINGS.supportChat.quickAgentLabel, prompt: UI_STRINGS.supportChat.quickAgentPrompt },
+  ],
+  category_manager: [
+    { label: UI_STRINGS.supportChat.quickSourcingModesLabel, prompt: UI_STRINGS.supportChat.quickSourcingModesPrompt },
+    { label: UI_STRINGS.supportChat.quickCreateRfqLabel, prompt: UI_STRINGS.supportChat.quickCreateRfqPrompt },
+    { label: UI_STRINGS.supportChat.quickSubscriptionsLabel, prompt: UI_STRINGS.supportChat.quickSubscriptionsPrompt },
+    { label: UI_STRINGS.supportChat.quickAgentLabel, prompt: UI_STRINGS.supportChat.quickAgentPrompt },
+  ],
+  admin: [
+    { label: UI_STRINGS.supportChat.quickSourcingModesLabel, prompt: UI_STRINGS.supportChat.quickSourcingModesPrompt },
+    { label: UI_STRINGS.supportChat.quickCreateRfqLabel, prompt: UI_STRINGS.supportChat.quickCreateRfqPrompt },
+    { label: UI_STRINGS.supportChat.quickSubscriptionsLabel, prompt: UI_STRINGS.supportChat.quickSubscriptionsPrompt },
+    { label: UI_STRINGS.supportChat.quickAgentLabel, prompt: UI_STRINGS.supportChat.quickAgentPrompt },
+  ],
+};
 
 function currentTime(): string {
   return new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -306,7 +326,7 @@ export default function SupportChatWidget() {
 
           {/* Quick Prompts Strip */}
           <div className="px-3 py-2 border-t border-slate-100 dark:border-gray-800/80 bg-slate-50/80 dark:bg-gray-900/80 backdrop-blur-xs overflow-x-auto flex items-center gap-1.5 shrink-0 scrollbar-none">
-            {QUICK_PROMPTS.map((q) => (
+            {(QUICK_PROMPTS_BY_ROLE[currentRole] || QUICK_PROMPTS_BY_ROLE.buyer).map((q) => (
               <button
                 key={q.label}
                 type="button"

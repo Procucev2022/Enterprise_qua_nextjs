@@ -196,6 +196,24 @@ describe('SupportChatWidget', () => {
     ]);
   });
 
+  it('shows buyer-specific quick actions on buyer role and hides vendor RFQ Download button', () => {
+    render(<SupportChatWidget />);
+    openChat();
+
+    expect(screen.getByText(strings.quickCreateRfqLabel)).toBeInTheDocument();
+    expect(screen.getByText(strings.quickBuyerSubscriptionsLabel)).toBeInTheDocument();
+    expect(screen.queryByText(strings.quickRfqDownloadLabel)).not.toBeInTheDocument();
+  });
+
+  it('shows vendor-specific quick actions on vendor role', () => {
+    setRole('vendor');
+    render(<SupportChatWidget />);
+    openChat();
+
+    expect(screen.getByText(strings.quickRfqDownloadLabel)).toBeInTheDocument();
+    expect(screen.queryByText(strings.quickCreateRfqLabel)).not.toBeInTheDocument();
+  });
+
   it('disables sending while the service is answering, then re-enables it', async () => {
     let answer: (value: ReturnType<typeof jsonResponse>) => void = () => undefined;
     (global.fetch as jest.Mock).mockImplementation(
@@ -209,7 +227,7 @@ describe('SupportChatWidget', () => {
     sendText('First question');
     expect(screen.getByRole('status', { name: strings.waitingForReply })).toBeInTheDocument();
     expect(screen.getByTitle(strings.sendTitle)).toBeDisabled();
-    expect(screen.getByText(strings.quickSubscriptionsLabel)).toBeDisabled();
+    expect(screen.getByText(strings.quickBuyerSubscriptionsLabel)).toBeDisabled();
 
     await act(async () => {
       answer(jsonResponse(NOT_CONFIGURED_BODY, 503));

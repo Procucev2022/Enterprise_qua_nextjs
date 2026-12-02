@@ -2910,7 +2910,77 @@ export type ActionCenterTabKey =
   | 'registrations'
   | 'payment_dues'
   | 'document_vault'
+  | 'vendor_evaluation_360'
   | 'login_logs';
+
+export interface VendorEvaluation360Document {
+  id: string;
+  documentName: string;
+  fileName: string;
+  fileSize?: number | null;
+  mimeType?: string | null;
+  category?: string | null;
+  fileUrl?: string | null;
+  description?: string | null;
+  uploadedBy?: string | null;
+  uploadedAt?: string | null;
+  source: 'seller_dossier' | 'buyer_upload' | 'evaluation' | 'vendor_upload_history';
+  verified?: boolean;
+  records?: Record<string, unknown>[];
+}
+
+export interface VendorEvaluation360Record {
+  id: string;
+  vendorId: string | null;
+  vendorCode: string | null;
+  vendorName: string;
+  contactPerson: string | null;
+  vendorEmail: string | null;
+  vendorPhone: string | null;
+  majorCategory: string | null;
+  minorCategories: string[];
+  gstin: string | null;
+  city: string | null;
+  state: string | null;
+  pincode: string | null;
+  location: string | null;
+  rating: number | null;
+  vendorSource: string | null;
+  vendorStatus: string | null;
+  buyerId: string | null;
+  buyerName: string | null;
+  buyerCompanyName: string | null;
+  buyerEmail: string | null;
+  buyerPhone: string | null;
+  evaluationNotes: string | null;
+  hasEvaluation: boolean;
+  evaluationStatus: 'COMPLETED' | 'PENDING';
+  evaluationGradeStatus: string | null;
+  overallScore: number | null;
+  evaluation: VendorEvaluationRecord | null;
+  documents: VendorEvaluation360Document[];
+  documentsCount: number;
+  requestedAt: string | null;
+  evaluatedAt: string | null;
+  vendorCreatedAt: string | null;
+  latestActivityAt: string | null;
+}
+
+export interface VendorEvaluation360Summary {
+  total: number;
+  completed: number;
+  pending: number;
+  withDocuments: number;
+  avgScore: number | null;
+}
+
+export interface VendorEvaluation360FilterParams {
+  search?: string;
+  status?: 'all' | 'completed' | 'pending';
+  startDate?: string;
+  endDate?: string;
+  limit?: number;
+}
 
 export type LoginLogUserType = 'buyer' | 'vendor' | 'category_manager';
 export type LoginLogStatus = 'ACTIVE' | 'LOGGED_OUT' | 'TIMED_OUT';
@@ -4141,4 +4211,12 @@ export interface VendorDivisionCategorySelectorProps {
   labelClassName?: string;
   selectClassName?: string;
   inputClassName?: string;
+}
+
+/** Route prefix for internal oversight portals sharing the Category Manager views. */
+export type WorkspaceBasePath = '/admin' | '/category-manager';
+
+/** Shared props for route-prefix-aware oversight view adapters. */
+export interface WorkspaceViewProps {
+  basePath?: WorkspaceBasePath;
 }

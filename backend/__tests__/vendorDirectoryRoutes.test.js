@@ -55,14 +55,46 @@ describe('Protected Vendor Directory Routes (/api/vendors/public*)', () => {
       expect(res.body.error).toContain('permission');
     });
 
-    test('rejects authenticated admin request with 403 (strict CM only)', async () => {
+    test('requires dedicated vendor_directory session for admin main-app token and serves data with admin directory session (200)', async () => {
       const adminToken = getTestToken('admin');
-      const res = await request(app)
+      const mainAppRes = await request(app)
         .get('/api/vendors/public')
         .set('Authorization', `Bearer ${adminToken}`);
 
-      expect(res.status).toBe(403);
-      expect(res.body.error).toContain('permission');
+      expect(mainAppRes.status).toBe(403);
+      expect(mainAppRes.body.error).toContain('Vendor Directory session');
+
+      const adminDirSession = await vendorDirectorySessionQueries.createSession({
+        userUuid: 'adm-user-123',
+        email: 'admin.lead@procucev.com',
+        role: 'admin',
+      });
+      const adminDirectoryToken = authService.generateVendorDirectoryToken(
+        { id: 'adm-user-123', email: 'admin.lead@procucev.com', role: 'admin' },
+        adminDirSession.id
+      );
+
+      jest.spyOn(domainQueries, 'getPublicVendorsPageFromDB').mockResolvedValue({
+        rows: [
+          {
+            id: 'v-102',
+            name: 'Admin Visible Vendor',
+            major_category: 'Electrical',
+            status: 'VERIFIED SUPPLIER',
+            created_at: '2024-01-01T00:00:00Z',
+            raw: { id: 'v-102', rating: 4.9 },
+          },
+        ],
+        total: 1,
+      });
+
+      const dirRes = await request(app)
+        .get('/api/vendors/public?page=1&pageSize=24')
+        .set('Authorization', `Bearer ${adminDirectoryToken}`);
+
+      expect(dirRes.status).toBe(200);
+      expect(dirRes.body.success).toBe(true);
+      expect(dirRes.body.data[0].name).toBe('Admin Visible Vendor');
     });
 
     test('rejects Category Manager main-app token without vendor_directory scope (403)', async () => {
@@ -173,6 +205,22 @@ describe('Protected Vendor Directory Routes (/api/vendors/public*)', () => {
       expect(authRes.body.data.categories).toContain('Mechanical');
       expect(authRes.headers['cache-control']).toContain('private');
       expect(authRes.headers['cache-control']).toContain('no-store');
+
+      const adminDirSession = await vendorDirectorySessionQueries.createSession({
+        userUuid: 'adm-filter-1',
+        email: 'admin.filters@procucev.com',
+        role: 'admin',
+      });
+      const adminDirectoryToken = authService.generateVendorDirectoryToken(
+        { id: 'adm-filter-1', email: 'admin.filters@procucev.com', role: 'admin' },
+        adminDirSession.id
+      );
+      const adminFilterRes = await request(app)
+        .get('/api/vendors/public/filters')
+        .set('Authorization', `Bearer ${adminDirectoryToken}`);
+
+      expect(adminFilterRes.status).toBe(200);
+      expect(adminFilterRes.body.success).toBe(true);
     });
   });
 
@@ -199,6 +247,22 @@ describe('Protected Vendor Directory Routes (/api/vendors/public*)', () => {
       expect(authRes.body.data.name).toBe('Apex Industrial Piping');
       expect(authRes.headers['cache-control']).toContain('private');
       expect(authRes.headers['cache-control']).toContain('no-store');
+
+      const adminDirSession = await vendorDirectorySessionQueries.createSession({
+        userUuid: 'adm-detail-1',
+        email: 'admin.detail@procucev.com',
+        role: 'admin',
+      });
+      const adminDirectoryToken = authService.generateVendorDirectoryToken(
+        { id: 'adm-detail-1', email: 'admin.detail@procucev.com', role: 'admin' },
+        adminDirSession.id
+      );
+      const adminDetailRes = await request(app)
+        .get('/api/vendors/public/v-101')
+        .set('Authorization', `Bearer ${adminDirectoryToken}`);
+
+      expect(adminDetailRes.status).toBe(200);
+      expect(adminDetailRes.body.data.name).toBe('Apex Industrial Piping');
     });
   });
 

@@ -29,6 +29,7 @@ import {
   CIN_PATTERN,
   WEBSITE_PATTERN,
   PUBLIC_VENDOR_QUERY_SCHEMA,
+  VENDOR_DIRECTORY_QUERY_SCHEMA,
   INDIAN_STATES,
   VENDOR_DIRECTORY_AUTH_SCHEMA,
   PAYMENT_DUES_COMMUNICATION_SCHEMA,
@@ -956,5 +957,12 @@ describe('resolveCityAndStateFromPostalResult', () => {
     expect(validateIndianMobileInput('5123456789')).toEqual({ isValid: false, normalized: '5123456789' });
     expect(validateIndianMobileInput('98abc43210')).toEqual({ isValid: false, normalized: '' });
     expect(validateIndianMobileInput('')).toEqual({ isValid: false, normalized: '' });
+  });
+
+  test('VENDOR_DIRECTORY_QUERY_SCHEMA allows 20+ vendor emails while bounding pageSize', () => {
+    const twentyEmails = Array.from({ length: 20 }, (_, i) => `vendor${i + 1}@cable-company.example.com`).join(', ');
+    expect(twentyEmails.length).toBeGreaterThan(200);
+    expect(twentyEmails.length).toBeLessThanOrEqual(VENDOR_DIRECTORY_QUERY_SCHEMA.search.maxLength);
+    expect(VENDOR_DIRECTORY_QUERY_SCHEMA.pageSize.max).toBe(200);
   });
 });

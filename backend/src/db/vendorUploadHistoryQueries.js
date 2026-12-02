@@ -283,8 +283,26 @@ async function deleteUploadHistory({ id, fileName, ownerKeys = [], buyerIds = []
   return result?.rowCount || 0;
 }
 
+async function listAllUploadHistory(limit = 500) {
+  if (!pool.hasStorage()) return [];
+  const safeLimit = Math.min(
+    Math.max(Number(limit) || VENDOR_UPLOAD_HISTORY_CONFIG.DEFAULT_LIMIT, 1),
+    500
+  );
+  const sql = `SELECT id, owner_key, buyer_id, buyer_email, role, file_name,
+                      total_count, imported_count, duplicate_count, failed_count,
+                      onboarding_failed_count, onboarding_skipped_count, status,
+                      records_json, created_at, updated_at
+                 FROM vendor_upload_history
+                ORDER BY created_at DESC
+                LIMIT $1`;
+  const result = await runWithTableRetry(() => pool.query(sql, [safeLimit], { d1: true }));
+  return (result?.rows || []).map(mapRowToHistoryEntry);
+}
+
 module.exports = {
   listUploadHistory,
+  listAllUploadHistory,
   upsertUploadHistory,
   deleteUploadHistory,
 };

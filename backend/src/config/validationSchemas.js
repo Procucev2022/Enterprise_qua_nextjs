@@ -9,6 +9,8 @@ const PHONE_REGEX = /^[+]?[(]?[0-9]{1,4}[)]?[-\s./0-9]{7,15}$/;
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const BULK_IMPORT_SESSION_ID_REGEX = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}|bulk-import-\d+-[a-z0-9]{1,12})$/i;
 const VENDOR_BULK_INVITATION_MAX_IDS = 15;
+// Enough headroom for 20-50 pasted vendor emails/names in Invite Vendors "All Vendors" search.
+const VENDOR_DIRECTORY_SEARCH_MAX_LENGTH = 2500;
 const BOT_EMAIL_RECIPIENT_LIMIT = 50;
 const BOT_EMAIL_ATTACHMENT_LIMIT = 10;
 const BOT_EMAIL_ATTACHMENT_MAX_BYTES = 5 * 1024 * 1024;
@@ -399,6 +401,13 @@ const VALIDATION_SCHEMAS = {
   },
   evaluationListQuery: {
     vendorId: { type: 'string', required: false, minLength: 1, maxLength: 128 },
+  },
+  evaluationRequestsQuery: {
+    search: { type: 'string', required: false, maxLength: 255 },
+    status: { type: 'string', required: false, enum: ['all', 'completed', 'pending'] },
+    startDate: { type: 'string', required: false, maxLength: 64 },
+    endDate: { type: 'string', required: false, maxLength: 64 },
+    limit: { type: 'string', required: false, maxLength: 16 },
   },
   clientLogEntry: {
       level: { type: 'string', required: false, enum: ['DEBUG', 'INFO', 'WARN', 'ERROR', 'FATAL', 'AUDIT'] },
@@ -1491,7 +1500,7 @@ const VALIDATION_SCHEMAS = {
   // Authenticated vendor directory — search, pagination, and indexed public category filters
   vendorDirectoryQuery: {
     buyerId: { type: 'string', required: false, maxLength: 128 },
-    search: { type: 'string', required: false, maxLength: 200 },
+    search: { type: 'string', required: false, maxLength: VENDOR_DIRECTORY_SEARCH_MAX_LENGTH },
     email: { type: 'string', required: false, maxLength: 200 },
     category: { type: 'string', required: false, maxLength: 200 },
     majors: { type: 'string', required: false, maxLength: 1000 },
@@ -2152,4 +2161,5 @@ module.exports = {
   VALIDATION_SCHEMAS,
   validatePayload,
   VENDOR_BULK_INVITATION_MAX_IDS,
+  VENDOR_DIRECTORY_SEARCH_MAX_LENGTH,
 };

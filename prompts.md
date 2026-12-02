@@ -11198,6 +11198,7 @@ please fix the gemini pr check remaining all are pass?
 
 ---
 
+### Prompt 502
 ### Prompt 499
 
 **Timestamp**: 2026-12-01T22:21:19+05:30
@@ -11238,7 +11239,17 @@ Execute these steps in order:
 
 ---
 
-### Prompt 502
+### Prompt 503
+
+**Timestamp**: 2026-12-01T22:21:47+05:30
+
+```text
+create the pr and pass all the coverages and ready to merge in test-v3 ?
+```
+
+---
+
+### Prompt 504
 
 **Timestamp**: 2026-12-01T22:18:27+05:30
 
@@ -11248,7 +11259,7 @@ pass gemini pr check and ready to merge and check the CC functionality is workin
 
 ---
 
-### Prompt 503
+### Prompt 505
 
 **Timestamp**: 2026-12-02T12:33:15+05:30
 
@@ -11258,7 +11269,7 @@ In this daily report template please check why it is showin division as category
 
 ---
 
-### Prompt 504
+### Prompt 506
 
 **Timestamp**: 2026-12-02T12:50:23+05:30
 
@@ -11268,10 +11279,112 @@ give me the sample report template here to understand?
 
 ---
 
-### Prompt 505
+### Prompt 507
 
 **Timestamp**: 2026-12-02T12:53:22+05:30
 
 ```text
 create the pr for this issue separately and pass all the coverages and merge in test-v3
+```
+
+---
+
+### Prompt 508
+
+**Timestamp**: 2026-12-02T14:59:53+05:30
+
+```text
+please check the issue in invite 20 vendors in category manager why it is showing error it taking only 7 vendors?
+```
+
+---
+
+### Prompt 509
+
+**Timestamp**: 2026-12-02T15:36:52+05:30
+
+```text
+continue
+```
+
+---
+
+### Prompt 510
+
+**Timestamp**: 2026-12-02T15:50:10+05:30
+
+```text
+continue
+```
+
+---
+
+### Prompt 511
+
+**Timestamp**: 2026-12-02T16:24:23+05:30
+
+```text
+create the pr and pass all the coverages and ready to merge the pr to test-v3 i can merge the pr manually?
+```
+
+---
+
+### Prompt 512
+
+**Timestamp**: 2026-12-02T07:37:38+05:30
+
+```text
+Implement a new **360 Vendor Evaluation** section inside the **Action Center** for both the **Category Manager Portal** and the **Admin Portal**, strictly reusing existing Action Center UI patterns and existing vendor evaluation code.
+
+### 1. Navigation & Placement
+- In **Category Manager → Action Center**, add a new tab named **`360 Vendor Evaluation`** in the top horizontal tab bar, positioned strictly between **`Document Vault`** and **`Login Logs`**.
+- Replicate this exact tab and placement inside the **Admin Portal → Action Center**.
+
+### 2. Data & Functional Requirements
+Fetch and display vendor evaluation requests using existing vendor evaluation database schemas, queries, and API endpoints (do not duplicate backend logic):
+- **Buyer Details:** Buyer name/ID who requested the evaluation, Buyer Company Name, and Buyer Email ID.
+- **Vendor Details:** Vendor Company Name, Vendor Email ID, Vendor Phone Number, and any additional vendor profile metadata available in the evaluation record.
+- **Evaluation Status & Data:** Indicator/badge showing whether an evaluation is present/completed, along with full evaluation details when opened.
+- **Buyer-Uploaded Documents:** If the buyer uploaded any document(s) for that vendor evaluation, display/link those files in the record and detail popup with view/download support.
+- **Timestamps:** Include request/evaluation date fields for chronological sorting and display.
+
+### 3. Strict Action Center UI & Feature Reuse
+Do not build new table, filter, or modal primitives from scratch—reuse the existing Action Center shared components, hooks, and utilities:
+- **Layout & Styling:** Strictly match the existing Action Center UI (summary KPI cards at the top, search bar, filter controls, refresh button, Export CSV button, and standardized table styling).
+- **Column Sorting:** Enable ascending and descending sorting on **every column**, including date-based ascending/descending sorting.
+- **Gear Icon (Column Manager):** Reuse the existing gear icon functionality supporting drag-and-drop column reordering and column visibility toggles.
+- **Detail Popup / Modal:** Clicking a row or view action opens the detail modal displaying complete buyer info, full vendor details, evaluation breakdown, and buyer-uploaded documents. Ensure **clicking outside the popup (backdrop click) closes the modal**, matching existing Action Center modal behavior.
+- **Toolbar Utilities:** Reuse existing search, filter dropdowns, refresh trigger, and CSV export logic.
+
+### 4. Code Reuse & Cross-Portal Sync
+- Inspect the codebase first and reuse existing vendor evaluation services, APIs, types, and UI components.
+- Ensure the **Admin Portal** receives the exact same **360 Vendor Evaluation** implementation and shared utilities as the **Category Manager Portal**.
+
+### 5. Git & Pull Request Workflow
+1. **Admin Portal PR (Existing Open PR):**
+   - Check out the existing open PR branch for the Admin Portal.
+   - Commit and push the Admin Portal `360 Vendor Evaluation` changes to that open PR.
+2. **Category Manager PR (New PR):**
+   - Create a separate new branch from the base branch for the Category Manager changes.
+   - Commit the Category Manager `360 Vendor Evaluation` changes, push the branch, and raise a new Pull Request.
+```
+
+---
+
+### Prompt 513
+
+**Timestamp**: 2026-12-02T17:15:26+05:30
+
+```text
+continue
+```
+
+---
+
+### Prompt 514
+
+**Timestamp**: 2026-12-02T18:03:45+05:30
+
+```text
+Do it fast it is running from 12 hr please as soon as possible create the pr continue
 ```

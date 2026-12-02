@@ -107,4 +107,22 @@ describe('CompanyHoverTooltip', () => {
     expect(screen.getByText(UI_STRINGS.recordPlaceholders.notRecorded)).toBeInTheDocument();
     expect(screen.getByText('No contact details on file for this company.')).toBeInTheDocument();
   });
+
+  it('shows hover contact card for admin role just like category_manager', () => {
+    (storeModule.useApp as jest.Mock).mockReturnValue({
+      currentRole: 'admin',
+    });
+
+    render(
+      <CompanyHoverTooltip
+        name="Admin Visible Buyer"
+        type="buyer"
+        contact={{ contactPerson: 'Admin Contact', email: 'buyer@adminview.in' }}
+      />
+    );
+    fireEvent.mouseEnter(screen.getByText('Admin Visible Buyer'));
+
+    expect(screen.getByText('Admin Contact')).toBeInTheDocument();
+    expect(screen.getByText('buyer@adminview.in')).toBeInTheDocument();
+  });
 });

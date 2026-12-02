@@ -3369,5 +3369,46 @@ describe('Vendor Directory, Buyer Isolation & Full Unit Coverage Suite', () => {
         expect.objectContaining({ success: true, data: expect.objectContaining({ isActive: true }) })
       );
     });
+
+    test('getVendors accepts 20 pasted vendor emails (> 200 chars) without rejecting query parameters', async () => {
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+      const twentyEmails = Array.from({ length: 20 }, (_, i) => `vendor.sales.${i + 1}@cable-supplier-india.com`);
+      const mockRows = twentyEmails.map((email, i) => ({
+        id: `v-20-${i + 1}`,
+        name: i < 5 ? '' : `Cable Supplier ${i + 1}`,
+        email,
+        majorCategory: 'Cables',
+      }));
+      const pageSpy = jest.spyOn(domainQueries, 'getVendorsPageFromDB').mockResolvedValue({
+        rows: mockRows,
+        total: mockRows.length,
+      });
+
+      const res = mockRes();
+      const next = jest.fn();
+      const searchQuery = twentyEmails.join(', ');
+      expect(searchQuery.length).toBeGreaterThan(200);
+
+      await vendorController.getVendors(
+        {
+          query: { buyerId: 'all', page: '1', pageSize: '100', search: searchQuery },
+          user: { role: 'category_manager', email: 'cm@procucev.com' },
+        },
+        res,
+        next
+      );
+
+      expect(res.status).not.toHaveBeenCalledWith(400);
+      expect(pageSpy).toHaveBeenCalledWith(expect.objectContaining({
+        limit: 100,
+        offset: 0,
+        search: searchQuery,
+      }));
+      expect(res.json).toHaveBeenCalledWith(expect.objectContaining({
+        success: true,
+        data: expect.arrayContaining([expect.objectContaining({ id: 'v-20-1' })]),
+        pagination: expect.objectContaining({ total: 20 }),
+      }));
+    });
   });
 });
