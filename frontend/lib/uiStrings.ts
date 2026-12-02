@@ -712,6 +712,8 @@ export const UI_STRINGS = {
       title: 'Buyer Dashboard',
       screenTag: 'Screen 1.1',
       subtitle: 'Real-time multi-channel supplier chasing & automated quote evaluation telemetry.',
+      buyerVendorsPill: 'Buyer Vendors: {count}',
+      procucevVendorsPill: 'Procucev Vendors: {count}',
     },
     ingestionWizard: {
       title: 'Multi-Modal RFQ Ingestion Wizard',

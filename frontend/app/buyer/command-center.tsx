@@ -2,8 +2,17 @@
 
 import React, { useState, useMemo } from 'react';
 import { useApp } from '@/lib/store';
-import { SOURCING_MODES, formatIndianDateTime, isBuyerUploadedVendor, isBuyerQuotesSealed } from '@/lib/constants';
-import { computeRFQFollowUpMetrics } from '@/lib/followUpSchedule';
+import {
+  SOURCING_MODES,
+  COMPACT_STATUS_PILL_BASE_CLASS,
+  RFQ_VENDOR_BREAKDOWN_PILL_CLASSES,
+  formatIndianDateTime,
+  isBuyerUploadedVendor,
+  isBuyerQuotesSealed,
+  normalizeSourcingMode,
+} from '@/lib/constants';
+import { computeRFQFollowUpMetrics, getRfqVendorBreakdown, resolveOutreachTotalInvited } from '@/lib/followUpSchedule';
+import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import { RFQItem } from '@/lib/types';
 import {
   RFQFollowUpDeepDiveModal,
@@ -158,7 +167,8 @@ if (rfqSourceFilter === 'web_portal' && (isEmailRfqSource(rfq.source) || rfq.sou
   });
 
   const getModeBadge = (modeId: string) => {
-    const mode = SOURCING_MODES.find((m) => m.id === modeId);
+    const normalizedMode = normalizeSourcingMode(modeId);
+    const mode = SOURCING_MODES.find((m) => m.id === (normalizedMode ?? modeId));
     if (!mode) return null;
     return (
       <span
@@ -591,13 +601,37 @@ if (rfqSourceFilter === 'web_portal' && (isEmailRfqSource(rfq.source) || rfq.sou
                 <p className="text-[11px] mt-1 text-slate-400">Click &quot;Create / Ingest RFQ&quot; or upload a BOQ to start your procurement pipeline.</p>
               </div>
             ) : (
-              filteredRFQs.map((rfq) => (
+              filteredRFQs.map((rfq) => {
+                const followUp = rfq.followUpData;
+                const metrics = computeRFQFollowUpMetrics(rfq);
+                const totalInvited = resolveOutreachTotalInvited(metrics);
+                const vendorBreakdown = getRfqVendorBreakdown(rfq, metrics);
+                const vendorBreakdownPills = [
+                  {
+                    key: 'buyer',
+                    testId: 'rfq-buyer-vendors-pill',
+                    className: RFQ_VENDOR_BREAKDOWN_PILL_CLASSES.buyer,
+                    label: formatString(UI_STRINGS.screens.commandCenter.buyerVendorsPill, {
+                      count: vendorBreakdown.buyerVendors,
+                    }),
+                  },
+                  {
+                    key: 'procucev',
+                    testId: 'rfq-procucev-vendors-pill',
+                    className: RFQ_VENDOR_BREAKDOWN_PILL_CLASSES.procucev,
+                    label: formatString(UI_STRINGS.screens.commandCenter.procucevVendorsPill, {
+                      count: vendorBreakdown.procucevVendors,
+                    }),
+                  },
+                ];
+
+                return (
                 <div
                   key={rfq.id}
                   className="px-3.5 py-2.5 hover:bg-slate-50/80 dark:hover:bg-gray-800/30 transition-colors cursor-pointer group space-y-1.5"
                   onClick={() => openRFQDeepDive(rfq)}
                 >
-                  {/* Row 1: RFQ Number + Source Badge + Status + Actions */}
+                  {/* Row 1: RFQ Number + Source Badge + Mode Badge + Vendor Breakdown Pills + Status + Actions */}
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5">
                     <div className="flex items-center gap-2 flex-wrap">
                       <span className="text-xs font-bold text-slate-900 dark:text-white mono group-hover:text-indigo-600 dark:group-hover:text-indigo-300 transition-colors">
@@ -605,6 +639,11 @@ if (rfqSourceFilter === 'web_portal' && (isEmailRfqSource(rfq.source) || rfq.sou
                       </span>
                       {getSourceBadge(rfq.source)}
                       {getModeBadge(rfq.sourcingMode)}
+                      {vendorBreakdownPills.map((pill) => (
+                        <span key={pill.key} data-testid={pill.testId} className={pill.className}>
+                          {pill.label}
+                        </span>
+                      ))}
                     </div>
                     <div className="flex items-center gap-2">
                       {getStatusBadge(rfq.status)}
@@ -660,8 +699,6 @@ if (rfqSourceFilter === 'web_portal' && (isEmailRfqSource(rfq.source) || rfq.sou
                   <div className="flex items-center justify-between pt-1 border-t border-slate-100/80 dark:border-gray-800/40">
                     <div className="flex items-center gap-1.5 flex-wrap">
                       {(() => {
-                        const followUp = rfq.followUpData;
-                        const metrics = computeRFQFollowUpMetrics(rfq);
                         const vCount = metrics.totalVendors;
                         const waTotal = Math.max(metrics.waTotal ?? 0, vCount);
                         const waRead = metrics.waDelivered ?? 0;
@@ -669,7 +706,6 @@ if (rfqSourceFilter === 'web_portal' && (isEmailRfqSource(rfq.source) || rfq.sou
                         const smsDelivered = metrics.smsDelivered ?? 0;
                         const emailTotal = Math.max(metrics.emailTotal ?? 0, vCount);
                         const emailDelivered = metrics.emailDelivered ?? 0;
-                        const totalInvited = Math.max(metrics.totalInvited ?? 0, vCount, waTotal, smsTotal, emailTotal);
                         const responded = metrics.responded;
 
                         if (!followUp && vCount === 0) {
@@ -678,15 +714,15 @@ if (rfqSourceFilter === 'web_portal' && (isEmailRfqSource(rfq.source) || rfq.sou
 
                         return (
                           <>
-                            <span title={`WhatsApp: ${waRead}/${waTotal}`} className="px-1.5 py-0.5 rounded text-[9px] font-semibold bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-300 border border-emerald-100 dark:border-emerald-800 flex items-center gap-1">
+                            <span title={`WhatsApp: ${waRead}/${waTotal}`} className={`${COMPACT_STATUS_PILL_BASE_CLASS} bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-300 border border-emerald-100 dark:border-emerald-800 flex items-center gap-1`}>
                               <MessageSquare size={10} className="shrink-0" />
                               <span>WA {waRead}/{waTotal}</span>
                             </span>
-                            <span title={`SMS: ${smsDelivered}/${smsTotal}`} className="px-1.5 py-0.5 rounded text-[9px] font-semibold bg-sky-50 dark:bg-cyan-950/50 text-sky-600 dark:text-cyan-300 border border-sky-100 dark:border-cyan-800 flex items-center gap-1">
+                            <span title={`SMS: ${smsDelivered}/${smsTotal}`} className={`${COMPACT_STATUS_PILL_BASE_CLASS} bg-sky-50 dark:bg-cyan-950/50 text-sky-600 dark:text-cyan-300 border border-sky-100 dark:border-cyan-800 flex items-center gap-1`}>
                               <Smartphone size={10} className="shrink-0" />
                               <span>SMS {smsDelivered}/{smsTotal}</span>
                             </span>
-                            <span title={`Email: ${emailDelivered}/${emailTotal}`} className="px-1.5 py-0.5 rounded text-[9px] font-semibold bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-300 border border-amber-100 dark:border-amber-800 flex items-center gap-1">
+                            <span title={`Email: ${emailDelivered}/${emailTotal}`} className={`${COMPACT_STATUS_PILL_BASE_CLASS} bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-300 border border-amber-100 dark:border-amber-800 flex items-center gap-1`}>
                               <Mail size={10} className="shrink-0" />
                               <span>Email {emailDelivered}/{emailTotal}</span>
                             </span>
@@ -702,7 +738,8 @@ if (rfqSourceFilter === 'web_portal' && (isEmailRfqSource(rfq.source) || rfq.sou
                     </span>
                   </div>
                 </div>
-              ))
+                );
+              })
             )}
           </div>
         </div>

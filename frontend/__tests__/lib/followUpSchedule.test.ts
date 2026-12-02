@@ -2,7 +2,9 @@ import {
   addBusinessMinutes,
   computeRFQFollowUpMetrics,
   computeRFQFollowUpTimes,
+  getRfqVendorBreakdown,
   normalizeFollowUpVendors,
+  resolveOutreachTotalInvited,
 } from '@/lib/followUpSchedule';
 import type { RFQFollowUpBreakdown, RFQItem, VendorFollowUpRecord } from '@/lib/types';
 import { UI_STRINGS } from '@/lib/uiStrings';
@@ -384,5 +386,229 @@ describe('computeRFQFollowUpMetrics', () => {
       emailDelivered: 1,
       emailTotal: 3,
     });
+  });
+});
+
+describe('getRfqVendorBreakdown & resolveOutreachTotalInvited', () => {
+  it('assigns all invited vendors to Procucev for mode_0 and version_0', () => {
+    const mode0 = getRfqVendorBreakdown({
+      sourcingMode: 'mode_0',
+      quotesCount: 0,
+      quotes: [],
+      assignedVendors: [{ id: 'v1', name: 'Buyer Co', isBuyerUploaded: true }],
+      followUpData: {
+        rfqNumber: 'RFQ-M0',
+        totalInvited: 12,
+        respondedCount: 0,
+        autoChasingEnabled: true,
+        callStats: { total: 0, connected: 0, avgDuration: '0s' },
+        whatsappStats: { total: 12, delivered: 0, read: 0, replied: 0 },
+        smsStats: { total: 12, delivered: 0, clicked: 0 },
+        vendors: [],
+      },
+    });
+    expect(mode0).toEqual({ totalInvited: 12, buyerVendors: 0, procucevVendors: 12 });
+
+    const version0 = getRfqVendorBreakdown({
+      sourcingMode: 'version_0' as RFQItem['sourcingMode'],
+      procucevVendorCount: 7,
+      quotesCount: 0,
+      quotes: [],
+    });
+    expect(version0).toEqual({ totalInvited: 7, buyerVendors: 0, procucevVendors: 7 });
+  });
+
+  it('assigns all invited vendors to Buyer Vendors for mode_1 and version_1', () => {
+    const mode1 = getRfqVendorBreakdown({
+      sourcingMode: 'mode_1',
+      quotesCount: 0,
+      quotes: [],
+      followUpData: {
+        rfqNumber: 'RFQ-M1',
+        totalInvited: 5,
+        respondedCount: 1,
+        autoChasingEnabled: true,
+        callStats: { total: 0, connected: 0, avgDuration: '0s' },
+        whatsappStats: { total: 5, delivered: 4, read: 2, replied: 1 },
+        smsStats: { total: 5, delivered: 5, clicked: 0 },
+        vendors: [],
+      },
+    });
+    expect(mode1).toEqual({ totalInvited: 5, buyerVendors: 5, procucevVendors: 0 });
+
+    const version1 = getRfqVendorBreakdown({
+      sourcingMode: 'version_1' as RFQItem['sourcingMode'],
+      quotesCount: 0,
+      quotes: [],
+      assignedVendors: [
+        { id: 'b1', name: 'Roster One' },
+        { id: 'b2', name: 'Roster Two' },
+      ],
+    });
+    expect(version1).toEqual({ totalInvited: 2, buyerVendors: 2, procucevVendors: 0 });
+  });
+
+  it('counts buyer-uploaded vendors and reconciles Procucev remainder in mode_2, version_2, mode_3, and version_3', () => {
+    const mode2WithAssigned = getRfqVendorBreakdown({
+      sourcingMode: 'mode_2',
+      quotesCount: 0,
+      quotes: [],
+      assignedVendors: [
+        { id: 'b1', name: 'Buyer Vendor 1', isBuyerUploaded: true },
+        { id: 'b2', name: 'Buyer Vendor 2', vendorCategory: 'Client List' },
+        { id: 'p1', name: 'Network Vendor 1', isBuyerUploaded: false, source: 'buyer_uploaded' },
+        { id: 'p2', name: 'Network Vendor 2', isProcucevNetwork: true, source: 'procucev_network' },
+      ],
+      followUpData: {
+        rfqNumber: 'RFQ-M2',
+        totalInvited: 10,
+        respondedCount: 0,
+        autoChasingEnabled: true,
+        callStats: { total: 0, connected: 0, avgDuration: '0s' },
+        whatsappStats: { total: 10, delivered: 0, read: 0, replied: 0 },
+        smsStats: { total: 10, delivered: 0, clicked: 0 },
+        vendors: [],
+      },
+    });
+    expect(mode2WithAssigned).toEqual({ totalInvited: 10, buyerVendors: 2, procucevVendors: 8 });
+
+    const version3WithFollowUpVendors = getRfqVendorBreakdown({
+      sourcingMode: 'version_3' as RFQItem['sourcingMode'],
+      quotesCount: 0,
+      quotes: [],
+      followUpData: {
+        rfqNumber: 'RFQ-V3',
+        totalInvited: 6,
+        respondedCount: 0,
+        autoChasingEnabled: true,
+        callStats: { total: 0, connected: 0, avgDuration: '0s' },
+        whatsappStats: { total: 6, delivered: 0, read: 0, replied: 0 },
+        smsStats: { total: 6, delivered: 0, clicked: 0 },
+        vendors: [
+          {
+            vendorId: 'b1',
+            vendorName: 'Client Vendor',
+            phone: '',
+            contactPerson: '',
+            isBuyerUploaded: true,
+            overallStatus: 'Pending',
+            lastInteraction: '',
+            bidStatus: 'Pending',
+            call: { status: 'not_dispatched', lastAttempt: '' },
+            whatsapp: { status: 'not_dispatched', lastAttempt: '' },
+            sms: { status: 'not_dispatched', lastAttempt: '' },
+          },
+          {
+            vendorId: 'p1',
+            vendorName: 'Procucev Vendor',
+            phone: '',
+            contactPerson: '',
+            vendorCategory: 'Procucev Network',
+            overallStatus: 'Pending',
+            lastInteraction: '',
+            bidStatus: 'Pending',
+            call: { status: 'not_dispatched', lastAttempt: '' },
+            whatsapp: { status: 'not_dispatched', lastAttempt: '' },
+            sms: { status: 'not_dispatched', lastAttempt: '' },
+          },
+        ],
+      },
+    });
+    expect(version3WithFollowUpVendors).toEqual({ totalInvited: 6, buyerVendors: 1, procucevVendors: 5 });
+
+    // Cross-references secondary followUpData.vendors when assignedVendors only carries id/name or string
+    const splitMetadata = getRfqVendorBreakdown({
+      sourcingMode: 'mode_3',
+      quotesCount: 0,
+      quotes: [],
+      assignedVendors: [
+        { id: 'v-match-id', name: 'Alias' },
+        'Name Matched Buyer' as unknown as NonNullable<RFQItem['assignedVendors']>[number],
+      ],
+      followUpData: {
+        rfqNumber: 'RFQ-SPLIT',
+        totalInvited: 4,
+        respondedCount: 0,
+        autoChasingEnabled: true,
+        callStats: { total: 0, connected: 0, avgDuration: '0s' },
+        whatsappStats: { total: 4, delivered: 0, read: 0, replied: 0 },
+        smsStats: { total: 4, delivered: 0, clicked: 0 },
+        vendors: [
+          {
+            vendorId: 'v-match-id',
+            vendorName: 'First Buyer',
+            phone: '',
+            contactPerson: '',
+            isBuyerUploaded: true,
+            overallStatus: 'Pending',
+            lastInteraction: '',
+            bidStatus: 'Pending',
+            call: { status: 'not_dispatched', lastAttempt: '' },
+            whatsapp: { status: 'not_dispatched', lastAttempt: '' },
+            sms: { status: 'not_dispatched', lastAttempt: '' },
+          },
+          {
+            vendorId: 'v-match-name',
+            vendorName: 'Name Matched Buyer',
+            phone: '',
+            contactPerson: '',
+            source: 'buyer_uploaded',
+            overallStatus: 'Pending',
+            lastInteraction: '',
+            bidStatus: 'Pending',
+            call: { status: 'not_dispatched', lastAttempt: '' },
+            whatsapp: { status: 'not_dispatched', lastAttempt: '' },
+            sms: { status: 'not_dispatched', lastAttempt: '' },
+          },
+        ],
+      },
+    });
+    expect(splitMetadata).toEqual({ totalInvited: 4, buyerVendors: 2, procucevVendors: 2 });
+
+    // Legacy summary-only payload without vendor rows defaults buyerVendors to 0 and keeps invariant
+    const legacyAggregated = getRfqVendorBreakdown({
+      sourcingMode: 'version_2' as RFQItem['sourcingMode'],
+      quotesCount: 0,
+      quotes: [],
+      followUpData: {
+        rfqNumber: 'RFQ-LEGACY',
+        totalInvited: 9,
+        respondedCount: 0,
+        autoChasingEnabled: true,
+        callStats: { total: 0, connected: 0, avgDuration: '0s' },
+        whatsappStats: { total: 9, delivered: 0, read: 0, replied: 0 },
+        smsStats: { total: 9, delivered: 0, clicked: 0 },
+        vendors: [],
+      },
+    });
+    expect(legacyAggregated).toEqual({ totalInvited: 9, buyerVendors: 0, procucevVendors: 9 });
+  });
+
+  it('reuses precomputed metrics in resolveOutreachTotalInvited and clamps buyer counts', () => {
+    const metrics = computeRFQFollowUpMetrics({
+      quotesCount: 0,
+      quotes: [],
+      assignedVendors: [
+        { id: 'b1', name: 'B1', isBuyerUploaded: true },
+        { id: 'b2', name: 'B2', isBuyerUploaded: true },
+        { id: 'b3', name: 'B3', isBuyerUploaded: true },
+      ],
+    });
+    expect(resolveOutreachTotalInvited(metrics)).toBe(3);
+
+    const clamped = getRfqVendorBreakdown(
+      {
+        sourcingMode: 'mode_2',
+        quotesCount: 0,
+        quotes: [],
+        assignedVendors: [
+          { id: 'b1', name: 'B1', isBuyerUploaded: true },
+          { id: 'b2', name: 'B2', isBuyerUploaded: true },
+          { id: 'b3', name: 'B3', isBuyerUploaded: true },
+        ],
+      },
+      { ...metrics, totalVendors: 2, totalInvited: 2 }
+    );
+    expect(clamped).toEqual({ totalInvited: 2, buyerVendors: 2, procucevVendors: 0 });
   });
 });

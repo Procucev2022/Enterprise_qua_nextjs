@@ -61,6 +61,22 @@ export const RFQ_MODE_MAP: Record<string, SourcingMode> = {
   version_3: RFQ_MODES.MODE_3,
 };
 
+/** Normalizes any sourcing mode alias (e.g. `mode_0`, `version_0`, `v0`) to a canonical `SourcingMode`. */
+export function normalizeSourcingMode(mode?: string | null): SourcingMode | null {
+  if (!mode) return null;
+  const key = String(mode).trim().toLowerCase();
+  return RFQ_MODE_MAP[key] || null;
+}
+
+/** Shared compact pill sizing & typography used by Buyer Dashboard status and vendor breakdown pills. */
+export const COMPACT_STATUS_PILL_BASE_CLASS = 'px-1.5 py-0.5 rounded text-[9px] font-semibold';
+
+/** Static non-interactive vendor breakdown pill classes contrasting cleanly with WA (green), SMS (blue), Email (orange). */
+export const RFQ_VENDOR_BREAKDOWN_PILL_CLASSES = {
+  buyer: `${COMPACT_STATUS_PILL_BASE_CLASS} inline-flex items-center whitespace-nowrap cursor-default select-none bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/50 dark:text-indigo-300 dark:border-indigo-800`,
+  procucev: `${COMPACT_STATUS_PILL_BASE_CLASS} inline-flex items-center whitespace-nowrap cursor-default select-none bg-teal-50 text-teal-700 border border-teal-200 dark:bg-teal-950/50 dark:text-teal-300 dark:border-teal-800`,
+} as const;
+
 export const SOURCING_MODES: SourcingModeDetail[] = [
   {
     id: RFQ_MODES.MODE_0,
@@ -2068,7 +2084,11 @@ export function resolveVendorDisplayName(
 
 /** Classification helper: Uploaded by Buyer using ownership & ingestion source attributes. */
 export function isBuyerUploadedVendor(v: VendorOwnershipShape | null | undefined): boolean {
-  if (!v || v.isProcucevNetwork) return false;
+  if (!v || v.isProcucevNetwork || v.isBuyerUploaded === false) return false;
+  if (v.isBuyerUploaded === true) return true;
+  const vendorCategory = String(v.vendorCategory || '').toLowerCase().trim();
+  if (vendorCategory === 'procucev network' || vendorCategory === 'procucev - ai rec') return false;
+  if (vendorCategory === 'client list') return true;
   const s = String(v.source || '').toLowerCase().trim();
   return (
     s === 'buyer_uploaded' ||

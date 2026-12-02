@@ -856,6 +856,10 @@ describe('Indian address location extraction helpers', () => {
 
     expect(isBuyerUploadedVendor(null)).toBe(false);
     expect(isBuyerUploadedVendor({ isProcucevNetwork: true, source: 'buyer_uploaded' })).toBe(false);
+    expect(isBuyerUploadedVendor({ isBuyerUploaded: false, source: 'buyer_uploaded' })).toBe(false);
+    expect(isBuyerUploadedVendor({ isBuyerUploaded: true })).toBe(true);
+    expect(isBuyerUploadedVendor({ vendorCategory: 'Procucev Network', source: 'buyer_uploaded' })).toBe(false);
+    expect(isBuyerUploadedVendor({ vendorCategory: 'Client List' })).toBe(true);
     expect(isBuyerUploadedVendor({ source: 'buyer_uploaded' })).toBe(true);
     expect(isProcucevNetworkVendor({ source: 'procucev_network' })).toBe(true);
 
@@ -1569,6 +1573,19 @@ describe('Indian address location extraction helpers', () => {
     it('fits whole tokens within maxLength without cutting a token in half', () => {
       expect(fitSearchTokensToMaxLength(['a@x.com', '  ', 'b@y.com', 'c@z.com'], 16)).toEqual(['a@x.com', 'b@y.com']);
       expect(fitSearchTokensToMaxLength(['toolong@example.com'], 10)).toEqual([]);
+    });
+  });
+
+  describe('normalizeSourcingMode', () => {
+    it('normalizes canonical and version aliases and returns null for empty or unknown values', () => {
+      const { normalizeSourcingMode } = require('@/lib/constants');
+      expect(normalizeSourcingMode(null)).toBeNull();
+      expect(normalizeSourcingMode('')).toBeNull();
+      expect(normalizeSourcingMode('mode_0')).toBe('mode_0');
+      expect(normalizeSourcingMode('version_1')).toBe('mode_1');
+      expect(normalizeSourcingMode('V2')).toBe('mode_2');
+      expect(normalizeSourcingMode('mode 3')).toBe('mode_3');
+      expect(normalizeSourcingMode('unknown_mode')).toBeNull();
     });
   });
 });

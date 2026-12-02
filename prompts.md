@@ -11419,3 +11419,62 @@ i am saying discard the changes is it okay are raise the pr if they is any issue
 ```text
 proceesed
 ```
+
+---
+
+### Prompt 518
+
+**Timestamp**: 2026-12-02T20:08:34+05:30
+
+```text
+tell me description for create rfq in all modes and all sources
+```
+
+---
+
+### Prompt 519
+
+**Timestamp**: 2026-12-02T20:43:34+05:30
+
+```text
+Task: In the Procucev Enterprise (QUA AI 2.0) Buyer Dashboard (`Active Procurement Pipeline` RFQ list), add two static, non-interactive pill badges immediately after the Sourcing Mode badge (`Mode 0`, `Mode 1`, `Mode 2`, `Mode 3`) on each RFQ row:
+1. `Buyer Vendors: <count>`
+2. `Procucev Vendors: <count>`
+
+Strict Architecture & Code-Reuse Constraints:
+- DO NOT duplicate existing vendor-counting, mode-checking, or badge-styling code.
+- Inspect the existing RFQ card component on the Buyer Dashboard and reuse the exact same invited-vendor list / outreach total denominator already used to render the `WA x/N`, `SMS x/N`, and `Email x/N` pills.
+- Reuse the existing `SourcingMode` constants (`mode_0`, `mode_1`, `mode_2`, `mode_3` from `constants.ts` / `constants.js`) and the existing vendor flag (`isBuyerUploaded`) by extracting or extending a single shared helper function (e.g., `getRfqVendorBreakdown(rfq)`) in the existing RFQ utility/model file so it can be reused without duplication.
+
+Exact Vendor Count Calculation Rules (Invariant: `buyerVendors + procucevVendors === totalInvitedVendors`):
+Let `totalInvited` be the exact total vendor count (`N`) displayed as the denominator in the row's `WA`, `SMS`, and `Email` outreach pills:
+- If `sourcingMode === 'mode_0'` (or `version_0`):
+  - `buyerVendors = 0`
+  - `procucevVendors = totalInvited`
+- If `sourcingMode === 'mode_1'` (or `version_1`):
+  - `buyerVendors = totalInvited`
+  - `procucevVendors = 0`
+- If `sourcingMode === 'mode_2'` or `sourcingMode === 'mode_3'` (or `version_2` / `version_3`):
+  - Count `buyerVendors` from the RFQ's invited/assigned vendor records where `isBuyerUploaded === true` (clamped between `0` and `totalInvited`).
+  - Set `procucevVendors = Math.max(0, totalInvited - buyerVendors)` so that `buyerVendors + procucevVendors` always equals `totalInvited` (`N` in `WA`/`SMS`/`Email`) even when legacy/aggregated RFQ payloads only expose summary counts.
+
+UI & Styling Requirements:
+- Position: Render both pills inline right after the `Mode X` badge in the RFQ header row (`RFQ#` -> `Intake Badge` -> `Mode Badge` -> `Buyer Vendors` -> `Procucev Vendors`).
+- Behavior: Make both pills strictly static (`<span>` with `cursor-default select-none`, no `onClick` handler, and no interference with the parent RFQ card's click-to-open navigation).
+- Visual Design & Two Distinct Colors: Reuse the compact pill sizing, border radius, and typography of the existing `WA` / `SMS` / `Email` status badges, using two distinct colors that contrast cleanly with existing green (`WA`), blue (`SMS`), and orange (`Email`) pills:
+  - `Buyer Vendors`: Soft Indigo/Purple (`bg-indigo-50 text-indigo-700 border border-indigo-200`)
+  - `Procucev Vendors`: Soft Teal/Cyan (`bg-teal-50 text-teal-700 border border-teal-200`)
+
+Regression Guardrails:
+- Do NOT alter backend API contracts (`POST /api/rfqs`), `applyQuotesVisibility`, `resolveBuyerSourcingMode`, credit deduction logic, outreach channel counters (`WA`/`SMS`/`Email`), pipeline search/source filters, or RFQ detail navigation.
+```
+
+---
+
+### Prompt 520
+
+**Timestamp**: 2026-12-02T21:10:19+05:30
+
+```text
+create the pr and pass all the coverages and merge in test-v3
+```
