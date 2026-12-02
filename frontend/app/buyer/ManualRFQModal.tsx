@@ -66,6 +66,7 @@ import {
   createEmptyManualRFQForm,
   removeManualRFQLineItem,
   toRFQCreatePayload,
+  syncHeaderCategory,
   fromExtractedEntity,
   updateManualRFQLineItem,
   validateManualRFQForm,
@@ -184,6 +185,11 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
     ? ALL_SOURCING_MODES
     : entitledSourcingModes(reportedPlan, reportedBalance ?? undefined, hasUnlimited);
   const [form, setForm] = useState<ManualRFQForm>(createEmptyManualRFQForm);
+  // Keep the RFQ-level category in step with the rows so vendor matching and the
+  // submitted RFQ never use a stale one.
+  useEffect(() => {
+    setForm((prev) => syncHeaderCategory(prev));
+  }, [form.lineItems]);
   const isPaidPlan = hasUnlimited || (reportedPlan !== null && PAID_PLANS.includes(reportedPlan));
   // The upgrade prompt appears only when the store reports the free balance as used up.
   const isQuotaExhausted = !isPaidPlan && reportedBalance !== null && reportedBalance <= 0 && form.sourcingMode !== 'mode_0';

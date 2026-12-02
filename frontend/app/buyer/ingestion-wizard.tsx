@@ -33,6 +33,7 @@ import {
   createEmptyManualRFQForm,
   removeManualRFQLineItem,
   toRFQCreatePayload,
+  syncHeaderCategory,
   fromExtractedEntity,
   updateManualRFQLineItem,
   validateManualRFQForm,
@@ -466,6 +467,11 @@ export default function IngestionWizard({
 
   // No sourcing mode is preselected. The buyer chooses one before the RFQ can be dispatched.
   const [form, setForm] = useState<ManualRFQForm>(createEmptyManualRFQForm);
+  // The RFQ-level category is not shown in the wizard; keep it in step with the
+  // rows so vendor matching and the submitted RFQ never use a stale one.
+  useEffect(() => {
+    setForm((prev) => syncHeaderCategory(prev));
+  }, [form.lineItems]);
   const isQuotaExhausted = !isPaidPlan && effectiveRemaining <= 0 && form.sourcingMode !== 'mode_0';
 
   // Delivery location and pincode must come from the uploaded document, via

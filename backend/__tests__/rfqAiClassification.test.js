@@ -181,6 +181,14 @@ describe('AI classification fallback for unmatched line items', () => {
     expect(draft.extractedEntities[0].minorCategory).toBe('Laptop');
   });
 
+  test('normalises Reams to the canonical Ream unit', async () => {
+    const { draft } = await ingestion.buildRFQDraft(
+      { lineItems: [{ itemName: 'A4 Copier Paper', technicalSpecs: '75 GSM', quantity: 200, unit: 'Reams' }] },
+      { aiClassification: false }
+    );
+    expect(draft.extractedEntities[0].unit).toBe('Ream');
+  });
+
   describe('validateAiClassification', () => {
     test('normalises spelling and percentage confidence', () => {
       expect(ingestion.validateAiClassification({ majorCategory: 'it', minorCategory: 'laptop', confidence: 75 }))

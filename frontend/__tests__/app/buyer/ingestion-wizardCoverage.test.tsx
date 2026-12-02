@@ -1286,7 +1286,9 @@ describe('IngestionWizard coverage: Mode 3 Procucev ranking', () => {
     await flushAsync();
 
     expect(screen.getByTestId('procucev-v3-panel')).toBeInTheDocument();
-    expect(mockFetchAllVendors).toHaveBeenCalledTimes(3);
+    // One more fetch than before: the RFQ-level category now follows the row
+    // (syncHeaderCategory), and that change reloads the directory once.
+    expect(mockFetchAllVendors).toHaveBeenCalledTimes(4);
     expect(mockFetchAllVendors.mock.calls.every(([options]) => options?.category === '')).toBe(true);
 
     fillLineItem(0, { major: 'Civil Works' });

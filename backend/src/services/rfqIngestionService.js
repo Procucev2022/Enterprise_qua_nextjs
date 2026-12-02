@@ -35,6 +35,9 @@ const CANONICAL_UNITS_MAP = {
   unit: 'Units',
   ea: 'EA',
   each: 'EA',
+  // Paper is bought by the ream (500 sheets).
+  ream: 'Ream',
+  reams: 'Ream',
   mtr: 'Mtr',
   mtrs: 'Mtr',
   meter: 'Mtr',

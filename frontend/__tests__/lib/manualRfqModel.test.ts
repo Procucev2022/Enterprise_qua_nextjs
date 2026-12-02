@@ -395,6 +395,64 @@ describe('toRFQCreatePayload', () => {
     expect(payload.extractedEntities).toHaveLength(1);
   });
 
+  // The header fields are not visible in the wizard and go stale when rows change.
+  it('takes the RFQ category from the line items, not a stale header', () => {
+    const payload = toRFQCreatePayload(
+      completeForm({
+        majorCategory: 'Engineering Spares - Mechanical',
+        minorCategory: '',
+        lineItems: [
+          {
+            ...createEmptyManualRFQLineItem(),
+            itemName: 'pencil',
+            technicalSpecs: '40 cm',
+            quantity: 20,
+            unit: 'Nos',
+            majorCategory: 'Others – New Product',
+            minorCategory: 'Stationery',
+          },
+        ],
+      })
+    );
+    expect(payload.category).toBe('Others – New Product');
+    expect(payload.majorCategory).toBe('Others – New Product');
+    expect(payload.minorCategory).toBe('Stationery');
+  });
+
+  it('never pairs the header minor with a major it does not belong to', () => {
+    const payload = toRFQCreatePayload(
+      completeForm({
+        majorCategory: 'Engineering Spares - Mechanical',
+        minorCategory: 'Bearings & Accessories',
+        lineItems: [
+          { ...completeForm().lineItems[0], majorCategory: 'IT', minorCategory: 'Laptop' },
+          { ...completeForm().lineItems[0], id: 'row-2', majorCategory: 'IT', minorCategory: 'Laptop' },
+          { ...completeForm().lineItems[0], id: 'row-3', majorCategory: 'Civil Works', minorCategory: 'Plumbing' },
+        ],
+      })
+    );
+    expect(payload.majorCategory).toBe('IT');
+    expect(payload.minorCategory).toBe('Laptop');
+  });
+
+  it('syncHeaderCategory clears a stale header from the rows and is a no-op when in sync', () => {
+    const { syncHeaderCategory } = require('@/lib/manualRfqModel');
+    const stale = completeForm({
+      majorCategory: 'Engineering Spares - Mechanical',
+      minorCategory: 'Bearings & Accessories',
+      lineItems: [{ ...completeForm().lineItems[0], majorCategory: 'Others – New Product', minorCategory: 'Stationery' }],
+    });
+    const synced = syncHeaderCategory(stale);
+    expect(synced.majorCategory).toBe('Others – New Product');
+    expect(synced.minorCategory).toBe('Stationery');
+    expect(syncHeaderCategory(synced)).toBe(synced);
+
+    const noRowMajor = completeForm({
+      lineItems: [{ ...completeForm().lineItems[0], majorCategory: '', minorCategory: '' }],
+    });
+    expect(syncHeaderCategory(noRowMajor)).toBe(noRowMajor);
+  });
+
   // The server allocates the number, following the Java scheme. The wizard used to
   // mint one with Math.random(), which could collide.
   it('never sends an RFQ number', () => {
@@ -782,6 +840,22 @@ describe('fromExtractedEntity', () => {
       expect(
         doesLocationMatchPostOffices('Delhi', [{ Name: '', District: '', State: 'Karnataka' }])
       ).toEqual({ matches: false, expectedLocation: 'Karnataka' });
+    });
+
+    it('accepts Reams for copier paper under Others – New Product / Stationery', () => {
+      expect(isUnitAllowedForCategory('Reams', 'Others – New Product', 'Stationery')).toBe(true);
+      expect(isUnitAllowedForCategory('Ream', 'Others – New Product', 'Stationery')).toBe(true);
+      expect(isUnitAllowedForCategory('reams', 'Packing Material', 'Paper Printing')).toBe(true);
+      const paper = validateItem({
+        ...createEmptyManualRFQLineItem(),
+        itemName: 'A4 Copier Paper',
+        technicalSpecs: '75 GSM, 500 sheets per ream',
+        quantity: 200,
+        unit: 'Reams',
+        majorCategory: 'Others – New Product',
+        minorCategory: 'Stationery',
+      });
+      expect(paper.unit).toBeUndefined();
     });
 
     it('rejects incompatible UOM for category (e.g. 4 mtr of CCTV) and accepts valid category UOMs', () => {
