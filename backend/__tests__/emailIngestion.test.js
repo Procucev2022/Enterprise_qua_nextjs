@@ -715,6 +715,37 @@ describe('emailIngestionService.extractCcAddresses and resolveBodyText edge case
       expect(bodyAtt.isBodyImage).toBe(true);
       expect(bodyAtt.role).toBe('inline');
     });
+
+    test('prepareEmailForExtraction extracts embedded base64 data-URI body images and skips tiny tracking pixels', async () => {
+      const largePngBase64 = Buffer.alloc(3200, 0x42).toString('base64');
+      const tinyPngBase64 = Buffer.alloc(64, 0x01).toString('base64');
+      const sampleEml = [
+        'From: buyer@test.com',
+        'To: rfq@procucev.com',
+        'Subject: Cable Tray Screenshot via Data URI',
+        'MIME-Version: 1.0',
+        'Content-Type: text/html; charset="utf-8"',
+        '',
+        `<p>Please quote:</p><img src="data:image/png;base64,${tinyPngBase64}"><img src="data:image/jpg;base64,${largePngBase64}">`,
+      ].join('\r\n');
+
+      const prepared = await emailIngestionService.prepareEmailForExtraction({
+        fileName: 'data_uri_img.eml',
+        content: Buffer.from(sampleEml).toString('base64'),
+      });
+
+      expect(prepared.status).toBe('READY');
+      expect(prepared.extractionInput.mimeType).toBe('image/jpeg');
+      expect(prepared.message.attachments).toHaveLength(1);
+      expect(prepared.message.attachments[0]).toEqual(
+        expect.objectContaining({
+          fileName: 'body-image-1.jpeg',
+          contentType: 'image/jpeg',
+          isBodyImage: true,
+          role: 'inline',
+        })
+      );
+    });
   });
 });
 

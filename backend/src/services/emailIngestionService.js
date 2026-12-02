@@ -405,6 +405,39 @@ function resolveEmailRfqTitle(rawSubject, fallback = '') {
   return normalized || fallback || '';
 }
 
+const DATA_URI_IMAGE_PATTERN = /<img\b[^>]*\bsrc=["'](data:(image\/(?:png|jpeg|jpg|webp));base64,([A-Za-z0-9+/=\s]+))["'][^>]*>/gi;
+
+/**
+ * Extracts embedded base64 data-URI images (`<img src="data:image/...;base64,...">`)
+ * from HTML email bodies so pasted requirement screenshots without CID parts
+ * still reach Gemini extraction.
+ */
+function extractDataUriBodyImages(bodyHtml, remainingSlots) {
+  if (!bodyHtml || remainingSlots <= 0) return [];
+  const extracted = [];
+  const regex = new RegExp(DATA_URI_IMAGE_PATTERN.source, 'gi');
+  let match;
+  let index = 1;
+  while ((match = regex.exec(bodyHtml)) !== null && extracted.length < remainingSlots) {
+    const rawMime = match[2].toLowerCase();
+    const contentType = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime;
+    const base64Payload = match[3].replace(/\s+/g, '');
+    const buffer = Buffer.from(base64Payload, 'base64');
+    if (buffer.length < MIN_BODY_IMAGE_BYTES) continue;
+    const ext = contentType.split('/')[1];
+    extracted.push({
+      fileName: `body-image-${index}.${ext}`,
+      contentType,
+      size: buffer.length,
+      role: 'inline',
+      isBodyImage: true,
+      content: buffer,
+    });
+    index += 1;
+  }
+  return extracted;
+}
+
 /**
  * Parse a raw RFC822 message.
  *
@@ -419,6 +452,7 @@ async function parseEmailMessage(rawBuffer) {
   const parsed = await simpleParser(rawBuffer, { skipImageLinks: true });
 
   const fromAddress = firstAddress(parsed.from);
+  const bodyHtml = typeof parsed.html === 'string' ? parsed.html : '';
   const attachments = (parsed.attachments || [])
     .filter((attachment) => attachment && attachment.content)
     .slice(0, EMAIL_INGESTION_CONFIG.MAX_ATTACHMENTS)
@@ -433,13 +467,19 @@ async function parseEmailMessage(rawBuffer) {
         content: attachment.content,
       };
     });
+  const dataUriImages = extractDataUriBodyImages(
+    bodyHtml,
+    Math.max(0, EMAIL_INGESTION_CONFIG.MAX_ATTACHMENTS - attachments.length)
+  );
+  if (dataUriImages.length > 0) {
+    attachments.push(...dataUriImages);
+  }
 
   const rawSubject = (parsed && typeof parsed.subject === 'string' && parsed.subject.trim())
     ? parsed.subject
     : (headerText(parsed && parsed.headers, 'subject') || '');
   const subject = decodeAndNormalizeEmailSubject(rawSubject);
   const rawBodyText = resolveBodyText(parsed);
-  const bodyHtml = typeof parsed.html === 'string' ? parsed.html : '';
 
   return {
     messageId: String(parsed.messageId || '').trim(),
@@ -569,6 +609,7 @@ async function prepareEmailForExtraction({ fileName, content }) {
     deliveredTo: message.deliveredTo || [],
     originalTo: message.originalTo || [],
     cc: message.cc || [],
+    ccAddresses: message.ccAddresses || message.cc || [],
     sentAt: message.sentAt,
     bodyText: message.bodyText || '',
     rawBodyText: message.rawBodyText || message.bodyText || '',

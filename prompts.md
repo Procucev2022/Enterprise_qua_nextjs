@@ -11167,10 +11167,81 @@ continue
 
 ---
 
+### Prompt 500
+
+**Timestamp**: 2026-12-01T18:55:16+05:30
+
+```text
+create the pr for this code and ready to merge state to test-v3
+```
+
+---
+
+### Prompt 501
+
+**Timestamp**: 2026-12-01T21:23:50+05:30
+
+```text
+continue
+```
+
+---
+
 ### Prompt 501
 
 **Timestamp**: 2026-12-01T19:10:34+05:30
 
 ```text
 please fix the gemini pr check remaining all are pass?
+```
+
+
+---
+
+### Prompt 499
+
+**Timestamp**: 2026-12-01T22:21:19+05:30
+
+```text
+Mirror the entire Category Manager workspace into Admin (`/admin/*`) by reusing existing view components, linking all backend APIs and mutations, and ensuring Admin sees every row across every section with >= 90% test coverage.
+
+Execute these steps in order:
+
+1. Extract Shared View & Dynamic Route Prefix:
+   - Extract the UI from `frontend/app/category-manager/vendor-evaluation-summary/page.tsx` into `frontend/app/category-manager/VendorEvaluationSummaryView.tsx` so both roles wrap a shared view component.
+   - Create `frontend/lib/useWorkspaceBasePath.ts` returning `'/admin'` when the active role/pathname is `/admin` and `'/category-manager'` otherwise.
+   - Search the entire `frontend/` directory for hardcoded `"/category-manager` strings (in `router.push`, `router.replace`, `<Link href>`, breadcrumbs, and back buttons) and replace them with `${basePath}/...` (or pass `basePath` where hooks cannot be called).
+
+2. Create Thin Admin Route Wrappers (`frontend/app/admin/<module>/page.tsx`):
+   - Rely on existing `frontend/app/admin/layout.tsx` (`<WorkspaceShell role="admin">`).
+   - Create thin `page.tsx` wrappers importing the existing components from `frontend/app/category-manager/` for all 11 sidebar sections:
+     `dashboard`, `whatsapp-analytics`, `internal-tasks`, `spend-dashboard`, `buyer-console`, `vendor-evaluation-summary`, `vendor-console`, `category-summary`, `all-rfqs`, `enterprise-inquiries`, `daily-reports`
+   - Create matching thin wrappers for all 7 drill-down/supporting routes so internal navigation never drops out of `/admin`:
+     `kanban-board`, `quote-matrix`, `rfq-details`, `buyers-directory`, `sellers-directory`, `document-vault`, `login-logs`
+
+3. Wire Admin Navigation, Strings & Store Hydration:
+   - In `frontend/lib/uiStrings.ts`, add any new Admin sidebar section/label keys required by the centralized `UI_STRINGS` standard.
+   - In `constants.ts`, update `ROLE_SIDEBAR_NAV.admin` to include all 11 Category Manager items mapped to `/admin/<module>` grouped cleanly alongside `infra_control` (`/admin/infra-control`) and `audit_log` (`/admin/audit-log`). Keep `ROLE_LANDING_ROUTE.admin` as `/admin/infra-control`.
+   - Verify `store.tsx` (`ensureRouteData`) loads full RFQs, vendors, evaluations, tasks, inquiries, and category taxonomy for `admin` identically to `category_manager`.
+
+4. Link Backend APIs & Remove Row-Level User Filtering for Admin:
+   - In `backend/routes/vendors.js`, update `GET /api/vendors/public`, `GET /api/vendors/public/filters`, and `GET /api/vendors/public/:id` from `requireRole('category_manager')` to `requireRole('admin', 'category_manager')`.
+   - Audit all shared controllers (`categoryManager.js`, `rfqs.js`, `approvals.js`, `internalTasks.js`, `tickets.js`, `scorecard.js`, `paymentDues.js`, `documentVault.js`, `loginLogs.js`, `enterpriseInquiries.js`, `reports.js`, `actionCenterCommunications.js`, `buyerAccounts.js`) so that:
+     a) `GET` queries do NOT restrict rows by `assigned_to = req.user.id` (or manager ownership) when `req.user.role === 'admin'`, ensuring Admin sees every row across the organization.
+     b) `POST`/`PATCH`/`DELETE` actions (status updates, task actions, RFQ/quote operations, inquiry handling, report exports) allow `req.user.role === 'admin'` without failing CM ownership checks.
+
+5. Tests & Quality Gate:
+   - Add unit tests in `frontend/__tests__/` covering all new `app/admin/*/page.tsx` wrappers and both `/admin` and `/category-manager` branches in `useWorkspaceBasePath`.
+   - Update `backend/__tests__/` for `vendors.js` (`admin` allowed on `/api/vendors/public*`) and Admin full-row visibility.
+   - Run `npm run qc` and verify >= 90% coverage across statements, branches, functions, and lines.
+```
+
+---
+
+### Prompt 502
+
+**Timestamp**: 2026-12-01T22:18:27+05:30
+
+```text
+pass gemini pr check and ready to merge and check the CC functionality is working or not for unregister , register emails
 ```
