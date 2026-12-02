@@ -60,6 +60,7 @@ import { buildExtractionRequest } from '@/lib/documentExtraction';
 import RfqUpgradePlanModal from './RfqUpgradePlanModal';
 import RequiredMarker from '@/app/components/RequiredMarker';
 import CategorySearchInput from '@/app/components/CategorySearchInput';
+import ExpandableCellInput from '@/app/components/ExpandableCellInput';
 import {
   addManualRFQLineItem,
   createEmptyManualRFQForm,
@@ -1357,25 +1358,23 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
                       return (
                         <tr key={item.id} data-testid={`manual-row-${item.id}`}>
                           <td className="px-2 py-2 align-top">
-                            <input
-                              type="text"
-                              aria-label={MODAL.colItem}
-                              aria-invalid={!!errors.itemName}
+                            <ExpandableCellInput
+                              label={MODAL.colItem}
+                              invalid={!!errors.itemName}
                               value={item.itemName}
-                              onChange={(e) => patchItem(item.id, { itemName: e.target.value })}
+                              onChange={(val) => patchItem(item.id, { itemName: val })}
                               placeholder={MODAL.itemPlaceholder}
                               className="font-medium w-56"
                             />
                             <FieldError message={errors.itemName} />
                           </td>
                           <td className="px-2 py-2 align-top">
-                            <input
-                              type="text"
-                              aria-label={MODAL.colSpecs}
-                              aria-required
-                              aria-invalid={!!errors.technicalSpecs}
+                            <ExpandableCellInput
+                              label={MODAL.colSpecs}
+                              required
+                              invalid={!!errors.technicalSpecs}
                               value={item.technicalSpecs}
-                              onChange={(e) => patchItem(item.id, { technicalSpecs: e.target.value })}
+                              onChange={(val) => patchItem(item.id, { technicalSpecs: val })}
                               placeholder={MODAL.specsPlaceholder}
                               className="w-48"
                             />
