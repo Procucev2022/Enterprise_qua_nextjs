@@ -11245,3 +11245,33 @@ Execute these steps in order:
 ```text
 pass gemini pr check and ready to merge and check the CC functionality is working or not for unregister , register emails
 ```
+
+---
+
+### Prompt 503
+
+**Timestamp**: 2026-12-02T12:33:15+05:30
+
+```text
+In this daily report template please check why it is showin division as category i want the category only not division?
+```
+
+---
+
+### Prompt 504
+
+**Timestamp**: 2026-12-02T12:50:23+05:30
+
+```text
+give me the sample report template here to understand?
+```
+
+---
+
+### Prompt 505
+
+**Timestamp**: 2026-12-02T12:53:22+05:30
+
+```text
+create the pr for this issue separately and pass all the coverages and merge in test-v3
+```
