@@ -2193,7 +2193,7 @@ export default function IngestionWizard({
               </button>
             </div>
           ) : (
-            <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-gray-800">
+            <div className="overflow-x-auto lg:overflow-visible rounded-xl border border-slate-200 dark:border-gray-800">
               <table className="w-full text-left min-w-[1080px] text-xs">
                 <thead className="bg-slate-50 dark:bg-gray-950/60 text-[10px] uppercase tracking-wide text-slate-500 dark:text-gray-400 border-b border-slate-200 dark:border-gray-800">
                   <tr>

@@ -150,7 +150,7 @@ export default function CategorySearchInput({
 
       {expanded && (
         <div
-          className={`mt-1 rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 shadow-md overflow-hidden ${
+          className={`absolute left-0 top-full z-50 mt-1 w-full min-w-[14rem] rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 shadow-lg overflow-hidden ${
             dropdownClassName || ''
           }`}
         >
