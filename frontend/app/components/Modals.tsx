@@ -1351,7 +1351,7 @@ export function RFQFollowUpDeepDiveModal({ isOpen, onClose, rfq }: RFQFollowUpDe
                   : 'text-slate-600 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
-              <MessageSquare size={13} /> WhatsApp ({formatFollowUpCount(metrics.waTotal)})
+              <MessageSquare size={13} /> WhatsApp ({vendors.filter((v) => v.whatsapp.status !== 'failed').length})
             </button>
             <button
               onClick={() => setActiveChannelTab('sms')}
@@ -1361,7 +1361,7 @@ export function RFQFollowUpDeepDiveModal({ isOpen, onClose, rfq }: RFQFollowUpDe
                   : 'text-slate-600 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
-              <span>📱</span> SMS ({formatFollowUpCount(metrics.smsTotal)})
+              <span>📱</span> SMS ({vendors.filter((v) => v.sms.status !== 'failed').length})
             </button>
           </div>
         </div>

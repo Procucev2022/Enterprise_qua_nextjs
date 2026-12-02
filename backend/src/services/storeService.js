@@ -4512,18 +4512,23 @@ class StoreService {
   _reconcileRFQFollowUpStats(rfq) {
     if (!rfq) return rfq;
     const hasAssigned = Array.isArray(rfq.assignedVendors) && rfq.assignedVendors.length > 0;
+    const hasFollowUpVendors = Array.isArray(rfq.followUpData?.vendors) && rfq.followUpData.vendors.length > 0;
     const assigned = hasAssigned
       ? rfq.assignedVendors
-      : (Array.isArray(rfq.followUpData?.vendors) && rfq.followUpData.vendors.length > 0 ? rfq.followUpData.vendors : []);
+      : (hasFollowUpVendors ? rfq.followUpData.vendors : []);
 
     let vCount = assigned.length;
     const fupExisting = rfq.followUpData;
+    const inflatedByProcucevCount =
+      vCount > 0 &&
+      rfq.procucevVendorCount > vCount &&
+      fupExisting?.totalInvited === rfq.procucevVendorCount;
+
     if (vCount === 0) {
       vCount = fupExisting?.totalInvited || fupExisting?.whatsappStats?.total || fupExisting?.smsStats?.total || fupExisting?.emailStats?.total || rfq.procucevVendorCount || 0;
-    } else {
+    } else if (!inflatedByProcucevCount) {
       vCount = Math.max(
         vCount,
-        rfq.procucevVendorCount || 0,
         fupExisting?.totalInvited || 0,
         fupExisting?.whatsappStats?.total || 0,
         fupExisting?.smsStats?.total || 0,
@@ -4553,16 +4558,18 @@ class StoreService {
     }
 
     const fup = rfq.followUpData;
-    fup.totalInvited = Math.max(
-      fup.totalInvited || 0,
-      vCount,
-      fup.whatsappStats?.total || 0,
-      fup.smsStats?.total || 0,
-      fup.emailStats?.total || 0
-    );
     if (!Array.isArray(fup.vendors) || fup.vendors.length === 0) {
       fup.vendors = [...assigned];
     }
+    fup.totalInvited = inflatedByProcucevCount
+      ? vCount
+      : Math.max(
+          fup.totalInvited || 0,
+          vCount,
+          fup.whatsappStats?.total || 0,
+          fup.smsStats?.total || 0,
+          fup.emailStats?.total || 0
+        );
 
     const quotesCount = Math.max(
       Array.isArray(rfq.quotes) ? rfq.quotes.length : 0,
@@ -4597,15 +4604,15 @@ class StoreService {
     fup.callStats = obdVoiceService.summarizeCallStats(fup.vendors);
 
     fup.emailStats = fup.emailStats || { total: vCount, delivered: 0, sent24h: 0, opened: 0 };
-    fup.emailStats.total = Math.max(fup.emailStats.total || 0, vCount);
+    fup.emailStats.total = inflatedByProcucevCount ? vCount : Math.max(fup.emailStats.total || 0, vCount);
     fup.emailStats.delivered = recordedCount(fup.emailStats.delivered);
 
     fup.smsStats = fup.smsStats || { total: vCount, delivered: 0, clicked: 0 };
-    fup.smsStats.total = Math.max(fup.smsStats.total || 0, vCount);
+    fup.smsStats.total = inflatedByProcucevCount ? vCount : Math.max(fup.smsStats.total || 0, vCount);
     fup.smsStats.delivered = recordedCount(fup.smsStats.delivered);
 
     fup.whatsappStats = fup.whatsappStats || { total: vCount, delivered: 0, read: 0, replied: 0 };
-    fup.whatsappStats.total = Math.max(fup.whatsappStats.total || 0, vCount);
+    fup.whatsappStats.total = inflatedByProcucevCount ? vCount : Math.max(fup.whatsappStats.total || 0, vCount);
     fup.whatsappStats.delivered = recordedCount(fup.whatsappStats.delivered);
 
     if (Array.isArray(fup.vendors)) {
