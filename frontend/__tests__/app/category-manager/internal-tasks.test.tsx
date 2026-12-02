@@ -64,6 +64,9 @@ jest.mock('@/app/category-manager/components/RegistrationsDashboard', () => func
 jest.mock('@/app/category-manager/components/PaymentDuesDashboard', () => ({
   PaymentDuesDashboard: () => <div data-testid="payment-dues-dashboard">Payment Dues Dashboard Mock</div>,
 }));
+jest.mock('@/app/category-manager/components/VendorEvaluation360Dashboard', () => function VendorEvaluation360DashboardMock() {
+  return <div data-testid="vendor-evaluation-360-dashboard">360 Vendor Evaluation Dashboard Mock</div>;
+});
 jest.mock('@/app/category-manager/components/LoginLogsDashboard', () => function LoginLogsDashboardMock() {
   return <div data-testid="login-logs-dashboard">Login Logs Dashboard Mock</div>;
 });
@@ -3789,6 +3792,15 @@ describe('Action Center & Internal Tasks Redesign', () => {
     const tasksTab = screen.getByText('Internal tasks');
     await act(async () => {
       fireEvent.click(tasksTab);
+    });
+  });
+
+  test('renders 360 Vendor Evaluation dashboard when tab is clicked', async () => {
+    render(<InternalTasksDashboard />);
+    const tab = screen.getByText(UI_STRINGS.actionCenter.tabs.vendorEvaluation360);
+    fireEvent.click(tab);
+    await waitFor(() => {
+      expect(screen.getByTestId('vendor-evaluation-360-dashboard')).toBeInTheDocument();
     });
   });
 });
