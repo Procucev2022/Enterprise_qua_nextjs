@@ -4856,13 +4856,34 @@ class StoreService {
         if (endMs && createdMs > endMs) return false;
       }
       if (!q) return true;
+      const safeLower = (val) => String(val ?? '').toLowerCase();
+      const nestedItems = Array.isArray(r.items) ? r.items : [];
       return (
-        (r.rfqNumber || '').toLowerCase().includes(q) ||
-        (r.title || '').toLowerCase().includes(q) ||
-        (r.category || '').toLowerCase().includes(q) ||
-        (r.buyerAccountName || '').toLowerCase().includes(q) ||
-        (r.quotes || []).some((qt) => (qt.vendorName || '').toLowerCase().includes(q)) ||
-        (r.assignedVendors || []).some((av) => (av.name || av.vendorName || '').toLowerCase().includes(q))
+        safeLower(r.rfqNumber).includes(q) ||
+        safeLower(r.id).includes(q) ||
+        safeLower(r.title).includes(q) ||
+        safeLower(r.category).includes(q) ||
+        safeLower(r.division).includes(q) ||
+        safeLower(r.buyer).includes(q) ||
+        safeLower(r.buyerName).includes(q) ||
+        safeLower(r.buyerAccountName).includes(q) ||
+        safeLower(r.status).includes(q) ||
+        nestedItems.some((item) => (
+          typeof item === 'string'
+            ? safeLower(item).includes(q)
+            : Boolean(item && (
+              safeLower(item.itemName).includes(q) ||
+              safeLower(item.name).includes(q) ||
+              safeLower(item.description).includes(q) ||
+              safeLower(item.category).includes(q)
+            ))
+        )) ||
+        (Array.isArray(r.quotes) ? r.quotes : []).some((qt) => qt && safeLower(qt.vendorName).includes(q)) ||
+        (Array.isArray(r.assignedVendors) ? r.assignedVendors : []).some((av) => (
+          typeof av === 'string'
+            ? safeLower(av).includes(q)
+            : Boolean(av && (safeLower(av.name).includes(q) || safeLower(av.vendorName).includes(q)))
+        ))
       );
     });
 

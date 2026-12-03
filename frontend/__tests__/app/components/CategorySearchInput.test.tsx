@@ -256,4 +256,61 @@ describe('CategorySearchInput', () => {
     fireEvent.mouseDown(screen.getByText('Centrifugal Pumps'));
     expect(onChange).toHaveBeenCalledWith('Centrifugal Pumps');
   });
+
+  it('renders the dropdown in a document.body portal positioned 6px above the input and updates on scroll/resize', () => {
+    const originalInnerHeight = window.innerHeight;
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 800 });
+
+    const { input } = renderField();
+    const anchor = input.parentElement as HTMLElement;
+    const rectSpy = jest.spyOn(anchor, 'getBoundingClientRect').mockReturnValue({
+      top: 500,
+      bottom: 532,
+      left: 120,
+      right: 300,
+      width: 180,
+      height: 32,
+      x: 120,
+      y: 500,
+      toJSON: () => ({}),
+    });
+
+    fireEvent.click(input);
+
+    const listbox = screen.getByRole('listbox', { name: LABEL });
+    const portalMenu = listbox.parentElement as HTMLElement;
+    expect(portalMenu.parentElement).toBe(document.body);
+    expect(portalMenu.style.position).toBe('fixed');
+    expect(portalMenu.style.bottom).toBe('306px'); // 800 - 500 + 6
+    expect(portalMenu.style.left).toBe('120px');
+    expect(portalMenu.style.width).toBe('260px'); // Math.max(180, 260)
+    expect(portalMenu.style.zIndex).toBe('9999');
+
+    // Update rect and trigger capture-phase scroll + resize
+    rectSpy.mockReturnValue({
+      top: 420,
+      bottom: 452,
+      left: 140,
+      right: 440,
+      width: 300,
+      height: 32,
+      x: 140,
+      y: 420,
+      toJSON: () => ({}),
+    });
+    fireEvent.scroll(window);
+    expect(portalMenu.style.bottom).toBe('386px'); // 800 - 420 + 6
+    expect(portalMenu.style.left).toBe('140px');
+    expect(portalMenu.style.width).toBe('300px');
+
+    fireEvent.resize(window);
+    expect(portalMenu.style.bottom).toBe('386px');
+
+    // Outside click dismisses the portal dropdown
+    fireEvent.mouseDown(document.body);
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
+
+    rectSpy.mockRestore();
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: originalInnerHeight });
+  });
 });
