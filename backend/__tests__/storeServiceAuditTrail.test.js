@@ -96,4 +96,35 @@ describe('store service durable audit trail', () => {
     jest.spyOn(auditLogQueries, 'verifyAuditChainInDB').mockRejectedValueOnce(failure);
     await expect(storeService.verifyAuditIntegrityDurably()).rejects.toBe(failure);
   });
+
+  test('getBootstrapData preserves audit chain entries when getAuditLogsFromDB returns empty', async () => {
+    const chainEntry = { id: 'chain-1', action: 'User logged in', shaSignature: 'sig-1' };
+    jest.spyOn(domainQueries, 'getVendorsPageFromDB').mockResolvedValue({ rows: [], total: 0 });
+    jest.spyOn(domainQueries, 'getBuyerAccountsFromDB').mockResolvedValue({ accounts: [], activeId: null });
+    jest.spyOn(domainQueries, 'getEvaluationsFromDB').mockResolvedValue([]);
+    jest.spyOn(domainQueries, 'getAuditLogsFromDB').mockResolvedValue([]);
+
+    jest.spyOn(auditLogQueries, 'readAuditLogPageInDB').mockResolvedValueOnce([{ sequence: 1, entry: chainEntry }]);
+    const fromChain = await storeService.getBootstrapData(null, null, { includeManagementCollections: true });
+    expect(fromChain.auditLogs).toEqual([chainEntry]);
+
+    // When both DB and chain are empty, falls back cleanly and preserves existing in-memory auditLogs
+    const inMemEntry = { id: 'mem-1', action: 'Cached entry', shaSignature: 'sig-2' };
+    storeService.auditLogs = [inMemEntry];
+    jest.spyOn(auditLogQueries, 'readAuditLogPageInDB').mockResolvedValueOnce([]);
+    const preserved = await storeService.getBootstrapData(null, null, { includeManagementCollections: true });
+    expect(preserved.auditLogs).toEqual([inMemEntry]);
+
+    // When this.auditLogs is non-array and chain returns non-array, coerces to []
+    storeService.auditLogs = null;
+    jest.spyOn(auditLogQueries, 'readAuditLogPageInDB').mockResolvedValueOnce(null);
+    const coerced = await storeService.getBootstrapData(null, null, { includeManagementCollections: true });
+    expect(coerced.auditLogs).toEqual([]);
+
+    // When getAuditLogsFromDB returns non-empty rows, uses DB rows directly
+    const dbRow = { id: 'db-1', action: 'DB entry', shaSignature: 'sig-3' };
+    jest.spyOn(domainQueries, 'getAuditLogsFromDB').mockResolvedValueOnce([dbRow]);
+    const fromDb = await storeService.getBootstrapData(null, null, { includeManagementCollections: true });
+    expect(fromDb.auditLogs).toEqual([dbRow]);
+  });
 });

@@ -309,7 +309,7 @@ export default function SubscriptionCenter() {
           <ShieldCheck className="text-emerald-500 shrink-0 mt-0.5" size={16} />
           <div className="space-y-0.5">
             <span className="font-extrabold block text-sm">
-              ✅ Active Premium Plan: {activeSubscription === 'version_1' ? 'Silver Plan' : activeSubscription === 'version_2' ? 'Gold Plan' : 'Diamond Plan'}
+              ✅ Active Premium Plan: {activeSubscription === 'unlimited' ? 'Unlimited Plan' : activeSubscription === 'version_1' ? 'Silver Plan' : activeSubscription === 'version_2' ? 'Gold Plan' : 'Diamond Plan'}
             </span>
             <p className="text-xs text-emerald-700/90 dark:text-emerald-300/90">
               Thank you for subscribing! Your platform Sourcing Mode is now active. All dispatches, follow-up chasers, and evaluation matrices associated with this plan are unlocked.

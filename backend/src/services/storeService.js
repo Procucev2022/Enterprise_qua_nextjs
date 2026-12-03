@@ -488,7 +488,7 @@ class StoreService {
       const paymentLinks = await domainQueries.getPaymentLinksFromDB(100);
 
       this.vendors = vendorPage.rows;
-      this.vendorsTotal = vendorPage.total ?? vendorPage.rows.length;
+      this.vendorsTotal = vendorPage.total || vendorPage.rows.length;
       this.rfqs = rfqs.map((rfq) => {
         return this._reconcileRFQFollowUpStats(normalizeRFQForRead(rfq));
       });
@@ -1242,7 +1242,7 @@ class StoreService {
     }
 
     logger.info('Auto-creating missing buyer account', { id, email: user.email }, 'STORE_SERVICE');
-    return this.addBuyerAccountDurably({
+    const accountPayload = {
       id,
       organizationName: profile?.companyName || user.orgName || user.email,
       brandName: profile?.brandName || '',
@@ -1262,7 +1262,18 @@ class StoreService {
       pincode: profile?.pincode || '',
       country: profile?.country || 'India',
       categories: profile?.categories || [],
-    });
+    };
+    try {
+      return await this.addBuyerAccountDurably(accountPayload);
+    } catch (error) {
+      if (error && error.code === 'BUYER_EMAIL_CONFLICT') {
+        const record = this._buildBuyerAccountRecord(accountPayload);
+        await domainQueries.upsertBuyerAccountInDB({ ...record, corporateEmail: null });
+        this.buyerAccounts.unshift(record);
+        return record;
+      }
+      throw error;
+    }
   }
 
   /**
@@ -4338,22 +4349,41 @@ class StoreService {
     return { updatedVendor, revisionRecord: prepared.revisionRecord };
   }
 
-  requestVendorEvaluation(vendorId, options = {}, scopedBuyerId = null) {
-    const vendor = this.getVendorById(vendorId, scopedBuyerId);
-    if (!vendor) return null;
-
-    const requestedAt = new Date().toISOString();
+  /**
+   * Builds normalized vendor evaluation request metadata and vendor update fields.
+   */
+  _buildEvaluationRequestPayload(vendor, options = {}, requestedAt = new Date().toISOString()) {
+    const buyerId = options.buyerId || vendor.buyerId || vendor.buyerAccountId || null;
     const buyerCompany = options.buyerCompany || 'A buyer on Procucev';
     const buyerName = options.buyerName || '';
     const buyerEmail = options.buyerEmail || '';
     const notes = options.notes || '';
 
-    const updates = {
-      evaluationRequested: true,
-      evaluationRequestedAt: requestedAt,
-      evaluationRequestedBy: buyerCompany,
-      status: vendor.status || 'PENDING EVALUATION',
+    return {
+      buyerCompany,
+      buyerName,
+      buyerEmail,
+      notes,
+      updates: {
+        evaluationRequested: true,
+        evaluationRequestedAt: requestedAt,
+        evaluationRequestedBy: buyerCompany,
+        ...(buyerId ? { evaluationRequestedById: buyerId } : {}),
+        ...(buyerName ? { evaluationRequestedByName: buyerName } : {}),
+        ...(buyerEmail ? { evaluationRequestedByEmail: buyerEmail } : {}),
+        ...(notes ? { evaluationRequestNotes: notes } : {}),
+        status: vendor.status || 'PENDING EVALUATION',
+      },
     };
+  }
+
+  requestVendorEvaluation(vendorId, options = {}, scopedBuyerId = null) {
+    const vendor = this.getVendorById(vendorId, scopedBuyerId);
+    if (!vendor) return null;
+
+    const requestedAt = new Date().toISOString();
+    const { buyerCompany, buyerName, buyerEmail, notes, updates } =
+      this._buildEvaluationRequestPayload(vendor, options, requestedAt);
 
     const updatedVendor = this.updateVendor(vendor.id, updates);
 
@@ -4404,17 +4434,8 @@ class StoreService {
     if (!vendor) return null;
 
     const requestedAt = new Date().toISOString();
-    const buyerCompany = options.buyerCompany || 'A buyer on Procucev';
-    const buyerName = options.buyerName || '';
-    const buyerEmail = options.buyerEmail || '';
-    const notes = options.notes || '';
-
-    const updates = {
-      evaluationRequested: true,
-      evaluationRequestedAt: requestedAt,
-      evaluationRequestedBy: buyerCompany,
-      status: vendor.status || 'PENDING EVALUATION',
-    };
+    const { buyerCompany, buyerName, buyerEmail, notes, updates } =
+      this._buildEvaluationRequestPayload(vendor, options, requestedAt);
 
     const updatedVendor = await this.updateVendorDurably(vendor.id, () => updates);
 
@@ -13090,8 +13111,20 @@ class StoreService {
     let auditLogs = this.auditLogs;
     if (includeManagementCollections && pool.hasStorage()) {
       try {
-        auditLogs = await domainQueries.getAuditLogsFromDB(100);
-        this.auditLogs = auditLogs || [];
+        const dbAuditLogs = await domainQueries.getAuditLogsFromDB(100);
+        if (Array.isArray(dbAuditLogs) && dbAuditLogs.length > 0) {
+          auditLogs = dbAuditLogs;
+          this.auditLogs = dbAuditLogs;
+        } else {
+          const chainRows = await auditLogQueries.readAuditLogPageInDB();
+          const chainLogs = Array.isArray(chainRows)
+            ? chainRows.map((row) => row && row.entry).filter(Boolean).slice(0, 100)
+            : [];
+          auditLogs = chainLogs.length > 0
+            ? chainLogs
+            : (Array.isArray(this.auditLogs) ? this.auditLogs : []);
+          this.auditLogs = auditLogs;
+        }
       } catch {
         auditLogs = this.auditLogs || [];
       }

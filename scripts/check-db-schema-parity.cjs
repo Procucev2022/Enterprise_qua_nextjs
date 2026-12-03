@@ -194,6 +194,17 @@ function parseSchemaFiles(files) {
       const tableName = (dropTableMatch[1] || dropTableMatch[2] || dropTableMatch[3]).toLowerCase();
       tables.delete(tableName);
     }
+
+    const renameTablePattern = /\bALTER\s+TABLE\s+(?:"([^"]+)"|`([^`]+)`|([a-z_][a-z0-9_]*))\s+RENAME\s+TO\s+(?:"([^"]+)"|`([^`]+)`|([a-z_][a-z0-9_]*))/gi;
+    let renameMatch;
+    while ((renameMatch = renameTablePattern.exec(source))) {
+      const fromName = (renameMatch[1] || renameMatch[2] || renameMatch[3]).toLowerCase();
+      const toName = (renameMatch[4] || renameMatch[5] || renameMatch[6]).toLowerCase();
+      if (tables.has(fromName)) {
+        tables.set(toName, tables.get(fromName));
+        tables.delete(fromName);
+      }
+    }
   }
   return tables;
 }

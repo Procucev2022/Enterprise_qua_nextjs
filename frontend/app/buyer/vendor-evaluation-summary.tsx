@@ -312,7 +312,6 @@ export default function VendorEvaluationSummary({
       ? activeRecord.vendorId
       : '') ||
     companyOptions[0]?.id ||
-    reconciledBuyerVendors.find((v) => !isRfqOrPoSummaryEntity(v))?.id ||
     vendorEvaluations?.find(
       (e) => !isRfqOrPoSummaryEntity({ id: e.vendorId, name: e.vendorName, category: e.category })
     )?.vendorId ||

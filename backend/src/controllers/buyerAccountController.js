@@ -120,7 +120,7 @@ async function resolveBuyerAccount(identifier, req = null) {
 
   // 3. If buyer role session and still not found, try session email
   if (!buyer && req && req.user && req.user.role === 'buyer' && req.user.email) {
-    buyer = await storeService.getBuyerAccountByEmail(req.user.email);
+    buyer = await storeService.getBuyerAccountByEmail(req.user.email, { user: req.user });
   }
 
   // 4. Check buyer profile identity tables if still not found
@@ -281,8 +281,8 @@ async function getBuyerAccounts(req, res, next) {
     if (user.role === 'buyer') {
       const userId = user.sub || user.id;
       let account = userId ? await domainQueries.getBuyerAccountByIdFromDB(userId) : null;
-      if (!account) {
-        account = await domainQueries.getBuyerAccountByEmailFromDB(user.email);
+      if (!account && typeof storeService.getBuyerAccountByEmail === 'function') {
+        account = await storeService.getBuyerAccountByEmail(user.email, { user });
       }
       accounts = account ? [account] : [];
     } else {
@@ -337,7 +337,7 @@ async function createBuyerAccount(req, res, next) {
     const sessionEmail = String((req.user && req.user.email) || '').trim().toLowerCase();
     const isSelfRegistrationMirrorSync = !body.id && Boolean(sessionUserId) && sessionEmail === normalizedEmail;
     const existing = isSelfRegistrationMirrorSync
-      ? await storeService.getBuyerAccountByEmail(normalizedEmail)
+      ? await storeService.getBuyerAccountByEmail(normalizedEmail, { user: req.user })
       : null;
     if (existing) {
       const sanitizedUpdates = sanitizeBuyerAccountUpdates(body, res);
@@ -532,7 +532,7 @@ async function createSubscriptionPaymentLink(req, res, next) {
     // or via the identity DB only) gets one created on first use rather than
     // 404ing. req.user is guaranteed present here — assertBuyerAccountRole
     // above already rejected the request otherwise.
-    let existing = await storeService.getBuyerAccountByEmail(req.user.email);
+    let existing = await storeService.getBuyerAccountByEmail(req.user.email, { user: req.user });
     if (!existing && req.user.email) {
       const buyerData = {
         organizationName: req.user.orgName || req.user.email,
@@ -546,7 +546,7 @@ async function createSubscriptionPaymentLink(req, res, next) {
         // Re-read the winner after a uniqueness conflict so the second request
         // can continue without creating a duplicate or a false failure.
         if (persistError.statusCode === 409) {
-          existing = await storeService.getBuyerAccountByEmail(req.user.email);
+          existing = await storeService.getBuyerAccountByEmail(req.user.email, { user: req.user });
         } else {
           throw persistError;
         }
@@ -655,7 +655,7 @@ async function createSubscriptionPaymentLink(req, res, next) {
 async function getPaymentLinks(req, res, next) {
   try {
     if (!assertBuyerAccountRole(req, res)) return;
-    const existing = await storeService.getBuyerAccountByEmail(req.user.email);
+    const existing = await storeService.getBuyerAccountByEmail(req.user.email, { user: req.user });
     if (!existing) {
       return res.json({ success: true, data: [] });
     }
@@ -676,7 +676,7 @@ async function downloadInvoice(req, res, next) {
   try {
     if (!assertBuyerAccountRole(req, res)) return;
     const { linkId } = req.params;
-    const existing = await storeService.getBuyerAccountByEmail(req.user.email);
+    const existing = await storeService.getBuyerAccountByEmail(req.user.email, { user: req.user });
     if (!existing) {
       return res.status(404).json({ success: false, error: 'No buyer account found for this session.' });
     }
@@ -715,7 +715,7 @@ async function ingestHistoricalData(req, res, next) {
     logger.info(`Ingesting historical purchase data for period: ${period}`, { period }, 'BUYER_ACCOUNT_CONTROLLER');
     const requestingBuyerAccount =
       (await storeService.ensureBuyerAccountForUser?.(req.user)) ||
-      (await storeService.getBuyerAccountByEmail(req.user.email));
+      (await storeService.getBuyerAccountByEmail(req.user.email, { user: req.user }));
     const result = await storeService.processHistoricalPurchaseData(period, vendorRecords || [], requestingBuyerAccount);
     if (result?.success !== false && (result?.importedCount > 0 || (Array.isArray(vendorRecords) && vendorRecords.length > 0))) {
       const organizationId = req.user?.orgId || req.user?.organizationId || requestingBuyerAccount?.organizationId || null;

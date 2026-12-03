@@ -543,7 +543,7 @@ describe('Authentication against the account records (/api/auth)', () => {
       ).rejects.toThrow(AUTH_MESSAGES.INVALID_USERNAME_OR_MOBILE);
     });
 
-    test('permits OTP request for onboarding buyer when mobile in database is a placeholder', async () => {
+    test('blocks OTP request with ACCOUNT_VERIFICATION_REQUIRED for onboarding buyer with placeholder mobile', async () => {
       jest.spyOn(identityQueries, 'findUserByEmailAndPhone').mockResolvedValue(null);
       jest.spyOn(identityQueries, 'findUserByEmail').mockResolvedValue({
         id: 'user-onboarding-1',
@@ -552,17 +552,43 @@ describe('Authentication against the account records (/api/auth)', () => {
         role: 'buyer',
         isActive: true,
         isApproved: true,
+        verificationStatus: 'PENDING_ONBOARDING',
         resetPasswordRequired: true,
       });
 
-      const res = await authService.requestOtp('onboarding.buyer@example.com', '9876543210', 'buyer', '::1');
-      expect(res.success).toBe(true);
-      expect(mailerService.sendOtpEmail).toHaveBeenCalledWith(
-        'onboarding.buyer@example.com',
-        expect.any(String),
-        expect.any(Number),
-        expect.any(Object)
+      await expect(
+        authService.requestOtp('onboarding.buyer@example.com', '9876543210', 'buyer', '::1')
+      ).rejects.toMatchObject({
+        code: 'ACCOUNT_VERIFICATION_REQUIRED',
+        requiresVerification: true,
+        statusCode: 403,
+        message: AUTH_MESSAGES.ACCOUNT_VERIFICATION_REQUIRED,
+      });
+      expect(mailerService.sendOtpEmail).not.toHaveBeenCalled();
+    });
+
+    test('requestOtp controller returns 403 with ACCOUNT_VERIFICATION_REQUIRED for pending onboarding account', async () => {
+      const err = new Error(AUTH_MESSAGES.ACCOUNT_VERIFICATION_REQUIRED);
+      err.code = 'ACCOUNT_VERIFICATION_REQUIRED';
+      err.requiresVerification = true;
+      err.statusCode = 403;
+      jest.spyOn(authService, 'requestOtp').mockRejectedValue(err);
+      const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+
+      await authController.requestOtp(
+        { body: { email: 'onboarding.buyer@example.com', mobile: '9876543210' } },
+        res,
+        jest.fn()
       );
+
+      expect(res.status).toHaveBeenCalledWith(403);
+      expect(res.json).toHaveBeenCalledWith({
+        success: false,
+        code: 'ACCOUNT_VERIFICATION_REQUIRED',
+        requiresVerification: true,
+        message: AUTH_MESSAGES.ACCOUNT_VERIFICATION_REQUIRED,
+        error: AUTH_MESSAGES.ACCOUNT_VERIFICATION_REQUIRED,
+      });
     });
 
     test('returns a retryable persistence error when the sign-in account lookup fails', async () => {

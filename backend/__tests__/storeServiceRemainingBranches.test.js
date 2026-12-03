@@ -279,6 +279,25 @@ describe('Store Service — remaining branch coverage', () => {
       expect(fullTableSpy).not.toHaveBeenCalled();
     });
 
+    test('falls back to hydrated vendor row count when skipCount returns total 0', async () => {
+      let freshStore;
+      jest.isolateModules(() => {
+        jest.doMock('../src/db/pool', () => ({ pool: {}, hasStorage: () => true }));
+        jest.doMock('../src/db/domainQueries', () =>
+          emptyDomainQueriesMock({
+            getVendorsPageFromDB: jest.fn().mockResolvedValue({
+              rows: [{ id: 'v-1', name: 'Vendor 1' }, { id: 'v-2', name: 'Vendor 2' }],
+              total: 0,
+            }),
+          })
+        );
+        freshStore = require('../src/services/storeService');
+      });
+
+      await freshStore.hydrateFromDB();
+      expect(freshStore.vendorsTotal).toBe(2);
+    });
+
     test('replaces evaluations, vendor catalogue, AI feed and audit logs when rows exist', async () => {
       const dbEvaluations = [{ id: 'eval-db-1', vendorName: 'DB Vendor' }];
       const dbCatalogue = [{ id: 'prod-db-1', name: 'DB Product' }];

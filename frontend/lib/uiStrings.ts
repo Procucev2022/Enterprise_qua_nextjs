@@ -712,6 +712,8 @@ export const UI_STRINGS = {
       title: 'Buyer Dashboard',
       screenTag: 'Screen 1.1',
       subtitle: 'Real-time multi-channel supplier chasing & automated quote evaluation telemetry.',
+      buyerVendorsPill: 'Buyer Vendors: {count}',
+      procucevVendorsPill: 'Procucev Vendors: {count}',
     },
     ingestionWizard: {
       title: 'Multi-Modal RFQ Ingestion Wizard',
@@ -1894,6 +1896,10 @@ export const UI_STRINGS = {
       'Verification codes were requested for {email} (email) and +91 {mobile} (SMS). Enter both once they arrive.',
     otpSendFailureGuidance:
       'Check the email address and mobile number, wait a few minutes, and try again. If it keeps failing, ask your administrator to check the SMTP and SMS provider settings.',
+    accountVerificationRequiredTitle: 'Account Verification Required Before Email OTP Login',
+    accountVerificationRequiredMessage:
+      'Your account was created automatically from your RFQ email and is pending verification. Because your mobile number has not been verified yet, Email OTP login is currently disabled. Please check your email for your login credentials (sent with placeholder mobile 9999999999), sign in using the Password tab, and update & verify your mobile number and email in Buyer Profile.',
+    switchToPasswordLogin: 'Switch to Password Login →',
     bothOtpsRequiredTitle: 'Both OTPs Required',
     bothOtpsRequiredMessage: 'Please enter both the 6-digit Email OTP and the 6-digit Mobile SMS OTP.',
     // Input placeholders. Neutral hints only: no sample names, companies, emails or numbers.

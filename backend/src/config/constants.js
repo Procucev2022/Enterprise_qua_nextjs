@@ -583,6 +583,8 @@ const AUTH_MESSAGES = {
   AUTH_FAILED_FALLBACK: 'Authentication failed',
   OTP_EMAIL_REQUIRED: 'Email is required to dispatch OTP.',
   OTP_REQUEST_EMAIL_REQUIRED: 'Email is required to request OTP.',
+  ACCOUNT_VERIFICATION_REQUIRED:
+    'Please verify your account first before logging in with Email OTP. Check your email for the temporary password sent with mobile 9999999999, sign in via the Password tab, and update and verify your mobile number and email in your profile.',
   ACCOUNT_NOT_FOUND: 'No account found for this email. Please register first.',
   OTP_CODE_REQUIRED: 'Email and verification code are required.',
   INVALID_OTP: 'Invalid or expired OTP code.',

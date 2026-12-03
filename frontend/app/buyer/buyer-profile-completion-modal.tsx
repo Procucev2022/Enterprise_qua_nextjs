@@ -57,6 +57,7 @@ export default function BuyerProfileCompletionModal({
     activeBuyerAccount,
     currentUserSession,
     initialSetupModalOpen,
+    isLoadingDB,
   } = useApp();
 
   const [isOpen, setIsOpen] = useState<boolean>(false);
@@ -130,8 +131,8 @@ export default function BuyerProfileCompletionModal({
       return;
     }
 
-    // Do not open simultaneously with Initial Setup modal
-    if (initialSetupModalOpen) {
+    // Do not open simultaneously with Initial Setup modal or while bootstrap data is still loading
+    if (initialSetupModalOpen || isLoadingDB) {
       setIsOpen(false);
       return;
     }
@@ -158,7 +159,7 @@ export default function BuyerProfileCompletionModal({
     if (!isEvaluating && !completion.isComplete) {
       setIsOpen(true);
     }
-  }, [forceOpen, isLoggedIn, currentRole, pathname, completion.isComplete, hasDismissed, isEvaluating, initialSetupModalOpen]);
+  }, [forceOpen, isLoggedIn, currentRole, pathname, completion.isComplete, hasDismissed, isEvaluating, initialSetupModalOpen, isLoadingDB]);
 
   const handleDismiss = useCallback(() => {
     setIsOpen(false);

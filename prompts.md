@@ -11388,3 +11388,176 @@ continue
 ```text
 Do it fast it is running from 12 hr please as soon as possible create the pr continue
 ```
+
+---
+
+### Prompt 515
+
+**Timestamp**: 2026-12-02T19:45:42+05:30
+
+```text
+what is this 23 files is it merge in pr or not ?
+is it okay to delete this files are what is the status ?
+```
+
+---
+
+### Prompt 516
+
+**Timestamp**: 2026-12-02T19:48:47+05:30
+
+```text
+i am saying discard the changes is it okay are raise the pr if they is any issue are there and these code can fix?
+```
+
+---
+
+### Prompt 517
+
+**Timestamp**: 2026-12-02T19:52:06+05:30
+
+```text
+proceesed
+```
+
+---
+
+### Prompt 518
+
+**Timestamp**: 2026-12-02T20:08:34+05:30
+
+```text
+tell me description for create rfq in all modes and all sources
+```
+
+---
+
+### Prompt 519
+
+**Timestamp**: 2026-12-02T20:43:34+05:30
+
+```text
+Task: In the Procucev Enterprise (QUA AI 2.0) Buyer Dashboard (`Active Procurement Pipeline` RFQ list), add two static, non-interactive pill badges immediately after the Sourcing Mode badge (`Mode 0`, `Mode 1`, `Mode 2`, `Mode 3`) on each RFQ row:
+1. `Buyer Vendors: <count>`
+2. `Procucev Vendors: <count>`
+
+Strict Architecture & Code-Reuse Constraints:
+- DO NOT duplicate existing vendor-counting, mode-checking, or badge-styling code.
+- Inspect the existing RFQ card component on the Buyer Dashboard and reuse the exact same invited-vendor list / outreach total denominator already used to render the `WA x/N`, `SMS x/N`, and `Email x/N` pills.
+- Reuse the existing `SourcingMode` constants (`mode_0`, `mode_1`, `mode_2`, `mode_3` from `constants.ts` / `constants.js`) and the existing vendor flag (`isBuyerUploaded`) by extracting or extending a single shared helper function (e.g., `getRfqVendorBreakdown(rfq)`) in the existing RFQ utility/model file so it can be reused without duplication.
+
+Exact Vendor Count Calculation Rules (Invariant: `buyerVendors + procucevVendors === totalInvitedVendors`):
+Let `totalInvited` be the exact total vendor count (`N`) displayed as the denominator in the row's `WA`, `SMS`, and `Email` outreach pills:
+- If `sourcingMode === 'mode_0'` (or `version_0`):
+  - `buyerVendors = 0`
+  - `procucevVendors = totalInvited`
+- If `sourcingMode === 'mode_1'` (or `version_1`):
+  - `buyerVendors = totalInvited`
+  - `procucevVendors = 0`
+- If `sourcingMode === 'mode_2'` or `sourcingMode === 'mode_3'` (or `version_2` / `version_3`):
+  - Count `buyerVendors` from the RFQ's invited/assigned vendor records where `isBuyerUploaded === true` (clamped between `0` and `totalInvited`).
+  - Set `procucevVendors = Math.max(0, totalInvited - buyerVendors)` so that `buyerVendors + procucevVendors` always equals `totalInvited` (`N` in `WA`/`SMS`/`Email`) even when legacy/aggregated RFQ payloads only expose summary counts.
+
+UI & Styling Requirements:
+- Position: Render both pills inline right after the `Mode X` badge in the RFQ header row (`RFQ#` -> `Intake Badge` -> `Mode Badge` -> `Buyer Vendors` -> `Procucev Vendors`).
+- Behavior: Make both pills strictly static (`<span>` with `cursor-default select-none`, no `onClick` handler, and no interference with the parent RFQ card's click-to-open navigation).
+- Visual Design & Two Distinct Colors: Reuse the compact pill sizing, border radius, and typography of the existing `WA` / `SMS` / `Email` status badges, using two distinct colors that contrast cleanly with existing green (`WA`), blue (`SMS`), and orange (`Email`) pills:
+  - `Buyer Vendors`: Soft Indigo/Purple (`bg-indigo-50 text-indigo-700 border border-indigo-200`)
+  - `Procucev Vendors`: Soft Teal/Cyan (`bg-teal-50 text-teal-700 border border-teal-200`)
+
+Regression Guardrails:
+- Do NOT alter backend API contracts (`POST /api/rfqs`), `applyQuotesVisibility`, `resolveBuyerSourcingMode`, credit deduction logic, outreach channel counters (`WA`/`SMS`/`Email`), pipeline search/source filters, or RFQ detail navigation.
+```
+
+---
+
+### Prompt 520
+
+**Timestamp**: 2026-12-02T21:10:19+05:30
+
+```text
+create the pr and pass all the coverages and merge in test-v3
+```
+
+
+---
+
+### Prompt 521
+
+**Timestamp**: 2026-12-02T21:13:56+05:30
+
+```text
+Analyize and give the description for create rfq and account for unregister buyer via emaik
+```
+
+---
+
+### Prompt 522
+**Timestamp**: 2026-12-02T22:25:50+05:30
+
+```text
+Procucev Enterprise CI Quality & Coverage Summary
+Strict 90% per-file coverage gate: PASSED
+
+401 / 401 application files passed source verification.
+Every executable file must meet at least 90% statements, branches, functions and lines. The source inventory rejects absent runtime files or invalid metrics.
+
+Unit test results
+Project	Total	Passed	Failed	Skipped / Todo
+backend	7767	7765	2	0
+frontend	5147	5147	0	0
+Workspace	12914	12912	2	0
+Coverage
+Project	Statements	Branches	Functions	Lines	Files passed
+backend	98.10%	92.17%	98.37%	98.92%	177 / 177
+frontend	97.19%	92.24%	96.83%	98.13%	224 / 224
+Workspace	97.69%	92.20%	97.43%	98.57%	401 / 401
+Declaration-only modules (frontend/lib/types.ts) have no executable coverage metrics. Their parsed source is inventoried and their declarations are verified by TypeScript typecheck.
+
+Quality checks
+Check	Actual step status
+Backend unit tests	FAILED
+Backend per-file coverage	PASSED
+Frontend unit tests	PASSED
+Frontend per-file coverage	PASSED
+Production build	PASSED
+TypeScript typecheck	PASSED
+Lint	PASSED
+Database migrations	PASSED
+PostgreSQL / D1 schema parity	PASSED
+Schema parity checker tests	PASSED
+
+pass all the test cases
+```
+
+
+---
+
+### Prompt 517
+
+**Timestamp**: 2026-12-02T22:16:53+05:30
+
+```text
+Task: Fix the Email OTP login flow on the Sign-In page so that auto-registered buyers (provisioned via the Email-to-RFQ gateway with `PENDING_ONBOARDING` status and `PLACEHOLDER_MOBILE_NUMBER` `9999999999`) receive a clear account-verification warning banner—not a generic credential/mobile mismatch error—when they click "Request Login OTP" using their email ID and real mobile number.
+```
+
+---
+
+### Prompt 523
+
+**Timestamp**: 2026-12-02T22:58:40+05:30
+
+```text
+create the pr and pass all the coverrages and ready to merge in test-v3 i can merge manually?
+```
+
+Strict Code-Reuse & Architecture Constraints:
+- DO NOT duplicate account-lookup queries, onboarding-status checks, constants, or alert/banner UI components.
+- Reuse existing backend constants and helpers in `storeService.js` / `emailGatewayService.js` / `identityQueries` (`PLACEHOLDER_MOBILE_NUMBER`, `isBuyerProfileUpdateRequired`, `verificationStatus === 'PENDING_ONBOARDING'`, `onboardingRequired`, `tempPasswordRequired`, `phoneVerified`).
+- Reuse existing frontend Sign-In tab state (`Password` vs. `Email OTP`), email input state, and existing warning/alert UI components (and `uiStrings.ts` if auth messages are centralized).
+
+1. Backend Changes (Request Login OTP Endpoint):
+- In the Request Login OTP handler, look up the user/buyer record by normalized `email` FIRST before checking whether `(email, mobile)` matches or dispatching an OTP.
+- If an account exists for that email and is still pending onboarding/verification—determined by reusing `isBuyerProfileUpdateRequired(buyer)` or checking `verificationStatus === 'PENDING_ONBOARDING' || onboardingRequired === true || tempPasswordRequired === true || phone === PLACEHOLDER_MOBILE_NUMBER || !phoneVerified`:
+  - Abort OTP generation immediately (do not send an OTP and do not fall through to the generic `"Invalid email or mobile number"` error).
+... [truncated for diff preview]
