@@ -499,15 +499,10 @@ async function confirmVendorMaster(sessionUser, sessionId, { rows, fileName, rep
 
   const { valid, invalid } = partitionRows(rows, VALIDATION_SCHEMAS.vendorMasterRow);
   const codeCheck = rejectDuplicateKeys(valid, (row) => String(row.vendorCode || '').trim().toLowerCase(), 'Vendor Code');
-  const gstinCheck = rejectDuplicateKeys(
-    codeCheck.kept,
-    (row) => String(row.gstin || '').trim().toUpperCase(),
-    'GSTIN'
-  );
-  const rejected = [...invalid, ...codeCheck.duplicates, ...gstinCheck.duplicates].sort(
+  const rejected = [...invalid, ...codeCheck.duplicates].sort(
     (a, b) => a.rowNumber - b.rowNumber
   );
-  const storable = gstinCheck.kept;
+  const storable = codeCheck.kept;
 
   if (replaceExisting) {
     await queries.deleteVendorMasterRecords(sessionId, context.organizationId);
@@ -589,7 +584,7 @@ async function confirmVendorMaster(sessionUser, sessionId, { rows, fileName, rep
     validRows: storable.length,
     storedRows: stored.length,
     invalidRows: invalid.length,
-    duplicateRows: codeCheck.duplicates.length + gstinCheck.duplicates.length,
+    duplicateRows: codeCheck.duplicates.length,
     totalStored,
     rejected,
   };

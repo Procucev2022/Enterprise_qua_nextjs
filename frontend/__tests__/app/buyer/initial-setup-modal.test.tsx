@@ -4699,8 +4699,8 @@ describe('app/buyer/initial-setup-modal.tsx', () => {
         GSTIN: '27NEWGS1928K1Z4',
       },
       {
-        'Vendor Code': 'V-504',
-        'Company Name': 'Veera Dup GSTIN Row',
+        'Vendor Code': 'V-502',
+        'Company Name': 'Veera Dup Code Row',
         'Contact Person': 'Veera',
         Email: 'veera-other@procucev.com',
         Phone: '9999999902',
@@ -4726,7 +4726,7 @@ describe('app/buyer/initial-setup-modal.tsx', () => {
     expect(skippedBanner).toHaveTextContent('#4');
     expect(skippedBanner).toHaveTextContent('#5');
     expect(skippedBanner).toHaveTextContent('Govardhan Duplicate Row');
-    expect(skippedBanner).toHaveTextContent('Veera Dup GSTIN Row');
+    expect(skippedBanner).toHaveTextContent('Veera Dup Code Row');
     expect(screen.getByText(/Stored Vendor Master Records \(2 Suppliers\)/i)).toBeInTheDocument();
     expect(mockShowToast).toHaveBeenCalledWith(
       UI_STRINGS.vendorPoIngestion.vendorMaster.duplicatesWarningToastTitle,

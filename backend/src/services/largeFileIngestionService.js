@@ -463,12 +463,6 @@ function formatIngestionMessage(template, values = {}) {
   );
 }
 
-function normalizeDedupeGstin(raw) {
-  const cleaned = String(raw || '').trim().toUpperCase().replace(/\s+/g, '');
-  if (!cleaned || PLACEHOLDER_GSTIN_VALUES.has(cleaned)) return '';
-  return cleaned.length >= 5 ? cleaned : '';
-}
-
 function normalizeDedupeCode(raw) {
   return String(raw || '').trim().toLowerCase();
 }
@@ -489,12 +483,10 @@ function normalizeDedupeEmail(raw) {
 function createVendorDedupeState() {
   return {
     existingEmails: new Set(),
-    existingGstins: new Set(),
     existingCodes: new Set(),
     existingNumericCodes: new Set(),
     existingCompanyPhones: new Set(),
     fileEmails: new Map(),
-    fileGstins: new Map(),
     fileCodes: new Map(),
     fileCompanyPhones: new Map(),
     usedSequentialCodes: new Set(),
@@ -507,9 +499,6 @@ function seedExistingVendorsIntoDedupeState(state, existingVendors = []) {
     if (!existing) continue;
     const emailKey = normalizeDedupeEmail(existing.email);
     if (emailKey) state.existingEmails.add(emailKey);
-
-    const gstinKey = normalizeDedupeGstin(existing.gstNumber || existing.gstin);
-    if (gstinKey) state.existingGstins.add(gstinKey);
 
     const codeKey = normalizeDedupeCode(existing.vendorCode);
     if (codeKey) {
@@ -551,9 +540,8 @@ async function loadExistingVendorDedupeState(session, organizationId) {
   return state;
 }
 
-function checkAndRegisterVendorDedupe(state, { rowNumber, companyName, email, phone, gstNumber, explicitVendorCode }) {
+function checkAndRegisterVendorDedupe(state, { rowNumber, companyName, email, phone, explicitVendorCode }) {
   const emailKey = normalizeDedupeEmail(email);
-  const gstinKey = normalizeDedupeGstin(gstNumber);
   const codeKey = normalizeDedupeCode(explicitVendorCode);
   const companyPhoneKey = normalizeDedupeCompanyPhone(companyName, phone);
 
@@ -569,22 +557,6 @@ function checkAndRegisterVendorDedupe(state, { rowNumber, companyName, email, ph
       return {
         matchedAgainst: 'FILE',
         reason: formatIngestionMessage(VENDOR_INGESTION_MESSAGES.DUPLICATE_EMAIL_FILE, { value: email, firstRow }),
-      };
-    }
-  }
-
-  if (gstinKey) {
-    if (state.existingGstins.has(gstinKey)) {
-      return {
-        matchedAgainst: 'EXISTING_VENDOR',
-        reason: formatIngestionMessage(VENDOR_INGESTION_MESSAGES.DUPLICATE_GSTIN_EXISTING, { value: gstinKey }),
-      };
-    }
-    const firstRow = state.fileGstins.get(gstinKey);
-    if (firstRow !== undefined) {
-      return {
-        matchedAgainst: 'FILE',
-        reason: formatIngestionMessage(VENDOR_INGESTION_MESSAGES.DUPLICATE_GSTIN_FILE, { value: gstinKey, firstRow }),
       };
     }
   }
@@ -634,7 +606,6 @@ function checkAndRegisterVendorDedupe(state, { rowNumber, companyName, email, ph
   }
 
   if (emailKey) state.fileEmails.set(emailKey, rowNumber);
-  if (gstinKey) state.fileGstins.set(gstinKey, rowNumber);
   if (codeKey) state.fileCodes.set(codeKey, rowNumber);
   if (companyPhoneKey) state.fileCompanyPhones.set(companyPhoneKey, rowNumber);
   return null;
