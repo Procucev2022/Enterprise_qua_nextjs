@@ -11561,3 +11561,14 @@ Strict Code-Reuse & Architecture Constraints:
 - If an account exists for that email and is still pending onboarding/verification—determined by reusing `isBuyerProfileUpdateRequired(buyer)` or checking `verificationStatus === 'PENDING_ONBOARDING' || onboardingRequired === true || tempPasswordRequired === true || phone === PLACEHOLDER_MOBILE_NUMBER || !phoneVerified`:
   - Abort OTP generation immediately (do not send an OTP and do not fall through to the generic `"Invalid email or mobile number"` error).
 ... [truncated for diff preview]
+
+
+---
+
+### Prompt 524
+
+**Timestamp**: 2026-12-03T15:00:44+05:30
+
+```text
+please check when category manger invite the new vendor is it trying to login via otp is it login or show warning message
+```
