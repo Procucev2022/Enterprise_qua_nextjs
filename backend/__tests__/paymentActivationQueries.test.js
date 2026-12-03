@@ -81,7 +81,8 @@ describe('paymentActivationQueries', () => {
         .mockResolvedValueOnce({ rows: [{ raw: link }] })
         .mockResolvedValueOnce({ rows: [{ raw: payer }] })
         .mockResolvedValueOnce({ rows: [{ raw: savedPayer }] })
-        .mockResolvedValueOnce({ rows: [{ raw: savedLink }] }),
+        .mockResolvedValueOnce({ rows: [{ raw: savedLink }] })
+        .mockResolvedValueOnce({ rows: [] }),
     };
     jest.spyOn(pool, 'withTransaction').mockImplementation((callback) => callback(client));
 
@@ -91,11 +92,12 @@ describe('paymentActivationQueries', () => {
     });
 
     expect(result).toMatchObject({ activated: true, replayed: false, payerType: 'vendor', payer: savedPayer, link: savedLink });
-    expect(client.query).toHaveBeenCalledTimes(4);
+    expect(client.query).toHaveBeenCalledTimes(5);
     expect(client.query.mock.calls[0][0]).toContain('FOR UPDATE');
     expect(client.query.mock.calls[1][0]).toContain('FROM vendors');
     expect(client.query.mock.calls[2][0]).toContain('UPDATE vendors');
     expect(client.query.mock.calls[3][0]).toContain('UPDATE payment_links');
+    expect(client.query.mock.calls[4][0]).toContain('INSERT INTO vendor_credit_transactions');
     expect(pool.queryCache.invalidate).toHaveBeenCalledWith('payment_links');
     expect(pool.queryCache.invalidate).toHaveBeenCalledWith('vendors');
   });
@@ -165,6 +167,7 @@ describe('paymentActivationQueries', () => {
     jest.spyOn(pool, 'query').mockResolvedValue({ rows: [{ raw: link }] });
     jest.spyOn(d1Bridge, 'batchD1').mockResolvedValue([
       { rows: [{ raw: payer }], rowCount: 1 },
+      { rows: [], rowCount: 1 },
       { rows: [{ raw: savedLink }], rowCount: 1 },
       { rows: [{ raw: savedLink }], rowCount: 1 },
       { rows: [{ raw: payer }], rowCount: 1 },
@@ -175,7 +178,7 @@ describe('paymentActivationQueries', () => {
 
     expect(result).toMatchObject({ activated: true, replayed: false, payerType: 'vendor', payer, link: savedLink });
     expect(d1Bridge.batchD1).toHaveBeenCalledTimes(1);
-    expect(d1Bridge.batchD1.mock.calls[0][1]).toHaveLength(4);
+    expect(d1Bridge.batchD1.mock.calls[0][1]).toHaveLength(5);
     expect(pool.queryAuditor.auditQuery).toHaveBeenCalled();
     expect(pool.queryCache.invalidate).toHaveBeenCalledWith('payment_links');
   });
@@ -210,6 +213,7 @@ describe('paymentActivationQueries', () => {
     jest.spyOn(d1Bridge, 'batchD1').mockResolvedValue([
       { rows: [], rowCount: 0 },
       { rows: [], rowCount: 0 },
+      { rows: [], rowCount: 0 },
       { rows: [{ raw: link }], rowCount: 1 },
       { rows: [{ raw: payer }], rowCount: 1 },
     ]);
@@ -218,6 +222,7 @@ describe('paymentActivationQueries', () => {
     const notActivatedLink = { ...link, activated: false, status: 'active' };
     jest.spyOn(pool, 'query').mockResolvedValue({ rows: [{ raw: notActivatedLink }] });
     jest.spyOn(d1Bridge, 'batchD1').mockResolvedValue([
+      { rows: [], rowCount: 0 },
       { rows: [], rowCount: 0 },
       { rows: [], rowCount: 0 },
       { rows: [{ raw: notActivatedLink }], rowCount: 1 },
@@ -294,5 +299,21 @@ describe('paymentActivationQueries', () => {
       .resolves.toBeNull();
 
     expect(pool.queryCache.invalidate).toHaveBeenCalledWith('payment_links');
+  });
+
+  test('carries over remaining Connect credits as bonusRfqCredits when upgrading to Select', () => {
+    const updated = paymentActivationQueries.updatedPayer(
+      { id: 'v-1', subscriptionPlan: 'connect', rfqDownloadsUsed: 1, bonusRfqCredits: 0 },
+      { id: 'pl-1', payerType: 'vendor', planId: 'select' }
+    );
+    expect(updated.subscriptionPlan).toBe('select');
+    expect(updated.rfqDownloadsUsed).toBe(0);
+    expect(updated.bonusRfqCredits).toBe(49);
+
+    const noCarryover = paymentActivationQueries.updatedPayer(
+      { id: 'v-2', subscriptionPlan: 'premium', rfqDownloadsUsed: 2 },
+      { id: 'pl-2', payerType: 'vendor', planId: 'connect' }
+    );
+    expect(noCarryover.bonusRfqCredits).toBe(0);
   });
 });

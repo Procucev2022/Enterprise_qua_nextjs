@@ -134,7 +134,10 @@ async function getCreditHistory(req, res, next) {
     }
 
     const { VENDOR_PLAN_RFQ_QUOTA } = require('../config/constants');
-    const planQuota = VENDOR_PLAN_RFQ_QUOTA[vendor.subscriptionPlan];
+    const basePlanQuota = VENDOR_PLAN_RFQ_QUOTA[vendor.subscriptionPlan];
+    const planQuota = basePlanQuota !== undefined
+      ? basePlanQuota + Math.max(0, Number(vendor.bonusRfqCredits) || 0)
+      : undefined;
     const isSubscribed = Boolean(
       creditInfo.isSubscribed ||
       planQuota !== undefined ||
