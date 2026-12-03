@@ -2,6 +2,7 @@ const vendorDossierExtensions = require('../src/controllers/vendorDossierExtensi
 const directoryKPIQueries = require('../src/db/directoryKPIQueries');
 const pool = require('../src/db/pool');
 const storeService = require('../src/services/storeService');
+const r2Client = require('../src/services/r2Client');
 
 function mockRes() {
   const res = {};
@@ -345,6 +346,96 @@ describe('directoryKPIQueries KPI Stats functions', () => {
       expect(stats.totalSuppliers).toBe(12);
       expect(stats.subscriptionVendors).toBe(9);
       expect(stats.subscriptionVendorsCount).toBe(9);
+    });
+  });
+
+  describe('R2 shared KPI cache', () => {
+    it('returns fresh R2-cached seller counts without scanning the vendors table', async () => {
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+      const cachedCounts = {
+        totalSuppliers: 610000,
+        subscriptionVendors: 420,
+        subscriptionVendorsCount: 420,
+        networkSuppliers: 590000,
+        buyerUploaded: 20000,
+        verifiedActive: 150000,
+      };
+      const mockR2 = {
+        get: jest.fn().mockResolvedValueOnce({
+          text: async () => JSON.stringify({ cachedAt: Date.now(), counts: cachedCounts }),
+        }),
+        put: jest.fn(),
+      };
+      jest.spyOn(r2Client, 'getBinding').mockReturnValue(mockR2);
+      const querySpy = jest.spyOn(pool, 'query').mockResolvedValueOnce({ rows: [] });
+
+      const stats = await directoryKPIQueries.getSellerDirectoryKPIStatsFromDB();
+      expect(stats.totalSuppliers).toBe(610000);
+      expect(stats.networkSuppliers).toBe(590000);
+      expect(mockR2.get).toHaveBeenCalledTimes(1);
+      // Only payment_dues_communications outreachAnalytics query should run, never FROM vendors
+      expect(querySpy).toHaveBeenCalledTimes(1);
+      expect(querySpy.mock.calls[0][0]).toContain('payment_dues_communications');
+    });
+
+    it('queries DB on expired R2 cache, writes refreshed counts to R2, and tolerates R2 errors', async () => {
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+      const mockR2 = {
+        get: jest.fn().mockResolvedValueOnce({
+          text: async () => JSON.stringify({
+            cachedAt: Date.now() - 20 * 60 * 1000,
+            counts: { totalSuppliers: 1 },
+          }),
+        }),
+        put: jest.fn().mockRejectedValueOnce(new Error('R2 write failed')),
+      };
+      jest.spyOn(r2Client, 'getBinding').mockReturnValue(mockR2);
+      jest.spyOn(pool, 'query')
+        .mockResolvedValueOnce({
+          rows: [{
+            total_suppliers: 500,
+            subscription_vendors: 25,
+            network_suppliers: 450,
+            buyer_uploaded: 50,
+            verified_active: 300,
+          }],
+        })
+        .mockResolvedValueOnce({ rows: [] });
+
+      const stats = await directoryKPIQueries.getSellerDirectoryKPIStatsFromDB();
+      expect(stats.totalSuppliers).toBe(500);
+      expect(mockR2.put).toHaveBeenCalledTimes(1);
+    });
+
+    it('deduplicates concurrent cache-miss queries within an isolate', async () => {
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+      jest.spyOn(r2Client, 'getBinding').mockReturnValue(null);
+      let resolveDb;
+      const dbPromise = new Promise((resolve) => { resolveDb = resolve; });
+      const querySpy = jest.spyOn(pool, 'query').mockImplementation((sql) => {
+        if (String(sql).includes('FROM buyer_accounts')) return dbPromise;
+        return Promise.resolve({ rows: [] });
+      });
+
+      const p1 = directoryKPIQueries.getBuyerDirectoryKPIStatsFromDB();
+      const p2 = directoryKPIQueries.getBuyerDirectoryKPIStatsFromDB();
+      resolveDb({
+        rows: [{
+          total_buyers: 99,
+          verified_buyers: 50,
+          subscription_buyers: 10,
+          mode_0: 40,
+          mode_1: 30,
+          mode_2: 20,
+          mode_3: 9,
+        }],
+      });
+
+      const [r1, r2] = await Promise.all([p1, p2]);
+      expect(r1.totalBuyers).toBe(99);
+      expect(r2.totalBuyers).toBe(99);
+      const buyerCountCalls = querySpy.mock.calls.filter(([sql]) => String(sql).includes('FROM buyer_accounts'));
+      expect(buyerCountCalls).toHaveLength(1);
     });
   });
 });
