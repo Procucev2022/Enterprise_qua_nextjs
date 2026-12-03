@@ -547,6 +547,10 @@ export default function InitialSetupModal() {
 
   const invalidVendors = storedVendors.filter((v) => getVendorRowErrors(v).length > 0);
   const vendorJobStatusUpper = String(vendorJob?.status || '').toUpperCase();
+  const hasAllVendorDuplicates =
+    vendorJobStatusUpper === 'COMPLETED' &&
+    Number(vendorJob?.importedRecords || 0) === 0 &&
+    Number(vendorJob?.skippedRecords || 0) > 0;
   const hasVendorJobFailed =
     vendorJobStatusUpper === 'FAILED' ||
     (Number(vendorJob?.failedRecords || 0) > 0 && Number(vendorJob?.importedRecords || 0) === 0);
@@ -555,6 +559,7 @@ export default function InitialSetupModal() {
     invalidVendors.length === 0 &&
     !vendorUploadError &&
     !hasVendorJobFailed &&
+    !hasAllVendorDuplicates &&
     !vendorDataNeedsRecheck &&
     !isRecheckingVendorData;
 
@@ -661,7 +666,7 @@ export default function InitialSetupModal() {
     }
 
     // Moving forward to Step 3 or 4 requires all Vendor Master rows to pass required-field validation
-    if (invalidVendors.length > 0 || vendorDataNeedsRecheck || hasVendorJobFailed || vendorUploadError) {
+    if (invalidVendors.length > 0 || vendorDataNeedsRecheck || hasVendorJobFailed || hasAllVendorDuplicates || vendorUploadError) {
       const msg = invalidVendors.length > 0
         ? `Cannot proceed: ${invalidVendors.length} vendor record(s) contain missing or invalid required fields (Company Name, Email, or Mobile). Please click 'Edit Data' to fix them before continuing.`
         : 'Please click "Recheck Data" to validate your updated Vendor Master records before proceeding to PO Dump.';
@@ -2704,7 +2709,7 @@ export default function InitialSetupModal() {
             {/* Drag & Drop Vendor Master Area or Uploaded State Banner */}
             {storedVendors.length > 0 || (vendorJob?.status === 'COMPLETED' && skippedDuplicateVendors.length === 0 && !(vendorJob?.skippedRecords)) ? (
               (() => {
-                const cardState = (hasVendorJobFailed || invalidVendors.length > 0)
+                const cardState = (hasVendorJobFailed || invalidVendors.length > 0 || hasAllVendorDuplicates)
                   ? 'failed'
                   : vendorDataNeedsRecheck
                   ? 'recheck'
@@ -2714,9 +2719,9 @@ export default function InitialSetupModal() {
                     box: 'bg-rose-50/70 dark:bg-rose-950/30 border-rose-400/50 dark:border-rose-500/30',
                     icon: 'bg-rose-600/20 text-rose-700 dark:text-rose-400 border-rose-500/30',
                     titleCls: 'text-rose-800 dark:text-rose-300',
-                    title: 'Vendor Master Validation Failed',
+                    title: hasAllVendorDuplicates ? 'All Uploaded Vendors Were Duplicates (0 New)' : 'Vendor Master Validation Failed',
                     badgeCls: 'bg-rose-200/60 dark:bg-rose-900/60 text-rose-900 dark:text-rose-200 border-rose-400/40',
-                    badge: 'Needs Fix',
+                    badge: hasAllVendorDuplicates ? 'All Duplicates' : 'Needs Fix',
                   },
                   recheck: {
                     box: 'bg-amber-50/70 dark:bg-amber-950/30 border-amber-400/50 dark:border-amber-500/30',

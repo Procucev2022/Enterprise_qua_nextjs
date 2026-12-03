@@ -6188,5 +6188,66 @@ describe('app/buyer/initial-setup-modal.tsx', () => {
       global.fetch = origFetch;
     }
   });
+
+  it('blocks proceeding to PO Dump and shows duplicate status when all uploaded vendors are duplicates (0 new)', async () => {
+    const origFetch = global.fetch;
+    global.fetch = jest.fn((url: string) => {
+      if (typeof url === 'string' && url.includes('/api/vendor-ingestion/session')) {
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({ success: true, data: { session: { id: 'sess-all-dups' } } }),
+        });
+      }
+      if (typeof url === 'string' && url.includes('/api/vendor-ingestion/sess-all-dups/start-job')) {
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({
+            success: true,
+            data: {
+              job: {
+                id: 'job-dups',
+                status: 'COMPLETED',
+                totalRecords: 0,
+                processedRecords: 0,
+                importedRecords: 0,
+                skippedRecords: 10,
+                failedRecords: 0,
+              },
+            },
+          }),
+        });
+      }
+      return origFetch(url as any);
+    }) as any;
+
+    try {
+      const { container } = render(<InitialSetupModal />);
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 30));
+      });
+      fireEvent.click(screen.getByText(/Continue to File 1: Vendor Master/i));
+
+      const wb = XLSX.utils.book_new();
+      const ws = XLSX.utils.json_to_sheet([
+        { 'Vendor Code': 'V1', 'Company Name': 'Dup Co', Email: 'v1@dup.com', Phone: '9876543210' },
+      ]);
+      XLSX.utils.book_append_sheet(wb, ws, 'Vendors');
+      const buf = XLSX.write(wb, { type: 'array', bookType: 'xlsx' });
+      const file: any = new File([buf], 'all-dups.xlsx', { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+      file.__buffer = buf;
+
+      const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+      await act(async () => {
+        fireEvent.change(fileInput, { target: { files: [file] } });
+        await new Promise((r) => setTimeout(r, 60));
+      });
+
+      expect(screen.getByText(/All Uploaded Vendors Were Duplicates \(0 New\)/i)).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /Proceed to File 2: PO Dump/i })).toBeDisabled();
+      expect(screen.getByRole('button', { name: /3\. PO Dump/i })).toBeDisabled();
+    } finally {
+      global.fetch = origFetch;
+    }
+  });
 });
 

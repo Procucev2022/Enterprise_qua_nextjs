@@ -516,10 +516,11 @@ async function loadExistingVendorDedupeState(session, organizationId) {
   const state = createVendorDedupeState();
   if (!pool.hasStorage() || !session) return state;
   try {
+    const scopeIds = [session.createdByUserId, organizationId].filter(Boolean);
     const existingVendors = await domainQueries.getVendorsByBuyerFromDB(
-      [session.createdByUserId, organizationId].filter(Boolean),
+      scopeIds,
       500,
-      session.createdByEmail || null
+      scopeIds.length > 0 ? null : (session.createdByEmail || null)
     );
     seedExistingVendorsIntoDedupeState(state, existingVendors);
     let existingMasterRecords =
@@ -529,7 +530,9 @@ async function loadExistingVendorDedupeState(session, organizationId) {
     if ((!Array.isArray(existingMasterRecords) || existingMasterRecords.length === 0) && session.id && typeof queries.findVendorMasterRecords === 'function') {
       existingMasterRecords = await queries.findVendorMasterRecords(session.id, organizationId, 500);
     }
-    seedExistingVendorsIntoDedupeState(state, existingMasterRecords);
+    const otherSessionMasterRecords = (Array.isArray(existingMasterRecords) ? existingMasterRecords : [])
+      .filter((r) => !session.id || r?.sessionId !== session.id);
+    seedExistingVendorsIntoDedupeState(state, otherSessionMasterRecords);
   } catch (err) {
     logger.warn(
       'Failed to pre-load existing buyer vendors for duplicate check; continuing with intra-file dedupe',
@@ -805,12 +808,14 @@ function seedExistingPoRecordsIntoDedupeState(state, existingRecords = []) {
   }
 }
 
-async function loadExistingPoDedupeState(organizationId) {
+async function loadExistingPoDedupeState(organizationId, excludeSessionId = null) {
   const state = createPoDedupeState();
   if (!organizationId || typeof queries.findExistingPoLineItemsByOrganization !== 'function') return state;
   try {
     const existing = await queries.findExistingPoLineItemsByOrganization(organizationId);
-    seedExistingPoRecordsIntoDedupeState(state, Array.isArray(existing) ? existing : []);
+    const filtered = (Array.isArray(existing) ? existing : [])
+      .filter((r) => !excludeSessionId || r?.sessionId !== excludeSessionId);
+    seedExistingPoRecordsIntoDedupeState(state, filtered);
   } catch (err) {
     logger.warn(
       'Failed to pre-load existing organization PO records for duplicate check; continuing with intra-file dedupe',
@@ -1122,7 +1127,7 @@ async function streamProcessCsvFile({ jobId, sessionId, organizationId, r2Key, f
       ? await loadExistingVendorDedupeState(session, organizationId)
       : null;
     const poDedupeState = jobType === 'PO_DUMP'
-      ? await loadExistingPoDedupeState(organizationId)
+      ? await loadExistingPoDedupeState(organizationId, sessionId)
       : null;
     let poSessionPrepared = false;
     const ensurePoSessionPrepared = async () => {
@@ -1321,7 +1326,7 @@ async function processArrayJob({ jobId, sessionId, organizationId, rows, fileNam
       ? await loadExistingVendorDedupeState(session, organizationId)
       : null;
     const poDedupeState = jobType === 'PO_DUMP'
-      ? await loadExistingPoDedupeState(organizationId)
+      ? await loadExistingPoDedupeState(organizationId, sessionId)
       : null;
     let poSessionPrepared = false;
     const ensurePoSessionPrepared = async () => {
