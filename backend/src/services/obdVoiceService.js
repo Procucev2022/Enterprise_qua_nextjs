@@ -566,7 +566,7 @@ function recordCallOutcome(rfq, outcome = {}) {
  * @param {string} [args.dtmf]
  * @returns {Promise<object>} sendRfqVoiceReminder result plus `tracked`
  */
-async function dispatchVendorCall({ rfq, vendor, source, dtmf } = {}) {
+async function dispatchVendorCall({ rfq, vendor, source, dtmf, promptId } = {}) {
   const phone = cleanPhoneNumber(vendor?.phone || vendor?.mobile || vendor?.mobileNumber);
   if (!phone) {
     return { success: false, status: 'skipped', error: 'No phone number on record for this vendor', tracked: false };
@@ -577,6 +577,7 @@ async function dispatchVendorCall({ rfq, vendor, source, dtmf } = {}) {
     rfqNumber: rfq.rfqNumber,
     rfqTitle: rfq.title,
     dtmf,
+    ...(promptId ? { promptId } : {}),
   });
   if (!result.success || !result.campaignId) return { ...result, tracked: false };
 
@@ -641,6 +642,21 @@ async function findCallCampaign({ campaignId, phone }) {
   return { campaign: null, reason: rows.length === 0 ? 'unknown_phone' : 'ambiguous_phone' };
 }
 
+/**
+ * Result of the newest call placed to one vendor on one RFQ ("queued" until
+ * the gateway reports back), or null when no call is on record.
+ */
+async function getLatestCallStatus(rfqNumber, vendorId) {
+  if (!rfqNumber || !vendorId) return null;
+  const obdCallQueries = require('../db/obdCallQueries');
+  const row = await obdCallQueries.getLatestCallCampaignForVendor(rfqNumber, vendorId);
+  if (row) return row.status || null;
+  const memoryRows = Array.from(_memoryCampaigns.values())
+    .filter((r) => String(r.rfq_number) === String(rfqNumber) && String(r.vendor_id) === String(vendorId))
+    .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
+  return memoryRows[0] ? memoryRows[0].status || null : null;
+}
+
 /** Marks a stored campaign complete with its result. */
 async function completeCallCampaign(campaignId, outcome) {
   const memoryRow = _memoryCampaigns.get(String(campaignId));
@@ -668,6 +684,7 @@ module.exports = {
   recordCallAttempt,
   recordCallOutcome,
   dispatchVendorCall,
+  getLatestCallStatus,
   findCallCampaign,
   completeCallCampaign,
   cleanPhoneNumber,

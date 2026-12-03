@@ -24,6 +24,22 @@ describe('obdCallQueries', () => {
     expect(pool.query).not.toHaveBeenCalled();
   });
 
+  test('reads the newest campaign for one vendor on one RFQ', async () => {
+    pool.query.mockResolvedValue({ rows: [{ campaign_id: 'C2', status: 'no_answer' }] });
+    expect(await obdCallQueries.getLatestCallCampaignForVendor('RFQ1', 'v1')).toEqual({ campaign_id: 'C2', status: 'no_answer' });
+    const [sql, params] = pool.query.mock.calls[0];
+    expect(sql).toMatch(/ORDER BY created_at DESC LIMIT 1/);
+    expect(params).toEqual(['RFQ1', 'v1']);
+
+    pool.query.mockResolvedValue({ rows: [] });
+    expect(await obdCallQueries.getLatestCallCampaignForVendor('RFQ1', 'v1')).toBeNull();
+    pool.query.mockResolvedValue(undefined);
+    expect(await obdCallQueries.getLatestCallCampaignForVendor('RFQ1', 'v1')).toBeNull();
+    expect(await obdCallQueries.getLatestCallCampaignForVendor('', 'v1')).toBeNull();
+    pool.hasStorage.mockReturnValue(false);
+    expect(await obdCallQueries.getLatestCallCampaignForVendor('RFQ1', 'v1')).toBeNull();
+  });
+
   test('ignores missing identifiers', async () => {
     expect(await obdCallQueries.getCallCampaign('')).toBeNull();
     expect(await obdCallQueries.getOpenCallCampaignsForPhone('', 'x')).toEqual([]);
