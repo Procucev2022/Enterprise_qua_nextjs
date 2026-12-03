@@ -126,6 +126,8 @@ describe('downloadBidComparisonExcel and buildBidComparisonWorksheet', () => {
       ['', 'Basic Amount', '', '', '', 1250],
       ['', 'GST Amount', '', '', '', ''],
       ['', 'Total Amount', '', '', '', ''],
+      ['', 'Vendor Email', '', '', UI_STRINGS.dataLoad.emptyCell, ''],
+      ['', 'Vendor Phone', '', '', UI_STRINGS.dataLoad.emptyCell, ''],
       ['', 'Warranty', '', '', '1 Year(s)', ''],
       ['', 'Payment Terms', '', '', 'Net 30', ''],
       ['', 'Submitted', '', '', UI_STRINGS.dataLoad.emptyCell, ''],

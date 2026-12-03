@@ -66,14 +66,22 @@ function scopeVendorRfq(
     rfqMode === 'version_3' ||
     Boolean((rfq as any).isPublic);
 
-  const quote = scopedQuotes[0];
-  const quoteSubmittedAt = quote?.submittedAt || (quote as any)?.createdAt;
-  const isSubmitted = Boolean(quote);
-  const isWithin48h = Boolean(
-    isSubmitted && quoteSubmittedAt && Date.now() - new Date(quoteSubmittedAt).getTime() < 48 * 60 * 60 * 1000
+  const submittedQuotes = scopedQuotes.filter(
+    (quote) => !(quote as any).isDraft && String((quote as any).status || '').toLowerCase().trim() !== 'draft'
   );
-  const isBuyerHidden = Boolean(rfq.buyerDetailsHidden) || isWithin48h;
-  const canViewBuyerDetails = !isBuyerHidden && !isPublic && (isSubmitted ? !isWithin48h : false);
+  const submissionTimes = submittedQuotes
+    .map((quote) => {
+      const ts = quote?.submittedAt || (quote as any)?.createdAt;
+      return ts ? new Date(ts).getTime() : 0;
+    })
+    .filter((t) => t > 0);
+  const firstSubmittedAt = submissionTimes.length > 0 ? Math.min(...submissionTimes) : 0;
+  const isSubmitted = submittedQuotes.length > 0;
+  const hasElapsed50h = Boolean(
+    isSubmitted && firstSubmittedAt > 0 && Date.now() >= firstSubmittedAt + 50 * 60 * 60 * 1000
+  );
+  const isBuyerHidden = Boolean(rfq.buyerDetailsHidden) || !isSubmitted || hasElapsed50h;
+  const canViewBuyerDetails = !isBuyerHidden;
 
   return {
     ...rfq,
@@ -212,6 +220,13 @@ function VendorRFQDetailsView() {
     }
     void load(rfqNumber);
   }, [rfqNumber, load]);
+
+  useEffect(() => {
+    if (!cachedRfq || !rfqNumber) return;
+    const email = currentUserSession?.email?.toLowerCase().trim();
+    const cachedVendorId = (email && buyerVendors?.find((v) => v.email?.toLowerCase() === email)?.id) || null;
+    setState({ status: 'loaded', rfq: scopeVendorRfq(cachedRfq, currentUserSession, cachedVendorId) });
+  }, [cachedRfq, rfqNumber, currentUserSession, buyerVendors]);
 
   const onBack = () => router.push('/vendor/quotation-form');
 
