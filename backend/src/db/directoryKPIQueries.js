@@ -6,7 +6,88 @@
 
 const pool = require('./pool');
 const storeService = require('../services/storeService');
+const r2Client = require('../services/r2Client');
 const { resolveStandardizedCommunicationCategory } = require('../config/constants');
+
+const KPI_LOCAL_CACHE_TTL_MS = 5 * 60 * 1000;
+const KPI_SHARED_CACHE_TTL_MS = 10 * 60 * 1000;
+const KPI_R2_KEYS = Object.freeze({
+  BUYER: 'cache/directory-kpi/buyer-counts-v1.json',
+  SELLER: 'cache/directory-kpi/seller-counts-v1.json',
+});
+const inFlightKpiQueries = new Map();
+
+/**
+ * Reads cached directory KPI counts from the native Workers R2 binding when fresh.
+ * Returns null when R2 is unbound (Node/tests), missing, expired, or unreadable.
+ */
+async function readKpiCountsFromR2(key) {
+  const binding = r2Client.getBinding();
+  if (!binding || typeof binding.get !== 'function') return null;
+  try {
+    const obj = await binding.get(key);
+    if (!obj) return null;
+    const text = typeof obj.text === 'function' ? await obj.text() : null;
+    if (!text) return null;
+    const parsed = JSON.parse(text);
+    if (
+      !parsed ||
+      typeof parsed !== 'object' ||
+      !parsed.counts ||
+      !Number.isFinite(parsed.cachedAt) ||
+      Date.now() - parsed.cachedAt >= KPI_SHARED_CACHE_TTL_MS
+    ) {
+      return null;
+    }
+    return parsed.counts;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Persists directory KPI counts to the native Workers R2 binding so cold-started
+ * isolates share the aggregated result instead of rescanning the full table.
+ */
+async function writeKpiCountsToR2(key, counts) {
+  const binding = r2Client.getBinding();
+  if (!binding || typeof binding.put !== 'function') return;
+  try {
+    const payload = JSON.stringify({ cachedAt: Date.now(), counts });
+    const putPromise = binding.put(key, payload, {
+      httpMetadata: { contentType: 'application/json' },
+    });
+    if (typeof globalThis.__CF_WAIT_UNTIL__ === 'function') {
+      globalThis.__CF_WAIT_UNTIL__(Promise.resolve(putPromise).catch(() => {}));
+    } else {
+      await putPromise;
+    }
+  } catch {
+    // Non-fatal: R2 cache write failures must never break KPI responses.
+  }
+}
+
+/**
+ * Resolves directory KPI counts via R2 shared cache, per-isolate deduplication,
+ * and finally the provided DB query loader.
+ */
+async function getCachedKpiCounts(r2Key, loader) {
+  const existing = inFlightKpiQueries.get(r2Key);
+  if (existing) return existing;
+
+  const task = (async () => {
+    const cached = await readKpiCountsFromR2(r2Key);
+    if (cached) return cached;
+    const fresh = await loader();
+    await writeKpiCountsToR2(r2Key, fresh);
+    return fresh;
+  })().finally(() => {
+    inFlightKpiQueries.delete(r2Key);
+  });
+
+  inFlightKpiQueries.set(r2Key, task);
+  return task;
+}
 
 function getDefaultOutreachAnalytics() {
   return {
@@ -182,19 +263,30 @@ async function getBuyerDirectoryKPIStatsFromDB() {
     FROM buyer_accounts
   `;
   try {
-    const result = await pool.query(pgSql, [], { d1: true, d1Text: d1Sql, useCache: true, tag: 'buyer_accounts', ttlMs: 15000 });
-    const row = result.rows?.[0] || {};
+    const counts = await getCachedKpiCounts(KPI_R2_KEYS.BUYER, async () => {
+      const result = await pool.query(pgSql, [], {
+        d1: true,
+        d1Text: d1Sql,
+        useCache: true,
+        tag: 'buyer_accounts',
+        ttlMs: KPI_LOCAL_CACHE_TTL_MS,
+      });
+      const row = result.rows?.[0] || {};
+      return {
+        totalBuyers: Number(row.total_buyers) || 0,
+        verifiedBuyers: Number(row.verified_buyers) || 0,
+        subscriptionBuyers: Number(row.subscription_buyers) || 0,
+        modeCounts: {
+          Mode_0: Number(row.mode_0) || 0,
+          Mode_1: Number(row.mode_1) || 0,
+          Mode_2: Number(row.mode_2) || 0,
+          Mode_3: Number(row.mode_3) || 0,
+        },
+      };
+    });
     const outreachAnalytics = await getCommunicationOutreachAnalyticsFromDB({ accountType: 'buyer' });
     return {
-      totalBuyers: Number(row.total_buyers) || 0,
-      verifiedBuyers: Number(row.verified_buyers) || 0,
-      subscriptionBuyers: Number(row.subscription_buyers) || 0,
-      modeCounts: {
-        Mode_0: Number(row.mode_0) || 0,
-        Mode_1: Number(row.mode_1) || 0,
-        Mode_2: Number(row.mode_2) || 0,
-        Mode_3: Number(row.mode_3) || 0,
-      },
+      ...counts,
       outreachAnalytics,
     };
   } catch {
@@ -227,16 +319,27 @@ async function getSellerDirectoryKPIStatsFromDB() {
     FROM vendors
   `;
   try {
-    const result = await pool.query(pgSql, [], { d1: true, d1Text: d1Sql, useCache: true, tag: 'vendors', ttlMs: 15000 });
-    const row = result.rows?.[0] || {};
+    const counts = await getCachedKpiCounts(KPI_R2_KEYS.SELLER, async () => {
+      const result = await pool.query(pgSql, [], {
+        d1: true,
+        d1Text: d1Sql,
+        useCache: true,
+        tag: 'vendors',
+        ttlMs: KPI_LOCAL_CACHE_TTL_MS,
+      });
+      const row = result.rows?.[0] || {};
+      return {
+        totalSuppliers: Number(row.total_suppliers) || 0,
+        subscriptionVendors: Number(row.subscription_vendors) || 0,
+        subscriptionVendorsCount: Number(row.subscription_vendors) || 0,
+        networkSuppliers: Number(row.network_suppliers) || 0,
+        buyerUploaded: Number(row.buyer_uploaded) || 0,
+        verifiedActive: Number(row.verified_active) || 0,
+      };
+    });
     const outreachAnalytics = await getCommunicationOutreachAnalyticsFromDB({ accountType: 'seller' });
     return {
-      totalSuppliers: Number(row.total_suppliers) || 0,
-      subscriptionVendors: Number(row.subscription_vendors) || 0,
-      subscriptionVendorsCount: Number(row.subscription_vendors) || 0,
-      networkSuppliers: Number(row.network_suppliers) || 0,
-      buyerUploaded: Number(row.buyer_uploaded) || 0,
-      verifiedActive: Number(row.verified_active) || 0,
+      ...counts,
       outreachAnalytics,
     };
   } catch {
