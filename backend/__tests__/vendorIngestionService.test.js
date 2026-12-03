@@ -598,4 +598,70 @@ describe('mapping review reads', () => {
     expect(result.mappings).toHaveLength(1);
     expect(result.mappings[0].finalMajorCategory).toBe('Mechanical');
   });
+
+  test('empanelApprovedVendor passes role=buyer and orgId to ensureBuyerAccountForUser and scopes getBuyerAccountByEmail fallback', async () => {
+    const storeService = require('../src/services/storeService');
+    queries.findVendorMasterRecord.mockResolvedValue({
+      id: 'vr-chinna-1',
+      companyName: 'Chinna Supplier',
+      email: 'supplier@chinna.test',
+      contactPerson: 'Chinna Contact',
+      phone: '9876543210',
+    });
+    jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValueOnce(null);
+    const ensureSpy = jest.spyOn(storeService, 'ensureBuyerAccountForUser').mockResolvedValueOnce(null);
+    const getByEmailSpy = jest.spyOn(storeService, 'getBuyerAccountByEmail').mockResolvedValueOnce({
+      id: 'ba-chinna',
+      corporateEmail: 'navin.procucev@gmail.com',
+    });
+    const empanelSpy = jest.spyOn(storeService, 'empanelIngestedVendor').mockResolvedValueOnce({
+      id: 'v-chinna-1',
+      email: 'supplier@chinna.test',
+    });
+    queries.attachVendorId.mockResolvedValueOnce(true);
+
+    const context = {
+      userId: 'usr-chinna',
+      email: 'navin.procucev@gmail.com',
+      role: 'buyer',
+      organizationId: 'org-chinna',
+      organizationName: 'chinna solution',
+    };
+    const mapping = {
+      id: 'map-chinna-1',
+      vendorRecordId: 'vr-chinna-1',
+      companyName: 'Chinna Supplier',
+      email: 'supplier@chinna.test',
+      buyerMajorCategory: 'Packaging',
+      buyerMinorCategories: ['Boxes'],
+      aiSuggestion: { majorCategory: 'Packaging', minorCategories: ['Boxes'] },
+    };
+
+    await service.empanelApprovedVendor(context, 'sess-chinna', mapping);
+
+    expect(ensureSpy).toHaveBeenCalledWith({
+      sub: 'usr-chinna',
+      email: 'navin.procucev@gmail.com',
+      role: 'buyer',
+      orgId: 'org-chinna',
+      orgName: 'chinna solution',
+    });
+    expect(getByEmailSpy).toHaveBeenCalledWith('navin.procucev@gmail.com', {
+      user: {
+        sub: 'usr-chinna',
+        email: 'navin.procucev@gmail.com',
+        role: 'buyer',
+        orgId: 'org-chinna',
+        orgName: 'chinna solution',
+      },
+    });
+    expect(empanelSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        buyerId: 'ba-chinna',
+        buyerAccountId: 'ba-chinna',
+        addedByBuyerCompany: 'chinna solution',
+      }),
+      'navin.procucev@gmail.com'
+    );
+  });
 });

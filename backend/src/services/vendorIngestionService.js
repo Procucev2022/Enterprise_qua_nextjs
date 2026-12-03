@@ -1634,12 +1634,22 @@ async function empanelApprovedVendor(context, sessionId, mapping) {
     ? mapping.buyerMinorCategories
     : mapping.aiSuggestion.minorCategories;
 
-  const buyerAccount = context?.email
-    ? (await storeService.ensureBuyerAccountForUser?.({
+  const isCmActor =
+    String(context?.role || '').toLowerCase() === 'category_manager' ||
+    String(context?.role || '').toLowerCase() === 'admin' ||
+    context?.isCategoryManager === true;
+  const buyerUserPayload = !isCmActor && context?.email
+    ? {
         sub: context.userId,
         email: context.email,
+        role: 'buyer',
+        orgId: context.organizationId,
         orgName: context.organizationName,
-      })) || (await storeService.getBuyerAccountByEmail?.(context.email))
+      }
+    : null;
+  const buyerAccount = buyerUserPayload
+    ? (await storeService.ensureBuyerAccountForUser?.(buyerUserPayload)) ||
+      (await storeService.getBuyerAccountByEmail?.(context.email, { user: buyerUserPayload }))
     : null;
   const attributedBuyerId = buyerAccount?.id || context?.organizationId || context?.userId || null;
   const attributedBuyerEmail = buyerAccount?.corporateEmail || context?.email || null;
@@ -1671,10 +1681,6 @@ async function empanelApprovedVendor(context, sessionId, mapping) {
     buyerEmail: existing?.buyerEmail || attributedBuyerEmail,
   };
 
-  const isCmActor =
-    String(context?.role || '').toLowerCase() === 'category_manager' ||
-    String(context?.role || '').toLowerCase() === 'admin' ||
-    context?.isCategoryManager === true;
   if (isCmActor && !existing) {
     payload.createdByRole = context.role || 'category_manager';
     payload.isCmCreated = true;

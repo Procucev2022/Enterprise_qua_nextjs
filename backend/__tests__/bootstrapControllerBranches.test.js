@@ -639,4 +639,67 @@ test('non-buyer user with query refresh = true handles hydration failure gracefu
     expect(res.data.data.vendors).toHaveLength(2);
     expect(res.data.data.vendors.map((v) => v.id)).toEqual(['v-comp-match', 'v-source-match']);
   });
+
+  test('excludes vendors whose addedByBuyerCompany belongs to another org and keeps prior completed fallback records when a new DRAFT session exists', async () => {
+    jest.spyOn(storeService, 'ensureBuyerAccountForUser').mockResolvedValueOnce({
+      id: 'ba-veera',
+      organizationId: 'org-veera',
+      organizationName: 'Veera solutions pvt ltd',
+      corporateEmail: 'navin.procucev@gmail.com',
+    });
+    jest.spyOn(storeService, 'getBootstrapData').mockResolvedValueOnce({
+      buyerAccounts: [],
+      vendors: [
+        {
+          id: 'v-veera-1',
+          name: 'Veera Vendor',
+          buyerId: 'ba-veera',
+          addedByBuyerCompany: 'Veera solutions pvt ltd',
+          source: 'vendor_master_ingestion',
+        },
+        {
+          id: 'v-chinna-misattributed',
+          name: 'Chinna Vendor',
+          buyerId: 'ba-veera',
+          addedByBuyerCompany: 'chinna solution',
+          source: 'vendor_master_ingestion',
+        },
+      ],
+      evaluations: [],
+      auditLogs: [],
+    });
+    jest.spyOn(vendorIngestionQueries, 'findLatestSession').mockResolvedValueOnce({
+      id: 'sess-new-draft',
+      status: 'DRAFT',
+    });
+    jest.spyOn(vendorIngestionQueries, 'findOrganizationVendorMasterRecords').mockResolvedValueOnce([
+      {
+        id: 'vmr-prior-completed',
+        sessionId: 'sess-prev-completed',
+        companyName: 'Prior Completed Vendor',
+        email: 'prior@veera.com',
+        majorCategory: 'Packaging',
+        minorCategories: ['Boxes'],
+      },
+      {
+        id: 'vmr-current-draft',
+        sessionId: 'sess-new-draft',
+        companyName: 'Unconfirmed Draft Vendor',
+        email: 'draft@veera.com',
+      },
+    ]);
+    jest.spyOn(vendorIngestionQueries, 'findCategoryMappings').mockResolvedValueOnce([]);
+
+    const res = mockRes();
+    await bootstrapController.getBootstrap(
+      { user: { role: 'buyer', sub: 'usr-veera', orgId: 'org-veera', email: 'navin.procucev@gmail.com', orgName: 'Veera solutions pvt ltd' } },
+      res,
+      jest.fn()
+    );
+    const ids = res.data.data.vendors.map((v) => v.id);
+    expect(ids).toContain('v-veera-1');
+    expect(ids).toContain('v-master-vmr-prior-completed');
+    expect(ids).not.toContain('v-chinna-misattributed');
+    expect(ids).not.toContain('v-master-vmr-current-draft');
+  });
 });
