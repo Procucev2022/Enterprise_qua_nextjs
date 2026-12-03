@@ -495,6 +495,7 @@ const STORE_HYDRATION_CONFIG = Object.freeze({
   SKIP_PATHS: Object.freeze([
     '/',
     '/health',
+    '/api/admin/accounts',
     '/api/action-center/communications',
     '/api/approvals',
     '/api/auth',
@@ -4589,6 +4590,28 @@ const API_NO_STORE_HEADERS = Object.freeze({
   EXPIRES: '0',
 });
 
+const ADMIN_ACCOUNT_LIMITS = {
+  AUTO_FULL_RETURN_THRESHOLD: 2500,
+  LARGE_DB_DEFAULT_PAGE_LIMIT: 250,
+  MAX_PAGE_LIMIT: 5000,
+};
+
+const ADMIN_ACCOUNT_MESSAGES = {
+  CREATED: 'Account created and synced with identity and portal role tables.',
+  CONVERTED: 'Account portal role switched and active sessions revoked.',
+  DELETED: 'Account deleted and active sessions revoked.',
+  NOT_FOUND: 'Account not found.',
+  CANNOT_DELETE_SELF: 'You cannot delete the currently authenticated administrator account.',
+  CANNOT_MODIFY_STAFF: 'Administrator and Category Manager accounts cannot be converted or deleted from this control plane.',
+  EMAIL_ALREADY_EXISTS: 'An account with this email address already exists.',
+  PHONE_ALREADY_EXISTS: 'An account with this mobile number already exists.',
+  EMAIL_AND_PHONE_EXIST: 'An account with this email address and mobile number already exists.',
+  ALREADY_TARGET_ROLE: 'Account is already assigned to this portal role.',
+  DEFAULT_VENDOR_CATEGORY: 'General Engineering',
+  DEFAULT_VENDOR_STATUS: 'CONDITIONAL / UNDER REVIEW',
+  DEFAULT_BUYER_STATUS: 'ACTIVE_VERIFIED',
+};
+
 module.exports = {
   USER_PREFERENCE_CONFIG,
   VENDOR_UPLOAD_HISTORY_CONFIG,
@@ -4905,5 +4928,7 @@ module.exports = {
   STANDARDIZED_COMMUNICATION_SCENARIO_IDS,
   SCENARIO_TO_STANDARDIZED_CATEGORY,
   resolveStandardizedCommunicationCategory,
+  ADMIN_ACCOUNT_LIMITS,
+  ADMIN_ACCOUNT_MESSAGES,
 };
 

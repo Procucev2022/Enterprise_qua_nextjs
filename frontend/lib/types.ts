@@ -4240,3 +4240,72 @@ export type WorkspaceBasePath = '/admin' | '/category-manager';
 export interface WorkspaceViewProps {
   basePath?: WorkspaceBasePath;
 }
+
+export type AdminAccountRole = 'buyer' | 'vendor';
+
+export type AdminAccountRoleFilter = 'all' | AdminAccountRole;
+
+export type AdminAccountSortField =
+  | 'companyName'
+  | 'name'
+  | 'email'
+  | 'phone'
+  | 'address'
+  | 'registerDate'
+  | 'role'
+  | 'status';
+
+export interface AdminAccountRecord {
+  id: string;
+  companyName: string;
+  name: string;
+  email: string;
+  phone: string;
+  address: string;
+  registerDate: string;
+  role: AdminAccountRole;
+  status: string;
+  organizationId?: string | null;
+}
+
+export interface AdminAccountsCounts {
+  allAccountsCount: number;
+  buyersCount: number;
+  vendorsCount: number;
+  rfqsCount: number;
+}
+
+export interface AdminAccountsResponse {
+  success: boolean;
+  accounts: AdminAccountRecord[];
+  counts: AdminAccountsCounts;
+  totalMatching?: number;
+  hasMore?: boolean;
+  buyerAccounts?: BuyerAccount[];
+  vendors?: VendorEntry[];
+  error?: string;
+}
+
+export interface AdminAccountCreatePayload {
+  role: AdminAccountRole;
+  email: string;
+  phone: string;
+  companyName?: string;
+  name?: string;
+  address?: string;
+  password?: string;
+}
+
+export interface AdminAccountMutationResponse {
+  success: boolean;
+  account?: AdminAccountRecord;
+  accounts?: AdminAccountRecord[];
+  counts?: AdminAccountsCounts;
+  buyerAccounts?: BuyerAccount[];
+  vendors?: VendorEntry[];
+  removedId?: string;
+  removedEmail?: string;
+  message?: string;
+  error?: string;
+  details?: Record<string, string>;
+}

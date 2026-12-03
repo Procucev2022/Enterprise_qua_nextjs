@@ -26,6 +26,9 @@ import {
   UserSession,
   RFQUpdatePayload,
   MajorMinorCategory,
+  AdminAccountRecord,
+  AdminAccountsCounts,
+  AdminAccountMutationResponse,
 } from './types';
 import { authClient } from './authClient';
 import { logger } from './logger';
@@ -58,6 +61,10 @@ import {
   purgeLegacyClientStorage,
   saveUserPreference,
 } from './userPreferencesClient';
+import {
+  fetchAdminAccounts,
+  type FetchAdminAccountsParams,
+} from './adminAccountsClient';
 import {
   SOURCING_MODES,
   RFQ_MODES,
@@ -221,6 +228,24 @@ interface AppContextType {
   ensureCategoryTaxonomy: (force?: boolean) => Promise<void>;
   ensureAIFeed: (force?: boolean) => Promise<void>;
   ensureActiveBuyerAccount: (force?: boolean) => Promise<void>;
+
+  // Admin Account Control & Live Parity Snapshot
+  adminAccounts: AdminAccountRecord[];
+  adminAccountsCounts: AdminAccountsCounts | null;
+  adminAccountsTotalMatching: number;
+  adminAccountsHasMore: boolean;
+  isLoadingAdminAccounts: boolean;
+  adminAccountsError: string | null;
+  refreshAdminAccounts: (params?: FetchAdminAccountsParams) => Promise<void>;
+  ensureAdminAccounts: (force?: boolean) => Promise<void>;
+  loadMoreAdminAccounts: (params?: FetchAdminAccountsParams) => Promise<void>;
+  applyAdminAccountMutation: (
+    action: 'create' | 'convert' | 'delete',
+    response: AdminAccountMutationResponse & {
+      buyerProfile?: BuyerAccount;
+      vendorProfile?: VendorEntry;
+    }
+  ) => void;
 
   // Procurement category master, read from the database. Empty until loaded —
   // there is no bundled copy to fall back to, so a screen shows "no categories
@@ -737,6 +762,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [categoryTaxonomyError, setCategoryTaxonomyError] = useState<string | null>(null);
   const [isLoadingCategoryTaxonomy, setIsLoadingCategoryTaxonomy] = useState<boolean>(false);
   const [systemConfig, setSystemConfig] = useState<SystemConfig | null>(null);
+  const [adminAccounts, setAdminAccounts] = useState<AdminAccountRecord[]>([]);
+  const [adminAccountsCounts, setAdminAccountsCounts] = useState<AdminAccountsCounts | null>(null);
+  const [adminAccountsTotalMatching, setAdminAccountsTotalMatching] = useState<number>(0);
+  const [adminAccountsHasMore, setAdminAccountsHasMore] = useState<boolean>(false);
+  const [isLoadingAdminAccounts, setIsLoadingAdminAccounts] = useState<boolean>(false);
+  const [adminAccountsError, setAdminAccountsError] = useState<string | null>(null);
   const [selectedRFQForMatrix, setSelectedRFQForMatrix] = useState<RFQItem | null>(null);
   const [selectedVendorOpportunity, setSelectedVendorOpportunity] = useState<VendorOpportunity | null>(null);
   const [activeEvaluationRecord, setActiveEvaluationRecord] = useState<VendorEvaluationRecord | null>(null);
@@ -977,6 +1008,252 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     });
   };
 
+  const firstNonEmpty = (...values: Array<string | undefined>): string =>
+    values.find((val) => Boolean(val)) || '';
+
+  const mapAdminRecordToBuyerAccount = (record: AdminAccountRecord, existing?: BuyerAccount): BuyerAccount => {
+    const base: Partial<BuyerAccount> = existing || {};
+    const orgName = firstNonEmpty(record.companyName, base.organizationName, record.name, record.email);
+    const addr = firstNonEmpty(record.address, base.address);
+    const regDate = firstNonEmpty(record.registerDate, base.createdDate);
+    return {
+      gstin: '',
+      industrySector: 'Industrial Manufacturing',
+      sourcingMode: 'mode_2',
+      subscriptionPlan: 'free_trial',
+      remainingFreeRFQs: 3,
+      accountSource: 'web_registration',
+      supportedMajorCategories: [],
+      totalRFQsCreated: 0,
+      totalSpend: '0',
+      ...base,
+      id: record.id,
+      userId: record.id,
+      organizationId: record.organizationId ?? base.organizationId,
+      organizationName: orgName,
+      brandName: firstNonEmpty(base.brandName, orgName),
+      corporateEmail: record.email,
+      contactPerson: firstNonEmpty(record.name, base.contactPerson, record.email.split('@')[0]),
+      mobileNumber: firstNonEmpty(record.phone, base.mobileNumber),
+      status: firstNonEmpty(base.status, record.status),
+      primaryPlantLocation: firstNonEmpty(record.address, base.primaryPlantLocation),
+      address: addr,
+      street: addr,
+      syncTimestamp: regDate,
+      createdDate: regDate,
+    };
+  };
+
+  const mapAdminRecordToVendorEntry = (record: AdminAccountRecord, existing?: VendorEntry): VendorEntry => {
+    const base: Partial<VendorEntry> = existing || {};
+    const displayName = firstNonEmpty(record.companyName, base.name, record.name, record.email);
+    return {
+      majorCategory: 'General Engineering',
+      minorCategories: [],
+      rating: 4.0,
+      source: 'admin_control',
+      status: 'CONDITIONAL / UNDER REVIEW',
+      ...base,
+      id: record.id,
+      name: displayName,
+      contactPerson: firstNonEmpty(record.name, base.contactPerson, record.email.split('@')[0]),
+      email: record.email,
+      phone: firstNonEmpty(record.phone, base.phone),
+      location: firstNonEmpty(record.address, base.location),
+      isActive: record.status === 'Active',
+    };
+  };
+
+  const syncAccountsSnapshotIntoStore = (
+    records: AdminAccountRecord[],
+    counts: AdminAccountsCounts,
+    options: { replaceBuyers?: boolean; append?: boolean }
+  ) => {
+    setAdminAccounts((prev) => {
+      if (!options.append) return records;
+      const seen = new Set(prev.map((item) => item.id));
+      const merged = [...prev];
+      records.forEach((item) => {
+        if (!seen.has(item.id)) {
+          seen.add(item.id);
+          merged.push(item);
+        }
+      });
+      return merged;
+    });
+    setAdminAccountsCounts(counts);
+
+    const liveBuyers = records.filter((r) => r.role === 'buyer');
+    const liveVendors = records.filter((r) => r.role === 'vendor');
+
+    setBuyerAccounts((prev) => {
+      const prevByKey = new Map<string, BuyerAccount>();
+      prev.forEach((b) => {
+        if (b.id) prevByKey.set(String(b.id), b);
+        if (b.corporateEmail) prevByKey.set(b.corporateEmail.toLowerCase(), b);
+      });
+      if (options.replaceBuyers) {
+        return liveBuyers.map((r) =>
+          mapAdminRecordToBuyerAccount(r, prevByKey.get(r.id) || prevByKey.get(r.email.toLowerCase()))
+        );
+      }
+      const nextMap = new Map<string, BuyerAccount>();
+      prev.forEach((b) => nextMap.set(b.id || b.corporateEmail.toLowerCase(), b));
+      liveBuyers.forEach((r) => {
+        const mapped = mapAdminRecordToBuyerAccount(r, prevByKey.get(r.id) || prevByKey.get(r.email.toLowerCase()));
+        nextMap.set(mapped.id, mapped);
+      });
+      return Array.from(nextMap.values());
+    });
+
+    setBuyerVendors((prev) => {
+      const prevByKey = new Map<string, VendorEntry>();
+      prev.forEach((v) => {
+        if (v.id) prevByKey.set(String(v.id), v);
+        if (v.email) prevByKey.set(v.email.toLowerCase(), v);
+      });
+      const next = [...prev];
+      liveVendors.forEach((r) => {
+        const existing = prevByKey.get(r.id) || prevByKey.get(r.email.toLowerCase());
+        const mapped = mapAdminRecordToVendorEntry(r, existing);
+        const idx = next.findIndex((v) => v.id === mapped.id || (v.email && v.email.toLowerCase() === mapped.email.toLowerCase()));
+        if (idx >= 0) next[idx] = mapped;
+        else next.unshift(mapped);
+      });
+      return next;
+    });
+  };
+
+  const refreshAdminAccounts = async (params: FetchAdminAccountsParams = {}) => {
+    setIsLoadingAdminAccounts(true);
+    setAdminAccountsError(null);
+    try {
+      const result = await fetchAdminAccounts(params);
+      if (!result.success) {
+        setAdminAccountsError(result.error || UI_STRINGS.infraControl.accountsLoadFailed);
+        return;
+      }
+      const total = result.totalMatching ?? result.accounts.length;
+      setAdminAccountsTotalMatching(total);
+      setAdminAccountsHasMore(Boolean(result.hasMore));
+      const isCompleteUnfilteredSnapshot =
+        !result.hasMore && (!params.role || params.role === 'all') && !params.search && !params.offset;
+      syncAccountsSnapshotIntoStore(result.accounts, result.counts, {
+        replaceBuyers: isCompleteUnfilteredSnapshot,
+        append: false,
+      });
+      loadedEntitiesRef.current.adminAccounts = true;
+    } finally {
+      setIsLoadingAdminAccounts(false);
+    }
+  };
+
+  const ensureAdminAccounts = async (force = false) => {
+    if (!force && loadedEntitiesRef.current.adminAccounts && adminAccounts.length > 0) {
+      return;
+    }
+    return dedupeRequest('adminAccounts', async () => {
+      await refreshAdminAccounts();
+    });
+  };
+
+  const loadMoreAdminAccounts = async (params: FetchAdminAccountsParams = {}) => {
+    if (isLoadingAdminAccounts || !adminAccountsHasMore) return;
+    setIsLoadingAdminAccounts(true);
+    try {
+      const result = await fetchAdminAccounts({
+        ...params,
+        offset: adminAccounts.length,
+      });
+      if (!result.success) {
+        setAdminAccountsError(result.error || UI_STRINGS.infraControl.accountsLoadFailed);
+        return;
+      }
+      const total = result.totalMatching ?? (adminAccounts.length + result.accounts.length);
+      setAdminAccountsTotalMatching(total);
+      setAdminAccountsHasMore(Boolean(result.hasMore));
+      syncAccountsSnapshotIntoStore(result.accounts, result.counts, {
+        replaceBuyers: false,
+        append: true,
+      });
+    } finally {
+      setIsLoadingAdminAccounts(false);
+    }
+  };
+
+  const applyAdminAccountMutation = (
+    action: 'create' | 'convert' | 'delete',
+    response: AdminAccountMutationResponse & {
+      buyerProfile?: BuyerAccount;
+      vendorProfile?: VendorEntry;
+    }
+  ) => {
+    if (response.counts) {
+      setAdminAccountsCounts(response.counts);
+    }
+
+    if (action === 'create' && response.account) {
+      const acc = response.account;
+      setAdminAccounts((prev) => [acc, ...prev.filter((item) => item.id !== acc.id)]);
+      setAdminAccountsTotalMatching((prev) => prev + 1);
+      if (acc.role === 'buyer') {
+        const buyerObj = response.buyerProfile || mapAdminRecordToBuyerAccount(acc);
+        setBuyerAccounts((prev) => [
+          buyerObj,
+          ...prev.filter((b) => b.id !== buyerObj.id && b.corporateEmail?.toLowerCase() !== acc.email.toLowerCase()),
+        ]);
+      } else {
+        const vendorObj = response.vendorProfile || mapAdminRecordToVendorEntry(acc);
+        setBuyerVendors((prev) => [
+          vendorObj,
+          ...prev.filter((v) => v.id !== vendorObj.id && v.email?.toLowerCase() !== acc.email.toLowerCase()),
+        ]);
+      }
+      return;
+    }
+
+    if (action === 'convert' && response.account) {
+      const acc = response.account;
+      const emailLower = acc.email.toLowerCase();
+      setAdminAccounts((prev) => prev.map((item) => (item.id === acc.id ? acc : item)));
+      if (acc.role === 'vendor') {
+        setBuyerAccounts((prev) =>
+          prev.filter((b) => b.id !== acc.id && b.corporateEmail?.toLowerCase() !== emailLower)
+        );
+        const vendorObj = response.vendorProfile || mapAdminRecordToVendorEntry(acc);
+        setBuyerVendors((prev) => [
+          vendorObj,
+          ...prev.filter((v) => v.id !== acc.id && v.email?.toLowerCase() !== emailLower),
+        ]);
+      } else {
+        setBuyerVendors((prev) =>
+          prev.filter((v) => v.id !== acc.id && v.email?.toLowerCase() !== emailLower)
+        );
+        const buyerObj = response.buyerProfile || mapAdminRecordToBuyerAccount(acc);
+        setBuyerAccounts((prev) => [
+          buyerObj,
+          ...prev.filter((b) => b.id !== acc.id && b.corporateEmail?.toLowerCase() !== emailLower),
+        ]);
+      }
+      return;
+    }
+
+    if (action === 'delete') {
+      const targetId = response.removedId;
+      const targetEmailLower = String(response.removedEmail || '').toLowerCase();
+      setAdminAccounts((prev) =>
+        prev.filter((item) => item.id !== targetId && (!targetEmailLower || item.email.toLowerCase() !== targetEmailLower))
+      );
+      setAdminAccountsTotalMatching((prev) => Math.max(0, prev - 1));
+      setBuyerAccounts((prev) =>
+        prev.filter((b) => b.id !== targetId && (!targetEmailLower || b.corporateEmail?.toLowerCase() !== targetEmailLower))
+      );
+      setBuyerVendors((prev) =>
+        prev.filter((v) => v.id !== targetId && (!targetEmailLower || v.email?.toLowerCase() !== targetEmailLower))
+      );
+    }
+  };
+
   const clearActiveBuyerAccount = () => {
     setActiveBuyerAccount(null);
     setSessionCache('activeBuyerAccount', null);
@@ -1189,6 +1466,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     refreshCategoryTaxonomy,
     refreshRFQs,
     refreshAIFeed,
+    refreshAdminAccounts,
+    ensureAdminAccounts,
   });
   dataLoadersRef.current = {
     ensureActiveBuyerAccount,
@@ -1203,6 +1482,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     refreshCategoryTaxonomy,
     refreshRFQs,
     refreshAIFeed,
+    refreshAdminAccounts,
+    ensureAdminAccounts,
   };
 
   /**
@@ -1272,6 +1553,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         tasks.push(loaders.ensureRFQs());
         tasks.push(loaders.ensureVendors());
         tasks.push(loaders.ensureCategoryTaxonomy());
+      } else if (r === 'admin' && path.startsWith('/admin/infra-control')) {
+        tasks.push(loaders.ensureRFQs(true));
+        tasks.push(loaders.ensureAdminAccounts(true));
+        tasks.push(loaders.refreshFromDB());
       } else {
         tasks.push(loaders.ensureRFQs(true));
         tasks.push(loaders.ensureVendors(true));
@@ -1312,6 +1597,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setAiFeed([]);
       setBuyerVendors([]);
       setVendorEvaluations([]);
+      setAdminAccounts([]);
+      setAdminAccountsCounts(null);
+      setAdminAccountsTotalMatching(0);
+      setAdminAccountsHasMore(false);
+      setAdminAccountsError(null);
       clearCategoryTaxonomy();
       setCategoryTaxonomyState([]);
       clearSessionCache();
@@ -3771,6 +4061,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         ratingRevisionEmailModalOpen,
         setRatingRevisionEmailModalOpen,
         openRatingRevisionEmailModal,
+        adminAccounts,
+        adminAccountsCounts,
+        adminAccountsTotalMatching,
+        adminAccountsHasMore,
+        isLoadingAdminAccounts,
+        adminAccountsError,
+        refreshAdminAccounts,
+        ensureAdminAccounts,
+        loadMoreAdminAccounts,
+        applyAdminAccountMutation,
       }}
     >
       {children}

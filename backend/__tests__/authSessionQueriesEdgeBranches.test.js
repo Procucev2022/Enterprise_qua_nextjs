@@ -70,4 +70,43 @@ describe('auth session queries - less common paths', () => {
     await expect(real.isTokenRevoked('sig-stale')).resolves.toBe(false);
     expect(rowsSpy).toHaveBeenCalledTimes(1);
   });
+
+  test('enforces per-user revocation barriers across memory, expiry, SQL sentinel, and direct token rows', async () => {
+    real.clearMemoryRevocations();
+    real.markUserSessionsRevokedInMemory('');
+    await expect(real.revokeUserSessions('')).resolves.toBe(false);
+
+    hasStorageSpy.mockReturnValue(false);
+    const now = Date.now();
+    await expect(real.revokeUserSessions('u-mem-1', now)).resolves.toBe(true);
+    await expect(real.isTokenRevoked('sig-1', { userId: 'u-mem-1', issuedAtMs: now - 10 })).resolves.toBe(true);
+    await expect(real.isTokenRevoked('sig-2', { userId: 'u-mem-1', issuedAtMs: now + 100 })).resolves.toBe(false);
+
+    // Expired in-memory user revocation barrier should self-evict
+    real.markUserSessionsRevokedInMemory('u-exp-1', now - 120_000, -1000);
+    await expect(real.isTokenRevoked('sig-exp-wait', { userId: 'u-exp-1', issuedAtMs: now })).resolves.toBe(false);
+
+    // Explicitly expired entry (past expiresAt)
+    real.markUserSessionsRevokedInMemory('u-expired-ttl', now - 200_000, 60_000);
+    await expect(real.isTokenRevoked('sig-expired', { userId: 'u-expired-ttl', issuedAtMs: now - 300_000 })).resolves.toBe(false);
+
+    // Storage-backed checks: cached in-memory hit, SQL expired sentinel, SQL direct signature match, SQL write failure
+    hasStorageSpy.mockReturnValue(true);
+    await expect(real.isTokenRevoked('sig-cached', { userId: 'u-mem-1', issuedAtMs: now - 5 })).resolves.toBe(true);
+
+    rowsSpy.mockResolvedValueOnce([
+      {
+        signature: `${real.USER_REVOKE_PREFIX}u-db-1`,
+        revoked_at: new Date(now).toISOString(),
+        expires_at: new Date(now - 5000).toISOString(),
+      },
+      { signature: 'sig-direct-row' },
+    ]);
+    await expect(real.isTokenRevoked('sig-direct-row', { userId: 'u-db-1', issuedAtMs: now - 50 })).resolves.toBe(true);
+
+    querySpy.mockRejectedValueOnce(new Error('db write down'));
+    await expect(real.revokeUserSessions('u-err', now, 60_000)).rejects.toMatchObject({
+      code: 'PERSISTENCE_UNAVAILABLE',
+    });
+  });
 });

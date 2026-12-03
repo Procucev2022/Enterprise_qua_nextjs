@@ -248,12 +248,16 @@ async function hydrateFromDB() {
   return health;
 }
 
+let lastIssuedTokenMs = 0;
+
 /**
  * Generate a cryptographically signed session token (JWT structure).
  */
 function generateSessionToken(user, options = {}) {
   const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
-  const issuedAt = Math.floor(Date.now() / 1000);
+  const issuedAtMs = Math.max(Date.now(), lastIssuedTokenMs + 1);
+  lastIssuedTokenMs = issuedAtMs;
+  const issuedAt = Math.floor(issuedAtMs / 1000);
   const ttl = options.ttlSeconds || SESSION_TTL_SECONDS;
   const expiresAt = issuedAt + ttl;
 
@@ -271,6 +275,7 @@ function generateSessionToken(user, options = {}) {
         user.onboardingRequired === true ||
         (user.role === 'buyer' && (user.verificationStatus === 'pending_onboarding' || (user.resetPasswordRequired === true && user.mobile === '+919999999999'))),
       iat: issuedAt,
+      issuedAtMs,
       exp: expiresAt,
       ...(options.scope ? { scope: options.scope } : {}),
       ...(options.sessionId ? { sessionId: options.sessionId } : {}),
@@ -356,7 +361,13 @@ async function assertSessionActive(token) {
   if (!verification.valid) return verification;
 
   try {
-    const revoked = await authSessionQueries.isTokenRevoked(verification.signature);
+    const user = verification.user;
+    const userId = user.sub || user.id;
+    const tokenIssuedMs = user.issuedAtMs || 0;
+    const revoked = await authSessionQueries.isTokenRevoked(
+      verification.signature,
+      userId ? { userId, issuedAtMs: tokenIssuedMs } : undefined
+    );
     if (revoked) {
       return { valid: false, error: AUTH_MESSAGES.SESSION_LOGGED_OUT };
     }

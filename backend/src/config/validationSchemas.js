@@ -1971,6 +1971,101 @@ const VALIDATION_SCHEMAS = {
       required: false,
     },
   },
+
+  adminAccountCreate: {
+    role: {
+      type: 'string',
+      required: true,
+      enum: ['buyer', 'vendor'],
+      message: 'Select a valid portal role (buyer or vendor).',
+    },
+    email: {
+      type: 'string',
+      required: true,
+      maxLength: 320,
+      pattern: EMAIL_REGEX,
+      message: 'Enter a valid corporate email address.',
+    },
+    phone: {
+      type: 'string',
+      required: true,
+      minLength: 8,
+      maxLength: 32,
+      pattern: PHONE_REGEX,
+      message: 'Enter a valid mobile / phone number (e.g. +919876543210).',
+    },
+    companyName: {
+      type: 'string',
+      required: false,
+      minLength: 2,
+      maxLength: 200,
+      message: 'Company name must be 2 to 200 characters.',
+    },
+    name: {
+      type: 'string',
+      required: false,
+      maxLength: 150,
+      message: 'Contact name must not exceed 150 characters.',
+    },
+    address: {
+      type: 'string',
+      required: false,
+      maxLength: 500,
+      message: 'Address must not exceed 500 characters.',
+    },
+    password: {
+      type: 'string',
+      required: false,
+      minLength: PASSWORD_MIN_LENGTH,
+      maxLength: 128,
+      message: `Password must be ${PASSWORD_MIN_LENGTH} to 128 characters.`,
+    },
+  },
+
+  adminAccountConvertRole: {
+    targetRole: {
+      type: 'string',
+      required: false,
+      enum: ['buyer', 'vendor'],
+      message: 'Target role must be buyer or vendor.',
+    },
+  },
+
+  adminAccountListQuery: {
+    role: {
+      type: 'string',
+      required: false,
+      enum: ['all', 'buyer', 'vendor'],
+      message: 'Role filter must be all, buyer, or vendor.',
+    },
+    search: {
+      type: 'string',
+      required: false,
+      maxLength: 200,
+    },
+    sortBy: {
+      type: 'string',
+      required: false,
+      enum: ['companyName', 'name', 'email', 'phone', 'address', 'registerDate', 'role', 'status'],
+    },
+    sortOrder: {
+      type: 'string',
+      required: false,
+      enum: ['asc', 'desc'],
+    },
+    limit: {
+      type: 'string',
+      required: false,
+      pattern: /^\d+$/,
+      maxLength: 6,
+    },
+    offset: {
+      type: 'string',
+      required: false,
+      pattern: /^\d+$/,
+      maxLength: 8,
+    },
+  },
 };
 
 
