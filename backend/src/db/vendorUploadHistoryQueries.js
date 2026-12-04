@@ -82,6 +82,7 @@ function mapRowToHistoryEntry(row) {
     onboardingFailed: Number(row.onboarding_failed_count) || 0,
     onboardingSkipped: Number(row.onboarding_skipped_count) || 0,
     status: row.status || 'COMPLETED',
+    ...(row.owner_key ? { ownerKey: row.owner_key } : {}),
     ...(row.buyer_id ? { buyerId: row.buyer_id } : {}),
     ...(row.buyer_email ? { buyerEmail: row.buyer_email } : {}),
     role: row.role || 'buyer',
