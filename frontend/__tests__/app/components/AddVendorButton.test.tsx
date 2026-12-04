@@ -219,6 +219,33 @@ describe('AddVendorButton', () => {
     expect(screen.queryByRole('heading', { name: ADD_MODAL.heading })).not.toBeInTheDocument();
   });
 
+  it('forwards optional rfqId to addBuyerVendor and awaits onSuccess callback', async () => {
+    const createdVendor = { id: 'v-rfq-99', name: 'Alpha Precision Pvt Ltd', email: 'kiran@alpha.in' };
+    mockAddBuyerVendor.mockResolvedValueOnce(createdVendor);
+    const onSuccess = jest.fn().mockResolvedValue(undefined);
+
+    render(<AddVendorButton rfqId="rfq-mode-2-99" onSuccess={onSuccess} />);
+    fireEvent.click(screen.getByTestId('open-add-vendor-modal'));
+    fillCoreValidFields();
+
+    const sampleMinor = CATEGORY_TAXONOMY_FIXTURE[0].minorCategories[0];
+    fireEvent.change(screen.getByPlaceholderText(CAT_SELECT.searchPlaceholder), {
+      target: { value: sampleMinor },
+    });
+    fireEvent.click(screen.getByRole('button', { name: UI_STRINGS.vendorSelector.addTagButton }));
+    fireEvent.click(screen.getByTestId('submit-add-vendor'));
+
+    await waitFor(() =>
+      expect(mockAddBuyerVendor).toHaveBeenCalledWith(
+        expect.objectContaining({
+          rfqId: 'rfq-mode-2-99',
+          email: 'kiran@alpha.in',
+        })
+      )
+    );
+    await waitFor(() => expect(onSuccess).toHaveBeenCalledWith(createdVendor));
+  });
+
   it('keeps modal open when addBuyerVendor returns null and safely exits when optional store context helpers are omitted', async () => {
     mockAddBuyerVendor.mockResolvedValueOnce(null);
     const { rerender } = render(<AddVendorButton />);

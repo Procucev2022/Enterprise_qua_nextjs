@@ -446,6 +446,15 @@ const VALIDATION_SCHEMAS = {
     },
     notes: { type: 'string', required: false, maxLength: 2000 },
   },
+  vendorCreateRfqContext: {
+    rfqId: {
+      type: 'string',
+      required: true,
+      minLength: 1,
+      maxLength: 128,
+      message: 'A valid RFQ identifier is required when adding and inviting a vendor to an RFQ.',
+    },
+  },
   updateEnterpriseInquiry: {
     status: {
       type: 'string', required: false,
