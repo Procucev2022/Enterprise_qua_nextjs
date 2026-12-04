@@ -4109,6 +4109,37 @@ async function markChaserJobFailedInDB(id, errorMessage, attempts = 1) {
   return retryState;
 }
 
+/**
+ * Put a claimed chaser job back in the queue for a later time without counting
+ * it as a failure (used when a call is due outside calling hours).
+ * @returns {Promise<boolean>} true when the job was moved
+ */
+async function rescheduleChaserJobInDB(id, fireAtIso) {
+  if (!pool.hasStorage() || !id) return false;
+  const result = await pool.query(
+    `UPDATE chaser_queue
+        SET status = 'pending', fire_at = $2, fired_at = NULL, updated_at = CURRENT_TIMESTAMP
+      WHERE id = $1 AND status = 'processing'
+      RETURNING id`,
+    [id, fireAtIso],
+    { d1: true }
+  );
+  return Boolean(result.rows?.[0]);
+}
+
+/** True when the vendor has unlocked (downloaded) the RFQ, by RFQ id or number. */
+async function hasVendorUnlockedRfqInDB(vendorId, rfqIds) {
+  const ids = (Array.isArray(rfqIds) ? rfqIds : [rfqIds]).filter(Boolean).map(String);
+  if (!pool.hasStorage() || !vendorId || ids.length === 0) return false;
+  const placeholders = ids.map((_, i) => `$${i + 2}`).join(', ');
+  const result = await pool.query(
+    `SELECT 1 AS found FROM rfq_unlocks WHERE vendor_id = $1 AND rfq_id IN (${placeholders}) LIMIT 1`,
+    [String(vendorId), ...ids],
+    { d1: true }
+  );
+  return Boolean(result.rows?.[0]);
+}
+
 /** Cancel all pending chaser jobs for an RFQ (called on RFQ delete/close). */
 async function cancelChaserJobsForRFQInDB(rfqNumber) {
   if (!pool.hasStorage()) return;
@@ -4172,7 +4203,7 @@ async function claimDueChaserJobsFromDB(now, staleBefore, limit = 25) {
        AND ((status='pending' AND fire_at <= $1)
          OR (status='processing' AND updated_at <= $2))
      RETURNING id, rfq_number, rfq_id, vendor_id, vendor_name, vendor_phone,
-               vendor_email, vendor_contact_person, rfq_title, channel, fire_at, attempts`,
+               vendor_email, vendor_contact_person, rfq_title, channel, fire_at, attempts, created_at`,
     [now, staleBefore, safeLimit],
     { d1: true }
   );
@@ -4849,6 +4880,8 @@ module.exports = {
   markChaserJobsFiredInDB,
   markChaserJobFailedInDB,
   cancelChaserJobsForRFQInDB,
+  rescheduleChaserJobInDB,
+  hasVendorUnlockedRfqInDB,
   getPendingChaserJobsFromDB,
   claimDueChaserJobsFromDB,
   insertRFQComparisonJobInDB,

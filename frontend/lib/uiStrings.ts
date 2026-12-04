@@ -1449,6 +1449,9 @@ export const UI_STRINGS = {
     sourceFileLabel: 'Source Document',
     sourceEmailLabel: 'Source Email',
     createdLabel: 'Raised On',
+    buyerCompanyLabel: 'Buyer Company Name',
+    buyerEmailLabel: 'Buyer Email ID',
+    buyerPhoneLabel: 'Buyer Phone Number',
     referenceLabel: 'Record ID',
 
     // Commercial & logistics
@@ -1508,6 +1511,8 @@ export const UI_STRINGS = {
     // Quotes
     quotesHeading: 'Vendor Quotations',
     colVendor: 'Vendor',
+    colVendorEmail: 'Vendor Email',
+    colVendorPhone: 'Vendor Phone',
     colUnitPrice: 'Unit Price',
     colTotalPrice: 'Total',
     colLeadTime: 'Lead Time',

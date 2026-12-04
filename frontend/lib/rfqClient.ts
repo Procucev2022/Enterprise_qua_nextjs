@@ -603,6 +603,7 @@ export async function fetchAllRFQs(
     buyer?: string;
     startDate?: string;
     endDate?: string;
+    signal?: AbortSignal;
   } = {}
 ): Promise<RFQListResult> {
   const token = authClient.getToken();
@@ -621,6 +622,7 @@ export async function fetchAllRFQs(
   try {
     res = await fetch(`/api/rfqs/all${queryStr}`, {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
+      signal: options.signal,
     });
   } catch {
     return { success: false, reason: 'NETWORK', error: UI_STRINGS.auth.networkUnreachable };

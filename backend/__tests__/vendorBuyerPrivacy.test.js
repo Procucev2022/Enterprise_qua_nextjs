@@ -52,7 +52,7 @@ describe('Vendor Dashboard — Hide Buyer Details for 48 Hours', () => {
     storeService.vendors = [JSON.parse(JSON.stringify(vendorRecord))];
   });
 
-  test('vendor who has NOT submitted a bid sees normal RFQ requirement info', async () => {
+  test('vendor who has NOT submitted a bid has buyer details hidden', async () => {
     const res = await request(app)
       .get(`/api/rfqs/${sampleRfq.id}`)
       .set('Authorization', `Bearer ${vendorToken}`);
@@ -60,12 +60,41 @@ describe('Vendor Dashboard — Hide Buyer Details for 48 Hours', () => {
     expect(res.status).toBe(200);
     expect(res.body.success).toBe(true);
     expect(res.body.data.rfqNumber).toBe(sampleRfq.rfqNumber);
-    // No bid submitted yet -> buyerDetailsHidden is false
-    expect(res.body.data.buyerDetailsHidden).toBe(false);
+    // No bid submitted yet -> buyerDetailsHidden is true and buyer fields are stripped
+    expect(res.body.data.buyerDetailsHidden).toBe(true);
+    expect(res.body.data.buyerName).toBe('');
+    expect(res.body.data.buyerCompany).toBe('');
+    expect(res.body.data.buyerEmail).toBe('');
+    expect(res.body.data.buyerPhone).toBe('');
   });
 
-  test('vendor who submits a bid has buyer details hidden for the first 48 hours', async () => {
-    // Add quote submitted 2 hours ago (within 48 hours)
+  test('vendor who submits a draft quote still has buyer details hidden', async () => {
+    storeService.rfqs[0].quotes = [
+      {
+        vendorId: vendorRecord.id,
+        vendorName: vendorRecord.name,
+        vendorEmail: vendorRecord.email,
+        status: 'draft',
+        isDraft: true,
+        unitPrice: 240000,
+        totalPrice: 480000,
+        submittedAt: new Date().toISOString(),
+      },
+    ];
+
+    const res = await request(app)
+      .get(`/api/rfqs/${sampleRfq.id}`)
+      .set('Authorization', `Bearer ${vendorToken}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body.data.buyerDetailsHidden).toBe(true);
+    expect(res.body.data.buyerCompany).toBe('');
+    expect(res.body.data.buyerEmail).toBe('');
+    expect(res.body.data.buyerPhone).toBe('');
+  });
+
+  test('vendor who submits a bid sees buyer details for the first 50 hours', async () => {
+    // Add quote submitted 2 hours ago (within 50 hours)
     const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
     storeService.rfqs[0].quotes = [
       {
@@ -86,40 +115,13 @@ describe('Vendor Dashboard — Hide Buyer Details for 48 Hours', () => {
     expect(listRes.status).toBe(200);
     const rfqInList = listRes.body.data.find((r) => r.id === sampleRfq.id);
     expect(rfqInList).toBeDefined();
-    expect(rfqInList.buyerDetailsHidden).toBe(true);
-    expect(rfqInList.buyerName).toBe('');
-    expect(rfqInList.buyerCompany).toBe('');
-    expect(rfqInList.buyerEmail).toBe('');
-    expect(rfqInList.buyerPhone).toBe('');
-    expect(rfqInList.buyerDetailsHiddenUntil).toBeDefined();
+    expect(rfqInList.buyerDetailsHidden).toBe(false);
+    expect(rfqInList.buyerCompany).toBe(sampleRfq.buyerCompany);
+    expect(rfqInList.buyerEmail).toBe(sampleRfq.buyerEmail);
+    expect(rfqInList.buyerPhone).toBe(sampleRfq.buyerPhone);
+    expect(rfqInList.buyerDetailsVisibleUntil).toBeDefined();
 
     // 2. GET /api/rfqs/:id (single RFQ)
-    const singleRes = await request(app)
-      .get(`/api/rfqs/${sampleRfq.id}`)
-      .set('Authorization', `Bearer ${vendorToken}`);
-
-    expect(singleRes.status).toBe(200);
-    expect(singleRes.body.data.buyerDetailsHidden).toBe(true);
-    expect(singleRes.body.data.buyerName).toBe('');
-    expect(singleRes.body.data.buyerCompany).toBe('');
-    expect(singleRes.body.data.buyerEmail).toBe('');
-    expect(singleRes.body.data.buyerPhone).toBe('');
-  });
-
-  test('after 48 hours from bid submission, buyer details become visible to the vendor', async () => {
-    // Add quote submitted 49 hours ago (> 48 hours)
-    const fortyNineHoursAgo = new Date(Date.now() - 49 * 60 * 60 * 1000).toISOString();
-    storeService.rfqs[0].quotes = [
-      {
-        vendorId: vendorRecord.id,
-        vendorName: vendorRecord.name,
-        vendorEmail: vendorRecord.email,
-        unitPrice: 240000,
-        totalPrice: 480000,
-        submittedAt: fortyNineHoursAgo,
-      },
-    ];
-
     const singleRes = await request(app)
       .get(`/api/rfqs/${sampleRfq.id}`)
       .set('Authorization', `Bearer ${vendorToken}`);
@@ -130,5 +132,31 @@ describe('Vendor Dashboard — Hide Buyer Details for 48 Hours', () => {
     expect(singleRes.body.data.buyerCompany).toBe(sampleRfq.buyerCompany);
     expect(singleRes.body.data.buyerEmail).toBe(sampleRfq.buyerEmail);
     expect(singleRes.body.data.buyerPhone).toBe(sampleRfq.buyerPhone);
+  });
+
+  test('after 50 hours from earliest bid submission, buyer details are hidden again', async () => {
+    // Add quote submitted 51 hours ago (> 50 hours)
+    const fiftyOneHoursAgo = new Date(Date.now() - 51 * 60 * 60 * 1000).toISOString();
+    storeService.rfqs[0].quotes = [
+      {
+        vendorId: vendorRecord.id,
+        vendorName: vendorRecord.name,
+        vendorEmail: vendorRecord.email,
+        unitPrice: 240000,
+        totalPrice: 480000,
+        submittedAt: fiftyOneHoursAgo,
+      },
+    ];
+
+    const singleRes = await request(app)
+      .get(`/api/rfqs/${sampleRfq.id}`)
+      .set('Authorization', `Bearer ${vendorToken}`);
+
+    expect(singleRes.status).toBe(200);
+    expect(singleRes.body.data.buyerDetailsHidden).toBe(true);
+    expect(singleRes.body.data.buyerName).toBe('');
+    expect(singleRes.body.data.buyerCompany).toBe('');
+    expect(singleRes.body.data.buyerEmail).toBe('');
+    expect(singleRes.body.data.buyerPhone).toBe('');
   });
 });
