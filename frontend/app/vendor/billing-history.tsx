@@ -6,6 +6,7 @@ import { useApp } from '@/lib/store';
 import { authClient } from '@/lib/authClient';
 import { fetchSupplierCreditHistory } from '@/lib/supplierProfileClient';
 import type { SupplierCreditSummary, SupplierCreditTransaction } from '@/lib/types';
+import { PAYMENT_STATUS, PAYMENT_STATUS_BADGE_STYLES } from '@/lib/constants';
 import {
   Receipt,
   Download,
@@ -607,23 +608,30 @@ export default function VendorBillingHistory() {
                               const rawStatus = String(link.status || '').toLowerCase();
                               const isCancelled = rawStatus === 'canceled' || rawStatus === 'cancelled';
                               const isExpired = rawStatus === 'expired';
+                              const isFailed = rawStatus === 'failed';
+                              const isPaid = link.activated || rawStatus === 'paid';
                               const isUnpaidPending = !link.activated && (rawStatus === 'active' || rawStatus === 'created' || rawStatus === 'pending' || !rawStatus);
-                              const label = link.activated
-                                ? 'Paid & Activated'
+                              
+                              const label = isPaid
+                                ? 'Active'
                                 : isCancelled
                                 ? 'Cancelled'
                                 : isExpired
-                                ? 'Expired'
+                                ? 'Failed'
+                                : isFailed
+                                ? 'Failed'
                                 : isUnpaidPending
-                                ? 'Unpaid / Pending'
-                                : link.status;
-                              const badgeCls = link.activated
-                                ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-400'
+                                ? 'Pending / Unpaid'
+                                : link.status || 'Pending / Unpaid';
+                              
+                              const badgeCls = isPaid
+                                ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-400 border border-emerald-300 dark:border-emerald-800'
                                 : isCancelled
-                                ? 'bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-400'
-                                : isExpired
-                                ? 'bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-400'
-                                : 'bg-slate-100 text-slate-600 dark:bg-gray-800 dark:text-gray-400';
+                                ? 'bg-slate-100 text-slate-700 dark:bg-gray-800 dark:text-gray-300 border border-slate-300 dark:border-gray-700'
+                                : isExpired || isFailed
+                                ? 'bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-400 border border-rose-300 dark:border-rose-800'
+                                : 'bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-400 border border-amber-300 dark:border-amber-800';
+                              
                               return (
                                 <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${badgeCls}`}>
                                   {label}

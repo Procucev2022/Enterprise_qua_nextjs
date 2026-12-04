@@ -16,15 +16,19 @@ function escapePdfText(str) {
 }
 
 function formatReceiptStatus(link) {
-  if (link?.activated) return 'Paid & Activated';
   const rawStatus = String(link?.status || '').trim().toLowerCase();
-  if (rawStatus === 'canceled' || rawStatus === 'cancelled') return 'Cancelled';
-  if (rawStatus === 'expired') return 'Expired';
-  if (rawStatus === 'paid') return 'Paid';
+  const isPaid = link?.activated || rawStatus === 'paid';
+  const isCancelled = rawStatus === 'canceled' || rawStatus === 'cancelled';
+  const isExpired = rawStatus === 'expired';
+  const isFailed = rawStatus === 'failed';
+  
+  if (isPaid) return 'Active';
+  if (isCancelled) return 'Cancelled';
+  if (isExpired || isFailed) return 'Failed';
   if (!rawStatus || rawStatus === 'active' || rawStatus === 'created' || rawStatus === 'pending') {
-    return 'Unpaid / Pending';
+    return 'Pending / Unpaid';
   }
-  return String(link.status);
+  return String(link.status || 'Pending / Unpaid');
 }
 
 function buildReceiptRows({ link, planLabel }) {

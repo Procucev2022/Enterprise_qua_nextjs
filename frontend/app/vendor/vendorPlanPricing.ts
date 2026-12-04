@@ -1,5 +1,6 @@
 import type { SubscriptionPricingResponse } from '@/lib/subscriptionPaymentClient';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
+import { VENDOR_PLAN_PRICING_CONSTANTS } from '@/lib/constants';
 
 /** The paid vendor tiers that are sold through a Zoho payment link. */
 export type PaidVendorPlanId = 'connect' | 'select';
@@ -122,6 +123,16 @@ export function paidPlanQuotaCopy(plan: PaidVendorPlanId, rfqQuota: number | nul
     return rfqQuota !== null ? formatString(copy.connectQuotaWithCount, { count: rfqQuota }) : copy.connectQuotaWithoutCount;
   }
   return rfqQuota !== null ? formatString(copy.selectQuotaWithCount, { count: rfqQuota }) : copy.selectQuotaWithoutCount;
+}
+
+/** Credit-based pricing description for Connect model (per 50 credits). */
+export function connectCreditPricingCopy(): string {
+  return 'Pricing per 50 credits';
+}
+
+/** Credit-based pricing description for Select model (per 100 credits). */
+export function selectCreditPricingCopy(): string {
+  return 'Pricing per 100 credits';
 }
 
 /** Feature line for the RFQ download quota on a plan card. */

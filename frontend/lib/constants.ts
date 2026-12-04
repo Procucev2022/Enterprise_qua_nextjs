@@ -3754,3 +3754,69 @@ export function formatIndianSlashDate(value?: string | number | Date | null): st
   }).format(new Date(parsed));
 }
 
+
+
+/**
+ * ═══════════════════════════════════════════════════════════════════════
+ * Vendor Plan Pricing Constants
+ * ═══════════════════════════════════════════════════════════════════════
+ * Credit-based pricing model: Connect (50 credits) and Select (100 credits).
+ * Removed annual billing period text; pricing reflects per-year cost.
+ */
+export const VENDOR_PLAN_PRICING_CONSTANTS = {
+  CONNECT_CREDITS_PER_PRICING: 50,
+  SELECT_CREDITS_PER_PRICING: 100,
+  CONNECT_LABEL: 'Connect Model',
+  SELECT_LABEL: 'Select Model',
+  PRICING_DURATION: 'per year',
+  CREDIT_PRICING_CONNECT: 'Pricing per 50 credits',
+  CREDIT_PRICING_SELECT: 'Pricing per 100 credits',
+} as const;
+
+/**
+ * Payment Status Constants
+ * Tracks all possible payment/subscription statuses
+ */
+export const PAYMENT_STATUS = {
+  ACTIVE: 'Active',
+  PENDING: 'Pending / Unpaid',
+  CANCELLED: 'Cancelled',
+  FAILED: 'Failed',
+  CREATED: 'Created',
+  PAID: 'PAID',
+  EXPIRED: 'EXPIRED',
+  PENDING_UNPAID: 'PENDING_UNPAID',
+} as const;
+
+export type PaymentStatusType = typeof PAYMENT_STATUS[keyof typeof PAYMENT_STATUS];
+
+/**
+ * Payment Status Display Mapping
+ * Maps internal statuses to user-friendly display text
+ */
+export const PAYMENT_STATUS_DISPLAY: Record<string, string> = {
+  'ACTIVE': PAYMENT_STATUS.ACTIVE,
+  'PENDING': PAYMENT_STATUS.PENDING,
+  'PENDING_UNPAID': PAYMENT_STATUS.PENDING,
+  'CANCELLED': PAYMENT_STATUS.CANCELLED,
+  'FAILED': PAYMENT_STATUS.FAILED,
+  'CREATED': PAYMENT_STATUS.CREATED,
+  'PAID': PAYMENT_STATUS.ACTIVE,
+  'EXPIRED': PAYMENT_STATUS.FAILED,
+  'Active': PAYMENT_STATUS.ACTIVE,
+  'Pending / Unpaid': PAYMENT_STATUS.PENDING,
+  'Cancelled': PAYMENT_STATUS.CANCELLED,
+  'Failed': PAYMENT_STATUS.FAILED,
+} as const;
+
+/**
+ * Payment Status Badge Colors
+ * Styling for different payment statuses
+ */
+export const PAYMENT_STATUS_BADGE_STYLES: Record<string, string> = {
+  'Active': 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-400 border border-emerald-300 dark:border-emerald-800',
+  'Pending / Unpaid': 'bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-400 border border-amber-300 dark:border-amber-800',
+  'Cancelled': 'bg-slate-100 text-slate-700 dark:bg-gray-800 dark:text-gray-300 border border-slate-300 dark:border-gray-700',
+  'Failed': 'bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-400 border border-rose-300 dark:border-rose-800',
+  'Created': 'bg-blue-100 text-blue-700 dark:bg-blue-950 dark:text-blue-400 border border-blue-300 dark:border-blue-800',
+} as const;
