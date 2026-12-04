@@ -773,6 +773,7 @@ export const UI_STRINGS = {
       colQty: 'Qty',
       colUom: 'UOM',
       colRate: 'Rate (₹)',
+      colGstPercent: 'GST %',
       colAmount: 'Amount (₹)',
       defaultVendorName: 'Vendor',
       defaultItemName: 'Item',
