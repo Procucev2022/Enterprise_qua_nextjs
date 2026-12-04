@@ -81,6 +81,8 @@ export interface LineItemQuote {
 export interface QuoteComparison {
   vendorId: string;
   vendorName: string;
+  vendorEmail?: string;
+  vendorPhone?: string;
   vendorCategory: 'Client List' | 'Procucev - AI Rec' | 'Procucev Network';
   unitPrice: number;
   totalPrice: number;
@@ -740,9 +742,11 @@ export interface RFQItem {
   extendedByEmail?: string | null;
   buyerDetailsHidden?: boolean;
   buyerDetailsHiddenUntil?: string;
+  buyerDetailsVisibleUntil?: string;
   buyerName?: string;
   buyerCompany?: string;
   buyerEmail?: string;
+  buyerPhone?: string;
   buyerContact?: string;
   poFinalised?: boolean;
   poNumber?: string;

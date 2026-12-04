@@ -2539,6 +2539,33 @@ describe('Domain queries (vendors + RFQs, Neon PostgreSQL)', () => {
       await domainQueries.cancelChaserJobsForRFQInDB('RFQ-001');
     });
 
+    test('rescheduleChaserJobInDB moves a claimed job back to pending', async () => {
+      pool.pool = { query: jest.fn().mockResolvedValue({ rows: [{ id: 'job-1' }] }) };
+      await expect(domainQueries.rescheduleChaserJobInDB('job-1', '2026-12-04T03:30:00.000Z')).resolves.toBe(true);
+      expect(pool.pool.query).toHaveBeenCalledWith(expect.stringContaining("status = 'processing'"), ['job-1', '2026-12-04T03:30:00.000Z']);
+
+      pool.pool.query.mockResolvedValue({ rows: [] });
+      await expect(domainQueries.rescheduleChaserJobInDB('job-1', 'x')).resolves.toBe(false);
+      await expect(domainQueries.rescheduleChaserJobInDB('', 'x')).resolves.toBe(false);
+
+      pool.pool = null;
+      await expect(domainQueries.rescheduleChaserJobInDB('job-1', 'x')).resolves.toBe(false);
+    });
+
+    test('hasVendorUnlockedRfqInDB checks rfq_unlocks by RFQ id or number', async () => {
+      pool.pool = { query: jest.fn().mockResolvedValue({ rows: [{ found: 1 }] }) };
+      await expect(domainQueries.hasVendorUnlockedRfqInDB('v-1', ['rfq-1', 'RFQ1', null])).resolves.toBe(true);
+      expect(pool.pool.query).toHaveBeenCalledWith(expect.stringContaining('rfq_id IN ($2, $3)'), ['v-1', 'rfq-1', 'RFQ1']);
+
+      pool.pool.query.mockResolvedValue({ rows: [] });
+      await expect(domainQueries.hasVendorUnlockedRfqInDB('v-1', 'rfq-1')).resolves.toBe(false);
+      await expect(domainQueries.hasVendorUnlockedRfqInDB('', ['rfq-1'])).resolves.toBe(false);
+      await expect(domainQueries.hasVendorUnlockedRfqInDB('v-1', [])).resolves.toBe(false);
+
+      pool.pool = null;
+      await expect(domainQueries.hasVendorUnlockedRfqInDB('v-1', ['rfq-1'])).resolves.toBe(false);
+    });
+
     test('getPendingChaserJobsFromDB fetches pending jobs', async () => {
       pool.pool = { query: jest.fn().mockResolvedValue({ rows: [{ id: 'job-1' }] }) };
       const res1 = await domainQueries.getPendingChaserJobsFromDB(20);

@@ -34,6 +34,7 @@ function configureGateway(extra = {}) {
     OBD_TEST_LIVE: '1',
     OBD_BALANCE_CHECK: 'false',
     OBD_AUTO_REMINDER_CALLS: 'true',
+    OBD_CALL_HOURS: 'any',
     ...extra,
   });
 }
@@ -924,6 +925,7 @@ describe('OBD Voice Calling Service (obdVoiceService)', () => {
     beforeEach(() => {
       jest.spyOn(domainQueries, 'markChaserJobFiredInDB').mockResolvedValue(undefined);
       jest.spyOn(domainQueries, 'markChaserJobFailedInDB').mockResolvedValue(undefined);
+      jest.spyOn(domainQueries, 'insertChaserJobInDB').mockResolvedValue(null);
     });
 
     test('is skipped in tests unless OBD_TEST_LIVE is set', async () => {
@@ -950,7 +952,7 @@ describe('OBD Voice Calling Service (obdVoiceService)', () => {
         return target;
       });
       const result = await rfqChaserScheduler._dispatchCall(rfq, vendor, 'job-ok');
-      expect(result).toEqual({ channel: 'call', success: true, campaignId: 'CS-1' });
+      expect(result).toEqual({ channel: 'call', success: true, campaignId: 'CS-1', rule: 'procucev_vendor_not_downloaded' });
       expect(apply).toHaveBeenCalledWith('rfq-s', expect.any(Function));
       expect(domainQueries.markChaserJobFiredInDB).toHaveBeenCalledWith('job-ok');
     });
@@ -962,7 +964,7 @@ describe('OBD Voice Calling Service (obdVoiceService)', () => {
       const cached = { rfqNumber: 'RFQ-C' };
       const options = { updatedRfqNumbers: new Set(), firedJobIds: [] };
       const result = await rfqChaserScheduler._dispatchCall(cached, vendor, 'job-c', options, 2);
-      expect(result).toEqual({ channel: 'call', success: false, campaignId: undefined, error: 'busy' });
+      expect(result).toEqual({ channel: 'call', success: false, campaignId: undefined, rule: 'procucev_vendor_not_downloaded', error: 'busy' });
       expect(cached.followUpData.vendors[0].call).toMatchObject({ status: 'failed', error: 'busy' });
       expect(options.updatedRfqNumbers.has('RFQ-C')).toBe(true);
       expect(apply).not.toHaveBeenCalled();
@@ -991,6 +993,103 @@ describe('OBD Voice Calling Service (obdVoiceService)', () => {
       expect(await rfqChaserScheduler._dispatchCall(rfq, vendor, 'job-x')).toEqual({ channel: 'call', success: false, error: 'boom' });
       expect(domainQueries.markChaserJobFailedInDB).toHaveBeenCalledWith('job-x', 'boom', 1);
       expect(await rfqChaserScheduler._dispatchCall(rfq, vendor, null)).toMatchObject({ success: false });
+    });
+
+    describe('OBD_CALL_RULES', () => {
+      let dispatch;
+      beforeEach(() => {
+        configureGateway();
+        dispatch = jest.spyOn(obdVoiceService, 'dispatchVendorCall').mockResolvedValue({ success: true, status: 'sent', campaignId: 'R-1' });
+        jest.spyOn(storeService, 'applyRfqCallUpdate').mockResolvedValue({});
+        jest.spyOn(domainQueries, 'hasVendorUnlockedRfqInDB').mockResolvedValue(false);
+        jest.spyOn(domainQueries, 'rescheduleChaserJobInDB').mockResolvedValue(true);
+      });
+
+      const longAgo = new Date(Date.now() - 7 * 60 * 60 * 1000).toISOString();
+
+      test('does not call a vendor who has already quoted', async () => {
+        const quotedRfq = { ...rfq, quotes: [{ vendorId: 'v-s' }] };
+        const result = await rfqChaserScheduler._dispatchCall(quotedRfq, vendor, 'chaser-RFQ-S-v-s-call', {}, 1, { createdAt: longAgo });
+        expect(result).toMatchObject({ skipped: true, reason: 'quote_submitted' });
+        expect(dispatch).not.toHaveBeenCalled();
+      });
+
+      test('does not call on a closed RFQ', async () => {
+        const result = await rfqChaserScheduler._dispatchCall({ ...rfq, status: 'Closed' }, vendor, 'job-closed', {}, 1, { createdAt: longAgo });
+        expect(result).toMatchObject({ skipped: true, reason: 'rfq_closed' });
+        expect(dispatch).not.toHaveBeenCalled();
+      });
+
+      test('uses the downloaded rule and its voice file for a Procucev vendor who unlocked the RFQ, and queues the retry', async () => {
+        process.env.OBD_CALL_RULES = JSON.stringify([
+          { name: 'not_dl', vendorType: 'auto_matched_network', when: 'not_downloaded', delayMinutes: 360, promptId: '111', maxRetries: 0 },
+          { name: 'dl_no_quote', vendorType: 'auto_matched_network', when: 'downloaded_no_quote', delayMinutes: 360, promptId: '222', maxRetries: 1, retryAfterMinutes: 30 },
+        ]);
+        domainQueries.hasVendorUnlockedRfqInDB.mockResolvedValue(true);
+        const result = await rfqChaserScheduler._dispatchCall(rfq, vendor, 'chaser-RFQ-S-v-s-call', {}, 1, { createdAt: longAgo });
+        expect(result).toMatchObject({ success: true, rule: 'dl_no_quote' });
+        expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ promptId: '222', source: 'scheduler' }));
+        expect(domainQueries.insertChaserJobInDB).toHaveBeenCalledWith(expect.objectContaining({ id: 'chaser-RFQ-S-v-s-call-retry1', channel: 'call' }));
+        const retryAt = new Date(domainQueries.insertChaserJobInDB.mock.calls[0][0].fireAt).getTime();
+        expect(retryAt - Date.now()).toBeGreaterThan(29 * 60000);
+        expect(retryAt - Date.now()).toBeLessThanOrEqual(30 * 60000);
+      });
+
+      test('calls a CM-invited vendor after one hour, not six', async () => {
+        const cmRfq = { ...rfq, assignedVendors: [{ id: 'v-s', inviteOrigin: 'cm_assigned' }] };
+        const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+        const result = await rfqChaserScheduler._dispatchCall(cmRfq, vendor, 'job-cm', {}, 1, { createdAt: twoHoursAgo });
+        expect(result).toMatchObject({ success: true, rule: 'cm_invited_vendor_no_quote' });
+      });
+
+      test('moves the job when the rule delay has not passed yet', async () => {
+        const justNow = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+        const result = await rfqChaserScheduler._dispatchCall(rfq, vendor, 'job-early', {}, 1, { createdAt: justNow });
+        expect(result).toMatchObject({ skipped: true, deferred: true, reason: 'rule_delay' });
+        expect(domainQueries.rescheduleChaserJobInDB).toHaveBeenCalledWith('job-early', expect.any(String));
+        expect(dispatch).not.toHaveBeenCalled();
+      });
+
+      test('moves the job to the next calling-hours start', async () => {
+        process.env.OBD_CALL_HOURS = '00:00-00:01';
+        const result = await rfqChaserScheduler._dispatchCall(rfq, vendor, 'job-night', {}, 1, { createdAt: longAgo });
+        expect(result).toMatchObject({ deferred: true, reason: 'outside_call_hours' });
+        expect(dispatch).not.toHaveBeenCalled();
+      });
+
+      test('retries only after an unanswered call', async () => {
+        const latest = jest.spyOn(obdVoiceService, 'getLatestCallStatus').mockResolvedValue('answered');
+        let result = await rfqChaserScheduler._dispatchCall(rfq, vendor, 'chaser-RFQ-S-v-s-call-retry1');
+        expect(result).toMatchObject({ skipped: true, reason: 'previous_call_answered' });
+        expect(dispatch).not.toHaveBeenCalled();
+
+        latest.mockResolvedValue('queued');
+        result = await rfqChaserScheduler._dispatchCall(rfq, vendor, 'chaser-RFQ-S-v-s-call-retry1');
+        expect(result).toMatchObject({ skipped: true, reason: 'previous_call_queued' });
+
+        latest.mockResolvedValue('no_answer');
+        result = await rfqChaserScheduler._dispatchCall(rfq, vendor, 'chaser-RFQ-S-v-s-call-retry1');
+        expect(result).toMatchObject({ success: true });
+        expect(domainQueries.insertChaserJobInDB).not.toHaveBeenCalled();
+
+        result = await rfqChaserScheduler._dispatchCall(rfq, vendor, 'chaser-RFQ-S-v-s-call-retry2');
+        expect(result).toMatchObject({ skipped: true, reason: 'retries_used' });
+      });
+
+      test('stops all automatic calls when the rules or hours are invalid', async () => {
+        process.env.OBD_CALL_RULES = '[{"name":';
+        expect(await rfqChaserScheduler._dispatchCall(rfq, vendor, 'job-bad')).toMatchObject({ skipped: true, reason: 'call_rules_invalid' });
+        delete process.env.OBD_CALL_RULES;
+        process.env.OBD_CALL_HOURS = 'evening';
+        expect(await rfqChaserScheduler._dispatchCall(rfq, vendor, 'job-bad2')).toMatchObject({ skipped: true, reason: 'call_hours_invalid' });
+        expect(dispatch).not.toHaveBeenCalled();
+      });
+
+      test('skips a vendor type that no enabled rule covers', async () => {
+        process.env.OBD_CALL_RULES = JSON.stringify([{ name: 'cm_only', vendorType: 'cm_assigned', when: 'quote_pending', delayMinutes: 60 }]);
+        const result = await rfqChaserScheduler._dispatchCall(rfq, vendor, 'job-none', {}, 1, { createdAt: longAgo });
+        expect(result).toMatchObject({ skipped: true, reason: 'no_matching_rule' });
+      });
     });
   });
 });

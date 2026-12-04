@@ -790,11 +790,12 @@ function isAccountPendingOnboarding(identityUser, buyerAccount) {
   const rawUserMobile = String(identityUser.mobile || identityUser.phone || '').replace(/\D/g, '');
   const isPlaceholderMobile =
     rawUserMobile === PLACEHOLDER_MOBILE_NUMBER || rawUserMobile.endsWith(PLACEHOLDER_MOBILE_NUMBER);
+  const isVendor = String(identityUser.role || '').toLowerCase() === 'vendor';
   return Boolean(
     identityUser.verificationStatus === 'PENDING_ONBOARDING' ||
     identityUser.onboardingRequired === true ||
     identityUser.tempPasswordRequired === true ||
-    identityUser.resetPasswordRequired === true ||
+    (!isVendor && identityUser.resetPasswordRequired === true) ||
     identityUser.phoneVerified === false ||
     isPlaceholderMobile
   );

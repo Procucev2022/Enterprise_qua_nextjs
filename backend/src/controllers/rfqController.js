@@ -43,6 +43,7 @@ const {
   RFQ_CLOSURE_MESSAGES,
   EMAIL_REGEX,
   RFQ_AUTO_CLOSE_AFTER_MS,
+  VENDOR_BUYER_VISIBILITY_WINDOW_MS,
   RFQ_QUOTES_SEALED_REASON,
   isRfqConcluded,
   resolveRfqBiddingWindowEndMs,
@@ -272,12 +273,64 @@ async function canAccessRfq(req, rfq) {
 }
 
 /**
+ * Populates vendorEmail and vendorPhone on a quotation item using assignedVendors
+ * or the vendor store when not already stored directly on the quote.
+ */
+function enrichQuoteVendorContact(quote, rfq) {
+  if (!quote || typeof quote !== 'object') return quote;
+  const qvId = quote.vendorId ? String(quote.vendorId).toLowerCase() : '';
+  const qvEmail = quote.vendorEmail ? String(quote.vendorEmail).toLowerCase() : '';
+  const qvName = quote.vendorName ? String(quote.vendorName).trim().toLowerCase() : '';
+  const assigned = Array.isArray(rfq?.assignedVendors)
+    ? rfq.assignedVendors.find((av) => {
+        if (!av) return false;
+        const avId = String(av.vendorId || av.id || '').toLowerCase();
+        const avEmail = String(av.email || av.corporateEmail || '').toLowerCase();
+        const avName = String(av.name || av.vendorName || av.companyName || '').trim().toLowerCase();
+        return (qvId && avId === qvId) || (qvEmail && avEmail === qvEmail) || (qvName && avName === qvName);
+      })
+    : null;
+  const storeVendor =
+    typeof storeService.getVendorById === 'function'
+      ? storeService.getVendorById(quote.vendorId || quote.vendorEmail, 'all')
+      : null;
+
+  const vendorEmail =
+    quote.vendorEmail ||
+    assigned?.email ||
+    assigned?.corporateEmail ||
+    storeVendor?.email ||
+    '';
+  const vendorPhone =
+    quote.vendorPhone ||
+    assigned?.phone ||
+    assigned?.mobile ||
+    assigned?.mobileNumber ||
+    storeVendor?.phone ||
+    storeVendor?.mobile ||
+    storeVendor?.mobileNumber ||
+    '';
+
+  return {
+    ...quote,
+    vendorEmail,
+    vendorPhone,
+  };
+}
+
+/**
  * Received quotes shall remain hidden from the buyer for 48 hours after RFQ release.
  * After 48 hours or upon RFQ closure, quotes become visible.
  */
 function applyQuotesVisibility(rfq, role) {
   if (!rfq) return rfq;
-  if (role !== 'buyer') return rfq;
+  if (role === 'vendor') return rfq;
+  if (role !== 'buyer') {
+    const enrichedQuotes = Array.isArray(rfq.quotes)
+      ? rfq.quotes.map((q) => enrichQuoteVendorContact(q, rfq))
+      : rfq.quotes;
+    return Array.isArray(enrichedQuotes) ? { ...rfq, quotes: enrichedQuotes } : rfq;
+  }
 
   const isV0 =
     rfq.sourcingMode === 'mode_0' ||
@@ -311,16 +364,38 @@ function applyQuotesVisibility(rfq, role) {
     };
   }
 
+  const enrichedQuotes = Array.isArray(rfq.quotes)
+    ? rfq.quotes.map((q) => enrichQuoteVendorContact(q, rfq))
+    : rfq.quotes;
+
   return {
     ...rfq,
+    ...(Array.isArray(enrichedQuotes) ? { quotes: enrichedQuotes } : {}),
     quotesHidden: false,
   };
 }
 
+const STRIPPED_BUYER_FIELDS = Object.freeze({
+  buyerName: '',
+  buyerAccountName: '',
+  buyerCompany: '',
+  buyerEmail: '',
+  sourceEmail: '',
+  buyerContact: '',
+  buyerPhone: '',
+  buyerContactPerson: '',
+  raisedByName: '',
+  raisedByEmail: '',
+  contactEmail: '',
+  corporateEmail: '',
+  userEmail: '',
+});
+
 /**
- * Vendor Dashboard — Hide Buyer Details for 48 Hours.
- * When a vendor submits a bid/quote for an RFQ, the buyer's details must remain hidden
- * for 48 hours after the bid submission (server-side security enforcement).
+ * Vendor Dashboard — Two-Way Buyer Privacy (50-Hour Post-Submission Window).
+ * - Before submitting a non-draft quote: strip buyer identity/contact fields (buyerDetailsHidden: true).
+ * - Upon submission: expose buyer details (buyerDetailsHidden: false) for 50 hours from earliest submitted quote.
+ * - After 50 hours have elapsed: re-strip buyer identity/contact fields (buyerDetailsHidden: true).
  */
 function applyVendorBuyerPrivacy(rfq, vendorRecord) {
   if (!rfq) return rfq;
@@ -348,62 +423,88 @@ function applyVendorBuyerPrivacy(rfq, vendorRecord) {
     return {
       ...rfq,
       quotes: vendorQuotes,
-      buyerName: '',
-      buyerAccountName: '',
-      buyerCompany: '',
-      buyerEmail: '',
-      sourceEmail: '',
-      buyerContact: '',
-      buyerPhone: '',
-      buyerContactPerson: '',
+      ...STRIPPED_BUYER_FIELDS,
       buyerDetailsHidden: true,
       buyerDetailsHiddenUntil: rfq.buyerDetailsHiddenUntil,
       buyerDetailsHiddenReason: rfq.buyerDetailsHiddenReason || 'Buyer contact details are protected.',
     };
   }
 
-  if (vendorQuotes.length === 0) {
+  const submittedQuotes = vendorQuotes.filter(
+    (q) => !q.isDraft && String(q.status || '').toLowerCase().trim() !== 'draft'
+  );
+
+  if (submittedQuotes.length === 0) {
     return {
       ...rfq,
       quotes: vendorQuotes,
-      buyerDetailsHidden: false,
+      ...STRIPPED_BUYER_FIELDS,
+      buyerDetailsHidden: true,
+      buyerDetailsHiddenReason: 'Buyer contact details are revealed after submitting a quotation.',
     };
   }
 
-  const FORTY_EIGHT_HOURS_MS = 48 * 60 * 60 * 1000;
-  const submissionTimes = vendorQuotes
+  const submissionTimes = submittedQuotes
     .map((q) => {
       const ts = q.submittedAt || q.createdAt || q.timestamp;
       return ts ? new Date(ts).getTime() : 0;
     })
     .filter((t) => t > 0);
 
-  const bidSubmittedAt = submissionTimes.length > 0 ? Math.min(...submissionTimes) : 0;
-  const isWithin48h = bidSubmittedAt > 0 && Date.now() - bidSubmittedAt < FORTY_EIGHT_HOURS_MS;
+  const firstSubmittedAt = submissionTimes.length > 0 ? Math.min(...submissionTimes) : 0;
+  const hasElapsed50h =
+    firstSubmittedAt > 0 && Date.now() >= firstSubmittedAt + VENDOR_BUYER_VISIBILITY_WINDOW_MS;
 
-  if (isWithin48h) {
-    const unhideAt = new Date(bidSubmittedAt + FORTY_EIGHT_HOURS_MS).toISOString();
+  if (hasElapsed50h) {
     return {
       ...rfq,
       quotes: vendorQuotes,
-      buyerName: '',
-      buyerAccountName: '',
-      buyerCompany: '',
-      buyerEmail: '',
-      sourceEmail: '',
-      buyerContact: '',
-      buyerPhone: '',
-      buyerContactPerson: '',
+      ...STRIPPED_BUYER_FIELDS,
       buyerDetailsHidden: true,
-      buyerDetailsHiddenUntil: unhideAt,
-      buyerDetailsHiddenReason: 'Buyer contact details are protected for 48 hours following bid submission.',
+      buyerDetailsHiddenUntil: undefined,
+      buyerDetailsHiddenReason: 'Buyer contact details visibility window (50 hours post-submission) has elapsed.',
     };
   }
 
+  const buyerAccount =
+    rfq.buyerAccountId && typeof storeService.getBuyerAccountById === 'function'
+      ? storeService.getBuyerAccountById(rfq.buyerAccountId)
+      : null;
+
+  const resolvedCompany =
+    rfq.buyerCompany ||
+    rfq.buyerAccountName ||
+    rfq.buyerName ||
+    buyerAccount?.organizationName ||
+    buyerAccount?.companyName ||
+    '';
+  const resolvedEmail =
+    rfq.buyerEmail ||
+    rfq.raisedByEmail ||
+    rfq.sourceEmail ||
+    rfq.contactEmail ||
+    rfq.corporateEmail ||
+    buyerAccount?.corporateEmail ||
+    buyerAccount?.email ||
+    '';
+  const resolvedPhone =
+    rfq.buyerPhone ||
+    rfq.buyerContact ||
+    buyerAccount?.mobileNumber ||
+    buyerAccount?.phone ||
+    '';
+
   return {
     ...rfq,
+    buyerCompany: resolvedCompany,
+    buyerAccountName: rfq.buyerAccountName || resolvedCompany,
+    buyerEmail: resolvedEmail,
+    buyerPhone: resolvedPhone,
     quotes: vendorQuotes,
     buyerDetailsHidden: false,
+    ...(firstSubmittedAt > 0
+      ? { buyerDetailsVisibleUntil: new Date(firstSubmittedAt + VENDOR_BUYER_VISIBILITY_WINDOW_MS).toISOString() }
+      : {}),
   };
 }
 
@@ -582,28 +683,32 @@ async function getAllRFQs(req, res, next) {
             location: av.location || '',
             status: av.status,
           })),
-          quotes: (r.quotes || []).map((q) => ({
-            id: q.id || `quote-${q.vendorId || 'v'}-${q.submittedAt || Date.now()}`,
-            vendorId: q.vendorId,
-            vendorName: q.vendorName,
-            vendorEmail: q.vendorEmail,
-            vendorCategory: q.vendorCategory,
-            unitPrice: q.unitPrice,
-            totalPrice: q.totalPrice || q.totalAmount || q.unitPrice,
-            totalAmount: q.totalAmount || q.totalPrice || q.unitPrice,
-            leadTimeDays: q.leadTimeDays,
-            warrantyYears: q.warrantyYears,
-            complianceStatus: q.complianceStatus,
-            paymentTerms: q.paymentTerms,
-            remarks: q.remarks,
-            submittedAt: q.submittedAt,
-            lineItemQuotes: q.lineItemQuotes || [],
-            attachments: q.attachments || [],
-            taxRate: q.taxRate,
-            taxes: q.taxes,
-            deliveryCharges: q.deliveryCharges,
-            aiMatchScore: q.aiMatchScore,
-          })),
+          quotes: (r.quotes || []).map((q) => {
+            const enriched = enrichQuoteVendorContact(q, r);
+            return {
+              id: enriched.id || `quote-${enriched.vendorId || 'v'}-${enriched.submittedAt || Date.now()}`,
+              vendorId: enriched.vendorId,
+              vendorName: enriched.vendorName,
+              vendorEmail: enriched.vendorEmail,
+              vendorPhone: enriched.vendorPhone,
+              vendorCategory: enriched.vendorCategory,
+              unitPrice: enriched.unitPrice,
+              totalPrice: enriched.totalPrice || enriched.totalAmount || enriched.unitPrice,
+              totalAmount: enriched.totalAmount || enriched.totalPrice || enriched.unitPrice,
+              leadTimeDays: enriched.leadTimeDays,
+              warrantyYears: enriched.warrantyYears,
+              complianceStatus: enriched.complianceStatus,
+              paymentTerms: enriched.paymentTerms,
+              remarks: enriched.remarks,
+              submittedAt: enriched.submittedAt,
+              lineItemQuotes: enriched.lineItemQuotes || [],
+              attachments: enriched.attachments || [],
+              taxRate: enriched.taxRate,
+              taxes: enriched.taxes,
+              deliveryCharges: enriched.deliveryCharges,
+              aiMatchScore: enriched.aiMatchScore,
+            };
+          }),
         }))
       : pageResult.rows;
 
@@ -2261,6 +2366,7 @@ async function addQuote(req, res, next) {
       vendorId: vendorRecord.id,
       vendorName: vendorRecord.name,
       vendorEmail: vendorRecord.email,
+      vendorPhone: vendorRecord.phone || vendorRecord.mobile || vendorRecord.mobileNumber || '',
       vendorCategory: vendorCategory || 'Client List',
       unitPrice,
       totalPrice: totalPrice || unitPrice,

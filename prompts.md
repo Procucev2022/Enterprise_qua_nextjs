@@ -11563,12 +11563,91 @@ Strict Code-Reuse & Architecture Constraints:
 
 ---
 
+### Prompt 527
+
+**Timestamp**: 2026-12-03T12:27:19+05:30
+
+```text
+Implement the two-way Vendor/Buyer visibility rules in Enterprise_qua_nextjs by strictly reusing the existing privacy, RFQ scoping, quotation seal, and UI table/card components. Do NOT duplicate logic, create parallel helper functions, or break any existing functionality.
+
+### 1. Backend (`rfqController.js` & existing RFQ/Quote serializers)
+- Reuse the existing privacy filter (`applyVendorBuyerPrivacy` / `scopedRfqList`) as the single source of truth across RFQ detail, list, and Excel export endpoints. Keep Category Manager / Admin roles unscoped (`!scope?.restricted`).
+- **Vendor Side (50-Hour Post-Submission Window):**
+  - Before the vendor submits a non-draft quote: strip `buyerName`, `buyerAccountName`, `buyerCompany`, `buyerEmail`, `buyerPhone`, `buyerContactPerson`, and `sourceEmail` on the backend and set `buyerDetailsHidden: true`.
+  - Immediately upon quote submission: expose buyer details (`buyerDetailsHidden: false`) for **50 hours** anchored to the vendor's earliest submitted quote timestamp (`firstSubmittedAt + 50 * 60 * 60 * 1000`).
+  - Once 50 hours have elapsed after submission: re-strip all buyer identity/contact fields on the backend and return `buyerDetailsHidden: true`.
+- **Buyer Side (Reuse Existing Quotation Unseal Gate):**
+  - Keep the existing `Quotes Sealed (48-Hour Bidding Period)` logic untouched (unseals after 48 hours from release, when all invited vendors submit quotations, or when the RFQ is closed).
+  - Ensure the Buyer quote serializer populates `vendorEmail` and `vendorPhone` on every quotation item.
+  - Once quotations open/unseal, return **full, unmasked** vendor details across the entire RFQ payload (company name, contact person, `vendorEmail`, `vendorPhone`, quotations, and inquiries)—do NOT hide or mask any vendor details once open.
+
+### 2. Frontend — Vendor Portal (`Submission Detail` Card)
+- Reuse the existing `Submission Detail` key-value rows directly below `Raised On`.
+- When `!rfq.buyerDetailsHidden`, render:
+  1. `Buyer Company Name`
+  2. `Buyer Email ID`
+  3. `Buyer Phone Number`
+- When `rfq.buyerDetailsHidden` is `true` (both before submission and after 50 hours), render nothing below `Raised On`—do **not** display any notice, warning, or countdown message.
+- On `Submit Quote` mutation success, invalidate/refetch the RFQ detail query so the three buyer fields appear immediately without a page reload.
+
+### 3. Frontend — Buyer Portal (`/buyer/rfq-details` `Vendor Quotations` Table)
+- Keep the existing `Quotes Sealed (48-Hour Bidding Period)` card, invited vendor cards, and `Vendor Inquiries & Clarifications` behavior untouched.
+- In the unsealed `Vendor Quotations` table (and its corresponding Excel export columns), insert two columns immediately after `VENDOR` (vendor company name) and before `UNIT PRICE`:
+  1. `VENDOR EMAIL` (`quote.vendorEmail`)
+  2. `VENDOR PHONE` (`quote.vendorPhone`)
+- Ensure that once quotations open, all vendor details remain completely visible with no masking.
+```
+
+
+---
+
+### Prompt 528
+
+**Timestamp**: 2026-12-03T12:54:49+05:30
+
+```text
+Create the new pr and pass all the coverages and ready to merge in test-v3 , i  can merge the pr manually
 ### Prompt 524
 
 **Timestamp**: 2026-12-03T18:11:59+05:30
 
 ```text
 create the pr and pass all the coverages and ready to merge in test-v3 i can merge?
+**Timestamp**: 2026-12-03T15:00:44+05:30
+
+```text
+please check when category manger invite the new vendor is it trying to login via otp is it login or show warning message
+**Timestamp**: 2026-12-03T16:33:16+05:30
+
+```text
+Fix two bugs in the Category Manager workspace (`/category-manager/all-rfqs` and `/category-manager/rfq-details`, plus their shared `/admin/*` wrappers) by reusing existing code and without breaking any existing functionality:
+
+### Issue 1: Fix Crash ("This page couldn't load") When Searching on `/category-manager/all-rfqs`
+1. Inspect `frontend/app/category-manager/all-rfqs.tsx` (and any RFQ search/filter helper or API query it calls).
+2. **Null-Safe Client & Server Filtering:**
+   - Ensure every searchable field (`rfq.rfqNumber`, `rfq.id`, `rfq.title`, `rfq.category`, `rfq.division`, `rfq.buyer`, `rfq.buyerName`, `rfq.status`, and nested `rfq.items`) is safely coerced with `String(val ?? '').toLowerCase()` before calling `.includes(...)`. Never call `.toLowerCase()` or `.trim()` directly on potentially `null`/`undefined` database fields.
+   - Ensure `rfqs` defaults to `[]` while `"Loading every RFQ..."` is hydrating so typing in the search bar before initial fetch completes never throws a `TypeError`.
+   - If the search input triggers debounced API requests or URL query updates (`router.replace`), wrap fetch calls in `try/catch` and abort stale requests cleanly instead of throwing unhandled rejections into Next.js `error.tsx`.
+3. **Search Input Icon Overlap Fix:**
+   - In the search bar (`"RFQ number, title, category or buyer..."`), ensure the input has sufficient left padding (`pl-10`) so the magnifying glass icon never overlaps the `"R"` in `"RFQ"`.
+4. **Preserve Existing Functionality:**
+   - Keep status filter dropdown (`All Statuses`), `Start Date` / `End Date` filters, `Export` CSV, column configuration gear icon, refresh button, and row navigation to `rfq-details` / `quote-matrix` working identically.
+
+### Issue 2: Open Category Dropdown ABOVE the Category Column in `rfq-details` Edit Modal
+1. Inspect `frontend/app/category-manager/rfq-details/` (the RFQ Items edit modal where `"Search category..."` and `"SHOWING 10 OF 28 CATEGORIES. KEEP TYPING TO NARROW THE LIST."` render).
+2. **Render Dropdown Above the Input via Portal:**
+   - Replace downward positioning (`top-full`) on the line-item category autocomplete dropdown with a `createPortal(..., document.body)` menu positioned `6px` above the active Category input (`position: fixed`, `bottom: window.innerHeight - rect.top + 6`, `left: rect.left`, `width: Math.max(rect.width, 260)`, `zIndex: 9999`), updating coordinates on `scroll` (capture phase) and `resize`.
+   - This ensures the category list opens cleanly above the Category input across all rows (including the first and last line items) without being clipped by the scrollable `Line Items` container.
+3. **Preserve Existing Functionality:**
+   - Keep search filtering, keyboard navigation, outside-click dismissal, `Auto-Categorize All (AI)`, `+ Add Line Item`, supporting document attachments, and saving RFQ edits working identically for both `/category-manager/rfq-details` and `/admin/rfq-details`.
+
+### Tests & Quality Gate
+- Add/update Jest unit tests in `frontend/__tests__/` covering:
+  1. Searching on `all-rfqs` with `null`/`undefined` RFQ fields and while loading (confirming zero runtime crashes).
+  2. Opening the category dropdown in `rfq-details` edit mode (confirming upward `bottom` placement above the input and item selection).
+- Run `npm run qc` and verify >= 90% coverage across statements, branches, functions, and lines.
+```
+
 **Timestamp**: 2026-12-03T11:31:50+05:30
 
 ```text
@@ -11612,6 +11691,12 @@ Update the shared **Bid Comparison Matrix** (`SharedBidComparisonMatrix.tsx` and
 
 ### Prompt 525
 
+**Timestamp**: 2026-12-03T17:29:24+05:30
+
+```text
+create the pr and pass all the coveragees and ready to merge in test-v3
+```
+
 **Timestamp**: 2026-12-03T11:50:21+05:30
 
 ```text
@@ -11623,6 +11708,10 @@ create a pr and pass all the coverages and ready to merge in test-v3 i can merge
 
 ### Prompt 526
 
+**Timestamp**: 2026-12-03T18:11:59+05:30
+
+```text
+create the pr and pass all the coverages and ready to merge in test-v3 i can merge?
 **Timestamp**: 2026-12-03T11:52:24+05:30
 
 ```text
