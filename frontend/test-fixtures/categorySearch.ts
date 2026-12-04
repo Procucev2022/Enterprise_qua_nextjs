@@ -10,9 +10,11 @@ export function chooseCategory(field: HTMLElement, category: string): void {
   fireEvent.click(field);
   fireEvent.change(field, { target: { value: '' } });
   fireEvent.change(field, { target: { value: category } });
-  // Look only inside this field's own wrapper, so a native option elsewhere on the page cannot match.
-  const wrapper = field.parentElement?.parentElement ?? field;
-  fireEvent.mouseDown(within(wrapper).getByRole('option', { name: category }));
+  // Look only inside this field's own listbox (rendered via portal in document.body), so an option elsewhere cannot match.
+  const listId = field.getAttribute('aria-controls');
+  const listbox = listId ? document.getElementById(listId) : null;
+  const scope = listbox ?? field.parentElement?.parentElement ?? field;
+  fireEvent.mouseDown(within(scope).getByRole('option', { name: category }));
 }
 
 /** Clears the chosen category with the field's clear button. */
