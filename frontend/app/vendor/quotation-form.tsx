@@ -1162,7 +1162,7 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
         `${myVendorName || currentUserSession?.name || 'Vendor'} submitted a quotation for ${biddingOn.rfqNumber} (Unit Price: ${unitPrice})`,
         biddingOn.rfqNumber
       );
-      showToast('Quote Submitted', `Your quotation for ${biddingOn.rfqNumber} was submitted successfully. Buyer details remain confidential for 48 hours in accordance with procurement privacy rules.`, 'success');
+      showToast('Quote Submitted', `Your quotation for ${biddingOn.rfqNumber} was submitted successfully. Buyer contact details are now unlocked for 50 hours.`, 'success');
       
       setBiddingOn(null);
       setBidDocuments([]);

@@ -4520,6 +4520,107 @@ function makeInquiry(overrides: any = {}): any {
       expect(screen.queryByText(/Download Comparison/i)).not.toBeInTheDocument();
       expect(screen.queryByText(/4,25,000/)).not.toBeInTheDocument();
     });
+
+    it('renders Buyer Company Name, Buyer Email ID, and Buyer Phone Number in Submission Detail when vendor submitted within 50h', () => {
+      (useApp as unknown as jest.Mock).mockReturnValue({
+        showToast: mockShowToast,
+        refreshFromDB: jest.fn().mockResolvedValue(undefined),
+        currentRole: 'vendor',
+        buyerVendors: [],
+        currentUserSession: { name: 'Apex Vendor', email: 'apex@vendor.com', role: 'vendor', orgId: 'v-001' },
+      });
+
+      renderDetails(
+        buildRFQ({
+          id: 'rfq-vendor-visible-buyer',
+          rfqNumber: 'RFQ-VIS-01',
+          buyerDetailsHidden: false,
+          buyerCompany: 'Procucev Enterprise Solutions',
+          buyerEmail: 'procurement@procucev.com',
+          buyerPhone: '+91 9381877813',
+          quotes: [
+            quote({
+              vendorId: 'v-001',
+              vendorName: 'Apex Vendor',
+              vendorEmail: 'apex@vendor.com',
+              submittedAt: new Date().toISOString(),
+            }),
+          ],
+        }),
+        { isVendorView: true }
+      );
+
+      expect(screen.getByText(DETAILS.buyerCompanyLabel)).toBeInTheDocument();
+      expect(screen.getByText('Procucev Enterprise Solutions')).toBeInTheDocument();
+      expect(screen.getByText(DETAILS.buyerEmailLabel)).toBeInTheDocument();
+      expect(screen.getByText('procurement@procucev.com')).toBeInTheDocument();
+      expect(screen.getByText(DETAILS.buyerPhoneLabel)).toBeInTheDocument();
+      expect(screen.getByText('+91 9381877813')).toBeInTheDocument();
+    });
+
+    it('renders nothing below Raised On in Submission Detail when buyerDetailsHidden is true', () => {
+      (useApp as unknown as jest.Mock).mockReturnValue({
+        showToast: mockShowToast,
+        refreshFromDB: jest.fn().mockResolvedValue(undefined),
+        currentRole: 'vendor',
+        buyerVendors: [],
+        currentUserSession: { name: 'Apex Vendor', email: 'apex@vendor.com', role: 'vendor', orgId: 'v-001' },
+      });
+
+      renderDetails(
+        buildRFQ({
+          id: 'rfq-vendor-hidden-buyer',
+          rfqNumber: 'RFQ-HID-01',
+          buyerDetailsHidden: true,
+          quotes: [],
+        }),
+        { isVendorView: true }
+      );
+
+      expect(screen.queryByText(DETAILS.buyerCompanyLabel)).not.toBeInTheDocument();
+      expect(screen.queryByText(DETAILS.buyerEmailLabel)).not.toBeInTheDocument();
+      expect(screen.queryByText(DETAILS.buyerPhoneLabel)).not.toBeInTheDocument();
+    });
+
+    it('renders Vendor Email and Vendor Phone columns after Vendor and before Unit Price in unsealed Vendor Quotations table', () => {
+      (useApp as unknown as jest.Mock).mockReturnValue({
+        showToast: mockShowToast,
+        refreshFromDB: jest.fn().mockResolvedValue(undefined),
+        currentRole: 'buyer',
+        buyerVendors: [],
+        currentUserSession: { name: 'Buyer Co', email: 'buyer@test.com', role: 'buyer' },
+      });
+
+      renderDetails(
+        buildRFQ({
+          id: 'rfq-buyer-unsealed-cols',
+          rfqNumber: 'RFQ-UNSEALED-01',
+          status: 'Closed',
+          quotesHidden: false,
+          quotes: [
+            quote({
+              vendorId: 'v-001',
+              vendorName: 'Veera Solutions Pvt LTD',
+              vendorEmail: 'veerababu.v@procucev.com',
+              vendorPhone: '+91 9381877813',
+            }),
+          ],
+          quotesCount: 1,
+        })
+      );
+
+      const headers = screen.getAllByRole('columnheader').map((th) => th.textContent?.trim());
+      const vendorIdx = headers.indexOf(DETAILS.colVendor);
+      const emailIdx = headers.indexOf(DETAILS.colVendorEmail);
+      const phoneIdx = headers.indexOf(DETAILS.colVendorPhone);
+      const unitPriceIdx = headers.indexOf(DETAILS.colUnitPrice);
+      expect(vendorIdx).toBeGreaterThanOrEqual(0);
+      expect(emailIdx).toBe(vendorIdx + 1);
+      expect(phoneIdx).toBe(vendorIdx + 2);
+      expect(unitPriceIdx).toBe(vendorIdx + 3);
+      expect(screen.getAllByText('veerababu.v@procucev.com').length).toBeGreaterThan(0);
+      expect(screen.getAllByText('+91 9381877813').length).toBeGreaterThan(0);
+    });
   });
 
   describe('Add Vendor header action integration', () => {

@@ -11565,6 +11565,50 @@ Strict Code-Reuse & Architecture Constraints:
 
 ---
 
+### Prompt 527
+
+**Timestamp**: 2026-12-03T12:27:19+05:30
+
+```text
+Implement the two-way Vendor/Buyer visibility rules in Enterprise_qua_nextjs by strictly reusing the existing privacy, RFQ scoping, quotation seal, and UI table/card components. Do NOT duplicate logic, create parallel helper functions, or break any existing functionality.
+
+### 1. Backend (`rfqController.js` & existing RFQ/Quote serializers)
+- Reuse the existing privacy filter (`applyVendorBuyerPrivacy` / `scopedRfqList`) as the single source of truth across RFQ detail, list, and Excel export endpoints. Keep Category Manager / Admin roles unscoped (`!scope?.restricted`).
+- **Vendor Side (50-Hour Post-Submission Window):**
+  - Before the vendor submits a non-draft quote: strip `buyerName`, `buyerAccountName`, `buyerCompany`, `buyerEmail`, `buyerPhone`, `buyerContactPerson`, and `sourceEmail` on the backend and set `buyerDetailsHidden: true`.
+  - Immediately upon quote submission: expose buyer details (`buyerDetailsHidden: false`) for **50 hours** anchored to the vendor's earliest submitted quote timestamp (`firstSubmittedAt + 50 * 60 * 60 * 1000`).
+  - Once 50 hours have elapsed after submission: re-strip all buyer identity/contact fields on the backend and return `buyerDetailsHidden: true`.
+- **Buyer Side (Reuse Existing Quotation Unseal Gate):**
+  - Keep the existing `Quotes Sealed (48-Hour Bidding Period)` logic untouched (unseals after 48 hours from release, when all invited vendors submit quotations, or when the RFQ is closed).
+  - Ensure the Buyer quote serializer populates `vendorEmail` and `vendorPhone` on every quotation item.
+  - Once quotations open/unseal, return **full, unmasked** vendor details across the entire RFQ payload (company name, contact person, `vendorEmail`, `vendorPhone`, quotations, and inquiries)—do NOT hide or mask any vendor details once open.
+
+### 2. Frontend — Vendor Portal (`Submission Detail` Card)
+- Reuse the existing `Submission Detail` key-value rows directly below `Raised On`.
+- When `!rfq.buyerDetailsHidden`, render:
+  1. `Buyer Company Name`
+  2. `Buyer Email ID`
+  3. `Buyer Phone Number`
+- When `rfq.buyerDetailsHidden` is `true` (both before submission and after 50 hours), render nothing below `Raised On`—do **not** display any notice, warning, or countdown message.
+- On `Submit Quote` mutation success, invalidate/refetch the RFQ detail query so the three buyer fields appear immediately without a page reload.
+
+### 3. Frontend — Buyer Portal (`/buyer/rfq-details` `Vendor Quotations` Table)
+- Keep the existing `Quotes Sealed (48-Hour Bidding Period)` card, invited vendor cards, and `Vendor Inquiries & Clarifications` behavior untouched.
+- In the unsealed `Vendor Quotations` table (and its corresponding Excel export columns), insert two columns immediately after `VENDOR` (vendor company name) and before `UNIT PRICE`:
+  1. `VENDOR EMAIL` (`quote.vendorEmail`)
+  2. `VENDOR PHONE` (`quote.vendorPhone`)
+- Ensure that once quotations open, all vendor details remain completely visible with no masking.
+```
+
+
+---
+
+### Prompt 528
+
+**Timestamp**: 2026-12-03T12:54:49+05:30
+
+```text
+Create the new pr and pass all the coverages and ready to merge in test-v3 , i  can merge the pr manually
 ### Prompt 524
 
 **Timestamp**: 2026-12-03T15:00:44+05:30

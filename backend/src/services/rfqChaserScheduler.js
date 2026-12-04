@@ -44,6 +44,7 @@ const whatsAppService = require('./whatsAppService');
 const mailerService = require('./mailerService');
 const { logger } = require('./loggerService');
 const domainQueries = require('../db/domainQueries');
+const obdCallRules = require('./obdCallRules');
 const pool = require('../db/pool');
 const rfqComparisonQueueQueries = require('../db/rfqComparisonQueueQueries');
 const { getD1Binding, getWaitUntil } = require('../db/d1Bridge');
@@ -662,34 +663,119 @@ async function _dispatchReminderEmail(rfq, vendor, creditInfo = {}, jobId, attem
 
 /**
  * Call reminder step for one vendor, placed through the OBD voice gateway.
- * When the gateway is not configured (or OBD_AUTO_REMINDER_CALLS=false), or
- * the vendor has no phone, the job is closed as skipped without calling.
+ *
+ * Which vendors are called, when, with which recorded message, and whether a
+ * missed call is retried come from OBD_CALL_RULES (see obdCallRules.js). The
+ * rules are checked again here, when the call is due, so a vendor who has
+ * quoted since the job was queued is never called.
+ *
+ * The job is closed as skipped without calling when automatic calls are off
+ * (OBD_AUTO_REMINDER_CALLS), the gateway or the rules are not usable, the
+ * vendor has no phone, the RFQ is closed, the vendor has quoted, or no rule
+ * matches. It is moved to a later time when the rule's delay has not passed
+ * yet or the time is outside OBD_CALL_HOURS.
+ *
+ * @param {object} [jobMeta] { createdAt } of the queued job, when known
  */
-async function _dispatchCall(rfq, vendor, jobId, followUpOptions = {}, attempt = 1) {
+async function _dispatchCall(rfq, vendor, jobId, followUpOptions = {}, attempt = 1, jobMeta = {}) {
   if (process.env.NODE_ENV === 'test' && !process.env.OBD_TEST_LIVE) return { channel: 'call', skipped: true };
   const obdVoiceService = require('./obdVoiceService');
   const phone = vendor.phone || vendor.mobile || vendor.mobileNumber;
-  if (!obdVoiceService.isConfigured() || !obdVoiceService.OBD_CONFIG.AUTO_REMINDER_CALLS_ENABLED || !phone) {
-    const reason = !phone ? 'no_phone' : 'calling_not_configured';
+  const skip = async (reason, extra = {}) => {
     logger.info(
       `[CHASER] Call reminder for ${vendor.name} on ${rfq.rfqNumber} skipped (${reason})`,
-      { rfqNumber: rfq.rfqNumber, vendorId: vendor.id, reason },
+      { rfqNumber: rfq.rfqNumber, vendorId: vendor.id, reason, ...extra },
       'RFQ_CHASER'
     );
     await _recordChaserJobFired(jobId, followUpOptions);
     return { channel: 'call', skipped: true, reason };
+  };
+
+  if (!obdVoiceService.isConfigured() || !obdVoiceService.OBD_CONFIG.AUTO_REMINDER_CALLS_ENABLED || !phone) {
+    return skip(!phone ? 'no_phone' : 'calling_not_configured');
   }
 
+  const { rules, error: rulesError } = obdCallRules.getRules();
+  if (rulesError) {
+    logger.error(`[CHASER] Automatic calls are stopped: ${rulesError}`, { rfqNumber: rfq.rfqNumber }, 'RFQ_CHASER');
+    return skip('call_rules_invalid');
+  }
+  const { window: callWindow, error: hoursError } = obdCallRules.getCallHours();
+  if (hoursError) {
+    logger.error(`[CHASER] Automatic calls are stopped: ${hoursError}`, { rfqNumber: rfq.rfqNumber }, 'RFQ_CHASER');
+    return skip('call_hours_invalid');
+  }
+
+  const callVendor = obdCallRules.mergeVendorWithRfq(rfq, vendor);
+  const vendorType = obdCallRules.classifyVendor(rfq, vendor);
+  const quoted = obdCallRules.hasVendorQuoted(rfq, vendor);
+  const retryNumber = obdCallRules.retryNumberFromJobId(jobId);
+
+  let downloaded = false;
+  const needsDownloadState = !quoted && rules.some((r) => r.enabled && r.vendorTypes.includes(vendorType) && r.when !== 'quote_pending');
+  if (needsDownloadState && vendor.id) {
+    downloaded = await domainQueries.hasVendorUnlockedRfqInDB(vendor.id, [rfq.id, rfq.rfqNumber]).catch((err) => {
+      logger.warn(`[CHASER] Could not read whether ${vendor.name} downloaded ${rfq.rfqNumber}; treating it as not downloaded: ${err.message}`, {}, 'RFQ_CHASER');
+      return false;
+    });
+  }
+
+  let lastCallStatus = null;
+  if (retryNumber > 0 && vendor.id) {
+    lastCallStatus = await obdVoiceService.getLatestCallStatus(rfq.rfqNumber, vendor.id).catch(() => null);
+  }
+
+  const createdAt = _parseQueueTimestamp(jobMeta && jobMeta.createdAt);
+  const decision = obdCallRules.decideCall({
+    rules,
+    rfq,
+    vendorType,
+    quoted,
+    downloaded,
+    retryNumber,
+    lastCallStatus,
+    scheduledFrom: createdAt,
+    callWindow,
+  });
+
+  if (decision.action === 'skip') {
+    return skip(decision.reason, { vendorType, rule: decision.rule ? decision.rule.name : null, retryNumber });
+  }
+  if (decision.action === 'defer') {
+    const moved = jobId ? await domainQueries.rescheduleChaserJobInDB(jobId, decision.fireAt.toISOString()).catch(() => false) : false;
+    if (moved) {
+      logger.info(
+        `[CHASER] Call reminder for ${vendor.name} on ${rfq.rfqNumber} moved to ${decision.fireAt.toISOString()} (${decision.reason})`,
+        { rfqNumber: rfq.rfqNumber, vendorId: vendor.id, reason: decision.reason, fireAt: decision.fireAt.toISOString() },
+        'RFQ_CHASER'
+      );
+      return { channel: 'call', skipped: true, deferred: true, reason: decision.reason };
+    }
+    return skip(`${decision.reason}_not_rescheduled`);
+  }
+
+  const rule = decision.rule;
   try {
-    const result = await obdVoiceService.dispatchVendorCall({ rfq, vendor, source: 'scheduler' });
+    const result = await obdVoiceService.dispatchVendorCall({
+      rfq,
+      vendor: callVendor,
+      source: 'scheduler',
+      ...(rule.promptId ? { promptId: rule.promptId } : {}),
+    });
     logger.info(
-      `[CHASER] Call → ${vendor.name} for ${rfq.rfqNumber}: ${result.success ? `queued (${result.campaignId})` : `not placed — ${result.error || result.status}`}`,
-      { rfqNumber: rfq.rfqNumber, vendorId: vendor.id, success: result.success, campaignId: result.campaignId },
+      `[CHASER] Call → ${vendor.name} for ${rfq.rfqNumber} (rule ${rule.name}${retryNumber ? `, retry ${retryNumber}` : ''}): ${result.success ? `queued (${result.campaignId})` : `not placed — ${result.error || result.status}`}`,
+      { rfqNumber: rfq.rfqNumber, vendorId: vendor.id, success: result.success, campaignId: result.campaignId, rule: rule.name, vendorType, retryNumber },
       'RFQ_CHASER'
     );
     if (jobId) {
       if (result.success || result.status === 'skipped') await _recordChaserJobFired(jobId, followUpOptions);
       else await domainQueries.markChaserJobFailedInDB(jobId, result.error || 'voice gateway error', attempt).catch(_ignoreError);
+    }
+    if (result.success && jobId && retryNumber < rule.maxRetries) {
+      const retryJob = _buildChaserJobRecord(obdCallRules.nextRetryJobId(jobId), rfq, vendor, 'call', rule.retryAfterMinutes * 60000);
+      await domainQueries.insertChaserJobInDB(retryJob).catch((err) => logger.warn(
+        `[CHASER] Retry call for ${vendor.name} on ${rfq.rfqNumber} could not be queued: ${err.message}`, {}, 'RFQ_CHASER'
+      ));
     }
     if (result.status !== 'skipped' && followUpOptions.updatedRfqNumbers instanceof Set) {
       // Cron batch: the cached RFQ is saved once at the end of the batch, so the
@@ -702,12 +788,34 @@ async function _dispatchCall(rfq, vendor, jobId, followUpOptions = {}, attempt =
         obdVoiceService.recordCallAttempt(stored, vendor, result);
       }).catch((err) => logger.error(`[CHASER] Call result for ${rfq.rfqNumber} not recorded on the RFQ: ${err.message}`, err, 'RFQ_CHASER'));
     }
-    return { channel: 'call', success: result.success, campaignId: result.campaignId, ...(result.success ? {} : { error: result.error }) };
+    return { channel: 'call', success: result.success, campaignId: result.campaignId, rule: rule.name, ...(result.success ? {} : { error: result.error }) };
   } catch (err) {
     logger.error(`[CHASER] Call error for ${vendor.name} on ${rfq.rfqNumber}: ${err.message}`, err, 'RFQ_CHASER');
     if (jobId) await domainQueries.markChaserJobFailedInDB(jobId, err.message, attempt).catch(_ignoreError);
     return { channel: 'call', success: false, error: err.message };
   }
+}
+
+/** Reads a chaser_queue timestamp ("2026-12-03 06:30:00" is UTC, as D1 writes it). */
+function _parseQueueTimestamp(value) {
+  if (!value) return null;
+  const text = String(value).trim();
+  const iso = text.includes('T') ? text : text.replace(' ', 'T');
+  const date = new Date(/[zZ]$|[+-]dd:?dd$/.test(iso) ? iso : `${iso}Z`);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+/**
+ * Milliseconds before the first call to this vendor: the shortest delay of the
+ * OBD_CALL_RULES rules for its vendor type. null when no rule calls this kind
+ * of vendor. When the rules are broken, the old fixed delay is kept (the call
+ * is then skipped when due, and the problem logged).
+ */
+function _callDelayMsFor(rfq, vendor, fallbackMs) {
+  const { rules, error } = obdCallRules.getRules();
+  if (error) return fallbackMs;
+  const minutes = obdCallRules.firstCallDelayMinutes(rules, obdCallRules.classifyVendor(rfq, vendor));
+  return minutes === null ? null : Math.round(minutes * 60000);
 }
 
 /**
@@ -801,9 +909,10 @@ function _chaserDelays() {
 /** Chaser job rows for one vendor. V0 gets the SMS only. Other modes also get the call, WhatsApp and email steps. */
 function _buildVendorChaserRows(rfq, vendor, { isV0, smsDelay, callDelay, waDelay, emailDelay }) {
   const vendorKey = _vendorKey(vendor);
+  const vendorCallDelay = isV0 ? null : _callDelayMsFor(rfq, vendor, callDelay);
   const steps = isV0
     ? [['sms', smsDelay]]
-    : [['sms', smsDelay], ['call', callDelay], ['whatsapp', waDelay], ['email', emailDelay]];
+    : [['sms', smsDelay], ...(vendorCallDelay === null ? [] : [['call', vendorCallDelay]]), ['whatsapp', waDelay], ['email', emailDelay]];
   return steps.map(([channel, delay]) =>
     _buildChaserJobRecord(_chaserJobId(rfq.rfqNumber, vendorKey, channel), rfq, vendor, channel, delay)
   );
@@ -896,24 +1005,26 @@ function scheduleVendorChaser(rfq, vendor, creditInfo = {}) {
     return;
   }
 
-  // 2. Call reminder — after 6 hours (flow preserved, calling functionality deferred)
+  // 2. Call reminder — timing and rules come from OBD_CALL_RULES (obdCallRules.js)
   const callKey = `${rfqNumber}:${vendorKey}:call`;
-  if (!activeScheduledTimers.has(callKey)) {
+  const vendorCallDelay = _callDelayMsFor(rfq, vendor, callDelay);
+  if (vendorCallDelay !== null && !activeScheduledTimers.has(callKey)) {
     const callJobId = _chaserJobId(rfqNumber, vendorKey, 'call');
-    const persistPromise = _persistChaserJob(callJobId, rfq, vendor, 'call', callDelay);
+    const persistPromise = _persistChaserJob(callJobId, rfq, vendor, 'call', vendorCallDelay);
+    const callScheduledAt = new Date().toISOString();
     let callPromiseResolve;
     const callPromise = new Promise((resolve) => { callPromiseResolve = resolve; });
     const callHandle = setTimeout(async () => {
       try {
         await _dispatchPersistedChaserOrFallback(
           persistPromise,
-          () => _dispatchCall(rfq, vendor, callJobId)
+          () => _dispatchCall(rfq, vendor, callJobId, {}, 1, { createdAt: callScheduledAt })
         ).catch(_ignoreError);
       } finally {
         activeScheduledTimers.delete(callKey);
         callPromiseResolve();
       }
-    }, callDelay);
+    }, vendorCallDelay);
     activeScheduledTimers.set(callKey, callHandle);
     _registerTimer(rfqNumber, callHandle);
     if (waitUntil) waitUntil(callPromise);
@@ -1019,7 +1130,7 @@ async function dispatchDueChaserJobs(limit = 25) {
           : job.channel === 'sms'
             ? await _dispatchSms(rfq, vendor, job.id, job.attempts, followUpOptions)
             : job.channel === 'call'
-              ? await _dispatchCall(rfq, vendor, job.id, followUpOptions, job.attempts)
+              ? await _dispatchCall(rfq, vendor, job.id, followUpOptions, job.attempts, { createdAt: job.created_at })
               : null;
 
       if (!result) {
