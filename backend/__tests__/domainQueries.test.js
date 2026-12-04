@@ -350,6 +350,21 @@ describe('Domain queries (vendors + RFQs, Neon PostgreSQL)', () => {
         expect(dataParams).toEqual(['ba-42', 10, 0]);
       });
 
+      test('adds the buyerUploadedOnly filter when requested without publicOnly', async () => {
+        const query = jest
+          .fn()
+          .mockResolvedValueOnce({ rows: [{ total: 2 }] })
+          .mockResolvedValueOnce({ rows: [{ raw: { id: 'v-bu-1', source: 'buyer_uploaded' } }] });
+        pool.pool = { query };
+
+        const res = await domainQueries.getVendorsPageFromDB({ limit: 20, offset: 0, buyerUploadedOnly: true });
+
+        expect(res.rows).toHaveLength(1);
+        const [countSql] = query.mock.calls[0];
+        expect(countSql).toContain("source IN ('buyer_uploaded'");
+        expect(countSql).toContain("COALESCE(raw->>'addedByBuyerCompany', '') <> ''");
+      });
+
       test('skips full-table COUNT(*) on D1 free-text search and uses limit + 1 pagination window', async () => {
         const d1Bridge = require('../src/db/d1Bridge');
         jest.spyOn(d1Bridge, 'getD1Binding').mockReturnValue({});

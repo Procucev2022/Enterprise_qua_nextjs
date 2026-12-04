@@ -512,7 +512,7 @@ function validateVendorDirectoryQuery(rawQuery) {
   if (q.activeOnly !== undefined && String(q.activeOnly).trim() !== '') {
     normalized.activeOnly = String(q.activeOnly).trim().toLowerCase();
   }
-  for (const subKey of ['subscription', 'subscriptionOnly']) {
+  for (const subKey of ['subscription', 'subscriptionOnly', 'buyerUploadedOnly']) {
     if (q[subKey] !== undefined && String(q[subKey]).trim() !== '') {
       normalized[subKey] = String(q[subKey]).trim().toLowerCase();
     }
@@ -663,6 +663,7 @@ async function getVendors(req, res, next) {
     const publicOnly = ['true', '1'].includes(String(cleanQuery.publicOnly || '').trim().toLowerCase());
     const activeOnly = ['true', '1'].includes(String(cleanQuery.activeOnly || '').trim().toLowerCase());
     const subscriptionOnly = ['true', '1'].includes(String(cleanQuery.subscription || cleanQuery.subscriptionOnly || '').trim().toLowerCase());
+    const buyerUploadedOnly = !publicOnly && ['true', '1'].includes(String(cleanQuery.buyerUploadedOnly || '').trim().toLowerCase());
     const minors = dedupeCategoryStrings([
       ...parseCategoryFilterList(cleanQuery.minors),
       ...parseCategoryFilterList(cleanQuery.minor),
@@ -752,6 +753,7 @@ async function getVendors(req, res, next) {
           ...(publicOnly ? { publicOnly: true } : {}),
           ...(activeOnly ? { activeOnly: true } : {}),
           ...(subscriptionOnly ? { subscriptionOnly: true } : {}),
+          ...(buyerUploadedOnly ? { buyerUploadedOnly: true } : {}),
           scopedBuyerId: !publicOnly && buyerId && buyerId !== 'all' ? buyerId : '',
         });
         const filteredRows = (publicOnly || activeOnly) ? rows.filter((v) => !isVendorInactive(v)) : rows;
@@ -784,13 +786,15 @@ async function getVendors(req, res, next) {
       }
     }
 
-    const hasFilters = Boolean(search || email || category || state || city || pincode || minors.length > 0 || majors.length > 0 || publicOnly || activeOnly || subscriptionOnly);
+    const hasFilters = Boolean(search || email || category || state || city || pincode || minors.length > 0 || majors.length > 0 || publicOnly || activeOnly || subscriptionOnly || buyerUploadedOnly);
     const limitQuery = (!hasFilters && rawQuery.limit)
       ? Math.min(Number(rawQuery.limit), 500)
       : null;
     let vendors = await storeService.getVendors(publicOnly ? null : buyerId, limitQuery);
     if (publicOnly) {
       vendors = vendors.filter((v) => !isVendorInactive(v) && storeService.isProcucevVendor(v));
+    } else if (buyerUploadedOnly) {
+      vendors = vendors.filter((v) => (!activeOnly || !isVendorInactive(v)) && storeService.isBuyerUploaded(v));
     } else if (activeOnly) {
       vendors = vendors.filter((v) => !isVendorInactive(v));
     }
