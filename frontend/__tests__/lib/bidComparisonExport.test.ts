@@ -8,6 +8,8 @@ import {
   buildBidComparisonWorksheet,
   computeQuoteSummary,
   resolveLineItemPricing,
+  resolveLineItemGstPercent,
+  formatGstPercentLabel,
   rankComparisonQuotes,
   formatWarrantyLabel,
   getRfqLineItems,
@@ -119,17 +121,17 @@ describe('downloadBidComparisonExcel and buildBidComparisonWorksheet', () => {
     downloadBidComparisonExcel(makeRfq(), [quote]);
 
     expect(XLSX.utils.aoa_to_sheet).toHaveBeenCalledWith([
-      ['S.No', 'Item / Vendor Description', 'Qty', 'UOM', 'Acme Co (L1 - Best Price)', ''],
-      ['', '', '', '', 'Rate (₹)', 'Amount (₹)'],
-      [1, 'Pump', 2, 'Nos', 500, 1000],
-      [2, 'Valve', 5, 'Nos', 50, 250],
-      ['', 'Basic Amount', '', '', '', 1250],
-      ['', 'GST Amount', '', '', '', ''],
-      ['', 'Total Amount', '', '', '', ''],
-      ['', 'Warranty', '', '', '1 Year(s)', ''],
-      ['', 'Payment Terms', '', '', 'Net 30', ''],
-      ['', 'Submitted', '', '', UI_STRINGS.dataLoad.emptyCell, ''],
-      ['', 'Remarks', '', '', UI_STRINGS.dataLoad.emptyCell, ''],
+      ['S.No', 'Item / Vendor Description', 'Qty', 'UOM', 'Acme Co (L1 - Best Price)', '', ''],
+      ['', '', '', '', 'Rate (₹)', 'GST %', 'Amount (₹)'],
+      [1, 'Pump', 2, 'Nos', 500, '', 1000],
+      [2, 'Valve', 5, 'Nos', 50, '', 250],
+      ['', 'Basic Amount', '', '', '', '', 1250],
+      ['', 'GST Amount', '', '', '', '', ''],
+      ['', 'Total Amount', '', '', '', '', ''],
+      ['', 'Warranty', '', '', '1 Year(s)', '', ''],
+      ['', 'Payment Terms', '', '', 'Net 30', '', ''],
+      ['', 'Submitted', '', '', UI_STRINGS.dataLoad.emptyCell, '', ''],
+      ['', 'Remarks', '', '', UI_STRINGS.dataLoad.emptyCell, '', ''],
     ]);
 
     const passedAoa = (XLSX.utils.aoa_to_sheet as jest.Mock).mock.calls[0][0] as unknown[][];
@@ -156,9 +158,9 @@ describe('downloadBidComparisonExcel and buildBidComparisonWorksheet', () => {
 
     expect(XLSX.utils.aoa_to_sheet).toHaveBeenCalledWith(
       expect.arrayContaining([
-        ['', 'Basic Amount', '', '', '', 1400],
-        ['', 'GST Amount', '', '', '', 252],
-        ['', 'Total Amount', '', '', '', 1652],
+        ['', 'Basic Amount', '', '', '', '', 1400],
+        ['', 'GST Amount', '', '', '', '', 252],
+        ['', 'Total Amount', '', '', '', '', 1652],
       ])
     );
   });
@@ -181,8 +183,8 @@ describe('downloadBidComparisonExcel and buildBidComparisonWorksheet', () => {
 
     expect(XLSX.utils.aoa_to_sheet).toHaveBeenCalledWith(
       expect.arrayContaining([
-        [1, ' Pump ', 2, 'Nos', 520, 1040],
-        [2, '', 1, 'Nos', 100, 100],
+        [1, ' Pump ', 2, 'Nos', 520, '', 1040],
+        [2, '', 1, 'Nos', 100, '', 100],
       ])
     );
   });
@@ -644,4 +646,82 @@ describe('bidComparisonExport Additional Branch Coverage', () => {
     expect(rankComparisonQuotes(null, []).size).toBe(0);
   });
 
+  test('exports Rate, GST %, Amount sub-columns cleanly in downloadFullQuotesExcel and formats GST % helpers', () => {
+    const gstRfq = makeRfq({
+      extractedEntities: [
+        { id: 'g-1', itemName: 'Servo Motor', quantity: 2, unit: 'Nos', targetDate: '', technicalSpecs: '', confidence: 1, category: 'Auto', majorCategory: 'Auto', minorCategory: '' },
+        { id: 'g-2', itemName: 'Drive Unit', quantity: 1, unit: 'Nos', targetDate: '', technicalSpecs: '', confidence: 1, category: 'Auto', majorCategory: 'Auto', minorCategory: '' },
+        { id: 'g-3', itemName: 'Sensor', quantity: 1, unit: 'Nos', targetDate: '', technicalSpecs: '', confidence: 1, category: 'Auto', majorCategory: 'Auto', minorCategory: '' },
+      ],
+    });
+
+    const portalQuote = makeQuote({
+      vendorId: 'v-g1',
+      vendorName: 'Precision Motors',
+      taxRate: 12.5,
+      taxes: 2450,
+      lineItemQuotes: [
+        { lineItemId: 'g-1', itemName: 'Servo Motor', quantity: 2, unitPrice: 5000, totalPrice: 10000, taxRate: 18 },
+        { lineItemId: 'g-2', itemName: 'Drive Unit', quantity: 1, unitPrice: 9000, totalPrice: 9000, taxAmount: 2000 },
+        { lineItemId: 'g-3', itemName: 'Sensor', quantity: 1, unitPrice: 1000, totalPrice: 1000 },
+      ],
+    });
+
+    const emailQuote = makeQuote({
+      vendorId: 'v-g2',
+      vendorName: 'Eastern Electricals',
+      totalPrice: 19000,
+      taxes: 3420,
+      lineItemQuotes: [
+        { lineItemId: 'g-1', itemName: 'Servo Motor', quantity: 2, unitPrice: 5000, totalPrice: 10000 },
+        { lineItemId: 'g-2', itemName: 'Drive Unit', quantity: 1, unitPrice: 9000, totalPrice: 9000 },
+      ],
+    });
+
+    downloadFullQuotesExcel(gstRfq, [portalQuote, emailQuote]);
+
+    expect(XLSX.utils.aoa_to_sheet).toHaveBeenCalledWith([
+      ['S.No', 'Item / Vendor Description', 'Qty', 'UOM', 'Precision Motors (L2)', '', '', 'Eastern Electricals (L1 - Best Price)', '', ''],
+      ['', '', '', '', 'Rate (₹)', 'GST %', 'Amount (₹)', 'Rate (₹)', 'GST %', 'Amount (₹)'],
+      [1, 'Servo Motor', 2, 'Nos', 5000, '18%', 10000, 5000, '18%', 10000],
+      [2, 'Drive Unit', 1, 'Nos', 9000, '22.22%', 9000, 9000, '18%', 9000],
+      [3, 'Sensor', 1, 'Nos', 1000, '12.5%', 1000, '', '', ''],
+      ['', 'Basic Amount', '', '', '', '', 20000, '', '', 19000],
+      ['', 'GST Amount', '', '', '', '', 2450, '', '', 3420],
+      ['', 'Total Amount', '', '', '', '', 22450, '', '', 22420],
+      ['', 'Warranty', '', '', '1 Year(s)', '', '', '1 Year(s)', '', ''],
+      ['', 'Payment Terms', '', '', 'Net 30', '', '', 'Net 30', '', ''],
+      ['', 'Submitted', '', '', UI_STRINGS.dataLoad.emptyCell, '', '', UI_STRINGS.dataLoad.emptyCell, '', ''],
+      ['', 'Remarks', '', '', UI_STRINGS.dataLoad.emptyCell, '', '', UI_STRINGS.dataLoad.emptyCell, '', ''],
+    ]);
+
+    // Direct helper edge checks: mixed per-line GST suppresses quote-level average fallback
+    const mixedLineQuote = makeQuote({
+      taxes: 180,
+      lineItemQuotes: [
+        { lineItemId: 'g-1', itemName: 'Taxed', quantity: 1, unitPrice: 1000, totalPrice: 1000, gstPercent: 18 },
+        { lineItemId: 'g-2', itemName: 'Exempt', quantity: 1, unitPrice: 1000, totalPrice: 1000 },
+      ],
+    });
+    expect(
+      resolveLineItemGstPercent(
+        mixedLineQuote,
+        { rate: 1000, amount: 1000, matched: mixedLineQuote.lineItemQuotes?.[1] },
+        { basicAmount: 2000, gstAmount: 180, totalAmount: 2180, deliveryCharges: 0 }
+      )
+    ).toBeNull();
+    expect(
+      resolveLineItemGstPercent(
+        makeQuote(),
+        { rate: null, amount: null, matched: undefined },
+        { basicAmount: 1000, gstAmount: 180, totalAmount: 1180, deliveryCharges: 0 }
+      )
+    ).toBeNull();
+
+    expect(formatGstPercentLabel(18)).toBe('18%');
+    expect(formatGstPercentLabel(22.224)).toBe('22.22%');
+    expect(formatGstPercentLabel(12.5)).toBe('12.5%');
+    expect(formatGstPercentLabel(null)).toBe(UI_STRINGS.dataLoad.emptyCell);
+    expect(formatGstPercentLabel(0, '')).toBe('');
+  });
 });
