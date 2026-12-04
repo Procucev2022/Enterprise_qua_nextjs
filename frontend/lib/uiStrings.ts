@@ -2786,6 +2786,12 @@ export const UI_STRINGS = {
     mode3DisabledButtonTooltip: 'Mode 3 is coming soon. Please select Mode 0, Mode 1, or Mode 2 to dispatch.',
     mode3SubmitBlockedTitle: 'Mode 3 Coming Soon',
     mode3SubmitBlockedDesc: 'Mode 3 Sourcing is coming soon. Please select Mode 0, Mode 1, or Mode 2 to dispatch your RFQ.',
+    mode0ProcucevPreviewTitle: 'Mode 0: Matched Procucev Network Vendors',
+    mode0ProcucevPreviewSubtitle: 'Procucev verified network suppliers matched to this requisition.',
+    mode2ProcucevPreviewTitle: 'Matched Procucev Network Vendors',
+    mode2ProcucevPreviewSubtitle: 'Procucev verified network suppliers matched alongside your private roster.',
+    loadingProcucevVendors: 'Loading matched Procucev network vendors…',
+    noProcucevVendorsMatched: 'No Procucev network vendors matched this RFQ category yet.',
   },
 
   vendorSubscriptionModal: {
@@ -4110,6 +4116,11 @@ export const UI_STRINGS = {
       escalationQueued: 'Follow-up escalation queue',
       nextFollowUpLabel: 'Next follow-up:',
       businessHoursNote: 'Counted in business hours only, 10:00 AM to 6:00 PM IST.',
+      companyLabel: 'Company:',
+      emailLabel: 'Email:',
+      phoneLabel: 'Phone:',
+      confidentialVendorLabel: 'Procucev Verified Vendor',
+      contactHiddenNotice: 'Confidential Procucev Network Vendor',
     },
     subscriptionPayment: {
       gstLabel: 'GST',

@@ -26,6 +26,7 @@ import {
   isBuyerQuotesSealed,
   resolveQuotesUnsealIso,
   createBackdropClickHandler,
+  canViewUnmaskedVendorContacts,
 } from '@/lib/constants';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import { rfqAttachmentUrl, updateRFQ, extendRFQ, replyToRFQInquiry, submitRFQInquiry, publishRFQBroadcast, uploadRFQAttachment } from '@/lib/rfqClient';
@@ -771,10 +772,11 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
     rfqs = [],
   } = useApp();
   const isVendor = Boolean(isVendorView || currentUserSession?.role === 'vendor' || currentRole === 'vendor');
-  // Category managers and admins are internal oversight roles: they see full vendor
-  // contact details (no double-blind) and a tabbed Procucev / Buyer's-own split
-  // in the assigned-suppliers panel. The buyer keeps the confidential view.
+  // Category managers, admins, and verified @procucev.com buyers can see full
+  // vendor contact details across all sourcing modes (Mode 0-3).
+  // Category-manager tab split remains scoped to internal oversight roles.
   const isCategoryManager = (currentRole === 'category_manager' || currentRole === 'admin') && !isVendor;
+  const canViewVendorContacts = !isVendor && canViewUnmaskedVendorContacts(currentUserSession, currentRole);
   const oversightBasePath = useWorkspaceBasePath();
   const [localRfq, setLocalRfq] = useState<RFQItem | null>(rfq);
   const [locallyDownloaded, setLocallyDownloaded] = useState(false);
@@ -1410,11 +1412,12 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
 
       const lastMsg = msgs.length > 0 ? msgs[msgs.length - 1] : undefined;
 
+      const hideChannelContact = isProc && !canViewVendorContacts;
       map.set(key, {
         key,
         vendorId: inq.vendorId,
         vendorName: inq.vendorName || 'Vendor',
-        vendorEmail: isProc ? undefined : inq.vendorEmail,
+        vendorEmail: hideChannelContact ? undefined : inq.vendorEmail,
         inquiryId: inq.id,
         inquiry: inq,
         messages: msgs,
@@ -1442,6 +1445,7 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
         typeof v === 'object' ? v : undefined
       );
 
+      const hideAssignedContact = isProc && !canViewVendorContacts;
       // Retain the classification for the buyer-only filter below.
       const key = vId || vEmail || vName;
       const existing = Array.from(map.values()).find(
@@ -1453,16 +1457,16 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
           key,
           vendorId: typeof v === 'string' ? v : v.id,
           vendorName: vName,
-          vendorEmail: isProc ? undefined : vEmail,
+          vendorEmail: hideAssignedContact ? undefined : vEmail,
           messages: [],
           status: 'no_messages',
-          contactPerson: isProc ? undefined : vContact,
-          phone: isProc ? undefined : vPhone,
+          contactPerson: hideAssignedContact ? undefined : vContact,
+          phone: hideAssignedContact ? undefined : vPhone,
           isProcucev: isProc,
         });
       } else {
-        if (!existing.contactPerson && vContact && !isProc) existing.contactPerson = vContact;
-        if (!existing.phone && vPhone && !isProc) existing.phone = vPhone;
+        if (!existing.contactPerson && vContact && !hideAssignedContact) existing.contactPerson = vContact;
+        if (!existing.phone && vPhone && !hideAssignedContact) existing.phone = vPhone;
         if (existing.isProcucev === undefined) existing.isProcucev = isProc;
       }
     });
@@ -1501,7 +1505,7 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
         if (b.messages.length > 0 && a.messages.length === 0) return 1;
         return 0;
       });
-  }, [activeRfq, isVendor, isV0, currentUserSession, checkIsProcucevVendor, quotesSealed]);
+  }, [activeRfq, isVendor, isV0, currentUserSession, checkIsProcucevVendor, quotesSealed, canViewVendorContacts]);
 
   // Live vendor presence state (Online / Offline based on heartbeat / session activity)
   const [onlineVendors, setOnlineVendors] = useState<Set<string>>(new Set());
@@ -2746,11 +2750,10 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
         </div>
       </Panel>
 
-      {/* Assigned & Invited Suppliers. Hidden for vendors always, and for the
-          buyer on V0 (where sourcing is email-direct); the category manager —
-          an oversight role — always sees the invited suppliers with full
-          details, including on V0 RFQs. */}
-      {!isVendor && (!isV0 || isCategoryManager) && (() => {
+      {/* Assigned & Invited Suppliers. Hidden for vendors always, and for external
+          buyers on V0 (where sourcing is email-direct); category managers and
+          verified @procucev.com buyers always see invited suppliers with full details. */}
+      {!isVendor && (!isV0 || canViewVendorContacts) && (() => {
         // Deduplicate assigned and invited vendors across assignedVendors and followUpData.vendors
         const sourceList: any[] = [
           ...(Array.isArray(activeRfq?.assignedVendors) ? activeRfq.assignedVendors : []),
@@ -2849,8 +2852,8 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
         const procucevVendors = visibleAssigned.filter((v: any) => v.isProcucev);
         const ownVendors = visibleAssigned.filter((v: any) => !v.isProcucev);
 
-        // For V2 RFQs on the buyer side, hide Procucev network vendor details
-        const displayAssigned = (isV2 && !isCategoryManager) ? ownVendors : visibleAssigned;
+        // For V2 RFQs on external buyer views, hide Procucev network vendor details
+        const displayAssigned = (isV2 && !canViewVendorContacts) ? ownVendors : visibleAssigned;
 
         // Full-detail card (name + contact + email + phone + category). Used for
         // the buyer's own vendors everywhere, and for ALL vendors in the
@@ -3209,9 +3212,11 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
                   </div>
                 )
               ) : (
-                // ── Buyer view: Procucev double-blind, own vendors full detail (hidden if V2) ──
+                // ── Buyer view: Procucev double-blind for external buyers; full detail for @procucev.com buyers ──
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-                  {displayAssigned.map((v: any) => (v.isProcucev ? renderConfidentialCard(v) : renderFullCard(v)))}
+                  {displayAssigned.map((v: any) =>
+                    v.isProcucev && !canViewVendorContacts ? renderConfidentialCard(v) : renderFullCard(v)
+                  )}
                 </div>
               )}
             </div>
