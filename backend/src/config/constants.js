@@ -697,6 +697,10 @@ const AUTH_MESSAGES = {
     'Vendor Directory sign-in is temporarily unavailable because the database could not be reached. Please retry in a few minutes.',
   VENDOR_DIRECTORY_INACTIVITY_TIMEOUT:
     'Your directory session ended due to 5 minutes of inactivity. Please sign in again.',
+  PROCUCEV_EMAIL_OTP_REQUIRED:
+    'Email OTP verification is mandatory for @procucev.com accounts. Please enter the 6-digit verification code sent to your @procucev.com email.',
+  PROCUCEV_EMAIL_VERIFICATION_REQUIRED:
+    'Your @procucev.com account must complete email OTP verification before signing in. Please verify using Email OTP.',
 };
 
 const DOCUMENT_VAULT_MESSAGES = Object.freeze({
@@ -3902,11 +3906,47 @@ const VENDOR_DIRECTORY_LOGOUT_REASONS = Object.freeze({
   SESSION_EXPIRED: 'SESSION_EXPIRED',
 });
 
+const PROCUCEV_CORPORATE_EMAIL_DOMAIN = '@procucev.com';
+const MASKED_CONFIDENTIAL_VENDOR_PREFIX = 'Procucev Verified Vendor #';
+
+/**
+ * Safely checks whether an email address belongs to the @procucev.com corporate domain.
+ */
+function isProcucevCorporateEmail(email) {
+  return typeof email === 'string' && email.trim().toLowerCase().endsWith(PROCUCEV_CORPORATE_EMAIL_DOMAIN);
+}
+
+/**
+ * Determines whether the authenticated user is authorized to view unmasked vendor
+ * company names, email addresses, and phone numbers.
+ * Granted only to category_manager, admin, or OTP-verified @procucev.com buyers.
+ */
+function canAccessUnmaskedVendorContacts(user) {
+  if (!user || typeof user !== 'object') return false;
+  const role = String(user.role || '').trim().toLowerCase();
+  if (role === 'category_manager' || role === 'admin') return true;
+  if (role === 'buyer' && isProcucevCorporateEmail(user.email)) {
+    if (user.emailVerified === false || user.procucevEmailVerified === false) {
+      return false;
+    }
+    const normStatus = String(user.verificationStatus || '').trim().toUpperCase();
+    if (
+      normStatus === 'PENDING_ONBOARDING' ||
+      normStatus === 'PENDING_EMAIL_VERIFICATION' ||
+      normStatus === 'UNVERIFIED'
+    ) {
+      return false;
+    }
+    return true;
+  }
+  return false;
+}
+
 const VENDOR_DIRECTORY_AUTH_CONFIG = Object.freeze({
   INACTIVITY_TIMEOUT_SECONDS: 300,
   OTP_TTL_SECONDS: 300,
   MAX_OTP_ATTEMPTS: 5,
-  ALLOWED_EMAIL_DOMAIN: '@procucev.com',
+  ALLOWED_EMAIL_DOMAIN: PROCUCEV_CORPORATE_EMAIL_DOMAIN,
   REQUIRED_ROLE: 'category_manager',
   SESSION_SCOPE: 'vendor_directory',
 });
@@ -4672,6 +4712,10 @@ module.exports = {
   VENDOR_DIRECTORY_SESSION_STATUS,
   VENDOR_DIRECTORY_LOGOUT_REASONS,
   VENDOR_DIRECTORY_AUTH_CONFIG,
+  PROCUCEV_CORPORATE_EMAIL_DOMAIN,
+  MASKED_CONFIDENTIAL_VENDOR_PREFIX,
+  isProcucevCorporateEmail,
+  canAccessUnmaskedVendorContacts,
   INDIAN_STATES,
   normalizePoDate,
   VENDOR_INGESTION_SESSION_STATUS,

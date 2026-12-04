@@ -3860,3 +3860,87 @@ export function resolveVendorSubmittedCategories(params: {
   return { ok: true, majorCategory, minorCategories, majorCategories: validDivisions };
 }
 
+export const PROCUCEV_CORPORATE_EMAIL_DOMAIN = '@procucev.com';
+
+export const MASKED_CONFIDENTIAL_VENDOR_PREFIX = 'Procucev Verified Vendor #';
+
+/**
+ * Safely checks whether an email address belongs to the @procucev.com corporate domain.
+ */
+export function isProcucevCorporateEmail(email?: string | null): boolean {
+  return typeof email === 'string' && email.trim().toLowerCase().endsWith(PROCUCEV_CORPORATE_EMAIL_DOMAIN);
+}
+
+/**
+ * Determines whether the active user session may view unmasked vendor company names,
+ * email addresses, and phone numbers across follow-up details, RFQ details, and create RFQ flows.
+ */
+export function canViewUnmaskedVendorContacts(
+  session?: {
+    role?: string | null;
+    email?: string | null;
+    emailVerified?: boolean;
+    verificationStatus?: string | null;
+  } | null,
+  currentRole?: string | null
+): boolean {
+  const effectiveRole = String(currentRole || session?.role || '').trim().toLowerCase();
+  if (effectiveRole === 'vendor') {
+    return false;
+  }
+  if (effectiveRole === 'category_manager' || effectiveRole === 'admin') {
+    return true;
+  }
+  if (effectiveRole === 'buyer' && isProcucevCorporateEmail(session?.email)) {
+    if (session?.emailVerified === false) {
+      return false;
+    }
+    const status = String(session?.verificationStatus || '').trim().toUpperCase();
+    if (
+      status === 'PENDING_ONBOARDING' ||
+      status === 'PENDING_EMAIL_VERIFICATION' ||
+      status === 'UNVERIFIED'
+    ) {
+      return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Resolves a vendor follow-up record's email address string when present, ignoring
+ * channel-status objects stored under `email`.
+ */
+export function resolveFollowUpVendorEmail(vendor?: {
+  vendorEmail?: string | null;
+  email?: unknown;
+} | null): string | null {
+  if (!vendor) return null;
+  if (typeof vendor.vendorEmail === 'string' && vendor.vendorEmail.trim()) {
+    return vendor.vendorEmail.trim();
+  }
+  if (typeof vendor.email === 'string' && vendor.email.trim()) {
+    return vendor.email.trim();
+  }
+  if (vendor.email && typeof vendor.email === 'object' && 'address' in vendor.email) {
+    const addr = (vendor.email as { address?: unknown }).address;
+    if (typeof addr === 'string' && addr.trim()) {
+      return addr.trim();
+    }
+  }
+  return null;
+}
+
+/**
+ * Resolves a vendor follow-up record's phone number string when present.
+ */
+export function resolveFollowUpVendorPhone(vendor?: {
+  vendorPhone?: string | null;
+  phone?: string | null;
+} | null): string | null {
+  if (!vendor) return null;
+  const raw = vendor.phone || vendor.vendorPhone || '';
+  return typeof raw === 'string' && raw.trim() ? raw.trim() : null;
+}
+

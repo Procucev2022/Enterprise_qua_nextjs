@@ -161,9 +161,12 @@ export interface VendorChannelEmail {
 export interface VendorFollowUpRecord {
   id?: string;
   name?: string;
+  companyName?: string | null;
   vendorId: string;
   vendorName: string;
   phone: string;
+  vendorPhone?: string | null;
+  vendorEmail?: string | null;
   contactPerson: string;
   isBuyerUploaded?: boolean | null;
   source?: string | null;
@@ -806,6 +809,7 @@ export interface RFQBroadcast {
 export interface RFQAssignedVendor {
   id?: string;
   name: string;
+  companyName?: string | null;
   /** Ownership fields copied from the vendor record. isBuyerUploaded (vendor-summary) reads them. */
   isBuyerUploaded?: boolean | null;
   isProcucevNetwork?: boolean | null;
@@ -2478,6 +2482,8 @@ export interface UserSession {
    */
   vendorMasterUploaded?: boolean;
   authMethod?: 'PASSWORD' | 'EMAIL_OTP' | 'TEMP_PASSWORD' | 'INSTANT_DEMO';
+  emailVerified?: boolean;
+  verificationStatus?: string | null;
 }
 
 export interface BuyerOnboardingPayload {

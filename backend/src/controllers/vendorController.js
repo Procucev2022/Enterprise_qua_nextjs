@@ -51,6 +51,7 @@ const {
   VENDOR_STATUS_MESSAGES,
   isVendorInactive,
   normalizeVendorRating,
+  canAccessUnmaskedVendorContacts,
   isDirectVendorAddSupportedRfqMode,
 } = require('../config/constants');
 const vendorPresenceService = require('../services/vendorPresenceService');
@@ -397,8 +398,9 @@ function maskPublicPhone(phone) {
   return `${prefix}${firstDigit}${maskedMiddle}${lastTwo}`;
 }
 
-function sanitizePublicVendor(vendor) {
+function sanitizePublicVendor(vendor, options = {}) {
   if (!vendor || typeof vendor !== 'object') return null;
+  const unmaskContacts = Boolean(options && options.unmaskContacts);
   const rawObj = vendor.raw && typeof vendor.raw === 'object' ? vendor.raw : {};
   const v = { ...rawObj, ...vendor };
   const majorCategory = v._majorCategory || v.major_category || v.majorCategory || rawObj.majorCategory || 'General Industrial';
@@ -407,12 +409,14 @@ function sanitizePublicVendor(vendor) {
   const state = v.state || null;
   const location = [city, state].filter(Boolean).join(', ') || v.location || city || state || 'India';
   const publicPan = usablePan(v.pan || v.panNumber);
+  const rawEmail = v.email || null;
+  const rawPhone = v.phone || v.mobile || v.mobileNumber || null;
   return {
     id: v.id || null,
     name: v.name || 'Unnamed Supplier',
     brandName: v.brandName || null,
-    email: maskPublicEmail(v.email),
-    phone: maskPublicPhone(v.phone),
+    email: unmaskContacts ? rawEmail : maskPublicEmail(rawEmail),
+    phone: unmaskContacts ? rawPhone : maskPublicPhone(rawPhone),
     contactPerson: v.contactPerson || null,
     contactDesignation: v.contactDesignation || null,
     website: v.website || null,
@@ -437,6 +441,33 @@ function sanitizePublicVendor(vendor) {
     isVerified: Boolean(v.gstin || v.gst),
     isProcucevNetwork: true,
     createdAt: v._createdAt || v.created_at || v.createdAt || null,
+  };
+}
+
+function maskVendorResponseForCaller(vendor, user, { publicOnly = false } = {}) {
+  const clean = withoutTemporaryPassword(vendor);
+  if (!clean) return clean;
+  if (canAccessUnmaskedVendorContacts(user) || (user && user.role === 'vendor')) {
+    return clean;
+  }
+  const src = String(clean.source || '').trim().toLowerCase();
+  const isBuyerOwned =
+    !publicOnly &&
+    (Boolean(clean.buyerId || clean.buyerAccountId || clean.addedByBuyerCompany) ||
+      ['buyer_uploaded', 'buyer_excel', 'buyer_manual', 'vendor_master_ingestion'].includes(src));
+  if (isBuyerOwned) {
+    return clean;
+  }
+  const maskedEmail = maskPublicEmail(clean.email);
+  const maskedPhone = maskPublicPhone(clean.phone || clean.mobile || clean.mobileNumber);
+  return {
+    ...clean,
+    ...(clean.email !== undefined ? { email: maskedEmail } : {}),
+    ...(clean.corporateEmail !== undefined ? { corporateEmail: maskPublicEmail(clean.corporateEmail) } : {}),
+    ...(clean.phone !== undefined ? { phone: maskedPhone } : {}),
+    ...(clean.mobile !== undefined ? { mobile: maskPublicPhone(clean.mobile) } : {}),
+    ...(clean.mobileNumber !== undefined ? { mobileNumber: maskPublicPhone(clean.mobileNumber) } : {}),
+    ...(clean.contactPerson !== undefined ? { contactPerson: null } : {}),
   };
 }
 
@@ -735,7 +766,7 @@ async function getVendors(req, res, next) {
           return res.json({
             success: true,
             source: 'persisted',
-            data: candidates.map(withoutTemporaryPassword),
+            data: candidates.map((v) => maskVendorResponseForCaller(v, user, { publicOnly })),
             pagination: { page: 1, pageSize, total: candidates.length, totalPages: 1 },
           });
         }
@@ -760,7 +791,7 @@ async function getVendors(req, res, next) {
         return res.json({
           success: true,
           source: 'persisted',
-          data: filteredRows.map(withoutTemporaryPassword),
+          data: filteredRows.map((v) => maskVendorResponseForCaller(v, user, { publicOnly })),
           pagination: { page: pageNumber, pageSize, total, totalPages: Math.max(1, Math.ceil(total / pageSize)) },
         });
       } catch (err) {
@@ -881,7 +912,7 @@ async function getVendors(req, res, next) {
       return res.json({
         success: true,
         source: storeService.isHydratedFromDB ? 'persisted' : 'in_memory',
-        data: pageData.map(withoutTemporaryPassword),
+        data: pageData.map((v) => maskVendorResponseForCaller(v, user, { publicOnly })),
         pagination: { page: pageNumber, pageSize, total, totalPages: Math.max(1, Math.ceil(total / pageSize)) },
       });
     }
@@ -896,7 +927,7 @@ async function getVendors(req, res, next) {
     res.json({
       success: true,
       source: storeService.isHydratedFromDB ? 'persisted' : 'in_memory',
-      data: vendors.map(withoutTemporaryPassword),
+      data: vendors.map((v) => maskVendorResponseForCaller(v, user, { publicOnly })),
     });
   } catch (err) {
     logger.error('Error fetching vendors', err, 'VENDOR_CONTROLLER');
@@ -937,7 +968,7 @@ async function getVendorById(req, res, next) {
     res.json({
       success: true,
       source: storeService.isHydratedFromDB ? 'persisted' : 'in_memory',
-      data: withoutTemporaryPassword(vendor),
+      data: maskVendorResponseForCaller(vendor, user),
     });
   } catch (err) {
     logger.error(`Error fetching vendor ${req.params.id}`, err, 'VENDOR_CONTROLLER');
@@ -3192,7 +3223,8 @@ async function getPublicVendors(req, res, next) {
       verifiedOnly: isVerifiedOnly,
     });
 
-    const sanitized = rows.map(sanitizePublicVendor).filter(Boolean);
+    const unmaskContacts = canAccessUnmaskedVendorContacts(req && req.user);
+    const sanitized = rows.map((row) => sanitizePublicVendor(row, { unmaskContacts })).filter(Boolean);
     logger.info('Public vendor directory fetched', {
       page: pageNumber,
       limit,
@@ -3272,7 +3304,8 @@ async function getPublicVendorById(req, res, next) {
     if (vendor.buyerId || vendor.buyerAccountId) {
       return res.status(404).json({ success: false, error: 'Vendor not found.' });
     }
-    const sanitized = sanitizePublicVendor(vendor);
+    const unmaskContacts = canAccessUnmaskedVendorContacts(req && req.user);
+    const sanitized = sanitizePublicVendor(vendor, { unmaskContacts });
     if (!sanitized) {
       return res.status(404).json({ success: false, error: 'Vendor not found.' });
     }

@@ -5,12 +5,15 @@ const mailerService = require('./mailerService');
 const smsService = require('./smsService');
 const {
   AUTH_MESSAGES,
+  IDENTITY_MASTER_DATA,
   IDENTITY_OTP_CONFIG,
   PASSWORD_MIN_LENGTH,
   PLACEHOLDER_MOBILE_NUMBER,
   VENDOR_DIRECTORY_AUTH_CONFIG,
   VENDOR_FREE_CREDITS_LIMIT,
   BUYER_FREE_TRIAL_RFQ_CREDITS,
+  isProcucevCorporateEmail,
+  canAccessUnmaskedVendorContacts,
 } = require('../config/constants');
 const { derivePanFromGstin } = require('../config/validationSchemas');
 const vendorDirectorySessionQueries = require('../db/vendorDirectorySessionQueries');
@@ -248,6 +251,25 @@ async function hydrateFromDB() {
   return health;
 }
 
+function isProcucevEmailVerified(user) {
+  if (!user || !isProcucevCorporateEmail(user.email)) return false;
+  if (user.emailVerified === false || user.procucevEmailVerified === false) return false;
+  const status = String(user.verificationStatus || '').trim().toUpperCase();
+  if (status === IDENTITY_MASTER_DATA.VERIFICATION_VERIFIED) return true;
+  return user.emailVerified === true;
+}
+
+function hasExplicitUnverifiedStatus(user) {
+  if (!user) return true;
+  if (user.emailVerified === false || user.procucevEmailVerified === false) return true;
+  const status = String(user.verificationStatus || '').trim().toUpperCase();
+  return (
+    status === 'PENDING_ONBOARDING' ||
+    status === IDENTITY_MASTER_DATA.VERIFICATION_PENDING ||
+    status === 'UNVERIFIED'
+  );
+}
+
 /**
  * Generate a cryptographically signed session token (JWT structure).
  */
@@ -256,6 +278,15 @@ function generateSessionToken(user, options = {}) {
   const issuedAt = Math.floor(Date.now() / 1000);
   const ttl = options.ttlSeconds || SESSION_TTL_SECONDS;
   const expiresAt = issuedAt + ttl;
+
+  const isProcucev = isProcucevCorporateEmail(user.email);
+  const procucevVerifiedClaims = isProcucev
+    ? (hasExplicitUnverifiedStatus(user)
+        ? { emailVerified: false, ...(user.verificationStatus ? { verificationStatus: user.verificationStatus } : {}) }
+        : isProcucevEmailVerified(user)
+          ? { emailVerified: true, verificationStatus: user.verificationStatus || IDENTITY_MASTER_DATA.VERIFICATION_VERIFIED }
+          : {})
+    : {};
 
   const payload = Buffer.from(
     JSON.stringify({
@@ -266,6 +297,7 @@ function generateSessionToken(user, options = {}) {
       orgId: user.orgId,
       orgName: user.orgName,
       ...(user.mobile ? { mobile: user.mobile } : {}),
+      ...procucevVerifiedClaims,
       passwordChangeRequired: user.resetPasswordRequired === true,
       onboardingRequired:
         user.onboardingRequired === true ||
@@ -431,6 +463,14 @@ function toPublicUser(user) {
   if (user.role === 'buyer') {
     result.vendorMasterUploaded = user.vendorMasterUploaded === true;
   }
+  if (isProcucevCorporateEmail(user.email) || typeof user.emailVerified === 'boolean') {
+    result.emailVerified = isProcucevCorporateEmail(user.email)
+      ? isProcucevEmailVerified(user)
+      : user.emailVerified === true;
+    if (user.verificationStatus) {
+      result.verificationStatus = user.verificationStatus;
+    }
+  }
   return result;
 }
 
@@ -475,26 +515,44 @@ async function authenticateWithPassword(email, password, ipAddress, mobile) {
     throw new Error(AUTH_MESSAGES.INVALID_LOGIN_CREDENTIALS);
   }
 
-  const token = generateSessionToken(user);
-  logger.audit(`User logged in via Password: ${user.email} (${user.role})`, user.email, {
-    role: user.role,
+  // Stage 4 — mandatory email OTP verification for @procucev.com accounts.
+  if (isProcucevCorporateEmail(normalizedEmail) && !isProcucevEmailVerified(user)) {
+    logger.warn(
+      `Password sign-in blocked for unverified @procucev.com account: ${normalizedEmail}`,
+      { ipAddress, verificationStatus: user.verificationStatus || null },
+      'AUTH_SERVICE'
+    );
+    const verificationErr = new Error(AUTH_MESSAGES.PROCUCEV_EMAIL_VERIFICATION_REQUIRED);
+    verificationErr.code = 'EMAIL_OTP_VERIFICATION_REQUIRED';
+    verificationErr.requiresVerification = true;
+    verificationErr.statusCode = 403;
+    throw verificationErr;
+  }
+
+  const sessionUser = isProcucevCorporateEmail(normalizedEmail)
+    ? { ...user, emailVerified: true, verificationStatus: user.verificationStatus || IDENTITY_MASTER_DATA.VERIFICATION_VERIFIED }
+    : user;
+
+  const token = generateSessionToken(sessionUser);
+  logger.audit(`User logged in via Password: ${sessionUser.email} (${sessionUser.role})`, sessionUser.email, {
+    role: sessionUser.role,
     ipAddress,
     mobileVerified: true,
   });
   storeService.addAuditLog({
-    userEmail: user.email,
-    action: `User authenticated via Email + Mobile + Password [Role: ${user.role}]`,
+    userEmail: sessionUser.email,
+    action: `User authenticated via Email + Mobile + Password [Role: ${sessionUser.role}]`,
     ipAddress,
   });
 
-  if (user.role === 'vendor') {
-    vendorPresenceService.recordHeartbeat({ identifier: user.email, role: user.role, vendorId: user.id });
+  if (sessionUser.role === 'vendor') {
+    vendorPresenceService.recordHeartbeat({ identifier: sessionUser.email, role: sessionUser.role, vendorId: sessionUser.id });
   }
 
   return {
     success: true,
     token,
-    user: toPublicUser(user),
+    user: toPublicUser(sessionUser),
   };
 }
 
@@ -919,6 +977,9 @@ async function requestOtp(email, mobile, roleHint, ipAddress, isRegistration = f
   if (isRegistration && delivery.sms === OTP_DELIVERY_STATUS.FAILED) {
     throw new Error(AUTH_MESSAGES.OTP_SMS_DELIVERY_FAILED);
   }
+  if (!isRegistration && isProcucevCorporateEmail(normalizedEmail) && delivery.email === OTP_DELIVERY_STATUS.FAILED) {
+    throw new Error(AUTH_MESSAGES.OTP_EMAIL_DELIVERY_FAILED);
+  }
   if (!isRegistration && delivery.email === OTP_DELIVERY_STATUS.FAILED && delivery.sms === OTP_DELIVERY_STATUS.FAILED) {
     throw new Error(AUTH_MESSAGES.OTP_DELIVERY_FAILED);
   }
@@ -1033,22 +1094,49 @@ async function verifyOtp(email, code, ipAddress, mobile) {
   // Single-use: consumed on successful verification.
   await authSessionQueries.deleteOtp(otpKey);
 
-  const token = generateSessionToken(user);
-  logger.audit(`User logged in via Instant OTP: ${user.email} (${user.role})`, user.email, { role: user.role, ipAddress });
+  let verifiedUser = user;
+  if (isProcucevCorporateEmail(normalizedEmail)) {
+    verifiedUser = {
+      ...user,
+      emailVerified: true,
+      verificationStatus: IDENTITY_MASTER_DATA.VERIFICATION_VERIFIED,
+    };
+    if (
+      user.id &&
+      String(user.verificationStatus || '').trim().toUpperCase() !== IDENTITY_MASTER_DATA.VERIFICATION_VERIFIED &&
+      typeof identityQueries.updateUserVerificationStatusByUuid === 'function'
+    ) {
+      try {
+        await identityQueries.updateUserVerificationStatusByUuid(
+          user.id,
+          IDENTITY_MASTER_DATA.VERIFICATION_VERIFIED,
+          normalizedEmail
+        );
+      } catch (verifyPersistErr) {
+        logger.warn('Could not persist EMAIL_VERIFIED status after OTP login', {
+          error: verifyPersistErr.message,
+          userId: user.id,
+        }, 'AUTH_SERVICE');
+      }
+    }
+  }
+
+  const token = generateSessionToken(verifiedUser);
+  logger.audit(`User logged in via Instant OTP: ${verifiedUser.email} (${verifiedUser.role})`, verifiedUser.email, { role: verifiedUser.role, ipAddress });
   storeService.addAuditLog({
-    userEmail: user.email,
-    action: `User authenticated via Instant Email OTP [Role: ${user.role}]`,
+    userEmail: verifiedUser.email,
+    action: `User authenticated via Instant Email OTP [Role: ${verifiedUser.role}]`,
     ipAddress,
   });
 
-  if (user.role === 'vendor') {
-    vendorPresenceService.recordHeartbeat({ identifier: user.email, role: user.role, vendorId: user.id });
+  if (verifiedUser.role === 'vendor') {
+    vendorPresenceService.recordHeartbeat({ identifier: verifiedUser.email, role: verifiedUser.role, vendorId: verifiedUser.id });
   }
 
   return {
     success: true,
     token,
-    user: toPublicUser(user),
+    user: toPublicUser(verifiedUser),
   };
 }
 
@@ -1311,16 +1399,24 @@ async function registerUser(payload, ipAddress) {
   // If OTP codes were provided with registration, verify both email and mobile OTPs
   const submittedEmailOtp = emailOtp || code;
   const submittedMobileOtp = mobileOtp || code;
+  const isProcucevRegistration = isProcucevCorporateEmail(normalizedEmail);
 
   const emailOtpKey = buildOtpKey(normalizedEmail, `${submittedMobile}_email`);
   const mobileOtpKey = buildOtpKey(normalizedEmail, `${submittedMobile}_mobile`);
   const storedEmailOtp = await authSessionQueries.findOtp(emailOtpKey);
   const storedMobileOtp = await authSessionQueries.findOtp(mobileOtpKey);
 
+  if (isProcucevRegistration && !submittedEmailOtp) {
+    throw new Error(AUTH_MESSAGES.PROCUCEV_EMAIL_OTP_REQUIRED);
+  }
+
   if (storedEmailOtp || storedMobileOtp) {
     // 1. Verify Email OTP
     if (!submittedEmailOtp) {
       throw new Error('Please enter the 6-digit Email OTP received on your email.');
+    }
+    if (isProcucevRegistration && !storedEmailOtp) {
+      throw new Error(AUTH_MESSAGES.INVALID_OTP);
     }
     if (storedEmailOtp) {
       if (Date.now() > storedEmailOtp.expiresAt) {
@@ -1361,13 +1457,25 @@ async function registerUser(payload, ipAddress) {
   } else {
     // Fallback single OTP verification
     const singleOtpKey = buildOtpKey(normalizedEmail, submittedMobile);
-    const storedSingleOtp = await authSessionQueries.findOtp(singleOtpKey);
+    const procucevEmailOnlyKey = buildOtpKey(normalizedEmail, 'email');
+    const procucevSharedKey = `otp:${normalizedEmail}`;
+    const storedSingleOtp =
+      (await authSessionQueries.findOtp(singleOtpKey)) ||
+      (isProcucevRegistration
+        ? (await authSessionQueries.findOtp(procucevEmailOnlyKey)) ||
+          (await authSessionQueries.findOtp(procucevSharedKey))
+        : null);
+    if (isProcucevRegistration && !storedSingleOtp) {
+      throw new Error(AUTH_MESSAGES.INVALID_OTP);
+    }
     if (storedSingleOtp) {
       if (Date.now() > storedSingleOtp.expiresAt) {
         await authSessionQueries.deleteOtp(singleOtpKey);
         throw new Error(AUTH_MESSAGES.INVALID_OTP);
       }
-      const submittedCode = submittedMobileOtp || submittedEmailOtp;
+      const submittedCode = isProcucevRegistration
+        ? submittedEmailOtp
+        : (submittedMobileOtp || submittedEmailOtp);
       const isValid =
         storedSingleOtp.code.length === String(submittedCode).length &&
         crypto.timingSafeEqual(Buffer.from(storedSingleOtp.code), Buffer.from(String(submittedCode)));
@@ -1376,6 +1484,10 @@ async function registerUser(payload, ipAddress) {
         throw new Error(AUTH_MESSAGES.INVALID_OTP);
       }
       await authSessionQueries.deleteOtp(singleOtpKey);
+      if (isProcucevRegistration) {
+        await authSessionQueries.deleteOtp(procucevEmailOnlyKey);
+        await authSessionQueries.deleteOtp(procucevSharedKey);
+      }
     }
   }
 
@@ -1397,6 +1509,7 @@ async function registerUser(payload, ipAddress) {
     country: normalizedCountry,
     gstin: normalizedGstin,
     pan: normalizedPan,
+    ...(isProcucevRegistration ? { verificationStatus: IDENTITY_MASTER_DATA.VERIFICATION_VERIFIED } : {}),
     ...(isVendor ? { resetExisting: false, resetPasswordRequired: false } : {}),
   });
 
@@ -1533,6 +1646,7 @@ async function registerUser(payload, ipAddress) {
 
   const newUser = {
     ...result.user,
+    ...(isProcucevRegistration ? { emailVerified: true, verificationStatus: IDENTITY_MASTER_DATA.VERIFICATION_VERIFIED } : {}),
     ...(isVendor ? { resetPasswordRequired: false } : {}),
   };
   const token = generateSessionToken(newUser);
@@ -1907,6 +2021,9 @@ async function getAllUsers(limit = 200) {
 
 module.exports = {
   resolveAuthSecret,
+  isProcucevCorporateEmail,
+  canAccessUnmaskedVendorContacts,
+  isProcucevEmailVerified,
   hashPassword,
   verifyPassword,
   loadIdentityUser,

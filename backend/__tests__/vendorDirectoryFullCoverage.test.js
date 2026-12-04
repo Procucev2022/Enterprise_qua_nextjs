@@ -1066,7 +1066,7 @@ describe('Vendor Directory, Buyer Isolation & Full Unit Coverage Suite', () => {
 
       // Search narrows to matching rows only.
       const res2 = mockRes();
-      await vendorController.getVendors({ query: { search: 'paginated-zenith' } }, res2, next);
+      await vendorController.getVendors({ user: { role: 'admin' }, query: { search: 'paginated-zenith' } }, res2, next);
       const searchPayload = res2.json.mock.calls[0][0];
       expect(searchPayload.data.some((v) => v.email === 'paginated-zenith@example.com')).toBe(true);
       expect(searchPayload.data.some((v) => v.email === 'paginated-acme@example.com')).toBe(false);
@@ -1103,7 +1103,7 @@ describe('Vendor Directory, Buyer Isolation & Full Unit Coverage Suite', () => {
       try {
         const res = mockRes();
         await vendorController.getVendors(
-          { query: { buyerId: 'all', page: '3', pageSize: '25', search: 'sql' } },
+          { user: { role: 'admin' }, query: { buyerId: 'all', page: '3', pageSize: '25', search: 'sql' } },
           res,
           next
         );
