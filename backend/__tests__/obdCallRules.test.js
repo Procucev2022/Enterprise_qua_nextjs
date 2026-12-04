@@ -157,6 +157,7 @@ describe('obdCallRules', () => {
 
     test('retries only after a missed call and within maxRetries', () => {
       expect(obdCallRules.decideCall({ ...base, retryNumber: 1, lastCallStatus: 'busy' }).action).toBe('call');
+      expect(obdCallRules.decideCall({ ...base, retryNumber: 1, lastCallStatus: 'ringing' }).action).toBe('call');
       expect(obdCallRules.decideCall({ ...base, retryNumber: 1, lastCallStatus: 'answered' }).reason).toBe('previous_call_answered');
       expect(obdCallRules.decideCall({ ...base, retryNumber: 1, lastCallStatus: null }).reason).toBe('previous_call_result_unknown');
       expect(obdCallRules.decideCall({ ...base, retryNumber: 2, lastCallStatus: 'no_answer' }).reason).toBe('retries_used');
