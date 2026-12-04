@@ -1105,7 +1105,8 @@ export default function OpportunityFeed({
       const norm = String(id).toLowerCase().trim();
       return norm === rfqNum || norm === rfqId;
     });
-    const isLocked = !isPaidOrUnlimited && !isOwnBuyerRfq(opp) && !hasSufficientCredits;
+    const isAlreadyUnlocked = isUnlockedInStore || isUnlockedLocally;
+    const isLocked = !isPaidOrUnlimited && !isOwnBuyerRfq(opp) && !hasSufficientCredits && !isAlreadyUnlocked;
     const mode = String(opp.sourcingMode || rfqRecord?.sourcingMode || '').toLowerCase().trim();
     const isPublicMode = mode === 'mode_0' || mode === 'v0' || mode === 'version_0' || mode === 'mode_3' || mode === 'v3' || mode === 'version_3' || Boolean((opp as any)?.isPublic) || Boolean((rfqRecord as any)?.isPublic);
     const isDirectClient = isDirect && !isPublicMode;

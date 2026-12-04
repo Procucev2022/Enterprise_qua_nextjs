@@ -248,6 +248,7 @@ export default function VendorBillingHistory() {
     link.remove();
   };
 
+  // Show loading state while vendor profile is being fetched, not an error
   if (!myVendor) {
     return (
       <div className="max-w-3xl mx-auto p-8 text-center rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80">

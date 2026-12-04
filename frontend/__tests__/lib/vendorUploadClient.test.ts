@@ -695,6 +695,70 @@ describe('vendorUploadClient', () => {
         formatString(vmStrings.duplicateReasonCompanyPhoneExisting, { company: 'No Email Existing', phone: '9333333333' })
       );
     });
+
+    test('filters out invalid phone numbers (too short or no digits) from duplicate matching', () => {
+      const existing = [
+        { vendorCode: 'EXT-X', companyName: 'Has Valid Phone', email: 'x@ext.in', phone: '+91 9555555555', gstNumber: '' },
+      ];
+
+      const makeRecord = (id: string, overrides: Record<string, string>) => ({
+        id,
+        vendorCode: overrides.vendorCode || id,
+        companyName: overrides.companyName || `Co ${id}`,
+        contactPerson: 'Contact',
+        email: overrides.email ?? `${id}@new.in`,
+        phone: overrides.phone ?? '+91 9444444444',
+        address: 'Pune',
+        gstNumber: overrides.gstNumber ?? '',
+      });
+
+      const candidates = [
+        // Row 2: Phone with less than 7 digits — should be ignored, NOT flagged as duplicate
+        { rowNumber: 2, explicitVendorCode: 'V-SHORT', vendor: makeRecord('1', { vendorCode: 'V-SHORT', companyName: 'Short Phone Co', email: 'short@new.in', phone: '12345' }) },
+        // Row 3: Phone with no digits (only symbols) — should be ignored
+        { rowNumber: 3, explicitVendorCode: 'V-EMPTY', vendor: makeRecord('2', { vendorCode: 'V-EMPTY', companyName: 'No Digits Co', email: 'nodigits@new.in', phone: '---' }) },
+        // Row 4: Valid phone but different from existing — should be unique
+        { rowNumber: 4, explicitVendorCode: '', vendor: makeRecord('3', { vendorCode: 'V-4', companyName: 'Unique Phone Co', email: 'unique@new.in', phone: '9666666666' }) },
+      ];
+
+      const { uniqueRecords, skippedDuplicates } = partitionDuplicateVendorMasterRows(candidates, existing);
+      // All should be unique since phones are either too short, empty, or different from existing
+      expect(uniqueRecords.map((r) => r.companyName)).toEqual(['Short Phone Co', 'No Digits Co', 'Unique Phone Co']);
+      expect(skippedDuplicates).toHaveLength(0);
+    });
+
+    test('handles rows with missing/invalid emails, codes, and phones gracefully', () => {
+      // Existing vendors without certain fields
+      const existing = [
+        { vendorCode: '', companyName: 'No Code Existing', email: 'nocode@ext.in', phone: '', gstNumber: '' },
+        { vendorCode: 'EXT-Y', companyName: 'No Email Existing', email: null, phone: '9777777777', gstNumber: '' },
+      ];
+
+      const makeRecord = (id: string, overrides: Record<string, string>) => ({
+        id,
+        vendorCode: overrides.vendorCode || id,
+        companyName: overrides.companyName || `Co ${id}`,
+        contactPerson: 'Contact',
+        email: overrides.email ?? `${id}@new.in`,
+        phone: overrides.phone ?? '+91 9444444444',
+        address: 'Pune',
+        gstNumber: overrides.gstNumber ?? '',
+      });
+
+      const candidates = [
+        // Row 2: No email — skips email check but still checks code and phone
+        { rowNumber: 2, explicitVendorCode: '', vendor: makeRecord('1', { vendorCode: 'V-1', companyName: 'No Email Row', email: '', phone: '9888888881' }) },
+        // Row 3: No code — skips code check
+        { rowNumber: 3, explicitVendorCode: '', vendor: makeRecord('2', { vendorCode: '', companyName: 'No Code Row', email: 'nocode2@new.in', phone: '9888888882' }) },
+        // Row 4: No phone — skips phone check but still checks email
+        { rowNumber: 4, explicitVendorCode: 'V-9', vendor: makeRecord('3', { vendorCode: 'V-9', companyName: 'No Phone Row', email: 'nophone@new.in', phone: '' }) },
+      ];
+
+      const { uniqueRecords, skippedDuplicates } = partitionDuplicateVendorMasterRows(candidates, existing);
+      // All should be unique since they don't match existing vendors
+      expect(uniqueRecords.map((r) => r.companyName)).toEqual(['No Email Row', 'No Code Row', 'No Phone Row']);
+      expect(skippedDuplicates).toHaveLength(0);
+    });
   });
 
   describe('extractSkippedDuplicatesFromJob and reconcileVendorJobProgress', () => {
