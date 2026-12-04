@@ -505,6 +505,8 @@ export function buildBidComparisonWorksheet(rfq: RFQItem, quotes: QuoteCompariso
     aoa.push(row);
   };
 
+  addMergedInfoRow('Vendor Email', (q) => q.vendorEmail || EMPTY_CELL);
+  addMergedInfoRow('Vendor Phone', (q) => q.vendorPhone || EMPTY_CELL);
   addMergedInfoRow(QM.rowWarranty, (q) => formatWarrantyLabel(q.warrantyYears, EMPTY_CELL));
   addMergedInfoRow(QM.rowPaymentTerms, (q) => q.paymentTerms || EMPTY_CELL);
   addMergedInfoRow(QM.rowSubmitted, (q) => formatIndianSlashDate(q.submittedAt) || EMPTY_CELL);

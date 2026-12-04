@@ -81,6 +81,8 @@ export interface LineItemQuote {
 export interface QuoteComparison {
   vendorId: string;
   vendorName: string;
+  vendorEmail?: string;
+  vendorPhone?: string;
   vendorCategory: 'Client List' | 'Procucev - AI Rec' | 'Procucev Network';
   unitPrice: number;
   totalPrice: number;
@@ -740,9 +742,11 @@ export interface RFQItem {
   extendedByEmail?: string | null;
   buyerDetailsHidden?: boolean;
   buyerDetailsHiddenUntil?: string;
+  buyerDetailsVisibleUntil?: string;
   buyerName?: string;
   buyerCompany?: string;
   buyerEmail?: string;
+  buyerPhone?: string;
   buyerContact?: string;
   poFinalised?: boolean;
   poNumber?: string;
@@ -4239,4 +4243,30 @@ export type WorkspaceBasePath = '/admin' | '/category-manager';
 /** Shared props for route-prefix-aware oversight view adapters. */
 export interface WorkspaceViewProps {
   basePath?: WorkspaceBasePath;
+}
+
+/** Result of resolving and validating submitted division and category tags on buyer vendor forms. */
+export type VendorSubmittedCategoriesResult =
+  | {
+      ok: true;
+      majorCategory: string;
+      minorCategories: string[];
+      majorCategories: string[];
+    }
+  | {
+      ok: false;
+      title: string;
+      message: string;
+    };
+
+/** Props for the shared AddVendorButton component (trigger button + Add Vendor modal). */
+export interface AddVendorButtonProps {
+  /** Optional callback invoked after the backend confirms creating a vendor. */
+  onVendorAdded?: (vendor: VendorEntry) => void;
+  /** Optional CSS class override for the trigger button. */
+  buttonClassName?: string;
+  /** Optional icon size in pixels for the `+` icon inside the trigger button (default 14). */
+  iconSize?: number;
+  /** Optional `data-testid` attribute for the trigger button (default `'open-add-vendor-modal'`). */
+  testId?: string;
 }

@@ -1449,6 +1449,9 @@ export const UI_STRINGS = {
     sourceFileLabel: 'Source Document',
     sourceEmailLabel: 'Source Email',
     createdLabel: 'Raised On',
+    buyerCompanyLabel: 'Buyer Company Name',
+    buyerEmailLabel: 'Buyer Email ID',
+    buyerPhoneLabel: 'Buyer Phone Number',
     referenceLabel: 'Record ID',
 
     // Commercial & logistics
@@ -1508,6 +1511,8 @@ export const UI_STRINGS = {
     // Quotes
     quotesHeading: 'Vendor Quotations',
     colVendor: 'Vendor',
+    colVendorEmail: 'Vendor Email',
+    colVendorPhone: 'Vendor Phone',
     colUnitPrice: 'Unit Price',
     colTotalPrice: 'Total',
     colLeadTime: 'Lead Time',
@@ -4001,10 +4006,27 @@ export const UI_STRINGS = {
 
   addVendorModal: {
     heading: 'Add Vendor',
+    submittingLabel: 'Adding…',
+    cancelLabel: 'Cancel',
     description: 'Add a vendor you deal with directly to your vendor directory only.',
+    companyNameLabel: 'Company Name',
+    companyNamePlaceholder: 'Legal company name',
+    contactPersonLabel: 'Contact Person Name',
+    contactPersonPlaceholder: 'Full name',
     phoneLabel: 'Phone',
     editPhoneLabel: 'Phone / Mobile Number',
     phonePlaceholder: '10-digit mobile number (e.g. 9876543210)',
+    emailLabel: 'Email',
+    emailPlaceholder: 'name@company.com',
+    cityLabel: 'City',
+    cityPlaceholder: 'e.g. Pune',
+    stateLabel: 'State',
+    statePlaceholder: 'e.g. Maharashtra',
+    ratingLabel: 'Rating (1.0 - 5.0)',
+    ratingPlaceholder: '1.0 - 5.0',
+    gstinLabel: 'GSTIN',
+    gstinPlaceholder: '15-character GSTIN (e.g., 29ABCDE1234F1Z5)',
+    invalidGstinTitle: 'Invalid GSTIN',
     validationErrorTitle: 'Validation Error',
     requiredFieldsError:
       'Please complete all required fields including Division, Category, City, State, Pincode, GSTIN and Rating (1.0 - 5.0).',

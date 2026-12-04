@@ -32,6 +32,7 @@ import { rfqAttachmentUrl, updateRFQ, extendRFQ, replyToRFQInquiry, submitRFQInq
 import { getVendorPresence } from '@/lib/vendorPresenceClient';
 import QuoteAttachmentLink from '@/app/components/QuoteAttachmentLink';
 import AttachmentPreviewModal from '@/app/components/AttachmentPreviewModal';
+import AddVendorButton from '@/app/components/AddVendorButton';
 import InviteVendorsModal from '@/app/category-manager/InviteVendorsModal';
 import { getMinorCategories, hasMajorCategory } from '@/lib/categoryTaxonomy';
 import { isBuyerUploaded, isProcucevVendor } from './vendor-summary';
@@ -50,6 +51,7 @@ import type {
   SupplierCategoryOption,
   SupplierFilterableCategory,
   VendorChatChannel,
+  VendorEntry,
 } from '@/lib/types';
 import {
   ArrowLeft,
@@ -971,6 +973,17 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
   const openCloseModal = () => {
     setCloseModalOpen(true);
   };
+
+  const handleVendorAdded = useCallback(
+    (vendor: VendorEntry) => {
+      logger.info(
+        'Added vendor from RFQ details',
+        { vendorId: vendor.id, vendorName: vendor.name, rfqNumber: activeRfq?.rfqNumber },
+        'RFQ_DETAILS'
+      );
+    },
+    [activeRfq?.rfqNumber]
+  );
 
   const handleCloseRFQ = async () => {
     if (!activeRfq || isClosing || isVendor) return;
@@ -1963,25 +1976,18 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
 
   const myQuote = (quotes || []).find(isVendorQuote);
   const myQuoteSubmittedAt = myQuote?.submittedAt || (myQuote as any)?.createdAt;
-  const isSubmittedQuote = Boolean(myQuote);
-  const isWithin48h = Boolean(
-    isSubmittedQuote && myQuoteSubmittedAt && Date.now() - new Date(myQuoteSubmittedAt).getTime() < 48 * 60 * 60 * 1000
+  const isSubmittedQuote = Boolean(
+    myQuote && !(myQuote as any).isDraft && String((myQuote as any).status || '').toLowerCase().trim() !== 'draft'
+  );
+  const hasElapsed50h = Boolean(
+    isSubmittedQuote &&
+      myQuoteSubmittedAt &&
+      Date.now() >= new Date(myQuoteSubmittedAt).getTime() + 50 * 60 * 60 * 1000
   );
   const isBuyerHidden =
-    Boolean((activeRfq as any)?.buyerDetailsHidden) || isWithin48h;
+    Boolean((activeRfq as any)?.buyerDetailsHidden) || !isSubmittedQuote || hasElapsed50h;
 
-  const rawMode = String(activeRfq.sourcingMode || '').toLowerCase().trim();
-  const isPublicMode =
-    isV0 ||
-    rawMode === 'mode_0' ||
-    rawMode === 'v0' ||
-    rawMode === 'version_0' ||
-    rawMode === 'mode_3' ||
-    rawMode === 'v3' ||
-    rawMode === 'version_3' ||
-    Boolean((activeRfq as any)?.isPublic);
-
-  const canViewBuyerDetails = !isVendor || (!isBuyerHidden && !isPublicMode && (isSubmittedQuote ? !isWithin48h : false));
+  const canViewBuyerDetails = !isVendor || !isBuyerHidden;
 
   const candidateNames = isVendor
     ? [
@@ -2160,6 +2166,13 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
                 </button>
               </>
             )}
+            {!isVendor && !isCategoryManager && (
+              <AddVendorButton
+                buttonClassName="btn btn-primary btn-xs font-bold inline-flex items-center gap-1.5 shadow-xs"
+                iconSize={12}
+                onVendorAdded={handleVendorAdded}
+              />
+            )}
             {activeRfq.status !== 'Closed' &&
               activeRfq.status !== 'Expired' &&
               activeRfq.status !== 'PO Generated' &&
@@ -2294,7 +2307,7 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
               </span>
             </Row>
           )}
-          {requestedByEmail && (!isVendor || canViewBuyerDetails) && (
+          {!isVendor && requestedByEmail && (
             <Row label={DETAILS.userEmailLabel || 'User Email'}>
               <span className="mono text-indigo-600 dark:text-indigo-400">
                 {requestedByEmail}
@@ -2322,6 +2335,36 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
           <Row label={DETAILS.createdLabel}>
             <span className="mono">{formatIndianDateTime(activeRfq.createdAt)}</span>
           </Row>
+          {isVendor && canViewBuyerDetails && (
+            <>
+              <Row label={DETAILS.buyerCompanyLabel}>
+                <span className="font-semibold text-slate-900 dark:text-white">
+                  {String(
+                    (activeRfq as any).buyerCompany ||
+                      (activeRfq as any).buyerAccountName ||
+                      (activeRfq as any).buyerName ||
+                      activeBuyerAccount?.organizationName ||
+                      ''
+                  ).trim() || DETAILS.unsetValue}
+                </span>
+              </Row>
+              <Row label={DETAILS.buyerEmailLabel}>
+                <span className="mono text-indigo-600 dark:text-indigo-400">
+                  {requestedByEmail || DETAILS.unsetValue}
+                </span>
+              </Row>
+              <Row label={DETAILS.buyerPhoneLabel}>
+                <span className="mono text-slate-800 dark:text-gray-200">
+                  {String(
+                    (activeRfq as any).buyerPhone ||
+                      (activeRfq as any).buyerContact ||
+                      activeBuyerAccount?.mobileNumber ||
+                      ''
+                  ).trim() || DETAILS.unsetValue}
+                </span>
+              </Row>
+            </>
+          )}
         </Card>
 
         <Card
@@ -3262,6 +3305,8 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
                 <thead className="bg-slate-50 dark:bg-gray-950/60 text-slate-600 dark:text-gray-400 text-[10px] uppercase tracking-wider font-bold">
                   <tr>
                     <th className="px-4 py-2.5">{DETAILS.colVendor}</th>
+                    <th className="px-4 py-2.5">{DETAILS.colVendorEmail}</th>
+                    <th className="px-4 py-2.5">{DETAILS.colVendorPhone}</th>
                     <th className="px-4 py-2.5 text-right">{DETAILS.colUnitPrice}</th>
                     <th className="px-4 py-2.5 text-right">{DETAILS.colTotalPrice}</th>
                     <th className="px-4 py-2.5">{DETAILS.colLeadTime}</th>
@@ -3305,6 +3350,12 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
                               <div className="text-[10px] text-slate-400 dark:text-gray-500">{quote.vendorCategory}</div>
                             )}
                           </td>
+                          <td className="px-4 py-2.5 text-slate-700 dark:text-gray-300">
+                            <span className="mono">{quote.vendorEmail || DETAILS.unsetValue}</span>
+                          </td>
+                          <td className="px-4 py-2.5 text-slate-700 dark:text-gray-300">
+                            <span className="mono">{quote.vendorPhone || DETAILS.unsetValue}</span>
+                          </td>
                           <td className="px-4 py-2.5 text-right mono">{formatCurrency(quote.unitPrice)}</td>
                           <td className="px-4 py-2.5 text-right mono font-bold">{formatCurrency(quote.totalPrice)}</td>
                           <td className="px-4 py-2.5">{formatString(DETAILS.leadTimeDays, { days: quote.leadTimeDays })}</td>
@@ -3342,7 +3393,7 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
                         </tr>
                         {hasLineItems && isExpanded && (
                           <tr className="bg-slate-50/80 dark:bg-gray-950/60 border-t border-slate-100 dark:border-gray-800">
-                            <td colSpan={7} className="px-6 py-3">
+                            <td colSpan={9} className="px-6 py-3">
                               <div className="rounded-lg border border-slate-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-3 shadow-inner">
                                 <div className="text-[11px] font-bold text-slate-700 dark:text-gray-300 mb-2 flex items-center justify-between">
                                   <div className="flex items-center gap-1.5">
@@ -3415,6 +3466,12 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
                       </span>
                     </div>
                   <div className="grid grid-cols-2 gap-x-3 gap-y-1.5">
+                    <CardField label={DETAILS.colVendorEmail}>
+                      <span className="mono break-all">{quote.vendorEmail || DETAILS.unsetValue}</span>
+                    </CardField>
+                    <CardField label={DETAILS.colVendorPhone}>
+                      <span className="mono">{quote.vendorPhone || DETAILS.unsetValue}</span>
+                    </CardField>
                     <CardField label={DETAILS.colUnitPrice}>
                       <span className="mono">{formatCurrency(quote.unitPrice)}</span>
                     </CardField>
