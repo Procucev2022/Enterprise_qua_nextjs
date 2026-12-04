@@ -468,11 +468,11 @@ function normalizeDedupeCode(raw) {
 }
 
 function normalizeDedupeCompanyPhone(companyName, phone) {
-  const normalizedCompany = String(companyName || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  // Changed from company+phone to phone-only deduplication
   const digits = String(phone || '').replace(/\D/g, '');
   const normalizedPhone = digits.length >= 10 ? digits.slice(-10) : digits;
-  if (!normalizedCompany || normalizedPhone.length < 7) return null;
-  return `${normalizedCompany}|${normalizedPhone}`;
+  if (normalizedPhone.length < 7) return null;
+  return normalizedPhone;
 }
 
 function normalizeDedupeEmail(raw) {
