@@ -319,6 +319,7 @@ function buildVendorsPageQuerySpec({
   scopedBuyerId,
   activeOnly,
   subscriptionOnly,
+  buyerUploadedOnly,
 }) {
   const params = [];
   // Two parallel condition lists, not one translated after the fact: ILIKE
@@ -589,6 +590,24 @@ function buildVendorsPageQuerySpec({
     conditions.push(`((raw->>'subscriptionPlan' IS NOT NULL AND lower(raw->>'subscriptionPlan') NOT IN ('none', 'free', 'free_tier', 'free_trial', 'premium', '')) OR (raw->>'subscribedPlan' IS NOT NULL AND lower(raw->>'subscribedPlan') NOT IN ('none', 'free', 'free_tier', 'free_trial', 'premium', '')) OR (raw->>'plan' IS NOT NULL AND lower(raw->>'plan') NOT IN ('none', 'free', 'free_tier', 'free_trial', 'premium', '')) OR raw->>'isSubscribed' = 'true')`);
     d1Conditions.push(`((json_extract(raw, '$.subscriptionPlan') IS NOT NULL AND lower(json_extract(raw, '$.subscriptionPlan')) NOT IN ('none', 'free', 'free_tier', 'free_trial', 'premium', '')) OR (json_extract(raw, '$.subscribedPlan') IS NOT NULL AND lower(json_extract(raw, '$.subscribedPlan')) NOT IN ('none', 'free', 'free_tier', 'free_trial', 'premium', '')) OR (json_extract(raw, '$.plan') IS NOT NULL AND lower(json_extract(raw, '$.plan')) NOT IN ('none', 'free', 'free_tier', 'free_trial', 'premium', '')) OR json_extract(raw, '$.isSubscribed') = 1 OR json_extract(raw, '$.isSubscribed') = 'true')`);
   }
+  if (buyerUploadedOnly && !publicOnly) {
+    conditions.push(`(
+      source IN ('buyer_uploaded', 'buyer_manual', 'buyer_excel', 'vendor_master_ingestion', 'historical_purchase_dump')
+      OR raw->>'source' IN ('buyer_uploaded', 'buyer_manual', 'buyer_excel', 'vendor_master_ingestion', 'historical_purchase_dump')
+      OR COALESCE(raw->>'buyerId', '') <> ''
+      OR COALESCE(raw->>'buyerAccountId', '') <> ''
+      OR COALESCE(raw->>'buyerEmail', '') <> ''
+      OR COALESCE(raw->>'addedByBuyerCompany', '') <> ''
+    )`);
+    d1Conditions.push(`(
+      source IN ('buyer_uploaded', 'buyer_manual', 'buyer_excel', 'vendor_master_ingestion', 'historical_purchase_dump')
+      OR json_extract(raw,'$.source') IN ('buyer_uploaded', 'buyer_manual', 'buyer_excel', 'vendor_master_ingestion', 'historical_purchase_dump')
+      OR COALESCE(json_extract(raw,'$.buyerId'), '') <> ''
+      OR COALESCE(json_extract(raw,'$.buyerAccountId'), '') <> ''
+      OR COALESCE(json_extract(raw,'$.buyerEmail'), '') <> ''
+      OR COALESCE(json_extract(raw,'$.addedByBuyerCompany'), '') <> ''
+    )`);
+  }
   const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
   const rawD1Where = d1Conditions.length ? `WHERE ${d1Conditions.join(' AND ')}` : '';
   const d1Where = rawD1Where.replace(/__D1_EXTRA_(\d+)__/g, (_, idx) => `$${params.length + 1 + Number(idx)}`);
@@ -755,7 +774,7 @@ async function executeVendorsPageSingleQuery({
  * pagination. This does the LIMIT/OFFSET/search filtering in SQL instead, so
  * a page request only ever touches the rows it actually returns.
  */
-async function getVendorsPageFromDB({ limit, offset, search = '', email = '', category = '', minorTerms = [], state = '', city = '', pincode = '', publicOnly = false, scopedBuyerId = '', skipCount = false, activeOnly = false, subscriptionOnly = false } = {}) {
+async function getVendorsPageFromDB({ limit, offset, search = '', email = '', category = '', minorTerms = [], state = '', city = '', pincode = '', publicOnly = false, scopedBuyerId = '', skipCount = false, activeOnly = false, subscriptionOnly = false, buyerUploadedOnly = false } = {}) {
   // Pincode prefix (3–6 digits). Anything else is ignored rather than turned into a LIKE pattern.
   const cleanPincode = /^\d{3,6}$/.test(String(pincode || '').replace(/\s+/g, '')) ? String(pincode).replace(/\s+/g, '') : '';
   if (!pool.hasStorage()) return { rows: [], total: 0 };
@@ -779,6 +798,7 @@ async function getVendorsPageFromDB({ limit, offset, search = '', email = '', ca
     ...(cleanPincode ? [`pincode:${cleanPincode}`] : []),
     ...(activeOnly ? ['activeOnly'] : []),
     ...(subscriptionOnly ? ['subscriptionOnly'] : []),
+    ...(buyerUploadedOnly && !publicOnly ? ['buyerUploadedOnly'] : []),
   ]);
   if (cacheKey) {
     const cached = queryCache.get(cacheKey, []);
@@ -800,6 +820,7 @@ async function getVendorsPageFromDB({ limit, offset, search = '', email = '', ca
     scopedBuyerId,
     activeOnly,
     subscriptionOnly,
+    buyerUploadedOnly,
   });
 
   const fullSpec = buildSpec(searchTokens);

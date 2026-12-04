@@ -1546,6 +1546,12 @@ const VALIDATION_SCHEMAS = {
       enum: ['true', 'false', '1', '0'],
       message: 'subscriptionOnly must be true, false, 1, or 0.',
     },
+    buyerUploadedOnly: {
+      type: 'string',
+      required: false,
+      enum: ['true', 'false', '1', '0'],
+      message: 'buyerUploadedOnly must be true, false, 1, or 0.',
+    },
   },
 
   transactionalEmailPreview: {
