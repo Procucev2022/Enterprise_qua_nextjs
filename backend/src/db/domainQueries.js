@@ -4010,10 +4010,18 @@ async function upsertPaymentLinkInDB(link) {
 // ── Chaser Queue ─────────────────────────────────────────────────────────────
 // Persists pending chaser dispatches so they survive process restarts.
 
+// Chaser job statuses. New jobs are written as 'queued' and claimed as
+// 'dispatching'. Backends built before this change only claim 'pending' and
+// stale 'processing' rows, so a developer laptop still running old code against
+// the shared database can never take (and skip) a job the server must send.
+// The server still claims 'pending'/'processing' rows written by older code.
+const CHASER_WAITING_STATUSES_SQL = "('pending', 'queued')";
+const CHASER_CLAIMED_STATUSES_SQL = "('processing', 'dispatching')";
+
 const CHASER_JOB_INSERT_SQL = `INSERT INTO chaser_queue
        (id, rfq_number, rfq_id, vendor_id, vendor_name, vendor_phone, vendor_email,
         vendor_contact_person, rfq_title, channel, status, fire_at)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'pending',$11)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'queued',$11)
      ON CONFLICT (id) DO NOTHING`;
 
 function chaserJobParams(job) {
@@ -4103,18 +4111,18 @@ async function markChaserJobFailedInDB(id, errorMessage, attempts = 1) {
   const safeError = String(errorMessage || 'unknown').slice(0, RFQ_CHASER_ERROR_MAX_LENGTH);
   const result = await pool.query(
     `UPDATE chaser_queue
-     SET status = CASE WHEN attempts >= $3 THEN 'failed' ELSE 'pending' END,
+     SET status = CASE WHEN attempts >= $3 THEN 'failed' ELSE 'queued' END,
          fire_at = CASE WHEN attempts >= $3 THEN fire_at ELSE $4 END,
          error = $2,
          fired_at = CASE WHEN attempts >= $3 THEN CURRENT_TIMESTAMP ELSE NULL END,
          updated_at = CURRENT_TIMESTAMP
-     WHERE id = $1 AND status = 'processing'
+     WHERE id = $1 AND status IN ${CHASER_CLAIMED_STATUSES_SQL}
      RETURNING id, status, fire_at, attempts`,
     [id, safeError, RFQ_CHASER_MAX_ATTEMPTS, retryAt],
     { d1: true }
   );
   const retryState = result.rows?.[0] || null;
-  if (retryState?.status === 'pending') {
+  if (retryState?.status === 'queued' || retryState?.status === 'pending') {
     logger.warn('RFQ chaser delivery failed; retry scheduled', {
       chaserJobId: id,
       attempts: retryState.attempts,
@@ -4139,8 +4147,8 @@ async function rescheduleChaserJobInDB(id, fireAtIso) {
   if (!pool.hasStorage() || !id) return false;
   const result = await pool.query(
     `UPDATE chaser_queue
-        SET status = 'pending', fire_at = $2, fired_at = NULL, updated_at = CURRENT_TIMESTAMP
-      WHERE id = $1 AND status = 'processing'
+        SET status = 'queued', fire_at = $2, fired_at = NULL, updated_at = CURRENT_TIMESTAMP
+      WHERE id = $1 AND status IN ${CHASER_CLAIMED_STATUSES_SQL}
       RETURNING id`,
     [id, fireAtIso],
     { d1: true }
@@ -4165,7 +4173,7 @@ async function hasVendorUnlockedRfqInDB(vendorId, rfqIds) {
 async function cancelChaserJobsForRFQInDB(rfqNumber) {
   if (!pool.hasStorage()) return;
   await pool.query(
-    `UPDATE chaser_queue SET status='cancelled', updated_at=CURRENT_TIMESTAMP WHERE rfq_number=$1 AND status='pending'`,
+    `UPDATE chaser_queue SET status='cancelled', updated_at=CURRENT_TIMESTAMP WHERE rfq_number=$1 AND status IN ${CHASER_WAITING_STATUSES_SQL}`,
     [rfqNumber],
     { d1: true }
   );
@@ -4181,10 +4189,10 @@ async function getPendingChaserJobsFromDB(limit = 100) {
   const sql = hasLimit
     ? `SELECT id, rfq_number, rfq_id, vendor_id, vendor_name, vendor_phone,
             vendor_email, vendor_contact_person, rfq_title, channel, fire_at
-     FROM chaser_queue WHERE status='pending' ORDER BY fire_at ASC LIMIT $1`
+     FROM chaser_queue WHERE status IN ${CHASER_WAITING_STATUSES_SQL} ORDER BY fire_at ASC LIMIT $1`
     : `SELECT id, rfq_number, rfq_id, vendor_id, vendor_name, vendor_phone,
             vendor_email, vendor_contact_person, rfq_title, channel, fire_at
-     FROM chaser_queue WHERE status='pending' ORDER BY fire_at ASC LIMIT 1000`;
+     FROM chaser_queue WHERE status IN ${CHASER_WAITING_STATUSES_SQL} ORDER BY fire_at ASC LIMIT 1000`;
   const params = hasLimit ? [Math.min(Number(limit), 1000)] : [];
   const result = await pool.query(
     sql,
@@ -4194,10 +4202,10 @@ async function getPendingChaserJobsFromDB(limit = 100) {
       d1Text: hasLimit
         ? `SELECT id, rfq_number, rfq_id, vendor_id, vendor_name, vendor_phone,
             vendor_email, vendor_contact_person, rfq_title, channel, fire_at
-     FROM chaser_queue WHERE status='pending' ORDER BY fire_at ASC LIMIT $1`
+     FROM chaser_queue WHERE status IN ${CHASER_WAITING_STATUSES_SQL} ORDER BY fire_at ASC LIMIT $1`
         : `SELECT id, rfq_number, rfq_id, vendor_id, vendor_name, vendor_phone,
             vendor_email, vendor_contact_person, rfq_title, channel, fire_at
-     FROM chaser_queue WHERE status='pending' ORDER BY fire_at ASC LIMIT 1000`,
+     FROM chaser_queue WHERE status IN ${CHASER_WAITING_STATUSES_SQL} ORDER BY fire_at ASC LIMIT 1000`,
     }
   );
   return result.rows || [];
@@ -4213,16 +4221,16 @@ async function claimDueChaserJobsFromDB(now, staleBefore, limit = 25) {
   const safeLimit = Math.min(Math.max(Number(limit) || 25, 1), RFQ_COMPARISON_QUEUE_MAX_LIMIT);
   const result = await pool.query(
     `UPDATE chaser_queue
-     SET status='processing', attempts=attempts + 1, updated_at=$1
+     SET status='dispatching', attempts=attempts + 1, updated_at=$1
      WHERE id IN (
        SELECT id FROM chaser_queue
-       WHERE (status='pending' AND fire_at <= $1)
-          OR (status='processing' AND updated_at <= $2)
+       WHERE (status IN ${CHASER_WAITING_STATUSES_SQL} AND fire_at <= $1)
+          OR (status IN ${CHASER_CLAIMED_STATUSES_SQL} AND updated_at <= $2)
        ORDER BY fire_at ASC
        LIMIT $3
      )
-       AND ((status='pending' AND fire_at <= $1)
-         OR (status='processing' AND updated_at <= $2))
+       AND ((status IN ${CHASER_WAITING_STATUSES_SQL} AND fire_at <= $1)
+         OR (status IN ${CHASER_CLAIMED_STATUSES_SQL} AND updated_at <= $2))
      RETURNING id, rfq_number, rfq_id, vendor_id, vendor_name, vendor_phone,
                vendor_email, vendor_contact_person, rfq_title, channel, fire_at, attempts, created_at`,
     [now, staleBefore, safeLimit],

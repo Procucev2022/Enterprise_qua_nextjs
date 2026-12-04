@@ -4698,6 +4698,7 @@ function makeInquiry(overrides: any = {}): any {
       await waitFor(() =>
         expect(mockAddBuyerVendor).toHaveBeenCalledWith(
           expect.objectContaining({
+            rfqId: 'rfq-add-vendor-1',
             name: 'Precision Valves Co',
             email: 'sales@precisionvalves.in',
             majorCategory: 'Mechanical',
@@ -4714,6 +4715,42 @@ function makeInquiry(overrides: any = {}): any {
         'RFQ_DETAILS'
       );
       loggerInfoSpy.mockRestore();
+    });
+
+    it('hides "+ Add Vendor" on Mode 0 RFQs and shows it before Extend RFQ on Mode 1, Mode 2, and Mode 3 RFQs', () => {
+      (useApp as unknown as jest.Mock).mockReturnValue({
+        showToast: mockShowToast,
+        refreshFromDB: jest.fn().mockResolvedValue(undefined),
+        currentRole: 'buyer',
+        buyerVendors: [],
+        currentUserSession: { name: 'Lead Buyer', email: 'buyer@external.com', role: 'buyer' },
+      });
+
+      for (const mode0Value of ['mode_0', '0', 'Mode 0']) {
+        const { unmount } = renderDetails(
+          buildRFQ({ id: `rfq-m0-${mode0Value}`, rfqNumber: 'RFQ-M0-HIDE', sourcingMode: mode0Value as RFQItem['sourcingMode'] })
+        );
+        expect(screen.queryByTestId('open-add-vendor-modal')).not.toBeInTheDocument();
+        expect(screen.getByRole('button', { name: new RegExp(DETAILS.extendRfqAction, 'i') })).toBeInTheDocument();
+        unmount();
+      }
+
+      for (const supportedMode of ['mode_1', 'mode_2', 'mode_3', '1', '2', '3']) {
+        const { unmount } = renderDetails(
+          buildRFQ({
+            id: `rfq-supp-${supportedMode}`,
+            rfqNumber: `RFQ-SUPP-${supportedMode}`,
+            sourcingMode: supportedMode as RFQItem['sourcingMode'],
+            status: 'Quotes Pending',
+            isExtended: false,
+          })
+        );
+        const addBtn = screen.getByTestId('open-add-vendor-modal');
+        const extendBtn = screen.getByRole('button', { name: new RegExp(DETAILS.extendRfqAction, 'i') });
+        const buttonsInOrder = within(extendBtn.parentElement as HTMLElement).getAllByRole('button');
+        expect(buttonsInOrder.indexOf(addBtn)).toBeLessThan(buttonsInOrder.indexOf(extendBtn));
+        unmount();
+      }
     });
 
     it('hides "+ Add Vendor" for vendor and category_manager views', () => {

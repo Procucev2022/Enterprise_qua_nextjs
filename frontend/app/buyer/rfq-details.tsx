@@ -8,6 +8,7 @@ import { logger } from '@/lib/logger';
 import { normalizeAttachmentBlob, parseEmlContent, readBlobAsText } from '@/lib/attachmentPreview';
 import {
   SOURCING_MODES,
+  isDirectVendorAddSupportedRfqMode,
   PRESENCE_POLL_INTERVAL_MS,
   DEFAULT_EXTENSION_DAYS,
   EXTENSION_HOURS_PER_DAY,
@@ -974,16 +975,14 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
     setCloseModalOpen(true);
   };
 
-  const handleVendorAdded = useCallback(
-    (vendor: VendorEntry) => {
-      logger.info(
-        'Added vendor from RFQ details',
-        { vendorId: vendor.id, vendorName: vendor.name, rfqNumber: activeRfq?.rfqNumber },
-        'RFQ_DETAILS'
-      );
-    },
-    [activeRfq?.rfqNumber]
-  );
+  const handleVendorAdded = async (vendor: VendorEntry) => {
+    logger.info(
+      'Added vendor from RFQ details',
+      { vendorId: vendor.id, vendorName: vendor.name, rfqNumber: activeRfq?.rfqNumber },
+      'RFQ_DETAILS'
+    );
+    await syncUpdatedRfq();
+  };
 
   const handleCloseRFQ = async () => {
     if (!activeRfq || isClosing || isVendor) return;
@@ -2166,11 +2165,12 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
                 </button>
               </>
             )}
-            {!isVendor && !isCategoryManager && (
+            {!isVendor && !isCategoryManager && isDirectVendorAddSupportedRfqMode(activeRfq.sourcingMode) && (
               <AddVendorButton
+                rfqId={activeRfq.id || activeRfq.rfqNumber}
                 buttonClassName="btn btn-primary btn-xs font-bold inline-flex items-center gap-1.5 shadow-xs"
                 iconSize={12}
-                onVendorAdded={handleVendorAdded}
+                onSuccess={handleVendorAdded}
               />
             )}
             {activeRfq.status !== 'Closed' &&
