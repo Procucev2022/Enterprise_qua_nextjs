@@ -702,4 +702,113 @@ test('non-buyer user with query refresh = true handles hydration failure gracefu
     expect(ids).not.toContain('v-chinna-misattributed');
     expect(ids).not.toContain('v-master-vmr-current-draft');
   });
+
+  test('reconciles buyer directory with vendor_upload_history: hides other org uploads and restores own upload history fallback', async () => {
+    const vendorUploadHistoryQueries = require('../src/db/vendorUploadHistoryQueries');
+    jest.spyOn(storeService, 'ensureBuyerAccountForUser').mockResolvedValueOnce({
+      id: 'ba-veera',
+      organizationId: 'org-veera',
+      organizationName: 'Veera solutions pvt ltd',
+      corporateEmail: 'veerababuv2002@gmail.com',
+    });
+    jest.spyOn(storeService, 'getBootstrapData').mockResolvedValueOnce({
+      buyerAccounts: [],
+      vendors: [
+        {
+          id: 'v-veera-own',
+          name: 'Veera Own Vendor',
+          email: 'own@veera.test',
+          buyerId: 'ba-veera',
+          addedByBuyerCompany: 'Veera solutions pvt ltd',
+          source: 'buyer_excel',
+        },
+        {
+          id: 'v-chinna-leaked',
+          name: 'Chinna Leaked Vendor',
+          email: 'leaked@chinna.test',
+          buyerId: 'ba-veera',
+          addedByBuyerCompany: 'Veera solutions pvt ltd',
+          source: 'buyer_excel',
+        },
+      ],
+      evaluations: [],
+      auditLogs: [],
+    });
+    jest.spyOn(vendorIngestionQueries, 'findLatestSession').mockResolvedValueOnce(null);
+    jest.spyOn(vendorIngestionQueries, 'findOrganizationVendorMasterRecords').mockResolvedValueOnce([]);
+    jest.spyOn(vendorUploadHistoryQueries, 'listUploadHistory').mockResolvedValueOnce([
+      {
+        id: 'up-veera-failed',
+        status: 'FAILED',
+        ownerKey: 'ba-veera',
+        buyerId: 'ba-veera',
+        records: [{ id: 'v-failed', name: 'Failed Vendor', email: 'failed@veera.test' }],
+      },
+      {
+        id: 'up-veera-1',
+        status: 'COMPLETED',
+        ownerKey: 'ba-veera',
+        buyerId: 'ba-veera',
+        records: [
+          { id: 'v-veera-own', name: 'Veera Own Vendor', email: 'own@veera.test' },
+          { id: '', name: '', email: 'restored@veera.test', minorCategories: ['Boxes'], city: 'Pune' },
+          { id: 'v-veera-nominor', name: 'No Minor Vendor', email: 'nominor@veera.test' },
+          { id: 'v-blank', name: '', email: '' },
+        ],
+      },
+    ]);
+    jest.spyOn(vendorUploadHistoryQueries, 'listAllUploadHistory').mockResolvedValueOnce([
+      {
+        id: 'up-cm-1',
+        role: 'category_manager',
+        ownerKey: 'cm@procucev.com',
+        records: [{ email: 'cm@network.test' }],
+      },
+      {
+        id: 'up-veera-1',
+        role: 'buyer',
+        ownerKey: 'ba-veera',
+        buyerId: 'ba-veera',
+        records: [{ email: 'own@veera.test' }],
+      },
+      {
+        id: 'up-chinna-1',
+        role: 'buyer',
+        status: 'COMPLETED',
+        ownerKey: 'org-chinna',
+        buyerId: 'ba-chinna',
+        records: [
+          { id: 'v-chinna-1', name: 'Chinna Leaked Vendor', email: 'leaked@chinna.test' },
+          { id: 'v-shared-1', name: 'Shared Email Vendor', email: 'own@veera.test' },
+        ],
+      },
+    ]);
+
+    const res = mockRes();
+    await bootstrapController.getBootstrap(
+      { user: { role: 'buyer', sub: 'usr-veera', orgId: 'org-veera', email: 'veerababuv2002@gmail.com', orgName: 'Veera solutions pvt ltd' } },
+      res,
+      jest.fn()
+    );
+    const ids = res.data.data.vendors.map((v) => v.id);
+    expect(ids).toContain('v-veera-own');
+    expect(ids).toContain('v-hist-up-veera-1-1');
+    expect(ids).toContain('v-veera-nominor');
+    expect(ids).not.toContain('v-chinna-leaked');
+    expect(ids).not.toContain('v-failed');
+
+    // Also covers upload history query failure fallback gracefully
+    jest.spyOn(storeService, 'ensureBuyerAccountForUser').mockResolvedValueOnce(null);
+    jest.spyOn(storeService, 'getBootstrapData').mockResolvedValueOnce({ buyerAccounts: [], vendors: [], evaluations: [], auditLogs: [] });
+    jest.spyOn(vendorIngestionQueries, 'findLatestSession').mockResolvedValueOnce(null);
+    jest.spyOn(vendorIngestionQueries, 'findOrganizationVendorMasterRecords').mockResolvedValueOnce([]);
+    jest.spyOn(vendorUploadHistoryQueries, 'listUploadHistory').mockRejectedValueOnce(new Error('history db down'));
+    const errRes = mockRes();
+    await bootstrapController.getBootstrap(
+      { user: { role: 'buyer', sub: 'usr-err', orgId: 'org-err', email: 'err@test.com' } },
+      errRes,
+      jest.fn()
+    );
+    expect(errRes.statusCode).toBe(200);
+  });
 });
