@@ -1576,16 +1576,30 @@ describe('Indian address location extraction helpers', () => {
     });
   });
 
-  describe('normalizeSourcingMode', () => {
+  describe('normalizeSourcingMode and isDirectVendorAddSupportedRfqMode', () => {
     it('normalizes canonical and version aliases and returns null for empty or unknown values', () => {
-      const { normalizeSourcingMode } = require('@/lib/constants');
+      const { normalizeSourcingMode, isDirectVendorAddSupportedRfqMode } = require('@/lib/constants');
       expect(normalizeSourcingMode(null)).toBeNull();
       expect(normalizeSourcingMode('')).toBeNull();
+      expect(normalizeSourcingMode('0')).toBe('mode_0');
+      expect(normalizeSourcingMode('1')).toBe('mode_1');
+      expect(normalizeSourcingMode('2')).toBe('mode_2');
+      expect(normalizeSourcingMode('3')).toBe('mode_3');
       expect(normalizeSourcingMode('mode_0')).toBe('mode_0');
       expect(normalizeSourcingMode('version_1')).toBe('mode_1');
       expect(normalizeSourcingMode('V2')).toBe('mode_2');
       expect(normalizeSourcingMode('mode 3')).toBe('mode_3');
       expect(normalizeSourcingMode('unknown_mode')).toBeNull();
+
+      expect(isDirectVendorAddSupportedRfqMode(null)).toBe(false);
+      expect(isDirectVendorAddSupportedRfqMode('')).toBe(false);
+      expect(isDirectVendorAddSupportedRfqMode('mode_0')).toBe(false);
+      expect(isDirectVendorAddSupportedRfqMode('0')).toBe(false);
+      expect(isDirectVendorAddSupportedRfqMode(0)).toBe(false);
+      expect(isDirectVendorAddSupportedRfqMode('mode_1')).toBe(true);
+      expect(isDirectVendorAddSupportedRfqMode('mode_2')).toBe(true);
+      expect(isDirectVendorAddSupportedRfqMode('mode_3')).toBe(true);
+      expect(isDirectVendorAddSupportedRfqMode(2)).toBe(true);
     });
   });
 });
