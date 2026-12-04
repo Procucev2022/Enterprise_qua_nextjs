@@ -10,7 +10,7 @@ const cryptoService = require('../services/cryptoService');
 const authService = require('../services/authService');
 const { extractToken } = require('../middleware/auth');
 const rfqSummaryService = require('../services/rfqSummaryService');
-const { AUTH_MESSAGES } = require('../config/constants');
+const { AUTH_MESSAGES, canAccessUnmaskedVendorContacts } = require('../config/constants');
 const { sanitizePublicVendor } = require('../controllers/vendorController');
 const { applyQuotesVisibility, applyVendorBuyerPrivacy } = require('../controllers/rfqController');
 const graphqlUserCache = new WeakMap();
@@ -20,7 +20,7 @@ function sanitizeRfqForScope(rfq, scope) {
   if (scope.role === 'vendor') {
     return applyVendorBuyerPrivacy(rfq, scope.vendor);
   }
-  return applyQuotesVisibility(rfq, scope.role);
+  return applyQuotesVisibility(rfq, scope.role, scope.user || null);
 }
 
 /**
@@ -132,7 +132,7 @@ function canReadPrivateVendor(vendor, user, buyerId) {
 
 function vendorForGraphQL(vendor, user, buyerId) {
   if (!vendor || typeof vendor !== 'object') return null;
-  if (canReadPrivateVendor(vendor, user, buyerId)) return vendor;
+  if (canAccessUnmaskedVendorContacts(user) || canReadPrivateVendor(vendor, user, buyerId)) return vendor;
   const safeVendor = sanitizePublicVendor(vendor);
   return { ...safeVendor, email: safeVendor.email || null };
 }

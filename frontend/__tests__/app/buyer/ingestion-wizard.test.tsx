@@ -7,6 +7,7 @@ import IngestionWizard, {
   setEnableMode3,
 } from '@/app/buyer/ingestion-wizard';
 import { AppProvider, useApp } from '@/lib/store';
+import { authClient } from '@/lib/authClient';
 import { entitledSourcingModes, VENDOR_UPLOAD_HISTORY_STORAGE_KEY } from '@/lib/constants';
 import { validatePincode } from '@/lib/validationSchemas';
 import {
@@ -1906,48 +1907,59 @@ describe('IngestionWizard: Mode 3 Top Procucev Network Vendors (360° ranking)',
   });
 
   it('selects all / deselects all and dispatches the chosen Procucev vendors', async () => {
-    serveProcucevNetwork([NEAR, FAR]);
-    await enterMode3WithCategoryAndLocation();
+    const sessionSpy = jest.spyOn(authClient, 'getSessionUser').mockReturnValue({
+      id: 'usr-ext-1',
+      email: 'buyer@externalcorp.com',
+      name: 'External Buyer',
+      role: 'buyer',
+      orgId: 'org-ext',
+      orgName: 'External Corp',
+    });
+    try {
+      serveProcucevNetwork([NEAR, FAR]);
+      await enterMode3WithCategoryAndLocation();
 
-    await waitFor(() => expect(screen.getAllByTestId('procucev-v3-vendor').length).toBe(2));
+      await waitFor(() => expect(screen.getAllByTestId('procucev-v3-vendor').length).toBe(2));
 
-    // Select all → both selected.
-    fireEvent.click(screen.getByTestId('procucev-v3-select-all'));
-    expect(await screen.findByText('2 of 2 selected')).toBeInTheDocument();
+      // Select all → both selected.
+      fireEvent.click(screen.getByTestId('procucev-v3-select-all'));
+      expect(await screen.findByText('2 of 2 selected')).toBeInTheDocument();
 
-    // Deselect all → none selected.
-    fireEvent.click(screen.getByTestId('procucev-v3-select-all'));
-    expect(await screen.findByText('0 of 2 selected')).toBeInTheDocument();
+      // Deselect all → none selected.
+      fireEvent.click(screen.getByTestId('procucev-v3-select-all'));
+      expect(await screen.findByText('0 of 2 selected')).toBeInTheDocument();
 
-    // Single-select one vendor by clicking its card (scoped to the card so a
-    // confirmation modal from an earlier test can never shadow the match).
-    const nearCard = (await screen.findAllByTestId('procucev-v3-vendor')).find((c) =>
-      within(c).queryByText('Nearby Pumps Pvt Ltd')
-    ) as HTMLElement;
-    expect(nearCard).toBeTruthy();
-    fireEvent.click(nearCard);
-    expect(await screen.findByText('1 of 2 selected')).toBeInTheDocument();
+      // Single-select one vendor by clicking its card (scoped to the card so a
+      // confirmation modal from an earlier test can never shadow the match).
+      const nearCard = (await screen.findAllByTestId('procucev-v3-vendor')).find((c) =>
+        within(c).queryByText('Nearby Pumps Pvt Ltd')
+      ) as HTMLElement;
+      expect(nearCard).toBeTruthy();
+      fireEvent.click(nearCard);
+      expect(await screen.findByText('1 of 2 selected')).toBeInTheDocument();
 
-    const row = screen.getByPlaceholderText(MODAL.itemPlaceholder).closest('tr')!;
-    fireEvent.change(within(row).getByPlaceholderText(MODAL.qtyPlaceholder), { target: { value: '10' } });
-    fireEvent.change(within(row).getByPlaceholderText(MODAL.unitPlaceholder), { target: { value: 'Units' } });
+      const row = screen.getByPlaceholderText(MODAL.itemPlaceholder).closest('tr')!;
+      fireEvent.change(within(row).getByPlaceholderText(MODAL.qtyPlaceholder), { target: { value: '10' } });
+      fireEvent.change(within(row).getByPlaceholderText(MODAL.unitPlaceholder), { target: { value: 'Units' } });
 
-    completeRFQFields();
-    fireEvent.click(screen.getByRole('button', { name: /Create & Dispatch RFQ/i }));
+      completeRFQFields();
+      fireEvent.click(screen.getByRole('button', { name: /Create & Dispatch RFQ/i }));
 
-    await waitFor(() => expect(mockCreateRFQ).toHaveBeenCalled());
-    const assigned = mockCreateRFQ.mock.calls[0][0].assignedVendors || [];
-    const near = assigned.find((v: { id: string }) => v.id === 'proc-near');
-    expect(near).toBeTruthy();
-    expect(assigned.some((v: { id: string }) => v.id === 'proc-far')).toBe(false);
+      await waitFor(() => expect(mockCreateRFQ).toHaveBeenCalled());
+      const assigned = mockCreateRFQ.mock.calls[0][0].assignedVendors || [];
+      const near = assigned.find((v: { id: string }) => v.id === 'proc-near');
+      expect(near).toBeTruthy();
+      expect(assigned.some((v: { id: string }) => v.id === 'proc-far')).toBe(false);
 
-    // Double-blind: the dispatched Procucev entry carries only the company name
-    // plus the 'Procucev Network' tag — never its email, phone, or contact.
-    expect(near.name).toBe('Nearby Pumps Pvt Ltd');
-    expect(near.vendorCategory).toBe('Procucev Network');
-    expect(near.email).toBeNull();
-    expect(near.phone).toBeNull();
-    expect(near.contactPerson).toBeNull();
+      // Double-blind for external-domain buyer: carries company name + tag only, never email/phone/contact.
+      expect(near.name).toBe('Nearby Pumps Pvt Ltd');
+      expect(near.vendorCategory).toBe('Procucev Network');
+      expect(near.email).toBeNull();
+      expect(near.phone).toBeNull();
+      expect(near.contactPerson).toBeNull();
+    } finally {
+      sessionSpy.mockRestore();
+    }
   });
 
   it('shows an empty-state message when no Procucev network vendors match', async () => {
@@ -1960,6 +1972,99 @@ describe('IngestionWizard: Mode 3 Top Procucev Network Vendors (360° ranking)',
     // not flake the assertion.
     expect(await screen.findByText(/No Procucev network vendors matched/i)).toBeInTheDocument();
     expect(screen.queryAllByTestId('procucev-v3-vendor')).toHaveLength(0);
+  });
+
+  it('exposes Procucev vendor email, phone, and contactPerson in Mode 3 UI and dispatch payload for verified @procucev.com buyers', async () => {
+    const sessionSpy = jest.spyOn(authClient, 'getSessionUser').mockReturnValue({
+      id: 'usr-proc-1',
+      email: 'sourcer@procucev.com',
+      name: 'Procucev Buyer',
+      role: 'buyer',
+      orgId: 'org-proc',
+      orgName: 'Procucev',
+      emailVerified: true,
+    });
+    try {
+      serveProcucevNetwork([NEAR, FAR]);
+      await enterMode3WithCategoryAndLocation();
+
+      const cards = await screen.findAllByTestId('procucev-v3-vendor');
+      expect(cards.length).toBe(2);
+      const nearCard = cards.find((c) => within(c).queryByText('Nearby Pumps Pvt Ltd')) as HTMLElement;
+      expect(within(nearCard).getByText('sales@nearbypumps.in')).toBeInTheDocument();
+      expect(within(nearCard).getByText('+91 90000 11111')).toBeInTheDocument();
+
+      fireEvent.click(nearCard);
+      const row = screen.getByPlaceholderText(MODAL.itemPlaceholder).closest('tr')!;
+      fireEvent.change(within(row).getByPlaceholderText(MODAL.qtyPlaceholder), { target: { value: '5' } });
+      fireEvent.change(within(row).getByPlaceholderText(MODAL.unitPlaceholder), { target: { value: 'Nos' } });
+
+      completeRFQFields();
+      fireEvent.click(screen.getByRole('button', { name: /Create & Dispatch RFQ/i }));
+
+      await waitFor(() => expect(mockCreateRFQ).toHaveBeenCalled());
+      const assigned = mockCreateRFQ.mock.calls[0][0].assignedVendors || [];
+      const near = assigned.find((v: { id: string }) => v.id === 'proc-near');
+      expect(near.email).toBe('sales@nearbypumps.in');
+      expect(near.phone).toBe('+91 90000 11111');
+      expect(near.contactPerson).toBe('N. Rao');
+    } finally {
+      sessionSpy.mockRestore();
+    }
+  });
+
+  it('shows Procucev matched vendor contacts in Mode 0, Mode 1, and Mode 2 only for verified @procucev.com buyers', async () => {
+    serveProcucevNetwork([NEAR]);
+    const sessionSpy = jest.spyOn(authClient, 'getSessionUser').mockReturnValue({
+      id: 'usr-proc-2',
+      email: 'team@procucev.com',
+      name: 'Procucev Buyer',
+      role: 'buyer',
+      orgId: 'org-proc',
+      orgName: 'Procucev',
+      emailVerified: true,
+    });
+    try {
+      const { unmount } = renderWizard();
+      const row = screen.getByPlaceholderText(MODAL.itemPlaceholder).closest('tr')!;
+      const [majorSelect] = within(row).getAllByRole('combobox') as HTMLSelectElement[];
+      fireEvent.change(majorSelect, { target: { value: 'Engineering Spares - Mechanical' } });
+
+      // Mode 0
+      chooseSourcingMode('mode_0');
+      expect(await screen.findByText('sales@nearbypumps.in')).toBeInTheDocument();
+      expect(screen.getByText('+91 90000 11111')).toBeInTheDocument();
+
+      // Mode 1
+      chooseSourcingMode('mode_1');
+      expect(await screen.findByText('sales@nearbypumps.in')).toBeInTheDocument();
+
+      // Mode 2
+      chooseSourcingMode('mode_2');
+      expect(await screen.findByText('sales@nearbypumps.in')).toBeInTheDocument();
+      unmount();
+
+      // External buyer must NOT see Procucev preview contacts in Mode 0 / Mode 1 / Mode 2
+      sessionSpy.mockReturnValue({
+        id: 'usr-ext-2',
+        email: 'buyer@externalcorp.com',
+        name: 'External Buyer',
+        role: 'buyer',
+        orgId: 'org-ext',
+        orgName: 'External Corp',
+        emailVerified: true,
+      });
+      renderWizard();
+      const extRow = screen.getByPlaceholderText(MODAL.itemPlaceholder).closest('tr')!;
+      const [extMajorSelect] = within(extRow).getAllByRole('combobox') as HTMLSelectElement[];
+      fireEvent.change(extMajorSelect, { target: { value: 'Engineering Spares - Mechanical' } });
+      chooseSourcingMode('mode_0');
+      expect(screen.queryByText('sales@nearbypumps.in')).not.toBeInTheDocument();
+      chooseSourcingMode('mode_2');
+      expect(screen.queryByText('sales@nearbypumps.in')).not.toBeInTheDocument();
+    } finally {
+      sessionSpy.mockRestore();
+    }
   });
 
   it('reports the buyer-selected Procucev count in the success modal, not just the server count', async () => {

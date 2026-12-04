@@ -368,6 +368,13 @@ describe('ModalsBooster — branch boost suite for Modals.tsx', () => {
 
   describe('RFQFollowUpDeepDiveModal status badges and hybrid modes', () => {
     it('covers all channel status badges and hybrid vendor attribution', () => {
+      (storeModule.useApp as jest.Mock).mockReturnValue({
+        approvePO: mockApprovePO,
+        triggerChannelChaser: mockTriggerChannelChaser,
+        showToast: mockShowToast,
+        currentRole: 'category_manager',
+        currentUserSession: { role: 'category_manager', email: 'cm@procucev.com', emailVerified: true },
+      });
       const complexRfq: RFQItem = {
         id: 'rfq-complex-fu',
         rfqNumber: 'RFQ-COMPLEX-001',
@@ -422,8 +429,8 @@ describe('ModalsBooster — branch boost suite for Modals.tsx', () => {
         />
       );
 
-      expect(screen.getByText('Assigned Vendor')).toBeInTheDocument();
-      expect(screen.getByText('Procucev Network Partner')).toBeInTheDocument();
+      expect(screen.getAllByText('Assigned Vendor').length).toBeGreaterThanOrEqual(1);
+      expect(screen.getAllByText('Procucev Network Partner').length).toBeGreaterThanOrEqual(1);
 
       // Check Calls tab with failed filtering
       const callsTab = screen.getByText(/Calls \(/i);

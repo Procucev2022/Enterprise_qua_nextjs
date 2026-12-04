@@ -93,6 +93,14 @@ async function login(req, res, next) {
       'AUTH_CONTROLLER'
     );
     if (respondIfAuthStorageUnavailable(res, err)) return;
+    if (err?.code === 'EMAIL_OTP_VERIFICATION_REQUIRED' || err?.requiresVerification === true) {
+      return res.status(err.statusCode || 403).json({
+        success: false,
+        code: err.code || 'EMAIL_OTP_VERIFICATION_REQUIRED',
+        requiresVerification: true,
+        error: err.message || AUTH_MESSAGES.PROCUCEV_EMAIL_VERIFICATION_REQUIRED,
+      });
+    }
     return res.status(401).json({ success: false, error: err.message || AUTH_MESSAGES.AUTH_FAILED_FALLBACK });
   }
 }
@@ -279,6 +287,14 @@ async function getSession(req, res, next) {
             mobile: freshUser.mobile || sessionUser.mobile,
             passwordChangeRequired: freshUser.resetPasswordRequired === true,
             vendorMasterUploaded: freshUser.vendorMasterUploaded === true || sessionUser.vendorMasterUploaded === true,
+            ...(freshUser.verificationStatus ? { verificationStatus: freshUser.verificationStatus } : {}),
+            ...(typeof sessionUser.emailVerified === 'boolean' || freshUser.verificationStatus
+              ? {
+                  emailVerified:
+                    String(freshUser.verificationStatus || '').toUpperCase() === 'EMAIL_VERIFIED' ||
+                    sessionUser.emailVerified === true,
+                }
+              : {}),
           };
         }
       } catch (refreshErr) {
