@@ -1554,6 +1554,25 @@ async function ensureBuyerOrganization({
   return orgUuid;
 }
 
+async function updateUserVerificationStatusByUuid(
+  userUuid,
+  verificationStatus = IDENTITY_MASTER_DATA.VERIFICATION_VERIFIED,
+  actorEmail = 'email-otp-verification'
+) {
+  if (!pool.hasStorage() || !userUuid) return false;
+  const result = await pool.query(
+    'update "user" set verification_status = $1, last_modified_by = $2, last_modified_ts = now() where uuid = $3',
+    [verificationStatus, actorEmail, String(userUuid)],
+    {
+      d1: true,
+      d1Text:
+        'update "user" set verification_status = $1, last_modified_by = $2, last_modified_ts = strftime(\'%Y-%m-%dT%H:%M:%fZ\',\'now\') where uuid = $3',
+    }
+  );
+  queryCache.invalidate('user');
+  return (result?.rowCount || 0) > 0;
+}
+
 module.exports = {
   normalizePhone,
   mapRoleName,
@@ -1573,6 +1592,7 @@ module.exports = {
   insertStaffAccount,
   updateUserPassword,
   updateUserPasswordByUuid,
+  updateUserVerificationStatusByUuid,
   updateBuyerOnboardingStatus,
   ensureBuyerOrganization,
   MASTER_TABLES,
