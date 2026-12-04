@@ -567,6 +567,26 @@ describe('Authentication against the account records (/api/auth)', () => {
       expect(mailerService.sendOtpEmail).not.toHaveBeenCalled();
     });
 
+    test('permits Email OTP request for Category Manager-invited vendor with resetPasswordRequired and real mobile', async () => {
+      const invitedVendor = vendorRecord({
+        email: 'invited.vendor@example.com',
+        mobile: `+91${MOBILE}`,
+        verificationStatus: 'EMAIL_VERIFIED',
+        resetPasswordRequired: true,
+      });
+      jest.spyOn(identityQueries, 'findUserByEmail').mockResolvedValue(invitedVendor);
+      jest.spyOn(identityQueries, 'findUserByEmailAndPhone').mockResolvedValue(invitedVendor);
+
+      const res = await authService.requestOtp('invited.vendor@example.com', MOBILE, 'vendor', '::1');
+      expect(res.success).toBe(true);
+      expect(mailerService.sendOtpEmail).toHaveBeenCalledWith(
+        'invited.vendor@example.com',
+        expect.any(String),
+        expect.any(Number),
+        expect.any(Object)
+      );
+    });
+
     test('requestOtp controller returns 403 with ACCOUNT_VERIFICATION_REQUIRED for pending onboarding account', async () => {
       const err = new Error(AUTH_MESSAGES.ACCOUNT_VERIFICATION_REQUIRED);
       err.code = 'ACCOUNT_VERIFICATION_REQUIRED';
