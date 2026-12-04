@@ -991,11 +991,11 @@ export const UI_STRINGS = {
         description: 'Buyer-wise enquiry governance',
       },
       modeEvaluations: {
-        label: 'Mode 3 Evaluations',
+        label: 'Evaluations',
         description: 'Autonomous sourcing evaluation reports',
       },
       vendorPerformance: {
-        label: 'Vendor Performance',
+        label: 'Vendor Console',
         description: 'Supplier scorecards & bid reliability',
       },
       categoryTrends: {
@@ -3310,6 +3310,7 @@ export const UI_STRINGS = {
       previous: 'Previous',
       next: 'Next',
       pageIndicator: 'Page {current} of {total}',
+      loadingRecords: 'Loading records...',
     },
 
     registrationsDashboard: {
@@ -3985,6 +3986,30 @@ export const UI_STRINGS = {
     docColStatus: 'Audit Status',
     docStatusVerified: '✓ Verified',
     docMoreCount: '+ {count} more attachment(s) on record.',
+    pickerHeadingManagement: 'All Platform & Buyer-Uploaded Suppliers',
+    searchPlaceholderManagement: 'Search suppliers by name, buyer, category...',
+    noSuppliersManagement: 'No suppliers available',
+    managementKpi: {
+      totalRequests: 'TOTAL EVALUATION REQUEST',
+      totalCompleted: 'TOTAL COMPLETED',
+      totalPending: 'TOTAL PENDING',
+      popupTitleAll: 'All 360° Evaluation Requests',
+      popupTitleCompleted: 'Completed 360° Evaluations',
+      popupTitlePending: 'Pending 360° Evaluations',
+      popupSubtitle: 'Live Action Center 360° evaluation records from database',
+      popupSearchPlaceholder: 'Search by supplier, buyer, source, category, or status...',
+      colSupplierDetails: 'Supplier Details',
+      colBuyerSource: 'Buyer / Source',
+      colStatus: 'Evaluation Status',
+      colScore360: '360° Score',
+      badgeCompleted: 'COMPLETED',
+      badgePending: 'PENDING',
+      buyerUploadedTag: 'Buyer Uploaded',
+      procucevVendorTag: 'Procucev Vendor',
+      buyerPrefix: 'Buyer: {buyer}',
+      noBuyerAttribution: 'Platform Network',
+      loadingEvaluations: 'Loading evaluation records...',
+    },
   },
 
   vendorEvaluationRequest: {
