@@ -463,12 +463,6 @@ function formatIngestionMessage(template, values = {}) {
   );
 }
 
-function normalizeDedupeGstin(raw) {
-  const cleaned = String(raw || '').trim().toUpperCase().replace(/\s+/g, '');
-  if (!cleaned || PLACEHOLDER_GSTIN_VALUES.has(cleaned)) return '';
-  return cleaned.length >= 5 ? cleaned : '';
-}
-
 function normalizeDedupeCode(raw) {
   return String(raw || '').trim().toLowerCase();
 }
@@ -489,12 +483,10 @@ function normalizeDedupeEmail(raw) {
 function createVendorDedupeState() {
   return {
     existingEmails: new Set(),
-    existingGstins: new Set(),
     existingCodes: new Set(),
     existingNumericCodes: new Set(),
     existingCompanyPhones: new Set(),
     fileEmails: new Map(),
-    fileGstins: new Map(),
     fileCodes: new Map(),
     fileCompanyPhones: new Map(),
     usedSequentialCodes: new Set(),
@@ -507,9 +499,6 @@ function seedExistingVendorsIntoDedupeState(state, existingVendors = []) {
     if (!existing) continue;
     const emailKey = normalizeDedupeEmail(existing.email);
     if (emailKey) state.existingEmails.add(emailKey);
-
-    const gstinKey = normalizeDedupeGstin(existing.gstNumber || existing.gstin);
-    if (gstinKey) state.existingGstins.add(gstinKey);
 
     const codeKey = normalizeDedupeCode(existing.vendorCode);
     if (codeKey) {
@@ -527,10 +516,11 @@ async function loadExistingVendorDedupeState(session, organizationId) {
   const state = createVendorDedupeState();
   if (!pool.hasStorage() || !session) return state;
   try {
+    const scopeIds = [session.createdByUserId, organizationId].filter(Boolean);
     const existingVendors = await domainQueries.getVendorsByBuyerFromDB(
-      [session.createdByUserId, organizationId].filter(Boolean),
+      scopeIds,
       500,
-      session.createdByEmail || null
+      scopeIds.length > 0 ? null : (session.createdByEmail || null)
     );
     seedExistingVendorsIntoDedupeState(state, existingVendors);
     let existingMasterRecords =
@@ -540,7 +530,9 @@ async function loadExistingVendorDedupeState(session, organizationId) {
     if ((!Array.isArray(existingMasterRecords) || existingMasterRecords.length === 0) && session.id && typeof queries.findVendorMasterRecords === 'function') {
       existingMasterRecords = await queries.findVendorMasterRecords(session.id, organizationId, 500);
     }
-    seedExistingVendorsIntoDedupeState(state, existingMasterRecords);
+    const otherSessionMasterRecords = (Array.isArray(existingMasterRecords) ? existingMasterRecords : [])
+      .filter((r) => !session.id || r?.sessionId !== session.id);
+    seedExistingVendorsIntoDedupeState(state, otherSessionMasterRecords);
   } catch (err) {
     logger.warn(
       'Failed to pre-load existing buyer vendors for duplicate check; continuing with intra-file dedupe',
@@ -551,9 +543,8 @@ async function loadExistingVendorDedupeState(session, organizationId) {
   return state;
 }
 
-function checkAndRegisterVendorDedupe(state, { rowNumber, companyName, email, phone, gstNumber, explicitVendorCode }) {
+function checkAndRegisterVendorDedupe(state, { rowNumber, companyName, email, phone, explicitVendorCode }) {
   const emailKey = normalizeDedupeEmail(email);
-  const gstinKey = normalizeDedupeGstin(gstNumber);
   const codeKey = normalizeDedupeCode(explicitVendorCode);
   const companyPhoneKey = normalizeDedupeCompanyPhone(companyName, phone);
 
@@ -569,22 +560,6 @@ function checkAndRegisterVendorDedupe(state, { rowNumber, companyName, email, ph
       return {
         matchedAgainst: 'FILE',
         reason: formatIngestionMessage(VENDOR_INGESTION_MESSAGES.DUPLICATE_EMAIL_FILE, { value: email, firstRow }),
-      };
-    }
-  }
-
-  if (gstinKey) {
-    if (state.existingGstins.has(gstinKey)) {
-      return {
-        matchedAgainst: 'EXISTING_VENDOR',
-        reason: formatIngestionMessage(VENDOR_INGESTION_MESSAGES.DUPLICATE_GSTIN_EXISTING, { value: gstinKey }),
-      };
-    }
-    const firstRow = state.fileGstins.get(gstinKey);
-    if (firstRow !== undefined) {
-      return {
-        matchedAgainst: 'FILE',
-        reason: formatIngestionMessage(VENDOR_INGESTION_MESSAGES.DUPLICATE_GSTIN_FILE, { value: gstinKey, firstRow }),
       };
     }
   }
@@ -634,7 +609,6 @@ function checkAndRegisterVendorDedupe(state, { rowNumber, companyName, email, ph
   }
 
   if (emailKey) state.fileEmails.set(emailKey, rowNumber);
-  if (gstinKey) state.fileGstins.set(gstinKey, rowNumber);
   if (codeKey) state.fileCodes.set(codeKey, rowNumber);
   if (companyPhoneKey) state.fileCompanyPhones.set(companyPhoneKey, rowNumber);
   return null;
@@ -834,12 +808,14 @@ function seedExistingPoRecordsIntoDedupeState(state, existingRecords = []) {
   }
 }
 
-async function loadExistingPoDedupeState(organizationId) {
+async function loadExistingPoDedupeState(organizationId, excludeSessionId = null) {
   const state = createPoDedupeState();
   if (!organizationId || typeof queries.findExistingPoLineItemsByOrganization !== 'function') return state;
   try {
     const existing = await queries.findExistingPoLineItemsByOrganization(organizationId);
-    seedExistingPoRecordsIntoDedupeState(state, Array.isArray(existing) ? existing : []);
+    const filtered = (Array.isArray(existing) ? existing : [])
+      .filter((r) => !excludeSessionId || r?.sessionId !== excludeSessionId);
+    seedExistingPoRecordsIntoDedupeState(state, filtered);
   } catch (err) {
     logger.warn(
       'Failed to pre-load existing organization PO records for duplicate check; continuing with intra-file dedupe',
@@ -1151,7 +1127,7 @@ async function streamProcessCsvFile({ jobId, sessionId, organizationId, r2Key, f
       ? await loadExistingVendorDedupeState(session, organizationId)
       : null;
     const poDedupeState = jobType === 'PO_DUMP'
-      ? await loadExistingPoDedupeState(organizationId)
+      ? await loadExistingPoDedupeState(organizationId, sessionId)
       : null;
     let poSessionPrepared = false;
     const ensurePoSessionPrepared = async () => {
@@ -1350,7 +1326,7 @@ async function processArrayJob({ jobId, sessionId, organizationId, rows, fileNam
       ? await loadExistingVendorDedupeState(session, organizationId)
       : null;
     const poDedupeState = jobType === 'PO_DUMP'
-      ? await loadExistingPoDedupeState(organizationId)
+      ? await loadExistingPoDedupeState(organizationId, sessionId)
       : null;
     let poSessionPrepared = false;
     const ensurePoSessionPrepared = async () => {

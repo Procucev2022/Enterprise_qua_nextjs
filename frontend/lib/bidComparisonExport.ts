@@ -24,9 +24,25 @@ type QuoteWithTaxFields = QuoteComparison & {
   gstAmount?: number;
 };
 
+/** A line item quote that may carry extended tax percentage/amount fields. */
+type LineItemWithTaxFields = LineItemQuote & {
+  tax?: number;
+  gstRate?: number;
+  taxPercent?: number;
+};
+
 /** Cell shown where the quote does not record a value. Never a substitute number or label. */
 const EMPTY_CELL = UI_STRINGS.dataLoad.emptyCell;
 const QM = UI_STRINGS.screens.quoteMatrix;
+
+function parsePositiveFiniteNumber(value: unknown): number | null {
+  const parsed = parseOptionalFiniteNumber(value);
+  return parsed !== null && parsed > 0 ? parsed : null;
+}
+
+function roundToTwoDecimals(value: number): number {
+  return Number(value.toFixed(2));
+}
 
 /** Returns the RFQ's normalized line items array (`extractedEntities` with `lineItems` fallback). */
 export function getRfqLineItems(rfq?: RFQItem | null): ExtractedEntity[] {
@@ -169,6 +185,83 @@ export function resolveLineItemPricing(
 }
 
 /**
+ * Resolves the GST percentage (up to 2 decimal places) for one supplier's line item,
+ * reusing existing line-item tax fields first and falling back to quote-level tax rate
+ * or quote GST/Basic ratio when per-line GST is not specified individually.
+ */
+export function resolveLineItemGstPercent(
+  quote: QuoteComparison,
+  pricing: BidComparisonLineItemPricing,
+  quoteSummary?: BidComparisonQuoteSummary
+): number | null {
+  const hasPositivePrice =
+    (typeof pricing.rate === 'number' && pricing.rate > 0) ||
+    (typeof pricing.amount === 'number' && pricing.amount > 0);
+  if (!hasPositivePrice) {
+    return null;
+  }
+
+  const matched = pricing.matched as LineItemWithTaxFields | undefined;
+  if (matched) {
+    const explicitLineRate = parsePositiveFiniteNumber(
+      matched.taxRate ?? matched.gstPercent ?? matched.gstRate ?? matched.taxPercent
+    );
+    if (explicitLineRate !== null) {
+      return roundToTwoDecimals(explicitLineRate);
+    }
+
+    const lineTax = parsePositiveFiniteNumber(matched.taxAmount ?? matched.gstAmount ?? matched.tax);
+    const taxableBase =
+      parsePositiveFiniteNumber(matched.taxableAmount) ??
+      (typeof pricing.amount === 'number' && pricing.amount > 0 ? pricing.amount : null);
+    if (lineTax !== null && taxableBase !== null) {
+      return roundToTwoDecimals((lineTax / taxableBase) * 100);
+    }
+  }
+
+  const extQuote = quote as QuoteWithTaxFields & { gstRate?: number; taxPercent?: number };
+  const explicitQuoteRate = parsePositiveFiniteNumber(
+    extQuote.taxRate ?? extQuote.gstPercent ?? extQuote.gstRate ?? extQuote.taxPercent
+  );
+  if (explicitQuoteRate !== null) {
+    return roundToTwoDecimals(explicitQuoteRate);
+  }
+
+  const lineItems = quote.lineItemQuotes || [];
+  const hasAnyPerLineGst = lineItems.some((li) => {
+    const extLi = li as LineItemWithTaxFields;
+    return (
+      parsePositiveFiniteNumber(extLi.taxRate ?? extLi.gstPercent ?? extLi.gstRate ?? extLi.taxPercent) !== null ||
+      parsePositiveFiniteNumber(extLi.taxAmount ?? extLi.gstAmount ?? extLi.tax) !== null
+    );
+  });
+
+  if (
+    !hasAnyPerLineGst &&
+    quoteSummary &&
+    quoteSummary.gstAmount !== null &&
+    quoteSummary.gstAmount > 0 &&
+    quoteSummary.basicAmount !== null &&
+    quoteSummary.basicAmount > 0
+  ) {
+    return roundToTwoDecimals((quoteSummary.gstAmount / quoteSummary.basicAmount) * 100);
+  }
+
+  return null;
+}
+
+/** Formats a GST percentage up to 2 decimal places without trailing zeros, or returns the empty fallback. */
+export function formatGstPercentLabel(
+  gstPercent: number | null | undefined,
+  emptyFallback: string = EMPTY_CELL
+): string {
+  if (typeof gstPercent !== 'number' || !Number.isFinite(gstPercent) || gstPercent <= 0) {
+    return emptyFallback;
+  }
+  return `${roundToTwoDecimals(gstPercent)}%`;
+}
+
+/**
  * Computes Basic Amount, GST Amount, and Total Amount for one supplier quote
  * without double-counting GST when `totalPrice` already includes tax.
  */
@@ -305,8 +398,8 @@ export function formatWarrantyLabel(warrantyYears: unknown, emptyFallback: strin
 /**
  * Builds a styled 2D bid comparison worksheet matching the unified Bid Comparison Matrix UI:
  * - Header Row 1: S.No, Item / Vendor Description, Qty, UOM, merged vendor names with rank badges
- * - Header Row 2: Rate (₹), Amount (₹) under each vendor
- * - Line item rows: S.No (1..N), Item Description & Specs, Qty, UOM, Rate & Amount per vendor
+ * - Header Row 2: Rate (₹), GST %, Amount (₹) under each vendor
+ * - Line item rows: S.No (1..N), Item Description & Specs, Qty, UOM, Rate, GST %, Amount per vendor
  * - Bottom summary & commercial rows (NO Best Price row, NO blank rows):
  *   Basic Amount, GST Amount, Total Amount, Warranty, Payment Terms, Submitted, Remarks.
  */
@@ -331,20 +424,34 @@ export function buildBidComparisonWorksheet(rfq: RFQItem, quotes: QuoteCompariso
   ];
 
   safeQuotes.forEach((quote, qIdx) => {
-    const startCol = 4 + qIdx * 2;
+    const startCol = 4 + qIdx * 3;
     const rankInfo = rankMap.get(quote.vendorId || `idx-${qIdx}`);
     const vendorName = quote.vendorName || EMPTY_CELL;
     const headerTitle = quote.vendorName && rankInfo ? `${vendorName} (${rankInfo.badgeText})` : vendorName;
-    headerRow1.push(headerTitle, '');
-    headerRow2.push(QM.colRate, QM.colAmount);
+    headerRow1.push(headerTitle, '', '');
+    headerRow2.push(QM.colRate, QM.colGstPercent, QM.colAmount);
     merges.push({
       s: { r: 0, c: startCol },
-      e: { r: 0, c: startCol + 1 },
+      e: { r: 0, c: startCol + 2 },
     });
   });
 
-  const aoa: (string | number)[][] = [headerRow1, headerRow2];
+  const resolvedPricingsByItem = lineItems.map((item) =>
+    safeQuotes.map((quote) => resolveLineItemPricing(quote, item, lineItems.length))
+  );
   const vendorTotals: number[] = new Array(safeQuotes.length).fill(0);
+  resolvedPricingsByItem.forEach((rowPricings) => {
+    rowPricings.forEach((pricing, qIdx) => {
+      if (typeof pricing.amount === 'number') {
+        vendorTotals[qIdx] += pricing.amount;
+      }
+    });
+  });
+  const quoteSummaries = safeQuotes.map((quote, qIdx) =>
+    computeQuoteSummary(rfq, quote, vendorTotals[qIdx])
+  );
+
+  const aoa: (string | number)[][] = [headerRow1, headerRow2];
 
   lineItems.forEach((item, itemIdx) => {
     const sNo = itemIdx + 1;
@@ -357,11 +464,13 @@ export function buildBidComparisonWorksheet(rfq: RFQItem, quotes: QuoteCompariso
     const row: (string | number)[] = [sNo, itemName, hasQuantity ? quantity : '', uom];
 
     safeQuotes.forEach((quote, qIdx) => {
-      const { rate, amount } = resolveLineItemPricing(quote, item, lineItems.length);
-      row.push(rate !== null ? rate : '', amount !== null ? amount : '');
-      if (typeof amount === 'number') {
-        vendorTotals[qIdx] += amount;
-      }
+      const pricing = resolvedPricingsByItem[itemIdx][qIdx];
+      const gstPercent = resolveLineItemGstPercent(quote, pricing, quoteSummaries[qIdx]);
+      row.push(
+        pricing.rate !== null ? pricing.rate : '',
+        formatGstPercentLabel(gstPercent, ''),
+        pricing.amount !== null ? pricing.amount : ''
+      );
     });
 
     aoa.push(row);
@@ -371,14 +480,14 @@ export function buildBidComparisonWorksheet(rfq: RFQItem, quotes: QuoteCompariso
   const gstRow: (string | number)[] = ['', QM.rowGstAmount, '', ''];
   const totalRow: (string | number)[] = ['', QM.rowTotalAmount, '', ''];
 
-  safeQuotes.forEach((quote, qIdx) => {
-    const summary = computeQuoteSummary(rfq, quote, vendorTotals[qIdx]);
+  safeQuotes.forEach((_, qIdx) => {
+    const summary = quoteSummaries[qIdx];
     const basicVal = summary.basicAmount !== null ? summary.basicAmount : '';
     const gstVal = summary.gstAmount !== null ? summary.gstAmount : '';
     const totalVal = summary.basicAmount !== null && summary.gstAmount !== null ? summary.totalAmount ?? '' : '';
-    basicRow.push('', basicVal);
-    gstRow.push('', gstVal);
-    totalRow.push('', totalVal);
+    basicRow.push('', '', basicVal);
+    gstRow.push('', '', gstVal);
+    totalRow.push('', '', totalVal);
   });
   aoa.push(basicRow, gstRow, totalRow);
 
@@ -386,11 +495,11 @@ export function buildBidComparisonWorksheet(rfq: RFQItem, quotes: QuoteCompariso
     const row: (string | number)[] = ['', label, '', ''];
     const rowIdx = aoa.length;
     safeQuotes.forEach((quote, qIdx) => {
-      const startCol = 4 + qIdx * 2;
-      row.push(getValue(quote), '');
+      const startCol = 4 + qIdx * 3;
+      row.push(getValue(quote), '', '');
       merges.push({
         s: { r: rowIdx, c: startCol },
-        e: { r: rowIdx, c: startCol + 1 },
+        e: { r: rowIdx, c: startCol + 2 },
       });
     });
     aoa.push(row);
@@ -413,6 +522,7 @@ export function buildBidComparisonWorksheet(rfq: RFQItem, quotes: QuoteCompariso
   safeQuotes.forEach((quote) => {
     const nameLen = (quote.vendorName || '').length;
     cols.push({ wch: Math.max(14, Math.floor(nameLen / 2)) });
+    cols.push({ wch: 10 });
     cols.push({ wch: Math.max(16, Math.ceil(nameLen / 2)) });
   });
   worksheet['!cols'] = cols;

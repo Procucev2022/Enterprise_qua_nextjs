@@ -592,15 +592,33 @@ export default function VendorBillingHistory() {
                             {gstAmount !== null ? `₹${gstAmount.toFixed(2)}` : '—'}
                           </td>
                           <td className="px-4 py-3 text-center whitespace-nowrap">
-                            <span
-                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                                link.activated
-                                  ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-400'
-                                  : 'bg-slate-100 text-slate-600 dark:bg-gray-800 dark:text-gray-400'
-                              }`}
-                            >
-                              {link.activated ? 'Paid & Activated' : link.status || 'Pending'}
-                            </span>
+                            {(() => {
+                              const rawStatus = String(link.status || '').toLowerCase();
+                              const isCancelled = rawStatus === 'canceled' || rawStatus === 'cancelled';
+                              const isExpired = rawStatus === 'expired';
+                              const isUnpaidPending = !link.activated && (rawStatus === 'active' || rawStatus === 'created' || rawStatus === 'pending' || !rawStatus);
+                              const label = link.activated
+                                ? 'Paid & Activated'
+                                : isCancelled
+                                ? 'Cancelled'
+                                : isExpired
+                                ? 'Expired'
+                                : isUnpaidPending
+                                ? 'Unpaid / Pending'
+                                : link.status;
+                              const badgeCls = link.activated
+                                ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-400'
+                                : isCancelled
+                                ? 'bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-400'
+                                : isExpired
+                                ? 'bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-400'
+                                : 'bg-slate-100 text-slate-600 dark:bg-gray-800 dark:text-gray-400';
+                              return (
+                                <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${badgeCls}`}>
+                                  {label}
+                                </span>
+                              );
+                            })()}
                           </td>
                           <td className="px-4 py-3 text-right whitespace-nowrap">
                             <button

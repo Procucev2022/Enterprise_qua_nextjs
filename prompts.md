@@ -11561,3 +11561,68 @@ Strict Code-Reuse & Architecture Constraints:
 - If an account exists for that email and is still pending onboarding/verification—determined by reusing `isBuyerProfileUpdateRequired(buyer)` or checking `verificationStatus === 'PENDING_ONBOARDING' || onboardingRequired === true || tempPasswordRequired === true || phone === PLACEHOLDER_MOBILE_NUMBER || !phoneVerified`:
   - Abort OTP generation immediately (do not send an OTP and do not fall through to the generic `"Invalid email or mobile number"` error).
 ... [truncated for diff preview]
+
+
+---
+
+### Prompt 524
+
+**Timestamp**: 2026-12-03T11:31:50+05:30
+
+```text
+Update the shared **Bid Comparison Matrix** (`SharedBidComparisonMatrix.tsx` and `bidComparisonExport.ts`) so that **both the Category Manager Portal and the Buyer Portal** display the new **`GST %`** sub-column between **`Rate (₹)`** and **`Amount (₹)`**, matching the previous shared matrix unification (PR #549).
+
+### 1. Apply Identically Across Both Portals (Reuse Existing Code)
+- **Single Shared Implementation for Both Portals:** Ensure this change takes effect identically in **both**:
+  1. **Category Manager Portal:** `All RFQs` → `Quote Matrix` (`/category-manager/quote-matrix`)
+  2. **Buyer Portal:** `RFQ Summary` (`/buyer/rfq-summary`) → `Quotes ->`
+- **Verify No Portal-Specific Overrides:** Check both the Category Manager and Buyer route/page wrappers to confirm neither portal has separate column definitions, legacy table overrides, or prop flags that hide or alter the `GST %` column.
+- **Reuse Existing GST Logic (Zero Duplication):** Inspect how line-item GST percentage / GST rate is already parsed, normalized, and stored in `SharedBidComparisonMatrix.tsx`, quote parsing services, and `bidComparisonExport.ts`. Reuse that exact existing field and helper—do not create duplicate backend endpoints or duplicate calculation logic.
+
+---
+
+### 2. Vendor Sub-Columns (`Rate (₹)` | `GST %` | `Amount (₹)`)
+- **Two-Tier Header Update:**
+  - Increase each merged vendor header `colSpan` from `2` to `3` (keeping the vendor company name and `L1 - Best Price` / `L2` / `L3` rank badges at the top).
+  - Render the 3 sub-header columns in this exact order under every vendor:
+    1. `Rate (₹)`
+    2. `GST %`
+    3. `Amount (₹)`
+- **GST % Cell Formatting Rules (Percentage Only, Max 2 Decimals):**
+  - Display **only the GST percentage** — NEVER display a currency/rupee amount (`₹`) in this column.
+  - Format the percentage cleanly with **up to 2 decimal places**:
+    - Whole numbers display without unnecessary decimals (e.g., `18` → `18%`).
+    - Decimal values format up to 2 decimal places (e.g., `22.22` → `22.22%`, `12.5` → `12.5%` via `Number(val.toFixed(2))` + `%`).
+    - Unquoted/missing GST displays `—`.
+- **Bottom Summary & Commercial Rows Alignment:**
+  - Update `colSpan` values across `Basic Amount`, `GST Amount`, `Total Amount`, `Warranty`, `Payment Terms`, `Submitted`, `Remarks`, and `Selection Action` so numeric totals align cleanly under each vendor's `Amount (₹)` column and full-width fields span all 3 vendor sub-columns, with no `Best Price` row and no blank spacer rows.
+
+---
+
+### 3. Sync Excel Export & Tests for Both Portals
+- Update `downloadFullQuotesExcel` in `bidComparisonExport.ts` so Excel exports triggered from **either** the Category Manager Portal or the Buyer Portal include the exact same 3 sub-columns per vendor (`Rate`, `GST %`, `Amount`) with percentage-only formatting up to 2 decimal places.
+- Update `quote-matrix.test.tsx` and `routes.test.tsx` to verify that **both Category Manager and Buyer portal routes** render `Rate (₹)`, `GST %`, and `Amount (₹)` in order, handle whole-number (`18%`) and 2-decimal (`22.22%`) values accurately, and maintain `>= 90%` per-file coverage.
+- Run `tsc --noEmit`, `next lint`, Jest suites, and `next build`.
+```
+
+
+---
+
+### Prompt 525
+
+**Timestamp**: 2026-12-03T11:50:21+05:30
+
+```text
+create a pr and pass all the coverages and ready to merge in test-v3 i can merge manually
+```
+
+
+---
+
+### Prompt 526
+
+**Timestamp**: 2026-12-03T11:52:24+05:30
+
+```text
+i want to give the buyer deatils to vendor after submit bid and vendor details to buyer after 48 hr or all the invited vendors bbid or close give me thesuggestion for this process?
+```
