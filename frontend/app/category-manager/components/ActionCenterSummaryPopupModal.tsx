@@ -10,6 +10,8 @@ import {
   ArrowUp,
   ArrowDown,
   Layers,
+  RefreshCw,
+  AlertTriangle,
 } from 'lucide-react';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import type { ActionCenterSummaryPopupModalProps, ActionCenterSummaryPopupColumn } from '@/lib/types';
@@ -25,6 +27,8 @@ export default function ActionCenterSummaryPopupModal<T extends object = Record<
   searchPlaceholder,
   searchKeys,
   initialPageSize = 10,
+  isLoading = false,
+  error = null,
 }: ActionCenterSummaryPopupModalProps<T>) {
   const strings = UI_STRINGS.actionCenter.summaryModal;
 
@@ -151,7 +155,7 @@ export default function ActionCenterSummaryPopupModal<T extends object = Record<
                   {title}
                 </h3>
                 <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 shrink-0">
-                  {formatString(strings.totalRecordsBadge, { count: String(totalCount) })}
+                  {formatString(strings.totalRecordsBadge, { count: String(totalCount ?? filteredRecords.length) })}
                 </span>
               </div>
               {subtitle && (
@@ -204,7 +208,18 @@ export default function ActionCenterSummaryPopupModal<T extends object = Record<
 
         {/* Scrollable Data Table */}
         <div className="flex-1 overflow-auto">
-          <table className="w-full text-left text-xs border-collapse">
+          {isLoading ? (
+            <div className="flex flex-col items-center justify-center py-12 space-y-2.5 text-slate-500">
+              <RefreshCw className="w-5 h-5 animate-spin text-indigo-600" />
+              <span className="text-xs font-medium">{strings.loadingRecords}</span>
+            </div>
+          ) : error ? (
+            <div className="flex flex-col items-center justify-center py-12 space-y-2 text-rose-600 dark:text-rose-400 px-4 text-center" role="alert">
+              <AlertTriangle className="w-6 h-6" />
+              <span className="text-xs font-semibold">{error}</span>
+            </div>
+          ) : (
+            <table className="w-full text-left text-xs border-collapse">
             <thead className="bg-slate-50 dark:bg-slate-800/70 text-slate-700 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800 sticky top-0 z-10">
               <tr>
                 {columns.map((col) => {
@@ -271,6 +286,7 @@ export default function ActionCenterSummaryPopupModal<T extends object = Record<
               )}
             </tbody>
           </table>
+          )}
         </div>
 
         {/* Footer with Pagination and Close */}

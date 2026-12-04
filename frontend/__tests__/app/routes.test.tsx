@@ -125,7 +125,22 @@ jest.mock('@/app/buyer/quote-matrix', () => stub('quote-matrix', ['onBackToDashb
 jest.mock('@/app/components/SharedBidComparisonMatrix', () =>
   stub('shared-bid-comparison-matrix', ['onBackToDashboard'])
 );
-jest.mock('@/app/buyer/vendor-evaluation-summary', () => stub('evaluation-summary', ['onBack']));
+jest.mock('@/app/buyer/vendor-evaluation-summary', () => ({
+  __esModule: true,
+  default: (props: Record<string, unknown>) => (
+    <div
+      data-testid="evaluation-summary"
+      data-portal-mode={String(props.portalMode ?? 'buyer')}
+      data-has-onback={String(typeof props.onBack === 'function')}
+    >
+      {typeof props.onBack === 'function' && (
+        <button type="button" onClick={props.onBack as () => void}>
+          evaluation-summary:onBack
+        </button>
+      )}
+    </div>
+  ),
+}));
 jest.mock('@/app/buyer/vendor-summary', () =>
   stub('vendor-summary', ['onViewEvaluation', 'onNavigateToWizard'])
 );
@@ -542,10 +557,11 @@ describe('Role screen routes', () => {
       expect(mockPush).toHaveBeenCalledWith('/category-manager/vendor-evaluation-summary');
     });
 
-    it('evaluation summary returns to the kanban board', () => {
+    it('evaluation summary renders in management mode without a back button', () => {
       render(<CmEvaluationSummaryPage />);
-      clickCallback('evaluation-summary:onBack');
-      expect(mockPush).toHaveBeenCalledWith('/category-manager/kanban-board');
+      const el = screen.getByTestId('evaluation-summary');
+      expect(el).toHaveAttribute('data-portal-mode', 'management');
+      expect(el).toHaveAttribute('data-has-onback', 'false');
     });
 
     it('vendor console opens the matrix', () => {
