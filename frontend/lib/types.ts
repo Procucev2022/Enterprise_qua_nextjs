@@ -464,6 +464,8 @@ export interface FetchAllVendorsOptions {
   /** Filter to only subscription (paid/tier) vendors. */
   subscription?: boolean;
   subscriptionOnly?: boolean;
+  /** Filter to only buyer-uploaded vendors (across all buyers for CM/Admin; scoped to own for buyer). */
+  buyerUploadedOnly?: boolean;
 }
 
 /** Outcome of fetching one page of the full (unfiltered-by-category) vendor directory. */
@@ -1087,6 +1089,7 @@ export interface VendorEvaluationSelectOption {
   phone: string | null;
   isBuyerUploaded: boolean;
   overallScore: number | null;
+  buyerAttribution?: string | null;
 }
 
 /** Props of the buyer evaluation summary screen. */
@@ -1094,6 +1097,7 @@ export interface VendorEvaluationSummaryProps {
   evaluationRecord?: VendorEvaluationRecord | null;
   vendorEvaluation?: VendorEvaluationRecord | null;
   onBack?: () => void;
+  portalMode?: 'buyer' | 'management';
 }
 
 export interface VendorEvaluationRecord {
@@ -4016,6 +4020,8 @@ export interface ActionCenterSummaryPopupModalProps<T = Record<string, unknown>>
   searchPlaceholder?: string;
   searchKeys?: string[];
   initialPageSize?: number;
+  isLoading?: boolean;
+  error?: string | null;
 }
 
 /** Category properties present on a resolved assigned/invited supplier entry. */

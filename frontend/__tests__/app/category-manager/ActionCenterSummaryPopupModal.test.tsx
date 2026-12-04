@@ -289,4 +289,33 @@ describe('ActionCenterSummaryPopupModal', () => {
     const resetInput = screen.getByPlaceholderText(UI_STRINGS.actionCenter.summaryModal.searchPlaceholder);
     expect(resetInput).toHaveValue('');
   });
+
+  test('renders loading state and error state when provided', () => {
+    const { rerender } = render(
+      <ActionCenterSummaryPopupModal<TestItem>
+        isOpen={true}
+        onClose={jest.fn()}
+        title="Loading Test"
+        columns={mockColumns}
+        records={[]}
+        isLoading={true}
+      />
+    );
+
+    expect(screen.getByText(UI_STRINGS.actionCenter.summaryModal.loadingRecords)).toBeInTheDocument();
+
+    rerender(
+      <ActionCenterSummaryPopupModal<TestItem>
+        isOpen={true}
+        onClose={jest.fn()}
+        title="Error Test"
+        columns={mockColumns}
+        records={[]}
+        isLoading={false}
+        error="Database timeout while fetching records"
+      />
+    );
+
+    expect(screen.getByRole('alert')).toHaveTextContent('Database timeout while fetching records');
+  });
 });
