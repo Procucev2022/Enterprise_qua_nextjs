@@ -42,6 +42,9 @@ describe('app/vendor/billing-history.tsx', () => {
       if (/\/payment-links$/.test(url)) {
         return Promise.resolve({ ok: true, json: async () => ({ success: true, data: LINKS }) });
       }
+      if (/\/credit-history$/.test(url)) {
+        return Promise.resolve({ ok: true, json: async () => ({ success: true, summary: null, transactions: [] }) });
+      }
       if (/\/payment-links\/pl-1\/invoice$/.test(url)) {
         return Promise.resolve({ ok: true, blob: async () => new Blob(['%PDF-fake'], { type: 'application/pdf' }) });
       }
@@ -54,10 +57,10 @@ describe('app/vendor/billing-history.tsx', () => {
     authClient.setSession(null, null);
   });
 
-  it('shows a not-found message when the vendor profile cannot be resolved', () => {
+  it('shows a loading message when the vendor profile cannot be resolved', () => {
     mockStore({ buyerVendors: [] });
     render(<VendorBillingHistory />);
-    expect(screen.getByText(/Could not find your vendor profile/i)).toBeInTheDocument();
+    expect(screen.getByText(/Loading your vendor profile/i)).toBeInTheDocument();
   });
 
   it('loads and lists the vendor\'s payment links', async () => {
@@ -70,13 +73,23 @@ describe('app/vendor/billing-history.tsx', () => {
   });
 
   it('shows an empty state when there are no payments', async () => {
-    global.fetch = jest.fn().mockResolvedValue({ ok: true, json: async () => ({ success: true, data: [] }) }) as any;
+    global.fetch = jest.fn((url: string) => {
+      if (/\/credit-history$/.test(url)) {
+        return Promise.resolve({ ok: true, json: async () => ({ success: true, summary: null, transactions: [] }) });
+      }
+      return Promise.resolve({ ok: true, json: async () => ({ success: true, data: [] }) });
+    }) as any;
     render(<VendorBillingHistory />);
     await waitFor(() => expect(screen.getByText(/No payments yet/i)).toBeInTheDocument());
   });
 
   it('shows an error message when the list fetch fails', async () => {
-    global.fetch = jest.fn().mockResolvedValue({ ok: false, json: async () => ({ success: false, error: 'Nope' }) }) as any;
+    global.fetch = jest.fn((url: string) => {
+      if (/\/credit-history$/.test(url)) {
+        return Promise.resolve({ ok: true, json: async () => ({ success: true, summary: null, transactions: [] }) });
+      }
+      return Promise.resolve({ ok: false, json: async () => ({ success: false, error: 'Nope' }) });
+    }) as any;
     render(<VendorBillingHistory />);
     await waitFor(() => expect(screen.getByText('Nope')).toBeInTheDocument());
   });
@@ -116,18 +129,28 @@ describe('app/vendor/billing-history.tsx', () => {
   });
 
   it('treats an unparsable JSON response as a load failure', async () => {
-    global.fetch = jest.fn().mockResolvedValue({
-      ok: true,
-      json: async () => {
-        throw new Error('bad json');
-      },
+    global.fetch = jest.fn((url: string) => {
+      if (/\/credit-history$/.test(url)) {
+        return Promise.resolve({ ok: true, json: async () => ({ success: true, summary: null, transactions: [] }) });
+      }
+      return Promise.resolve({
+        ok: true,
+        json: async () => {
+          throw new Error('bad json');
+        },
+      });
     }) as any;
     render(<VendorBillingHistory />);
     await waitFor(() => expect(screen.getByText(/Could not load your billing history/i)).toBeInTheDocument());
   });
 
   it('treats an ok response with success:false as an error, using the fallback message', async () => {
-    global.fetch = jest.fn().mockResolvedValue({ ok: true, json: async () => ({ success: false }) }) as any;
+    global.fetch = jest.fn((url: string) => {
+      if (/\/credit-history$/.test(url)) {
+        return Promise.resolve({ ok: true, json: async () => ({ success: true, summary: null, transactions: [] }) });
+      }
+      return Promise.resolve({ ok: true, json: async () => ({ success: false }) });
+    }) as any;
     render(<VendorBillingHistory />);
     await waitFor(() => expect(screen.getByText(/Could not load your billing history/i)).toBeInTheDocument());
   });
@@ -155,10 +178,13 @@ describe('app/vendor/billing-history.tsx', () => {
       if (/\/payment-links$/.test(url)) {
         return Promise.resolve({ ok: true, json: async () => ({ success: true, data: LINKS }) });
       }
+      if (/\/credit-history$/.test(url)) {
+        return Promise.resolve({ ok: true, json: async () => ({ success: true, summary: null, transactions: [] }) });
+      }
       if (url.includes('invoice')) {
         return Promise.resolve({ ok: false, json: async () => ({ success: false, error: 'Custom receipt failure message' }) });
       }
-      return Promise.resolve({ ok: true, json: async () => ({ success: true }) });
+      return Promise.resolve({ ok: true, json: async () => ({ success: false }) });
     }) as any;
 
     render(<VendorBillingHistory />);
@@ -177,6 +203,9 @@ describe('app/vendor/billing-history.tsx', () => {
     global.fetch = jest.fn((url: string) => {
       if (/\/payment-links$/.test(url)) {
         return Promise.resolve({ ok: true, json: async () => ({ success: true, data: linksWithVendorId }) });
+      }
+      if (/\/credit-history$/.test(url)) {
+        return Promise.resolve({ ok: true, json: async () => ({ success: true, summary: null, transactions: [] }) });
       }
       if (url.includes('invoice')) {
         downloadUrlCalled = url;
@@ -198,6 +227,9 @@ describe('app/vendor/billing-history.tsx', () => {
     global.fetch = jest.fn((url: string) => {
       if (/\/payment-links$/.test(url)) {
         return Promise.resolve({ ok: true, json: async () => ({ success: true, data: LINKS }) });
+      }
+      if (/\/credit-history$/.test(url)) {
+        return Promise.resolve({ ok: true, json: async () => ({ success: true, summary: null, transactions: [] }) });
       }
       if (url.includes('invoice')) {
         return Promise.reject(new Error(''));

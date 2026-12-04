@@ -218,11 +218,12 @@ export default function VendorBillingHistory() {
     link.remove();
   };
 
+  // Show loading state while vendor profile is being fetched, not an error
   if (!myVendor) {
     return (
       <div className="max-w-3xl mx-auto p-8 text-center rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80">
-        <AlertCircle size={28} className="mx-auto text-amber-500 mb-2" />
-        <p className="text-sm text-slate-600 dark:text-gray-300">Could not find your vendor profile.</p>
+        <RefreshCw size={28} className="mx-auto text-emerald-600 mb-2 animate-spin" />
+        <p className="text-sm text-slate-600 dark:text-gray-300">Loading your vendor profile…</p>
       </div>
     );
   }
