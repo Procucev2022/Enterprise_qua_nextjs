@@ -1084,6 +1084,92 @@ describe('AllRFQsConsole', () => {
       expect(screen.getByText('Showing 901–950 of 950 RFQs')).toBeInTheDocument();
     });
   });
+
+  describe('Null-safe search, loading hydration, and icon padding', () => {
+    it('does not crash when typing in the search bar while loading or with null/undefined RFQ fields', async () => {
+      let resolveInitial!: (value: { success: boolean; rfqs: RFQItem[] }) => void;
+      mockFetch.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveInitial = resolve;
+          })
+      );
+
+      render(<AllRFQsConsole />);
+      expect(screen.getByText(S.loading)).toBeInTheDocument();
+
+      const searchInput = screen.getByLabelText(S.searchLabel);
+      expect(searchInput).toHaveClass('pl-10', 'has-leading-icon');
+
+      // Typing while initial fetch is still pending must not throw
+      fireEvent.change(searchInput, { target: { value: 'turbine' } });
+      expect(searchInput).toHaveClass('has-trailing-icon');
+
+      const nullishRfq = {
+        id: null,
+        rfqNumber: null,
+        title: undefined,
+        category: null,
+        division: undefined,
+        buyer: null,
+        buyerName: undefined,
+        buyerAccountName: null,
+        status: null,
+        sourcingMode: 'mode_1',
+        quotesCount: 0,
+        targetDeliveryDate: '2026-12-01',
+        budget: 0,
+        createdAt: '2026-09-01T00:00:00.000Z',
+        items: ['Steam Turbine Rotor', null, { itemName: 'Backup Valve', description: null }],
+        extractedEntities: [null, { itemName: 'Pressure Sensor', technicalSpecs: null, category: null }],
+        quotes: [null, { vendorId: 'v-1', vendorName: null }],
+        assignedVendors: [null, 'Direct Vendor', { name: null }],
+        chasingActive: false,
+      } as unknown as RFQItem;
+
+      await act(async () => {
+        resolveInitial({ success: true, rfqs: [nullishRfq, ROWS[0]] });
+      });
+
+      await waitFor(() => expect(screen.getByTestId('all-rfqs-count')).toBeInTheDocument());
+      // Search matches nested string item without crashing on null fields (header + 1 matching row)
+      expect(screen.getAllByRole('row')).toHaveLength(2);
+
+      // Search matches nested object item and extractedEntities without crashing
+      fireEvent.change(searchInput, { target: { value: 'backup valve' } });
+      expect(screen.getAllByRole('row')).toHaveLength(2);
+
+      fireEvent.change(searchInput, { target: { value: 'pressure sensor' } });
+      expect(screen.getAllByRole('row')).toHaveLength(2);
+
+      // Search matches assignedVendors string without crashing
+      fireEvent.change(searchInput, { target: { value: 'direct vendor' } });
+      expect(screen.getAllByRole('row')).toHaveLength(2);
+
+      // Search with no match
+      fireEvent.change(searchInput, { target: { value: 'nonexistent-xyz' } });
+      expect(screen.getByText(S.noMatches)).toBeInTheDocument();
+    });
+
+    it('handles rejected fetch calls gracefully without throwing unhandled rejections', async () => {
+      mockFetch.mockRejectedValueOnce(new Error('Network down'));
+
+      render(<AllRFQsConsole />);
+
+      await waitFor(() => expect(screen.getByText(S.loadFailed)).toBeInTheDocument());
+    });
+
+    it('ignores AbortError rejections cleanly', async () => {
+      const abortErr = new Error('Aborted');
+      abortErr.name = 'AbortError';
+      mockFetch.mockRejectedValueOnce(abortErr);
+
+      render(<AllRFQsConsole />);
+
+      await waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(1));
+      expect(screen.queryByText(S.loadFailed)).not.toBeInTheDocument();
+    });
+  });
 });
 
 describe('CategoryManagerAllRFQsPage', () => {
