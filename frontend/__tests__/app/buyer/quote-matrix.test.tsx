@@ -1069,9 +1069,28 @@ describe('QuoteMatrix Component Tests', () => {
       expect(screen.getByText(UI_STRINGS.screens.quoteMatrix.colSno)).toBeInTheDocument();
       expect(screen.getByText(UI_STRINGS.screens.quoteMatrix.colItemDescription)).toBeInTheDocument();
       expect(screen.getAllByText(UI_STRINGS.screens.quoteMatrix.colRate)).toHaveLength(2);
+      expect(screen.getAllByText(UI_STRINGS.screens.quoteMatrix.colGstPercent)).toHaveLength(2);
       expect(screen.getAllByText(UI_STRINGS.screens.quoteMatrix.colAmount)).toHaveLength(2);
       expect(screen.getByText('L2')).toBeInTheDocument();
       expect(screen.getByText(UI_STRINGS.screens.quoteMatrix.rankL1Badge)).toBeInTheDocument();
+
+      // Sub-header columns appear strictly in Rate (₹) -> GST % -> Amount (₹) order under each vendor
+      const headerRows = within(table).getAllByRole('row').slice(0, 2);
+      const subHeaders = within(headerRows[1]).getAllByRole('columnheader').map((cell) => cell.textContent?.trim());
+      expect(subHeaders).toEqual([
+        UI_STRINGS.screens.quoteMatrix.colRate,
+        UI_STRINGS.screens.quoteMatrix.colGstPercent,
+        UI_STRINGS.screens.quoteMatrix.colAmount,
+        UI_STRINGS.screens.quoteMatrix.colRate,
+        UI_STRINGS.screens.quoteMatrix.colGstPercent,
+        UI_STRINGS.screens.quoteMatrix.colAmount,
+      ]);
+
+      // Vendor header cells span 3 sub-columns cleanly, and GST % displays percentage-only (18%)
+      const topHeaderCells = within(headerRows[0]).getAllByRole('columnheader');
+      expect(topHeaderCells[4]).toHaveAttribute('colSpan', '3');
+      expect(topHeaderCells[5]).toHaveAttribute('colSpan', '3');
+      expect(screen.getAllByText('18%')).toHaveLength(2);
 
       // Exact row order: 2 header rows + 1 line item + 8 bottom rows = 11 rows total (zero blank rows, zero Best Price row)
       const allRows = within(table).getAllByRole('row');
@@ -1715,6 +1734,106 @@ describe('QuoteMatrix Component Tests', () => {
       });
       expect(mockFetchRFQById).toHaveBeenCalledTimes(1);
       mockRfqParam = null;
+    });
+
+    it('renders identical Rate (₹), GST %, Amount (₹) columns across Category Manager and Buyer portals with up to 2 decimal places', () => {
+      const gstFormatsRfq = {
+        ...mockRFQs[0],
+        id: 'rfq-gst-formats',
+        rfqNumber: 'RFQ-GST-001',
+        sourcingMode: 'mode_1',
+        extractedEntities: [
+          { id: 'gst-1', itemName: 'Transformer Core', quantity: 2, unit: 'Nos', targetDate: '', technicalSpecs: 'CRGO', confidence: 1, category: 'Electrical', majorCategory: 'Electrical', minorCategory: 'Transformers' },
+          { id: 'gst-2', itemName: 'Copper Winding', quantity: 1, unit: 'Set', targetDate: '', technicalSpecs: 'Class H', confidence: 1, category: 'Electrical', majorCategory: 'Electrical', minorCategory: 'Windings' },
+          { id: 'gst-3', itemName: 'Insulating Oil', quantity: 5, unit: 'Ltr', targetDate: '', technicalSpecs: 'Virgin', confidence: 1, category: 'Electrical', majorCategory: 'Electrical', minorCategory: 'Consumables' },
+        ],
+        quotes: [
+          {
+            ...mockRFQs[0].quotes[0],
+            vendorId: 'v-gst-a',
+            vendorName: 'Alpha Transformers',
+            vendorCategory: 'Procucev - AI Rec' as const,
+            complianceStatus: 'Fully Compliant' as const,
+            unitPrice: 1000,
+            totalPrice: 20000,
+            taxes: 3800,
+            lineItemQuotes: [
+              { lineItemId: 'gst-1', itemName: 'Transformer Core', quantity: 2, unitPrice: 5000, totalPrice: 10000, taxRate: 18 },
+              { lineItemId: 'gst-2', itemName: 'Copper Winding', quantity: 1, unitPrice: 9000, totalPrice: 9000, taxAmount: 2000 },
+              { lineItemId: 'gst-3', itemName: 'Insulating Oil', quantity: 5, unitPrice: 200, totalPrice: 1000 },
+            ],
+          },
+          {
+            ...mockRFQs[0].quotes[1],
+            vendorId: 'v-gst-b',
+            vendorName: 'Beta Controls',
+            vendorCategory: 'Client List' as const,
+            complianceStatus: 'Fully Compliant' as const,
+            unitPrice: 1000,
+            totalPrice: 22000,
+            taxRate: 12.5,
+            taxes: 2750,
+            lineItemQuotes: [
+              { lineItemId: 'gst-1', itemName: 'Transformer Core', quantity: 2, unitPrice: 6000, totalPrice: 12000 },
+              { lineItemId: 'gst-2', itemName: 'Copper Winding', quantity: 1, unitPrice: 10000, totalPrice: 10000 },
+            ],
+          },
+        ],
+      } as unknown as RFQItem;
+
+      (useApp as jest.Mock).mockReturnValue({
+        currentRole: 'category_manager',
+        rfqs: [gstFormatsRfq],
+        selectedRFQForMatrix: gstFormatsRfq,
+        setSelectedRFQForMatrix: mockSetSelectedRFQForMatrix,
+        showToast: mockShowToast,
+      });
+
+      const portals: Array<'category_manager' | 'buyer'> = ['category_manager', 'buyer'];
+      for (const portal of portals) {
+        const { unmount } = render(
+          <SharedBidComparisonMatrix portal={portal} rfq={gstFormatsRfq} />
+        );
+
+        const table = within(screen.getByTestId('bid-comparison-matrix-card')).getByRole('table');
+        const rows = within(table).getAllByRole('row');
+        const subHeaderLabels = within(rows[1]).getAllByRole('columnheader').map((el) => el.textContent?.trim());
+        expect(subHeaderLabels).toEqual([
+          UI_STRINGS.screens.quoteMatrix.colRate,
+          UI_STRINGS.screens.quoteMatrix.colGstPercent,
+          UI_STRINGS.screens.quoteMatrix.colAmount,
+          UI_STRINGS.screens.quoteMatrix.colRate,
+          UI_STRINGS.screens.quoteMatrix.colGstPercent,
+          UI_STRINGS.screens.quoteMatrix.colAmount,
+        ]);
+
+        // Row 1 (item 1): Alpha 18%, Beta 12.5% (quote-level fallback)
+        const item1Cells = within(rows[2]).getAllByRole('cell');
+        expect(item1Cells[5].textContent?.trim()).toBe('18%');
+        expect(item1Cells[5].textContent).not.toContain('₹');
+        expect(item1Cells[8].textContent?.trim()).toBe('12.5%');
+        expect(item1Cells[8].textContent).not.toContain('₹');
+
+        // Row 2 (item 2): Alpha derived 2000/9000 = 22.22%, Beta 12.5%
+        const item2Cells = within(rows[3]).getAllByRole('cell');
+        expect(item2Cells[5].textContent?.trim()).toBe('22.22%');
+        expect(item2Cells[5].textContent).not.toContain('₹');
+        expect(item2Cells[8].textContent?.trim()).toBe('12.5%');
+
+        // Row 3 (item 3): Alpha unquoted GST (mixed per-line quote) -> '—', Beta unquoted item -> '—'
+        const item3Cells = within(rows[4]).getAllByRole('cell');
+        expect(item3Cells[5].textContent?.trim()).toBe(UI_STRINGS.dataLoad.emptyCell);
+        expect(item3Cells[8].textContent?.trim()).toBe(UI_STRINGS.dataLoad.emptyCell);
+
+        // All 8 bottom summary/commercial rows span all 3 sub-columns per vendor
+        rows.slice(5).forEach((summaryRow) => {
+          const cells = within(summaryRow).getAllByRole('cell');
+          expect(cells[4]).toHaveAttribute('colSpan', '3');
+          expect(cells[5]).toHaveAttribute('colSpan', '3');
+        });
+
+        unmount();
+      }
     });
   });
 });
