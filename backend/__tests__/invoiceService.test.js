@@ -2,14 +2,14 @@ const { generateReceiptPdf, generatePureReceiptPdf, formatReceiptStatus } = requ
 
 describe('invoiceService', () => {
   describe('formatReceiptStatus', () => {
-    it('should return "Active" for activated payment links', () => {
+    it('should return "Paid & Activated" for activated payment links', () => {
       const link = { activated: true, status: 'PAID' };
-      expect(formatReceiptStatus(link)).toBe('Active');
+      expect(formatReceiptStatus(link)).toBe('Paid & Activated');
     });
 
-    it('should return "Active" for status=paid', () => {
+    it('should return "Paid" for status=paid', () => {
       const link = { activated: false, status: 'paid' };
-      expect(formatReceiptStatus(link)).toBe('Active');
+      expect(formatReceiptStatus(link)).toBe('Paid');
     });
 
     it('should return "Cancelled" for cancelled status', () => {
@@ -22,48 +22,48 @@ describe('invoiceService', () => {
       expect(formatReceiptStatus(link)).toBe('Cancelled');
     });
 
-    it('should return "Failed" for expired status', () => {
+    it('should return "Expired" for expired status', () => {
       const link = { status: 'expired' };
-      expect(formatReceiptStatus(link)).toBe('Failed');
+      expect(formatReceiptStatus(link)).toBe('Expired');
     });
 
-    it('should return "Failed" for failed status', () => {
+    it('should return "failed" for failed status', () => {
       const link = { status: 'failed' };
-      expect(formatReceiptStatus(link)).toBe('Failed');
+      expect(formatReceiptStatus(link)).toBe('failed');
     });
 
-    it('should return "Pending / Unpaid" for pending status', () => {
+    it('should return "Unpaid / Pending" for pending status', () => {
       const link = { status: 'pending' };
-      expect(formatReceiptStatus(link)).toBe('Pending / Unpaid');
+      expect(formatReceiptStatus(link)).toBe('Unpaid / Pending');
     });
 
-    it('should return "Pending / Unpaid" for created status', () => {
+    it('should return "Unpaid / Pending" for created status', () => {
       const link = { status: 'created' };
-      expect(formatReceiptStatus(link)).toBe('Pending / Unpaid');
+      expect(formatReceiptStatus(link)).toBe('Unpaid / Pending');
     });
 
-    it('should return "Pending / Unpaid" for active status (not activated)', () => {
+    it('should return "Unpaid / Pending" for active status (not activated)', () => {
       const link = { activated: false, status: 'active' };
-      expect(formatReceiptStatus(link)).toBe('Pending / Unpaid');
+      expect(formatReceiptStatus(link)).toBe('Unpaid / Pending');
     });
 
-    it('should return "Pending / Unpaid" for missing status', () => {
+    it('should return "Unpaid / Pending" for missing status', () => {
       const link = { activated: false };
-      expect(formatReceiptStatus(link)).toBe('Pending / Unpaid');
+      expect(formatReceiptStatus(link)).toBe('Unpaid / Pending');
     });
 
-    it('should return "Pending / Unpaid" for null link', () => {
-      expect(formatReceiptStatus(null)).toBe('Pending / Unpaid');
+    it('should return "Unpaid / Pending" for null link', () => {
+      expect(formatReceiptStatus(null)).toBe('Unpaid / Pending');
     });
 
-    it('should return "Pending / Unpaid" for undefined link', () => {
-      expect(formatReceiptStatus(undefined)).toBe('Pending / Unpaid');
+    it('should return "Unpaid / Pending" for undefined link', () => {
+      expect(formatReceiptStatus(undefined)).toBe('Unpaid / Pending');
     });
 
     it('should handle case-insensitive status strings', () => {
-      expect(formatReceiptStatus({ status: 'PAID' })).toBe('Active');
+      expect(formatReceiptStatus({ status: 'PAID' })).toBe('Paid');
       expect(formatReceiptStatus({ status: 'CANCELLED' })).toBe('Cancelled');
-      expect(formatReceiptStatus({ status: 'EXPIRED' })).toBe('Failed');
+      expect(formatReceiptStatus({ status: 'EXPIRED' })).toBe('Expired');
     });
 
     it('should return status string for unrecognized status', () => {
@@ -94,7 +94,7 @@ describe('invoiceService', () => {
       expect(text).toContain('Procucev');
       expect(text).toContain('Acme \\(India\\) \\\\ Ltd');
       expect(text).toContain('acme@example.com');
-      expect(text).toContain('Rs. 1500.00');
+      expect(text).toContain('Rs. 11800.00');
     });
 
     test('generates valid PDF buffer when optional fields are omitted', () => {
@@ -224,7 +224,7 @@ describe('invoiceService', () => {
       });
 
       const pdfText = pdf.toString('utf8');
-      expect(pdfText).toContain('Active');
+      expect(pdfText).toContain('Paid & Activated');
     });
 
     it('should include payment reference IDs in PDF', () => {

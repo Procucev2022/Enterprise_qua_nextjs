@@ -3566,5 +3566,85 @@ describe('additional domainQueries branch coverage', () => {
       ]);
       expect(query.mock.calls[query.mock.calls.length - 1][1][1]).toBe(200);
     });
+
+    test('credit transaction and public vendor page helpers cover array, empty, and null-row branches', async () => {
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(false);
+      await expect(domainQueries.recordCreditTransactionInDB({ id: 't1', vendorId: 'v1' })).resolves.toBeNull();
+      await expect(domainQueries.getVendorCreditTransactionsFromDB('v1')).resolves.toEqual([]);
+
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+      await expect(domainQueries.getBuyerCreditTransactionsFromDB(['  '])).resolves.toEqual([]);
+      await expect(domainQueries.getVendorCreditTransactionsFromDB(['  '])).resolves.toEqual([]);
+
+      const querySpy = jest.spyOn(pool, 'query');
+      querySpy.mockResolvedValueOnce({ rows: null });
+      await expect(domainQueries.getBuyerCreditTransactionsFromDB('b-1')).resolves.toEqual([]);
+      querySpy.mockResolvedValueOnce({ rows: [{ id: 'btx-1' }] });
+      await expect(domainQueries.getBuyerCreditTransactionsFromDB(['b-1', 'b@test.com'], 10)).resolves.toEqual([{ id: 'btx-1' }]);
+      querySpy.mockResolvedValueOnce({ rows: null });
+      await expect(domainQueries.getBuyerCreditTransactionsFromDB(['b-1'], null)).resolves.toEqual([]);
+
+      querySpy.mockResolvedValueOnce({ rows: [{ id: 'vtx-1' }] });
+      await expect(domainQueries.getVendorCreditTransactionsFromDB(['v-1', 'v-2'], null)).resolves.toEqual([{ id: 'vtx-1' }]);
+      querySpy.mockResolvedValueOnce({ rows: null });
+      await expect(domainQueries.getVendorCreditTransactionsFromDB('v-1', 10)).resolves.toEqual([]);
+
+      const client = { query: jest.fn().mockResolvedValueOnce({ rows: [{ id: 'tx-c' }] }) };
+      await expect(domainQueries.recordCreditTransactionInDB({
+        id: 'tx-c', vendorId: 'v-1', transactionType: 'RFQ_UNLOCK', amount: -1, balanceAfter: 4, queryClient: client,
+      })).resolves.toEqual({ id: 'tx-c' });
+      querySpy.mockResolvedValueOnce({ rows: null });
+      await expect(domainQueries.recordCreditTransactionInDB({
+        id: 'tx-n', vendorId: 'v-1', transactionType: 'RFQ_UNLOCK', amount: -1, balanceAfter: 4,
+      })).resolves.toBeNull();
+
+      pool.queryCache.clear();
+      querySpy.mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({ rows: null });
+      await expect(domainQueries.getPublicVendorsPageFromDB({
+        category: 'All Categories',
+        state: 'All States',
+        minRating: 0,
+        verifiedOnly: false,
+      })).resolves.toEqual({ rows: [], total: 0 });
+    });
+
+    test('getVendorsPageFromDB partitions multi-token D1 search with minorTerms, pincode, and subscriptionOnly', async () => {
+      const d1Bridge = require('../src/db/d1Bridge');
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+      jest.spyOn(d1Bridge, 'getD1Binding').mockReturnValue({});
+      pool.queryCache.clear();
+
+      const tokens = Array.from({ length: 45 }, (_, i) => `vendor${i}@test.com`).join(', ');
+      const querySpy = jest.spyOn(pool, 'query').mockResolvedValue({
+        rows: [
+          {
+            raw: JSON.stringify({ email: 'vendor0@test.com', minorCategories: ['Valves'], createdAt: '2026-01-01T00:00:00Z' }),
+            created_at: '2026-01-01T00:00:00Z',
+            updated_at: '2026-01-02T00:00:00Z',
+          },
+          {
+            raw: JSON.stringify({ id: 'v-2', email: 'vendor1@test.com', minorCategories: ['Pipes'] }),
+            created_at: '2026-01-03T00:00:00Z',
+          },
+          {
+            raw: JSON.stringify({ id: 'v-3', email: 'vendor2@test.com', minorCategories: ['Valves'], createdAt: '2026-01-05T00:00:00Z' }),
+            created_at: '2026-01-05T00:00:00Z',
+          },
+        ],
+      });
+
+      const res = await domainQueries.getVendorsPageFromDB({
+        limit: 1,
+        offset: 0,
+        search: tokens,
+        minorTerms: ['valves'],
+        pincode: '560001',
+        activeOnly: true,
+        subscriptionOnly: true,
+      });
+
+      expect(res.rows.length).toBe(1);
+      expect(querySpy).toHaveBeenCalled();
+    });
   });
 });

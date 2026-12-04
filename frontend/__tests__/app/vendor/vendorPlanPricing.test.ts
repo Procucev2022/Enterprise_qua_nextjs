@@ -162,11 +162,10 @@ describe('vendorPlanPricing', () => {
       const pricingWithQuota = {
         ...mockPricingResponse,
         seller: {
+          ...mockPricingResponse.seller,
           connect: {
-            '12_months': {
-              ...mockPricingResponse.seller.connect['12_months'],
-              rfqQuota: 50 as any,
-            },
+            ...mockPricingResponse.seller.connect,
+            rfqQuota: 50 as any,
           },
         },
       } as SubscriptionPricingResponse;
@@ -192,10 +191,8 @@ describe('vendorPlanPricing', () => {
         seller: {
           ...mockPricingResponse.seller,
           select: {
-            '12_months': {
-              ...mockPricingResponse.seller.select['12_months'],
-              catalogueLimit: 1000 as any,
-            },
+            ...mockPricingResponse.seller.select,
+            catalogueLimit: 1000 as any,
           },
         },
       } as SubscriptionPricingResponse;

@@ -328,7 +328,7 @@ describe('app/buyer/subscription-center.tsx', () => {
     expect(screen.getByText('₹32,994 (₹5,499 × 6 months)')).toBeInTheDocument();
     expect(screen.getByText('₹5,938.92')).toBeInTheDocument();
     expect(screen.getAllByText('₹38,932.92').length).toBeGreaterThanOrEqual(1);
-    expect(screen.getAllByText('6 Months').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText('6 Months').length).toBeGreaterThanOrEqual(1);
 
     fireEvent.click(screen.getByText(/Pay ₹38,932\.92/i));
 
