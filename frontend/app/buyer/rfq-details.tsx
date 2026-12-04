@@ -32,6 +32,7 @@ import { rfqAttachmentUrl, updateRFQ, extendRFQ, replyToRFQInquiry, submitRFQInq
 import { getVendorPresence } from '@/lib/vendorPresenceClient';
 import QuoteAttachmentLink from '@/app/components/QuoteAttachmentLink';
 import AttachmentPreviewModal from '@/app/components/AttachmentPreviewModal';
+import AddVendorButton from '@/app/components/AddVendorButton';
 import InviteVendorsModal from '@/app/category-manager/InviteVendorsModal';
 import { getMinorCategories, hasMajorCategory } from '@/lib/categoryTaxonomy';
 import { isBuyerUploaded, isProcucevVendor } from './vendor-summary';
@@ -50,6 +51,7 @@ import type {
   SupplierCategoryOption,
   SupplierFilterableCategory,
   VendorChatChannel,
+  VendorEntry,
 } from '@/lib/types';
 import {
   ArrowLeft,
@@ -971,6 +973,17 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
   const openCloseModal = () => {
     setCloseModalOpen(true);
   };
+
+  const handleVendorAdded = useCallback(
+    (vendor: VendorEntry) => {
+      logger.info(
+        'Added vendor from RFQ details',
+        { vendorId: vendor.id, vendorName: vendor.name, rfqNumber: activeRfq?.rfqNumber },
+        'RFQ_DETAILS'
+      );
+    },
+    [activeRfq?.rfqNumber]
+  );
 
   const handleCloseRFQ = async () => {
     if (!activeRfq || isClosing || isVendor) return;
@@ -2152,6 +2165,13 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
                   <span>{quotes.length > 0 ? 'Resubmit Bid' : 'Submit Quote'}</span>
                 </button>
               </>
+            )}
+            {!isVendor && !isCategoryManager && (
+              <AddVendorButton
+                buttonClassName="btn btn-primary btn-xs font-bold inline-flex items-center gap-1.5 shadow-xs"
+                iconSize={12}
+                onVendorAdded={handleVendorAdded}
+              />
             )}
             {activeRfq.status !== 'Closed' &&
               activeRfq.status !== 'Expired' &&
