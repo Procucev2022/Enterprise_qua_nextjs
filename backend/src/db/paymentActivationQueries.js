@@ -94,13 +94,16 @@ async function activateInPostgres(paymentLinkId, rawResponse) {
     if (planQuota !== undefined) {
       const prevPlan = String(existingPayer.subscriptionPlan || '').toLowerCase();
       const txType = VENDOR_PLAN_RFQ_QUOTA[prevPlan] !== undefined ? 'SUBSCRIPTION_UPGRADE' : 'SUBSCRIPTION_PURCHASE';
-      const balanceAfter = planQuota + (savedPayer.bonusRfqCredits || 0);
       await client.query(
         `INSERT INTO vendor_credit_transactions
           (id, vendor_id, rfq_id, transaction_type, amount, balance_after, idempotency_key, created_at)
-         VALUES ($1, $2, NULL, $3, $4, $5, $6, now())
+         VALUES (
+           $1, $2, NULL, $3, $4,
+           GREATEST(0, COALESCE((SELECT SUM(amount) FROM vendor_credit_transactions WHERE vendor_id = $2), 0) + $4),
+           $5, now()
+         )
          ON CONFLICT (idempotency_key) DO NOTHING`,
-        [`vtx-sub-${link.id}`, payer.id, txType, planQuota, balanceAfter, `sub-activate-${link.id}`]
+        [`vtx-sub-${link.id}`, payer.id, txType, planQuota, `sub-activate-${link.id}`]
       );
     }
     return {
@@ -168,7 +171,7 @@ function vendorCreditTransactionStatement(link, payer) {
     text: `INSERT INTO vendor_credit_transactions
         (id, vendor_id, rfq_id, transaction_type, amount, balance_after, idempotency_key, created_at)
       SELECT $4, $2, NULL, ${txTypeExpr}, $5,
-        $5 + COALESCE(CAST(json_extract(raw, '$.bonusRfqCredits') AS INTEGER), 0),
+        MAX(0, COALESCE((SELECT SUM(amount) FROM vendor_credit_transactions WHERE vendor_id = $2), 0) + $5),
         $6, CURRENT_TIMESTAMP
       FROM vendors
       WHERE id = $2 AND changes() > 0

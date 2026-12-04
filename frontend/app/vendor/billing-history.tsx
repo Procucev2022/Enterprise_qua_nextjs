@@ -226,7 +226,11 @@ export default function VendorBillingHistory() {
     );
   }
 
-  const liveRemaining = vendorFreeCreditsRemaining ?? creditSummary?.currentCreditBalance ?? creditSummary?.remainingFreeCredits ?? 0;
+  const totalAllocated = creditSummary?.totalCreditsAllocated ?? 5;
+  const totalConsumed = creditSummary?.totalCreditsConsumed ?? Math.max(0, totalAllocated - (vendorFreeCreditsRemaining ?? 0));
+  const liveRemaining = creditSummary
+    ? Math.max(0, totalAllocated - totalConsumed)
+    : (vendorFreeCreditsRemaining ?? 0);
   const isExhausted = liveRemaining <= 0;
 
   return (
@@ -327,7 +331,7 @@ export default function VendorBillingHistory() {
               <span className="text-[11px] font-semibold text-slate-500 dark:text-gray-400 block mb-1">Total Credits Allocated</span>
               <div className="flex items-baseline gap-1.5">
                 <span className="text-xl font-extrabold text-slate-900 dark:text-white">
-                  {creditSummary?.totalCreditsAllocated ?? 5}
+                  {totalAllocated}
                 </span>
                 <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Total</span>
               </div>
@@ -338,7 +342,7 @@ export default function VendorBillingHistory() {
               <span className="text-[11px] font-semibold text-slate-500 dark:text-gray-400 block mb-1">Credits Consumed</span>
               <div className="flex items-baseline gap-1.5">
                 <span className="text-xl font-extrabold text-amber-600 dark:text-amber-400">
-                  {creditSummary?.totalCreditsConsumed ?? Math.max(0, (creditSummary?.totalCreditsAllocated ?? 5) - liveRemaining)}
+                  {totalConsumed}
                 </span>
                 <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Used</span>
               </div>
@@ -456,24 +460,27 @@ export default function VendorBillingHistory() {
           {/* Credits Ledger Table */}
           {!loadingCredits && !creditError && filteredCreditTransactions.length > 0 && (
             <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80 overflow-hidden shadow-xs">
-              <div className="overflow-x-auto">
-                <table className="w-full text-xs" data-testid="vendor-credit-ledger-table">
+              <div className="w-full overflow-x-auto">
+                <table className="min-w-full text-xs" data-testid="vendor-credit-ledger-table">
                   <thead className="bg-slate-50 dark:bg-gray-800/60 text-slate-500 dark:text-gray-400 uppercase tracking-wider text-[10px] font-bold border-b border-slate-200 dark:border-gray-800">
                     <tr>
-                      <th className="text-left font-bold px-4 py-3">Date & Time</th>
-                      <th className="text-left font-bold px-4 py-3">Transaction ID</th>
-                      <th className="text-left font-bold px-4 py-3">RFQ Reference</th>
-                      <th className="text-left font-bold px-4 py-3">Activity / Action</th>
-                      <th className="text-right font-bold px-4 py-3">Credit Impact</th>
-                      <th className="text-right font-bold px-4 py-3">Balance After</th>
-                      <th className="text-center font-bold px-4 py-3">Status</th>
+                      <th className="text-left font-bold px-4 py-3 whitespace-nowrap">Date & Time</th>
+                      <th className="text-left font-bold px-4 py-3 whitespace-nowrap min-w-[140px]">Transaction ID</th>
+                      <th className="text-left font-bold px-4 py-3 whitespace-nowrap">RFQ Reference</th>
+                      <th className="text-left font-bold px-4 py-3 whitespace-nowrap min-w-[180px]">Activity / Action</th>
+                      <th className="text-right font-bold px-4 py-3 whitespace-nowrap">Credit Impact</th>
+                      <th className="text-right font-bold px-4 py-3 whitespace-nowrap">Balance After</th>
+                      <th className="text-center font-bold px-4 py-3 whitespace-nowrap">Status</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-gray-800">
                     {filteredCreditTransactions.map((tx) => {
-                      const isDeduction = Number(tx.creditsConsumed || 0) > 0;
+                      const consumed = Number(tx.creditsConsumed ?? 0);
+                      const added = Number(tx.creditsAdded ?? 0);
+                      const isDeduction = consumed > 0;
+                      const isZeroImpact = consumed === 0 && added === 0;
                       const dateFormatted = tx.transactionDate ? new Date(tx.transactionDate).toLocaleString('en-IN') : '—';
-                      const absImpact = isDeduction ? Number(tx.creditsConsumed || 1) : Number(tx.creditsAdded || 1);
+                      const absImpact = isDeduction ? consumed : added;
                       const activityLabel = tx.description || tx.transactionType;
 
                       return (
@@ -481,7 +488,7 @@ export default function VendorBillingHistory() {
                           <td className="px-4 py-3 text-slate-600 dark:text-gray-300 whitespace-nowrap font-medium">
                             {dateFormatted}
                           </td>
-                          <td className="px-4 py-3 font-mono text-[11px] font-semibold text-slate-700 dark:text-gray-300 whitespace-nowrap">
+                          <td className="px-4 py-3 font-mono text-[11px] font-semibold text-slate-700 dark:text-gray-300 whitespace-nowrap min-w-[140px]">
                             {tx.transactionId || tx.id}
                           </td>
                           <td className="px-4 py-3 whitespace-nowrap">
@@ -493,13 +500,17 @@ export default function VendorBillingHistory() {
                               <span className="text-slate-400">—</span>
                             )}
                           </td>
-                          <td className="px-4 py-3 font-semibold text-slate-800 dark:text-gray-200 whitespace-nowrap">
+                          <td className="px-4 py-3 font-semibold text-slate-800 dark:text-gray-200 min-w-[180px]">
                             {activityLabel}
                           </td>
                           <td className="px-4 py-3 text-right whitespace-nowrap font-bold">
                             {isDeduction ? (
                               <span className="inline-flex items-center gap-1 text-rose-600 dark:text-rose-400">
                                 <ArrowDownLeft size={12} /> -{absImpact} {absImpact === 1 ? 'Credit' : 'Credits'}
+                              </span>
+                            ) : isZeroImpact ? (
+                              <span className="inline-flex items-center gap-1 text-slate-500 dark:text-gray-400">
+                                0 Credits
                               </span>
                             ) : (
                               <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">

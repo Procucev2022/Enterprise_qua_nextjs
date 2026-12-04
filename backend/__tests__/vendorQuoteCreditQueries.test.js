@@ -92,7 +92,8 @@ describe('atomic vendor quote credit persistence', () => {
     expect(client.query.mock.calls[0][0]).toContain('FOR UPDATE');
     expect(client.query.mock.calls[2][0]).toContain('UPDATE vendors');
     expect(client.query.mock.calls[3][0]).toContain("'RFQ_QUOTE'");
-    expect(client.query.mock.calls[3][1]).toEqual([options.transactionId, options.vendorId, options.rfqId, -1, 1, options.idempotencyKey]);
+    expect(client.query.mock.calls[3][0]).toContain('SUM(amount)');
+    expect(client.query.mock.calls[3][1]).toEqual([options.transactionId, options.vendorId, options.rfqId, -1, options.idempotencyKey]);
   });
 
   test('records a zero-charge first quote for mapped or subscribed vendors', async () => {
