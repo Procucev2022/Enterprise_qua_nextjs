@@ -101,6 +101,43 @@ describe('scheduleVendorChaser', () => {
     }
   });
 
+  test('sets the call time of each vendor from OBD_CALL_RULES', async () => {
+    const previousEnv = globalThis.__CF_ENV__;
+    const previousWaitUntil = globalThis.__CF_WAIT_UNTIL__;
+    const previousRules = process.env.OBD_CALL_RULES;
+    const persistSpy = jest.spyOn(domainQueries, 'insertChaserJobsInDB').mockResolvedValue([]);
+    globalThis.__CF_ENV__ = { DB: {} };
+    globalThis.__CF_WAIT_UNTIL__ = jest.fn();
+    const callRow = (rows) => rows.find((row) => row.channel === 'call');
+    const minutesUntil = (row) => Math.round((new Date(row.fireAt).getTime() - Date.now()) / 60000);
+
+    try {
+      delete process.env.OBD_CALL_RULES;
+      const cmRfq = { ...RFQ, assignedVendors: [{ id: VENDOR.id, inviteOrigin: 'cm_assigned' }] };
+      scheduler.scheduleVendorChaser(cmRfq, VENDOR);
+      expect(minutesUntil(callRow(persistSpy.mock.calls[0][0]))).toBe(60);
+
+      scheduler.scheduleVendorChaser(RFQ, VENDOR);
+      expect(minutesUntil(callRow(persistSpy.mock.calls[1][0]))).toBe(360);
+
+      process.env.OBD_CALL_RULES = JSON.stringify([{ name: 'cm_only', vendorType: 'cm_assigned', when: 'quote_pending', delayMinutes: 45 }]);
+      scheduler.scheduleVendorChaser(RFQ, VENDOR);
+      expect(callRow(persistSpy.mock.calls[2][0])).toBeUndefined();
+      expect(persistSpy.mock.calls[2][0]).toHaveLength(3);
+
+      process.env.OBD_CALL_RULES = 'not json';
+      scheduler.scheduleVendorChaser(RFQ, VENDOR);
+      expect(callRow(persistSpy.mock.calls[3][0])).toBeDefined();
+    } finally {
+      if (previousRules === undefined) delete process.env.OBD_CALL_RULES;
+      else process.env.OBD_CALL_RULES = previousRules;
+      if (previousEnv === undefined) delete globalThis.__CF_ENV__;
+      else globalThis.__CF_ENV__ = previousEnv;
+      if (previousWaitUntil === undefined) delete globalThis.__CF_WAIT_UNTIL__;
+      else globalThis.__CF_WAIT_UNTIL__ = previousWaitUntil;
+    }
+  });
+
   test('registers exactly 4 timer handles in pendingTimers (SMS, Call, WhatsApp, Email)', () => {
     scheduler.scheduleVendorChaser(RFQ, VENDOR, {});
     expect(scheduler.pendingTimers.get(RFQ.rfqNumber)).toHaveLength(4);

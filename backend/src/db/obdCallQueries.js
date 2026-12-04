@@ -124,6 +124,19 @@ async function getOpenCallCampaignsForPhone(phone, sinceIso) {
   return result?.rows || [];
 }
 
+/** The newest campaign placed for one vendor on one RFQ, or null. */
+async function getLatestCallCampaignForVendor(rfqNumber, vendorId) {
+  if (!pool.hasStorage() || !rfqNumber || !vendorId) return null;
+  const result = await runWithTableRetry(() => pool.query(
+    `SELECT ${SELECT_COLUMNS} FROM obd_call_campaigns
+      WHERE rfq_number = $1 AND vendor_id = $2
+      ORDER BY created_at DESC LIMIT 1`,
+    [String(rfqNumber), String(vendorId)],
+    { d1: true }
+  ));
+  return result?.rows?.[0] || null;
+}
+
 async function completeCallCampaign(campaignId, { status, duration, dtmf } = {}) {
   if (!pool.hasStorage() || !campaignId) return false;
   const now = new Date().toISOString();
@@ -147,6 +160,7 @@ module.exports = {
   insertCallCampaign,
   getCallCampaign,
   getOpenCallCampaignsForPhone,
+  getLatestCallCampaignForVendor,
   completeCallCampaign,
   ensureTable,
   isMissingTableError,
