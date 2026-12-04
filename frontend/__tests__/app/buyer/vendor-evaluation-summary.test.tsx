@@ -1,16 +1,19 @@
 import React from 'react';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import VendorEvaluationSummary, {
   isBuyerUploaded,
   isProcucevVendor,
   isRfqOrPoSummary,
 } from '@/app/buyer/vendor-evaluation-summary';
 import { useApp } from '@/lib/store';
+import { fetchVendorEvaluation360Requests } from '@/lib/vendorEvaluation360Client';
+import { fetchAllVendors } from '@/lib/rfqClient';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import { VENDOR_EVALUATION_DOCUMENT_LIST_LIMIT, VENDOR_EVALUATION_GATE_SCORE, VENDOR_EVALUATION_PILLARS } from '@/lib/constants';
 import type {
   QuestionEvaluationItem,
   VendorEntry,
+  VendorEvaluation360Record,
   VendorEvaluationDocument,
   VendorEvaluationRecord,
 } from '@/lib/types';
@@ -19,7 +22,17 @@ jest.mock('@/lib/store', () => ({
   useApp: jest.fn(),
 }));
 
+jest.mock('@/lib/vendorEvaluation360Client', () => ({
+  fetchVendorEvaluation360Requests: jest.fn(),
+}));
+
+jest.mock('@/lib/rfqClient', () => ({
+  fetchAllVendors: jest.fn(),
+}));
+
 const mockedUseApp = useApp as jest.Mock;
+const mockedFetchEval360 = fetchVendorEvaluation360Requests as jest.MockedFunction<typeof fetchVendorEvaluation360Requests>;
+const mockedFetchAllVendors = fetchAllVendors as jest.MockedFunction<typeof fetchAllVendors>;
 const SUMMARY = UI_STRINGS.vendorEvaluationSummary;
 const NOT_RECORDED = UI_STRINGS.recordPlaceholders.notRecorded;
 const NOT_EVALUATED = UI_STRINGS.recordPlaceholders.notEvaluated;
@@ -1075,6 +1088,382 @@ describe('buyer evaluation summary: backend vendor roster with directory', () =>
       expect(screen.queryByRole('button', { name: /RFQ-2024-001/ })).not.toBeInTheDocument();
       expect(screen.queryByRole('button', { name: /RFQ Summary/ })).not.toBeInTheDocument();
       expect(screen.getByText(formatString(SUMMARY.noSearchMatch, { query: 'RFQ' }))).toBeInTheDocument();
+    });
+  });
+
+  describe('Category Manager & Admin portalMode="management"', () => {
+    beforeEach(() => {
+      jest.clearAllMocks();
+    });
+
+    const build360Record = (overrides: Partial<VendorEvaluation360Record> = {}): VendorEvaluation360Record => ({
+      id: 'eval360_v1',
+      vendorId: 'v-buyer-1',
+      vendorCode: 'VC-001',
+      vendorName: 'Delta Valves Pvt Ltd',
+      contactPerson: 'Ravi Kumar',
+      vendorEmail: 'ravi@deltavalves.test',
+      vendorPhone: '+91 9876543210',
+      majorCategory: 'Mechanical',
+      minorCategories: [],
+      gstin: null,
+      city: 'Pune',
+      state: 'Maharashtra',
+      pincode: '411001',
+      location: 'Pune',
+      rating: 4.5,
+      vendorSource: 'buyer_uploaded',
+      vendorStatus: 'ACTIVE',
+      buyerId: 'buyer-org-1',
+      buyerName: 'Anita Sharma',
+      buyerCompanyName: 'Titan Heavy Industries',
+      buyerEmail: 'anita@titan.test',
+      buyerPhone: null,
+      evaluationNotes: null,
+      hasEvaluation: true,
+      evaluationStatus: 'COMPLETED',
+      evaluationGradeStatus: 'PREFERRED ENTERPRISE SUPPLIER',
+      overallScore: 91,
+      evaluation: buildRecord({
+        id: 'eval-delta',
+        vendorId: 'v-buyer-1',
+        vendorName: 'Delta Valves Pvt Ltd',
+        overallScore: 91,
+      }),
+      documents: [],
+      documentsCount: 0,
+      requestedAt: '2026-11-01T10:00:00Z',
+      evaluatedAt: '2026-11-02T10:00:00Z',
+      vendorCreatedAt: '2026-10-15T10:00:00Z',
+      latestActivityAt: '2026-11-02T10:00:00Z',
+      ...overrides,
+    });
+
+    it('renders the 3 live KPI cards + supplier dropdown toolbar, hides Back button, EVALUATING SUPPLIER COMPANY banner, and Column Settings gear icon, and preserves VENDOR SCORE', async () => {
+      const platformVendor = buildVendor({
+        id: 'v-proc-1',
+        name: 'Veera Solutions Pvt LTD',
+        source: 'procucev_network',
+        majorCategory: 'Uncategorized (No Past POs)',
+      });
+      const buyer1Vendor = buildVendor({
+        id: 'v-buyer-1',
+        name: 'Delta Valves Pvt Ltd',
+        source: 'buyer_uploaded',
+        buyerId: 'buyer-org-1',
+        addedByBuyerCompany: 'Titan Heavy Industries',
+        majorCategory: 'Mechanical',
+      });
+      const buyer2Vendor = buildVendor({
+        id: 'v-buyer-2',
+        name: 'Sigma Fasteners Co',
+        source: 'buyer_uploaded',
+        buyerId: 'buyer-org-2',
+        buyerEmail: 'ops@omega.test',
+        majorCategory: 'Fasteners',
+      });
+
+      const completedRec = build360Record();
+      const pendingRec = build360Record({
+        id: 'eval360_v2',
+        vendorId: 'v-buyer-2',
+        vendorName: 'Sigma Fasteners Co',
+        buyerId: 'buyer-org-2',
+        buyerCompanyName: 'Omega Manufacturing',
+        hasEvaluation: false,
+        evaluationStatus: 'PENDING',
+        evaluationGradeStatus: null,
+        overallScore: null,
+        evaluation: null,
+      });
+
+      mockedFetchEval360.mockResolvedValue({
+        records: [completedRec, pendingRec],
+        summary: { total: 128, completed: 84, pending: 44, withDocuments: 20, avgScore: 88.5 },
+      });
+      mockedFetchAllVendors
+        .mockResolvedValueOnce({
+          success: true,
+          candidates: [buyer1Vendor, buyer2Vendor] as never,
+          pagination: { page: 1, pageSize: 200, total: 2, totalPages: 1 },
+        })
+        .mockResolvedValueOnce({
+          success: true,
+          candidates: [platformVendor] as never,
+          pagination: { page: 1, pageSize: 100, total: 1, totalPages: 1 },
+        });
+
+      mockStore({
+        buyerVendors: [platformVendor],
+        buyerAccounts: [
+          {
+            id: 'buyer-org-2',
+            organizationName: 'Omega Manufacturing',
+            corporateEmail: 'ops@omega.test',
+          },
+        ],
+        vendorEvaluations: [],
+        fetchVendorEvaluation: jest.fn().mockResolvedValue(null),
+      });
+
+      render(<VendorEvaluationSummary portalMode="management" onBack={jest.fn()} />);
+
+      await waitFor(() => {
+        expect(screen.getByTestId('eval-kpi-total')).toHaveTextContent('128');
+      });
+
+      expect(screen.getByTestId('eval-kpi-total')).toHaveTextContent(SUMMARY.managementKpi.totalRequests);
+      expect(screen.getByTestId('eval-kpi-completed')).toHaveTextContent(SUMMARY.managementKpi.totalCompleted);
+      expect(screen.getByTestId('eval-kpi-completed')).toHaveTextContent('84');
+      expect(screen.getByTestId('eval-kpi-pending')).toHaveTextContent(SUMMARY.managementKpi.totalPending);
+      expect(screen.getByTestId('eval-kpi-pending')).toHaveTextContent('44');
+
+      expect(screen.queryByRole('button', { name: SUMMARY.backAction })).not.toBeInTheDocument();
+      expect(screen.queryByText(SUMMARY.pickerLabel)).not.toBeInTheDocument();
+      expect(screen.queryByText(SUMMARY.pickerHelp)).not.toBeInTheDocument();
+      expect(screen.queryByTestId('evaluation-summary-column-settings-btn')).not.toBeInTheDocument();
+
+      const summaryTable = screen.getByTestId('vendor-evaluation-summary-table');
+      expect(within(summaryTable).getByText(SUMMARY.colVendorName)).toBeInTheDocument();
+      expect(within(summaryTable).getByText(SUMMARY.colEvaluationStatus)).toBeInTheDocument();
+      expect(within(summaryTable).getByText(SUMMARY.colVendorScore)).toBeInTheDocument();
+      expect(within(summaryTable).getByText(SUMMARY.scoreLabel)).toBeInTheDocument();
+
+      fireEvent.click(screen.getByLabelText(PICKER_LABEL));
+      expect(screen.getByText(SUMMARY.pickerHeadingManagement)).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /Delta Valves Pvt Ltd/ })).toHaveTextContent('Titan Heavy Industries');
+      expect(screen.getByRole('button', { name: /Sigma Fasteners Co/ })).toHaveTextContent('Omega Manufacturing');
+      expect(screen.getByRole('button', { name: /Veera Solutions Pvt LTD/ })).toBeInTheDocument();
+
+      const searchInput = screen.getByPlaceholderText(SUMMARY.searchPlaceholderManagement);
+      fireEvent.change(searchInput, { target: { value: 'Titan' } });
+      expect(screen.getByRole('button', { name: /Delta Valves Pvt Ltd/ })).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /Sigma Fasteners Co/ })).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: /Delta Valves Pvt Ltd/ }));
+      expect(within(screen.getByTestId('vendor-evaluation-summary-table')).getByText('91%')).toBeInTheDocument();
+      expect(within(screen.getByTestId('vendor-evaluation-summary-table')).getByText('Delta Valves Pvt Ltd')).toBeInTheDocument();
+    });
+
+    it('opens KPI popup with live filtered DB records on click or keyboard and closes on backdrop click or Escape', async () => {
+      const completedRec = build360Record({
+        vendorId: 'v-comp-1',
+        vendorName: 'Alpha Completed Corp',
+        buyerCompanyName: 'Buyer One Ltd',
+        overallScore: 93,
+      });
+      const pendingRec = build360Record({
+        id: 'eval360_v_pend',
+        vendorId: 'v-pend-1',
+        vendorName: 'Beta Pending Works',
+        buyerCompanyName: null,
+        buyerName: null,
+        buyerEmail: null,
+        buyerId: null,
+        vendorSource: 'procucev_network',
+        hasEvaluation: false,
+        evaluationStatus: 'PENDING',
+        evaluationGradeStatus: null,
+        overallScore: null,
+        evaluation: null,
+      });
+
+      mockedFetchEval360
+        .mockResolvedValueOnce({
+          records: [completedRec, pendingRec],
+          summary: { total: 2, completed: 1, pending: 1, withDocuments: 0, avgScore: 93 },
+        })
+        .mockResolvedValueOnce({
+          records: [completedRec, pendingRec],
+          summary: { total: 2, completed: 1, pending: 1, withDocuments: 0, avgScore: 93 },
+        })
+        .mockResolvedValueOnce({
+          records: [completedRec],
+          summary: { total: 2, completed: 1, pending: 1, withDocuments: 0, avgScore: 93 },
+        })
+        .mockResolvedValueOnce({
+          records: [pendingRec],
+          summary: { total: 2, completed: 1, pending: 1, withDocuments: 0, avgScore: 93 },
+        });
+
+      mockedFetchAllVendors.mockResolvedValue({
+        success: true,
+        candidates: [],
+        pagination: { page: 1, pageSize: 200, total: 0, totalPages: 1 },
+      });
+
+      mockStore({ buyerVendors: [], vendorEvaluations: [] });
+
+      render(<VendorEvaluationSummary portalMode="management" />);
+
+      await waitFor(() => {
+        expect(screen.getByTestId('eval-kpi-total')).toHaveTextContent('2');
+      });
+
+      fireEvent.click(screen.getByTestId('eval-kpi-total'));
+      await waitFor(() => {
+        expect(mockedFetchEval360).toHaveBeenCalledWith({ status: 'all' });
+      });
+      const dialog = screen.getByRole('dialog');
+      expect(within(dialog).getByText(SUMMARY.managementKpi.popupTitleAll)).toBeInTheDocument();
+      await waitFor(() => {
+        expect(within(dialog).getByText('Alpha Completed Corp')).toBeInTheDocument();
+        expect(within(dialog).getByText('Beta Pending Works')).toBeInTheDocument();
+      });
+
+      fireEvent.click(within(dialog).getByText('Alpha Completed Corp'));
+      expect(screen.getByRole('dialog')).toBeInTheDocument();
+
+      fireEvent.click(dialog);
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByTestId('eval-kpi-completed'));
+      await waitFor(() => {
+        expect(mockedFetchEval360).toHaveBeenCalledWith({ status: 'completed' });
+      });
+      expect(screen.getByRole('dialog')).toHaveTextContent(SUMMARY.managementKpi.popupTitleCompleted);
+
+      fireEvent.keyDown(window, { key: 'Escape' });
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+      fireEvent.keyDown(screen.getByTestId('eval-kpi-pending'), { key: 'Enter' });
+      await waitFor(() => {
+        expect(mockedFetchEval360).toHaveBeenCalledWith({ status: 'pending' });
+      });
+      expect(screen.getByRole('dialog')).toHaveTextContent(SUMMARY.managementKpi.popupTitlePending);
+    });
+
+    it('supports live debounced vendor search in management dropdown and renders KPI toolbar even when empty', async () => {
+      jest.useFakeTimers();
+      try {
+        mockedFetchEval360.mockResolvedValue({
+          records: [],
+          summary: { total: 0, completed: 0, pending: 0, withDocuments: 0, avgScore: null },
+        });
+        mockedFetchAllVendors
+          .mockResolvedValueOnce({
+            success: true,
+            candidates: [],
+            pagination: { page: 1, pageSize: 200, total: 0, totalPages: 1 },
+          })
+          .mockResolvedValueOnce({
+            success: true,
+            candidates: [],
+            pagination: { page: 1, pageSize: 100, total: 0, totalPages: 1 },
+          })
+          .mockResolvedValueOnce({
+            success: true,
+            candidates: [
+              buildVendor({
+                id: 'v-remote-search',
+                name: 'Remote Search Hydraulics',
+                source: 'procucev_network',
+                majorCategory: 'Hydraulics',
+              }),
+            ] as never,
+            pagination: { page: 1, pageSize: 100, total: 1, totalPages: 1 },
+          });
+
+        mockStore({ buyerVendors: [], vendorEvaluations: [] });
+
+        render(<VendorEvaluationSummary portalMode="management" />);
+
+        await waitFor(() => {
+          expect(screen.getByTestId('management-evaluation-toolbar')).toBeInTheDocument();
+        });
+        expect(screen.getByText(SUMMARY.noEvaluationTitle)).toBeInTheDocument();
+
+        fireEvent.click(screen.getByLabelText(PICKER_LABEL));
+        fireEvent.change(screen.getByPlaceholderText(SUMMARY.searchPlaceholderManagement), {
+          target: { value: 'Hydraulics' },
+        });
+
+        await act(async () => {
+          jest.advanceTimersByTime(300);
+        });
+
+        await waitFor(() => {
+          expect(mockedFetchAllVendors).toHaveBeenCalledWith({
+            page: 1,
+            pageSize: 100,
+            search: 'Hydraulics',
+          });
+        });
+        expect(screen.getByRole('button', { name: /Remote Search Hydraulics/ })).toBeInTheDocument();
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('resolves buyer attribution from buyerAccounts and buyerEmail fallback, merges store vendorEvaluations, and loads fetched evaluations on select', async () => {
+      const buyerMatchedByAccount = buildVendor({
+        id: 'v-bu-acc',
+        name: 'Account Matched Supplier',
+        source: 'buyer_uploaded',
+        buyerId: 'buyer-acc-99',
+        majorCategory: 'Logistics',
+      });
+      const buyerMatchedByEmail = buildVendor({
+        id: 'v-bu-email',
+        name: 'Email Fallback Supplier',
+        source: 'buyer_uploaded',
+        buyerEmail: 'procurement@fallbackbuyer.test',
+        majorCategory: 'Packaging',
+      });
+      const storeEval = buildRecord({
+        id: 'eval-store-1',
+        vendorId: 'v-bu-email',
+        vendorName: 'Email Fallback Supplier',
+        overallScore: 87,
+      });
+      const fetchedEval = buildRecord({
+        id: 'eval-fetched-1',
+        vendorId: 'v-bu-acc',
+        vendorName: 'Account Matched Supplier',
+        overallScore: 95,
+      });
+      const fetchVendorEvaluation = jest.fn().mockResolvedValue(fetchedEval);
+      const setActiveEvaluationRecord = jest.fn();
+
+      mockedFetchEval360.mockResolvedValue({
+        records: [],
+        summary: { total: 2, completed: 1, pending: 1, withDocuments: 0, avgScore: 91 },
+      });
+      mockedFetchAllVendors.mockResolvedValue({
+        success: true,
+        candidates: [buyerMatchedByAccount, buyerMatchedByEmail] as never,
+        pagination: { page: 1, pageSize: 200, total: 2, totalPages: 1 },
+      });
+
+      mockStore({
+        buyerVendors: [],
+        buyerAccounts: [
+          {
+            id: 'buyer-acc-99',
+            organizationName: 'Apex Energy Corp',
+            corporateEmail: 'apex@energy.test',
+          },
+        ],
+        vendorEvaluations: [storeEval],
+        fetchVendorEvaluation,
+        setActiveEvaluationRecord,
+      });
+
+      render(<VendorEvaluationSummary portalMode="management" />);
+
+      await waitFor(() => {
+        expect(screen.getByTestId('eval-kpi-total')).toHaveTextContent('2');
+      });
+
+      fireEvent.click(screen.getByLabelText(PICKER_LABEL));
+      expect(screen.getByRole('button', { name: /Account Matched Supplier/ })).toHaveTextContent('Apex Energy Corp');
+      expect(screen.getByRole('button', { name: /Email Fallback Supplier/ })).toHaveTextContent('procurement@fallbackbuyer.test');
+
+      fireEvent.click(screen.getByRole('button', { name: /Account Matched Supplier/ }));
+      await waitFor(() => {
+        expect(fetchVendorEvaluation).toHaveBeenCalledWith('v-bu-acc');
+        expect(setActiveEvaluationRecord).toHaveBeenCalledWith(fetchedEval);
+      });
     });
   });
 });
