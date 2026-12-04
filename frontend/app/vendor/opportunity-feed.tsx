@@ -593,8 +593,19 @@ export default function OpportunityFeed({
 
     // The remaining balance comes from the backend credits. It is null until the credits load,
     // and the server still enforces the quota on download, so null does not block the click here.
+    const rfqNum = String(opp.rfqNumber || '').toLowerCase().trim();
+    const rfqId = String(opp.id || '').toLowerCase().trim();
+    const isAlreadyDownloaded =
+      (vendorUnlockedRfqIds || []).some((id) => {
+        const norm = String(id).toLowerCase().trim();
+        return norm === rfqNum || norm === rfqId;
+      }) ||
+      locallyDownloadedRfqIds.some((id) => {
+        const norm = String(id).toLowerCase().trim();
+        return norm === rfqNum || norm === rfqId;
+      });
     const paidQuotaExhausted = (vendorSubscription === 'connect' || vendorSubscription === 'select') && vendorFreeCreditsRemaining === 0;
-    if (paidQuotaExhausted && !isDirect) {
+    if (paidQuotaExhausted && !isDirect && !isAlreadyDownloaded) {
       setShowUpgradeModal(true);
       showToast(UI_STRINGS.vendorWorkspace.downloadQuotaReachedTitle, UI_STRINGS.vendorWorkspace.downloadQuotaReachedMessage, 'warning');
       return;
@@ -1072,7 +1083,6 @@ export default function OpportunityFeed({
   );
 
   const renderOpportunityRow = (opp: VendorOpportunity, index: number, isDirect: boolean) => {
-    const isLocked = !isPaidOrUnlimited && !isOwnBuyerRfq(opp) && !hasSufficientCredits;
     const categories = getOpportunityCategories(opp);
     const isCategoryMatch = isRealCategoryMatch(opp);
     const catalogueMatches = catalogueMatchesFor(opp);
@@ -1089,6 +1099,7 @@ export default function OpportunityFeed({
       const norm = String(id).toLowerCase().trim();
       return norm === rfqNum || norm === rfqId;
     });
+    const isLocked = !isPaidOrUnlimited && !isOwnBuyerRfq(opp) && !hasSufficientCredits;
     const mode = String(opp.sourcingMode || rfqRecord?.sourcingMode || '').toLowerCase().trim();
     const isPublicMode = mode === 'mode_0' || mode === 'v0' || mode === 'version_0' || mode === 'mode_3' || mode === 'v3' || mode === 'version_3' || Boolean((opp as any)?.isPublic) || Boolean((rfqRecord as any)?.isPublic);
     const isDirectClient = isDirect && !isPublicMode;

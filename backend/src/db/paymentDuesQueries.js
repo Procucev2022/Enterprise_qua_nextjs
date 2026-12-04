@@ -58,7 +58,8 @@ function parseCredits(val, fallback = 0) {
 // A Connect/Select subscriber's balance is plan quota less downloads used;
 // their free-tier field stays 0, which wrongly listed them as low-credit.
 function getSellerPlanQuota(v) {
-  return VENDOR_PLAN_RFQ_QUOTA[v.subscriptionPlan];
+  const base = VENDOR_PLAN_RFQ_QUOTA[v.subscriptionPlan];
+  return base !== undefined ? base + Math.max(0, Number(v.bonusRfqCredits) || 0) : undefined;
 }
 
 function getSellerAvailableCredits(v) {
