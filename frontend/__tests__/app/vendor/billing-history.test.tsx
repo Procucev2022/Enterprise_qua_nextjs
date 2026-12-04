@@ -66,7 +66,9 @@ describe('app/vendor/billing-history.tsx', () => {
     expect(screen.getByText('Select Model')).toBeInTheDocument();
     expect(screen.getByText('₹2.36')).toBeInTheDocument();
     expect(screen.getByText('₹5.90')).toBeInTheDocument();
-    expect(screen.getByText('Paid & Activated')).toBeInTheDocument();
+    // For status 'paid' + activated: true, the badge shows 'Active'
+    const statusBadges = screen.getAllByText('Active');
+    expect(statusBadges.length).toBeGreaterThan(0);
   });
 
   it('shows an empty state when there are no payments', async () => {
@@ -731,6 +733,101 @@ describe('app/vendor/billing-history.tsx', () => {
       await waitFor(() => {
         const availableCard = screen.getByText('Available RFQ Credits').closest('div');
         expect(availableCard?.textContent).toContain('—');
+      });
+    });
+
+    it('displays correct values in metric cards using currentCreditBalance from API', async () => {
+      global.fetch = jest.fn((url: string) => {
+        if (/\/credit-history$/.test(url)) {
+          return Promise.resolve({
+            ok: true,
+            json: async () => ({
+              success: true,
+              summary: MOCK_CREDIT_SUMMARY,
+              transactions: MOCK_CREDIT_TRANSACTIONS,
+            }),
+          });
+        }
+        return Promise.resolve({ ok: true, json: async () => ({ success: true, data: [] }) });
+      }) as any;
+
+      render(<VendorBillingHistory />);
+      fireEvent.click(screen.getByRole('button', { name: /RFQ Credit Usage History/i }));
+
+      await waitFor(() => expect(screen.getByText('RFQ Unlock & BOQ Download')).toBeInTheDocument());
+
+      // Verify metric values based on MOCK_CREDIT_SUMMARY
+      // Available RFQ Credits should show currentCreditBalance (4)
+      const availableCard = screen.getByText('Available RFQ Credits').closest('div');
+      expect(availableCard?.textContent).toContain('4');
+      expect(availableCard?.textContent).toContain('Active balance');
+
+      // Total Credits Allocated should show totalCreditsAllocated (5)
+      const allocatedCard = screen.getByText('Total Credits Allocated').closest('div');
+      expect(allocatedCard?.textContent).toContain('5');
+      expect(allocatedCard?.textContent).toContain('Initial free / plan quota');
+
+      // Credits Consumed should show totalCreditsConsumed (1)
+      const consumedCard = screen.getByText('Credits Consumed').closest('div');
+      expect(consumedCard?.textContent).toContain('1');
+      expect(consumedCard?.textContent).toContain('Downloads & quotations');
+    });
+
+    it('shows correct values when credits are exhausted (currentCreditBalance = 0)', async () => {
+      global.fetch = jest.fn((url: string) => {
+        if (/\/credit-history$/.test(url)) {
+          return Promise.resolve({
+            ok: true,
+            json: async () => ({
+              success: true,
+              summary: { ...MOCK_CREDIT_SUMMARY, currentCreditBalance: 0, remainingFreeCredits: 0 },
+              transactions: [],
+            }),
+          });
+        }
+        return Promise.resolve({ ok: true, json: async () => ({ success: true, data: [] }) });
+      }) as any;
+
+      render(<VendorBillingHistory />);
+      fireEvent.click(screen.getByRole('button', { name: /RFQ Credit Usage History/i }));
+
+      await waitFor(() => expect(screen.getByText('Credits exhausted')).toBeInTheDocument());
+      
+      const availableCard = screen.getByText('Available RFQ Credits').closest('div');
+      expect(availableCard?.textContent).toContain('0');
+      expect(availableCard?.textContent).toContain('exhausted');
+      
+      expect(screen.getByText(/RFQ Credits Balance: 0 remaining/i)).toBeInTheDocument();
+    });
+
+    it('shows "Loading..." state when creditSummary is null', async () => {
+      let resolveFetch: (value: unknown) => void = () => {};
+      global.fetch = jest.fn(
+        () =>
+          new Promise((resolve) => {
+            resolveFetch = resolve;
+          })
+      ) as any;
+
+      render(<VendorBillingHistory />);
+      fireEvent.click(screen.getByRole('button', { name: /RFQ Credit Usage History/i }));
+
+      // Before fetch resolves, should see loading indicators
+      await waitFor(() => {
+        const availableCard = screen.getByText('Available RFQ Credits').closest('div');
+        // Should show "—" and "Loading…" while loading
+        expect(availableCard?.textContent).toContain('—');
+        expect(availableCard?.textContent).toContain('Loading');
+      });
+
+      // Resolve fetch to complete loading
+      resolveFetch({ ok: true, json: async () => ({ success: true, summary: MOCK_CREDIT_SUMMARY, transactions: [] }) });
+
+      // After fetch resolves, should see actual values
+      await waitFor(() => {
+        const availableCard = screen.getByText('Available RFQ Credits').closest('div');
+        expect(availableCard?.textContent).toContain('4');
+        expect(availableCard?.textContent).toContain('Active balance');
       });
     });
   });

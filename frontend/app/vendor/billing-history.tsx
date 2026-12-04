@@ -257,9 +257,10 @@ export default function VendorBillingHistory() {
     );
   }
 
+  // Use the authoritative credit-history API summary for all metrics
   const totalAllocated = creditSummary?.totalCreditsAllocated ?? null;
   const totalConsumed = creditSummary?.totalCreditsConsumed ?? null;
-  const liveRemaining = creditSummary?.currentCreditBalance ?? vendorFreeCreditsRemaining ?? null;
+  const liveRemaining = creditSummary?.currentCreditBalance ?? null;
   const isExhausted = liveRemaining !== null && liveRemaining <= 0;
   const creditsLoading = !loadingCredits && creditSummary === null;
 
