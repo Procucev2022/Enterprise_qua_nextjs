@@ -47,7 +47,8 @@ const domainQueries = require('../db/domainQueries');
 const obdCallRules = require('./obdCallRules');
 const pool = require('../db/pool');
 const rfqComparisonQueueQueries = require('../db/rfqComparisonQueueQueries');
-const { getD1Binding, getWaitUntil } = require('../db/d1Bridge');
+const d1Bridge = require('../db/d1Bridge');
+const { getD1Binding, getWaitUntil } = d1Bridge;
 
 const _ignoreError = (error) => logger.warn(
   'Best-effort chaser job persistence failed',
@@ -875,8 +876,49 @@ async function _persistChaserJob(jobId, rfq, vendor, channel, delayMs) {
   }
 }
 
+/**
+ * Whether this process may send reminders (calls, SMS, WhatsApp, email) from the
+ * chaser queue.
+ *
+ * - The Cloudflare Worker (it has the D1 binding) always may: its Cron Trigger
+ *   owns the queue.
+ * - A Node backend (server.js, e.g. `npm run dev` on a laptop) that reaches the
+ *   shared Cloudflare D1 over the REST API must not. It polls the queue every
+ *   minute and would claim the server's due jobs, then send them, or skip them,
+ *   with its own local settings (for example OBD_AUTO_REMINDER_CALLS=false closes
+ *   every call job without calling). It still writes new jobs, which the server
+ *   then sends.
+ * - A Node backend on its own database (no Cloudflare D1 REST credentials) keeps
+ *   sending its own reminders, as before.
+ *
+ * CHASER_DISPATCH_ENABLED=true|false overrides the Node default.
+ */
+function isChaserDispatchEnabled() {
+  if (getD1Binding()) return true;
+  const flag = String(process.env.CHASER_DISPATCH_ENABLED || '').trim().toLowerCase();
+  if (flag === 'true') return true;
+  if (flag === 'false') return false;
+  return !d1Bridge.getD1HttpClient();
+}
+
+let _dispatchDisabledLogged = false;
+function _logDispatchDisabledOnce() {
+  if (_dispatchDisabledLogged) return;
+  _dispatchDisabledLogged = true;
+  logger.info(
+    '[CHASER] This backend does not send reminders from the shared Cloudflare D1 queue; the Cloudflare server does. Set CHASER_DISPATCH_ENABLED=true to change this.',
+    {},
+    'RFQ_CHASER'
+  );
+}
+
 async function _dispatchPersistedChaserOrFallback(persistPromise, fallbackDispatch) {
-  if (await persistPromise) {
+  const persisted = await persistPromise;
+  if (!isChaserDispatchEnabled()) {
+    _logDispatchDisabledOnce();
+    return;
+  }
+  if (persisted) {
     await dispatchDueChaserJobs();
     return;
   }
@@ -1085,6 +1127,10 @@ function scheduleVendorChaser(rfq, vendor, creditInfo = {}) {
  * later run if the Worker invocation ended before dispatch completed.
  */
 async function dispatchDueChaserJobs(limit = 25) {
+  if (!isChaserDispatchEnabled()) {
+    _logDispatchDisabledOnce();
+    return { claimed: 0, sent: 0, failed: 0, skipped: 0, disabled: true };
+  }
   const now = new Date();
   const staleBefore = new Date(now.getTime() - 15 * 60 * 1000);
   const jobs = await domainQueries.claimDueChaserJobsFromDB(
@@ -1247,7 +1293,7 @@ function scheduleRFQChasers(rfq, vendors, getCreditInfo = () => ({})) {
 /**
  * Recover pending chaser jobs from D1 on server boot.
  *
- * Reads all rows with status='pending' from chaser_queue.
+ * Reads all waiting rows (status 'queued', or 'pending' from older code) from chaser_queue.
  * - Jobs whose fire_at is in the past → dispatch immediately.
  * - Jobs with future fire_at → re-arm setTimeout for the remaining time.
  *
@@ -1255,6 +1301,10 @@ function scheduleRFQChasers(rfq, vendors, getCreditInfo = () => ({})) {
  */
 async function recoverChasersOnBoot() {
   if (process.env.NODE_ENV === 'test') return;
+  if (!isChaserDispatchEnabled()) {
+    _logDispatchDisabledOnce();
+    return;
+  }
   try {
     const pending = await domainQueries.getPendingChaserJobsFromDB();
     if (!pending.length) {
@@ -1301,6 +1351,7 @@ async function recoverChasersOnBoot() {
 }
 
 module.exports = {
+  isChaserDispatchEnabled,
   scheduleVendorChaser,
   scheduleRFQChasers,
   clearScheduledChasers,
@@ -1320,6 +1371,7 @@ module.exports = {
   _dispatchWhatsApp,
   _dispatchSms,
   _dispatchCall,
+  _dispatchPersistedChaserOrFallback,
   _dispatchReminderEmail,
   _updateLiveFollowUpStats,
   _chaserJobId,
