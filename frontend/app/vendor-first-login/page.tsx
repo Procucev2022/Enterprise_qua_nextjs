@@ -36,14 +36,15 @@ export default function VendorFirstLoginPage() {
       setError('The new password and confirmation do not match.');
       return;
     }
-    if (currentPassword === newPassword) {
+    const trimmedCurrentPassword = currentPassword.trim();
+    if (trimmedCurrentPassword === newPassword) {
       setError('Choose a new password that is different from your temporary password.');
       return;
     }
 
     setSaving(true);
     try {
-      const result = await authClient.changePassword(currentPassword, newPassword);
+      const result = await authClient.changePassword(trimmedCurrentPassword, newPassword);
       if (!result.success || !result.user || !result.token) {
         setError(result.error || 'The password could not be changed. Please try again.');
         return;

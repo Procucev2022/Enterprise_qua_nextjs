@@ -445,7 +445,8 @@ function toPublicUser(user) {
  * Does not auto-create accounts.
  */
 async function authenticateWithPassword(email, password, ipAddress, mobile) {
-  if (!email || !password || !mobile) {
+  const trimmedPassword = typeof password === 'string' ? password.trim() : '';
+  if (!email || !trimmedPassword || !mobile) {
     throw new Error(AUTH_MESSAGES.EMAIL_MOBILE_PASSWORD_REQUIRED);
   }
 
@@ -469,7 +470,7 @@ async function authenticateWithPassword(email, password, ipAddress, mobile) {
   assertUserCanSignIn(user, normalizedEmail, ipAddress);
 
   // Stage 3 — the credential itself.
-  if (!identityQueries.verifyStoredPassword(password, user.password)) {
+  if (!identityQueries.verifyStoredPassword(trimmedPassword, user.password)) {
     logger.warn(`Failed password authentication for ${normalizedEmail}`, { ipAddress }, 'AUTH_SERVICE');
     throw new Error(AUTH_MESSAGES.INVALID_LOGIN_CREDENTIALS);
   }
@@ -621,7 +622,8 @@ async function changePassword({ userUuid, email, currentPassword, newPassword, c
     verified = true;
   } else if (currentPassword) {
     // 3. Current password fallback
-    if (!identityQueries.verifyStoredPassword(currentPassword, user.password)) {
+    const trimmedCurrentPassword = typeof currentPassword === 'string' ? currentPassword.trim() : '';
+    if (!trimmedCurrentPassword || !identityQueries.verifyStoredPassword(trimmedCurrentPassword, user.password)) {
       logger.warn(
         `Password change rejected, current password incorrect for ${normalizedEmail}`,
         { ipAddress },
