@@ -14,9 +14,12 @@ export const UI_STRINGS = {
     credentialsFailedTitle: 'Vendor Added — Credentials Email Failed',
     credentialsFailedMessage: '{name} was added, but login credentials could not be delivered. Please contact support to retry the invitation.',
     accountExistsMessage: '{name} already has a Procucev login; no new credentials were sent.',
+    accountExistsInvitedMessage: '{name} already has a Procucev login (no new credentials were sent) and has been invited to RFQ {rfqNumber}.',
     credentialsQueuedTitle: 'Vendor Added — Credentials Email Queued',
     credentialsQueuedMessage: '{name} was added. Secure delivery of login credentials to {email} is queued; the vendor must change the temporary password at first login.',
+    credentialsQueuedInvitedMessage: '{name} was added and invited to RFQ {rfqNumber}. Secure delivery of login credentials to {email} is queued; the vendor must change the temporary password at first login.',
     credentialsSentMessage: '{name} was added. Login credentials were sent to {email} with instructions to change the temporary password at first login.',
+    credentialsSentInvitedMessage: '{name} was added and invited to RFQ {rfqNumber}. Login credentials and RFQ invitation details were sent to {email}.',
     registeredAndSelectedMessage: '{name} was added to Procucev Vendors and selected for this RFQ.',
   },
   vendorCategoryUpdate: {
