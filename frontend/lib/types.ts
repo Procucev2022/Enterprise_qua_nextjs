@@ -4312,6 +4312,8 @@ export interface AdminAccountMutationResponse {
   message?: string;
   error?: string;
   details?: Record<string, string>;
+}
+
 /** Result of resolving and validating submitted division and category tags on buyer vendor forms. */
 export type VendorSubmittedCategoriesResult =
   | {

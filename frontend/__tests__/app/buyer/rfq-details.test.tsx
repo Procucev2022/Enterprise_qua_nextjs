@@ -180,7 +180,7 @@ beforeEach(() => {
     refreshFromDB: jest.fn().mockResolvedValue(undefined),
     currentRole: 'buyer',
     buyerVendors: [],
-    currentUserSession: { name: 'Lead Buyer', email: 'buyer@procucev.com', role: 'buyer' },
+    currentUserSession: { name: 'Lead Buyer', email: 'buyer@external.com', role: 'buyer' },
   });
   (authClient.getToken as jest.Mock).mockReturnValue('test-token');
   mockPush.mockClear();
@@ -1918,7 +1918,7 @@ function makeInquiry(overrides: any = {}): any {
         refreshFromDB: mockRefresh,
         currentRole: 'buyer',
         buyerVendors: [],
-        currentUserSession: { name: 'Lead Buyer', email: 'buyer@procucev.com', role: 'buyer' },
+        currentUserSession: { name: 'Lead Buyer', email: 'buyer@external.com', role: 'buyer' },
       });
 
       renderDetails(
@@ -2259,7 +2259,7 @@ function makeInquiry(overrides: any = {}): any {
           { id: 'bv-proc', name: 'BV Procucev', isProcucev: true, source: 'procucev_network' },
           { id: 'bv-client', name: 'BV Client', isBuyerUploaded: true, source: 'buyer_excel' },
         ],
-        currentUserSession: { name: 'Lead Buyer', email: 'buyer@procucev.com', role: 'buyer' },
+        currentUserSession: { name: 'Lead Buyer', email: 'buyer@external.com', role: 'buyer' },
       });
 
       renderDetails(
@@ -2284,7 +2284,7 @@ function makeInquiry(overrides: any = {}): any {
         buyerVendors: [
           { id: 'v-rated', name: 'Rated Vendor', isProcucev: true, rating: 4.5, source: 'procucev_network' },
         ],
-        currentUserSession: { name: 'Lead Buyer', email: 'buyer@procucev.com', role: 'buyer' },
+        currentUserSession: { name: 'Lead Buyer', email: 'buyer@external.com', role: 'buyer' },
       });
 
       renderDetails(
@@ -2316,7 +2316,7 @@ function makeInquiry(overrides: any = {}): any {
             source: 'buyer_uploaded',
           },
         ],
-        currentUserSession: { name: 'Lead Buyer', email: 'buyer@procucev.com', role: 'buyer' },
+        currentUserSession: { name: 'Lead Buyer', email: 'buyer@external.com', role: 'buyer' },
       });
 
       renderDetails(
@@ -2943,7 +2943,7 @@ function makeInquiry(overrides: any = {}): any {
             source: 'buyer_excel',
           },
         ],
-        currentUserSession: { name: 'Lead Buyer', email: 'buyer@procucev.com', role: 'buyer' },
+        currentUserSession: { name: 'Lead Buyer', email: 'buyer@external.com', role: 'buyer' },
       });
 
       renderDetails(
@@ -3216,7 +3216,7 @@ function makeInquiry(overrides: any = {}): any {
           { id: 'v-buyer-sec1', name: 'Alpha Mechanicals', email: 'alpha@buyer.com', majorCategory: 'Pumps', contactPerson: 'Arun Kumar', source: 'buyer_excel' },
           { id: 'v-buyer-sec2', name: 'Beta Hydraulics', email: 'beta@buyer.com', majorCategory: 'Valves', contactPerson: 'Bhavin Patel', source: 'buyer_excel' },
         ],
-        currentUserSession: { name: 'Lead Buyer', email: 'buyer@procucev.com', role: 'buyer' },
+        currentUserSession: { name: 'Lead Buyer', email: 'buyer@external.com', role: 'buyer' },
       });
 
       renderDetails(
@@ -3725,7 +3725,7 @@ function makeInquiry(overrides: any = {}): any {
           { id: 'v-sparse-1', name: 'Sparse Private Vendor', source: 'buyer_excel' },
           { id: 'v-already-1', name: 'Already Assigned Supplier', source: 'buyer_excel' },
         ],
-        currentUserSession: { name: 'Lead Buyer', email: 'buyer@procucev.com', role: 'buyer' },
+        currentUserSession: { name: 'Lead Buyer', email: 'buyer@external.com', role: 'buyer' },
       });
 
       renderDetails(
@@ -4337,7 +4337,7 @@ function makeInquiry(overrides: any = {}): any {
 
       (useApp as unknown as jest.Mock).mockReturnValue({
         currentRole: 'buyer',
-        currentUserSession: { name: 'Buyer User', email: 'buyer@procucev.com' },
+        currentUserSession: { name: 'Buyer User', email: 'buyer@external.com' },
         buyerVendors: [
           {
             id: 'v-string-rated',
@@ -4395,7 +4395,7 @@ function makeInquiry(overrides: any = {}): any {
         syncRFQRecord,
         currentRole: 'buyer',
         buyerVendors: [],
-        currentUserSession: { name: 'Lead Buyer', email: 'buyer@procucev.com', role: 'buyer' },
+        currentUserSession: { name: 'Lead Buyer', email: 'buyer@external.com', role: 'buyer' },
       });
 
       renderDetails(openRfq, { onUpdate });
@@ -4639,7 +4639,7 @@ function makeInquiry(overrides: any = {}): any {
         addBuyerVendor: mockAddBuyerVendor,
         categoryTaxonomy: [{ majorCategory: 'Mechanical', minorCategories: ['Valves', 'Pumps'] }],
         ensureCategoryTaxonomy: jest.fn(),
-        currentUserSession: { name: 'Lead Buyer', email: 'buyer@procucev.com', role: 'buyer' },
+        currentUserSession: { name: 'Lead Buyer', email: 'buyer@external.com', role: 'buyer' },
       });
 
       const openRfq = buildRFQ({ id: 'rfq-add-vendor-1', rfqNumber: 'RFQ-ADD-V-1', status: 'Quotes Pending', isExtended: false });
