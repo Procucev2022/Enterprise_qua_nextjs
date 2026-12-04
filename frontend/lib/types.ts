@@ -4268,7 +4268,11 @@ export type VendorSubmittedCategoriesResult =
 /** Props for the shared AddVendorButton component (trigger button + Add Vendor modal). */
 export interface AddVendorButtonProps {
   /** Optional callback invoked after the backend confirms creating a vendor. */
-  onVendorAdded?: (vendor: VendorEntry) => void;
+  onVendorAdded?: (vendor: VendorEntry) => void | Promise<void>;
+  /** Optional callback invoked after the backend confirms creating or inviting a vendor. */
+  onSuccess?: (vendor: VendorEntry) => void | Promise<void>;
+  /** Optional RFQ ID or RFQ number when adding/inviting a vendor directly from an RFQ Details page. */
+  rfqId?: string;
   /** Optional CSS class override for the trigger button. */
   buttonClassName?: string;
   /** Optional icon size in pixels for the `+` icon inside the trigger button (default 14). */

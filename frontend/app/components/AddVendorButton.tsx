@@ -28,6 +28,8 @@ import type { AddVendorButtonProps } from '@/lib/types';
  */
 export default function AddVendorButton({
   onVendorAdded,
+  onSuccess,
+  rfqId,
   buttonClassName = 'btn btn-primary btn-sm flex items-center gap-1.5 shadow-sm',
   iconSize = 14,
   testId = 'open-add-vendor-modal',
@@ -255,12 +257,14 @@ export default function AddVendorButton({
       rating: formRating,
       score: Math.round(formRating * 20),
       source: 'buyer_manual',
+      ...(rfqId ? { rfqId } : {}),
     });
     setIsSubmittingAdd(false);
 
     if (created) {
       setAddModalOpen(false);
-      onVendorAdded?.(created);
+      await onVendorAdded?.(created);
+      await onSuccess?.(created);
     }
   };
 

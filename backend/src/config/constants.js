@@ -27,6 +27,10 @@ const RFQ_MODE_LABELS = Object.freeze({
 });
 
 const RFQ_MODE_MAP = Object.freeze({
+  '0': RFQ_MODES.MODE_0,
+  '1': RFQ_MODES.MODE_1,
+  '2': RFQ_MODES.MODE_2,
+  '3': RFQ_MODES.MODE_3,
   v0: RFQ_MODES.MODE_0,
   v1: RFQ_MODES.MODE_1,
   v2: RFQ_MODES.MODE_2,
@@ -44,6 +48,29 @@ const RFQ_MODE_MAP = Object.freeze({
   version_2: RFQ_MODES.MODE_2,
   version_3: RFQ_MODES.MODE_3,
 });
+
+/**
+ * Normalizes any sourcing mode value or alias (e.g. '0', 'mode_0', 'Mode 1')
+ * to one of the canonical RFQ_MODES values, or null when unrecognized.
+ */
+function normalizeSourcingMode(mode) {
+  if (mode === null || mode === undefined || mode === '') return null;
+  const key = String(mode).trim().toLowerCase();
+  return RFQ_MODE_MAP[key] || null;
+}
+
+/**
+ * Returns true when an RFQ sourcing mode permits buyer-side direct "+ Add Vendor"
+ * from the RFQ Details page (Mode 1, Mode 2, Mode 3; blocked for Mode 0).
+ */
+function isDirectVendorAddSupportedRfqMode(mode) {
+  const normalized = normalizeSourcingMode(mode);
+  return (
+    normalized === RFQ_MODES.MODE_1 ||
+    normalized === RFQ_MODES.MODE_2 ||
+    normalized === RFQ_MODES.MODE_3
+  );
+}
 
 const SOURCING_MODES = [
   {
@@ -4951,5 +4978,7 @@ module.exports = {
   STANDARDIZED_COMMUNICATION_SCENARIO_IDS,
   SCENARIO_TO_STANDARDIZED_CATEGORY,
   resolveStandardizedCommunicationCategory,
+  normalizeSourcingMode,
+  isDirectVendorAddSupportedRfqMode,
 };
 
