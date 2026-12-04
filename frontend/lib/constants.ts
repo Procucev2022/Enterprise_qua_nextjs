@@ -13,10 +13,18 @@ import type {
   RFQItem,
   VendorEntry,
   VendorOwnershipShape,
+  VendorSubmittedCategoriesResult,
   VendorUploadHistoryBatch,
+  MajorMinorCategory,
 } from './types';
 import { UI_STRINGS, formatString } from './uiStrings';
-import { EXTENSION_MIN_DAYS, EXTENSION_MAX_DAYS, isWholeExtensionDays } from './validationSchemas';
+import {
+  EXACT_10_DIGIT_MOBILE_PATTERN,
+  EXTENSION_MIN_DAYS,
+  EXTENSION_MAX_DAYS,
+  isWholeExtensionDays,
+  sanitize10DigitMobile,
+} from './validationSchemas';
 
 /**
  * Centralized RFQ Modes Enum / Constants
@@ -3817,3 +3825,86 @@ export const PAYMENT_STATUS_BADGE_STYLES: Record<string, string> = {
   'Failed': 'bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-400 border border-rose-300 dark:border-rose-800',
   'Created': 'bg-blue-100 text-blue-700 dark:bg-blue-950 dark:text-blue-400 border border-blue-300 dark:border-blue-800',
 } as const;
+
+/** Extracts unique valid procurement Divisions (major categories) from a taxonomy list. */
+export function getAvailableVendorDivisions(categoryTaxonomy?: MajorMinorCategory[] | null): string[] {
+  return Array.from(
+    new Set(
+      (Array.isArray(categoryTaxonomy) ? categoryTaxonomy : [])
+        .map((c) => c.majorCategory)
+        .filter((cat): cat is string => Boolean(cat) && !isPlaceholderVendorCategory(cat))
+    )
+  );
+}
+
+/** Finds the parent Division (major category) for a minor category name from taxonomy data. */
+export function findMajorCategoryForMinor(
+  minorName: string,
+  categoryTaxonomy?: MajorMinorCategory[] | null
+): string {
+  if (!minorName) return '';
+  const match = (Array.isArray(categoryTaxonomy) ? categoryTaxonomy : []).find((c) =>
+    (c.minorCategories || []).some((m) => m.toLowerCase() === minorName.toLowerCase())
+  );
+  return match ? match.majorCategory : '';
+}
+
+/** Sanitizes a raw phone input and flags invalid characters or non-Indian 10-digit numbers. */
+export function parseVendorPhoneInput(rawValue: string): { sanitized: string; isInvalid: boolean } {
+  const sanitized = sanitize10DigitMobile(rawValue);
+  const hasInvalidCharacters = /[^0-9+\s()-]/.test(rawValue);
+  const isInvalid =
+    hasInvalidCharacters || (sanitized.length === 10 && !EXACT_10_DIGIT_MOBILE_PATTERN.test(sanitized));
+  return { sanitized, isInvalid };
+}
+
+/** Resolves and validates Division and Category tags for buyer Add/Edit vendor forms. */
+export function resolveVendorSubmittedCategories(params: {
+  minorInput: string;
+  minorCategories: string[];
+  majorCategory: string;
+  majorCategories: string[];
+  categoryTaxonomy?: MajorMinorCategory[] | null;
+}): VendorSubmittedCategoriesResult {
+  const pendingTag = params.minorInput.trim();
+  if (pendingTag && isPlaceholderVendorCategory(pendingTag) && params.minorCategories.length === 0) {
+    return {
+      ok: false,
+      title: UI_STRINGS.addVendorModal.categoryRequiredTitle,
+      message: UI_STRINGS.addVendorModal.invalidDivisionError,
+    };
+  }
+
+  const combinedMinors =
+    pendingTag && !isPlaceholderVendorCategory(pendingTag)
+      ? [...params.minorCategories, pendingTag]
+      : params.minorCategories;
+  const minorCategories = normalizeVendorCategoryList(combinedMinors);
+
+  const selectedDivisions =
+    params.majorCategories.length > 0 ? params.majorCategories : [params.majorCategory.trim()];
+  const validDivisions = selectedDivisions.filter((d) => d && !isPlaceholderVendorCategory(d));
+
+  if (selectedDivisions.some((d) => d && isPlaceholderVendorCategory(d))) {
+    return {
+      ok: false,
+      title: UI_STRINGS.addVendorModal.categoryRequiredTitle,
+      message: UI_STRINGS.addVendorModal.invalidDivisionError,
+    };
+  }
+
+  let majorCategory = validDivisions[0] || '';
+  if (!majorCategory && minorCategories.length > 0) {
+    majorCategory = findMajorCategoryForMinor(minorCategories[0], params.categoryTaxonomy) || '';
+  }
+
+  if (!majorCategory || minorCategories.length === 0) {
+    return {
+      ok: false,
+      title: UI_STRINGS.addVendorModal.categoryRequiredTitle,
+      message: UI_STRINGS.addVendorModal.categoryRequiredError,
+    };
+  }
+
+  return { ok: true, majorCategory, minorCategories, majorCategories: validDivisions };
+}

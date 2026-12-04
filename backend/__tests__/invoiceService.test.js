@@ -1,4 +1,4 @@
-const { formatReceiptStatus, generatePureReceiptPdf } = require('../src/services/invoiceService');
+const { generateReceiptPdf, generatePureReceiptPdf, formatReceiptStatus } = require('../src/services/invoiceService');
 
 describe('invoiceService', () => {
   describe('formatReceiptStatus', () => {
@@ -84,9 +84,63 @@ describe('invoiceService', () => {
       };
       const pdf = generatePureReceiptPdf({
         link,
-        payerName: 'Test Vendor',
-        payerEmail: 'vendor@test.com',
-        planLabel: 'Connect Model',
+        payerName: 'Acme (India) \\ Ltd',
+        payerEmail: 'acme@example.com',
+        planLabel: 'Connect Plan',
+      });
+      expect(Buffer.isBuffer(pdf)).toBe(true);
+      expect(pdf.subarray(0, 4).toString('utf8')).toBe('%PDF');
+      const text = pdf.toString('utf8');
+      expect(text).toContain('Procucev');
+      expect(text).toContain('Acme \\(India\\) \\\\ Ltd');
+      expect(text).toContain('acme@example.com');
+      expect(text).toContain('Rs. 1500.00');
+    });
+
+    test('generates valid PDF buffer when optional fields are omitted', () => {
+      const pdf = generatePureReceiptPdf({});
+      expect(Buffer.isBuffer(pdf)).toBe(true);
+      expect(pdf.subarray(0, 4).toString('utf8')).toBe('%PDF');
+    });
+
+    test('formats unpaid active payment link status as Unpaid / Pending instead of active', () => {
+      expect(formatReceiptStatus({ status: 'active', activated: false })).toBe('Unpaid / Pending');
+      expect(formatReceiptStatus({ status: 'created' })).toBe('Unpaid / Pending');
+      expect(formatReceiptStatus({ status: 'pending' })).toBe('Unpaid / Pending');
+      expect(formatReceiptStatus({ status: 'cancelled' })).toBe('Cancelled');
+      expect(formatReceiptStatus({ status: 'canceled' })).toBe('Cancelled');
+      expect(formatReceiptStatus({ status: 'expired' })).toBe('Expired');
+      expect(formatReceiptStatus({ status: 'paid' })).toBe('Paid');
+      expect(formatReceiptStatus({ status: 'active', activated: true })).toBe('Paid & Activated');
+      expect(formatReceiptStatus({ status: 'failed' })).toBe('failed');
+
+      const pdf = generatePureReceiptPdf({
+        link: { id: 'pl-active-1', planId: 'connect', amount: 8848.82, status: 'active', activated: false },
+        payerName: 'procucev',
+      });
+      const text = pdf.toString('utf8');
+      expect(text).toContain('Unpaid / Pending');
+      expect(text).not.toContain('(active)');
+    });
+  });
+
+  describe('generateReceiptPdf', () => {
+    test('returns a non-empty PDF buffer starting with the %PDF magic bytes', async () => {
+      const link = {
+        id: 'pl-test-1',
+        zohoPaymentLinkId: 'zoho-1',
+        planId: 'connect',
+        amount: 2.36,
+        status: 'paid',
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+
+      const pdf = await generateReceiptPdf({
+        link,
+        payerName: 'Test Vendor Co',
+        payerEmail: 'vendor@example.com',
+        planLabel: 'Connect Model (Marketplace Expansion)',
       });
 
       expect(pdf).toBeInstanceOf(Buffer);
@@ -250,6 +304,26 @@ describe('invoiceService', () => {
 
       expect(pdf).toBeInstanceOf(Buffer);
       expect(pdf.length).toBeGreaterThan(0);
+    });
+
+    test('formats unpaid active payment link status as Unpaid / Pending instead of active', () => {
+      expect(formatReceiptStatus({ status: 'active', activated: false })).toBe('Unpaid / Pending');
+      expect(formatReceiptStatus({ status: 'created' })).toBe('Unpaid / Pending');
+      expect(formatReceiptStatus({ status: 'pending' })).toBe('Unpaid / Pending');
+      expect(formatReceiptStatus({ status: 'cancelled' })).toBe('Cancelled');
+      expect(formatReceiptStatus({ status: 'canceled' })).toBe('Cancelled');
+      expect(formatReceiptStatus({ status: 'expired' })).toBe('Expired');
+      expect(formatReceiptStatus({ status: 'paid' })).toBe('Paid');
+      expect(formatReceiptStatus({ status: 'active', activated: true })).toBe('Paid & Activated');
+      expect(formatReceiptStatus({ status: 'failed' })).toBe('failed');
+
+      const pdf = generatePureReceiptPdf({
+        link: { id: 'pl-active-1', planId: 'connect', amount: 8848.82, status: 'active', activated: false },
+        payerName: 'procucev',
+      });
+      const text = pdf.toString('utf8');
+      expect(text).toContain('Unpaid / Pending');
+      expect(text).not.toContain('(active)');
     });
   });
 });
