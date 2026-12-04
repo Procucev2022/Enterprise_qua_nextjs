@@ -66,6 +66,7 @@ const {
   VENDOR_INVITE_ORIGINS,
   VENDOR_CM_ONBOARDING_NOTIFICATION,
   isVendorInactive,
+  STORE_HYDRATION_READ_LIMITS,
 } = require('../config/constants');
 const { validatePayload, VALIDATION_SCHEMAS } = require('../config/validationSchemas');
 const crypto = require('crypto');
@@ -129,12 +130,6 @@ function rfqClosingMs(rfq) {
   const created = parseStoredRfqTime(rfq && rfq.createdAt);
   return created === null ? null : created + RFQ_AUTO_CLOSE_AFTER_MS;
 }
-
-// Bound on the vendors table read at boot hydration (see hydrateFromDB) —
-// same cap the bootstrap payload already applies (MAX_BOOTSTRAP_VENDORS
-// below), reused here rather than invented separately: this.vendors is one
-// shared in-memory cache used by both paths, so they should stay consistent.
-const MAX_HYDRATION_VENDORS = 500;
 
 const MINOR_TO_MAJOR_MAP = new Map();
 // Every major that lists a minor, not only the first one. Panels sits under two majors in the taxonomy.
@@ -464,28 +459,29 @@ class StoreService {
     }
 
     try {
-      // Bounded, not domainQueries.getVendorsFromDB() (a full unbounded
-      // table read) — this runs on every Worker cold start, and D1's
-      // free-tier daily row-read cap was exhausted twice by exactly this:
-      // Cloudflare's edge fan-out spins up many isolates under load /
-      // during a deploy, each one re-reading the entire vendors table
-      // once at boot. this.vendors is already documented elsewhere
-      // (getVendorByIdWithDBFallback) as "a capped, bootstrap-time
-      // subset" that individual DB fallbacks paper over — hydration
-      // should actually honor that instead of loading everything.
+      // Every read is bounded (STORE_HYDRATION_READ_LIMITS), not a full table read: this runs on
+      // every Worker cold start, and D1's free-tier daily row-read cap was exhausted twice when
+      // each new isolate re-read the entire vendors table. this.vendors is "a capped,
+      // bootstrap-time subset" that individual DB fallbacks paper over.
       //
-      // Queries are sequenced rather than run via Promise.all so Cloudflare D1
-      // is not flooded with 9 parallel table scans within the same millisecond,
-      // which previously triggered D1_ERROR: D1 DB is overloaded within a 10s window.
-      const vendorPage = await domainQueries.getVendorsPageFromDB({ limit: MAX_HYDRATION_VENDORS, offset: 0, skipCount: true, publicOnly: true });
-      const rfqs = await domainQueries.getRFQsFromDB(null, 100);
-      const evaluations = await domainQueries.getEvaluationsFromDB(100);
-      const vendorCatalogue = await domainQueries.getVendorCatalogueFromDB(100);
-      const buyerAccountsResult = await domainQueries.getBuyerAccountsFromDB(500);
-      const aiFeed = await domainQueries.getAIFeedFromDB(100);
-      const auditLogs = await domainQueries.getAuditLogsFromDB(100);
-      const notifications = await domainQueries.getNotificationsFromDB(null, 100);
-      const paymentLinks = await domainQueries.getPaymentLinksFromDB(100);
+      // On Workers the reads go to D1 as one batch: one round trip, run one statement after
+      // another inside D1, so the database is neither flooded with parallel scans nor kept waiting
+      // through eight sequential round trips. Elsewhere they run one at a time, as before.
+      const snapshot = typeof domainQueries.getHydrationSnapshotFromDB === 'function'
+        ? await domainQueries.getHydrationSnapshotFromDB(STORE_HYDRATION_READ_LIMITS)
+        : null;
+      const {
+        vendorPage,
+        rfqs,
+        evaluations,
+        vendorCatalogue,
+        buyerAccounts: buyerAccountsResult,
+        aiFeed,
+        notifications,
+        paymentLinks,
+      } = snapshot || await this._readHydrationCollectionsInTurn(STORE_HYDRATION_READ_LIMITS);
+      // audit_logs was dropped (migration 0029); this read returns [] without a query.
+      const auditLogs = await domainQueries.getAuditLogsFromDB(STORE_HYDRATION_READ_LIMITS.AUDIT_LOGS);
 
       this.vendors = vendorPage.rows;
       this.vendorsTotal = vendorPage.total || vendorPage.rows.length;
@@ -549,6 +545,23 @@ class StoreService {
       });
       return { hydrated: false, source: 'unavailable', error: err.message };
     }
+  }
+
+  /**
+   * The hydration reads one at a time, for storage without a Workers D1 binding (the D1 HTTP
+   * client, PostgreSQL). Sequenced rather than run via Promise.all so the database is not flooded
+   * with parallel reads in the same instant.
+   */
+  async _readHydrationCollectionsInTurn(limits) {
+    const vendorPage = await domainQueries.getVendorsPageFromDB({ limit: limits.VENDORS, offset: 0, skipCount: true, publicOnly: true });
+    const rfqs = await domainQueries.getRFQsFromDB(null, limits.RFQS);
+    const evaluations = await domainQueries.getEvaluationsFromDB(limits.EVALUATIONS);
+    const vendorCatalogue = await domainQueries.getVendorCatalogueFromDB(limits.CATALOGUE);
+    const buyerAccounts = await domainQueries.getBuyerAccountsFromDB(limits.BUYER_ACCOUNTS);
+    const aiFeed = await domainQueries.getAIFeedFromDB(limits.AI_FEED);
+    const notifications = await domainQueries.getNotificationsFromDB(null, limits.NOTIFICATIONS);
+    const paymentLinks = await domainQueries.getPaymentLinksFromDB(limits.PAYMENT_LINKS);
+    return { vendorPage, rfqs, evaluations, vendorCatalogue, buyerAccounts, aiFeed, notifications, paymentLinks };
   }
 
   // Fire-and-forget write-through helpers — never awaited by callers, mirroring
@@ -13032,10 +13045,23 @@ class StoreService {
       }
     };
 
+    // A signed-in vendor's screens read only their own record from this list (plan, download
+    // count, vendor id). Loading the 500-row public directory page for them read 500 vendor
+    // rows on every vendor navigation for records the vendor portal never shows. The fresh read
+    // is one indexed row and reflects a plan change made moments ago in another isolate.
+    const sessionVendorOnly = options.sessionVendorOnly === true && Boolean(sessionEmail) && pool.hasStorage();
+
     // Always read bounded vendor pages from configured storage rather than returning
     // stale boot-time isolate memory (`this.vendors`), so all browsers/isolates see
     // consistent live vendor data.
-    if (!scopedBuyerId && pool.hasStorage()) {
+    if (sessionVendorOnly) {
+      const own = await readBootstrapVendors(
+        'session-vendor-only-by-email',
+        () => domainQueries.getVendorByEmailFromDB(String(sessionEmail).toLowerCase(), { fresh: true })
+      );
+      vendors = own ? [own] : [];
+      vendorsTotal = vendors.length;
+    } else if (!scopedBuyerId && pool.hasStorage()) {
       const page = await readBootstrapVendors(
         'public-vendor-page',
         () => domainQueries.getVendorsPageFromDB({ limit: MAX_BOOTSTRAP_VENDORS, offset: 0, publicOnly: true, skipCount: true })

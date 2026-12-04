@@ -82,6 +82,10 @@ test('critical access path comparison accepts a composite leftmost prefix and re
     ['vendor_buyer_id', { table: 'vendors', columns: ["lower(raw->>'buyerid')"] }],
     ['vendor_buyer_account', { table: 'vendors', columns: ["lower(raw->>'buyeraccountid')"] }],
     ['vendor_buyer_email', { table: 'vendors', columns: ["lower(raw->>'buyeremail')"] }],
+    ['buyer_account_email', { table: 'buyer_accounts', columns: ['lower(corporate_email)'] }],
+    ['rfq_buyer_account', { table: 'rfqs', columns: ["(raw->>'buyeraccountid')"] }],
+    ['rfq_buyer_id', { table: 'rfqs', columns: ["(raw->>'buyerid')"] }],
+    ['upload_history_created', { table: 'vendor_upload_history', columns: ['created_atdesc'] }],
   ]);
   const d1Indexes = new Map([
     ['org_name_type', { table: 'organization', columns: ['organization_name', 'org_type_uuid'] }],
@@ -91,6 +95,10 @@ test('critical access path comparison accepts a composite leftmost prefix and re
     ['vendor_buyer_id', { table: 'vendors', columns: ["lower(json_extract(raw,'$.buyerid'))"] }],
     ['vendor_buyer_account', { table: 'vendors', columns: ["lower(json_extract(raw,'$.buyeraccountid'))"] }],
     ['vendor_buyer_email', { table: 'vendors', columns: ["lower(json_extract(raw,'$.buyeremail'))"] }],
+    ['buyer_account_email', { table: 'buyer_accounts', columns: ['lower(corporate_email)'] }],
+    ['rfq_buyer_account', { table: 'rfqs', columns: ["json_extract(raw,'$.buyeraccountid')"] }],
+    ['rfq_buyer_id', { table: 'rfqs', columns: ["json_extract(raw,'$.buyerid')"] }],
+    ['upload_history_created', { table: 'vendor_upload_history', columns: ['created_atdesc'] }],
   ]);
 
   assert.deepEqual(compareRequiredAccessPaths(postgresIndexes, d1Indexes), { postgres: [], d1: [] });

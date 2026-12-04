@@ -6,7 +6,9 @@
 //
 //   1. Workers binding  (production on Cloudflare Workers)
 //      globalThis.__CF_ENV__.DB  is the bound D1 database object.
-//      Used by getD1Binding() / queryD1() / batchD1().
+//      Used by getD1Binding() / queryD1() / batchD1(). With
+//      D1_READ_REPLICATION_ENABLED, each request gets its own D1 session
+//      (getRequestD1Session) so read replicas can answer its later reads.
 //
 //   2. D1 HTTP REST API  (Node dev / Render / any non-Workers host)
 //      When CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_D1_DATABASE_ID +
@@ -27,16 +29,60 @@
 // ==============================================================================
 
 const { logger } = require('../services/loggerService');
-const { D1_RETRY_CONFIG } = require('../config/constants');
+const { recordD1Statement, getRequestContext } = require('../services/requestContext');
+const { D1_RETRY_CONFIG, D1_SESSION_CONFIG } = require('../config/constants');
 
-/** Returns the D1 binding (env.DB) when running on Workers with it configured, else null. */
+/**
+ * Returns the D1 binding (env.DB) when running on Workers with it configured, else null.
+ * Inside a request with D1_READ_REPLICATION_ENABLED set, it returns that request's D1 session.
+ */
 function getD1Binding() {
+  let binding;
   try {
     const env = globalThis.__CF_ENV__;
-    return (env && env.DB) || null;
+    binding = (env && env.DB) || null;
   } catch {
     return null;
   }
+  return binding && (getRequestD1Session(binding) || binding);
+}
+
+function isD1ReadReplicationEnabled() {
+  const value = String(process.env[D1_SESSION_CONFIG.ENABLED_ENV_VAR] || '').trim().toLowerCase();
+  return value === D1_SESSION_CONFIG.ENABLED_VALUE;
+}
+
+/**
+ * The active request's D1 session, started on its first query. D1 read replicas answer only
+ * queries sent through a session, so without one every query goes to the primary.
+ *
+ * The session sends the request's first query to the primary, so the request starts from the
+ * latest data, as it does without a session. A later query can be answered by a read replica
+ * near the Worker, which first catches up to everything the session has seen, so a request
+ * always reads its own writes. No bookmark is carried from one request to the next: many writes
+ * finish in the background after the response is sent (getWaitUntil), so a bookmark handed to
+ * the browser could predate them.
+ *
+ * Returns null outside a request (cron ticks keep using the primary), while the setting is off,
+ * and for a binding without the Sessions API. If a session cannot be started, the request uses
+ * the binding.
+ */
+function getRequestD1Session(binding) {
+  if (!isD1ReadReplicationEnabled() || typeof binding.withSession !== 'function') return null;
+  const context = getRequestContext();
+  if (!context) return null;
+  if (context.d1Session === undefined) {
+    try {
+      context.d1Session = binding.withSession(D1_SESSION_CONFIG.FIRST_QUERY_CONSTRAINT);
+    } catch (err) {
+      context.d1Session = null;
+      logger.warn('D1 session could not be started; this request sends every query to the primary', {
+        error: err,
+        requestId: context.requestId,
+      }, 'D1_SESSION');
+    }
+  }
+  return context.d1Session;
 }
 
 // ── D1 HTTP REST API client (Node / Render) ──────────────────────────────────
@@ -398,6 +444,7 @@ async function batchD1(db, statements) {
   let attempts = 0;
   const maxAttempts = D1_RETRY_CONFIG.MAX_ATTEMPTS;
   let results;
+  const startedAt = Date.now();
   while (attempts < maxAttempts) {
     try {
       results = await db.batch(prepared);
@@ -411,9 +458,11 @@ async function batchD1(db, statements) {
         await sleep(d1RetryBackoffMs(attempts));
         continue;
       }
+      recordD1Statement({ durationMs: Date.now() - startedAt, failed: true, overloaded: isD1OverloadError(err) });
       throw annotateD1Attempts(err, attempts);
     }
   }
+  recordBatchStatements(results, Date.now() - startedAt);
   return results.map((result) => {
     // Workers binding returns { results, meta }; HTTP client returns { rows, rowCount }
     if (result && result.rows !== undefined) return result;
@@ -421,6 +470,22 @@ async function batchD1(db, statements) {
       rows:     result.results || [],
       rowCount: result.meta ? result.meta.changes : undefined,
     };
+  });
+}
+
+/**
+ * Adds a finished batch to the active request's D1 counters, one statement per result, the
+ * same way pool.query records a single statement. The batch's wall time is recorded once.
+ * Outside a request recordD1Statement does nothing.
+ */
+function recordBatchStatements(results, durationMs) {
+  results.forEach((result, index) => {
+    const meta = result.meta || {};
+    recordD1Statement({
+      durationMs: index === 0 ? durationMs : 0,
+      rowsRead: meta.rows_read ?? meta.rowsRead,
+      rowsWritten: meta.rows_written ?? meta.rowsWritten,
+    });
   });
 }
 

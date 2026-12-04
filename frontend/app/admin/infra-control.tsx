@@ -6,6 +6,7 @@ import type { AzureServiceHealth, DBHealthStatus, DBStatusResponse } from '@/lib
 import { DB_STATUS_ENDPOINT, DB_STATUS_POLL_INTERVAL_MS, LOADING_INDICATOR_SIZES } from '@/lib/constants';
 import { formatString, UI_STRINGS } from '@/lib/uiStrings';
 import { logger } from '@/lib/logger';
+import { startVisibleInterval } from '@/lib/visibleInterval';
 import { LoadingState, LoadingValue } from '@/app/components/LoadingIndicators';
 import { AlertCircle, Cloud, Database, Lock, RefreshCw, Server, ShieldCheck, Sparkles } from 'lucide-react';
 
@@ -102,8 +103,8 @@ export default function InfraControl({ onNavigateToAuditLog }: InfraControlProps
 
   useEffect(() => {
     void fetchDbHealth();
-    const interval = setInterval(() => void fetchDbHealth(), DB_STATUS_POLL_INTERVAL_MS);
-    return () => clearInterval(interval);
+    // Paused in a hidden tab; showing the tab again re-reads the status once and resumes.
+    return startVisibleInterval(() => void fetchDbHealth(), DB_STATUS_POLL_INTERVAL_MS);
   }, [fetchDbHealth]);
 
   const handleTestConnection = async () => {

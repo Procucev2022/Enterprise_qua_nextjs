@@ -1484,6 +1484,19 @@ export const PRESENCE_POLL_INTERVAL_MS = 30 * 1000;
 
 /** Admin infrastructure screen: how often the database status is re-read (ms). */
 export const DB_STATUS_POLL_INTERVAL_MS = 15 * 1000;
+/** Login logs dashboard: how often the real-time feed re-reads the logs while it is switched on (ms). */
+export const LOGIN_LOGS_REALTIME_POLL_INTERVAL_MS = 15 * 1000;
+/**
+ * How long data loaded for one page is reused when the user moves to another page (ms). Any write
+ * through the API ends the reuse early, so the next page change reloads.
+ */
+export const ROUTE_DATA_FRESH_MS = 30 * 1000;
+/** POST endpoints that change none of the data pages load (log beacons, presence heartbeat). */
+export const API_MUTATION_TRACKING_EXEMPT_PATHS: readonly string[] = Object.freeze([
+  '/api/logs',
+  '/api/logs/client-error',
+  '/api/vendors/heartbeat',
+]);
 /** Read-only database status endpoint (GET). */
 export const DB_STATUS_ENDPOINT = '/api/db/status';
 /** Support chat endpoint (POST). It answers only when a support service is connected. */

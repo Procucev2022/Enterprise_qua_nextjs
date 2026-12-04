@@ -36,6 +36,90 @@ describe('d1Bridge', () => {
     });
   });
 
+  describe('getD1Binding with D1_READ_REPLICATION_ENABLED', () => {
+    const originalSetting = process.env.D1_READ_REPLICATION_ENABLED;
+
+    afterEach(() => {
+      if (originalSetting === undefined) {
+        delete process.env.D1_READ_REPLICATION_ENABLED;
+      } else {
+        process.env.D1_READ_REPLICATION_ENABLED = originalSetting;
+      }
+    });
+
+    function loadInRequest() {
+      const { getD1Binding } = require('../src/db/d1Bridge');
+      const { createRequestContext, runWithRequestContext } = require('../src/services/requestContext');
+      const inRequest = (callback) =>
+        runWithRequestContext(createRequestContext({ requestId: 'req-session', method: 'GET', path: '/api/rfqs' }), callback);
+      return { getD1Binding, inRequest };
+    }
+
+    it('gives each request one session whose first query goes to the primary', () => {
+      process.env.D1_READ_REPLICATION_ENABLED = ' True ';
+      const sessions = [{ prepare: jest.fn(), batch: jest.fn() }, { prepare: jest.fn(), batch: jest.fn() }];
+      const fakeDb = { prepare: jest.fn(), withSession: jest.fn().mockReturnValueOnce(sessions[0]).mockReturnValueOnce(sessions[1]) };
+      globalThis.__CF_ENV__ = { DB: fakeDb };
+      const { getD1Binding, inRequest } = loadInRequest();
+
+      inRequest(() => {
+        expect(getD1Binding()).toBe(sessions[0]);
+        expect(getD1Binding()).toBe(sessions[0]);
+      });
+      inRequest(() => expect(getD1Binding()).toBe(sessions[1]));
+
+      expect(fakeDb.withSession).toHaveBeenCalledTimes(2);
+      expect(fakeDb.withSession).toHaveBeenNthCalledWith(1, 'first-primary');
+      expect(fakeDb.withSession).toHaveBeenNthCalledWith(2, 'first-primary');
+    });
+
+    it('keeps the plain binding outside a request, while the setting is off, and without the Sessions API', () => {
+      const fakeDb = { prepare: jest.fn(), withSession: jest.fn() };
+      globalThis.__CF_ENV__ = { DB: fakeDb };
+      const { getD1Binding, inRequest } = loadInRequest();
+
+      process.env.D1_READ_REPLICATION_ENABLED = 'true';
+      // Cron ticks and other work outside a request keep reading the primary.
+      expect(getD1Binding()).toBe(fakeDb);
+
+      for (const setting of [undefined, '', 'false', '1']) {
+        if (setting === undefined) delete process.env.D1_READ_REPLICATION_ENABLED;
+        else process.env.D1_READ_REPLICATION_ENABLED = setting;
+        inRequest(() => expect(getD1Binding()).toBe(fakeDb));
+      }
+      expect(fakeDb.withSession).not.toHaveBeenCalled();
+
+      process.env.D1_READ_REPLICATION_ENABLED = 'true';
+      const bindingWithoutSessions = { prepare: jest.fn() };
+      globalThis.__CF_ENV__ = { DB: bindingWithoutSessions };
+      inRequest(() => expect(getD1Binding()).toBe(bindingWithoutSessions));
+    });
+
+    it('uses the plain binding for the whole request, and warns once, when a session cannot be started', () => {
+      process.env.D1_READ_REPLICATION_ENABLED = 'true';
+      const failure = new Error('sessions unavailable');
+      const fakeDb = { prepare: jest.fn(), withSession: jest.fn(() => { throw failure; }) };
+      globalThis.__CF_ENV__ = { DB: fakeDb };
+      const { getD1Binding, inRequest } = loadInRequest();
+      const { logger } = require('../src/services/loggerService');
+      const warnSpy = jest.spyOn(logger, 'warn').mockImplementation(() => {});
+
+      inRequest(() => {
+        expect(getD1Binding()).toBe(fakeDb);
+        expect(getD1Binding()).toBe(fakeDb);
+      });
+
+      expect(fakeDb.withSession).toHaveBeenCalledTimes(1);
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringContaining('D1 session could not be started'),
+        expect.objectContaining({ error: failure, requestId: 'req-session' }),
+        'D1_SESSION'
+      );
+      warnSpy.mockRestore();
+    });
+  });
+
   describe('getWaitUntil', () => {
     it('returns null when globalThis.__CF_WAIT_UNTIL__ was never set (Node/Render)', () => {
       delete globalThis.__CF_WAIT_UNTIL__;
@@ -646,6 +730,42 @@ it('does not retry a batch that hits a D1 overload', async () => {
       const { batchD1 } = require('../src/db/d1Bridge');
       const results = await batchD1(db, [{ text: 'select 1' }]);
       expect(results).toEqual([{ rows: [], rowCount: undefined }]);
+    });
+
+    it('adds every batched statement to the active request counters, with the wall time recorded once', async () => {
+      const { batchD1 } = require('../src/db/d1Bridge');
+      const { createRequestContext, runWithRequestContext, summarizeD1Counters } = require('../src/services/requestContext');
+      const db = {
+        prepare: jest.fn().mockReturnValue({}),
+        batch: jest.fn().mockResolvedValue([
+          { results: [], meta: { rows_read: 40, rows_written: 0 } },
+          { rows: [], rowCount: 1, meta: { rowsRead: 2, rowsWritten: 1 } },
+          { results: [] },
+        ]),
+      };
+      const context = createRequestContext({ requestId: 'req-batch', method: 'GET', path: '/api/bootstrap' });
+
+      await runWithRequestContext(context, () => batchD1(db, [
+        { text: 'select 1' },
+        { text: 'update t set x = 1' },
+        { text: 'select 2' },
+      ]));
+
+      const counters = summarizeD1Counters(context);
+      expect(counters).toMatchObject({ d1Queries: 3, d1Errors: 0, d1RowsRead: 42, d1RowsWritten: 1 });
+      expect(Number.isFinite(counters.d1DurationMs)).toBe(true);
+    });
+
+    it('records a failed batch once, flagging a D1 overload', async () => {
+      const { batchD1 } = require('../src/db/d1Bridge');
+      const { createRequestContext, runWithRequestContext, summarizeD1Counters } = require('../src/services/requestContext');
+      const overload = new Error('D1 DB is overloaded. Too many resources consumed within a 10 second window');
+      const db = { prepare: jest.fn().mockReturnValue({}), batch: jest.fn().mockRejectedValue(overload) };
+      const context = createRequestContext({ requestId: 'req-batch-fail', method: 'GET', path: '/api/bootstrap' });
+
+      await expect(runWithRequestContext(context, () => batchD1(db, [{ text: 'select 1' }]))).rejects.toBe(overload);
+
+      expect(summarizeD1Counters(context)).toMatchObject({ d1Queries: 1, d1Errors: 1, d1OverloadErrors: 1 });
     });
 
     it('expandD1Params handles default params and non-array params', () => {

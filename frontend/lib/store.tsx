@@ -26,10 +26,13 @@ import {
   UserSession,
   RFQUpdatePayload,
   MajorMinorCategory,
+  RouteDataKey,
+  RouteDataLoad,
 } from './types';
 import { authClient } from './authClient';
 import { logger } from './logger';
 import { installApiFetchPatch } from './apiFetchPatch';
+import { isRouteDataFresh, startRouteDataLoad } from './apiMutationTracker';
 import { isAbortOrPageUnloadError } from './errorUtils';
 
 installApiFetchPatch();
@@ -469,10 +472,19 @@ export function dedupeRequest<T>(key: string, fn: () => Promise<T>): Promise<T> 
     return existing as Promise<T>;
   }
   const promise = fn().finally(() => {
-    inFlightPromises.delete(key);
+    // A request started after clearInFlightRequests() owns the key now; only remove this one.
+    if (inFlightPromises.get(key) === promise) inFlightPromises.delete(key);
   });
   inFlightPromises.set(key, promise);
   return promise;
+}
+
+/**
+ * Forget every in-flight shared request. Called on sign-out, so the next session starts its own
+ * requests with its own token instead of joining one that the previous session started.
+ */
+export function clearInFlightRequests(): void {
+  inFlightPromises.clear();
 }
 
 // Domain data is never cached in browser sessionStorage/localStorage so every
@@ -503,6 +515,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const initialTaxonomy: MajorMinorCategory[] = [];
 
   const loadedEntitiesRef = useRef<Record<string, boolean>>({});
+  // The last successful load of each collection the route loader reloads: when its request started and how many
+  // API writes had settled by then. ensureRouteData reuses a collection while it is fresh (isRouteDataFresh).
+  const routeDataLoadsRef = useRef<Partial<Record<RouteDataKey, RouteDataLoad>>>({});
   const activeBuyerAccountRequestGenerationRef = useRef(0);
   // Session bootstrap. The only source of truth is the token + session that
   // authClient persisted after a verified sign-in, so a page refresh on a deep
@@ -792,6 +807,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (!loadedEntitiesRef.current.vendorCredits) {
       setIsLoadingVendorCredits(true);
     }
+    const load = startRouteDataLoad();
     try {
       const res = await fetchVendorRfqCredits();
       if (res.success && res.data) {
@@ -800,6 +816,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setVendorFreeCreditsUsed(typeof res.data.freeCreditsUsed === 'number' ? res.data.freeCreditsUsed : null);
         setVendorUnlockedRfqIds(res.data.unlockedRfqIds || []);
         loadedEntitiesRef.current.vendorCredits = true;
+        routeDataLoadsRef.current.vendorCredits = load;
       } else {
         setVendorFreeCreditsRemaining(null);
         setVendorFreeCreditsAllocated(null);
@@ -881,6 +898,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (!loadedEntitiesRef.current.rfqs && rfqs.length === 0) {
       setIsLoadingRFQs(true);
     }
+    const load = startRouteDataLoad();
     try {
       const isCM = currentRole === 'category_manager' || currentRole === 'admin';
       let result = isCM ? await fetchAllRFQs({ limit: 500 }) : await fetchRFQList({ limit: 500 });
@@ -918,6 +936,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setSelectedRFQForDeepDive(reconcileSelectedRfq);
       setVendorOpportunities(sortedRfqs.map(buildOpportunityFromRFQ));
       loadedEntitiesRef.current.rfqs = true;
+      routeDataLoadsRef.current.rfqs = load;
     } finally {
       setIsLoadingRFQs(false);
     }
@@ -938,6 +957,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (buyerVendors.length === 0) {
       setIsLoadingVendors(true);
     }
+    const load = startRouteDataLoad();
     try {
       const res = await fetch('/api/bootstrap', { headers: authFetchHeaders() });
       const json = await res.json();
@@ -988,6 +1008,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         loadedEntitiesRef.current.bootstrap = true;
         loadedEntitiesRef.current.vendors = true;
         loadedEntitiesRef.current.evaluations = true;
+        routeDataLoadsRef.current.bootstrap = load;
         if (process.env.NODE_ENV === 'test') {
           await refreshRFQs();
           await refreshVendorCredits();
@@ -1031,6 +1052,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (!loadedEntitiesRef.current.activeBuyerAccount) {
       setIsLoadingActiveBuyerAccount(true);
     }
+    const load = startRouteDataLoad();
     try {
       const res = await fetch('/api/buyer-accounts/active', { headers: authFetchHeaders() });
       if (requestGeneration !== activeBuyerAccountRequestGenerationRef.current) return;
@@ -1063,6 +1085,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setActiveBuyerAccount(acc);
       setSessionCache('activeBuyerAccount', acc);
       loadedEntitiesRef.current.activeBuyerAccount = true;
+      routeDataLoadsRef.current.activeBuyerAccount = load;
     } catch (error) {
       if (requestGeneration !== activeBuyerAccountRequestGenerationRef.current) return;
       if (!isAbortOrPageUnloadError(error)) {
@@ -1163,6 +1186,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (!loadedEntitiesRef.current.aiFeed) {
       setIsLoadingAIFeed(true);
     }
+    const load = startRouteDataLoad();
     try {
       const activeBuyerId = activeBuyerAccount?.id;
       const queryParam = activeBuyerId ? `?buyerAccountId=${encodeURIComponent(activeBuyerId)}&limit=50` : '?limit=50';
@@ -1174,6 +1198,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setAiFeedError(null);
         setSessionCache('aiFeed', json.data);
         loadedEntitiesRef.current.aiFeed = true;
+        routeDataLoadsRef.current.aiFeed = load;
         return;
       }
       if (
@@ -1259,12 +1284,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   /**
    * Route-based lazy data fetcher.
-   * On page load or route transition, only fetches endpoints required by the active view.
-   * Previously visited pages are served instantly from memory cache.
+   * On page load or route transition, only fetches endpoints required by the active view, and
+   * reuses data loaded within ROUTE_DATA_FRESH_MS unless an API write has happened since.
    */
   const ensureRouteData = useCallback(async (pathname?: string, currentRoleOverride?: UserRole) => {
     if (!authClient.getToken()) return;
     const loaders = dataLoadersRef.current;
+    // A page change reloads a collection only when it is stale: loaded more than ROUTE_DATA_FRESH_MS
+    // ago, or before the last write through the API. Moving between pages inside that window reuses it.
+    const reload = (key: RouteDataKey) => !isRouteDataFresh(routeDataLoadsRef.current, key);
 
     const r = currentRoleOverride || currentRole || 'buyer';
     const path = pathname || (typeof window !== 'undefined' ? window.location.pathname : '');
@@ -1277,40 +1305,40 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         tasks.push(loaders.ensureActiveBuyerAccount());
         tasks.push(loaders.ensureRFQs());
       } else {
-        tasks.push(loaders.ensureActiveBuyerAccount(true));
+        tasks.push(loaders.ensureActiveBuyerAccount(reload('activeBuyerAccount')));
 
         if (path === '/buyer' || path === '/buyer/dashboard' || path.startsWith('/buyer/command-center')) {
-          tasks.push(loaders.ensureRFQs(true));
-          tasks.push(loaders.ensureAIFeed(true));
+          tasks.push(loaders.ensureRFQs(reload('rfqs')));
+          tasks.push(loaders.ensureAIFeed(reload('aiFeed')));
         } else if (path.startsWith('/buyer/rfq-summary') || path.startsWith('/buyer/rfqs')) {
-          tasks.push(loaders.ensureRFQs(true));
+          tasks.push(loaders.ensureRFQs(reload('rfqs')));
         } else if (path.startsWith('/buyer/quote-matrix')) {
-          tasks.push(loaders.ensureRFQs(true));
-          tasks.push(loaders.ensureVendors(true));
+          tasks.push(loaders.ensureRFQs(reload('rfqs')));
+          tasks.push(loaders.ensureVendors(reload('bootstrap')));
         } else if (path.startsWith('/buyer/vendor-summary')) {
-          tasks.push(loaders.ensureVendors(true));
-          tasks.push(loaders.ensureVendorEvaluations(true));
+          tasks.push(loaders.ensureVendors(reload('bootstrap')));
+          tasks.push(loaders.ensureVendorEvaluations(reload('bootstrap')));
           // The directory's RFQ engagement badges are computed from the RFQ list. Without it every
           // vendor read as "No RFQs" until another screen happened to load the RFQs.
           tasks.push(loaders.ensureRFQs());
         } else if (path.startsWith('/buyer/vendor-evaluation-summary')) {
-          tasks.push(loaders.ensureVendorEvaluations(true));
-          tasks.push(loaders.ensureVendors(true));
+          tasks.push(loaders.ensureVendorEvaluations(reload('bootstrap')));
+          tasks.push(loaders.ensureVendors(reload('bootstrap')));
         } else if (path.startsWith('/buyer/profile')) {
           tasks.push(loaders.ensureCategoryTaxonomy());
         } else if (path.startsWith('/buyer/ingestion-wizard')) {
-          tasks.push(loaders.ensureRFQs(true));
+          tasks.push(loaders.ensureRFQs(reload('rfqs')));
           tasks.push(loaders.ensureCategoryTaxonomy());
-          tasks.push(loaders.ensureVendors(true));
+          tasks.push(loaders.ensureVendors(reload('bootstrap')));
         } else if (path.startsWith('/buyer/buyer-directory')) {
-          tasks.push(loaders.ensureVendors(true));
+          tasks.push(loaders.ensureVendors(reload('bootstrap')));
           // The add-account dialog's division list comes from the category master. Without it the
           // dialog read "no categories" unless another screen happened to load them first.
           tasks.push(loaders.ensureCategoryTaxonomy());
         } else if (path.startsWith('/buyer/subscription-center') || path.startsWith('/buyer/billing-history')) {
           // Essential activeBuyerAccount already queued
         } else {
-          tasks.push(loaders.ensureRFQs(true));
+          tasks.push(loaders.ensureRFQs(reload('rfqs')));
         }
       }
     } else if (r === 'vendor') {
@@ -1319,9 +1347,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         tasks.push(loaders.ensureRFQs());
         tasks.push(loaders.ensureCategoryTaxonomy());
       } else {
-        tasks.push(loaders.refreshVendorCredits());
-        tasks.push(loaders.ensureRFQs(true));
-        tasks.push(loaders.ensureVendors(true));
+        if (reload('vendorCredits')) tasks.push(loaders.refreshVendorCredits());
+        tasks.push(loaders.ensureRFQs(reload('rfqs')));
+        tasks.push(loaders.ensureVendors(reload('bootstrap')));
         tasks.push(loaders.ensureCategoryTaxonomy());
       }
     } else if (r === 'category_manager' || r === 'admin') {
@@ -1331,15 +1359,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         tasks.push(loaders.ensureVendors());
         tasks.push(loaders.ensureCategoryTaxonomy());
       } else {
-        tasks.push(loaders.ensureRFQs(true));
-        tasks.push(loaders.ensureVendors(true));
-        tasks.push(loaders.ensureVendorEvaluations(true));
+        // Vendors, evaluations, buyer accounts and audit logs all come from one shared
+        // /api/bootstrap read. A separate refreshFromDB() here sent that read a second time.
+        tasks.push(loaders.ensureRFQs(reload('rfqs')));
+        tasks.push(loaders.ensureVendors(reload('bootstrap')));
+        tasks.push(loaders.ensureVendorEvaluations(reload('bootstrap')));
         tasks.push(loaders.ensureCategoryTaxonomy());
-        tasks.push(loaders.refreshFromDB());
       }
     } else {
-      tasks.push(loaders.ensureRFQs(true));
-      tasks.push(loaders.refreshFromDB());
+      tasks.push(loaders.ensureRFQs(reload('rfqs')));
+      tasks.push(loaders.ensureVendors(reload('bootstrap')));
     }
 
     await Promise.allSettled(tasks);
@@ -1376,7 +1405,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       clearCategoryTaxonomy();
       setCategoryTaxonomyState([]);
       clearSessionCache();
+      clearInFlightRequests();
       loadedEntitiesRef.current = {};
+      routeDataLoadsRef.current = {};
       lastUserSessionIdRef.current = null;
       return;
     }
@@ -1387,7 +1418,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       clearActiveBuyerAccount();
       clearSessionCache();
       loadedEntitiesRef.current = {};
-      void loaders.refreshFromDB();
+      routeDataLoadsRef.current = {};
+      // Shared with the route loader's bootstrap read (WorkspaceShell runs it in the same commit),
+      // so a sign-in sends one /api/bootstrap request instead of two.
+      void loaders.ensureVendors(true);
     }
     lastUserSessionIdRef.current = currentUserSession?.id || null;
 

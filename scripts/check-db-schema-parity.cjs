@@ -35,6 +35,10 @@ const REQUIRED_ACCESS_PATHS = Object.freeze({
     { table: 'vendors', columns: ['lower(raw->>\'buyerId\')'], query: 'case-insensitive buyer vendor ownership lookup by buyer ID' },
     { table: 'vendors', columns: ['lower(raw->>\'buyerAccountId\')'], query: 'case-insensitive buyer vendor ownership lookup by account ID' },
     { table: 'vendors', columns: ['lower(raw->>\'buyerEmail\')'], query: 'case-insensitive buyer vendor ownership lookup by email' },
+    { table: 'buyer_accounts', columns: ['lower(corporate_email)'], query: 'case-insensitive buyer account lookup by corporate email' },
+    { table: 'rfqs', columns: ['(raw->>\'buyerAccountId\')'], query: 'buyer-scoped RFQ list by buyer account ID' },
+    { table: 'rfqs', columns: ['(raw->>\'buyerId\')'], query: 'buyer-scoped RFQ list by legacy buyer ID' },
+    { table: 'vendor_upload_history', columns: ['created_at DESC'], query: 'newest upload batches for the buyer bootstrap' },
   ],
   d1: [
     { table: 'organization', columns: ['organization_name', 'org_type_uuid'], query: 'identity registration organization reuse' },
@@ -44,6 +48,10 @@ const REQUIRED_ACCESS_PATHS = Object.freeze({
     { table: 'vendors', columns: ['lower(json_extract(raw, \'$.buyerId\'))'], query: 'case-insensitive buyer vendor ownership lookup by buyer ID' },
     { table: 'vendors', columns: ['lower(json_extract(raw, \'$.buyerAccountId\'))'], query: 'case-insensitive buyer vendor ownership lookup by account ID' },
     { table: 'vendors', columns: ['lower(json_extract(raw, \'$.buyerEmail\'))'], query: 'case-insensitive buyer vendor ownership lookup by email' },
+    { table: 'buyer_accounts', columns: ['lower(corporate_email)'], query: 'case-insensitive buyer account lookup by corporate email' },
+    { table: 'rfqs', columns: ['json_extract(raw, \'$.buyerAccountId\')'], query: 'buyer-scoped RFQ list by buyer account ID' },
+    { table: 'rfqs', columns: ['json_extract(raw, \'$.buyerId\')'], query: 'buyer-scoped RFQ list by legacy buyer ID' },
+    { table: 'vendor_upload_history', columns: ['created_at DESC'], query: 'newest upload batches for the buyer bootstrap' },
   ],
 });
 

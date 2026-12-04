@@ -131,6 +131,28 @@ describe('rfqController Comprehensive Branch Coverage', () => {
 
       storeService.getRFQsPage.mockRestore();
     });
+
+    test('getAllRFQs serves the page from storage without re-syncing the in-memory RFQ list', async () => {
+      const syncSpy = jest.spyOn(storeService, 'syncRFQsFromDB');
+      const pageSpy = jest.spyOn(storeService, 'getRFQsPage').mockResolvedValue({
+        rows: [{ id: 'rfq-page-only', rfqNumber: 'RFQ-PAGE-ONLY' }],
+        total: 1,
+        page: 1,
+        limit: 100,
+        totalPages: 1,
+      });
+      const res = mockRes();
+      const next = jest.fn();
+
+      await rfqController.getAllRFQs({ user: { role: 'category_manager' }, query: {} }, res, next);
+
+      expect(next).not.toHaveBeenCalled();
+      expect(res.data.data).toEqual([{ id: 'rfq-page-only', rfqNumber: 'RFQ-PAGE-ONLY' }]);
+      expect(pageSpy).toHaveBeenCalledTimes(1);
+      expect(syncSpy).not.toHaveBeenCalled();
+      syncSpy.mockRestore();
+      pageSpy.mockRestore();
+    });
   });
 
   describe('getVendorCandidates, inviteVendors, and validateVendorCategories', () => {

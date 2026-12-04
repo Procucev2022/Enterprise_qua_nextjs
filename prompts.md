@@ -11725,3 +11725,27 @@ API fetching for data takes sometime. In the current application, when a data is
 
 When data is being fetched or loaded, I want the respective data should be seen as loading icon or fetching related icon or sycning related icon etc, so that it should look like data is being fetched rather than some mocked or placeholder data such as zero or no data.
 ```
+---
+### Prompt 530
+**Timestamp**: 2026-12-04T16:37:00+05:30
+```text
+Database Optimization & GraphQL Integration: Configure assistant instructions to audit database queries for efficiency and integrate GraphQL to streamline data fetching across the application. 
+
+Additionally, implement optimizations to minimize database compute hours, reduce resource usage, and enhance overall infrastructure efficiency.
+
+Please review the codebase to identify any locations where excessive or redundant data is being retrieved, and determine how to eliminate those unnecessary fetches.
+
+Currently we are using D1 database, where i see a lot of unnecessary database queries are happening, Can you please check & how we can optimize D1 database
+```
+---
+### Prompt 531
+**Timestamp**: 2026-12-04T18:38:38+05:30
+```text
+Apart from graphQL, please proceed with all recommended 1-6 fixes
+```
+---
+### Prompt 532
+**Timestamp**: 2026-12-04T20:31:43+05:30
+```text
+commit the changes as well
+```

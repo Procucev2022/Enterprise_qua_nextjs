@@ -11,6 +11,7 @@ import {
   markAllNotificationsRead as apiMarkAllRead,
 } from '@/lib/notificationClient';
 import type { AppNotification } from '@/lib/types';
+import { startVisibleInterval } from '@/lib/visibleInterval';
 import { LoadingState, LoadingValue } from '@/app/components/LoadingIndicators';
 import { Bell, CheckCheck, FileText, Package, Sparkles, ShieldCheck } from 'lucide-react';
 
@@ -100,10 +101,11 @@ export default function NotificationBell() {
       return;
     }
     void refresh();
-    const timer = setInterval(() => void refresh(), POLL_MS);
+    // Paused in a hidden tab; showing the tab again refreshes once and resumes.
+    const stopPolling = startVisibleInterval(() => void refresh(), POLL_MS);
     return () => {
       refreshSeqRef.current += 1;
-      clearInterval(timer);
+      stopPolling();
     };
   }, [sessionKey, refresh]);
 

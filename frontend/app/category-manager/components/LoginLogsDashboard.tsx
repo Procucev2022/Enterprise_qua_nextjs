@@ -24,8 +24,9 @@ import {
   ArrowDown,
 } from 'lucide-react';
 import { UI_STRINGS } from '@/lib/uiStrings';
-import { LOADING_INDICATOR_SIZES, USER_PREFERENCE_KEYS } from '@/lib/constants';
+import { LOADING_INDICATOR_SIZES, LOGIN_LOGS_REALTIME_POLL_INTERVAL_MS, USER_PREFERENCE_KEYS } from '@/lib/constants';
 import { deleteUserPreference, getUserPreference, saveUserPreference } from '@/lib/userPreferencesClient';
+import { startVisibleInterval } from '@/lib/visibleInterval';
 import type {
   LoginLogEntry,
   LoginLogsSummary,
@@ -169,14 +170,12 @@ export default function LoginLogsDashboard() {
     loadData();
   }, [loadData]);
 
-  // Real-time polling effect (every 15 seconds when active)
+  // Real-time polling while active. Paused in a hidden tab; showing the tab again reloads once.
   useEffect(() => {
     if (!realtimeActive) return;
-    const interval = setInterval(() => {
+    return startVisibleInterval(() => {
       loadData(false);
-    }, 15000);
-
-    return () => clearInterval(interval);
+    }, LOGIN_LOGS_REALTIME_POLL_INTERVAL_MS);
   }, [realtimeActive, loadData]);
 
   // Close details modal on Escape key

@@ -195,6 +195,33 @@ describe('NotificationBell — recipient inbox', () => {
     }
   });
 
+  it('stops polling in a hidden tab and refreshes once when the tab is shown again', async () => {
+    const setVisibility = (state: DocumentVisibilityState) => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state });
+      document.dispatchEvent(new Event('visibilitychange'));
+    };
+    jest.useFakeTimers();
+    try {
+      render(<NotificationBell />);
+      await waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(1));
+
+      act(() => {
+        setVisibility('hidden');
+        jest.advanceTimersByTime(5 * 46_000);
+      });
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+
+      act(() => {
+        setVisibility('visible');
+      });
+      await waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(2));
+    } finally {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+      jest.runOnlyPendingTimers();
+      jest.useRealTimers();
+    }
+  });
+
   it('keeps its last state when a refresh fails', async () => {
     mockFetch
       .mockResolvedValueOnce({ success: true, notifications: [ntf({ id: 'n1' })], unreadCount: 1 })

@@ -30,6 +30,7 @@ import {
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import { rfqAttachmentUrl, updateRFQ, extendRFQ, replyToRFQInquiry, submitRFQInquiry, publishRFQBroadcast, uploadRFQAttachment } from '@/lib/rfqClient';
 import { getVendorPresence } from '@/lib/vendorPresenceClient';
+import { startVisibleInterval } from '@/lib/visibleInterval';
 import QuoteAttachmentLink from '@/app/components/QuoteAttachmentLink';
 import AttachmentPreviewModal from '@/app/components/AttachmentPreviewModal';
 import AddVendorButton from '@/app/components/AddVendorButton';
@@ -1521,10 +1522,11 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
     };
 
     fetchPresence();
-    const timer = setInterval(fetchPresence, PRESENCE_POLL_INTERVAL_MS);
+    // Paused in a hidden tab; showing the tab again re-reads presence once and resumes.
+    const stopPolling = startVisibleInterval(fetchPresence, PRESENCE_POLL_INTERVAL_MS);
     return () => {
       mounted = false;
-      clearInterval(timer);
+      stopPolling();
     };
   }, [vendorChannels, isVendor]);
 

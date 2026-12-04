@@ -2,6 +2,15 @@ import type { ReactNode } from 'react';
 
 export type UserRole = 'buyer' | 'category_manager' | 'vendor' | 'admin';
 
+/** Collections the route loader keeps loaded, each with its own freshness record. */
+export type RouteDataKey = 'rfqs' | 'bootstrap' | 'activeBuyerAccount' | 'aiFeed' | 'vendorCredits';
+
+/** When a collection's last successful load started, and how many API writes had settled by then. */
+export interface RouteDataLoad {
+  startedAt: number;
+  settledWrites: number;
+}
+
 export type SourcingMode = 'mode_0' | 'mode_1' | 'mode_2' | 'mode_3';
 
 export type VendorSubscriptionPlan = 'premium' | 'connect' | 'select' | 'premium_network' | 'unlimited';

@@ -438,6 +438,28 @@ const DATABASE_QUERY_LOGGING = Object.freeze({
 });
 const DATABASE_QUERY_CACHE = Object.freeze({
   VENDOR_PAGE_COUNT_TTL_MS: 30 * 1000,
+  // Per-isolate cache lifetimes of the list reads that the store hydration batch also primes.
+  VENDOR_PAGE_TTL_MS: 120 * 1000,
+  EVALUATIONS_TTL_MS: 60 * 1000,
+  CATALOGUE_TTL_MS: 60 * 1000,
+  PAYMENT_LINKS_TTL_MS: 60 * 1000,
+  BUYER_ACCOUNTS_TTL_MS: 60 * 1000,
+  AI_FEED_TTL_MS: 30 * 1000,
+  NOTIFICATIONS_TTL_MS: 15 * 1000,
+});
+// How many rows of each collection a Worker isolate loads into its in-memory store on first use.
+// VENDORS matches the bootstrap payload cap (MAX_BOOTSTRAP_VENDORS in storeService.getBootstrapData):
+// this.vendors is one in-memory cache shared by both paths.
+const STORE_HYDRATION_READ_LIMITS = Object.freeze({
+  VENDORS: 500,
+  RFQS: 100,
+  EVALUATIONS: 100,
+  CATALOGUE: 100,
+  BUYER_ACCOUNTS: 500,
+  AI_FEED: 100,
+  AUDIT_LOGS: 100,
+  NOTIFICATIONS: 100,
+  PAYMENT_LINKS: 100,
 });
 // Public-vendor lookups by major category read the indexed major_category column. The limits
 // bound how many vendor rows one lookup returns and how many category signals it accepts.
@@ -486,6 +508,14 @@ const D1_RETRY_CONFIG = Object.freeze({
   MAX_ATTEMPTS: 3,
   BACKOFF_BASE_MS: 250,
   BACKOFF_JITTER_MS: 100,
+});
+// D1 Sessions API, used only when the env var is 'true' (see d1Bridge.getRequestD1Session).
+// Each request's first query goes to the primary, so a request starts from the latest data;
+// its later queries can be answered by a read replica near the Worker.
+const D1_SESSION_CONFIG = Object.freeze({
+  ENABLED_ENV_VAR: 'D1_READ_REPLICATION_ENABLED',
+  ENABLED_VALUE: 'true',
+  FIRST_QUERY_CONSTRAINT: 'first-primary',
 });
 const STORE_HYDRATION_CONFIG = Object.freeze({
   // Frontend log ingestion never reads the store, so it must not wait for a load.
@@ -4690,6 +4720,7 @@ module.exports = {
   INFRASTRUCTURE_HEALTH,
   DATABASE_QUERY_LOGGING,
   DATABASE_QUERY_CACHE,
+  STORE_HYDRATION_READ_LIMITS,
   PUBLIC_VENDOR_MAJOR_LOOKUP_CONFIG,
   PINCODE_LOOKUP_CONFIG,
   DEPRECATED_DATABASE_TABLES,
@@ -4698,6 +4729,7 @@ module.exports = {
   CHANNEL_DISPATCH_CONCURRENCY,
   D1_OVERLOAD_CONFIG,
   D1_RETRY_CONFIG,
+  D1_SESSION_CONFIG,
   SYSTEM_ACTOR_EMAIL,
   RFQ_DEFAULTS,
   QUALIFICATION_PILLARS,
