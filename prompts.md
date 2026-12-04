@@ -11567,6 +11567,10 @@ Strict Code-Reuse & Architecture Constraints:
 
 ### Prompt 524
 
+**Timestamp**: 2026-12-03T15:00:44+05:30
+
+```text
+please check when category manger invite the new vendor is it trying to login via otp is it login or show warning message
 **Timestamp**: 2026-12-03T16:33:16+05:30
 
 ```text
