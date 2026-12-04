@@ -1434,6 +1434,66 @@ describe('LoginPage', () => {
         'another.buyer@company.com'
       );
     });
+
+    it('trims leading and trailing spaces from pasted credentials before password sign-in', async () => {
+      (authClient.loginWithPassword as jest.Mock).mockResolvedValue({
+        success: true,
+        user: {
+          id: 'v-1',
+          email: 'vendor@supplier.com',
+          role: 'vendor',
+          name: 'Supplier Contact',
+          passwordChangeRequired: true,
+        },
+      });
+
+      render(<LoginPage />);
+
+      fireEvent.change(screen.getByLabelText(/Registered Email ID/i), {
+        target: { value: '  vendor@supplier.com  ' },
+      });
+      fireEvent.change(screen.getByLabelText(/Registered Mobile Number/i), {
+        target: { value: ' 9876543210 ' },
+      });
+      fireEvent.change(screen.getByPlaceholderText(AUTH.fieldPlaceholders.password), {
+        target: { value: '  TempPass#123  ' },
+      });
+
+      fireEvent.submit(screen.getByPlaceholderText(AUTH.fieldPlaceholders.password).closest('form') as HTMLFormElement);
+
+      await waitFor(() => {
+        expect(authClient.loginWithPassword).toHaveBeenCalledWith(
+          'vendor@supplier.com',
+          'TempPass#123',
+          '9876543210'
+        );
+      });
+    });
+
+    it('rejects a whitespace-only password on sign-in', async () => {
+      render(<LoginPage />);
+
+      fireEvent.change(screen.getByLabelText(/Registered Email ID/i), {
+        target: { value: 'vendor@supplier.com' },
+      });
+      fireEvent.change(screen.getByLabelText(/Registered Mobile Number/i), {
+        target: { value: '9876543210' },
+      });
+      fireEvent.change(screen.getByPlaceholderText(AUTH.fieldPlaceholders.password), {
+        target: { value: '   ' },
+      });
+
+      fireEvent.submit(screen.getByPlaceholderText(AUTH.fieldPlaceholders.password).closest('form') as HTMLFormElement);
+
+      await waitFor(() => {
+        expect(showToast).toHaveBeenCalledWith(
+          AUTH.missingFieldsTitle,
+          AUTH.loginFieldsRequired,
+          'warning'
+        );
+      });
+      expect(authClient.loginWithPassword).not.toHaveBeenCalled();
+    });
   });
 });
 

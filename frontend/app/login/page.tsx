@@ -296,8 +296,9 @@ function LoginPageContent() {
     const email = loginEmail.trim();
     const rawMobile = loginMobile.trim();
     const mobile = rawMobile.replace(/\D/g, '');
+    const password = loginPassword.trim();
 
-    if (!email || !mobile || !loginPassword) {
+    if (!email || !mobile || !password) {
       showToast(AUTH.missingFieldsTitle, AUTH.loginFieldsRequired, 'warning');
       return;
     }
@@ -310,7 +311,7 @@ function LoginPageContent() {
     const { isValid, fieldErrors } = validateFormData(FORM_SCHEMAS.loginForm, {
       email,
       mobile,
-      password: loginPassword,
+      password,
     });
     if (!isValid) {
       showToast(AUTH.signInFailedTitle, Object.values(fieldErrors)[0], 'warning');
@@ -319,7 +320,7 @@ function LoginPageContent() {
 
     setSubmitting(true);
     try {
-      const response = await authClient.loginWithPassword(email.toLowerCase(), loginPassword, mobile);
+      const response = await authClient.loginWithPassword(email.toLowerCase(), password, mobile);
       if (response.success && response.user) {
         if (response.user.role === 'buyer' && typeof window !== 'undefined') {
           const dismissKey = `procucev_profile_completion_dismissed_${String(response.user.id || response.user.email || 'buyer').toLowerCase()}`;

@@ -774,5 +774,25 @@ describe('Qua AI Transactional Email Templates Suite', () => {
       expect(html).toContain('.email-wrapper');
       expect(html).toContain('.email-container');
     });
+
+    test('buildCmVendorOnboardingTemplate trims credentials and wraps them with user-select: all to avoid copying spaces', () => {
+      const { buildCmVendorOnboardingTemplate } = require('../src/services/transactionalEmailTemplates');
+      const result = buildCmVendorOnboardingTemplate({
+        to: '  vendor@supplier.com  ',
+        recipient_name: 'Vendor Contact',
+        buyer_organization_name: 'Acme Corp',
+        vendor_code: '  VND-101  ',
+        temp_password: '  Temp@1234  ',
+        contact_phone: '  9876543210  ',
+      });
+
+      expect(result.text).toContain('Login Email: vendor@supplier.com');
+      expect(result.text).toContain('Temporary Password: Temp@1234');
+      expect(result.text).toContain('Vendor Code: VND-101');
+      expect(result.text).toContain('Mobile Number: 9876543210');
+      expect(result.html).toContain('user-select: all');
+      expect(result.html).toContain('>vendor@supplier.com</code>');
+      expect(result.html).toContain('>Temp@1234</code>');
+    });
   });
 });
