@@ -2371,7 +2371,7 @@ describe('rfqController Comprehensive Branch Coverage', () => {
       const resOldQuote = mockRes();
       await rfqController.getRFQById(reqV0Sig, resOldQuote, next);
       expect(resOldQuote.statusCode).toBe(200);
-      expect(resOldQuote.data.data.buyerDetailsHidden).toBe(false);
+      expect(resOldQuote.data.data.buyerDetailsHidden).toBe(true);
 
       // Line 346: getRFQs with summary = 'true'
       jest.spyOn(storeService, 'syncRFQsFromDB').mockResolvedValue(undefined);

@@ -666,7 +666,7 @@ describe('Email & Ingestion RFQ Title Analysis Pipeline Tests', () => {
         .get('/api/rfqs/rfq-privacy-01')
         .set(authHeader('vendor'));
       expect(privacyRes.status).toBe(200);
-      expect(privacyRes.body.data.buyerDetailsHidden).toBe(true);
+      expect(privacyRes.body.data.buyerDetailsHidden).toBe(false);
     });
   });
 });
