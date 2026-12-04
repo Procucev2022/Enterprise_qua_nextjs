@@ -1975,40 +1975,40 @@ describe('Full Branch & Function Benchmark Boost (>90%)', () => {
     expect(rfqController.applyVendorBuyerPrivacy(null, null)).toBeNull();
     expect(rfqController.applyVendorBuyerPrivacy({ id: 'r1' }, null)).toEqual({ id: 'r1' });
     expect(rfqController.applyVendorBuyerPrivacy(null, { id: 'v1' })).toBeNull();
-    // Vendor with no quotes on RFQ
+    // Vendor with no quotes on RFQ -> buyer details hidden
     const noQuotesRes = rfqController.applyVendorBuyerPrivacy({ id: 'r-no-quotes', quotes: [] }, { id: 'v-none' });
-    expect(noQuotesRes.buyerDetailsHidden).toBe(false);
-    // Vendor matching by id
+    expect(noQuotesRes.buyerDetailsHidden).toBe(true);
+    // Vendor matching by id (within 50h -> visible)
     const resIdMatch = rfqController.applyVendorBuyerPrivacy(
       { id: 'r-quoted', quotes: [null, { vendorId: 'v-match-id', submittedAt: new Date().toISOString() }] },
       { id: 'v-match-id' }
     );
-    expect(resIdMatch.buyerDetailsHidden).toBe(true);
-    // Vendor matching by email
+    expect(resIdMatch.buyerDetailsHidden).toBe(false);
+    // Vendor matching by email (within 50h -> visible)
     const resEmailMatch = rfqController.applyVendorBuyerPrivacy(
       { id: 'r-quoted', quotes: [{ vendorEmail: 'match@v.com', createdAt: new Date().toISOString() }] },
       { email: 'match@v.com' }
     );
-    expect(resEmailMatch.buyerDetailsHidden).toBe(true);
-    // Vendor matching by qvId === vEmail
+    expect(resEmailMatch.buyerDetailsHidden).toBe(false);
+    // Vendor matching by qvId === vEmail (within 50h -> visible)
     const resIdEmailMatch = rfqController.applyVendorBuyerPrivacy(
       { id: 'r-quoted', quotes: [{ vendorId: 'match2@v.com', timestamp: new Date().toISOString() }] },
       { email: 'match2@v.com' }
     );
-    expect(resIdEmailMatch.buyerDetailsHidden).toBe(true);
-    // Vendor matching by name
+    expect(resIdEmailMatch.buyerDetailsHidden).toBe(false);
+    // Vendor matching by name (within 50h -> visible)
     const resNameMatch = rfqController.applyVendorBuyerPrivacy(
       { id: 'r-quoted', quotes: [{ vendorName: 'MatchVendorCorp', submittedAt: new Date().toISOString() }] },
       { name: 'MatchVendorCorp' }
     );
-    expect(resNameMatch.buyerDetailsHidden).toBe(true);
-    // Vendor quote older than 48h
+    expect(resNameMatch.buyerDetailsHidden).toBe(false);
+    // Vendor quote >= 50h old -> re-hidden
     const resOldMatch = rfqController.applyVendorBuyerPrivacy(
       { id: 'r-quoted', quotes: [{ vendorId: 'v-old', submittedAt: new Date(Date.now() - 50 * 3600 * 1000).toISOString() }] },
       { id: 'v-old' }
     );
-    expect(resOldMatch.buyerDetailsHidden).toBe(false);
-    // Vendor quote with no timestamp
+    expect(resOldMatch.buyerDetailsHidden).toBe(true);
+    // Vendor quote with no timestamp -> visible
     const resNoTs = rfqController.applyVendorBuyerPrivacy(
       { id: 'r-quoted', quotes: [{ vendorId: 'v-nots' }] },
       { id: 'v-nots' }
