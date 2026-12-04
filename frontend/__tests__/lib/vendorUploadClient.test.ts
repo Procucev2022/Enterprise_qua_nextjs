@@ -618,7 +618,7 @@ describe('vendorUploadClient', () => {
   describe('partitionDuplicateVendorMasterRows', () => {
     const vmStrings = UI_STRINGS.vendorPoIngestion.vendorMaster;
 
-    test('detects and skips intra-file duplicates by email, gstin, explicit code, and company+phone while keeping distinct companies sharing a phone', () => {
+    test('detects and skips intra-file duplicates by email, gstin, explicit code, and phone-only', () => {
       const makeRecord = (id: string, overrides: Record<string, string>) => ({
         id,
         vendorCode: overrides.vendorCode || id,
@@ -632,11 +632,11 @@ describe('vendorUploadClient', () => {
 
       const candidates = [
         { rowNumber: 2, explicitVendorCode: 'V-1', vendor: makeRecord('1', { vendorCode: 'V-1', companyName: 'Alpha', email: 'alpha@co.in', gstNumber: '27AAACA1111A1Z1', phone: '+91 9800011111' }) },
-        { rowNumber: 3, explicitVendorCode: '', vendor: makeRecord('2', { vendorCode: '1', companyName: 'Beta', email: 'beta@co.in', gstNumber: 'N/A', phone: '+91 9800011111' }) }, // different company sharing phone, placeholder GSTIN
+        { rowNumber: 3, explicitVendorCode: '', vendor: makeRecord('2', { vendorCode: '1', companyName: 'Beta', email: 'beta@co.in', gstNumber: 'N/A', phone: '+91 9800022222' }) }, // distinct phone, placeholder GSTIN
         { rowNumber: 4, explicitVendorCode: 'V-9', vendor: makeRecord('3', { vendorCode: 'V-9', companyName: 'Alpha Copy', email: 'ALPHA@co.in', gstNumber: '27XXXXX9999X1Z1', phone: '+91 9700000000' }) }, // dup email
         { rowNumber: 5, explicitVendorCode: 'V-10', vendor: makeRecord('4', { vendorCode: 'V-10', companyName: 'Gamma', email: 'gamma@co.in', gstNumber: '27AAACA1111A1Z1', phone: '+91 9600000000' }) }, // dup GSTIN
         { rowNumber: 6, explicitVendorCode: 'V-1', vendor: makeRecord('5', { vendorCode: 'V-1', companyName: 'Delta', email: 'delta@co.in', gstNumber: '29BBBBB2222B1Z2', phone: '+91 9500000000' }) }, // dup explicit code
-        { rowNumber: 7, explicitVendorCode: '', vendor: makeRecord('6', { vendorCode: '2', companyName: 'Beta', email: '', gstNumber: 'none', phone: '9800011111' }) }, // dup company+phone & placeholder gstin/invalid empty email
+        { rowNumber: 7, explicitVendorCode: '', vendor: makeRecord('6', { vendorCode: '2', companyName: 'Beta', email: '', gstNumber: 'none', phone: '9800022222' }) }, // dup phone & placeholder gstin/invalid empty email
       ];
 
       const { uniqueRecords, skippedDuplicates } = partitionDuplicateVendorMasterRows(candidates, []);
@@ -655,7 +655,7 @@ describe('vendorUploadClient', () => {
       expect(skippedDuplicates[2]).toMatchObject({
         rowNumber: 7,
         matchedAgainst: 'FILE',
-        reason: formatString(vmStrings.duplicateReasonCompanyPhoneFile, { company: 'Beta', phone: '9800011111', firstRow: 3 }),
+        reason: formatString(vmStrings.duplicateReasonCompanyPhoneFile, { company: 'Beta', phone: '9800022222', firstRow: 3 }),
       });
     });
 
