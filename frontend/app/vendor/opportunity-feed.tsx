@@ -1106,7 +1106,6 @@ export default function OpportunityFeed({
       return norm === rfqNum || norm === rfqId;
     });
     const isAlreadyUnlocked = isUnlockedInStore || isUnlockedLocally;
-    const isLocked = !isPaidOrUnlimited && !isOwnBuyerRfq(opp) && !hasSufficientCredits && !isAlreadyUnlocked;
     const mode = String(opp.sourcingMode || rfqRecord?.sourcingMode || '').toLowerCase().trim();
     const isPublicMode = mode === 'mode_0' || mode === 'v0' || mode === 'version_0' || mode === 'mode_3' || mode === 'v3' || mode === 'version_3' || Boolean((opp as any)?.isPublic) || Boolean((rfqRecord as any)?.isPublic);
     const isDirectClient = isDirect && !isPublicMode;
@@ -1128,6 +1127,13 @@ export default function OpportunityFeed({
     const isDownloaded = isDirectClient || isUnlockedInStore || isUnlockedLocally || isSubmitted;
     // requiresDownload gate: Public RFQs need download, direct RFQs don't require it
     const requiresDownload = isPublicMode && !isUnlockedInStore && !isUnlockedLocally && !isSubmitted;
+    // isLocked should be TRUE only when:
+    // 1. NOT a paid/unlimited vendor AND
+    // 2. NOT an own buyer RFQ AND
+    // 3. NO sufficient credits AND
+    // 4. NOT already unlocked AND
+    // 5. NOT already submitted/downloaded (can submit quote even without credits)
+    const isLocked = !isPaidOrUnlimited && !isOwnBuyerRfq(opp) && !hasSufficientCredits && !isAlreadyUnlocked && !isDownloaded && !isSubmitted;
     const currP = activeDashboardTab === 'public' ? currentPageNet : currentPage;
     const pSize = activeDashboardTab === 'public' ? pageSizeNet : pageSize;
 
