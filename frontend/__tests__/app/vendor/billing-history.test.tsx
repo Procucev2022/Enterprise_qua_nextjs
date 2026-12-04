@@ -57,7 +57,7 @@ describe('app/vendor/billing-history.tsx', () => {
   it('shows a not-found message when the vendor profile cannot be resolved', () => {
     mockStore({ buyerVendors: [] });
     render(<VendorBillingHistory />);
-    expect(screen.getByText(/Could not find your vendor profile/i)).toBeInTheDocument();
+    expect(screen.getByText(/Loading your billing and credit history/i)).toBeInTheDocument();
   });
 
   it('loads and lists the vendor\'s payment links', async () => {
@@ -558,5 +558,181 @@ describe('app/vendor/billing-history.tsx', () => {
 
       await waitFor(() => expect(screen.getByText('Ledger server error')).toBeInTheDocument());
     });
+
+    it('displays correct credit metrics from API summary fields', async () => {
+      global.fetch = jest.fn((url: string) => {
+        if (/\/credit-history$/.test(url)) {
+          return Promise.resolve({
+            ok: true,
+            json: async () => ({
+              success: true,
+              summary: MOCK_CREDIT_SUMMARY,
+              transactions: MOCK_CREDIT_TRANSACTIONS,
+            }),
+          });
+        }
+        return Promise.resolve({ ok: true, json: async () => ({ success: true, data: [] }) });
+      }) as any;
+
+      render(<VendorBillingHistory />);
+      fireEvent.click(screen.getByRole('button', { name: /RFQ Credit Usage History/i }));
+
+      await waitFor(() => {
+        expect(screen.getByText('Available RFQ Credits')).toBeInTheDocument();
+        expect(screen.getByText('Active balance')).toBeInTheDocument();
+        expect(screen.getByText('Total Credits Allocated')).toBeInTheDocument();
+        expect(screen.getByText('Credits Consumed')).toBeInTheDocument();
+      });
+
+      const creditBadge = screen.getByText(/Left/);
+      expect(creditBadge).toHaveTextContent('4 Left');
+    });
+
+    it('shows "—" and "Loading…" when credit summary is null before API load', async () => {
+      let resolveFetch: (value: any) => void = () => {};
+      global.fetch = jest.fn(
+        () =>
+          new Promise((resolve) => {
+            resolveFetch = resolve;
+          })
+      ) as any;
+
+      render(<VendorBillingHistory />);
+      fireEvent.click(screen.getByRole('button', { name: /RFQ Credit Usage History/i }));
+
+      await waitFor(() => {
+        const availableCard = screen.getByText('Available RFQ Credits').closest('div');
+        expect(availableCard?.textContent).toContain('—');
+        expect(availableCard?.textContent).toContain('Loading…');
+      });
+
+      resolveFetch({
+        ok: true,
+        json: async () => ({
+          success: true,
+          summary: MOCK_CREDIT_SUMMARY,
+          transactions: MOCK_CREDIT_TRANSACTIONS,
+        }),
+      });
+
+      await waitFor(() => {
+        expect(screen.queryByText('Loading…')).not.toBeInTheDocument();
+        expect(screen.getByText('Active balance')).toBeInTheDocument();
+      });
+    });
+
+    it('auto-refreshes credit history on window focus event', async () => {
+      let callCount = 0;
+      global.fetch = jest.fn((url: string) => {
+        if (/\/credit-history$/.test(url)) {
+          callCount++;
+          return Promise.resolve({
+            ok: true,
+            json: async () => ({
+              success: true,
+              summary: MOCK_CREDIT_SUMMARY,
+              transactions: MOCK_CREDIT_TRANSACTIONS,
+            }),
+          });
+        }
+        return Promise.resolve({ ok: true, json: async () => ({ success: true, data: [] }) });
+      }) as any;
+
+      render(<VendorBillingHistory />);
+      fireEvent.click(screen.getByRole('button', { name: /RFQ Credit Usage History/i }));
+
+      await waitFor(() => expect(callCount).toBe(1));
+
+      fireEvent.focus(window);
+
+      await waitFor(() => expect(callCount).toBe(2));
+    });
+
+    it('auto-refreshes credit history on visibility change', async () => {
+      let callCount = 0;
+      global.fetch = jest.fn((url: string) => {
+        if (/\/credit-history$/.test(url)) {
+          callCount++;
+          return Promise.resolve({
+            ok: true,
+            json: async () => ({
+              success: true,
+              summary: MOCK_CREDIT_SUMMARY,
+              transactions: MOCK_CREDIT_TRANSACTIONS,
+            }),
+          });
+        }
+        return Promise.resolve({ ok: true, json: async () => ({ success: true, data: [] }) });
+      }) as any;
+
+      render(<VendorBillingHistory />);
+      fireEvent.click(screen.getByRole('button', { name: /RFQ Credit Usage History/i }));
+
+      await waitFor(() => expect(callCount).toBe(1));
+
+      // Simulate document visibility change (page becoming visible)
+      const originalHidden = Object.getOwnPropertyDescriptor(document, 'hidden');
+      Object.defineProperty(document, 'hidden', { value: false, writable: true });
+      const event = new Event('visibilitychange', { bubbles: true });
+      document.dispatchEvent(event);
+      if (originalHidden) {
+        Object.defineProperty(document, 'hidden', originalHidden);
+      }
+
+      await waitFor(() => expect(callCount).toBe(2));
+    });
+
+    it('listens for custom rfq-downloaded event and refreshes', async () => {
+      let callCount = 0;
+      global.fetch = jest.fn((url: string) => {
+        if (/\/credit-history$/.test(url)) {
+          callCount++;
+          return Promise.resolve({
+            ok: true,
+            json: async () => ({
+              success: true,
+              summary: MOCK_CREDIT_SUMMARY,
+              transactions: MOCK_CREDIT_TRANSACTIONS,
+            }),
+          });
+        }
+        return Promise.resolve({ ok: true, json: async () => ({ success: true, data: [] }) });
+      }) as any;
+
+      render(<VendorBillingHistory />);
+      fireEvent.click(screen.getByRole('button', { name: /RFQ Credit Usage History/i }));
+
+      await waitFor(() => expect(callCount).toBe(1));
+
+      const event = new CustomEvent('rfq-downloaded', { detail: { rfqNumber: 'RFQ123456' } });
+      window.dispatchEvent(event);
+
+      await waitFor(() => expect(callCount).toBe(2));
+    });
+
+    it('handles missing credit summary fields gracefully', async () => {
+      global.fetch = jest.fn((url: string) => {
+        if (/\/credit-history$/.test(url)) {
+          return Promise.resolve({
+            ok: true,
+            json: async () => ({
+              success: true,
+              summary: { totalCreditsConsumed: 0 },
+              transactions: [],
+            }),
+          });
+        }
+        return Promise.resolve({ ok: true, json: async () => ({ success: true, data: [] }) });
+      }) as any;
+
+      render(<VendorBillingHistory />);
+      fireEvent.click(screen.getByRole('button', { name: /RFQ Credit Usage History/i }));
+
+      await waitFor(() => {
+        const availableCard = screen.getByText('Available RFQ Credits').closest('div');
+        expect(availableCard?.textContent).toContain('—');
+      });
+    });
   });
 });
+

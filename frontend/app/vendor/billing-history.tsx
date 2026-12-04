@@ -129,6 +129,36 @@ export default function VendorBillingHistory() {
     }
   }, [loadCreditHistory, refreshVendorCredits]);
 
+  // Auto-refresh credit history when page regains focus or becomes visible
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    
+    const handleFocus = () => {
+      void loadCreditHistory();
+    };
+    
+    const handleVisibilityChange = () => {
+      if (!document.hidden) {
+        void loadCreditHistory();
+      }
+    };
+    
+    // Listen for custom event from opportunity-feed when RFQ is downloaded
+    const handleRfqDownloaded = () => {
+      void loadCreditHistory();
+    };
+    
+    window.addEventListener('focus', handleFocus);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('rfq-downloaded', handleRfqDownloaded);
+    
+    return () => {
+      window.removeEventListener('focus', handleFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('rfq-downloaded', handleRfqDownloaded);
+    };
+  }, [loadCreditHistory]);
+
   // Switch tab and sync with browser URL
   const handleTabChange = (tab: 'credits' | 'invoices') => {
     setActiveTab(tab);
@@ -221,16 +251,17 @@ export default function VendorBillingHistory() {
   if (!myVendor) {
     return (
       <div className="max-w-3xl mx-auto p-8 text-center rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80">
-        <AlertCircle size={28} className="mx-auto text-amber-500 mb-2" />
-        <p className="text-sm text-slate-600 dark:text-gray-300">Could not find your vendor profile.</p>
+        <RefreshCw size={28} className="mx-auto text-emerald-600 mb-2 animate-spin" />
+        <p className="text-sm text-slate-600 dark:text-gray-300">Loading your billing and credit history…</p>
       </div>
     );
   }
 
-  const totalAllocated = creditSummary?.totalCreditsAllocated ?? 5;
-  const totalConsumed = creditSummary?.totalCreditsConsumed ?? 0;
-  const liveRemaining = creditSummary ? Math.max(0, totalAllocated - totalConsumed) : (vendorFreeCreditsRemaining ?? 0);
-  const isExhausted = liveRemaining <= 0;
+  const totalAllocated = creditSummary?.totalCreditsAllocated ?? null;
+  const totalConsumed = creditSummary?.totalCreditsConsumed ?? null;
+  const liveRemaining = creditSummary?.currentCreditBalance ?? vendorFreeCreditsRemaining ?? null;
+  const isExhausted = liveRemaining !== null && liveRemaining <= 0;
+  const creditsLoading = !loadingCredits && creditSummary === null;
 
   return (
     <div className="max-w-5xl mx-auto p-4 sm:p-6 space-y-5">
@@ -276,12 +307,14 @@ export default function VendorBillingHistory() {
             className={`px-1.5 py-0.2 rounded-full text-[10px] font-black ${
               activeTab === 'credits'
                 ? 'bg-emerald-800 text-white'
+                : liveRemaining === null
+                ? 'bg-slate-200 text-slate-700 dark:bg-gray-700 dark:text-gray-300'
                 : !isExhausted
                 ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
                 : 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300'
             }`}
           >
-            {liveRemaining} Left
+            {liveRemaining === null ? '—' : liveRemaining} Left
           </span>
         </button>
 
@@ -316,21 +349,21 @@ export default function VendorBillingHistory() {
             <div className="p-3.5 rounded-2xl border border-slate-200 dark:border-gray-800 bg-white dark:bg-gray-900/80 shadow-xs">
               <span className="text-[11px] font-semibold text-slate-500 dark:text-gray-400 block mb-1">Available RFQ Credits</span>
               <div className="flex items-baseline gap-1.5">
-                <span className={`text-xl font-extrabold ${!isExhausted ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
-                  {liveRemaining}
+                <span className={`text-xl font-extrabold ${liveRemaining === null ? 'text-slate-400' : !isExhausted ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
+                  {liveRemaining === null ? '—' : liveRemaining}
                 </span>
                 <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Credits</span>
               </div>
-              <span className={`text-[10px] font-bold block mt-1 ${!isExhausted ? 'text-emerald-600' : 'text-rose-600'}`}>
-                {!isExhausted ? 'Active balance' : 'Credits exhausted'}
+              <span className={`text-[10px] font-bold block mt-1 ${liveRemaining === null ? 'text-slate-400' : !isExhausted ? 'text-emerald-600' : 'text-rose-600'}`}>
+                {liveRemaining === null ? 'Loading…' : !isExhausted ? 'Active balance' : 'Credits exhausted'}
               </span>
             </div>
 
             <div className="p-3.5 rounded-2xl border border-slate-200 dark:border-gray-800 bg-white dark:bg-gray-900/80 shadow-xs">
               <span className="text-[11px] font-semibold text-slate-500 dark:text-gray-400 block mb-1">Total Credits Allocated</span>
               <div className="flex items-baseline gap-1.5">
-                <span className="text-xl font-extrabold text-slate-900 dark:text-white">
-                  {totalAllocated}
+                <span className={`text-xl font-extrabold ${totalAllocated === null ? 'text-slate-400' : 'text-slate-900 dark:text-white'}`}>
+                  {totalAllocated === null ? '—' : totalAllocated}
                 </span>
                 <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Total</span>
               </div>
@@ -340,8 +373,8 @@ export default function VendorBillingHistory() {
             <div className="p-3.5 rounded-2xl border border-slate-200 dark:border-gray-800 bg-white dark:bg-gray-900/80 shadow-xs">
               <span className="text-[11px] font-semibold text-slate-500 dark:text-gray-400 block mb-1">Credits Consumed</span>
               <div className="flex items-baseline gap-1.5">
-                <span className="text-xl font-extrabold text-amber-600 dark:text-amber-400">
-                  {totalConsumed}
+                <span className={`text-xl font-extrabold ${totalConsumed === null ? 'text-slate-400' : 'text-amber-600 dark:text-amber-400'}`}>
+                  {totalConsumed === null ? '—' : totalConsumed}
                 </span>
                 <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Used</span>
               </div>
@@ -547,7 +580,7 @@ export default function VendorBillingHistory() {
 
           {loading && (
             <div className="flex items-center justify-center gap-2 py-10 text-sm text-slate-500 dark:text-gray-400">
-              <RefreshCw size={16} className="animate-spin text-emerald-600" /> Loading billing history…
+              <RefreshCw size={16} className="animate-spin text-emerald-600" /> Loading your billing and credit history…
             </div>
           )}
 

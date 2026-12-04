@@ -693,6 +693,12 @@ export default function OpportunityFeed({
       if (!isDirect) {
         await refreshFromDB();
       }
+      
+      // Notify billing-history page to refresh credit transaction data
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('rfq-downloaded', { detail: { rfqNumber: opp.rfqNumber } }));
+      }
+      
       showToast('RFQ Downloaded', `Downloaded RFQ specification for ${opp.rfqNumber}.`, 'success');
       addAuditLog(`${vendorLabel} downloaded RFQ specifications for ${opp.rfqNumber}`, opp.rfqNumber);
     } catch (err: unknown) {
