@@ -3761,16 +3761,13 @@ export function formatIndianSlashDate(value?: string | number | Date | null): st
  * Vendor Plan Pricing Constants
  * ═══════════════════════════════════════════════════════════════════════
  * Credit-based pricing model: Connect (50 credits) and Select (100 credits).
- * Removed annual billing period text; pricing reflects per-year cost.
+ * Price shown is per year. Pricing is per 50 credits for Connect and per 100 credits for Select.
  */
 export const VENDOR_PLAN_PRICING_CONSTANTS = {
   CONNECT_CREDITS_PER_PRICING: 50,
   SELECT_CREDITS_PER_PRICING: 100,
   CONNECT_LABEL: 'Connect Model',
   SELECT_LABEL: 'Select Model',
-  PRICING_DURATION: 'per year',
-  CREDIT_PRICING_CONNECT: 'Pricing per 50 credits',
-  CREDIT_PRICING_SELECT: 'Pricing per 100 credits',
 } as const;
 
 /**

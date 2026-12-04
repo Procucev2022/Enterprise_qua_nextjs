@@ -125,16 +125,6 @@ export function paidPlanQuotaCopy(plan: PaidVendorPlanId, rfqQuota: number | nul
   return rfqQuota !== null ? formatString(copy.selectQuotaWithCount, { count: rfqQuota }) : copy.selectQuotaWithoutCount;
 }
 
-/** Credit-based pricing description for Connect model (per 50 credits). */
-export function connectCreditPricingCopy(): string {
-  return 'Pricing per 50 credits';
-}
-
-/** Credit-based pricing description for Select model (per 100 credits). */
-export function selectCreditPricingCopy(): string {
-  return 'Pricing per 100 credits';
-}
-
 /** Feature line for the RFQ download quota on a plan card. */
 export function rfqQuotaFeatureCopy(rfqQuota: number | null): string {
   const copy = UI_STRINGS.vendorWorkspace;

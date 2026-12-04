@@ -225,8 +225,7 @@ export default function VendorSubscriptionCenter() {
       // The price shown is the base price from the pricing API. The payment modal
       // charges the GST-inclusive total from the same response.
       price: connectPrice?.basePrice ?? '—',
-      billing: 'per year',
-      creditBilling: 'Pricing per 50 credits',
+      billing: 'per 50 credits',
       description: 'Expand your market reach. Access & download open RFQs across the entire Procucev Network Marketplace.',
       badge: 'Popular for Growth',
       colorClass: 'border-indigo-300 dark:border-indigo-800 shadow-indigo-500/10',
@@ -247,8 +246,7 @@ export default function VendorSubscriptionCenter() {
       name: 'Select Model',
       subtext: 'Item Catalogue & High Volume',
       price: selectPrice?.basePrice ?? '—',
-      billing: 'per year',
-      creditBilling: 'Pricing per 100 credits',
+      billing: 'per 100 credits',
       description: 'Complete tier for high-volume suppliers. Build your Item Catalogue and capture maximum marketplace demand.',
       badge: 'Full Suite',
       colorClass: 'border-purple-300 dark:border-purple-800 shadow-purple-500/10',
@@ -405,11 +403,6 @@ export default function VendorSubscriptionCenter() {
                   {p.id !== 'premium' && (
                     <span className="text-[10px] font-semibold text-slate-500 dark:text-gray-400 shrink-0">
                       + {paidPlanPrice(p.id)?.gstLabel ?? 'GST'} GST
-                    </span>
-                  )}
-                  {p.id !== 'premium' && (
-                    <span className="text-[9px] font-bold uppercase tracking-wide text-indigo-600 dark:text-indigo-400 w-full">
-                      {p.creditBilling}
                     </span>
                   )}
                 </div>
