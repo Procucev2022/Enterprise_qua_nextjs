@@ -2387,12 +2387,20 @@ async function createSubscriptionPaymentLink(req, res, next) {
       });
     }
 
-    const amount = computeZohoPlanAmount(plan, normalizedDuration);
+    let amount = computeZohoPlanAmount(plan, normalizedDuration);
+    const isConnectToSelectUpgrade = existing.subscriptionPlan === 'connect' && plan === 'select';
+    if (isConnectToSelectUpgrade) {
+      const connectAmount = computeZohoPlanAmount('connect', normalizedDuration);
+      if (amount && connectAmount && amount > connectAmount) {
+        amount = Math.round((amount - connectAmount) * 100) / 100;
+      }
+    }
     if (!amount || amount <= 0) {
       return res.status(400).json({ success: false, error: `Invalid pricing for plan ${plan}.` });
     }
     const durationSuffix = normalizedDuration === '6_months' ? ' (6 Months)' : ' (12 Months)';
-    const planLabel = ((VENDOR_SUBSCRIPTION_PLANS.find((p) => p.id === plan) || {}).name || plan) + durationSuffix;
+    const upgradeSuffix = isConnectToSelectUpgrade ? ' (Upgrade from Connect)' : '';
+    const planLabel = ((VENDOR_SUBSCRIPTION_PLANS.find((p) => p.id === plan) || {}).name || plan) + durationSuffix + upgradeSuffix;
     // Generated before the Zoho call so it can be embedded in returnUrl — see
     // the matching comment in buyerAccountController.createSubscriptionPaymentLink
     // for why a hardcoded `?payment=success` here would misreport a real

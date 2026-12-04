@@ -46,7 +46,10 @@ function vendorCreditState(vendor) {
   const safeCurrentCredits = Number.isFinite(currentCredits) ? Math.max(0, currentCredits) : 0;
   const allocated = Number(vendor.freeCreditsAllocated !== undefined ? vendor.freeCreditsAllocated : VENDOR_FREE_CREDITS_LIMIT);
   const downloadsUsed = Math.max(0, Number(vendor.rfqDownloadsUsed) || 0);
-  const planQuota = unlimited ? undefined : VENDOR_PLAN_RFQ_QUOTA[plan];
+  const basePlanQuota = unlimited ? undefined : VENDOR_PLAN_RFQ_QUOTA[plan];
+  const planQuota = basePlanQuota !== undefined
+    ? basePlanQuota + Math.max(0, Number(vendor.bonusRfqCredits) || 0)
+    : undefined;
   const remaining = unlimited
     ? 999999
     : (planQuota !== undefined ? Math.max(0, planQuota - downloadsUsed) : safeCurrentCredits);

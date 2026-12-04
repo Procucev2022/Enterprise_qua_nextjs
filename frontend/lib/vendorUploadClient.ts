@@ -425,12 +425,6 @@ function normalizeDedupeEmail(raw: string | null | undefined): string {
   return trimmed.includes('@') ? trimmed : '';
 }
 
-function normalizeDedupeGstin(raw: string | null | undefined): string {
-  const cleaned = String(raw || '').trim().toUpperCase().replace(/\s+/g, '');
-  if (!cleaned || PLACEHOLDER_GSTIN_VALUES.has(cleaned)) return '';
-  return cleaned.length >= 5 ? cleaned : '';
-}
-
 function normalizeDedupeCode(raw: string | null | undefined): string {
   return String(raw || '').trim().toLowerCase();
 }
@@ -462,21 +456,17 @@ interface VendorDedupeMatch {
 
 /**
  * Stateful duplicate detector shared between Vendor Master Setup and Bulk Vendor Upload.
- * Checks normalized email, GSTIN, explicit vendor code, and (companyName + phone)
+ * Checks normalized email, explicit vendor code, and (companyName + phone)
  * against pre-existing Buyer Directory vendors and earlier rows within the file.
  */
 function createVendorDedupeChecker(existingVendors: ExistingVendorDedupeCandidate[] = []) {
   const existingEmails = new Set<string>();
-  const existingGstins = new Set<string>();
   const existingCodes = new Set<string>();
   const existingCompanyPhones = new Set<string>();
 
   for (const existing of existingVendors) {
     const emailKey = normalizeDedupeEmail(existing.email);
     if (emailKey) existingEmails.add(emailKey);
-
-    const gstinKey = normalizeDedupeGstin(existing.gstNumber ?? existing.gstin);
-    if (gstinKey) existingGstins.add(gstinKey);
 
     const codeKey = normalizeDedupeCode(existing.vendorCode);
     // Avoid colliding auto-numbered codes (1, 2, 3...) across separate uploads.
@@ -487,7 +477,6 @@ function createVendorDedupeChecker(existingVendors: ExistingVendorDedupeCandidat
   }
 
   const fileEmails = new Map<string, number>();
-  const fileGstins = new Map<string, number>();
   const fileCodes = new Map<string, number>();
   const fileCompanyPhones = new Map<string, number>();
   const vmStrings = UI_STRINGS.vendorPoIngestion.vendorMaster;
@@ -506,7 +495,6 @@ function createVendorDedupeChecker(existingVendors: ExistingVendorDedupeCandidat
     const rawPhone = String(input.phone || '').trim();
 
     const emailKey = normalizeDedupeEmail(rawEmail);
-    const gstinKey = normalizeDedupeGstin(input.gstNumber);
     const codeKey = normalizeDedupeCode(rawCode);
     const companyPhoneKey = normalizeDedupeCompanyPhone(rawCompany, rawPhone);
 
@@ -523,24 +511,6 @@ function createVendorDedupeChecker(existingVendors: ExistingVendorDedupeCandidat
         return {
           field: 'email',
           reason: formatString(vmStrings.duplicateReasonEmailFile, { value: rawEmail, firstRow }),
-          matchedAgainst: 'FILE',
-        };
-      }
-    }
-
-    if (gstinKey) {
-      if (existingGstins.has(gstinKey)) {
-        return {
-          field: 'gstin',
-          reason: formatString(vmStrings.duplicateReasonGstinExisting, { value: gstinKey }),
-          matchedAgainst: 'EXISTING_VENDOR',
-        };
-      }
-      const firstRow = fileGstins.get(gstinKey);
-      if (firstRow !== undefined) {
-        return {
-          field: 'gstin',
-          reason: formatString(vmStrings.duplicateReasonGstinFile, { value: gstinKey, firstRow }),
           matchedAgainst: 'FILE',
         };
       }
@@ -590,7 +560,6 @@ function createVendorDedupeChecker(existingVendors: ExistingVendorDedupeCandidat
     }
 
     if (emailKey) fileEmails.set(emailKey, input.rowNumber);
-    if (gstinKey) fileGstins.set(gstinKey, input.rowNumber);
     if (codeKey) fileCodes.set(codeKey, input.rowNumber);
     if (companyPhoneKey) fileCompanyPhones.set(companyPhoneKey, input.rowNumber);
     return null;

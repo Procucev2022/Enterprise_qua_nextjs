@@ -128,7 +128,7 @@ describe('vendor subscription pricing and payment reconciliation', () => {
     const buttons = screen.getAllByRole('button');
     fireEvent.click(buttons[2]);
     expect(screen.getByTestId('checkout')).toHaveAttribute('data-plan', 'select');
-    expect(screen.getByTestId('checkout')).toHaveAttribute('data-price', '₹4,000');
+    expect(screen.getByTestId('checkout')).toHaveAttribute('data-price', '₹1,999');
     fireEvent.click(screen.getByRole('button', { name: UI_STRINGS.actions.cancel }));
     expect(screen.queryByTestId('checkout')).not.toBeInTheDocument();
   });

@@ -499,15 +499,10 @@ async function confirmVendorMaster(sessionUser, sessionId, { rows, fileName, rep
 
   const { valid, invalid } = partitionRows(rows, VALIDATION_SCHEMAS.vendorMasterRow);
   const codeCheck = rejectDuplicateKeys(valid, (row) => String(row.vendorCode || '').trim().toLowerCase(), 'Vendor Code');
-  const gstinCheck = rejectDuplicateKeys(
-    codeCheck.kept,
-    (row) => String(row.gstin || '').trim().toUpperCase(),
-    'GSTIN'
-  );
-  const rejected = [...invalid, ...codeCheck.duplicates, ...gstinCheck.duplicates].sort(
+  const rejected = [...invalid, ...codeCheck.duplicates].sort(
     (a, b) => a.rowNumber - b.rowNumber
   );
-  const storable = gstinCheck.kept;
+  const storable = codeCheck.kept;
 
   if (replaceExisting) {
     await queries.deleteVendorMasterRecords(sessionId, context.organizationId);
@@ -589,7 +584,7 @@ async function confirmVendorMaster(sessionUser, sessionId, { rows, fileName, rep
     validRows: storable.length,
     storedRows: stored.length,
     invalidRows: invalid.length,
-    duplicateRows: codeCheck.duplicates.length + gstinCheck.duplicates.length,
+    duplicateRows: codeCheck.duplicates.length,
     totalStored,
     rejected,
   };
@@ -1634,12 +1629,22 @@ async function empanelApprovedVendor(context, sessionId, mapping) {
     ? mapping.buyerMinorCategories
     : mapping.aiSuggestion.minorCategories;
 
-  const buyerAccount = context?.email
-    ? (await storeService.ensureBuyerAccountForUser?.({
+  const isCmActor =
+    String(context?.role || '').toLowerCase() === 'category_manager' ||
+    String(context?.role || '').toLowerCase() === 'admin' ||
+    context?.isCategoryManager === true;
+  const buyerUserPayload = !isCmActor && context?.email
+    ? {
         sub: context.userId,
         email: context.email,
+        role: 'buyer',
+        orgId: context.organizationId,
         orgName: context.organizationName,
-      })) || (await storeService.getBuyerAccountByEmail?.(context.email))
+      }
+    : null;
+  const buyerAccount = buyerUserPayload
+    ? (await storeService.ensureBuyerAccountForUser?.(buyerUserPayload)) ||
+      (await storeService.getBuyerAccountByEmail?.(context.email, { user: buyerUserPayload }))
     : null;
   const attributedBuyerId = buyerAccount?.id || context?.organizationId || context?.userId || null;
   const attributedBuyerEmail = buyerAccount?.corporateEmail || context?.email || null;
@@ -1671,10 +1676,6 @@ async function empanelApprovedVendor(context, sessionId, mapping) {
     buyerEmail: existing?.buyerEmail || attributedBuyerEmail,
   };
 
-  const isCmActor =
-    String(context?.role || '').toLowerCase() === 'category_manager' ||
-    String(context?.role || '').toLowerCase() === 'admin' ||
-    context?.isCategoryManager === true;
   if (isCmActor && !existing) {
     payload.createdByRole = context.role || 'category_manager';
     payload.isCmCreated = true;
