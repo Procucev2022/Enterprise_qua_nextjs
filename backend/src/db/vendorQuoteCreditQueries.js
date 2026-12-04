@@ -38,7 +38,10 @@ function parseVendorRaw(raw) {
 function quoteCreditState(vendor, isBuyerMapped, isResubmission = false, alreadyUnlocked) {
   const plan = String(vendor.subscriptionPlan || 'premium').toLowerCase();
   const unlimited = hasUnlimitedQuoteAccess(vendor);
-  const planQuota = unlimited ? undefined : VENDOR_PLAN_RFQ_QUOTA[plan];
+  const basePlanQuota = unlimited ? undefined : VENDOR_PLAN_RFQ_QUOTA[plan];
+  const planQuota = basePlanQuota !== undefined
+    ? basePlanQuota + Math.max(0, Number(vendor.bonusRfqCredits) || 0)
+    : undefined;
   const downloadsUsed = Math.max(0, Number(vendor.rfqDownloadsUsed) || 0);
 
   let balance;
@@ -133,7 +136,10 @@ async function recordVendorQuoteCreditInPostgres(options) {
     const savedVendor = parseVendorRaw(savedVendorResult.rows[0].raw);
     const plan = String(vendor.subscriptionPlan || 'premium').toLowerCase();
     const unlimited = hasUnlimitedQuoteAccess(vendor);
-    const planQuota = unlimited ? undefined : VENDOR_PLAN_RFQ_QUOTA[plan];
+    const basePlanQuota = unlimited ? undefined : VENDOR_PLAN_RFQ_QUOTA[plan];
+    const planQuota = basePlanQuota !== undefined
+      ? basePlanQuota + Math.max(0, Number(vendor.bonusRfqCredits) || 0)
+      : undefined;
     const balanceAfter = planQuota !== undefined
       ? Math.max(0, planQuota - updatedVendor.rfqDownloadsUsed)
       : savedVendor.freeQuotationCredits;
@@ -157,8 +163,8 @@ const D1_UNLIMITED_QUOTES = `(
   COALESCE(json_extract(raw, '$.isUnlimited'), 0) = 1
 )`;
 const D1_BALANCE = `CASE
-  WHEN lower(COALESCE(json_extract(raw, '$.subscriptionPlan'), '')) = 'select' THEN MAX(0, 100 - CAST(COALESCE(json_extract(raw, '$.rfqDownloadsUsed'), 0) AS INTEGER))
-  WHEN lower(COALESCE(json_extract(raw, '$.subscriptionPlan'), '')) = 'connect' THEN MAX(0, 50 - CAST(COALESCE(json_extract(raw, '$.rfqDownloadsUsed'), 0) AS INTEGER))
+  WHEN lower(COALESCE(json_extract(raw, '$.subscriptionPlan'), '')) = 'select' THEN MAX(0, 100 + COALESCE(CAST(json_extract(raw, '$.bonusRfqCredits') AS INTEGER), 0) - CAST(COALESCE(json_extract(raw, '$.rfqDownloadsUsed'), 0) AS INTEGER))
+  WHEN lower(COALESCE(json_extract(raw, '$.subscriptionPlan'), '')) = 'connect' THEN MAX(0, 50 + COALESCE(CAST(json_extract(raw, '$.bonusRfqCredits') AS INTEGER), 0) - CAST(COALESCE(json_extract(raw, '$.rfqDownloadsUsed'), 0) AS INTEGER))
   ELSE MAX(0, CAST(COALESCE(
     json_extract(raw, '$.freeQuotationCredits'),
     json_extract(raw, '$.freeRfqDownloadCredits'),
@@ -225,8 +231,8 @@ function makeD1VendorQuoteCreditStatements(options) {
          SELECT $4, $1, $2, 'RFQ_QUOTE',
            CASE WHEN ${D1_CHARGE} = 1 THEN -1 ELSE 0 END,
            CASE
-             WHEN lower(COALESCE(json_extract(raw, '$.subscriptionPlan'), '')) = 'select' THEN MAX(0, 100 - CAST(COALESCE(json_extract(raw, '$.rfqDownloadsUsed'), 0) AS INTEGER))
-             WHEN lower(COALESCE(json_extract(raw, '$.subscriptionPlan'), '')) = 'connect' THEN MAX(0, 50 - CAST(COALESCE(json_extract(raw, '$.rfqDownloadsUsed'), 0) AS INTEGER))
+             WHEN lower(COALESCE(json_extract(raw, '$.subscriptionPlan'), '')) = 'select' THEN MAX(0, 100 + COALESCE(CAST(json_extract(raw, '$.bonusRfqCredits') AS INTEGER), 0) - CAST(COALESCE(json_extract(raw, '$.rfqDownloadsUsed'), 0) AS INTEGER))
+             WHEN lower(COALESCE(json_extract(raw, '$.subscriptionPlan'), '')) = 'connect' THEN MAX(0, 50 + COALESCE(CAST(json_extract(raw, '$.bonusRfqCredits') AS INTEGER), 0) - CAST(COALESCE(json_extract(raw, '$.rfqDownloadsUsed'), 0) AS INTEGER))
              ELSE CAST(json_extract(raw, '$.freeQuotationCredits') AS INTEGER)
            END, $5, CURRENT_TIMESTAMP
          FROM vendors WHERE id = $1 AND changes() > 0

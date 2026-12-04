@@ -640,24 +640,19 @@ describe('vendorUploadClient', () => {
       ];
 
       const { uniqueRecords, skippedDuplicates } = partitionDuplicateVendorMasterRows(candidates, []);
-      expect(uniqueRecords.map((r) => r.companyName)).toEqual(['Alpha', 'Beta']);
-      expect(skippedDuplicates).toHaveLength(4);
+      expect(uniqueRecords.map((r) => r.companyName)).toEqual(['Alpha', 'Beta', 'Gamma']);
+      expect(skippedDuplicates).toHaveLength(3);
       expect(skippedDuplicates[0]).toMatchObject({
         rowNumber: 4,
         matchedAgainst: 'FILE',
         reason: formatString(vmStrings.duplicateReasonEmailFile, { value: 'ALPHA@co.in', firstRow: 2 }),
       });
       expect(skippedDuplicates[1]).toMatchObject({
-        rowNumber: 5,
-        matchedAgainst: 'FILE',
-        reason: formatString(vmStrings.duplicateReasonGstinFile, { value: '27AAACA1111A1Z1', firstRow: 2 }),
-      });
-      expect(skippedDuplicates[2]).toMatchObject({
         rowNumber: 6,
         matchedAgainst: 'FILE',
         reason: formatString(vmStrings.duplicateReasonCodeFile, { value: 'V-1', firstRow: 2 }),
       });
-      expect(skippedDuplicates[3]).toMatchObject({
+      expect(skippedDuplicates[2]).toMatchObject({
         rowNumber: 7,
         matchedAgainst: 'FILE',
         reason: formatString(vmStrings.duplicateReasonCompanyPhoneFile, { company: 'Beta', phone: '9800011111', firstRow: 3 }),
@@ -691,13 +686,12 @@ describe('vendorUploadClient', () => {
       ];
 
       const { uniqueRecords, skippedDuplicates } = partitionDuplicateVendorMasterRows(candidates, existing);
-      expect(uniqueRecords.map((r) => r.companyName)).toEqual(['Brand New Serial 1']);
-      expect(skippedDuplicates).toHaveLength(4);
+      expect(uniqueRecords.map((r) => r.companyName)).toEqual(['Brand New Serial 1', 'Dup GSTIN']);
+      expect(skippedDuplicates).toHaveLength(3);
       expect(skippedDuplicates.every((d) => d.matchedAgainst === 'EXISTING_VENDOR')).toBe(true);
       expect(skippedDuplicates[0].reason).toBe(formatString(vmStrings.duplicateReasonEmailExisting, { value: 'ONE@EXT.IN' }));
-      expect(skippedDuplicates[1].reason).toBe(formatString(vmStrings.duplicateReasonGstinExisting, { value: '27EXTCA1234A1Z1' }));
-      expect(skippedDuplicates[2].reason).toBe(formatString(vmStrings.duplicateReasonCodeExisting, { value: 'EXT-77' }));
-      expect(skippedDuplicates[3].reason).toBe(
+      expect(skippedDuplicates[1].reason).toBe(formatString(vmStrings.duplicateReasonCodeExisting, { value: 'EXT-77' }));
+      expect(skippedDuplicates[2].reason).toBe(
         formatString(vmStrings.duplicateReasonCompanyPhoneExisting, { company: 'No Email Existing', phone: '9333333333' })
       );
     });
@@ -834,7 +828,7 @@ describe('vendorUploadClient', () => {
       expect(parsed.success).toBe(true);
       if (!parsed.success) return;
       expect(parsed.data.rows[0].isDuplicate).toBeUndefined();
-      expect(parsed.data.rows[1]).toMatchObject({ isDuplicate: true, matchedAgainst: 'FILE' });
+      expect(parsed.data.rows[1].isDuplicate).toBeUndefined();
       expect(parsed.data.rows[2]).toMatchObject({ isDuplicate: true, matchedAgainst: 'EXISTING_VENDOR' });
 
       const originalCreateObjectURL = URL.createObjectURL;

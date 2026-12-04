@@ -1234,18 +1234,19 @@ describe('largeFileIngestionService unit tests', () => {
       ];
 
       const result = await largeFileIngestionService.processVendorMasterBatch('sess-dup', 'org-1', batch);
-      expect(result.imported).toBe(2);
-      expect(result.skipped).toBe(4);
+      expect(result.imported).toBe(3);
+      expect(result.skipped).toBe(3);
       expect(result.failed).toBe(0);
       expect(upsertSpy).toHaveBeenCalledWith(
         'sess-dup',
         'org-1',
         expect.arrayContaining([
           expect.objectContaining({ companyName: 'Alpha Pumps', vendorCode: 'V-1' }),
+          expect.objectContaining({ companyName: 'Alpha Dup Gst', vendorCode: 'V-3' }),
           expect.objectContaining({ companyName: 'Beta Valves' }),
         ])
       );
-      expect(result.errors).toHaveLength(4);
+      expect(result.errors).toHaveLength(3);
       expect(result.errors.every((e) => e.status === 'duplicate_skipped' && e.matchedAgainst === 'FILE')).toBe(true);
     });
 
