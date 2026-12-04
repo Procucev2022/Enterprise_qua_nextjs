@@ -42,10 +42,12 @@ import { fetchRFQById } from '@/lib/rfqClient';
 import {
   computeQuoteSummary,
   downloadFullQuotesExcel,
+  formatGstPercentLabel,
   formatWarrantyLabel,
   getDistinctItemSubtitle,
   getRfqLineItems,
   rankComparisonQuotes,
+  resolveLineItemGstPercent,
   resolveLineItemPricing,
 } from '@/lib/bidComparisonExport';
 
@@ -585,9 +587,9 @@ export default function SharedBidComparisonMatrix({
                     return (
                       <th
                         key={quote.vendorId || qIdx}
-                        colSpan={2}
+                        colSpan={3}
                         scope="colgroup"
-                        className="border border-slate-300 dark:border-gray-700 px-3 py-2 text-center min-w-[220px] align-middle"
+                        className="border border-slate-300 dark:border-gray-700 px-3 py-2 text-center min-w-[290px] align-middle"
                       >
                         <div className="inline-flex items-center justify-center gap-1.5 flex-wrap">
                           <span className="font-bold text-slate-900 dark:text-white">
@@ -614,9 +616,15 @@ export default function SharedBidComparisonMatrix({
                     <React.Fragment key={quote.vendorId || qIdx}>
                       <th
                         scope="col"
-                        className="border border-slate-300 dark:border-gray-700 px-2.5 py-1.5 text-center min-w-[105px]"
+                        className="border border-slate-300 dark:border-gray-700 px-2.5 py-1.5 text-center min-w-[100px]"
                       >
                         {QM.colRate}
+                      </th>
+                      <th
+                        scope="col"
+                        className="border border-slate-300 dark:border-gray-700 px-2 py-1.5 text-center min-w-[75px]"
+                      >
+                        {QM.colGstPercent}
                       </th>
                       <th
                         scope="col"
@@ -664,6 +672,7 @@ export default function SharedBidComparisonMatrix({
                           lowestRate !== null && typeof pricing.rate === 'number' && pricing.rate === lowestRate;
                         const hasRate = typeof pricing.rate === 'number' && pricing.rate > 0;
                         const hasAmount = typeof pricing.amount === 'number' && pricing.amount > 0;
+                        const gstPercent = resolveLineItemGstPercent(quotes[qIdx], pricing, quoteSummaries[qIdx]);
 
                         return (
                           <React.Fragment key={quotes[qIdx].vendorId || qIdx}>
@@ -675,6 +684,9 @@ export default function SharedBidComparisonMatrix({
                               }`}
                             >
                               {hasRate ? formatIndianNumber(pricing.rate as number) : EMPTY_CELL}
+                            </td>
+                            <td className="border border-slate-300 dark:border-gray-700 px-2.5 py-2 text-center mono tabular-nums text-slate-700 dark:text-gray-300">
+                              {formatGstPercentLabel(gstPercent)}
                             </td>
                             <td className="border border-slate-300 dark:border-gray-700 px-3 py-2 text-right mono tabular-nums bg-slate-100/80 dark:bg-gray-800/40 text-slate-800 dark:text-gray-200">
                               {hasAmount ? formatIndianNumber(pricing.amount as number) : EMPTY_CELL}
@@ -699,7 +711,7 @@ export default function SharedBidComparisonMatrix({
                     return (
                       <td
                         key={quote.vendorId || qIdx}
-                        colSpan={2}
+                        colSpan={3}
                         className="border border-slate-300 dark:border-gray-700 px-3 py-2 text-right mono tabular-nums font-semibold text-slate-800 dark:text-gray-200"
                       >
                         {summary.basicAmount !== null ? formatIndianNumber(summary.basicAmount) : EMPTY_CELL}
@@ -721,7 +733,7 @@ export default function SharedBidComparisonMatrix({
                     return (
                       <td
                         key={quote.vendorId || qIdx}
-                        colSpan={2}
+                        colSpan={3}
                         className="border border-slate-300 dark:border-gray-700 px-3 py-2 text-right mono tabular-nums text-slate-800 dark:text-gray-200"
                       >
                         {summary.gstAmount !== null ? formatIndianNumber(summary.gstAmount) : EMPTY_CELL}
@@ -743,7 +755,7 @@ export default function SharedBidComparisonMatrix({
                     return (
                       <td
                         key={quote.vendorId || qIdx}
-                        colSpan={2}
+                        colSpan={3}
                         className="border border-slate-300 dark:border-gray-700 px-3 py-2 text-right mono tabular-nums font-extrabold text-slate-900 dark:text-white"
                       >
                         {summary.totalAmount !== null ? formatCurrency(summary.totalAmount) : EMPTY_CELL}
@@ -763,7 +775,7 @@ export default function SharedBidComparisonMatrix({
                   {quotes.map((quote, qIdx) => (
                     <td
                       key={quote.vendorId || qIdx}
-                      colSpan={2}
+                      colSpan={3}
                       className="border border-slate-300 dark:border-gray-700 px-3 py-2 text-right text-slate-800 dark:text-gray-200"
                     >
                       {formatWarrantyLabel(quote.warrantyYears)}
@@ -782,7 +794,7 @@ export default function SharedBidComparisonMatrix({
                   {quotes.map((quote, qIdx) => (
                     <td
                       key={quote.vendorId || qIdx}
-                      colSpan={2}
+                      colSpan={3}
                       className="border border-slate-300 dark:border-gray-700 px-3 py-2 text-right text-slate-800 dark:text-gray-200"
                     >
                       {quote.paymentTerms || EMPTY_CELL}
@@ -801,7 +813,7 @@ export default function SharedBidComparisonMatrix({
                   {quotes.map((quote, qIdx) => (
                     <td
                       key={quote.vendorId || qIdx}
-                      colSpan={2}
+                      colSpan={3}
                       className="border border-slate-300 dark:border-gray-700 px-3 py-2 text-right mono tabular-nums text-slate-800 dark:text-gray-200"
                     >
                       {formatIndianSlashDate(quote.submittedAt) || EMPTY_CELL}
@@ -822,7 +834,7 @@ export default function SharedBidComparisonMatrix({
                     return (
                       <td
                         key={quote.vendorId || qIdx}
-                        colSpan={2}
+                        colSpan={3}
                         className="border border-slate-300 dark:border-gray-700 px-3 py-2 text-left text-slate-700 dark:text-gray-300 align-top leading-relaxed"
                       >
                         <div>{quote.remarks || EMPTY_CELL}</div>
@@ -856,7 +868,7 @@ export default function SharedBidComparisonMatrix({
                     return (
                       <td
                         key={quote.vendorId || qIdx}
-                        colSpan={2}
+                        colSpan={3}
                         className="border border-slate-300 dark:border-gray-700 px-3 py-2.5 text-center"
                       >
                         {isPOFinalised ? (
