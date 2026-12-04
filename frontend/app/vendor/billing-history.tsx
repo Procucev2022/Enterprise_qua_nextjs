@@ -104,23 +104,29 @@ export default function VendorBillingHistory() {
     };
   }, [myVendor, vendorId]);
 
+  const hasVendor = Boolean(myVendor);
+
   // Load Credit Usage History
-  const loadCreditHistory = React.useCallback(async () => {
-    if (!myVendor) {
+  const loadCreditHistory = React.useCallback(async (opts?: { silent?: boolean }) => {
+    if (!hasVendor) {
       setLoadingCredits(false);
       return;
     }
-    setLoadingCredits(true);
+    if (!opts?.silent) {
+      setLoadingCredits(true);
+    }
     setCreditError(null);
     const res = await fetchSupplierCreditHistory(vendorId);
     if (res.success) {
       setCreditSummary(res.summary || null);
       setCreditTransactions(res.transactions || []);
-    } else {
+    } else if (!opts?.silent) {
       setCreditError(res.error || 'Could not load RFQ credit usage history.');
     }
-    setLoadingCredits(false);
-  }, [myVendor, vendorId]);
+    if (!opts?.silent) {
+      setLoadingCredits(false);
+    }
+  }, [hasVendor, vendorId]);
 
   useEffect(() => {
     void loadCreditHistory();
@@ -129,23 +135,23 @@ export default function VendorBillingHistory() {
     }
   }, [loadCreditHistory, refreshVendorCredits]);
 
-  // Auto-refresh credit history when page regains focus or becomes visible
+  // Auto-refresh credit history silently when page regains focus, becomes visible, or after RFQ download
   useEffect(() => {
     if (typeof window === 'undefined') return;
     
     const handleFocus = () => {
-      void loadCreditHistory();
+      void loadCreditHistory({ silent: true });
     };
     
     const handleVisibilityChange = () => {
       if (!document.hidden) {
-        void loadCreditHistory();
+        void loadCreditHistory({ silent: true });
       }
     };
     
     // Listen for custom event from opportunity-feed when RFQ is downloaded
     const handleRfqDownloaded = () => {
-      void loadCreditHistory();
+      void loadCreditHistory({ silent: true });
     };
     
     window.addEventListener('focus', handleFocus);

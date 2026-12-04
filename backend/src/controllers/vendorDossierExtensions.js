@@ -90,7 +90,7 @@ async function getCreditHistory(req, res, next) {
     const creditInfo = storeService.getVendorRfqCredits(vendor.id);
     let transactions = [];
     try {
-      transactions = (await domainQueries.getVendorCreditTransactionsFromDB(vendor.id, 100)) || [];
+      transactions = (await domainQueries.getVendorCreditTransactionsFromDB(vendor.id, 1000)) || [];
     } catch (dbErr) {
       logger.warn('Failed to load vendor credit transactions from database', { vendorId: vendor.id, error: dbErr.message }, 'VENDOR_CONTROLLER');
       transactions = [];
@@ -130,7 +130,7 @@ async function getCreditHistory(req, res, next) {
         }
       }
 
-      transactions = await domainQueries.getVendorCreditTransactionsFromDB(vendor.id, 100);
+      transactions = await domainQueries.getVendorCreditTransactionsFromDB(vendor.id, 1000);
     }
 
     const { reconcileVendorCreditLedger, formatCreditHistoryEntries } = require('../services/vendorCreditLedgerService');
@@ -143,9 +143,10 @@ async function getCreditHistory(req, res, next) {
     const totalCreditsAllocated = ledger.totalCreditsAllocated > 0
       ? ledger.totalCreditsAllocated
       : alloc;
+    const snapshotUsed = Number(creditInfo.freeCreditsUsed || vendor.rfqDownloadsUsed || 0);
     const totalCreditsConsumed = ledger.totalCreditsConsumed > 0
-      ? ledger.totalCreditsConsumed
-      : Number(creditInfo.freeCreditsUsed || vendor.rfqDownloadsUsed || 0);
+      ? Math.max(ledger.totalCreditsConsumed, snapshotUsed)
+      : snapshotUsed;
     const availableCredits = Math.max(0, totalCreditsAllocated - totalCreditsConsumed);
 
     const summary = {

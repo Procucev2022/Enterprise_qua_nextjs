@@ -3530,6 +3530,18 @@ class StoreService {
         source: isBuyerMapped ? 'buyer_mapped' : (hasUnlimitedDownloads ? 'unlimited_entitlement' : 'subscription'),
       });
 
+      if (!isBuyerMapped && !hasUnlimitedDownloads && VENDOR_PLAN_RFQ_QUOTA[vendor.subscriptionPlan] !== undefined) {
+        await domainQueries.recordCreditTransactionInDB({
+          id: `tx-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          vendorId: vendor.id,
+          rfqId: rfq.id,
+          transactionType: 'RFQ_UNLOCK',
+          amount: -1,
+          balanceAfter,
+          idempotencyKey: `tx-${vendor.id}-${rfq.id}`,
+        });
+      }
+
       this.addAuditLog({
         userEmail: vendor.email || SYSTEM_ACTOR_EMAIL,
         action: `Vendor ${vendor.name || vendor.id} unlocked RFQ ${rfq.rfqNumber} (unlimited entitlement).`,
