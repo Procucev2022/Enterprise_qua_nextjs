@@ -81,9 +81,11 @@ import {
   PROPOSAL_STATUSES,
   ONBOARDING_STAGES,
   USER_PREFERENCE_KEYS,
+  LOADING_INDICATOR_SIZES,
 } from '@/lib/constants';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import { authClient } from '@/lib/authClient';
+import { LoadingValue } from '@/app/components/LoadingIndicators';
 import type {
   UserSession,
   PaymentDuesSummary,
@@ -146,6 +148,8 @@ export default function InternalTasksDashboard() {
   // Null until the summary loads, and when it fails. No count is substituted.
   const [summary, setSummary] = useState<TaskSummary | null>(null);
   const [summaryError, setSummaryError] = useState<string | null>(null);
+  // The summary cards show a spinner until the first summary arrives; a refresh keeps the figures on screen.
+  const [isLoadingSummary, setIsLoadingSummary] = useState<boolean>(true);
   // Set when a sub-nav count (tickets, approvals, payment dues) could not be loaded. The badge is then hidden.
   const [badgeSummaryError, setBadgeSummaryError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
@@ -538,9 +542,14 @@ export default function InternalTasksDashboard() {
       if (catVal && catVal !== 'all') {
         params.taskCategory = catVal;
       }
-      const summaryResult = await fetchTaskSummary(params);
-      setSummary(summaryResult.summary);
-      setSummaryError(summaryResult.error ?? null);
+      setIsLoadingSummary(true);
+      try {
+        const summaryResult = await fetchTaskSummary(params);
+        setSummary(summaryResult.summary);
+        setSummaryError(summaryResult.error ?? null);
+      } finally {
+        setIsLoadingSummary(false);
+      }
     },
     [activeFilters.assignedTo, activeFilters.taskCategory]
   );
@@ -1363,6 +1372,8 @@ export default function InternalTasksDashboard() {
     return INTERNAL_TASK_CATEGORY_TYPES[newCategory] || [];
   }, [newCategory]);
 
+  const isSummaryFirstLoad = isLoadingSummary && !summary;
+
   return (
     <div
       className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 p-2.5 sm:p-3 md:p-4 space-y-3.5 w-full min-w-0 max-w-full overflow-x-hidden"
@@ -1443,7 +1454,11 @@ export default function InternalTasksDashboard() {
               }`}>
                 Total Tasks
               </p>
-              <p className="text-base sm:text-lg font-bold leading-none mt-1">{summary?.total ?? UI_STRINGS.dataLoad.emptyCell}</p>
+              <p className="text-base sm:text-lg font-bold leading-none mt-1">
+                <LoadingValue loading={isSummaryFirstLoad} size={LOADING_INDICATOR_SIZES.compact}>
+                  {summary?.total ?? UI_STRINGS.dataLoad.emptyCell}
+                </LoadingValue>
+              </p>
               <span className={`text-[10px] whitespace-nowrap mt-1 leading-tight ${
                 activeFilters.status === 'all' ? 'opacity-70' : 'text-slate-400 dark:text-slate-500'
               }`}>
@@ -1473,7 +1488,9 @@ export default function InternalTasksDashboard() {
                 New Tasks
               </p>
               <p className="text-base sm:text-lg font-bold text-blue-600 dark:text-blue-400 leading-none mt-1">
-                {summary?.newTasks ?? summary?.pending ?? UI_STRINGS.dataLoad.emptyCell}
+                <LoadingValue loading={isSummaryFirstLoad} size={LOADING_INDICATOR_SIZES.compact}>
+                  {summary?.newTasks ?? summary?.pending ?? UI_STRINGS.dataLoad.emptyCell}
+                </LoadingValue>
               </p>
               <span className="text-[10px] text-slate-400 dark:text-slate-500 whitespace-nowrap mt-1 leading-tight">
                 Awaiting action
@@ -1502,7 +1519,9 @@ export default function InternalTasksDashboard() {
                 In Progress
               </p>
               <p className="text-base sm:text-lg font-bold text-indigo-600 dark:text-indigo-400 leading-none mt-1">
-                {summary?.inProgress ?? UI_STRINGS.dataLoad.emptyCell}
+                <LoadingValue loading={isSummaryFirstLoad} size={LOADING_INDICATOR_SIZES.compact}>
+                  {summary?.inProgress ?? UI_STRINGS.dataLoad.emptyCell}
+                </LoadingValue>
               </p>
               <span className="text-[10px] text-slate-400 dark:text-slate-500 whitespace-nowrap mt-1 leading-tight">
                 Active work
@@ -1531,7 +1550,9 @@ export default function InternalTasksDashboard() {
                 Pending Approval
               </p>
               <p className="text-base sm:text-lg font-bold text-amber-600 dark:text-amber-400 leading-none mt-1">
-                {summary?.pendingApproval ?? UI_STRINGS.dataLoad.emptyCell}
+                <LoadingValue loading={isSummaryFirstLoad} size={LOADING_INDICATOR_SIZES.compact}>
+                  {summary?.pendingApproval ?? UI_STRINGS.dataLoad.emptyCell}
+                </LoadingValue>
               </p>
               <span className="text-[10px] text-slate-400 dark:text-slate-500 whitespace-nowrap mt-1 leading-tight">
                 Requires review
@@ -1560,7 +1581,9 @@ export default function InternalTasksDashboard() {
                 Completed
               </p>
               <p className="text-base sm:text-lg font-bold text-emerald-600 dark:text-emerald-400 leading-none mt-1">
-                {summary?.completed ?? UI_STRINGS.dataLoad.emptyCell}
+                <LoadingValue loading={isSummaryFirstLoad} size={LOADING_INDICATOR_SIZES.compact}>
+                  {summary?.completed ?? UI_STRINGS.dataLoad.emptyCell}
+                </LoadingValue>
               </p>
               <span className="text-[10px] text-slate-400 dark:text-slate-500 whitespace-nowrap mt-1 leading-tight">
                 Resolved
@@ -1589,7 +1612,9 @@ export default function InternalTasksDashboard() {
                 Overdue
               </p>
               <p className="text-base sm:text-lg font-bold text-rose-600 dark:text-rose-400 leading-none mt-1">
-                {summary?.overdueCount ?? UI_STRINGS.dataLoad.emptyCell}
+                <LoadingValue loading={isSummaryFirstLoad} size={LOADING_INDICATOR_SIZES.compact}>
+                  {summary?.overdueCount ?? UI_STRINGS.dataLoad.emptyCell}
+                </LoadingValue>
               </p>
               <span className="text-[10px] text-slate-400 dark:text-slate-500 whitespace-nowrap mt-1 leading-tight">
                 Past deadline

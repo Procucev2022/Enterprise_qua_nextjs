@@ -11715,3 +11715,13 @@ create the pr and pass all the coverages and ready to merge in test-v3 i can mer
 ```text
 i want to give the buyer deatils to vendor after submit bid and vendor details to buyer after 48 hr or all the invited vendors bbid or close give me thesuggestion for this process?
 ```
+---
+### Prompt 529
+**Timestamp**: 2026-12-04T13:08:29+05:30
+```text
+API fetching for data takes sometime. In the current application, when a data is fetched, there is no loading or any kind of thing in the system. As a result we just see either zero or no data at many of most of the places. & the data suddenly changes when some data comes.
+
+ 
+
+When data is being fetched or loaded, I want the respective data should be seen as loading icon or fetching related icon or sycning related icon etc, so that it should look like data is being fetched rather than some mocked or placeholder data such as zero or no data.
+```

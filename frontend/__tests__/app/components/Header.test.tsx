@@ -752,8 +752,8 @@ describe('Header Session Timer and Auto Logout', () => {
       vendorFreeCreditsRemaining: undefined,
     });
     rerender(<Header />);
-    // Not loaded yet: a placeholder, not a made-up balance.
-    expect(screen.getByText('…')).toBeInTheDocument();
+    // Not reported once loading has finished: the "unknown" dash, not a made-up balance.
+    expect(screen.getByText(UI_STRINGS.headerNav.creditBalanceUnknown)).toBeInTheDocument();
 
     // 4. Admin role opening account modal and closing via backdrop click
     (storeModule.useApp as jest.Mock).mockReturnValue({

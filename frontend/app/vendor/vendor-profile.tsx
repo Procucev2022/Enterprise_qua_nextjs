@@ -3,8 +3,9 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useApp } from '@/lib/store';
 import { authClient } from '@/lib/authClient';
-import { createBackdropClickHandler } from '@/lib/constants';
+import { createBackdropClickHandler, LOADING_INDICATOR_SIZES } from '@/lib/constants';
 import { findMajorForMinor, getMinorCategories } from '@/lib/categoryTaxonomy';
+import { LoadingState, LoadingTableRow, LoadingValue } from '@/app/components/LoadingIndicators';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import {
   ShieldCheck,
@@ -45,7 +46,13 @@ export default function VendorProfilePage() {
     categoryTaxonomy,
     categoryTaxonomyError,
     ensureCategoryTaxonomy,
+    isLoadingCategoryTaxonomy,
+    isLoadingDB,
   } = useApp();
+  // The plan comes from the bootstrap, which also re-fetches, so it is still loading only while it is not known.
+  const isPlanLoading = Boolean(isLoadingDB) && vendorSubscription === null;
+  // The category master has not loaded yet, so an empty list is not yet "no categories available".
+  const isTaxonomyLoading = Boolean(isLoadingCategoryTaxonomy) && categoryTaxonomy.length === 0;
 
   // Unlimited categories supported per vendor profile.
 
@@ -630,7 +637,14 @@ export default function VendorProfilePage() {
       <div className="flex flex-col items-start justify-between gap-3 sm:flex-row sm:items-center">
         <div className="space-y-1">
           <span className="badge badge-emerald font-mono uppercase">
-            {vendorSubscription} Tier Supplier
+            <LoadingValue
+              loading={isPlanLoading}
+              size={LOADING_INDICATOR_SIZES.syncing}
+              label={UI_STRINGS.loadingStates.messages.subscription}
+            >
+              {vendorSubscription}
+            </LoadingValue>{' '}
+            Tier Supplier
           </span>
           <p className="max-w-3xl text-xs leading-relaxed text-slate-500 dark:text-gray-400">
             Manage company registration, PAN/GSTIN compliance, and define your manufacturing / supply categories for direct buyer RFQs.
@@ -983,7 +997,10 @@ export default function VendorProfilePage() {
 
             <div className="flex items-center gap-2">
               <span className="text-xs font-mono font-bold px-3 py-1 rounded-full border bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-200">
-                {totalSelectedMinorCount} Categories Selected
+                <LoadingValue loading={isLoadingProfile} label={UI_STRINGS.loadingStates.messages.profile}>
+                  {totalSelectedMinorCount}
+                </LoadingValue>{' '}
+                Categories Selected
               </span>
             </div>
           </div>
@@ -1002,7 +1019,13 @@ export default function VendorProfilePage() {
                   ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 border border-emerald-300'
                   : 'bg-indigo-100 dark:bg-indigo-950 text-indigo-800 dark:text-indigo-300 border border-indigo-300'
               }`}>
-                {isAligned ? '✓ 100% Categories Aligned' : '🛡️ Dual-Category Backend Storage Active'}
+                <LoadingValue
+                  loading={isLoadingProfile}
+                  size={LOADING_INDICATOR_SIZES.syncing}
+                  label={UI_STRINGS.loadingStates.messages.profile}
+                >
+                  {isAligned ? '✓ 100% Categories Aligned' : '🛡️ Dual-Category Backend Storage Active'}
+                </LoadingValue>
               </span>
             </div>
 
@@ -1014,11 +1037,20 @@ export default function VendorProfilePage() {
                     🏢 Client Mapped Categories <span className="text-slate-400 text-[10px] font-normal">(Buyer Empanelled)</span>
                   </span>
                   <span className="text-[10px] font-mono font-bold text-indigo-600 dark:text-indigo-400">
-                    {clientCats.length} Categories
+                    <LoadingValue
+                      loading={isLoadingProfile}
+                      size={LOADING_INDICATOR_SIZES.syncing}
+                      label={UI_STRINGS.loadingStates.messages.profile}
+                    >
+                      {clientCats.length}
+                    </LoadingValue>{' '}
+                    Categories
                   </span>
                 </div>
                 <div className="flex flex-wrap gap-1.5 min-h-[36px]">
-                  {clientCats.length > 0 ? (
+                  {isLoadingProfile ? (
+                    <LoadingState compact className="w-full" message={UI_STRINGS.loadingStates.messages.categories} />
+                  ) : clientCats.length > 0 ? (
                     clientCats.map((c: string) => (
                       <span
                         key={c}
@@ -1043,7 +1075,14 @@ export default function VendorProfilePage() {
                     ⚙️ Vendor Self-Selected
                   </span>
                   <span className="text-[10px] font-mono font-bold text-emerald-600 dark:text-emerald-400">
-                    {flatSelectedCategories.length} Selected
+                    <LoadingValue
+                      loading={isLoadingProfile}
+                      size={LOADING_INDICATOR_SIZES.syncing}
+                      label={UI_STRINGS.loadingStates.messages.profile}
+                    >
+                      {flatSelectedCategories.length}
+                    </LoadingValue>{' '}
+                    Selected
                   </span>
                 </div>
 
@@ -1060,7 +1099,9 @@ export default function VendorProfilePage() {
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100 dark:divide-gray-800 text-[11px]">
-                        {flatSelectedCategories.length === 0 ? (
+                        {isLoadingProfile ? (
+                          <LoadingTableRow colSpan={5} message={UI_STRINGS.loadingStates.messages.categories} />
+                        ) : flatSelectedCategories.length === 0 ? (
                           <tr>
                             <td colSpan={5} className="py-6 text-center text-slate-400 text-xs">
                               {UI_STRINGS.vendorProfile.noCategoriesSelected}
@@ -1143,10 +1184,25 @@ export default function VendorProfilePage() {
                 </span>
                 <div className="flex items-center gap-1.5 text-[10px]">
                   <span className="px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 font-bold">
-                    {commonCategories.length} Aligned
+                    <LoadingValue
+                      loading={isLoadingProfile}
+                      size={LOADING_INDICATOR_SIZES.syncing}
+                      label={UI_STRINGS.loadingStates.messages.profile}
+                    >
+                      {commonCategories.length}
+                    </LoadingValue>{' '}
+                    Aligned
                   </span>
                   <span className="px-1.5 py-0.5 rounded bg-blue-100 dark:bg-blue-950 text-blue-800 dark:text-blue-300 font-bold">
-                    +{vendorOnlyCategories.length} Vendor-Extended
+                    +
+                    <LoadingValue
+                      loading={isLoadingProfile}
+                      size={LOADING_INDICATOR_SIZES.syncing}
+                      label={UI_STRINGS.loadingStates.messages.profile}
+                    >
+                      {vendorOnlyCategories.length}
+                    </LoadingValue>{' '}
+                    Vendor-Extended
                   </span>
                   {clientOnlyCategories.length > 0 && (
                     <span className="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 font-bold">
@@ -1272,10 +1328,14 @@ export default function VendorProfilePage() {
 
           {/* Categories Selector Grid */}
           <div className="space-y-3 pt-1">
-            {categoryTaxonomy.length === 0 && (
-              <p role="alert" className="text-xs font-semibold text-amber-700 dark:text-amber-400">
-                {categoryTaxonomyError || UI_STRINGS.buyerProfile.taxonomyEmpty}
-              </p>
+            {isTaxonomyLoading ? (
+              <LoadingState compact message={UI_STRINGS.loadingStates.messages.categories} />
+            ) : (
+              categoryTaxonomy.length === 0 && (
+                <p role="alert" className="text-xs font-semibold text-amber-700 dark:text-amber-400">
+                  {categoryTaxonomyError || UI_STRINGS.buyerProfile.taxonomyEmpty}
+                </p>
+              )
             )}
             {categoryTaxonomy.length > 0 && filteredCategories.length === 0 && (
               <p className="text-xs font-semibold text-slate-500 dark:text-gray-400">
@@ -1314,7 +1374,14 @@ export default function VendorProfilePage() {
 
                     <div className="flex items-center gap-2">
                       <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300 mono bg-white dark:bg-gray-900 px-2 py-0.5 rounded-md border border-emerald-200 dark:border-emerald-800">
-                        {selectedMinorsInCat.length} Selected
+                        <LoadingValue
+                          loading={isLoadingProfile}
+                          size={LOADING_INDICATOR_SIZES.syncing}
+                          label={UI_STRINGS.loadingStates.messages.profile}
+                        >
+                          {selectedMinorsInCat.length}
+                        </LoadingValue>{' '}
+                        Selected
                       </span>
                       <button
                         type="button"
@@ -1338,7 +1405,13 @@ export default function VendorProfilePage() {
                           Supply Categories (Click to select/unselect)
                         </span>
                         <span className="text-[10px] text-slate-400 font-mono">
-                          {selectedMinorsInCat.length} selected in division • {totalSelectedMinorCount} total
+                          <LoadingValue
+                            loading={isLoadingProfile}
+                            size={LOADING_INDICATOR_SIZES.syncing}
+                            label={UI_STRINGS.loadingStates.messages.profile}
+                          >
+                            {selectedMinorsInCat.length} selected in division • {totalSelectedMinorCount} total
+                          </LoadingValue>
                         </span>
                       </div>
 

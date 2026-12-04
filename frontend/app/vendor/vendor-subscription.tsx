@@ -18,6 +18,8 @@ import {
   type PaidVendorPlanId,
 } from './vendorPlanPricing';
 import { ShieldCheck, Check, Zap, Layers, AlertCircle, Download, Package, ArrowRight } from 'lucide-react';
+import { LoadingState, LoadingValue } from '@/app/components/LoadingIndicators';
+import { LOADING_INDICATOR_SIZES } from '@/lib/constants';
 
 export default function VendorSubscriptionCenter() {
   const {
@@ -34,7 +36,13 @@ export default function VendorSubscriptionCenter() {
     createVendorPaymentLink,
     checkVendorPaymentLinkStatus,
     buyerVendors,
+    isLoadingDB,
+    isLoadingVendorCredits,
   } = useApp();
+  // The plan comes from the bootstrap, which also re-fetches, so it is still loading only while it is not known.
+  const isPlanLoading = Boolean(isLoadingDB) && vendorSubscription === null;
+  // First load of the credit balance. Once it has ended, a balance that is still null could not be loaded.
+  const isCreditsLoading = Boolean(isLoadingVendorCredits);
 
   // Zoho redirects the vendor back here to the same URL whether they actually
   // paid or cancelled on its hosted checkout page, so the outcome can't be
@@ -115,6 +123,8 @@ export default function VendorSubscriptionCenter() {
     };
   }, [pricingAttempt]);
   const retryPricing = () => setPricingAttempt((attempt) => attempt + 1);
+  // The pricing request is in flight (including a retry). A failed request keeps the dash.
+  const isPricingLoading = pricing === null && !pricingFailed;
 
   const connectPrice = getPaidVendorPlanPrice(pricing, 'connect');
   const selectPrice = getPaidVendorUpgradePrice(pricing, vendorSubscription, 'select');
@@ -292,7 +302,13 @@ export default function VendorSubscriptionCenter() {
                   ? 'bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 border border-indigo-300'
                   : 'bg-slate-200 dark:bg-gray-800 text-slate-700 dark:text-gray-300 border border-slate-300'
               }`}>
-                {vendorSubscription === 'select' ? 'Select Model' : vendorSubscription === 'connect' ? 'Connect Model' : 'Premium Model (Client Uploaded)'}
+                <LoadingValue
+                  loading={isPlanLoading}
+                  size={LOADING_INDICATOR_SIZES.syncing}
+                  label={UI_STRINGS.loadingStates.messages.subscription}
+                >
+                  {vendorSubscription === 'select' ? 'Select Model' : vendorSubscription === 'connect' ? 'Connect Model' : 'Premium Model (Client Uploaded)'}
+                </LoadingValue>
               </span>
             </div>
             <p className="text-xs text-slate-600 dark:text-gray-300 mt-1 font-medium">
@@ -304,14 +320,24 @@ export default function VendorSubscriptionCenter() {
         </div>
 
         {/* Quota Progress box */}
-        {vendorSubscription !== 'premium' ? (
+        {isPlanLoading ? (
+          <div className="p-3 rounded-xl bg-slate-50 dark:bg-gray-950 border border-slate-200 dark:border-gray-800 min-w-[220px]">
+            <LoadingState compact message={UI_STRINGS.loadingStates.messages.subscription} />
+          </div>
+        ) : vendorSubscription !== 'premium' ? (
           <div className="p-3 rounded-xl bg-slate-50 dark:bg-gray-950 border border-slate-200 dark:border-gray-800 min-w-[220px] space-y-1.5">
             <div className="flex justify-between items-center text-[11px] font-extrabold">
               <span className="text-slate-500 dark:text-gray-400 flex items-center gap-1">
                 <Download size={12} /> {meterLabel}
               </span>
               <span className="text-indigo-650 dark:text-indigo-400 font-mono">
-                {downloadsUsedText}
+                <LoadingValue
+                  loading={isCreditsLoading}
+                  size={LOADING_INDICATOR_SIZES.syncing}
+                  label={UI_STRINGS.loadingStates.messages.credits}
+                >
+                  {downloadsUsedText}
+                </LoadingValue>
               </span>
             </div>
             <div className="w-full bg-slate-200 dark:bg-gray-800 h-2 rounded-full overflow-hidden">
@@ -332,7 +358,15 @@ export default function VendorSubscriptionCenter() {
               <Link href="/vendor/billing-history?tab=credits" className="text-indigo-650 dark:text-indigo-400 hover:underline font-bold">
                 Credit History &rarr;
               </Link>
-              <span>{remainingDownloadsText}</span>
+              <span>
+                <LoadingValue
+                  loading={isCreditsLoading}
+                  size={LOADING_INDICATOR_SIZES.syncing}
+                  label={UI_STRINGS.loadingStates.messages.credits}
+                >
+                  {remainingDownloadsText}
+                </LoadingValue>
+              </span>
             </div>
           </div>
         ) : (
@@ -397,12 +431,20 @@ export default function VendorSubscriptionCenter() {
 
                 <div className="flex items-baseline justify-between gap-2 flex-wrap">
                   <div className="flex items-baseline gap-1.5 flex-wrap">
-                    <span className="text-3xl font-black text-slate-900 dark:text-white">{p.price}</span>
+                    <span className="text-3xl font-black text-slate-900 dark:text-white">
+                      <LoadingValue loading={p.id !== 'premium' && isPricingLoading} size={LOADING_INDICATOR_SIZES.block}>
+                        {p.price}
+                      </LoadingValue>
+                    </span>
                     <span className="text-[11px] text-slate-400 dark:text-gray-500 font-medium">{p.billing}</span>
                   </div>
                   {p.id !== 'premium' && (
                     <span className="text-[10px] font-semibold text-slate-500 dark:text-gray-400 shrink-0">
-                      + {paidPlanPrice(p.id)?.gstLabel ?? 'GST'} GST
+                      +{' '}
+                      <LoadingValue loading={isPricingLoading} size={LOADING_INDICATOR_SIZES.syncing}>
+                        {paidPlanPrice(p.id)?.gstLabel ?? 'GST'}
+                      </LoadingValue>{' '}
+                      GST
                     </span>
                   )}
                   {p.id !== 'premium' && (

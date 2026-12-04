@@ -8,6 +8,8 @@ import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import { fetchSubscriptionPricing } from '@/lib/subscriptionPaymentClient';
 import { getVendorCatalogueLimit } from './vendorPlanPricing';
 import { productMatchesOpportunity } from './catalogueMatching';
+import { LoadingTableRow, LoadingValue, SyncingIndicator } from '@/app/components/LoadingIndicators';
+import { LOADING_INDICATOR_SIZES } from '@/lib/constants';
 import {
   downloadCatalogueTemplate,
   parseCatalogueWorkbook,
@@ -58,7 +60,18 @@ export default function ItemCatalogue() {
   } catch {
     router = null;
   }
-  const { showToast, addAuditLog, vendorCatalogue, setVendorCatalogue, vendorOpportunities, vendorSubscription, currentUserSession, categoryTaxonomy } = useApp();
+  const {
+    showToast,
+    addAuditLog,
+    vendorCatalogue,
+    setVendorCatalogue,
+    vendorOpportunities,
+    vendorSubscription,
+    currentUserSession,
+    categoryTaxonomy,
+    isLoadingRFQs,
+    isLoadingDB,
+  } = useApp();
   const vendorLabel = currentUserSession?.orgName || currentUserSession?.name || 'Vendor';
 
   const navigateToSubscription = () => {
@@ -71,6 +84,9 @@ export default function ItemCatalogue() {
 
   // The ₹14,999 Select Model plan enables editing and managing the item catalogue
   const isSelectModel = vendorSubscription === 'select' || vendorSubscription === 'unlimited';
+  // The plan comes from the bootstrap, which also re-fetches. It is still loading only while it is not known,
+  // and until then the plan labels show a spinner rather than claiming the plan is or is not active.
+  const isPlanLoading = Boolean(isLoadingDB) && vendorSubscription === null;
 
   // Use shared store state as the products list
   const products = vendorCatalogue as ProductItem[];
@@ -218,6 +234,12 @@ export default function ItemCatalogue() {
   }, [category, allAvailableCategories]);
 
   const currentCount = products.length;
+  // The first load of the catalogue, with nothing on screen yet. A later re-fetch keeps the products
+  // already shown and only shows the syncing badge.
+  const isCatalogueFirstLoad = isLoadingCatalogue && products.length === 0;
+  const isCatalogueSyncing = isLoadingCatalogue && products.length > 0;
+  // The count of products with open RFQs also needs the RFQ list, which loads separately.
+  const isRfqMatchCountLoading = isCatalogueFirstLoad || Boolean(isLoadingRFQs);
 
   const handleAddOrEditProduct = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -509,8 +531,15 @@ export default function ItemCatalogue() {
               ? 'bg-purple-100 dark:bg-purple-950 text-purple-700 dark:text-purple-300 border border-purple-300'
               : 'bg-amber-50 dark:bg-amber-950 text-amber-700 dark:text-amber-300 border border-amber-300'
           }`}>
-            {isSelectModel ? 'Select Model (Active)' : 'Select Model Required'}
+            <LoadingValue
+              loading={isPlanLoading}
+              size={LOADING_INDICATOR_SIZES.syncing}
+              label={UI_STRINGS.loadingStates.messages.subscription}
+            >
+              {isSelectModel ? 'Select Model (Active)' : 'Select Model Required'}
+            </LoadingValue>
           </span>
+          <SyncingIndicator active={isCatalogueSyncing} />
         </div>
         <button
           type="button"
@@ -542,7 +571,11 @@ export default function ItemCatalogue() {
           className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 transition-all flex items-center gap-2 shadow-sm shrink-0 cursor-pointer"
         >
           <Sparkles size={14} />
-          <span>{isSelectModel ? 'Manage Subscription' : 'Upgrade to Select Model (₹14,999)'}</span>
+          <span>
+            <LoadingValue loading={isPlanLoading} label={UI_STRINGS.loadingStates.messages.subscription}>
+              {isSelectModel ? 'Manage Subscription' : 'Upgrade to Select Model (₹14,999)'}
+            </LoadingValue>
+          </span>
         </button>
       </div>
 
@@ -554,8 +587,11 @@ export default function ItemCatalogue() {
             <span>{capacityLabel}</span>
           </span>
           <span className="font-black text-sm text-slate-900 dark:text-white">
-            {currentCount} / 100 Products
-            <span className="sr-only">{productsLabel}</span>
+            <LoadingValue loading={isCatalogueFirstLoad} label={UI_STRINGS.loadingStates.messages.catalogue}>
+              {currentCount}
+            </LoadingValue>{' '}
+            / 100 Products
+            {!isCatalogueFirstLoad && <span className="sr-only">{productsLabel}</span>}
           </span>
         </div>
         
@@ -642,7 +678,10 @@ export default function ItemCatalogue() {
                 title="Click to filter products that have matching open RFQs in the marketplace"
               >
                 <Bell size={12} className={productsWithRfqsCount > 0 ? "animate-pulse text-amber-500" : ""} />
-                <span>🔔 Summary: {productsWithRfqsCount} Products with RFQs</span>
+                <span>
+                  🔔 Summary: <LoadingValue loading={isRfqMatchCountLoading}>{productsWithRfqsCount}</LoadingValue> Products
+                  with RFQs
+                </span>
               </button>
             </div>
 
@@ -680,7 +719,9 @@ export default function ItemCatalogue() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-gray-800 text-xs">
-                {filteredProducts.length === 0 ? (
+                {isCatalogueFirstLoad ? (
+                  <LoadingTableRow colSpan={10} message={UI_STRINGS.loadingStates.messages.catalogue} />
+                ) : filteredProducts.length === 0 ? (
                   <tr>
                     <td colSpan={10} role={catalogueLoadError ? 'alert' : undefined} className="py-12 text-center text-slate-400 text-xs">
                       {catalogueLoadError || 'No matching products found in catalogue.'}
@@ -767,7 +808,11 @@ export default function ItemCatalogue() {
 
           {/* Pagination Footer */}
           <div className="flex items-center justify-between pt-3 border-t border-slate-100 dark:border-gray-800 text-xs text-slate-500">
-            <span>Showing 1 – {filteredProducts.length} of {filteredProducts.length} Items</span>
+            <span>
+              <LoadingValue loading={isCatalogueFirstLoad} label={UI_STRINGS.loadingStates.messages.catalogue}>
+                Showing 1 – {filteredProducts.length} of {filteredProducts.length} Items
+              </LoadingValue>
+            </span>
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
@@ -809,7 +854,7 @@ export default function ItemCatalogue() {
           </div>
 
           <form onSubmit={handleAddOrEditProduct} className="space-y-3.5 text-xs">
-            {!isSelectModel && (
+            {!isSelectModel && !isPlanLoading && (
               <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200 space-y-2">
                 <div className="flex items-center gap-2 font-bold text-xs">
                   <Crown size={15} className="text-amber-600 shrink-0" />
@@ -1022,13 +1067,15 @@ export default function ItemCatalogue() {
                     : 'bg-slate-400 dark:bg-gray-700 cursor-not-allowed opacity-60'
                 } transition-colors shadow-xs disabled:cursor-not-allowed border-none`}
               >
-                {!isSelectModel
-                  ? 'Select Plan (₹14,999) Required'
-                  : isSavingProduct
-                  ? 'Saving...'
-                  : isEditing
-                  ? 'Update Item'
-                  : 'Add Item'}
+                <LoadingValue loading={isPlanLoading} label={UI_STRINGS.loadingStates.messages.subscription}>
+                  {!isSelectModel
+                    ? 'Select Plan (₹14,999) Required'
+                    : isSavingProduct
+                    ? 'Saving...'
+                    : isEditing
+                    ? 'Update Item'
+                    : 'Add Item'}
+                </LoadingValue>
               </button>
               {isEditing && (
                 <button

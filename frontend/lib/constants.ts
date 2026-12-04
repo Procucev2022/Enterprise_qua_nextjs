@@ -1457,6 +1457,26 @@ export const ROLE_ROUTE_PREFIX: Record<UserRole, string> = {
   admin: '/admin',
 };
 
+/**
+ * Icon sizes (px) for the shared loading indicators in app/components/LoadingIndicators.tsx.
+ * `value` replaces a count or badge value inline, `block` and `compact` sit in an empty
+ * list, table or panel, and `syncing` is the small background-refresh badge.
+ */
+export const LOADING_INDICATOR_SIZES = Object.freeze({
+  value: 14,
+  block: 22,
+  compact: 18,
+  syncing: 11,
+});
+
+/** Default `data-testid` values for the shared loading indicators. */
+export const LOADING_INDICATOR_TEST_IDS = Object.freeze({
+  value: 'loading-value',
+  state: 'loading-state',
+  tableRow: 'loading-table-row',
+  syncing: 'syncing-indicator',
+});
+
 /** Vendor live presence threshold & polling intervals (ms) */
 export const PRESENCE_ONLINE_THRESHOLD_MS = 10 * 60 * 1000;
 export const PRESENCE_HEARTBEAT_INTERVAL_MS = 4 * 60 * 1000;

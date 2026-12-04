@@ -28,6 +28,7 @@ import type { ScorecardData, TeamScorecardRow } from '@/lib/types';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import { USER_PREFERENCE_KEYS } from '@/lib/constants';
 import { deleteUserPreference, getUserPreference, saveUserPreference } from '@/lib/userPreferencesClient';
+import { LoadingState, LoadingValue, SyncingIndicator } from '@/app/components/LoadingIndicators';
 import ColumnSettingsPopup, { type ColumnDef } from './ColumnSettingsPopup';
 
 type PeriodType = 'today' | 'this_week' | 'this_month' | 'last_month' | 'this_quarter' | 'financial_year' | 'custom';
@@ -235,6 +236,11 @@ export function ScorecardDashboard() {
   const revenue = scorecardData?.pillarSummary.revenue;
   const sales = scorecardData?.pillarSummary.sales;
 
+  // The first load has no scorecard to show, so the panel shows a loading state in its place.
+  // A re-query (period, project, pillar, executive or refresh) keeps the current figures on screen.
+  const isFirstLoad = loading && !scorecardData;
+  const isRefreshing = loading && scorecardData !== null;
+
   // Filtered and sorted rows for team or individual view
   const visibleRows = useMemo(() => {
     if (!scorecardData) return [];
@@ -371,7 +377,9 @@ export function ScorecardDashboard() {
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs text-slate-700 hover:bg-slate-50 transition-colors"
           >
             <Calendar className="w-3.5 h-3.5 text-slate-500" />
-            <span>{scorecardData?.dateRange.label || 'Select Date Range'}</span>
+            <span>
+              <LoadingValue loading={isFirstLoad}>{scorecardData?.dateRange.label || 'Select Date Range'}</LoadingValue>
+            </span>
           </button>
 
           {/* Custom Date Inputs Popover */}
@@ -490,16 +498,23 @@ export function ScorecardDashboard() {
             </button>
           ))}
         </div>
-        <div className="text-xs text-slate-400">
-          Showing Data: {scorecardData?.dateRange.startDate || ''} to {scorecardData?.dateRange.endDate || ''}
+        <div className="flex items-center gap-2 text-xs text-slate-400">
+          <SyncingIndicator active={isRefreshing} />
+          <span>
+            Showing Data:{' '}
+            <LoadingValue loading={isFirstLoad}>
+              {scorecardData?.dateRange.startDate || ''} to {scorecardData?.dateRange.endDate || ''}
+            </LoadingValue>
+          </span>
         </div>
       </div>
 
       {/* Loading or Error State */}
-      {loading && (
-        <div className="p-8 text-center bg-white rounded-xl border border-slate-200 text-slate-500 text-sm">
-          Loading scorecard metrics...
-        </div>
+      {isFirstLoad && (
+        <LoadingState
+          message={UI_STRINGS.loadingStates.messages.scorecard}
+          className="bg-white rounded-xl border border-slate-200"
+        />
       )}
 
       {error && !loading && (
@@ -508,7 +523,7 @@ export function ScorecardDashboard() {
         </div>
       )}
 
-      {!loading && scorecardData && (
+      {scorecardData && (
         <>
           {/* SECTION A: OPERATIONS & COMPLIANCE */}
           {(selectedPillar === 'all' || selectedPillar === 'operations') && operations && (

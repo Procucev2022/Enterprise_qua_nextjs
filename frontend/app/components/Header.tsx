@@ -9,6 +9,7 @@ import { authClient } from '@/lib/authClient';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import NotificationBell from '@/app/components/NotificationBell';
 import AccountSecurityPanel from '@/app/components/AccountSecurityPanel';
+import { LoadingValue } from '@/app/components/LoadingIndicators';
 import { deriveInitials, resolveSessionOrgName } from '@/lib/accountIdentity';
 import type { UserRole } from '@/lib/types';
 import {
@@ -95,13 +96,23 @@ export default function Header() {
     activeSubscription,
     vendorFreeCreditsRemaining,
     vendorSubscription,
+    isLoadingActiveBuyerAccount,
+    isLoadingVendorCredits,
   } = useApp();
 
   const router = useRouter();
   const pathname = usePathname();
 
-  // Red only once a real balance of 0 has loaded — null means still loading.
+  // The balance is unknown until the first read returns. A balance already on screen stays
+  // visible while it is refreshed, and a failed read leaves it null, shown as "not reported".
+  const vendorCreditsLoading = Boolean(isLoadingVendorCredits) && vendorFreeCreditsRemaining == null;
+  // Red only once a real balance of 0 has loaded. A balance still loading is null, so never red.
   const vendorCreditsExhausted = vendorFreeCreditsRemaining != null && vendorFreeCreditsRemaining <= 0;
+  const vendorCreditsTitle = vendorCreditsLoading
+    ? UI_STRINGS.loadingStates.messages.credits
+    : vendorFreeCreditsRemaining == null
+    ? `RFQ Credits: ${UI_STRINGS.headerNav.creditBalanceUnknown}`
+    : `RFQ Credits: ${vendorFreeCreditsRemaining} remaining. Click to view credit usage history.`;
 
   const [userProfileDropdownOpen, setUserProfileDropdownOpen] = useState(false);
   const userProfileDropdownRef = useRef<HTMLDivElement>(null);
@@ -322,6 +333,22 @@ export default function Header() {
           {currentRole === 'buyer' && (
             <>
               {(() => {
+                // The trial, plan and credit values all come from the buyer account, so none is
+                // shown until its first load has finished.
+                if (isLoadingActiveBuyerAccount) {
+                  return (
+                    <div
+                      className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1 rounded-xl bg-slate-50/80 dark:bg-gray-900/80 border border-slate-200 dark:border-gray-800 shadow-xs text-slate-500 dark:text-gray-400"
+                      title={UI_STRINGS.loadingStates.messages.subscription}
+                    >
+                      <LoadingValue loading size={12} label={UI_STRINGS.loadingStates.messages.subscription} />
+                      <span className="text-[11px] font-bold" aria-hidden="true">
+                        {UI_STRINGS.loadingStates.value}
+                      </span>
+                    </div>
+                  );
+                }
+
                 const trialActive = isBuyerTrialActive(activeBuyerAccount);
                 const trialDaysLeft = trialActive ? getRemainingTrialDays(activeBuyerAccount?.trialEndDate) : 0;
 
@@ -385,7 +412,7 @@ export default function Header() {
                   ? 'bg-emerald-50/80 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800'
                   : 'bg-rose-50/80 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800'
               }`}
-              title={vendorFreeCreditsRemaining == null ? 'RFQ Credits: loading' : `RFQ Credits: ${vendorFreeCreditsRemaining} remaining. Click to view credit usage history.`}
+              title={vendorCreditsTitle}
               role="button"
               tabIndex={0}
               onClick={() => router.push('/vendor/billing-history?tab=credits')}
@@ -412,7 +439,9 @@ export default function Header() {
                     : 'bg-rose-600 text-white'
                 }`}
               >
-                {vendorFreeCreditsRemaining ?? '…'}
+                <LoadingValue loading={vendorCreditsLoading} size={11} label={UI_STRINGS.loadingStates.messages.credits}>
+                  {vendorFreeCreditsRemaining ?? UI_STRINGS.headerNav.creditBalanceUnknown}
+                </LoadingValue>
               </span>
             </div>
           )}

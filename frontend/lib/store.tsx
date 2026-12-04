@@ -204,9 +204,21 @@ interface AppContextType {
   /** Null until the server returns the system config. Nothing is substituted. */
   systemConfig: SystemConfig | null;
   setSystemConfig: React.Dispatch<React.SetStateAction<SystemConfig | null>>;
+  /** True while `/api/bootstrap` (vendors, buyer accounts, evaluations, audit logs, config) is in flight, including re-fetches. */
   isLoadingDB: boolean;
+  /** True while RFQs are being fetched and none are loaded, so an empty `rfqs` is not yet a real "no RFQs". */
   isLoadingRFQs: boolean;
+  /** True while the bootstrap is in flight and no vendors are loaded, so an empty `buyerVendors` is not yet real. */
   isLoadingVendors: boolean;
+  /** True while the AI outreach feed is being fetched and none has loaded yet in this session. */
+  isLoadingAIFeed: boolean;
+  /**
+   * True while the signed-in buyer's account is being fetched and none has loaded yet in this
+   * session. The plan, credit and trial values derived from it are not known until this is false.
+   */
+  isLoadingActiveBuyerAccount: boolean;
+  /** True while the vendor RFQ credit balance is being fetched and none has loaded yet in this session. */
+  isLoadingVendorCredits: boolean;
   dbConnected: boolean;
   refreshFromDB: () => Promise<void>;
   refreshRFQs: () => Promise<void>;
@@ -714,12 +726,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [rfqs, setRfqs] = useState<RFQItem[]>(initialRfqs);
   const [aiFeed, setAiFeed] = useState<AIBotFeedItem[]>(initialAiFeed);
   const [aiFeedError, setAiFeedError] = useState<string | null>(null);
+  // Set only for a first load, so a refresh keeps the events already on screen.
+  const [isLoadingAIFeed, setIsLoadingAIFeed] = useState<boolean>(false);
   const [vendorOpportunities, setVendorOpportunities] = useState<VendorOpportunity[]>(
     initialRfqs.map(buildOpportunityFromRFQ)
   );
   const [buyerVendors, setBuyerVendors] = useState<VendorEntry[]>(initialVendors);
   const [buyerAccounts, setBuyerAccounts] = useState<BuyerAccount[]>([]);
   const [activeBuyerAccount, setActiveBuyerAccount] = useState<BuyerAccount | null>(initialActiveBuyer);
+  // A restored buyer session fetches its account on mount, so it starts as loading. Without this the
+  // header showed an unknown credit balance for the frames before that request started.
+  const [isLoadingActiveBuyerAccount, setIsLoadingActiveBuyerAccount] = useState<boolean>(
+    hasValidToken && restoredSession?.role === 'buyer'
+  );
   const [selectedEmailForModal, setSelectedEmailForModal] = useState<StandardRFQEmailPayload | null>(null);
   const [emailModalOpen, setEmailModalOpen] = useState<boolean>(false);
 
@@ -756,12 +775,23 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [vendorFreeCreditsAllocated, setVendorFreeCreditsAllocated] = useState<number | null>(null);
   const [vendorFreeCreditsUsed, setVendorFreeCreditsUsed] = useState<number | null>(null);
   const [vendorUnlockedRfqIds, setVendorUnlockedRfqIds] = useState<string[]>([]);
+  // A restored vendor session fetches its balance on mount, so it starts as loading. Set again only
+  // while no balance has loaded in this session, so a refresh keeps the figure on screen.
+  const [isLoadingVendorCredits, setIsLoadingVendorCredits] = useState<boolean>(
+    hasValidToken && restoredSession?.role === 'vendor'
+  );
 
   // Balances are copied from the server response. A failed read clears them to null, so the header
   // shows "not loaded" instead of the last figure or a plan default.
   // Wrapped in useCallback so that its reference remains stable across re-renders and does not cause infinite fetch loops in effect dependencies.
   const refreshVendorCredits = useCallback(async () => {
-    if (!authClient.getToken()) return;
+    if (!authClient.getToken()) {
+      setIsLoadingVendorCredits(false);
+      return;
+    }
+    if (!loadedEntitiesRef.current.vendorCredits) {
+      setIsLoadingVendorCredits(true);
+    }
     try {
       const res = await fetchVendorRfqCredits();
       if (res.success && res.data) {
@@ -769,6 +799,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setVendorFreeCreditsAllocated(typeof res.data.freeCreditsAllocated === 'number' ? res.data.freeCreditsAllocated : null);
         setVendorFreeCreditsUsed(typeof res.data.freeCreditsUsed === 'number' ? res.data.freeCreditsUsed : null);
         setVendorUnlockedRfqIds(res.data.unlockedRfqIds || []);
+        loadedEntitiesRef.current.vendorCredits = true;
       } else {
         setVendorFreeCreditsRemaining(null);
         setVendorFreeCreditsAllocated(null);
@@ -779,6 +810,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setVendorFreeCreditsAllocated(null);
       setVendorFreeCreditsUsed(null);
       logger.log('ERROR', 'Failed to refresh vendor RFQ credits', { error: err }, 'VENDOR_CREDITS');
+    } finally {
+      setIsLoadingVendorCredits(false);
     }
   }, []);
 
@@ -842,7 +875,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       return;
     }
 
-    if (rfqs.length === 0) {
+    // Only a first load with nothing on screen shows as loading. A refresh, including one for an
+    // account with no RFQs, keeps the settled list on screen; checking only `rfqs.length` made every
+    // navigation of an empty account flash a spinner before showing the same "no RFQs" state again.
+    if (!loadedEntitiesRef.current.rfqs && rfqs.length === 0) {
       setIsLoadingRFQs(true);
     }
     try {
@@ -987,7 +1023,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const requestGeneration = activeBuyerAccountRequestGenerationRef.current;
     if (!authClient.getToken()) {
       clearActiveBuyerAccount();
+      setIsLoadingActiveBuyerAccount(false);
       return;
+    }
+    // Only a first load shows as loading. A refresh after a payment or profile save keeps the
+    // account already on screen.
+    if (!loadedEntitiesRef.current.activeBuyerAccount) {
+      setIsLoadingActiveBuyerAccount(true);
     }
     try {
       const res = await fetch('/api/buyer-accounts/active', { headers: authFetchHeaders() });
@@ -1030,6 +1072,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         }, 'BUYER_ACCOUNT');
       }
       clearActiveBuyerAccount();
+    } finally {
+      // Cleared on every outcome, including a superseded request, so the header never keeps
+      // spinning. The newer request sets it again if its account has still not loaded.
+      setIsLoadingActiveBuyerAccount(false);
     }
   };
 
@@ -1113,6 +1159,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       markAIFeedNotOffered();
       return;
     }
+    // Only a first load shows as loading. A refresh keeps the events already on screen.
+    if (!loadedEntitiesRef.current.aiFeed) {
+      setIsLoadingAIFeed(true);
+    }
     try {
       const activeBuyerId = activeBuyerAccount?.id;
       const queryParam = activeBuyerId ? `?buyerAccountId=${encodeURIComponent(activeBuyerId)}&limit=50` : '?limit=50';
@@ -1152,6 +1202,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     } catch (err) {
       logger.log('ERROR', 'Failed to load AI feed', { error: err }, 'AI_FEED');
       setAiFeedError(STORE_MESSAGES.aiFeedLoadFailed);
+    } finally {
+      setIsLoadingAIFeed(false);
     }
   };
 
@@ -1238,6 +1290,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         } else if (path.startsWith('/buyer/vendor-summary')) {
           tasks.push(loaders.ensureVendors(true));
           tasks.push(loaders.ensureVendorEvaluations(true));
+          // The directory's RFQ engagement badges are computed from the RFQ list. Without it every
+          // vendor read as "No RFQs" until another screen happened to load the RFQs.
+          tasks.push(loaders.ensureRFQs());
         } else if (path.startsWith('/buyer/vendor-evaluation-summary')) {
           tasks.push(loaders.ensureVendorEvaluations(true));
           tasks.push(loaders.ensureVendors(true));
@@ -1249,6 +1304,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           tasks.push(loaders.ensureVendors(true));
         } else if (path.startsWith('/buyer/buyer-directory')) {
           tasks.push(loaders.ensureVendors(true));
+          // The add-account dialog's division list comes from the category master. Without it the
+          // dialog read "no categories" unless another screen happened to load them first.
+          tasks.push(loaders.ensureCategoryTaxonomy());
         } else if (path.startsWith('/buyer/subscription-center') || path.startsWith('/buyer/billing-history')) {
           // Essential activeBuyerAccount already queued
         } else {
@@ -1309,6 +1367,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setRfqs([]);
       setVendorOpportunities([]);
       setActiveBuyerAccount(null);
+      setIsLoadingActiveBuyerAccount(false);
+      setIsLoadingAIFeed(false);
+      setIsLoadingVendorCredits(false);
       setAiFeed([]);
       setBuyerVendors([]);
       setVendorEvaluations([]);
@@ -3645,6 +3706,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         isLoadingDB,
         isLoadingRFQs,
         isLoadingVendors,
+        isLoadingAIFeed,
+        isLoadingActiveBuyerAccount,
+        isLoadingVendorCredits,
         dbConnected,
         refreshFromDB,
         refreshRFQs,

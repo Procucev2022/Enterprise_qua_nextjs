@@ -3,9 +3,10 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useApp } from '@/lib/store';
 import type { AzureServiceHealth, DBHealthStatus, DBStatusResponse } from '@/lib/types';
-import { DB_STATUS_ENDPOINT, DB_STATUS_POLL_INTERVAL_MS } from '@/lib/constants';
+import { DB_STATUS_ENDPOINT, DB_STATUS_POLL_INTERVAL_MS, LOADING_INDICATOR_SIZES } from '@/lib/constants';
 import { formatString, UI_STRINGS } from '@/lib/uiStrings';
 import { logger } from '@/lib/logger';
+import { LoadingState, LoadingValue } from '@/app/components/LoadingIndicators';
 import { AlertCircle, Cloud, Database, Lock, RefreshCw, Server, ShieldCheck, Sparkles } from 'lucide-react';
 
 type DatabaseState = 'checking' | 'connected' | 'connectionError' | 'notConfigured' | 'unavailable';
@@ -67,7 +68,7 @@ interface InfraControlProps {
 }
 
 export default function InfraControl({ onNavigateToAuditLog }: InfraControlProps) {
-  const { azureHealth, systemConfig, showToast } = useApp();
+  const { azureHealth, systemConfig, isLoadingDB, showToast } = useApp();
   const strings = UI_STRINGS.infraControl;
 
   const [dbHealth, setDbHealth] = useState<DBHealthStatus | null>(null);
@@ -126,6 +127,12 @@ export default function InfraControl({ onNavigateToAuditLog }: InfraControlProps
   };
 
   const databaseState = getDatabaseState(dbHealth, dbStatusError !== null);
+  // The health rows and the configuration arrive with the reference data load. Until its first response,
+  // an empty list or a missing configuration is not yet "not received", so they show a spinner instead.
+  const isHealthLoading = Boolean(isLoadingDB) && azureHealth.length === 0;
+  const isConfigLoading = Boolean(isLoadingDB) && !systemConfig;
+  // The first status read is in flight. Values from it show a spinner, not "not available".
+  const isDbStatusChecking = databaseState === 'checking';
   const aiModelText = systemConfig?.aiModel || strings.notAvailable;
   const aiTemperatureText = typeof systemConfig?.aiTemperature === 'number'
     ? String(systemConfig.aiTemperature)
@@ -167,7 +174,9 @@ export default function InfraControl({ onNavigateToAuditLog }: InfraControlProps
           </div>
 
           <div className="space-y-3">
-            {azureHealth.length === 0 && (
+            {isHealthLoading ? (
+              <LoadingState compact message={UI_STRINGS.loadingStates.messages.infraHealth} />
+            ) : azureHealth.length === 0 && (
               <p className="text-xs text-slate-500 dark:text-gray-400">{strings.healthEmpty}</p>
             )}
             {azureHealth.map((srv, idx) => (
@@ -212,15 +221,19 @@ export default function InfraControl({ onNavigateToAuditLog }: InfraControlProps
           <div className="space-y-3 text-xs">
             <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-gray-900/90 border border-slate-200 dark:border-gray-800 flex items-center justify-between gap-3">
               <span className="font-bold text-slate-800 dark:text-gray-200">{strings.configModelLabel}</span>
-              <span className="mono font-bold text-slate-900 dark:text-white text-right break-all">{aiModelText}</span>
+              <span className="mono font-bold text-slate-900 dark:text-white text-right break-all">
+                <LoadingValue loading={isConfigLoading} size={LOADING_INDICATOR_SIZES.syncing}>{aiModelText}</LoadingValue>
+              </span>
             </div>
 
             <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-gray-900/90 border border-slate-200 dark:border-gray-800 flex items-center justify-between gap-3">
               <span className="font-bold text-slate-800 dark:text-gray-200">{strings.configTemperatureLabel}</span>
-              <span className="mono font-bold text-slate-900 dark:text-white">{aiTemperatureText}</span>
+              <span className="mono font-bold text-slate-900 dark:text-white">
+                <LoadingValue loading={isConfigLoading} size={LOADING_INDICATOR_SIZES.syncing}>{aiTemperatureText}</LoadingValue>
+              </span>
             </div>
 
-            {!systemConfig && <p className="text-slate-500 dark:text-gray-400">{strings.configEmpty}</p>}
+            {!systemConfig && !isConfigLoading && <p className="text-slate-500 dark:text-gray-400">{strings.configEmpty}</p>}
             <p className="text-[10px] text-slate-500 dark:text-gray-400">{strings.configReadOnlyNote}</p>
           </div>
         </div>
@@ -237,13 +250,19 @@ export default function InfraControl({ onNavigateToAuditLog }: InfraControlProps
               <h2 className="text-sm font-black uppercase tracking-wider text-slate-900 dark:text-white">
                 {strings.databaseTitle}
               </h2>
-              <p className="text-xs text-slate-500 dark:text-gray-400 mt-0.5">{dbHealth?.providerLabel || strings.notAvailable}</p>
+              <p className="text-xs text-slate-500 dark:text-gray-400 mt-0.5">
+                <LoadingValue loading={isDbStatusChecking} size={LOADING_INDICATOR_SIZES.syncing}>
+                  {dbHealth?.providerLabel || strings.notAvailable}
+                </LoadingValue>
+              </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2">
             <span className={`px-3 py-1 rounded-full text-xs font-bold border flex items-center gap-1.5 shadow-sm ${DATABASE_STATE_STYLE[databaseState]}`}>
-              {databaseState === 'connected' ? <span className="live-dot" /> : <AlertCircle size={13} />}
+              <LoadingValue loading={isDbStatusChecking} size={LOADING_INDICATOR_SIZES.value}>
+                {databaseState === 'connected' ? <span className="live-dot" /> : <AlertCircle size={13} />}
+              </LoadingValue>
               {getDatabaseStateLabel(databaseState, dbHealth?.latencyMs)}
             </span>
           </div>
@@ -261,13 +280,16 @@ export default function InfraControl({ onNavigateToAuditLog }: InfraControlProps
           </div>
         )}
 
-        {/* Records held by this server process. Each value is "not available" until the status is read. */}
+        {/* Records held by this server process. Each value shows a spinner until the first status read, and
+            "not available" when the read failed or the server did not send it. */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
           {loadedMetrics.map((metric) => (
             <div key={metric.label} className="p-3 rounded-xl bg-slate-50 dark:bg-gray-950 border border-slate-200 dark:border-gray-800">
               <span className="text-[10px] uppercase font-bold text-slate-400 dark:text-gray-500 block">{metric.label}</span>
               <span className="text-base font-black text-slate-900 dark:text-white mt-0.5 block">
-                {metric.value ?? strings.notAvailable}
+                <LoadingValue loading={isDbStatusChecking} size={LOADING_INDICATOR_SIZES.value}>
+                  {metric.value ?? strings.notAvailable}
+                </LoadingValue>
               </span>
             </div>
           ))}

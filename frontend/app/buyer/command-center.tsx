@@ -21,6 +21,7 @@ import {
   SupplierQuotesModal,
   LiveOutreachModal,
 } from '@/app/components/Modals';
+import { LoadingState, LoadingValue, SyncingIndicator } from '@/app/components/LoadingIndicators';
 import {
   FileText,
   Clock,
@@ -63,6 +64,7 @@ export default function CommandCenter({ onNavigateToWizard, onNavigateToMatrix, 
     setInitialSetupModalOpen,
     initialSetupCompleted,
     isLoadingRFQs,
+    isLoadingAIFeed,
   } = useApp();
 
   const hasCompletedVendorSetup = Boolean(
@@ -90,6 +92,20 @@ export default function CommandCenter({ onNavigateToWizard, onNavigateToMatrix, 
   // r.buyerAccountId actually holds — the two never matched, silently
   // zeroing out a real, correctly-scoped list.
   const rfqs = allRfqs;
+
+  // Until the first RFQ fetch returns, an empty list is not yet "no RFQs", so every figure
+  // derived from it shows a spinner. RFQs already on screen stay visible during a refresh.
+  const isRFQListLoading = Boolean(isLoadingRFQs) && rfqs.length === 0;
+
+  // The KPI modals read an empty list as "no RFQs", so while the first fetch is in flight a
+  // click says the RFQs are still loading instead of opening an empty modal.
+  const openWhenRFQsLoaded = (open: () => void) => () => {
+    if (isRFQListLoading) {
+      showToast(UI_STRINGS.loadingStates.messages.rfqs, UI_STRINGS.loadingStates.fetching, 'info');
+      return;
+    }
+    open();
+  };
 
   const totalActiveRFQs = rfqs.length;
   const totalPendingQuotes = rfqs.reduce(
@@ -328,8 +344,24 @@ if (rfqSourceFilter === 'web_portal' && (isEmailRfqSource(rfq.source) || rfq.sou
     }
   });
 
+  // The feed merges the server's aiFeed with events derived from the RFQs, so it is not known to
+  // be empty until both have loaded. Events already on screen stay visible while the rest arrive.
+  const isFeedSourceLoading = Boolean(isLoadingAIFeed) || isRFQListLoading;
+
   const channelFilterTabs = [
-    { key: 'all' as const, label: `All (${buyerScopedFeed.length})`, activeClass: 'bg-slate-800 dark:bg-white text-white dark:text-slate-900' },
+    {
+      key: 'all' as const,
+      label: (
+        <>
+          All (
+          <LoadingValue loading={isFeedSourceLoading && buyerScopedFeed.length === 0} size={10}>
+            {buyerScopedFeed.length}
+          </LoadingValue>
+          )
+        </>
+      ),
+      activeClass: 'bg-slate-800 dark:bg-white text-white dark:text-slate-900',
+    },
     { key: 'whatsapp' as const, label: 'WA', icon: <MessageSquare size={11} />, activeClass: 'bg-emerald-600 text-white' },
     { key: 'sms' as const, label: 'SMS', icon: <Smartphone size={11} />, activeClass: 'bg-sky-600 text-white' },
     { key: 'email' as const, label: 'Email', icon: <Mail size={11} />, activeClass: 'bg-amber-600 text-white' },
@@ -381,7 +413,7 @@ if (rfqSourceFilter === 'web_portal' && (isEmailRfqSource(rfq.source) || rfq.sou
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-2.5">
         {/* Active RFQs */}
         <div
-          onClick={() => setActivePipelineModalOpen(true)}
+          onClick={openWhenRFQsLoaded(() => setActivePipelineModalOpen(true))}
           className="rounded-xl p-3 bg-white dark:bg-gray-900/80 border border-slate-200 dark:border-slate-800 relative overflow-hidden hover:border-indigo-400 dark:hover:border-indigo-500 cursor-pointer transition-all shadow-xs flex flex-col justify-between min-h-[96px] h-full min-w-0 group"
           title="Click to view Active Pipeline details"
         >
@@ -394,10 +426,12 @@ if (rfqSourceFilter === 'web_portal' && (isEmailRfqSource(rfq.source) || rfq.sou
           </div>
           <div className="flex items-baseline justify-between mt-1.5 flex-wrap gap-1">
             <div className="flex items-baseline gap-2 flex-wrap">
-              <span className="text-2xl sm:text-3xl font-black text-slate-900 dark:text-white mono">{totalActiveRFQs}</span>
-              {totalActiveRFQs === 0 && (
+              <span className="text-2xl sm:text-3xl font-black text-slate-900 dark:text-white mono">
+                <LoadingValue loading={isRFQListLoading} size={22}>{totalActiveRFQs}</LoadingValue>
+              </span>
+              {!isRFQListLoading && totalActiveRFQs === 0 && (
                 <span className="text-[10px] text-slate-500 dark:text-gray-400 font-bold bg-slate-100 dark:bg-gray-800 px-1.5 py-0.5 rounded-full border border-slate-200 dark:border-gray-700 whitespace-nowrap">
-                  {isLoadingRFQs ? 'Syncing...' : 'No Active RFQs'}
+                  No Active RFQs
                 </span>
               )}
             </div>
@@ -407,7 +441,7 @@ if (rfqSourceFilter === 'web_portal' && (isEmailRfqSource(rfq.source) || rfq.sou
 
         {/* Requisitions by Intake Source */}
         <div
-          onClick={() => setIntakeSourcesModalOpen(true)}
+          onClick={openWhenRFQsLoaded(() => setIntakeSourcesModalOpen(true))}
           className="rounded-xl p-3 bg-white dark:bg-gray-900/80 border border-amber-200 dark:border-amber-900/50 relative overflow-hidden hover:border-amber-400 dark:hover:border-amber-500 cursor-pointer transition-all shadow-xs flex flex-col justify-between min-h-[96px] h-full min-w-0 group"
           title="Click to view Intake Sources breakdown"
         >
@@ -423,7 +457,9 @@ if (rfqSourceFilter === 'web_portal' && (isEmailRfqSource(rfq.source) || rfq.sou
                 via Email Upload:
               </span>
               <span className="font-bold text-amber-700 dark:text-amber-300 font-mono whitespace-nowrap shrink-0">
-                {emailGatewayRFQs.length} ({totalActiveRFQs > 0 ? Math.round((emailGatewayRFQs.length / totalActiveRFQs) * 100) : 0}%)
+                <LoadingValue loading={isRFQListLoading} size={11}>
+                  {emailGatewayRFQs.length} ({totalActiveRFQs > 0 ? Math.round((emailGatewayRFQs.length / totalActiveRFQs) * 100) : 0}%)
+                </LoadingValue>
               </span>
             </div>
             <div className="flex items-center justify-between text-[11px] gap-2">
@@ -431,7 +467,9 @@ if (rfqSourceFilter === 'web_portal' && (isEmailRfqSource(rfq.source) || rfq.sou
                 AI RFQ Create:
               </span>
               <span className="font-bold text-indigo-700 dark:text-indigo-300 font-mono whitespace-nowrap shrink-0">
-                {webPortalRFQs.length} ({totalActiveRFQs > 0 ? Math.round((webPortalRFQs.length / totalActiveRFQs) * 100) : 0}%)
+                <LoadingValue loading={isRFQListLoading} size={11}>
+                  {webPortalRFQs.length} ({totalActiveRFQs > 0 ? Math.round((webPortalRFQs.length / totalActiveRFQs) * 100) : 0}%)
+                </LoadingValue>
               </span>
             </div>
             <div className="flex items-center justify-between text-[11px] gap-2">
@@ -439,7 +477,9 @@ if (rfqSourceFilter === 'web_portal' && (isEmailRfqSource(rfq.source) || rfq.sou
                 Manual RFQ:
               </span>
               <span className="font-bold text-emerald-700 dark:text-emerald-300 font-mono whitespace-nowrap shrink-0">
-                {manualRFQs.length} ({totalActiveRFQs > 0 ? Math.round((manualRFQs.length / totalActiveRFQs) * 100) : 0}%)
+                <LoadingValue loading={isRFQListLoading} size={11}>
+                  {manualRFQs.length} ({totalActiveRFQs > 0 ? Math.round((manualRFQs.length / totalActiveRFQs) * 100) : 0}%)
+                </LoadingValue>
               </span>
             </div>
           </div>
@@ -448,7 +488,7 @@ if (rfqSourceFilter === 'web_portal' && (isEmailRfqSource(rfq.source) || rfq.sou
 
         {/* Pending Quotes */}
         <div
-          onClick={() => setSupplierQuotesModalOpen(true)}
+          onClick={openWhenRFQsLoaded(() => setSupplierQuotesModalOpen(true))}
           className="rounded-xl p-3 bg-white dark:bg-gray-900/80 border border-slate-200 dark:border-slate-800 relative overflow-hidden hover:border-sky-400 dark:hover:border-sky-500 cursor-pointer transition-all shadow-xs flex flex-col justify-between min-h-[96px] h-full min-w-0 group"
           title="Click to view Supplier Quotes"
         >
@@ -461,9 +501,11 @@ if (rfqSourceFilter === 'web_portal' && (isEmailRfqSource(rfq.source) || rfq.sou
           </div>
           <div className="flex items-baseline justify-between mt-1.5 flex-wrap gap-1">
             <div className="flex items-baseline gap-2 flex-wrap">
-              <span className="text-2xl sm:text-3xl font-black text-slate-900 dark:text-white mono">{totalPendingQuotes}</span>
+              <span className="text-2xl sm:text-3xl font-black text-slate-900 dark:text-white mono">
+                <LoadingValue loading={isRFQListLoading} size={22}>{totalPendingQuotes}</LoadingValue>
+              </span>
               <span className="text-[10px] text-sky-600 dark:text-cyan-400 font-bold bg-sky-50 dark:bg-cyan-950/60 px-1.5 py-0.5 rounded-full border border-sky-200 dark:border-cyan-800 whitespace-nowrap">
-                {inEvaluationCount} in evaluation
+                <LoadingValue loading={isRFQListLoading} size={10}>{inEvaluationCount}</LoadingValue> in evaluation
               </span>
             </div>
           </div>
@@ -472,13 +514,13 @@ if (rfqSourceFilter === 'web_portal' && (isEmailRfqSource(rfq.source) || rfq.sou
 
         {/* Live Outreach */}
         <div
-          onClick={() => {
+          onClick={openWhenRFQsLoaded(() => {
             if (rfqs.length > 0) {
               setLiveOutreachModalOpen(true);
             } else {
               showToast('No Active RFQs', 'Create or ingest an RFQ to view multi-channel follow-up telemetry.', 'info');
             }
-          }}
+          })}
           className="rounded-xl p-3 bg-white dark:bg-gray-900/80 border border-emerald-200 dark:border-emerald-500/30 relative overflow-hidden hover:border-emerald-400 dark:hover:border-emerald-400 cursor-pointer transition-all shadow-xs flex flex-col justify-between min-h-[96px] h-full min-w-0"
           title="Click to open vendor follow-up details"
         >
@@ -492,16 +534,21 @@ if (rfqSourceFilter === 'web_portal' && (isEmailRfqSource(rfq.source) || rfq.sou
             </div>
           </div>
           <div className="flex items-center justify-between mt-1.5 flex-wrap gap-2">
-            <span className="text-2xl sm:text-3xl font-black text-slate-900 dark:text-white mono shrink-0">{hasOutreachStats ? totalFollowupsToday : '—'}</span>
+            <span className="text-2xl sm:text-3xl font-black text-slate-900 dark:text-white mono shrink-0">
+              <LoadingValue loading={isRFQListLoading} size={22}>{hasOutreachStats ? totalFollowupsToday : '—'}</LoadingValue>
+            </span>
             <div className="flex items-center gap-1 flex-wrap">
               <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 flex items-center gap-1 whitespace-nowrap">
-                <MessageSquare size={10} /> {hasOutreachStats ? totalWhatsApp : '—'}
+                <MessageSquare size={10} />{' '}
+                <LoadingValue loading={isRFQListLoading} size={10}>{hasOutreachStats ? totalWhatsApp : '—'}</LoadingValue>
               </span>
               <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-sky-50 dark:bg-cyan-950/60 text-sky-600 dark:text-cyan-300 border border-sky-200 dark:border-cyan-800 flex items-center gap-1 whitespace-nowrap">
-                <Smartphone size={10} /> {hasOutreachStats ? totalSMS : '—'}
+                <Smartphone size={10} />{' '}
+                <LoadingValue loading={isRFQListLoading} size={10}>{hasOutreachStats ? totalSMS : '—'}</LoadingValue>
               </span>
               <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-300 border border-amber-200 dark:border-amber-800 flex items-center gap-1 whitespace-nowrap">
-                <Mail size={10} /> {hasOutreachStats ? totalEmail : '—'}
+                <Mail size={10} />{' '}
+                <LoadingValue loading={isRFQListLoading} size={10}>{hasOutreachStats ? totalEmail : '—'}</LoadingValue>
               </span>
             </div>
           </div>
@@ -521,7 +568,9 @@ if (rfqSourceFilter === 'web_portal' && (isEmailRfqSource(rfq.source) || rfq.sou
                 <Layers size={15} className="text-indigo-600 dark:text-indigo-400" />
                 <h2 className="text-xs sm:text-sm font-bold text-slate-800 dark:text-gray-200">Active Procurement Pipeline</h2>
               </div>
-              <span className="text-[10px] font-mono text-slate-400 dark:text-gray-500">{filteredRFQs.length} shown</span>
+              <span className="text-[10px] font-mono text-slate-400 dark:text-gray-500">
+                <LoadingValue loading={isRFQListLoading} size={10}>{filteredRFQs.length}</LoadingValue> shown
+              </span>
             </div>
 
             {/* Search Input Bar */}
@@ -555,7 +604,7 @@ if (rfqSourceFilter === 'web_portal' && (isEmailRfqSource(rfq.source) || rfq.sou
                     : 'bg-slate-100 dark:bg-gray-800 text-slate-600 dark:text-gray-400 hover:bg-slate-200'
                 }`}
               >
-                All Sources ({rfqs.length})
+                All Sources (<LoadingValue loading={isRFQListLoading} size={11}>{rfqs.length}</LoadingValue>)
               </button>
               <button
                 onClick={() => setRfqSourceFilter('email_gateway')}
@@ -565,7 +614,7 @@ if (rfqSourceFilter === 'web_portal' && (isEmailRfqSource(rfq.source) || rfq.sou
                     : 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-900/40 hover:bg-amber-100'
                 }`}
               >
-                via Email Upload ({emailGatewayRFQs.length})
+                via Email Upload (<LoadingValue loading={isRFQListLoading} size={11}>{emailGatewayRFQs.length}</LoadingValue>)
               </button>
               <button
                 onClick={() => setRfqSourceFilter('web_portal')}
@@ -577,7 +626,7 @@ if (rfqSourceFilter === 'web_portal' && (isEmailRfqSource(rfq.source) || rfq.sou
                     : 'bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-900/40 hover:bg-indigo-100'
                 }`}
               >
-                AI RFQ Create ({webPortalRFQs.length})
+                AI RFQ Create (<LoadingValue loading={isRFQListLoading} size={11}>{webPortalRFQs.length}</LoadingValue>)
               </button>
               <button
                 onClick={() => setRfqSourceFilter('manual_entry')}
@@ -587,14 +636,16 @@ if (rfqSourceFilter === 'web_portal' && (isEmailRfqSource(rfq.source) || rfq.sou
                     : 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-900/40 hover:bg-emerald-100'
                 }`}
               >
-                Manual RFQ ({manualRFQs.length})
+                Manual RFQ (<LoadingValue loading={isRFQListLoading} size={11}>{manualRFQs.length}</LoadingValue>)
               </button>
             </div>
           </div>
 
           {/* Pipeline Cards */}
           <div className="divide-y divide-slate-100 dark:divide-gray-800/60 overflow-y-auto max-h-[520px]">
-            {filteredRFQs.length === 0 ? (
+            {isRFQListLoading ? (
+              <LoadingState message={UI_STRINGS.loadingStates.messages.pipeline} />
+            ) : filteredRFQs.length === 0 ? (
               <div className="p-8 text-center text-slate-400 dark:text-gray-500">
                 <FileText size={30} className="mx-auto mb-2 opacity-40 text-indigo-500" />
                 <p className="text-xs font-semibold text-slate-600 dark:text-gray-400">No active requisitions found</p>
@@ -754,6 +805,7 @@ if (rfqSourceFilter === 'web_portal' && (isEmailRfqSource(rfq.source) || rfq.sou
                 Vendor Follow Up Status
               </h2>
             </div>
+            <SyncingIndicator active={isFeedSourceLoading && buyerScopedFeed.length > 0} />
           </div>
 
           {/* Channel Filters */}
@@ -776,7 +828,9 @@ if (rfqSourceFilter === 'web_portal' && (isEmailRfqSource(rfq.source) || rfq.sou
 
           {/* Feed Stream */}
           <div className="flex-1 overflow-y-auto max-h-[480px] px-2.5 py-2 space-y-1.5">
-            {filteredFeed.length === 0 ? (
+            {isFeedSourceLoading && filteredFeed.length === 0 ? (
+              <LoadingState message={UI_STRINGS.loadingStates.messages.outreachFeed} />
+            ) : filteredFeed.length === 0 ? (
               <div className="p-6 text-center text-slate-400 dark:text-gray-500">
                 <Bot size={26} className="mx-auto mb-2 opacity-40 text-indigo-500" />
                 <p className="text-xs font-semibold text-slate-600 dark:text-gray-400">No outreach events yet</p>

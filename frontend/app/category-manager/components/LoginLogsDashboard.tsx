@@ -24,7 +24,7 @@ import {
   ArrowDown,
 } from 'lucide-react';
 import { UI_STRINGS } from '@/lib/uiStrings';
-import { USER_PREFERENCE_KEYS } from '@/lib/constants';
+import { LOADING_INDICATOR_SIZES, USER_PREFERENCE_KEYS } from '@/lib/constants';
 import { deleteUserPreference, getUserPreference, saveUserPreference } from '@/lib/userPreferencesClient';
 import type {
   LoginLogEntry,
@@ -37,6 +37,7 @@ import {
   fetchLoginLogs,
   fetchLoginLogsSummary,
 } from '@/lib/loginLogsClient';
+import { LoadingValue } from '@/app/components/LoadingIndicators';
 import ColumnSettingsPopup, { type ColumnDef } from './ColumnSettingsPopup';
 
 // ---------------------------------------------------------------------------
@@ -424,6 +425,10 @@ export default function LoginLogsDashboard() {
     return map[key] ?? null;
   };
 
+  // `isLoading` is only true during the first load. The KPI figures and record counts show a spinner
+  // until then; refreshes and polling keep the figures already on screen.
+  const isSummaryFirstLoad = isLoading && !summary;
+
   // -------------------------------------------------------------------------
   // JSX
   // -------------------------------------------------------------------------
@@ -454,7 +459,9 @@ export default function LoginLogsDashboard() {
           </div>
           <div className="mt-1 flex items-baseline justify-between">
             <span className="text-base sm:text-lg font-bold text-slate-900 dark:text-white leading-none">
-              {summary?.totalToday ?? UI_STRINGS.dataLoad.emptyCell}
+              <LoadingValue loading={isSummaryFirstLoad} size={LOADING_INDICATOR_SIZES.compact}>
+                {summary?.totalToday ?? UI_STRINGS.dataLoad.emptyCell}
+              </LoadingValue>
             </span>
           </div>
         </div>
@@ -472,7 +479,9 @@ export default function LoginLogsDashboard() {
           </div>
           <div className="mt-1">
             <span className="text-base sm:text-lg font-bold text-emerald-600 dark:text-emerald-400 leading-none">
-              {summary?.activeNow ?? UI_STRINGS.dataLoad.emptyCell}
+              <LoadingValue loading={isSummaryFirstLoad} size={LOADING_INDICATOR_SIZES.compact}>
+                {summary?.activeNow ?? UI_STRINGS.dataLoad.emptyCell}
+              </LoadingValue>
             </span>
           </div>
         </div>
@@ -487,7 +496,9 @@ export default function LoginLogsDashboard() {
           </div>
           <div className="mt-1">
             <span className="text-base sm:text-lg font-bold text-slate-900 dark:text-white leading-none">
-              {summary?.buyerLogins ?? UI_STRINGS.dataLoad.emptyCell}
+              <LoadingValue loading={isSummaryFirstLoad} size={LOADING_INDICATOR_SIZES.compact}>
+                {summary?.buyerLogins ?? UI_STRINGS.dataLoad.emptyCell}
+              </LoadingValue>
             </span>
           </div>
         </div>
@@ -502,7 +513,9 @@ export default function LoginLogsDashboard() {
           </div>
           <div className="mt-1">
             <span className="text-base sm:text-lg font-bold text-slate-900 dark:text-white leading-none">
-              {summary?.sellerLogins ?? UI_STRINGS.dataLoad.emptyCell}
+              <LoadingValue loading={isSummaryFirstLoad} size={LOADING_INDICATOR_SIZES.compact}>
+                {summary?.sellerLogins ?? UI_STRINGS.dataLoad.emptyCell}
+              </LoadingValue>
             </span>
           </div>
         </div>
@@ -517,7 +530,9 @@ export default function LoginLogsDashboard() {
           </div>
           <div className="mt-1">
             <span className="text-base sm:text-lg font-bold text-slate-900 dark:text-white leading-none">
-              {summary?.avgDurationMinutes != null ? `${summary.avgDurationMinutes}m` : UI_STRINGS.dataLoad.emptyCell}
+              <LoadingValue loading={isSummaryFirstLoad} size={LOADING_INDICATOR_SIZES.compact}>
+                {summary?.avgDurationMinutes != null ? `${summary.avgDurationMinutes}m` : UI_STRINGS.dataLoad.emptyCell}
+              </LoadingValue>
             </span>
           </div>
         </div>
@@ -909,8 +924,8 @@ export default function LoginLogsDashboard() {
         {/* Table Footer with Pagination */}
         <div className="flex flex-col sm:flex-row items-center justify-between gap-3 px-4 py-3 bg-slate-50 dark:bg-slate-800/40 border-t border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
           <div>
-            Showing <span className="font-semibold text-slate-800 dark:text-slate-200">{paginatedLogs.length}</span> of{' '}
-            <span className="font-semibold text-slate-800 dark:text-slate-200">{filteredLogs.length}</span> records
+            Showing <span className="font-semibold text-slate-800 dark:text-slate-200"><LoadingValue loading={isLoading}>{paginatedLogs.length}</LoadingValue></span> of{' '}
+            <span className="font-semibold text-slate-800 dark:text-slate-200"><LoadingValue loading={isLoading}>{filteredLogs.length}</LoadingValue></span> records
           </div>
 
           <div className="flex items-center gap-2">

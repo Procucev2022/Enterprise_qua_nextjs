@@ -32,6 +32,7 @@ import {
 } from '@/lib/constants';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import type { AccountDocument } from '@/lib/types';
+import { LoadingValue } from '@/app/components/LoadingIndicators';
 
 interface AccountDocumentsTabProps {
   accountType: 'buyer' | 'seller';
@@ -380,7 +381,10 @@ export default function AccountDocumentsTab({
           <div className="ml-auto text-xs text-slate-500 dark:text-slate-400">
             {strings.totalDocuments}:{' '}
             <span className="font-semibold text-slate-800 dark:text-slate-200">
-              {loading || errorMessage ? UI_STRINGS.dataLoad.emptyCell : documents.length}
+              {/* A spinner while the list loads, a dash when it could not be loaded, never a zero. */}
+              <LoadingValue loading={loading}>
+                {errorMessage ? UI_STRINGS.dataLoad.emptyCell : documents.length}
+              </LoadingValue>
             </span>
           </div>
         </div>

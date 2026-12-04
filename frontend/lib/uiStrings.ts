@@ -3804,6 +3804,64 @@ export const UI_STRINGS = {
     },
   },
 
+  /**
+   * Shown while data is being fetched, so a screen never shows a zero, a dash or an
+   * empty-list message for data that has not arrived yet.
+   */
+  loadingStates: {
+    /** Accessible name and tooltip of the inline spinner that stands in for a value. */
+    value: 'Loading…',
+    /** Default message under a block spinner (list, table, chart or panel). */
+    fetching: 'Fetching the latest data…',
+    /** Badge shown while data already on screen is being refreshed. */
+    syncing: 'Syncing…',
+    /** Generic message for a named data set: "Loading {resource}…". Use with `dataLoad.resources`. */
+    fetchingResource: 'Loading {resource}…',
+    /** Messages for the data sets screens load most often. */
+    messages: {
+      rfqs: 'Loading RFQs…',
+      pipeline: 'Loading your procurement pipeline…',
+      outreachFeed: 'Loading outreach activity…',
+      notifications: 'Loading notifications…',
+      vendors: 'Loading vendors…',
+      sellers: 'Loading sellers…',
+      buyers: 'Loading buyer accounts…',
+      buyerAccount: 'Loading your account details…',
+      evaluations: 'Loading vendor evaluations…',
+      auditLogs: 'Loading audit log entries…',
+      infraHealth: 'Checking infrastructure health…',
+      systemConfig: 'Loading system configuration…',
+      categories: 'Loading categories…',
+      opportunities: 'Loading RFQ opportunities…',
+      catalogue: 'Loading your item catalogue…',
+      credits: 'Loading credit balance…',
+      subscription: 'Loading subscription details…',
+      billingHistory: 'Loading billing history…',
+      metrics: 'Loading dashboard metrics…',
+      charts: 'Loading chart data…',
+      records: 'Loading records…',
+      tasks: 'Loading tasks…',
+      tickets: 'Loading tickets…',
+      approvals: 'Loading approval requests…',
+      documents: 'Loading documents…',
+      loginLogs: 'Loading login activity…',
+      paymentDues: 'Loading payment dues…',
+      registrations: 'Loading registrations…',
+      scorecard: 'Loading scorecard…',
+      reports: 'Loading reports…',
+      inquiries: 'Loading enterprise inquiries…',
+      quotes: 'Loading quotations…',
+      profile: 'Loading profile…',
+      spend: 'Loading spend analytics…',
+      kanban: 'Loading the RFQ board…',
+      analytics: 'Loading analytics…',
+      details: 'Loading details…',
+      history: 'Loading history…',
+      templates: 'Loading templates…',
+      summary: 'Loading summary…',
+    },
+  },
+
   /** Load and send failures reported by the lib clients. Pages show these in their error state. */
   dataLoad: {
     loading: 'Loading...',
