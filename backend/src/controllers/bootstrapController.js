@@ -39,16 +39,18 @@ async function loadBuyerMasterFallbackVendors({ user, resolvedBuyerAccount, buye
     if (!orgId) return [];
 
     const session = await vendorIngestionQueries.findLatestSession(orgId);
-    if (session && (session.status === 'DRAFT' || session.status === 'VENDOR_MASTER_STORED')) {
-      return [];
-    }
+    const isUnconfirmedSession = Boolean(
+      session && (session.status === 'DRAFT' || session.status === 'VENDOR_MASTER_STORED')
+    );
     const orgRecords =
       typeof vendorIngestionQueries.findOrganizationVendorMasterRecords === 'function'
         ? await vendorIngestionQueries.findOrganizationVendorMasterRecords(orgId, 500)
         : [];
-    let masterRecords = Array.isArray(orgRecords) && orgRecords.length > 0 ? orgRecords : [];
+    let masterRecords = Array.isArray(orgRecords) && orgRecords.length > 0
+      ? orgRecords.filter((rec) => !isUnconfirmedSession || !session?.id || rec?.sessionId !== session.id)
+      : [];
     if (masterRecords.length === 0) {
-      if (!session || !session.id) return [];
+      if (isUnconfirmedSession || !session || !session.id) return [];
       masterRecords = await vendorIngestionQueries.findVendorMasterRecords(session.id, orgId, 500);
     }
     if (!Array.isArray(masterRecords) || masterRecords.length === 0) return [];
@@ -301,7 +303,23 @@ async function getBootstrap(req, res, next) {
     ]
       .filter(Boolean)
       .map((value) => String(value).toLowerCase());
+    const buyerOrgNames = [
+      resolvedBuyerAccount?.organizationName,
+      user?.orgName,
+      user?.organizationName,
+    ]
+      .filter(Boolean)
+      .map((value) => String(value).trim().toLowerCase());
+    const belongsToOtherBuyerOrg = (vendor) => {
+      const addedByCompany = vendor?.addedByBuyerCompany
+        ? String(vendor.addedByBuyerCompany).trim().toLowerCase()
+        : '';
+      return Boolean(addedByCompany && buyerOrgNames.length > 0 && !buyerOrgNames.includes(addedByCompany));
+    };
     const buyerOwnedVendors = rawVendors.filter((vendor) => {
+      if (belongsToOtherBuyerOrg(vendor)) {
+        return false;
+      }
       const explicitOwnerIds = [vendor.buyerId, vendor.buyerAccountId]
         .filter(Boolean)
         .map((value) => String(value).toLowerCase());
@@ -359,11 +377,15 @@ async function getBootstrap(req, res, next) {
       const matchesExplicitOwner = explicitVendorOwnerIds.some((value) => buyerIdentityValues.includes(value));
       const isBuyerOwnedVendor =
         isBuyer &&
+        !belongsToOtherBuyerOrg(vendor) &&
         (explicitVendorOwnerIds.length > 0
           ? matchesExplicitOwner
           : (vendorOwnerValues.some((value) => buyerFallbackIdentityValues.includes(value)) ||
             (vendor.source && ['buyer_uploaded', 'vendor_master_ingestion', 'buyer_manual'].includes(vendor.source)) ||
             vendor.isBuyerEmpanelled === true));
+      if (isBuyer && !isOwnVendor && belongsToOtherBuyerOrg(vendor)) {
+        return null;
+      }
       return isManagementUser || isOwnVendor || isBuyerOwnedVendor ? vendor : sanitizePublicVendor(vendor);
     }).filter(Boolean);
 

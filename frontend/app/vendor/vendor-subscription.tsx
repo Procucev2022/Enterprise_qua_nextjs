@@ -9,6 +9,7 @@ import { authClient } from '@/lib/authClient';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import {
   getPaidVendorPlanPrice,
+  getPaidVendorUpgradePrice,
   getPaidVendorPlanRfqQuota,
   getVendorCatalogueLimit,
   paidPlanDisplayName,
@@ -116,7 +117,7 @@ export default function VendorSubscriptionCenter() {
   const retryPricing = () => setPricingAttempt((attempt) => attempt + 1);
 
   const connectPrice = getPaidVendorPlanPrice(pricing, 'connect');
-  const selectPrice = getPaidVendorPlanPrice(pricing, 'select');
+  const selectPrice = getPaidVendorUpgradePrice(pricing, vendorSubscription, 'select');
   const paidPlanPrice = (plan: PaidVendorPlanId) => (plan === 'connect' ? connectPrice : selectPrice);
   const connectRfqQuota = getPaidVendorPlanRfqQuota(pricing, 'connect');
   const selectRfqQuota = getPaidVendorPlanRfqQuota(pricing, 'select');

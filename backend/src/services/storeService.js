@@ -3138,6 +3138,12 @@ class StoreService {
    * Once free credits are exhausted, an active paid subscription ('connect' or 'select')
    * is strictly required.
    */
+  effectiveVendorPlanQuota(vendor, basePlanQuota) {
+    return basePlanQuota !== undefined
+      ? basePlanQuota + Math.max(0, Number(vendor.bonusRfqCredits) || 0)
+      : undefined;
+  }
+
   checkVendorQuotationEligibility(vendorOrId, rfq = null) {
     const vendor = typeof vendorOrId === 'string' ? this.getVendorById(vendorOrId, 'all') : vendorOrId;
     if (!vendor) {
@@ -3155,7 +3161,7 @@ class StoreService {
     const isBuyerMapped = Boolean(rfq && this.isVendorMappedToRfqBuyer(vendor, rfq));
 
     const plan = String(vendor.subscriptionPlan || 'premium').toLowerCase();
-    const planQuota = hasUnlimitedQuotes ? undefined : VENDOR_PLAN_RFQ_QUOTA[plan];
+    const planQuota = this.effectiveVendorPlanQuota(vendor, hasUnlimitedQuotes ? undefined : VENDOR_PLAN_RFQ_QUOTA[plan]);
     const isGenericSubscribed = Boolean(
       vendor.isSubscribed === true ||
       vendor.subscriptionStatus === 'active' ||
@@ -3244,7 +3250,7 @@ class StoreService {
     // less the downloads used. Their free-tier field stays 0 (subscribers are
     // never charged against it), and showing it made every subscriber read
     // "0 credits" while the Subscription page showed the real balance.
-    const planQuota = hasUnlimitedDownloads ? undefined : VENDOR_PLAN_RFQ_QUOTA[vendor.subscriptionPlan];
+    const planQuota = this.effectiveVendorPlanQuota(vendor, hasUnlimitedDownloads ? undefined : VENDOR_PLAN_RFQ_QUOTA[vendor.subscriptionPlan]);
     if (planQuota !== undefined) {
       const planUsed = Math.max(0, Number(vendor.rfqDownloadsUsed) || 0);
       return {
@@ -3658,7 +3664,7 @@ class StoreService {
     );
 
     const plan = String(vendor.subscriptionPlan || 'premium').toLowerCase();
-    const planQuota = eligibility.hasUnlimitedQuotes ? undefined : VENDOR_PLAN_RFQ_QUOTA[plan];
+    const planQuota = this.effectiveVendorPlanQuota(vendor, eligibility.hasUnlimitedQuotes ? undefined : VENDOR_PLAN_RFQ_QUOTA[plan]);
     const shouldDeductCredit = planQuota !== undefined
       ? (!alreadyQuoted && !alreadyUnlocked && !isBuyerMapped && !eligibility.hasUnlimitedQuotes)
       : (!alreadyQuoted && !isBuyerMapped && !eligibility.hasUnlimitedQuotes);
@@ -4108,8 +4114,26 @@ class StoreService {
     const vendor = this.getVendorById(link.vendorId);
     if (!vendor) return null;
 
-    this.updateVendor(vendor.id, { subscriptionPlan: link.planId, rfqDownloadsUsed: 0 });
+    const prevBaseQuota = VENDOR_PLAN_RFQ_QUOTA[vendor.subscriptionPlan];
+    const carryover = prevBaseQuota !== undefined
+      ? Math.max(0, prevBaseQuota + (Number(vendor.bonusRfqCredits) || 0) - (Number(vendor.rfqDownloadsUsed) || 0))
+      : 0;
+    this.updateVendor(vendor.id, { subscriptionPlan: link.planId, rfqDownloadsUsed: 0, bonusRfqCredits: carryover });
     const updatedLink = this.updatePaymentLinkRecord(link.id, { activated: true });
+
+    const newBaseQuota = VENDOR_PLAN_RFQ_QUOTA[link.planId];
+    if (newBaseQuota) {
+      const txType = prevBaseQuota ? 'SUBSCRIPTION_UPGRADE' : 'SUBSCRIPTION_PURCHASE';
+      domainQueries.recordCreditTransactionInDB({
+        id: `vtx-sub-${link.id}`,
+        vendorId: vendor.id,
+        rfqId: null,
+        transactionType: txType,
+        amount: newBaseQuota,
+        balanceAfter: newBaseQuota + carryover,
+        idempotencyKey: `sub-activate-${link.id}`,
+      }).catch(() => {});
+    }
 
     this.addAuditLog({
       userEmail: SYSTEM_ACTOR_EMAIL,

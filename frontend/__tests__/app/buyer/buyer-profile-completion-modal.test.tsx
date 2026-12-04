@@ -374,4 +374,21 @@ describe('BuyerProfileCompletionModal', () => {
     const heading = screen.getByText('Complete Your Buyer Profile');
     expect(heading).toHaveClass('text-white');
   });
+
+  it('stays closed on remount within the same session after being dismissed', async () => {
+    const { unmount } = render(<BuyerProfileCompletionModal initialProfile={incompleteProfile} />);
+    await waitFor(() => {
+      expect(screen.getByTestId('buyer-profile-completion-modal')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByTestId('buyer-profile-reminder-dismiss-btn'));
+    expect(screen.queryByTestId('buyer-profile-completion-modal')).not.toBeInTheDocument();
+    unmount();
+
+    render(<BuyerProfileCompletionModal initialProfile={incompleteProfile} />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.queryByTestId('buyer-profile-completion-modal')).not.toBeInTheDocument();
+  });
 });

@@ -2,7 +2,7 @@ const pool = require('./pool');
 const d1Bridge = require('./d1Bridge');
 const { queryCache } = require('./queryCache');
 const { logger } = require('../services/loggerService');
-const { BUYER_FREE_TRIAL_RFQ_CREDITS } = require('../config/constants');
+const { BUYER_FREE_TRIAL_RFQ_CREDITS, VENDOR_PLAN_RFQ_QUOTA } = require('../config/constants');
 
 function parseRaw(value) {
   if (typeof value === 'string') {
@@ -34,13 +34,23 @@ function activationError(message, code = 'PAYMENT_ACTIVATION_CONFLICT') {
   return error;
 }
 
+function computeVendorCarryoverCredits(existingVendor) {
+  const prevPlan = String(existingVendor?.subscriptionPlan || '').toLowerCase();
+  const prevBaseQuota = VENDOR_PLAN_RFQ_QUOTA[prevPlan];
+  if (prevBaseQuota === undefined) return 0;
+  const prevBonus = Math.max(0, Number(existingVendor?.bonusRfqCredits) || 0);
+  const prevUsed = Math.max(0, Number(existingVendor?.rfqDownloadsUsed) || 0);
+  return Math.max(0, prevBaseQuota + prevBonus - prevUsed);
+}
+
 function updatedPayer(payer, link) {
+  const carryover = link.payerType !== 'buyer' ? computeVendorCarryoverCredits(payer) : 0;
   return {
     ...payer,
     subscriptionPlan: link.planId,
     ...(link.payerType === 'buyer' && link.billingDuration ? { billingDuration: link.billingDuration } : {}),
     ...(link.payerType === 'buyer' && link.planId === 'free_trial' ? { remainingFreeRFQs: BUYER_FREE_TRIAL_RFQ_CREDITS } : {}),
-    ...(link.payerType !== 'buyer' ? { rfqDownloadsUsed: 0 } : {}),
+    ...(link.payerType !== 'buyer' ? { rfqDownloadsUsed: 0, bonusRfqCredits: carryover } : {}),
   };
 }
 
@@ -80,6 +90,19 @@ async function activateInPostgres(paymentLinkId, rawResponse) {
       [paymentLinkId, savedLink.status, JSON.stringify(savedLink)]
     );
     if (!payerWrite.rows?.[0] || !linkWrite.rows?.[0]) throw new Error('Payment activation transaction did not persist both rows.');
+    const planQuota = payer.payerType !== 'buyer' ? VENDOR_PLAN_RFQ_QUOTA[link.planId] : undefined;
+    if (planQuota !== undefined) {
+      const prevPlan = String(existingPayer.subscriptionPlan || '').toLowerCase();
+      const txType = VENDOR_PLAN_RFQ_QUOTA[prevPlan] !== undefined ? 'SUBSCRIPTION_UPGRADE' : 'SUBSCRIPTION_PURCHASE';
+      const balanceAfter = planQuota + (savedPayer.bonusRfqCredits || 0);
+      await client.query(
+        `INSERT INTO vendor_credit_transactions
+          (id, vendor_id, rfq_id, transaction_type, amount, balance_after, idempotency_key, created_at)
+         VALUES ($1, $2, NULL, $3, $4, $5, $6, now())
+         ON CONFLICT (idempotency_key) DO NOTHING`,
+        [`vtx-sub-${link.id}`, payer.id, txType, planQuota, balanceAfter, `sub-activate-${link.id}`]
+      );
+    }
     return {
       link: parseRaw(linkWrite.rows[0].raw),
       payer: parseRaw(payerWrite.rows[0].raw),
@@ -116,9 +139,16 @@ function buyerUpdateStatement(link, payer) {
 }
 
 function vendorUpdateStatement(link, payer) {
+  const carryoverExpr = `CASE
+    WHEN lower(COALESCE(json_extract(raw, '$.subscriptionPlan'), '')) = 'select'
+      THEN MAX(0, 100 + COALESCE(CAST(json_extract(raw, '$.bonusRfqCredits') AS INTEGER), 0) - COALESCE(CAST(json_extract(raw, '$.rfqDownloadsUsed') AS INTEGER), 0))
+    WHEN lower(COALESCE(json_extract(raw, '$.subscriptionPlan'), '')) = 'connect'
+      THEN MAX(0, 50 + COALESCE(CAST(json_extract(raw, '$.bonusRfqCredits') AS INTEGER), 0) - COALESCE(CAST(json_extract(raw, '$.rfqDownloadsUsed') AS INTEGER), 0))
+    ELSE 0
+  END`;
   return {
     text: `UPDATE vendors
-      SET raw = json_set(raw, '$.subscriptionPlan', $4, '$.rfqDownloadsUsed', 0),
+      SET raw = json_set(raw, '$.subscriptionPlan', $4, '$.rfqDownloadsUsed', 0, '$.bonusRfqCredits', ${carryoverExpr}),
           updated_at = CURRENT_TIMESTAMP
       WHERE id = $2 AND EXISTS (
         SELECT 1 FROM payment_links
@@ -127,6 +157,23 @@ function vendorUpdateStatement(link, payer) {
       )
       RETURNING raw`,
     params: [link.id, payer.id, 'vendor', link.planId],
+  };
+}
+
+function vendorCreditTransactionStatement(link, payer) {
+  const planQuota = VENDOR_PLAN_RFQ_QUOTA[link.planId];
+  if (planQuota === undefined) return null;
+  const txTypeExpr = `CASE WHEN COALESCE(CAST(json_extract(raw, '$.bonusRfqCredits') AS INTEGER), 0) > 0 THEN 'SUBSCRIPTION_UPGRADE' ELSE 'SUBSCRIPTION_PURCHASE' END`;
+  return {
+    text: `INSERT INTO vendor_credit_transactions
+        (id, vendor_id, rfq_id, transaction_type, amount, balance_after, idempotency_key, created_at)
+      SELECT $4, $2, NULL, ${txTypeExpr}, $5,
+        $5 + COALESCE(CAST(json_extract(raw, '$.bonusRfqCredits') AS INTEGER), 0),
+        $6, CURRENT_TIMESTAMP
+      FROM vendors
+      WHERE id = $2 AND changes() > 0
+      ON CONFLICT (idempotency_key) DO NOTHING`,
+    params: [link.id, payer.id, 'vendor', `vtx-sub-${link.id}`, planQuota, `sub-activate-${link.id}`],
   };
 }
 
@@ -158,8 +205,10 @@ async function activateInD1(paymentLinkId, rawResponse, binding) {
   if (!payer.id || !link.planId) throw activationError('The paid link is missing its payer or subscription plan.');
 
   const payerUpdate = link.payerType === 'buyer' ? buyerUpdateStatement(link, payer) : vendorUpdateStatement(link, payer);
+  const vendorCreditTx = link.payerType === 'buyer' ? null : vendorCreditTransactionStatement(link, payer);
   const batch = [
     payerUpdate,
+    ...(vendorCreditTx ? [vendorCreditTx] : []),
     paymentLinkUpdateStatement(link, payer, rawResponse),
     { text: 'SELECT raw FROM payment_links WHERE id = $1 LIMIT 1', params: [paymentLinkId] },
     { text: `SELECT raw FROM ${payer.table} WHERE id = $1 LIMIT 1`, params: [payer.id] },
@@ -168,15 +217,16 @@ async function activateInD1(paymentLinkId, rawResponse, binding) {
   const results = await d1Bridge.batchD1(binding, batch);
   const durationMs = Date.now() - startedAt;
   pool.queryAuditor.auditQuery(batch.map((statement) => statement.text).join('; '), [], durationMs, false);
-  const finalLink = results[2]?.rows?.[0] ? parseRaw(results[2].rows[0].raw) : null;
-  const finalPayer = results[3]?.rows?.[0] ? parseRaw(results[3].rows[0].raw) : null;
+  const linkOffset = vendorCreditTx ? 1 : 0;
+  const finalLink = results[2 + linkOffset]?.rows?.[0] ? parseRaw(results[2 + linkOffset].rows[0].raw) : null;
+  const finalPayer = results[3 + linkOffset]?.rows?.[0] ? parseRaw(results[3 + linkOffset].rows[0].raw) : null;
   if (!finalLink) return null;
   return {
     link: finalLink,
     payer: finalPayer,
     payerType: payer.payerType,
-    activated: Boolean(results[1]?.rowCount),
-    replayed: Boolean(finalLink.activated && !results[1]?.rowCount),
+    activated: Boolean(results[1 + linkOffset]?.rowCount),
+    replayed: Boolean(finalLink.activated && !results[1 + linkOffset]?.rowCount),
   };
 }
 
