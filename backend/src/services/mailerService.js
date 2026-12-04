@@ -2721,11 +2721,11 @@ function buildVendorOnboardingEmail({
         <table style="width: 100%; border-collapse: collapse;">
           <tr>
             <td style="padding: 12px 0; color: #64748b; font-size: 13px; font-weight: 600;">Email Address</td>
-            <td style="padding: 12px 0; color: #0f172a; font-size: 14px; font-weight: 600;">${escapeHtml(to)}</td>
+            <td style="padding: 12px 0; color: #0f172a; font-size: 14px; font-weight: 600;"><code style="display: inline-block; user-select: all; -webkit-user-select: all; font-family: monospace;">${escapeHtml(String(to || '').trim())}</code></td>
           </tr>
           <tr>
             <td style="padding: 12px 0; color: #64748b; font-size: 13px; font-weight: 600;">Temporary Password</td>
-            <td style="padding: 12px 0; color: #0f172a; font-size: 14px; font-weight: 600; background: #fff; padding: 8px 12px; border-radius: 4px; border: 1px solid #cbd5e1;">${escapeHtml(tempPassword || 'Set during first login')}</td>
+            <td style="padding: 12px 0; color: #0f172a; font-size: 14px; font-weight: 600;"><code style="display: inline-block; user-select: all; -webkit-user-select: all; background: #fff; padding: 8px 12px; border-radius: 4px; border: 1px solid #cbd5e1; font-family: monospace;">${escapeHtml(tempPassword ? String(tempPassword).trim() : 'Set during first login')}</code></td>
           </tr>
           <tr>
             <td style="padding: 12px 0; color: #64748b; font-size: 13px; font-weight: 600;">Login URL</td>
