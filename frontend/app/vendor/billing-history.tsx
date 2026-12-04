@@ -228,10 +228,8 @@ export default function VendorBillingHistory() {
   }
 
   const totalAllocated = creditSummary?.totalCreditsAllocated ?? 5;
-  const totalConsumed = creditSummary?.totalCreditsConsumed ?? Math.max(0, totalAllocated - (vendorFreeCreditsRemaining ?? 0));
-  const liveRemaining = creditSummary
-    ? Math.max(0, totalAllocated - totalConsumed)
-    : (vendorFreeCreditsRemaining ?? 0);
+  const totalConsumed = creditSummary?.totalCreditsConsumed ?? 0;
+  const liveRemaining = creditSummary ? Math.max(0, totalAllocated - totalConsumed) : (vendorFreeCreditsRemaining ?? 0);
   const isExhausted = liveRemaining <= 0;
 
   return (

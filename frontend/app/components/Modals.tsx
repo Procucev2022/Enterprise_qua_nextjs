@@ -1740,12 +1740,6 @@ export function SubscriptionPaymentModal({ isOpen, onClose, planId, planName, pr
             <span className="text-slate-500 dark:text-gray-400">Plan</span>
             <span className="font-bold text-slate-900 dark:text-white">{planName}</span>
           </div>
-          {billingDurationLabel && (
-            <div className="p-3 rounded-lg bg-slate-50 dark:bg-gray-800/80 border border-slate-200 dark:border-gray-700 flex items-center justify-between">
-              <span className="text-slate-500 dark:text-gray-400">Billing Period</span>
-              <span className="font-bold text-slate-900 dark:text-white">{billingDurationLabel}</span>
-            </div>
-          )}
           {breakdown && (
             <div className="p-3 rounded-lg bg-slate-50 dark:bg-gray-800/80 border border-slate-200 dark:border-gray-700 space-y-1.5">
               <div className="flex items-center justify-between text-slate-500 dark:text-gray-400">

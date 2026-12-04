@@ -265,9 +265,6 @@ export default function VendorSubscriptionCenter() {
   return (
     <div className="space-y-6 animate-fade-in pb-10">
       <div className="flex flex-col items-start justify-between gap-3 sm:flex-row sm:items-center">
-        <p className="max-w-3xl text-xs leading-relaxed text-slate-500 dark:text-gray-400">
-          Choose your vendor access tier to unlock RFQ marketplace opportunities and expand your business.
-        </p>
       </div>
 
       {/* Active Subscription Status Banner */}
