@@ -45,6 +45,43 @@ export function getPaidVendorPlanPrice(
 }
 
 /**
+ * Computes the incremental upgrade price difference when switching from `connect` to `select`.
+ */
+export function getPaidVendorUpgradePrice(
+  pricing: SubscriptionPricingResponse | null,
+  fromPlan: string | null | undefined,
+  toPlan: PaidVendorPlanId,
+  duration: '6_months' | '12_months' = '12_months'
+) {
+  if (fromPlan !== 'connect' || toPlan !== 'select') {
+    return getPaidVendorPlanPrice(pricing, toPlan, duration);
+  }
+  const selectRow = pricing?.seller?.select?.[duration];
+  const connectRow = pricing?.seller?.connect?.[duration];
+  if (
+    !selectRow ||
+    !connectRow ||
+    !isFiniteNumber(selectRow.totalWithGst) ||
+    !isFiniteNumber(selectRow.baseDurationPrice) ||
+    !isFiniteNumber(selectRow.gstAmount) ||
+    !isFiniteNumber(connectRow.totalWithGst) ||
+    !isFiniteNumber(connectRow.baseDurationPrice) ||
+    !isFiniteNumber(connectRow.gstAmount) ||
+    selectRow.totalWithGst <= connectRow.totalWithGst
+  ) {
+    return getPaidVendorPlanPrice(pricing, toPlan, duration);
+  }
+  const gstPercent = pricing?.gstPercent;
+  return {
+    totalWithGst: formatVendorPlanAmount(selectRow.totalWithGst - connectRow.totalWithGst),
+    basePrice: formatVendorPlanAmount(selectRow.baseDurationPrice - connectRow.baseDurationPrice),
+    gstAmount: formatVendorPlanAmount(selectRow.gstAmount - connectRow.gstAmount),
+    gstLabel: isFiniteNumber(gstPercent) ? `${gstPercent}%` : 'GST',
+    isUpgradeDifference: true,
+  };
+}
+
+/**
  * Reads a plan limit that the pricing API returns on a seller plan entry. The API may omit
  * it, so a missing or non-positive value is null, and the copy built from it names no number.
  */

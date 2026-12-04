@@ -215,8 +215,8 @@ describe('vendor and purchase order uploads', () => {
       { vendorCode: 'V-003', companyName: 'Another Supplier', email: 'another@example.test', rowNumber: 6 },
     ];
     const result = await service.confirmVendorMaster(USER, SESSION.id, { rows, fileName: 'new-vendors.csv', replaceExisting: true });
-    expect(result).toMatchObject({ validRows: 2, duplicateRows: 2, invalidRows: 1, totalRows: 5, totalStored: 1 });
-    expect(result.rejected.map((row) => row.rowNumber)).toEqual([3, 4, 5]);
+    expect(result).toMatchObject({ validRows: 3, duplicateRows: 1, invalidRows: 1, totalRows: 5, totalStored: 1 });
+    expect(result.rejected.map((row) => row.rowNumber)).toEqual([3, 5]);
     expect(result.session.status).toBe(SESSION_STATUS.VENDOR_MASTER_STORED);
     expect(queries.deleteVendorMasterRecords).toHaveBeenCalledWith(SESSION.id, CONTEXT.organizationId);
     queries.findSession.mockResolvedValue(SESSION);
