@@ -4521,5 +4521,124 @@ function makeInquiry(overrides: any = {}): any {
       expect(screen.queryByText(/4,25,000/)).not.toBeInTheDocument();
     });
   });
+
+  describe('Add Vendor header action integration', () => {
+    it('places "+ Add Vendor" immediately to the left of "Extend RFQ" for buyers and submits via shared AddVendorButton', async () => {
+      const loggerInfoSpy = jest.spyOn(logger, 'info');
+      const mockAddBuyerVendor = jest.fn().mockResolvedValue({
+        id: 'v-rfq-details-1',
+        name: 'Precision Valves Co',
+        email: 'sales@precisionvalves.in',
+      });
+      (useApp as unknown as jest.Mock).mockReturnValue({
+        showToast: mockShowToast,
+        refreshFromDB: jest.fn().mockResolvedValue(undefined),
+        currentRole: 'buyer',
+        buyerVendors: [],
+        addBuyerVendor: mockAddBuyerVendor,
+        categoryTaxonomy: [{ majorCategory: 'Mechanical', minorCategories: ['Valves', 'Pumps'] }],
+        ensureCategoryTaxonomy: jest.fn(),
+        currentUserSession: { name: 'Lead Buyer', email: 'buyer@procucev.com', role: 'buyer' },
+      });
+
+      const openRfq = buildRFQ({ id: 'rfq-add-vendor-1', rfqNumber: 'RFQ-ADD-V-1', status: 'Quotes Pending', isExtended: false });
+      renderDetails(openRfq);
+
+      const addVendorBtn = screen.getByTestId('open-add-vendor-modal');
+      const extendBtn = screen.getByRole('button', { name: new RegExp(DETAILS.extendRfqAction, 'i') });
+      const closeBtn = screen.getByRole('button', { name: new RegExp(`^${DETAILS.closeRfqAction}$`, 'i') });
+
+      expect(addVendorBtn).toHaveClass('btn', 'btn-primary', 'btn-xs');
+      const actionContainer = extendBtn.parentElement;
+      expect(actionContainer).not.toBeNull();
+      const buttonsInOrder = within(actionContainer as HTMLElement).getAllByRole('button');
+      expect(buttonsInOrder.indexOf(addVendorBtn)).toBeLessThan(buttonsInOrder.indexOf(extendBtn));
+      expect(buttonsInOrder.indexOf(extendBtn)).toBeLessThan(buttonsInOrder.indexOf(closeBtn));
+
+      fireEvent.click(addVendorBtn);
+      expect(screen.getByRole('heading', { name: UI_STRINGS.addVendorModal.heading })).toBeInTheDocument();
+
+      fireEvent.change(screen.getByLabelText(new RegExp(UI_STRINGS.addVendorModal.companyNameLabel, 'i')), {
+        target: { value: 'Precision Valves Co' },
+      });
+      fireEvent.change(screen.getByLabelText(new RegExp(UI_STRINGS.addVendorModal.contactPersonLabel, 'i')), {
+        target: { value: 'Rohan Mehta' },
+      });
+      fireEvent.change(screen.getByLabelText(new RegExp(`^${UI_STRINGS.addVendorModal.phoneLabel}`, 'i')), {
+        target: { value: '9876543210' },
+      });
+      fireEvent.change(screen.getByLabelText(new RegExp(`^${UI_STRINGS.addVendorModal.emailLabel}`, 'i')), {
+        target: { value: 'sales@precisionvalves.in' },
+      });
+      fireEvent.change(screen.getByLabelText(new RegExp(UI_STRINGS.vendorCategorySelect.divisionLabel, 'i')), {
+        target: { value: 'Mechanical' },
+      });
+      fireEvent.change(screen.getByPlaceholderText(UI_STRINGS.vendorCategorySelect.searchPlaceholder), {
+        target: { value: 'Valves' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: UI_STRINGS.vendorSelector.addTagButton }));
+      fireEvent.change(screen.getByLabelText(new RegExp(`^${UI_STRINGS.addVendorModal.cityLabel}`, 'i')), {
+        target: { value: 'Pune' },
+      });
+      fireEvent.change(screen.getByLabelText(new RegExp(`^${UI_STRINGS.addVendorModal.stateLabel}`, 'i')), {
+        target: { value: 'Maharashtra' },
+      });
+      fireEvent.change(screen.getByLabelText(new RegExp(UI_STRINGS.pincodeVerification.pincodeLabel, 'i')), {
+        target: { value: '411001' },
+      });
+      fireEvent.change(screen.getByLabelText(/Rating/i), {
+        target: { value: '4.5' },
+      });
+      fireEvent.change(screen.getByLabelText(new RegExp(`^${UI_STRINGS.addVendorModal.gstinLabel}`, 'i')), {
+        target: { value: '27AABCU9603R1ZM' },
+      });
+
+      fireEvent.click(screen.getByTestId('submit-add-vendor'));
+      await waitFor(() =>
+        expect(mockAddBuyerVendor).toHaveBeenCalledWith(
+          expect.objectContaining({
+            name: 'Precision Valves Co',
+            email: 'sales@precisionvalves.in',
+            majorCategory: 'Mechanical',
+            minorCategories: ['Valves'],
+          })
+        )
+      );
+      await waitFor(() =>
+        expect(screen.queryByRole('heading', { name: UI_STRINGS.addVendorModal.heading })).not.toBeInTheDocument()
+      );
+      expect(loggerInfoSpy).toHaveBeenCalledWith(
+        'Added vendor from RFQ details',
+        expect.objectContaining({ vendorId: 'v-rfq-details-1', rfqNumber: 'RFQ-ADD-V-1' }),
+        'RFQ_DETAILS'
+      );
+      loggerInfoSpy.mockRestore();
+    });
+
+    it('hides "+ Add Vendor" for vendor and category_manager views', () => {
+      const openRfq = buildRFQ({ id: 'rfq-add-vendor-hide', rfqNumber: 'RFQ-ADD-V-2', status: 'Quotes Pending' });
+
+      (useApp as unknown as jest.Mock).mockReturnValue({
+        showToast: mockShowToast,
+        refreshFromDB: jest.fn().mockResolvedValue(undefined),
+        currentRole: 'vendor',
+        buyerVendors: [],
+        currentUserSession: { name: 'Vendor', email: 'v@vendor.com', role: 'vendor' },
+      });
+      const { unmount: unmountVendor } = renderDetails(openRfq, { isVendorView: true });
+      expect(screen.queryByTestId('open-add-vendor-modal')).not.toBeInTheDocument();
+      unmountVendor();
+
+      (useApp as unknown as jest.Mock).mockReturnValue({
+        showToast: mockShowToast,
+        refreshFromDB: jest.fn().mockResolvedValue(undefined),
+        currentRole: 'category_manager',
+        buyerVendors: [],
+        currentUserSession: { name: 'CM', email: 'cm@procucev.com', role: 'category_manager' },
+      });
+      renderDetails(openRfq);
+      expect(screen.queryByTestId('open-add-vendor-modal')).not.toBeInTheDocument();
+    });
+  });
 });
 
