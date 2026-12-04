@@ -51,6 +51,10 @@ export const RFQ_MODE_LABELS: Record<SourcingMode, string> = {
 };
 
 export const RFQ_MODE_MAP: Record<string, SourcingMode> = {
+  '0': RFQ_MODES.MODE_0,
+  '1': RFQ_MODES.MODE_1,
+  '2': RFQ_MODES.MODE_2,
+  '3': RFQ_MODES.MODE_3,
   v0: RFQ_MODES.MODE_0,
   v1: RFQ_MODES.MODE_1,
   v2: RFQ_MODES.MODE_2,
@@ -74,6 +78,17 @@ export function normalizeSourcingMode(mode?: string | null): SourcingMode | null
   if (!mode) return null;
   const key = String(mode).trim().toLowerCase();
   return RFQ_MODE_MAP[key] || null;
+}
+
+/** Returns true when an RFQ sourcing mode supports "+ Add Vendor" on RFQ Details (Mode 1, 2, or 3). */
+export function isDirectVendorAddSupportedRfqMode(mode?: string | number | null): boolean {
+  if (mode === null || mode === undefined || mode === '') return false;
+  const normalized = normalizeSourcingMode(String(mode));
+  return (
+    normalized === RFQ_MODES.MODE_1 ||
+    normalized === RFQ_MODES.MODE_2 ||
+    normalized === RFQ_MODES.MODE_3
+  );
 }
 
 /** Shared compact pill sizing & typography used by Buyer Dashboard status and vendor breakdown pills. */

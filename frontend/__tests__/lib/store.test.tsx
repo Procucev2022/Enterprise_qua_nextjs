@@ -4558,5 +4558,122 @@ describe('lib/store.tsx - channel chasers and bids', () => {
         authClient.setSession(null);
       }
     });
+
+    it('adds and deduplicates buyer vendors with optional rfqId and renders RFQ invitation toasts', async () => {
+      const postVendorResponses = [
+        {
+          ok: true,
+          status: 201,
+          data: { onboardingEmailStatus: 'pending' },
+          rfqInvite: { rfqId: 'rfq-1', rfqNumber: 'RFQ-INV-101', invitedCount: 1 },
+        },
+        {
+          ok: true,
+          status: 200,
+          existingVendor: true,
+          data: { onboardingEmailStatus: 'account_exists' },
+          rfqInvite: { rfqId: 'rfq-1', rfqNumber: 'RFQ-INV-101', invitedCount: 1 },
+        },
+        {
+          ok: true,
+          status: 201,
+          data: { onboardingEmailStatus: 'sent' },
+          rfqInvite: { rfqId: 'rfq-2', rfqNumber: 'RFQ-INV-102', invitedCount: 1 },
+        },
+      ];
+      let postIndex = 0;
+
+      const vendorDraft = {
+        name: 'RFQ Invite Forge',
+        contactPerson: 'Neeraj Kulkarni',
+        email: 'neeraj@rfqforge.in',
+        phone: '9876501234',
+        majorCategory: 'Mechanical',
+        minorCategories: ['Valves'],
+        location: 'Pune, Maharashtra',
+        rating: 4.5,
+        source: 'buyer_manual' as const,
+        rfqId: 'rfq-1',
+      };
+
+      mockFetch.mockImplementation(async (url: unknown, init?: RequestInit) => {
+        const u = String(url);
+        if (u.includes('/api/vendors') && init?.method === 'POST') {
+          const next = postVendorResponses[postIndex++] || postVendorResponses[postVendorResponses.length - 1];
+          const id = next.rfqInvite.rfqNumber === 'RFQ-INV-102' ? 'v-inv-sent' : 'v-inv-queued';
+          return {
+            ok: next.ok,
+            status: next.status,
+            json: async () => ({
+              success: true,
+              existingVendor: Boolean(next.existingVendor),
+              data: { ...vendorDraft, id, onboardingEmailStatus: next.data.onboardingEmailStatus },
+              rfqInvite: next.rfqInvite,
+            }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => (u.includes('/api/rfqs') ? [] : { success: true, data: {} }),
+        };
+      });
+
+      let currentCtx!: ReturnType<typeof useApp>;
+      const Capture = () => {
+        currentCtx = useApp();
+        return null;
+      };
+      render(
+        <AppProvider>
+          <Capture />
+        </AppProvider>
+      );
+
+      await waitFor(() => expect(currentCtx).toBeDefined());
+
+      // 1. New vendor invited with credentials queued ('pending')
+      await act(async () => {
+        await currentCtx.addBuyerVendor(vendorDraft);
+      });
+      expect(currentCtx.buyerVendors.filter((v) => v.id === 'v-inv-queued')).toHaveLength(1);
+      expect(currentCtx.toastMessage).toEqual({
+        title: UI_STRINGS.vendorOnboarding.credentialsQueuedTitle,
+        description: formatString(UI_STRINGS.vendorOnboarding.credentialsQueuedInvitedMessage, {
+          name: vendorDraft.name,
+          email: vendorDraft.email,
+          rfqNumber: 'RFQ-INV-101',
+        }),
+        type: 'success',
+      });
+
+      // 2. Existing vendor invited ('account_exists') deduplicates buyerVendors without adding a duplicate entry
+      await act(async () => {
+        await currentCtx.addBuyerVendor(vendorDraft);
+      });
+      expect(currentCtx.buyerVendors.filter((v) => v.id === 'v-inv-queued')).toHaveLength(1);
+      expect(currentCtx.toastMessage).toEqual({
+        title: UI_STRINGS.vendorOnboarding.addedTitle,
+        description: formatString(UI_STRINGS.vendorOnboarding.accountExistsInvitedMessage, {
+          name: vendorDraft.name,
+          rfqNumber: 'RFQ-INV-101',
+        }),
+        type: 'success',
+      });
+
+      // 3. New vendor invited with immediate email dispatch ('sent')
+      await act(async () => {
+        await currentCtx.addBuyerVendor({ ...vendorDraft, rfqId: 'rfq-2' });
+      });
+      expect(currentCtx.toastMessage).toEqual({
+        title: UI_STRINGS.vendorOnboarding.addedTitle,
+        description: formatString(UI_STRINGS.vendorOnboarding.credentialsSentInvitedMessage, {
+          name: vendorDraft.name,
+          email: vendorDraft.email,
+          rfqNumber: 'RFQ-INV-102',
+        }),
+        type: 'success',
+      });
+    });
   });
 });

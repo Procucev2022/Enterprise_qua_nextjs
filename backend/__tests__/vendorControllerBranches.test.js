@@ -1923,6 +1923,260 @@ describe('Vendor Controller Dedicated Branch Boost Suite', () => {
         }));
       });
     });
+
+    describe('createVendor with optional rfqId (RFQ Details Add Vendor + Invite)', () => {
+      const constants = require('../src/config/constants');
+      const buyerUser = { role: 'buyer', email: 'buyer@org.test', sub: 'buyer-1', orgId: 'org-rfq-1' };
+      const buyerAccount = { id: 'ba-rfq-1', organizationId: 'org-rfq-1', organizationName: 'Buyer Org Pvt Ltd' };
+      const validBody = {
+        name: 'Precision Components Ltd',
+        majorCategory: 'Mechanical',
+        minorCategories: ['Valves'],
+        contactPerson: 'Asha Rao',
+        email: 'asha-rfq-invite@precisioncomp.in',
+        phone: '9876509988',
+        city: 'Pune',
+        state: 'Maharashtra',
+        pincode: '411001',
+        gstin: '27AABCU9603R1ZM',
+        rfqId: 'rfq-m2-1',
+      };
+
+      beforeEach(() => {
+        jest.spyOn(storeService, 'getBuyerAccountByEmail').mockResolvedValue(buyerAccount);
+        jest.spyOn(storeService, 'ensureBuyerAccountForUser').mockResolvedValue(buyerAccount);
+      });
+
+      test('normalizeSourcingMode and isDirectVendorAddSupportedRfqMode handle aliases and Mode 0 vs 1/2/3', () => {
+        expect(constants.normalizeSourcingMode('0')).toBe('mode_0');
+        expect(constants.normalizeSourcingMode('1')).toBe('mode_1');
+        expect(constants.normalizeSourcingMode('2')).toBe('mode_2');
+        expect(constants.normalizeSourcingMode('3')).toBe('mode_3');
+        expect(constants.normalizeSourcingMode('')).toBeNull();
+        expect(constants.isDirectVendorAddSupportedRfqMode('mode_0')).toBe(false);
+        expect(constants.isDirectVendorAddSupportedRfqMode('0')).toBe(false);
+        expect(constants.isDirectVendorAddSupportedRfqMode(null)).toBe(false);
+        expect(constants.isDirectVendorAddSupportedRfqMode('mode_1')).toBe(true);
+        expect(constants.isDirectVendorAddSupportedRfqMode('mode_2')).toBe(true);
+        expect(constants.isDirectVendorAddSupportedRfqMode('mode_3')).toBe(true);
+        expect(constants.isDirectVendorAddSupportedRfqMode('2')).toBe(true);
+      });
+
+      test('rejects invalid rfqId (400), vendor role with rfqId (403), missing RFQ (404), unauthorized buyer (403), and Mode 0 RFQ (400)', async () => {
+        const next = jest.fn();
+
+        // 1. Blank rfqId
+        let res = mockRes();
+        await vendorController.createVendor({ user: buyerUser, body: { ...validBody, rfqId: '   ' } }, res, next);
+        expect(res.status).toHaveBeenCalledWith(400);
+
+        // 2. Vendor role supplying rfqId
+        res = mockRes();
+        await vendorController.createVendor(
+          { user: { role: 'vendor', email: 'v@vendor.test' }, body: { ...validBody } },
+          res,
+          next
+        );
+        expect(res.status).toHaveBeenCalledWith(403);
+
+        // 3. Missing RFQ -> 404
+        jest.spyOn(storeService, 'getRFQByIdAsync').mockResolvedValueOnce(null);
+        res = mockRes();
+        await vendorController.createVendor({ user: buyerUser, body: { ...validBody } }, res, next);
+        expect(res.status).toHaveBeenCalledWith(404);
+
+        // 4. Unauthorized buyer -> 403
+        jest.spyOn(storeService, 'getRFQByIdAsync').mockResolvedValueOnce({
+          id: 'rfq-other',
+          rfqNumber: 'RFQ-OTHER',
+          sourcingMode: 'mode_2',
+          buyerAccountId: 'ba-different-buyer',
+          createdBy: 'other@buyer.test',
+        });
+        res = mockRes();
+        await vendorController.createVendor({ user: buyerUser, body: { ...validBody, rfqId: 'rfq-other' } }, res, next);
+        expect(res.status).toHaveBeenCalledWith(403);
+
+        // 5. Mode 0 RFQ -> 400
+        jest.spyOn(storeService, 'getRFQByIdAsync').mockResolvedValueOnce({
+          id: 'rfq-m0',
+          rfqNumber: 'RFQ-M0',
+          sourcingMode: 'mode_0',
+          buyerAccountId: buyerAccount.id,
+          createdBy: buyerUser.email,
+        });
+        res = mockRes();
+        await vendorController.createVendor({ user: buyerUser, body: { ...validBody, rfqId: 'rfq-m0' } }, res, next);
+        expect(res.status).toHaveBeenCalledWith(400);
+      });
+
+      test('adds new vendor, provisions onboarding credentials, and invites via inviteVendorsToRFQ for Mode 1/2/3', async () => {
+        const modeRfq = {
+          id: 'rfq-m2-1',
+          rfqNumber: 'RFQ-M2-001',
+          sourcingMode: 'mode_2',
+          buyerAccountId: buyerAccount.id,
+          createdBy: buyerUser.email,
+          quotes: [],
+        };
+        const createdVendor = {
+          id: 'v-new-101',
+          name: validBody.name,
+          email: validBody.email,
+          majorCategory: validBody.majorCategory,
+          buyerId: buyerAccount.id,
+        };
+        const updatedRFQ = { ...modeRfq, assignedVendors: [{ id: createdVendor.id, name: createdVendor.name }] };
+
+        jest.spyOn(storeService, 'getRFQByIdAsync').mockResolvedValue(modeRfq);
+        jest.spyOn(storeService, 'claimMigratedVendorProfile').mockResolvedValue(null);
+        jest.spyOn(storeService, 'getVendorById').mockReturnValue(null);
+        jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValue(null);
+        const addSpy = jest.spyOn(storeService, 'addVendorDurably').mockResolvedValue(createdVendor);
+        const onboardSpy = jest.spyOn(storeService, 'provisionVendorOnboarding').mockResolvedValue({ status: 'sent' });
+        const inviteSpy = jest.spyOn(storeService, 'inviteVendorsToRFQ').mockResolvedValue({
+          updatedRFQ,
+          invitedCount: 1,
+          excludedCount: 0,
+          excludedVendors: [],
+        });
+
+        const res = mockRes();
+        await vendorController.createVendor({ user: buyerUser, body: { ...validBody } }, res, jest.fn());
+
+        expect(addSpy).toHaveBeenCalledTimes(1);
+        expect(addSpy.mock.calls[0][0].rfqId).toBeUndefined();
+        expect(onboardSpy).toHaveBeenCalledWith(createdVendor, buyerUser.email, undefined);
+        expect(inviteSpy).toHaveBeenCalledWith('rfq-m2-1', ['v-new-101'], buyerUser.email, { actorRole: 'buyer' });
+        expect(res.status).toHaveBeenCalledWith(201);
+        expect(res.json).toHaveBeenCalledWith(
+          expect.objectContaining({
+            success: true,
+            onboardingStatus: 'sent',
+            rfq: expect.objectContaining({ id: 'rfq-m2-1' }),
+            rfqInvite: expect.objectContaining({
+              rfqId: 'rfq-m2-1',
+              rfqNumber: 'RFQ-M2-001',
+              invitedCount: 1,
+            }),
+          })
+        );
+      });
+
+      test('resolves existing vendor (email DB fallback, claimed migrated, phone) without duplicate creation and invites via inviteVendorsToRFQ', async () => {
+        const modeRfq = {
+          id: 'rfq-m3-1',
+          rfqNumber: 'RFQ-M3-001',
+          sourcingMode: 'mode_3',
+          buyerAccountId: buyerAccount.id,
+          createdBy: buyerUser.email,
+        };
+        const existingVendor = {
+          id: 'v-existing-202',
+          name: validBody.name,
+          email: validBody.email,
+          phone: validBody.phone,
+          buyerId: buyerAccount.id,
+        };
+
+        jest.spyOn(storeService, 'getRFQByIdAsync').mockResolvedValue(modeRfq);
+        jest.spyOn(storeService, 'claimMigratedVendorProfile').mockResolvedValueOnce(null);
+        jest.spyOn(storeService, 'getVendorById').mockReturnValue(null);
+        jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValueOnce(existingVendor);
+        jest.spyOn(storeService, 'isVendorPrivateToDifferentBuyer').mockReturnValue(false);
+        const addSpy = jest.spyOn(storeService, 'addVendorDurably');
+        const onboardSpy = jest.spyOn(storeService, 'provisionVendorOnboarding').mockResolvedValue({
+          status: 'account_exists',
+          error: 'Existing login preserved',
+        });
+        const inviteSpy = jest.spyOn(storeService, 'inviteVendorsToRFQ').mockResolvedValue({
+          updatedRFQ: { ...modeRfq, assignedVendors: [{ id: existingVendor.id }] },
+          invitedCount: 1,
+          excludedCount: 0,
+          excludedVendors: [],
+        });
+
+        let res = mockRes();
+        await vendorController.createVendor(
+          { user: buyerUser, body: { ...validBody, rfqId: 'rfq-m3-1' } },
+          res,
+          jest.fn()
+        );
+
+        expect(addSpy).not.toHaveBeenCalled();
+        expect(onboardSpy).toHaveBeenCalledWith(existingVendor, buyerUser.email, undefined);
+        expect(inviteSpy).toHaveBeenCalledWith('rfq-m3-1', ['v-existing-202'], buyerUser.email, { actorRole: 'buyer' });
+        expect(res.status).toHaveBeenCalledWith(200);
+        expect(res.json).toHaveBeenCalledWith(
+          expect.objectContaining({
+            success: true,
+            existingVendor: true,
+            onboardingStatus: 'account_exists',
+            data: expect.objectContaining({ onboardingEmailStatus: 'account_exists' }),
+            rfqInvite: expect.objectContaining({ invitedCount: 1 }),
+          })
+        );
+
+        // Claimed migrated vendor also gets invited when rfqId is present
+        jest.spyOn(storeService, 'claimMigratedVendorProfile').mockResolvedValueOnce({ ...existingVendor, id: 'v-claimed-1' });
+        res = mockRes();
+        await vendorController.createVendor(
+          { user: buyerUser, body: { ...validBody, rfqId: 'rfq-m3-1' } },
+          res,
+          jest.fn()
+        );
+        expect(inviteSpy).toHaveBeenLastCalledWith('rfq-m3-1', ['v-claimed-1'], buyerUser.email, { actorRole: 'buyer' });
+        expect(res.status).toHaveBeenCalledWith(200);
+
+        // Existing vendor matched by phone when email not found + private to different buyer -> 409
+        const origVendors = storeService.vendors;
+        storeService.vendors = [{ id: 'v-phone-priv', email: 'other@private.in', contactPhone: validBody.phone, buyerId: 'other-buyer' }];
+        try {
+          jest.spyOn(storeService, 'claimMigratedVendorProfile').mockResolvedValueOnce(null);
+          jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValueOnce(null);
+          jest.spyOn(storeService, 'isVendorPrivateToDifferentBuyer').mockReturnValueOnce(true);
+          res = mockRes();
+          await vendorController.createVendor(
+            { user: buyerUser, body: { ...validBody, rfqId: 'rfq-m3-1' } },
+            res,
+            jest.fn()
+          );
+          expect(res.status).toHaveBeenCalledWith(409);
+
+          // Same-buyer phone match proceeds cleanly
+          jest.spyOn(storeService, 'claimMigratedVendorProfile').mockResolvedValueOnce(null);
+          jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValueOnce(null);
+          jest.spyOn(storeService, 'isVendorPrivateToDifferentBuyer').mockReturnValueOnce(false);
+          res = mockRes();
+          await vendorController.createVendor(
+            { user: buyerUser, body: { ...validBody, rfqId: 'rfq-m3-1' } },
+            res,
+            jest.fn()
+          );
+          expect(inviteSpy).toHaveBeenLastCalledWith('rfq-m3-1', ['v-phone-priv'], buyerUser.email, { actorRole: 'buyer' });
+          expect(res.status).toHaveBeenCalledWith(200);
+        } finally {
+          storeService.vendors = origVendors;
+        }
+      });
+
+      test('preserves standard Vendor Directory behavior without rfqId (never calls inviteVendorsToRFQ)', async () => {
+        const createdVendor = { id: 'v-dir-1', name: validBody.name, email: validBody.email };
+        jest.spyOn(storeService, 'claimMigratedVendorProfile').mockResolvedValue(null);
+        jest.spyOn(storeService, 'getVendorById').mockReturnValueOnce(null).mockReturnValueOnce(createdVendor);
+        jest.spyOn(storeService, 'addVendorDurably').mockResolvedValue(createdVendor);
+        jest.spyOn(storeService, 'provisionVendorOnboarding').mockResolvedValue({ status: 'sent' });
+        const inviteSpy = jest.spyOn(storeService, 'inviteVendorsToRFQ');
+
+        const { rfqId: _omitted, ...dirBody } = validBody;
+        const res = mockRes();
+        await vendorController.createVendor({ user: buyerUser, body: dirBody }, res, jest.fn());
+
+        expect(inviteSpy).not.toHaveBeenCalled();
+        expect(res.status).toHaveBeenCalledWith(201);
+        expect(res.json.mock.calls[0][0].rfqInvite).toBeUndefined();
+      });
+    });
   });
 });
 
