@@ -435,6 +435,7 @@ describe('OBD Voice Calling Service (obdVoiceService)', () => {
       ['ANSWERED', undefined, 'answered'],
       ['Connected', undefined, 'answered'],
       ['No Answer', undefined, 'no_answer'],
+      ['RINGING', 0, 'no_answer'],
       ['busy', undefined, 'busy'],
       ['CONGESTION', undefined, 'failed'],
       ['', 12, 'answered'],

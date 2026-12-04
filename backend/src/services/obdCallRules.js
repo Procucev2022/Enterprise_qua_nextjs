@@ -21,8 +21,10 @@ const CONDITIONS = Object.freeze(['quote_pending', 'not_downloaded', 'downloaded
 const STOPPED_RFQ_STATUSES = new Set(['closed', 'expired', 'po generated', 'cancelled', 'awarded', 'deleted']);
 
 // Call results after which a retry is allowed. "answered" and an unknown
-// result never trigger a second call.
-const RETRYABLE_CALL_STATUSES = new Set(['no_answer', 'busy', 'failed']);
+// result never trigger a second call. "ringing" is how ICS reports a call that
+// rang out unanswered; it is listed for results stored before it was mapped
+// to no_answer.
+const RETRYABLE_CALL_STATUSES = new Set(['no_answer', 'busy', 'failed', 'ringing']);
 
 const MAX_RETRIES_LIMIT = 3;
 const DEFAULT_CALL_HOURS = '09:00-21:00';

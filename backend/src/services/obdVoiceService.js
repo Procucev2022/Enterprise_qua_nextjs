@@ -437,7 +437,9 @@ async function sendRfqVoiceReminder(params = {}) {
 function normalizeCallStatus(rawStatus, duration) {
   const status = String(rawStatus || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
   if (['answered', 'answer', 'connected', 'success', 'successful'].includes(status)) return 'answered';
-  if (['no_answer', 'noanswer', 'not_answered', 'unanswered', 'no_response'].includes(status)) return 'no_answer';
+  // ICS reports a call that rang out without being picked up as answer_status "RINGING"
+  // (seen on campaign 1392368, duration 0), so "ringing" means not answered.
+  if (['no_answer', 'noanswer', 'not_answered', 'unanswered', 'no_response', 'ringing', 'ring', 'cancel', 'cancelled'].includes(status)) return 'no_answer';
   if (['busy', 'user_busy'].includes(status)) return 'busy';
   if (['failed', 'failure', 'congestion', 'rejected', 'not_reachable', 'unreachable'].includes(status)) return 'failed';
   if (!status || status === 'completed') return Number(duration) > 0 ? 'answered' : 'completed';
