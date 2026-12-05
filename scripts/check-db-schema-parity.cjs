@@ -39,6 +39,10 @@ const REQUIRED_ACCESS_PATHS = Object.freeze({
     { table: 'rfqs', columns: ['(raw->>\'buyerAccountId\')'], query: 'buyer-scoped RFQ list by buyer account ID' },
     { table: 'rfqs', columns: ['(raw->>\'buyerId\')'], query: 'buyer-scoped RFQ list by legacy buyer ID' },
     { table: 'vendor_upload_history', columns: ['created_at DESC'], query: 'newest upload batches for the buyer bootstrap' },
+    { table: 'vendors', columns: ['(raw->>\'phone\')'], query: 'vendor dossier buyer lookup by phone' },
+    { table: 'vendors', columns: ['source', 'created_at DESC'], query: 'vendor lists by source, newest first' },
+    { table: 'rfqs', columns: ['status', 'created_at DESC'], query: 'RFQ lists by status, newest first' },
+    { table: 'chaser_queue', columns: ['channel', 'created_at'], query: 'call log by channel and date' },
   ],
   d1: [
     { table: 'organization', columns: ['organization_name', 'org_type_uuid'], query: 'identity registration organization reuse' },
@@ -52,6 +56,11 @@ const REQUIRED_ACCESS_PATHS = Object.freeze({
     { table: 'rfqs', columns: ['json_extract(raw, \'$.buyerAccountId\')'], query: 'buyer-scoped RFQ list by buyer account ID' },
     { table: 'rfqs', columns: ['json_extract(raw, \'$.buyerId\')'], query: 'buyer-scoped RFQ list by legacy buyer ID' },
     { table: 'vendor_upload_history', columns: ['created_at DESC'], query: 'newest upload batches for the buyer bootstrap' },
+    { table: 'vendors', columns: ['json_extract(raw, \'$.phone\')'], query: 'vendor dossier buyer lookup by phone' },
+    { table: 'vendors', columns: ['major_category COLLATE NOCASE', 'created_at DESC'], query: 'vendor directory pages and counts by category' },
+    { table: 'vendors', columns: ['source', 'created_at DESC'], query: 'vendor lists by source, newest first' },
+    { table: 'rfqs', columns: ['status', 'created_at DESC'], query: 'RFQ lists by status, newest first' },
+    { table: 'chaser_queue', columns: ['channel', 'created_at'], query: 'call log by channel and date' },
   ],
 });
 

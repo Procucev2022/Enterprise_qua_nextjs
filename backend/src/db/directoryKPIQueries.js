@@ -7,6 +7,8 @@
 const pool = require('./pool');
 const storeService = require('../services/storeService');
 const r2Client = require('../services/r2Client');
+const vendorStatSnapshotQueries = require('./vendorStatSnapshotQueries');
+const { PAID_VENDOR_SQL_PG, PAID_VENDOR_SQL_D1, SELLER_KPI_COLUMNS_D1 } = require('./vendorKpiSql');
 const { resolveStandardizedCommunicationCategory } = require('../config/constants');
 
 const KPI_LOCAL_CACHE_TTL_MS = 5 * 60 * 1000;
@@ -231,9 +233,6 @@ function computeSellerKPIStatsFromVendors(vendors = []) {
 const PAID_BUYER_SQL_PG = `((raw->>'subscriptionPlan' IS NOT NULL AND lower(raw->>'subscriptionPlan') NOT IN ('free_trial', 'free_tier', 'free', 'none', '')) OR (raw->>'subscriptionTier' IS NOT NULL AND lower(raw->>'subscriptionTier') NOT LIKE '%free%') OR raw->>'isSubscribed' = 'true')`;
 const PAID_BUYER_SQL_D1 = `((json_extract(raw, '$.subscriptionPlan') IS NOT NULL AND lower(json_extract(raw, '$.subscriptionPlan')) NOT IN ('free_trial', 'free_tier', 'free', 'none', '')) OR (json_extract(raw, '$.subscriptionTier') IS NOT NULL AND lower(json_extract(raw, '$.subscriptionTier')) NOT LIKE '%free%') OR json_extract(raw, '$.isSubscribed') = 1 OR json_extract(raw, '$.isSubscribed') = 'true')`;
 
-const PAID_VENDOR_SQL_PG = `((raw->>'subscriptionPlan' IS NOT NULL AND lower(raw->>'subscriptionPlan') NOT IN ('none', 'free', 'free_tier', 'free_trial', 'premium', '')) OR (raw->>'subscribedPlan' IS NOT NULL AND lower(raw->>'subscribedPlan') NOT IN ('none', 'free', 'free_tier', 'free_trial', 'premium', '')) OR (raw->>'plan' IS NOT NULL AND lower(raw->>'plan') NOT IN ('none', 'free', 'free_tier', 'free_trial', 'premium', '')) OR raw->>'isSubscribed' = 'true')`;
-const PAID_VENDOR_SQL_D1 = `((json_extract(raw, '$.subscriptionPlan') IS NOT NULL AND lower(json_extract(raw, '$.subscriptionPlan')) NOT IN ('none', 'free', 'free_tier', 'free_trial', 'premium', '')) OR (json_extract(raw, '$.subscribedPlan') IS NOT NULL AND lower(json_extract(raw, '$.subscribedPlan')) NOT IN ('none', 'free', 'free_tier', 'free_trial', 'premium', '')) OR (json_extract(raw, '$.plan') IS NOT NULL AND lower(json_extract(raw, '$.plan')) NOT IN ('none', 'free', 'free_tier', 'free_trial', 'premium', '')) OR json_extract(raw, '$.isSubscribed') = 1 OR json_extract(raw, '$.isSubscribed') = 'true')`;
-
 async function getBuyerDirectoryKPIStatsFromDB() {
   if (!pool.hasStorage()) {
     return computeBuyerKPIStatsFromAccounts(storeService.getBuyerAccounts() || []);
@@ -308,18 +307,28 @@ async function getSellerDirectoryKPIStatsFromDB() {
       COUNT(CASE WHEN status IN ('ACTIVE_VERIFIED', 'VERIFIED', 'ACTIVE') OR raw->>'status' ILIKE '%ACTIVE%' OR raw->>'status' ILIKE '%VERIFIED%' THEN 1 END)::int AS verified_active
     FROM vendors
   `;
+  // The paid count is the only subscription_vendors column: with two columns of that name the
+  // row kept the second one, so the first never reached a KPI card.
   const d1Sql = `
-    SELECT 
-      CAST(COUNT(*) AS INTEGER) AS total_suppliers,
-      CAST(COUNT(CASE WHEN (json_extract(raw, '$.subscriptionPlan') IS NOT NULL AND json_extract(raw, '$.subscriptionPlan') NOT IN ('none', 'free_tier')) OR (json_extract(raw, '$.subscribedPlan') IS NOT NULL AND json_extract(raw, '$.subscribedPlan') NOT IN ('none', 'free_tier')) OR (json_extract(raw, '$.plan') IS NOT NULL AND json_extract(raw, '$.plan') NOT IN ('none', 'free_tier')) OR json_extract(raw, '$.isSubscribed') = 1 OR json_extract(raw, '$.isSubscribed') = 'true' THEN 1 END) AS INTEGER) AS subscription_vendors,
-      CAST(COUNT(CASE WHEN ${PAID_VENDOR_SQL_D1} THEN 1 END) AS INTEGER) AS subscription_vendors,
-      CAST(COUNT(CASE WHEN json_extract(raw, '$.source') = 'procucev_network' OR (json_extract(raw, '$.buyerId') IS NULL AND json_extract(raw, '$.buyerAccountId') IS NULL) THEN 1 END) AS INTEGER) AS network_suppliers,
-      CAST(COUNT(CASE WHEN json_extract(raw, '$.source') = 'buyer_uploaded' OR json_extract(raw, '$.buyerId') IS NOT NULL OR json_extract(raw, '$.buyerAccountId') IS NOT NULL THEN 1 END) AS INTEGER) AS buyer_uploaded,
-      CAST(COUNT(CASE WHEN status IN ('ACTIVE_VERIFIED', 'VERIFIED', 'ACTIVE') OR json_extract(raw, '$.status') LIKE '%ACTIVE%' OR json_extract(raw, '$.status') LIKE '%VERIFIED%' THEN 1 END) AS INTEGER) AS verified_active
+    SELECT
+      ${SELLER_KPI_COLUMNS_D1}
     FROM vendors
   `;
   try {
     const counts = await getCachedKpiCounts(KPI_R2_KEYS.SELLER, async () => {
+      // On D1 the daily snapshot plus the vendors created since its cutoff replaces a scan of
+      // every vendor (about 1.27M rows read and 6.7 s per run on the prod clone).
+      const snapshotTotals = await vendorStatSnapshotQueries.getVendorTotals();
+      if (snapshotTotals) {
+        return {
+          totalSuppliers: snapshotTotals.totalVendors,
+          subscriptionVendors: snapshotTotals.subscriptionVendors,
+          subscriptionVendorsCount: snapshotTotals.subscriptionVendors,
+          networkSuppliers: snapshotTotals.networkSuppliers,
+          buyerUploaded: snapshotTotals.buyerUploaded,
+          verifiedActive: snapshotTotals.verifiedActive,
+        };
+      }
       const result = await pool.query(pgSql, [], {
         d1: true,
         d1Text: d1Sql,

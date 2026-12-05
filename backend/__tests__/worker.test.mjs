@@ -7,6 +7,7 @@ let reconciliation;
 let chasers;
 let eventOutbox;
 let dailyReport;
+let vendorStats;
 let store;
 let loggerService;
 let originalFetch;
@@ -31,6 +32,10 @@ beforeEach(() => {
     purgeExpiredEventOutboxRows: jest.fn().mockResolvedValue([]),
   };
   dailyReport = { runScheduledDailyRfqReport: jest.fn().mockResolvedValue({ triggered: true }) };
+  vendorStats = {
+    refreshVendorTotalsSnapshot: jest.fn().mockResolvedValue({ cutoffDate: '2026-11-04', totalVendors: 0 }),
+    refreshVendorCategorySnapshot: jest.fn().mockResolvedValue({ cutoffDate: '2026-11-04', categories: 0 }),
+  };
   store = {
     isHydratedFromDB: false,
     hydrateFromDB: jest.fn().mockResolvedValue(undefined),
@@ -48,6 +53,7 @@ beforeEach(() => {
   jest.unstable_mockModule('../src/services/rfqChaserScheduler.js', () => ({ default: chasers }));
   jest.unstable_mockModule('../src/services/eventOutboxService.js', () => ({ default: eventOutbox }));
   jest.unstable_mockModule('../src/services/dailyRfqReportService.js', () => ({ default: dailyReport }));
+  jest.unstable_mockModule('../src/db/vendorStatSnapshotQueries.js', () => ({ default: vendorStats }));
   jest.unstable_mockModule('../src/services/storeService.js', () => ({ default: store }));
   jest.unstable_mockModule('../src/services/loggerService.js', () => ({ logger: loggerService }));
 });
@@ -183,10 +189,13 @@ describe('Worker runtime bindings and fetch bridge', () => {
     jest.unstable_mockModule('../src/services/rfqChaserScheduler.js', () => chasers);
     jest.unstable_mockModule('../src/services/eventOutboxService.js', () => eventOutbox);
     jest.unstable_mockModule('../src/services/dailyRfqReportService.js', () => dailyReport);
+    jest.unstable_mockModule('../src/db/vendorStatSnapshotQueries.js', () => vendorStats);
     const worker = await loadWorker();
     await worker.scheduled({ cron: '* * * * *' }, {}, {});
     expect(app.listen).toHaveBeenCalled();
     expect(emailGateway.pollBothInboxesOnce).toHaveBeenCalled();
+    await worker.scheduled({ cron: '30 0 * * *' }, {}, {});
+    expect(vendorStats.refreshVendorTotalsSnapshot).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -235,15 +244,35 @@ describe('Worker cron jobs', () => {
     expect(store.closeExpiredRFQsDurably).not.toHaveBeenCalled();
   });
 
-  test('runs only the daily report for the daily report trigger', async () => {
+  test('the daily trigger runs the report, the outbox purge and both vendor snapshots, in that order', async () => {
     store.isHydratedFromDB = true;
     const worker = await loadWorker();
     const scheduledTime = new Date('2026-11-04T00:30:00.000Z');
     await worker.scheduled({ cron: '30 0 * * *', scheduledTime: scheduledTime.getTime() }, {}, {});
     expect(dailyReport.runScheduledDailyRfqReport).toHaveBeenCalledWith(scheduledTime);
     expect(dailyReport.runScheduledDailyRfqReport).toHaveBeenCalledTimes(1);
+    expect(eventOutbox.purgeExpiredEventOutboxRows).toHaveBeenCalledTimes(1);
+    expect(vendorStats.refreshVendorTotalsSnapshot).toHaveBeenCalledTimes(1);
+    expect(vendorStats.refreshVendorCategorySnapshot).toHaveBeenCalledTimes(1);
+    const order = [
+      dailyReport.runScheduledDailyRfqReport,
+      eventOutbox.purgeExpiredEventOutboxRows,
+      vendorStats.refreshVendorTotalsSnapshot,
+      vendorStats.refreshVendorCategorySnapshot,
+    ].map((fn) => fn.mock.invocationCallOrder[0]);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
     expect(emailGateway.pollBothInboxesOnce).not.toHaveBeenCalled();
     expect(reconciliation.reconcileOnce).not.toHaveBeenCalled();
+  });
+
+  test('a failed daily report still lets the purge and snapshots run, then reports the failure', async () => {
+    store.isHydratedFromDB = true;
+    dailyReport.runScheduledDailyRfqReport.mockRejectedValue(new Error('report failure'));
+    const worker = await loadWorker();
+    await expect(worker.scheduled({ cron: '30 0 * * *' }, {}, {})).rejects.toThrow('report failure');
+    expect(eventOutbox.purgeExpiredEventOutboxRows).toHaveBeenCalledTimes(1);
+    expect(vendorStats.refreshVendorTotalsSnapshot).toHaveBeenCalledTimes(1);
+    expect(vendorStats.refreshVendorCategorySnapshot).toHaveBeenCalledTimes(1);
   });
 
   test('runs all jobs for an unrecognized or legacy 5-minute trigger and reports rejected jobs', async () => {
@@ -297,7 +326,9 @@ describe('Worker cron jobs', () => {
     await worker.scheduled({ cron: '*/10 * * * *' }, {}, {});
     expect(store.hydrateFromDB).not.toHaveBeenCalled();
     expect(reconciliation.reconcileOnce).toHaveBeenCalledTimes(1);
-    expect(eventOutbox.purgeExpiredEventOutboxRows).toHaveBeenCalledTimes(1);
+    // The outbox purge moved to the daily trigger.
+    expect(eventOutbox.purgeExpiredEventOutboxRows).not.toHaveBeenCalled();
+    expect(vendorStats.refreshVendorTotalsSnapshot).not.toHaveBeenCalled();
   });
 
   test('the daily report hydrates the store before it runs', async () => {

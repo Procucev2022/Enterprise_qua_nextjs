@@ -339,9 +339,12 @@ const EVENT_OUTBOX_ENQUEUE_ATTEMPTS = 3;
 const EVENT_OUTBOX_ENQUEUE_RETRY_MS = 50;
 const EVENT_OUTBOX_POLL_INTERVAL_MS = 60 * 1000;
 const EVENT_OUTBOX_RETENTION_DAYS = 30;
-// Expired outbox rows removed per purge run. Larger backlogs drain over later runs, so one run never
-// rewrites an unbounded number of rows in a single D1 window.
+// Expired outbox rows removed per purge statement, so one statement never rewrites an unbounded
+// number of rows in a single D1 window.
 const EVENT_OUTBOX_PURGE_BATCH_SIZE = 500;
+// The purge runs once a day (the 30 0 * * * cron). It repeats full batches up to this many times; a
+// larger backlog drains over the next days.
+const EVENT_OUTBOX_PURGE_MAX_BATCHES_PER_RUN = 20;
 const D1_NOTIFICATION_INSERT_BATCH_SIZE = 14;
 const EVENT_OUTBOX_NOTIFICATION_BATCH_SIZE = D1_NOTIFICATION_INSERT_BATCH_SIZE;
 const RFQ_AUTO_CLOSE_AFTER_MS = 48 * 60 * 60 * 1000;
@@ -446,6 +449,21 @@ const DATABASE_QUERY_CACHE = Object.freeze({
   BUYER_ACCOUNTS_TTL_MS: 60 * 1000,
   AI_FEED_TTL_MS: 30 * 1000,
   NOTIFICATIONS_TTL_MS: 15 * 1000,
+});
+// Whole-table vendor aggregates (supplier KPI cards, the vendor growth chart, a category's directory
+// total) come from a snapshot that the daily cron writes, plus the vendors created since its cutoff
+// date. See db/vendorStatSnapshotQueries.js.
+const VENDOR_STAT_SNAPSHOT_CONFIG = Object.freeze({
+  TOTALS_KEY: 'vendor_totals_v1',
+  PUBLIC_CATEGORY_KEY: 'vendor_public_category_counts_v1',
+  // A snapshot is used while its cutoff date is no more than this many days old (UTC). An older or
+  // missing snapshot sends requests back to the full live count until the cron writes a new one.
+  MAX_AGE_DAYS: 1,
+  // Per-isolate cache of a snapshot row.
+  READ_CACHE_TTL_MS: 60 * 1000,
+  // After a "no such table" error (migration 0052 not applied yet, as on stage, whose deploy does not
+  // run D1 migrations) an isolate counts live for this long instead of failing a query per request.
+  MISSING_TABLE_RECHECK_MS: 10 * 60 * 1000,
 });
 // How many rows of each collection a Worker isolate loads into its in-memory store on first use.
 // VENDORS matches the bootstrap payload cap (MAX_BOOTSTRAP_VENDORS in storeService.getBootstrapData):
@@ -4720,6 +4738,7 @@ module.exports = {
   INFRASTRUCTURE_HEALTH,
   DATABASE_QUERY_LOGGING,
   DATABASE_QUERY_CACHE,
+  VENDOR_STAT_SNAPSHOT_CONFIG,
   STORE_HYDRATION_READ_LIMITS,
   PUBLIC_VENDOR_MAJOR_LOOKUP_CONFIG,
   PINCODE_LOOKUP_CONFIG,
@@ -4872,6 +4891,7 @@ module.exports = {
   EVENT_OUTBOX_POLL_INTERVAL_MS,
   EVENT_OUTBOX_RETENTION_DAYS,
   EVENT_OUTBOX_PURGE_BATCH_SIZE,
+  EVENT_OUTBOX_PURGE_MAX_BATCHES_PER_RUN,
   D1_NOTIFICATION_INSERT_BATCH_SIZE,
   EVENT_OUTBOX_NOTIFICATION_BATCH_SIZE,
   RFQ_AUTO_CLOSE_AFTER_MS,

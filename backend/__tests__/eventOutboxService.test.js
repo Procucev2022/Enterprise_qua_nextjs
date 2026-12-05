@@ -8,7 +8,13 @@ const eventOutboxService = require('../src/services/eventOutboxService');
 const dailyRfqReportService = require('../src/services/dailyRfqReportService');
 const mailerService = require('../src/services/mailerService');
 const cryptoService = require('../src/services/cryptoService');
-const { DAILY_RFQ_REPORT_CONFIG, EVENT_OUTBOX_MAX_BATCH_SIZE, EVENT_OUTBOX_TYPES } = require('../src/config/constants');
+const {
+  DAILY_RFQ_REPORT_CONFIG,
+  EVENT_OUTBOX_MAX_BATCH_SIZE,
+  EVENT_OUTBOX_TYPES,
+  EVENT_OUTBOX_PURGE_BATCH_SIZE,
+  EVENT_OUTBOX_PURGE_MAX_BATCHES_PER_RUN,
+} = require('../src/config/constants');
 const { logger } = require('../src/services/loggerService');
 
 describe('background event retry outbox', () => {
@@ -1576,5 +1582,36 @@ describe('background event retry outbox', () => {
     purgeSpy.mockResolvedValue(0);
     await expect(eventOutboxService.purgeExpiredEventOutboxRows()).resolves.toBe(0);
     expect(loggerSpy).toHaveBeenCalledTimes(1);
+  });
+
+  test('the daily purge repeats full batches until one comes back short', async () => {
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+    const purgeSpy = jest.spyOn(eventOutboxQueries, 'purgeEventOutboxInDB')
+      .mockResolvedValueOnce(EVENT_OUTBOX_PURGE_BATCH_SIZE)
+      .mockResolvedValueOnce(EVENT_OUTBOX_PURGE_BATCH_SIZE)
+      .mockResolvedValueOnce(7);
+    const infoSpy = jest.spyOn(logger, 'info');
+    const warnSpy = jest.spyOn(logger, 'warn');
+    await expect(eventOutboxService.purgeExpiredEventOutboxRows()).resolves.toBe(EVENT_OUTBOX_PURGE_BATCH_SIZE * 2 + 7);
+    expect(purgeSpy).toHaveBeenCalledTimes(3);
+    expect(infoSpy).toHaveBeenCalledWith('Expired event-outbox rows purged', expect.objectContaining({ batches: 3 }), 'EVENT_OUTBOX');
+    expect(warnSpy).not.toHaveBeenCalledWith(expect.stringContaining('batch limit'), expect.anything(), 'EVENT_OUTBOX');
+  });
+
+  test('the daily purge stops at its batch limit and says the rest waits for the next run', async () => {
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+    const purgeSpy = jest.spyOn(eventOutboxQueries, 'purgeEventOutboxInDB').mockResolvedValue(EVENT_OUTBOX_PURGE_BATCH_SIZE);
+    const warnSpy = jest.spyOn(logger, 'warn');
+    await expect(eventOutboxService.purgeExpiredEventOutboxRows({ maxBatches: 2 })).resolves.toBe(EVENT_OUTBOX_PURGE_BATCH_SIZE * 2);
+    expect(purgeSpy).toHaveBeenCalledTimes(2);
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining('stopped at its batch limit'),
+      { removed: EVENT_OUTBOX_PURGE_BATCH_SIZE * 2, batches: 2 },
+      'EVENT_OUTBOX'
+    );
+
+    purgeSpy.mockClear();
+    await eventOutboxService.purgeExpiredEventOutboxRows();
+    expect(purgeSpy).toHaveBeenCalledTimes(EVENT_OUTBOX_PURGE_MAX_BATCHES_PER_RUN);
   });
 });

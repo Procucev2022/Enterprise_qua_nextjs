@@ -19,6 +19,7 @@ const buyerRfqCreationQueries = require('./buyerRfqCreationQueries');
 const vendorRfqUnlockQueries = require('./vendorRfqUnlockQueries');
 const vendorQuoteCreditQueries = require('./vendorQuoteCreditQueries');
 const vendorQuoteSubmissionQueries = require('./vendorQuoteSubmissionQueries');
+const vendorStatSnapshotQueries = require('./vendorStatSnapshotQueries');
 const { queryCache } = require('./queryCache');
 const {
   INDIAN_STATES,
@@ -575,8 +576,12 @@ function buildVendorsPageQuerySpec({
       OR lower(raw->>'buyerAccountId') = lower($${p})
       OR lower(raw->>'buyerEmail') = lower($${p})
     )`);
+    // The unary + on the public branch keeps it off the 0025 indexes. When every OR branch has an
+    // index, SQLite (with no ANALYZE statistics, as on D1) gathers every match through them and
+    // sorts afterwards: all ~630k public vendors, 1.27M rows read per page. With one branch
+    // unindexed it walks the newest-first index and stops once the page is full.
     d1Conditions.push(`(
-      (lower(json_extract(raw,'$.buyerId')) IS NULL AND lower(json_extract(raw,'$.buyerAccountId')) IS NULL)
+      (+lower(json_extract(raw,'$.buyerId')) IS NULL AND +lower(json_extract(raw,'$.buyerAccountId')) IS NULL)
       OR lower(json_extract(raw,'$.buyerId')) = lower($${p})
       OR lower(json_extract(raw,'$.buyerAccountId')) = lower($${p})
       OR lower(json_extract(raw,'$.buyerEmail')) = lower($${p})
@@ -612,6 +617,35 @@ function buildVendorsPageQuerySpec({
   };
 }
 
+/**
+ * A buyer's category total from the daily vendor snapshot (vendorStatSnapshotQueries), for a
+ * directory page whose only filters are the category, the buyer scope and the active-only status.
+ * Counted live, that total read every vendor in the category (78k rows and 386 ms on average on
+ * the prod clone). Returns null for any other filter or when no usable snapshot exists, and the
+ * caller counts live.
+ */
+async function countVendorsPageFromSnapshot({
+  category, scopedBuyerId, activeOnly, publicOnly, subscriptionOnly, searchText, email, cleanMinorTerms, cleanPincode, state, city,
+}) {
+  const onlyCategoryAndBuyerScope = Boolean(category && scopedBuyerId)
+    && !publicOnly && !subscriptionOnly && !searchText && !email
+    && cleanMinorTerms.length === 0 && !cleanPincode && !state && !city;
+  if (!onlyCategoryAndBuyerScope) return null;
+  try {
+    return await vendorStatSnapshotQueries.countScopedVendorsInCategory({
+      category,
+      buyerId: scopedBuyerId,
+      activeOnly: Boolean(activeOnly),
+    });
+  } catch (err) {
+    logger.warn('Vendor directory snapshot count failed; counting live instead', {
+      error: err,
+      operation: 'vendor-directory-snapshot-count',
+    }, 'DATABASE_QUERY');
+    return null;
+  }
+}
+
 async function executeVendorsPageSingleQuery({
   spec,
   searchText = '',
@@ -628,6 +662,7 @@ async function executeVendorsPageSingleQuery({
   category,
   state,
   city,
+  subscriptionOnly = false,
 }) {
   const {
     params,
@@ -648,7 +683,17 @@ async function executeVendorsPageSingleQuery({
     !cleanPincode &&
     (d1Bridge.getD1Binding() || d1Bridge.getD1HttpClient())
   );
+  let totalFromSnapshot = false;
   if (!skipCount && !isD1SearchWithoutCount) {
+    const snapshotTotal = await countVendorsPageFromSnapshot({
+      category, scopedBuyerId, activeOnly, publicOnly, subscriptionOnly, searchText, email, cleanMinorTerms, cleanPincode, state, city,
+    });
+    if (snapshotTotal !== null) {
+      total = snapshotTotal;
+      totalFromSnapshot = true;
+    }
+  }
+  if (!skipCount && !isD1SearchWithoutCount && !totalFromSnapshot) {
     const isUnfiltered = conditions.length === 0 || (publicOnly && conditions.length === 1) || (scopedBuyerId && !searchText && !category && cleanMinorTerms.length === 0 && !cleanPincode && !email && !state && !city);
     if (
       isUnfiltered &&
@@ -720,6 +765,12 @@ async function executeVendorsPageSingleQuery({
   if (isD1SearchWithoutCount) {
     const hasMoreRows = rawRows.length > effectiveLimit;
     total = Number(effectiveOffset) + slicedRows.length + (hasMoreRows ? 1 : 0);
+  }
+  if (totalFromSnapshot) {
+    // A snapshot total can lag vendors that changed since its cutoff. It never reports fewer
+    // vendors than are on screen, and a full page that reaches it keeps "Load more" available.
+    const shown = Number(effectiveOffset) + rawRows.length;
+    if (shown >= total) total = rawRows.length >= Number(effectiveLimit) ? shown + 1 : shown;
   }
   const response = {
     rows: mapVendorPageRows(slicedRows, { publicOnly, activeOnly }),
@@ -899,6 +950,7 @@ async function getVendorsPageFromDB({ limit, offset, search = '', email = '', ca
     category,
     state,
     city,
+    subscriptionOnly,
   });
   if (singleResult.fromStaleCache) {
     return { rows: singleResult.rows, total: singleResult.total };
@@ -1227,7 +1279,7 @@ async function executePincodeTieredPublicVendorQuery({
  * Public (Procucev-network) vendor rows whose MAJOR category is one of the given RFQ
  * category signals, newest first, capped by `limit` (and prioritized by delivery pincode when given).
  *
- * It reads the indexed major_category column (idx_vendors_major_category_nocase /
+ * It reads the indexed major_category column (idx_vendors_major_category_created_at /
  * idx_vendors_major_pincode_created_at), so it reads only matching vendors without full table scans.
  *
  * @param {string[]} signals Category strings the RFQ carries.
@@ -1514,7 +1566,7 @@ async function getVendorByEmailFromDB(email, { fresh = false } = {}) {
   }
 
   // 1. Primary lookup by indexed email column.
-  // Using `email = $1 COLLATE NOCASE` on SQLite/D1 leverages idx_vendors_email / idx_vendors_email_nocase
+  // Using `email = $1 COLLATE NOCASE` on SQLite/D1 leverages idx_vendors_email_nocase
   // and reads exactly 1 row instead of 633,814 rows!
   let result = await pool.query(
     `SELECT raw FROM vendors WHERE lower(email) = lower($1) LIMIT 1`,
@@ -1784,6 +1836,10 @@ async function getVendorsUploadedByBuyerFromDB(buyerId, buyerEmail = null, buyer
   return rows;
 }
 
+// A vendor record a buyer added or uploaded. Migration 0051's partial index
+// idx_vendors_buyer_linked_phone repeats this WHERE clause term for term; change both together.
+const BUYER_LINKED_VENDOR_SQL_D1 = "(json_extract(raw, '$.buyerId') IS NOT NULL OR json_extract(raw, '$.buyerAccountId') IS NOT NULL OR json_extract(raw, '$.buyerEmail') IS NOT NULL OR json_extract(raw, '$.addedByBuyerCompany') IS NOT NULL)";
+
 /**
  * Retrieves all unique buyers who uploaded or added a specific seller/vendor.
  */
@@ -1822,13 +1878,26 @@ async function getAssociatedBuyersForVendorFromDB(vendor, limit = 100) {
     try {
       const emailCondition = vendorEmail ? 'lower(email) = lower($1)' : '1=0';
       const phoneCondition = vendorPhone ? "(raw->>'phone' = $2 AND $2 != '')" : '1=0';
+      // D1: lower(email) and raw->>'phone' had no index, so each dossier view read every vendor
+      // (~634k rows, 1.9 s). Each branch now searches an index: idx_vendors_email_nocase, and
+      // migration 0051's idx_vendors_buyer_linked_phone, whose WHERE clause BUYER_LINKED_VENDOR_SQL_D1
+      // repeats. A UNION keeps both lookups; an OR made SQLite scan the whole phone index.
+      const d1Lookups = [];
+      if (vendorEmail) d1Lookups.push(`SELECT rowid FROM vendors WHERE email = $1 COLLATE NOCASE AND ${BUYER_LINKED_VENDOR_SQL_D1}`);
+      if (vendorPhone) d1Lookups.push(`SELECT rowid FROM vendors WHERE json_extract(raw, '$.phone') = $2 AND ${BUYER_LINKED_VENDOR_SQL_D1}`);
       const relatedResult = await pool.query(
         `SELECT raw FROM vendors
          WHERE (${emailCondition} OR ${phoneCondition})
            AND (raw->>'buyerId' IS NOT NULL OR raw->>'buyerAccountId' IS NOT NULL OR raw->>'buyerEmail' IS NOT NULL OR raw->>'addedByBuyerCompany' IS NOT NULL)
          LIMIT 25`,
         [vendorEmail, vendorPhone],
-        { d1: true, useCache: true, tag: 'vendors', ttlMs: 120000 }
+        {
+          d1: true,
+          d1Text: `SELECT raw FROM vendors WHERE rowid IN (${d1Lookups.join(' UNION ')}) LIMIT 25`,
+          useCache: true,
+          tag: 'vendors',
+          ttlMs: 120000,
+        }
       );
       for (const row of relatedResult.rows || []) {
         const parsed = parseVendorRaw(row.raw) || {};
