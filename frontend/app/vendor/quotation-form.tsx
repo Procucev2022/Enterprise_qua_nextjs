@@ -509,7 +509,11 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
       return false;
     }
 
-    const assignedList = rfqRecord?.assignedVendors || (rfq as { assignedVendors?: unknown[] })?.assignedVendors || (rfqRecord?.followUpData as { vendors?: unknown[] })?.vendors;
+    // A vendor's copy of an RFQ lists only its own invite entry, so the server's verdict decides.
+    // The list search below is for an RFQ without one.
+    const assignment = rfqRecord?.viewerAssignment || rfq?.viewerAssignment;
+    if (assignment?.hasAssignedVendors) return assignment.isAssigned;
+    const assignedList = assignment ? undefined : (rfqRecord?.assignedVendors || (rfq as { assignedVendors?: unknown[] })?.assignedVendors || (rfqRecord?.followUpData as { vendors?: unknown[] })?.vendors);
     if (Array.isArray(assignedList) && assignedList.length > 0) {
       // Check if the vendor was explicitly invited/assigned by the buyer
       const isExplicitlyAssigned = (assignedList as Array<Record<string, unknown>>).some((v) => {

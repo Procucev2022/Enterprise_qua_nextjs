@@ -109,6 +109,28 @@ describe('isPublicRfqForVendor & isRfqDownloadedByVendor helpers', () => {
     expect(isPublicRfqForVendor(rfqWithAssigned, { currentUserSession: sessionOther })).toBe(true);
   });
 
+  test('isPublicRfqForVendor follows the server verdict on a vendor copy, which holds no other supplier', () => {
+    const buyerVendors = [{ buyerCompany: 'Acme Corp', buyerId: 'b-acme' }];
+    const fromRosterBuyer: RFQItem = { ...baseRfq, buyerAccountName: 'Acme Corp', buyerAccountId: 'b-acme', assignedVendors: [] };
+
+    // On the invite list: direct, though the copy has no roster entry to match against the session.
+    expect(isPublicRfqForVendor({ ...baseRfq, assignedVendors: [], viewerAssignment: { hasAssignedVendors: true, isAssigned: true } })).toBe(false);
+    // Left off the invite list: public, even from a buyer whose roster has this vendor.
+    expect(isPublicRfqForVendor(
+      { ...fromRosterBuyer, viewerAssignment: { hasAssignedVendors: true, isAssigned: false } },
+      { buyerVendors: buyerVendors as any }
+    )).toBe(true);
+    // No invite list: the buyer roster decides.
+    expect(isPublicRfqForVendor(
+      { ...fromRosterBuyer, viewerAssignment: { hasAssignedVendors: false, isAssigned: false } },
+      { buyerVendors: buyerVendors as any }
+    )).toBe(false);
+    // The verdict on the store's copy counts when the RFQ passed in has none.
+    expect(isPublicRfqForVendor(baseRfq, {
+      rfqs: [{ ...baseRfq, viewerAssignment: { hasAssignedVendors: true, isAssigned: true } }],
+    })).toBe(false);
+  });
+
   test('isPublicRfqForVendor detects client roster relationship', () => {
     const rfqWithBuyer: RFQItem = {
       ...baseRfq,

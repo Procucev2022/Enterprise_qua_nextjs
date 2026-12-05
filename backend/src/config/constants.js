@@ -376,6 +376,30 @@ const D1_NOTIFICATION_INSERT_BATCH_SIZE = 14;
 const EVENT_OUTBOX_NOTIFICATION_BATCH_SIZE = D1_NOTIFICATION_INSERT_BATCH_SIZE;
 const RFQ_AUTO_CLOSE_AFTER_MS = 48 * 60 * 60 * 1000;
 const VENDOR_BUYER_VISIBILITY_WINDOW_MS = 50 * 60 * 60 * 1000;
+/**
+ * RFQ fields removed from every response to a vendor (rfqController.applyVendorBuyerPrivacy). They
+ * describe other vendors, other buyers or staff, and the vendor portal never displays them. Before
+ * this list every vendor who could open an RFQ received followUpData.vendors (each invited supplier's
+ * name, email, phone, GSTIN, PAN, turnover, credits and bid status) and vendorInvitationTargets.
+ * assignedVendors and inquiries are reduced to the vendor's own entries instead of removed.
+ */
+const VENDOR_RFQ_HIDDEN_FIELDS = Object.freeze([
+  'followUpData',
+  'vendorInvitationTargets',
+  'sharedBuyerEmails',
+  'sharedBuyerAccountIds',
+  'closedByEmail',
+  'extendedByEmail',
+]);
+/** Award and purchase-order fields, kept only for the vendor the RFQ was awarded to. */
+const VENDOR_RFQ_AWARD_FIELDS = Object.freeze([
+  'awardedVendor',
+  'awardedVendorId',
+  'awardedAmount',
+  'poNumber',
+  'poShaSignature',
+  'poIssueDate',
+]);
 const RFQ_AUTO_CLOSE_POLL_INTERVAL_MS = 60 * 1000;
 const RFQ_AUTO_CLOSE_REASON = 'Official closure 48 hours after release';
 const RFQ_QUOTES_SEALED_REASON = 'Received quotes remain hidden from the buyer for 48 hours after release to preserve bidding integrity.';
@@ -491,6 +515,23 @@ const VENDOR_STAT_SNAPSHOT_CONFIG = Object.freeze({
   // After a "no such table" error (migration 0052 not applied yet, as on stage, whose deploy does not
   // run D1 migrations) an isolate counts live for this long instead of failing a query per request.
   MISSING_TABLE_RECHECK_MS: 10 * 60 * 1000,
+});
+// The D1 vendor directory search reads vendor_search_text (migration 0055), a narrow copy of the
+// searched vendor fields that triggers on vendors keep current, instead of every vendor's raw JSON.
+// The 10-minute cron copies the vendors that existed before the migration in rowid batches, and the
+// search uses the table only once that copy is complete. See db/vendorSearchTextQueries.js.
+const VENDOR_SEARCH_TEXT_CONFIG = Object.freeze({
+  // Vendor rowids copied per statement. A batch parses about ten JSON fields per vendor and writes
+  // two rows per vendor (the row and its vendor_id index entry).
+  BACKFILL_BATCH_ROWS: 1000,
+  // One cron run stops after this many batches, or once it has run for RUN_BUDGET_MS.
+  BACKFILL_MAX_BATCHES_PER_RUN: 60,
+  BACKFILL_RUN_BUDGET_MS: 60 * 1000,
+  // Wait between batches, so user queries run in between.
+  BACKFILL_PAUSE_MS: 500,
+  // How long an isolate keeps a "copy not complete" answer before reading the state row again.
+  // A complete copy is remembered for the life of the isolate.
+  READY_RECHECK_MS: 5 * 60 * 1000,
 });
 // How many rows of each collection a Worker isolate loads into its in-memory store on first use.
 // VENDORS matches the bootstrap payload cap (MAX_BOOTSTRAP_VENDORS in storeService.getBootstrapData):
@@ -2695,6 +2736,11 @@ const RFQ_CREATION_ERRORS = Object.freeze({
   FREE_CREDITS_EXHAUSTED: `Your ${BUYER_FREE_TRIAL_RFQ_CREDITS} free trial RFQ credits for V1/V2/V3 have been fully used. Upgrade to a paid plan to raise more V1/V2/V3 RFQs, or continue using V0 Free Starter for Procucev Network RFQs.`,
 });
 
+const RFQ_INQUIRY_MESSAGES = Object.freeze({
+  VENDOR_REPLY_FORBIDDEN:
+    'Only the buyer or a category manager can reply to a vendor inquiry. To add to your question, post a new message on it instead.',
+});
+
 const RFQ_NOTIFICATION_MESSAGES = Object.freeze({
   VENDOR_CATEGORY_UPDATE_EMAIL_QUEUED:
     'The vendor category update request is saved and queued. Delivery will retry automatically if the email provider is unavailable.',
@@ -4818,6 +4864,7 @@ module.exports = {
   DATABASE_QUERY_LOGGING,
   DATABASE_QUERY_CACHE,
   VENDOR_STAT_SNAPSHOT_CONFIG,
+  VENDOR_SEARCH_TEXT_CONFIG,
   STORE_HYDRATION_READ_LIMITS,
   PUBLIC_VENDOR_MAJOR_LOOKUP_CONFIG,
   PINCODE_LOOKUP_CONFIG,
@@ -4877,6 +4924,7 @@ module.exports = {
   VENDOR_FREE_CREDITS_LIMIT,
   RFQ_DOWNLOAD_ERRORS,
   RFQ_CREATION_ERRORS,
+  RFQ_INQUIRY_MESSAGES,
   RFQ_NOTIFICATION_MESSAGES,
   RFQ_NOTIFICATION_ERROR_CODES,
   VENDOR_CREDITS_EXHAUSTED_NOTIFICATION,
@@ -4975,6 +5023,8 @@ module.exports = {
   EVENT_OUTBOX_NOTIFICATION_BATCH_SIZE,
   RFQ_AUTO_CLOSE_AFTER_MS,
   VENDOR_BUYER_VISIBILITY_WINDOW_MS,
+  VENDOR_RFQ_HIDDEN_FIELDS,
+  VENDOR_RFQ_AWARD_FIELDS,
   RFQ_AUTO_CLOSE_POLL_INTERVAL_MS,
   RFQ_AUTO_CLOSE_REASON,
   RFQ_QUOTES_SEALED_REASON,

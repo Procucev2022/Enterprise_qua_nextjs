@@ -7098,12 +7098,15 @@ class StoreService {
       timestamp,
     };
 
-    // Check if there is an existing thread for this vendor
+    // The vendor's existing thread, by vendor id or email. The name decides only for a message that
+    // carries neither: two suppliers can share a name, and a vendor naming a competitor would
+    // otherwise post into the competitor's thread and receive it back.
+    const hasVendorIdentity = Boolean(vendorId || vendorEmail);
     const existingIndex = existingInquiries.findIndex(
       (inq) =>
         (vendorId && inq.vendorId === vendorId) ||
         (vendorEmail && inq.vendorEmail && inq.vendorEmail.toLowerCase() === vendorEmail.toLowerCase()) ||
-        (inq.vendorName && inq.vendorName.toLowerCase() === vendorName.toLowerCase())
+        (!hasVendorIdentity && inq.vendorName && inq.vendorName.toLowerCase() === vendorName.toLowerCase())
     );
 
     let updatedInquiry;

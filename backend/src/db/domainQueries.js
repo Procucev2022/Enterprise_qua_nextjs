@@ -20,6 +20,7 @@ const vendorRfqUnlockQueries = require('./vendorRfqUnlockQueries');
 const vendorQuoteCreditQueries = require('./vendorQuoteCreditQueries');
 const vendorQuoteSubmissionQueries = require('./vendorQuoteSubmissionQueries');
 const vendorStatSnapshotQueries = require('./vendorStatSnapshotQueries');
+const vendorSearchTextQueries = require('./vendorSearchTextQueries');
 const { queryCache } = require('./queryCache');
 const {
   INDIAN_STATES,
@@ -322,6 +323,9 @@ function buildVendorsPageQuerySpec({
   activeOnly,
   subscriptionOnly,
   buyerUploadedOnly,
+  // D1 only: test search tokens against vendor_search_text (alias s) instead of each vendor's raw
+  // JSON. getVendorsPageFromDB sets it when the table is complete and the search qualifies.
+  d1SearchTable = false,
 }) {
   const params = [];
   // Two parallel condition lists, not one translated after the fact: ILIKE
@@ -337,6 +341,7 @@ function buildVendorsPageQuerySpec({
   if (searchTokens.length > 0) {
     const tokenConditions = [];
     const d1TokenConditions = [];
+    const d1SearchTextTests = [];
 
     for (const token of searchTokens) {
       const trimmed = String(token || '').trim();
@@ -428,7 +433,12 @@ function buildVendorsPageQuerySpec({
         OR raw->>'city' ILIKE $${p}
         OR raw->>'deliveryLocation' ILIKE $${p})`);
 
-      const d1SearchPrefilter = `(raw LIKE $${p} OR major_category LIKE $${p} OR email LIKE $${p})`;
+      // The search text holds every field tested below, so it is the same pre-check, on ~60 bytes
+      // per vendor instead of its whole raw JSON.
+      const d1SearchPrefilter = d1SearchTable
+        ? `s.search_text LIKE $${p}`
+        : `(raw LIKE $${p} OR major_category LIKE $${p} OR email LIKE $${p})`;
+      if (d1SearchTable) d1SearchTextTests.push(d1SearchPrefilter);
       const d1SearchCondition = `(${d1SearchPrefilter} AND (${d1CatCondition}
         OR lower(email) LIKE lower($${p})
         OR ${d1NameCondition}
@@ -443,6 +453,10 @@ function buildVendorsPageQuerySpec({
 
     if (tokenConditions.length > 0) {
       conditions.push(`(${tokenConditions.join(' OR ')})`);
+      // With several tokens the OR below names both tables, so SQLite could only test it after
+      // reading the vendor row. Their search text tests alone are a separate term that it applies
+      // to each search row before the vendor lookup.
+      if (d1SearchTextTests.length > 1) d1Conditions.push(`(${d1SearchTextTests.join(' OR ')})`);
       d1Conditions.push(`(${d1TokenConditions.join(' OR ')})`);
     }
   }
@@ -633,6 +647,7 @@ function buildVendorsPageQuerySpec({
     d1BaseParams,
     pgOrderPrefix,
     d1OrderPrefix,
+    d1SearchTable: Boolean(d1SearchTable),
   };
 }
 
@@ -730,7 +745,7 @@ async function executeVendorsPageSingleQuery({
       try {
         const d1CountSql = isUnfiltered && !d1Where
           ? 'SELECT CAST(coalesce(MAX(rowid), 0) AS INTEGER) AS total FROM vendors'
-          : `SELECT CAST(COUNT(*) AS INTEGER) AS total FROM vendors ${d1Where}`;
+          : `SELECT CAST(COUNT(*) AS INTEGER) AS total FROM ${spec.d1SearchTable ? vendorSearchTextQueries.VENDOR_SEARCH_TEXT_FROM : 'vendors'} ${d1Where}`;
         const countResult = await pool.query(
           `SELECT COUNT(*)::int AS total FROM vendors ${where}`,
           [...params],
@@ -808,6 +823,12 @@ async function executeVendorsPageSingleQuery({
 /** The data statement of one vendor directory page. Shared by the page read and the hydration batch. */
 function buildVendorsPageDataStatement(spec, queryLimit, offset) {
   const { params, where, d1Where, d1BaseParams, pgOrderPrefix, d1OrderPrefix } = spec;
+  // On the search table the vendor columns are qualified (both tables have created_at), and the
+  // order comes from s.created_at, which the table's primary key already provides.
+  const d1Select = spec.d1SearchTable
+    ? `SELECT vendors.id AS id, vendors.created_at AS created_at, vendors.updated_at AS updated_at, vendors.raw AS raw FROM ${vendorSearchTextQueries.VENDOR_SEARCH_TEXT_FROM}`
+    : 'SELECT id, created_at, updated_at, raw FROM vendors';
+  const d1OrderColumn = spec.d1SearchTable ? 's.created_at' : 'created_at';
   const dataParams = [...params, queryLimit, offset];
   const d1DataParams = d1BaseParams ? [...d1BaseParams, queryLimit, offset] : null;
   const d1LimitIdx = d1DataParams ? d1DataParams.length - 1 : dataParams.length - 1;
@@ -815,7 +836,7 @@ function buildVendorsPageDataStatement(spec, queryLimit, offset) {
   return {
     text: `SELECT id, created_at, updated_at, raw FROM vendors ${where} ORDER BY ${pgOrderPrefix}created_at DESC LIMIT $${dataParams.length - 1} OFFSET $${dataParams.length}`,
     params: dataParams,
-    d1Text: `SELECT id, created_at, updated_at, raw FROM vendors ${d1Where} ORDER BY ${d1OrderPrefix}created_at DESC LIMIT $${d1LimitIdx} OFFSET $${d1OffsetIdx}`,
+    d1Text: `${d1Select} ${d1Where} ORDER BY ${d1OrderPrefix}${d1OrderColumn} DESC LIMIT $${d1LimitIdx} OFFSET $${d1OffsetIdx}`,
     // pool.query's override for D1: set only when the D1 text binds a different parameter list.
     d1Params: d1DataParams,
     d1BoundParams: d1DataParams || dataParams,
@@ -881,6 +902,19 @@ async function getVendorsPageFromDB({ limit, offset, search = '', email = '', ca
   const effectiveLimit = Number.isInteger(Number(limit)) && Number(limit) > 0 ? Math.min(Number(limit), 1000) : (limit !== undefined ? limit : 50);
   const effectiveOffset = Number.isInteger(Number(offset)) && Number(offset) >= 0 ? Number(offset) : (offset !== undefined ? offset : 0);
   const searchTokens = search ? parseSearchTokens(search) : [];
+  const isD1Runtime = Boolean(d1Bridge.getD1Binding() || d1Bridge.getD1HttpClient());
+  // vendor_search_text replaces the raw JSON scan for a free-text search whose other filters are
+  // tested on each candidate vendor anyway. A category, email, plan or buyer-upload filter is left
+  // on the vendors indexes that serve it, and so is an email token.
+  const d1SearchTable = isD1Runtime
+    && searchTokens.length > 0
+    && !searchTokens.some((token) => String(token).includes('@'))
+    && !email
+    && !category
+    && cleanMinorTerms.length === 0
+    && !subscriptionOnly
+    && !(buyerUploadedOnly && !publicOnly)
+    && await vendorSearchTextQueries.isVendorSearchTextReady();
   const buildSpec = (tokensSubset) => buildVendorsPageQuerySpec({
     searchTokens: tokensSubset,
     email,
@@ -894,10 +928,10 @@ async function getVendorsPageFromDB({ limit, offset, search = '', email = '', ca
     activeOnly,
     subscriptionOnly,
     buyerUploadedOnly,
+    d1SearchTable,
   });
 
   const fullSpec = buildSpec(searchTokens);
-  const isD1Runtime = Boolean(d1Bridge.getD1Binding() || d1Bridge.getD1HttpClient());
   const maxD1Params = VENDOR_DIRECTORY_QUERY_CONFIG.MAX_D1_SEARCH_PARAMS;
 
   if (isD1Runtime && searchTokens.length > 1 && countD1WhereParamOccurrences(fullSpec.d1Where) > maxD1Params) {

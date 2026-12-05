@@ -100,6 +100,7 @@ const rfqChaserSchedulerModule = await import('./services/rfqChaserScheduler.js'
 const eventOutboxModule = await import('./services/eventOutboxService.js');
 const dailyRfqReportModule = await import('./services/dailyRfqReportService.js');
 const vendorStatSnapshotModule = await import('./db/vendorStatSnapshotQueries.js');
+const vendorSearchTextModule = await import('./db/vendorSearchTextQueries.js');
 const app = appModule.default || appModule;
 const emailGatewayService = emailGatewayModule.default || emailGatewayModule;
 const zohoReconciliationService = zohoReconciliationModule.default || zohoReconciliationModule;
@@ -107,6 +108,7 @@ const rfqChaserScheduler = rfqChaserSchedulerModule.default || rfqChaserSchedule
 const eventOutboxService = eventOutboxModule.default || eventOutboxModule;
 const dailyRfqReportService = dailyRfqReportModule.default || dailyRfqReportModule;
 const vendorStatSnapshots = vendorStatSnapshotModule.default || vendorStatSnapshotModule;
+const vendorSearchText = vendorSearchTextModule.default || vendorSearchTextModule;
 
 const PORT = 4000;
 app.listen(PORT);
@@ -217,9 +219,12 @@ async function scheduled(controller, workerEnv, ctx) {
     // A vendor snapshot that is missing (a database the daily run has not reached yet) or too old
     // (a missed daily run) is written here, so KPI requests stop counting every vendor live within
     // ten minutes instead of at the next 00:30 UTC run. A usable snapshot costs one row read.
+    // The vendor_search_text copy (migration 0055) then continues in small batches until it is
+    // complete; after that each run costs one row read.
     await runCronJobsInTurn([
       () => zohoReconciliationService.reconcileOnce(),
       () => vendorStatSnapshots.refreshMissingVendorStatSnapshots(),
+      () => vendorSearchText.backfillVendorSearchText(),
     ]);
     return;
   }
@@ -238,6 +243,7 @@ async function scheduled(controller, workerEnv, ctx) {
     () => eventOutboxService.purgeExpiredEventOutboxRows(),
     () => storeService.closeExpiredRFQsDurably(),
     () => vendorStatSnapshots.refreshMissingVendorStatSnapshots(),
+    () => vendorSearchText.backfillVendorSearchText(),
   ]);
 }
 

@@ -368,6 +368,9 @@ describe('Domain queries (vendors + RFQs, Neon PostgreSQL)', () => {
       test('skips full-table COUNT(*) on D1 free-text search and uses limit + 1 pagination window', async () => {
         const d1Bridge = require('../src/db/d1Bridge');
         jest.spyOn(d1Bridge, 'getD1Binding').mockReturnValue({});
+        // The raw JSON search, as before vendor_search_text is complete (vendorSearchText.test.js
+        // covers the table path).
+        jest.spyOn(require('../src/db/vendorSearchTextQueries'), 'isVendorSearchTextReady').mockResolvedValue(false);
         try {
           const query = jest
             .fn()

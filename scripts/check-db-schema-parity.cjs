@@ -46,7 +46,6 @@ const REQUIRED_ACCESS_PATHS = Object.freeze({
     { table: 'chaser_queue', columns: ['vendor_id', 'created_at DESC'], query: 'vendor dossier communication history from chaser_queue' },
     { table: 'obd_call_campaigns', columns: ['rfq_number', 'vendor_id', 'created_at DESC'], query: 'latest OBD call campaign per vendor and RFQ' },
     { table: 'vendor_master_records', columns: ['lower(email)'], query: 'vendor dossier buyer lookup in vendor_master_records' },
-    { table: 'payment_dues_communications', columns: ['lower(account_type)'], query: 'directory KPI outreach analytics by account type' },
     { table: 'vendor_directory_sessions', columns: ['lower(email)', 'login_at DESC'], query: 'vendor directory session history by email' },
     { table: 'notifications', columns: ['recipient_id', 'created_at DESC'], query: 'notifications lookup by recipient ID' },
     { table: 'event_outbox', columns: ['status', 'lease_until'], query: 'per-minute event outbox stale lease recovery' },
@@ -71,10 +70,10 @@ const REQUIRED_ACCESS_PATHS = Object.freeze({
     { table: 'chaser_queue', columns: ['vendor_id', 'created_at DESC'], query: 'vendor dossier communication history from chaser_queue' },
     { table: 'obd_call_campaigns', columns: ['rfq_number', 'vendor_id', 'created_at DESC'], query: 'latest OBD call campaign per vendor and RFQ' },
     { table: 'vendor_master_records', columns: ['lower(email)'], query: 'vendor dossier buyer lookup in vendor_master_records' },
-    { table: 'payment_dues_communications', columns: ['lower(account_type)'], query: 'directory KPI outreach analytics by account type' },
     { table: 'vendor_directory_sessions', columns: ['lower(email)', 'login_at DESC'], query: 'vendor directory session history by email' },
     { table: 'notifications', columns: ['recipient_id', 'created_at DESC'], query: 'notifications lookup by recipient ID' },
     { table: 'event_outbox', columns: ['status', 'lease_until'], query: 'per-minute event outbox stale lease recovery' },
+    { table: 'vendor_search_text', columns: ['vendor_id'], query: 'vendors triggers keeping the directory search text current' },
   ],
 });
 

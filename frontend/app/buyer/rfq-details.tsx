@@ -604,7 +604,11 @@ export function isPublicRfqForVendor(
   const myVendorId = String(session?.orgId || session?.vendorId || '').toLowerCase().trim();
   const myVendorName = String(session?.orgName || session?.name || '').toLowerCase().trim();
 
-  const assignedList = rfq.assignedVendors || storeRfq?.assignedVendors;
+  // A vendor's copy of an RFQ lists only its own invite entry, so the server's verdict decides.
+  // The list search below is for an RFQ without one.
+  const assignment = rfq.viewerAssignment || storeRfq?.viewerAssignment;
+  if (assignment?.hasAssignedVendors) return !assignment.isAssigned;
+  const assignedList = assignment ? undefined : (rfq.assignedVendors || storeRfq?.assignedVendors);
   if (Array.isArray(assignedList) && assignedList.length > 0) {
     const isExplicitlyAssigned = assignedList.some((v: any) => {
       if (!v) return false;

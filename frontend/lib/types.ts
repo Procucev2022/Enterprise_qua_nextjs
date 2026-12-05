@@ -676,6 +676,18 @@ export interface RFQAiSummary {
   generatedAt: string;
 }
 
+/**
+ * Whether the signed-in vendor is on an RFQ's invite list, decided by the server. A vendor's copy
+ * of an RFQ carries only its own assignedVendors entry, never the other invited suppliers, so the
+ * vendor portal reads this instead of searching the list. Absent for buyers and category managers.
+ */
+export interface VendorRfqViewerAssignment {
+  /** The RFQ has an invite list (assignedVendors, or followUpData.vendors when it has none). */
+  hasAssignedVendors: boolean;
+  /** The signed-in vendor is on that list, by id, email or name. */
+  isAssigned: boolean;
+}
+
 export interface RFQItem {
   id: string;
   rfqNumber: string;
@@ -738,6 +750,8 @@ export interface RFQItem {
    * category-manager/all-rfqs.tsx's "Invite Vendors" action.
    */
   assignedVendors?: RFQAssignedVendor[];
+  /** Set on a vendor's copy of the RFQ. See VendorRfqViewerAssignment. */
+  viewerAssignment?: VendorRfqViewerAssignment;
   /** Count of Procucev network vendors associated with this RFQ version */
   procucevVendorCount?: number;
   /** Whether RFQ is pending manual vendor assignment by a Category Manager */
@@ -958,6 +972,8 @@ export interface VendorOpportunity {
   sourcingMode?: string;
   category?: string;
   assignedVendors?: RFQAssignedVendor[];
+  /** Copied from the RFQ (RFQItem.viewerAssignment). */
+  viewerAssignment?: VendorRfqViewerAssignment;
   createdAt?: string;
 }
 

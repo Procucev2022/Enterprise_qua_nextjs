@@ -391,6 +391,8 @@ describe('PostgreSQL migration runner', () => {
         '0051_vendor_and_chaser_access_paths',
         '0052_vendor_stat_snapshots',
         '0053_d1_query_optimization_and_index_cleanup',
+        '0054_drop_outreach_account_type_index',
+        '0055_vendor_search_text',
       ]);
     } finally {
       fs.rmSync(directory, { recursive: true, force: true });

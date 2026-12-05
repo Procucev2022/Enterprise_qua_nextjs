@@ -24,7 +24,6 @@ const EXPECTED_NEW_INDEXES = [
   'idx_vendors_buyer_uploaded_created_at',
   'idx_obd_call_campaigns_rfq_vendor_created',
   'idx_vendor_master_records_email_lower',
-  'idx_payment_dues_comm_account_type_lower',
   'idx_vdir_sessions_email_lower_login',
   'idx_vdir_sessions_login_at',
   'idx_notifications_recipient_id_created',
@@ -93,7 +92,7 @@ describeWithSqlite('D1 query optimization and index cleanup (migration 0053)', (
   const planOf = (sql, ...args) => db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...args).map((row) => row.detail).join(' | ');
   const fullScanOf = (table, plan) => new RegExp(`(^| \\| )SCAN ${table}( \\||$)`).test(plan);
 
-  test('migration 0053 creates all 11 targeted indexes, drops all 15 redundant indexes, and ships both dialects', () => {
+  test('migration 0053 creates its 10 remaining targeted indexes, drops all 15 redundant indexes, and ships both dialects', () => {
     const names = new Set(
       db.prepare("SELECT name FROM sqlite_master WHERE type = 'index'").all().map((row) => row.name)
     );
@@ -108,6 +107,20 @@ describeWithSqlite('D1 query optimization and index cleanup (migration 0053)', (
 
     expect(fs.existsSync(path.join(MIGRATIONS, '0053_d1_query_optimization_and_index_cleanup.d1.sql'))).toBe(true);
     expect(fs.existsSync(path.join(MIGRATIONS, '0053_d1_query_optimization_and_index_cleanup.pg.sql'))).toBe(true);
+  });
+  test('migration 0054 drops the outreach analytics index of 0053 in both dialects, and the communications list never used it', () => {
+    expect(indexNames(db, 'payment_dues_communications')).not.toContain('idx_payment_dues_comm_account_type_lower');
+    for (const dialect of ['d1', 'pg']) {
+      const sql = fs.readFileSync(path.join(MIGRATIONS, `0054_drop_outreach_account_type_index.${dialect}.sql`), 'utf8');
+      expect(sql).toContain('DROP INDEX IF EXISTS idx_payment_dues_comm_account_type_lower;');
+    }
+    // queryCommunications filters account_type OR metadata.entityType; SQLite answers that from the
+    // account or sent_at indexes, not from an index on lower(account_type).
+    const entityFilter = "(LOWER(account_type) = LOWER(?) OR LOWER(metadata->>'entityType') = LOWER(?))";
+    expect(planOf(`SELECT * FROM payment_dues_communications WHERE ${entityFilter} ORDER BY sent_at DESC LIMIT 20`, 'buyer', 'buyer'))
+      .toContain('idx_payment_dues_communications_sent');
+    expect(planOf(`SELECT * FROM payment_dues_communications WHERE account_id = ? AND ${entityFilter} ORDER BY sent_at DESC LIMIT 20`, 'b-1', 'buyer', 'buyer'))
+      .toContain('idx_pd_comm_account');
   });
 
   test('evaluation360Queries reads requested vendors via idx_vendors_evaluation_requested without scanning vendors', async () => {
@@ -222,10 +235,6 @@ describeWithSqlite('D1 query optimization and index cleanup (migration 0053)', (
       'a@b.com'
     )).toContain('idx_vendor_master_records_email_lower');
 
-    expect(planOf(
-      'SELECT * FROM payment_dues_communications WHERE lower(account_type) = lower(?)',
-      'buyer'
-    )).toContain('idx_payment_dues_comm_account_type_lower');
 
     expect(planOf(
       'SELECT * FROM vendor_directory_sessions WHERE lower(email) = lower(?) ORDER BY login_at DESC LIMIT 1',
