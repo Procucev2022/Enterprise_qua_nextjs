@@ -183,7 +183,7 @@ export default function OpportunityFeed({
     });
 
     return list;
-  }, [rfqs, currentUserSession]);
+  }, [rfqs, isMyQuote]);
 
   // The vendor's catalogue products that match an opportunity by keyword. A count is shown only
   // for the products that match this opportunity, never for the whole catalogue.
@@ -1006,7 +1006,7 @@ export default function OpportunityFeed({
       });
     }
     return list;
-  }, [statusModalFilter, vendorOpportunities, statusModalSearch, todayIso, pendingBidOpportunities, dueTodayCount]);
+  }, [statusModalFilter, vendorOpportunities, statusModalSearch, todayIso, pendingBidOpportunities, dueTodayCount, isMyQuote, isOwnBuyerRfq, rfqs, submittedBids]);
 
   const renderPaginationControls = (
     currentP: number,

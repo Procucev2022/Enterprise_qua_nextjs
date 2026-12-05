@@ -3923,7 +3923,6 @@ export function resolveVendorSubmittedCategories(params: {
 
   return { ok: true, majorCategory, minorCategories, majorCategories: validDivisions };
 }
-}
 
 export const PROCUCEV_CORPORATE_EMAIL_DOMAIN = '@procucev.com';
 
