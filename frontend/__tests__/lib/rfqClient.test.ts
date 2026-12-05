@@ -1447,6 +1447,16 @@ describe('rfqClient RFQ persistence', () => {
       expect(url.searchParams.get('search')).toBe('pen – blue');
     });
 
+    test('forwards buyerUploadedOnly=true when requested', async () => {
+      global.fetch = reply(200, { success: true, data: [], pagination: { ...pagination, total: 0 } });
+
+      await fetchAllVendors({ page: 1, pageSize: 200, buyerUploadedOnly: true });
+
+      const url = new URL(lastPath(), 'http://localhost');
+      expect(url.searchParams.get('buyerUploadedOnly')).toBe('true');
+      expect(url.searchParams.get('buyerId')).toBe('all');
+    });
+
     test('attaches the session token when one is held', async () => {
       signIn();
       global.fetch = reply(200, { success: true, data: [], pagination });

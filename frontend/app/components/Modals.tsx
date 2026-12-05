@@ -5,7 +5,15 @@ import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { useApp } from '@/lib/store';
 import { RFQItem, VendorEvaluationRecord, QuoteComparison, VendorFollowUpRecord, VendorModuleScore } from '@/lib/types';
-import { SOURCING_MODES, VENDOR_QUOTATION_ROUTE, formatIndianDateTime, isBuyerQuotesSealed } from '@/lib/constants';
+import {
+  SOURCING_MODES,
+  VENDOR_QUOTATION_ROUTE,
+  formatIndianDateTime,
+  isBuyerQuotesSealed,
+  canViewUnmaskedVendorContacts,
+  resolveFollowUpVendorEmail,
+  resolveFollowUpVendorPhone,
+} from '@/lib/constants';
 import { computeRFQFollowUpTimes, computeRFQFollowUpMetrics, normalizeFollowUpVendors } from '@/lib/followUpSchedule';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import {
@@ -1089,6 +1097,49 @@ export const getEmailBadge = (status: string) => {
   }
 };
 
+function isProcucevAssignedVendor(av: unknown): boolean {
+  if (!av || typeof av === 'string') return false;
+  const entry = av as { source?: string; vendorCategory?: string };
+  return (
+    entry.source === 'procucev_network' ||
+    entry.source === 'category_manager_upload' ||
+    entry.vendorCategory === 'Procucev Network'
+  );
+}
+
+function buildBuyerOwnedAssignedKeySet(assignedVendors?: RFQItem['assignedVendors']): Set<string> {
+  return new Set(
+    (assignedVendors || []).flatMap((av: unknown) => {
+      if (!av || isProcucevAssignedVendor(av)) return [];
+      if (typeof av === 'string') return [av.trim().toLowerCase()];
+      const entry = av as { id?: string; name?: string };
+      return [entry.id, entry.name]
+        .filter((k): k is string => Boolean(k))
+        .map((k) => k.trim().toLowerCase());
+    })
+  );
+}
+
+function classifyOutreachVendor(
+  rfq: Pick<RFQItem, 'sourcingMode' | 'assignedVendors'>,
+  v: Pick<VendorFollowUpRecord, 'vendorId' | 'vendorName'>,
+  buyerOwnedKeys: Set<string>
+): 'procucev' | 'buyer' {
+  const vId = (v.vendorId || '').trim().toLowerCase();
+  const vName = (v.vendorName || '').trim().toLowerCase();
+  const matchedProcucev = (rfq.assignedVendors || []).some((av) => {
+    if (!isProcucevAssignedVendor(av)) return false;
+    const avObj = av as { id?: string; name?: string };
+    const avId = String(avObj.id || '').trim().toLowerCase();
+    const avName = String(avObj.name || '').trim().toLowerCase();
+    return (vId !== '' && avId === vId) || (vName !== '' && avName === vName);
+  });
+  if (matchedProcucev) return 'procucev';
+  const addedByBuyer = (vId !== '' && buyerOwnedKeys.has(vId)) || (vName !== '' && buyerOwnedKeys.has(vName));
+  if (addedByBuyer) return 'buyer';
+  return rfq.sourcingMode === 'mode_2' || rfq.sourcingMode === 'mode_3' ? 'procucev' : 'buyer';
+}
+
 /* RFQ-WISE MULTI-CHANNEL FOLLOW-UP DEEP DIVE MODAL */
 interface RFQFollowUpDeepDiveModalProps {
   isOpen: boolean;
@@ -1097,10 +1148,20 @@ interface RFQFollowUpDeepDiveModalProps {
 }
 
 export function RFQFollowUpDeepDiveModal({ isOpen, onClose, rfq }: RFQFollowUpDeepDiveModalProps) {
-  const { rfqs, setSelectedRFQForDeepDive, triggerChannelChaser, triggerBatchChannelChaser, showToast } = useApp();
+  const {
+    rfqs,
+    setSelectedRFQForDeepDive,
+    triggerChannelChaser,
+    triggerBatchChannelChaser,
+    showToast,
+    currentRole,
+    currentUserSession,
+  } = useApp();
+  const canViewVendorContacts = canViewUnmaskedVendorContacts(currentUserSession, currentRole);
   const [activeChannelTab, setActiveChannelTab] = useState<'all' | 'call' | 'whatsapp' | 'sms'>('all');
   const [activeVendorModal, setActiveVendorModal] = useState<{
     vendorName: string;
+    vendorPhone?: string;
     channel: 'call' | 'whatsapp' | 'sms';
   } | null>(null);
 
@@ -1125,19 +1186,9 @@ export function RFQFollowUpDeepDiveModal({ isOpen, onClose, rfq }: RFQFollowUpDe
   //    not on the buyer's assigned list is a Procucev network vendor.
   // V0/V1 RFQs circulate to the buyer's own roster only, so their vendors are
   // Buyer Vendors regardless.
-  const isHybridOrAutonomous = liveRfq.sourcingMode === 'mode_2' || liveRfq.sourcingMode === 'mode_3';
-  const assignedVendorKeys = new Set(
-    (liveRfq.assignedVendors || []).flatMap((av) =>
-      [av.id, av.name].filter((k): k is string => !!k).map((k) => k.trim().toLowerCase())
-    )
-  );
-  const vendorTypeFor = (v: VendorFollowUpRecord): 'procucev' | 'buyer' => {
-    const addedByBuyer =
-      assignedVendorKeys.has((v.vendorId || '').trim().toLowerCase()) ||
-      assignedVendorKeys.has((v.vendorName || '').trim().toLowerCase());
-    if (addedByBuyer) return 'buyer';
-    return isHybridOrAutonomous ? 'procucev' : 'buyer';
-  };
+  const assignedVendorKeys = buildBuyerOwnedAssignedKeySet(liveRfq.assignedVendors);
+  const vendorTypeFor = (v: VendorFollowUpRecord): 'procucev' | 'buyer' =>
+    classifyOutreachVendor(liveRfq, v, assignedVendorKeys);
 
   const filteredVendors = vendors.filter((v) => {
     if (activeChannelTab === 'call') return v.call.status !== 'failed';
@@ -1375,7 +1426,34 @@ export function RFQFollowUpDeepDiveModal({ isOpen, onClose, rfq }: RFQFollowUpDe
               <p className="text-xs text-slate-400 mt-1">Select &apos;All Channels&apos; or broadcast follow-ups across your roster.</p>
             </div>
           ) : (
-            filteredVendors.map((vendor) => (
+            filteredVendors.map((vendor, vendorIdx) => {
+              const vendorType = vendorTypeFor(vendor);
+              const matchedAssigned = (liveRfq.assignedVendors || []).find((av) => {
+                if (!av || typeof av === 'string') return false;
+                const vId = (vendor.vendorId || '').trim().toLowerCase();
+                const vName = (vendor.vendorName || '').trim().toLowerCase();
+                return (
+                  (vId && av.id && av.id.trim().toLowerCase() === vId) ||
+                  (vName && av.name && av.name.trim().toLowerCase() === vName)
+                );
+              });
+              const assignedObj = matchedAssigned && typeof matchedAssigned !== 'string' ? matchedAssigned : null;
+              const rawCompanyName = vendor.companyName || assignedObj?.companyName || vendor.vendorName;
+              const isAlreadyMaskedName = rawCompanyName.startsWith(UI_STRINGS.modals.followUp.confidentialVendorLabel);
+              const displayVendorName =
+                !canViewVendorContacts && vendorType === 'procucev'
+                  ? (isAlreadyMaskedName
+                      ? rawCompanyName
+                      : `${UI_STRINGS.modals.followUp.confidentialVendorLabel} #${vendorIdx + 1}`)
+                  : rawCompanyName;
+              const resolvedVendorEmail = canViewVendorContacts
+                ? resolveFollowUpVendorEmail(vendor) || assignedObj?.email || null
+                : null;
+              const resolvedVendorPhone = canViewVendorContacts
+                ? resolveFollowUpVendorPhone(vendor) || assignedObj?.phone || null
+                : null;
+
+              return (
               <div
                 key={vendor.vendorId}
                 className="p-4 rounded-xl bg-slate-50/80 dark:bg-gray-800/50 border border-slate-200 dark:border-gray-800 hover:border-indigo-400 dark:hover:border-indigo-500/50 transition-all text-xs space-y-3 shadow-2xs"
@@ -1385,23 +1463,18 @@ export function RFQFollowUpDeepDiveModal({ isOpen, onClose, rfq }: RFQFollowUpDe
                   <div>
                     <div className="flex items-center gap-2 flex-wrap">
                       <span className="font-extrabold text-slate-900 dark:text-white text-sm flex items-center gap-1.5">
-                        <Building2 size={15} className="text-slate-400" /> {vendor.vendorName}
+                        <Building2 size={15} className="text-slate-400" /> {displayVendorName}
                       </span>
-                      {(() => {
-                        const vendorType = vendorTypeFor(vendor);
-                        return (
-                          <span
-                            data-testid={`vendor-type-${vendor.vendorId}`}
-                            className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${
-                              vendorType === 'procucev'
-                                ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
-                                : 'bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-cyan-300 border-sky-200 dark:border-cyan-800'
-                            }`}
-                          >
-                            {vendorType === 'procucev' ? 'Procucev Vendors' : 'Buyer Vendors'}
-                          </span>
-                        );
-                      })()}
+                      <span
+                        data-testid={`vendor-type-${vendor.vendorId}`}
+                        className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${
+                          vendorType === 'procucev'
+                            ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                            : 'bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-cyan-300 border-sky-200 dark:border-cyan-800'
+                        }`}
+                      >
+                        {vendorType === 'procucev' ? 'Procucev Vendors' : 'Buyer Vendors'}
+                      </span>
                       <span
                         className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
                           vendor.overallStatus === 'Responded' || vendor.bidStatus === 'Submitted'
@@ -1412,6 +1485,28 @@ export function RFQFollowUpDeepDiveModal({ isOpen, onClose, rfq }: RFQFollowUpDe
                         {vendor.overallStatus}
                       </span>
                     </div>
+                    {canViewVendorContacts && (
+                      <div
+                        data-testid={`followup-vendor-contacts-${vendor.vendorId}`}
+                        className="flex items-center gap-x-3 gap-y-1 flex-wrap mt-1 text-[11px] text-slate-600 dark:text-gray-300"
+                      >
+                        <span className="inline-flex items-center gap-1 font-semibold text-slate-700 dark:text-gray-200">
+                          <Building2 size={11} className="text-slate-400 shrink-0" />
+                          <span>{UI_STRINGS.modals.followUp.companyLabel}</span>
+                          <span>{rawCompanyName}</span>
+                        </span>
+                        <span className="inline-flex items-center gap-1 mono">
+                          <Mail size={11} className="text-blue-500 shrink-0" />
+                          <span>{UI_STRINGS.modals.followUp.emailLabel}</span>
+                          <span>{resolvedVendorEmail || UI_STRINGS.recordPlaceholders.notRecorded}</span>
+                        </span>
+                        <span className="inline-flex items-center gap-1 mono">
+                          <Phone size={11} className="text-emerald-500 shrink-0" />
+                          <span>{UI_STRINGS.modals.followUp.phoneLabel}</span>
+                          <span>{resolvedVendorPhone || UI_STRINGS.recordPlaceholders.notRecorded}</span>
+                        </span>
+                      </div>
+                    )}
                     <p className="text-[11px] text-slate-500 dark:text-gray-400 mt-1">
                       Last Interaction: <span className="font-medium text-slate-700 dark:text-gray-300">{vendor.lastInteraction || UI_STRINGS.recordPlaceholders.notRecorded}</span> {typeof vendor.attemptsCount === 'number' && vendor.attemptsCount > 0 && `(Attempt #${vendor.attemptsCount})`}
                     </p>
@@ -1421,7 +1516,11 @@ export function RFQFollowUpDeepDiveModal({ isOpen, onClose, rfq }: RFQFollowUpDe
                   <div className="flex items-center gap-2 flex-wrap shrink-0">
                     <button
                       onClick={() =>
-                        setActiveVendorModal({ vendorName: vendor.vendorName, channel: 'call' })
+                        setActiveVendorModal({
+                          vendorName: displayVendorName,
+                          vendorPhone: resolvedVendorPhone || undefined,
+                          channel: 'call',
+                        })
                       }
                       className="px-3 py-1.5 rounded-lg bg-purple-50 dark:bg-purple-900/40 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-700/50 hover:bg-purple-100 dark:hover:bg-purple-900/70 font-bold text-xs flex items-center gap-1.5 transition-colors shadow-2xs"
                     >
@@ -1429,7 +1528,11 @@ export function RFQFollowUpDeepDiveModal({ isOpen, onClose, rfq }: RFQFollowUpDe
                     </button>
                     <button
                       onClick={() =>
-                        setActiveVendorModal({ vendorName: vendor.vendorName, channel: 'whatsapp' })
+                        setActiveVendorModal({
+                          vendorName: displayVendorName,
+                          vendorPhone: resolvedVendorPhone || undefined,
+                          channel: 'whatsapp',
+                        })
                       }
                       className="px-3 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-700/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/70 font-bold text-xs flex items-center gap-1.5 transition-colors shadow-2xs"
                     >
@@ -1437,7 +1540,11 @@ export function RFQFollowUpDeepDiveModal({ isOpen, onClose, rfq }: RFQFollowUpDe
                     </button>
                     <button
                       onClick={() =>
-                        setActiveVendorModal({ vendorName: vendor.vendorName, channel: 'sms' })
+                        setActiveVendorModal({
+                          vendorName: displayVendorName,
+                          vendorPhone: resolvedVendorPhone || undefined,
+                          channel: 'sms',
+                        })
                       }
                       className="px-3 py-1.5 rounded-lg bg-sky-50 dark:bg-cyan-900/40 text-sky-700 dark:text-cyan-300 border border-sky-200 dark:border-cyan-700/50 hover:bg-sky-100 dark:hover:bg-cyan-900/70 font-bold text-xs flex items-center gap-1.5 transition-colors shadow-2xs"
                     >
@@ -1558,7 +1665,8 @@ export function RFQFollowUpDeepDiveModal({ isOpen, onClose, rfq }: RFQFollowUpDe
                   })()}
                 </div>
               </div>
-            ))
+              );
+            })
           )}
         </div>
 
@@ -1577,7 +1685,8 @@ export function RFQFollowUpDeepDiveModal({ isOpen, onClose, rfq }: RFQFollowUpDe
           onClose={() => setActiveVendorModal(null)}
           rfqNumber={liveRfq.rfqNumber}
           vendorName={activeVendorModal.vendorName}
-          hidePhone={true}
+          vendorPhone={activeVendorModal.vendorPhone}
+          hidePhone={!canViewVendorContacts}
           initialChannel={activeVendorModal.channel}
         />
       )}
@@ -1740,12 +1849,6 @@ export function SubscriptionPaymentModal({ isOpen, onClose, planId, planName, pr
             <span className="text-slate-500 dark:text-gray-400">Plan</span>
             <span className="font-bold text-slate-900 dark:text-white">{planName}</span>
           </div>
-          {billingDurationLabel && (
-            <div className="p-3 rounded-lg bg-slate-50 dark:bg-gray-800/80 border border-slate-200 dark:border-gray-700 flex items-center justify-between">
-              <span className="text-slate-500 dark:text-gray-400">Billing Period</span>
-              <span className="font-bold text-slate-900 dark:text-white">{billingDurationLabel}</span>
-            </div>
-          )}
           {breakdown && (
             <div className="p-3 rounded-lg bg-slate-50 dark:bg-gray-800/80 border border-slate-200 dark:border-gray-700 space-y-1.5">
               <div className="flex items-center justify-between text-slate-500 dark:text-gray-400">
@@ -2921,6 +3024,8 @@ export function LiveOutreachModal({
   onOpenDeepDive,
   onNavigateToMatrix,
 }: LiveOutreachModalProps) {
+  const appCtx = useApp() as ReturnType<typeof useApp> | undefined;
+  const canViewVendorContacts = canViewUnmaskedVendorContacts(appCtx?.currentUserSession, appCtx?.currentRole);
   const [searchTerm, setSearchTerm] = useState('');
   const [channelFilter, setChannelFilter] = useState<'all' | 'call' | 'whatsapp' | 'sms' | 'email'>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | 'engaged' | 'delivered' | 'pending'>('all');
@@ -3017,22 +3122,12 @@ export function LiveOutreachModal({
 
     (rfqs || []).forEach((rfq) => {
       if (!rfq) return;
-      const isHybridOrAutonomous = rfq.sourcingMode === 'mode_2' || rfq.sourcingMode === 'mode_3';
-      const assignedVendorKeys = new Set(
-        (rfq.assignedVendors || []).flatMap((av: any) => {
-          if (!av) return [];
-          if (typeof av === 'string') return [av.trim().toLowerCase()];
-          return [av.id, av.name].filter((k: any): k is string => Boolean(k)).map((k: string) => k.trim().toLowerCase());
-        })
-      );
+      const buyerOwnedKeys = buildBuyerOwnedAssignedKeySet(rfq.assignedVendors);
       const vendors = normalizeFollowUpVendors(rfq);
 
       vendors.forEach((v, idx) => {
         if (!v) return;
-        const vId = (v.vendorId || '').trim().toLowerCase();
-        const vName = (v.vendorName || '').trim().toLowerCase();
-        const addedByBuyer = assignedVendorKeys.has(vId) || assignedVendorKeys.has(vName);
-        const vendorType: 'buyer' | 'procucev' = addedByBuyer ? 'buyer' : isHybridOrAutonomous ? 'procucev' : 'buyer';
+        const vendorType = classifyOutreachVendor(rfq, v, buyerOwnedKeys);
 
         list.push({
           id: `${rfq.id}-${v.vendorId || v.vendorName || idx}`,
@@ -3102,11 +3197,13 @@ export function LiveOutreachModal({
             (rfq.title || '').toLowerCase().includes(term) ||
             (rfq.category || '').toLowerCase().includes(term) ||
             (rfq.status || '').toLowerCase().includes(term);
-          const matchesVendor = vendors.some((v) =>
-            ((v.vendorName || '') + ' ' + (v.contactPerson || '') + ' ' + (v.phone || '') + ' ' + (typeof v.email === 'string' ? v.email : (v.email as any)?.address || ''))
+          const matchesVendor = vendors.some((v) => {
+            const emailText = canViewVendorContacts ? (resolveFollowUpVendorEmail(v) || '') : '';
+            const phoneText = canViewVendorContacts ? (resolveFollowUpVendorPhone(v) || '') : '';
+            return ((v.vendorName || '') + ' ' + (v.contactPerson || '') + ' ' + phoneText + ' ' + emailText)
               .toLowerCase()
-              .includes(term)
-          );
+              .includes(term);
+          });
           if (!matchesRfq && !matchesVendor) return false;
         }
 
@@ -3118,11 +3215,6 @@ export function LiveOutreachModal({
         const vendorsA = normalizeFollowUpVendors(a);
         const vendorsB = normalizeFollowUpVendors(b);
 
-        if (sortField === 'activity') {
-          const outA = (a.followUpData?.whatsappStats?.total || 0) + (a.followUpData?.smsStats?.total || 0) + (a.followUpData?.callStats?.total || 0);
-          const outB = (b.followUpData?.whatsappStats?.total || 0) + (b.followUpData?.smsStats?.total || 0) + (b.followUpData?.callStats?.total || 0);
-          return outB - outA;
-        }
         if (sortField === 'vendors') {
           return vendorsB.length - vendorsA.length;
         }
@@ -3138,7 +3230,7 @@ export function LiveOutreachModal({
         const outB = (b.followUpData?.whatsappStats?.total || 0) + (b.followUpData?.smsStats?.total || 0) + (b.followUpData?.callStats?.total || 0);
         return outB - outA;
       });
-  }, [rfqs, selectedRfqFilter, channelFilter, statusFilter, searchTerm, sortField]);
+  }, [rfqs, selectedRfqFilter, channelFilter, statusFilter, searchTerm, sortField, canViewVendorContacts]);
 
   // Filtered records for All Records View
   const filteredRecords = useMemo(() => {
@@ -3674,13 +3766,23 @@ export function LiveOutreachModal({
                       {/* Mini Vendor Badges */}
                       <div className="flex items-center gap-1.5 flex-wrap pt-1">
                         <span className="text-[10px] text-slate-400 uppercase font-bold mr-1">Roster:</span>
-                        {vendors.slice(0, 5).map((v, idx) => (
+                        {(() => {
+                          const buyerOwnedKeys = buildBuyerOwnedAssignedKeySet(rfq.assignedVendors);
+                          return vendors.slice(0, 5).map((v, idx) => {
+                            const isConfidential = classifyOutreachVendor(rfq, v, buyerOwnedKeys) === 'procucev';
+                            const badgeVendorName =
+                              !canViewVendorContacts && isConfidential
+                                ? (v.vendorName.startsWith(UI_STRINGS.modals.followUp.confidentialVendorLabel)
+                                    ? v.vendorName
+                                    : `${UI_STRINGS.modals.followUp.confidentialVendorLabel} #${idx + 1}`)
+                                : v.vendorName;
+                          return (
                           <span
                             key={v.vendorId || idx}
                             className="px-2 py-0.5 rounded text-[10px] font-semibold bg-white dark:bg-gray-900 border border-slate-200 dark:border-gray-700 text-slate-700 dark:text-gray-300 flex items-center gap-1"
                           >
                             <Building2 size={10} className="text-slate-400" />
-                            {v.vendorName}
+                            {badgeVendorName}
                             {v.whatsapp.status === 'replied' ? (
                               <span className="text-emerald-500 font-bold">💬 Bid In</span>
                             ) : v.call.status === 'connected' ? (
@@ -3691,7 +3793,9 @@ export function LiveOutreachModal({
                               <span className="text-slate-400">⏳ Follow-up</span>
                             )}
                           </span>
-                        ))}
+                          );
+                        });
+                        })()}
                         {vendors.length > 5 && (
                           <span className="text-[10px] text-slate-400 font-medium">
                             +{vendors.length - 5} more
@@ -3739,7 +3843,17 @@ export function LiveOutreachModal({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-gray-800">
-                    {paginatedRecords.map((row) => (
+                    {paginatedRecords.map((row, rowIdx) => {
+                      const rowCompanyName = row.vendor.companyName || row.vendor.vendorName;
+                      const maskedRowName =
+                        !canViewVendorContacts && row.vendorType === 'procucev'
+                          ? (rowCompanyName.startsWith(UI_STRINGS.modals.followUp.confidentialVendorLabel)
+                              ? rowCompanyName
+                              : `${UI_STRINGS.modals.followUp.confidentialVendorLabel} #${rowIdx + 1}`)
+                          : rowCompanyName;
+                      const rowEmail = canViewVendorContacts ? resolveFollowUpVendorEmail(row.vendor) : null;
+                      const rowPhone = canViewVendorContacts ? resolveFollowUpVendorPhone(row.vendor) : null;
+                      return (
                       <tr
                         key={row.id}
                         className="hover:bg-slate-50/80 dark:hover:bg-gray-800/40 transition-colors"
@@ -3756,7 +3870,7 @@ export function LiveOutreachModal({
                         <td className="py-2.5 px-3">
                           <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1">
                             <Building2 size={12} className="text-slate-400 shrink-0" />
-                            <span>{row.vendor.vendorName}</span>
+                            <span>{maskedRowName}</span>
                           </div>
                           <span
                             className={`inline-block text-[9px] font-bold px-1.5 py-0.2 rounded mt-0.5 ${
@@ -3770,10 +3884,27 @@ export function LiveOutreachModal({
                         </td>
 
                         <td className="py-2.5 px-3 text-[11px] text-slate-600 dark:text-gray-400">
-                          <div className="font-semibold text-slate-800 dark:text-gray-200">{row.vendor.contactPerson || row.vendor.vendorName}</div>
-                          <div className="mono text-[10px] text-slate-400">
-                            {row.vendor.phone || (typeof row.vendor.email === 'string' ? row.vendor.email : (row.vendor.email as any)?.address) || '—'}
-                          </div>
+                          {canViewVendorContacts ? (
+                            <div className="space-y-0.5">
+                              <div className="font-semibold text-slate-800 dark:text-gray-200">
+                                {row.vendor.contactPerson || rowCompanyName}
+                              </div>
+                              <div className="mono text-[10px] text-slate-500 dark:text-gray-400">
+                                {rowEmail || UI_STRINGS.recordPlaceholders.notRecorded}
+                              </div>
+                              <div className="mono text-[10px] text-slate-500 dark:text-gray-400">
+                                {rowPhone || UI_STRINGS.recordPlaceholders.notRecorded}
+                              </div>
+                            </div>
+                          ) : row.vendorType === 'procucev' ? (
+                            <div className="text-[10px] text-slate-400 italic">
+                              {UI_STRINGS.modals.followUp.contactHiddenNotice}
+                            </div>
+                          ) : (
+                            <div className="font-semibold text-slate-800 dark:text-gray-200">
+                              {row.vendor.contactPerson || row.vendor.vendorName}
+                            </div>
+                          )}
                         </td>
 
                         <td className="py-2.5 px-3">
@@ -3801,7 +3932,8 @@ export function LiveOutreachModal({
                           </button>
                         </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

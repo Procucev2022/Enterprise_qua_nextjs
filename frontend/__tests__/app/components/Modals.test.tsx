@@ -1654,7 +1654,7 @@ describe('Modals.tsx', () => {
       expect(mockCreatePaymentLink).toHaveBeenCalledWith('plan-enterprise');
     });
 
-    it('renders billingDurationLabel when provided', () => {
+    it('accepts billingDurationLabel prop without breaking modal rendering', () => {
       render(
         <SubscriptionPaymentModal
           isOpen={true}
@@ -1667,8 +1667,8 @@ describe('Modals.tsx', () => {
         />
       );
 
-      expect(screen.getByText('Billing Period')).toBeInTheDocument();
-      expect(screen.getByText('12 Months (Recommended)')).toBeInTheDocument();
+      expect(screen.getByText('Version 1 Plan')).toBeInTheDocument();
+      expect(screen.getByText('₹4,999')).toBeInTheDocument();
     });
 
     it('renders base price and GST breakdown when provided', () => {
@@ -2550,6 +2550,15 @@ describe('Modals.tsx', () => {
       }));
 
       const mockOpenDeepDive = jest.fn();
+      (storeModule.useApp as jest.Mock).mockReturnValue({
+        currentRole: 'category_manager',
+        currentUserSession: { role: 'category_manager', email: 'cm@procucev.com', emailVerified: true },
+        rfqs: eightRfqs,
+        setSelectedRFQForDeepDive: jest.fn(),
+        triggerChannelChaser: jest.fn(),
+        triggerBatchChannelChaser: jest.fn(),
+        showToast: jest.fn(),
+      });
 
       render(
         <LiveOutreachModal
@@ -2603,6 +2612,15 @@ describe('Modals.tsx', () => {
     it('covers RFQ dropdown filter, category/status search, table pagination, and zero items display', () => {
       const mockNav = jest.fn();
       const mockDD = jest.fn();
+      (storeModule.useApp as jest.Mock).mockReturnValue({
+        currentRole: 'category_manager',
+        currentUserSession: { role: 'category_manager', email: 'cm@procucev.com', emailVerified: true },
+        rfqs: [],
+        setSelectedRFQForDeepDive: jest.fn(),
+        triggerChannelChaser: jest.fn(),
+        triggerBatchChannelChaser: jest.fn(),
+        showToast: jest.fn(),
+      });
 
       const twelveVendors = Array.from({ length: 12 }).map((_, i) => ({
         vendorId: `v-${i + 1}`,
@@ -2826,6 +2844,361 @@ describe('Modals.tsx', () => {
       expect(numberToIndianWords(100000)).toBe('Rupees One Lakh Only');
       expect(numberToIndianWords(10000000)).toBe('Rupees One Crore Only');
       expect(numberToIndianWords(123456789)).toBe('Rupees Twelve Crore Thirty Four Lakh Fifty Six Thousand Seven Hundred and Eighty Nine Only');
+    });
+  });
+
+  describe('Domain-Restricted Vendor Contact Visibility (@procucev.com)', () => {
+    const modeTestRfq: RFQItem = {
+      id: 'rfq-domain-vis-1',
+      rfqNumber: 'RFQ-DOM-001',
+      title: 'Precision Valves Assembly',
+      category: 'Industrial Valves',
+      sourcingMode: 'mode_2',
+      status: 'Quotes Pending',
+      chasingActive: true,
+      createdAt: '2026-10-01',
+      targetDeliveryDate: '2026-11-15',
+      budget: 500000,
+      quotesCount: 0,
+      quotes: [],
+      extractedEntities: [],
+      assignedVendors: [
+        {
+          id: 'v-net-1',
+          name: 'Apex Precision Valves Pvt Ltd',
+          companyName: 'Apex Precision Valves Pvt Ltd',
+          email: 'bids@apexvalves.in',
+          phone: '+91 98200 11223',
+          source: 'procucev_network',
+        },
+        {
+          id: 'v-own-1',
+          name: 'Buyer Own Supplier',
+          companyName: 'Buyer Own Supplier',
+          email: 'sales@ownsupplier.com',
+          phone: '+91 98111 22334',
+          source: 'buyer_vendors',
+        },
+      ],
+      followUpData: {
+        rfqNumber: 'RFQ-DOM-001',
+        totalInvited: 2,
+        respondedCount: 0,
+        autoChasingEnabled: true,
+        callStats: { total: 2, connected: 0, avgDuration: '0m' },
+        whatsappStats: { total: 2, delivered: 2, read: 0, replied: 0 },
+        smsStats: { total: 2, delivered: 2, clicked: 0 },
+        emailStats: { total: 2, delivered: 2, sent24h: 0, opened: 0 },
+        vendors: [
+          {
+            vendorId: 'v-net-1',
+            vendorName: 'Apex Precision Valves Pvt Ltd',
+            companyName: 'Apex Precision Valves Pvt Ltd',
+            contactPerson: 'Rohan Sharma',
+            phone: '+91 98200 11223',
+            email: 'bids@apexvalves.in',
+            attemptsCount: 1,
+            call: { status: 'not_dispatched', lastAttempt: '' },
+            whatsapp: { status: 'pending', lastAttempt: '' },
+            sms: { status: 'sent', lastAttempt: '2026-10-02' },
+            emailSent: false,
+            overallStatus: 'Pending',
+            bidStatus: 'Pending',
+            lastInteraction: '2026-10-02',
+          },
+          {
+            vendorId: 'v-own-1',
+            vendorName: 'Buyer Own Supplier',
+            companyName: 'Buyer Own Supplier',
+            contactPerson: 'Neha Verma',
+            phone: '+91 98111 22334',
+            email: 'sales@ownsupplier.com',
+            attemptsCount: 1,
+            call: { status: 'connected', lastAttempt: '2026-10-02' },
+            whatsapp: { status: 'delivered', lastAttempt: '2026-10-02' },
+            sms: { status: 'delivered', lastAttempt: '2026-10-02' },
+            emailSent: true,
+            overallStatus: 'Pending',
+            bidStatus: 'Pending',
+            lastInteraction: '2026-10-02',
+          },
+        ],
+      },
+    };
+
+    it('shows vendor company name, email, and phone in Deep Dive and Call modal for verified @procucev.com buyer', () => {
+      (storeModule.useApp as jest.Mock).mockReturnValue({
+        currentRole: 'buyer',
+        currentUserSession: {
+          role: 'buyer',
+          email: 'sourcer@procucev.com',
+          emailVerified: true,
+          verificationStatus: 'VERIFIED',
+        },
+        rfqs: [modeTestRfq],
+        setSelectedRFQForDeepDive: jest.fn(),
+        triggerChannelChaser: jest.fn(),
+        triggerBatchChannelChaser: jest.fn(),
+        showToast: jest.fn(),
+      });
+
+      render(
+        <RFQFollowUpDeepDiveModal
+          isOpen={true}
+          onClose={jest.fn()}
+          rfq={modeTestRfq}
+        />
+      );
+
+      expect(screen.getAllByText('Apex Precision Valves Pvt Ltd').length).toBeGreaterThanOrEqual(1);
+      expect(screen.getByText('bids@apexvalves.in')).toBeInTheDocument();
+      expect(screen.getByText('+91 98200 11223')).toBeInTheDocument();
+      expect(screen.getByText('sales@ownsupplier.com')).toBeInTheDocument();
+      expect(screen.getByText('+91 98111 22334')).toBeInTheDocument();
+      expect(screen.getAllByText(UI_STRINGS.modals.followUp.emailLabel).length).toBeGreaterThanOrEqual(1);
+
+      // Open MultiChannelChaserModal via Call button and confirm phone number input is populated (hidePhone={false})
+      const callButtons = screen.getAllByRole('button', { name: /📞\s*Call$/i });
+      fireEvent.click(callButtons[0]);
+      expect(screen.getByText('Target Vendor & Phone Number')).toBeInTheDocument();
+      expect(screen.getByDisplayValue('+91 98200 11223')).toBeInTheDocument();
+    });
+
+    it('masks Procucev vendor names and hides emails/phones in Deep Dive and Call modal for external buyers', () => {
+      (storeModule.useApp as jest.Mock).mockReturnValue({
+        currentRole: 'buyer',
+        currentUserSession: {
+          role: 'buyer',
+          email: 'procurement@externalcorp.com',
+          emailVerified: true,
+          verificationStatus: 'VERIFIED',
+        },
+        rfqs: [modeTestRfq],
+        setSelectedRFQForDeepDive: jest.fn(),
+        triggerChannelChaser: jest.fn(),
+        triggerBatchChannelChaser: jest.fn(),
+        showToast: jest.fn(),
+      });
+
+      render(
+        <RFQFollowUpDeepDiveModal
+          isOpen={true}
+          onClose={jest.fn()}
+          rfq={modeTestRfq}
+        />
+      );
+
+      expect(screen.queryByText('Apex Precision Valves Pvt Ltd')).not.toBeInTheDocument();
+      expect(screen.getByText('Procucev Verified Vendor #1')).toBeInTheDocument();
+      expect(screen.queryByText(UI_STRINGS.modals.followUp.emailLabel)).not.toBeInTheDocument();
+      expect(screen.queryByText(UI_STRINGS.modals.followUp.phoneLabel)).not.toBeInTheDocument();
+      expect(screen.queryByText('bids@apexvalves.in')).not.toBeInTheDocument();
+      expect(screen.queryByText(/\+91 98200 11223/)).not.toBeInTheDocument();
+      expect(screen.queryByText('sales@ownsupplier.com')).not.toBeInTheDocument();
+      expect(screen.queryByText(/\+91 98111 22334/)).not.toBeInTheDocument();
+
+      // Open Call modal: phone must stay hidden (hidePhone={true})
+      const callButtons = screen.getAllByRole('button', { name: /📞\s*Call$/i });
+      fireEvent.click(callButtons[0]);
+      expect(screen.getByText('Target Vendor')).toBeInTheDocument();
+      expect(screen.queryByText('Target Vendor & Phone Number')).not.toBeInTheDocument();
+      expect(screen.queryByText(/\+91 98200 11223/)).not.toBeInTheDocument();
+      expect(screen.queryByDisplayValue('+91 98200 11223')).not.toBeInTheDocument();
+    });
+
+    it('hides vendor contacts when @procucev.com buyer session is unverified (pending OTP)', () => {
+      (storeModule.useApp as jest.Mock).mockReturnValue({
+        currentRole: 'buyer',
+        currentUserSession: {
+          role: 'buyer',
+          email: 'unverified@procucev.com',
+          emailVerified: false,
+          verificationStatus: 'PENDING_EMAIL_OTP',
+        },
+        rfqs: [modeTestRfq],
+        setSelectedRFQForDeepDive: jest.fn(),
+        triggerChannelChaser: jest.fn(),
+        triggerBatchChannelChaser: jest.fn(),
+        showToast: jest.fn(),
+      });
+
+      render(
+        <RFQFollowUpDeepDiveModal
+          isOpen={true}
+          onClose={jest.fn()}
+          rfq={modeTestRfq}
+        />
+      );
+
+      expect(screen.queryByText('Apex Precision Valves Pvt Ltd')).not.toBeInTheDocument();
+      expect(screen.getByText('Procucev Verified Vendor #1')).toBeInTheDocument();
+      expect(screen.queryByText(UI_STRINGS.modals.followUp.emailLabel)).not.toBeInTheDocument();
+      expect(screen.queryByText('bids@apexvalves.in')).not.toBeInTheDocument();
+      expect(screen.queryByText(/\+91 98200 11223/)).not.toBeInTheDocument();
+    });
+
+    it('isolates Procucev vendor names, emails, and phones in LiveOutreachModal for external vs verified @procucev.com buyers', () => {
+      (storeModule.useApp as jest.Mock).mockReturnValue({
+        currentRole: 'buyer',
+        currentUserSession: {
+          role: 'buyer',
+          email: 'buyer@external-domain.org',
+          emailVerified: true,
+        },
+        rfqs: [modeTestRfq],
+        setSelectedRFQForDeepDive: jest.fn(),
+        triggerChannelChaser: jest.fn(),
+        triggerBatchChannelChaser: jest.fn(),
+        showToast: jest.fn(),
+      });
+
+      const { unmount } = render(
+        <LiveOutreachModal
+          isOpen={true}
+          onClose={jest.fn()}
+          rfqs={[modeTestRfq]}
+          onOpenDeepDive={jest.fn()}
+        />
+      );
+
+      expect(screen.queryByText('Apex Precision Valves Pvt Ltd')).not.toBeInTheDocument();
+      expect(screen.getByText('Procucev Verified Vendor #1')).toBeInTheDocument();
+      expect(screen.getByText('Buyer Own Supplier')).toBeInTheDocument();
+
+      // Switch to All Records Table and verify email/phone are not exposed
+      fireEvent.click(screen.getByRole('button', { name: /All Records Table/i }));
+      expect(screen.queryByText('bids@apexvalves.in')).not.toBeInTheDocument();
+      expect(screen.queryByText('+91 98200 11223')).not.toBeInTheDocument();
+      unmount();
+
+      // Re-render as verified @procucev.com buyer
+      (storeModule.useApp as jest.Mock).mockReturnValue({
+        currentRole: 'buyer',
+        currentUserSession: {
+          role: 'buyer',
+          email: 'verified.buyer@procucev.com',
+          emailVerified: true,
+        },
+        rfqs: [modeTestRfq],
+        setSelectedRFQForDeepDive: jest.fn(),
+        triggerChannelChaser: jest.fn(),
+        triggerBatchChannelChaser: jest.fn(),
+        showToast: jest.fn(),
+      });
+
+      render(
+        <LiveOutreachModal
+          isOpen={true}
+          onClose={jest.fn()}
+          rfqs={[modeTestRfq]}
+          onOpenDeepDive={jest.fn()}
+        />
+      );
+
+      expect(screen.getByText('Apex Precision Valves Pvt Ltd')).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: /All Records Table/i }));
+      expect(screen.getByText('bids@apexvalves.in')).toBeInTheDocument();
+      expect(screen.getByText('+91 98200 11223')).toBeInTheDocument();
+    });
+
+    it('covers edge branches for pre-masked names, nullish assignedVendors, string entries, and missing contacts', () => {
+      const edgeRfq: RFQItem = {
+        ...modeTestRfq,
+        id: 'rfq-domain-edge-1',
+        rfqNumber: 'RFQ-EDGE-1',
+        sourcingMode: 'mode_3',
+        assignedVendors: [
+          null as any,
+          'String Buyer Vendor' as any,
+          { id: 'v-cm-src', name: 'CM Uploaded Supplier', source: 'category_manager_upload' },
+          { id: 'v-cat-tag', name: 'Tagged Net Vendor', vendorCategory: 'Procucev Network' },
+        ],
+        followUpData: {
+          ...modeTestRfq.followUpData!,
+          vendors: [
+            {
+              vendorId: '',
+              vendorName: 'Procucev Verified Vendor #9',
+              contactPerson: '',
+              phone: '',
+              email: '',
+              attemptsCount: 0,
+              call: { status: 'not_dispatched', lastAttempt: '' },
+              whatsapp: { status: 'not_dispatched', lastAttempt: '' },
+              sms: { status: 'not_dispatched', lastAttempt: '' },
+              emailSent: false,
+              overallStatus: 'Pending',
+              bidStatus: 'Pending',
+              lastInteraction: '',
+            },
+            {
+              vendorId: 'v-cm-src',
+              vendorName: 'CM Uploaded Supplier',
+              contactPerson: '',
+              phone: '',
+              email: '',
+              attemptsCount: 0,
+              call: { status: 'not_dispatched', lastAttempt: '' },
+              whatsapp: { status: 'not_dispatched', lastAttempt: '' },
+              sms: { status: 'not_dispatched', lastAttempt: '' },
+              emailSent: false,
+              overallStatus: 'Pending',
+              bidStatus: 'Pending',
+              lastInteraction: '',
+            },
+          ],
+        },
+      };
+
+      // 1. Authorized buyer with missing email/phone covers Not Recorded fallbacks & WA/SMS undefined phone
+      (storeModule.useApp as jest.Mock).mockReturnValue({
+        currentRole: 'buyer',
+        currentUserSession: { role: 'buyer', email: 'ops@procucev.com', emailVerified: true },
+        rfqs: [edgeRfq],
+        setSelectedRFQForDeepDive: jest.fn(),
+        triggerChannelChaser: jest.fn(),
+        triggerBatchChannelChaser: jest.fn(),
+        showToast: jest.fn(),
+      });
+      const { unmount: unmountAuth } = render(
+        <RFQFollowUpDeepDiveModal isOpen={true} onClose={jest.fn()} rfq={edgeRfq} />
+      );
+      expect(screen.getAllByText('CM Uploaded Supplier').length).toBeGreaterThanOrEqual(1);
+      // Click WhatsApp & SMS with empty resolvedVendorPhone
+      fireEvent.click(screen.getAllByText('WhatsApp')[0]);
+      fireEvent.click(screen.getByText('Cancel'));
+      fireEvent.click(screen.getAllByText('SMS')[0]);
+      fireEvent.click(screen.getByText('Cancel'));
+      unmountAuth();
+
+      // 2. External buyer with pre-masked vendor name preserves pre-masked string across DeepDive & LiveOutreach
+      (storeModule.useApp as jest.Mock).mockReturnValue({
+        currentRole: 'buyer',
+        currentUserSession: { role: 'buyer', email: 'ext@vendor-client.com', emailVerified: true },
+        rfqs: [edgeRfq],
+        setSelectedRFQForDeepDive: jest.fn(),
+        triggerChannelChaser: jest.fn(),
+        triggerBatchChannelChaser: jest.fn(),
+        showToast: jest.fn(),
+      });
+      const { unmount: unmountExt } = render(
+        <RFQFollowUpDeepDiveModal isOpen={true} onClose={jest.fn()} rfq={edgeRfq} />
+      );
+      expect(screen.getByText('Procucev Verified Vendor #9')).toBeInTheDocument();
+      expect(screen.queryByText('CM Uploaded Supplier')).not.toBeInTheDocument();
+      unmountExt();
+
+      render(
+        <LiveOutreachModal
+          isOpen={true}
+          onClose={jest.fn()}
+          rfqs={[edgeRfq, { ...edgeRfq, id: 'rfq-no-assigned', rfqNumber: 'RFQ-EDGE-2', assignedVendors: undefined, followUpData: undefined } as any]}
+          onOpenDeepDive={jest.fn()}
+        />
+      );
+      expect(screen.getByText('Procucev Verified Vendor #9')).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: /All Records Table/i }));
+      expect(screen.getByText('Procucev Verified Vendor #9')).toBeInTheDocument();
     });
   });
 });

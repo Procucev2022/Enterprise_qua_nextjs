@@ -1565,3 +1565,82 @@ describe('_updateLiveFollowUpStats coverage', () => {
     });
   });
 });
+
+describe('isChaserDispatchEnabled (who may send reminders from the queue)', () => {
+  const d1Bridge = require('../src/db/d1Bridge');
+  let previousFlag;
+  let previousEnv;
+
+  beforeEach(() => {
+    previousFlag = process.env.CHASER_DISPATCH_ENABLED;
+    previousEnv = globalThis.__CF_ENV__;
+    delete process.env.CHASER_DISPATCH_ENABLED;
+    delete globalThis.__CF_ENV__;
+  });
+
+  afterEach(() => {
+    if (previousFlag === undefined) delete process.env.CHASER_DISPATCH_ENABLED;
+    else process.env.CHASER_DISPATCH_ENABLED = previousFlag;
+    if (previousEnv === undefined) delete globalThis.__CF_ENV__;
+    else globalThis.__CF_ENV__ = previousEnv;
+    jest.restoreAllMocks();
+  });
+
+  test('the Cloudflare Worker always sends, even when the flag says false', () => {
+    globalThis.__CF_ENV__ = { DB: {} };
+    process.env.CHASER_DISPATCH_ENABLED = 'false';
+    expect(scheduler.isChaserDispatchEnabled()).toBe(true);
+  });
+
+  test('a Node backend on the shared Cloudflare D1 does not send by default', () => {
+    jest.spyOn(d1Bridge, 'getD1HttpClient').mockReturnValue({ prepare: jest.fn() });
+    expect(scheduler.isChaserDispatchEnabled()).toBe(false);
+    process.env.CHASER_DISPATCH_ENABLED = ' TRUE ';
+    expect(scheduler.isChaserDispatchEnabled()).toBe(true);
+  });
+
+  test('a Node backend on its own database sends by default, unless switched off', () => {
+    jest.spyOn(d1Bridge, 'getD1HttpClient').mockReturnValue(null);
+    expect(scheduler.isChaserDispatchEnabled()).toBe(true);
+    process.env.CHASER_DISPATCH_ENABLED = 'false';
+    expect(scheduler.isChaserDispatchEnabled()).toBe(false);
+  });
+
+  test('when disabled, the queue is not claimed, boot recovery arms nothing, and timers send nothing', async () => {
+    jest.spyOn(d1Bridge, 'getD1HttpClient').mockReturnValue({ prepare: jest.fn() });
+    const claim = jest.spyOn(domainQueries, 'claimDueChaserJobsFromDB').mockResolvedValue([]);
+    const pending = jest.spyOn(domainQueries, 'getPendingChaserJobsFromDB').mockResolvedValue([]);
+    const info = jest.spyOn(logger, 'info').mockImplementation(() => {});
+
+    await expect(scheduler.dispatchDueChaserJobs()).resolves.toEqual({ claimed: 0, sent: 0, failed: 0, skipped: 0, disabled: true });
+    expect(claim).not.toHaveBeenCalled();
+
+    const previousNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'development';
+    try {
+      await scheduler.recoverChasersOnBoot();
+    } finally {
+      process.env.NODE_ENV = previousNodeEnv;
+    }
+    expect(pending).not.toHaveBeenCalled();
+
+    const fallback = jest.fn();
+    await scheduler._dispatchPersistedChaserOrFallback(Promise.resolve(false), fallback);
+    await scheduler._dispatchPersistedChaserOrFallback(Promise.resolve(true), fallback);
+    expect(fallback).not.toHaveBeenCalled();
+    expect(claim).not.toHaveBeenCalled();
+    expect(info.mock.calls.filter(([msg]) => String(msg).includes('does not send reminders')).length).toBeLessThanOrEqual(1);
+  });
+
+  test('when enabled, the queue is claimed as before', async () => {
+    jest.spyOn(d1Bridge, 'getD1HttpClient').mockReturnValue(null);
+    const claim = jest.spyOn(domainQueries, 'claimDueChaserJobsFromDB').mockResolvedValue([]);
+    jest.spyOn(logger, 'info').mockImplementation(() => {});
+    await expect(scheduler.dispatchDueChaserJobs()).resolves.toEqual({ claimed: 0, sent: 0, failed: 0, skipped: 0 });
+    expect(claim).toHaveBeenCalledTimes(1);
+
+    const fallback = jest.fn().mockResolvedValue(undefined);
+    await scheduler._dispatchPersistedChaserOrFallback(Promise.resolve(false), fallback);
+    expect(fallback).toHaveBeenCalledTimes(1);
+  });
+});

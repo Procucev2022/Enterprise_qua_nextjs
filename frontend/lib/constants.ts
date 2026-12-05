@@ -51,6 +51,10 @@ export const RFQ_MODE_LABELS: Record<SourcingMode, string> = {
 };
 
 export const RFQ_MODE_MAP: Record<string, SourcingMode> = {
+  '0': RFQ_MODES.MODE_0,
+  '1': RFQ_MODES.MODE_1,
+  '2': RFQ_MODES.MODE_2,
+  '3': RFQ_MODES.MODE_3,
   v0: RFQ_MODES.MODE_0,
   v1: RFQ_MODES.MODE_1,
   v2: RFQ_MODES.MODE_2,
@@ -74,6 +78,17 @@ export function normalizeSourcingMode(mode?: string | null): SourcingMode | null
   if (!mode) return null;
   const key = String(mode).trim().toLowerCase();
   return RFQ_MODE_MAP[key] || null;
+}
+
+/** Returns true when an RFQ sourcing mode supports "+ Add Vendor" on RFQ Details (Mode 1, 2, or 3). */
+export function isDirectVendorAddSupportedRfqMode(mode?: string | number | null): boolean {
+  if (mode === null || mode === undefined || mode === '') return false;
+  const normalized = normalizeSourcingMode(String(mode));
+  return (
+    normalized === RFQ_MODES.MODE_1 ||
+    normalized === RFQ_MODES.MODE_2 ||
+    normalized === RFQ_MODES.MODE_3
+  );
 }
 
 /** Shared compact pill sizing & typography used by Buyer Dashboard status and vendor breakdown pills. */
@@ -653,16 +668,6 @@ export const ROLE_SIDEBAR_NAV: Record<UserRole, SidebarNavItem[]> = {
       route: '/category-manager/buyer-console',
     },
     {
-      id: 'vendor_evaluation_summary',
-      screenTag: 'Screen 2.4',
-      shortTag: '2.4',
-      label: NAV_ITEMS.modeEvaluations.label,
-      description: NAV_ITEMS.modeEvaluations.description,
-      icon: 'FileCheck',
-      group: NAV_GROUPS.categoryConsoles,
-      route: '/category-manager/vendor-evaluation-summary',
-    },
-    {
       id: 'vendor_console',
       screenTag: 'Screen 2.5',
       shortTag: '2.5',
@@ -671,6 +676,16 @@ export const ROLE_SIDEBAR_NAV: Record<UserRole, SidebarNavItem[]> = {
       icon: 'Truck',
       group: NAV_GROUPS.categoryConsoles,
       route: '/category-manager/vendor-console',
+    },
+    {
+      id: 'vendor_evaluation_summary',
+      screenTag: 'Screen 2.4',
+      shortTag: '2.4',
+      label: NAV_ITEMS.modeEvaluations.label,
+      description: NAV_ITEMS.modeEvaluations.description,
+      icon: 'FileCheck',
+      group: NAV_GROUPS.categoryConsoles,
+      route: '/category-manager/vendor-evaluation-summary',
     },
     {
       id: 'category_summary',
@@ -857,16 +872,6 @@ export const ROLE_SIDEBAR_NAV: Record<UserRole, SidebarNavItem[]> = {
       route: '/admin/buyer-console',
     },
     {
-      id: 'vendor_evaluation_summary',
-      screenTag: 'Screen 4.8',
-      shortTag: '4.8',
-      label: NAV_ITEMS.modeEvaluations.label,
-      description: NAV_ITEMS.modeEvaluations.description,
-      icon: 'FileCheck',
-      group: NAV_GROUPS.adminConsoles,
-      route: '/admin/vendor-evaluation-summary',
-    },
-    {
       id: 'vendor_console',
       screenTag: 'Screen 4.9',
       shortTag: '4.9',
@@ -875,6 +880,16 @@ export const ROLE_SIDEBAR_NAV: Record<UserRole, SidebarNavItem[]> = {
       icon: 'Truck',
       group: NAV_GROUPS.adminConsoles,
       route: '/admin/vendor-console',
+    },
+    {
+      id: 'vendor_evaluation_summary',
+      screenTag: 'Screen 4.8',
+      shortTag: '4.8',
+      label: NAV_ITEMS.modeEvaluations.label,
+      description: NAV_ITEMS.modeEvaluations.description,
+      icon: 'FileCheck',
+      group: NAV_GROUPS.adminConsoles,
+      route: '/admin/vendor-evaluation-summary',
     },
     {
       id: 'category_summary',
@@ -3768,6 +3783,70 @@ export function formatIndianSlashDate(value?: string | number | Date | null): st
   }).format(new Date(parsed));
 }
 
+
+
+/**
+ * ═══════════════════════════════════════════════════════════════════════
+ * Vendor Plan Pricing Constants
+ * ═══════════════════════════════════════════════════════════════════════
+ * Credit-based pricing model: Connect (50 credits) and Select (100 credits).
+ * Price shown is per year. Pricing is per 50 credits for Connect and per 100 credits for Select.
+ */
+export const VENDOR_PLAN_PRICING_CONSTANTS = {
+  CONNECT_CREDITS_PER_PRICING: 50,
+  SELECT_CREDITS_PER_PRICING: 100,
+  CONNECT_LABEL: 'Connect Model',
+  SELECT_LABEL: 'Select Model',
+} as const;
+
+/**
+ * Payment Status Constants
+ * Tracks all possible payment/subscription statuses
+ */
+export const PAYMENT_STATUS = {
+  ACTIVE: 'Active',
+  PENDING: 'Pending / Unpaid',
+  CANCELLED: 'Cancelled',
+  FAILED: 'Failed',
+  CREATED: 'Created',
+  PAID: 'PAID',
+  EXPIRED: 'EXPIRED',
+  PENDING_UNPAID: 'PENDING_UNPAID',
+} as const;
+
+export type PaymentStatusType = typeof PAYMENT_STATUS[keyof typeof PAYMENT_STATUS];
+
+/**
+ * Payment Status Display Mapping
+ * Maps internal statuses to user-friendly display text
+ */
+export const PAYMENT_STATUS_DISPLAY: Record<string, string> = {
+  'ACTIVE': PAYMENT_STATUS.ACTIVE,
+  'PENDING': PAYMENT_STATUS.PENDING,
+  'PENDING_UNPAID': PAYMENT_STATUS.PENDING,
+  'CANCELLED': PAYMENT_STATUS.CANCELLED,
+  'FAILED': PAYMENT_STATUS.FAILED,
+  'CREATED': PAYMENT_STATUS.CREATED,
+  'PAID': PAYMENT_STATUS.ACTIVE,
+  'EXPIRED': PAYMENT_STATUS.FAILED,
+  'Active': PAYMENT_STATUS.ACTIVE,
+  'Pending / Unpaid': PAYMENT_STATUS.PENDING,
+  'Cancelled': PAYMENT_STATUS.CANCELLED,
+  'Failed': PAYMENT_STATUS.FAILED,
+} as const;
+
+/**
+ * Payment Status Badge Colors
+ * Styling for different payment statuses
+ */
+export const PAYMENT_STATUS_BADGE_STYLES: Record<string, string> = {
+  'Active': 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-400 border border-emerald-300 dark:border-emerald-800',
+  'Pending / Unpaid': 'bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-400 border border-amber-300 dark:border-amber-800',
+  'Cancelled': 'bg-slate-100 text-slate-700 dark:bg-gray-800 dark:text-gray-300 border border-slate-300 dark:border-gray-700',
+  'Failed': 'bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-400 border border-rose-300 dark:border-rose-800',
+  'Created': 'bg-blue-100 text-blue-700 dark:bg-blue-950 dark:text-blue-400 border border-blue-300 dark:border-blue-800',
+} as const;
+
 /** Extracts unique valid procurement Divisions (major categories) from a taxonomy list. */
 export function getAvailableVendorDivisions(categoryTaxonomy?: MajorMinorCategory[] | null): string[] {
   return Array.from(
@@ -3849,5 +3928,89 @@ export function resolveVendorSubmittedCategories(params: {
   }
 
   return { ok: true, majorCategory, minorCategories, majorCategories: validDivisions };
+}
+
+export const PROCUCEV_CORPORATE_EMAIL_DOMAIN = '@procucev.com';
+
+export const MASKED_CONFIDENTIAL_VENDOR_PREFIX = 'Procucev Verified Vendor #';
+
+/**
+ * Safely checks whether an email address belongs to the @procucev.com corporate domain.
+ */
+export function isProcucevCorporateEmail(email?: string | null): boolean {
+  return typeof email === 'string' && email.trim().toLowerCase().endsWith(PROCUCEV_CORPORATE_EMAIL_DOMAIN);
+}
+
+/**
+ * Determines whether the active user session may view unmasked vendor company names,
+ * email addresses, and phone numbers across follow-up details, RFQ details, and create RFQ flows.
+ */
+export function canViewUnmaskedVendorContacts(
+  session?: {
+    role?: string | null;
+    email?: string | null;
+    emailVerified?: boolean;
+    verificationStatus?: string | null;
+  } | null,
+  currentRole?: string | null
+): boolean {
+  const effectiveRole = String(currentRole || session?.role || '').trim().toLowerCase();
+  if (effectiveRole === 'vendor') {
+    return false;
+  }
+  if (effectiveRole === 'category_manager' || effectiveRole === 'admin') {
+    return true;
+  }
+  if (effectiveRole === 'buyer' && isProcucevCorporateEmail(session?.email)) {
+    if (session?.emailVerified === false) {
+      return false;
+    }
+    const status = String(session?.verificationStatus || '').trim().toUpperCase();
+    if (
+      status === 'PENDING_ONBOARDING' ||
+      status === 'PENDING_EMAIL_VERIFICATION' ||
+      status === 'UNVERIFIED'
+    ) {
+      return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Resolves a vendor follow-up record's email address string when present, ignoring
+ * channel-status objects stored under `email`.
+ */
+export function resolveFollowUpVendorEmail(vendor?: {
+  vendorEmail?: string | null;
+  email?: unknown;
+} | null): string | null {
+  if (!vendor) return null;
+  if (typeof vendor.vendorEmail === 'string' && vendor.vendorEmail.trim()) {
+    return vendor.vendorEmail.trim();
+  }
+  if (typeof vendor.email === 'string' && vendor.email.trim()) {
+    return vendor.email.trim();
+  }
+  if (vendor.email && typeof vendor.email === 'object' && 'address' in vendor.email) {
+    const addr = (vendor.email as { address?: unknown }).address;
+    if (typeof addr === 'string' && addr.trim()) {
+      return addr.trim();
+    }
+  }
+  return null;
+}
+
+/**
+ * Resolves a vendor follow-up record's phone number string when present.
+ */
+export function resolveFollowUpVendorPhone(vendor?: {
+  vendorPhone?: string | null;
+  phone?: string | null;
+} | null): string | null {
+  if (!vendor) return null;
+  const raw = vendor.phone || vendor.vendorPhone || '';
+  return typeof raw === 'string' && raw.trim() ? raw.trim() : null;
 }
 

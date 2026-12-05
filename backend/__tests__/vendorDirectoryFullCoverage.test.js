@@ -1066,7 +1066,7 @@ describe('Vendor Directory, Buyer Isolation & Full Unit Coverage Suite', () => {
 
       // Search narrows to matching rows only.
       const res2 = mockRes();
-      await vendorController.getVendors({ query: { search: 'paginated-zenith' } }, res2, next);
+      await vendorController.getVendors({ user: { role: 'admin' }, query: { search: 'paginated-zenith' } }, res2, next);
       const searchPayload = res2.json.mock.calls[0][0];
       expect(searchPayload.data.some((v) => v.email === 'paginated-zenith@example.com')).toBe(true);
       expect(searchPayload.data.some((v) => v.email === 'paginated-acme@example.com')).toBe(false);
@@ -1103,7 +1103,7 @@ describe('Vendor Directory, Buyer Isolation & Full Unit Coverage Suite', () => {
       try {
         const res = mockRes();
         await vendorController.getVendors(
-          { query: { buyerId: 'all', page: '3', pageSize: '25', search: 'sql' } },
+          { user: { role: 'admin' }, query: { buyerId: 'all', page: '3', pageSize: '25', search: 'sql' } },
           res,
           next
         );
@@ -1160,6 +1160,59 @@ describe('Vendor Directory, Buyer Isolation & Full Unit Coverage Suite', () => {
         expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ success: true }));
       } finally {
         pool.pool = originalPool;
+      }
+    });
+
+    test('getVendors: buyerUploadedOnly passes through for category_manager/admin DB query and filters in-memory fallback', async () => {
+      const next = jest.fn();
+      const domainQueries = require('../src/db/domainQueries');
+      const originalPool = pool.pool;
+      pool.pool = { query: jest.fn() };
+      const pageSpy = jest.spyOn(domainQueries, 'getVendorsPageFromDB').mockResolvedValue({
+        rows: [{ id: 'v-bu-1', name: 'Buyer Uploaded Co', source: 'buyer_uploaded' }],
+        total: 1,
+      });
+
+      try {
+        const res = mockRes();
+        await vendorController.getVendors(
+          {
+            user: { role: 'category_manager', email: 'cm@procucev.com' },
+            query: { buyerId: 'all', buyerUploadedOnly: 'true', page: '1', pageSize: '50' },
+          },
+          res,
+          next
+        );
+        expect(pageSpy).toHaveBeenCalledWith(
+          expect.objectContaining({ buyerUploadedOnly: true, scopedBuyerId: '' })
+        );
+        expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ success: true, data: expect.any(Array) }));
+
+        pool.pool = null;
+        const getVendorsSpy = jest.spyOn(storeService, 'getVendors').mockResolvedValue([
+          { id: 'v-bu-2', name: 'Buyer Roster Vendor', source: 'buyer_uploaded', buyerId: 'b-1', status: 'ACTIVE' },
+          { id: 'v-bu-inactive', name: 'Inactive Buyer Vendor', source: 'buyer_uploaded', buyerId: 'b-1', status: 'INACTIVE' },
+          { id: 'v-pub-2', name: 'Platform Network Vendor', source: 'procucev_network', status: 'ACTIVE' },
+        ]);
+        const memRes = mockRes();
+        await vendorController.getVendors(
+          {
+            user: { role: 'admin', email: 'admin@procucev.com' },
+            query: { buyerId: 'all', buyerUploadedOnly: 'true', activeOnly: 'true' },
+          },
+          memRes,
+          next
+        );
+        expect(memRes.json).toHaveBeenCalledWith(
+          expect.objectContaining({
+            success: true,
+            data: [expect.objectContaining({ id: 'v-bu-2' })],
+          })
+        );
+        getVendorsSpy.mockRestore();
+      } finally {
+        pool.pool = originalPool;
+        pageSpy.mockRestore();
       }
     });
 
@@ -3409,6 +3462,25 @@ describe('Vendor Directory, Buyer Isolation & Full Unit Coverage Suite', () => {
         data: expect.arrayContaining([expect.objectContaining({ id: 'v-20-1' })]),
         pagination: expect.objectContaining({ total: 20 }),
       }));
+    });
+
+    it('getVendorRfqCredits handles empty ledger rows and ledger query errors gracefully', async () => {
+      const storeService = require('../src/services/storeService');
+      const pool = require('../src/db/pool');
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+      const mockV = { id: 'v-cred-1', email: 'cred@test.com', freeQuotationCredits: 5 };
+      jest.spyOn(storeService, 'ensureVendorProfileForUser').mockResolvedValue(mockV);
+      jest.spyOn(storeService, 'getVendorById').mockReturnValue(mockV);
+      jest.spyOn(storeService, 'getVendorRfqCredits').mockReturnValue({ vendorId: 'v-cred-1', freeCreditsRemaining: 5 });
+      jest.spyOn(domainQueries, 'getVendorCreditTransactionsFromDB').mockResolvedValueOnce([]);
+      const res1 = mockRes();
+      await vendorController.getVendorRfqCredits({ user: { role: 'vendor', email: 'cred@test.com' }, params: {} }, res1, jest.fn());
+      expect(res1.json).toHaveBeenCalledWith(expect.objectContaining({ success: true, data: expect.objectContaining({ freeCreditsRemaining: 5 }) }));
+
+      jest.spyOn(domainQueries, 'getVendorCreditTransactionsFromDB').mockRejectedValueOnce(new Error('ledger error'));
+      const res2 = mockRes();
+      await vendorController.getVendorRfqCredits({ user: { role: 'vendor', email: 'cred@test.com' }, params: {} }, res2, jest.fn());
+      expect(res2.json).toHaveBeenCalledWith(expect.objectContaining({ success: true, data: expect.objectContaining({ freeCreditsRemaining: 5 }) }));
     });
   });
 });

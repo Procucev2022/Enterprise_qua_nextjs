@@ -59,7 +59,16 @@ jest.mock('@/app/category-manager/enterprise-inquiries', () => stub('admin-enter
 jest.mock('@/app/category-manager/daily-reports', () => stub('admin-daily-reports-view'));
 jest.mock('@/app/category-manager/components/DocumentVaultDashboard', () => stub('admin-document-vault-view'));
 jest.mock('@/app/category-manager/components/LoginLogsDashboard', () => stub('admin-login-logs-view'));
-jest.mock('@/app/buyer/vendor-evaluation-summary', () => stub('evaluation-summary', ['onBack']));
+jest.mock('@/app/buyer/vendor-evaluation-summary', () => ({
+  __esModule: true,
+  default: (props: Record<string, unknown>) => (
+    <div
+      data-testid="evaluation-summary"
+      data-portal-mode={String(props.portalMode ?? 'buyer')}
+      data-has-onback={String(typeof props.onBack === 'function')}
+    />
+  ),
+}));
 jest.mock('@/app/components/SharedBidComparisonMatrix', () =>
   stub('shared-bid-comparison-matrix', ['onBackToDashboard'])
 );
@@ -231,10 +240,11 @@ describe('Admin mirrored Category Manager routes', () => {
     expect(mockPush).toHaveBeenCalledWith('/admin/vendor-evaluation-summary');
   });
 
-  it('routes vendor evaluation summary back to /admin/kanban-board', () => {
+  it('renders vendor evaluation summary in management mode without a back button', () => {
     render(<AdminEvaluationSummaryPage />);
-    clickCallback('evaluation-summary:onBack');
-    expect(mockPush).toHaveBeenCalledWith('/admin/kanban-board');
+    const el = screen.getByTestId('evaluation-summary');
+    expect(el).toHaveAttribute('data-portal-mode', 'management');
+    expect(el).toHaveAttribute('data-has-onback', 'false');
   });
 
   it('routes vendor console matrix navigation inside /admin', () => {

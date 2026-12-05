@@ -174,6 +174,16 @@ const quotesTable = () => {
 /** The section wrapping a heading, so an assertion is not matched page-wide. */
 const sectionFor = (heading: HTMLElement) => heading.closest('section') as HTMLElement;
 
+function mockBuyerSessionWithEmail(email: string, sessionOverrides: Record<string, unknown> = {}) {
+  (useApp as jest.Mock).mockReturnValue({
+    showToast: mockShowToast,
+    refreshFromDB: jest.fn().mockResolvedValue(undefined),
+    currentRole: 'buyer',
+    buyerVendors: [],
+    currentUserSession: { name: 'Buyer User', email, role: 'buyer', ...sessionOverrides },
+  });
+}
+
 beforeEach(() => {
   (useApp as jest.Mock).mockReturnValue({
     showToast: mockShowToast,
@@ -1220,6 +1230,7 @@ function makeInquiry(overrides: any = {}): any {
 
   describe('vendor inquiries & clarifications and assigned suppliers', () => {
     it('hides Assigned Suppliers and Vendor Inquiries for V0 RFQs in buyer view', () => {
+      mockBuyerSessionWithEmail('buyer@externalcorp.com');
       renderDetails(
         buildRFQ({
           sourcingMode: 'mode_0',
@@ -1295,6 +1306,7 @@ function makeInquiry(overrides: any = {}): any {
     });
 
     it('shows a Procucev vendor confidentially in the assigned supplier panel (name only, no contact)', () => {
+      mockBuyerSessionWithEmail('buyer@externalcorp.com');
       renderDetails(
         buildRFQ({
           sourcingMode: 'mode_2',
@@ -1324,6 +1336,7 @@ function makeInquiry(overrides: any = {}): any {
     });
 
     it('keeps a V3 Procucev vendor confidential: shows name, category, location, score — hides email, phone, contact', () => {
+      mockBuyerSessionWithEmail('buyer@externalcorp.com');
       // The reported requirement: a V3 Procucev vendor must appear in the panel
       // with its category, location, and match score visible, but its email,
       // phone, and contact person hidden.
@@ -1366,6 +1379,7 @@ function makeInquiry(overrides: any = {}): any {
     });
 
     it('treats an untagged assigned vendor on a V3 RFQ as confidential (hides its email, phone, contact)', () => {
+      mockBuyerSessionWithEmail('buyer@externalcorp.com');
       // Reproduces the live leak: a V3 RFQ whose assigned vendor was populated
       // by the backend and carries email/phone/contact but NO vendorCategory
       // tag and no Procucev source. V3 routes only to the Procucev network, so
@@ -1651,6 +1665,7 @@ function makeInquiry(overrides: any = {}): any {
       });
 
       it('still hides the suppliers panel from the BUYER on a V0 RFQ', () => {
+        mockBuyerSessionWithEmail('buyer@externalcorp.com');
         // Control: the gate change must not expose the panel to the buyer on V0.
         renderDetails(
           buildRFQ({
@@ -1854,6 +1869,7 @@ function makeInquiry(overrides: any = {}): any {
     });
 
     it('on V2 RFQ, hides Procucev network vendor details from the buyer while displaying own vendors', () => {
+      mockBuyerSessionWithEmail('buyer@externalcorp.com');
       renderDetails(
         buildRFQ({
           sourcingMode: 'mode_2',
@@ -2214,6 +2230,7 @@ function makeInquiry(overrides: any = {}): any {
   // ══════════════════════════════════════════════════════════════════════════════
   describe('Vendor Classification (checkIsProcucevVendor)', () => {
     it('classifies based on explicit vendorCategory in activeRfq.quotes', () => {
+      mockBuyerSessionWithEmail('buyer@externalcorp.com');
       renderDetails(
         buildRFQ({
           sourcingMode: 'mode_1',
@@ -4698,6 +4715,7 @@ function makeInquiry(overrides: any = {}): any {
       await waitFor(() =>
         expect(mockAddBuyerVendor).toHaveBeenCalledWith(
           expect.objectContaining({
+            rfqId: 'rfq-add-vendor-1',
             name: 'Precision Valves Co',
             email: 'sales@precisionvalves.in',
             majorCategory: 'Mechanical',
@@ -4714,6 +4732,42 @@ function makeInquiry(overrides: any = {}): any {
         'RFQ_DETAILS'
       );
       loggerInfoSpy.mockRestore();
+    });
+
+    it('hides "+ Add Vendor" on Mode 0 RFQs and shows it before Extend RFQ on Mode 1, Mode 2, and Mode 3 RFQs', () => {
+      (useApp as unknown as jest.Mock).mockReturnValue({
+        showToast: mockShowToast,
+        refreshFromDB: jest.fn().mockResolvedValue(undefined),
+        currentRole: 'buyer',
+        buyerVendors: [],
+        currentUserSession: { name: 'Lead Buyer', email: 'buyer@external.com', role: 'buyer' },
+      });
+
+      for (const mode0Value of ['mode_0', '0', 'Mode 0']) {
+        const { unmount } = renderDetails(
+          buildRFQ({ id: `rfq-m0-${mode0Value}`, rfqNumber: 'RFQ-M0-HIDE', sourcingMode: mode0Value as RFQItem['sourcingMode'] })
+        );
+        expect(screen.queryByTestId('open-add-vendor-modal')).not.toBeInTheDocument();
+        expect(screen.getByRole('button', { name: new RegExp(DETAILS.extendRfqAction, 'i') })).toBeInTheDocument();
+        unmount();
+      }
+
+      for (const supportedMode of ['mode_1', 'mode_2', 'mode_3', '1', '2', '3']) {
+        const { unmount } = renderDetails(
+          buildRFQ({
+            id: `rfq-supp-${supportedMode}`,
+            rfqNumber: `RFQ-SUPP-${supportedMode}`,
+            sourcingMode: supportedMode as RFQItem['sourcingMode'],
+            status: 'Quotes Pending',
+            isExtended: false,
+          })
+        );
+        const addBtn = screen.getByTestId('open-add-vendor-modal');
+        const extendBtn = screen.getByRole('button', { name: new RegExp(DETAILS.extendRfqAction, 'i') });
+        const buttonsInOrder = within(extendBtn.parentElement as HTMLElement).getAllByRole('button');
+        expect(buttonsInOrder.indexOf(addBtn)).toBeLessThan(buttonsInOrder.indexOf(extendBtn));
+        unmount();
+      }
     });
 
     it('hides "+ Add Vendor" for vendor and category_manager views', () => {
@@ -4739,6 +4793,66 @@ function makeInquiry(overrides: any = {}): any {
       });
       renderDetails(openRfq);
       expect(screen.queryByTestId('open-add-vendor-modal')).not.toBeInTheDocument();
+    });
+  });
+
+  describe('Domain-Restricted Vendor Contact Visibility (@procucev.com) in RFQDetails', () => {
+    it.each(['mode_0', 'mode_1', 'mode_2', 'mode_3'] as const)(
+      'renders full vendor company name, email, and phone in %s for verified @procucev.com buyer',
+      (mode) => {
+        mockBuyerSessionWithEmail('sourcing@procucev.com', { emailVerified: true, verificationStatus: 'VERIFIED' });
+        const { unmount } = renderDetails(
+          buildRFQ({
+            sourcingMode: mode,
+            assignedVendors: [
+              {
+                id: 'v-net-mode-1',
+                name: 'Precision Aerospace Alloys',
+                contactPerson: 'Vikram Menon',
+                email: 'quotes@precisionaero.in',
+                phone: '+91 98220 44556',
+                vendorCategory: 'Procucev Network',
+                source: 'procucev_network',
+              } as any,
+            ],
+          })
+        );
+
+        expect(screen.getByText('Assigned & Invited Suppliers')).toBeInTheDocument();
+        expect(screen.getByText('Precision Aerospace Alloys')).toBeInTheDocument();
+        expect(screen.getByText('quotes@precisionaero.in')).toBeInTheDocument();
+        expect(screen.getByText('+91 98220 44556')).toBeInTheDocument();
+        expect(screen.queryByText(/Double-Blind/i)).not.toBeInTheDocument();
+        unmount();
+      }
+    );
+
+    it('blocks unverified @procucev.com buyers from seeing confidential vendor contacts on V3 RFQs', () => {
+      mockBuyerSessionWithEmail('pending@procucev.com', {
+        emailVerified: false,
+        verificationStatus: 'PENDING_EMAIL_OTP',
+      });
+      renderDetails(
+        buildRFQ({
+          sourcingMode: 'mode_3',
+          assignedVendors: [
+            {
+              id: 'v-net-unv',
+              name: 'Secret Forge Works',
+              contactPerson: 'Hidden Contact',
+              email: 'secret@forgeworks.in',
+              phone: '+91 90000 77889',
+              vendorCategory: 'Procucev Network',
+              source: 'procucev_network',
+            } as any,
+          ],
+        })
+      );
+
+      expect(screen.getByText('Secret Forge Works')).toBeInTheDocument();
+      expect(screen.getByText(/Double-Blind/i)).toBeInTheDocument();
+      expect(screen.queryByText('secret@forgeworks.in')).not.toBeInTheDocument();
+      expect(screen.queryByText('+91 90000 77889')).not.toBeInTheDocument();
     });
   });
 });

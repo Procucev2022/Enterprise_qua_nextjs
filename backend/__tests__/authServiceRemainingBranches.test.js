@@ -88,6 +88,60 @@ describe('authService remaining branch tests', () => {
         })
       ).rejects.toThrow(AUTH_MESSAGES.CHANGE_PASSWORD_FIELDS_REQUIRED);
     });
+
+    test('trims leading and trailing spaces from currentPassword in changePassword', async () => {
+      const user = {
+        id: 'user-cp-4',
+        email: 'vendor.cp4@example.com',
+        mobile: '9876543210',
+        password: 'TempPassword123!',
+        isActive: true,
+        role: 'vendor',
+      };
+      jest.spyOn(identityQueries, 'findUserByEmail').mockResolvedValue(user);
+      const verifySpy = jest
+        .spyOn(identityQueries, 'verifyStoredPassword')
+        .mockImplementation((candidate, stored) => candidate === stored);
+      const updateSpy = jest
+        .spyOn(identityQueries, 'updateUserPasswordByUuid')
+        .mockResolvedValue({ ...user, password: 'NewPassword123!' });
+
+      const result = await authService.changePassword({
+        email: 'vendor.cp4@example.com',
+        currentPassword: '  TempPassword123!  ',
+        newPassword: 'NewPassword123!',
+        ipAddress: '127.0.0.1',
+      });
+
+      expect(verifySpy).toHaveBeenCalledWith('TempPassword123!', 'TempPassword123!');
+      expect(updateSpy).toHaveBeenCalled();
+      expect(result.user.email).toBe('vendor.cp4@example.com');
+    });
+
+    test('trims leading and trailing spaces from password in authenticateWithPassword', async () => {
+      const user = {
+        id: 'user-auth-trim',
+        email: 'vendor.trim@example.com',
+        mobile: '9876543210',
+        password: 'TempPassword123!',
+        isActive: true,
+        role: 'vendor',
+      };
+      jest.spyOn(identityQueries, 'findUserByEmailAndPhone').mockResolvedValue(user);
+      const verifySpy = jest
+        .spyOn(identityQueries, 'verifyStoredPassword')
+        .mockImplementation((candidate, stored) => candidate === stored);
+
+      const result = await authService.authenticateWithPassword(
+        '  vendor.trim@example.com  ',
+        '  TempPassword123!  ',
+        '127.0.0.1',
+        ' 9876543210 '
+      );
+
+      expect(verifySpy).toHaveBeenCalledWith('TempPassword123!', 'TempPassword123!');
+      expect(result.user.email).toBe('vendor.trim@example.com');
+    });
   });
 
   describe('verifyOtp phone formatting fallback', () => {

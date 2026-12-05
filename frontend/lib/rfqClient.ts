@@ -783,6 +783,7 @@ export async function fetchAllVendors(
   const cleanPreferredPincode = String(preferredPincode || '').replace(/\s+/g, '');
   if (/^\d{3,6}$/.test(cleanPreferredPincode)) params.set('preferredPincode', cleanPreferredPincode);
   if (options.subscription || options.subscriptionOnly) params.set('subscription', 'true');
+  if (options.buyerUploadedOnly) params.set('buyerUploadedOnly', 'true');
 
   let res: Response;
   try {
