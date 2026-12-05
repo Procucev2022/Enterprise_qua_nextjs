@@ -7,6 +7,7 @@ import { fetchSubscriptionPricing, type SubscriptionPricingResponse } from '@/li
 import { FORM_SCHEMAS, validateFormData } from '@/lib/validationSchemas';
 import { UI_STRINGS } from '@/lib/uiStrings';
 import { logger } from '@/lib/logger';
+import { LoadingState, LoadingValue } from '@/app/components/LoadingIndicators';
 import {
   getBuyerGstPercent,
   getBuyerPlanPrice,
@@ -34,7 +35,13 @@ export default function SubscriptionCenter() {
     refreshActiveBuyerAccount,
     createBuyerPaymentLink,
     checkBuyerPaymentLinkStatus,
+    isLoadingActiveBuyerAccount,
   } = useApp();
+
+  // The current plan and the free RFQ balance are copied from the buyer account. Until its first load has
+  // finished they are unknown, so the plan banner shows a loading state and no plan can be bought yet: an
+  // unknown plan would otherwise read as "no plan" and offer the buyer the plan they already hold.
+  const isPlanLoading = Boolean(isLoadingActiveBuyerAccount);
 
   const [billingDuration, setBillingDuration] = useState<BillingDuration>('12_months');
   // Prices come only from GET /api/subscriptions/pricing. Until that answers,
@@ -287,7 +294,11 @@ export default function SubscriptionCenter() {
     <div className="space-y-4 animate-fade-in pb-6">
 
       {/* Free Starter Account balance (from the buyer account) */}
-      {activeSubscription === 'free_trial' ? (
+      {isPlanLoading ? (
+        <div className="rounded-xl border border-slate-200 dark:border-gray-800 bg-white dark:bg-gray-900/80 shadow-sm">
+          <LoadingState compact message={UI_STRINGS.loadingStates.messages.subscription} />
+        </div>
+      ) : activeSubscription === 'free_trial' ? (
         <div className="p-3.5 sm:p-4 rounded-xl bg-gradient-to-r from-amber-50/80 via-orange-50/60 to-indigo-50/80 dark:from-amber-950/30 dark:via-orange-950/20 dark:to-indigo-950/30 border border-amber-300 dark:border-amber-700/60 text-xs text-amber-900 dark:text-amber-200 space-y-2 shadow-sm">
           <div className="flex items-center justify-between flex-wrap gap-2">
             <div className="flex items-center gap-2 font-black text-xs sm:text-sm">
@@ -439,6 +450,11 @@ export default function SubscriptionCenter() {
                             {priceInfo.label}
                           </span>
                         </>
+                      ) : pricingStatus === 'loading' ? (
+                        // Sits where the price will appear, in the price's own size and colour.
+                        <span className={`text-2xl sm:text-3xl font-black ${p.cardStyle.priceText}`}>
+                          <LoadingValue loading size={22} label={unpricedLabel} />
+                        </span>
                       ) : (
                         <span className="text-xs font-bold text-rose-700 dark:text-rose-300">{unpricedLabel}</span>
                       )}
@@ -484,7 +500,7 @@ export default function SubscriptionCenter() {
                   type="button"
                   data-testid={`subscribe-btn-${p.id}`}
                   onClick={() => setPendingPayment({ planId: p.id })}
-                  disabled={isActive || !priceInfo}
+                  disabled={isActive || !priceInfo || isPlanLoading}
                   className={`btn w-full text-xs font-bold py-2.5 flex items-center justify-center gap-1.5 rounded-xl transition-all ${
                     isActive
                       ? 'btn-secondary border-emerald-300 dark:border-emerald-800 bg-emerald-50/50 dark:bg-emerald-950/20 text-emerald-700 dark:text-emerald-300 cursor-default opacity-85'
@@ -492,7 +508,17 @@ export default function SubscriptionCenter() {
                   }`}
                 >
                   {isActive ? <ShieldCheck size={14} /> : <Zap size={14} />}
-                  <span>{isActive ? 'Active Subscription' : priceInfo ? 'Subscribe Now' : unpricedLabel}</span>
+                  <span>
+                    {isActive ? (
+                      'Active Subscription'
+                    ) : priceInfo ? (
+                      <LoadingValue loading={isPlanLoading} label={UI_STRINGS.loadingStates.messages.subscription}>
+                        Subscribe Now
+                      </LoadingValue>
+                    ) : (
+                      unpricedLabel
+                    )}
+                  </span>
                 </button>
               </div>
             </div>

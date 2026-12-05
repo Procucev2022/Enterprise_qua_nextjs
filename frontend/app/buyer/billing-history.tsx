@@ -3,7 +3,9 @@
 import React, { useEffect, useState } from 'react';
 import { useApp } from '@/lib/store';
 import { authClient } from '@/lib/authClient';
-import { Receipt, Download, AlertCircle, RefreshCw } from 'lucide-react';
+import { UI_STRINGS } from '@/lib/uiStrings';
+import { LoadingState } from '@/app/components/LoadingIndicators';
+import { Receipt, Download, AlertCircle } from 'lucide-react';
 
 interface PaymentLinkRecord {
   id: string;
@@ -28,7 +30,7 @@ const PLAN_LABEL: Record<string, string> = {
  * createBuyerPaymentLink already does) instead of a vendor record.
  */
 export default function BuyerBillingHistory() {
-  const { activeBuyerAccount, showToast } = useApp();
+  const { activeBuyerAccount, showToast, isLoadingActiveBuyerAccount } = useApp();
   const [links, setLinks] = useState<PaymentLinkRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -38,7 +40,9 @@ export default function BuyerBillingHistory() {
 
   useEffect(() => {
     if (!buyerAccountId) {
-      setLoading(false);
+      // Without the account the page shows its loading or not-found state instead of the list. The list
+      // stays in its loading state, so it does not flash "No payments yet" when the account arrives.
+      setLoading(true);
       return;
     }
     let cancelled = false;
@@ -94,6 +98,15 @@ export default function BuyerBillingHistory() {
   };
 
   if (!buyerAccountId) {
+    // The account comes from the store. Until its first load has finished it is not missing yet, so the
+    // page shows the same loading state the payment list uses next.
+    if (isLoadingActiveBuyerAccount) {
+      return (
+        <div className="max-w-4xl mx-auto p-2 sm:p-3 animate-fade-in pb-4">
+          <LoadingState message={UI_STRINGS.loadingStates.messages.billingHistory} />
+        </div>
+      );
+    }
     return (
       <div className="max-w-3xl mx-auto p-8 text-center rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80">
         <AlertCircle size={28} className="mx-auto text-amber-500 mb-2" />
@@ -105,11 +118,7 @@ export default function BuyerBillingHistory() {
   return (
     <div className="max-w-4xl mx-auto p-2 sm:p-3 space-y-2.5 animate-fade-in pb-4">
 
-      {loading && (
-        <div className="flex items-center justify-center gap-2 py-8 text-sm text-slate-500 dark:text-gray-400">
-          <RefreshCw size={15} className="animate-spin" /> Loading billing history…
-        </div>
-      )}
+      {loading && <LoadingState message={UI_STRINGS.loadingStates.messages.billingHistory} />}
 
       {!loading && error && (
         <div className="p-3 rounded-xl border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 text-xs text-rose-700 dark:text-rose-300">

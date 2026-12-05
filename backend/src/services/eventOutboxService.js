@@ -22,6 +22,8 @@ const {
   EVENT_OUTBOX_ENQUEUE_ATTEMPTS,
   EVENT_OUTBOX_ENQUEUE_RETRY_MS,
   EVENT_OUTBOX_RETENTION_DAYS,
+  EVENT_OUTBOX_PURGE_BATCH_SIZE,
+  EVENT_OUTBOX_PURGE_MAX_BATCHES_PER_RUN,
   EVENT_OUTBOX_NOTIFICATION_BATCH_SIZE,
   EMAIL_REGEX,
   DAILY_RFQ_REPORT_CONFIG,
@@ -1451,13 +1453,33 @@ async function dispatchDueEventOutboxBatch(limit = EVENT_OUTBOX_MAX_BATCH_SIZE, 
   return summary;
 }
 
-async function purgeExpiredEventOutboxRows() {
+/**
+ * Deletes outbox rows past the retention period. The daily cron runs this once, so it repeats full
+ * batches (EVENT_OUTBOX_PURGE_BATCH_SIZE rows each, one statement per batch) until a batch comes back
+ * short or EVENT_OUTBOX_PURGE_MAX_BATCHES_PER_RUN is reached; anything left goes on the next day.
+ */
+async function purgeExpiredEventOutboxRows({ maxBatches = EVENT_OUTBOX_PURGE_MAX_BATCHES_PER_RUN } = {}) {
   if (!pool.hasStorage()) return 0;
   const retentionMs = EVENT_OUTBOX_RETENTION_DAYS * 24 * 60 * 60 * 1000;
   const cutoff = new Date(Date.now() - retentionMs).toISOString();
-  const removed = await eventOutboxQueries.purgeEventOutboxInDB(cutoff, cutoff);
+  let removed = 0;
+  let batches = 0;
+  let lastBatchFull = false;
+  while (batches < maxBatches) {
+    const batchRemoved = await eventOutboxQueries.purgeEventOutboxInDB(cutoff, cutoff);
+    batches += 1;
+    removed += batchRemoved;
+    lastBatchFull = batchRemoved >= EVENT_OUTBOX_PURGE_BATCH_SIZE;
+    if (!lastBatchFull) break;
+  }
   if (removed > 0) {
-    logger.info('Expired event-outbox rows purged', { removed, retentionDays: EVENT_OUTBOX_RETENTION_DAYS }, 'EVENT_OUTBOX');
+    logger.info('Expired event-outbox rows purged', { removed, batches, retentionDays: EVENT_OUTBOX_RETENTION_DAYS }, 'EVENT_OUTBOX');
+  }
+  if (lastBatchFull) {
+    logger.warn('Event-outbox purge stopped at its batch limit; the remaining expired rows are purged on the next run', {
+      removed,
+      batches,
+    }, 'EVENT_OUTBOX');
   }
   return removed;
 }

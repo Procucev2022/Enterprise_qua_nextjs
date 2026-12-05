@@ -1472,6 +1472,26 @@ export const ROLE_ROUTE_PREFIX: Record<UserRole, string> = {
   admin: '/admin',
 };
 
+/**
+ * Icon sizes (px) for the shared loading indicators in app/components/LoadingIndicators.tsx.
+ * `value` replaces a count or badge value inline, `block` and `compact` sit in an empty
+ * list, table or panel, and `syncing` is the small background-refresh badge.
+ */
+export const LOADING_INDICATOR_SIZES = Object.freeze({
+  value: 14,
+  block: 22,
+  compact: 18,
+  syncing: 11,
+});
+
+/** Default `data-testid` values for the shared loading indicators. */
+export const LOADING_INDICATOR_TEST_IDS = Object.freeze({
+  value: 'loading-value',
+  state: 'loading-state',
+  tableRow: 'loading-table-row',
+  syncing: 'syncing-indicator',
+});
+
 /** Vendor live presence threshold & polling intervals (ms) */
 export const PRESENCE_ONLINE_THRESHOLD_MS = 10 * 60 * 1000;
 export const PRESENCE_HEARTBEAT_INTERVAL_MS = 4 * 60 * 1000;
@@ -1479,6 +1499,19 @@ export const PRESENCE_POLL_INTERVAL_MS = 30 * 1000;
 
 /** Admin infrastructure screen: how often the database status is re-read (ms). */
 export const DB_STATUS_POLL_INTERVAL_MS = 15 * 1000;
+/** Login logs dashboard: how often the real-time feed re-reads the logs while it is switched on (ms). */
+export const LOGIN_LOGS_REALTIME_POLL_INTERVAL_MS = 15 * 1000;
+/**
+ * How long data loaded for one page is reused when the user moves to another page (ms). Any write
+ * through the API ends the reuse early, so the next page change reloads.
+ */
+export const ROUTE_DATA_FRESH_MS = 30 * 1000;
+/** POST endpoints that change none of the data pages load (log beacons, presence heartbeat). */
+export const API_MUTATION_TRACKING_EXEMPT_PATHS: readonly string[] = Object.freeze([
+  '/api/logs',
+  '/api/logs/client-error',
+  '/api/vendors/heartbeat',
+]);
 /** Read-only database status endpoint (GET). */
 export const DB_STATUS_ENDPOINT = '/api/db/status';
 /** Support chat endpoint (POST). It answers only when a support service is connected. */

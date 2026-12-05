@@ -19,6 +19,7 @@ const buyerRfqCreationQueries = require('./buyerRfqCreationQueries');
 const vendorRfqUnlockQueries = require('./vendorRfqUnlockQueries');
 const vendorQuoteCreditQueries = require('./vendorQuoteCreditQueries');
 const vendorQuoteSubmissionQueries = require('./vendorQuoteSubmissionQueries');
+const vendorStatSnapshotQueries = require('./vendorStatSnapshotQueries');
 const { queryCache } = require('./queryCache');
 const {
   INDIAN_STATES,
@@ -34,6 +35,7 @@ const {
   RFQ_CHASER_BATCH_UPDATE_SIZE,
   D1_NOTIFICATION_INSERT_BATCH_SIZE,
   DATABASE_QUERY_CACHE,
+  STORE_HYDRATION_READ_LIMITS,
   PUBLIC_VENDOR_MAJOR_LOOKUP_CONFIG,
   PINCODE_LOOKUP_CONFIG,
   VENDOR_DIRECTORY_QUERY_CONFIG,
@@ -575,8 +577,12 @@ function buildVendorsPageQuerySpec({
       OR lower(raw->>'buyerAccountId') = lower($${p})
       OR lower(raw->>'buyerEmail') = lower($${p})
     )`);
+    // The unary + on the public branch keeps it off the 0025 indexes. When every OR branch has an
+    // index, SQLite (with no ANALYZE statistics, as on D1) gathers every match through them and
+    // sorts afterwards: all ~630k public vendors, 1.27M rows read per page. With one branch
+    // unindexed it walks the newest-first index and stops once the page is full.
     d1Conditions.push(`(
-      (lower(json_extract(raw,'$.buyerId')) IS NULL AND lower(json_extract(raw,'$.buyerAccountId')) IS NULL)
+      (+lower(json_extract(raw,'$.buyerId')) IS NULL AND +lower(json_extract(raw,'$.buyerAccountId')) IS NULL)
       OR lower(json_extract(raw,'$.buyerId')) = lower($${p})
       OR lower(json_extract(raw,'$.buyerAccountId')) = lower($${p})
       OR lower(json_extract(raw,'$.buyerEmail')) = lower($${p})
@@ -630,6 +636,37 @@ function buildVendorsPageQuerySpec({
   };
 }
 
+/**
+ * A buyer's category total from the daily vendor snapshot (vendorStatSnapshotQueries), for a
+ * directory page whose only filters are the category, the buyer scope and the active-only status.
+ * Counted live, that total read every vendor in the category (78k rows and 386 ms on average on
+ * the prod clone). Returns null for any other filter or when no usable snapshot exists, and the
+ * caller counts live.
+ */
+async function countVendorsPageFromSnapshot({
+  category, scopedBuyerId, activeOnly, publicOnly, subscriptionOnly, buyerUploadedOnly, searchText, email, cleanMinorTerms, cleanPincode, state, city,
+}) {
+  // The snapshot counts public vendors plus the buyer's own, so any filter that narrows those rows
+  // (for example buyerUploadedOnly, which keeps only buyer-added vendors) needs the live count.
+  const onlyCategoryAndBuyerScope = Boolean(category && scopedBuyerId)
+    && !publicOnly && !subscriptionOnly && !buyerUploadedOnly && !searchText && !email
+    && cleanMinorTerms.length === 0 && !cleanPincode && !state && !city;
+  if (!onlyCategoryAndBuyerScope) return null;
+  try {
+    return await vendorStatSnapshotQueries.countScopedVendorsInCategory({
+      category,
+      buyerId: scopedBuyerId,
+      activeOnly: Boolean(activeOnly),
+    });
+  } catch (err) {
+    logger.warn('Vendor directory snapshot count failed; counting live instead', {
+      error: err,
+      operation: 'vendor-directory-snapshot-count',
+    }, 'DATABASE_QUERY');
+    return null;
+  }
+}
+
 async function executeVendorsPageSingleQuery({
   spec,
   searchText = '',
@@ -646,6 +683,8 @@ async function executeVendorsPageSingleQuery({
   category,
   state,
   city,
+  subscriptionOnly = false,
+  buyerUploadedOnly = false,
 }) {
   const {
     params,
@@ -653,8 +692,6 @@ async function executeVendorsPageSingleQuery({
     where,
     d1Where,
     d1BaseParams,
-    pgOrderPrefix,
-    d1OrderPrefix,
   } = spec;
 
   let total = 0;
@@ -668,7 +705,17 @@ async function executeVendorsPageSingleQuery({
     !cleanPincode &&
     (d1Bridge.getD1Binding() || d1Bridge.getD1HttpClient())
   );
+  let totalFromSnapshot = false;
   if (!skipCount && !isD1SearchWithoutCount) {
+    const snapshotTotal = await countVendorsPageFromSnapshot({
+      category, scopedBuyerId, activeOnly, publicOnly, subscriptionOnly, buyerUploadedOnly, searchText, email, cleanMinorTerms, cleanPincode, state, city,
+    });
+    if (snapshotTotal !== null) {
+      total = snapshotTotal;
+      totalFromSnapshot = true;
+    }
+  }
+  if (!skipCount && !isD1SearchWithoutCount && !totalFromSnapshot) {
     const isUnfiltered = conditions.length === 0 || (publicOnly && conditions.length === 1) || (scopedBuyerId && !searchText && !category && cleanMinorTerms.length === 0 && !cleanPincode && !email && !state && !city);
     if (
       isUnfiltered &&
@@ -716,22 +763,18 @@ async function executeVendorsPageSingleQuery({
   }
 
   const queryLimit = isD1SearchWithoutCount ? effectiveLimit + 1 : effectiveLimit;
-  const dataParams = [...params, queryLimit, effectiveOffset];
   let dataResult;
   try {
-    const d1DataParams = d1BaseParams ? [...d1BaseParams, queryLimit, effectiveOffset] : null;
-    const d1LimitIdx = d1DataParams ? d1DataParams.length - 1 : dataParams.length - 1;
-    const d1OffsetIdx = d1DataParams ? d1DataParams.length : dataParams.length;
+    const dataStatement = buildVendorsPageDataStatement(spec, queryLimit, effectiveOffset);
     dataResult = await pool.query(
-      `SELECT id, created_at, updated_at, raw FROM vendors ${where} ORDER BY ${pgOrderPrefix}created_at DESC LIMIT $${dataParams.length - 1} OFFSET $${dataParams.length}`,
-      dataParams,
+      dataStatement.text,
+      dataStatement.params,
       {
         d1: true,
-        d1Text: `SELECT id, created_at, updated_at, raw FROM vendors ${d1Where} ORDER BY ${d1OrderPrefix}created_at DESC LIMIT $${d1LimitIdx} OFFSET $${d1OffsetIdx}`,
-        ...(d1DataParams ? { d1Params: d1DataParams } : {}),
+        d1Text: dataStatement.d1Text,
+        ...(dataStatement.d1Params ? { d1Params: dataStatement.d1Params } : {}),
         useCache: true,
-        tag: 'vendors',
-        ttlMs: 120000,
+        ...LIST_READ_CACHE.VENDOR_PAGE,
       }
     );
   } catch (err) {
@@ -745,7 +788,41 @@ async function executeVendorsPageSingleQuery({
     const hasMoreRows = rawRows.length > effectiveLimit;
     total = Number(effectiveOffset) + slicedRows.length + (hasMoreRows ? 1 : 0);
   }
-  const mappedRows = slicedRows.map((row) => {
+  if (totalFromSnapshot) {
+    // A snapshot total can lag vendors that changed since its cutoff. It never reports fewer
+    // vendors than are on screen, and a full page that reaches it keeps "Load more" available.
+    const shown = Number(effectiveOffset) + rawRows.length;
+    if (shown >= total) total = rawRows.length >= Number(effectiveLimit) ? shown + 1 : shown;
+  }
+  const response = {
+    rows: mapVendorPageRows(slicedRows, { publicOnly, activeOnly }),
+    total,
+    rawRowCount: rawRows.length,
+    countFailed,
+  };
+  return response;
+}
+
+/** The data statement of one vendor directory page. Shared by the page read and the hydration batch. */
+function buildVendorsPageDataStatement(spec, queryLimit, offset) {
+  const { params, where, d1Where, d1BaseParams, pgOrderPrefix, d1OrderPrefix } = spec;
+  const dataParams = [...params, queryLimit, offset];
+  const d1DataParams = d1BaseParams ? [...d1BaseParams, queryLimit, offset] : null;
+  const d1LimitIdx = d1DataParams ? d1DataParams.length - 1 : dataParams.length - 1;
+  const d1OffsetIdx = d1DataParams ? d1DataParams.length : dataParams.length;
+  return {
+    text: `SELECT id, created_at, updated_at, raw FROM vendors ${where} ORDER BY ${pgOrderPrefix}created_at DESC LIMIT $${dataParams.length - 1} OFFSET $${dataParams.length}`,
+    params: dataParams,
+    d1Text: `SELECT id, created_at, updated_at, raw FROM vendors ${d1Where} ORDER BY ${d1OrderPrefix}created_at DESC LIMIT $${d1LimitIdx} OFFSET $${d1OffsetIdx}`,
+    // pool.query's override for D1: set only when the D1 text binds a different parameter list.
+    d1Params: d1DataParams,
+    d1BoundParams: d1DataParams || dataParams,
+  };
+}
+
+/** Parses vendor page rows and, for public or active-only pages, drops inactive vendors. */
+function mapVendorPageRows(rows, { publicOnly, activeOnly }) {
+  const mappedRows = rows.map((row) => {
     const v = parseVendorRaw(row.raw);
     if (v) {
       if (row.created_at && !v.created_at) v.created_at = row.created_at;
@@ -754,13 +831,7 @@ async function executeVendorsPageSingleQuery({
     }
     return v;
   });
-  const response = {
-    rows: (publicOnly || activeOnly) ? mappedRows.filter((v) => !isVendorInactive(v)) : mappedRows,
-    total,
-    rawRowCount: rawRows.length,
-    countFailed,
-  };
-  return response;
+  return (publicOnly || activeOnly) ? mappedRows.filter((v) => !isVendorInactive(v)) : mappedRows;
 }
 
 /**
@@ -903,6 +974,8 @@ async function getVendorsPageFromDB({ limit, offset, search = '', email = '', ca
     category,
     state,
     city,
+    subscriptionOnly,
+    buyerUploadedOnly,
   });
   if (singleResult.fromStaleCache) {
     return { rows: singleResult.rows, total: singleResult.total };
@@ -1231,7 +1304,7 @@ async function executePincodeTieredPublicVendorQuery({
  * Public (Procucev-network) vendor rows whose MAJOR category is one of the given RFQ
  * category signals, newest first, capped by `limit` (and prioritized by delivery pincode when given).
  *
- * It reads the indexed major_category column (idx_vendors_major_category_nocase /
+ * It reads the indexed major_category column (idx_vendors_major_category_created_at /
  * idx_vendors_major_pincode_created_at), so it reads only matching vendors without full table scans.
  *
  * @param {string[]} signals Category strings the RFQ carries.
@@ -1518,7 +1591,7 @@ async function getVendorByEmailFromDB(email, { fresh = false } = {}) {
   }
 
   // 1. Primary lookup by indexed email column.
-  // Using `email = $1 COLLATE NOCASE` on SQLite/D1 leverages idx_vendors_email / idx_vendors_email_nocase
+  // Using `email = $1 COLLATE NOCASE` on SQLite/D1 leverages idx_vendors_email_nocase
   // and reads exactly 1 row instead of 633,814 rows!
   let result = await pool.query(
     `SELECT raw FROM vendors WHERE lower(email) = lower($1) LIMIT 1`,
@@ -1788,6 +1861,10 @@ async function getVendorsUploadedByBuyerFromDB(buyerId, buyerEmail = null, buyer
   return rows;
 }
 
+// A vendor record a buyer added or uploaded. Migration 0051's partial index
+// idx_vendors_buyer_linked_phone repeats this WHERE clause term for term; change both together.
+const BUYER_LINKED_VENDOR_SQL_D1 = "(json_extract(raw, '$.buyerId') IS NOT NULL OR json_extract(raw, '$.buyerAccountId') IS NOT NULL OR json_extract(raw, '$.buyerEmail') IS NOT NULL OR json_extract(raw, '$.addedByBuyerCompany') IS NOT NULL)";
+
 /**
  * Retrieves all unique buyers who uploaded or added a specific seller/vendor.
  */
@@ -1826,13 +1903,26 @@ async function getAssociatedBuyersForVendorFromDB(vendor, limit = 100) {
     try {
       const emailCondition = vendorEmail ? 'lower(email) = lower($1)' : '1=0';
       const phoneCondition = vendorPhone ? "(raw->>'phone' = $2 AND $2 != '')" : '1=0';
+      // D1: lower(email) and raw->>'phone' had no index, so each dossier view read every vendor
+      // (~634k rows, 1.9 s). Each branch now searches an index: idx_vendors_email_nocase, and
+      // migration 0051's idx_vendors_buyer_linked_phone, whose WHERE clause BUYER_LINKED_VENDOR_SQL_D1
+      // repeats. A UNION keeps both lookups; an OR made SQLite scan the whole phone index.
+      const d1Lookups = [];
+      if (vendorEmail) d1Lookups.push(`SELECT rowid FROM vendors WHERE email = $1 COLLATE NOCASE AND ${BUYER_LINKED_VENDOR_SQL_D1}`);
+      if (vendorPhone) d1Lookups.push(`SELECT rowid FROM vendors WHERE json_extract(raw, '$.phone') = $2 AND ${BUYER_LINKED_VENDOR_SQL_D1}`);
       const relatedResult = await pool.query(
         `SELECT raw FROM vendors
          WHERE (${emailCondition} OR ${phoneCondition})
            AND (raw->>'buyerId' IS NOT NULL OR raw->>'buyerAccountId' IS NOT NULL OR raw->>'buyerEmail' IS NOT NULL OR raw->>'addedByBuyerCompany' IS NOT NULL)
          LIMIT 25`,
         [vendorEmail, vendorPhone],
-        { d1: true, useCache: true, tag: 'vendors', ttlMs: 120000 }
+        {
+          d1: true,
+          d1Text: `SELECT raw FROM vendors WHERE rowid IN (${d1Lookups.join(' UNION ')}) LIMIT 25`,
+          useCache: true,
+          tag: 'vendors',
+          ttlMs: 120000,
+        }
       );
       for (const row of relatedResult.rows || []) {
         const parsed = parseVendorRaw(row.raw) || {};
@@ -2415,8 +2505,8 @@ async function incrementBulkImportSessionInDB(id, delta) {
 
 // ── RFQs ─────────────────────────────────────────────────────────────────────
 
-async function getRFQsFromDB(buyerAccountId = null, limit = null) {
-  if (!pool.hasStorage()) return [];
+/** The newest RFQs, optionally scoped to one buyer account. Shared by getRFQsFromDB and the hydration batch. */
+function buildRFQListStatement(buyerAccountId, limit) {
   const conditions = [];
   const d1Conditions = [];
   const params = [];
@@ -2424,7 +2514,10 @@ async function getRFQsFromDB(buyerAccountId = null, limit = null) {
     params.push(String(buyerAccountId));
     const p = params.length;
     conditions.push(`(raw->>'buyerAccountId' = $${p} OR raw->'sharedBuyerAccountIds' ? $${p} OR raw->>'buyerId' = $${p})`);
-    d1Conditions.push(`(json_extract(raw, '$.buyerAccountId') = $${p} OR json_extract(raw, '$.buyerId') = $${p} OR EXISTS (SELECT 1 FROM json_each(raw, '$.sharedBuyerAccountIds') WHERE json_each.value = $${p}))`);
+    // Every OR branch is answerable from an index (migration 0049), so SQLite runs a multi-index
+    // OR lookup instead of scanning every RFQ. The `> ''` guard is what makes the shared-buyer
+    // branch indexable; it is true for every value json_each could match the text id against.
+    d1Conditions.push(`(json_extract(raw, '$.buyerAccountId') = $${p} OR json_extract(raw, '$.buyerId') = $${p} OR (json_extract(raw, '$.sharedBuyerAccountIds') > '' AND EXISTS (SELECT 1 FROM json_each(raw, '$.sharedBuyerAccountIds') WHERE json_each.value = $${p})))`);
   }
   const wherePg = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
   const whereD1 = d1Conditions.length > 0 ? `WHERE ${d1Conditions.join(' AND ')}` : '';
@@ -2435,13 +2528,22 @@ async function getRFQsFromDB(buyerAccountId = null, limit = null) {
     limitClause = `LIMIT $${params.length}`;
   }
   const sql = `SELECT raw FROM rfqs ${wherePg} ORDER BY created_at DESC ${limitClause}`.trim();
-  const d1Sql = `SELECT raw FROM rfqs ${whereD1} ORDER BY created_at DESC ${limitClause}`.trim();
+  // A scoped read sorts its few matches; `+created_at` stops SQLite from walking the whole
+  // created_at index to avoid that sort. The unscoped newest-first read still uses the index.
+  const d1OrderBy = buyerAccountId ? 'ORDER BY +created_at DESC' : 'ORDER BY created_at DESC';
+  const d1Sql = `SELECT raw FROM rfqs ${whereD1} ${d1OrderBy} ${limitClause}`.trim();
+  return { text: sql, d1Text: d1Sql, params, d1BoundParams: params };
+}
+
+async function getRFQsFromDB(buyerAccountId = null, limit = null) {
+  if (!pool.hasStorage()) return [];
+  const statement = buildRFQListStatement(buyerAccountId, limit);
   const result = await pool.query(
-    sql,
-    params,
-    { d1: true, d1Text: d1Sql }
+    statement.text,
+    statement.params,
+    { d1: true, d1Text: statement.d1Text }
   );
-  return result.rows.map((row) => parseRaw(row.raw));
+  return mapRawRows(result.rows);
 }
 
 async function getRFQsPageFromDB({
@@ -2686,6 +2788,10 @@ async function upsertRFQInDB(rfq) {
  * Atomically close RFQs whose closing time has passed. An RFQ with a stored closingDeadline closes when
  * that time arrives, so a one-time extension keeps it open. An RFQ stored before closingDeadline existed
  * closes 48 hours after its createdAt, which is the moment cutoffIso marks.
+ *
+ * This runs every minute. Its first condition is the WHERE clause of the partial index
+ * idx_rfqs_open_for_close (migration 0049), so a run reads only open RFQs instead of the whole
+ * table. SQLite uses that index only while the two match term for term; change them together.
  *
  * createdAt is stored to the minute as "YYYY-MM-DD HH:mm UTC", so it is compared as a minute key against
  * the cutoff. A plain text comparison against the ISO cutoff put an RFQ created on the cutoff's day before
@@ -3075,6 +3181,10 @@ async function releaseRfqBuyerQuotesDispatchClaimInDB(rfqNumber) {
 /**
  * List open V0 RFQs whose 48-hour quotation window has elapsed and whose buyer
  * comparison email has not yet been dispatched.
+ *
+ * This runs every minute. Its mode, buyer_quotes_sent_at and status conditions are the WHERE
+ * clause of the partial index idx_rfqs_v0_quotes_dispatch_pending (migration 0049), so a run
+ * reads only open, undispatched V0 RFQs. Keep those three terms identical to the index.
  */
 async function listDueV0RfqsForQuotesDispatchFromDB(nowIso = new Date().toISOString(), limit = 25) {
   if (!pool.hasStorage()) return [];
@@ -3114,23 +3224,13 @@ async function listDueV0RfqsForQuotesDispatchFromDB(nowIso = new Date().toISOStr
 
 async function getEvaluationsFromDB(limit = null) {
   if (!pool.hasStorage()) return [];
-  const hasLimit = Number.isInteger(Number(limit)) && Number(limit) > 0;
-  const sql = hasLimit
-    ? 'SELECT raw FROM evaluations ORDER BY created_at DESC LIMIT $1'
-    : 'SELECT raw FROM evaluations ORDER BY created_at DESC LIMIT 1000';
-  const params = hasLimit ? [Math.min(Number(limit), 1000)] : [];
+  const statement = buildRecentRowsStatement(RECENT_EVALUATIONS_SQL, RECENT_EVALUATIONS_SQL, limit);
   const result = await pool.query(
-    sql,
-    params,
-    {
-      d1: true,
-      d1Text: hasLimit ? 'SELECT raw FROM evaluations ORDER BY created_at DESC LIMIT $1' : 'SELECT raw FROM evaluations ORDER BY created_at DESC LIMIT 1000',
-      useCache: true,
-      tag: 'evaluations',
-      ttlMs: 60000,
-    }
+    statement.text,
+    statement.params,
+    { d1: true, d1Text: statement.d1Text, useCache: true, ...LIST_READ_CACHE.EVALUATIONS }
   );
-  return result.rows.map((row) => parseRaw(row.raw));
+  return mapRawRows(result.rows);
 }
 
 // Upper bound on rows one vendor lookup may return. Matches the cap the
@@ -3194,23 +3294,13 @@ async function upsertEvaluationInDB(evaluation) {
 
 async function getVendorCatalogueFromDB(limit = null, { fresh = false } = {}) {
   if (!pool.hasStorage()) return [];
-  const hasLimit = Number.isInteger(Number(limit)) && Number(limit) > 0;
-  const sql = hasLimit
-    ? 'SELECT raw FROM vendor_catalogue ORDER BY created_at DESC LIMIT $1'
-    : 'SELECT raw FROM vendor_catalogue ORDER BY created_at DESC LIMIT 1000';
-  const params = hasLimit ? [Math.min(Number(limit), 1000)] : [];
+  const statement = buildRecentRowsStatement(RECENT_CATALOGUE_SQL, RECENT_CATALOGUE_SQL, limit);
   const result = await pool.query(
-    sql,
-    params,
-    {
-      d1: true,
-      d1Text: hasLimit ? 'SELECT raw FROM vendor_catalogue ORDER BY created_at DESC LIMIT $1' : 'SELECT raw FROM vendor_catalogue ORDER BY created_at DESC LIMIT 1000',
-      useCache: !fresh,
-      tag: 'catalogue',
-      ttlMs: 60000,
-    }
+    statement.text,
+    statement.params,
+    { d1: true, d1Text: statement.d1Text, useCache: !fresh, ...LIST_READ_CACHE.CATALOGUE }
   );
-  return result.rows.map((row) => parseRaw(row.raw));
+  return mapRawRows(result.rows);
 }
 
 async function getVendorCatalogueByVendorFromDB(vendorId, limit = 100) {
@@ -3337,25 +3427,13 @@ async function deleteCatalogueProductInDB(id) {
 
 async function getBuyerAccountsFromDB(limit = null) {
   if (!pool.hasStorage()) return { accounts: [], activeId: null };
-  const hasLimit = Number.isInteger(Number(limit)) && Number(limit) > 0;
-  const sql = hasLimit
-    ? 'SELECT id, is_active, raw FROM buyer_accounts ORDER BY created_at DESC LIMIT $1'
-    : 'SELECT id, is_active, raw FROM buyer_accounts ORDER BY created_at DESC LIMIT 1000';
-  const params = hasLimit ? [Math.min(Number(limit), 1000)] : [];
+  const statement = buildRecentRowsStatement(RECENT_BUYER_ACCOUNTS_SQL, RECENT_BUYER_ACCOUNTS_SQL, limit);
   const result = await pool.query(
-    sql,
-    params,
-    {
-      d1: true,
-      d1Text: hasLimit ? 'SELECT id, is_active, raw FROM buyer_accounts ORDER BY created_at DESC LIMIT $1' : 'SELECT id, is_active, raw FROM buyer_accounts ORDER BY created_at DESC LIMIT 1000',
-      useCache: true,
-      tag: 'buyer_accounts',
-      ttlMs: 60000,
-    }
+    statement.text,
+    statement.params,
+    { d1: true, d1Text: statement.d1Text, useCache: true, ...LIST_READ_CACHE.BUYER_ACCOUNTS }
   );
-  const accounts = result.rows.map((row) => parseRaw(row.raw));
-  const activeRow = result.rows.find((row) => row.is_active);
-  return { accounts, activeId: activeRow ? activeRow.id : null };
+  return mapBuyerAccountRows(result.rows);
 }
 
 // Reads straight from Postgres rather than an in-memory cache, so a plan/role
@@ -3582,17 +3660,13 @@ async function deleteBuyerAccountAndPromoteActiveInDB(id) {
 
 async function getAIFeedFromDB(limit = null) {
   if (!pool.hasStorage()) return [];
-  const hasLimit = Number.isInteger(Number(limit)) && Number(limit) > 0;
-  const params = hasLimit ? [Math.min(Number(limit), 1000)] : [];
-  const limitClause = hasLimit ? 'LIMIT $1' : 'LIMIT 1000';
-  const sql = `SELECT raw FROM ai_feed ORDER BY sequence DESC ${limitClause}`.trim();
-  const d1Sql = `SELECT raw FROM ai_feed ORDER BY rowid DESC ${limitClause}`.trim();
+  const statement = buildRecentRowsStatement(RECENT_AI_FEED_SQL, RECENT_AI_FEED_D1_SQL, limit);
   const result = await pool.query(
-    sql,
-    params,
-    { d1: true, d1Text: d1Sql, useCache: true, tag: 'ai_feed', ttlMs: 30000 }
+    statement.text,
+    statement.params,
+    { d1: true, d1Text: statement.d1Text, useCache: true, ...LIST_READ_CACHE.AI_FEED }
   );
-  return result.rows.map((row) => parseRaw(row.raw));
+  return mapRawRows(result.rows);
 }
 
 async function upsertAIFeedItemInDB(item) {
@@ -3651,6 +3725,17 @@ function parseNotificationRow(row) {
 
 async function getNotificationsFromDB(recipientId = null, limit = null) {
   if (!pool.hasStorage()) return [];
+  const statement = buildNotificationsStatement(recipientId, limit);
+  const result = await pool.query(
+    statement.text,
+    statement.params,
+    { d1: true, d1Text: statement.d1Text, useCache: true, ...LIST_READ_CACHE.NOTIFICATIONS }
+  );
+  return result.rows.map(parseNotificationRow);
+}
+
+/** The newest notifications, optionally for one recipient id. Shared by getNotificationsFromDB and the hydration batch. */
+function buildNotificationsStatement(recipientId, limit) {
   const conditions = [];
   const params = [];
   if (recipientId) {
@@ -3666,41 +3751,45 @@ async function getNotificationsFromDB(recipientId = null, limit = null) {
   }
   const sql = `SELECT is_read, raw FROM notifications ${where} ORDER BY sequence DESC ${limitClause}`.trim();
   const d1Sql = `SELECT is_read, raw FROM notifications ${where} ORDER BY rowid DESC ${limitClause}`.trim();
-  const result = await pool.query(
-    sql,
-    params,
-    { d1: true, d1Text: d1Sql, useCache: true, tag: 'notifications', ttlMs: 15000 }
-  );
-  return result.rows.map(parseNotificationRow);
+  return { text: sql, d1Text: d1Sql, params, d1BoundParams: params };
 }
 
-/** Indexed per-recipient notification feed and unread count without loading global tables. */
+/**
+ * Indexed per-recipient notification feed and unread count without loading global tables.
+ *
+ * One statement returns both. Every open buyer and vendor tab polls this, so reading the
+ * count in a second statement doubled the inbox's D1 queries. The count is an uncorrelated
+ * scalar subquery, which SQLite and PostgreSQL evaluate once per statement, and each result
+ * row carries it. A recipient with no notifications gets no rows and has no unread ones.
+ */
 async function getNotificationsForRecipientFromDB(recipientType, recipientId, limit = 50) {
   if (!pool.hasStorage() || !recipientType || !recipientId) return { data: [], unreadCount: 0 };
   const safeLimit = Math.min(Math.max(Number(limit) || 50, 1), 200);
-  const [listResult, countResult] = await Promise.all([
-    pool.query(
-      'SELECT is_read, raw FROM notifications WHERE recipient_type = $1 AND recipient_id = $2 ORDER BY sequence DESC LIMIT $3',
-      [recipientType, recipientId, safeLimit],
-      {
-        d1: true,
-        d1Text: 'SELECT is_read, raw FROM notifications WHERE recipient_type = $1 AND recipient_id = $2 ORDER BY rowid DESC LIMIT $3',
-        useCache: false,
-      }
-    ),
-    pool.query(
-      'SELECT COUNT(*)::int AS unread_count FROM notifications WHERE recipient_type = $1 AND recipient_id = $2 AND is_read = false',
-      [recipientType, recipientId],
-      {
-        d1: true,
-        d1Text: 'SELECT CAST(COUNT(*) AS INTEGER) AS unread_count FROM notifications WHERE recipient_type = $1 AND recipient_id = $2 AND is_read = 0',
-        useCache: false,
-      }
-    ),
-  ]);
+  const result = await pool.query(
+    `SELECT is_read, raw,
+       (SELECT COUNT(*)::int FROM notifications
+         WHERE recipient_type = $1 AND recipient_id = $2 AND is_read = false) AS unread_count
+     FROM notifications
+     WHERE recipient_type = $1 AND recipient_id = $2
+     ORDER BY sequence DESC
+     LIMIT $3`,
+    [recipientType, recipientId, safeLimit],
+    {
+      d1: true,
+      d1Text: `SELECT is_read, raw,
+         (SELECT CAST(COUNT(*) AS INTEGER) FROM notifications
+           WHERE recipient_type = $1 AND recipient_id = $2 AND is_read = 0) AS unread_count
+       FROM notifications
+       WHERE recipient_type = $1 AND recipient_id = $2
+       ORDER BY rowid DESC
+       LIMIT $3`,
+      useCache: false,
+    }
+  );
+  const rows = Array.isArray(result.rows) ? result.rows : [];
   return {
-    data: listResult.rows.map(parseNotificationRow),
-    unreadCount: Number(countResult.rows?.[0]?.unread_count) || 0,
+    data: rows.map(parseNotificationRow),
+    unreadCount: Number(rows[0]?.unread_count) || 0,
   };
 }
 
@@ -3866,25 +3955,135 @@ function parseRaw(value) {
   return typeof value === 'string' ? JSON.parse(value) : value;
 }
 
+function mapRawRows(rows) {
+  return rows.map((row) => parseRaw(row.raw));
+}
+
+/**
+ * The newest rows of one table, capped at 1,000. `selectSql` / `d1SelectSql` are the statement
+ * up to and including ORDER BY. Shared by the single-collection reads and the hydration batch, so
+ * the two send the same SQL.
+ */
+function buildRecentRowsStatement(selectSql, d1SelectSql, limit) {
+  const hasLimit = Number.isInteger(Number(limit)) && Number(limit) > 0;
+  const limitClause = hasLimit ? 'LIMIT $1' : 'LIMIT 1000';
+  const params = hasLimit ? [Math.min(Number(limit), 1000)] : [];
+  return {
+    text: `${selectSql} ${limitClause}`,
+    d1Text: `${d1SelectSql} ${limitClause}`,
+    params,
+    d1BoundParams: params,
+  };
+}
+
+const RECENT_EVALUATIONS_SQL = 'SELECT raw FROM evaluations ORDER BY created_at DESC';
+const RECENT_CATALOGUE_SQL = 'SELECT raw FROM vendor_catalogue ORDER BY created_at DESC';
+const RECENT_PAYMENT_LINKS_SQL = 'SELECT raw FROM payment_links ORDER BY created_at DESC';
+const RECENT_BUYER_ACCOUNTS_SQL = 'SELECT id, is_active, raw FROM buyer_accounts ORDER BY created_at DESC';
+const RECENT_AI_FEED_SQL = 'SELECT raw FROM ai_feed ORDER BY sequence DESC';
+const RECENT_AI_FEED_D1_SQL = 'SELECT raw FROM ai_feed ORDER BY rowid DESC';
+
+function mapBuyerAccountRows(rows) {
+  const accounts = rows.map((row) => parseRaw(row.raw));
+  const activeRow = rows.find((row) => row.is_active);
+  return { accounts, activeId: activeRow ? activeRow.id : null };
+}
+
+// Per-isolate cache settings of the list reads. The hydration batch primes the same entries.
+const LIST_READ_CACHE = Object.freeze({
+  VENDOR_PAGE: Object.freeze({ tag: 'vendors', ttlMs: DATABASE_QUERY_CACHE.VENDOR_PAGE_TTL_MS }),
+  EVALUATIONS: Object.freeze({ tag: 'evaluations', ttlMs: DATABASE_QUERY_CACHE.EVALUATIONS_TTL_MS }),
+  CATALOGUE: Object.freeze({ tag: 'catalogue', ttlMs: DATABASE_QUERY_CACHE.CATALOGUE_TTL_MS }),
+  PAYMENT_LINKS: Object.freeze({ tag: 'payment_links', ttlMs: DATABASE_QUERY_CACHE.PAYMENT_LINKS_TTL_MS }),
+  BUYER_ACCOUNTS: Object.freeze({ tag: 'buyer_accounts', ttlMs: DATABASE_QUERY_CACHE.BUYER_ACCOUNTS_TTL_MS }),
+  AI_FEED: Object.freeze({ tag: 'ai_feed', ttlMs: DATABASE_QUERY_CACHE.AI_FEED_TTL_MS }),
+  NOTIFICATIONS: Object.freeze({ tag: 'notifications', ttlMs: DATABASE_QUERY_CACHE.NOTIFICATIONS_TTL_MS }),
+});
+
+/**
+ * Everything StoreService.hydrateFromDB loads into a Worker isolate, read in one D1 round trip.
+ *
+ * Sent one statement at a time, a cold isolate made eight sequential round trips to the database
+ * before it could answer its first store-backed request. db.batch() sends the eight statements in
+ * one request, and D1 runs them one after another, so the database queues one request instead of
+ * eight. Each statement is built by the same function as its single read, and the rows prime the
+ * same per-isolate cache entries those reads would have written (the RFQ list stays uncached, as
+ * getRFQsFromDB is).
+ *
+ * Returns null when there is no Workers D1 binding; the caller then runs the single reads.
+ */
+async function getHydrationSnapshotFromDB(limits = STORE_HYDRATION_READ_LIMITS) {
+  const binding = d1Bridge.getD1Binding();
+  if (!binding) return null;
+  const publicVendorPage = buildVendorsPageQuerySpec({
+    searchTokens: [],
+    email: '',
+    category: '',
+    cleanMinorTerms: [],
+    state: '',
+    city: '',
+    cleanPincode: '',
+    publicOnly: true,
+    scopedBuyerId: '',
+    activeOnly: false,
+    subscriptionOnly: false,
+  });
+  const reads = [
+    { key: 'vendors', statement: buildVendorsPageDataStatement(publicVendorPage, limits.VENDORS, 0), cache: LIST_READ_CACHE.VENDOR_PAGE },
+    { key: 'rfqs', statement: buildRFQListStatement(null, limits.RFQS), cache: null },
+    { key: 'evaluations', statement: buildRecentRowsStatement(RECENT_EVALUATIONS_SQL, RECENT_EVALUATIONS_SQL, limits.EVALUATIONS), cache: LIST_READ_CACHE.EVALUATIONS },
+    { key: 'vendorCatalogue', statement: buildRecentRowsStatement(RECENT_CATALOGUE_SQL, RECENT_CATALOGUE_SQL, limits.CATALOGUE), cache: LIST_READ_CACHE.CATALOGUE },
+    { key: 'buyerAccounts', statement: buildRecentRowsStatement(RECENT_BUYER_ACCOUNTS_SQL, RECENT_BUYER_ACCOUNTS_SQL, limits.BUYER_ACCOUNTS), cache: LIST_READ_CACHE.BUYER_ACCOUNTS },
+    { key: 'aiFeed', statement: buildRecentRowsStatement(RECENT_AI_FEED_SQL, RECENT_AI_FEED_D1_SQL, limits.AI_FEED), cache: LIST_READ_CACHE.AI_FEED },
+    { key: 'notifications', statement: buildNotificationsStatement(null, limits.NOTIFICATIONS), cache: LIST_READ_CACHE.NOTIFICATIONS },
+    { key: 'paymentLinks', statement: buildRecentRowsStatement(RECENT_PAYMENT_LINKS_SQL, RECENT_PAYMENT_LINKS_SQL, limits.PAYMENT_LINKS), cache: LIST_READ_CACHE.PAYMENT_LINKS },
+  ];
+  const startedAt = Date.now();
+  const results = await d1Bridge.batchD1(binding, reads.map(({ statement }) => ({
+    text: statement.d1Text,
+    params: statement.d1BoundParams,
+  })));
+  const executionDurationMs = Date.now() - startedAt;
+  const rowsByKey = {};
+  reads.forEach(({ key, statement, cache }, index) => {
+    // batchD1 returns one { rows } result per statement, in statement order.
+    const { rows } = results[index];
+    rowsByKey[key] = rows;
+    if (cache) {
+      queryCache.set(
+        queryCache.generateKey(statement.d1Text, statement.d1BoundParams),
+        statement.d1BoundParams,
+        rows,
+        { ...cache, executionDurationMs }
+      );
+    }
+  });
+  logger.info('Store hydration read in one D1 batch', {
+    statements: reads.length,
+    durationMs: executionDurationMs,
+    rows: Object.fromEntries(Object.entries(rowsByKey).map(([key, rows]) => [key, rows.length])),
+  }, 'DATABASE_QUERY');
+  return {
+    vendorPage: { rows: mapVendorPageRows(rowsByKey.vendors, { publicOnly: true, activeOnly: false }), total: 0 },
+    rfqs: mapRawRows(rowsByKey.rfqs),
+    evaluations: mapRawRows(rowsByKey.evaluations),
+    vendorCatalogue: mapRawRows(rowsByKey.vendorCatalogue),
+    buyerAccounts: mapBuyerAccountRows(rowsByKey.buyerAccounts),
+    aiFeed: mapRawRows(rowsByKey.aiFeed),
+    notifications: rowsByKey.notifications.map(parseNotificationRow),
+    paymentLinks: mapRawRows(rowsByKey.paymentLinks),
+  };
+}
+
 async function getPaymentLinksFromDB(limit = null) {
   if (!pool.hasStorage()) return [];
-  const hasLimit = Number.isInteger(Number(limit)) && Number(limit) > 0;
-  const sql = hasLimit
-    ? 'SELECT raw FROM payment_links ORDER BY created_at DESC LIMIT $1'
-    : 'SELECT raw FROM payment_links ORDER BY created_at DESC LIMIT 1000';
-  const params = hasLimit ? [Math.min(Number(limit), 1000)] : [];
+  const statement = buildRecentRowsStatement(RECENT_PAYMENT_LINKS_SQL, RECENT_PAYMENT_LINKS_SQL, limit);
   const result = await pool.query(
-    sql,
-    params,
-    {
-      d1: true,
-      d1Text: hasLimit ? 'SELECT raw FROM payment_links ORDER BY created_at DESC LIMIT $1' : 'SELECT raw FROM payment_links ORDER BY created_at DESC LIMIT 1000',
-      useCache: true,
-      tag: 'payment_links',
-      ttlMs: 60000,
-    }
+    statement.text,
+    statement.params,
+    { d1: true, d1Text: statement.d1Text, useCache: true, ...LIST_READ_CACHE.PAYMENT_LINKS }
   );
-  return result.rows.map((row) => parseRaw(row.raw));
+  return mapRawRows(result.rows);
 }
 
 /**
@@ -4821,6 +5020,7 @@ async function countVendorsCreatedBetween(fromDate, toDate) {
 }
 
 module.exports = {
+  getHydrationSnapshotFromDB,
   getVendorsFromDB,
   getVendorsPageFromDB,
   countVendorsCreatedBetween,

@@ -99,12 +99,14 @@ const zohoReconciliationModule = await import('./services/zohoReconciliationServ
 const rfqChaserSchedulerModule = await import('./services/rfqChaserScheduler.js');
 const eventOutboxModule = await import('./services/eventOutboxService.js');
 const dailyRfqReportModule = await import('./services/dailyRfqReportService.js');
+const vendorStatSnapshotModule = await import('./db/vendorStatSnapshotQueries.js');
 const app = appModule.default || appModule;
 const emailGatewayService = emailGatewayModule.default || emailGatewayModule;
 const zohoReconciliationService = zohoReconciliationModule.default || zohoReconciliationModule;
 const rfqChaserScheduler = rfqChaserSchedulerModule.default || rfqChaserSchedulerModule;
 const eventOutboxService = eventOutboxModule.default || eventOutboxModule;
 const dailyRfqReportService = dailyRfqReportModule.default || dailyRfqReportModule;
+const vendorStatSnapshots = vendorStatSnapshotModule.default || vendorStatSnapshotModule;
 
 const PORT = 4000;
 app.listen(PORT);
@@ -193,18 +195,26 @@ async function scheduled(controller, workerEnv, ctx) {
     return;
   }
   if (cron === DAILY_RFQ_REPORT_CRON) {
-    await hydrate();
     const scheduledTime = controller?.scheduledTime == null
       ? new Date()
       : new Date(controller.scheduledTime);
-    await dailyRfqReportService.runScheduledDailyRfqReport(scheduledTime);
+    // Housekeeping and whole-table aggregates run here, once a day at 00:30 UTC. The outbox purge
+    // used to run every 10 minutes and read ~1,000 rows each time to find a day's expired rows. Each
+    // vendor snapshot reads every vendor once, so KPI cards, the growth chart and directory category
+    // totals stop doing it per request (db/vendorStatSnapshotQueries.js).
+    await runCronJobsInTurn([
+      async () => {
+        await hydrate();
+        await dailyRfqReportService.runScheduledDailyRfqReport(scheduledTime);
+      },
+      () => eventOutboxService.purgeExpiredEventOutboxRows(),
+      () => vendorStatSnapshots.refreshVendorTotalsSnapshot(),
+      () => vendorStatSnapshots.refreshVendorCategorySnapshot(),
+    ]);
     return;
   }
   if (cron === ZOHO_RECONCILIATION_CRON) {
-    await runCronJobsInTurn([
-      () => zohoReconciliationService.reconcileOnce(),
-      () => eventOutboxService.purgeExpiredEventOutboxRows(),
-    ]);
+    await zohoReconciliationService.reconcileOnce();
     return;
   }
   // Unrecognised cron pattern: run all rather than silently doing nothing,

@@ -1,8 +1,9 @@
 import React from 'react';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import VendorBillingHistory from '@/app/vendor/billing-history';
 import { useApp } from '@/lib/store';
 import { authClient } from '@/lib/authClient';
+import { UI_STRINGS } from '@/lib/uiStrings';
 
 jest.mock('@/lib/store', () => ({
   useApp: jest.fn(),
@@ -622,7 +623,7 @@ describe('app/vendor/billing-history.tsx', () => {
       expect(creditBadge).toHaveTextContent('4 Left');
     });
 
-    it('shows "—" and "Loading…" when credit summary is null before API load', async () => {
+    it('shows spinners, not "—" or "Loading…", while the credit summary is still loading', async () => {
       let resolveFetch: (value: any) => void = () => {};
       global.fetch = jest.fn(
         () =>
@@ -635,9 +636,11 @@ describe('app/vendor/billing-history.tsx', () => {
       fireEvent.click(screen.getByRole('button', { name: /RFQ Credit Usage History/i }));
 
       await waitFor(() => {
-        const availableCard = screen.getByText('Available RFQ Credits').closest('div');
-        expect(availableCard?.textContent).toContain('—');
-        expect(availableCard?.textContent).toContain('Loading…');
+        const availableCard = screen.getByText('Available RFQ Credits').closest('div') as HTMLElement;
+        // The balance and its status line each show a spinner until the summary arrives.
+        expect(within(availableCard).getAllByRole('img', { name: UI_STRINGS.loadingStates.messages.credits })).toHaveLength(2);
+        expect(availableCard.textContent).not.toContain('—');
+        expect(availableCard.textContent).not.toContain('Loading…');
       });
 
       resolveFetch({
@@ -832,7 +835,7 @@ describe('app/vendor/billing-history.tsx', () => {
       expect(screen.getByText(/RFQ Credits Balance: 0 remaining/i)).toBeInTheDocument();
     });
 
-    it('shows "Loading..." state when creditSummary is null', async () => {
+    it('shows loading spinners while creditSummary is null and the request is pending', async () => {
       let resolveFetch: (value: unknown) => void = () => {};
       global.fetch = jest.fn(
         () =>
@@ -846,10 +849,8 @@ describe('app/vendor/billing-history.tsx', () => {
 
       // Before fetch resolves, should see loading indicators
       await waitFor(() => {
-        const availableCard = screen.getByText('Available RFQ Credits').closest('div');
-        // Should show "—" and "Loading…" while loading
-        expect(availableCard?.textContent).toContain('—');
-        expect(availableCard?.textContent).toContain('Loading');
+        // The tab badge, the balance, its status line, credits allocated and credits consumed.
+        expect(screen.getAllByRole('img', { name: UI_STRINGS.loadingStates.messages.credits })).toHaveLength(5);
       });
 
       // Resolve fetch to complete loading

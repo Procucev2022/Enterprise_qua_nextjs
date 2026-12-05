@@ -40,9 +40,16 @@ import type {
   ApprovalTabKey,
   ActionCenterSummaryPopupColumn,
 } from '@/lib/types';
-import { APPROVAL_REQUEST_TYPES, DEFAULT_APPROVAL_COLUMNS, APPROVER_CONFIG, USER_PREFERENCE_KEYS } from '@/lib/constants';
+import {
+  APPROVAL_REQUEST_TYPES,
+  DEFAULT_APPROVAL_COLUMNS,
+  APPROVER_CONFIG,
+  LOADING_INDICATOR_SIZES,
+  USER_PREFERENCE_KEYS,
+} from '@/lib/constants';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import { deleteUserPreference, getUserPreference, saveUserPreference } from '@/lib/userPreferencesClient';
+import { LoadingValue } from '@/app/components/LoadingIndicators';
 import ActionCenterSummaryPopupModal from './ActionCenterSummaryPopupModal';
 
 const APPROVAL_COLUMNS_PREF_KEY = USER_PREFERENCE_KEYS.APPROVALS_COLUMNS;
@@ -57,9 +64,10 @@ export function ApprovalsDashboard({ onApprovalDecision }: ApprovalsDashboardPro
   // Primary Data State
   const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
   const [total, setTotal] = useState<number>(0);
-  // Null until the summary loads. Cards show a dash in that state, never a zero.
+  // Null until the summary loads. Cards show a spinner while it loads and a dash if it fails, never a zero.
   const [summary, setSummary] = useState<ApprovalSummary | null>(null);
   const [summaryError, setSummaryError] = useState<string | null>(null);
+  const [isLoadingSummary, setIsLoadingSummary] = useState<boolean>(true);
   const [listError, setListError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -225,6 +233,7 @@ export function ApprovalsDashboard({ onApprovalDecision }: ApprovalsDashboardPro
 
   // Load summary statistics. A failed load leaves the figures unset and shows the error.
   const loadSummary = useCallback(async () => {
+    setIsLoadingSummary(true);
     try {
       const result = await fetchApprovalSummary();
       setSummary(result.summary);
@@ -234,6 +243,8 @@ export function ApprovalsDashboard({ onApprovalDecision }: ApprovalsDashboardPro
       setSummaryError(
         formatString(UI_STRINGS.dataLoad.networkFailed, { resource: UI_STRINGS.dataLoad.resources.approvalSummary })
       );
+    } finally {
+      setIsLoadingSummary(false);
     }
   }, []);
 
@@ -582,6 +593,10 @@ export function ApprovalsDashboard({ onApprovalDecision }: ApprovalsDashboardPro
   // Total pages
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
 
+  // A first load has nothing to show yet, so counts render a spinner. A refresh keeps the figures on screen.
+  const isSummaryFirstLoad = isLoadingSummary && !summary;
+  const isListLoadingWithoutRows = isLoading && approvals.length === 0;
+
   return (
     <div className="space-y-3.5 w-full min-w-0 max-w-full overflow-x-hidden">
       {/* Toast Notification */}
@@ -617,7 +632,9 @@ export function ApprovalsDashboard({ onApprovalDecision }: ApprovalsDashboardPro
             {strings.total}
           </p>
           <p className="text-base sm:text-lg font-bold leading-none mt-1">
-            {summary ? summary.total : UI_STRINGS.dataLoad.emptyCell}
+            <LoadingValue loading={isSummaryFirstLoad} size={LOADING_INDICATOR_SIZES.compact}>
+              {summary ? summary.total : UI_STRINGS.dataLoad.emptyCell}
+            </LoadingValue>
           </p>
           <span className={`text-[10px] whitespace-nowrap mt-1 leading-tight ${statusFilter === 'all' ? 'opacity-70' : 'text-slate-400 dark:text-slate-500'
             }`}>
@@ -641,7 +658,9 @@ export function ApprovalsDashboard({ onApprovalDecision }: ApprovalsDashboardPro
             {strings.pending}
           </p>
           <p className="text-base sm:text-lg font-bold text-amber-600 dark:text-amber-400 leading-none mt-1">
-            {summary ? summary.pending : UI_STRINGS.dataLoad.emptyCell}
+            <LoadingValue loading={isSummaryFirstLoad} size={LOADING_INDICATOR_SIZES.compact}>
+              {summary ? summary.pending : UI_STRINGS.dataLoad.emptyCell}
+            </LoadingValue>
           </p>
           <span className="text-[10px] text-slate-400 dark:text-slate-500 whitespace-nowrap mt-1 leading-tight">
             {strings.pendingSubtitle}
@@ -664,7 +683,9 @@ export function ApprovalsDashboard({ onApprovalDecision }: ApprovalsDashboardPro
             {strings.approved}
           </p>
           <p className="text-base sm:text-lg font-bold text-emerald-600 dark:text-emerald-400 leading-none mt-1">
-            {summary ? summary.approved : UI_STRINGS.dataLoad.emptyCell}
+            <LoadingValue loading={isSummaryFirstLoad} size={LOADING_INDICATOR_SIZES.compact}>
+              {summary ? summary.approved : UI_STRINGS.dataLoad.emptyCell}
+            </LoadingValue>
           </p>
           <span className="text-[10px] text-slate-400 dark:text-slate-500 whitespace-nowrap mt-1 leading-tight">
             {strings.approvedSubtitle}
@@ -687,7 +708,9 @@ export function ApprovalsDashboard({ onApprovalDecision }: ApprovalsDashboardPro
             {strings.rejected}
           </p>
           <p className="text-base sm:text-lg font-bold text-rose-600 dark:text-rose-400 leading-none mt-1">
-            {summary ? summary.rejected : UI_STRINGS.dataLoad.emptyCell}
+            <LoadingValue loading={isSummaryFirstLoad} size={LOADING_INDICATOR_SIZES.compact}>
+              {summary ? summary.rejected : UI_STRINGS.dataLoad.emptyCell}
+            </LoadingValue>
           </p>
           <span className="text-[10px] text-slate-400 dark:text-slate-500 whitespace-nowrap mt-1 leading-tight">
             {strings.rejectedSubtitle}
@@ -1088,13 +1111,15 @@ export function ApprovalsDashboard({ onApprovalDecision }: ApprovalsDashboardPro
         <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 border-t border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900 text-xs text-slate-500">
           <div className="flex items-center gap-3">
             <span>
-              {listError
-                ? UI_STRINGS.dataLoad.emptyCell
-                : formatString(strings.paginationShowing, {
-                  from: total === 0 ? 0 : (currentPage - 1) * pageSize + 1,
-                  to: Math.min(currentPage * pageSize, total),
-                  total,
-                })}
+              <LoadingValue loading={isListLoadingWithoutRows}>
+                {listError
+                  ? UI_STRINGS.dataLoad.emptyCell
+                  : formatString(strings.paginationShowing, {
+                    from: total === 0 ? 0 : (currentPage - 1) * pageSize + 1,
+                    to: Math.min(currentPage * pageSize, total),
+                    total,
+                  })}
+              </LoadingValue>
             </span>
           </div>
 

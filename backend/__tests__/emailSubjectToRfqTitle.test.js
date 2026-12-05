@@ -538,7 +538,7 @@ describe('Email & Ingestion RFQ Title Analysis Pipeline Tests', () => {
 
     test('Additional coverage: getAllRFQs error handling and standard email download', async () => {
       // 1. getAllRFQs error branch
-      jest.spyOn(storeService, 'syncRFQsFromDB').mockRejectedValueOnce(new Error('DB failure'));
+      jest.spyOn(storeService, 'getRFQsPage').mockRejectedValueOnce(new Error('DB failure'));
       const errRes = await request(app).get('/api/rfqs/all').set(authHeader('admin'));
       expect(errRes.status).toBe(500);
 

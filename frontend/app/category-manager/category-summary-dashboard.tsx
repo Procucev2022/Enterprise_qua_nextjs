@@ -4,7 +4,7 @@ import React, { useMemo, useState, useEffect } from 'react';
 import { useApp } from '@/lib/store';
 import { RFQItem, VendorEntry, BuyerAccount } from '@/lib/types';
 import { UI_STRINGS } from '@/lib/uiStrings';
-import { normalizeVendorRating } from '@/lib/constants';
+import { LOADING_INDICATOR_SIZES, normalizeVendorRating } from '@/lib/constants';
 import {
   Layers,
   Search,
@@ -26,9 +26,17 @@ import {
   Package,
 } from 'lucide-react';
 import CompanyHoverTooltip from '@/app/components/CompanyHoverTooltip';
+import { LoadingState, LoadingTableRow, LoadingValue } from '@/app/components/LoadingIndicators';
 
 // Shown wherever a value is missing from the record. Never a substitute value.
 const EMPTY_VALUE = UI_STRINGS.dataLoad.emptyCell;
+
+const LOADING = UI_STRINGS.loadingStates;
+// Spinner sizes matched to the text each one stands in for: the text-xl KPI
+// figures and the 9-11px badges, captions and tab counts. Table and modal
+// figures use the default size.
+const KPI_SPINNER_SIZE = LOADING_INDICATOR_SIZES.compact;
+const BADGE_SPINNER_SIZE = LOADING_INDICATOR_SIZES.syncing;
 
 type TimeframeOption = '7d' | '30d' | '90d' | '180d' | '1y';
 
@@ -191,9 +199,21 @@ export default function CategorySummaryDashboard() {
     showToast,
     categoryTaxonomy,
     categoryTaxonomyError,
+    isLoadingRFQs,
+    isLoadingVendors,
+    isLoadingDB,
+    isLoadingCategoryTaxonomy,
   } = useApp();
 
   const taxonomy = useMemo(() => categoryTaxonomy || [], [categoryTaxonomy]);
+
+  // Each figure waits only on the data set it is computed from. Buyer accounts (bootstrap) and the
+  // taxonomy are re-fetched on navigation, so for those only an empty list during a fetch counts
+  // as still loading; a re-fetch keeps the loaded figures on screen.
+  const rfqsLoading = isLoadingRFQs;
+  const vendorsLoading = isLoadingVendors;
+  const buyersLoading = isLoadingDB && buyerAccounts.length === 0;
+  const taxonomyLoading = isLoadingCategoryTaxonomy && taxonomy.length === 0;
 
   const [timeframe, setTimeframe] = useState<TimeframeOption>('30d');
   const [searchTerm, setSearchTerm] = useState('');
@@ -341,6 +361,16 @@ export default function CategorySummaryDashboard() {
     return taxonomy.find((c) => c.majorCategory === selectedCategoryDetails.majorCategory);
   }, [taxonomy, selectedCategoryDetails]);
 
+  // The details modal reads the chosen category's live metrics, so figures that were still loading
+  // when it was opened fill in when the data arrives instead of keeping the zeros of that moment.
+  const selectedCategoryMetric = selectedCategoryDetails
+    ? categoryMetrics.find((m) => m.majorCategory === selectedCategoryDetails.majorCategory) ?? selectedCategoryDetails
+    : null;
+
+  // For a table with no category rows: the taxonomy may still be loading, or a search (which also
+  // matches buyer and vendor names) may be waiting on RFQs or vendors, so it is not yet "no match".
+  const emptyCategoryTableLoading = taxonomyLoading || (taxonomy.length > 0 && (rfqsLoading || vendorsLoading));
+
   return (
     <div className="space-y-6 animate-fade-in pb-10">
       {/* Timeframe Filter Bar */}
@@ -382,8 +412,12 @@ export default function CategorySummaryDashboard() {
             </span>
           </div>
           <div className="flex items-baseline justify-between mt-1">
-            <span className="text-xl font-black text-slate-900 dark:text-white mono">{taxonomy.length} Divisions</span>
-            <span className="text-[10px] text-indigo-600 dark:text-indigo-400 font-bold">{totalMinorCategories} Categories</span>
+            <span className="text-xl font-black text-slate-900 dark:text-white mono">
+              <LoadingValue loading={taxonomyLoading} size={KPI_SPINNER_SIZE}>{taxonomy.length}</LoadingValue> Divisions
+            </span>
+            <span className="text-[10px] text-indigo-600 dark:text-indigo-400 font-bold">
+              <LoadingValue loading={taxonomyLoading} size={BADGE_SPINNER_SIZE}>{totalMinorCategories}</LoadingValue> Categories
+            </span>
           </div>
         </button>
 
@@ -405,8 +439,12 @@ export default function CategorySummaryDashboard() {
             </span>
           </div>
           <div className="flex items-baseline justify-between mt-1">
-            <span className="text-xl font-black text-slate-900 dark:text-white mono">{totalRfqsInTimeframe} RFQs</span>
-            <GrowthBadge value={overallGrowth} />
+            <span className="text-xl font-black text-slate-900 dark:text-white mono">
+              <LoadingValue loading={rfqsLoading} size={KPI_SPINNER_SIZE}>{totalRfqsInTimeframe}</LoadingValue> RFQs
+            </span>
+            <LoadingValue loading={rfqsLoading} size={BADGE_SPINNER_SIZE}>
+              <GrowthBadge value={overallGrowth} />
+            </LoadingValue>
           </div>
         </button>
 
@@ -428,9 +466,14 @@ export default function CategorySummaryDashboard() {
             </span>
           </div>
           <div className="flex items-baseline justify-between mt-1">
-            <span className="text-xl font-black text-sky-600 dark:text-cyan-400 mono">{totalQuotesReceivedInTimeframe} Quotes</span>
+            <span className="text-xl font-black text-sky-600 dark:text-cyan-400 mono">
+              <LoadingValue loading={rfqsLoading} size={KPI_SPINNER_SIZE}>{totalQuotesReceivedInTimeframe}</LoadingValue> Quotes
+            </span>
             <span className="text-[10px] text-sky-600 dark:text-cyan-400 font-bold">
-              {totalRfqsInTimeframe > 0 ? (totalQuotesReceivedInTimeframe / totalRfqsInTimeframe).toFixed(1) : '0.0'} / RFQ
+              <LoadingValue loading={rfqsLoading} size={BADGE_SPINNER_SIZE}>
+                {totalRfqsInTimeframe > 0 ? (totalQuotesReceivedInTimeframe / totalRfqsInTimeframe).toFixed(1) : '0.0'}
+              </LoadingValue>{' '}
+              / RFQ
             </span>
           </div>
         </button>
@@ -453,8 +496,12 @@ export default function CategorySummaryDashboard() {
             </span>
           </div>
           <div className="flex items-baseline justify-between mt-1">
-            <span className="text-xl font-black text-purple-600 dark:text-purple-400 mono">{buyerAccounts.length} Buyers</span>
-            <span className="text-[10px] text-purple-600 dark:text-purple-300 font-bold">{activeBuyerPercent}% Active</span>
+            <span className="text-xl font-black text-purple-600 dark:text-purple-400 mono">
+              <LoadingValue loading={buyersLoading} size={KPI_SPINNER_SIZE}>{buyerAccounts.length}</LoadingValue> Buyers
+            </span>
+            <span className="text-[10px] text-purple-600 dark:text-purple-300 font-bold">
+              <LoadingValue loading={buyersLoading || rfqsLoading} size={BADGE_SPINNER_SIZE}>{`${activeBuyerPercent}%`}</LoadingValue> Active
+            </span>
           </div>
         </button>
 
@@ -476,8 +523,12 @@ export default function CategorySummaryDashboard() {
             </span>
           </div>
           <div className="flex items-baseline justify-between mt-1">
-            <span className="text-xl font-black text-emerald-600 dark:text-emerald-400 mono">{totalAvailableVendors} Suppliers</span>
-            <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-bold">★ {avgVendorRating} Avg</span>
+            <span className="text-xl font-black text-emerald-600 dark:text-emerald-400 mono">
+              <LoadingValue loading={vendorsLoading} size={KPI_SPINNER_SIZE}>{totalAvailableVendors}</LoadingValue> Suppliers
+            </span>
+            <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-bold">
+              ★ <LoadingValue loading={vendorsLoading} size={BADGE_SPINNER_SIZE}>{avgVendorRating}</LoadingValue> Avg
+            </span>
           </div>
         </button>
       </div>
@@ -523,15 +574,18 @@ export default function CategorySummaryDashboard() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-gray-800/80">
-              {filteredMetrics.length === 0 && (
-                <tr>
-                  <td colSpan={7} className="p-6 text-center text-slate-400 dark:text-gray-500">
-                    {taxonomy.length === 0
-                      ? categoryTaxonomyError || UI_STRINGS.buyerProfile.taxonomyEmpty
-                      : 'No categories match this search.'}
-                  </td>
-                </tr>
-              )}
+              {filteredMetrics.length === 0 &&
+                (emptyCategoryTableLoading ? (
+                  <LoadingTableRow colSpan={7} message={taxonomyLoading ? LOADING.messages.categories : LOADING.fetching} />
+                ) : (
+                  <tr>
+                    <td colSpan={7} className="p-6 text-center text-slate-400 dark:text-gray-500">
+                      {taxonomy.length === 0
+                        ? categoryTaxonomyError || UI_STRINGS.buyerProfile.taxonomyEmpty
+                        : 'No categories match this search.'}
+                    </td>
+                  </tr>
+                ))}
               {filteredMetrics.map((item) => {
                 const catDetail = taxonomy.find((cd) => cd.majorCategory === item.majorCategory);
                 const isExpanded = expandedMajor[item.majorCategory] || false;
@@ -575,7 +629,7 @@ export default function CategorySummaryDashboard() {
                                     : 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800'
                                 }`}
                               >
-                                {item.demandStatus}
+                                <LoadingValue loading={rfqsLoading} size={BADGE_SPINNER_SIZE}>{item.demandStatus}</LoadingValue>
                               </span>
                             </div>
                           </div>
@@ -584,22 +638,27 @@ export default function CategorySummaryDashboard() {
 
                       {/* RFQs Raised */}
                       <td className="p-3 text-center font-extrabold text-slate-900 dark:text-white mono text-sm">
-                        {rfqsInTf} RFQs
+                        <LoadingValue loading={rfqsLoading}>{rfqsInTf}</LoadingValue> RFQs
                       </td>
 
                       {/* Quotes Received */}
                       <td className="p-3 text-center">
                         <span className="font-extrabold text-sky-600 dark:text-cyan-400 mono text-sm">
-                          {quotesInTf} Quotes
+                          <LoadingValue loading={rfqsLoading}>{quotesInTf}</LoadingValue> Quotes
                         </span>
                         <span className="block text-[10px] text-slate-400 dark:text-gray-500 font-mono">
-                          {(quotesInTf / (rfqsInTf || 1)).toFixed(1)} / RFQ
+                          <LoadingValue loading={rfqsLoading} size={BADGE_SPINNER_SIZE}>
+                            {(quotesInTf / (rfqsInTf || 1)).toFixed(1)}
+                          </LoadingValue>{' '}
+                          / RFQ
                         </span>
                       </td>
 
                       {/* Trend & Growth */}
                       <td className="p-3 text-center">
-                        <GrowthBadge value={growthInTf} />
+                        <LoadingValue loading={rfqsLoading} size={BADGE_SPINNER_SIZE}>
+                          <GrowthBadge value={growthInTf} />
+                        </LoadingValue>
                         <span className="block text-[9px] text-slate-400 dark:text-gray-500">
                           vs previous {timeframe}
                         </span>
@@ -608,9 +667,12 @@ export default function CategorySummaryDashboard() {
                       {/* Active Buyers */}
                       <td className="p-3">
                         <div className="flex flex-wrap gap-1 max-w-[220px]">
-                          {item.activeBuyers.length === 0 && (
-                            <span className="text-[10px] text-slate-400 dark:text-gray-500 italic">No buyer activity yet</span>
-                          )}
+                          {item.activeBuyers.length === 0 &&
+                            (rfqsLoading ? (
+                              <LoadingValue loading size={BADGE_SPINNER_SIZE} />
+                            ) : (
+                              <span className="text-[10px] text-slate-400 dark:text-gray-500 italic">No buyer activity yet</span>
+                            ))}
                           {item.activeBuyers.map((b, bIdx) => (
                             <span
                               key={bIdx}
@@ -625,7 +687,7 @@ export default function CategorySummaryDashboard() {
                       {/* Available Vendors */}
                       <td className="p-3 text-center">
                         <span className="font-extrabold text-emerald-600 dark:text-emerald-400 mono text-sm">
-                          {item.availableVendorsCount} Vendors
+                          <LoadingValue loading={vendorsLoading}>{item.availableVendorsCount}</LoadingValue> Vendors
                         </span>
                         <div className="flex flex-wrap items-center justify-center gap-1 mt-1">
                           {item.featuredVendors.slice(0, 2).map((v, vIdx) => (
@@ -672,7 +734,7 @@ export default function CategorySummaryDashboard() {
                               >
                                 <span className="truncate" title={minor}>{minor}</span>
                                 <span className="text-[9px] font-bold text-indigo-600 dark:text-indigo-400 mono">
-                                  {minorCounts[minor] || 0} RFQs
+                                  <LoadingValue loading={rfqsLoading} size={BADGE_SPINNER_SIZE}>{minorCounts[minor] || 0}</LoadingValue> RFQs
                                 </span>
                               </div>
                             ))}
@@ -713,12 +775,47 @@ export default function CategorySummaryDashboard() {
                 {selectedKpiModal === 'buyers' && <Users className="text-purple-600 dark:text-purple-400" size={20} />}
                 {selectedKpiModal === 'vendors' && <Building className="text-emerald-600 dark:text-emerald-400" size={20} />}
                 <div>
+                  {/* The figures in each title wait for their data, so a breakdown opened during the first load shows no zeros. */}
                   <h3 className="text-base font-extrabold text-slate-900 dark:text-white">
-                    {selectedKpiModal === 'categories' && `Active Categories Breakdown (${taxonomy.length} Divisions, ${totalMinorCategories} Categories)`}
-                    {selectedKpiModal === 'rfqs' && `RFQs Raised Breakdown — ${TIMEFRAME_LABELS[timeframe]} (${totalRfqsInTimeframe} RFQs)`}
-                    {selectedKpiModal === 'quotes' && `Quotes Received Breakdown — ${TIMEFRAME_LABELS[timeframe]} (${totalQuotesReceivedInTimeframe} Quotes)`}
-                    {selectedKpiModal === 'buyers' && `Active Enterprise Buyers (${buyerAccounts.length} Registered, ${activeBuyerPercent}% Active)`}
-                    {selectedKpiModal === 'vendors' && `Available Supplier Network (${totalAvailableVendors} Suppliers, ★ ${avgVendorRating} Avg)`}
+                    {selectedKpiModal === 'categories' && (
+                      <>
+                        Active Categories Breakdown (
+                        <LoadingValue loading={taxonomyLoading}>
+                          {`${taxonomy.length} Divisions, ${totalMinorCategories} Categories`}
+                        </LoadingValue>
+                        )
+                      </>
+                    )}
+                    {selectedKpiModal === 'rfqs' && (
+                      <>
+                        {`RFQs Raised Breakdown — ${TIMEFRAME_LABELS[timeframe]} (`}
+                        <LoadingValue loading={rfqsLoading}>{`${totalRfqsInTimeframe} RFQs`}</LoadingValue>)
+                      </>
+                    )}
+                    {selectedKpiModal === 'quotes' && (
+                      <>
+                        {`Quotes Received Breakdown — ${TIMEFRAME_LABELS[timeframe]} (`}
+                        <LoadingValue loading={rfqsLoading}>{`${totalQuotesReceivedInTimeframe} Quotes`}</LoadingValue>)
+                      </>
+                    )}
+                    {selectedKpiModal === 'buyers' && (
+                      <>
+                        Active Enterprise Buyers (
+                        <LoadingValue loading={buyersLoading || rfqsLoading}>
+                          {`${buyerAccounts.length} Registered, ${activeBuyerPercent}% Active`}
+                        </LoadingValue>
+                        )
+                      </>
+                    )}
+                    {selectedKpiModal === 'vendors' && (
+                      <>
+                        Available Supplier Network (
+                        <LoadingValue loading={vendorsLoading}>
+                          {`${totalAvailableVendors} Suppliers, ★ ${avgVendorRating} Avg`}
+                        </LoadingValue>
+                        )
+                      </>
+                    )}
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-gray-400 mt-0.5">
                     Live telemetry sourced directly from enterprise identity and RFQ execution records.
@@ -737,7 +834,10 @@ export default function CategorySummaryDashboard() {
             {/* Modal Body */}
             <div className="p-5 overflow-y-auto space-y-4">
               {/* Category KPI List */}
-              {selectedKpiModal === 'categories' && (
+              {selectedKpiModal === 'categories' && taxonomyLoading && (
+                <LoadingState message={LOADING.messages.categories} />
+              )}
+              {selectedKpiModal === 'categories' && !taxonomyLoading && (
                 <div className="space-y-3">
                   <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
                     {taxonomy.map((cat, idx) => {
@@ -755,8 +855,18 @@ export default function CategorySummaryDashboard() {
                               </span>
                             </div>
                             <div className="mt-2 text-[11px] text-slate-500 dark:text-gray-400 flex items-center justify-between">
-                              <span>30D RFQs: <strong className="text-slate-900 dark:text-white">{metric?.rfqsCount['30d'] || 0}</strong></span>
-                              <span>Suppliers: <strong className="text-emerald-600 dark:text-emerald-400">{metric?.availableVendorsCount || 0}</strong></span>
+                              <span>
+                                30D RFQs:{' '}
+                                <strong className="text-slate-900 dark:text-white">
+                                  <LoadingValue loading={rfqsLoading} size={BADGE_SPINNER_SIZE}>{metric?.rfqsCount['30d'] || 0}</LoadingValue>
+                                </strong>
+                              </span>
+                              <span>
+                                Suppliers:{' '}
+                                <strong className="text-emerald-600 dark:text-emerald-400">
+                                  <LoadingValue loading={vendorsLoading} size={BADGE_SPINNER_SIZE}>{metric?.availableVendorsCount || 0}</LoadingValue>
+                                </strong>
+                              </span>
                             </div>
                           </div>
                           <button
@@ -792,9 +902,13 @@ export default function CategorySummaryDashboard() {
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-gray-800">
                       {rfqsInSelectedTimeframe.length === 0 ? (
-                        <tr>
-                          <td colSpan={6} className="p-6 text-center text-slate-400">No RFQs created in this timeframe.</td>
-                        </tr>
+                        rfqsLoading ? (
+                          <LoadingTableRow colSpan={6} message={LOADING.messages.rfqs} />
+                        ) : (
+                          <tr>
+                            <td colSpan={6} className="p-6 text-center text-slate-400">No RFQs created in this timeframe.</td>
+                          </tr>
+                        )
                       ) : (
                         rfqsInSelectedTimeframe.map((rfq) => (
                           <tr key={rfq.rfqNumber} className="hover:bg-slate-50/50 dark:hover:bg-gray-950/50">
@@ -835,9 +949,13 @@ export default function CategorySummaryDashboard() {
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-gray-800">
                       {quotesInSelectedTimeframe.length === 0 ? (
-                        <tr>
-                          <td colSpan={6} className="p-6 text-center text-slate-400">No quotation responses recorded in this timeframe.</td>
-                        </tr>
+                        rfqsLoading ? (
+                          <LoadingTableRow colSpan={6} message={LOADING.messages.quotes} />
+                        ) : (
+                          <tr>
+                            <td colSpan={6} className="p-6 text-center text-slate-400">No quotation responses recorded in this timeframe.</td>
+                          </tr>
+                        )
                       ) : (
                         quotesInSelectedTimeframe.map((item, qIdx) => (
                           <tr key={qIdx} className="hover:bg-slate-50/50 dark:hover:bg-gray-950/50">
@@ -863,7 +981,11 @@ export default function CategorySummaryDashboard() {
               {selectedKpiModal === 'buyers' && (
                 <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
                   {buyerAccounts.length === 0 ? (
-                    <div className="col-span-3 p-6 text-center text-slate-400">No registered enterprise buyer accounts found.</div>
+                    buyersLoading ? (
+                      <LoadingState className="col-span-3" message={LOADING.messages.buyers} />
+                    ) : (
+                      <div className="col-span-3 p-6 text-center text-slate-400">No registered enterprise buyer accounts found.</div>
+                    )
                   ) : (
                     buyerAccounts.map((account) => {
                       const buyerDisplayName = account.contactPerson || account.organizationName || (account as any).name || EMPTY_VALUE;
@@ -875,13 +997,20 @@ export default function CategorySummaryDashboard() {
                           <div className="flex items-center justify-between">
                             <span className="font-extrabold text-xs text-slate-900 dark:text-white">{buyerDisplayName}</span>
                             <span className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${buyerRfqs.length > 0 ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600' : 'bg-slate-100 text-slate-500'}`}>
-                              {buyerRfqs.length > 0 ? 'Active' : 'Dormant'}
+                              <LoadingValue loading={rfqsLoading} size={BADGE_SPINNER_SIZE}>
+                                {buyerRfqs.length > 0 ? 'Active' : 'Dormant'}
+                              </LoadingValue>
                             </span>
                           </div>
                           <div className="text-[11px] text-slate-500 dark:text-gray-400 space-y-1">
                             <div>Email: <strong className="text-slate-800 dark:text-slate-200 font-mono">{buyerEmail}</strong></div>
                             <div>Organization: <strong className="text-slate-800 dark:text-slate-200">{buyerOrg}</strong></div>
-                            <div>RFQs Raised: <strong className="text-indigo-600 dark:text-indigo-400 font-mono">{buyerRfqs.length}</strong></div>
+                            <div>
+                              RFQs Raised:{' '}
+                              <strong className="text-indigo-600 dark:text-indigo-400 font-mono">
+                                <LoadingValue loading={rfqsLoading} size={BADGE_SPINNER_SIZE}>{buyerRfqs.length}</LoadingValue>
+                              </strong>
+                            </div>
                           </div>
                         </div>
                       );
@@ -906,9 +1035,13 @@ export default function CategorySummaryDashboard() {
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-gray-800">
                       {buyerVendors.length === 0 ? (
-                        <tr>
-                          <td colSpan={6} className="p-6 text-center text-slate-400">No suppliers found in directory.</td>
-                        </tr>
+                        vendorsLoading ? (
+                          <LoadingTableRow colSpan={6} message={LOADING.messages.vendors} />
+                        ) : (
+                          <tr>
+                            <td colSpan={6} className="p-6 text-center text-slate-400">No suppliers found in directory.</td>
+                          </tr>
+                        )
                       ) : (
                         buyerVendors.map((vendor) => (
                           <tr key={vendor.id} className="hover:bg-slate-50/50 dark:hover:bg-gray-950/50">
@@ -952,7 +1085,7 @@ export default function CategorySummaryDashboard() {
       {/* ────────────────────────────────────────────────────────────────────────── */}
       {/* CATEGORY DETAILS MODAL: Full breakdown for individual category row         */}
       {/* ────────────────────────────────────────────────────────────────────────── */}
-      {selectedCategoryDetails && (
+      {selectedCategoryMetric && (
         <div
           role="dialog"
           aria-modal="true"
@@ -974,22 +1107,22 @@ export default function CategorySummaryDashboard() {
                 <div>
                   <div className="flex items-center gap-2">
                     <h3 className="text-lg font-black text-slate-900 dark:text-white">
-                      {selectedCategoryDetails.majorCategory}
+                      {selectedCategoryMetric.majorCategory}
                     </h3>
                     <span
                       className={`px-2 py-0.5 rounded text-[10px] font-extrabold ${
-                        selectedCategoryDetails.demandStatus === 'High Demand'
+                        selectedCategoryMetric.demandStatus === 'High Demand'
                           ? 'bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-300 border border-rose-200 dark:border-rose-800'
-                          : selectedCategoryDetails.demandStatus === 'Optimal'
+                          : selectedCategoryMetric.demandStatus === 'Optimal'
                           ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800'
                           : 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800'
                       }`}
                     >
-                      {selectedCategoryDetails.demandStatus}
+                      <LoadingValue loading={rfqsLoading} size={BADGE_SPINNER_SIZE}>{selectedCategoryMetric.demandStatus}</LoadingValue>
                     </span>
                   </div>
                   <p className="text-xs text-slate-500 dark:text-gray-400 mt-0.5">
-                    {selectedCategoryDetails.minorCount} Categories · Telemetry scoped to active buyer demand and vendor network.
+                    {selectedCategoryMetric.minorCount} Categories · Telemetry scoped to active buyer demand and vendor network.
                   </p>
                 </div>
               </div>
@@ -1007,25 +1140,29 @@ export default function CategorySummaryDashboard() {
               <div className="p-2.5 rounded-xl bg-white dark:bg-gray-900 border border-slate-200 dark:border-gray-800">
                 <span className="text-[10px] font-bold text-slate-400 uppercase">RFQs in Scope</span>
                 <p className="text-base font-black text-slate-900 dark:text-white mono mt-0.5">
-                  {selectedCategoryDetails.rfqsCount[timeframe]} <span className="text-[10px] font-semibold text-slate-400">({timeframe})</span>
+                  <LoadingValue loading={rfqsLoading}>{selectedCategoryMetric.rfqsCount[timeframe]}</LoadingValue>{' '}
+                  <span className="text-[10px] font-semibold text-slate-400">({timeframe})</span>
                 </p>
               </div>
               <div className="p-2.5 rounded-xl bg-white dark:bg-gray-900 border border-slate-200 dark:border-gray-800">
                 <span className="text-[10px] font-bold text-slate-400 uppercase">Quotes Received</span>
                 <p className="text-base font-black text-sky-600 dark:text-cyan-400 mono mt-0.5">
-                  {selectedCategoryDetails.quotesReceived[timeframe]} <span className="text-[10px] font-semibold text-slate-400">bids</span>
+                  <LoadingValue loading={rfqsLoading}>{selectedCategoryMetric.quotesReceived[timeframe]}</LoadingValue>{' '}
+                  <span className="text-[10px] font-semibold text-slate-400">bids</span>
                 </p>
               </div>
               <div className="p-2.5 rounded-xl bg-white dark:bg-gray-900 border border-slate-200 dark:border-gray-800">
                 <span className="text-[10px] font-bold text-slate-400 uppercase">Active Buyers</span>
                 <p className="text-base font-black text-purple-600 dark:text-purple-400 mono mt-0.5">
-                  {selectedCategoryDetails.activeBuyers.length} <span className="text-[10px] font-semibold text-slate-400">corporates</span>
+                  <LoadingValue loading={rfqsLoading}>{selectedCategoryMetric.activeBuyers.length}</LoadingValue>{' '}
+                  <span className="text-[10px] font-semibold text-slate-400">corporates</span>
                 </p>
               </div>
               <div className="p-2.5 rounded-xl bg-white dark:bg-gray-900 border border-slate-200 dark:border-gray-800">
                 <span className="text-[10px] font-bold text-slate-400 uppercase">Available Suppliers</span>
                 <p className="text-base font-black text-emerald-600 dark:text-emerald-400 mono mt-0.5">
-                  {selectedCategoryDetails.availableVendorsCount} <span className="text-[10px] font-semibold text-slate-400">verified</span>
+                  <LoadingValue loading={vendorsLoading}>{selectedCategoryMetric.availableVendorsCount}</LoadingValue>{' '}
+                  <span className="text-[10px] font-semibold text-slate-400">verified</span>
                 </p>
               </div>
             </div>
@@ -1041,7 +1178,8 @@ export default function CategorySummaryDashboard() {
                     : 'border-transparent text-slate-500 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
-                <FileText size={14} /> Relevant RFQs ({categoryRfqs.length})
+                <FileText size={14} /> Relevant RFQs (
+                <LoadingValue loading={rfqsLoading} size={BADGE_SPINNER_SIZE}>{categoryRfqs.length}</LoadingValue>)
               </button>
               <button
                 type="button"
@@ -1052,7 +1190,8 @@ export default function CategorySummaryDashboard() {
                     : 'border-transparent text-slate-500 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
-                <Tag size={14} /> Quotes &amp; Pricing ({categoryQuotes.length})
+                <Tag size={14} /> Quotes &amp; Pricing (
+                <LoadingValue loading={rfqsLoading} size={BADGE_SPINNER_SIZE}>{categoryQuotes.length}</LoadingValue>)
               </button>
               <button
                 type="button"
@@ -1063,7 +1202,8 @@ export default function CategorySummaryDashboard() {
                     : 'border-transparent text-slate-500 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
-                <Users size={14} /> Enterprise Buyers ({selectedCategoryDetails.activeBuyers.length})
+                <Users size={14} /> Enterprise Buyers (
+                <LoadingValue loading={rfqsLoading} size={BADGE_SPINNER_SIZE}>{selectedCategoryMetric.activeBuyers.length}</LoadingValue>)
               </button>
               <button
                 type="button"
@@ -1074,7 +1214,8 @@ export default function CategorySummaryDashboard() {
                     : 'border-transparent text-slate-500 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
-                <Building size={14} /> Available Suppliers ({categoryVendors.length})
+                <Building size={14} /> Available Suppliers (
+                <LoadingValue loading={vendorsLoading} size={BADGE_SPINNER_SIZE}>{categoryVendors.length}</LoadingValue>)
               </button>
               <button
                 type="button"
@@ -1107,11 +1248,15 @@ export default function CategorySummaryDashboard() {
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-gray-800">
                       {categoryRfqs.length === 0 ? (
-                        <tr>
-                          <td colSpan={6} className="p-6 text-center text-slate-400">
-                            No RFQs raised under {selectedCategoryDetails.majorCategory} yet.
-                          </td>
-                        </tr>
+                        rfqsLoading ? (
+                          <LoadingTableRow colSpan={6} message={LOADING.messages.rfqs} />
+                        ) : (
+                          <tr>
+                            <td colSpan={6} className="p-6 text-center text-slate-400">
+                              No RFQs raised under {selectedCategoryMetric.majorCategory} yet.
+                            </td>
+                          </tr>
+                        )
                       ) : (
                         categoryRfqs.map((rfq) => (
                           <tr key={rfq.rfqNumber} className="hover:bg-slate-50/50 dark:hover:bg-gray-950/50">
@@ -1151,11 +1296,15 @@ export default function CategorySummaryDashboard() {
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-gray-800">
                       {categoryQuotes.length === 0 ? (
-                        <tr>
-                          <td colSpan={6} className="p-6 text-center text-slate-400">
-                            No supplier quotations received for this category yet.
-                          </td>
-                        </tr>
+                        rfqsLoading ? (
+                          <LoadingTableRow colSpan={6} message={LOADING.messages.quotes} />
+                        ) : (
+                          <tr>
+                            <td colSpan={6} className="p-6 text-center text-slate-400">
+                              No supplier quotations received for this category yet.
+                            </td>
+                          </tr>
+                        )
                       ) : (
                         categoryQuotes.map((item, idx) => (
                           <tr key={idx} className="hover:bg-slate-50/50 dark:hover:bg-gray-950/50">
@@ -1180,12 +1329,16 @@ export default function CategorySummaryDashboard() {
               {/* Tab 3: Enterprise Buyers */}
               {categoryDetailTab === 'buyers' && (
                 <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
-                  {selectedCategoryDetails.activeBuyers.length === 0 ? (
-                    <div className="col-span-3 p-6 text-center text-slate-400">
-                      No active buyers have issued RFQs for this category yet.
-                    </div>
+                  {selectedCategoryMetric.activeBuyers.length === 0 ? (
+                    rfqsLoading ? (
+                      <LoadingState className="col-span-3" message={LOADING.messages.buyers} />
+                    ) : (
+                      <div className="col-span-3 p-6 text-center text-slate-400">
+                        No active buyers have issued RFQs for this category yet.
+                      </div>
+                    )
                   ) : (
-                    selectedCategoryDetails.activeBuyers.map((buyerName, idx) => {
+                    selectedCategoryMetric.activeBuyers.map((buyerName, idx) => {
                       const matchingRfqs = categoryRfqs.filter((r) => r.buyerAccountName === buyerName);
                       return (
                         <div key={idx} className="p-3.5 rounded-xl border border-slate-200 dark:border-gray-800 bg-slate-50/50 dark:bg-gray-950/50 space-y-2">
@@ -1220,11 +1373,15 @@ export default function CategorySummaryDashboard() {
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-gray-800">
                       {categoryVendors.length === 0 ? (
-                        <tr>
-                          <td colSpan={5} className="p-6 text-center text-slate-400">
-                            No suppliers mapped to {selectedCategoryDetails.majorCategory} yet.
-                          </td>
-                        </tr>
+                        vendorsLoading ? (
+                          <LoadingTableRow colSpan={5} message={LOADING.messages.vendors} />
+                        ) : (
+                          <tr>
+                            <td colSpan={5} className="p-6 text-center text-slate-400">
+                              No suppliers mapped to {selectedCategoryMetric.majorCategory} yet.
+                            </td>
+                          </tr>
+                        )
                       ) : (
                         categoryVendors.map((vendor) => (
                           <tr key={vendor.id} className="hover:bg-slate-50/50 dark:hover:bg-gray-950/50">
@@ -1246,7 +1403,7 @@ export default function CategorySummaryDashboard() {
                 <div className="space-y-3">
                   <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
                     {(categoryDetailObj?.minorCategories || []).map((minor, mIdx) => {
-                      const minorCounts = minorCategoryCountsFor(selectedCategoryDetails.majorCategory);
+                      const minorCounts = minorCategoryCountsFor(selectedCategoryMetric.majorCategory);
                       return (
                         <div
                           key={mIdx}
@@ -1254,7 +1411,7 @@ export default function CategorySummaryDashboard() {
                         >
                           <span className="text-xs font-semibold text-slate-900 dark:text-white truncate" title={minor}>{minor}</span>
                           <span className="text-[10px] font-bold text-indigo-600 dark:text-indigo-400 mono ml-2 shrink-0">
-                            {minorCounts[minor] || 0} RFQs
+                            <LoadingValue loading={rfqsLoading} size={BADGE_SPINNER_SIZE}>{minorCounts[minor] || 0}</LoadingValue> RFQs
                           </span>
                         </div>
                       );

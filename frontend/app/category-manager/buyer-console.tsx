@@ -3,13 +3,22 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useApp } from '@/lib/store';
 import type { RFQItem, BuyerAccount } from '@/lib/types';
-import { SOURCING_MODES, USER_PREFERENCE_KEYS, formatCurrency, formatIndianDateTime, formatIndianDate, parseRfqTimestamp } from '@/lib/constants';
+import {
+  LOADING_INDICATOR_SIZES,
+  SOURCING_MODES,
+  USER_PREFERENCE_KEYS,
+  formatCurrency,
+  formatIndianDateTime,
+  formatIndianDate,
+  parseRfqTimestamp,
+} from '@/lib/constants';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import { fetchBuyerDirectoryKPIStats } from '@/lib/buyerProfileClient';
 import { exportReportToCsv } from '@/lib/reportsClient';
 import { deleteUserPreference, getUserPreference, saveUserPreference } from '@/lib/userPreferencesClient';
 import ColumnSettingsPopup, { type ColumnDef } from './components/ColumnSettingsPopup';
 import CompanyHoverTooltip from '@/app/components/CompanyHoverTooltip';
+import { LoadingState, LoadingTableRow, LoadingValue, SyncingIndicator } from '@/app/components/LoadingIndicators';
 import {
   Building2,
   Users,
@@ -32,6 +41,12 @@ interface BuyerConsoleProps {
 
 // Shown wherever a value is not recorded on the buyer account or RFQ.
 const EMPTY_VALUE = UI_STRINGS.dataLoad.emptyCell;
+
+const LOADING = UI_STRINGS.loadingStates;
+// Spinner sizes matched to the text each one stands in for: the text-2xl KPI
+// figures and the 11px dispatch badge. Table cells use the default size.
+const KPI_SPINNER_SIZE = LOADING_INDICATOR_SIZES.block;
+const BADGE_SPINNER_SIZE = LOADING_INDICATOR_SIZES.syncing;
 
 export const DEFAULT_BUYER_CONSOLE_COLUMNS: ColumnDef[] = [
   { key: 'name', label: 'Buyer Name', visible: true, required: true },
@@ -81,7 +96,17 @@ function avatarStyleFor(name: string) {
 }
 
 export default function BuyerConsole({ onNavigateToMatrix, onNavigateToEvaluation }: BuyerConsoleProps) {
-  const { rfqs, buyerAccounts, refreshFromDB, refreshRFQs } = useApp();
+  const { rfqs, buyerAccounts, refreshFromDB, refreshRFQs, isLoadingRFQs, isLoadingDB } = useApp();
+
+  // Buyer accounts arrive with the bootstrap, which is also re-fetched on navigation, so only an
+  // empty list during that fetch counts as still loading. RFQs load separately; the per-buyer
+  // figures wait for both.
+  const buyersLoading = isLoadingDB && buyerAccounts.length === 0;
+  const rfqsLoading = isLoadingRFQs;
+  const buyerFiguresLoading = buyersLoading || rfqsLoading;
+  // A re-fetch of buyer accounts that are already on screen keeps them visible.
+  const buyersSyncing = isLoadingDB && buyerAccounts.length > 0;
+
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedBuyerId, setSelectedBuyerId] = useState<string | null>(null);
   const [expandedRfqNumber, setExpandedRfqNumber] = useState<string | null>(null);
@@ -98,6 +123,8 @@ export default function BuyerConsole({ onNavigateToMatrix, onNavigateToEvaluatio
   // Pagination state
   const [currentPage, setCurrentPage] = useState<1 | number>(1);
   const [dbKPIStats, setDbKPIStats] = useState<{ totalBuyers: number } | null>(null);
+  // The directory total is requested on mount, so the first paint shows it as loading.
+  const [isLoadingKPIStats, setIsLoadingKPIStats] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
 
   // Column visibility and order state (hydrated from backend user preferences API)
@@ -135,6 +162,9 @@ export default function BuyerConsole({ onNavigateToMatrix, onNavigateToEvaluatio
       })
       .catch(() => {
         // Fallback to in-memory count
+      })
+      .finally(() => {
+        if (isMounted) setIsLoadingKPIStats(false);
       });
     return () => {
       isMounted = false;
@@ -321,6 +351,8 @@ export default function BuyerConsole({ onNavigateToMatrix, onNavigateToEvaluatio
   const exactTotalBuyers = isFilterActive
     ? sortedBuyers.length
     : (dbKPIStats?.totalBuyers ?? sortedBuyers.length);
+  // The unfiltered total comes from the directory stats request, so it also waits for that.
+  const paginationLoading = buyersLoading || (!isFilterActive && isLoadingKPIStats);
 
   const totalPages = Math.max(1, Math.ceil(exactTotalBuyers / PAGE_SIZE));
   const pagedBuyers = sortedBuyers.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
@@ -407,7 +439,9 @@ export default function BuyerConsole({ onNavigateToMatrix, onNavigateToEvaluatio
               {UI_STRINGS.buyerConsole.kpiSpendTitle}
             </div>
             <p className="text-2xl font-black text-slate-900 dark:text-white mt-1 mono">
-              {formatCurrency(grandTotalSpend)}
+              <LoadingValue loading={buyerFiguresLoading} size={KPI_SPINNER_SIZE}>
+                {formatCurrency(grandTotalSpend)}
+              </LoadingValue>
             </p>
           </div>
           <div className="p-3 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 text-indigo-650 dark:text-indigo-400 shrink-0">
@@ -422,7 +456,10 @@ export default function BuyerConsole({ onNavigateToMatrix, onNavigateToEvaluatio
               {UI_STRINGS.buyerConsole.kpiVolumeTitle}
             </div>
             <p className="text-2xl font-black text-slate-900 dark:text-white mt-1 mono">
-              {totalRfqCount} {UI_STRINGS.buyerConsole.rfqsLiveSuffix}
+              <LoadingValue loading={buyerFiguresLoading} size={KPI_SPINNER_SIZE}>
+                {totalRfqCount}
+              </LoadingValue>{' '}
+              {UI_STRINGS.buyerConsole.rfqsLiveSuffix}
             </p>
           </div>
           <div className="p-3 rounded-lg bg-purple-50 dark:bg-purple-950/60 text-purple-600 dark:text-purple-400 shrink-0">
@@ -437,7 +474,9 @@ export default function BuyerConsole({ onNavigateToMatrix, onNavigateToEvaluatio
               {UI_STRINGS.buyerConsole.kpiAvgQuotesTitle}
             </div>
             <p className="text-2xl font-black text-slate-900 dark:text-white mt-1 mono">
-              {avgQuotesAcrossBuyers}
+              <LoadingValue loading={buyerFiguresLoading} size={KPI_SPINNER_SIZE}>
+                {avgQuotesAcrossBuyers}
+              </LoadingValue>
             </p>
           </div>
           <div className="p-3 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 shrink-0">
@@ -520,6 +559,8 @@ export default function BuyerConsole({ onNavigateToMatrix, onNavigateToEvaluatio
           <span>{UI_STRINGS.buyerConsole.exportBtn}</span>
         </button>
 
+        <SyncingIndicator active={isRefreshing || buyersSyncing} className="shrink-0" />
+
         {/* 5. Refresh icon button */}
         <button
           type="button"
@@ -593,14 +634,18 @@ export default function BuyerConsole({ onNavigateToMatrix, onNavigateToEvaluatio
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-slate-700 dark:text-slate-300">
               {pagedBuyers.length === 0 ? (
-                <tr>
-                  <td colSpan={visibleColumns.length} className="py-12 text-center text-slate-400 dark:text-gray-500">
-                    <Users size={32} className="mx-auto mb-2 opacity-40 text-slate-400" />
-                    <p className="font-semibold text-slate-600 dark:text-slate-400">
-                      {UI_STRINGS.buyerConsole.noBuyersFound}
-                    </p>
-                  </td>
-                </tr>
+                buyersLoading ? (
+                  <LoadingTableRow colSpan={visibleColumns.length} message={LOADING.messages.buyers} />
+                ) : (
+                  <tr>
+                    <td colSpan={visibleColumns.length} className="py-12 text-center text-slate-400 dark:text-gray-500">
+                      <Users size={32} className="mx-auto mb-2 opacity-40 text-slate-400" />
+                      <p className="font-semibold text-slate-600 dark:text-slate-400">
+                        {UI_STRINGS.buyerConsole.noBuyersFound}
+                      </p>
+                    </td>
+                  </tr>
+                )
               ) : (
                 pagedBuyers.map((b) => {
                   const isSelected = activeBuyerId === b.id;
@@ -686,25 +731,27 @@ export default function BuyerConsole({ onNavigateToMatrix, onNavigateToEvaluatio
                           case 'totalRfqs':
                             return (
                               <td key={col.key} className="py-2 px-3 whitespace-nowrap text-right mono font-bold text-slate-900 dark:text-white">
-                                {b.rfqsList.length}
+                                <LoadingValue loading={rfqsLoading}>{b.rfqsList.length}</LoadingValue>
                               </td>
                             );
                           case 'activeRfqs':
                             return (
                               <td key={col.key} className="py-2 px-3 whitespace-nowrap text-right mono font-bold text-slate-900 dark:text-white">
-                                {b.activeCount}
+                                <LoadingValue loading={rfqsLoading}>{b.activeCount}</LoadingValue>
                               </td>
                             );
                           case 'sourcedSpend':
                             return (
                               <td key={col.key} className="py-2 px-3 whitespace-nowrap text-right mono font-bold text-slate-900 dark:text-white">
-                                {formatCurrency(b.totalSpend)}
+                                <LoadingValue loading={rfqsLoading}>{formatCurrency(b.totalSpend)}</LoadingValue>
                               </td>
                             );
                           case 'avgQuotes':
                             return (
                               <td key={col.key} className="py-2 px-3 whitespace-nowrap text-right mono font-bold text-slate-900 dark:text-white">
-                                {b.avgQuotesPerRfq === null ? 0 : b.avgQuotesPerRfq}
+                                <LoadingValue loading={rfqsLoading}>
+                                  {b.avgQuotesPerRfq === null ? 0 : b.avgQuotesPerRfq}
+                                </LoadingValue>
                               </td>
                             );
                           case 'date':
@@ -749,17 +796,19 @@ export default function BuyerConsole({ onNavigateToMatrix, onNavigateToEvaluatio
         {/* ═══════════════════════════════════════════════════════════════ */}
         <div className="p-3 border-t border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500">
           <div>
-            {exactTotalBuyers === 0 ? (
-              <span>{UI_STRINGS.buyerConsole.showingEmptyPagination}</span>
-            ) : (
-              <span>
-                {formatString(UI_STRINGS.buyerConsole.showingPagination, {
-                  start: (currentPage - 1) * PAGE_SIZE + 1,
-                  end: Math.min(currentPage * PAGE_SIZE, exactTotalBuyers),
-                  total: exactTotalBuyers.toLocaleString(),
-                })}
-              </span>
-            )}
+            <LoadingValue loading={paginationLoading}>
+              {exactTotalBuyers === 0 ? (
+                <span>{UI_STRINGS.buyerConsole.showingEmptyPagination}</span>
+              ) : (
+                <span>
+                  {formatString(UI_STRINGS.buyerConsole.showingPagination, {
+                    start: (currentPage - 1) * PAGE_SIZE + 1,
+                    end: Math.min(currentPage * PAGE_SIZE, exactTotalBuyers),
+                    total: exactTotalBuyers.toLocaleString(),
+                  })}
+                </span>
+              )}
+            </LoadingValue>
           </div>
 
           <div className="flex items-center gap-1">
@@ -833,11 +882,17 @@ export default function BuyerConsole({ onNavigateToMatrix, onNavigateToEvaluatio
               </p>
             </div>
             <span className="text-[11px] mono text-slate-500 font-bold bg-indigo-50 dark:bg-indigo-950 px-2 py-0.5 rounded border border-indigo-200/20">
-              {selectedBuyer.rfqsList.length} total dispatches
+              <LoadingValue loading={rfqsLoading} size={BADGE_SPINNER_SIZE}>
+                {selectedBuyer.rfqsList.length}
+              </LoadingValue>{' '}
+              total dispatches
             </span>
           </div>
 
-          {selectedBuyer.rfqsList.length === 0 ? (
+          {rfqsLoading ? (
+            // No RFQ has loaded yet, so "no RFQ records for this buyer" would not be true yet.
+            <LoadingState message={LOADING.messages.rfqs} />
+          ) : selectedBuyer.rfqsList.length === 0 ? (
             <div className="text-center py-10 text-xs text-slate-500 dark:text-gray-400 space-y-2 bg-slate-50/50 dark:bg-gray-950/40 rounded-xl p-6 border border-slate-200/60 dark:border-gray-800">
               <div className="w-8 h-8 rounded-full bg-indigo-100 dark:bg-indigo-950 text-indigo-600 dark:text-indigo-400 flex items-center justify-center mx-auto font-bold text-xs">
                 {selectedBuyer.logoLetter}

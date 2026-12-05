@@ -11,6 +11,8 @@ import {
   markAllNotificationsRead as apiMarkAllRead,
 } from '@/lib/notificationClient';
 import type { AppNotification } from '@/lib/types';
+import { startVisibleInterval } from '@/lib/visibleInterval';
+import { LoadingState, LoadingValue } from '@/app/components/LoadingIndicators';
 import { Bell, CheckCheck, FileText, Package, Sparkles, ShieldCheck } from 'lucide-react';
 
 const N = UI_STRINGS.notifications;
@@ -43,7 +45,7 @@ export function relativeTime(iso: string): string {
  * chaser feed, unchanged.
  */
 export default function NotificationBell() {
-  const { currentRole, isLoggedIn, aiFeed, currentUserSession } = useApp();
+  const { currentRole, isLoggedIn, aiFeed, currentUserSession, isLoadingAIFeed } = useApp();
   const router = useRouter();
 
   const hasInbox = isLoggedIn && INBOX_ROLES.has(currentRole);
@@ -52,8 +54,20 @@ export default function NotificationBell() {
     : '';
 
   const [open, setOpen] = useState(false);
-  const [notifications, setNotifications] = useState<AppNotification[]>([]);
+  // null until this session's first read returns, so an empty inbox is never shown before it is known.
+  const [notifications, setNotifications] = useState<AppNotification[] | null>(null);
   const [unreadCount, setUnreadCount] = useState(0);
+  // A read for this session failed. It only matters while nothing has loaded.
+  const [readFailed, setReadFailed] = useState(false);
+  // The session the state above belongs to. On a switch it is reset while rendering, so the previous
+  // session's list and count never show, not even for the frame before the polling effect runs.
+  const [inboxSessionKey, setInboxSessionKey] = useState(sessionKey);
+  if (inboxSessionKey !== sessionKey) {
+    setInboxSessionKey(sessionKey);
+    setNotifications(null);
+    setUnreadCount(0);
+    setReadFailed(false);
+  }
   const containerRef = useRef<HTMLDivElement>(null);
   const refreshSeqRef = useRef(0);
 
@@ -64,24 +78,34 @@ export default function NotificationBell() {
     if (result.success) {
       setNotifications(result.notifications);
       setUnreadCount(result.unreadCount);
+    } else {
+      setReadFailed(true);
     }
   }, []);
+
+  // Nothing has loaded for this session yet, so the empty list and zero count are not real.
+  const isInboxLoading = hasInbox && notifications === null && !readFailed;
+  // isLoadingAIFeed is set for a first load only. Checking the list as well keeps events already
+  // on screen visible if a refresh sets it again.
+  const isAIFeedLoading = Boolean(isLoadingAIFeed) && aiFeed.length === 0;
 
   // Poll while a vendor/buyer session is active. Resets state and discards any
   // in-flight responses on sign-out, account switch, role switch, or unmount so
   // another session's badge count never bleeds across logins.
   useEffect(() => {
     refreshSeqRef.current += 1;
-    setNotifications([]);
+    setNotifications(null);
     setUnreadCount(0);
+    setReadFailed(false);
     if (!sessionKey) {
       return;
     }
     void refresh();
-    const timer = setInterval(() => void refresh(), POLL_MS);
+    // Paused in a hidden tab; showing the tab again refreshes once and resumes.
+    const stopPolling = startVisibleInterval(() => void refresh(), POLL_MS);
     return () => {
       refreshSeqRef.current += 1;
-      clearInterval(timer);
+      stopPolling();
     };
   }, [sessionKey, refresh]);
 
@@ -105,7 +129,7 @@ export default function NotificationBell() {
 
   const handleMarkAll = async () => {
     refreshSeqRef.current += 1;
-    setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
+    setNotifications((prev) => (prev ? prev.map((n) => ({ ...n, read: true })) : prev));
     setUnreadCount(0);
     const ok = await apiMarkAllRead();
     if (!ok) {
@@ -139,7 +163,7 @@ export default function NotificationBell() {
     setOpen(false);
     if (!n.read) {
       refreshSeqRef.current += 1;
-      setNotifications((prev) => prev.map((x) => (x.id === n.id ? { ...x, read: true } : x)));
+      setNotifications((prev) => (prev ? prev.map((x) => (x.id === n.id ? { ...x, read: true } : x)) : prev));
       setUnreadCount((c) => Math.max(0, c - 1));
       const ok = await apiMarkRead(n.id);
       if (!ok) {
@@ -175,10 +199,17 @@ export default function NotificationBell() {
       >
         <Bell size={16} />
         {hasInbox ? (
-          unreadCount > 0 && (
-            <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-rose-500 text-white text-[9px] font-black flex items-center justify-center">
-              {unreadCount > 9 ? '9+' : unreadCount}
+          isInboxLoading ? (
+            // Neutral, not red: the unread count is not known yet.
+            <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-slate-400 dark:bg-gray-600 text-white text-[9px] font-black flex items-center justify-center">
+              <LoadingValue loading size={9} label={UI_STRINGS.loadingStates.messages.notifications} />
             </span>
+          ) : (
+            unreadCount > 0 && (
+              <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-rose-500 text-white text-[9px] font-black flex items-center justify-center">
+                {unreadCount > 9 ? '9+' : unreadCount}
+              </span>
+            )
           )
         ) : (
           <>
@@ -213,8 +244,14 @@ export default function NotificationBell() {
                 )}
               </div>
 
-              {notifications.length === 0 ? (
-                <p className="text-xs text-slate-500 dark:text-gray-400 py-6 text-center">{N.empty}</p>
+              {isInboxLoading ? (
+                <LoadingState compact message={UI_STRINGS.loadingStates.messages.notifications} />
+              ) : !notifications || notifications.length === 0 ? (
+                // Not loading with nothing loaded means the first read failed: "could not load", not
+                // "no notifications". A failed refresh after a successful read keeps the last list.
+                <p className="text-xs text-slate-500 dark:text-gray-400 py-6 text-center">
+                  {notifications ? N.empty : N.loadFailed}
+                </p>
               ) : (
                 <div className="mt-2 space-y-1.5">
                   {notifications.map((n) => (
@@ -251,9 +288,12 @@ export default function NotificationBell() {
                   <span className="text-xs font-bold text-slate-800 dark:text-gray-200">{N.aiFeedHeading}</span>
                 </div>
                 <span className="text-[10px] text-slate-500 dark:text-gray-400">
-                  {formatString(N.aiFeedEventCount, { count: aiFeed.length })}
+                  <LoadingValue loading={isAIFeedLoading} size={10} label={UI_STRINGS.loadingStates.messages.outreachFeed}>
+                    {formatString(N.aiFeedEventCount, { count: aiFeed.length })}
+                  </LoadingValue>
                 </span>
               </div>
+              {isAIFeedLoading && <LoadingState compact message={UI_STRINGS.loadingStates.messages.outreachFeed} />}
               <div className="mt-2 space-y-2">
                 {aiFeed.slice(0, 6).map((item) => (
                   <div

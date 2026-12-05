@@ -2867,7 +2867,7 @@ describe('app/buyer/vendor-summary.tsx', () => {
       localStorage.clear();
     });
 
-    it('opens upload history modal with empty state and navigates to wizard', () => {
+    it('opens upload history modal with empty state and navigates to wizard', async () => {
       localStorage.removeItem('procucev_vendor_upload_history');
 
       const { unmount: unmountExisting } = render(
@@ -2885,7 +2885,7 @@ describe('app/buyer/vendor-summary.tsx', () => {
           'View previous vendor template batches, inspect uploaded supplier records, and re-download template data.'
         )
       ).not.toBeInTheDocument();
-      expect(screen.getByText('No Upload History Found')).toBeInTheDocument();
+      expect(await screen.findByText('No Upload History Found')).toBeInTheDocument();
 
       fireEvent.click(screen.getByRole('button', { name: /Upload Vendor Master Now/i }));
       expect(mockOnNavigateToWizard).toHaveBeenCalledTimes(1);
@@ -2919,7 +2919,7 @@ describe('app/buyer/vendor-summary.tsx', () => {
       fireEvent.click(screen.getByRole('button', { name: /Upload Vendor/i }));
       fireEvent.click(screen.getByRole('button', { name: /Ingest Master \/ POs/i }));
       fireEvent.click(screen.getByRole('button', { name: /Upload History/i }));
-      fireEvent.click(screen.getByRole('button', { name: /Upload Vendor Master Now/i }));
+      fireEvent.click(await screen.findByRole('button', { name: /Upload Vendor Master Now/i }));
       expect(mockOnNavigateToWizard).toHaveBeenCalledTimes(4);
       unmount();
     });
@@ -3749,7 +3749,7 @@ describe('app/buyer/vendor-summary.tsx', () => {
   });
 
   describe('handleDownloadBatchCsv with null batch', () => {
-    it('returns early when batch is null (line 260)', () => {
+    it('returns early when batch is null (line 260)', async () => {
       localStorage.removeItem('procucev_vendor_upload_history');
 
       render(
@@ -3760,7 +3760,7 @@ describe('app/buyer/vendor-summary.tsx', () => {
       );
 
       fireEvent.click(screen.getByRole('button', { name: /Upload History/i }));
-      expect(screen.getByText('No Upload History Found')).toBeInTheDocument();
+      expect(await screen.findByText('No Upload History Found')).toBeInTheDocument();
     });
   });
 

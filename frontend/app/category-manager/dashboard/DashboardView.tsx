@@ -16,6 +16,8 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import { UI_STRINGS } from '@/lib/uiStrings';
+import { LOADING_INDICATOR_SIZES } from '@/lib/constants';
+import { LoadingState, LoadingValue, SyncingIndicator } from '@/app/components/LoadingIndicators';
 import {
   fetchDashboardMetrics,
   fetchDashboardRecords,
@@ -69,6 +71,11 @@ export default function DashboardView() {
 
   const [isLoadingMetrics, setIsLoadingMetrics] = useState<boolean>(true);
   const [metricsError, setMetricsError] = useState<string | null>(null);
+  // False until a metrics response has been applied. Before that the zero defaults are not real figures,
+  // so cards and charts show a loading indicator; after it, a re-query keeps the last figures on screen.
+  const [hasLoadedMetrics, setHasLoadedMetrics] = useState<boolean>(false);
+  const isInitialMetricsLoad = isLoadingMetrics && !hasLoadedMetrics;
+  const isRefreshingMetrics = isLoadingMetrics && hasLoadedMetrics;
 
   // Modal drilldown state
   const [isModalOpen, setIsModalOpen] = useState<boolean>(false);
@@ -108,6 +115,7 @@ export default function DashboardView() {
       if (res.success && res.kpi && res.charts) {
         setKpi(res.kpi);
         setCharts(res.charts);
+        setHasLoadedMetrics(true);
       } else {
         const errText = res.error || strings.errors.metricsLoadFailed;
         console.error('[DashboardView] Metrics fetch error:', res.status, errText);
@@ -350,7 +358,9 @@ export default function DashboardView() {
       <span className={`text-2xl sm:text-3xl font-bold tracking-tight mt-3 ${
         card.isDark ? 'text-white' : (card.textColor || 'text-slate-900')
       }`}>
-        {isLoadingMetrics ? '...' : card.count.toLocaleString()}
+        <LoadingValue loading={isInitialMetricsLoad} size={LOADING_INDICATOR_SIZES.block}>
+          {card.count.toLocaleString()}
+        </LoadingValue>
       </span>
     </div>
   );
@@ -360,6 +370,11 @@ export default function DashboardView() {
     seriesList: { label: string; color: string; values: number[] }[],
     months: string[]
   ) => {
+    // Until the first metrics arrive the series are empty defaults, so no axis or flat line is drawn.
+    if (isInitialMetricsLoad) {
+      return <LoadingState message={UI_STRINGS.loadingStates.messages.charts} className="min-h-56" />;
+    }
+
     const width = 380;
     const height = 180;
     const paddingX = 35;
@@ -467,6 +482,9 @@ export default function DashboardView() {
     <div className="flex flex-col w-full min-h-[calc(100vh-80px)] p-4 sm:p-6 space-y-6 bg-slate-50/60">
       {/* Top Filter Bar (NO Dashboard Page Heading per spec) */}
       <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-end gap-2.5 w-full">
+        {/* Shown while a filter or retry re-query runs; the figures already on screen stay visible. */}
+        <SyncingIndicator active={isRefreshingMetrics} className="self-end sm:self-center" />
+
         {/* Preset Buttons */}
         <div className="inline-flex items-center p-1 bg-white rounded-xl border border-slate-200/90 shadow-sm">
           <button
@@ -708,10 +726,13 @@ export default function DashboardView() {
                   {getModalTitle(activeMetricType)}
                 </h3>
                 <span className="px-2.5 py-0.5 text-xs font-semibold rounded-full bg-slate-200 text-slate-700">
-                  {(!modalSearch.trim() && modalTotalCount !== null
-                    ? modalTotalCount
-                    : filteredAndSortedRecords.length
-                  ).toLocaleString()} {strings.modal.recordsFound}
+                  <LoadingValue loading={isLoadingRecords} size={LOADING_INDICATOR_SIZES.syncing}>
+                    {(!modalSearch.trim() && modalTotalCount !== null
+                      ? modalTotalCount
+                      : filteredAndSortedRecords.length
+                    ).toLocaleString()}
+                  </LoadingValue>{' '}
+                  {strings.modal.recordsFound}
                 </span>
               </div>
               <button

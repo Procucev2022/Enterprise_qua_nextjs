@@ -11747,3 +11747,56 @@ create a pr and ready to merge in test-v3
 ```text
 pass all the test cases and coveraged
 ```
+---
+### Prompt 529
+**Timestamp**: 2026-12-04T13:08:29+05:30
+```text
+API fetching for data takes sometime. In the current application, when a data is fetched, there is no loading or any kind of thing in the system. As a result we just see either zero or no data at many of most of the places. & the data suddenly changes when some data comes.
+
+ 
+
+When data is being fetched or loaded, I want the respective data should be seen as loading icon or fetching related icon or sycning related icon etc, so that it should look like data is being fetched rather than some mocked or placeholder data such as zero or no data.
+```
+---
+### Prompt 530
+**Timestamp**: 2026-12-04T16:37:00+05:30
+```text
+Database Optimization & GraphQL Integration: Configure assistant instructions to audit database queries for efficiency and integrate GraphQL to streamline data fetching across the application. 
+
+Additionally, implement optimizations to minimize database compute hours, reduce resource usage, and enhance overall infrastructure efficiency.
+
+Please review the codebase to identify any locations where excessive or redundant data is being retrieved, and determine how to eliminate those unnecessary fetches.
+
+Currently we are using D1 database, where i see a lot of unnecessary database queries are happening, Can you please check & how we can optimize D1 database
+```
+---
+### Prompt 531
+**Timestamp**: 2026-12-04T18:38:38+05:30
+```text
+Apart from graphQL, please proceed with all recommended 1-6 fixes
+```
+---
+### Prompt 532
+**Timestamp**: 2026-12-04T20:31:43+05:30
+```text
+commit the changes as well
+```
+---
+### Prompt 533
+**Timestamp**: 2026-12-05T07:26:11+05:30
+```text
+Any other DB optimization, we can do?
+```
+---
+### Prompt 534
+**Timestamp**: 2026-12-05T07:54:22+05:30
+```text
+Please proceed with all the DB optimization fixes possible you have observed.
+```
+
+---
+### Prompt 535
+**Timestamp**: 2026-12-05T09:19:01+05:30
+```text
+resolve the files conflict issues as well in the PR raised for this branch
+```

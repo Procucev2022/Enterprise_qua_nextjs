@@ -85,6 +85,7 @@ import { logger } from '@/lib/logger';
 import { usePincodeAutoFill } from '@/lib/usePincodeAutoFill';
 import PincodeAutoFillField from '@/app/components/PincodeAutoFillField';
 import VendorDivisionCategorySelector from '@/app/components/VendorDivisionCategorySelector';
+import { LoadingState, LoadingValue } from '@/app/components/LoadingIndicators';
 
 /**
  * Feature flag: Controls visibility of "Revise Rating" button in Vendor Directory
@@ -189,8 +190,16 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
     initialSetupCompleted,
     setInitialSetupCompleted,
     isLoadingVendors,
+    isLoadingRFQs,
+    isLoadingCategoryTaxonomy,
     fetchVendorEvaluation,
   } = useApp();
+
+  // The RFQ engagement badges are computed from the buyer's RFQs, which this route loads next to the
+  // directory. Until the first RFQ load returns, an empty list is not yet "no RFQs" or "no quote yet".
+  const isRFQListLoading = Boolean(isLoadingRFQs) && rfqs.length === 0;
+  // The division picker in the vendor dialogs lists the category master, which is empty until it loads.
+  const isCategoryTaxonomyLoading = Boolean(isLoadingCategoryTaxonomy) && categoryTaxonomy.length === 0;
 
   const [selectedVendorIds, setSelectedVendorIds] = useState<string[]>([]);
   const [bulkStatusModalOpen, setBulkStatusModalOpen] = useState(false);
@@ -321,6 +330,9 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
   // Vendor Upload History State & Handlers
   const [showUploadHistoryModal, setShowUploadHistoryModal] = useState(false);
   const [uploadHistoryList, setUploadHistoryList] = useState<any[]>([]);
+  // Set once the first history read has answered. Until then an empty list is not yet "no uploads". Later
+  // reads, when the history opens or an upload finishes, keep the batches already listed on screen.
+  const [hasLoadedUploadHistory, setHasLoadedUploadHistory] = useState(false);
   const [selectedHistoryBatch, setSelectedHistoryBatch] = useState<any | null>(null);
   const [batchSearchQuery, setBatchSearchQuery] = useState('');
   const [vendorTableSort, setVendorTableSort] = useState<TableSortState>({ key: null, dir: 'asc' });
@@ -335,8 +347,11 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
       setUploadHistoryList(Array.isArray(batches) ? batches : []);
     } catch {
       setUploadHistoryList([]);
+    } finally {
+      setHasLoadedUploadHistory(true);
     }
   }, []);
+  const isUploadHistoryLoading = !hasLoadedUploadHistory;
 
   useEffect(() => {
     void loadUploadHistory();
@@ -480,44 +495,47 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
     </div>
   );
 
-  const renderVendorDivisionCategorySelector = (idPrefix: string, clearMinorsOnChange: boolean) => (
-    <VendorDivisionCategorySelector
-      idPrefix={idPrefix}
-      availableDivisions={availableMajorCategories}
-      selectedDivisions={formMajorCategories}
-      onAddDivision={(selectedDivision) => {
-        if (!formMajorCategories.includes(selectedDivision)) {
-          setFormMajorCategories([...formMajorCategories, selectedDivision]);
-          if (formMajorCategories.length === 0) {
-            setFormMajorCategory(selectedDivision);
+  const renderVendorDivisionCategorySelector = (idPrefix: string, clearMinorsOnChange: boolean) =>
+    isCategoryTaxonomyLoading ? (
+      <LoadingState compact message={UI_STRINGS.loadingStates.messages.categories} />
+    ) : (
+      <VendorDivisionCategorySelector
+        idPrefix={idPrefix}
+        availableDivisions={availableMajorCategories}
+        selectedDivisions={formMajorCategories}
+        onAddDivision={(selectedDivision) => {
+          if (!formMajorCategories.includes(selectedDivision)) {
+            setFormMajorCategories([...formMajorCategories, selectedDivision]);
+            if (formMajorCategories.length === 0) {
+              setFormMajorCategory(selectedDivision);
+            }
           }
-        }
-        setFormValidationError(null);
-      }}
-      onRemoveDivision={(division) => {
-        const updated = formMajorCategories.filter((d) => d !== division);
-        setFormMajorCategories(updated);
-        if (updated.length === 0) {
-          setFormMajorCategory('');
-          if (clearMinorsOnChange) {
-            setFormMinorCategories([]);
+          setFormValidationError(null);
+        }}
+        onRemoveDivision={(division) => {
+          const updated = formMajorCategories.filter((d) => d !== division);
+          setFormMajorCategories(updated);
+          if (updated.length === 0) {
+            setFormMajorCategory('');
+            if (clearMinorsOnChange) {
+              setFormMinorCategories([]);
+            }
+          } else if (formMajorCategory === division) {
+            setFormMajorCategory(updated[0]);
           }
-        } else if (formMajorCategory === division) {
-          setFormMajorCategory(updated[0]);
-        }
-      }}
-      categoryGroups={categoryTaxonomy || []}
-      selectedCategories={formMinorCategories}
-      onAddCategory={handleAddMinorCategoryTag}
-      onRemoveCategory={handleRemoveMinorCategoryTag}
-      categoryInputValue={formMinorInput}
-      onCategoryInputChange={(value) => {
-        setFormMinorInput(value);
-        setFormValidationError(null);
-      }}
-      categoryPlaceholder={UI_STRINGS.vendorCategorySelect.searchPlaceholder}
-    />
-  );
+        }}
+        categoryGroups={categoryTaxonomy || []}
+        selectedCategories={formMinorCategories}
+        onAddCategory={handleAddMinorCategoryTag}
+        onRemoveCategory={handleRemoveMinorCategoryTag}
+        categoryInputValue={formMinorInput}
+        onCategoryInputChange={(value) => {
+          setFormMinorInput(value);
+          setFormValidationError(null);
+        }}
+        categoryPlaceholder={UI_STRINGS.vendorCategorySelect.searchPlaceholder}
+      />
+    );
 
   const resolveSubmittedCategoryValues = (): { majorCategory: string; minorCategories: string[]; majorCategories?: string[] } | null => {
     const resolved = resolveVendorSubmittedCategories({
@@ -1335,6 +1353,8 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
     sortByPincodeMatch(buyerUploadedVendorsList.filter(filterVendorItem)),
     vendorTableSort
   );
+  // First load of the directory: nothing is listed yet, so the counters show a spinner instead of zeros.
+  const isVendorListLoading = Boolean(isLoadingVendors) && buyerFilteredVendors.length === 0;
   const hasUploadedVendors = Boolean(
     initialSetupCompleted ||
     currentUserSession?.vendorMasterUploaded === true ||
@@ -1711,19 +1731,26 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
         {/* 10. RFQ Engagement */}
         <td className={getTableColumnClass(vendorColumns, 'engagement', 'py-1.5 px-2.5 min-w-[150px] whitespace-nowrap align-middle')}>
           <div className="flex items-center gap-1 flex-wrap">
+            {/* The badge text counts the buyer's RFQs, so it shows a spinner until they have loaded. */}
             {engagement.isEngaged ? (
               <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-900/50 inline-flex items-center gap-0.5">
-                <CheckCircle2 size={9} /> {engagement.qualificationReason}
+                <CheckCircle2 size={9} />{' '}
+                <LoadingValue loading={isRFQListLoading} size={9} label={UI_STRINGS.loadingStates.messages.rfqs}>
+                  {engagement.qualificationReason}
+                </LoadingValue>
               </span>
             ) : (
               <span
                 className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-slate-100 dark:bg-gray-800 text-slate-400 border border-slate-200 dark:border-gray-700 inline-flex items-center gap-0.5"
                 title="Vendor neither uploaded nor used in any RFQs by your organization"
               >
-                <Lock size={9} /> No RFQs / Not Uploaded
+                <LoadingValue loading={isRFQListLoading} size={9} label={UI_STRINGS.loadingStates.messages.rfqs}>
+                  <Lock size={9} /> No RFQs / Not Uploaded
+                </LoadingValue>
               </span>
             )}
-            {isLockedForProcucevV2 && (
+            {/* Whether the vendor has quoted is not known until the RFQs load, so the badge waits for them. */}
+            {isLockedForProcucevV2 && !isRFQListLoading && (
               <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-400 border border-amber-200 dark:border-amber-900/50 inline-flex items-center gap-0.5">
                 <Lock size={9} /> Quote Submission Pending
               </span>
@@ -1763,7 +1790,11 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
                 {currentMode === 'mode_1' && !isUploaded
                   ? 'Hidden (V1 Restriction)'
                   : isLockedForProcucevV2
-                    ? 'Locked (Awaiting Quote)'
+                    ? (
+                      <LoadingValue loading={isRFQListLoading} size={11} label={UI_STRINGS.loadingStates.messages.rfqs}>
+                        Locked (Awaiting Quote)
+                      </LoadingValue>
+                    )
                     : currentMode === 'mode_2' && isUploaded && !(vendor as any).overlap
                       ? 'Locked (Buyer Roster Only)'
                       : 'Not Evaluated'}
@@ -1888,7 +1919,9 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
                   className="btn btn-secondary btn-xs flex items-center gap-1 opacity-50 cursor-not-allowed"
                   title="Quote submission is required from this Procucev network partner before evaluation can be triggered."
                 >
-                  <Lock size={10} /> Evaluation Locked (Pending Quote)
+                  <LoadingValue loading={isRFQListLoading} size={10} label={UI_STRINGS.loadingStates.messages.rfqs}>
+                    <Lock size={10} /> Evaluation Locked (Pending Quote)
+                  </LoadingValue>
                 </button>
               ) : null)}
           </div>
@@ -1933,7 +1966,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
             {UI_STRINGS.vendorSummaryStats.totalVendorLabel}
           </div>
           <div className="text-xl sm:text-2xl font-black text-indigo-600 dark:text-indigo-400 mt-0.5">
-            {buyerFilteredVendors.length}
+            <LoadingValue loading={isVendorListLoading} size={20}>{buyerFilteredVendors.length}</LoadingValue>
           </div>
         </div>
         <div className="p-2.5 sm:p-3 rounded-xl bg-white dark:bg-gray-900 border border-slate-200 dark:border-gray-800 shadow-sm text-center">
@@ -1941,7 +1974,9 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
             {UI_STRINGS.vendorSummaryStats.activeVendorLabel}
           </div>
           <div className="text-xl sm:text-2xl font-black text-emerald-600 dark:text-emerald-400 mt-0.5">
-            {buyerFilteredVendors.filter((v) => isVendorActive(v)).length}
+            <LoadingValue loading={isVendorListLoading} size={20}>
+              {buyerFilteredVendors.filter((v) => isVendorActive(v)).length}
+            </LoadingValue>
           </div>
         </div>
         <div className="p-2.5 sm:p-3 rounded-xl bg-white dark:bg-gray-900 border border-slate-200 dark:border-gray-800 shadow-sm text-center">
@@ -1949,7 +1984,9 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
             {UI_STRINGS.vendorSummaryStats.inactiveVendorLabel}
           </div>
           <div className="text-xl sm:text-2xl font-black text-rose-600 dark:text-rose-400 mt-0.5">
-            {buyerFilteredVendors.filter((v) => isVendorInactive(v)).length}
+            <LoadingValue loading={isVendorListLoading} size={20}>
+              {buyerFilteredVendors.filter((v) => isVendorInactive(v)).length}
+            </LoadingValue>
           </div>
         </div>
       </div>
@@ -2009,7 +2046,10 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
               onChange={handleToggleSelectAll}
               className="h-4 w-4 rounded border-slate-300 dark:border-gray-700 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
             />
-            <span>Select All ({buyerFilteredVendors.length} suppliers)</span>
+            <span>
+              Select All (<LoadingValue loading={isVendorListLoading} size={11}>{buyerFilteredVendors.length}</LoadingValue>{' '}
+              suppliers)
+            </span>
           </label>
           {selectedVendorIds.length > 0 && (
             <span className="badge badge-purple text-[10px] font-bold">
@@ -2269,7 +2309,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
             </div>
           </div>
         )}
-        {isLoadingVendors && buyerFilteredVendors.length === 0 && (
+        {isVendorListLoading && (
           <div className="p-12 text-center text-slate-500 border border-slate-200 dark:border-gray-800 rounded-2xl bg-white dark:bg-gray-900/60 shadow-xs space-y-3">
             <Loader2 size={24} className="animate-spin text-indigo-600 dark:text-indigo-400 mx-auto" />
             <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
@@ -2277,7 +2317,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
             </p>
           </div>
         )}
-        {!isLoadingVendors && buyerFilteredVendors.length === 0 && (
+        {!isVendorListLoading && buyerFilteredVendors.length === 0 && (
           <div className="p-8 text-center text-slate-500 border border-dashed border-slate-200 dark:border-gray-800 rounded-2xl bg-slate-50/50 dark:bg-gray-950/40 space-y-3">
             <div className="p-3 bg-indigo-50 dark:bg-indigo-950/60 rounded-full w-fit mx-auto text-indigo-600 dark:text-indigo-400">
               <Building2 size={24} />
@@ -3642,7 +3682,13 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
                       {selectedHistoryBatch ? 'Vendor Template Upload Batch Details' : 'Vendor Template Upload History'}
                     </h3>
                     <span className="badge badge-indigo font-bold text-[10px]">
-                      {selectedHistoryBatch ? 'Batch Records' : `${uploadHistoryList.length} Upload${uploadHistoryList.length === 1 ? '' : 's'} Recorded`}
+                      {selectedHistoryBatch ? (
+                        'Batch Records'
+                      ) : (
+                        <LoadingValue loading={isUploadHistoryLoading} size={10} label={UI_STRINGS.loadingStates.messages.history}>
+                          {`${uploadHistoryList.length} Upload${uploadHistoryList.length === 1 ? '' : 's'} Recorded`}
+                        </LoadingValue>
+                      )}
                     </span>
                   </div>
                   {selectedHistoryBatch && (
@@ -3928,6 +3974,8 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
                     </div>
                   );
                 })()
+              ) : isUploadHistoryLoading ? (
+                <LoadingState message={UI_STRINGS.loadingStates.messages.history} />
               ) : uploadHistoryList.length > 0 ? (
                 /* LIST OF ALL UPLOAD BATCHES */
                 <div className="space-y-2.5">

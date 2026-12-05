@@ -17,12 +17,18 @@ import {
   X,
   FileText,
 } from 'lucide-react';
-import { SOURCING_MODES, formatIndianDateTime, rfqVersionLabel } from '@/lib/constants';
+import { LOADING_INDICATOR_SIZES, SOURCING_MODES, formatIndianDateTime, rfqVersionLabel } from '@/lib/constants';
 import { computeRFQFollowUpMetrics } from '@/lib/followUpSchedule';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import { RFQEditModal } from '@/app/buyer/RFQEditModal';
+import { LoadingState, LoadingValue } from '@/app/components/LoadingIndicators';
 
 const KANBAN = UI_STRINGS.categoryManagerKanban;
+const LOADING = UI_STRINGS.loadingStates;
+// Spinner sizes matched to the text each one stands in for: the text-xl summary
+// figures and the 10-12px badges, counts and column headings.
+const KPI_SPINNER_SIZE = LOADING_INDICATOR_SIZES.compact;
+const BADGE_SPINNER_SIZE = LOADING_INDICATOR_SIZES.syncing;
 
 interface KanbanBoardProps {
   onNavigateToMatrix?: (rfq: RFQItem) => void;
@@ -46,6 +52,7 @@ export default function KanbanBoard({
 }: KanbanBoardProps) {
   const {
     rfqs,
+    isLoadingRFQs,
     triggerBatchChannelChaser,
     showToast,
     setSelectedRFQForMatrix,
@@ -54,6 +61,10 @@ export default function KanbanBoard({
     setDeepDiveModalOpen,
     selectedRFQForDeepDive,
   } = useApp();
+
+  // True only while the first RFQ load is in flight with none loaded yet, so an
+  // empty board is not yet a real "no RFQs". A later refresh keeps the cards.
+  const rfqsLoading = isLoadingRFQs;
 
   // The RFQ the category manager is reviewing. Reuses the existing edit dialog
   // rather than introducing a second category-management surface.
@@ -207,8 +218,12 @@ export default function KanbanBoard({
           >
             <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-gray-500">{card.label}</span>
             <div className="flex items-baseline justify-between mt-1 gap-2">
-              <span className="text-xl font-black text-slate-900 dark:text-white mono">{card.value}</span>
-              <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded border shrink-0 ${card.tone}`}>{card.hint}</span>
+              <span className="text-xl font-black text-slate-900 dark:text-white mono">
+                <LoadingValue loading={rfqsLoading} size={KPI_SPINNER_SIZE}>{card.value}</LoadingValue>
+              </span>
+              <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded border shrink-0 ${card.tone}`}>
+                <LoadingValue loading={rfqsLoading} size={BADGE_SPINNER_SIZE}>{card.hint}</LoadingValue>
+              </span>
             </div>
           </button>
         ))}
@@ -229,11 +244,14 @@ export default function KanbanBoard({
           >
             <Sliders size={13} /> Conduct Mode 3 Vendor Survey
           </button>
+          {/* Disabled until the first RFQ load settles, so it cannot report "no pending RFQs" before they are known. */}
           <button
             onClick={handleBatchFollowUp}
-            className="btn btn-emerald btn-sm font-semibold shadow-xs"
+            disabled={rfqsLoading}
+            className="btn btn-emerald btn-sm font-semibold shadow-xs disabled:cursor-wait disabled:opacity-60"
           >
-            <Zap size={13} /> Batch Multi-Channel Chaser ({col2_pending.length})
+            <Zap size={13} /> Batch Multi-Channel Chaser (
+            <LoadingValue loading={rfqsLoading} size={BADGE_SPINNER_SIZE}>{col2_pending.length}</LoadingValue>)
           </button>
         </div>
       </div>
@@ -246,18 +264,21 @@ export default function KanbanBoard({
             <div className="flex items-center gap-2">
               <div className="w-2.5 h-2.5 rounded-full bg-amber-500" />
               <h2 className="text-xs font-bold uppercase tracking-wider text-slate-800 dark:text-gray-200">
-                Ingested / Parsing ({col1_parsing.length})
+                Ingested / Parsing (<LoadingValue loading={rfqsLoading} size={BADGE_SPINNER_SIZE}>{col1_parsing.length}</LoadingValue>)
               </h2>
             </div>
             <span className="text-[10px] text-amber-600 dark:text-amber-400 font-mono font-bold">OCR Stage</span>
           </div>
 
           <div className="space-y-3 flex-1">
-            {col1_parsing.length === 0 && (
-              <div className="text-center py-8 text-slate-400 dark:text-gray-600 text-[11px]">
-                No RFQs currently at the OCR/parsing stage.
-              </div>
-            )}
+            {col1_parsing.length === 0 &&
+              (rfqsLoading ? (
+                <LoadingState compact message={LOADING.messages.rfqs} />
+              ) : (
+                <div className="text-center py-8 text-slate-400 dark:text-gray-600 text-[11px]">
+                  No RFQs currently at the OCR/parsing stage.
+                </div>
+              ))}
             {col1_parsing.map((rfq) => {
               const confidence = avgConfidence(rfq);
               const items = rfq.extractedEntities || [];
@@ -374,18 +395,26 @@ export default function KanbanBoard({
             <div className="flex items-center gap-2">
               <div className="w-2.5 h-2.5 rounded-full bg-sky-500" />
               <h2 className="text-xs font-bold uppercase tracking-wider text-slate-800 dark:text-gray-200">
-                Quotes Pending / AI Follow-up ({col2_pending.length})
+                Quotes Pending / AI Follow-up (<LoadingValue loading={rfqsLoading} size={BADGE_SPINNER_SIZE}>{col2_pending.length}</LoadingValue>)
               </h2>
             </div>
-            <span className="text-[10px] text-sky-600 dark:text-cyan-400 font-mono font-bold">{col2_pending.filter((r) => r.chasingActive).length} chasing</span>
+            <span className="text-[10px] text-sky-600 dark:text-cyan-400 font-mono font-bold">
+              <LoadingValue loading={rfqsLoading} size={BADGE_SPINNER_SIZE}>
+                {col2_pending.filter((r) => r.chasingActive).length}
+              </LoadingValue>{' '}
+              chasing
+            </span>
           </div>
 
           <div className="space-y-3 flex-1">
-            {col2_pending.length === 0 && (
-              <div className="text-center py-8 text-slate-400 dark:text-gray-600 text-[11px]">
-                No RFQs currently awaiting vendor quotes.
-              </div>
-            )}
+            {col2_pending.length === 0 &&
+              (rfqsLoading ? (
+                <LoadingState compact message={LOADING.messages.rfqs} />
+              ) : (
+                <div className="text-center py-8 text-slate-400 dark:text-gray-600 text-[11px]">
+                  No RFQs currently awaiting vendor quotes.
+                </div>
+              ))}
             {col2_pending.map((rfq) => (
               <div
                 key={rfq.id}
@@ -453,18 +482,21 @@ export default function KanbanBoard({
             <div className="flex items-center gap-2">
               <div className="w-2.5 h-2.5 rounded-full bg-emerald-500" />
               <h2 className="text-xs font-bold uppercase tracking-wider text-slate-800 dark:text-gray-200">
-                AI Evaluation & Scored ({col3_scored.length})
+                AI Evaluation & Scored (<LoadingValue loading={rfqsLoading} size={BADGE_SPINNER_SIZE}>{col3_scored.length}</LoadingValue>)
               </h2>
             </div>
             <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-mono font-bold">Ready for PO</span>
           </div>
 
           <div className="space-y-3 flex-1">
-            {col3_scored.length === 0 && (
-              <div className="text-center py-8 text-slate-400 dark:text-gray-600 text-[11px]">
-                No RFQs currently in evaluation or scored.
-              </div>
-            )}
+            {col3_scored.length === 0 &&
+              (rfqsLoading ? (
+                <LoadingState compact message={LOADING.messages.rfqs} />
+              ) : (
+                <div className="text-center py-8 text-slate-400 dark:text-gray-600 text-[11px]">
+                  No RFQs currently in evaluation or scored.
+                </div>
+              ))}
             {col3_scored.map((rfq) => {
               const hasQuotes = rfq.quotesCount > 0;
               return (
@@ -589,6 +621,10 @@ export default function KanbanBoard({
                     : rfqs.filter((r) => (r.quotesCount || 0) === 0);
 
                 if (filteredList.length === 0) {
+                  // Opened before the first RFQ load settled: the list is not known yet, so it is not "no match".
+                  if (rfqsLoading) {
+                    return <LoadingState message={LOADING.messages.rfqs} />;
+                  }
                   return (
                     <div className="text-center py-12 text-slate-400 dark:text-gray-500 space-y-2">
                       <p className="text-sm font-medium">No RFQs found matching this criteria.</p>

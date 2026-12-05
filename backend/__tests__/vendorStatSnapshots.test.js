@@ -1,0 +1,353 @@
+// The daily vendor stat snapshot (migration 0052, db/vendorStatSnapshotQueries.js) must give the
+// same numbers as the full live counts it replaces, read only the vendors created since its
+// cutoff on the request path, and step aside (null) whenever it cannot be trusted.
+const { DatabaseSync, createD1SqliteDatabase, installD1Binding } = require('./fixtures/d1SqliteDatabase');
+const pool = require('../src/db/pool');
+const { queryCache } = require('../src/db/queryCache');
+const vendorStatSnapshots = require('../src/db/vendorStatSnapshotQueries');
+const domainQueries = require('../src/db/domainQueries');
+const directoryKPIQueries = require('../src/db/directoryKPIQueries');
+const dashboardController = require('../src/controllers/categoryManagerDashboardController');
+const { SELLER_KPI_COLUMNS_D1 } = require('../src/db/vendorKpiSql');
+const { VENDOR_STAT_SNAPSHOT_CONFIG } = require('../src/config/constants');
+const { logger } = require('../src/services/loggerService');
+
+const describeWithSqlite = DatabaseSync ? describe : describe.skip;
+
+const NOW = Date.UTC(2026, 11, 5, 12, 0, 0);
+const CUTOFF = '2026-12-05';
+const DAY_MS = 24 * 60 * 60 * 1000;
+const CATEGORIES = ['IT', 'it', 'Civil Works', 'Electrical', null];
+const BUYERS = ['b-alpha', 'b-beta'];
+
+let sequence = 0;
+function insertVendor(db, { createdAt, category = 'IT', status = 'ACTIVE', source = null, raw = {} }) {
+  sequence += 1;
+  const id = `v-${sequence}`;
+  db.prepare(`INSERT INTO vendors (id, email, major_category, status, source, created_at, updated_at, raw)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(
+    id, `${id}@vendors.test`, category, status, source, createdAt, createdAt,
+    JSON.stringify({ id, name: `Vendor ${sequence}`, phone: `9${String(sequence).padStart(9, '0')}`, ...raw })
+  );
+  return id;
+}
+
+/** A spread of vendors over owner, plan, status, source, category and created_at format. */
+function seedVendors(db, { days, perDay, format = 'space' }) {
+  for (const day of days) {
+    for (let i = 0; i < perDay; i += 1) {
+      const date = new Date(day.getTime() + i * 60 * 1000);
+      const createdAt = format === 'iso' || i % 3 === 0
+        ? date.toISOString()
+        : date.toISOString().replace('T', ' ').slice(0, 19);
+      const owner = i % 7 === 0
+        ? { buyerId: BUYERS[i % 2] }
+        : i % 11 === 0 ? { buyerAccountId: BUYERS[(i + 1) % 2].toUpperCase() } : i % 13 === 0 ? { buyerEmail: BUYERS[0] } : {};
+      const plan = i % 5 === 0 ? { subscriptionPlan: 'connect' } : i % 9 === 0 ? { isSubscribed: true } : {};
+      insertVendor(db, {
+        createdAt,
+        category: CATEGORIES[i % CATEGORIES.length],
+        status: i % 4 === 0 ? 'INACTIVE' : i % 6 === 0 ? null : 'ACTIVE_VERIFIED',
+        source: i % 8 === 0 ? 'buyer_uploaded' : null,
+        raw: { ...owner, ...plan, ...(i % 10 === 0 ? { source: 'procucev_network' } : {}) },
+      });
+    }
+  }
+}
+
+describeWithSqlite('vendor stat snapshots (migration 0052)', () => {
+  const previousEnv = globalThis.__CF_ENV__;
+  let db;
+  let statements;
+
+  beforeEach(() => {
+    db = createD1SqliteDatabase();
+    statements = installD1Binding(db);
+    queryCache.clear();
+    vendorStatSnapshots.__resetForTests();
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    globalThis.__CF_ENV__ = previousEnv;
+    queryCache.clear();
+    vendorStatSnapshots.__resetForTests();
+    db.close();
+  });
+
+  const beforeCutoff = [-150, -90, -40, -10, -1].map((offset) => new Date(NOW + offset * DAY_MS));
+  const liveKpi = () => db.prepare(`SELECT ${SELLER_KPI_COLUMNS_D1} FROM vendors`).get();
+  const liveMonth = (ym) => {
+    const [year, month] = ym.split('-').map(Number);
+    const next = new Date(Date.UTC(year, month, 1)).toISOString().slice(0, 10);
+    return db.prepare('SELECT COUNT(*) AS n FROM vendors WHERE created_at >= ? AND created_at < ?').get(`${ym}-01`, next).n;
+  };
+  const planOf = (fragment) => statements.filter((s) => s.sql.includes(fragment)).map((s) => s.plan.join(' | '));
+  const expireSnapshots = () => {
+    db.prepare("UPDATE vendor_stat_snapshots SET cutoff_date = '2000-01-01'").run();
+    queryCache.clear();
+  };
+
+  test('snapshot plus recent vendors equals the live supplier counts and monthly totals', async () => {
+    seedVendors(db, { days: beforeCutoff, perDay: 60 });
+    await expect(vendorStatSnapshots.refreshVendorTotalsSnapshot({ now: NOW })).resolves.toEqual(
+      expect.objectContaining({ cutoffDate: CUTOFF })
+    );
+    // Vendors created after the cutoff, in both stored created_at formats.
+    seedVendors(db, { days: [new Date(NOW - 4 * 60 * 60 * 1000), new Date(NOW + 60 * 60 * 1000)], perDay: 25 });
+
+    const totals = await vendorStatSnapshots.getVendorTotals({ now: NOW });
+    const live = liveKpi();
+    expect(totals).toEqual(expect.objectContaining({
+      totalVendors: live.total_suppliers,
+      subscriptionVendors: live.subscription_vendors,
+      networkSuppliers: live.network_suppliers,
+      buyerUploaded: live.buyer_uploaded,
+      verifiedActive: live.verified_active,
+      cutoffDate: CUTOFF,
+    }));
+    for (const ym of ['2026-07', '2026-09', '2026-10', '2026-11', '2026-12']) {
+      expect(totals.monthly[ym] || 0).toBe(liveMonth(ym));
+    }
+    // The request path reads only the vendors created since the cutoff, through the created_at index.
+    const recentPlan = planOf('(SELECT json_group_object(ym, cnt)').pop();
+    expect(recentPlan).toContain('USING COVERING INDEX idx_vendors_created_at');
+    expect(recentPlan).toMatch(/SEARCH vendors USING (COVERING )?INDEX idx_vendors_created_at \(created_at>\?\)/);
+    expect(recentPlan).not.toMatch(/SCAN vendors(?! USING)/);
+  });
+
+  test('the daily snapshot statements read the table once rather than through an index and the table', async () => {
+    seedVendors(db, { days: beforeCutoff, perDay: 5 });
+    await vendorStatSnapshots.refreshVendorTotalsSnapshot({ now: NOW });
+    await vendorStatSnapshots.refreshVendorCategorySnapshot({ now: NOW });
+    const [totalsPlan] = planOf('+created_at < ?');
+    expect(totalsPlan).toMatch(/^SCAN vendors/);
+    expect(totalsPlan).not.toContain('MULTI-INDEX OR');
+    const [categoryPlan] = planOf('AS category_key');
+    expect(categoryPlan).toMatch(/^SCAN vendors/);
+    expect(categoryPlan).not.toContain('MULTI-INDEX OR');
+  });
+
+  test('a buyer category total from the snapshot matches the live directory count, with and without activeOnly', async () => {
+    seedVendors(db, { days: beforeCutoff, perDay: 60 });
+    await vendorStatSnapshots.refreshVendorCategorySnapshot({ now: NOW });
+    seedVendors(db, { days: [new Date(NOW - 2 * 60 * 60 * 1000)], perDay: 30 });
+    // A vendor only a buyer email links to is public and owned at once; it must be counted once.
+    insertVendor(db, { createdAt: '2026-12-05 09:00:00', category: 'IT', raw: { buyerEmail: 'b-alpha' } });
+
+    for (const category of ['IT', 'it', 'Civil Works', 'Unknown']) {
+      for (const buyerId of [...BUYERS, 'B-ALPHA']) {
+        for (const activeOnly of [false, true]) {
+          const fromSnapshot = await vendorStatSnapshots.countScopedVendorsInCategory({ category, buyerId, activeOnly, now: NOW });
+          const live = db.prepare(`SELECT COUNT(*) AS n FROM vendors
+            WHERE major_category = ? COLLATE NOCASE
+              AND ((lower(json_extract(raw,'$.buyerId')) IS NULL AND lower(json_extract(raw,'$.buyerAccountId')) IS NULL)
+                OR lower(json_extract(raw,'$.buyerId')) = lower(?)
+                OR lower(json_extract(raw,'$.buyerAccountId')) = lower(?)
+                OR lower(json_extract(raw,'$.buyerEmail')) = lower(?))
+              ${activeOnly ? "AND (status IS NULL OR upper(status) != 'INACTIVE')" : ''}`).get(category, buyerId, buyerId, buyerId).n;
+          expect({ category, buyerId, activeOnly, count: fromSnapshot }).toEqual({ category, buyerId, activeOnly, count: live });
+        }
+      }
+    }
+    const recentPlan = planOf('AS recent_public').pop();
+    expect(recentPlan).toContain('idx_vendors_major_category_created_at (major_category=? AND created_at>?)');
+    expect(recentPlan).toContain('idx_vendors_buyer_id_lower');
+    expect(recentPlan).toContain('idx_vendors_buyer_account_id_lower');
+    expect(recentPlan).toContain('idx_vendors_buyer_email_lower');
+    expect(recentPlan).not.toMatch(/SCAN vendors(?! USING)/);
+  });
+
+  test('the vendor directory takes a buyer category total from the snapshot and keeps the live count otherwise', async () => {
+    seedVendors(db, { days: beforeCutoff, perDay: 40 });
+    await vendorStatSnapshots.refreshVendorCategorySnapshot({ now: Date.now() });
+    const request = { limit: 10, offset: 0, category: 'IT', scopedBuyerId: 'b-alpha', activeOnly: true };
+    const liveCountSql = 'SELECT CAST(COUNT(*) AS INTEGER) AS total FROM vendors';
+
+    statements.length = 0;
+    const fromSnapshot = await domainQueries.getVendorsPageFromDB(request);
+    expect(statements.some((s) => s.sql.includes(liveCountSql))).toBe(false);
+    expect(statements.some((s) => s.sql.includes('AS recent_public'))).toBe(true);
+
+    expireSnapshots();
+    statements.length = 0;
+    const live = await domainQueries.getVendorsPageFromDB(request);
+    expect(statements.some((s) => s.sql.includes(liveCountSql))).toBe(true);
+    expect(fromSnapshot.total).toBe(live.total);
+    expect(fromSnapshot.rows.map((v) => v.id)).toEqual(live.rows.map((v) => v.id));
+
+    // Any other filter keeps the live count, even with a usable snapshot.
+    await vendorStatSnapshots.refreshVendorCategorySnapshot({ now: Date.now() });
+    for (const extra of [
+      { search: 'vendor' }, { email: 'v-1@' }, { state: 'Karnataka' }, { city: 'Pune' }, { pincode: '560001' },
+      { minorTerms: ['laptop'] }, { subscriptionOnly: true }, { buyerUploadedOnly: true },
+      { publicOnly: true, scopedBuyerId: '' }, { category: '' },
+    ]) {
+      queryCache.clear();
+      statements.length = 0;
+      await domainQueries.getVendorsPageFromDB({ ...request, ...extra });
+      expect({ extra, snapshot: statements.some((s) => s.sql.includes('AS recent_public')) }).toEqual({ extra, snapshot: false });
+    }
+  });
+
+  test('a snapshot total never reports fewer vendors than the page shows', async () => {
+    seedVendors(db, { days: beforeCutoff, perDay: 30 });
+    await vendorStatSnapshots.refreshVendorCategorySnapshot({ now: Date.now() });
+    const counted = await vendorStatSnapshots.countScopedVendorsInCategory({ category: 'Electrical', buyerId: 'b-alpha' });
+    // Three older public vendors moved into the category after the cutoff: the snapshot does not see them yet.
+    const moved = db.prepare(`UPDATE vendors SET major_category = 'Electrical' WHERE id IN (
+      SELECT id FROM vendors WHERE major_category = 'Civil Works'
+        AND json_extract(raw, '$.buyerId') IS NULL AND json_extract(raw, '$.buyerAccountId') IS NULL LIMIT 3)`).run().changes;
+    expect(moved).toBe(3);
+
+    queryCache.clear();
+    const everything = await domainQueries.getVendorsPageFromDB({ limit: 1000, offset: 0, category: 'Electrical', scopedBuyerId: 'b-alpha' });
+    expect(everything.rows).toHaveLength(counted + 3);
+    expect(everything.total).toBe(counted + 3);
+
+    // A full page that reaches the snapshot total keeps one more page available.
+    queryCache.clear();
+    const lastPage = await domainQueries.getVendorsPageFromDB({ limit: 5, offset: counted - 5, category: 'Electrical', scopedBuyerId: 'b-alpha' });
+    expect(lastPage.rows).toHaveLength(5);
+    expect(lastPage.total).toBe(counted + 1);
+  });
+
+  test('a failed snapshot count falls back to the live count and logs a warning', async () => {
+    seedVendors(db, { days: beforeCutoff, perDay: 10 });
+    jest.spyOn(vendorStatSnapshots, 'countScopedVendorsInCategory').mockRejectedValueOnce(new Error('D1 DB is overloaded'));
+    const warn = jest.spyOn(logger, 'warn').mockImplementation(() => {});
+    const page = await domainQueries.getVendorsPageFromDB({ limit: 10, offset: 0, category: 'IT', scopedBuyerId: 'b-alpha' });
+    expect(page.total).toBeGreaterThan(0);
+    expect(warn).toHaveBeenCalledWith(
+      'Vendor directory snapshot count failed; counting live instead',
+      expect.objectContaining({ operation: 'vendor-directory-snapshot-count' }),
+      'DATABASE_QUERY'
+    );
+  });
+
+  test('supplier KPI cards and the dashboard growth chart use the snapshot and match the live figures', async () => {
+    const now = Date.now();
+    seedVendors(db, { days: [-120, -60, -30, -2].map((offset) => new Date(now + offset * DAY_MS)), perDay: 30 });
+    await vendorStatSnapshots.refreshVendorTotalsSnapshot({ now });
+    insertVendor(db, { createdAt: new Date().toISOString(), raw: { subscriptionPlan: 'select' } });
+
+    statements.length = 0;
+    const kpiFromSnapshot = await directoryKPIQueries.getSellerDirectoryKPIStatsFromDB();
+    expect(statements.some((s) => s.sql.includes('FROM vendors\n'))).toBe(false);
+    const dashboardFromSnapshot = await dashboardController.loadDashboardMetricsFromDB({});
+
+    expireSnapshots();
+    const kpiLive = await directoryKPIQueries.getSellerDirectoryKPIStatsFromDB();
+    const dashboardLive = await dashboardController.loadDashboardMetricsFromDB({});
+
+    for (const key of ['totalSuppliers', 'subscriptionVendors', 'networkSuppliers', 'buyerUploaded', 'verifiedActive']) {
+      expect({ key, value: kpiFromSnapshot[key] }).toEqual({ key, value: kpiLive[key] });
+    }
+    expect(dashboardFromSnapshot.kpi.totalVendors).toBe(dashboardLive.kpi.totalVendors);
+    expect(dashboardFromSnapshot.charts.newRegistrations).toEqual(dashboardLive.charts.newRegistrations);
+    expect(dashboardLive.kpi.totalVendors).toBe(121);
+  });
+
+  test('without a usable snapshot every reader returns null so the caller counts live', async () => {
+    const args = { category: 'IT', buyerId: 'b-alpha', now: NOW };
+    // No snapshot written yet.
+    await expect(vendorStatSnapshots.getVendorTotals({ now: NOW })).resolves.toBeNull();
+    await expect(vendorStatSnapshots.countScopedVendorsInCategory(args)).resolves.toBeNull();
+
+    // A snapshot older than MAX_AGE_DAYS.
+    await vendorStatSnapshots.refreshVendorTotalsSnapshot({ now: NOW - (VENDOR_STAT_SNAPSHOT_CONFIG.MAX_AGE_DAYS + 1) * DAY_MS });
+    queryCache.clear();
+    await expect(vendorStatSnapshots.getVendorTotals({ now: NOW })).resolves.toBeNull();
+    // Yesterday's snapshot is still used.
+    await vendorStatSnapshots.refreshVendorTotalsSnapshot({ now: NOW - DAY_MS });
+    queryCache.clear();
+    await expect(vendorStatSnapshots.getVendorTotals({ now: NOW })).resolves.toEqual(expect.objectContaining({ cutoffDate: '2026-12-04' }));
+
+    // A payload that is not JSON, or not an object.
+    const warn = jest.spyOn(logger, 'warn').mockImplementation(() => {});
+    db.prepare("UPDATE vendor_stat_snapshots SET payload = 'not json'").run();
+    queryCache.clear();
+    await expect(vendorStatSnapshots.getVendorTotals({ now: NOW })).resolves.toBeNull();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('not valid JSON'), expect.any(Object), 'DATABASE_QUERY');
+    db.prepare("UPDATE vendor_stat_snapshots SET payload = '7'").run();
+    queryCache.clear();
+    await expect(vendorStatSnapshots.getVendorTotals({ now: NOW })).resolves.toBeNull();
+
+    // Missing category or buyer.
+    await expect(vendorStatSnapshots.countScopedVendorsInCategory({ buyerId: 'b-alpha' })).resolves.toBeNull();
+    await expect(vendorStatSnapshots.countScopedVendorsInCategory({ category: 'IT' })).resolves.toBeNull();
+    await expect(vendorStatSnapshots.countScopedVendorsInCategory()).resolves.toBeNull();
+
+    // Before migration 0052 the table is missing: still null, not an error, and the isolate stops
+    // asking for it for a while instead of failing one query per request.
+    db.exec('DROP TABLE vendor_stat_snapshots');
+    queryCache.clear();
+    await expect(vendorStatSnapshots.getVendorTotals({ now: NOW })).resolves.toBeNull();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('does not exist yet'), expect.any(Object), 'DATABASE_QUERY');
+    statements.length = 0;
+    await expect(vendorStatSnapshots.countScopedVendorsInCategory(args)).resolves.toBeNull();
+    await expect(vendorStatSnapshots.getVendorTotals({ now: NOW })).resolves.toBeNull();
+    expect(statements).toHaveLength(0);
+    // The daily refresh is not held back by a reader's backoff; it reports the missing table itself.
+    await expect(vendorStatSnapshots.refreshVendorTotalsSnapshot({ now: NOW })).rejects.toThrow(/no such table: vendor_stat_snapshots/);
+  });
+
+  test('off D1 the snapshot functions do nothing, and other read failures are reported to the caller', async () => {
+    globalThis.__CF_ENV__ = undefined;
+    await expect(vendorStatSnapshots.getVendorTotals()).resolves.toBeNull();
+    await expect(vendorStatSnapshots.countScopedVendorsInCategory({ category: 'IT', buyerId: 'b-alpha' })).resolves.toBeNull();
+    await expect(vendorStatSnapshots.refreshVendorTotalsSnapshot()).resolves.toBeNull();
+    await expect(vendorStatSnapshots.refreshVendorCategorySnapshot()).resolves.toBeNull();
+
+    installD1Binding(db, statements);
+    jest.spyOn(pool, 'query').mockRejectedValueOnce(new Error('D1 DB is overloaded'));
+    await expect(vendorStatSnapshots.getVendorTotals({ now: NOW })).rejects.toThrow('D1 DB is overloaded');
+  });
+
+  test('unexpected stored and returned values are read as zero', async () => {
+    const realQuery = pool.query.bind(pool);
+    jest.spyOn(pool, 'query').mockImplementation(async (sql, params, options) => {
+      if (sql.startsWith('SELECT cutoff_date, payload')) {
+        return { rows: [{ cutoff_date: CUTOFF, payload: JSON.stringify({ totalVendors: 'x', monthly: { '2026-11': 4 }, it: 'not counts' }) }] };
+      }
+      if (sql.includes('AS monthly_json')) {
+        return { rows: [{ total_suppliers: 2, subscription_vendors: null, monthly_json: '[1, 2]' }] };
+      }
+      if (sql.includes('AS recent_public')) return { rows: [] };
+      return realQuery(sql, params, options);
+    });
+    await expect(vendorStatSnapshots.getVendorTotals({ now: NOW })).resolves.toEqual(expect.objectContaining({
+      totalVendors: 2,
+      subscriptionVendors: 0,
+      monthly: { '2026-11': 4 },
+    }));
+    await expect(vendorStatSnapshots.countScopedVendorsInCategory({ category: 'IT', buyerId: 'b-alpha', now: NOW })).resolves.toBe(0);
+
+    pool.query.mockImplementation(async (sql) => {
+      if (sql.startsWith('SELECT cutoff_date, payload')) return { rows: [{ cutoff_date: null, payload: '{}' }] };
+      return { rows: [{ monthly_json: 'not json' }] };
+    });
+    await expect(vendorStatSnapshots.getVendorTotals({ now: NOW })).resolves.toBeNull();
+
+    pool.query.mockImplementation(async (sql) => {
+      if (sql.startsWith('SELECT cutoff_date, payload')) return { rows: [{ cutoff_date: CUTOFF, payload: '{}' }] };
+      if (sql.startsWith('INSERT')) return { rows: [] };
+      return { rows: [{ monthly_json: 'not json' }, { category_key: null, public_all: 1 }] };
+    });
+    await expect(vendorStatSnapshots.getVendorTotals({ now: NOW })).resolves.toEqual(expect.objectContaining({ totalVendors: 0, monthly: {} }));
+    await expect(vendorStatSnapshots.refreshVendorCategorySnapshot({ now: NOW })).resolves.toEqual({ cutoffDate: CUTOFF, categories: 0 });
+    pool.query.mockResolvedValue({});
+    await expect(vendorStatSnapshots.getVendorTotals({ now: NOW })).resolves.toBeNull();
+    await expect(vendorStatSnapshots.refreshVendorTotalsSnapshot({ now: NOW })).resolves.toEqual({ cutoffDate: CUTOFF, totalVendors: 0 });
+    await expect(vendorStatSnapshots.refreshVendorCategorySnapshot({ now: NOW })).resolves.toEqual({ cutoffDate: CUTOFF, categories: 0 });
+  });
+
+  test('the category snapshot keys categories as lower() does and skips vendors without one', async () => {
+    seedVendors(db, { days: [new Date(NOW - DAY_MS)], perDay: 20 });
+    const result = await vendorStatSnapshots.refreshVendorCategorySnapshot({ now: NOW });
+    expect(result).toEqual({ cutoffDate: CUTOFF, categories: 3 });
+    const stored = JSON.parse(db.prepare('SELECT payload FROM vendor_stat_snapshots WHERE snapshot_key = ?').get(VENDOR_STAT_SNAPSHOT_CONFIG.PUBLIC_CATEGORY_KEY).payload);
+    expect(Object.keys(stored).sort()).toEqual(['civil works', 'electrical', 'it']);
+    expect(stored.it[0]).toBeGreaterThanOrEqual(stored.it[1]);
+  });
+});
