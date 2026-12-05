@@ -438,3 +438,157 @@ describe('subscriptionPaymentClient failure diagnostics', () => {
     }
   });
 });
+
+describe('subscriptionPaymentClient.fetchSubscriptionPricing localStorage caching', () => {
+  const originalFetch = global.fetch;
+  const mockPricingData = {
+    gstPercent: 18,
+    gstRate: 0.18,
+    buyer: { version_1: { '12_months': { price: 10000, baseDurationPrice: 10000, gstAmount: 1800, totalWithGst: 11800 } } },
+    seller: {
+      connect: { '12_months': { price: 5000, baseDurationPrice: 5000, gstAmount: 900, totalWithGst: 5900 } },
+      select: { '12_months': { price: 8000, baseDurationPrice: 8000, gstAmount: 1440, totalWithGst: 9440 } },
+    },
+  };
+
+  beforeEach(() => {
+    // Mock Storage prototype methods
+    jest.spyOn(Storage.prototype, 'getItem').mockReset();
+    jest.spyOn(Storage.prototype, 'setItem').mockReset();
+    jest.spyOn(Storage.prototype, 'removeItem').mockReset();
+    jest.spyOn(logger, 'warn');
+  });
+
+  afterEach(() => {
+    global.fetch = originalFetch;
+    jest.restoreAllMocks();
+  });
+
+  test('returns cached pricing instantly on page load without making a network call', async () => {
+    // Pre-populate cache with valid data
+    const cached = { data: mockPricingData, timestamp: Date.now() };
+    jest.spyOn(Storage.prototype, 'getItem').mockReturnValue(JSON.stringify(cached));
+    global.fetch = jest.fn();
+
+    const result = await fetchSubscriptionPricing();
+
+    expect(result).toEqual(mockPricingData);
+    expect(global.fetch).not.toHaveBeenCalled(); // No network call when cache is valid
+  });
+
+  test('fetches fresh pricing when cache is expired (older than 24 hours)', async () => {
+    // Pre-populate cache with expired data (25 hours old)
+    const expiredCache = { data: mockPricingData, timestamp: Date.now() - 25 * 60 * 60 * 1000 };
+    jest.spyOn(Storage.prototype, 'getItem').mockReturnValue(JSON.stringify(expiredCache));
+
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ success: true, data: mockPricingData }),
+    });
+
+    const result = await fetchSubscriptionPricing();
+
+    expect(result).toEqual(mockPricingData);
+    expect(Storage.prototype.removeItem).toHaveBeenCalledWith('subscriptionPricing_v1');
+    expect(global.fetch).toHaveBeenCalled(); // Fetch when cache is expired
+  });
+
+  test('fetches fresh pricing when cache is missing', async () => {
+    jest.spyOn(Storage.prototype, 'getItem').mockReturnValue(null);
+
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ success: true, data: mockPricingData }),
+    });
+
+    const result = await fetchSubscriptionPricing();
+
+    expect(result).toEqual(mockPricingData);
+    expect(Storage.prototype.setItem).toHaveBeenCalledWith('subscriptionPricing_v1', expect.stringContaining(JSON.stringify(mockPricingData)));
+  });
+
+  test('returns null on network error when cache is unavailable', async () => {
+    jest.spyOn(Storage.prototype, 'getItem').mockReturnValue(null);
+
+    global.fetch = jest.fn().mockRejectedValue(new Error('Network error'));
+
+    const result = await fetchSubscriptionPricing();
+
+    expect(result).toBeNull();
+  });
+
+  test('logs a warning when localStorage parsing fails', async () => {
+    jest.spyOn(Storage.prototype, 'getItem').mockReturnValue('{ invalid json }');
+
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ success: true, data: mockPricingData }),
+    });
+
+    await fetchSubscriptionPricing();
+
+    expect(logger.warn).toHaveBeenCalledWith(
+      'Failed to parse cached subscription pricing',
+      expect.objectContaining({ errorMessage: expect.any(String) }),
+      'SUBSCRIPTION_PAYMENT_CLIENT'
+    );
+  });
+
+  test('logs a warning when localStorage setItem fails (quota exceeded)', async () => {
+    jest.spyOn(Storage.prototype, 'getItem').mockReturnValue(null);
+    jest.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('QuotaExceededError');
+    });
+
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ success: true, data: mockPricingData }),
+    });
+
+    const result = await fetchSubscriptionPricing();
+
+    expect(result).toEqual(mockPricingData);
+    expect(logger.warn).toHaveBeenCalledWith(
+      'Failed to cache subscription pricing',
+      expect.objectContaining({ errorMessage: 'QuotaExceededError' }),
+      'SUBSCRIPTION_PAYMENT_CLIENT'
+    );
+  });
+
+  test('server error response does not cache stale data', async () => {
+    jest.spyOn(Storage.prototype, 'getItem').mockReturnValue(null);
+
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: false,
+      status: 500,
+      json: async () => ({ success: false, error: 'Server error' }),
+    });
+
+    const result = await fetchSubscriptionPricing();
+
+    expect(result).toBeNull();
+    expect(Storage.prototype.setItem).not.toHaveBeenCalled();
+  });
+
+  test('skips localStorage operations on server-side rendering (window is undefined)', async () => {
+    const originalWindow = global.window;
+    delete (global as any).window;
+
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ success: true, data: mockPricingData }),
+    });
+
+    const result = await fetchSubscriptionPricing();
+
+    expect(result).toEqual(mockPricingData);
+
+    (global as any).window = originalWindow;
+  });
+});
+

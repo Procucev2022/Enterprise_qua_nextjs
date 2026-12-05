@@ -154,14 +154,21 @@ describe('VendorBillingHistory credit balance and ledger', () => {
     expect(subscriptionLinks(container)).toHaveLength(0);
   });
 
-  test('shows a balance from the store at once, and only the ledger summary loads', () => {
-    serve({ creditHistory: [deferred()], paymentLinks: [] });
+  test('waits for the ledger summary instead of showing the store balance, which can disagree with it', async () => {
+    const history = deferred();
+    serve({ creditHistory: [history], paymentLinks: [] });
     store.vendorFreeCreditsRemaining = 3;
     render(<VendorBillingHistory />);
 
-    expect(screen.getByText('3')).toBeInTheDocument();
-    // Credits allocated and credits consumed still wait for the ledger summary.
-    expect(creditSpinners()).toHaveLength(2);
+    // Every credit figure comes from the credit-history summary, so all five wait for it.
+    expect(screen.queryByText('3')).not.toBeInTheDocument();
+    expect(creditSpinners()).toHaveLength(5);
+
+    await act(async () => {
+      history.answer({ success: true, summary: SUMMARY, transactions: TRANSACTIONS });
+    });
+    expect(await screen.findByText(`${SUMMARY.currentCreditBalance} Left`)).toBeInTheDocument();
+    expect(creditSpinners()).toHaveLength(0);
   });
 
   test('a balance of zero, once loaded, shows the exhausted state', async () => {

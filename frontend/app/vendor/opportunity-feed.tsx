@@ -705,6 +705,12 @@ export default function OpportunityFeed({
       if (!isDirect) {
         await refreshFromDB();
       }
+      
+      // Notify billing-history page to refresh credit transaction data
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('rfq-downloaded', { detail: { rfqNumber: opp.rfqNumber } }));
+      }
+      
       showToast('RFQ Downloaded', `Downloaded RFQ specification for ${opp.rfqNumber}.`, 'success');
       addAuditLog(`${vendorLabel} downloaded RFQ specifications for ${opp.rfqNumber}`, opp.rfqNumber);
     } catch (err: unknown) {
@@ -1012,18 +1018,7 @@ export default function OpportunityFeed({
       });
     }
     return list;
-  }, [
-    statusModalFilter,
-    vendorOpportunities,
-    statusModalSearch,
-    todayIso,
-    pendingBidOpportunities,
-    dueTodayCount,
-    rfqs,
-    isOwnBuyerRfq,
-    submittedBids,
-    isMyQuote,
-  ]);
+  }, [statusModalFilter, vendorOpportunities, statusModalSearch, todayIso, pendingBidOpportunities, dueTodayCount, isMyQuote, isOwnBuyerRfq, rfqs, submittedBids]);
 
   const renderPaginationControls = (
     currentP: number,
@@ -1124,9 +1119,7 @@ export default function OpportunityFeed({
       const norm = String(id).toLowerCase().trim();
       return norm === rfqNum || norm === rfqId;
     });
-    const isLocked = !isPaidOrUnlimited && !isOwnBuyerRfq(opp) && !hasSufficientCredits;
-    // A lock worked out before the plan or the balance has loaded may not hold, so it is not shown yet.
-    const isLockPending = isLocked && isAccessCheckLoading;
+    const isAlreadyUnlocked = isUnlockedInStore || isUnlockedLocally;
     const mode = String(opp.sourcingMode || rfqRecord?.sourcingMode || '').toLowerCase().trim();
     const isPublicMode = mode === 'mode_0' || mode === 'v0' || mode === 'version_0' || mode === 'mode_3' || mode === 'v3' || mode === 'version_3' || Boolean((opp as any)?.isPublic) || Boolean((rfqRecord as any)?.isPublic);
     const isDirectClient = isDirect && !isPublicMode;
@@ -1148,6 +1141,15 @@ export default function OpportunityFeed({
     const isDownloaded = isDirectClient || isUnlockedInStore || isUnlockedLocally || isSubmitted;
     // requiresDownload gate: Public RFQs need download, direct RFQs don't require it
     const requiresDownload = isPublicMode && !isUnlockedInStore && !isUnlockedLocally && !isSubmitted;
+    // isLocked should be TRUE only when:
+    // 1. NOT a paid/unlimited vendor AND
+    // 2. NOT an own buyer RFQ AND
+    // 3. NO sufficient credits AND
+    // 4. NOT already unlocked AND
+    // 5. NOT already submitted/downloaded (can submit quote even without credits)
+    const isLocked = !isPaidOrUnlimited && !isOwnBuyerRfq(opp) && !hasSufficientCredits && !isAlreadyUnlocked && !isDownloaded && !isSubmitted;
+    // A lock worked out before the plan or the balance has loaded may not hold, so it is not shown yet.
+    const isLockPending = isLocked && isAccessCheckLoading;
     const currP = activeDashboardTab === 'public' ? currentPageNet : currentPage;
     const pSize = activeDashboardTab === 'public' ? pageSizeNet : pageSize;
 

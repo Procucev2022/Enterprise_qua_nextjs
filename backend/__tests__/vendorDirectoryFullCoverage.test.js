@@ -3463,5 +3463,24 @@ describe('Vendor Directory, Buyer Isolation & Full Unit Coverage Suite', () => {
         pagination: expect.objectContaining({ total: 20 }),
       }));
     });
+
+    it('getVendorRfqCredits handles empty ledger rows and ledger query errors gracefully', async () => {
+      const storeService = require('../src/services/storeService');
+      const pool = require('../src/db/pool');
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+      const mockV = { id: 'v-cred-1', email: 'cred@test.com', freeQuotationCredits: 5 };
+      jest.spyOn(storeService, 'ensureVendorProfileForUser').mockResolvedValue(mockV);
+      jest.spyOn(storeService, 'getVendorById').mockReturnValue(mockV);
+      jest.spyOn(storeService, 'getVendorRfqCredits').mockReturnValue({ vendorId: 'v-cred-1', freeCreditsRemaining: 5 });
+      jest.spyOn(domainQueries, 'getVendorCreditTransactionsFromDB').mockResolvedValueOnce([]);
+      const res1 = mockRes();
+      await vendorController.getVendorRfqCredits({ user: { role: 'vendor', email: 'cred@test.com' }, params: {} }, res1, jest.fn());
+      expect(res1.json).toHaveBeenCalledWith(expect.objectContaining({ success: true, data: expect.objectContaining({ freeCreditsRemaining: 5 }) }));
+
+      jest.spyOn(domainQueries, 'getVendorCreditTransactionsFromDB').mockRejectedValueOnce(new Error('ledger error'));
+      const res2 = mockRes();
+      await vendorController.getVendorRfqCredits({ user: { role: 'vendor', email: 'cred@test.com' }, params: {} }, res2, jest.fn());
+      expect(res2.json).toHaveBeenCalledWith(expect.objectContaining({ success: true, data: expect.objectContaining({ freeCreditsRemaining: 5 }) }));
+    });
   });
 });

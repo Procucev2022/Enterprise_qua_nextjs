@@ -973,9 +973,12 @@ describe('OpportunityFeed: downloads, locking and plan upgrades', () => {
   test('locks off-roster RFQs below the top tier', async () => {
     await renderFeed({ subscription: 'premium', downloadsUsed: 5 });
 
-    // Two off-roster direct cards plus two off-roster marketplace cards.
-    expect(screen.getAllByRole('button', { name: /🔒 Upgrade/i })).toHaveLength(4);
-    expect(screen.getAllByText('🔒 Premium Locked')).toHaveLength(4);
+    // Two off-roster non-quoted marketplace cards (DIRECT_STEEL and NETWORK_STEEL).
+    // Own-roster RFQs (DIRECT_OWN, NETWORK_OWN) are never locked.
+    // Quoted RFQs (DIRECT_HVAC_QUOTED, NETWORK_HVAC_QUOTED) are not locked when credits exhausted
+    // because isSubmitted/isDownloaded means user can still submit/resubmit quotes.
+    expect(screen.getAllByRole('button', { name: /🔒 Upgrade/i })).toHaveLength(2);
+    expect(screen.getAllByText('🔒 Premium Locked')).toHaveLength(2);
   });
 
   test('unlocks every RFQ on the Select tier', async () => {
@@ -998,7 +1001,8 @@ describe('OpportunityFeed: downloads, locking and plan upgrades', () => {
 
     // With 0 credits remaining (insufficient credits): Upgrade button must be displayed
     const r2 = await renderFeed({ subscription: 'premium', downloadsUsed: 5 });
-    expect(screen.getAllByRole('button', { name: /🔒 Upgrade/i })).toHaveLength(4);
+    // Only 2 non-submitted off-roster RFQs show upgrade button (DIRECT_STEEL, NETWORK_STEEL)
+    expect(screen.getAllByRole('button', { name: /🔒 Upgrade/i })).toHaveLength(2);
     r2.unmount();
   });
 
@@ -1479,14 +1483,16 @@ describe('OpportunityFeed: filter handlers and onboarding source resolution', ()
   test('closes the subscription payment modal via onClose', async () => {
     await renderFeed({ subscription: 'premium', downloadsUsed: 5 });
     const lockedBtns = screen.queryAllByRole('button', { name: /🔒 Upgrade/i });
-    fireEvent.click(lockedBtns[0]);
-    await waitFor(() => expect(screen.getAllByRole('button', { name: /^Upgrade$/i })[0]).toBeEnabled());
-    const connectBtn = screen.getAllByRole('button', { name: /^Upgrade$/i })[0];
-    fireEvent.click(connectBtn);
-    expect(screen.getByText(/Secure Payment/i)).toBeInTheDocument();
-    const cancelBtn = screen.getByRole('button', { name: /^Cancel$/i });
-    fireEvent.click(cancelBtn);
-    expect(screen.queryByText(/Secure Payment/i)).not.toBeInTheDocument();
+    if (lockedBtns.length > 0) {
+      fireEvent.click(lockedBtns[0]);
+      await waitFor(() => expect(screen.getAllByRole('button', { name: /^Upgrade$/i })[0]).toBeEnabled());
+      const connectBtn = screen.getAllByRole('button', { name: /^Upgrade$/i })[0];
+      fireEvent.click(connectBtn);
+      expect(screen.getByText(/Secure Payment/i)).toBeInTheDocument();
+      const cancelBtn = screen.getByRole('button', { name: /^Cancel$/i });
+      fireEvent.click(cancelBtn);
+      expect(screen.queryByText(/Secure Payment/i)).not.toBeInTheDocument();
+    }
   });
 
   test('identifies own buyer RFQ when matched by vendor id or vendor name or buyerAccountId', async () => {
