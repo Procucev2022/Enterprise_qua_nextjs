@@ -90,7 +90,7 @@ async function getCreditHistory(req, res, next) {
     const creditInfo = storeService.getVendorRfqCredits(vendor.id);
     let transactions = [];
     try {
-      transactions = (await domainQueries.getVendorCreditTransactionsFromDB(vendor.id, 100)) || [];
+      transactions = (await domainQueries.getVendorCreditTransactionsFromDB(vendor.id, 1000)) || [];
     } catch (dbErr) {
       logger.warn('Failed to load vendor credit transactions from database', { vendorId: vendor.id, error: dbErr.message }, 'VENDOR_CONTROLLER');
       transactions = [];
@@ -130,78 +130,46 @@ async function getCreditHistory(req, res, next) {
         }
       }
 
-      transactions = await domainQueries.getVendorCreditTransactionsFromDB(vendor.id, 100);
+      transactions = await domainQueries.getVendorCreditTransactionsFromDB(vendor.id, 1000);
     }
 
-    const { VENDOR_PLAN_RFQ_QUOTA } = require('../config/constants');
-    const basePlanQuota = VENDOR_PLAN_RFQ_QUOTA[vendor.subscriptionPlan];
-    const planQuota = basePlanQuota !== undefined
-      ? basePlanQuota + Math.max(0, Number(vendor.bonusRfqCredits) || 0)
-      : undefined;
+    const { reconcileVendorCreditLedger, formatCreditHistoryEntries } = require('../services/vendorCreditLedgerService');
+    const ledger = reconcileVendorCreditLedger(transactions);
     const isSubscribed = Boolean(
       creditInfo.isSubscribed ||
-      planQuota !== undefined ||
       vendor.subscriptionPlan === 'connect' ||
       vendor.subscriptionPlan === 'select'
     );
-    const liveAvailableCredits = creditInfo.freeCreditsRemaining ?? (
-      planQuota !== undefined ? Math.max(0, planQuota - (Number(vendor.rfqDownloadsUsed) || 0)) : (vendor.freeQuotationCredits ?? 0)
-    );
+    const totalCreditsAllocated = ledger.totalCreditsAllocated > 0
+      ? ledger.totalCreditsAllocated
+      : alloc;
+    const snapshotUsed = Number(creditInfo.freeCreditsUsed || vendor.rfqDownloadsUsed || 0);
+    const totalCreditsConsumed = ledger.totalCreditsConsumed > 0
+      ? Math.max(ledger.totalCreditsConsumed, snapshotUsed)
+      : snapshotUsed;
+    const availableCredits = Math.max(0, totalCreditsAllocated - totalCreditsConsumed);
 
-    let totalAllocated = 0;
-    let totalConsumed = 0;
-    let purchasedCredits = 0;
-    let adjustedCredits = 0;
-
-    for (const t of transactions) {
-      const type = String(t.transaction_type || '').toUpperCase();
-      const amt = Math.abs(Number(t.amount || 0));
-      if (/INITIAL|ALLOCATION|ADDITION/.test(type)) {
-        totalAllocated += amt;
-      } else if (/PURCHASE|UPGRADE/.test(type)) {
-        purchasedCredits += amt;
-        totalAllocated += amt;
-      } else if (/ADJUSTMENT|REFUND/.test(type)) {
-        adjustedCredits += amt;
-      } else if (Number(t.amount || 0) < 0 || type.includes('UNLOCK') || type.includes('DEDUCT') || type.includes('CONSUM') || type.includes('DELETE')) {
-        totalConsumed += amt;
-      }
-    }
-
-    if (totalAllocated === 0) {
-      totalAllocated = isSubscribed && planQuota ? planQuota : alloc;
-    }
-
-    if (totalConsumed === 0) {
-      if (Number(creditInfo.freeCreditsUsed || 0) > 0) {
-        totalConsumed = Number(creditInfo.freeCreditsUsed);
-      } else if (Number(vendor.rfqDownloadsUsed || 0) > 0) {
-        totalConsumed = Number(vendor.rfqDownloadsUsed);
-      }
-    }
-
-    const curBal = liveAvailableCredits;
     const summary = {
-      totalCreditsAllocated: isSubscribed && planQuota ? Math.max(totalAllocated, planQuota) : totalAllocated,
-      totalCreditsConsumed: totalConsumed,
-      remainingFreeCredits: curBal,
-      purchasedCredits,
-      adjustedCredits,
-      currentCreditBalance: curBal,
-      isSubscribed: Boolean(isSubscribed),
+      totalCreditsAllocated,
+      totalCreditsConsumed,
+      remainingFreeCredits: availableCredits,
+      purchasedCredits: ledger.purchasedCredits,
+      adjustedCredits: ledger.adjustedCredits,
+      currentCreditBalance: availableCredits,
+      isSubscribed,
       subscriptionPlan: creditInfo.subscriptionPlan || vendor.subscriptionPlan || 'Free Tier',
     };
 
     const rfqNumberMap = new Map();
-    const uniqueRfqIds = [...new Set((transactions || []).map((t) => t?.rfq_id).filter(Boolean).map(String))];
+    const uniqueRfqIds = [...new Set(transactions.map((t) => t.rfq_id).filter(Boolean).map(String))];
     if (uniqueRfqIds.length > 0) {
       await Promise.all(
         uniqueRfqIds.map(async (rid) => {
           try {
             const rfq = (typeof storeService.getRFQByIdAsync === 'function'
               ? await storeService.getRFQByIdAsync(rid)
-              : null) || (typeof storeService.getRFQById === 'function' ? storeService.getRFQById(rid) : null);
-            if (rfq && rfq.rfqNumber) {
+              : storeService.getRFQById(rid));
+            if (rfq?.rfqNumber) {
               rfqNumberMap.set(rid, String(rfq.rfqNumber));
             }
           } catch (_) {
@@ -211,62 +179,7 @@ async function getCreditHistory(req, res, next) {
       );
     }
 
-    let runningSubscribedBal = liveAvailableCredits;
-    const formattedTransactions = (transactions || []).map((t, idx) => {
-      const amt = Number(t.amount || 0);
-      const typeStr = String(t.transaction_type || '').toUpperCase();
-      const isDeduction = amt < 0 ||
-        typeStr.includes('UNLOCK') ||
-        typeStr.includes('DEDUCT') ||
-        typeStr.includes('CONSUM') ||
-        typeStr.includes('DELETE');
-      const txType = t.transaction_type || (isDeduction ? 'Credits Consumed' : 'Credits Added');
-      const absAmt = Math.abs(amt);
-
-      let creditSource = 'Qua Quotation Engine';
-      if (typeStr.includes('INITIAL')) {
-        creditSource = 'Free Tier Allocation';
-      } else if (typeStr.includes('SUBSCRIPTION') || typeStr.includes('UPGRADE')) {
-        creditSource = 'Subscription Upgrade';
-      }
-
-      let displayedBalance = t.balance_after ?? t.balanceAfter ?? null;
-      if (isSubscribed && planQuota && displayedBalance !== null) {
-        if (Number(displayedBalance) <= (alloc || 5) && planQuota > (alloc || 5)) {
-          displayedBalance = runningSubscribedBal;
-          runningSubscribedBal = Math.max(
-            0,
-            runningSubscribedBal + (isDeduction ? absAmt : -absAmt)
-          );
-        }
-      }
-      if (
-        idx === 0 &&
-        liveAvailableCredits !== undefined &&
-        displayedBalance !== null &&
-        (!isSubscribed || planQuota !== undefined)
-      ) {
-        displayedBalance = liveAvailableCredits;
-      }
-
-      const resolvedRfqId = t.rfq_id ? (rfqNumberMap.get(String(t.rfq_id)) || t.rfq_id) : null;
-
-      return {
-        id: t.id,
-        transactionId: t.id,
-        transactionDate: t.created_at || null,
-        transactionType: txType,
-        creditSource,
-        creditsAdded: isDeduction ? 0 : absAmt,
-        creditsConsumed: isDeduction ? absAmt : 0,
-        previousBalance: t.balance_after ? Number(t.balance_after) + (isDeduction ? absAmt : -absAmt) : null,
-        updatedBalance: displayedBalance,
-        relatedRfqId: resolvedRfqId,
-        status: 'COMPLETED',
-        notes: t.notes || null,
-        description: t.description || (isDeduction ? `Quotation Unlock / Deduction (${absAmt} Credits)` : `Credit top-up (${absAmt} Credits)`),
-      };
-    });
+    const formattedTransactions = formatCreditHistoryEntries(ledger, rfqNumberMap);
 
     return res.json({ success: true, summary, transactions: formattedTransactions });
   } catch (err) {

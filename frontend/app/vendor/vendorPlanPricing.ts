@@ -1,5 +1,6 @@
 import type { SubscriptionPricingResponse } from '@/lib/subscriptionPaymentClient';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
+import { VENDOR_PLAN_PRICING_CONSTANTS } from '@/lib/constants';
 
 /** The paid vendor tiers that are sold through a Zoho payment link. */
 export type PaidVendorPlanId = 'connect' | 'select';

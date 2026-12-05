@@ -221,19 +221,22 @@ describe('atomic vendor RFQ unlock persistence', () => {
       rfqDownloadsUsed: 4,
       unlockedRfqIds: [options.rfqId, options.rfqNumber],
     };
+    const subscribedLedgerRow = { ...ledgerRow, balance_after: 96 };
     const client = configurePostgres([
       { rows: [{ raw: subscribedVendor }] },
       { rows: [] },
       { rows: [] },
       { rows: [{ raw: updatedVendor }] },
       { rows: [{ ...unlockRow, credit_charged: 0, source: 'subscription' }] },
+      { rows: [subscribedLedgerRow] },
     ]);
     await expect(vendorRfqUnlockQueries.unlockVendorRfqInDB(options)).resolves.toMatchObject({
       creditCharged: 0,
       source: 'subscription',
       freeCreditsRemaining: 96,
+      transaction: subscribedLedgerRow,
     });
-    expect(client.query).toHaveBeenCalledTimes(5);
+    expect(client.query).toHaveBeenCalledTimes(6);
 
     const unlimitedVendor = { ...baseVendor, unlimitedDownloads: true, freeQuotationCredits: 0 };
     const unlimitedUpdated = { ...unlimitedVendor, rfqDownloadsUsed: 1, unlockedRfqIds: [options.rfqId, options.rfqNumber] };
@@ -380,16 +383,19 @@ describe('atomic vendor RFQ unlock persistence', () => {
     });
 
     const subscribedVendor = { ...baseVendor, subscriptionPlan: 'select', freeQuotationCredits: 0 };
+    const subscribedLedgerRow = { ...ledgerRow, balance_after: 99 };
     const subscribedFallback = d1Results({
       vendor: subscribedVendor,
-      updated: { ...subscribedVendor, unlockedRfqIds: [options.rfqId] },
+      updated: { ...subscribedVendor, rfqDownloadsUsed: 1, unlockedRfqIds: [options.rfqId] },
       insertedUnlock: { ...unlockRow, credit_charged: 0, source: 'subscription' },
+      insertedLedger: subscribedLedgerRow,
     });
     configureD1(subscribedFallback);
     await expect(vendorRfqUnlockQueries.unlockVendorRfqInDB(options)).resolves.toMatchObject({
       success: true,
       creditCharged: 0,
       source: 'subscription',
+      transaction: subscribedLedgerRow,
     });
   });
 });

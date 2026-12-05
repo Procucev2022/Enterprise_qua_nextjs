@@ -2509,9 +2509,9 @@ export const UI_STRINGS = {
       duplicateReasonCodeExisting: 'Duplicate vendor code ({value}) — already exists in Buyer Directory',
       duplicateReasonCodeFile: 'Duplicate vendor code ({value}) — already present at row {firstRow} of this file',
       duplicateReasonCompanyPhoneExisting:
-        'Duplicate company & phone ({company} / {phone}) — already exists in Buyer Directory',
+        'Duplicate phone ({phone}) — already exists in Buyer Directory',
       duplicateReasonCompanyPhoneFile:
-        'Duplicate company & phone ({company} / {phone}) — already present at row {firstRow} of this file',
+        'Duplicate phone ({phone}) — already present at row {firstRow} of this file',
       duplicatesWarningToastTitle: 'Duplicate Vendors Skipped',
       duplicatesWarningToastBody:
         '{imported} new vendors loaded from {fileName}. {skipped} duplicate record(s) skipped.',

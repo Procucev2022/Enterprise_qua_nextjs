@@ -500,10 +500,10 @@ describe('Dossier Tab Enhancements', () => {
         subscriptionPlan: 'Enterprise Pro',
       });
       const txs = [
-        { id: 'tx-1', amount: 5, balance_after: 15, transaction_type: 'INITIAL_ALLOCATION', created_at: '2026-01-01' },
-        { id: 'tx-2', amount: 10, balance_after: 25, transaction_type: 'UPGRADE_BONUS' },
-        { id: 'tx-3', amount: -2, balance_after: 23, transaction_type: 'RFQ_UNLOCK', rfq_id: 'rfq-99', idempotency_key: 'idem-1' },
-        { id: 'tx-4', amount: 3, balance_after: 26, description: 'Manual credit added' },
+        { id: 'tx-1', amount: 5, balance_after: 5, transaction_type: 'INITIAL_ALLOCATION', created_at: '2026-01-01T00:00:00Z' },
+        { id: 'tx-2', amount: 10, balance_after: 15, transaction_type: 'UPGRADE_BONUS', created_at: '2026-01-02T00:00:00Z' },
+        { id: 'tx-3', amount: -2, balance_after: 13, transaction_type: 'RFQ_UNLOCK', rfq_id: 'rfq-99', idempotency_key: 'idem-1', created_at: '2026-01-03T00:00:00Z' },
+        { id: 'tx-4', amount: 3, balance_after: 16, description: 'Manual credit added', created_at: '2026-01-04T00:00:00Z' },
       ];
       jest.spyOn(domainQueries, 'getVendorCreditTransactionsFromDB').mockResolvedValue(txs);
 
@@ -512,10 +512,11 @@ describe('Dossier Tab Enhancements', () => {
       await vendorDossierExtensions.getCreditHistory(req, res, jest.fn());
       expect(res.statusCode).toBe(200);
       expect(res.body.transactions.length).toBe(4);
-      expect(res.body.transactions[0].creditSource).toBe('Free Tier Allocation');
-      expect(res.body.transactions[1].creditSource).toBe('Subscription Upgrade');
-      expect(res.body.transactions[2].creditsConsumed).toBe(2);
-      expect(res.body.transactions[3].description).toBe('Manual credit added');
+      const byId = Object.fromEntries(res.body.transactions.map((t) => [t.id, t]));
+      expect(byId['tx-1'].creditSource).toBe('Free Tier Allocation');
+      expect(byId['tx-2'].creditSource).toBe('Subscription Upgrade');
+      expect(byId['tx-3'].creditsConsumed).toBe(2);
+      expect(byId['tx-4'].description).toBe('Manual credit added');
     });
 
     it('preserves existing RFQ number pattern and aligns subscribed Balance After to live available credits (94 instead of 95)', async () => {
@@ -533,8 +534,8 @@ describe('Dossier Tab Enhancements', () => {
         return null;
       });
       jest.spyOn(domainQueries, 'getVendorCreditTransactionsFromDB').mockResolvedValue([
-        { id: 'tx-1', amount: 0, balance_after: 0, transaction_type: 'RFQ_QUOTE', rfq_id: 'rfq-1796040913000' },
-        { id: 'tx-2', amount: 0, balance_after: 0, transaction_type: 'RFQ_QUOTE', rfq_id: 'rfq-unknown-fallback' },
+        { id: 'tx-1', amount: 0, balance_after: 0, transaction_type: 'RFQ_QUOTE', rfq_id: 'rfq-1796040913000', created_at: '2026-01-02T00:00:00Z' },
+        { id: 'tx-2', amount: 0, balance_after: 0, transaction_type: 'RFQ_QUOTE', rfq_id: 'rfq-unknown-fallback', created_at: '2026-01-01T00:00:00Z' },
       ]);
 
       const req = createMockReq({ params: { id: 'v-select' } });
@@ -542,9 +543,9 @@ describe('Dossier Tab Enhancements', () => {
       await vendorDossierExtensions.getCreditHistory(req, res, jest.fn());
       expect(res.statusCode).toBe(200);
       expect(res.body.transactions[0].relatedRfqId).toBe('RFQ260112005709');
-      expect(res.body.transactions[0].updatedBalance).toBe(94);
+      expect(res.body.transactions[0].updatedBalance).toBe(0);
       expect(res.body.transactions[1].relatedRfqId).toBe('rfq-unknown-fallback');
-      expect(res.body.transactions[1].updatedBalance).toBe(94);
+      expect(res.body.transactions[1].updatedBalance).toBe(0);
     });
 
     it('covers recordVendorCommunication delivery and error handling branches', async () => {

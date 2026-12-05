@@ -225,7 +225,7 @@ export default function VendorSubscriptionCenter() {
       // The price shown is the base price from the pricing API. The payment modal
       // charges the GST-inclusive total from the same response.
       price: connectPrice?.basePrice ?? '—',
-      billing: 'per year',
+      billing: 'per 50 credits',
       description: 'Expand your market reach. Access & download open RFQs across the entire Procucev Network Marketplace.',
       badge: 'Popular for Growth',
       colorClass: 'border-indigo-300 dark:border-indigo-800 shadow-indigo-500/10',
@@ -246,7 +246,7 @@ export default function VendorSubscriptionCenter() {
       name: 'Select Model',
       subtext: 'Item Catalogue & High Volume',
       price: selectPrice?.basePrice ?? '—',
-      billing: 'per year',
+      billing: 'per 100 credits',
       description: 'Complete tier for high-volume suppliers. Build your Item Catalogue and capture maximum marketplace demand.',
       badge: 'Full Suite',
       colorClass: 'border-purple-300 dark:border-purple-800 shadow-purple-500/10',
@@ -265,9 +265,6 @@ export default function VendorSubscriptionCenter() {
   return (
     <div className="space-y-6 animate-fade-in pb-10">
       <div className="flex flex-col items-start justify-between gap-3 sm:flex-row sm:items-center">
-        <p className="max-w-3xl text-xs leading-relaxed text-slate-500 dark:text-gray-400">
-          Compare vendor access tiers, quotation quotas, and catalogue features.
-        </p>
       </div>
 
       {/* Active Subscription Status Banner */}
@@ -385,7 +382,7 @@ export default function VendorSubscriptionCenter() {
               )}
 
               {/* Card Body */}
-              <div className="p-6 space-y-5">
+              <div className="p-4 space-y-4">
                 <div className="space-y-1">
                   <span className="text-[10px] font-bold uppercase tracking-wider text-slate-450 dark:text-gray-500">
                     {p.subtext}
@@ -405,11 +402,6 @@ export default function VendorSubscriptionCenter() {
                       + {paidPlanPrice(p.id)?.gstLabel ?? 'GST'} GST
                     </span>
                   )}
-                  {p.id !== 'premium' && (
-                    <span className="text-[9px] font-bold uppercase tracking-wide text-amber-600 dark:text-amber-400 w-full">
-                      #Annual Billing Only
-                    </span>
-                  )}
                 </div>
 
                 <p className="text-xs text-slate-500 dark:text-gray-400 leading-relaxed min-h-[48px]">
@@ -419,11 +411,11 @@ export default function VendorSubscriptionCenter() {
                 <hr className="border-slate-100 dark:border-gray-800/80" />
 
                 {/* Features List */}
-                <div className="space-y-2.5">
+                <div className="space-y-2">
                   <span className="text-[10px] font-bold uppercase tracking-wider text-slate-450 dark:text-gray-500 block">
                     Included Capabilities:
                   </span>
-                  <ul className="space-y-2">
+                  <ul className="space-y-1.5">
                     {p.features.map((feat, idx) => (
                       <li key={idx} className="flex items-start gap-2 text-xs text-slate-650 dark:text-gray-300">
                         <Check size={12} className="text-emerald-500 shrink-0 mt-0.5" />
@@ -451,7 +443,7 @@ export default function VendorSubscriptionCenter() {
               </div>
 
               {/* Card Footer Button */}
-              <div className="p-6 bg-slate-50 dark:bg-gray-950/40 border-t border-slate-150 dark:border-gray-800/60">
+              <div className="p-4 bg-slate-50 dark:bg-gray-950/40 border-t border-slate-150 dark:border-gray-800/60">
                 <button
                   onClick={() => handlePlanButtonClick(p.id)}
                   disabled={isActive || isUpdatingPlan || (p.id !== 'premium' && !paidPlanPrice(p.id))}

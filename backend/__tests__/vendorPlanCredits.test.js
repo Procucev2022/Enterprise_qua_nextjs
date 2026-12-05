@@ -379,7 +379,8 @@ Lead Time: 3 days
       const result = await quoteCreditQueries.recordVendorQuoteCreditInDB(subOptions);
       expect(result).toMatchObject({ creditCharged: 1, alreadyQuoted: false });
       expect(result.vendor.rfqDownloadsUsed).toBe(11);
-      expect(client.query.mock.calls[3][1]).toEqual([subOptions.transactionId, subOptions.vendorId, subOptions.rfqId, -1, 39, subOptions.idempotencyKey]);
+      expect(client.query.mock.calls[3][0]).toContain('SUM(amount)');
+      expect(client.query.mock.calls[3][1]).toEqual([subOptions.transactionId, subOptions.vendorId, subOptions.rfqId, -1, subOptions.idempotencyKey]);
     });
 
     test('Postgres recordVendorQuoteCreditInDB charges 0 credits if already unlocked', async () => {
@@ -400,7 +401,8 @@ Lead Time: 3 days
       const result = await quoteCreditQueries.recordVendorQuoteCreditInDB(subOptions);
       expect(result).toMatchObject({ creditCharged: 0, alreadyQuoted: false });
       expect(result.vendor.rfqDownloadsUsed).toBe(10);
-      expect(client.query.mock.calls[3][1]).toEqual([subOptions.transactionId, subOptions.vendorId, subOptions.rfqId, -0, 40, subOptions.idempotencyKey]);
+      expect(client.query.mock.calls[3][0]).toContain('SUM(amount)');
+      expect(client.query.mock.calls[3][1]).toEqual([subOptions.transactionId, subOptions.vendorId, subOptions.rfqId, -0, subOptions.idempotencyKey]);
     });
   });
 });
