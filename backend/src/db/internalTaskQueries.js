@@ -2321,14 +2321,24 @@ async function syncLinkedTasksForApproval(approvalRecord = {}, action = 'Approve
   }
 }
 
+let lastApprovalReconcileAt = 0;
+const APPROVAL_RECONCILE_COOLDOWN_MS = 5 * 60 * 1000;
+
 /**
  * Reconciles any internal tasks that remain in an unclosed state despite their linked
  * approval request already being 'Approved' or 'Rejected'.
+ * Throttled per isolate (5-minute cooldown outside tests) so GET /api/internal-tasks and
+ * GET /api/internal-tasks/summary do not issue table-wide UPDATE statements on every read.
  */
-async function reconcileStuckApprovalTasks() {
+async function reconcileStuckApprovalTasks({ force = false } = {}) {
   if (!pool.hasStorage()) return 0;
+  const nowMs = Date.now();
+  if (!force && process.env.NODE_ENV !== 'test' && nowMs - lastApprovalReconcileAt < APPROVAL_RECONCILE_COOLDOWN_MS) {
+    return 0;
+  }
+  lastApprovalReconcileAt = nowMs;
   try {
-    const reconcileSql = `
+    const pgReconcileSql = `
       UPDATE internal_tasks
       SET status = 'Closed',
           approval_status = CASE
@@ -2342,8 +2352,8 @@ async function reconcileStuckApprovalTasks() {
         AND (
           approval_status IN ('APPROVED', 'REJECTED', 'Approved', 'Rejected')
           OR id IN (
-            SELECT internal_task_id FROM approvals
-            WHERE status IN ('Approved', 'Rejected') AND internal_task_id IS NOT NULL
+            SELECT raw->>'internal_task_id' FROM approvals
+            WHERE status IN ('Approved', 'Rejected') AND raw->>'internal_task_id' IS NOT NULL
           )
           OR EXISTS (
             SELECT 1 FROM approvals a
@@ -2367,7 +2377,46 @@ async function reconcileStuckApprovalTasks() {
           )
         )
     `;
-    const res = await pool.query(reconcileSql, [], { d1: true, d1Text: reconcileSql });
+    const d1ReconcileSql = `
+      UPDATE internal_tasks
+      SET status = 'Closed',
+          approval_status = CASE
+            WHEN approval_status IN ('REJECTED', 'Rejected') THEN 'REJECTED'
+            ELSE 'APPROVED'
+          END,
+          completed_at = COALESCE(completed_at, CURRENT_TIMESTAMP),
+          completed_by_name = COALESCE(completed_by_name, approver_name, 'Management Approver'),
+          completion_remarks = COALESCE(completion_remarks, approval_remarks, 'Auto-closed following approval decision')
+      WHERE status NOT IN ('Closed', 'Completed', 'closed')
+        AND (
+          approval_status IN ('APPROVED', 'REJECTED', 'Approved', 'Rejected')
+          OR id IN (
+            SELECT json_extract(raw, '$.internal_task_id') FROM approvals
+            WHERE status IN ('Approved', 'Rejected') AND json_extract(raw, '$.internal_task_id') IS NOT NULL
+          )
+          OR EXISTS (
+            SELECT 1 FROM approvals a
+            WHERE a.status IN ('Approved', 'Rejected')
+              AND (
+                a.id = internal_tasks.related_entity_id
+                OR a.request_number = internal_tasks.related_entity_id
+                OR a.request_number = internal_tasks.related_entity_label
+                OR internal_tasks.title LIKE '%' || a.request_number || '%'
+              )
+          )
+          OR EXISTS (
+            SELECT 1 FROM management_approvals ma
+            WHERE ma.status IN ('Approved', 'Rejected')
+              AND (
+                ma.id = internal_tasks.related_entity_id
+                OR ma.request_number = internal_tasks.related_entity_id
+                OR ma.request_number = internal_tasks.related_entity_label
+                OR internal_tasks.title LIKE '%' || ma.request_number || '%'
+              )
+          )
+        )
+    `;
+    const res = await pool.query(pgReconcileSql, [], { d1: true, d1Text: d1ReconcileSql });
     const count = res?.rowCount || res?.meta?.changes || 0;
     if (count > 0) {
       pool.queryCache.invalidate('internal_tasks');
@@ -2415,6 +2464,8 @@ async function autoCompleteTasksForScenario(entityType, entityId, scenarioId, ac
     // Otherwise find open tasks linked to this entity (buyer or seller/vendor)
     const normalizedType = String(entityType || '').toUpperCase().trim();
     const typeVariants = normalizedType === 'BUYER' ? ['BUYER'] : ['SELLER', 'VENDOR'];
+    const d1TypePlaceholders = typeVariants.map((_, idx) => `$${idx + 1}`).join(', ');
+    const d1EntityParam = `$${typeVariants.length + 1}`;
     const sql = `
       SELECT id, title, status FROM internal_tasks
       WHERE UPPER(related_entity_type) = ANY($1)
@@ -2423,7 +2474,19 @@ async function autoCompleteTasksForScenario(entityType, entityId, scenarioId, ac
       ORDER BY created_at DESC
       LIMIT 10
     `;
-    const res = await pool.query(sql, [typeVariants, String(entityId)], { d1: true, d1Text: sql });
+    const d1Sql = `
+      SELECT id, title, status FROM internal_tasks
+      WHERE UPPER(related_entity_type) IN (${d1TypePlaceholders})
+        AND (related_entity_id = ${d1EntityParam} OR json_extract(raw, '$.related_entity_id') = ${d1EntityParam})
+        AND status NOT IN ('Closed', 'Completed', 'closed', 'completed')
+      ORDER BY created_at DESC
+      LIMIT 10
+    `;
+    const res = await pool.query(sql, [typeVariants, String(entityId)], {
+      d1: true,
+      d1Text: d1Sql,
+      d1Params: [...typeVariants, String(entityId)],
+    });
     const tasks = res?.rows || [];
     const closed = [];
     for (const t of tasks) {

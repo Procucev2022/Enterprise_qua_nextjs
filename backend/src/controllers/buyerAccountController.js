@@ -19,6 +19,7 @@ const domainQueries = require('../db/domainQueries');
 const buyerProfileQueries = require('../db/buyerProfileQueries');
 const vendorIngestionQueries = require('../db/vendorIngestionQueries');
 const pool = require('../db/pool');
+const d1Bridge = require('../db/d1Bridge');
 const { VALIDATION_SCHEMAS, validatePayload, derivePanFromGstin } = require('../config/validationSchemas');
 
 /** A stored number, or null when the record holds no usable value. */
@@ -855,6 +856,7 @@ async function getCreditHistory(req, res, next) {
 
       const missingRfqs = rfqs.filter((r) => r && r.id && !existingRfqIds.has(r.id));
       if (missingRfqs.length > 0) {
+        const backfillRows = [];
         for (const rfq of missingRfqs) {
           const rfqDate = rfq.createdAt || rfq.created_at || new Date().toISOString();
           const rfqTime = new Date(rfqDate).getTime();
@@ -880,39 +882,54 @@ async function getCreditHistory(req, res, next) {
             created_at: rfqDate,
           };
           transactions.push(syntheticTx);
+          backfillRows.push(syntheticTx);
+        }
 
-          if (pool.hasStorage()) {
-            pool.query(
-              `INSERT INTO buyer_credit_transactions (
-                 id, buyer_id, rfq_id, transaction_type, credit_source, credits_added, credits_consumed,
-                 previous_balance, updated_balance, status, description, idempotency_key, created_at
-               ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
-               ON CONFLICT (id) DO NOTHING`,
-              [
-                syntheticTx.id,
-                syntheticTx.buyer_id,
-                syntheticTx.rfq_id,
-                syntheticTx.transaction_type,
-                syntheticTx.credit_source,
-                0,
-                1,
-                syntheticTx.previous_balance,
-                syntheticTx.updated_balance,
-                syntheticTx.status,
-                syntheticTx.description,
-                syntheticTx.idempotency_key,
-                syntheticTx.created_at,
-              ],
-              {
-                d1: true,
-                d1Text: `INSERT OR IGNORE INTO buyer_credit_transactions (
+        if (backfillRows.length > 0 && pool.hasStorage()) {
+          const d1InsertSql = `INSERT OR IGNORE INTO buyer_credit_transactions (
                   id, buyer_id, rfq_id, transaction_type, credit_source, credits_added, credits_consumed,
                   previous_balance, updated_balance, status, description, idempotency_key, created_at
-                ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
-              }
+                ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`;
+          const toParams = (tx) => [
+            tx.id,
+            tx.buyer_id,
+            tx.rfq_id,
+            tx.transaction_type,
+            tx.credit_source,
+            0,
+            1,
+            tx.previous_balance,
+            tx.updated_balance,
+            tx.status,
+            tx.description,
+            tx.idempotency_key,
+            tx.created_at,
+          ];
+          const binding = d1Bridge.getD1Binding();
+          if (binding && backfillRows.length > 1) {
+            d1Bridge.batchD1(
+              binding,
+              backfillRows.map((tx) => ({ text: d1InsertSql, params: toParams(tx) }))
             ).catch((err) => {
-              logger.warn('[buyerAccountController] Failed to backfill credit transaction for RFQ:', { rfqId: rfq.id, error: err?.message }, 'BUYER_ACCOUNT_CONTROLLER');
+              logger.warn('[buyerAccountController] Failed to batch backfill credit transactions for RFQs:', { count: backfillRows.length, error: err?.message }, 'BUYER_ACCOUNT_CONTROLLER');
             });
+          } else {
+            for (const syntheticTx of backfillRows) {
+              pool.query(
+                `INSERT INTO buyer_credit_transactions (
+                   id, buyer_id, rfq_id, transaction_type, credit_source, credits_added, credits_consumed,
+                   previous_balance, updated_balance, status, description, idempotency_key, created_at
+                 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+                 ON CONFLICT (id) DO NOTHING`,
+                toParams(syntheticTx),
+                {
+                  d1: true,
+                  d1Text: d1InsertSql,
+                }
+              ).catch((err) => {
+                logger.warn('[buyerAccountController] Failed to backfill credit transaction for RFQ:', { rfqId: syntheticTx.rfq_id, error: err?.message }, 'BUYER_ACCOUNT_CONTROLLER');
+              });
+            }
           }
         }
       }
@@ -957,7 +974,12 @@ async function getCreditHistory(req, res, next) {
       totalAllocated = remainingFree + totalConsumed;
     }
 
-    if (pool.hasStorage()) {
+    const needsConsumedBackfill = transactions.some((t) => {
+      const txType = t.transaction_type || t.transactionType || '';
+      const rawConsumed = Number(t.credits_consumed ?? t.creditsConsumed ?? 0);
+      return (txType === 'RFQ_CREATE' || txType === 'Credits Consumed') && rawConsumed === 0;
+    });
+    if (needsConsumedBackfill && pool.hasStorage()) {
       pool.query(
         `UPDATE buyer_credit_transactions SET credits_consumed = 1 WHERE (transaction_type = 'RFQ_CREATE' OR transaction_type = 'Credits Consumed') AND credits_consumed = 0 AND buyer_id = $1`,
         [buyer.id],

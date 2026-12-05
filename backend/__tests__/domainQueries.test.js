@@ -1672,7 +1672,10 @@ describe('Domain queries (vendors + RFQs, Neon PostgreSQL)', () => {
     test('setActiveBuyerAccountInDB flags exactly the given id active', async () => {
       pool.pool = { query: jest.fn().mockResolvedValue({}) };
       await domainQueries.setActiveBuyerAccountInDB('buyer-2');
-      expect(pool.pool.query).toHaveBeenCalledWith('UPDATE buyer_accounts SET is_active = (id = $1)', ['buyer-2']);
+      expect(pool.pool.query).toHaveBeenCalledWith(
+        'UPDATE buyer_accounts SET is_active = (id = $1) WHERE is_active = TRUE OR id = $1',
+        ['buyer-2']
+      );
     });
 
     test('setActiveBuyerAccountDurablyInDB returns the persisted target row', async () => {
@@ -3113,7 +3116,8 @@ describe('D1 streamlined vendor search queries', () => {
     const d1Queries = query.mock.calls.map(([, , options]) => options?.d1Text).filter(Boolean);
     expect(d1Queries).toHaveLength(2);
     expect(d1Queries.every((sql) => !sql.includes('vendors_search_fts'))).toBe(true);
-    expect(d1Queries[0]).toContain("lower(json_extract(raw,'$.buyerId')) IS NULL");
+    expect(d1Queries[0]).toContain("json_extract(raw,'$.buyerId') IS NULL");
+    expect(d1Queries[0]).not.toContain("lower(json_extract(raw,'$.buyerId')) IS NULL");
     expect(d1Queries[0]).toContain('lower(json_extract(raw,\'$.name\')) LIKE lower($1)');
 
     // Test category, state, minRating, verifiedOnly filters

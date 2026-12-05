@@ -63,6 +63,37 @@ describe('startVisibleInterval', () => {
     stop();
   });
 
+  it('does not immediately fire on a brief tab switch within the interval, waiting for remaining time instead', () => {
+    const callback = jest.fn();
+    const stop = startVisibleInterval(callback, 1000);
+
+    // Hide after 300ms and return after another 200ms (total 500ms < 1000ms)
+    jest.advanceTimersByTime(300);
+    setVisibility('hidden');
+    jest.advanceTimersByTime(200);
+    setVisibility('visible');
+    expect(callback).not.toHaveBeenCalled();
+
+    // Waiting the remaining 500ms triggers the catch-up and resumes the regular interval
+    jest.advanceTimersByTime(499);
+    expect(callback).not.toHaveBeenCalled();
+    jest.advanceTimersByTime(1);
+    expect(callback).toHaveBeenCalledTimes(1);
+    jest.advanceTimersByTime(1000);
+    expect(callback).toHaveBeenCalledTimes(2);
+
+    // Hiding while a catch-up timeout is pending cancels it cleanly
+    jest.advanceTimersByTime(200);
+    setVisibility('hidden');
+    jest.advanceTimersByTime(200);
+    setVisibility('visible');
+    setVisibility('hidden');
+    jest.advanceTimersByTime(2000);
+    expect(callback).toHaveBeenCalledTimes(2);
+
+    stop();
+  });
+
   it('stops the timer and the visibility listener when cleaned up', () => {
     const callback = jest.fn();
     const stop = startVisibleInterval(callback, 1000);

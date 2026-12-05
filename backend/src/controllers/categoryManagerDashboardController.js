@@ -289,7 +289,7 @@ async function loadCmPortalLogins(fromDate, toDate) {
   try {
     const logsResult = await loginLogsQueries.listLoginLogs({
       userType: 'category_manager',
-      syncDb: true,
+      syncDb: false,
       limit: 1000,
     });
     const allCmLogs = logsResult && Array.isArray(logsResult.logs)
@@ -590,6 +590,21 @@ async function loadDashboardRecordsFromDB({ type, fromDate, toDate, search }) {
     }
     const pgWhere = pgConds.length ? `WHERE ${pgConds.join(' AND ')}` : '';
     const d1Where = d1Conds.length ? `WHERE ${d1Conds.join(' AND ')}` : '';
+
+    // Reuse the daily vendor stat snapshot when unfiltered so opening the KPI drilldown does
+    // not run a 630k-row COUNT(*) scan on D1.
+    const snapshotTotals = !pgWhere ? await vendorStatSnapshotQueries.getVendorTotals() : null;
+    if (snapshotTotals) {
+      const dataRes = await pool.query(
+        `SELECT id, email, major_category, status, created_at, raw FROM vendors ORDER BY created_at DESC LIMIT ${MAX_VENDOR_POPUP_RECORDS}`,
+        [],
+        { d1: true, d1Text: `SELECT id, email, major_category, status, created_at, raw FROM vendors ORDER BY created_at DESC LIMIT ${MAX_VENDOR_POPUP_RECORDS}` }
+      );
+      return {
+        rows: (dataRes?.rows || []).map(normalizeDbRow),
+        exactTotal: Number(snapshotTotals.totalVendors || 0),
+      };
+    }
 
     const [countRes, dataRes] = await executeQueries([
       () => pool.query(

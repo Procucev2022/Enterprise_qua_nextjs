@@ -172,7 +172,12 @@ async function listUploadHistory({ ownerKeys = [], buyerIds = [], limit = VENDOR
                 ORDER BY created_at DESC
                 LIMIT ${limitParam}`;
 
-  const result = await runWithTableRetry(() => pool.query(sql, params, { d1: true }));
+  const result = await runWithTableRetry(() => pool.query(sql, params, {
+    d1: true,
+    useCache: true,
+    tag: 'vendor_upload_history',
+    ttlMs: 30000,
+  }));
   return (result?.rows || []).map(mapRowToHistoryEntry);
 }
 
@@ -331,7 +336,12 @@ async function deleteUploadHistory({ id, fileName, ownerKeys = [], buyerIds = []
   const sql = `DELETE FROM vendor_upload_history
                 WHERE (${scopePredicates.join(' OR ')})
                   AND (${targetPredicates.join(' OR ')})`;
-  const result = await runWithTableRetry(() => pool.query(sql, params, { d1: true }));
+  const result = await runWithTableRetry(() => pool.query(sql, params, {
+    d1: true,
+    useCache: true,
+    tag: 'vendor_upload_history',
+    ttlMs: 30000,
+  }));
   return result?.rowCount || 0;
 }
 
@@ -369,7 +379,7 @@ async function listRecentUploadRecordEmails(limit = 200) {
       ORDER BY created_at DESC
       LIMIT $1`,
     [safeLimit],
-    { d1: true }
+    { d1: true, useCache: true, tag: 'vendor_upload_history', ttlMs: 30000 }
   );
   const result = await runWithTableRetry(async () => {
     try {

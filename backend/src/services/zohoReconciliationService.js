@@ -91,11 +91,17 @@ async function reconcileLink(link) {
         code: 'PAYMENT_ACTIVATION_UNAVAILABLE',
       });
     }
-  } else {
-    const updated = await storeService.updatePaymentLinkRecordDurably(link.id, { status: result.status, rawResponse: result.rawResponse });
-    if (!updated) throw new Error('Payment link status could not be recorded in durable storage.');
+    return { ...result, changed: true };
   }
-  return result;
+  const normalizedCurrent = String(link.status || '').toLowerCase();
+  const normalizedNext = String(result.status || '').toLowerCase();
+  // Skip redundant D1 writes when Zoho reports the exact same non-terminal status already persisted.
+  if (normalizedCurrent && normalizedNext && normalizedCurrent === normalizedNext) {
+    return { ...result, changed: false };
+  }
+  const updated = await storeService.updatePaymentLinkRecordDurably(link.id, { status: result.status, rawResponse: result.rawResponse });
+  if (!updated) throw new Error('Payment link status could not be recorded in durable storage.');
+  return { ...result, changed: true };
 }
 
 async function reconcileOnce() {
@@ -128,12 +134,15 @@ async function reconcileOnce() {
  */
 async function reconcilePendingLinks(links) {
   const pending = links.filter((l) => RECONCILABLE_STATUSES.includes(l.status));
-  await Promise.all(
+  const outcomes = await Promise.all(
     pending.map((link) =>
-      reconcileLink(link).catch((err) => logger.error(`On-demand Zoho reconciliation failed for payment link ${link.id}`, err, 'ZOHO_RECONCILIATION'))
+      reconcileLink(link).catch((err) => {
+        logger.error(`On-demand Zoho reconciliation failed for payment link ${link.id}`, err, 'ZOHO_RECONCILIATION');
+        return { changed: false };
+      })
     )
   );
-  return pending.length;
+  return outcomes.filter((outcome) => outcome && outcome.changed !== false).length;
 }
 
 /** Begin polling on an interval. Refuses to start twice or when disabled/unconfigured. */

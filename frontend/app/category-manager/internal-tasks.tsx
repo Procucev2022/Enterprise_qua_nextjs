@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { useDebouncedValue } from '@/lib/useDebouncedValue';
 import {
   Search,
   Filter,
@@ -554,13 +555,15 @@ export default function InternalTasksDashboard() {
     [activeFilters.assignedTo, activeFilters.taskCategory]
   );
 
+  const debouncedSearchQuery = useDebouncedValue(searchQuery);
+
   // Load Tasks from Database
   const loadTasks = useCallback(async () => {
     setIsLoading(true);
     setErrorMessage(null);
     try {
       const res = await fetchInternalTasks({
-        search: searchQuery,
+        search: debouncedSearchQuery,
         ...activeFilters,
         limit: pageSize,
         offset: (currentPage - 1) * pageSize,
@@ -572,12 +575,15 @@ export default function InternalTasksDashboard() {
     } finally {
       setIsLoading(false);
     }
-  }, [searchQuery, activeFilters, currentPage]);
+  }, [debouncedSearchQuery, activeFilters, currentPage]);
 
   useEffect(() => {
-    loadTaskTypes();
-    loadSummary();
-  }, [loadTaskTypes, loadSummary]);
+    void loadTaskTypes();
+  }, [loadTaskTypes]);
+
+  useEffect(() => {
+    void loadSummary();
+  }, [loadSummary]);
 
   const prevTabRef = useRef<ActionCenterTabKey>(activeTab);
   useEffect(() => {
@@ -622,21 +628,19 @@ export default function InternalTasksDashboard() {
     loadTasks();
   }, [loadTasks]);
 
-  // Handle Toolbar Assignee change
+  // Handle Toolbar Assignee change (updating activeFilters triggers loadSummary once via effect)
   const handleAssigneeChange = useCallback((assigneeVal: string) => {
     const nextVal = assigneeVal === 'all' ? '' : assigneeVal;
     setActiveFilters((prev) => ({ ...prev, assignedTo: nextVal }));
     setDraftFilters((prev) => ({ ...prev, assignedTo: nextVal }));
     setCurrentPage(1);
-    loadSummary(nextVal);
-  }, [loadSummary]);
+  }, []);
 
-  // Handle Toolbar Category change
+  // Handle Toolbar Category change (updating activeFilters triggers loadSummary once via effect)
   const handleCategoryChange = (categoryVal: string) => {
     setActiveFilters((prev) => ({ ...prev, taskCategory: categoryVal }));
     setDraftFilters((prev) => ({ ...prev, taskCategory: categoryVal }));
     setCurrentPage(1);
-    loadSummary(undefined, categoryVal);
   };
 
   // Summary Modal Columns Configuration

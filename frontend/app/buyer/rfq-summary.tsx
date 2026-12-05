@@ -86,13 +86,19 @@ export default function RFQSummary({ onViewQuotes, onCreateRFQ, onViewDetails }:
     setDeepDiveModalOpen,
     selectedRFQForDeepDive,
     isLoadingRFQs,
+    ensureRFQs,
     refreshRFQs,
   } = useApp();
 
+  // Prefer ensureRFQs so navigation does not duplicate WorkspaceShell's route-level /api/rfqs load.
+  const ensureRFQsRef = useRef(ensureRFQs);
+  ensureRFQsRef.current = ensureRFQs;
   const refreshRFQsRef = useRef(refreshRFQs);
   refreshRFQsRef.current = refreshRFQs;
   useEffect(() => {
-    if (typeof refreshRFQsRef.current === 'function') {
+    if (typeof ensureRFQsRef.current === 'function') {
+      void ensureRFQsRef.current();
+    } else if (typeof refreshRFQsRef.current === 'function') {
       void refreshRFQsRef.current();
     }
   }, []);

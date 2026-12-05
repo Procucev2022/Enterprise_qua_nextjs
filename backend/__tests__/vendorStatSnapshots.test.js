@@ -349,5 +349,30 @@ describeWithSqlite('vendor stat snapshots (migration 0052)', () => {
     const stored = JSON.parse(db.prepare('SELECT payload FROM vendor_stat_snapshots WHERE snapshot_key = ?').get(VENDOR_STAT_SNAPSHOT_CONFIG.PUBLIC_CATEGORY_KEY).payload);
     expect(Object.keys(stored).sort()).toEqual(['civil works', 'electrical', 'it']);
     expect(stored.it[0]).toBeGreaterThanOrEqual(stored.it[1]);
+    expect(stored.it[2]).toBe('IT');
+
+    // Public category counts and filter list reuse the same snapshot.
+    const pubAll = await vendorStatSnapshots.countPublicVendorsInCategory({ category: 'IT', activeOnly: false, now: NOW });
+    const pubActive = await vendorStatSnapshots.countPublicVendorsInCategory({ category: 'IT', activeOnly: true, now: NOW });
+    expect(pubAll).toBeGreaterThanOrEqual(pubActive);
+    expect(await vendorStatSnapshots.countPublicVendorsInCategory()).toBeNull();
+    expect(await vendorStatSnapshots.getPublicVendorCategories({ now: NOW })).toEqual(['Civil Works', 'Electrical', 'IT']);
+
+    // Legacy snapshot payloads without display names return null so callers fall back to live DISTINCT.
+    db.prepare('UPDATE vendor_stat_snapshots SET payload = ? WHERE snapshot_key = ?').run(
+      JSON.stringify({ it: [3, 2] }),
+      VENDOR_STAT_SNAPSHOT_CONFIG.PUBLIC_CATEGORY_KEY
+    );
+    queryCache.clear();
+    expect(await vendorStatSnapshots.getPublicVendorCategories({ now: NOW })).toBeNull();
+    expect(await vendorStatSnapshots.countPublicVendorsInCategory({ category: 'Unknown', activeOnly: true, now: NOW })).toBe(0);
+
+    // Off D1 or without a usable snapshot, both readers return null.
+    expireSnapshots();
+    expect(await vendorStatSnapshots.countPublicVendorsInCategory({ category: 'IT', now: NOW })).toBeNull();
+    expect(await vendorStatSnapshots.getPublicVendorCategories({ now: NOW })).toBeNull();
+    globalThis.__CF_ENV__ = undefined;
+    expect(await vendorStatSnapshots.countPublicVendorsInCategory({ category: 'IT', now: NOW })).toBeNull();
+    expect(await vendorStatSnapshots.getPublicVendorCategories({ now: NOW })).toBeNull();
   });
 });

@@ -72,7 +72,8 @@ describe('obdCallQueries', () => {
     expect(sqls[1]).toMatch(/CREATE TABLE IF NOT EXISTS obd_call_campaigns/);
     expect(pool.query.mock.calls[1][2].d1Text).toMatch(/campaign_id TEXT PRIMARY KEY/);
     expect(sqls[2]).toMatch(/CREATE INDEX IF NOT EXISTS idx_obd_call_campaigns_phone_created/);
-    expect(sqls[3]).toMatch(/SELECT/);
+    expect(sqls[3]).toMatch(/CREATE INDEX IF NOT EXISTS idx_obd_call_campaigns_rfq_vendor_created/);
+    expect(sqls[4]).toMatch(/SELECT/);
   });
 
   test('rethrows errors other than a missing table', async () => {
@@ -112,6 +113,6 @@ describe('obdCallQueries', () => {
 
   test('ensureTable runs the create statements', async () => {
     await obdCallQueries.ensureTable();
-    expect(pool.query).toHaveBeenCalledTimes(2);
+    expect(pool.query).toHaveBeenCalledTimes(3);
   });
 });

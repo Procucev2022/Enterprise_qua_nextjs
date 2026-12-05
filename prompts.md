@@ -11800,3 +11800,25 @@ Please proceed with all the DB optimization fixes possible you have observed.
 ```text
 resolve the files conflict issues as well in the PR raised for this branch
 ```
+
+
+---
+### Prompt 536
+**Timestamp**: 2026-12-05T11:18:17+05:30
+```text
+Database Optimization : Configure assistant instructions to audit database queries for efficiency and to streamline data fetching across the application. 
+
+Additionally, implement optimizations to minimize database compute hours, reduce resource usage, and enhance overall infrastructure efficiency.
+
+Please review the codebase to identify any locations where excessive or redundant data is being retrieved, and determine how to eliminate those unnecessary fetches.
+
+Currently we are using D1 database, where i see a lot of unnecessary database queries are happening, Can you please check & how we can optimize D1 database.
+```
+
+
+---
+### Prompt 537
+**Timestamp**: 2026-12-05T12:35:19+05:30
+```text
+please commit the changes
+```

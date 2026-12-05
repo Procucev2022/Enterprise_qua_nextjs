@@ -8,6 +8,7 @@
 
 const crypto = require('crypto');
 const pool = require('./pool');
+const d1Bridge = require('./d1Bridge');
 const { logger } = require('../services/loggerService');
 const {
   VENDOR_DIRECTORY_SESSION_STATUS,
@@ -240,7 +241,7 @@ async function findSessionById(id) {
     const rows = await pool.rows(
       'SELECT * FROM vendor_directory_sessions WHERE id = $1 LIMIT 1',
       [id],
-      { d1: true }
+      { d1: true, useCache: true, tag: 'vendor_directory_sessions', ttlMs: 15000 }
     );
     if (rows && rows.length > 0) {
       const session = mapRowToSession(rows[0]);
@@ -536,39 +537,62 @@ async function reconcileAbandonedSessions(inactivityTimeoutSeconds = VENDOR_DIRE
     );
 
     if (staleRows && staleRows.length > 0) {
-      for (const row of staleRows) {
+      const updates = staleRows.map((row) => {
         const lastActMs = new Date(row.last_activity_at).getTime();
         const loginMs = new Date(row.login_at).getTime();
         const logoutAtMs = lastActMs + timeoutMs;
         const durationSeconds = Math.max(0, Math.round((logoutAtMs - loginMs) / 1000));
         const logoutAtIso = new Date(logoutAtMs).toISOString();
+        return { id: row.id, logoutAtIso, durationSeconds };
+      });
 
-        await pool.query(
-          `UPDATE vendor_directory_sessions
+      const updateSql = `UPDATE vendor_directory_sessions
            SET status = $2,
                logout_at = $3,
                logout_reason = $4,
                duration_seconds = $5
-           WHERE id = $1`,
-          [
-            row.id,
-            VENDOR_DIRECTORY_SESSION_STATUS.CLOSED,
-            logoutAtIso,
-            VENDOR_DIRECTORY_LOGOUT_REASONS.INACTIVITY,
-            durationSeconds,
-          ],
-          { d1: true }
+           WHERE id = $1`;
+      const binding = d1Bridge.getD1Binding();
+      if (binding && updates.length > 1) {
+        await d1Bridge.batchD1(
+          binding,
+          updates.map((u) => ({
+            text: updateSql,
+            params: [
+              u.id,
+              VENDOR_DIRECTORY_SESSION_STATUS.CLOSED,
+              u.logoutAtIso,
+              VENDOR_DIRECTORY_LOGOUT_REASONS.INACTIVITY,
+              u.durationSeconds,
+            ],
+          }))
         );
+      } else {
+        for (const u of updates) {
+          await pool.query(
+            updateSql,
+            [
+              u.id,
+              VENDOR_DIRECTORY_SESSION_STATUS.CLOSED,
+              u.logoutAtIso,
+              VENDOR_DIRECTORY_LOGOUT_REASONS.INACTIVITY,
+              u.durationSeconds,
+            ],
+            { d1: true }
+          );
+        }
+      }
 
+      for (const u of updates) {
         reconciledCount++;
-        reconciledIds.push(row.id);
+        reconciledIds.push(u.id);
 
-        const mem = memoryDirectorySessions.get(row.id);
+        const mem = memoryDirectorySessions.get(u.id);
         if (mem) {
           mem.status = VENDOR_DIRECTORY_SESSION_STATUS.CLOSED;
-          mem.logoutAt = logoutAtIso;
+          mem.logoutAt = u.logoutAtIso;
           mem.logoutReason = VENDOR_DIRECTORY_LOGOUT_REASONS.INACTIVITY;
-          mem.durationSeconds = durationSeconds;
+          mem.durationSeconds = u.durationSeconds;
         }
       }
     }

@@ -355,7 +355,14 @@ async function query(text, params = [], options = {}) {
   }
 
   // 4. Cache storage if cache was enabled for this query
-  if (options.useCache && cacheKey && !isWrite && result && Array.isArray(result.rows)) {
+  if (
+    options.useCache &&
+    cacheKey &&
+    !isWrite &&
+    result &&
+    Array.isArray(result.rows) &&
+    (options.cacheEmpty !== false || result.rows.length > 0)
+  ) {
     const ttlMs = options.ttlMs || 60000;
     const tag = options.tag || queryAuditor.detectTable(sql) || 'general';
     queryCache.set(cacheKey, boundParams, result.rows, { tag, ttlMs, executionDurationMs: durationMs });

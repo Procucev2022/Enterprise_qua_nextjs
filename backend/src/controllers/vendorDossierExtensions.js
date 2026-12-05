@@ -163,20 +163,45 @@ async function getCreditHistory(req, res, next) {
     const rfqNumberMap = new Map();
     const uniqueRfqIds = [...new Set(transactions.map((t) => t.rfq_id).filter(Boolean).map(String))];
     if (uniqueRfqIds.length > 0) {
-      await Promise.all(
-        uniqueRfqIds.map(async (rid) => {
-          try {
-            const rfq = (typeof storeService.getRFQByIdAsync === 'function'
-              ? await storeService.getRFQByIdAsync(rid)
-              : storeService.getRFQById(rid));
-            if (rfq?.rfqNumber) {
-              rfqNumberMap.set(rid, String(rfq.rfqNumber));
-            }
-          } catch (_) {
-            // Keep raw rfq_id fallback if lookup fails
+      let unresolvedIds = uniqueRfqIds;
+      if (pool.hasStorage()) {
+        try {
+          const CHUNK_SIZE = 90;
+          for (let offset = 0; offset < uniqueRfqIds.length; offset += CHUNK_SIZE) {
+            const chunk = uniqueRfqIds.slice(offset, offset + CHUNK_SIZE);
+            const placeholders = chunk.map((_, i) => `$${i + 1}`).join(', ');
+            const batchRes = await pool.query(
+              `SELECT id, rfq_number FROM rfqs WHERE id IN (${placeholders})`,
+              chunk,
+              { d1: true }
+            );
+            (batchRes.rows || []).forEach((row) => {
+              if (row && row.id && row.rfq_number) {
+                rfqNumberMap.set(String(row.id), String(row.rfq_number));
+              }
+            });
           }
-        })
-      );
+          unresolvedIds = uniqueRfqIds.filter((rid) => !rfqNumberMap.has(rid));
+        } catch (_) {
+          // Fall back to store lookups if batch query fails
+        }
+      }
+      if (unresolvedIds.length > 0) {
+        await Promise.all(
+          unresolvedIds.map(async (rid) => {
+            try {
+              const rfq = (typeof storeService.getRFQByIdAsync === 'function'
+                ? await storeService.getRFQByIdAsync(rid)
+                : storeService.getRFQById(rid));
+              if (rfq?.rfqNumber) {
+                rfqNumberMap.set(rid, String(rfq.rfqNumber));
+              }
+            } catch (_) {
+              // Keep raw rfq_id fallback if lookup fails
+            }
+          })
+        );
+      }
     }
 
     const formattedTransactions = formatCreditHistoryEntries(ledger, rfqNumberMap);

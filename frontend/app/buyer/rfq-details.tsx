@@ -943,9 +943,6 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
       }
 
       setLocallyDownloaded(true);
-      if (typeof refreshVendorCredits === 'function') {
-        void refreshVendorCredits();
-      }
       showToast(
         'RFQ Downloaded',
         `Downloaded RFQ specification for ${activeRfq.rfqNumber}. Quote submission is now unlocked.`,
@@ -1510,28 +1507,37 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
   // Live vendor presence state (Online / Offline based on heartbeat / session activity)
   const [onlineVendors, setOnlineVendors] = useState<Set<string>>(new Set());
 
+  const presenceIdentifiers = useMemo(() => {
+    if (isVendor) return [];
+    return Array.from(
+      new Set(
+        vendorChannels.flatMap((c) => [c.vendorEmail, c.vendorId].filter(Boolean) as string[])
+      )
+    ).sort();
+  }, [vendorChannels, isVendor]);
+  const presenceKey = presenceIdentifiers.join('|');
+
   useEffect(() => {
+    if (isVendor || !presenceKey) return;
     let mounted = true;
+    const identifiers = presenceKey.split('|').filter(Boolean);
     const fetchPresence = async () => {
-      if (isVendor) return;
-      const identifiers = vendorChannels.flatMap((c) =>
-        [c.vendorEmail, c.vendorId].filter(Boolean) as string[]
-      );
-      if (identifiers.length === 0) return;
       const res = await getVendorPresence(identifiers);
       if (mounted && res.success && Array.isArray(res.onlineVendors)) {
         setOnlineVendors(new Set(res.onlineVendors.map((s) => s.toLowerCase())));
       }
     };
 
-    fetchPresence();
+    void fetchPresence();
     // Paused in a hidden tab; showing the tab again re-reads presence once and resumes.
-    const stopPolling = startVisibleInterval(fetchPresence, PRESENCE_POLL_INTERVAL_MS);
+    const stopPolling = startVisibleInterval(() => {
+      void fetchPresence();
+    }, PRESENCE_POLL_INTERVAL_MS);
     return () => {
       mounted = false;
       stopPolling();
     };
-  }, [vendorChannels, isVendor]);
+  }, [presenceKey, isVendor]);
 
   // Set default selected vendor
   useEffect(() => {

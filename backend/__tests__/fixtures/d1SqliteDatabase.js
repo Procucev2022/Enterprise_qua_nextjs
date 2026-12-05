@@ -62,11 +62,16 @@ function createD1SqliteDatabase() {
  */
 function installD1Binding(db, statements = []) {
   const run = (sql, args) => {
-    const isRead = /^\s*(SELECT|WITH)\b/i.test(sql);
-    const plan = isRead ? db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...args).map((row) => row.detail) : [];
+    const returnsRows = /^\s*(SELECT|WITH)\b/i.test(sql) || /\bRETURNING\b/i.test(sql);
+    const explainable = /^\s*(SELECT|WITH|UPDATE|DELETE)\b/i.test(sql);
+    const plan = explainable ? db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...args).map((row) => row.detail) : [];
     statements.push({ sql, plan });
-    const results = isRead ? db.prepare(sql).all(...args) : (db.prepare(sql).run(...args), []);
-    return { results, success: true, meta: {} };
+    if (returnsRows) {
+      const results = db.prepare(sql).all(...args);
+      return { results, success: true, meta: { changes: results.length } };
+    }
+    const info = db.prepare(sql).run(...args);
+    return { results: [], success: true, meta: { changes: Number(info?.changes || 0) } };
   };
   globalThis.__CF_ENV__ = {
     DB: {
@@ -75,6 +80,13 @@ function installD1Binding(db, statements = []) {
           bind: (...args) => ({ all: async () => run(sql, args) }),
           all: async () => run(sql, []),
         };
+      },
+      async batch(preparedStatements) {
+        const out = [];
+        for (const stmt of preparedStatements) {
+          out.push(await stmt.all());
+        }
+        return out;
       },
     },
   };

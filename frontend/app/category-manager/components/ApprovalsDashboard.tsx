@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import { useDebouncedValue } from '@/lib/useDebouncedValue';
 import {
   Clock,
   CheckCircle2,
@@ -248,6 +249,8 @@ export function ApprovalsDashboard({ onApprovalDecision }: ApprovalsDashboardPro
     }
   }, []);
 
+  const debouncedSearch = useDebouncedValue(search);
+
   // Load approvals list. A failed load clears the rows and shows the error in the table.
   const loadApprovals = useCallback(async () => {
     setIsLoading(true);
@@ -256,7 +259,7 @@ export function ApprovalsDashboard({ onApprovalDecision }: ApprovalsDashboardPro
       const res = await fetchApprovals({
         module: requestTypeFilter === 'all' ? undefined : requestTypeFilter,
         status: statusFilter === 'all' ? undefined : statusFilter,
-        search: search.trim() ? search.trim() : undefined,
+        search: debouncedSearch.trim() ? debouncedSearch.trim() : undefined,
         limit: pageSize,
         offset,
         sortBy: sortField,
@@ -279,7 +282,7 @@ export function ApprovalsDashboard({ onApprovalDecision }: ApprovalsDashboardPro
     pageSize,
     requestTypeFilter,
     statusFilter,
-    search,
+    debouncedSearch,
     sortField,
     sortOrder,
   ]);

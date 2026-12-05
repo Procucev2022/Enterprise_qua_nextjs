@@ -249,6 +249,7 @@ function LoginPageContent() {
     setCurrentUserSession(user);
     setIsLoggedIn(true);
     setCurrentRole(user.role);
+    // Deduped in store.tsx via dedupeRequest('bootstrap') so it coalesces with WorkspaceShell.
     if (typeof refreshFromDB === 'function') {
       void refreshFromDB();
     }
@@ -630,10 +631,6 @@ function LoginPageContent() {
         // The plan and free-RFQ balance come from the stored account record, which the
         // store syncs into state. The page does not write its own values here.
         setInitialSetupModalOpen(true);
-      } else if (selectedRegRole === 'vendor') {
-        if (typeof refreshFromDB === 'function') {
-          void refreshFromDB();
-        }
       }
 
       showToast(

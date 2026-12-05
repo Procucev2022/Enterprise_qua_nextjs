@@ -16,9 +16,9 @@
 
 5. Database Optimization & Query Efficiency Standard (Cloudflare D1)
 - The production database is Cloudflare D1 (SQLite); AGENTS.md section 7 is the source of truth.
-- D1 bills rows scanned, not rows returned, and runs one query at a time per database. Verify new or changed hot-path SQL with `EXPLAIN QUERY PLAN` in a `node:sqlite` test (`SEARCH ... USING INDEX`, never `SCAN` on large tables); expression indexes must match the query expression exactly.
-- Keep statements per request low (`d1Queries` / `d1RowsRead` in the `HTTP_REQUEST` log), avoid N+1 loops, never read data the response does not use, and cache read-mostly data with short TTLs.
-- Frontend loaders share in-flight requests through `dedupeRequest`, reuse route data for `ROUTE_DATA_FRESH_MS` unless an API write has settled since, and poll through `startVisibleInterval` so hidden tabs stop polling.
+- D1 bills rows scanned and rows written (each index adds a written row), and runs one query at a time per database. Verify new or changed hot-path SQL with `EXPLAIN QUERY PLAN` in a `node:sqlite` test (`SEARCH ... USING INDEX`, never `SCAN` on large tables); expression and partial indexes must match the query expression and `WHERE` clause exactly.
+- Keep statements per request low (`d1Queries` / `d1RowsRead` / `d1RowsWritten` in the `HTTP_REQUEST` log), avoid N+1 loops and `Promise.all` D1 bursts (use `IN (...)` <= 100 params or `batchD1()`), pass `skipCount: true` when `total` is unused, read whole-table vendor aggregates/filters from `vendor_stat_snapshots`, never execute writes/backfills on `GET` paths, list direct-DB routes in `STORE_HYDRATION_CONFIG`, cache read-mostly data with short TTLs (<= 60 s), and drop strictly redundant indexes after verifying plans.
+- Frontend loaders share in-flight requests through `dedupeRequest`, route-scope `ensureRouteData` for every role, reuse route data for `ROUTE_DATA_FRESH_MS` unless a collection-mutating write has settled since (exempt non-mutating non-GET endpoints in `API_MUTATION_TRACKING_EXEMPT_PATHS`), debounce server-backed search inputs (>= 350 ms with `AbortController`), gate fetches during first-login onboarding, and poll through `startVisibleInterval` with tab-resume cooldown.
 
 6. GraphQL Integration & Streamlined Fetching
 - Provide a unified `/graphql` endpoint for fine-grained field selection and batched data retrieval across enterprise entities (AGENTS.md section 8).

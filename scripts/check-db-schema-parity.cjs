@@ -43,6 +43,13 @@ const REQUIRED_ACCESS_PATHS = Object.freeze({
     { table: 'vendors', columns: ['source', 'created_at DESC'], query: 'vendor lists by source, newest first' },
     { table: 'rfqs', columns: ['status', 'created_at DESC'], query: 'RFQ lists by status, newest first' },
     { table: 'chaser_queue', columns: ['channel', 'created_at'], query: 'call log by channel and date' },
+    { table: 'chaser_queue', columns: ['vendor_id', 'created_at DESC'], query: 'vendor dossier communication history from chaser_queue' },
+    { table: 'obd_call_campaigns', columns: ['rfq_number', 'vendor_id', 'created_at DESC'], query: 'latest OBD call campaign per vendor and RFQ' },
+    { table: 'vendor_master_records', columns: ['lower(email)'], query: 'vendor dossier buyer lookup in vendor_master_records' },
+    { table: 'payment_dues_communications', columns: ['lower(account_type)'], query: 'directory KPI outreach analytics by account type' },
+    { table: 'vendor_directory_sessions', columns: ['lower(email)', 'login_at DESC'], query: 'vendor directory session history by email' },
+    { table: 'notifications', columns: ['recipient_id', 'created_at DESC'], query: 'notifications lookup by recipient ID' },
+    { table: 'event_outbox', columns: ['status', 'lease_until'], query: 'per-minute event outbox stale lease recovery' },
   ],
   d1: [
     { table: 'organization', columns: ['organization_name', 'org_type_uuid'], query: 'identity registration organization reuse' },
@@ -61,6 +68,13 @@ const REQUIRED_ACCESS_PATHS = Object.freeze({
     { table: 'vendors', columns: ['source', 'created_at DESC'], query: 'vendor lists by source, newest first' },
     { table: 'rfqs', columns: ['status', 'created_at DESC'], query: 'RFQ lists by status, newest first' },
     { table: 'chaser_queue', columns: ['channel', 'created_at'], query: 'call log by channel and date' },
+    { table: 'chaser_queue', columns: ['vendor_id', 'created_at DESC'], query: 'vendor dossier communication history from chaser_queue' },
+    { table: 'obd_call_campaigns', columns: ['rfq_number', 'vendor_id', 'created_at DESC'], query: 'latest OBD call campaign per vendor and RFQ' },
+    { table: 'vendor_master_records', columns: ['lower(email)'], query: 'vendor dossier buyer lookup in vendor_master_records' },
+    { table: 'payment_dues_communications', columns: ['lower(account_type)'], query: 'directory KPI outreach analytics by account type' },
+    { table: 'vendor_directory_sessions', columns: ['lower(email)', 'login_at DESC'], query: 'vendor directory session history by email' },
+    { table: 'notifications', columns: ['recipient_id', 'created_at DESC'], query: 'notifications lookup by recipient ID' },
+    { table: 'event_outbox', columns: ['status', 'lease_until'], query: 'per-minute event outbox stale lease recovery' },
   ],
 });
 

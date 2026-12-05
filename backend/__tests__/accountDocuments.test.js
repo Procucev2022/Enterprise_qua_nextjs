@@ -1148,16 +1148,40 @@ describe('Account Documents & Credit Workflows API', () => {
       const vEmail = await vendorDossierExtensions.resolveVendor('missing-id', { role: 'vendor', email: mockVendor.email });
       expect(vEmail).toBeDefined();
 
-      // getCreditHistory with mock transactions covering all types (PURCHASE, ADJUSTMENT, UNLOCK)
+      // getCreditHistory with mock transactions covering all types (PURCHASE, ADJUSTMENT, UNLOCK) + batch RFQ lookup
       jest.spyOn(domainQueries, 'getVendorCreditTransactionsFromDB').mockResolvedValueOnce([
         { transaction_type: 'INITIAL_ALLOCATION', amount: 5, balance_after: 5 },
         { transaction_type: 'PURCHASE_PLAN', amount: 10, balance_after: 15 },
         { transaction_type: 'REFUND_ADJUSTMENT', amount: 2, balance_after: 17 },
-        { transaction_type: 'RFQ_UNLOCK', amount: -1, balance_after: 16 },
+        { transaction_type: 'RFQ_UNLOCK', rfq_id: 'rfq-batch-1', amount: -1, balance_after: 16 },
+        { transaction_type: 'RFQ_UNLOCK', rfq_id: 'rfq-batch-2', amount: -1, balance_after: 15 },
       ]);
+      const poolStorageSpy = jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+      const poolBatchSpy = jest.spyOn(pool, 'query').mockResolvedValueOnce({
+        rows: [
+          { id: 'rfq-batch-1', rfq_number: 'RFQ-BATCH-001' },
+          { id: 'rfq-batch-2', rfq_number: 'RFQ-BATCH-002' },
+        ],
+      });
       const resCredits = { status: jest.fn().mockReturnThis(), json: jest.fn() };
       await vendorDossierExtensions.getCreditHistory({ params: { id: mockVendor.id }, user: { role: 'category_manager' } }, resCredits, jest.fn());
       expect(resCredits.json).toHaveBeenCalled();
+
+      // Batch RFQ lookup with empty/missing rows shape falls back to storeService
+      jest.spyOn(domainQueries, 'getVendorCreditTransactionsFromDB').mockResolvedValueOnce([
+        { transaction_type: 'RFQ_UNLOCK', rfq_id: 'rfq-batch-missing', amount: -1, balance_after: 14 },
+      ]);
+      poolBatchSpy.mockResolvedValueOnce({});
+      await vendorDossierExtensions.getCreditHistory({ params: { id: mockVendor.id }, user: { role: 'category_manager' } }, resCredits, jest.fn());
+
+      // Batch RFQ lookup failure falls back to storeService gracefully
+      jest.spyOn(domainQueries, 'getVendorCreditTransactionsFromDB').mockResolvedValueOnce([
+        { transaction_type: 'RFQ_UNLOCK', rfq_id: 'rfq-fallback-1', amount: -1, balance_after: 14 },
+      ]);
+      poolBatchSpy.mockRejectedValueOnce(new Error('DB batch unavailable'));
+      await vendorDossierExtensions.getCreditHistory({ params: { id: mockVendor.id }, user: { role: 'category_manager' } }, resCredits, jest.fn());
+      poolBatchSpy.mockRestore();
+      poolStorageSpy.mockRestore();
 
       // getCreditHistory with unlockedRfqIds
       jest.spyOn(storeService, 'getVendorRfqCredits').mockReturnValueOnce({

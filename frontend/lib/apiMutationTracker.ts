@@ -1,4 +1,8 @@
-import { API_MUTATION_TRACKING_EXEMPT_PATHS, ROUTE_DATA_FRESH_MS } from './constants';
+import {
+  API_MUTATION_TRACKING_EXEMPT_PATHS,
+  API_MUTATION_TRACKING_EXEMPT_PATTERNS,
+  ROUTE_DATA_FRESH_MS,
+} from './constants';
 import type { RouteDataKey, RouteDataLoad } from './types';
 
 /**
@@ -23,7 +27,8 @@ export function isApiMutationRequest(url: string, init?: RequestInit): boolean {
   const method = String(init?.method || 'GET').toUpperCase();
   if (READ_ONLY_METHODS.has(method)) return false;
   const path = url.split('?')[0];
-  return !API_MUTATION_TRACKING_EXEMPT_PATHS.includes(path);
+  if (API_MUTATION_TRACKING_EXEMPT_PATHS.includes(path)) return false;
+  return !API_MUTATION_TRACKING_EXEMPT_PATTERNS.some((pattern) => pattern.test(path));
 }
 
 /** Called when a collection's request starts. The store keeps the result once the load succeeds. */

@@ -134,7 +134,7 @@ async function getCommunicationOutreachAnalyticsFromDB({ accountType = 'all' } =
     ${whereClause}
   `;
   try {
-    const result = await pool.query(sql, params, { d1: true, d1Text: sql, useCache: true, tag: 'payment_dues_communications', ttlMs: 10000 });
+    const result = await pool.query(sql, params, { d1: true, d1Text: sql, useCache: true, tag: 'payment_dues_communications', ttlMs: 60000 });
     const rows = result?.rows || [];
     for (const r of rows) {
       let meta = {};
@@ -241,7 +241,6 @@ async function getBuyerDirectoryKPIStatsFromDB() {
     SELECT 
       COUNT(*)::int AS total_buyers,
       COUNT(CASE WHEN status IN ('ACTIVE_VERIFIED', 'VERIFIED') OR raw->>'status' IN ('ACTIVE_VERIFIED', 'VERIFIED') THEN 1 END)::int AS verified_buyers,
-      COUNT(CASE WHEN (raw->>'subscriptionPlan' IS NOT NULL AND raw->>'subscriptionPlan' NOT IN ('free_trial', 'none')) OR (raw->>'subscriptionTier' IS NOT NULL AND lower(raw->>'subscriptionTier') NOT LIKE '%free%') THEN 1 END)::int AS subscription_buyers,
       COUNT(CASE WHEN ${PAID_BUYER_SQL_PG} THEN 1 END)::int AS subscription_buyers,
       COUNT(CASE WHEN raw->>'sourcingMode' = 'Mode_0' OR raw->>'sourcingMode' IS NULL THEN 1 END)::int AS mode_0,
       COUNT(CASE WHEN raw->>'sourcingMode' = 'Mode_1' THEN 1 END)::int AS mode_1,
@@ -253,7 +252,6 @@ async function getBuyerDirectoryKPIStatsFromDB() {
     SELECT 
       CAST(COUNT(*) AS INTEGER) AS total_buyers,
       CAST(COUNT(CASE WHEN status IN ('ACTIVE_VERIFIED', 'VERIFIED') OR json_extract(raw, '$.status') IN ('ACTIVE_VERIFIED', 'VERIFIED') THEN 1 END) AS INTEGER) AS verified_buyers,
-      CAST(COUNT(CASE WHEN (json_extract(raw, '$.subscriptionPlan') IS NOT NULL AND json_extract(raw, '$.subscriptionPlan') NOT IN ('free_trial', 'none')) OR (json_extract(raw, '$.subscriptionTier') IS NOT NULL AND lower(json_extract(raw, '$.subscriptionTier')) NOT LIKE '%free%') THEN 1 END) AS INTEGER) AS subscription_buyers,
       CAST(COUNT(CASE WHEN ${PAID_BUYER_SQL_D1} THEN 1 END) AS INTEGER) AS subscription_buyers,
       CAST(COUNT(CASE WHEN json_extract(raw, '$.sourcingMode') = 'Mode_0' OR json_extract(raw, '$.sourcingMode') IS NULL THEN 1 END) AS INTEGER) AS mode_0,
       CAST(COUNT(CASE WHEN json_extract(raw, '$.sourcingMode') = 'Mode_1' THEN 1 END) AS INTEGER) AS mode_1,

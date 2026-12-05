@@ -1506,11 +1506,31 @@ export const LOGIN_LOGS_REALTIME_POLL_INTERVAL_MS = 15 * 1000;
  * through the API ends the reuse early, so the next page change reloads.
  */
 export const ROUTE_DATA_FRESH_MS = 30 * 1000;
-/** POST endpoints that change none of the data pages load (log beacons, presence heartbeat). */
+/** Shared debounce delay (ms) for server-backed search inputs across dashboards. */
+export const SEARCH_DEBOUNCE_MS = 350;
+/** In-memory TTL (ms) for the read-only category taxonomy tree. */
+export const CATEGORY_TAXONOMY_CACHE_TTL_MS = 5 * 60 * 1000;
+/** POST/PUT/PATCH endpoints that change none of the shared collections pages load (log beacons, presence heartbeat, notification read state, pre-creation extractors, OTP dispatches). */
 export const API_MUTATION_TRACKING_EXEMPT_PATHS: readonly string[] = Object.freeze([
   '/api/logs',
   '/api/logs/client-error',
   '/api/vendors/heartbeat',
+  '/api/notifications/read-all',
+  '/api/support-chat',
+  '/api/rfqs/extract',
+  '/api/rfqs/extract-file',
+  '/api/rfqs/extract-email',
+  '/api/rfqs/ingest',
+  '/api/rfqs/attachments',
+  '/api/auth/request-otp',
+  '/api/auth/vendor-directory/request-otp',
+  '/api/auth/vendor-directory/verify-otp',
+  '/api/approvals/send-otp',
+]);
+/** Parameterized non-GET endpoints exempt from busting shared route collection caches. */
+export const API_MUTATION_TRACKING_EXEMPT_PATTERNS: readonly RegExp[] = Object.freeze([
+  /^\/api\/notifications\/[^/]+\/read$/,
+  /^\/api\/user-preferences\/[^/]+$/,
 ]);
 /** Read-only database status endpoint (GET). */
 export const DB_STATUS_ENDPOINT = '/api/db/status';

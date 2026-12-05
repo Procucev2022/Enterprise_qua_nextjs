@@ -87,11 +87,12 @@ describe('event-outbox database operations', () => {
     ]);
     expect(querySpy.mock.calls[0][0]).toContain('FOR UPDATE SKIP LOCKED');
     expect(querySpy.mock.calls[0][2].d1Text).toContain('UPDATE event_outbox');
+    expect(querySpy.mock.calls[0][2].d1Text).not.toContain('json_each');
     expect(querySpy.mock.calls[0][1]).toEqual([
       params.now, params.staleBefore, params.limit, params.leaseToken, params.leaseUntil, null,
     ]);
     expect(querySpy.mock.calls[0][2].d1Params).toEqual([
-      params.now, params.staleBefore, params.limit, params.leaseToken, params.leaseUntil, null,
+      params.now, params.staleBefore, params.limit, params.leaseToken, params.leaseUntil,
     ]);
   });
 

@@ -10,23 +10,46 @@
  */
 export function startVisibleInterval(callback: () => void, intervalMs: number): () => void {
   let timer: ReturnType<typeof setInterval> | null = null;
+  let catchUpTimeout: ReturnType<typeof setTimeout> | null = null;
+  let lastRunAt = Date.now();
   const isVisible = () => document.visibilityState !== 'hidden';
+
+  const run = () => {
+    lastRunAt = Date.now();
+    callback();
+  };
 
   // Only called while no timer is running: at start-up and from the visible branch below.
   const start = () => {
-    timer = setInterval(callback, intervalMs);
+    timer = setInterval(run, intervalMs);
   };
   const stop = () => {
     if (timer !== null) {
       clearInterval(timer);
       timer = null;
     }
+    if (catchUpTimeout !== null) {
+      clearTimeout(catchUpTimeout);
+      catchUpTimeout = null;
+    }
   };
   const handleVisibilityChange = () => {
     if (isVisible()) {
-      if (timer === null) {
-        callback();
-        start();
+      if (timer === null && catchUpTimeout === null) {
+        const elapsed = Date.now() - lastRunAt;
+        if (elapsed >= intervalMs) {
+          run();
+          start();
+        } else {
+          // Avoid immediate polling/heartbeat storms when switching tabs briefly within the cadence.
+          catchUpTimeout = setTimeout(() => {
+            catchUpTimeout = null;
+            if (isVisible() && timer === null) {
+              run();
+              start();
+            }
+          }, Math.max(0, intervalMs - elapsed));
+        }
       }
     } else {
       stop();
