@@ -304,85 +304,91 @@ async function getInternalTasks({
 } = {}) {
   assertStorage('list-internal-tasks');
   const conditions = [];
+  const d1Conditions = [];
   const params = [];
   let paramIdx = 1;
 
+  const pushCondition = (pgExpr, d1Expr = pgExpr) => {
+    conditions.push(pgExpr);
+    d1Conditions.push(d1Expr);
+  };
+
   if (status && status !== 'all') {
-    conditions.push(`status = $${paramIdx++}`);
+    pushCondition(`t.status = $${paramIdx++}`);
     params.push(status);
   }
 
   if (priority && priority !== 'all') {
-    conditions.push(`priority = $${paramIdx++}`);
+    pushCondition(`t.priority = $${paramIdx++}`);
     params.push(priority);
   }
 
   if (taskCategory && taskCategory !== 'all') {
-    conditions.push(`(task_category = $${paramIdx} OR raw->>'taskCategory' = $${paramIdx} OR raw->>'task_category' = $${paramIdx})`);
+    pushCondition(
+      `(t.task_category = $${paramIdx} OR t.raw->>'taskCategory' = $${paramIdx} OR t.raw->>'task_category' = $${paramIdx})`,
+      `(t.task_category = $${paramIdx} OR json_extract(t.raw, '$.taskCategory') = $${paramIdx} OR json_extract(t.raw, '$.task_category') = $${paramIdx})`
+    );
     params.push(taskCategory);
     paramIdx++;
   }
 
   if (taskType && taskType !== 'all') {
-    conditions.push(`(task_type = $${paramIdx} OR raw->>'taskType' = $${paramIdx} OR raw->>'task_type' = $${paramIdx})`);
+    pushCondition(
+      `(t.task_type = $${paramIdx} OR t.raw->>'taskType' = $${paramIdx} OR t.raw->>'task_type' = $${paramIdx})`,
+      `(t.task_type = $${paramIdx} OR json_extract(t.raw, '$.taskType') = $${paramIdx} OR json_extract(t.raw, '$.task_type') = $${paramIdx})`
+    );
     params.push(taskType);
     paramIdx++;
   }
 
   if (taskTypeId && taskTypeId !== 'all') {
-    conditions.push(`task_type_id = $${paramIdx++}`);
+    pushCondition(`t.task_type_id = $${paramIdx++}`);
     params.push(taskTypeId);
   }
 
   if (relatedEntityType && relatedEntityType !== 'all') {
-    conditions.push(`related_entity_type = $${paramIdx++}`);
+    pushCondition(`t.related_entity_type = $${paramIdx++}`);
     params.push(relatedEntityType);
   }
 
   if (assignedTo && assignedTo !== 'all') {
-    conditions.push(`(assigned_to_user_id = $${paramIdx} OR lower(assigned_to_name) LIKE $${paramIdx + 1})`);
+    pushCondition(`(t.assigned_to_user_id = $${paramIdx} OR lower(t.assigned_to_name) LIKE $${paramIdx + 1})`);
     params.push(assignedTo);
     params.push(`%${escapeLikeWildcards(assignedTo.toLowerCase())}%`);
     paramIdx += 2;
   }
 
   if (createdBy && createdBy !== 'all') {
-    conditions.push(`(created_by_user_id = $${paramIdx} OR lower(created_by_name) LIKE $${paramIdx + 1})`);
+    pushCondition(`(t.created_by_user_id = $${paramIdx} OR lower(t.created_by_name) LIKE $${paramIdx + 1})`);
     params.push(createdBy);
     params.push(`%${escapeLikeWildcards(createdBy.toLowerCase())}%`);
     paramIdx += 2;
   }
 
   if (dueFrom) {
-    conditions.push(`due_date >= $${paramIdx++}`);
+    pushCondition(`t.due_date >= $${paramIdx++}`);
     params.push(dueFrom);
   }
 
   if (dueTo) {
-    conditions.push(`due_date <= $${paramIdx++}`);
+    pushCondition(`t.due_date <= $${paramIdx++}`);
     params.push(dueTo);
   }
 
   if (search && search.trim()) {
     const q = `%${escapeLikeWildcards(search.trim().toLowerCase())}%`;
-    conditions.push(
-      `(lower(title) LIKE $${paramIdx} OR lower(description) LIKE $${paramIdx} OR lower(task_number) LIKE $${paramIdx} OR lower(related_entity_label) LIKE $${paramIdx} OR lower(notes) LIKE $${paramIdx} OR lower(credit_account_name) LIKE $${paramIdx})`
+    // Qualify every column with `t.` so the LEFT JOIN against internal_task_types (which also has
+    // a `description` column) never triggers SQLite's "ambiguous column name: description".
+    pushCondition(
+      `(lower(t.title) LIKE $${paramIdx} OR lower(t.description) LIKE $${paramIdx} OR lower(t.task_number) LIKE $${paramIdx} OR lower(t.related_entity_label) LIKE $${paramIdx} OR lower(t.notes) LIKE $${paramIdx} OR lower(t.credit_account_name) LIKE $${paramIdx})`
     );
     params.push(q);
     paramIdx++;
   }
 
   const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+  const d1WhereClause = d1Conditions.length > 0 ? `WHERE ${d1Conditions.join(' AND ')}` : '';
 
-  // Count query
-  const countSql = `SELECT count(*) as total FROM internal_tasks ${whereClause}`;
-  const countResult = await pool.query(countSql, params, {
-    d1: true,
-    d1Text: countSql,
-  });
-  const total = countResult && countResult.rows && countResult.rows[0] ? Number(countResult.rows[0].total) : 0;
-
-  // Data query
   const safeLimit = Math.min(Math.max(Number(limit) || 50, 1), 200);
   const safeOffset = Math.max(Number(offset) || 0, 0);
 
@@ -394,19 +400,57 @@ async function getInternalTasks({
     SELECT
       t.*,
       tt.name as task_type_name,
-      tt.code as task_type_code
+      tt.code as task_type_code,
+      COUNT(*) OVER() as total_count
     FROM internal_tasks t
     LEFT JOIN internal_task_types tt ON t.task_type_id = tt.id
     ${whereClause}
     ORDER BY t.created_at DESC
     LIMIT $${limitParamIdx} OFFSET $${offsetParamIdx}
   `;
+  const d1DataSql = `
+    SELECT
+      t.*,
+      tt.name as task_type_name,
+      tt.code as task_type_code,
+      COUNT(*) OVER() as total_count
+    FROM internal_tasks t
+    LEFT JOIN internal_task_types tt ON t.task_type_id = tt.id
+    ${d1WhereClause}
+    ORDER BY t.created_at DESC
+    LIMIT $${limitParamIdx} OFFSET $${offsetParamIdx}
+  `;
   const dataResult = await pool.query(dataSql, dataParams, {
     d1: true,
-    d1Text: dataSql,
+    d1Text: d1DataSql,
+    useCache: true,
+    tag: 'internal_tasks',
+    ttlMs: 15000,
   });
 
-  const rows = (dataResult && dataResult.rows ? dataResult.rows : []).map(hydrateTaskRow);
+  const rawRows = dataResult && Array.isArray(dataResult.rows) ? dataResult.rows : [];
+  let total = 0;
+  if (rawRows.length > 0 && rawRows[0].total_count !== undefined && rawRows[0].total_count !== null) {
+    total = Number(rawRows[0].total_count);
+  } else if (rawRows.length === 0 && safeOffset > 0) {
+    const countSql = `SELECT count(*) as total FROM internal_tasks t ${whereClause}`;
+    const d1CountSql = `SELECT count(*) as total FROM internal_tasks t ${d1WhereClause}`;
+    const countResult = await pool.query(countSql, params, {
+      d1: true,
+      d1Text: d1CountSql,
+      useCache: true,
+      tag: 'internal_tasks',
+      ttlMs: 15000,
+    });
+    total = countResult && countResult.rows && countResult.rows[0] ? Number(countResult.rows[0].total) : 0;
+  } else {
+    total = rawRows.length;
+  }
+
+  const rows = rawRows.map((row) => {
+    const { total_count: _ignoredTotalCount, ...taskRow } = row;
+    return hydrateTaskRow(taskRow);
+  });
   return { rows, total };
 }
 
@@ -416,11 +460,14 @@ async function getInternalTasks({
 async function getInternalTaskSummary({ assignedTo = '', taskCategory = '' } = {}) {
   assertStorage('get-internal-task-summary');
   const conditions = [];
+  const d1Conditions = [];
   const params = [];
   let pIdx = 1;
 
   if (assignedTo && assignedTo !== 'all') {
-    conditions.push(`(assigned_to_user_id = $${pIdx} OR lower(assigned_to_name) LIKE $${pIdx + 1})`);
+    const clause = `(assigned_to_user_id = $${pIdx} OR lower(assigned_to_name) LIKE $${pIdx + 1})`;
+    conditions.push(clause);
+    d1Conditions.push(clause);
     params.push(assignedTo);
     params.push(`%${escapeLikeWildcards(assignedTo.toLowerCase())}%`);
     pIdx += 2;
@@ -428,6 +475,7 @@ async function getInternalTaskSummary({ assignedTo = '', taskCategory = '' } = {
 
   if (taskCategory && taskCategory !== 'all') {
     conditions.push(`(task_category = $${pIdx} OR raw->>'taskCategory' = $${pIdx} OR raw->>'task_category' = $${pIdx})`);
+    d1Conditions.push(`(task_category = $${pIdx} OR json_extract(raw, '$.taskCategory') = $${pIdx} OR json_extract(raw, '$.task_category') = $${pIdx})`);
     params.push(taskCategory);
     pIdx++;
   }
@@ -437,8 +485,9 @@ async function getInternalTaskSummary({ assignedTo = '', taskCategory = '' } = {
   params.push(today);
 
   const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+  const d1WhereClause = d1Conditions.length > 0 ? `WHERE ${d1Conditions.join(' AND ')}` : '';
 
-  const sql = `
+  const buildSummarySql = (clause) => `
     SELECT
       count(*) as total,
       sum(case when status IN ('New', 'Open', 'open') then 1 else 0 end) as new_tasks,
@@ -454,9 +503,17 @@ async function getInternalTaskSummary({ assignedTo = '', taskCategory = '' } = {
       sum(case when priority = 'Critical' and status NOT IN ('Completed', 'Closed', 'closed', 'Rejected', 'Cancelled') then 1 else 0 end) as critical_count,
       sum(case when due_date < $${overdueParamIdx} and status NOT IN ('Completed', 'Closed', 'closed', 'Rejected', 'Cancelled') then 1 else 0 end) as overdue_count
     FROM internal_tasks
-    ${whereClause}
+    ${clause}
   `;
-  const result = await pool.query(sql, params, { d1: true, d1Text: sql });
+  const sql = buildSummarySql(whereClause);
+  const d1Sql = buildSummarySql(d1WhereClause);
+  const result = await pool.query(sql, params, {
+    d1: true,
+    d1Text: d1Sql,
+    useCache: true,
+    tag: 'internal_tasks',
+    ttlMs: 15000,
+  });
   const row = result && result.rows && result.rows[0] ? result.rows[0] : {};
 
   return {
@@ -1186,8 +1243,8 @@ async function approveCreditTaskInD1(d1, task, actorId, actorName, approvalRemar
         SET raw = ${isTrial && buyerAccount
           ? `json_set(raw, '$.trialActive', json('true'), '$.trialDays', ${trialDays}, '$.trialStartDate', '${trialStartDate}', '$.trialEndDate', '${trialEndDate}')`
           : buyerAccount
-          ? `json_set(raw, '$.creditBalance', ${updatedBalanceExpr}, '$.available_credits', ${updatedBalanceExpr}, '$.remainingFreeRFQs', ${updatedBalanceExpr})`
-          : `json_set(raw, '$.freeQuotationCredits', ${updatedBalanceExpr}, '$.freeRfqDownloadCredits', ${updatedBalanceExpr}, '$.credits', ${updatedBalanceExpr})`},
+            ? `json_set(raw, '$.creditBalance', ${updatedBalanceExpr}, '$.available_credits', ${updatedBalanceExpr}, '$.remainingFreeRFQs', ${updatedBalanceExpr})`
+            : `json_set(raw, '$.freeQuotationCredits', ${updatedBalanceExpr}, '$.freeRfqDownloadCredits', ${updatedBalanceExpr}, '$.credits', ${updatedBalanceExpr})`},
             updated_at = CURRENT_TIMESTAMP
         WHERE id = $2
           AND EXISTS (SELECT 1 FROM internal_tasks WHERE id = $3 AND approval_status = 'PROCESSING')
@@ -1660,7 +1717,7 @@ async function approveCreditTask(id, actor = {}, remarks = '') {
             updated_at = CURRENT_TIMESTAMP
           WHERE id = $3 AND status = 'Pending'`,
           [actorName, approvalRemarks, task.id]
-        ).catch(() => {});
+        ).catch(() => { });
       } catch (syncErr) {
         logger.warn('Internal task approved but approvals sync failed', { error: syncErr.message, taskId: task.id }, 'INTERNAL_TASK_APPROVAL');
       }
@@ -1850,7 +1907,7 @@ async function rejectCreditTask(id, actor = {}, remarks = '') {
       WHERE id = $3 AND status = 'Pending'`,
       [actorName, rejectionRemarks, task.id],
       { d1: true }
-    ).catch(() => {});
+    ).catch(() => { });
   } catch (syncErr) {
     logger.warn('Internal task rejected but approvals sync failed', { error: syncErr.message, taskId: task.id }, 'INTERNAL_TASK_APPROVAL');
   }
@@ -2089,7 +2146,7 @@ async function getInternalAssignees() {
       d1: true,
       d1Text: staffSql,
       useCache: true,
-      tag: 'internal_tasks',
+      tag: 'user',
       ttlMs: 60000,
     });
     staffRows = staffResult?.rows || [];
@@ -2299,7 +2356,7 @@ async function syncLinkedTasksForApproval(approvalRecord = {}, action = 'Approve
           normalizedRemarks || `Task auto-closed on approval decision (${normalizedAction}).`,
         ],
         { d1: true, d1Text: actSql }
-      ).catch(() => {});
+      ).catch(() => { });
 
       if (updateRes?.rows?.[0]) {
         updatedTasks.push(hydrateTaskRow(updateRes.rows[0]));
@@ -2442,11 +2499,11 @@ async function reconcileStuckApprovalTasks({ force = false } = {}) {
 async function autoCompleteTasksForScenario(entityType, entityId, scenarioId, actor = {}) {
   if (!pool.hasStorage()) return [];
   const normalizedScenario = String(scenarioId || '').toLowerCase().trim();
-  const isAutoCompleteScenario = normalizedScenario === 'send_proposal' || 
-                                 normalizedScenario === 'send_corporate_email' ||
-                                 normalizedScenario.includes('proposal') ||
-                                 normalizedScenario.includes('corporate_email') ||
-                                 normalizedScenario.includes('corporate email');
+  const isAutoCompleteScenario = normalizedScenario === 'send_proposal' ||
+    normalizedScenario === 'send_corporate_email' ||
+    normalizedScenario.includes('proposal') ||
+    normalizedScenario.includes('corporate_email') ||
+    normalizedScenario.includes('corporate email');
   if (!isAutoCompleteScenario) return [];
 
   const scenarioLabel = normalizedScenario.includes('proposal') ? 'Commercial Proposal' : 'Corporate Email';

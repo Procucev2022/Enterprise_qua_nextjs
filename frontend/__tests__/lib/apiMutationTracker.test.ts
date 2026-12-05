@@ -30,6 +30,8 @@ describe('apiMutationTracker', () => {
       // Only the exact exempt paths and exempt patterns are skipped.
       expect(isApiMutationRequest('/api/notifications/notif-123/read', { method: 'PATCH' })).toBe(false);
       expect(isApiMutationRequest('/api/user-preferences/theme_mode', { method: 'PUT' })).toBe(false);
+      expect(isApiMutationRequest('/api/approvals/appr-42/send-otp', { method: 'POST' })).toBe(false);
+      expect(isApiMutationRequest('/api/rfqs/RFQ-1/quote-attachments', { method: 'POST' })).toBe(false);
       expect(isApiMutationRequest('/api/logs/archive', { method: 'POST' })).toBe(true);
     });
   });

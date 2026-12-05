@@ -11875,3 +11875,24 @@ Also,
 ```text
 resume
 ```
+
+---
+### Prompt 544
+**Timestamp**: 2026-12-05T20:08:08+05:30
+```text
+Database Optimization : Configure assistant instructions to audit database queries for efficiency and to streamline data fetching across the application. 
+
+Additionally, implement optimizations to minimize database compute hours, reduce resource usage, and enhance overall infrastructure efficiency.
+
+Please review the codebase to identify any locations where excessive or redundant data is being retrieved, and determine how to eliminate those unnecessary fetches.
+
+Currently we are using D1 database, where i see a lot of unnecessary database queries are happening, Can you please check & how we can optimize D1 database.
+```
+
+---
+### Prompt 545
+**Timestamp**: 2026-12-05T21:30:21+05:30
+```text
+keep commiting the changes
+```
+

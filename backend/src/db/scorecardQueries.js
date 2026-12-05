@@ -10,6 +10,7 @@
 
 const internalTaskQueries = require('./internalTaskQueries');
 const ticketQueries = require('./ticketQueries');
+const d1Bridge = require('./d1Bridge');
 
 const SCORECARD_ERRORS = Object.freeze({
   INVALID_CUSTOM_DATE: 'The custom date range needs valid startDate and endDate values.',
@@ -261,11 +262,28 @@ async function getScorecardData({
 } = {}) {
   const dateRange = resolveDateRange(period, startDate, endDate);
 
-  const [allTasks, staff, ticketsRes] = await Promise.all([
-    internalTaskQueries.listAllInternalTasks(),
-    internalTaskQueries.getInternalAssignees(),
-    ticketQueries.getTickets({ limit: 500 }),
-  ]);
+  const ticketParams = {
+    limit: 500,
+    dateFrom: dateRange.start,
+    dateTo: dateRange.end,
+    skipCount: true,
+  };
+  const isD1 = Boolean(d1Bridge.getD1Binding() || d1Bridge.getD1HttpClient());
+  let allTasks;
+  let staff;
+  let ticketsRes;
+  if (isD1) {
+    // Run sequentially on D1 so multiple multi-statement queries do not burst into one overload window.
+    allTasks = await internalTaskQueries.listAllInternalTasks();
+    staff = await internalTaskQueries.getInternalAssignees();
+    ticketsRes = await ticketQueries.getTickets(ticketParams);
+  } else {
+    [allTasks, staff, ticketsRes] = await Promise.all([
+      internalTaskQueries.listAllInternalTasks(),
+      internalTaskQueries.getInternalAssignees(),
+      ticketQueries.getTickets(ticketParams),
+    ]);
+  }
 
   const tasks = allTasks.filter((t) => isInDateRange(t.created_at, dateRange));
   const tickets = (ticketsRes?.rows || []).filter((t) => isInDateRange(t.created_at, dateRange));

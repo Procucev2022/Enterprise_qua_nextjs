@@ -86,4 +86,25 @@ describeWithSqlite('vendor credit history ledger seeding on the D1 schema', () =
     expect(second.statusCode).toBe(200);
     expect(db.prepare('SELECT COUNT(*) AS n FROM vendor_credit_transactions').get().n).toBe(3);
   });
+
+  test('resolves RFQ numbers in one batch query across both id and rfq_number without N+1 fallbacks', async () => {
+    db.prepare(`INSERT INTO rfqs (id, rfq_number, category, status, created_at, updated_at, raw)
+      VALUES ('rfq-1796202000001', 'RFQ260400001', 'IT', 'Active', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z', '{}'),
+             ('rfq-other-id', 'RFQ260400002', 'IT', 'Active', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z', '{}'),
+             ('rfq-no-num', NULL, 'IT', 'Active', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z', '{}')`).run();
+    jest.spyOn(storeService, 'getVendorRfqCredits').mockReturnValue({
+      freeCreditsAllocated: 5,
+      unlockedRfqIds: ['rfq-1796202000001', 'RFQ260400002', 'rfq-no-num'],
+    });
+    const fallbackSpy = jest.spyOn(storeService, 'getRFQByIdAsync').mockResolvedValue(null);
+
+    const res = mockResponse();
+    await vendorDossierExtensions.getCreditHistory({ params: { id: VENDORS[0].id }, query: {}, user: CATEGORY_MANAGER }, res, jest.fn());
+
+    expect(res.statusCode).toBe(200);
+    expect(res.body.success).toBe(true);
+    // Only the row lacking an rfq_number triggers the fallback; id and rfq_number matches resolve in 1 batch.
+    expect(fallbackSpy).toHaveBeenCalledTimes(1);
+    expect(fallbackSpy).toHaveBeenCalledWith('rfq-no-num');
+  });
 });

@@ -141,18 +141,17 @@ describe('internalTaskQueries', () => {
   describe('getInternalTasks', () => {
     test('builds SQL queries with all optional filter combinations and parses JSON columns', async () => {
       jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
-      jest.spyOn(pool, 'query')
-        .mockResolvedValueOnce({ rows: [{ total: '1' }] })
-        .mockResolvedValueOnce({
-          rows: [{
-            id: 'tsk_101',
-            title: 'Test Task',
-            status: 'Pending',
-            priority: 'High',
-            attachments: JSON.stringify([{ name: 'doc.pdf' }]),
-            raw: JSON.stringify({ key: 'val' }),
-          }],
-        });
+      const querySpy = jest.spyOn(pool, 'query').mockResolvedValueOnce({
+        rows: [{
+          id: 'tsk_101',
+          title: 'Test Task',
+          status: 'Pending',
+          priority: 'High',
+          attachments: JSON.stringify([{ name: 'doc.pdf' }]),
+          raw: JSON.stringify({ key: 'val' }),
+          total_count: '1',
+        }],
+      });
 
       const res = await queries.getInternalTasks({
         search: 'audit',
@@ -171,13 +170,15 @@ describe('internalTaskQueries', () => {
       expect(res.rows).toHaveLength(1);
       expect(res.rows[0].attachments).toEqual([{ name: 'doc.pdf' }]);
       expect(res.rows[0].raw).toEqual({ key: 'val' });
+      expect(res.rows[0].total_count).toBeUndefined();
+      // Every joined filter column is qualified with `t.` to avoid SQLite ambiguous column errors.
+      expect(querySpy.mock.calls[0][0]).toContain('lower(t.description) LIKE');
+      expect(querySpy).toHaveBeenCalledTimes(1);
     });
 
     test('applies no filters when the filter values are "all"', async () => {
       jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
-      const querySpy = jest.spyOn(pool, 'query')
-        .mockResolvedValueOnce({ rows: [{ total: '0' }] })
-        .mockResolvedValueOnce({ rows: [] });
+      const querySpy = jest.spyOn(pool, 'query').mockResolvedValueOnce({ rows: [] });
 
       const res = await queries.getInternalTasks({
         status: 'all',
@@ -188,7 +189,23 @@ describe('internalTaskQueries', () => {
       });
 
       expect(res.rows).toEqual([]);
+      expect(res.total).toBe(0);
       expect(querySpy.mock.calls[0][0]).not.toContain('WHERE');
+      expect(querySpy).toHaveBeenCalledTimes(1);
+    });
+
+    test('falls back to a count query only when offset > 0 returns an empty page', async () => {
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+      const querySpy = jest.spyOn(pool, 'query')
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({ rows: [{ total: '12' }] });
+
+      const res = await queries.getInternalTasks({ limit: 20, offset: 40 });
+
+      expect(res.rows).toEqual([]);
+      expect(res.total).toBe(12);
+      expect(querySpy).toHaveBeenCalledTimes(2);
+      expect(querySpy.mock.calls[1][0]).toContain('SELECT count(*) as total FROM internal_tasks t');
     });
 
     test('filters with taskCategory, taskType, createdBy, dueFrom, dueTo', async () => {

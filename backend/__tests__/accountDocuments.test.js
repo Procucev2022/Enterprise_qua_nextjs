@@ -2233,7 +2233,13 @@ describe('Account Documents & Credit Workflows API', () => {
         expect(pool.query).toHaveBeenCalledWith(
           expect.stringContaining('SELECT id, account_type'),
           expect.any(Array),
-          { d1: true }
+          expect.objectContaining({
+            d1: true,
+            d1Text: expect.stringContaining('LOWER(document_name) LIKE LOWER($3)'),
+            useCache: true,
+            tag: 'account_documents',
+            ttlMs: 30000,
+          })
         );
         expect(pgDocs.length).toBe(1);
 

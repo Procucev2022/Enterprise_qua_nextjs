@@ -38,6 +38,7 @@ const emailGatewayQueries = require('../db/emailGatewayQueries');
 const buyerProfileQueries = require('../db/buyerProfileQueries');
 const identityQueries = require('../db/identityQueries');
 const pool = require('../db/pool');
+const d1Bridge = require('../db/d1Bridge');
 const { logger } = require('./loggerService');
 const {
   EMAIL_GATEWAY_CONFIG,
@@ -5039,21 +5040,39 @@ async function pollBothInboxesOnce(buyerConfig = resolveConfig(), vendorConfig =
     emailGateway.isConfigured(vendorInviteConfig)
   );
 
-  const tasks = [
-    pollOptions ? emailGateway.pollOnce(buyerConfig, pollOptions) : emailGateway.pollOnce(buyerConfig),
-    pollOptions
+  const taskRunners = [
+    () => (pollOptions ? emailGateway.pollOnce(buyerConfig, pollOptions) : emailGateway.pollOnce(buyerConfig)),
+    () => (pollOptions
       ? emailGateway.pollVendorViaGmailApi(vendorConfig, pollOptions)
-      : emailGateway.pollVendorViaGmailApi(vendorConfig),
+      : emailGateway.pollVendorViaGmailApi(vendorConfig)),
   ];
   if (shouldPollInviteMailbox) {
-    tasks.push(
-      pollOptions
+    taskRunners.push(
+      () => (pollOptions
         ? emailGateway.pollVendorInviteViaGmailApi(vendorInviteConfig, pollOptions)
-        : emailGateway.pollVendorInviteViaGmailApi(vendorInviteConfig)
+        : emailGateway.pollVendorInviteViaGmailApi(vendorInviteConfig))
     );
   }
 
-  const settled = await Promise.allSettled(tasks);
+  // On Cloudflare D1, run each mailbox poll in turn so their retry-claim and ledger queries
+  // do not burst concurrently into the same 10-second overload window.
+  let settled;
+  const isD1Active = Boolean(
+    typeof d1Bridge.getD1Binding === 'function' && d1Bridge.getD1Binding()
+    || typeof d1Bridge.getD1HttpClient === 'function' && d1Bridge.getD1HttpClient()
+  );
+  if (isD1Active) {
+    settled = [];
+    for (const runTask of taskRunners) {
+      try {
+        settled.push({ status: 'fulfilled', value: await runTask() });
+      } catch (reason) {
+        settled.push({ status: 'rejected', reason });
+      }
+    }
+  } else {
+    settled = await Promise.allSettled(taskRunners.map((runTask) => runTask()));
+  }
   const buyerSettled = settled[0];
   const vendorSettled = settled[1];
   const vendorInviteSettled = shouldPollInviteMailbox ? settled[2] : null;

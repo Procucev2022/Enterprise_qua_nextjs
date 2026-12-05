@@ -49,6 +49,9 @@ const REQUIRED_ACCESS_PATHS = Object.freeze({
     { table: 'vendor_directory_sessions', columns: ['lower(email)', 'login_at DESC'], query: 'vendor directory session history by email' },
     { table: 'notifications', columns: ['recipient_id', 'created_at DESC'], query: 'notifications lookup by recipient ID' },
     { table: 'event_outbox', columns: ['status', 'lease_until'], query: 'per-minute event outbox stale lease recovery' },
+    { table: 'buyer_accounts', columns: ['(raw->>\'userId\')'], query: 'buyer account lookup by userId' },
+    { table: 'buyer_accounts', columns: ['(raw->>\'organizationId\')'], query: 'buyer account lookup by organizationId' },
+    { table: 'buyer_accounts', columns: ['lower(raw->>\'organizationName\')'], query: 'vendor dossier associated buyer lookup by organizationName' },
   ],
   d1: [
     { table: 'organization', columns: ['organization_name', 'org_type_uuid'], query: 'identity registration organization reuse' },
@@ -74,6 +77,9 @@ const REQUIRED_ACCESS_PATHS = Object.freeze({
     { table: 'notifications', columns: ['recipient_id', 'created_at DESC'], query: 'notifications lookup by recipient ID' },
     { table: 'event_outbox', columns: ['status', 'lease_until'], query: 'per-minute event outbox stale lease recovery' },
     { table: 'vendor_search_text', columns: ['vendor_id'], query: 'vendors triggers keeping the directory search text current' },
+    { table: 'buyer_accounts', columns: ['json_extract(raw, \'$.userId\')'], query: 'buyer account lookup by userId' },
+    { table: 'buyer_accounts', columns: ['json_extract(raw, \'$.organizationId\')'], query: 'buyer account lookup by organizationId' },
+    { table: 'buyer_accounts', columns: ['lower(json_extract(raw, \'$.organizationName\'))'], query: 'vendor dossier associated buyer lookup by organizationName' },
   ],
 });
 

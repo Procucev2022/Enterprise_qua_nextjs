@@ -104,14 +104,16 @@ async function reconcileLink(link) {
   return { ...result, changed: true };
 }
 
-async function reconcileOnce() {
-  try {
-    const purgedCount = await zohoWebhookQueries.purgeExpiredWebhookEvents();
-    if (purgedCount > 0) {
-      logger.info('Expired Zoho webhook receipts purged', { purgedCount }, 'ZOHO_RECONCILIATION');
+async function reconcileOnce({ includePurge = true } = {}) {
+  if (includePurge) {
+    try {
+      const purgedCount = await zohoWebhookQueries.purgeExpiredWebhookEvents();
+      if (purgedCount > 0) {
+        logger.info('Expired Zoho webhook receipts purged', { purgedCount }, 'ZOHO_RECONCILIATION');
+      }
+    } catch (error) {
+      logger.error('Expired Zoho webhook receipt cleanup failed', { error }, 'ZOHO_RECONCILIATION');
     }
-  } catch (error) {
-    logger.error('Expired Zoho webhook receipt cleanup failed', { error }, 'ZOHO_RECONCILIATION');
   }
 
   const pending = await storeService.getPaymentLinksByStatusIn(RECONCILABLE_STATUSES);

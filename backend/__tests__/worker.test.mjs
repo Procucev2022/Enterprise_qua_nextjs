@@ -4,6 +4,7 @@ let bindings;
 let app;
 let emailGateway;
 let reconciliation;
+let zohoWebhooks;
 let chasers;
 let eventOutbox;
 let dailyReport;
@@ -22,6 +23,7 @@ beforeEach(() => {
   app = { listen: jest.fn() };
   emailGateway = { pollBothInboxesOnce: jest.fn().mockResolvedValue({}) };
   reconciliation = { reconcileOnce: jest.fn().mockResolvedValue({}) };
+  zohoWebhooks = { purgeExpiredWebhookEvents: jest.fn().mockResolvedValue(0) };
   chasers = {
     dispatchDueChaserJobs: jest.fn().mockResolvedValue([]),
     dispatchDueRFQComparisonJobs: jest.fn().mockResolvedValue([]),
@@ -53,6 +55,7 @@ beforeEach(() => {
   jest.unstable_mockModule('../src/app.js', () => ({ default: app }));
   jest.unstable_mockModule('../src/services/emailGatewayService.js', () => ({ default: emailGateway }));
   jest.unstable_mockModule('../src/services/zohoReconciliationService.js', () => ({ default: reconciliation }));
+  jest.unstable_mockModule('../src/db/zohoWebhookQueries.js', () => ({ default: zohoWebhooks }));
   jest.unstable_mockModule('../src/services/rfqChaserScheduler.js', () => ({ default: chasers }));
   jest.unstable_mockModule('../src/services/eventOutboxService.js', () => ({ default: eventOutbox }));
   jest.unstable_mockModule('../src/services/dailyRfqReportService.js', () => ({ default: dailyReport }));
@@ -273,11 +276,13 @@ describe('Worker cron jobs', () => {
     expect(dailyReport.runScheduledDailyRfqReport).toHaveBeenCalledWith(scheduledTime);
     expect(dailyReport.runScheduledDailyRfqReport).toHaveBeenCalledTimes(1);
     expect(eventOutbox.purgeExpiredEventOutboxRows).toHaveBeenCalledTimes(1);
+    expect(zohoWebhooks.purgeExpiredWebhookEvents).toHaveBeenCalledTimes(1);
     expect(vendorStats.refreshVendorTotalsSnapshot).toHaveBeenCalledTimes(1);
     expect(vendorStats.refreshVendorCategorySnapshot).toHaveBeenCalledTimes(1);
     const order = [
       dailyReport.runScheduledDailyRfqReport,
       eventOutbox.purgeExpiredEventOutboxRows,
+      zohoWebhooks.purgeExpiredWebhookEvents,
       vendorStats.refreshVendorTotalsSnapshot,
       vendorStats.refreshVendorCategorySnapshot,
     ].map((fn) => fn.mock.invocationCallOrder[0]);
@@ -348,9 +353,10 @@ describe('Worker cron jobs', () => {
     const worker = await loadWorker();
     await worker.scheduled({ cron: '*/10 * * * *' }, {}, {});
     expect(store.hydrateFromDB).not.toHaveBeenCalled();
-    expect(reconciliation.reconcileOnce).toHaveBeenCalledTimes(1);
-    // The outbox purge moved to the daily trigger.
+    expect(reconciliation.reconcileOnce).toHaveBeenCalledWith({ includePurge: false });
+    // Housekeeping purges moved to the daily trigger.
     expect(eventOutbox.purgeExpiredEventOutboxRows).not.toHaveBeenCalled();
+    expect(zohoWebhooks.purgeExpiredWebhookEvents).not.toHaveBeenCalled();
     expect(vendorStats.refreshVendorTotalsSnapshot).not.toHaveBeenCalled();
   });
 

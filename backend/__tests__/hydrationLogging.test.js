@@ -30,7 +30,7 @@ describe('store hydration failure logging', () => {
 
     hydrationLayer.handle({
       method: 'GET',
-      path: '/api/rfqs',
+      path: '/api/audit',
       requestId: 'req-hydration-42',
     }, response, next);
     await new Promise((resolve) => setImmediate(resolve));
@@ -40,7 +40,7 @@ describe('store hydration failure logging', () => {
       expect.objectContaining({
         requestId: 'req-hydration-42',
         method: 'GET',
-        path: '/api/rfqs',
+        path: '/api/audit',
       }),
       'APP'
     );

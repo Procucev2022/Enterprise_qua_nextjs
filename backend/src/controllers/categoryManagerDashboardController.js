@@ -336,15 +336,21 @@ async function loadDashboardMetricsFromDB({ fromDate, toDate }) {
       CAST(COUNT(CASE WHEN ${directoryKPIQueries.PAID_BUYER_SQL_D1} THEN 1 END) AS INTEGER) AS buyer_subscriptions
     FROM buyer_accounts ${buyerFilter.d1Where}`;
 
+  const hasDateBounds = Boolean(fromDate || toDate);
+
   const rfqMonthlyPg = `
     SELECT to_char(date_trunc('month', ${RFQ_COL_PG}), 'YYYY-MM') AS ym,
       COUNT(*)::int AS rfqs,
-      COALESCE(SUM(${QUOTE_LEN_PG}), 0)::int AS quotes
+      COALESCE(SUM(${QUOTE_LEN_PG}), 0)::int AS quotes,
+      COUNT(CASE WHEN ${OPEN_CLAUSE_PG} THEN 1 END)::int AS open_rfqs,
+      COUNT(CASE WHEN ${OPEN_CLAUSE_PG} AND ${QUOTE_LEN_PG} = 0 THEN 1 END)::int AS rfqs_without_quotes
     FROM rfqs GROUP BY ym ORDER BY ym ASC`;
   const rfqMonthlyD1 = `
     SELECT strftime('%Y-%m', datetime(${RFQ_COL_D1})) AS ym,
       CAST(COUNT(*) AS INTEGER) AS rfqs,
-      CAST(COALESCE(SUM(${QUOTE_LEN_D1}), 0) AS INTEGER) AS quotes
+      CAST(COALESCE(SUM(${QUOTE_LEN_D1}), 0) AS INTEGER) AS quotes,
+      CAST(COUNT(CASE WHEN ${OPEN_CLAUSE_D1} THEN 1 END) AS INTEGER) AS open_rfqs,
+      CAST(COUNT(CASE WHEN ${OPEN_CLAUSE_D1} AND ${QUOTE_LEN_D1} = 0 THEN 1 END) AS INTEGER) AS rfqs_without_quotes
     FROM rfqs GROUP BY ym ORDER BY ym ASC`;
 
   const buyerMonthlyPg = `
@@ -396,6 +402,8 @@ async function loadDashboardMetricsFromDB({ fromDate, toDate }) {
   const paidVendorsPg = `SELECT id, created_at, raw FROM vendors WHERE ${directoryKPIQueries.PAID_VENDOR_SQL_PG}`;
   const paidVendorsD1 = `SELECT id, created_at, raw FROM vendors WHERE ${directoryKPIQueries.PAID_VENDOR_SQL_D1}`;
 
+  // For the default all-time view (no date bounds), rfqMonthly and buyerMonthly already aggregate
+  // every row across all months, so skip the duplicate whole-table rfqKpi and buyerKpi scans.
   const [
     rfqKpiRes,
     buyerKpiRes,
@@ -406,13 +414,17 @@ async function loadDashboardMetricsFromDB({ fromDate, toDate }) {
     vendorBoundedRes,
     cmLogins,
   ] = await executeQueries([
-    () => pool.query(rfqKpiPg, rfqFilter.params, { d1: true, d1Text: rfqKpiD1, d1Params: rfqFilter.d1Params, useCache: true, tag: 'rfqs', ttlMs: 15000 }),
-    () => pool.query(buyerKpiPg, buyerFilter.params, { d1: true, d1Text: buyerKpiD1, d1Params: buyerFilter.d1Params, useCache: true, tag: 'buyer_accounts', ttlMs: 15000 }),
+    () => (hasDateBounds
+      ? pool.query(rfqKpiPg, rfqFilter.params, { d1: true, d1Text: rfqKpiD1, d1Params: rfqFilter.d1Params, useCache: true, tag: 'rfqs', ttlMs: 15000 })
+      : Promise.resolve(null)),
+    () => (hasDateBounds
+      ? pool.query(buyerKpiPg, buyerFilter.params, { d1: true, d1Text: buyerKpiD1, d1Params: buyerFilter.d1Params, useCache: true, tag: 'buyer_accounts', ttlMs: 15000 })
+      : Promise.resolve(null)),
     () => pool.query(rfqMonthlyPg, [], { d1: true, d1Text: rfqMonthlyD1, useCache: true, tag: 'rfqs', ttlMs: 30000 }),
     () => pool.query(buyerMonthlyPg, [], { d1: true, d1Text: buyerMonthlyD1, useCache: true, tag: 'buyer_accounts', ttlMs: 30000 }),
     () => loadVendorStatsRow(monthsMeta, () => pool.query(vendorStatsPg, vendorStatsPgParams, { d1: true, d1Text: vendorStatsD1, d1Params: vendorStatsD1Params, useCache: true, tag: 'vendors', ttlMs: 30000 })),
     () => pool.query(paidVendorsPg, [], { d1: true, d1Text: paidVendorsD1, useCache: true, tag: 'vendors', ttlMs: 30000 }),
-    () => ((fromDate || toDate)
+    () => (hasDateBounds
       ? pool.query(
           `SELECT COUNT(*)::int AS total_vendors FROM vendors ${vendorFilter.pgWhere}`,
           vendorFilter.params,
@@ -429,8 +441,27 @@ async function loadDashboardMetricsFromDB({ fromDate, toDate }) {
     () => loadCmPortalLogins(fromDate, toDate),
   ]);
 
-  const rfqRow = rfqKpiRes?.rows?.[0] || {};
-  const buyerRow = buyerKpiRes?.rows?.[0] || {};
+  const rfqMonthlyRows = rfqMonthlyRes?.rows || [];
+  const buyerMonthlyRows = buyerMonthlyRes?.rows || [];
+  const rfqRow = rfqKpiRes
+    ? (rfqKpiRes.rows?.[0] || {})
+    : rfqMonthlyRows.reduce(
+        (acc, row) => ({
+          total_rfqs: acc.total_rfqs + Number(row.rfqs || 0),
+          open_rfqs: acc.open_rfqs + Number(row.open_rfqs || 0),
+          rfqs_without_quotes: acc.rfqs_without_quotes + Number(row.rfqs_without_quotes || 0),
+        }),
+        { total_rfqs: 0, open_rfqs: 0, rfqs_without_quotes: 0 }
+      );
+  const buyerRow = buyerKpiRes
+    ? (buyerKpiRes.rows?.[0] || {})
+    : buyerMonthlyRows.reduce(
+        (acc, row) => ({
+          total_buyers: acc.total_buyers + Number(row.cnt || 0),
+          buyer_subscriptions: acc.buyer_subscriptions + Number(row.subs || 0),
+        }),
+        { total_buyers: 0, buyer_subscriptions: 0 }
+      );
   const vendorStatsRow = vendorStatsRes?.rows?.[0] || {};
   const allTimeVendorTotal = Number(vendorStatsRow.total_vendors || 0);
   const totalVendorsCount = vendorBoundedRes

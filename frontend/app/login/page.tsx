@@ -126,7 +126,7 @@ function LoginPageContent() {
           return sp.get('email');
         }
       }
-    } catch {}
+    } catch { }
     return null;
   })();
   const initialEmail = (emailQuery || emailFromRedirect || '').trim();
@@ -234,8 +234,8 @@ function LoginPageContent() {
         currentUserSession?.role === 'vendor' && currentUserSession.passwordChangeRequired
           ? (redirectParam ? `/vendor-first-login?redirect=${encodeURIComponent(targetRoute)}` : '/vendor-first-login')
           : currentUserSession?.role === 'buyer' && (currentUserSession.passwordChangeRequired || currentUserSession.onboardingRequired)
-          ? (redirectParam ? `/buyer-first-login?redirect=${encodeURIComponent(targetRoute)}` : '/buyer-first-login')
-          : targetRoute;
+            ? (redirectParam ? `/buyer-first-login?redirect=${encodeURIComponent(targetRoute)}` : '/buyer-first-login')
+            : targetRoute;
       router.replace(destination);
     }
   }, [isLoggedIn, currentRole, currentUserSession, router, redirectParam]);
@@ -249,8 +249,12 @@ function LoginPageContent() {
     setCurrentUserSession(user);
     setIsLoggedIn(true);
     setCurrentRole(user.role);
+    const requiresFirstLoginOnboarding =
+      (user.role === 'vendor' && Boolean(user.passwordChangeRequired)) ||
+      (user.role === 'buyer' && Boolean(user.passwordChangeRequired || user.onboardingRequired));
     // Deduped in store.tsx via dedupeRequest('bootstrap') so it coalesces with WorkspaceShell.
-    if (typeof refreshFromDB === 'function') {
+    // Skip while mandatory first-login onboarding is active so /api/bootstrap is not fetched prematurely.
+    if (!requiresFirstLoginOnboarding && typeof refreshFromDB === 'function') {
       void refreshFromDB();
     }
     showToast(
@@ -271,8 +275,8 @@ function LoginPageContent() {
       user.role === 'vendor' && user.passwordChangeRequired
         ? (redirectParam ? `/vendor-first-login?redirect=${encodeURIComponent(targetRoute)}` : '/vendor-first-login')
         : user.role === 'buyer' && (user.passwordChangeRequired || user.onboardingRequired)
-        ? (redirectParam ? `/buyer-first-login?redirect=${encodeURIComponent(targetRoute)}` : '/buyer-first-login')
-        : targetRoute
+          ? (redirectParam ? `/buyer-first-login?redirect=${encodeURIComponent(targetRoute)}` : '/buyer-first-login')
+          : targetRoute
     );
   };
 
@@ -662,17 +666,15 @@ function LoginPageContent() {
   const otpModeActive = loginAuthMode === 'email_otp';
 
   const tabClass = (active: boolean) =>
-    `pb-2.5 -mb-px text-sm sm:text-base border-b-2 transition-all ${
-      active
-        ? 'font-bold text-[#0B1B3D] dark:text-white border-[#1D5BD8]'
-        : 'font-semibold text-slate-500 dark:text-gray-500 border-transparent hover:text-slate-700 dark:hover:text-gray-300'
+    `pb-2.5 -mb-px text-sm sm:text-base border-b-2 transition-all ${active
+      ? 'font-bold text-[#0B1B3D] dark:text-white border-[#1D5BD8]'
+      : 'font-semibold text-slate-500 dark:text-gray-500 border-transparent hover:text-slate-700 dark:hover:text-gray-300'
     }`;
 
   const modeClass = (active: boolean) =>
-    `flex-1 py-1.5 rounded-lg text-sm leading-5 transition-all flex items-center justify-center ${
-      active
-        ? 'bg-white dark:bg-gray-900 text-[#0B1B3D] dark:text-white font-bold shadow-[0_1px_3px_rgba(15,23,42,0.12)]'
-        : 'text-slate-600 dark:text-gray-400 font-semibold hover:text-slate-800'
+    `flex-1 py-1.5 rounded-lg text-sm leading-5 transition-all flex items-center justify-center ${active
+      ? 'bg-white dark:bg-gray-900 text-[#0B1B3D] dark:text-white font-bold shadow-[0_1px_3px_rgba(15,23,42,0.12)]'
+      : 'text-slate-600 dark:text-gray-400 font-semibold hover:text-slate-800'
     }`;
 
   return (
@@ -740,23 +742,20 @@ function LoginPageContent() {
                     }
                   >
                     <div
-                      className={`w-7 h-7 rounded-full flex items-center justify-center font-bold text-xs mb-2 ${
-                        s.highlight ? 'bg-[#38C3F2] text-[#0B1B3D]' : 'bg-[#0E2A5C] text-white'
-                      }`}
+                      className={`w-7 h-7 rounded-full flex items-center justify-center font-bold text-xs mb-2 ${s.highlight ? 'bg-[#38C3F2] text-[#0B1B3D]' : 'bg-[#0E2A5C] text-white'
+                        }`}
                     >
                       {s.n}
                     </div>
                     <div
-                      className={`font-bold text-sm leading-snug ${
-                        s.highlight ? 'text-white' : 'text-[#0B1B3D] dark:text-white'
-                      }`}
+                      className={`font-bold text-sm leading-snug ${s.highlight ? 'text-white' : 'text-[#0B1B3D] dark:text-white'
+                        }`}
                     >
                       {s.title}
                     </div>
                     <div
-                      className={`text-xs mt-1 leading-snug ${
-                        s.highlight ? 'text-blue-200' : 'text-slate-500 dark:text-slate-400'
-                      }`}
+                      className={`text-xs mt-1 leading-snug ${s.highlight ? 'text-blue-200' : 'text-slate-500 dark:text-slate-400'
+                        }`}
                     >
                       {s.sub}
                     </div>
@@ -1000,11 +999,10 @@ function LoginPageContent() {
                           setSelectedRegRole('buyer');
                           setRegStep('form');
                         }}
-                        className={`py-2 px-3 rounded-lg text-sm font-bold flex items-center justify-center gap-1.5 transition-all ${
-                          selectedRegRole === 'buyer'
-                            ? 'bg-white dark:bg-gray-900 text-indigo-600 dark:text-indigo-400 shadow-xs'
-                            : 'text-slate-500 dark:text-gray-400 hover:text-slate-700'
-                        }`}
+                        className={`py-2 px-3 rounded-lg text-sm font-bold flex items-center justify-center gap-1.5 transition-all ${selectedRegRole === 'buyer'
+                          ? 'bg-white dark:bg-gray-900 text-indigo-600 dark:text-indigo-400 shadow-xs'
+                          : 'text-slate-500 dark:text-gray-400 hover:text-slate-700'
+                          }`}
                       >
                         <Building2 size={14} />
                         <span>Buyer</span>
@@ -1015,11 +1013,10 @@ function LoginPageContent() {
                           setSelectedRegRole('vendor');
                           setRegStep('form');
                         }}
-                        className={`py-2 px-3 rounded-lg text-sm font-bold flex items-center justify-center gap-1.5 transition-all ${
-                          selectedRegRole === 'vendor'
-                            ? 'bg-white dark:bg-gray-900 text-indigo-600 dark:text-indigo-400 shadow-xs'
-                            : 'text-slate-500 dark:text-gray-400 hover:text-slate-700'
-                        }`}
+                        className={`py-2 px-3 rounded-lg text-sm font-bold flex items-center justify-center gap-1.5 transition-all ${selectedRegRole === 'vendor'
+                          ? 'bg-white dark:bg-gray-900 text-indigo-600 dark:text-indigo-400 shadow-xs'
+                          : 'text-slate-500 dark:text-gray-400 hover:text-slate-700'
+                          }`}
                       >
                         <Truck size={14} />
                         <span>Vendor Partner</span>

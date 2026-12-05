@@ -13,6 +13,13 @@ const vendorStatSnapshots = require('../src/db/vendorStatSnapshotQueries');
 const eventOutboxQueries = require('../src/db/eventOutboxQueries');
 const internalTaskQueries = require('../src/db/internalTaskQueries');
 const paymentDuesQueries = require('../src/db/paymentDuesQueries');
+const buyerProfileQueries = require('../src/db/buyerProfileQueries');
+const buyerAccountController = require('../src/controllers/buyerAccountController');
+const scorecardQueries = require('../src/db/scorecardQueries');
+const emailGatewayService = require('../src/services/emailGatewayService');
+const zohoReconciliationService = require('../src/services/zohoReconciliationService');
+const zohoWebhookQueries = require('../src/db/zohoWebhookQueries');
+const storeService = require('../src/services/storeService');
 
 const describeWithSqlite = DatabaseSync ? describe : describe.skip;
 const BACKEND_ROOT = path.resolve(__dirname, '..');
@@ -359,5 +366,153 @@ describeWithSqlite('D1 query optimization and index cleanup (migration 0053)', (
       updatedBy: 'Webhook',
     });
     expect(gwUpdated.deliveryStatus).toBe('Read');
+  });
+
+  test('migration 0056 adds partial buyer_accounts indexes, drops 8 redundant indexes, and ships both dialects', () => {
+    const names = new Set(
+      db.prepare("SELECT name FROM sqlite_master WHERE type = 'index'").all().map((row) => row.name)
+    );
+    const pass2Added = [
+      'idx_buyer_accounts_raw_user_id',
+      'idx_buyer_accounts_raw_org_id',
+      'idx_buyer_accounts_raw_org_name_lower',
+    ];
+    const pass2Dropped = [
+      'idx_buyer_accounts_corporate_email',
+      'idx_buyer_accounts_corp_email_nocase',
+      'idx_vendors_corporate_email',
+      'idx_vendors_major_category',
+      'idx_vendors_status',
+      'idx_vendor_upload_history_buyer',
+      'idx_vendor_upload_history_owner',
+      'idx_vdir_sessions_email',
+    ];
+    for (const idx of pass2Added) expect(names.has(idx)).toBe(true);
+    for (const idx of pass2Dropped) expect(names.has(idx)).toBe(false);
+
+    expect(fs.existsSync(path.join(MIGRATIONS, '0056_d1_pass2_index_and_query_optimization.d1.sql'))).toBe(true);
+    expect(fs.existsSync(path.join(MIGRATIONS, '0056_d1_pass2_index_and_query_optimization.pg.sql'))).toBe(true);
+
+    // Retained hot-path plans after redundant index drops still search indexes.
+    expect(planOf(
+      "SELECT id FROM vendors WHERE major_category = 'IT' COLLATE NOCASE ORDER BY created_at DESC LIMIT 20"
+    )).toContain('idx_vendors_major_category_created_at');
+    expect(planOf(
+      "SELECT raw FROM vendors WHERE json_extract(raw, '$.corporateEmail') = 'a@b.com' COLLATE NOCASE LIMIT 1"
+    )).toContain('idx_vendors_corp_email_nocase');
+    expect(planOf(
+      "SELECT id, rfq_number FROM rfqs WHERE id IN ('r1', 'r2') OR rfq_number IN ('r1', 'r2')"
+    )).toContain('MULTI-INDEX OR');
+  });
+
+  test('getAssociatedBuyersForVendorFromDB and resolveBuyerAccount search buyer_accounts via migration 0056 indexes without full scans', async () => {
+    db.prepare(`INSERT INTO buyer_accounts (id, corporate_email, status, is_active, created_at, updated_at, raw)
+      VALUES ('ba-pass2-1', 'procure@acme.test', 'ACTIVE_VERIFIED', 1, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z', ?)`).run(
+      JSON.stringify({
+        id: 'ba-pass2-1',
+        userId: 'user-pass2-1',
+        organizationId: 'org-pass2-1',
+        organizationName: 'Acme Industrial Corp',
+        corporateEmail: 'procure@acme.test',
+      })
+    );
+
+    statements.length = 0;
+    const associated = await domainQueries.getAssociatedBuyersForVendorFromDB({
+      id: 'v-pass2-1',
+      buyerId: 'ba-pass2-1',
+      buyerEmail: 'procure@acme.test',
+      addedByBuyerCompany: 'Acme Industrial Corp',
+    }, 50);
+    expect(associated.map((b) => b.id)).toContain('ba-pass2-1');
+    const buyerLookup = statements.find((s) => s.sql.includes('FROM buyer_accounts'));
+    const buyerPlan = buyerLookup.plan.join(' | ');
+    expect(buyerPlan).toContain('idx_buyer_accounts_corporate_email_lower');
+    expect(buyerPlan).toContain('idx_buyer_accounts_raw_org_name_lower');
+    expect(fullScanOf('buyer_accounts', buyerPlan)).toBe(false);
+
+    // resolveBuyerAccount by userId uses idx_buyer_accounts_raw_user_id + idx_buyer_accounts_raw_org_id
+    statements.length = 0;
+    queryCache.clear();
+    const resolved = await buyerAccountController.resolveBuyerAccount('user-pass2-1');
+    expect(resolved).toMatchObject({ id: 'ba-pass2-1', userId: 'user-pass2-1' });
+    const resolveStmt = statements.find((s) => s.sql.includes("json_extract(raw, '$.userId')"));
+    const resolvePlan = resolveStmt.plan.join(' | ');
+    expect(resolvePlan).toContain('idx_buyer_accounts_raw_user_id');
+    expect(resolvePlan).toContain('idx_buyer_accounts_raw_org_id');
+    expect(resolvePlan).toContain('idx_buyer_accounts_corporate_email_lower');
+    expect(fullScanOf('buyer_accounts', resolvePlan)).toBe(false);
+  });
+
+  test('getInternalTasks qualifies joined columns (no ambiguous description error) and returns total in one query', async () => {
+    db.prepare(`INSERT INTO internal_task_types (id, name, code, default_module, description)
+      VALUES ('itt-pass2', 'Credit Review', 'credit_review', 'CREDITS', 'Type desc')`).run();
+    db.prepare(`INSERT INTO internal_tasks (id, task_number, title, description, task_type_id, task_category, task_type, status, priority, raw)
+      VALUES ('tsk-pass2', 'TSK-200', 'Audit Credit', 'Urgent review description', 'itt-pass2', 'CREDIT_MANAGEMENT', 'Add Credits', 'Open', 'High', ?)`).run(
+      JSON.stringify({ taskCategory: 'CREDIT_MANAGEMENT', taskType: 'Add Credits' })
+    );
+
+    statements.length = 0;
+    const res = await internalTaskQueries.getInternalTasks({
+      search: 'urgent review',
+      taskCategory: 'CREDIT_MANAGEMENT',
+      taskType: 'Add Credits',
+      status: 'Open',
+      limit: 20,
+      offset: 0,
+    });
+    expect(res.total).toBe(1);
+    expect(res.rows).toHaveLength(1);
+    expect(res.rows[0].id).toBe('tsk-pass2');
+    expect(res.rows[0].task_type_name).toBe('Credit Review');
+    expect(statements.filter((s) => s.sql.includes('internal_tasks'))).toHaveLength(1);
+  });
+
+  test('findCategoryTaxonomy reads category_division in a single pass on D1 and preserves first_seen ordering', async () => {
+    db.prepare(`INSERT INTO category_division (uuid, division, category, created_ts) VALUES
+      ('cd-1', 'Civil Works', 'Steel', '2025-01-01T00:00:00Z'),
+      ('cd-2', 'Civil Works', 'Cement', '2025-01-02T00:00:00Z'),
+      ('cd-3', 'CAPEX', 'Boilers', '2025-02-01T00:00:00Z')`).run();
+
+    statements.length = 0;
+    const taxonomy = await buyerProfileQueries.findCategoryTaxonomy();
+    expect(taxonomy).toEqual([
+      { majorCategory: 'Civil Works', minorCategories: ['Cement', 'Steel'] },
+      { majorCategory: 'CAPEX', minorCategories: ['Boilers'] },
+    ]);
+    const taxStmt = statements.find((s) => s.sql.includes('category_division'));
+    expect(taxStmt.sql).not.toContain('join (');
+  });
+
+  test('scorecard, email gateway, and zoho reconciliation avoid parallel D1 bursts and repeated purges', async () => {
+    // Scorecard runs sequentially on D1 and passes skipCount to ticketQueries
+    const score = await scorecardQueries.getScorecardData({ period: 'this_month' });
+    expect(score).toHaveProperty('teamScores');
+
+    // Zoho reconciliation supports skipping daily purge on the 10-minute cron
+    const purgeSpy = jest.spyOn(zohoWebhookQueries, 'purgeExpiredWebhookEvents').mockResolvedValue(0);
+    jest.spyOn(storeService, 'getPaymentLinksByStatusIn').mockResolvedValue([]);
+    await zohoReconciliationService.reconcileOnce({ includePurge: false });
+    expect(purgeSpy).not.toHaveBeenCalled();
+
+    // Email gateway polls mailboxes sequentially on D1 without overlapping execution
+    let active = 0;
+    let maxActive = 0;
+    const sequentialPoll = jest.fn(async () => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      await new Promise((r) => setImmediate(r));
+      active -= 1;
+      return { considered: 0, ingested: 0 };
+    });
+    jest.spyOn(emailGatewayService, 'pollOnce').mockImplementation(sequentialPoll);
+    jest.spyOn(emailGatewayService, 'pollVendorViaGmailApi').mockImplementation(sequentialPoll);
+    jest.spyOn(emailGatewayService, 'isConfigured').mockReturnValue(false);
+    await emailGatewayService.pollBothInboxesOnce(
+      { address: 'rfq@procucev.test' },
+      { address: 'vendor@procucev.test' }
+    );
+    expect(maxActive).toBe(1);
+    expect(sequentialPoll).toHaveBeenCalledTimes(2);
   });
 });

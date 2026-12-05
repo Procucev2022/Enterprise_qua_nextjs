@@ -87,6 +87,18 @@ async function resolveBuyerAccount(identifier, req = null) {
         buyer = await domainQueries.getBuyerAccountByEmailFromDB(identifier);
       }
       if (!buyer) {
+        // On D1, search each indexed access path via a UNION on rowid so SQLite uses
+        // idx_buyer_accounts_raw_user_id, idx_buyer_accounts_raw_org_id (migration 0056),
+        // and idx_buyer_accounts_corporate_email_lower instead of scanning every buyer_accounts row.
+        const d1ResolveSql = `SELECT raw FROM buyer_accounts
+           WHERE rowid IN (
+             SELECT rowid FROM buyer_accounts WHERE json_extract(raw, '$.userId') = $1
+             UNION
+             SELECT rowid FROM buyer_accounts WHERE json_extract(raw, '$.organizationId') = $1
+             UNION
+             SELECT rowid FROM buyer_accounts WHERE lower(corporate_email) = lower($1)
+           )
+           ORDER BY is_active DESC, updated_at DESC LIMIT 1`;
         const queryRes = await pool.query(
           `SELECT raw FROM buyer_accounts 
            WHERE raw->>'userId' = $1 
@@ -96,7 +108,7 @@ async function resolveBuyerAccount(identifier, req = null) {
               OR lower(corporate_email) = lower($1)
            ORDER BY is_active DESC, updated_at DESC LIMIT 1`,
           [identifier],
-          { d1: true }
+          { d1: true, d1Text: d1ResolveSql, useCache: true, tag: 'buyer_accounts', ttlMs: 30000 }
         );
         if (queryRes?.rows?.[0]?.raw) {
           const raw = queryRes.rows[0].raw;
@@ -1987,6 +1999,7 @@ module.exports = {
   getBuyerPaymentHistory,
   getBuyerUploadedVendors,
   getBuyerDirectoryKPIStats,
+  resolveBuyerAccount,
   assertCategoryManagerOrAdmin,
   assertCategoryManagerOrBuyer,
 };

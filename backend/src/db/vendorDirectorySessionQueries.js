@@ -80,7 +80,7 @@ async function ensureVendorDirectorySessionsTable() {
     await pool.query(tableSql, [], { d1: true });
     try {
       await pool.query('CREATE INDEX IF NOT EXISTS idx_vdir_sessions_user ON vendor_directory_sessions(user_uuid)', [], { d1: true });
-      await pool.query('CREATE INDEX IF NOT EXISTS idx_vdir_sessions_email ON vendor_directory_sessions(email)', [], { d1: true });
+      await pool.query('CREATE INDEX IF NOT EXISTS idx_vdir_sessions_email_lower_login ON vendor_directory_sessions(lower(email), login_at DESC)', [], { d1: true });
       await pool.query('CREATE INDEX IF NOT EXISTS idx_vdir_sessions_status ON vendor_directory_sessions(status)', [], { d1: true });
     } catch (indexError) {
       logWarn('Vendor Directory session table exists but index creation failed', indexError, {
@@ -287,7 +287,7 @@ async function findActiveSession(id) {
     const rows = await pool.rows(
       'SELECT * FROM vendor_directory_sessions WHERE id = $1 AND status = $2 LIMIT 1',
       [id, VENDOR_DIRECTORY_SESSION_STATUS.ACTIVE],
-      { d1: true }
+      { d1: true, useCache: true, tag: 'vendor_directory_sessions', ttlMs: 15000 }
     );
     if (rows && rows.length > 0) {
       const session = mapRowToSession(rows[0]);
@@ -454,18 +454,36 @@ async function listSessionHistory(filters = {}) {
   const offset = filters.offset !== undefined ? Math.max(0, Number(filters.offset)) : (page - 1) * limit;
 
   try {
-    const countSql = `SELECT count(*) as total FROM vendor_directory_sessions ${whereClause}`;
-    const countRows = await pool.rows(countSql, values, { d1: true });
-    const total = Number(countRows?.[0]?.total || 0);
-
     const listSql = `
-      SELECT * FROM vendor_directory_sessions
+      SELECT *, COUNT(*) OVER() as total_count FROM vendor_directory_sessions
       ${whereClause}
       ORDER BY login_at DESC
       LIMIT $${paramIndex++} OFFSET $${paramIndex++}
     `;
-    const rows = await pool.rows(listSql, [...values, limit, offset], { d1: true });
-    const sessions = (rows || []).map(mapRowToSession);
+    const rows = await pool.rows(listSql, [...values, limit, offset], {
+      d1: true,
+      useCache: true,
+      tag: 'vendor_directory_sessions',
+      ttlMs: 15000,
+    });
+    const rawRows = Array.isArray(rows) ? rows : [];
+    let total = rawRows.length;
+    if (rawRows.length > 0 && rawRows[0].total_count !== undefined && rawRows[0].total_count !== null) {
+      total = Number(rawRows[0].total_count);
+    } else if (rawRows.length === 0 && offset > 0) {
+      const countSql = `SELECT count(*) as total FROM vendor_directory_sessions ${whereClause}`;
+      const countRows = await pool.rows(countSql, values, {
+        d1: true,
+        useCache: true,
+        tag: 'vendor_directory_sessions',
+        ttlMs: 15000,
+      });
+      total = Number(countRows?.[0]?.total || 0);
+    }
+    const sessions = rawRows.map((row) => {
+      const { total_count: _ignoredTotalCount, ...sessionRow } = row;
+      return mapRowToSession(sessionRow);
+    });
 
     return {
       sessions,

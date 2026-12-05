@@ -1532,12 +1532,17 @@ export const API_MUTATION_TRACKING_EXEMPT_PATHS: readonly string[] = Object.free
   '/api/auth/request-otp',
   '/api/auth/vendor-directory/request-otp',
   '/api/auth/vendor-directory/verify-otp',
+  '/api/auth/logout',
   '/api/approvals/send-otp',
+  '/api/internal-tasks/check-reminders',
+  '/api/rfqs/email-gateway/poll',
 ]);
 /** Parameterized non-GET endpoints exempt from busting shared route collection caches. */
 export const API_MUTATION_TRACKING_EXEMPT_PATTERNS: readonly RegExp[] = Object.freeze([
   /^\/api\/notifications\/[^/]+\/read$/,
   /^\/api\/user-preferences\/[^/]+$/,
+  /^\/api\/approvals\/[^/]+\/send-otp$/,
+  /^\/api\/rfqs\/[^/]+\/quote-attachments$/,
 ]);
 /** Read-only database status endpoint (GET). */
 export const DB_STATUS_ENDPOINT = '/api/db/status';

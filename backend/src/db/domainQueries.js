@@ -1995,31 +1995,50 @@ async function getAssociatedBuyersForVendorFromDB(vendor, limit = 100) {
   if (allIds.length > 0 || allEmails.length > 0 || allCompanies.length > 0) {
     const conditions = [];
     const params = [];
+    const d1Branches = [];
+    const d1Params = [];
 
     if (allIds.length > 0) {
       const idPlaceholders = allIds.map((_, i) => `$${params.length + i + 1}`).join(', ');
       params.push(...allIds);
       conditions.push(`id IN (${idPlaceholders}) OR lower(raw->>'id') IN (${idPlaceholders.toLowerCase()})`);
+
+      const d1IdPlaceholders = allIds.map((_, i) => `$${d1Params.length + i + 1}`).join(', ');
+      d1Params.push(...allIds);
+      d1Branches.push(`SELECT rowid FROM buyer_accounts WHERE id IN (${d1IdPlaceholders})`);
     }
 
     if (allEmails.length > 0) {
       const emailPlaceholders = allEmails.map((_, i) => `$${params.length + i + 1}`).join(', ');
       params.push(...allEmails);
       conditions.push(`lower(corporate_email) IN (${emailPlaceholders})`);
+
+      const d1EmailPlaceholders = allEmails.map((_, i) => `$${d1Params.length + i + 1}`).join(', ');
+      d1Params.push(...allEmails);
+      d1Branches.push(`SELECT rowid FROM buyer_accounts WHERE lower(corporate_email) IN (${d1EmailPlaceholders})`);
     }
 
     if (allCompanies.length > 0) {
       const compPlaceholders = allCompanies.map((_, i) => `$${params.length + i + 1}`).join(', ');
       params.push(...allCompanies);
       conditions.push(`lower(raw->>'organizationName') IN (${compPlaceholders}) OR lower(raw->>'companyName') IN (${compPlaceholders})`);
+
+      const d1CompPlaceholders = allCompanies.map((_, i) => `$${d1Params.length + i + 1}`).join(', ');
+      d1Params.push(...allCompanies);
+      // Uses migration 0056's partial expression index idx_buyer_accounts_raw_org_name_lower.
+      d1Branches.push(
+        `SELECT rowid FROM buyer_accounts WHERE json_extract(raw, '$.organizationName') IS NOT NULL AND lower(json_extract(raw, '$.organizationName')) IN (${d1CompPlaceholders})`
+      );
     }
 
     if (conditions.length > 0) {
       try {
+        const safeBuyerLimit = Number(limit) || 50;
+        const d1Text = `SELECT id, corporate_email, status, created_at, raw FROM buyer_accounts WHERE rowid IN (${d1Branches.join(' UNION ')}) LIMIT ${safeBuyerLimit}`;
         const buyersResult = await pool.query(
-          `SELECT id, corporate_email, status, created_at, raw FROM buyer_accounts WHERE (${conditions.join(' OR ')}) LIMIT ${Number(limit) || 50}`,
+          `SELECT id, corporate_email, status, created_at, raw FROM buyer_accounts WHERE (${conditions.join(' OR ')}) LIMIT ${safeBuyerLimit}`,
           params,
-          { d1: true, useCache: true, tag: 'buyer_accounts', ttlMs: 120000 }
+          { d1: true, d1Text, d1Params, useCache: true, tag: 'buyer_accounts', ttlMs: 120000 }
         );
         for (const row of buyersResult.rows || []) {
           const rawBuyer = parseRaw(row.raw) || {};
@@ -2093,7 +2112,20 @@ async function getActiveCategoryMatchedRFQsForVendorFromDB(vendor, limit = 100) 
        ORDER BY created_at DESC
        LIMIT 300`,
       [],
-      { d1: true }
+      {
+        d1: true,
+        d1Text: `SELECT id, rfq_number, category, status, created_at, updated_at, raw
+       FROM rfqs
+       WHERE lower(COALESCE(status, '')) NOT LIKE '%closed%'
+         AND lower(COALESCE(status, '')) NOT LIKE '%cancel%'
+         AND lower(COALESCE(status, '')) NOT LIKE '%expire%'
+         AND lower(COALESCE(status, '')) NOT LIKE '%complete%'
+       ORDER BY created_at DESC
+       LIMIT 300`,
+        useCache: true,
+        tag: 'rfqs',
+        ttlMs: 30000,
+      }
     );
   } catch (err) {
     logger.warn('Failed querying active RFQs from DB for vendor category matching', { error: err.message }, 'DATABASE_QUERY');

@@ -13164,12 +13164,30 @@ class StoreService {
     let scopedCatalogue = [];
     if (sessionEmail) {
       const email = String(sessionEmail).toLowerCase();
-      const ownVendor = (this.vendors || []).find((v) => (v.email || '').toLowerCase() === email);
+      const ownVendor =
+        (Array.isArray(vendors) ? vendors : []).find((v) => (v.email || '').toLowerCase() === email) ||
+        (this.vendors || []).find((v) => (v.email || '').toLowerCase() === email);
       if (ownVendor) {
-        scopedCatalogue = (this.vendorCatalogue || []).filter((p) => p.vendorId === ownVendor.id);
+        if (pool.hasStorage() && !this.isHydratedFromDB && typeof domainQueries.getVendorCatalogueByVendorFromDB === 'function') {
+          try {
+            scopedCatalogue = (await domainQueries.getVendorCatalogueByVendorFromDB(ownVendor.id, 100)) || [];
+          } catch {
+            scopedCatalogue = (this.vendorCatalogue || []).filter((p) => p.vendorId === ownVendor.id);
+          }
+        } else {
+          scopedCatalogue = (this.vendorCatalogue || []).filter((p) => p.vendorId === ownVendor.id);
+        }
       }
     } else if (!scopedBuyerId) {
-      scopedCatalogue = (this.vendorCatalogue || []).slice(0, 50);
+      if (pool.hasStorage() && !this.isHydratedFromDB && typeof domainQueries.getVendorCatalogueFromDB === 'function') {
+        try {
+          scopedCatalogue = (await domainQueries.getVendorCatalogueFromDB(50)) || [];
+        } catch {
+          scopedCatalogue = (this.vendorCatalogue || []).slice(0, 50);
+        }
+      } else {
+        scopedCatalogue = (this.vendorCatalogue || []).slice(0, 50);
+      }
     }
 
     let buyerAccounts = this.buyerAccounts;

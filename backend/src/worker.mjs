@@ -96,6 +96,7 @@ globalThis.__CF_WAIT_UNTIL__ = waitUntil;
 const appModule = await import('./app.js');
 const emailGatewayModule = await import('./services/emailGatewayService.js');
 const zohoReconciliationModule = await import('./services/zohoReconciliationService.js');
+const zohoWebhookQueriesModule = await import('./db/zohoWebhookQueries.js');
 const rfqChaserSchedulerModule = await import('./services/rfqChaserScheduler.js');
 const eventOutboxModule = await import('./services/eventOutboxService.js');
 const dailyRfqReportModule = await import('./services/dailyRfqReportService.js');
@@ -104,6 +105,7 @@ const vendorSearchTextModule = await import('./db/vendorSearchTextQueries.js');
 const app = appModule.default || appModule;
 const emailGatewayService = emailGatewayModule.default || emailGatewayModule;
 const zohoReconciliationService = zohoReconciliationModule.default || zohoReconciliationModule;
+const zohoWebhookQueries = zohoWebhookQueriesModule.default || zohoWebhookQueriesModule;
 const rfqChaserScheduler = rfqChaserSchedulerModule.default || rfqChaserSchedulerModule;
 const eventOutboxService = eventOutboxModule.default || eventOutboxModule;
 const dailyRfqReportService = dailyRfqReportModule.default || dailyRfqReportModule;
@@ -210,6 +212,7 @@ async function scheduled(controller, workerEnv, ctx) {
         await dailyRfqReportService.runScheduledDailyRfqReport(scheduledTime);
       },
       () => eventOutboxService.purgeExpiredEventOutboxRows(),
+      () => zohoWebhookQueries.purgeExpiredWebhookEvents(),
       () => vendorStatSnapshots.refreshVendorTotalsSnapshot(),
       () => vendorStatSnapshots.refreshVendorCategorySnapshot(),
     ]);
@@ -222,7 +225,7 @@ async function scheduled(controller, workerEnv, ctx) {
     // The vendor_search_text copy (migration 0055) then continues in small batches until it is
     // complete; after that each run costs one row read.
     await runCronJobsInTurn([
-      () => zohoReconciliationService.reconcileOnce(),
+      () => zohoReconciliationService.reconcileOnce({ includePurge: false }),
       () => vendorStatSnapshots.refreshMissingVendorStatSnapshots(),
       () => vendorSearchText.backfillVendorSearchText(),
     ]);

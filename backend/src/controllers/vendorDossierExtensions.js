@@ -178,18 +178,20 @@ async function getCreditHistory(req, res, next) {
       let unresolvedIds = uniqueRfqIds;
       if (pool.hasStorage()) {
         try {
-          const CHUNK_SIZE = 90;
+          const CHUNK_SIZE = 45;
           for (let offset = 0; offset < uniqueRfqIds.length; offset += CHUNK_SIZE) {
             const chunk = uniqueRfqIds.slice(offset, offset + CHUNK_SIZE);
             const placeholders = chunk.map((_, i) => `$${i + 1}`).join(', ');
             const batchRes = await pool.query(
-              `SELECT id, rfq_number FROM rfqs WHERE id IN (${placeholders})`,
+              `SELECT id, rfq_number FROM rfqs WHERE id IN (${placeholders}) OR rfq_number IN (${placeholders})`,
               chunk,
-              { d1: true }
+              { d1: true, useCache: true, tag: 'rfqs', ttlMs: 30000 }
             );
             (batchRes.rows || []).forEach((row) => {
               if (row && row.id && row.rfq_number) {
-                rfqNumberMap.set(String(row.id), String(row.rfq_number));
+                const rfqNum = String(row.rfq_number);
+                rfqNumberMap.set(String(row.id), rfqNum);
+                rfqNumberMap.set(rfqNum, rfqNum);
               }
             });
           }

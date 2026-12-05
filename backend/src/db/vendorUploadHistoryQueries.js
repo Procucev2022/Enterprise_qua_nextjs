@@ -338,9 +338,6 @@ async function deleteUploadHistory({ id, fileName, ownerKeys = [], buyerIds = []
                   AND (${targetPredicates.join(' OR ')})`;
   const result = await runWithTableRetry(() => pool.query(sql, params, {
     d1: true,
-    useCache: true,
-    tag: 'vendor_upload_history',
-    ttlMs: 30000,
   }));
   return result?.rowCount || 0;
 }
