@@ -170,9 +170,12 @@ export interface VendorChannelEmail {
 export interface VendorFollowUpRecord {
   id?: string;
   name?: string;
+  companyName?: string | null;
   vendorId: string;
   vendorName: string;
   phone: string;
+  vendorPhone?: string | null;
+  vendorEmail?: string | null;
   contactPerson: string;
   isBuyerUploaded?: boolean | null;
   source?: string | null;
@@ -470,6 +473,8 @@ export interface FetchAllVendorsOptions {
   /** Filter to only subscription (paid/tier) vendors. */
   subscription?: boolean;
   subscriptionOnly?: boolean;
+  /** Filter to only buyer-uploaded vendors (across all buyers for CM/Admin; scoped to own for buyer). */
+  buyerUploadedOnly?: boolean;
 }
 
 /** Outcome of fetching one page of the full (unfiltered-by-category) vendor directory. */
@@ -813,6 +818,7 @@ export interface RFQBroadcast {
 export interface RFQAssignedVendor {
   id?: string;
   name: string;
+  companyName?: string | null;
   /** Ownership fields copied from the vendor record. isBuyerUploaded (vendor-summary) reads them. */
   isBuyerUploaded?: boolean | null;
   isProcucevNetwork?: boolean | null;
@@ -1092,6 +1098,7 @@ export interface VendorEvaluationSelectOption {
   phone: string | null;
   isBuyerUploaded: boolean;
   overallScore: number | null;
+  buyerAttribution?: string | null;
 }
 
 /** Props of the buyer evaluation summary screen. */
@@ -1099,6 +1106,7 @@ export interface VendorEvaluationSummaryProps {
   evaluationRecord?: VendorEvaluationRecord | null;
   vendorEvaluation?: VendorEvaluationRecord | null;
   onBack?: () => void;
+  portalMode?: 'buyer' | 'management';
 }
 
 export interface VendorEvaluationRecord {
@@ -2483,6 +2491,8 @@ export interface UserSession {
    */
   vendorMasterUploaded?: boolean;
   authMethod?: 'PASSWORD' | 'EMAIL_OTP' | 'TEMP_PASSWORD' | 'INSTANT_DEMO';
+  emailVerified?: boolean;
+  verificationStatus?: string | null;
 }
 
 export interface BuyerOnboardingPayload {
@@ -4019,6 +4029,8 @@ export interface ActionCenterSummaryPopupModalProps<T = Record<string, unknown>>
   searchPlaceholder?: string;
   searchKeys?: string[];
   initialPageSize?: number;
+  isLoading?: boolean;
+  error?: string | null;
 }
 
 /** Category properties present on a resolved assigned/invited supplier entry. */
@@ -4271,7 +4283,11 @@ export type VendorSubmittedCategoriesResult =
 /** Props for the shared AddVendorButton component (trigger button + Add Vendor modal). */
 export interface AddVendorButtonProps {
   /** Optional callback invoked after the backend confirms creating a vendor. */
-  onVendorAdded?: (vendor: VendorEntry) => void;
+  onVendorAdded?: (vendor: VendorEntry) => void | Promise<void>;
+  /** Optional callback invoked after the backend confirms creating or inviting a vendor. */
+  onSuccess?: (vendor: VendorEntry) => void | Promise<void>;
+  /** Optional RFQ ID or RFQ number when adding/inviting a vendor directly from an RFQ Details page. */
+  rfqId?: string;
   /** Optional CSS class override for the trigger button. */
   buttonClassName?: string;
   /** Optional icon size in pixels for the `+` icon inside the trigger button (default 14). */

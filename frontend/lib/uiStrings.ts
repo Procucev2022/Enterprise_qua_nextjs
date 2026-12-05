@@ -14,9 +14,12 @@ export const UI_STRINGS = {
     credentialsFailedTitle: 'Vendor Added — Credentials Email Failed',
     credentialsFailedMessage: '{name} was added, but login credentials could not be delivered. Please contact support to retry the invitation.',
     accountExistsMessage: '{name} already has a Procucev login; no new credentials were sent.',
+    accountExistsInvitedMessage: '{name} already has a Procucev login (no new credentials were sent) and has been invited to RFQ {rfqNumber}.',
     credentialsQueuedTitle: 'Vendor Added — Credentials Email Queued',
     credentialsQueuedMessage: '{name} was added. Secure delivery of login credentials to {email} is queued; the vendor must change the temporary password at first login.',
+    credentialsQueuedInvitedMessage: '{name} was added and invited to RFQ {rfqNumber}. Secure delivery of login credentials to {email} is queued; the vendor must change the temporary password at first login.',
     credentialsSentMessage: '{name} was added. Login credentials were sent to {email} with instructions to change the temporary password at first login.',
+    credentialsSentInvitedMessage: '{name} was added and invited to RFQ {rfqNumber}. Login credentials and RFQ invitation details were sent to {email}.',
     registeredAndSelectedMessage: '{name} was added to Procucev Vendors and selected for this RFQ.',
   },
   vendorCategoryUpdate: {
@@ -991,11 +994,11 @@ export const UI_STRINGS = {
         description: 'Buyer-wise enquiry governance',
       },
       modeEvaluations: {
-        label: 'Mode 3 Evaluations',
+        label: 'Evaluations',
         description: 'Autonomous sourcing evaluation reports',
       },
       vendorPerformance: {
-        label: 'Vendor Performance',
+        label: 'Vendor Console',
         description: 'Supplier scorecards & bid reliability',
       },
       categoryTrends: {
@@ -2786,6 +2789,12 @@ export const UI_STRINGS = {
     mode3DisabledButtonTooltip: 'Mode 3 is coming soon. Please select Mode 0, Mode 1, or Mode 2 to dispatch.',
     mode3SubmitBlockedTitle: 'Mode 3 Coming Soon',
     mode3SubmitBlockedDesc: 'Mode 3 Sourcing is coming soon. Please select Mode 0, Mode 1, or Mode 2 to dispatch your RFQ.',
+    mode0ProcucevPreviewTitle: 'Mode 0: Matched Procucev Network Vendors',
+    mode0ProcucevPreviewSubtitle: 'Procucev verified network suppliers matched to this requisition.',
+    mode2ProcucevPreviewTitle: 'Matched Procucev Network Vendors',
+    mode2ProcucevPreviewSubtitle: 'Procucev verified network suppliers matched alongside your private roster.',
+    loadingProcucevVendors: 'Loading matched Procucev network vendors…',
+    noProcucevVendorsMatched: 'No Procucev network vendors matched this RFQ category yet.',
   },
 
   vendorSubscriptionModal: {
@@ -3310,6 +3319,7 @@ export const UI_STRINGS = {
       previous: 'Previous',
       next: 'Next',
       pageIndicator: 'Page {current} of {total}',
+      loadingRecords: 'Loading records...',
     },
 
     registrationsDashboard: {
@@ -4043,6 +4053,30 @@ export const UI_STRINGS = {
     docColStatus: 'Audit Status',
     docStatusVerified: '✓ Verified',
     docMoreCount: '+ {count} more attachment(s) on record.',
+    pickerHeadingManagement: 'All Platform & Buyer-Uploaded Suppliers',
+    searchPlaceholderManagement: 'Search suppliers by name, buyer, category...',
+    noSuppliersManagement: 'No suppliers available',
+    managementKpi: {
+      totalRequests: 'TOTAL EVALUATION REQUEST',
+      totalCompleted: 'TOTAL COMPLETED',
+      totalPending: 'TOTAL PENDING',
+      popupTitleAll: 'All 360° Evaluation Requests',
+      popupTitleCompleted: 'Completed 360° Evaluations',
+      popupTitlePending: 'Pending 360° Evaluations',
+      popupSubtitle: 'Live Action Center 360° evaluation records from database',
+      popupSearchPlaceholder: 'Search by supplier, buyer, source, category, or status...',
+      colSupplierDetails: 'Supplier Details',
+      colBuyerSource: 'Buyer / Source',
+      colStatus: 'Evaluation Status',
+      colScore360: '360° Score',
+      badgeCompleted: 'COMPLETED',
+      badgePending: 'PENDING',
+      buyerUploadedTag: 'Buyer Uploaded',
+      procucevVendorTag: 'Procucev Vendor',
+      buyerPrefix: 'Buyer: {buyer}',
+      noBuyerAttribution: 'Platform Network',
+      loadingEvaluations: 'Loading evaluation records...',
+    },
   },
 
   vendorEvaluationRequest: {
@@ -4168,6 +4202,11 @@ export const UI_STRINGS = {
       escalationQueued: 'Follow-up escalation queue',
       nextFollowUpLabel: 'Next follow-up:',
       businessHoursNote: 'Counted in business hours only, 10:00 AM to 6:00 PM IST.',
+      companyLabel: 'Company:',
+      emailLabel: 'Email:',
+      phoneLabel: 'Phone:',
+      confidentialVendorLabel: 'Procucev Verified Vendor',
+      contactHiddenNotice: 'Confidential Procucev Network Vendor',
     },
     subscriptionPayment: {
       gstLabel: 'GST',

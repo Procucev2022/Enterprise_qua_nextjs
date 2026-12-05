@@ -350,6 +350,21 @@ describe('Domain queries (vendors + RFQs, Neon PostgreSQL)', () => {
         expect(dataParams).toEqual(['ba-42', 10, 0]);
       });
 
+      test('adds the buyerUploadedOnly filter when requested without publicOnly', async () => {
+        const query = jest
+          .fn()
+          .mockResolvedValueOnce({ rows: [{ total: 2 }] })
+          .mockResolvedValueOnce({ rows: [{ raw: { id: 'v-bu-1', source: 'buyer_uploaded' } }] });
+        pool.pool = { query };
+
+        const res = await domainQueries.getVendorsPageFromDB({ limit: 20, offset: 0, buyerUploadedOnly: true });
+
+        expect(res.rows).toHaveLength(1);
+        const [countSql] = query.mock.calls[0];
+        expect(countSql).toContain("source IN ('buyer_uploaded'");
+        expect(countSql).toContain("COALESCE(raw->>'addedByBuyerCompany', '') <> ''");
+      });
+
       test('skips full-table COUNT(*) on D1 free-text search and uses limit + 1 pagination window', async () => {
         const d1Bridge = require('../src/db/d1Bridge');
         jest.spyOn(d1Bridge, 'getD1Binding').mockReturnValue({});
@@ -2411,6 +2426,8 @@ describe('Domain queries (vendors + RFQs, Neon PostgreSQL)', () => {
       const res = await domainQueries.insertChaserJobInDB(job);
       expect(res).toEqual(job);
       expect(pool.pool.query).toHaveBeenCalledWith(expect.stringContaining('INSERT INTO chaser_queue'), expect.any(Array));
+      // New jobs are 'queued', a status older backends never claim.
+      expect(pool.pool.query.mock.calls[0][0]).toContain("'queued',$11");
 
       pool.pool = null;
       await expect(domainQueries.insertChaserJobInDB(job)).resolves.toBeNull();
@@ -2508,8 +2525,8 @@ describe('Domain queries (vendors + RFQs, Neon PostgreSQL)', () => {
       try {
         await domainQueries.markChaserJobFailedInDB('job-1', 'SMTP timeout', 1);
         const retryCall = pool.pool.query.mock.calls[0];
-        expect(retryCall[0]).toContain("CASE WHEN attempts >= $3 THEN 'failed' ELSE 'pending' END");
-        expect(retryCall[0]).toContain("WHERE id = $1 AND status = 'processing'");
+        expect(retryCall[0]).toContain("CASE WHEN attempts >= $3 THEN 'failed' ELSE 'queued' END");
+        expect(retryCall[0]).toContain("WHERE id = $1 AND status IN ('processing', 'dispatching')");
         expect(retryCall[1]).toEqual(['job-1', 'SMTP timeout', 5, '2026-11-05T00:00:30.000Z']);
         expect(warnSpy).toHaveBeenCalledWith('RFQ chaser delivery failed; retry scheduled', {
           chaserJobId: 'job-1',
@@ -2541,6 +2558,7 @@ describe('Domain queries (vendors + RFQs, Neon PostgreSQL)', () => {
       pool.pool = { query: jest.fn().mockResolvedValue({ rowCount: 2 }) };
       await domainQueries.cancelChaserJobsForRFQInDB('RFQ-001');
       expect(pool.pool.query).toHaveBeenCalledWith(expect.stringContaining("status='cancelled'"), ['RFQ-001']);
+      expect(pool.pool.query.mock.calls[0][0]).toContain("status IN ('pending', 'queued')");
 
       pool.pool = null;
       await domainQueries.cancelChaserJobsForRFQInDB('RFQ-001');
@@ -2549,7 +2567,8 @@ describe('Domain queries (vendors + RFQs, Neon PostgreSQL)', () => {
     test('rescheduleChaserJobInDB moves a claimed job back to pending', async () => {
       pool.pool = { query: jest.fn().mockResolvedValue({ rows: [{ id: 'job-1' }] }) };
       await expect(domainQueries.rescheduleChaserJobInDB('job-1', '2026-12-04T03:30:00.000Z')).resolves.toBe(true);
-      expect(pool.pool.query).toHaveBeenCalledWith(expect.stringContaining("status = 'processing'"), ['job-1', '2026-12-04T03:30:00.000Z']);
+      expect(pool.pool.query).toHaveBeenCalledWith(expect.stringContaining("status IN ('processing', 'dispatching')"), ['job-1', '2026-12-04T03:30:00.000Z']);
+      expect(pool.pool.query.mock.calls[0][0]).toContain("SET status = 'queued'");
 
       pool.pool.query.mockResolvedValue({ rows: [] });
       await expect(domainQueries.rescheduleChaserJobInDB('job-1', 'x')).resolves.toBe(false);
@@ -2748,7 +2767,14 @@ describe('Domain queries (vendors + RFQs, Neon PostgreSQL)', () => {
       const res = await domainQueries.claimDueChaserJobsFromDB('2026-10-25T10:00:00Z', '2026-10-25T09:45:00Z', 10);
       expect(res).toEqual([{ id: 'job-1', attempts: 1 }]);
       expect(pool.pool.query.mock.calls[0][0]).toContain('attempts=attempts + 1');
-      expect(pool.pool.query.mock.calls[0][0]).toContain("AND ((status='pending' AND fire_at <= $1)");
+      // Claims new 'queued' jobs and older 'pending' ones, and marks them 'dispatching'
+      // so backends built before this change (which only claim 'pending' and stale
+      // 'processing') never take a job the server must send.
+      const claimSql = pool.pool.query.mock.calls[0][0];
+      expect(claimSql).toContain("SET status='dispatching'");
+      expect(claimSql).toContain("AND ((status IN ('pending', 'queued') AND fire_at <= $1)");
+      expect(claimSql).toContain("OR (status IN ('processing', 'dispatching') AND updated_at <= $2))");
+      expect(claimSql).not.toMatch(/SET status='processing'/);
 
       pool.pool = null;
       await expect(domainQueries.claimDueChaserJobsFromDB('now', 'stale')).resolves.toEqual([]);

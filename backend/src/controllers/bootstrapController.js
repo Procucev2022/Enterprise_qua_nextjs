@@ -10,6 +10,7 @@ const {
   resolveVendorLocationFields,
   isPlaceholderVendorCategory,
   normalizeVendorCategoryList,
+  canAccessUnmaskedVendorContacts,
 } = require('../config/constants');
 const categoryTaxonomyMaster = require('../config/categoryTaxonomyMaster.json');
 
@@ -453,6 +454,7 @@ async function getBootstrap(req, res, next) {
         })
       : [];
 
+    const canUnmaskPublic = isManagementUser || canAccessUnmaskedVendorContacts(user);
     const vendors = effectiveRawVendors.map((vendor) => {
       const isOwnVendor = sessionEmail && String(vendor.email || '').toLowerCase() === sessionEmail;
       const vendorOwnerValues = [
@@ -480,7 +482,7 @@ async function getBootstrap(req, res, next) {
       if (isBuyer && !isOwnVendor && belongsToOtherBuyerOrg(vendor)) {
         return null;
       }
-      return isManagementUser || isOwnVendor || isBuyerOwnedVendor ? vendor : sanitizePublicVendor(vendor);
+      return canUnmaskPublic || isOwnVendor || isBuyerOwnedVendor ? vendor : sanitizePublicVendor(vendor);
     }).filter(Boolean);
 
     const scopedData = {

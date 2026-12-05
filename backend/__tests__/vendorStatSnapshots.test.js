@@ -180,7 +180,8 @@ describeWithSqlite('vendor stat snapshots (migration 0052)', () => {
     await vendorStatSnapshots.refreshVendorCategorySnapshot({ now: Date.now() });
     for (const extra of [
       { search: 'vendor' }, { email: 'v-1@' }, { state: 'Karnataka' }, { city: 'Pune' }, { pincode: '560001' },
-      { minorTerms: ['laptop'] }, { subscriptionOnly: true }, { publicOnly: true, scopedBuyerId: '' }, { category: '' },
+      { minorTerms: ['laptop'] }, { subscriptionOnly: true }, { buyerUploadedOnly: true },
+      { publicOnly: true, scopedBuyerId: '' }, { category: '' },
     ]) {
       queryCache.clear();
       statements.length = 0;

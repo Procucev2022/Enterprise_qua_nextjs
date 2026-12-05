@@ -11715,6 +11715,27 @@ create the pr and pass all the coverages and ready to merge in test-v3 i can mer
 ```text
 i want to give the buyer deatils to vendor after submit bid and vendor details to buyer after 48 hr or all the invited vendors bbid or close give me thesuggestion for this process?
 ```
+
+---
+
+### Prompt 528
+
+**Timestamp**: 2026-12-04T16:45:38+05:30
+
+```text
+when ever the category manager invite new vendor they get the credenntials when the client copy the credentials empty spaces is taken in login page because of that login is not working 
+After remove the space it is login successfully give me the solution for this to change the email template or login page in login page remove the empty spaces like that ?
+```
+
+---
+
+### Prompt 529
+
+**Timestamp**: 2026-12-04T19:46:31+05:30
+
+```text
+create a pr and ready to merge in test-v3
+```
 ---
 ### Prompt 529
 **Timestamp**: 2026-12-04T13:08:29+05:30
@@ -11760,4 +11781,11 @@ Any other DB optimization, we can do?
 **Timestamp**: 2026-12-05T07:54:22+05:30
 ```text
 Please proceed with all the DB optimization fixes possible you have observed.
+```
+
+---
+### Prompt 535
+**Timestamp**: 2026-12-05T09:19:01+05:30
+```text
+resolve the files conflict issues as well in the PR raised for this branch
 ```

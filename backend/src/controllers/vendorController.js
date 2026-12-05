@@ -51,6 +51,8 @@ const {
   VENDOR_STATUS_MESSAGES,
   isVendorInactive,
   normalizeVendorRating,
+  canAccessUnmaskedVendorContacts,
+  isDirectVendorAddSupportedRfqMode,
 } = require('../config/constants');
 const vendorPresenceService = require('../services/vendorPresenceService');
 
@@ -396,8 +398,9 @@ function maskPublicPhone(phone) {
   return `${prefix}${firstDigit}${maskedMiddle}${lastTwo}`;
 }
 
-function sanitizePublicVendor(vendor) {
+function sanitizePublicVendor(vendor, options = {}) {
   if (!vendor || typeof vendor !== 'object') return null;
+  const unmaskContacts = Boolean(options && options.unmaskContacts);
   const rawObj = vendor.raw && typeof vendor.raw === 'object' ? vendor.raw : {};
   const v = { ...rawObj, ...vendor };
   const majorCategory = v._majorCategory || v.major_category || v.majorCategory || rawObj.majorCategory || 'General Industrial';
@@ -406,12 +409,14 @@ function sanitizePublicVendor(vendor) {
   const state = v.state || null;
   const location = [city, state].filter(Boolean).join(', ') || v.location || city || state || 'India';
   const publicPan = usablePan(v.pan || v.panNumber);
+  const rawEmail = v.email || null;
+  const rawPhone = v.phone || v.mobile || v.mobileNumber || null;
   return {
     id: v.id || null,
     name: v.name || 'Unnamed Supplier',
     brandName: v.brandName || null,
-    email: maskPublicEmail(v.email),
-    phone: maskPublicPhone(v.phone),
+    email: unmaskContacts ? rawEmail : maskPublicEmail(rawEmail),
+    phone: unmaskContacts ? rawPhone : maskPublicPhone(rawPhone),
     contactPerson: v.contactPerson || null,
     contactDesignation: v.contactDesignation || null,
     website: v.website || null,
@@ -436,6 +441,33 @@ function sanitizePublicVendor(vendor) {
     isVerified: Boolean(v.gstin || v.gst),
     isProcucevNetwork: true,
     createdAt: v._createdAt || v.created_at || v.createdAt || null,
+  };
+}
+
+function maskVendorResponseForCaller(vendor, user, { publicOnly = false } = {}) {
+  const clean = withoutTemporaryPassword(vendor);
+  if (!clean) return clean;
+  if (canAccessUnmaskedVendorContacts(user) || (user && user.role === 'vendor')) {
+    return clean;
+  }
+  const src = String(clean.source || '').trim().toLowerCase();
+  const isBuyerOwned =
+    !publicOnly &&
+    (Boolean(clean.buyerId || clean.buyerAccountId || clean.addedByBuyerCompany) ||
+      ['buyer_uploaded', 'buyer_excel', 'buyer_manual', 'vendor_master_ingestion'].includes(src));
+  if (isBuyerOwned) {
+    return clean;
+  }
+  const maskedEmail = maskPublicEmail(clean.email);
+  const maskedPhone = maskPublicPhone(clean.phone || clean.mobile || clean.mobileNumber);
+  return {
+    ...clean,
+    ...(clean.email !== undefined ? { email: maskedEmail } : {}),
+    ...(clean.corporateEmail !== undefined ? { corporateEmail: maskPublicEmail(clean.corporateEmail) } : {}),
+    ...(clean.phone !== undefined ? { phone: maskedPhone } : {}),
+    ...(clean.mobile !== undefined ? { mobile: maskPublicPhone(clean.mobile) } : {}),
+    ...(clean.mobileNumber !== undefined ? { mobileNumber: maskPublicPhone(clean.mobileNumber) } : {}),
+    ...(clean.contactPerson !== undefined ? { contactPerson: null } : {}),
   };
 }
 
@@ -511,7 +543,7 @@ function validateVendorDirectoryQuery(rawQuery) {
   if (q.activeOnly !== undefined && String(q.activeOnly).trim() !== '') {
     normalized.activeOnly = String(q.activeOnly).trim().toLowerCase();
   }
-  for (const subKey of ['subscription', 'subscriptionOnly']) {
+  for (const subKey of ['subscription', 'subscriptionOnly', 'buyerUploadedOnly']) {
     if (q[subKey] !== undefined && String(q[subKey]).trim() !== '') {
       normalized[subKey] = String(q[subKey]).trim().toLowerCase();
     }
@@ -662,6 +694,7 @@ async function getVendors(req, res, next) {
     const publicOnly = ['true', '1'].includes(String(cleanQuery.publicOnly || '').trim().toLowerCase());
     const activeOnly = ['true', '1'].includes(String(cleanQuery.activeOnly || '').trim().toLowerCase());
     const subscriptionOnly = ['true', '1'].includes(String(cleanQuery.subscription || cleanQuery.subscriptionOnly || '').trim().toLowerCase());
+    const buyerUploadedOnly = !publicOnly && ['true', '1'].includes(String(cleanQuery.buyerUploadedOnly || '').trim().toLowerCase());
     const minors = dedupeCategoryStrings([
       ...parseCategoryFilterList(cleanQuery.minors),
       ...parseCategoryFilterList(cleanQuery.minor),
@@ -733,7 +766,7 @@ async function getVendors(req, res, next) {
           return res.json({
             success: true,
             source: 'persisted',
-            data: candidates.map(withoutTemporaryPassword),
+            data: candidates.map((v) => maskVendorResponseForCaller(v, user, { publicOnly })),
             pagination: { page: 1, pageSize, total: candidates.length, totalPages: 1 },
           });
         }
@@ -751,13 +784,14 @@ async function getVendors(req, res, next) {
           ...(publicOnly ? { publicOnly: true } : {}),
           ...(activeOnly ? { activeOnly: true } : {}),
           ...(subscriptionOnly ? { subscriptionOnly: true } : {}),
+          ...(buyerUploadedOnly ? { buyerUploadedOnly: true } : {}),
           scopedBuyerId: !publicOnly && buyerId && buyerId !== 'all' ? buyerId : '',
         });
         const filteredRows = (publicOnly || activeOnly) ? rows.filter((v) => !isVendorInactive(v)) : rows;
         return res.json({
           success: true,
           source: 'persisted',
-          data: filteredRows.map(withoutTemporaryPassword),
+          data: filteredRows.map((v) => maskVendorResponseForCaller(v, user, { publicOnly })),
           pagination: { page: pageNumber, pageSize, total, totalPages: Math.max(1, Math.ceil(total / pageSize)) },
         });
       } catch (err) {
@@ -783,13 +817,15 @@ async function getVendors(req, res, next) {
       }
     }
 
-    const hasFilters = Boolean(search || email || category || state || city || pincode || minors.length > 0 || majors.length > 0 || publicOnly || activeOnly || subscriptionOnly);
+    const hasFilters = Boolean(search || email || category || state || city || pincode || minors.length > 0 || majors.length > 0 || publicOnly || activeOnly || subscriptionOnly || buyerUploadedOnly);
     const limitQuery = (!hasFilters && rawQuery.limit)
       ? Math.min(Number(rawQuery.limit), 500)
       : null;
     let vendors = await storeService.getVendors(publicOnly ? null : buyerId, limitQuery);
     if (publicOnly) {
       vendors = vendors.filter((v) => !isVendorInactive(v) && storeService.isProcucevVendor(v));
+    } else if (buyerUploadedOnly) {
+      vendors = vendors.filter((v) => (!activeOnly || !isVendorInactive(v)) && storeService.isBuyerUploaded(v));
     } else if (activeOnly) {
       vendors = vendors.filter((v) => !isVendorInactive(v));
     }
@@ -876,7 +912,7 @@ async function getVendors(req, res, next) {
       return res.json({
         success: true,
         source: storeService.isHydratedFromDB ? 'persisted' : 'in_memory',
-        data: pageData.map(withoutTemporaryPassword),
+        data: pageData.map((v) => maskVendorResponseForCaller(v, user, { publicOnly })),
         pagination: { page: pageNumber, pageSize, total, totalPages: Math.max(1, Math.ceil(total / pageSize)) },
       });
     }
@@ -891,7 +927,7 @@ async function getVendors(req, res, next) {
     res.json({
       success: true,
       source: storeService.isHydratedFromDB ? 'persisted' : 'in_memory',
-      data: vendors.map(withoutTemporaryPassword),
+      data: vendors.map((v) => maskVendorResponseForCaller(v, user, { publicOnly })),
     });
   } catch (err) {
     logger.error('Error fetching vendors', err, 'VENDOR_CONTROLLER');
@@ -932,7 +968,7 @@ async function getVendorById(req, res, next) {
     res.json({
       success: true,
       source: storeService.isHydratedFromDB ? 'persisted' : 'in_memory',
-      data: withoutTemporaryPassword(vendor),
+      data: maskVendorResponseForCaller(vendor, user),
     });
   } catch (err) {
     logger.error(`Error fetching vendor ${req.params.id}`, err, 'VENDOR_CONTROLLER');
@@ -940,9 +976,42 @@ async function getVendorById(req, res, next) {
   }
 }
 
+async function resolveCreateVendorRfqContext(req, rawRfqId) {
+  if (rawRfqId === undefined || rawRfqId === null) {
+    return { ok: true, rfq: null, rfqId: null };
+  }
+  const candidate = typeof rawRfqId === 'string' ? rawRfqId.trim() : rawRfqId;
+  const rfqValidation = validatePayload(VALIDATION_SCHEMAS.vendorCreateRfqContext, { rfqId: candidate });
+  if (!rfqValidation.isValid) {
+    return { ok: false, status: 400, error: rfqValidation.errors[0] || 'Invalid rfqId provided.' };
+  }
+  if (req.user.role === 'vendor') {
+    return { ok: false, status: 403, error: 'Vendors cannot invite vendors to an RFQ.' };
+  }
+  const rfqId = rfqValidation.sanitizedData.rfqId;
+  const rfq = await storeService.getRFQByIdAsync(rfqId);
+  if (!rfq) {
+    return { ok: false, status: 404, error: `RFQ "${rfqId}" was not found.` };
+  }
+  const { canAccessRfq } = require('./rfqController');
+  if (!(await canAccessRfq(req, rfq))) {
+    return { ok: false, status: 403, error: 'You do not have permission to add or invite vendors to this RFQ.' };
+  }
+  if (!isDirectVendorAddSupportedRfqMode(rfq.sourcingMode)) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Direct "+ Add Vendor" invitation is only supported for Mode 1, Mode 2, and Mode 3 RFQs.',
+    };
+  }
+  return { ok: true, rfq, rfqId: rfq.id || rfqId };
+}
+
 async function createVendor(req, res, next) {
   try {
+    const rawRfqId = req.body && req.body.rfqId;
     let body = { ...(req.body || {}) };
+    delete body.rfqId;
     let buyerId = null;
     let addedByBuyerCompany = null;
     // A vendor can only ever register themselves; the identity-DB session
@@ -987,6 +1056,10 @@ async function createVendor(req, res, next) {
     } else {
       return res.status(403).json({ success: false, error: 'You do not have permission to create a vendor profile.' });
     }
+    const rfqContext = await resolveCreateVendorRfqContext(req, rawRfqId);
+    if (!rfqContext.ok) {
+      return res.status(rfqContext.status).json({ success: false, error: rfqContext.error });
+    }
     const resolvedCreateGstin = String(body.gstin || body.gst || body.gstNumber || '').trim().toUpperCase();
     if (resolvedCreateGstin) {
       body.gstin = resolvedCreateGstin;
@@ -1026,31 +1099,69 @@ async function createVendor(req, res, next) {
     // still handles a concurrent insert; onboarding is only provisioned after
     // that confirmation succeeds. This must run before addVendor starts any
     // identity or email side effects for a duplicate submission.
+    let existingVendorRecord = null;
     if (body.email) {
       // A migrated vendor who signed in first already has an auto-created,
       // unowned profile; this add takes it over rather than 409ing.
       const claimed = await storeService.claimMigratedVendorProfile(body.email, body, buyerId, req.user && req.user.email);
       if (claimed) {
-        return res.status(201).json({ success: true, data: withoutTemporaryPassword(claimed) });
+        if (!rfqContext.rfq) {
+          return res.status(201).json({ success: true, data: withoutTemporaryPassword(claimed) });
+        }
+        existingVendorRecord = claimed;
       }
-      if (storeService.getVendorById(body.email, 'all')) {
-        return res.status(409).json({ success: false, error: `A vendor with the email ${body.email} already exists.` });
+      if (!existingVendorRecord) {
+        let existingByEmail = storeService.getVendorById(body.email, 'all');
+        if (!existingByEmail && rfqContext.rfq && typeof storeService.getVendorByIdWithDBFallback === 'function') {
+          existingByEmail = await storeService.getVendorByIdWithDBFallback(body.email, 'all', { fresh: true });
+        }
+        if (existingByEmail) {
+          if (!rfqContext.rfq) {
+            return res.status(409).json({ success: false, error: `A vendor with the email ${body.email} already exists.` });
+          }
+          existingVendorRecord = existingByEmail;
+        }
       }
     }
     const phone = body.contactPhone || body.phone;
-    if (phone && Array.isArray(storeService.vendors)) {
+    if (!existingVendorRecord && phone && Array.isArray(storeService.vendors)) {
       const existingByPhone = storeService.vendors.find(
         (v) => (v.contactPhone && v.contactPhone === phone) || (v.phone && v.phone === phone)
       );
       if (existingByPhone) {
-        return res.status(409).json({ success: false, error: `A vendor with the contact number ${phone} already exists.` });
+        if (!rfqContext.rfq) {
+          return res.status(409).json({ success: false, error: `A vendor with the contact number ${phone} already exists.` });
+        }
+        existingVendorRecord = existingByPhone;
       }
     }
-    logger.info(`Creating new vendor: ${body.name}`, { name: body.name, majorCategory: body.majorCategory, buyerId, role: req.user.role }, 'VENDOR_CONTROLLER');
+    if (
+      existingVendorRecord &&
+      req.user.role === 'buyer' &&
+      typeof storeService.isVendorPrivateToDifferentBuyer === 'function' &&
+      storeService.isVendorPrivateToDifferentBuyer(existingVendorRecord, rfqContext.rfq)
+    ) {
+      return res.status(409).json({
+        success: false,
+        error: `A vendor with the email ${body.email || existingVendorRecord.email || ''} already exists.`,
+      });
+    }
+    const isExistingVendor = Boolean(existingVendorRecord);
+    if (isExistingVendor) {
+      logger.info(
+        `Resolved existing vendor ${existingVendorRecord.id} for RFQ ${rfqContext.rfqId}`,
+        { vendorId: existingVendorRecord.id, rfqId: rfqContext.rfqId, buyerId, role: req.user.role },
+        'VENDOR_CONTROLLER'
+      );
+    } else {
+      logger.info(`Creating new vendor: ${body.name}`, { name: body.name, majorCategory: body.majorCategory, buyerId, role: req.user.role }, 'VENDOR_CONTROLLER');
+    }
     // Persist before adding the record to the isolate cache or starting vendor
     // onboarding side effects. This also resolves concurrent duplicate-email
     // races against the database unique constraint.
-    const created = await storeService.addVendorDurably(body, req.user && req.user.email, buyerId);
+    const created = isExistingVendor
+      ? existingVendorRecord
+      : await storeService.addVendorDurably(body, req.user && req.user.email, buyerId);
     // Awaited here rather than left to addVendor's internal fire-and-forget
     // waitUntil call: that path can silently never complete on Workers (the
     // request-scoped bindings it depends on aren't guaranteed to survive
@@ -1072,7 +1183,19 @@ async function createVendor(req, res, next) {
       )
       : null;
     const persistedVendor = storeService.getVendorById(created.id, 'all') || created;
+    if (onboarding && onboarding.status && persistedVendor && !persistedVendor.onboardingEmailStatus) {
+      persistedVendor.onboardingEmailStatus = onboarding.status;
+    }
     const vendor = withoutTemporaryPassword(persistedVendor);
+    let inviteResult = null;
+    if (rfqContext.rfq) {
+      inviteResult = await storeService.inviteVendorsToRFQ(
+        rfqContext.rfqId,
+        [persistedVendor.id],
+        req.user && req.user.email,
+        { actorRole: (req.user && req.user.role) || 'buyer' }
+      );
+    }
     if (req.user.role === 'buyer') {
       const organizationId = req.user.orgId || req.user.organizationId || null;
       if (organizationId && typeof vendorIngestionQueries.markVendorMasterUploaded === 'function') {
@@ -1081,11 +1204,27 @@ async function createVendor(req, res, next) {
         });
       }
     }
-    res.status(201).json({
+    const { applyQuotesVisibility } = require('./rfqController');
+    res.status(isExistingVendor ? 200 : 201).json({
       success: true,
       data: vendor,
+      ...(isExistingVendor ? { existingVendor: true } : {}),
       onboardingStatus: onboarding?.status || (created.email ? 'skipped' : 'no_email'),
       ...(onboarding?.error ? { warning: onboarding.error } : {}),
+      ...(inviteResult
+        ? {
+            ...(inviteResult.updatedRFQ
+              ? { rfq: applyQuotesVisibility(inviteResult.updatedRFQ, req.user.role, req.user || null) }
+              : {}),
+            rfqInvite: {
+              rfqId: rfqContext.rfqId,
+              rfqNumber: rfqContext.rfq.rfqNumber || rfqContext.rfqId,
+              invitedCount: inviteResult.invitedCount || 0,
+              excludedCount: inviteResult.excludedCount || 0,
+              excludedVendors: inviteResult.excludedVendors || [],
+            },
+          }
+        : {}),
     });
   } catch (err) {
     logger.error('Error creating vendor', err, 'VENDOR_CONTROLLER');
@@ -3084,7 +3223,8 @@ async function getPublicVendors(req, res, next) {
       verifiedOnly: isVerifiedOnly,
     });
 
-    const sanitized = rows.map(sanitizePublicVendor).filter(Boolean);
+    const unmaskContacts = canAccessUnmaskedVendorContacts(req && req.user);
+    const sanitized = rows.map((row) => sanitizePublicVendor(row, { unmaskContacts })).filter(Boolean);
     logger.info('Public vendor directory fetched', {
       page: pageNumber,
       limit,
@@ -3164,7 +3304,8 @@ async function getPublicVendorById(req, res, next) {
     if (vendor.buyerId || vendor.buyerAccountId) {
       return res.status(404).json({ success: false, error: 'Vendor not found.' });
     }
-    const sanitized = sanitizePublicVendor(vendor);
+    const unmaskContacts = canAccessUnmaskedVendorContacts(req && req.user);
+    const sanitized = sanitizePublicVendor(vendor, { unmaskContacts });
     if (!sanitized) {
       return res.status(404).json({ success: false, error: 'Vendor not found.' });
     }

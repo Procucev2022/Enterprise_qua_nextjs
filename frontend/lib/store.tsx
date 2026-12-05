@@ -274,7 +274,7 @@ interface AppContextType {
 
   // Buyer Uploaded Vendors, Database Check & Automated Onboarding Emails
   buyerVendors: VendorEntry[];
-  addBuyerVendor: (vendor: Omit<VendorEntry, 'id'>) => Promise<VendorEntry | null>;
+  addBuyerVendor: (vendor: Omit<VendorEntry, 'id'> & { rfqId?: string }) => Promise<VendorEntry | null>;
   updateBuyerVendor: (vendorId: string, updates: Partial<VendorEntry>) => Promise<boolean>;
   setBuyerVendorActiveStatus: (vendorId: string, isActive: boolean, targetVendor?: Partial<VendorEntry>) => Promise<boolean>;
   setMultipleBuyerVendorsActiveStatus: (
@@ -2368,7 +2368,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   // Buyer Vendor Management — persists the vendor and waits for backend
   // onboarding so the success message accurately reflects credential delivery.
-  const addBuyerVendor = async (vendor: Omit<VendorEntry, 'id'>): Promise<VendorEntry | null> => {
+  const addBuyerVendor = async (vendor: Omit<VendorEntry, 'id'> & { rfqId?: string }): Promise<VendorEntry | null> => {
     let res: Response;
     try {
       res = await fetch('/api/vendors', {
@@ -2385,7 +2385,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       return null;
     }
 
-    let body: { success?: boolean; data?: VendorEntry; error?: string; warning?: string } = {};
+    let body: {
+      success?: boolean;
+      data?: VendorEntry;
+      error?: string;
+      warning?: string;
+      existingVendor?: boolean;
+      rfq?: RFQItem;
+      rfqInvite?: { rfqId?: string; rfqNumber?: string; invitedCount?: number; excludedCount?: number };
+    } = {};
     try {
       body = await res.json();
     } catch {
@@ -2403,7 +2411,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
     const newV = body.data;
     setBuyerVendors((prev) => {
-      const updated = [newV, ...prev];
+      const exists = prev.some((v) => v.id === newV.id);
+      const updated = exists ? prev.map((v) => (v.id === newV.id ? newV : v)) : [newV, ...prev];
       setSessionCache('vendors', updated);
       return updated;
     });
@@ -2411,14 +2420,25 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       markBuyerVendorSetupCompleted();
     }
 
+    const invitedRfqNumber =
+      body.rfqInvite && (body.rfqInvite.invitedCount || 0) > 0 && body.rfqInvite.rfqNumber
+        ? body.rfqInvite.rfqNumber
+        : null;
+
     addFeedItem(
       `Vendor Added: ${newV.name}`,
-      `${newV.name} was added to your vendor directory.`,
+      invitedRfqNumber
+        ? `${newV.name} was added and invited to RFQ ${invitedRfqNumber}.`
+        : `${newV.name} was added to your vendor directory.`,
       'invitation',
       undefined,
       newV.name
     );
-    addAuditLog(`Added vendor ${newV.name} (${newV.email})`);
+    addAuditLog(
+      invitedRfqNumber
+        ? `Added vendor ${newV.name} (${newV.email}) and invited to RFQ ${invitedRfqNumber}`
+        : `Added vendor ${newV.name} (${newV.email})`
+    );
     if (newV.onboardingEmailStatus === 'failed') {
       showToast(
         UI_STRINGS.vendorOnboarding.credentialsFailedTitle,
@@ -2428,19 +2448,34 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     } else if (newV.onboardingEmailStatus === 'account_exists') {
       showToast(
         UI_STRINGS.vendorOnboarding.addedTitle,
-        formatString(UI_STRINGS.vendorOnboarding.accountExistsMessage, { name: newV.name }),
+        formatString(
+          invitedRfqNumber
+            ? UI_STRINGS.vendorOnboarding.accountExistsInvitedMessage
+            : UI_STRINGS.vendorOnboarding.accountExistsMessage,
+          { name: newV.name, rfqNumber: invitedRfqNumber || '' }
+        ),
         'success'
       );
     } else if (newV.onboardingEmailStatus === 'pending') {
       showToast(
         UI_STRINGS.vendorOnboarding.credentialsQueuedTitle,
-        formatString(UI_STRINGS.vendorOnboarding.credentialsQueuedMessage, { name: newV.name, email: newV.email || '' }),
+        formatString(
+          invitedRfqNumber
+            ? UI_STRINGS.vendorOnboarding.credentialsQueuedInvitedMessage
+            : UI_STRINGS.vendorOnboarding.credentialsQueuedMessage,
+          { name: newV.name, email: newV.email || '', rfqNumber: invitedRfqNumber || '' }
+        ),
         'success'
       );
     } else {
       showToast(
         UI_STRINGS.vendorOnboarding.addedTitle,
-        formatString(UI_STRINGS.vendorOnboarding.credentialsSentMessage, { name: newV.name, email: newV.email || '' }),
+        formatString(
+          invitedRfqNumber
+            ? UI_STRINGS.vendorOnboarding.credentialsSentInvitedMessage
+            : UI_STRINGS.vendorOnboarding.credentialsSentMessage,
+          { name: newV.name, email: newV.email || '', rfqNumber: invitedRfqNumber || '' }
+        ),
         'success'
       );
     }

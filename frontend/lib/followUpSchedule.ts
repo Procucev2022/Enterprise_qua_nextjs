@@ -131,11 +131,16 @@ export function normalizeFollowUpVendors(
           const id = isStr ? `v-${idx + 1}` : av.id || `v-${idx + 1}`;
           const contact = isStr ? '' : av.contactPerson || '';
           const phone = isStr ? '' : av.phone || '';
+          const email = isStr ? undefined : av.email || undefined;
+          const companyName = isStr ? av : av.companyName || av.name || notRecordedLabel;
           return {
             vendorId: id,
             vendorName: name,
+            companyName,
             contactPerson: contact,
-            phone: phone,
+            phone,
+            vendorPhone: phone || null,
+            ...(email ? { email, vendorEmail: email } : {}),
             overallStatus: 'Pending' as const,
             lastInteraction: '',
             bidStatus: 'Pending' as const,
@@ -152,10 +157,21 @@ export function normalizeFollowUpVendors(
     const resolvedId = v.vendorId || v.id || `v-${idx + 1}`;
     const fallbackEmailChannel =
       !v.email24h && v.email && typeof v.email === 'object' ? v.email : v.email24h;
+    const resolvedEmail =
+      typeof v.vendorEmail === 'string' && v.vendorEmail
+        ? v.vendorEmail
+        : typeof v.email === 'string' && v.email
+          ? v.email
+          : null;
+    const resolvedPhone = v.phone || v.vendorPhone || '';
     return {
       ...v,
       vendorId: resolvedId,
       vendorName: resolvedName,
+      companyName: v.companyName || resolvedName,
+      phone: resolvedPhone,
+      vendorPhone: resolvedPhone || null,
+      ...(resolvedEmail ? { vendorEmail: resolvedEmail } : {}),
       bidStatus,
       overallStatus,
       call: v.call || NOT_DISPATCHED_CHANNEL,

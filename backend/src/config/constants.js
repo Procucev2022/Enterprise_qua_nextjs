@@ -27,6 +27,10 @@ const RFQ_MODE_LABELS = Object.freeze({
 });
 
 const RFQ_MODE_MAP = Object.freeze({
+  '0': RFQ_MODES.MODE_0,
+  '1': RFQ_MODES.MODE_1,
+  '2': RFQ_MODES.MODE_2,
+  '3': RFQ_MODES.MODE_3,
   v0: RFQ_MODES.MODE_0,
   v1: RFQ_MODES.MODE_1,
   v2: RFQ_MODES.MODE_2,
@@ -44,6 +48,29 @@ const RFQ_MODE_MAP = Object.freeze({
   version_2: RFQ_MODES.MODE_2,
   version_3: RFQ_MODES.MODE_3,
 });
+
+/**
+ * Normalizes any sourcing mode value or alias (e.g. '0', 'mode_0', 'Mode 1')
+ * to one of the canonical RFQ_MODES values, or null when unrecognized.
+ */
+function normalizeSourcingMode(mode) {
+  if (mode === null || mode === undefined || mode === '') return null;
+  const key = String(mode).trim().toLowerCase();
+  return RFQ_MODE_MAP[key] || null;
+}
+
+/**
+ * Returns true when an RFQ sourcing mode permits buyer-side direct "+ Add Vendor"
+ * from the RFQ Details page (Mode 1, Mode 2, Mode 3; blocked for Mode 0).
+ */
+function isDirectVendorAddSupportedRfqMode(mode) {
+  const normalized = normalizeSourcingMode(mode);
+  return (
+    normalized === RFQ_MODES.MODE_1 ||
+    normalized === RFQ_MODES.MODE_2 ||
+    normalized === RFQ_MODES.MODE_3
+  );
+}
 
 const SOURCING_MODES = [
   {
@@ -718,6 +745,10 @@ const AUTH_MESSAGES = {
     'Vendor Directory sign-in is temporarily unavailable because the database could not be reached. Please retry in a few minutes.',
   VENDOR_DIRECTORY_INACTIVITY_TIMEOUT:
     'Your directory session ended due to 5 minutes of inactivity. Please sign in again.',
+  PROCUCEV_EMAIL_OTP_REQUIRED:
+    'Email OTP verification is mandatory for @procucev.com accounts. Please enter the 6-digit verification code sent to your @procucev.com email.',
+  PROCUCEV_EMAIL_VERIFICATION_REQUIRED:
+    'Your @procucev.com account must complete email OTP verification before signing in. Please verify using Email OTP.',
 };
 
 const DOCUMENT_VAULT_MESSAGES = Object.freeze({
@@ -3923,11 +3954,47 @@ const VENDOR_DIRECTORY_LOGOUT_REASONS = Object.freeze({
   SESSION_EXPIRED: 'SESSION_EXPIRED',
 });
 
+const PROCUCEV_CORPORATE_EMAIL_DOMAIN = '@procucev.com';
+const MASKED_CONFIDENTIAL_VENDOR_PREFIX = 'Procucev Verified Vendor #';
+
+/**
+ * Safely checks whether an email address belongs to the @procucev.com corporate domain.
+ */
+function isProcucevCorporateEmail(email) {
+  return typeof email === 'string' && email.trim().toLowerCase().endsWith(PROCUCEV_CORPORATE_EMAIL_DOMAIN);
+}
+
+/**
+ * Determines whether the authenticated user is authorized to view unmasked vendor
+ * company names, email addresses, and phone numbers.
+ * Granted only to category_manager, admin, or OTP-verified @procucev.com buyers.
+ */
+function canAccessUnmaskedVendorContacts(user) {
+  if (!user || typeof user !== 'object') return false;
+  const role = String(user.role || '').trim().toLowerCase();
+  if (role === 'category_manager' || role === 'admin') return true;
+  if (role === 'buyer' && isProcucevCorporateEmail(user.email)) {
+    if (user.emailVerified === false || user.procucevEmailVerified === false) {
+      return false;
+    }
+    const normStatus = String(user.verificationStatus || '').trim().toUpperCase();
+    if (
+      normStatus === 'PENDING_ONBOARDING' ||
+      normStatus === 'PENDING_EMAIL_VERIFICATION' ||
+      normStatus === 'UNVERIFIED'
+    ) {
+      return false;
+    }
+    return true;
+  }
+  return false;
+}
+
 const VENDOR_DIRECTORY_AUTH_CONFIG = Object.freeze({
   INACTIVITY_TIMEOUT_SECONDS: 300,
   OTP_TTL_SECONDS: 300,
   MAX_OTP_ATTEMPTS: 5,
-  ALLOWED_EMAIL_DOMAIN: '@procucev.com',
+  ALLOWED_EMAIL_DOMAIN: PROCUCEV_CORPORATE_EMAIL_DOMAIN,
   REQUIRED_ROLE: 'category_manager',
   SESSION_SCOPE: 'vendor_directory',
 });
@@ -4693,6 +4760,10 @@ module.exports = {
   VENDOR_DIRECTORY_SESSION_STATUS,
   VENDOR_DIRECTORY_LOGOUT_REASONS,
   VENDOR_DIRECTORY_AUTH_CONFIG,
+  PROCUCEV_CORPORATE_EMAIL_DOMAIN,
+  MASKED_CONFIDENTIAL_VENDOR_PREFIX,
+  isProcucevCorporateEmail,
+  canAccessUnmaskedVendorContacts,
   INDIAN_STATES,
   normalizePoDate,
   VENDOR_INGESTION_SESSION_STATUS,
@@ -4959,5 +5030,7 @@ module.exports = {
   STANDARDIZED_COMMUNICATION_SCENARIO_IDS,
   SCENARIO_TO_STANDARDIZED_CATEGORY,
   resolveStandardizedCommunicationCategory,
+  normalizeSourcingMode,
+  isDirectVendorAddSupportedRfqMode,
 };
 
