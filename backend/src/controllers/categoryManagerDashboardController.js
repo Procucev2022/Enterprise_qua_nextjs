@@ -10,6 +10,7 @@ const pool = require('../db/pool');
 const d1Bridge = require('../db/d1Bridge');
 const domainQueries = require('../db/domainQueries');
 const directoryKPIQueries = require('../db/directoryKPIQueries');
+const vendorStatSnapshotQueries = require('../db/vendorStatSnapshotQueries');
 const loginLogsQueries = require('../db/loginLogsQueries');
 const { D1_OVERLOAD_CONFIG } = require('../config/constants');
 const { validatePayload, VALIDATION_SCHEMAS } = require('../config/validationSchemas');
@@ -266,6 +267,22 @@ function buildLast6MonthsMeta(now = new Date()) {
 }
 
 /**
+ * The all-time vendor total and the vendors created in each of the six chart months, as one row
+ * { total_vendors, m0..m5 }. On D1 it comes from the daily vendor snapshot plus the vendors created
+ * since its cutoff; the full COUNT over every vendor (634k rows per dashboard load) runs only when
+ * no usable snapshot exists.
+ */
+async function loadVendorStatsRow(monthsMeta, liveQuery) {
+  const totals = await vendorStatSnapshotQueries.getVendorTotals();
+  if (!totals) return liveQuery();
+  const row = { total_vendors: totals.totalVendors };
+  monthsMeta.forEach((m, i) => {
+    row[`m${i}`] = Number(totals.monthly[m.ym]) || 0;
+  });
+  return { rows: [row] };
+}
+
+/**
  * Fetches internal Category Manager Portal logins (scoped strictly to category_manager role/staff).
  */
 async function loadCmPortalLogins(fromDate, toDate) {
@@ -393,7 +410,7 @@ async function loadDashboardMetricsFromDB({ fromDate, toDate }) {
     () => pool.query(buyerKpiPg, buyerFilter.params, { d1: true, d1Text: buyerKpiD1, d1Params: buyerFilter.d1Params, useCache: true, tag: 'buyer_accounts', ttlMs: 15000 }),
     () => pool.query(rfqMonthlyPg, [], { d1: true, d1Text: rfqMonthlyD1, useCache: true, tag: 'rfqs', ttlMs: 30000 }),
     () => pool.query(buyerMonthlyPg, [], { d1: true, d1Text: buyerMonthlyD1, useCache: true, tag: 'buyer_accounts', ttlMs: 30000 }),
-    () => pool.query(vendorStatsPg, vendorStatsPgParams, { d1: true, d1Text: vendorStatsD1, d1Params: vendorStatsD1Params, useCache: true, tag: 'vendors', ttlMs: 30000 }),
+    () => loadVendorStatsRow(monthsMeta, () => pool.query(vendorStatsPg, vendorStatsPgParams, { d1: true, d1Text: vendorStatsD1, d1Params: vendorStatsD1Params, useCache: true, tag: 'vendors', ttlMs: 30000 })),
     () => pool.query(paidVendorsPg, [], { d1: true, d1Text: paidVendorsD1, useCache: true, tag: 'vendors', ttlMs: 30000 }),
     () => ((fromDate || toDate)
       ? pool.query(

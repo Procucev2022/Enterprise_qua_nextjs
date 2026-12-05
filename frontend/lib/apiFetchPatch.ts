@@ -1,3 +1,5 @@
+import { isApiMutationRequest, recordApiMutation } from './apiMutationTracker';
+
 /**
  * Rewrites relative `/api/*` fetch() calls to an absolute backend origin,
  * client-side only, when NEXT_PUBLIC_BACKEND_URL is set.
@@ -34,7 +36,9 @@ export function installApiFetchPatch(): void {
     if (typeof input === 'string' && input.startsWith('/api/')) {
       const targetUrl = normalizedUrl ? `${normalizedUrl}${input}` : input;
       const nextInit: RequestInit = init?.cache ? init : { ...init, cache: 'no-store' };
-      return originalFetch(targetUrl, nextInit);
+      const request = originalFetch(targetUrl, nextInit);
+      // A write ends the reuse of page data loaded before it settled (see apiMutationTracker).
+      return isApiMutationRequest(input, init) ? request.finally(recordApiMutation) : request;
     }
     return originalFetch(input, init);
   };

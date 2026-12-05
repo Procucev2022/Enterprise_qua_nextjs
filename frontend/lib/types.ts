@@ -2,6 +2,15 @@ import type { ReactNode } from 'react';
 
 export type UserRole = 'buyer' | 'category_manager' | 'vendor' | 'admin';
 
+/** Collections the route loader keeps loaded, each with its own freshness record. */
+export type RouteDataKey = 'rfqs' | 'bootstrap' | 'activeBuyerAccount' | 'aiFeed' | 'vendorCredits';
+
+/** When a collection's last successful load started, and how many API writes had settled by then. */
+export interface RouteDataLoad {
+  startedAt: number;
+  settledWrites: number;
+}
+
 export type SourcingMode = 'mode_0' | 'mode_1' | 'mode_2' | 'mode_3';
 
 export type VendorSubscriptionPlan = 'premium' | 'connect' | 'select' | 'premium_network' | 'unlimited';
@@ -4353,5 +4362,67 @@ export interface AddVendorButtonProps {
   /** Optional icon size in pixels for the `+` icon inside the trigger button (default 14). */
   iconSize?: number;
   /** Optional `data-testid` attribute for the trigger button (default `'open-add-vendor-modal'`). */
+  testId?: string;
+}
+
+/**
+ * Props for `LoadingValue`: an inline spinner shown in place of a count, amount or
+ * badge value whose data is still being fetched, so the screen never shows a zero
+ * or a dash that is not real.
+ */
+export interface LoadingValueProps {
+  /** True while the value is still being fetched. When false, `children` render unchanged. */
+  loading: boolean;
+  /** The real value, rendered once loading has finished. */
+  children?: ReactNode;
+  /** Accessible name and tooltip for the spinner. Defaults to `UI_STRINGS.loadingStates.value`. */
+  label?: string;
+  /** Icon size in pixels. Defaults to `LOADING_INDICATOR_SIZES.value`. */
+  size?: number;
+  /** Extra classes for the spinner wrapper, e.g. a text colour matching the value it replaces. */
+  className?: string;
+  /** `data-testid` for the spinner wrapper. Defaults to `LOADING_INDICATOR_TEST_IDS.value`. */
+  testId?: string;
+}
+
+/**
+ * Props for `LoadingState`: a block placeholder (spinner plus message) for a list,
+ * table body, chart or panel whose data is still being fetched.
+ */
+export interface LoadingStateProps {
+  /** Message under the spinner. Defaults to `UI_STRINGS.loadingStates.fetching`. */
+  message?: string;
+  /** Icon size in pixels. Defaults to `LOADING_INDICATOR_SIZES.block` (or `.compact` when `compact`). */
+  size?: number;
+  /** Uses less vertical padding, for table rows, dropdowns and small cards. */
+  compact?: boolean;
+  /** Extra classes for the wrapper. */
+  className?: string;
+  /** `data-testid` for the wrapper. Defaults to `LOADING_INDICATOR_TEST_IDS.state`. */
+  testId?: string;
+}
+
+/** Props for `LoadingTableRow`: a full-width table row holding a `LoadingState`. */
+export interface LoadingTableRowProps {
+  /** Number of columns the row spans. */
+  colSpan: number;
+  /** Message under the spinner. Defaults to `UI_STRINGS.loadingStates.fetching`. */
+  message?: string;
+  /** `data-testid` for the row. Defaults to `LOADING_INDICATOR_TEST_IDS.tableRow`. */
+  testId?: string;
+}
+
+/**
+ * Props for `SyncingIndicator`: a small "Syncing…" badge shown while data that is
+ * already on screen is being refreshed in the background.
+ */
+export interface SyncingIndicatorProps {
+  /** True while the refresh is in flight. Nothing renders when false. */
+  active: boolean;
+  /** Badge text. Defaults to `UI_STRINGS.loadingStates.syncing`. */
+  label?: string;
+  /** Extra classes for the badge. */
+  className?: string;
+  /** `data-testid` for the badge. Defaults to `LOADING_INDICATOR_TEST_IDS.syncing`. */
   testId?: string;
 }

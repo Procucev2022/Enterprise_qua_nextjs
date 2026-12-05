@@ -893,8 +893,9 @@ async function getRFQs(req, res, next) {
  */
 async function getAllRFQs(req, res, next) {
   try {
-    await storeService.syncRFQsFromDB(true);
-
+    // getRFQsPage reads this page (and its total) straight from storage. It does not read the
+    // isolate's in-memory RFQ list, so a full syncRFQsFromDB here would only re-read 200 RFQ
+    // records on every console load without changing the response.
     const page = Math.max(1, parseInt(req.query?.page, 10) || 1);
     const limit = (req.query && req.query.limit && Number.isInteger(Number(req.query.limit)) && Number(req.query.limit) > 0)
       ? Math.min(Number(req.query.limit), 500)

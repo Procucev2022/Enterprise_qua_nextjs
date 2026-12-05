@@ -248,6 +248,8 @@ async function getBootstrap(req, res, next) {
     try {
       data = await storeService.getBootstrapData(scopedBuyerArg, bootstrapSessionEmail, {
         includeManagementCollections: isManagementUser,
+        // The vendor portal only reads the signed-in vendor's own record from this payload.
+        sessionVendorOnly: Boolean(user && user.role === 'vendor'),
       });
     } catch (error) {
       if (!isRetryableD1Error(error)) throw error;
@@ -333,15 +335,17 @@ async function getBootstrap(req, res, next) {
       ].filter(Boolean).map((v) => String(v).trim())));
 
       let ownHistoryEntries = [];
-      let allHistoryEntries = [];
+      let recentUploadEmailEntries = [];
       try {
-        [ownHistoryEntries, allHistoryEntries] = await Promise.all([
+        // Other buyers' batches are needed only for their owner keys and record emails, so they
+        // are read as short email lists rather than as up to 100 full vendor records each.
+        [ownHistoryEntries, recentUploadEmailEntries] = await Promise.all([
           vendorUploadHistoryQueries.listUploadHistory({ ownerKeys: historyOwnerKeys, buyerIds: historyBuyerIds, limit: 100 }),
-          vendorUploadHistoryQueries.listAllUploadHistory(200),
+          vendorUploadHistoryQueries.listRecentUploadRecordEmails(200),
         ]);
       } catch {
         ownHistoryEntries = [];
-        allHistoryEntries = [];
+        recentUploadEmailEntries = [];
       }
 
       const existingKeys = new Set();
@@ -384,14 +388,11 @@ async function getBootstrap(req, res, next) {
       }
 
       const ownScopeSet = new Set([...buyerIdentityValues, ...historyOwnerKeys.map((v) => v.toLowerCase())]);
-      for (const entry of allHistoryEntries) {
+      for (const entry of recentUploadEmailEntries) {
         if (entry.role !== 'buyer') continue;
-        const entryOwner = String(entry.ownerKey || '').trim().toLowerCase();
-        const entryBuyer = String(entry.buyerId || '').trim().toLowerCase();
-        if (ownScopeSet.has(entryOwner) || ownScopeSet.has(entryBuyer)) continue;
-        for (const rec of entry.records || []) {
-          const em = String(rec.email || '').trim().toLowerCase();
-          if (em && !ownHistoryEmailSet.has(em)) {
+        if (ownScopeSet.has(entry.ownerKey) || ownScopeSet.has(entry.buyerId)) continue;
+        for (const em of entry.emails) {
+          if (!ownHistoryEmailSet.has(em)) {
             otherBuyerHistoryEmailSet.add(em);
           }
         }

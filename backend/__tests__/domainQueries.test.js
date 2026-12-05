@@ -2474,26 +2474,33 @@ describe('Domain queries (vendors + RFQs, Neon PostgreSQL)', () => {
 
       const ntf = { id: 'ntf-db-1', recipientType: 'vendor', recipientId: 'v-1', read: false };
       const query = jest.fn()
-        .mockResolvedValueOnce({ rows: [{ raw: JSON.stringify(ntf) }] })
-        .mockResolvedValueOnce({ rows: [{ unread_count: 3 }] });
+        .mockResolvedValueOnce({ rows: [{ raw: JSON.stringify(ntf), unread_count: 3 }] });
       pool.pool = { query };
 
+      // The page and the unread count come back from one statement, not two.
       const result = await domainQueries.getNotificationsForRecipientFromDB('vendor', 'v-1', 25);
       expect(result).toEqual({ data: [ntf], unreadCount: 3 });
-      expect(query).toHaveBeenCalledTimes(2);
+      expect(query).toHaveBeenCalledTimes(1);
+      expect(query.mock.calls[0][0]).toContain('AS unread_count');
       expect(query.mock.calls[0][1]).toEqual(['vendor', 'v-1', 25]);
-      expect(query.mock.calls[1][1]).toEqual(['vendor', 'v-1']);
 
       // Reconciles parsed raw.read with authoritative SQL is_read column and bypasses query cache
       const drifted = { id: 'ntf-drift-1', recipientType: 'buyer', recipientId: 'b-1', read: false };
-      query
-        .mockResolvedValueOnce({ rows: [{ is_read: 1, raw: JSON.stringify(drifted) }] })
-        .mockResolvedValueOnce({ rows: [{ unread_count: 0 }] });
+      query.mockResolvedValueOnce({ rows: [{ is_read: 1, raw: JSON.stringify(drifted), unread_count: 0 }] });
       const reconciled = await domainQueries.getNotificationsForRecipientFromDB('buyer', 'b-1', 20);
       expect(reconciled).toEqual({
         data: [{ ...drifted, read: true }],
         unreadCount: 0,
       });
+
+      // An empty inbox returns no rows, so its unread count is 0; a driver result without rows reads the same.
+      query.mockResolvedValueOnce({ rows: [] });
+      await expect(domainQueries.getNotificationsForRecipientFromDB('buyer', 'b-empty', 20))
+        .resolves.toEqual({ data: [], unreadCount: 0 });
+      query.mockResolvedValueOnce({});
+      await expect(domainQueries.getNotificationsForRecipientFromDB('buyer', 'b-empty', 20))
+        .resolves.toEqual({ data: [], unreadCount: 0 });
+      expect(query).toHaveBeenCalledTimes(4);
 
       // markNotificationReadInDB accepts RETURNING rows even when rowCount is 0/undefined
       query.mockResolvedValueOnce({ rowCount: 0, rows: [{ id: 'ntf-ret-1' }] });

@@ -366,9 +366,12 @@ const EVENT_OUTBOX_ENQUEUE_ATTEMPTS = 3;
 const EVENT_OUTBOX_ENQUEUE_RETRY_MS = 50;
 const EVENT_OUTBOX_POLL_INTERVAL_MS = 60 * 1000;
 const EVENT_OUTBOX_RETENTION_DAYS = 30;
-// Expired outbox rows removed per purge run. Larger backlogs drain over later runs, so one run never
-// rewrites an unbounded number of rows in a single D1 window.
+// Expired outbox rows removed per purge statement, so one statement never rewrites an unbounded
+// number of rows in a single D1 window.
 const EVENT_OUTBOX_PURGE_BATCH_SIZE = 500;
+// The purge runs once a day (the 30 0 * * * cron). It repeats full batches up to this many times; a
+// larger backlog drains over the next days.
+const EVENT_OUTBOX_PURGE_MAX_BATCHES_PER_RUN = 20;
 const D1_NOTIFICATION_INSERT_BATCH_SIZE = 14;
 const EVENT_OUTBOX_NOTIFICATION_BATCH_SIZE = D1_NOTIFICATION_INSERT_BATCH_SIZE;
 const RFQ_AUTO_CLOSE_AFTER_MS = 48 * 60 * 60 * 1000;
@@ -465,6 +468,43 @@ const DATABASE_QUERY_LOGGING = Object.freeze({
 });
 const DATABASE_QUERY_CACHE = Object.freeze({
   VENDOR_PAGE_COUNT_TTL_MS: 30 * 1000,
+  // Per-isolate cache lifetimes of the list reads that the store hydration batch also primes.
+  VENDOR_PAGE_TTL_MS: 120 * 1000,
+  EVALUATIONS_TTL_MS: 60 * 1000,
+  CATALOGUE_TTL_MS: 60 * 1000,
+  PAYMENT_LINKS_TTL_MS: 60 * 1000,
+  BUYER_ACCOUNTS_TTL_MS: 60 * 1000,
+  AI_FEED_TTL_MS: 30 * 1000,
+  NOTIFICATIONS_TTL_MS: 15 * 1000,
+});
+// Whole-table vendor aggregates (supplier KPI cards, the vendor growth chart, a category's directory
+// total) come from a snapshot that the daily cron writes, plus the vendors created since its cutoff
+// date. See db/vendorStatSnapshotQueries.js.
+const VENDOR_STAT_SNAPSHOT_CONFIG = Object.freeze({
+  TOTALS_KEY: 'vendor_totals_v1',
+  PUBLIC_CATEGORY_KEY: 'vendor_public_category_counts_v1',
+  // A snapshot is used while its cutoff date is no more than this many days old (UTC). An older or
+  // missing snapshot sends requests back to the full live count until the cron writes a new one.
+  MAX_AGE_DAYS: 1,
+  // Per-isolate cache of a snapshot row.
+  READ_CACHE_TTL_MS: 60 * 1000,
+  // After a "no such table" error (migration 0052 not applied yet, as on stage, whose deploy does not
+  // run D1 migrations) an isolate counts live for this long instead of failing a query per request.
+  MISSING_TABLE_RECHECK_MS: 10 * 60 * 1000,
+});
+// How many rows of each collection a Worker isolate loads into its in-memory store on first use.
+// VENDORS matches the bootstrap payload cap (MAX_BOOTSTRAP_VENDORS in storeService.getBootstrapData):
+// this.vendors is one in-memory cache shared by both paths.
+const STORE_HYDRATION_READ_LIMITS = Object.freeze({
+  VENDORS: 500,
+  RFQS: 100,
+  EVALUATIONS: 100,
+  CATALOGUE: 100,
+  BUYER_ACCOUNTS: 500,
+  AI_FEED: 100,
+  AUDIT_LOGS: 100,
+  NOTIFICATIONS: 100,
+  PAYMENT_LINKS: 100,
 });
 // Public-vendor lookups by major category read the indexed major_category column. The limits
 // bound how many vendor rows one lookup returns and how many category signals it accepts.
@@ -513,6 +553,14 @@ const D1_RETRY_CONFIG = Object.freeze({
   MAX_ATTEMPTS: 3,
   BACKOFF_BASE_MS: 250,
   BACKOFF_JITTER_MS: 100,
+});
+// D1 Sessions API, used only when the env var is 'true' (see d1Bridge.getRequestD1Session).
+// Each request's first query goes to the primary, so a request starts from the latest data;
+// its later queries can be answered by a read replica near the Worker.
+const D1_SESSION_CONFIG = Object.freeze({
+  ENABLED_ENV_VAR: 'D1_READ_REPLICATION_ENABLED',
+  ENABLED_VALUE: 'true',
+  FIRST_QUERY_CONSTRAINT: 'first-primary',
 });
 const STORE_HYDRATION_CONFIG = Object.freeze({
   // Frontend log ingestion never reads the store, so it must not wait for a load.
@@ -4784,6 +4832,8 @@ module.exports = {
   INFRASTRUCTURE_HEALTH,
   DATABASE_QUERY_LOGGING,
   DATABASE_QUERY_CACHE,
+  VENDOR_STAT_SNAPSHOT_CONFIG,
+  STORE_HYDRATION_READ_LIMITS,
   PUBLIC_VENDOR_MAJOR_LOOKUP_CONFIG,
   PINCODE_LOOKUP_CONFIG,
   DEPRECATED_DATABASE_TABLES,
@@ -4792,6 +4842,7 @@ module.exports = {
   CHANNEL_DISPATCH_CONCURRENCY,
   D1_OVERLOAD_CONFIG,
   D1_RETRY_CONFIG,
+  D1_SESSION_CONFIG,
   SYSTEM_ACTOR_EMAIL,
   RFQ_DEFAULTS,
   QUALIFICATION_PILLARS,
@@ -4934,6 +4985,7 @@ module.exports = {
   EVENT_OUTBOX_POLL_INTERVAL_MS,
   EVENT_OUTBOX_RETENTION_DAYS,
   EVENT_OUTBOX_PURGE_BATCH_SIZE,
+  EVENT_OUTBOX_PURGE_MAX_BATCHES_PER_RUN,
   D1_NOTIFICATION_INSERT_BATCH_SIZE,
   EVENT_OUTBOX_NOTIFICATION_BATCH_SIZE,
   RFQ_AUTO_CLOSE_AFTER_MS,

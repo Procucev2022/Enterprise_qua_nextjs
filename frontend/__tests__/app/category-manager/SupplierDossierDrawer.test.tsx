@@ -1873,7 +1873,8 @@ test('Documents tab renders AccountDocumentsTab and Add Quote Credits modal work
       />
     );
 
-    const commTabBtn = screen.getByRole('button', { name: /^Communications \(\d+\)$/i });
+    // The count shows a spinner until the communications load, so wait for the loaded count.
+    const commTabBtn = await screen.findByRole('button', { name: /^Communications \(\d+\)$/i });
     fireEvent.click(commTabBtn);
 
     const composeBtn = screen.getByRole('button', { name: /Record Communication/i });

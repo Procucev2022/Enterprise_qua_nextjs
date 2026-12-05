@@ -27,10 +27,19 @@ import {
 import ActionCenterSummaryPopupModal from './ActionCenterSummaryPopupModal';
 import { UI_STRINGS } from '@/lib/uiStrings';
 import type { RegisteredClient, ActionCenterSummaryPopupColumn, RegistrationColumnConfig, RegistrationColumnKey } from '@/lib/types';
-import { REGISTRATION_CLIENT_TYPES, REGISTRATION_COLUMN_PREF_KEY, DEFAULT_REGISTRATION_COLUMNS } from '@/lib/constants';
+import {
+  REGISTRATION_CLIENT_TYPES,
+  REGISTRATION_COLUMN_PREF_KEY,
+  DEFAULT_REGISTRATION_COLUMNS,
+  LOADING_INDICATOR_SIZES,
+} from '@/lib/constants';
 import { authClient } from '@/lib/authClient';
 import { exportReportToCsv } from '@/lib/reportsClient';
 import { getUserPreference, saveUserPreference } from '@/lib/userPreferencesClient';
+import { LoadingValue } from '@/app/components/LoadingIndicators';
+
+// Shown in a summary card when no registration list has loaded. Never a substitute count.
+const EMPTY_VALUE = UI_STRINGS.dataLoad.emptyCell;
 
 export interface RegistrationsDashboardProps {
   onTotalCountChange?: (count: number) => void;
@@ -43,6 +52,8 @@ export default function RegistrationsDashboard({ onTotalCountChange }: Registrat
   const [totalCount, setTotalCount] = useState<number>(0);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
+  // False until a registration list loads, so the summary cards never show a count that was not fetched.
+  const [hasLoadedCounts, setHasLoadedCounts] = useState<boolean>(false);
   // Filters & Search
   const [search, setSearch] = useState<string>('');
   const [sourceType, setSourceType] = useState<string>('all');
@@ -205,6 +216,7 @@ export default function RegistrationsDashboard({ onTotalCountChange }: Registrat
           setSummaryCounts(tally);
         }
         if (onTotalCountChange) onTotalCountChange(json.total ?? json.data.length);
+        setHasLoadedCounts(true);
       } else {
         setError(json.error || strings.noClientsFound);
       }
@@ -379,6 +391,15 @@ export default function RegistrationsDashboard({ onTotalCountChange }: Registrat
 
   const totalPages = useMemo(() => Math.max(1, Math.ceil(totalCount / pageSize)), [totalCount, pageSize]);
 
+  // The summary counts show a spinner until the first list arrives and a dash if that load failed.
+  // Later re-queries (filters, paging, refresh) keep the counts already on screen.
+  const isCountsFirstLoad = loading && !hasLoadedCounts;
+  const renderCount = (count: number) => (
+    <LoadingValue loading={isCountsFirstLoad} size={LOADING_INDICATOR_SIZES.compact}>
+      {hasLoadedCounts ? count : EMPTY_VALUE}
+    </LoadingValue>
+  );
+
   return (
     <div className="w-full bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 shadow-sm p-4 sm:p-6 space-y-4">
       {/* 4 Dynamic Compact Summary Cards (1 Horizontal Row) */}
@@ -399,7 +420,7 @@ export default function RegistrationsDashboard({ onTotalCountChange }: Registrat
           </div>
           <div className="mt-1 flex items-baseline justify-between gap-1 w-full">
             <span className="text-base sm:text-lg font-bold text-slate-900 dark:text-white leading-none">
-              {summaryCounts.total || totalCount}
+              {renderCount(summaryCounts.total || totalCount)}
             </span>
             <span className="text-[10px] text-slate-400 dark:text-slate-500 whitespace-nowrap">
               Total clients
@@ -423,7 +444,7 @@ export default function RegistrationsDashboard({ onTotalCountChange }: Registrat
           </div>
           <div className="mt-1 flex items-baseline justify-between gap-1 w-full">
             <span className="text-base sm:text-lg font-bold text-sky-600 dark:text-sky-400 leading-none">
-              {summaryCounts.webApp} clients
+              {renderCount(summaryCounts.webApp)} clients
             </span>
             <span className="text-[10px] text-slate-400 dark:text-slate-500 whitespace-nowrap">
               Web Portal
@@ -447,7 +468,7 @@ export default function RegistrationsDashboard({ onTotalCountChange }: Registrat
           </div>
           <div className="mt-1 flex items-baseline justify-between gap-1 w-full">
             <span className="text-base sm:text-lg font-bold text-emerald-600 dark:text-emerald-400 leading-none">
-              {summaryCounts.whatsApp} clients
+              {renderCount(summaryCounts.whatsApp)} clients
             </span>
             <span className="text-[10px] text-slate-400 dark:text-slate-500 whitespace-nowrap">
               WhatsApp bot
@@ -471,7 +492,7 @@ export default function RegistrationsDashboard({ onTotalCountChange }: Registrat
           </div>
           <div className="mt-1 flex items-baseline justify-between gap-1 w-full">
             <span className="text-base sm:text-lg font-bold text-indigo-600 dark:text-indigo-400 leading-none">
-              {summaryCounts.email} clients
+              {renderCount(summaryCounts.email)} clients
             </span>
             <span className="text-[10px] text-slate-400 dark:text-slate-500 whitespace-nowrap">
               Email gateway

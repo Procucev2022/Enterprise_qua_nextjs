@@ -35,14 +35,18 @@
 
 ---
 
-## 4. Database Optimization & Query Efficiency Standard
-- **Query Auditing**: Continuously audit database queries to ensure indexing, prevent full table scans, and log slow queries with execution timings.
-- **Compute Hours & Resource Minimization**: Utilize intelligent query caching (TTL/LRU) to eliminate redundant compute load and tune connection pooling to promptly reclaim idle connections.
+## 4. Database Optimization & Query Efficiency Standard (Cloudflare D1)
+- The production database is Cloudflare D1 (SQLite). Follow AGENTS.md section 7 in full; it is the source of truth.
+- D1 bills rows scanned, not rows returned, and runs one query at a time per database. Verify every new or changed hot-path statement with `EXPLAIN QUERY PLAN` in a `node:sqlite` test (`SEARCH ... USING INDEX`, never `SCAN` on large tables). Expression indexes must match the query expression exactly (`lower(col)`, `json_extract(raw, '$.field')`).
+- Keep statements per request low (check `d1Queries` / `d1RowsRead` in the `HTTP_REQUEST` log), avoid N+1 loops, never read data the response does not use, cache read-mostly data with short TTLs, and keep per-minute cron statements index-driven.
+- Frontend loaders share in-flight requests through `dedupeRequest`, reuse route data for `ROUTE_DATA_FRESH_MS` unless an API write has settled since, and poll through `startVisibleInterval` so hidden tabs stop polling.
+- Schema changes are numbered `.d1.sql` + `.pg.sql` migration pairs, registered in `scripts/check-db-schema-parity.cjs` when they serve a hot path.
 
 ---
 
 ## 5. GraphQL Integration & Streamlined Fetching
-- Provide a robust `/graphql` interface to enable fine-grained field selection, batched fetching, and prevent over-fetching across all enterprise domains.
+- Provide a `/graphql` interface for fine-grained field selection and batched fetching across all enterprise domains. Follow AGENTS.md section 8.
+- Resolvers push filters and pagination into SQL, apply the same scoping as the REST controllers, and resolve identity lookups once per request. Move resolvers that answer from in-memory store data to scoped D1 reads before frontend screens adopt them.
 
 ---
 

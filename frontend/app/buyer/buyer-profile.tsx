@@ -35,6 +35,7 @@ export function isDummyBuyerPan(pan: unknown): boolean {
 }
 import { logger } from '@/lib/logger';
 import AccountSecurityPanel from '@/app/components/AccountSecurityPanel';
+import { LoadingState, LoadingValue } from '@/app/components/LoadingIndicators';
 import type { BuyerProfileUpdatePayload, MajorMinorCategory, OrganizationType } from '@/lib/types';
 import {
   Building2,
@@ -66,7 +67,15 @@ import {
  * never names an organisation and a buyer can only ever reach their own record.
  */
 export default function BuyerProfilePage() {
-  const { addAuditLog, showToast, activeBuyerAccount, categoryTaxonomy, refreshActiveBuyerAccount, currentUserSession } = useApp();
+  const {
+    addAuditLog,
+    showToast,
+    activeBuyerAccount,
+    categoryTaxonomy,
+    refreshActiveBuyerAccount,
+    currentUserSession,
+    isLoadingCategoryTaxonomy,
+  } = useApp();
   const activeBuyerAccountRef = useRef(activeBuyerAccount);
   const currentSessionEmailRef = useRef(currentUserSession?.email || '');
   useEffect(() => {
@@ -395,6 +404,9 @@ export default function BuyerProfilePage() {
 
   // Fetched taxonomy first, then the store copy. Empty when neither has rows.
   const activeTaxonomy = taxonomy.length > 0 ? taxonomy : (categoryTaxonomy ?? []);
+  // The picker needs both the taxonomy and the buyer's selection, which arrive with the profile load. After that
+  // load, an empty taxonomy is not yet "no categories" while the store's copy, the fallback, is still loading.
+  const isCategoryPickerLoading = isLoading || (Boolean(isLoadingCategoryTaxonomy) && activeTaxonomy.length === 0);
 
   /** Minors of a major, from the taxonomy the database returned. */
   const minorsOf = (majorName: string) =>
@@ -749,147 +761,151 @@ export default function BuyerProfilePage() {
             </span>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 sm:gap-3">
-            {/* Company Name */}
-            <div>
-              <label className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-gray-400 block mb-1">
-                Legal Entity Name *
-              </label>
-              <input
-                type="text"
-                value={companyName}
-                onChange={(e) => setCompanyName(e.target.value)}
-                required
-                className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-gray-800 text-xs font-semibold bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white"
-              />
-            </div>
-
-            {/* Brand / Division */}
-            <div>
-              <label className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-gray-400 block mb-1">
-                Brand / Procurement Division
-              </label>
-              <input
-                type="text"
-                value={brandName}
-                onChange={(e) => setBrandName(e.target.value)}
-                className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-gray-800 text-xs font-semibold bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white"
-              />
-            </div>
-
-            {/* Org Type */}
-            <div>
-              <label className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-gray-400 block mb-1">
-                Organization Constitution *
-              </label>
-              <select
-                value={orgType}
-                onChange={(e) => setOrgType(e.target.value as OrganizationType)}
-                className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-gray-800 text-xs font-semibold bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white"
-              >
-                <option value="Public Limited">Public Limited Company</option>
-                <option value="Private Limited">Private Limited Company</option>
-                <option value="LLP">Limited Liability Partnership (LLP)</option>
-                <option value="Partnership">Partnership Firm</option>
-                <option value="Sole Proprietorship">Sole Proprietorship</option>
-              </select>
-            </div>
-
-            {/* PAN Number */}
-            <div>
-              <div className="flex items-center justify-between mb-1">
-                <label className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-gray-400">
-                  PAN Number *
+          {isLoading ? (
+            <LoadingState compact message={UI_STRINGS.loadingStates.messages.profile} />
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 sm:gap-3">
+              {/* Company Name */}
+              <div>
+                <label className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-gray-400 block mb-1">
+                  Legal Entity Name *
                 </label>
-                {panNumber.trim() ? (
-                  isPanValid(panNumber) && !isDummyBuyerPan(panNumber) ? (
-                    <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400">✓ Valid PAN</span>
-                  ) : (
-                    <span className="text-[10px] font-bold text-rose-500">Invalid Format</span>
-                  )
-                ) : null}
-              </div>
-              <input
-                type="text"
-                value={panNumber}
-                onChange={(e) => setPanNumber(e.target.value.toUpperCase())}
-                maxLength={10}
-                required
-                className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-gray-800 text-xs font-mono font-bold bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white uppercase tracking-widest"
-              />
-            </div>
-
-            {/* GST Number */}
-            <div>
-              <div className="flex items-center justify-between mb-1">
-                <label className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-gray-400">
-                  GSTIN / GST Number *
-                </label>
-                {isGstValid(gstNumber) ? (
-                  <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400">✓ State 27 Verified</span>
-                ) : (
-                  <span className="text-[10px] font-bold text-rose-500">Invalid GSTIN</span>
-                )}
-              </div>
-              <input
-                type="text"
-                value={gstNumber}
-                onChange={(e) => {
-                  const nextGst = e.target.value.toUpperCase();
-                  setGstNumber(nextGst);
-                  if (!panNumber.trim()) {
-                    const derivedPan = derivePanFromGstin(nextGst);
-                    if (derivedPan && !isDummyBuyerPan(derivedPan)) setPanNumber(derivedPan);
-                  }
-                }}
-                maxLength={15}
-                required
-                className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-gray-800 text-xs font-mono font-bold bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white uppercase tracking-widest"
-              />
-            </div>
-
-            {/* CIN Number */}
-            <div>
-              <label className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-gray-400 block mb-1">
-                CIN (Corporate ID Number)
-              </label>
-              <input
-                type="text"
-                value={cinNumber}
-                onChange={(e) => setCinNumber(e.target.value.toUpperCase())}
-                className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-gray-800 text-xs font-mono font-semibold bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white uppercase"
-              />
-            </div>
-
-            {/* Website */}
-            <div>
-              <label className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-gray-400 block mb-1">
-                Corporate Website
-              </label>
-              <div className="relative">
-                <Globe size={14} className="absolute left-3 top-2 text-slate-400" />
                 <input
-                  type="url"
-                  value={website}
-                  onChange={(e) => setWebsite(e.target.value)}
-                  className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-slate-200 dark:border-gray-800 text-xs font-medium bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white"
+                  type="text"
+                  value={companyName}
+                  onChange={(e) => setCompanyName(e.target.value)}
+                  required
+                  className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-gray-800 text-xs font-semibold bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white"
+                />
+              </div>
+
+              {/* Brand / Division */}
+              <div>
+                <label className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-gray-400 block mb-1">
+                  Brand / Procurement Division
+                </label>
+                <input
+                  type="text"
+                  value={brandName}
+                  onChange={(e) => setBrandName(e.target.value)}
+                  className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-gray-800 text-xs font-semibold bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white"
+                />
+              </div>
+
+              {/* Org Type */}
+              <div>
+                <label className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-gray-400 block mb-1">
+                  Organization Constitution *
+                </label>
+                <select
+                  value={orgType}
+                  onChange={(e) => setOrgType(e.target.value as OrganizationType)}
+                  className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-gray-800 text-xs font-semibold bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white"
+                >
+                  <option value="Public Limited">Public Limited Company</option>
+                  <option value="Private Limited">Private Limited Company</option>
+                  <option value="LLP">Limited Liability Partnership (LLP)</option>
+                  <option value="Partnership">Partnership Firm</option>
+                  <option value="Sole Proprietorship">Sole Proprietorship</option>
+                </select>
+              </div>
+
+              {/* PAN Number */}
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-gray-400">
+                    PAN Number *
+                  </label>
+                  {panNumber.trim() ? (
+                    isPanValid(panNumber) && !isDummyBuyerPan(panNumber) ? (
+                      <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400">✓ Valid PAN</span>
+                    ) : (
+                      <span className="text-[10px] font-bold text-rose-500">Invalid Format</span>
+                    )
+                  ) : null}
+                </div>
+                <input
+                  type="text"
+                  value={panNumber}
+                  onChange={(e) => setPanNumber(e.target.value.toUpperCase())}
+                  maxLength={10}
+                  required
+                  className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-gray-800 text-xs font-mono font-bold bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white uppercase tracking-widest"
+                />
+              </div>
+
+              {/* GST Number */}
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-gray-400">
+                    GSTIN / GST Number *
+                  </label>
+                  {isGstValid(gstNumber) ? (
+                    <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400">✓ State 27 Verified</span>
+                  ) : (
+                    <span className="text-[10px] font-bold text-rose-500">Invalid GSTIN</span>
+                  )}
+                </div>
+                <input
+                  type="text"
+                  value={gstNumber}
+                  onChange={(e) => {
+                    const nextGst = e.target.value.toUpperCase();
+                    setGstNumber(nextGst);
+                    if (!panNumber.trim()) {
+                      const derivedPan = derivePanFromGstin(nextGst);
+                      if (derivedPan && !isDummyBuyerPan(derivedPan)) setPanNumber(derivedPan);
+                    }
+                  }}
+                  maxLength={15}
+                  required
+                  className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-gray-800 text-xs font-mono font-bold bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white uppercase tracking-widest"
+                />
+              </div>
+
+              {/* CIN Number */}
+              <div>
+                <label className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-gray-400 block mb-1">
+                  CIN (Corporate ID Number)
+                </label>
+                <input
+                  type="text"
+                  value={cinNumber}
+                  onChange={(e) => setCinNumber(e.target.value.toUpperCase())}
+                  className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-gray-800 text-xs font-mono font-semibold bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white uppercase"
+                />
+              </div>
+
+              {/* Website */}
+              <div>
+                <label className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-gray-400 block mb-1">
+                  Corporate Website
+                </label>
+                <div className="relative">
+                  <Globe size={14} className="absolute left-3 top-2 text-slate-400" />
+                  <input
+                    type="url"
+                    value={website}
+                    onChange={(e) => setWebsite(e.target.value)}
+                    className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-slate-200 dark:border-gray-800 text-xs font-medium bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white"
+                  />
+                </div>
+              </div>
+
+              {/* Annual Turnover */}
+              <div>
+                <label className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-gray-400 block mb-1">
+                  Annual Procurement Volume
+                </label>
+                <input
+                  type="text"
+                  value={annualTurnover}
+                  onChange={(e) => setAnnualTurnover(e.target.value)}
+                  className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-gray-800 text-xs font-semibold bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white"
                 />
               </div>
             </div>
-
-            {/* Annual Turnover */}
-            <div>
-              <label className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-gray-400 block mb-1">
-                Annual Procurement Volume
-              </label>
-              <input
-                type="text"
-                value={annualTurnover}
-                onChange={(e) => setAnnualTurnover(e.target.value)}
-                className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-gray-800 text-xs font-semibold bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white"
-              />
-            </div>
-          </div>
+          )}
         </div>
 
         {/* Section 2: Address & Primary Contact */}
@@ -899,80 +915,84 @@ export default function BuyerProfilePage() {
             <h2 className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white uppercase tracking-wider flex items-center gap-2 border-b border-slate-100 dark:border-gray-800 pb-2.5">
               <MapPin className="text-indigo-600 dark:text-indigo-400" size={16} /> Registered Corporate Address
             </h2>
-            <div className="space-y-2.5">
-              <div>
-                <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Street Address</label>
-                <input
-                  type="text"
-                  value={street}
-                  onChange={(e) => setStreet(e.target.value)}
-                  className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-gray-800 text-xs font-medium bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white mt-0.5"
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-2">
+            {isLoading ? (
+              <LoadingState compact message={UI_STRINGS.loadingStates.messages.profile} />
+            ) : (
+              <div className="space-y-2.5">
                 <div>
-                  <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">City</label>
+                  <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Street Address</label>
                   <input
                     type="text"
-                    value={city}
-                    onChange={(e) => setCity(e.target.value)}
+                    value={street}
+                    onChange={(e) => setStreet(e.target.value)}
                     className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-gray-800 text-xs font-medium bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white mt-0.5"
                   />
                 </div>
-                <div>
-                  <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">State</label>
-                  <input
-                    type="text"
-                    value={state}
-                    onChange={(e) => setState(e.target.value)}
-                    className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-gray-800 text-xs font-medium bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white mt-0.5"
-                  />
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">City</label>
+                    <input
+                      type="text"
+                      value={city}
+                      onChange={(e) => setCity(e.target.value)}
+                      className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-gray-800 text-xs font-medium bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white mt-0.5"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">State</label>
+                    <input
+                      type="text"
+                      value={state}
+                      onChange={(e) => setState(e.target.value)}
+                      className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-gray-800 text-xs font-medium bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white mt-0.5"
+                    />
+                  </div>
                 </div>
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <div className="flex items-center justify-between mb-0.5">
-                    <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">PIN Code</label>
-                    {pincodeValidating && (
-                      <span className="text-[10px] text-indigo-500 font-bold flex items-center gap-1">
-                        <Loader2 size={10} className="animate-spin" /> Checking
-                      </span>
-                    )}
-                    {!pincodeValidating && pincodePostOffices.length > 0 && !pincodeError && (
-                      <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 flex items-center gap-0.5">
-                        <CheckCircle2 size={10} /> Valid
-                      </span>
-                    )}
-                    {!pincodeValidating && pincodeError && pincode.trim().length >= 6 && (
-                      <span className="text-[10px] font-bold text-rose-500 flex items-center gap-0.5">
-                        <AlertCircle size={10} /> Invalid
-                      </span>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <div className="flex items-center justify-between mb-0.5">
+                      <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">PIN Code</label>
+                      {pincodeValidating && (
+                        <span className="text-[10px] text-indigo-500 font-bold flex items-center gap-1">
+                          <Loader2 size={10} className="animate-spin" /> Checking
+                        </span>
+                      )}
+                      {!pincodeValidating && pincodePostOffices.length > 0 && !pincodeError && (
+                        <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 flex items-center gap-0.5">
+                          <CheckCircle2 size={10} /> Valid
+                        </span>
+                      )}
+                      {!pincodeValidating && pincodeError && pincode.trim().length >= 6 && (
+                        <span className="text-[10px] font-bold text-rose-500 flex items-center gap-0.5">
+                          <AlertCircle size={10} /> Invalid
+                        </span>
+                      )}
+                    </div>
+                    <input
+                      type="text"
+                      value={pincode}
+                      maxLength={6}
+                      onChange={(e) => setPincode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                      className={`w-full px-3 py-1.5 rounded-lg border text-xs font-mono font-medium bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white ${
+                        pincodeError ? 'border-rose-400 dark:border-rose-700' : 'border-slate-200 dark:border-gray-800'
+                      }`}
+                    />
+                    {pincodeError && pincode.trim().length >= 6 && (
+                      <p className="text-[10px] text-rose-500 mt-0.5 font-medium">{pincodeError}</p>
                     )}
                   </div>
-                  <input
-                    type="text"
-                    value={pincode}
-                    maxLength={6}
-                    onChange={(e) => setPincode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                    className={`w-full px-3 py-1.5 rounded-lg border text-xs font-mono font-medium bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white ${
-                      pincodeError ? 'border-rose-400 dark:border-rose-700' : 'border-slate-200 dark:border-gray-800'
-                    }`}
-                  />
-                  {pincodeError && pincode.trim().length >= 6 && (
-                    <p className="text-[10px] text-rose-500 mt-0.5 font-medium">{pincodeError}</p>
-                  )}
-                </div>
-                <div>
-                  <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Country</label>
-                  <input
-                    type="text"
-                    value={country}
-                    onChange={(e) => setCountry(e.target.value)}
-                    className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-gray-800 text-xs font-medium bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white mt-0.5"
-                  />
+                  <div>
+                    <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Country</label>
+                    <input
+                      type="text"
+                      value={country}
+                      onChange={(e) => setCountry(e.target.value)}
+                      className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-gray-800 text-xs font-medium bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white mt-0.5"
+                    />
+                  </div>
                 </div>
               </div>
-            </div>
+            )}
           </div>
 
           {/* Primary Contact Person */}
@@ -980,48 +1000,52 @@ export default function BuyerProfilePage() {
             <h2 className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white uppercase tracking-wider flex items-center gap-2 border-b border-slate-100 dark:border-gray-800 pb-2.5">
               <User className="text-indigo-600 dark:text-indigo-400" size={16} /> Key Procurement Contact Person
             </h2>
-            <div className="space-y-2.5">
-              <div>
-                <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Full Name</label>
-                <input
-                  type="text"
-                  value={contactName}
-                  onChange={(e) => setContactName(e.target.value)}
-                  className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-gray-800 text-xs font-semibold bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white mt-0.5"
-                />
-              </div>
-              <div>
-                <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Designation</label>
-                <input
-                  type="text"
-                  value={contactDesignation}
-                  onChange={(e) => setContactDesignation(e.target.value)}
-                  className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-gray-800 text-xs font-semibold bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white mt-0.5"
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-2">
+            {isLoading ? (
+              <LoadingState compact message={UI_STRINGS.loadingStates.messages.profile} />
+            ) : (
+              <div className="space-y-2.5">
                 <div>
-                  <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Email Address</label>
-                  <input
-                    type="email"
-                    value={contactEmail}
-                    onChange={(e) => setContactEmail(e.target.value)}
-                    className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-gray-800 text-xs font-medium bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white mt-0.5"
-                  />
-                </div>
-                <div>
-                  <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">{UI_STRINGS.buyerProfile.registeredMobileNumberLabel}</label>
+                  <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Full Name</label>
                   <input
                     type="text"
-                    value={contactPhone}
-                    readOnly
-                    aria-readonly="true"
-                    className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-gray-800 text-xs font-mono font-medium bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white mt-0.5"
+                    value={contactName}
+                    onChange={(e) => setContactName(e.target.value)}
+                    className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-gray-800 text-xs font-semibold bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white mt-0.5"
                   />
-                  <p className="mt-1 text-[10px] text-slate-500">{UI_STRINGS.buyerProfile.registeredMobileReadOnlyHint}</p>
+                </div>
+                <div>
+                  <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Designation</label>
+                  <input
+                    type="text"
+                    value={contactDesignation}
+                    onChange={(e) => setContactDesignation(e.target.value)}
+                    className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-gray-800 text-xs font-semibold bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white mt-0.5"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Email Address</label>
+                    <input
+                      type="email"
+                      value={contactEmail}
+                      onChange={(e) => setContactEmail(e.target.value)}
+                      className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-gray-800 text-xs font-medium bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white mt-0.5"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">{UI_STRINGS.buyerProfile.registeredMobileNumberLabel}</label>
+                    <input
+                      type="text"
+                      value={contactPhone}
+                      readOnly
+                      aria-readonly="true"
+                      className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-gray-800 text-xs font-mono font-medium bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white mt-0.5"
+                    />
+                    <p className="mt-1 text-[10px] text-slate-500">{UI_STRINGS.buyerProfile.registeredMobileReadOnlyHint}</p>
+                  </div>
                 </div>
               </div>
-            </div>
+            )}
           </div>
         </div>
 
@@ -1054,7 +1078,10 @@ export default function BuyerProfilePage() {
 
             <div className="flex items-center gap-2">
               <span className="badge badge-purple font-mono text-[11px]">
-                {selectedMajor.length} {selectedMajor.length === 1 ? 'Division' : 'Divisions'} • {totalSelectedMinorCount} {totalSelectedMinorCount === 1 ? 'Category' : 'Categories'} Selected
+                {/* The selection arrives with the profile, so its counts are unknown until that load ends. */}
+                <LoadingValue loading={isLoading} size={11} label={UI_STRINGS.loadingStates.messages.categories}>
+                  {selectedMajor.length} {selectedMajor.length === 1 ? 'Division' : 'Divisions'} • {totalSelectedMinorCount} {totalSelectedMinorCount === 1 ? 'Category' : 'Categories'} Selected
+                </LoadingValue>
               </span>
             </div>
           </div>
@@ -1073,7 +1100,9 @@ export default function BuyerProfilePage() {
 
           {/* Categories Accordion / Selector Grid */}
           <div className="space-y-2 pt-0.5">
-            {filteredCategories.length === 0 && (
+            {isCategoryPickerLoading ? (
+              <LoadingState message={UI_STRINGS.loadingStates.messages.categories} />
+            ) : filteredCategories.length === 0 ? (
               <div className="p-6 text-center text-xs text-slate-500 dark:text-gray-400 bg-slate-50/50 dark:bg-gray-950/40 rounded-xl border border-dashed border-slate-200 dark:border-gray-800">
                 {taxonomyFailed
                   ? UI_STRINGS.buyerProfile.taxonomyUnavailable
@@ -1081,8 +1110,8 @@ export default function BuyerProfilePage() {
                     ? UI_STRINGS.buyerProfile.taxonomyEmpty
                     : `No categories found matching "${searchTerm}".`}
               </div>
-            )}
-            {filteredCategories.map((cat) => {
+            ) : null}
+            {!isCategoryPickerLoading && filteredCategories.map((cat) => {
               const isMajorSelected = selectedMajor.includes(cat.majorCategory);
               const selectedMinorsInCat = selectedMinor[cat.majorCategory] || [];
               const isExpanded = expandedMajor[cat.majorCategory] || false;

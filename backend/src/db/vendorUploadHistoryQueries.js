@@ -18,6 +18,7 @@ const PG_CREATE_TABLE_SQL = `CREATE TABLE IF NOT EXISTS vendor_upload_history (
   onboarding_skipped_count INTEGER NOT NULL DEFAULT 0,
   status VARCHAR(32) NOT NULL DEFAULT 'COMPLETED',
   records_json JSONB,
+  record_emails JSONB,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 )`;
@@ -37,13 +38,21 @@ const D1_CREATE_TABLE_SQL = `CREATE TABLE IF NOT EXISTS vendor_upload_history (
   onboarding_skipped_count INTEGER NOT NULL DEFAULT 0,
   status TEXT NOT NULL DEFAULT 'COMPLETED',
   records_json TEXT,
+  record_emails TEXT,
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 )`;
 
 function isMissingTableError(err) {
   const msg = String(err?.message || '').toLowerCase();
+  if (msg.includes('record_emails')) return false;
   return err?.code === '42P01' || msg.includes('no such table') || msg.includes('does not exist');
+}
+
+/** SQLite ("no such column" / "has no column named") and PostgreSQL ("column ... does not exist") wording. */
+function isMissingRecordEmailsColumnError(err) {
+  const msg = String(err?.message || '').toLowerCase();
+  return msg.includes('record_emails') && (msg.includes('no such column') || msg.includes('no column named') || msg.includes('does not exist'));
 }
 
 async function runWithTableRetry(fn) {
@@ -60,6 +69,32 @@ async function runWithTableRetry(fn) {
 function parseRecordsJson(raw) {
   if (Array.isArray(raw)) return raw;
   if (typeof raw !== 'string' || !raw.trim()) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * The distinct, lower-cased emails of a batch's vendor records. Stored with the batch as
+ * record_emails, so readers that only need the emails never load the records (migration 0050
+ * backfills older batches with the same rule).
+ */
+function recordEmailsOf(records) {
+  const emails = new Set();
+  for (const record of Array.isArray(records) ? records : []) {
+    const email = record && typeof record === 'object' && typeof record.email === 'string'
+      ? record.email.trim().toLowerCase()
+      : '';
+    if (email) emails.add(email);
+  }
+  return Array.from(emails);
+}
+
+function parseRecordEmails(raw) {
+  if (Array.isArray(raw)) return raw;
   try {
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed : [];
@@ -160,6 +195,7 @@ async function upsertUploadHistory(entry) {
     ? entry.records.slice(0, VENDOR_UPLOAD_HISTORY_CONFIG.MAX_RECORDS_PER_BATCH)
     : [];
   const recordsJson = JSON.stringify(boundedRecords);
+  const recordEmailsJson = JSON.stringify(recordEmailsOf(boundedRecords));
 
   const params = [
     id,
@@ -176,16 +212,20 @@ async function upsertUploadHistory(entry) {
     onboardingSkipped,
     status,
     recordsJson,
+    recordEmailsJson,
   ];
 
-  const result = await runWithTableRetry(() =>
-    pool.query(
+  // Without the record_emails column (a database migration 0050 has not reached yet) the batch is
+  // saved in its earlier shape rather than not at all.
+  const writeBatch = (withRecordEmails) => {
+    const emailsColumn = withRecordEmails ? ', record_emails' : '';
+    return pool.query(
       `INSERT INTO vendor_upload_history
          (id, owner_key, buyer_id, buyer_email, role, file_name,
           total_count, imported_count, duplicate_count, failed_count,
-          onboarding_failed_count, onboarding_skipped_count, status, records_json,
+          onboarding_failed_count, onboarding_skipped_count, status, records_json${emailsColumn},
           created_at, updated_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb, now(), now())
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb${withRecordEmails ? ', $15::jsonb' : ''}, now(), now())
        ON CONFLICT (id)
        DO UPDATE SET
          file_name = EXCLUDED.file_name,
@@ -196,18 +236,18 @@ async function upsertUploadHistory(entry) {
          onboarding_failed_count = EXCLUDED.onboarding_failed_count,
          onboarding_skipped_count = EXCLUDED.onboarding_skipped_count,
          status = EXCLUDED.status,
-         records_json = EXCLUDED.records_json,
+         records_json = EXCLUDED.records_json,${withRecordEmails ? '\n         record_emails = EXCLUDED.record_emails,' : ''}
          updated_at = now()
        RETURNING *`,
-      params,
+      withRecordEmails ? params : params.slice(0, -1),
       {
         d1: true,
         d1Text: `INSERT INTO vendor_upload_history
          (id, owner_key, buyer_id, buyer_email, role, file_name,
           total_count, imported_count, duplicate_count, failed_count,
-          onboarding_failed_count, onboarding_skipped_count, status, records_json,
+          onboarding_failed_count, onboarding_skipped_count, status, records_json${emailsColumn},
           created_at, updated_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14${withRecordEmails ? ', $15' : ''}, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
        ON CONFLICT (id)
        DO UPDATE SET
          file_name = excluded.file_name,
@@ -218,12 +258,23 @@ async function upsertUploadHistory(entry) {
          onboarding_failed_count = excluded.onboarding_failed_count,
          onboarding_skipped_count = excluded.onboarding_skipped_count,
          status = excluded.status,
-         records_json = excluded.records_json,
+         records_json = excluded.records_json,${withRecordEmails ? '\n         record_emails = excluded.record_emails,' : ''}
          updated_at = CURRENT_TIMESTAMP
        RETURNING *`,
       }
-    )
-  );
+    );
+  };
+  const result = await runWithTableRetry(async () => {
+    try {
+      return await writeBatch(true);
+    } catch (err) {
+      if (!isMissingRecordEmailsColumnError(err)) throw err;
+      logger.warn('vendor_upload_history has no record_emails column; saving the batch without it until migration 0050 is applied', {
+        error: err,
+      }, 'VENDOR_UPLOAD_HISTORY_QUERIES');
+      return writeBatch(false);
+    }
+  });
 
   if (result?.rows?.[0]) {
     return mapRowToHistoryEntry(result.rows[0]);
@@ -301,9 +352,48 @@ async function listAllUploadHistory(limit = 500) {
   return (result?.rows || []).map(mapRowToHistoryEntry);
 }
 
+/**
+ * Who uploaded which vendor emails, for the newest `limit` batches of every owner.
+ *
+ * The buyer bootstrap hides vendors that other buyers uploaded and needs only each batch's
+ * owner and record emails. Reading the batches themselves sent up to 100 full vendor records
+ * per batch on every buyer bootstrap. A batch written before migration 0050 has no
+ * record_emails; for that batch the records are read and its emails derived here.
+ */
+async function listRecentUploadRecordEmails(limit = 200) {
+  if (!pool.hasStorage()) return [];
+  const safeLimit = Math.min(Math.max(Number(limit) || VENDOR_UPLOAD_HISTORY_CONFIG.DEFAULT_LIMIT, 1), 500);
+  const selectRecent = (columns) => pool.query(
+    `SELECT owner_key, buyer_id, role, ${columns}
+       FROM vendor_upload_history
+      ORDER BY created_at DESC
+      LIMIT $1`,
+    [safeLimit],
+    { d1: true }
+  );
+  const result = await runWithTableRetry(async () => {
+    try {
+      return await selectRecent('record_emails, CASE WHEN record_emails IS NULL THEN records_json END AS records_json');
+    } catch (err) {
+      if (!isMissingRecordEmailsColumnError(err)) throw err;
+      // Before migration 0050 every batch is read in full, as it used to be.
+      return selectRecent('records_json');
+    }
+  });
+  return (result?.rows || []).map((row) => ({
+    ownerKey: String(row.owner_key || '').trim().toLowerCase(),
+    buyerId: String(row.buyer_id || '').trim().toLowerCase(),
+    role: row.role || 'buyer',
+    emails: row.record_emails === null || row.record_emails === undefined
+      ? recordEmailsOf(parseRecordsJson(row.records_json))
+      : parseRecordEmails(row.record_emails),
+  }));
+}
+
 module.exports = {
   listUploadHistory,
   listAllUploadHistory,
+  listRecentUploadRecordEmails,
   upsertUploadHistory,
   deleteUploadHistory,
 };

@@ -6,7 +6,9 @@ import { useApp } from '@/lib/store';
 import { authClient } from '@/lib/authClient';
 import { fetchSupplierCreditHistory } from '@/lib/supplierProfileClient';
 import type { SupplierCreditSummary, SupplierCreditTransaction } from '@/lib/types';
-import { PAYMENT_STATUS, PAYMENT_STATUS_BADGE_STYLES } from '@/lib/constants';
+import { UI_STRINGS } from '@/lib/uiStrings';
+import { LOADING_INDICATOR_SIZES, PAYMENT_STATUS, PAYMENT_STATUS_BADGE_STYLES } from '@/lib/constants';
+import { LoadingState, LoadingValue, SyncingIndicator } from '@/app/components/LoadingIndicators';
 import {
   Receipt,
   Download,
@@ -44,7 +46,13 @@ const PLAN_LABEL: Record<string, string> = {
  * - Tab 2: Subscription Invoices (payment transactions, receipts, and GST invoices)
  */
 export default function VendorBillingHistory() {
-  const { buyerVendors, showToast, vendorFreeCreditsRemaining, refreshVendorCredits } = useApp();
+  const {
+    buyerVendors,
+    showToast,
+    vendorFreeCreditsRemaining,
+    refreshVendorCredits,
+    isLoadingVendors,
+  } = useApp();
   
   // Tab state: default to 'invoices' unless URL explicitly specifies 'credits'
   const [activeTab, setActiveTab] = useState<'credits' | 'invoices'>(() => {
@@ -75,10 +83,9 @@ export default function VendorBillingHistory() {
 
   // Load Invoices / Payment Links
   useEffect(() => {
-    if (!myVendor) {
-      setLoading(false);
-      return;
-    }
+    // Without the vendor record the page shows its loading or not-found state instead of the tabs. The
+    // list stays in its loading state, so it does not flash "No payments yet" when the record arrives.
+    if (!myVendor) return;
     let cancelled = false;
     (async () => {
       setLoading(true);
@@ -108,10 +115,8 @@ export default function VendorBillingHistory() {
 
   // Load Credit Usage History
   const loadCreditHistory = React.useCallback(async (opts?: { silent?: boolean }) => {
-    if (!hasVendor) {
-      setLoadingCredits(false);
-      return;
-    }
+    // As for the invoices, the ledger keeps its loading state until the vendor record is known.
+    if (!hasVendor) return;
     if (!opts?.silent) {
       setLoadingCredits(true);
     }
@@ -256,6 +261,14 @@ export default function VendorBillingHistory() {
 
   // Show loading state while vendor profile is being fetched, not an error
   if (!myVendor) {
+    // The vendor record comes with the vendor list. Until that list has loaded, the record is not missing yet.
+    if (isLoadingVendors) {
+      return (
+        <div className="max-w-3xl mx-auto rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80">
+          <LoadingState message={UI_STRINGS.loadingStates.messages.billingHistory} />
+        </div>
+      );
+    }
     return (
       <div className="max-w-3xl mx-auto p-8 text-center rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80">
         <RefreshCw size={28} className="mx-auto text-emerald-600 mb-2 animate-spin" />
@@ -269,7 +282,13 @@ export default function VendorBillingHistory() {
   const totalConsumed = creditSummary?.totalCreditsConsumed ?? null;
   const liveRemaining = creditSummary?.currentCreditBalance ?? null;
   const isExhausted = liveRemaining !== null && liveRemaining <= 0;
-  const creditsLoading = !loadingCredits && creditSummary === null;
+  // The summary has not arrived yet, so its figures show a spinner. A refresh keeps the summary already
+  // shown, and a figure the loaded summary lacks shows "—".
+  const isCreditSummaryLoading = loadingCredits && creditSummary === null;
+  // First load of the ledger. A refresh keeps the transactions already listed.
+  const isLedgerFirstLoad = loadingCredits && creditTransactions.length === 0;
+  // First load of the payment receipts. A re-fetch keeps the receipts already listed.
+  const isInvoicesFirstLoad = loading && links.length === 0;
 
   return (
     <div className="max-w-5xl mx-auto p-4 sm:p-6 space-y-5">
@@ -322,7 +341,13 @@ export default function VendorBillingHistory() {
                 : 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300'
             }`}
           >
-            {liveRemaining === null ? '—' : liveRemaining} Left
+            <LoadingValue
+              loading={isCreditSummaryLoading}
+              size={LOADING_INDICATOR_SIZES.syncing}
+              label={UI_STRINGS.loadingStates.messages.credits}
+            >
+              {liveRemaining === null ? '—' : liveRemaining} Left
+            </LoadingValue>
           </span>
         </button>
 
@@ -358,12 +383,24 @@ export default function VendorBillingHistory() {
               <span className="text-[11px] font-semibold text-slate-500 dark:text-gray-400 block mb-1">Available RFQ Credits</span>
               <div className="flex items-baseline gap-1.5">
                 <span className={`text-xl font-extrabold ${liveRemaining === null ? 'text-slate-400' : !isExhausted ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
-                  {liveRemaining === null ? '—' : liveRemaining}
+                  <LoadingValue
+                    loading={isCreditSummaryLoading}
+                    size={LOADING_INDICATOR_SIZES.compact}
+                    label={UI_STRINGS.loadingStates.messages.credits}
+                  >
+                    {liveRemaining === null ? '—' : liveRemaining}
+                  </LoadingValue>
                 </span>
                 <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Credits</span>
               </div>
               <span className={`text-[10px] font-bold block mt-1 ${liveRemaining === null ? 'text-slate-400' : !isExhausted ? 'text-emerald-600' : 'text-rose-600'}`}>
-                {liveRemaining === null ? 'Loading…' : !isExhausted ? 'Active balance' : 'Credits exhausted'}
+                <LoadingValue
+                  loading={isCreditSummaryLoading}
+                  size={LOADING_INDICATOR_SIZES.syncing}
+                  label={UI_STRINGS.loadingStates.messages.credits}
+                >
+                  {liveRemaining === null ? 'Loading…' : !isExhausted ? 'Active balance' : 'Credits exhausted'}
+                </LoadingValue>
               </span>
             </div>
 
@@ -371,7 +408,13 @@ export default function VendorBillingHistory() {
               <span className="text-[11px] font-semibold text-slate-500 dark:text-gray-400 block mb-1">Total Credits Allocated</span>
               <div className="flex items-baseline gap-1.5">
                 <span className={`text-xl font-extrabold ${totalAllocated === null ? 'text-slate-400' : 'text-slate-900 dark:text-white'}`}>
-                  {totalAllocated === null ? '—' : totalAllocated}
+                  <LoadingValue
+                    loading={isCreditSummaryLoading}
+                    size={LOADING_INDICATOR_SIZES.compact}
+                    label={UI_STRINGS.loadingStates.messages.credits}
+                  >
+                    {totalAllocated === null ? '—' : totalAllocated}
+                  </LoadingValue>
                 </span>
                 <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Total</span>
               </div>
@@ -382,7 +425,13 @@ export default function VendorBillingHistory() {
               <span className="text-[11px] font-semibold text-slate-500 dark:text-gray-400 block mb-1">Credits Consumed</span>
               <div className="flex items-baseline gap-1.5">
                 <span className={`text-xl font-extrabold ${totalConsumed === null ? 'text-slate-400' : 'text-amber-600 dark:text-amber-400'}`}>
-                  {totalConsumed === null ? '—' : totalConsumed}
+                  <LoadingValue
+                    loading={isCreditSummaryLoading}
+                    size={LOADING_INDICATOR_SIZES.compact}
+                    label={UI_STRINGS.loadingStates.messages.credits}
+                  >
+                    {totalConsumed === null ? '—' : totalConsumed}
+                  </LoadingValue>
                 </span>
                 <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Used</span>
               </div>
@@ -393,7 +442,9 @@ export default function VendorBillingHistory() {
               <span className="text-[11px] font-semibold text-slate-500 dark:text-gray-400 block mb-1">Active Plan Tier</span>
               <div className="flex items-baseline gap-1.5">
                 <span className="text-sm font-black text-indigo-600 dark:text-indigo-400 truncate uppercase">
-                  {creditSummary?.subscriptionPlan || myVendor.subscriptionPlan || 'Free Tier'}
+                  <LoadingValue loading={isCreditSummaryLoading} label={UI_STRINGS.loadingStates.messages.subscription}>
+                    {creditSummary?.subscriptionPlan || myVendor.subscriptionPlan || 'Free Tier'}
+                  </LoadingValue>
                 </span>
               </div>
               <span className="text-[10px] text-slate-400 block mt-1 font-medium truncate">
@@ -470,12 +521,8 @@ export default function VendorBillingHistory() {
             </div>
           </div>
 
-          {/* Credits Ledger Loading */}
-          {loadingCredits && (
-            <div className="flex items-center justify-center gap-2 py-10 text-sm text-slate-500 dark:text-gray-400">
-              <RefreshCw size={16} className="animate-spin text-emerald-600" /> Loading credit usage history…
-            </div>
-          )}
+          {/* Credits Ledger Loading (first load only; a refresh keeps the ledger on screen) */}
+          {isLedgerFirstLoad && <LoadingState message={UI_STRINGS.loadingStates.messages.history} />}
 
           {/* Credits Ledger Error */}
           {!loadingCredits && creditError && (
@@ -485,7 +532,7 @@ export default function VendorBillingHistory() {
           )}
 
           {/* Credits Ledger Empty State */}
-          {!loadingCredits && !creditError && filteredCreditTransactions.length === 0 && (
+          {!isLedgerFirstLoad && !creditError && filteredCreditTransactions.length === 0 && (
             <div className="p-8 text-center rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80 space-y-2">
               <Coins size={28} className="mx-auto text-slate-400" />
               <p className="text-sm font-semibold text-slate-700 dark:text-gray-200">No credit transactions found</p>
@@ -498,7 +545,7 @@ export default function VendorBillingHistory() {
           )}
 
           {/* Credits Ledger Table */}
-          {!loadingCredits && !creditError && filteredCreditTransactions.length > 0 && (
+          {!creditError && filteredCreditTransactions.length > 0 && (
             <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80 overflow-hidden shadow-xs">
               <div className="w-full overflow-x-auto">
                 <table className="min-w-full text-xs" data-testid="vendor-credit-ledger-table">
@@ -582,15 +629,17 @@ export default function VendorBillingHistory() {
         <div className="space-y-4">
           <div className="flex items-center justify-between">
             <h2 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-gray-400">
-              Subscription Payment Receipts ({links.length})
+              Subscription Payment Receipts (
+              <LoadingValue loading={isInvoicesFirstLoad} label={UI_STRINGS.loadingStates.messages.billingHistory}>
+                {links.length}
+              </LoadingValue>
+              )
             </h2>
+            <SyncingIndicator active={loading && !isInvoicesFirstLoad} />
           </div>
 
-          {loading && (
-            <div className="flex items-center justify-center gap-2 py-10 text-sm text-slate-500 dark:text-gray-400">
-              <RefreshCw size={16} className="animate-spin text-emerald-600" /> Loading your billing and credit history…
-            </div>
-          )}
+          {/* First load only; a re-fetch keeps the receipts on screen */}
+          {isInvoicesFirstLoad && <LoadingState message={UI_STRINGS.loadingStates.messages.billingHistory} />}
 
           {!loading && error && (
             <div className="p-4 rounded-xl border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 text-xs text-rose-700 dark:text-rose-300">
@@ -604,7 +653,7 @@ export default function VendorBillingHistory() {
             </div>
           )}
 
-          {!loading && !error && links.length > 0 && (
+          {!error && links.length > 0 && (
             <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80 overflow-hidden shadow-xs">
               <div className="overflow-x-auto">
                 <table className="w-full text-xs">

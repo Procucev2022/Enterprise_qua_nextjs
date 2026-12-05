@@ -24,9 +24,16 @@ import {
   X,
 } from 'lucide-react';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
-import { DOCUMENT_VAULT_CATEGORIES, DOCUMENT_VAULT_SOURCES, DOCUMENT_VAULT_CONFIG, USER_PREFERENCE_KEYS } from '@/lib/constants';
+import {
+  DOCUMENT_VAULT_CATEGORIES,
+  DOCUMENT_VAULT_SOURCES,
+  DOCUMENT_VAULT_CONFIG,
+  LOADING_INDICATOR_SIZES,
+  USER_PREFERENCE_KEYS,
+} from '@/lib/constants';
 import { deleteUserPreference, getUserPreference, saveUserPreference } from '@/lib/userPreferencesClient';
 import type { DocumentVaultItem, DocumentVaultSummary } from '@/lib/types';
+import { LoadingValue } from '@/app/components/LoadingIndicators';
 import ColumnSettingsPopup, { type ColumnDef } from './ColumnSettingsPopup';
 import {
   fetchDocuments,
@@ -347,6 +354,9 @@ export default function DocumentVaultDashboard() {
   // Suppress unused import lint warning for GripVertical (used by ColumnSettingsPopup internally)
   void GripVertical;
 
+  // The counts show a spinner until the first summary arrives. A refresh keeps the figures on screen.
+  const isSummaryFirstLoad = isLoading && !summary;
+
   return (
     <div className="space-y-3.5 w-full min-w-0 max-w-full overflow-x-hidden" data-testid="document-vault-dashboard">
       {/* Toast Notification */}
@@ -373,7 +383,9 @@ export default function DocumentVaultDashboard() {
             <FileText size={14} className="text-indigo-500" />
           </div>
           <div className="text-xl font-bold text-slate-900 dark:text-white" data-testid="stat-total-documents">
-            {summary ? summary.totalDocuments : UI_STRINGS.dataLoad.emptyCell}
+            <LoadingValue loading={isSummaryFirstLoad} size={LOADING_INDICATOR_SIZES.compact}>
+              {summary ? summary.totalDocuments : UI_STRINGS.dataLoad.emptyCell}
+            </LoadingValue>
           </div>
         </div>
 
@@ -383,7 +395,9 @@ export default function DocumentVaultDashboard() {
             <FileCheck size={14} className="text-emerald-500" />
           </div>
           <div className="text-xl font-bold text-emerald-600 dark:text-emerald-400" data-testid="stat-active-documents">
-            {summary ? summary.activeDocuments : UI_STRINGS.dataLoad.emptyCell}
+            <LoadingValue loading={isSummaryFirstLoad} size={LOADING_INDICATOR_SIZES.compact}>
+              {summary ? summary.activeDocuments : UI_STRINGS.dataLoad.emptyCell}
+            </LoadingValue>
           </div>
         </div>
 
@@ -393,7 +407,9 @@ export default function DocumentVaultDashboard() {
             <HardDrive size={14} className="text-amber-500" />
           </div>
           <div className="text-xl font-bold text-slate-900 dark:text-white" data-testid="stat-total-storage">
-            {summary ? formatFileSize(summary.totalSizeBytes) : UI_STRINGS.dataLoad.emptyCell}
+            <LoadingValue loading={isSummaryFirstLoad} size={LOADING_INDICATOR_SIZES.compact}>
+              {summary ? formatFileSize(summary.totalSizeBytes) : UI_STRINGS.dataLoad.emptyCell}
+            </LoadingValue>
           </div>
         </div>
 
@@ -403,7 +419,9 @@ export default function DocumentVaultDashboard() {
             <Layers size={14} className="text-sky-500" />
           </div>
           <div className="text-xl font-bold text-slate-900 dark:text-white" data-testid="stat-categories-count">
-            {summary ? summary.categoriesCount : UI_STRINGS.dataLoad.emptyCell}
+            <LoadingValue loading={isSummaryFirstLoad} size={LOADING_INDICATOR_SIZES.compact}>
+              {summary ? summary.categoriesCount : UI_STRINGS.dataLoad.emptyCell}
+            </LoadingValue>
           </div>
         </div>
       </div>

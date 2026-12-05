@@ -20,12 +20,20 @@ import {
 
 import type { AuditLogEntry, RFQFollowUpBreakdown, RFQItem } from '@/lib/types';
 import { UI_STRINGS } from '@/lib/uiStrings';
+import { LOADING_INDICATOR_SIZES } from '@/lib/constants';
+import { LoadingState, LoadingValue } from '@/app/components/LoadingIndicators';
 
 const QUARTER_DAYS = 90;
 
 // Shown wherever a figure cannot be computed from the records, for example a
 // rate with no invitations behind it. Never a substitute number.
 const EMPTY_VALUE = UI_STRINGS.dataLoad.emptyCell;
+
+const LOADING = UI_STRINGS.loadingStates;
+// Spinner sizes matched to the text each one stands in for: the text-3xl KPI
+// figures and the 11px badges and captions. Card figures use the default size.
+const KPI_SPINNER_SIZE = LOADING_INDICATOR_SIZES.block;
+const CAPTION_SPINNER_SIZE = LOADING_INDICATOR_SIZES.syncing;
 
 interface ModeMetrics {
   rfqs: RFQItem[];
@@ -112,7 +120,15 @@ export default function SpendDashboard({
   onNavigateToVendorConsole,
   onNavigateToKanban,
 }: SpendDashboardProps) {
-  const { rfqs, auditLogs } = useApp();
+  const { rfqs, auditLogs, isLoadingRFQs, isLoadingDB } = useApp();
+
+  // RFQs and audit logs load separately, so each figure waits only on the data
+  // it is computed from. Audit logs arrive with the bootstrap, which is also
+  // re-fetched on navigation, so only an empty list during that fetch counts as
+  // still loading.
+  const rfqsLoading = isLoadingRFQs;
+  const auditLogsLoading = isLoadingDB && auditLogs.length === 0;
+  const rfqsOrAuditLogsLoading = rfqsLoading || auditLogsLoading;
 
   // Quarter-scoped RFQ count and quarter-over-quarter growth, from the same
   // helpers category-summary-dashboard.tsx uses.
@@ -264,13 +280,18 @@ export default function SpendDashboard({
             <FileText size={16} className="text-indigo-600 dark:text-indigo-400" />
           </div>
           <div className="flex items-baseline justify-between mt-2">
-            <p className="text-3xl font-extrabold text-slate-900 dark:text-white mono">{totalRfqsRaised}</p>
+            <p className="text-3xl font-extrabold text-slate-900 dark:text-white mono">
+              <LoadingValue loading={rfqsLoading} size={KPI_SPINNER_SIZE}>{totalRfqsRaised}</LoadingValue>
+            </p>
             <span className="text-[11px] text-indigo-700 dark:text-indigo-300 font-extrabold bg-indigo-50 dark:bg-indigo-950/60 px-2 py-0.5 rounded-md border border-indigo-200 dark:border-indigo-800">
-              Avg {avgRfqsPerDay} / day
+              Avg <LoadingValue loading={rfqsLoading} size={CAPTION_SPINNER_SIZE}>{avgRfqsPerDay}</LoadingValue> / day
             </span>
           </div>
           <div className="mt-1 text-[11px] font-semibold">
-            <GrowthBadge value={rfqGrowth} /> <span className="text-slate-500 dark:text-gray-400">vs previous quarter</span>
+            <LoadingValue loading={rfqsLoading} size={CAPTION_SPINNER_SIZE}>
+              <GrowthBadge value={rfqGrowth} />
+            </LoadingValue>{' '}
+            <span className="text-slate-500 dark:text-gray-400">vs previous quarter</span>
           </div>
         </button>
 
@@ -286,13 +307,16 @@ export default function SpendDashboard({
             <Download size={16} className="text-sky-600 dark:text-cyan-400" />
           </div>
           <div className="flex items-baseline justify-between mt-2">
-            <p className="text-3xl font-extrabold text-slate-900 dark:text-white mono">{totalRfqsDownloaded}</p>
+            <p className="text-3xl font-extrabold text-slate-900 dark:text-white mono">
+              <LoadingValue loading={auditLogsLoading} size={KPI_SPINNER_SIZE}>{totalRfqsDownloaded}</LoadingValue>
+            </p>
             <span className="text-[11px] text-sky-700 dark:text-cyan-300 font-extrabold bg-sky-50 dark:bg-cyan-950/60 px-2 py-0.5 rounded-md border border-sky-200 dark:border-sky-800">
-              Avg {avgDownloadsPerDay} / day
+              Avg <LoadingValue loading={auditLogsLoading} size={CAPTION_SPINNER_SIZE}>{avgDownloadsPerDay}</LoadingValue> / day
             </span>
           </div>
           <div className="mt-1 text-[11px] text-slate-500 dark:text-gray-400 font-semibold">
-            Avg {avgDownloadsPerRfq} downloads per RFQ
+            Avg <LoadingValue loading={rfqsOrAuditLogsLoading} size={CAPTION_SPINNER_SIZE}>{avgDownloadsPerRfq}</LoadingValue>{' '}
+            downloads per RFQ
           </div>
         </button>
 
@@ -308,7 +332,9 @@ export default function SpendDashboard({
             <Users size={16} className="text-purple-600 dark:text-purple-400" />
           </div>
           <div className="flex items-baseline justify-between mt-2">
-            <p className="text-3xl font-extrabold text-slate-900 dark:text-white mono">{avgVendorsPerRfq}</p>
+            <p className="text-3xl font-extrabold text-slate-900 dark:text-white mono">
+              <LoadingValue loading={rfqsLoading} size={KPI_SPINNER_SIZE}>{avgVendorsPerRfq}</LoadingValue>
+            </p>
             <span className="text-[11px] text-purple-700 dark:text-purple-300 font-extrabold bg-purple-50 dark:bg-purple-950/60 px-2 py-0.5 rounded-md border border-purple-200 dark:border-purple-800">
               Vendors / RFQ
             </span>
@@ -329,7 +355,9 @@ export default function SpendDashboard({
             <span>Vendor Response Rate</span>
             <Zap size={16} className="text-amber-500 dark:text-amber-400" />
           </div>
-          <p className="text-3xl font-extrabold text-amber-600 dark:text-amber-400 mono mt-2">{vendorResponseRate}</p>
+          <p className="text-3xl font-extrabold text-amber-600 dark:text-amber-400 mono mt-2">
+            <LoadingValue loading={rfqsLoading} size={KPI_SPINNER_SIZE}>{vendorResponseRate}</LoadingValue>
+          </p>
           <div className="mt-1 text-[11px] text-slate-500 dark:text-gray-400">
             Vendors who responded to outreach
           </div>
@@ -367,7 +395,10 @@ export default function SpendDashboard({
                     {mode.modeCode}
                   </span>
                   <span className="text-[11px] font-bold text-slate-500 dark:text-gray-400">
-                    Avg turnaround: <strong className="text-slate-900 dark:text-white">{mode.avgTurnaround}</strong>
+                    Avg turnaround:{' '}
+                    <strong className="text-slate-900 dark:text-white">
+                      <LoadingValue loading={rfqsLoading} size={CAPTION_SPINNER_SIZE}>{mode.avgTurnaround}</LoadingValue>
+                    </strong>
                   </span>
                 </div>
                 <h4 className="text-sm font-extrabold text-slate-900 dark:text-white">{mode.title}</h4>
@@ -379,24 +410,32 @@ export default function SpendDashboard({
               <div className="space-y-2 pt-2 border-t border-slate-200/80 dark:border-gray-800 text-xs">
                 <div className="flex justify-between items-center">
                   <span className="text-slate-500 dark:text-gray-400 font-medium">RFQs Raised</span>
-                  <span className="font-extrabold text-slate-900 dark:text-white mono">{mode.rfqsRaised} RFQs</span>
+                  <span className="font-extrabold text-slate-900 dark:text-white mono">
+                    <LoadingValue loading={rfqsLoading}>{mode.rfqsRaised}</LoadingValue> RFQs
+                  </span>
                 </div>
 
                 <div className="flex justify-between items-center">
                   <span className="text-slate-500 dark:text-gray-400 font-medium">RFQs Downloaded</span>
-                  <span className="font-extrabold text-sky-700 dark:text-cyan-300 mono">{mode.rfqsDownloaded} RFQs</span>
+                  <span className="font-extrabold text-sky-700 dark:text-cyan-300 mono">
+                    <LoadingValue loading={rfqsOrAuditLogsLoading}>{mode.rfqsDownloaded}</LoadingValue> RFQs
+                  </span>
                 </div>
 
                 <div className="flex justify-between items-center">
                   <span className="text-slate-500 dark:text-gray-400 font-medium font-mono text-[11px]">Download Ratio</span>
-                  <span className="font-semibold text-slate-700 dark:text-gray-300 text-[11px]">{mode.downloadRatio}</span>
+                  <span className="font-semibold text-slate-700 dark:text-gray-300 text-[11px]">
+                    <LoadingValue loading={rfqsOrAuditLogsLoading} size={CAPTION_SPINNER_SIZE}>{mode.downloadRatio}</LoadingValue>
+                  </span>
                 </div>
 
                 <div className="space-y-1 pt-1">
                   <div className="flex justify-between items-center text-[11px]">
                     <span className="font-bold text-slate-700 dark:text-gray-300">Follow-Up Response Rate</span>
                     <span className="font-black text-emerald-600 dark:text-emerald-400 mono">
-                      {mode.followUpEfficiency === null ? EMPTY_VALUE : `${mode.followUpEfficiency}%`}
+                      <LoadingValue loading={rfqsLoading} size={CAPTION_SPINNER_SIZE}>
+                        {mode.followUpEfficiency === null ? EMPTY_VALUE : `${mode.followUpEfficiency}%`}
+                      </LoadingValue>
                     </span>
                   </div>
                   <div className="w-full bg-slate-200 dark:bg-gray-800 rounded-full h-2 overflow-hidden">
@@ -420,52 +459,60 @@ export default function SpendDashboard({
             <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
               <PieChart size={16} className="text-indigo-600 dark:text-indigo-400" /> Sourcing Engine RFQ Download Share
             </h3>
-            <span className="text-[11px] text-slate-500 dark:text-gray-400">Total {totalRfqsDownloaded} Downloads</span>
+            <span className="text-[11px] text-slate-500 dark:text-gray-400">
+              Total <LoadingValue loading={auditLogsLoading} size={CAPTION_SPINNER_SIZE}>{totalRfqsDownloaded}</LoadingValue>{' '}
+              Downloads
+            </span>
           </div>
 
-          <div className="space-y-3.5 text-xs">
-            <div>
-              <div className="flex justify-between text-slate-700 dark:text-gray-300 font-semibold mb-1">
-                <span className="flex items-center gap-1.5 font-bold">
-                  <span className="w-2.5 h-2.5 rounded-full bg-indigo-600 inline-block" /> Mode 1 (Private Client Roster)
-                </span>
-                <span className="mono text-slate-900 dark:text-white font-bold">
-                  {m1.downloads} Downloads ({mode1Share === null ? EMPTY_VALUE : `${mode1Share}%`})
-                </span>
+          {/* Each mode's share needs both the download entries and the RFQs that attribute them to a mode. */}
+          {rfqsOrAuditLogsLoading ? (
+            <LoadingState compact message={LOADING.messages.charts} />
+          ) : (
+            <div className="space-y-3.5 text-xs">
+              <div>
+                <div className="flex justify-between text-slate-700 dark:text-gray-300 font-semibold mb-1">
+                  <span className="flex items-center gap-1.5 font-bold">
+                    <span className="w-2.5 h-2.5 rounded-full bg-indigo-600 inline-block" /> Mode 1 (Private Client Roster)
+                  </span>
+                  <span className="mono text-slate-900 dark:text-white font-bold">
+                    {m1.downloads} Downloads ({mode1Share === null ? EMPTY_VALUE : `${mode1Share}%`})
+                  </span>
+                </div>
+                <div className="w-full bg-slate-100 dark:bg-gray-800 rounded-full h-2.5 overflow-hidden">
+                  <div className="bg-indigo-600 h-full rounded-full" style={{ width: `${mode1Share ?? 0}%` }} />
+                </div>
               </div>
-              <div className="w-full bg-slate-100 dark:bg-gray-800 rounded-full h-2.5 overflow-hidden">
-                <div className="bg-indigo-600 h-full rounded-full" style={{ width: `${mode1Share ?? 0}%` }} />
-              </div>
-            </div>
 
-            <div>
-              <div className="flex justify-between text-slate-700 dark:text-gray-300 font-semibold mb-1">
-                <span className="flex items-center gap-1.5 font-bold">
-                  <span className="w-2.5 h-2.5 rounded-full bg-sky-500 inline-block" /> Mode 2 (Hybrid Base Network)
-                </span>
-                <span className="mono text-slate-900 dark:text-white font-bold">
-                  {m2.downloads} Downloads ({mode2Share === null ? EMPTY_VALUE : `${mode2Share}%`})
-                </span>
+              <div>
+                <div className="flex justify-between text-slate-700 dark:text-gray-300 font-semibold mb-1">
+                  <span className="flex items-center gap-1.5 font-bold">
+                    <span className="w-2.5 h-2.5 rounded-full bg-sky-500 inline-block" /> Mode 2 (Hybrid Base Network)
+                  </span>
+                  <span className="mono text-slate-900 dark:text-white font-bold">
+                    {m2.downloads} Downloads ({mode2Share === null ? EMPTY_VALUE : `${mode2Share}%`})
+                  </span>
+                </div>
+                <div className="w-full bg-slate-100 dark:bg-gray-800 rounded-full h-2.5 overflow-hidden">
+                  <div className="bg-sky-500 h-full rounded-full" style={{ width: `${mode2Share ?? 0}%` }} />
+                </div>
               </div>
-              <div className="w-full bg-slate-100 dark:bg-gray-800 rounded-full h-2.5 overflow-hidden">
-                <div className="bg-sky-500 h-full rounded-full" style={{ width: `${mode2Share ?? 0}%` }} />
-              </div>
-            </div>
 
-            <div>
-              <div className="flex justify-between text-slate-700 dark:text-gray-300 font-semibold mb-1">
-                <span className="flex items-center gap-1.5 font-bold">
-                  <span className="w-2.5 h-2.5 rounded-full bg-purple-600 inline-block" /> Mode 3 (360° AI Evaluated Roster)
-                </span>
-                <span className="mono text-slate-900 dark:text-white font-bold">
-                  {m3.downloads} Downloads ({mode3Share === null ? EMPTY_VALUE : `${mode3Share}%`})
-                </span>
-              </div>
-              <div className="w-full bg-slate-100 dark:bg-gray-800 rounded-full h-2.5 overflow-hidden">
-                <div className="bg-purple-600 h-full rounded-full" style={{ width: `${mode3Share ?? 0}%` }} />
+              <div>
+                <div className="flex justify-between text-slate-700 dark:text-gray-300 font-semibold mb-1">
+                  <span className="flex items-center gap-1.5 font-bold">
+                    <span className="w-2.5 h-2.5 rounded-full bg-purple-600 inline-block" /> Mode 3 (360° AI Evaluated Roster)
+                  </span>
+                  <span className="mono text-slate-900 dark:text-white font-bold">
+                    {m3.downloads} Downloads ({mode3Share === null ? EMPTY_VALUE : `${mode3Share}%`})
+                  </span>
+                </div>
+                <div className="w-full bg-slate-100 dark:bg-gray-800 rounded-full h-2.5 overflow-hidden">
+                  <div className="bg-purple-600 h-full rounded-full" style={{ width: `${mode3Share ?? 0}%` }} />
+                </div>
               </div>
             </div>
-          </div>
+          )}
         </div>
 
         {/* Recorded follow-up responses by channel */}
@@ -477,29 +524,34 @@ export default function SpendDashboard({
             <span className="text-[11px] text-slate-500 dark:text-gray-400">Recorded attempts</span>
           </div>
 
-          <div className="space-y-3 text-xs">
-            {channelRows.map((channel) => {
-              const rate = rateOf(channel.hits, channel.total);
-              return (
-                <div key={channel.id} className={`p-2.5 rounded-xl border ${channel.panelClass}`}>
-                  <div className="flex justify-between items-center mb-1">
-                    <span className={`font-bold flex items-center gap-1.5 ${channel.textClass}`}>
-                      <channel.Icon size={13} /> {channel.label}
-                    </span>
-                    <span className={`text-sm font-extrabold mono ${channel.valueClass}`}>{formatRate(rate)}</span>
+          {/* The follow-up counters are read from the RFQs, so the rows wait for them rather than reporting no attempts. */}
+          {rfqsLoading ? (
+            <LoadingState compact message={LOADING.messages.charts} />
+          ) : (
+            <div className="space-y-3 text-xs">
+              {channelRows.map((channel) => {
+                const rate = rateOf(channel.hits, channel.total);
+                return (
+                  <div key={channel.id} className={`p-2.5 rounded-xl border ${channel.panelClass}`}>
+                    <div className="flex justify-between items-center mb-1">
+                      <span className={`font-bold flex items-center gap-1.5 ${channel.textClass}`}>
+                        <channel.Icon size={13} /> {channel.label}
+                      </span>
+                      <span className={`text-sm font-extrabold mono ${channel.valueClass}`}>{formatRate(rate)}</span>
+                    </div>
+                    <div className="text-[10px] text-slate-500 dark:text-gray-400">
+                      {channel.total > 0
+                        ? `${channel.hits} of ${channel.total} recorded attempts`
+                        : 'No attempts recorded for this channel'}
+                    </div>
+                    <div className="w-full bg-slate-200 dark:bg-gray-800 rounded-full h-1.5 overflow-hidden my-1">
+                      <div className={`${channel.barClass} h-full rounded-full`} style={{ width: `${rate ?? 0}%` }} />
+                    </div>
                   </div>
-                  <div className="text-[10px] text-slate-500 dark:text-gray-400">
-                    {channel.total > 0
-                      ? `${channel.hits} of ${channel.total} recorded attempts`
-                      : 'No attempts recorded for this channel'}
-                  </div>
-                  <div className="w-full bg-slate-200 dark:bg-gray-800 rounded-full h-1.5 overflow-hidden my-1">
-                    <div className={`${channel.barClass} h-full rounded-full`} style={{ width: `${rate ?? 0}%` }} />
-                  </div>
-                </div>
-              );
-            })}
-          </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       </div>
     </div>

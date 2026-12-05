@@ -5,6 +5,7 @@ import { useApp } from '@/lib/store';
 import { BuyerAccount, SourcingMode } from '@/lib/types';
 import { UI_STRINGS } from '@/lib/uiStrings';
 import ColumnSettingsPopup from '@/app/category-manager/components/ColumnSettingsPopup';
+import { LoadingState, LoadingTableRow, LoadingValue } from '@/app/components/LoadingIndicators';
 import {
   BUYER_ACCOUNTS_TABLE_COLUMNS,
   SOURCING_MODES,
@@ -54,7 +55,16 @@ export default function BuyerAccountTable() {
     // scope and is used to route RFQs.
     categoryTaxonomy,
     categoryTaxonomyError,
+    isLoadingDB,
+    isLoadingActiveBuyerAccount,
+    isLoadingCategoryTaxonomy,
   } = useApp();
+
+  // The directory comes with the reference data load. That flag is also set during a re-fetch, so only an
+  // empty directory counts as still loading: accounts already listed stay on screen while it refreshes.
+  const isDirectoryLoading = Boolean(isLoadingDB) && buyerAccounts.length === 0;
+  // The division picker lists the category master. An empty master is not "no divisions" until it has loaded.
+  const isTaxonomyLoading = Boolean(isLoadingCategoryTaxonomy) && categoryTaxonomy.length === 0;
 
   const [searchTerm, setSearchTerm] = useState('');
   const [sourceFilter, setSourceFilter] = useState<'ALL' | 'public_system' | 'web_registration' | 'enterprise_sso'>('ALL');
@@ -316,7 +326,13 @@ export default function BuyerAccountTable() {
         <div>
           <div className="text-[10px] uppercase font-bold text-slate-400">Current Session Buyer</div>
           <div className="text-xs font-bold text-indigo-600 dark:text-indigo-400 mono">
-            {activeBuyerAccount?.organizationName || '—'}
+            <LoadingValue
+              loading={isLoadingActiveBuyerAccount}
+              size={12}
+              label={UI_STRINGS.loadingStates.messages.buyerAccount}
+            >
+              {activeBuyerAccount?.organizationName || '—'}
+            </LoadingValue>
           </div>
         </div>
       </div>
@@ -330,9 +346,14 @@ export default function BuyerAccountTable() {
             <Building2 size={16} className="text-indigo-600 dark:text-indigo-400" />
           </div>
           <div className="flex items-baseline gap-2 mt-2">
-            <span className="text-3xl font-black text-slate-900 dark:text-white mono">{buyerAccounts.length}</span>
+            <span className="text-3xl font-black text-slate-900 dark:text-white mono">
+              <LoadingValue loading={isDirectoryLoading} size={24}>{buyerAccounts.length}</LoadingValue>
+            </span>
             <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-bold bg-emerald-50 dark:bg-emerald-950/60 px-1.5 py-0.5 rounded">
-              {buyerAccounts.filter((b) => b.status === 'ACTIVE_VERIFIED').length} Verified
+              <LoadingValue loading={isDirectoryLoading} size={10}>
+                {buyerAccounts.filter((b) => b.status === 'ACTIVE_VERIFIED').length}
+              </LoadingValue>{' '}
+              Verified
             </span>
           </div>
           <span className="text-[10px] text-slate-400">Master enterprise client directory</span>
@@ -347,10 +368,15 @@ export default function BuyerAccountTable() {
           </div>
           <div className="flex items-baseline gap-2 mt-2">
             <span className="text-3xl font-black text-amber-700 dark:text-amber-300 mono">
-              {buyerAccounts.filter((b) => b.accountSource === 'public_system').length}
+              <LoadingValue loading={isDirectoryLoading} size={24}>
+                {buyerAccounts.filter((b) => b.accountSource === 'public_system').length}
+              </LoadingValue>
             </span>
             <span className="text-[10px] text-amber-700 dark:text-amber-300 font-bold bg-amber-50 dark:bg-amber-950/60 px-1.5 py-0.5 rounded">
-              {Math.round((buyerAccounts.filter((b) => b.accountSource === 'public_system').length / (buyerAccounts.length || 1)) * 100)}% Legacy
+              <LoadingValue loading={isDirectoryLoading} size={10}>
+                {Math.round((buyerAccounts.filter((b) => b.accountSource === 'public_system').length / (buyerAccounts.length || 1)) * 100)}%
+              </LoadingValue>{' '}
+              Legacy
             </span>
           </div>
           <span className="text-[10px] text-slate-400">Accounts added from the public system</span>
@@ -365,7 +391,9 @@ export default function BuyerAccountTable() {
           </div>
           <div className="flex items-baseline gap-2 mt-2">
             <span className="text-3xl font-black text-slate-900 dark:text-white mono">
-              {buyerAccounts.filter((b) => b.accountSource !== 'public_system').length}
+              <LoadingValue loading={isDirectoryLoading} size={24}>
+                {buyerAccounts.filter((b) => b.accountSource !== 'public_system').length}
+              </LoadingValue>
             </span>
             <span className="text-[10px] text-sky-600 dark:text-cyan-400 font-bold bg-sky-50 dark:bg-cyan-950/60 px-1.5 py-0.5 rounded">
               Portal Onboarded
@@ -383,13 +411,22 @@ export default function BuyerAccountTable() {
           </div>
           <div className="flex items-center gap-1.5 mt-2 flex-wrap">
             <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-indigo-50 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300">
-              V1: {buyerAccounts.filter((b) => b.sourcingMode === 'mode_1').length}
+              V1:{' '}
+              <LoadingValue loading={isDirectoryLoading} size={10}>
+                {buyerAccounts.filter((b) => b.sourcingMode === 'mode_1').length}
+              </LoadingValue>
             </span>
             <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-sky-50 dark:bg-cyan-950 text-sky-700 dark:text-cyan-300">
-              V2: {buyerAccounts.filter((b) => b.sourcingMode === 'mode_2').length}
+              V2:{' '}
+              <LoadingValue loading={isDirectoryLoading} size={10}>
+                {buyerAccounts.filter((b) => b.sourcingMode === 'mode_2').length}
+              </LoadingValue>
             </span>
             <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300">
-              V3: {buyerAccounts.filter((b) => b.sourcingMode === 'mode_3').length}
+              V3:{' '}
+              <LoadingValue loading={isDirectoryLoading} size={10}>
+                {buyerAccounts.filter((b) => b.sourcingMode === 'mode_3').length}
+              </LoadingValue>
             </span>
           </div>
           <span className="text-[10px] text-slate-400">Mode 1 Roster / Mode 2 Hybrid / Mode 3 AI</span>
@@ -427,7 +464,7 @@ export default function BuyerAccountTable() {
                   : 'text-slate-600 dark:text-gray-400'
               }`}
             >
-              All Sources ({buyerAccounts.length})
+              All Sources (<LoadingValue loading={isDirectoryLoading} size={11}>{buyerAccounts.length}</LoadingValue>)
             </button>
             <button
               onClick={() => setSourceFilter('public_system')}
@@ -437,7 +474,11 @@ export default function BuyerAccountTable() {
                   : 'text-amber-700 dark:text-amber-400'
               }`}
             >
-              <Database size={11} /> Public DB ({buyerAccounts.filter((b) => b.accountSource === 'public_system').length})
+              <Database size={11} /> Public DB (
+              <LoadingValue loading={isDirectoryLoading} size={11}>
+                {buyerAccounts.filter((b) => b.accountSource === 'public_system').length}
+              </LoadingValue>
+              )
             </button>
             <button
               onClick={() => setSourceFilter('web_registration')}
@@ -447,7 +488,11 @@ export default function BuyerAccountTable() {
                   : 'text-slate-600 dark:text-gray-400'
               }`}
             >
-              <Globe size={11} /> Web ({buyerAccounts.filter((b) => b.accountSource === 'web_registration').length})
+              <Globe size={11} /> Web (
+              <LoadingValue loading={isDirectoryLoading} size={11}>
+                {buyerAccounts.filter((b) => b.accountSource === 'web_registration').length}
+              </LoadingValue>
+              )
             </button>
           </div>
           <button
@@ -595,7 +640,9 @@ export default function BuyerAccountTable() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-gray-800/60">
-              {filteredAccounts.length === 0 ? (
+              {isDirectoryLoading ? (
+                <LoadingTableRow colSpan={17} message={UI_STRINGS.loadingStates.messages.buyers} />
+              ) : filteredAccounts.length === 0 ? (
                 <tr>
                   <td colSpan={17} className="py-12 text-center text-slate-400">
                     <Building2 size={32} className="mx-auto text-slate-300 dark:text-gray-600 mb-2" />
@@ -1035,11 +1082,13 @@ export default function BuyerAccountTable() {
                   Supported Procurement Divisions: *
                 </label>
                 <div className="flex flex-wrap gap-1.5 max-h-[140px] overflow-y-auto p-2 bg-slate-50 dark:bg-gray-800/40 rounded-xl border border-slate-200 dark:border-gray-800">
-                  {categoryTaxonomy.length === 0 && (
+                  {isTaxonomyLoading ? (
+                    <LoadingState compact className="w-full" message={UI_STRINGS.loadingStates.messages.categories} />
+                  ) : categoryTaxonomy.length === 0 ? (
                     <p className="text-[10px] font-semibold text-amber-700 dark:text-amber-400">
                       {categoryTaxonomyError || UI_STRINGS.buyerProfile.taxonomyEmpty}
                     </p>
-                  )}
+                  ) : null}
                   {categoryTaxonomy.map((cat) => {
                     const isSelected = selectedMajors.includes(cat.majorCategory);
                     return (

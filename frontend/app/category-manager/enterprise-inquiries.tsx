@@ -2,8 +2,9 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '@/lib/store';
-import { formatIndianDateTime } from '@/lib/constants';
+import { formatIndianDateTime, LOADING_INDICATOR_SIZES } from '@/lib/constants';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
+import { LoadingState, LoadingValue } from '@/app/components/LoadingIndicators';
 import {
   ENTERPRISE_INQUIRY_NOTES_MAX_LENGTH,
   FORM_SCHEMAS,
@@ -80,7 +81,10 @@ export default function EnterpriseInquiriesConsole() {
   const showToastRef = useRef(showToast);
 
   const [inquiries, setInquiries] = useState<EnterpriseInquiry[]>([]);
-  const [loading, setLoading] = useState(false);
+  // The list is fetched on mount, so the first paint is already the loading state.
+  const [loading, setLoading] = useState(true);
+  // False until the list loads once, so the counts never show a zero that was not fetched.
+  const [hasLoaded, setHasLoaded] = useState(false);
   const [loadError, setLoadError] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | EnterpriseInquiryStatus>('ALL');
@@ -111,6 +115,7 @@ export default function EnterpriseInquiriesConsole() {
         (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
       );
       setInquiries(sorted);
+      setHasLoaded(true);
       setLoadError(false);
     } catch (error) {
       setLoadError(true);
@@ -280,6 +285,15 @@ export default function EnterpriseInquiriesConsole() {
   const inDiscussionCount = inquiries.filter((i) => i.status === 'IN_DISCUSSION' || i.status === 'CONTACTED').length;
   const signedCount = inquiries.filter((i) => i.status === 'CONTRACT_SIGNED').length;
 
+  // Counts show a spinner until the first list arrives and a dash if that load failed.
+  // A refresh keeps the counts and the list already on screen.
+  const isFirstLoad = loading && !hasLoaded;
+  const renderCount = (count: number, size: number) => (
+    <LoadingValue loading={isFirstLoad} size={size}>
+      {hasLoaded ? count : UI_STRINGS.dataLoad.emptyCell}
+    </LoadingValue>
+  );
+
   // Filtered
   const filteredInquiries = useMemo(() => {
     return inquiries.filter((item) => {
@@ -343,7 +357,7 @@ export default function EnterpriseInquiriesConsole() {
           </div>
           <div className="mt-2 flex items-baseline gap-2">
             <span className="text-2xl sm:text-3xl font-black text-slate-900 dark:text-white">
-              {totalCount}
+              {renderCount(totalCount, LOADING_INDICATOR_SIZES.block)}
             </span>
             <span className="text-[10px] text-slate-500 dark:text-gray-400 font-semibold">
               submissions
@@ -363,7 +377,7 @@ export default function EnterpriseInquiriesConsole() {
           </div>
           <div className="mt-2 flex items-baseline gap-2">
             <span className="text-2xl sm:text-3xl font-black text-amber-900 dark:text-amber-100">
-              {newCount}
+              {renderCount(newCount, LOADING_INDICATOR_SIZES.block)}
             </span>
             <span className="text-[10px] text-amber-700 dark:text-amber-300 font-semibold">
               need outreach
@@ -382,7 +396,7 @@ export default function EnterpriseInquiriesConsole() {
           </div>
           <div className="mt-2 flex items-baseline gap-2">
             <span className="text-2xl sm:text-3xl font-black text-sky-900 dark:text-sky-100">
-              {inDiscussionCount}
+              {renderCount(inDiscussionCount, LOADING_INDICATOR_SIZES.block)}
             </span>
             <span className="text-[10px] text-sky-700 dark:text-sky-300 font-semibold">
               in talks
@@ -401,7 +415,7 @@ export default function EnterpriseInquiriesConsole() {
           </div>
           <div className="mt-2 flex items-baseline gap-2">
             <span className="text-2xl sm:text-3xl font-black text-emerald-900 dark:text-emerald-100">
-              {signedCount}
+              {renderCount(signedCount, LOADING_INDICATOR_SIZES.block)}
             </span>
             <span className="text-[10px] text-emerald-700 dark:text-emerald-300 font-semibold">
               converted
@@ -426,7 +440,7 @@ export default function EnterpriseInquiriesConsole() {
             >
               <span>All Leads</span>
               <span className="px-1.5 py-0.2 rounded-full text-[10px] font-mono bg-slate-200 dark:bg-gray-700">
-                {totalCount}
+                {renderCount(totalCount, LOADING_INDICATOR_SIZES.syncing)}
               </span>
             </button>
             <button
@@ -443,7 +457,7 @@ export default function EnterpriseInquiriesConsole() {
               <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono ${
                 statusFilter === 'NEW' ? 'bg-amber-600 text-white' : 'bg-amber-100 dark:bg-amber-900/60'
               }`}>
-                {newCount}
+                {renderCount(newCount, LOADING_INDICATOR_SIZES.syncing)}
               </span>
             </button>
             <button
@@ -470,7 +484,7 @@ export default function EnterpriseInquiriesConsole() {
               <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono ${
                 statusFilter === 'CONTRACT_SIGNED' ? 'bg-emerald-700 text-white' : 'bg-emerald-100 dark:bg-emerald-900/60'
               }`}>
-                {signedCount}
+                {renderCount(signedCount, LOADING_INDICATOR_SIZES.syncing)}
               </span>
             </button>
           </div>
@@ -500,7 +514,9 @@ export default function EnterpriseInquiriesConsole() {
 
       {/* ── Leads List / Table ── */}
       <div className="glass-panel rounded-2xl border border-slate-200 dark:border-gray-800 bg-white dark:bg-gray-900/80 shadow-xs overflow-hidden">
-        {filteredInquiries.length === 0 ? (
+        {isFirstLoad ? (
+          <LoadingState message={UI_STRINGS.loadingStates.messages.inquiries} />
+        ) : filteredInquiries.length === 0 ? (
           <div className="text-center py-16 px-4 space-y-3">
             <div className="w-12 h-12 rounded-full bg-slate-100 dark:bg-gray-800 text-slate-400 mx-auto flex items-center justify-center">
               <Building2 size={24} />

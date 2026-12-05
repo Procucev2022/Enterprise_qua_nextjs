@@ -21,6 +21,7 @@ import {
   type TableSortState,
 } from '@/lib/constants';
 import ColumnSettingsPopup from '@/app/category-manager/components/ColumnSettingsPopup';
+import { LoadingState, LoadingValue } from '@/app/components/LoadingIndicators';
 import ActionCenterSummaryPopupModal from '@/app/category-manager/components/ActionCenterSummaryPopupModal';
 import { fetchVendorEvaluation360Requests } from '@/lib/vendorEvaluation360Client';
 import { fetchAllVendors } from '@/lib/rfqClient';
@@ -339,6 +340,10 @@ export default function VendorEvaluationSummary({
   // The reference load that carries the suppliers and their evaluations has finished and failed. An empty list then
   // does not mean nothing is on record, so the screen says the load failed.
   const loadFailed = isLoadingDB === false && dbConnected === false;
+  // The same load is still running and nothing has arrived from it yet, so an empty picker is not yet "nothing
+  // evaluated". The flag is also set during a re-fetch, which keeps the suppliers already listed on screen.
+  const isReferenceDataLoading =
+    Boolean(isLoadingDB) && reconciledBuyerVendors.length === 0 && (vendorEvaluations || []).length === 0;
 
   const activeRecord = evaluationRecord || vendorEvaluation;
 
@@ -736,7 +741,9 @@ export default function VendorEvaluationSummary({
             <span>{isManagementMode ? SUMMARY.pickerHeadingManagement : SUMMARY.pickerHeading}</span>
           </span>
           <span className="px-1.5 py-0.5 rounded-full text-[9px] font-mono bg-indigo-50 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 border border-indigo-200/50">
-            {companyOptions.length}
+            <LoadingValue loading={isReferenceDataLoading} size={9} label={UI_STRINGS.loadingStates.messages.vendors}>
+              {companyOptions.length}
+            </LoadingValue>
           </span>
         </div>
 
@@ -755,10 +762,12 @@ export default function VendorEvaluationSummary({
           </div>
           <div className="flex items-center justify-between text-[10px] text-slate-400 mt-1 px-1">
             <span>
-              {formatString(
-                filteredCompanyOptions.length === 1 ? SUMMARY.foundOne : SUMMARY.foundMany,
-                { count: filteredCompanyOptions.length }
-              )}
+              <LoadingValue loading={isReferenceDataLoading} size={10} label={UI_STRINGS.loadingStates.messages.vendors}>
+                {formatString(
+                  filteredCompanyOptions.length === 1 ? SUMMARY.foundOne : SUMMARY.foundMany,
+                  { count: filteredCompanyOptions.length }
+                )}
+              </LoadingValue>
             </span>
             <span>{SUMMARY.clickToInspect}</span>
           </div>
@@ -766,7 +775,9 @@ export default function VendorEvaluationSummary({
 
         {/* Options List */}
         <div className="max-h-64 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
-          {filteredCompanyOptions.length === 0 ? (
+          {filteredCompanyOptions.length === 0 && isReferenceDataLoading ? (
+            <LoadingState compact message={UI_STRINGS.loadingStates.messages.vendors} />
+          ) : filteredCompanyOptions.length === 0 ? (
             <div className="p-4 text-center text-xs text-slate-400">
               {searchQuery.trim()
                 ? formatString(SUMMARY.noSearchMatch, { query: searchQuery })
@@ -978,21 +989,27 @@ export default function VendorEvaluationSummary({
         {isManagementMode && renderManagementToolbar()}
         {renderKpiPopupModal()}
         <div className="space-y-4 p-8 text-center glass-panel rounded-2xl border border-slate-200 dark:border-slate-800 max-w-xl mx-auto my-12">
-          <div className="w-12 h-12 mx-auto rounded-full bg-slate-100 dark:bg-slate-800 text-slate-500 flex items-center justify-center">
-            <Building2 size={24} />
-          </div>
-          <h3 className="text-base font-bold text-slate-800 dark:text-slate-100">
-            {loadFailed ? SUMMARY.loadFailedTitle : SUMMARY.noEvaluationTitle}
-          </h3>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            {loadFailed ? SUMMARY.loadFailedBody : SUMMARY.noEvaluationBody}
-          </p>
-          {loadFailed && (
-            <div className="pt-1">
-              <button type="button" onClick={() => void refreshFromDB()} className="btn btn-primary btn-sm">
-                {SUMMARY.retryAction}
-              </button>
-            </div>
+          {isReferenceDataLoading ? (
+            <LoadingState message={UI_STRINGS.loadingStates.messages.evaluations} />
+          ) : (
+            <>
+              <div className="w-12 h-12 mx-auto rounded-full bg-slate-100 dark:bg-slate-800 text-slate-500 flex items-center justify-center">
+                <Building2 size={24} />
+              </div>
+              <h3 className="text-base font-bold text-slate-800 dark:text-slate-100">
+                {loadFailed ? SUMMARY.loadFailedTitle : SUMMARY.noEvaluationTitle}
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                {loadFailed ? SUMMARY.loadFailedBody : SUMMARY.noEvaluationBody}
+              </p>
+              {loadFailed && (
+                <div className="pt-1">
+                  <button type="button" onClick={() => void refreshFromDB()} className="btn btn-primary btn-sm">
+                    {SUMMARY.retryAction}
+                  </button>
+                </div>
+              )}
+            </>
           )}
           {!isManagementMode && onBack && (
             <div className="pt-2">

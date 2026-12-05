@@ -17,7 +17,9 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { PublicVendor, PublicVendorFilterState } from '@/lib/types';
 import { fetchPublicVendors, fetchPublicVendorFilters } from '@/lib/vendorDirectoryClient';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
+import { LOADING_INDICATOR_SIZES } from '@/lib/constants';
 import { isVendorDirectoryAuthenticated, logoutVendorDirectory } from '@/lib/vendorAuthClient';
+import { LoadingValue, SyncingIndicator } from '@/app/components/LoadingIndicators';
 import {
   Building2,
   Search,
@@ -51,7 +53,9 @@ export default function PublicVendorDirectoryPage() {
   const [filterOptionsError, setFilterOptionsError] = useState<string | null>(null);
   const [vendors, setVendors] = useState<PublicVendor[]>([]);
   const [pagination, setPagination] = useState({ page: 1, pageSize: 24, total: 0, totalPages: 1 });
-  const [loading, setLoading] = useState(false);
+  // True from the first render: the first request is sent after the search debounce, and until it settles
+  // an empty grid is not yet "no vendors match".
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [selectedVendor, setSelectedVendor] = useState<PublicVendor | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -166,6 +170,11 @@ export default function PublicVendorDirectoryPage() {
       filter.verifiedOnly,
     [filter]
   );
+
+  // With no cards on screen a request shows the skeleton. A search, filter or page re-query keeps the
+  // current cards and count on screen and shows a syncing badge until the new page arrives.
+  const isGridLoading = loading && vendors.length === 0;
+  const isRefreshing = loading && vendors.length > 0;
 
   if (!authChecked) {
     return (
@@ -287,13 +296,14 @@ export default function PublicVendorDirectoryPage() {
                   {hasActiveFilters && <span className="w-2 h-2 rounded-full bg-blue-600" />}
                 </button>
                 <p className="text-sm text-slate-500 dark:text-slate-400">
-                    {loading
-                    ? S.loadingText
-                    : error
-                    ? null
-                    : formatString(S.totalFound, {
-                      count: pagination.total.toLocaleString('en-IN'),
-                    })}
+                  {error ? null : (
+                    <LoadingValue loading={isGridLoading} size={LOADING_INDICATOR_SIZES.value} label={S.loadingText}>
+                      {formatString(S.totalFound, {
+                        count: pagination.total.toLocaleString('en-IN'),
+                      })}
+                    </LoadingValue>
+                  )}
+                  <SyncingIndicator active={isRefreshing} className="ml-2" />
                 </p>
               </div>
               {hasActiveFilters && (
@@ -321,7 +331,7 @@ export default function PublicVendorDirectoryPage() {
             )}
 
             {/* Loading skeleton */}
-            {loading && (
+            {isGridLoading && (
               <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
                 {Array.from({ length: 9 }).map((_, i) => (
                   <div
@@ -333,7 +343,7 @@ export default function PublicVendorDirectoryPage() {
             )}
 
             {/* Vendor grid */}
-            {!loading && !error && vendors.length > 0 && (
+            {!error && vendors.length > 0 && (
               <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
                 {vendors.map((v) => (
                   <VendorCard
@@ -351,7 +361,7 @@ export default function PublicVendorDirectoryPage() {
             )}
 
             {/* Pagination Controls */}
-            {!loading && pagination.totalPages > 1 && (
+            {!isGridLoading && pagination.totalPages > 1 && (
               <div className="mt-8 flex items-center justify-center gap-2">
                 <button
                   id="vendor-pagination-prev"

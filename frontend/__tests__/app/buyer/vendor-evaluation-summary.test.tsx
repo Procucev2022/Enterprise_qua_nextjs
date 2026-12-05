@@ -9,7 +9,12 @@ import { useApp } from '@/lib/store';
 import { fetchVendorEvaluation360Requests } from '@/lib/vendorEvaluation360Client';
 import { fetchAllVendors } from '@/lib/rfqClient';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
-import { VENDOR_EVALUATION_DOCUMENT_LIST_LIMIT, VENDOR_EVALUATION_GATE_SCORE, VENDOR_EVALUATION_PILLARS } from '@/lib/constants';
+import {
+  LOADING_INDICATOR_TEST_IDS,
+  VENDOR_EVALUATION_DOCUMENT_LIST_LIMIT,
+  VENDOR_EVALUATION_GATE_SCORE,
+  VENDOR_EVALUATION_PILLARS,
+} from '@/lib/constants';
 import type {
   QuestionEvaluationItem,
   VendorEntry,
@@ -736,11 +741,14 @@ describe('buyer evaluation summary: failed reference load', () => {
     expect(screen.getByText('94%')).toBeInTheDocument();
   });
 
-  it('shows the empty state, not a failure, while the load is still running', () => {
+  it('shows a loading state, not a failure or the empty state, while the load is still running', () => {
     mockStore({ isLoadingDB: true, dbConnected: false });
     render(<VendorEvaluationSummary />);
 
-    expect(screen.getByText(SUMMARY.noEvaluationTitle)).toBeInTheDocument();
+    expect(screen.getByTestId(LOADING_INDICATOR_TEST_IDS.state)).toHaveTextContent(
+      UI_STRINGS.loadingStates.messages.evaluations
+    );
+    expect(screen.queryByText(SUMMARY.noEvaluationTitle)).not.toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 });
