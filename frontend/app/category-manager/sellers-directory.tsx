@@ -53,6 +53,7 @@ import {
   getVendorCreditBalance,
   normalizeVendorRating,
   LOADING_INDICATOR_SIZES,
+  VENDOR_DIRECTORY_SEARCH_DEBOUNCE_MS,
 } from '@/lib/constants';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import { usablePan } from '@/lib/validationSchemas';
@@ -154,6 +155,11 @@ export default function SellersDirectory({ onSelectRFQ, initialSellerId }: Selle
   // Remote vendors from backend + local buyer vendors
   const [remoteVendors, setRemoteVendors] = useState<RFQVendorCandidate[]>([]);
   const [loadingVendors, setLoadingVendors] = useState<boolean>(true);
+  // Why the latest vendor request failed, or null. The rows on screen are then from an earlier
+  // load, so the page says so rather than presenting them as the result of the current search.
+  const [vendorLoadError, setVendorLoadError] = useState<string | null>(null);
+  // Bumped by the Retry action to send the current vendor request again.
+  const [vendorReloadKey, setVendorReloadKey] = useState(0);
 
   // Search & Filters (Single unified search field for company, contact, email, category, city)
   const [searchTerm, setSearchTerm] = useState('');
@@ -259,11 +265,12 @@ export default function SellersDirectory({ onSelectRFQ, initialSellerId }: Selle
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [showColumnSettings]);
 
-  // Debounce search input for backend querying
+  // Debounce search input for backend querying. Each search scans the vendor table in D1, so a
+  // superseded keystroke is not cheap (see VENDOR_DIRECTORY_SEARCH_DEBOUNCE_MS).
   useEffect(() => {
     const handler = setTimeout(() => {
       setDebouncedSearch(searchTerm);
-    }, 350);
+    }, VENDOR_DIRECTORY_SEARCH_DEBOUNCE_MS);
     return () => clearTimeout(handler);
   }, [searchTerm]);
 
@@ -275,6 +282,7 @@ export default function SellersDirectory({ onSelectRFQ, initialSellerId }: Selle
     const query = debouncedSearch.trim();
     const seq = ++fetchSeqRef.current;
     setLoadingVendors(true);
+    setVendorLoadError(null);
 
     async function load() {
       try {
@@ -286,11 +294,18 @@ export default function SellersDirectory({ onSelectRFQ, initialSellerId }: Selle
             subscription: selectedSubscription ? true : undefined,
           })
         );
-        if (active && seq === fetchSeqRef.current && res.success && (res.candidates || (res as any).data)) {
+        const isLatest = active && seq === fetchSeqRef.current;
+        if (isLatest && res.success && (res.candidates || (res as any).data)) {
           setRemoteVendors(res.candidates || (res as any).data);
+        } else if (isLatest && !res.success && res.reason !== 'ABORTED' && res.reason !== 'UNAUTHORIZED') {
+          // A superseded request is aborted, and a 401 has already ended the session.
+          setVendorLoadError(res.error || strings.vendorLoadFailedFallback);
         }
       } catch {
-        // Keep current vendors on network error
+        // Keep current vendors on network error, and say they were not refreshed.
+        if (active && seq === fetchSeqRef.current) {
+          setVendorLoadError(strings.vendorLoadFailedFallback);
+        }
       } finally {
         if (active && seq === fetchSeqRef.current) {
           setLoadingVendors(false);
@@ -302,7 +317,7 @@ export default function SellersDirectory({ onSelectRFQ, initialSellerId }: Selle
       active = false;
       controller.abort();
     };
-  }, [debouncedSearch, selectedCategory, selectedSubscription]);
+  }, [debouncedSearch, selectedCategory, selectedSubscription, vendorReloadKey, strings.vendorLoadFailedFallback]);
 
   // Merge remote vendors and buyer-uploaded vendors into unified seller entities
   const allSellers = useMemo(() => {
@@ -1048,6 +1063,27 @@ export default function SellersDirectory({ onSelectRFQ, initialSellerId }: Selle
           </button>
         </div>
       </div>
+
+      {vendorLoadError && !loadingVendors && (
+        <div
+          role="alert"
+          className="flex items-start gap-2 rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 px-3 py-2 text-xs text-amber-800 dark:text-amber-200"
+        >
+          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+          <div className="flex-1 min-w-0">
+            <p className="font-semibold">{formatString(strings.vendorLoadFailed, { reason: vendorLoadError })}</p>
+            {remoteVendors.length > 0 && <p className="mt-0.5">{strings.vendorLoadStaleRows}</p>}
+          </div>
+          <button
+            type="button"
+            onClick={() => setVendorReloadKey((key) => key + 1)}
+            className="inline-flex items-center gap-1 shrink-0 rounded-lg border border-amber-300 dark:border-amber-700 px-2 py-1 font-semibold hover:bg-amber-100 dark:hover:bg-amber-900/40 cursor-pointer"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            {strings.vendorLoadRetry}
+          </button>
+        </div>
+      )}
 
       {/* DYNAMIC COLUMN SETTINGS MODAL */}
       {showColumnSettings && (

@@ -214,7 +214,13 @@ async function scheduled(controller, workerEnv, ctx) {
     return;
   }
   if (cron === ZOHO_RECONCILIATION_CRON) {
-    await zohoReconciliationService.reconcileOnce();
+    // A vendor snapshot that is missing (a database the daily run has not reached yet) or too old
+    // (a missed daily run) is written here, so KPI requests stop counting every vendor live within
+    // ten minutes instead of at the next 00:30 UTC run. A usable snapshot costs one row read.
+    await runCronJobsInTurn([
+      () => zohoReconciliationService.reconcileOnce(),
+      () => vendorStatSnapshots.refreshMissingVendorStatSnapshots(),
+    ]);
     return;
   }
   // Unrecognised cron pattern: run all rather than silently doing nothing,
@@ -231,6 +237,7 @@ async function scheduled(controller, workerEnv, ctx) {
     () => eventOutboxService.dispatchScheduledEventOutboxJobs(),
     () => eventOutboxService.purgeExpiredEventOutboxRows(),
     () => storeService.closeExpiredRFQsDurably(),
+    () => vendorStatSnapshots.refreshMissingVendorStatSnapshots(),
   ]);
 }
 

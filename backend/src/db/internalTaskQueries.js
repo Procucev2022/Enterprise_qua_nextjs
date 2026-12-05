@@ -21,6 +21,28 @@ const INTERNAL_STAFF_ROLE_KEYS = Object.freeze(
   Object.keys(IDENTITY_ROLE_MAP).filter((roleKey) => ['category_manager', 'admin'].includes(IDENTITY_ROLE_MAP[roleKey]))
 );
 
+/**
+ * Records a credit task's decision on the approval request linked to it.
+ * approvals has no internal_task_id column: createApproval stores the link in raw
+ * (approvalQueries.js). The statements used to match on a column of that name, which failed with
+ * "no such column: internal_task_id" on D1 and Postgres alike, so an approved or rejected credit
+ * task left its approval request Pending. $1 approver name, $2 remarks, $3 internal task id.
+ */
+function linkedApprovalDecisionStatement(decision) {
+  const status = decision === 'Rejected' ? 'Rejected' : 'Approved';
+  const set = `UPDATE approvals SET
+      status = '${status}',
+      approver_name = $1,
+      approver_remarks = $2,
+      updated_at = CURRENT_TIMESTAMP`;
+  return {
+    pg: `${set}
+    WHERE raw->>'internal_task_id' = $3 AND status = 'Pending'`,
+    d1: `${set}
+    WHERE json_extract(raw, '$.internal_task_id') = $3 AND status = 'Pending'`,
+  };
+}
+
 function storageUnavailableError(operation, cause = null) {
   logger.error('Internal task storage is unavailable', { operation, error: cause }, 'INTERNAL_TASKS');
   const error = new Error('Internal task storage is temporarily unavailable. No operation completed. Please retry shortly.');
@@ -1344,16 +1366,9 @@ async function approveCreditTaskInD1(d1, task, actorId, actorName, approvalRemar
     }
   }
 
-  const updateApprovalSql = `
-    UPDATE approvals SET
-      status = 'Approved',
-      approver_name = $1,
-      approver_remarks = $2,
-      updated_at = CURRENT_TIMESTAMP
-    WHERE internal_task_id = $3 AND status = 'Pending'
-  `;
+  const updateApproval = linkedApprovalDecisionStatement('Approved');
   try {
-    await pool.query(updateApprovalSql, [actorName, approvalRemarks, task.id], { d1: true, d1Text: updateApprovalSql });
+    await pool.query(updateApproval.pg, [actorName, approvalRemarks, task.id], { d1: true, d1Text: updateApproval.d1 });
   } catch (syncErr) {
     logger.warn('Internal task approved but approvals sync failed', { error: syncErr.message, taskId: task.id }, 'INTERNAL_TASK_APPROVAL');
   }
@@ -1635,16 +1650,8 @@ async function approveCreditTask(id, actor = {}, remarks = '') {
       `;
       await client.query(updateSql, [actorId, actorName, approvalRemarks, task.id]);
 
-      const updateApprovalSql = `
-        UPDATE approvals SET
-          status = 'Approved',
-          approver_name = $1,
-          approver_remarks = $2,
-          updated_at = CURRENT_TIMESTAMP
-        WHERE (internal_task_id = $3 OR raw->>'internal_task_id' = $3) AND status = 'Pending'
-      `;
       try {
-        await client.query(updateApprovalSql, [actorName, approvalRemarks, task.id]);
+        await client.query(linkedApprovalDecisionStatement('Approved').pg, [actorName, approvalRemarks, task.id]);
         await client.query(
           `UPDATE management_approvals SET
             status = 'Approved',
@@ -1831,16 +1838,9 @@ async function rejectCreditTask(id, actor = {}, remarks = '') {
     { d1: true, d1Text: actSql }
   );
 
-  const updateApprovalSql = `
-    UPDATE approvals SET
-      status = 'Rejected',
-      approver_name = $1,
-      approver_remarks = $2,
-      updated_at = CURRENT_TIMESTAMP
-    WHERE (internal_task_id = $3 OR raw->>'internal_task_id' = $3) AND status = 'Pending'
-  `;
+  const updateApproval = linkedApprovalDecisionStatement('Rejected');
   try {
-    await pool.query(updateApprovalSql, [actorName, rejectionRemarks, task.id], { d1: true, d1Text: updateApprovalSql });
+    await pool.query(updateApproval.pg, [actorName, rejectionRemarks, task.id], { d1: true, d1Text: updateApproval.d1 });
     await pool.query(
       `UPDATE management_approvals SET
         status = 'Rejected',
@@ -2072,13 +2072,19 @@ async function getInternalAssignees() {
   let taskRows;
   try {
     const placeholders = INTERNAL_STAFF_ROLE_KEYS.map((_, index) => `$${index + 1}`).join(', ');
+    // The staff role ids are found first (the role table is a handful of rows), then their users
+    // through the role_uuid index. Filtering on the joined role row instead let SQLite, which has
+    // no ANALYZE statistics on D1, scan every user: 225,740 rows read per call on the test
+    // environment (2026-12-05), where vendor and buyer logins are users too.
     const staffSql = `SELECT u.uuid AS id,
         COALESCE(u.full_name, u.first_name, u.username) AS name,
         COALESCE(u.email, u.username) AS email,
         r.role_name AS "roleName"
       FROM "user" u
       INNER JOIN role r ON r.uuid = u.role_uuid
-      WHERE LOWER(REPLACE(COALESCE(r.role_name, ''), ' ', '')) IN (${placeholders})`;
+      WHERE u.role_uuid IN (
+        SELECT uuid FROM role WHERE LOWER(REPLACE(COALESCE(role_name, ''), ' ', '')) IN (${placeholders})
+      )`;
     const staffResult = await pool.query(staffSql, [...INTERNAL_STAFF_ROLE_KEYS], {
       d1: true,
       d1Text: staffSql,

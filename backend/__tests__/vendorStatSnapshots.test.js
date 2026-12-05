@@ -375,4 +375,99 @@ describeWithSqlite('vendor stat snapshots (migration 0052)', () => {
     expect(await vendorStatSnapshots.countPublicVendorsInCategory({ category: 'IT', now: NOW })).toBeNull();
     expect(await vendorStatSnapshots.getPublicVendorCategories({ now: NOW })).toBeNull();
   });
+
+  describe('refreshMissingVendorStatSnapshots (10-minute cron)', () => {
+    const fullScans = () => statements.filter((s) => s.sql.includes('+created_at < ?'));
+    const storedKeys = () => db.prepare('SELECT snapshot_key FROM vendor_stat_snapshots ORDER BY snapshot_key')
+      .all().map((row) => row.snapshot_key);
+
+    test('writes both snapshots when none exist, after which KPI reads use them', async () => {
+      seedVendors(db, { days: beforeCutoff, perDay: 10 });
+      const info = jest.spyOn(logger, 'info').mockImplementation(() => {});
+      await expect(vendorStatSnapshots.getVendorTotals({ now: NOW })).resolves.toBeNull();
+
+      const result = await vendorStatSnapshots.refreshMissingVendorStatSnapshots({ now: NOW });
+
+      expect(result).toEqual({ refreshed: [VENDOR_STAT_SNAPSHOT_CONFIG.TOTALS_KEY, VENDOR_STAT_SNAPSHOT_CONFIG.PUBLIC_CATEGORY_KEY] });
+      expect(storedKeys()).toEqual([VENDOR_STAT_SNAPSHOT_CONFIG.PUBLIC_CATEGORY_KEY, VENDOR_STAT_SNAPSHOT_CONFIG.TOTALS_KEY].sort());
+      expect(info).toHaveBeenCalledWith('Wrote missing vendor stat snapshots', { refreshed: result.refreshed }, 'DATABASE_QUERY');
+      await expect(vendorStatSnapshots.getVendorTotals({ now: NOW })).resolves.toEqual(
+        expect.objectContaining({ cutoffDate: CUTOFF, totalVendors: liveKpi().total_suppliers })
+      );
+    });
+
+    test('a usable snapshot costs one primary-key read each and is not recomputed', async () => {
+      seedVendors(db, { days: beforeCutoff, perDay: 5 });
+      await vendorStatSnapshots.refreshMissingVendorStatSnapshots({ now: NOW });
+      statements.length = 0;
+      const info = jest.spyOn(logger, 'info').mockImplementation(() => {});
+
+      await expect(vendorStatSnapshots.refreshMissingVendorStatSnapshots({ now: NOW + 60 * 60 * 1000 })).resolves.toEqual({ refreshed: [] });
+
+      expect(statements.map((s) => s.sql)).toEqual([
+        'SELECT cutoff_date, payload FROM vendor_stat_snapshots WHERE snapshot_key = ?',
+        'SELECT cutoff_date, payload FROM vendor_stat_snapshots WHERE snapshot_key = ?',
+      ]);
+      expect(statements[0].plan.join(' | ')).toContain('USING INDEX sqlite_autoindex_vendor_stat_snapshots_1 (snapshot_key=?)');
+      expect(fullScans()).toHaveLength(0);
+      expect(info).not.toHaveBeenCalledWith('Wrote missing vendor stat snapshots', expect.anything(), 'DATABASE_QUERY');
+    });
+
+    test('rewrites only the snapshot that is missing or older than MAX_AGE_DAYS', async () => {
+      seedVendors(db, { days: beforeCutoff, perDay: 5 });
+      await vendorStatSnapshots.refreshVendorTotalsSnapshot({ now: NOW - (VENDOR_STAT_SNAPSHOT_CONFIG.MAX_AGE_DAYS + 1) * DAY_MS });
+      await vendorStatSnapshots.refreshVendorCategorySnapshot({ now: NOW });
+
+      const result = await vendorStatSnapshots.refreshMissingVendorStatSnapshots({ now: NOW });
+
+      expect(result).toEqual({ refreshed: [VENDOR_STAT_SNAPSHOT_CONFIG.TOTALS_KEY] });
+      const cutoffs = db.prepare('SELECT snapshot_key, cutoff_date FROM vendor_stat_snapshots').all();
+      expect(cutoffs.every((row) => row.cutoff_date === CUTOFF)).toBe(true);
+    });
+
+    test('reads past the cache, so a snapshot written by another isolate is not computed again', async () => {
+      // This isolate cached "no snapshot" for both keys.
+      await vendorStatSnapshots.getVendorTotals({ now: NOW });
+      await vendorStatSnapshots.countScopedVendorsInCategory({ category: 'IT', buyerId: 'b-alpha', now: NOW });
+      // Another isolate wrote both rows meanwhile (straight into the table, so this cache still holds the miss).
+      const insert = db.prepare('INSERT INTO vendor_stat_snapshots (snapshot_key, cutoff_date, computed_at, payload) VALUES (?, ?, ?, ?)');
+      insert.run(VENDOR_STAT_SNAPSHOT_CONFIG.TOTALS_KEY, CUTOFF, new Date(NOW).toISOString(), '{"totalVendors":0}');
+      insert.run(VENDOR_STAT_SNAPSHOT_CONFIG.PUBLIC_CATEGORY_KEY, CUTOFF, new Date(NOW).toISOString(), '{}');
+      statements.length = 0;
+
+      await expect(vendorStatSnapshots.refreshMissingVendorStatSnapshots({ now: NOW })).resolves.toEqual({ refreshed: [] });
+      expect(fullScans()).toHaveLength(0);
+    });
+
+    test('does nothing off D1 or before migration 0052, and never scans vendors for a table it cannot write', async () => {
+      globalThis.__CF_ENV__ = undefined;
+      await expect(vendorStatSnapshots.refreshMissingVendorStatSnapshots()).resolves.toEqual({ refreshed: [] });
+
+      installD1Binding(db, statements);
+      seedVendors(db, { days: beforeCutoff, perDay: 5 });
+      db.exec('DROP TABLE vendor_stat_snapshots');
+      const warn = jest.spyOn(logger, 'warn').mockImplementation(() => {});
+      const query = jest.spyOn(pool, 'query');
+      await expect(vendorStatSnapshots.refreshMissingVendorStatSnapshots({ now: NOW })).resolves.toEqual({ refreshed: [] });
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('does not exist yet'), expect.any(Object), 'DATABASE_QUERY');
+      // One failed snapshot read, and no vendor scan for a snapshot that could not be stored.
+      expect(query).toHaveBeenCalledTimes(1);
+      expect(fullScans()).toHaveLength(0);
+
+      // Within the missing-table backoff the next run sends nothing at all.
+      query.mockClear();
+      await expect(vendorStatSnapshots.refreshMissingVendorStatSnapshots({ now: NOW })).resolves.toEqual({ refreshed: [] });
+      expect(query).not.toHaveBeenCalled();
+    });
+
+    test('a failed refresh is reported to the cron, which retries on its next run', async () => {
+      const realQuery = pool.query.bind(pool);
+      jest.spyOn(pool, 'query').mockImplementation(async (sql, params, options) => {
+        if (sql.includes('+created_at < $1')) throw new Error('D1 DB is overloaded');
+        return realQuery(sql, params, options);
+      });
+      await expect(vendorStatSnapshots.refreshMissingVendorStatSnapshots({ now: NOW })).rejects.toThrow('D1 DB is overloaded');
+      expect(storedKeys()).toEqual([]);
+    });
+  });
 });

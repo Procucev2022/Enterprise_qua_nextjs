@@ -169,6 +169,14 @@ const vendorInviteRuntime = {
   ingestedThisRun: 0,
 };
 
+/**
+ * Provider key -> the cooldown end (ms) this isolate already warned about. The cron polls every
+ * minute, so a warning per skipped poll wrote three lines a minute for the same revoked tokens (180
+ * of the 208 warnings in an hour of test environment logs, 2026-12-05). A mailbox now warns once
+ * per cooldown; the per-minute poll summary still lists every skipped mailbox.
+ */
+const warnedPollCooldowns = new Map();
+
 const labelIdCache = new Map();
 
 function clearLabelCache() {
@@ -4418,18 +4426,24 @@ async function pollViaGmailApi(config = resolveConfig(), options = {}) {
     const cooldown = typeof mailTransport.getCooldown === 'function' ? mailTransport.getCooldown(providerKey) : null;
     if (cooldown) {
       state.lastError = cooldown.reason;
-      logger.warn('Email gateway poll skipped: Gmail credentials are cooling down', {
-        providerKey,
-        isVendorMailbox: !!config.isVendorMailbox,
-        until: new Date(cooldown.until).toISOString(),
-        reason: cooldown.reason,
-      }, 'EMAIL_GATEWAY');
+      if (warnedPollCooldowns.get(providerKey) !== cooldown.until) {
+        warnedPollCooldowns.set(providerKey, cooldown.until);
+        logger.warn('Email gateway poll skipped: Gmail credentials are cooling down', {
+          providerKey,
+          isVendorMailbox: !!config.isVendorMailbox,
+          until: new Date(cooldown.until).toISOString(),
+          reason: cooldown.reason,
+        }, 'EMAIL_GATEWAY');
+      }
       return {
         skipped: true,
         status: 'cooling_down',
         reason: cooldown.reason,
+        until: new Date(cooldown.until).toISOString(),
       };
     }
+    // The cooldown ended, so the next one is reported again.
+    warnedPollCooldowns.delete(providerKey);
   }
 
   const { google } = require('googleapis');
@@ -4717,6 +4731,9 @@ async function pollViaGmailApi(config = resolveConfig(), options = {}) {
               INGESTION_OUTCOME.RFQ_CREDITS_EXHAUSTED,
               INGESTION_OUTCOME.PORTAL_SUBMISSION_REQUIRED,
               INGESTION_OUTCOME.QUOTE_VALIDATION_FAILED,
+              // Mail not addressed to the buyer RFQ mailbox (newsletters, CC/BCC copies) is skipped by
+              // design. It was logged as an error: 32 of them in four days of production logs.
+              INGESTION_OUTCOME.SKIPPED_NON_BUYER_MAILBOX,
             ].includes(result.status);
             const isAutomatedRejection = Boolean(
               expectedOutcome && (result.message?.automatedReason || isSystemOrAutomatedSender(result.message?.fromAddress))
@@ -5075,8 +5092,16 @@ async function pollBothInboxesOnce(buyerConfig = resolveConfig(), vendorConfig =
     totalIngested: (buyer.ingested || 0) + (vendor.ingested || 0) + (vendorInvite?.ingested || 0),
   };
 
+  // "0 ingested of 0 considered" alone read as an empty inbox when every mailbox had been skipped
+  // (for example while its Gmail token is revoked), so the summary names the skipped mailboxes.
+  const skippedMailboxes = [['buyer', buyer], ['vendor', vendor], ['vendorInvite', vendorInvite]]
+    .filter(([, mailbox]) => mailbox && mailbox.skipped)
+    .map(([name, mailbox]) => `${name}:${mailbox.status || 'skipped'}`);
+  const skippedSuffix = skippedMailboxes.length > 0
+    ? `; ${skippedMailboxes.length} skipped (${skippedMailboxes.join(', ')})`
+    : '';
   logger.info(
-    `Dual-inbox poll completed: ${result.totalIngested} ingested of ${result.totalConsidered} considered across mailboxes`,
+    `Dual-inbox poll completed: ${result.totalIngested} ingested of ${result.totalConsidered} considered across mailboxes${skippedSuffix}`,
     {
       buyerIngested: buyer.ingested || 0,
       vendorIngested: vendor.ingested || 0,
@@ -5084,6 +5109,7 @@ async function pollBothInboxesOnce(buyerConfig = resolveConfig(), vendorConfig =
       buyerConsidered: buyer.considered || 0,
       vendorConsidered: vendor.considered || 0,
       vendorInviteConsidered: vendorInvite?.considered || 0,
+      ...(skippedMailboxes.length > 0 ? { skippedMailboxes } : {}),
     },
     'EMAIL_GATEWAY'
   );
@@ -5277,6 +5303,10 @@ const emailGateway = {
   resetAutoReplyMemory: () => {
     recentAutoReplies.clear();
     emailGatewayQueries.clearMemoryPendingAcknowledgements();
+  },
+  /** Forget which mailbox cooldowns were already reported, so the next skip warns again. */
+  resetPollCooldownWarnings: () => {
+    warnedPollCooldowns.clear();
   },
   pollOnce,
   pollViaGmailApi,

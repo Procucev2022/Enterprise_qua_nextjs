@@ -515,8 +515,10 @@ class StoreService {
       await this.refreshInfrastructureHealth().catch((err) =>
         logger.warn('Infrastructure health probe failed after hydration', { error: err.message }, 'STORE_SERVICE')
       );
+      // The store loads from D1 on Workers and from PostgreSQL elsewhere; the line used to name
+      // PostgreSQL on every Worker hydration.
       logger.info(
-        'Domain records loaded from PostgreSQL',
+        'Domain records loaded from the database',
         {
           vendors: vendorPage.rows.length,
           vendorsTotal: vendorPage.total,

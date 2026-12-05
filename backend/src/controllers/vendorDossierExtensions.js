@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const storeService = require('../services/storeService');
 const domainQueries = require('../db/domainQueries');
 const pool = require('../db/pool');
@@ -77,6 +78,17 @@ async function resolveVendor(id, user) {
   return vendor;
 }
 
+/**
+ * Id of a ledger row the credit history seeds for a vendor with none. It is derived from the whole
+ * key: the former ids kept only the first characters of the vendor and RFQ ids, which vendors
+ * created close together share ("v-179620…", "v-hist-1…"), so a second vendor's seed hit the
+ * primary key ("UNIQUE constraint failed: vendor_credit_transactions.id", a 500 on its credit
+ * history in production, 2026-12-02). 41 characters at most, within the 64 of the Postgres column.
+ */
+function seededLedgerTransactionId(kind, key) {
+  return `vtx-${kind}-${crypto.createHash('sha256').update(String(key)).digest('hex').slice(0, 32)}`;
+}
+
 async function getCreditHistory(req, res, next) {
   try {
     const { id } = req.params;
@@ -100,7 +112,7 @@ async function getCreditHistory(req, res, next) {
     const alloc = Number(creditInfo.freeCreditsAllocated ?? 0);
     if (!transactions || transactions.length === 0) {
       await domainQueries.recordCreditTransactionInDB({
-        id: `vtx-init-${vendor.id.slice(0, 8)}`,
+        id: seededLedgerTransactionId('init', vendor.id),
         vendorId: vendor.id,
         rfqId: null,
         transactionType: 'INITIAL_ALLOCATION',
@@ -116,7 +128,7 @@ async function getCreditHistory(req, res, next) {
           runningBal = Math.max(0, runningBal - 1);
           try {
             await domainQueries.recordCreditTransactionInDB({
-              id: `vtx-rfq-${vendor.id.slice(0, 5)}-${String(rfqId).slice(0, 8)}`,
+              id: seededLedgerTransactionId('rfq', `${vendor.id}:${rfqId}`),
               vendorId: vendor.id,
               rfqId: String(rfqId),
               transactionType: 'RFQ_UNLOCK',

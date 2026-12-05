@@ -35,6 +35,7 @@ beforeEach(() => {
   vendorStats = {
     refreshVendorTotalsSnapshot: jest.fn().mockResolvedValue({ cutoffDate: '2026-11-04', totalVendors: 0 }),
     refreshVendorCategorySnapshot: jest.fn().mockResolvedValue({ cutoffDate: '2026-11-04', categories: 0 }),
+    refreshMissingVendorStatSnapshots: jest.fn().mockResolvedValue({ refreshed: [] }),
   };
   store = {
     isHydratedFromDB: false,
@@ -234,14 +235,25 @@ describe('Worker cron jobs', () => {
     expect(globalThis.__CF_ENV__).toBe(runtimeBindings);
   });
 
-  test('runs only payment reconciliation for the reconciliation trigger', async () => {
+  test('the reconciliation trigger runs payment reconciliation, then writes missing vendor snapshots', async () => {
     store.isHydratedFromDB = true;
     const worker = await loadWorker();
     await worker.scheduled({ cron: '*/10 * * * *' }, null, {});
     expect(store.hydrateFromDB).not.toHaveBeenCalled();
     expect(reconciliation.reconcileOnce).toHaveBeenCalledTimes(1);
+    expect(vendorStats.refreshMissingVendorStatSnapshots).toHaveBeenCalledTimes(1);
+    expect(reconciliation.reconcileOnce.mock.invocationCallOrder[0]).toBeLessThan(
+      vendorStats.refreshMissingVendorStatSnapshots.mock.invocationCallOrder[0]
+    );
     expect(emailGateway.pollBothInboxesOnce).not.toHaveBeenCalled();
     expect(store.closeExpiredRFQsDurably).not.toHaveBeenCalled();
+  });
+
+  test('a failed reconciliation still lets the snapshot check run, then reports the failure', async () => {
+    reconciliation.reconcileOnce.mockRejectedValue(new Error('zoho failure'));
+    const worker = await loadWorker();
+    await expect(worker.scheduled({ cron: '*/10 * * * *' }, {}, {})).rejects.toThrow('zoho failure');
+    expect(vendorStats.refreshMissingVendorStatSnapshots).toHaveBeenCalledTimes(1);
   });
 
   test('the daily trigger runs the report, the outbox purge and both vendor snapshots, in that order', async () => {
@@ -282,6 +294,7 @@ describe('Worker cron jobs', () => {
     expect(emailGateway.pollBothInboxesOnce).toHaveBeenCalledTimes(1);
     expect(chasers.dispatchDueChaserJobs).toHaveBeenCalledTimes(1);
     expect(chasers.dispatchDueRFQComparisonJobs).toHaveBeenCalledTimes(1);
+    expect(vendorStats.refreshMissingVendorStatSnapshots).toHaveBeenCalledTimes(1);
     reconciliation.reconcileOnce.mockRejectedValue(new Error('payment failure'));
     await expect(worker.scheduled({ cron: 'custom' }, {}, {})).rejects.toThrow('payment failure');
   });

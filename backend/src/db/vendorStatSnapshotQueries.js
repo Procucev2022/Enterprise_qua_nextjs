@@ -15,9 +15,11 @@
 // plan) or was deleted is counted as it was at the cutoff until the next daily refresh. New
 // vendors are counted at once.
 //
-// The snapshot is written only by the cron. Without a usable snapshot (not written yet, older
-// than VENDOR_STAT_SNAPSHOT_CONFIG.MAX_AGE_DAYS, or not on D1) every function here returns null
-// and the caller runs its full live query, as before.
+// The snapshot is written only by the crons: the daily run refreshes it, and the 10-minute run
+// writes any snapshot that is missing or too old (refreshMissingVendorStatSnapshots), so a new
+// database or a missed daily run is filled within ten minutes. Without a usable snapshot (not
+// written yet, older than VENDOR_STAT_SNAPSHOT_CONFIG.MAX_AGE_DAYS, or not on D1) every reader
+// here returns null and the caller runs its full live query, as before.
 // ==============================================================================
 
 const pool = require('./pool');
@@ -143,13 +145,16 @@ function isMissingSnapshotTableError(err) {
   return /no such table:\s*vendor_stat_snapshots|relation "?vendor_stat_snapshots"? does not exist/i.test(String(err?.message || ''));
 }
 
-/** The stored snapshot if it is recent enough to build on, else null. */
-async function readUsableSnapshot(snapshotKey, now) {
+/**
+ * The stored snapshot if it is recent enough to build on, else null. `useCache: false` reads the
+ * row itself, so a snapshot another isolate wrote within the cache TTL is seen.
+ */
+async function readUsableSnapshot(snapshotKey, now, { useCache = true } = {}) {
   let result;
   try {
     result = await pool.query(READ_SNAPSHOT_SQL, [snapshotKey], {
       d1: true,
-      useCache: true,
+      useCache,
       tag: SNAPSHOT_TABLE_TAG,
       ttlMs: VENDOR_STAT_SNAPSHOT_CONFIG.READ_CACHE_TTL_MS,
     });
@@ -328,6 +333,36 @@ async function refreshVendorCategorySnapshot({ now = Date.now() } = {}) {
   return { cutoffDate, categories: Object.keys(payload).length };
 }
 
+/**
+ * Writes each vendor snapshot that has no usable row. Run by the 10-minute cron (worker.mjs).
+ *
+ * Without it, a database that had no snapshot yet (every environment right after migration 0052)
+ * waited for the next 00:30 UTC run, and until then every supplier KPI request counted all vendors
+ * live: on the test environment (2026-12-05) that read 1,267,703 rows for 6.7 s, and D1 rejected the
+ * vendor searches queued behind it as overloaded. Each check is one primary-key read that skips the
+ * read cache, so a snapshot another isolate just wrote is not computed again.
+ * Returns { refreshed: [snapshot keys written] }.
+ */
+async function refreshMissingVendorStatSnapshots({ now = Date.now() } = {}) {
+  const refreshed = [];
+  const snapshots = [
+    [VENDOR_STAT_SNAPSHOT_CONFIG.TOTALS_KEY, refreshVendorTotalsSnapshot],
+    [VENDOR_STAT_SNAPSHOT_CONFIG.PUBLIC_CATEGORY_KEY, refreshVendorCategorySnapshot],
+  ];
+  for (const [snapshotKey, refresh] of snapshots) {
+    // Off D1, or while the table is missing (migration 0052 not applied), nothing can be written.
+    if (!canUseSnapshots()) break;
+    const usable = await readUsableSnapshot(snapshotKey, now, { useCache: false });
+    if (usable || !canUseSnapshots()) continue;
+    await refresh({ now });
+    refreshed.push(snapshotKey);
+  }
+  if (refreshed.length > 0) {
+    logger.info('Wrote missing vendor stat snapshots', { refreshed }, 'DATABASE_QUERY');
+  }
+  return { refreshed };
+}
+
 /** Tests only: forget a missing-table result so the next reader queries again. */
 function __resetForTests() {
   snapshotTableMissingUntil = 0;
@@ -340,6 +375,7 @@ module.exports = {
   getPublicVendorCategories,
   refreshVendorTotalsSnapshot,
   refreshVendorCategorySnapshot,
+  refreshMissingVendorStatSnapshots,
   __resetForTests,
   SNAPSHOT_TOTALS_SQL,
   RECENT_TOTALS_SQL,

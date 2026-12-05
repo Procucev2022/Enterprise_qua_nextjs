@@ -1508,6 +1508,13 @@ export const LOGIN_LOGS_REALTIME_POLL_INTERVAL_MS = 15 * 1000;
 export const ROUTE_DATA_FRESH_MS = 30 * 1000;
 /** Shared debounce delay (ms) for server-backed search inputs across dashboards. */
 export const SEARCH_DEBOUNCE_MS = 350;
+/**
+ * Debounce delay (ms) for the category manager's vendor directory search. Its text search scans
+ * every vendor in D1 (about 2.3 s for a rare term on the 634k-vendor test database), and D1 runs one
+ * query at a time, so each superseded keystroke still costs a full scan. At 350 ms, typing about
+ * two keys a second sent five searches in two seconds (test environment logs, 2026-12-05).
+ */
+export const VENDOR_DIRECTORY_SEARCH_DEBOUNCE_MS = 700;
 /** In-memory TTL (ms) for the read-only category taxonomy tree. */
 export const CATEGORY_TAXONOMY_CACHE_TTL_MS = 5 * 60 * 1000;
 /** POST/PUT/PATCH endpoints that change none of the shared collections pages load (log beacons, presence heartbeat, notification read state, pre-creation extractors, OTP dispatches). */

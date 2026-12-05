@@ -537,6 +537,10 @@ export const UI_STRINGS = {
     columnSettingsSubtitle: 'Show, hide, and drag handles to reorder columns',
     resetDefault: 'Reset to Default',
     noSellersFound: 'No vendors found matching your query.',
+    vendorLoadFailed: 'Vendor list not updated: {reason}',
+    vendorLoadStaleRows: 'The vendors below are from the previous successful load and may not match the current search or filters.',
+    vendorLoadFailedFallback: 'The vendor service did not respond. Check your connection, then retry.',
+    vendorLoadRetry: 'Retry',
     dossierAction: '360° Dossier',
     dossier: {
       profileTab: 'Profile',

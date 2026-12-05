@@ -780,6 +780,7 @@ const APPROVAL_MESSAGES = Object.freeze({
   PASSWORD_CONFIGURATION_UNAVAILABLE: 'Approver password verification is not configured. Contact an administrator.',
   OTP_SENT: 'Verification OTP sent to the approver email.',
   OTP_INVALID: 'Invalid or expired OTP code. Please request a new OTP.',
+  OTP_NOT_DELIVERED: 'The verification code could not be emailed to {email} because the mail service is unavailable, so no code was issued. Use the approver password instead, or request a new code in a few minutes.',
   APPROVER_EMAIL_NOT_CONFIGURED: 'No email address is configured for this approver.',
 });
 
