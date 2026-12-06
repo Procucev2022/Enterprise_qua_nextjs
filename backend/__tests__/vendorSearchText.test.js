@@ -301,9 +301,51 @@ describeWithSqlite('vendor_search_text (migration 0055)', () => {
       await expect(vendorSearchText.backfillVendorSearchText()).resolves.toEqual({ completed: false, batches: 0, stoppedBy: 'no-d1' });
     });
 
-    test('rethrows a state read error that is not a missing table', async () => {
-      jest.spyOn(require('../src/db/pool'), 'query').mockRejectedValueOnce(new Error('disk I/O error'));
-      await expect(vendorSearchText.backfillVendorSearchText()).rejects.toThrow('disk I/O error');
+    test('rethrows a state read error that is not a missing table and pauses cleanly on D1 overload or CPU limit during setup/completion', async () => {
+      const pool = require('../src/db/pool');
+      const warnSpy = jest.spyOn(logger, 'warn').mockImplementation(() => {});
+      const realQuery = pool.query.bind(pool);
+
+      // Upfront overload avoids even reading vendor_search_text_backfill.
+      jest.spyOn(d1Bridge, 'isD1Overloaded').mockReturnValueOnce(true);
+      const querySpy = jest.spyOn(pool, 'query');
+      await expect(vendorSearchText.backfillVendorSearchText({ sleep: noSleep }))
+        .resolves.toEqual({ completed: false, batches: 0, stoppedBy: 'd1-overloaded' });
+      expect(querySpy).not.toHaveBeenCalled();
+
+      // State read: non-pausable rethrows; pausable pauses cleanly.
+      querySpy.mockRejectedValueOnce(new Error('disk I/O error'));
+      await expect(vendorSearchText.backfillVendorSearchText({ sleep: noSleep })).rejects.toThrow('disk I/O error');
+      querySpy.mockRejectedValueOnce(new Error('D1_ERROR: D1 DB is overloaded'));
+      await expect(vendorSearchText.backfillVendorSearchText({ sleep: noSleep }))
+        .resolves.toEqual({ completed: false, batches: 0, stoppedBy: 'd1-overloaded' });
+
+      // MAX(rowid) read: pausable pauses cleanly; non-pausable rethrows.
+      querySpy.mockImplementation(async (sql, params, options) => {
+        if (sql.includes('MAX(rowid)')) throw new Error('D1_ERROR: exceeded its CPU time limit');
+        return realQuery(sql, params, options);
+      });
+      await expect(vendorSearchText.backfillVendorSearchText({ sleep: noSleep }))
+        .resolves.toEqual({ completed: false, batches: 0, cursor: 0, stoppedBy: 'd1-cpu-limit' });
+      querySpy.mockImplementation(async (sql, params, options) => {
+        if (sql.includes('MAX(rowid)')) throw new Error('max rowid fatal');
+        return realQuery(sql, params, options);
+      });
+      await expect(vendorSearchText.backfillVendorSearchText({ sleep: noSleep })).rejects.toThrow('max rowid fatal');
+
+      // Completion update: pausable pauses cleanly; non-pausable rethrows.
+      querySpy.mockImplementation(async (sql, params, options) => {
+        if (sql.includes('SET completed_at')) throw new Error('D1_ERROR: D1 DB is overloaded');
+        return realQuery(sql, params, options);
+      });
+      await expect(vendorSearchText.backfillVendorSearchText({ sleep: noSleep }))
+        .resolves.toEqual({ completed: false, batches: 0, cursor: 0, maxRowid: 0, stoppedBy: 'd1-overloaded' });
+      querySpy.mockImplementation(async (sql, params, options) => {
+        if (sql.includes('SET completed_at')) throw new Error('complete update fatal');
+        return realQuery(sql, params, options);
+      });
+      await expect(vendorSearchText.backfillVendorSearchText({ sleep: noSleep })).rejects.toThrow('complete update fatal');
+      expect(warnSpy).toHaveBeenCalled();
     });
   });
 

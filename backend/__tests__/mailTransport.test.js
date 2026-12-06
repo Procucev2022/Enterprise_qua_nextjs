@@ -332,6 +332,13 @@ describe('mailTransport', () => {
       });
       expect(mailTransport.getCooldown('gmail:vendor:shorter').until).toBe(now + 90_000);
       expect(mailTransport.getCooldown('gmail:buyer:expired')).toBeNull();
+      expect(mailTransport.isPersistedCooldown('gmail:buyer:active', now + 120_000)).toBe(true);
+      expect(mailTransport.isPersistedCooldown('gmail:buyer:active')).toBe(true);
+      expect(mailTransport.isPersistedCooldown('gmail:buyer:active', now + 999)).toBe(false);
+      expect(mailTransport.isPersistedCooldown('gmail:vendor:shorter')).toBe(false);
+      // Starting a new local cooldown clears the persisted marker.
+      mailTransport.startCooldown('gmail:buyer:active', 180_000, 'fresh local failure', now, { persist: false });
+      expect(mailTransport.isPersistedCooldown('gmail:buyer:active')).toBe(false);
 
       // Within cache TTL -> skips redundant DB query.
       expect(await mailTransport.loadPersistedCooldowns({ now: now + 5_000 })).toBe(false);

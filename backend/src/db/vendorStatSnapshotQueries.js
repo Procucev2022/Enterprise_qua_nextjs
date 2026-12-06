@@ -11,15 +11,22 @@
 // created since the cutoff, which it reads through the created_at indexes, so it reads only the
 // newest vendors.
 //
+// To stay well inside D1's sliding 10-second resource window (a single monolithic scan of ~634k
+// vendors read 3.17M rows in ~7.5 s and tripped "D1 DB is overloaded" before the snapshot INSERT
+// could execute), each refresh walks `vendors` in small rowid chunks (`SEARCH vendors USING
+// INTEGER PRIMARY KEY (rowid>? AND rowid<?)`), pauses between chunks, and checkpoints partial
+// aggregates under `<snapshot_key>:progress` in `vendor_stat_snapshots`. If a run reaches its
+// chunk/time budget or D1 reports overload, the next cron run resumes from the saved rowid cursor.
+//
 // Trade-off: a vendor that existed before the cutoff and changed later (status, category, owner,
 // plan) or was deleted is counted as it was at the cutoff until the next daily refresh. New
 // vendors are counted at once.
 //
 // The snapshot is written only by the crons: the daily run refreshes it, and the 10-minute run
 // writes any snapshot that is missing or too old (refreshMissingVendorStatSnapshots), so a new
-// database or a missed daily run is filled within ten minutes. Without a usable snapshot (not
-// written yet, older than VENDOR_STAT_SNAPSHOT_CONFIG.MAX_AGE_DAYS, or not on D1) every reader
-// here returns null and the caller runs its full live query, as before.
+// database or a missed daily run is filled progressively without overloading D1. Without a usable
+// snapshot (not written yet, older than VENDOR_STAT_SNAPSHOT_CONFIG.MAX_AGE_DAYS, or not on D1)
+// every reader here returns null and the caller runs its full live query, as before.
 // ==============================================================================
 
 const pool = require('./pool');
@@ -44,7 +51,7 @@ const PUBLIC_LISTING_ACTIVE_SQL = `((source IS NULL OR source NOT IN ('buyer_man
 
 /**
  * Supplier KPI counts and per-month vendor counts for one created_at range, in one statement.
- * The snapshot passes the rows before the cutoff, a request the rows from the cutoff on.
+ * Used on the request path for the small tail of vendors created since the snapshot cutoff.
  */
 function totalsStatement(rowRangeSql, monthRangeSql) {
   return `SELECT
@@ -57,21 +64,34 @@ function totalsStatement(rowRangeSql, monthRangeSql) {
     FROM vendors WHERE ${rowRangeSql}`;
 }
 
-// A full scan once a day. The unary + on created_at (and on major_category below) makes it one pass
-// over the table instead of an index range plus a table lookup per row.
-const SNAPSHOT_TOTALS_SQL = totalsStatement('(+created_at < $1 OR +created_at IS NULL)', 'created_at < $1');
 // Served by idx_vendors_created_at: reads only the vendors created since the cutoff.
 const RECENT_TOTALS_SQL = totalsStatement('created_at >= $1', 'created_at >= $1');
 
-// Public vendors per category, for the vendor directory's category totals. lower() and the
-// directory's COLLATE NOCASE comparison both fold ASCII letters only, so they group alike.
-const SNAPSHOT_PUBLIC_CATEGORY_SQL = `SELECT lower(major_category) AS category_key,
+// Single-pass rowid-chunked totals + monthly counts. Eliminates the second index scan and
+// 634k-row scalar subquery temp B-tree while bounding each statement to REFRESH_CHUNK_ROWS rows.
+const SNAPSHOT_TOTALS_CHUNK_SQL = `SELECT
+      CASE WHEN created_at < $3 THEN substr(created_at, 1, 7) ELSE NULL END AS ym,
+      ${SELLER_KPI_COLUMNS_D1},
+      CAST(COUNT(CASE WHEN ${PUBLIC_LISTING_ACTIVE_SQL} THEN 1 END) AS INTEGER) AS public_active
+    FROM vendors
+    WHERE rowid > $1 AND rowid <= $2 AND (+created_at < $3 OR +created_at IS NULL)
+    GROUP BY ym`;
+
+// Rowid-chunked public vendors per category, for the vendor directory's category totals.
+// lower() and the directory's COLLATE NOCASE comparison both fold ASCII letters only.
+const SNAPSHOT_PUBLIC_CATEGORY_CHUNK_SQL = `SELECT lower(major_category) AS category_key,
       CAST(COUNT(*) AS INTEGER) AS public_all,
       CAST(COUNT(CASE WHEN ${ACTIVE_VENDOR_SQL} THEN 1 END) AS INTEGER) AS public_active,
       MIN(TRIM(major_category)) AS display_name
     FROM vendors
-    WHERE (+created_at < $1 OR +created_at IS NULL) AND +major_category IS NOT NULL AND ${PUBLIC_VENDOR_SQL}
+    WHERE rowid > $1 AND rowid <= $2
+      AND (+created_at < $3 OR +created_at IS NULL)
+      AND +major_category IS NOT NULL
+      AND ${PUBLIC_VENDOR_SQL}
     GROUP BY category_key`;
+
+const MAX_VENDOR_ROWID_SQL = 'SELECT CAST(coalesce(MAX(rowid), 0) AS INTEGER) AS max_rowid FROM vendors';
+const STOP_REFRESH_ERROR_PATTERN = /exceeded its CPU time limit|isolate was reset/i;
 
 /**
  * The live part of a buyer's category total: public vendors in the category created since the
@@ -100,6 +120,7 @@ const WRITE_SNAPSHOT_SQL = `INSERT INTO vendor_stat_snapshots (snapshot_key, cut
     cutoff_date = excluded.cutoff_date,
     computed_at = excluded.computed_at,
     payload = excluded.payload`;
+const DELETE_SNAPSHOT_SQL = 'DELETE FROM vendor_stat_snapshots WHERE snapshot_key = $1';
 
 // Set when the snapshot table was missing; until then this isolate does not query it.
 let snapshotTableMissingUntil = 0;
@@ -114,6 +135,18 @@ function canWriteSnapshots() {
 
 function canUseSnapshots() {
   return canWriteSnapshots() && Date.now() >= snapshotTableMissingUntil;
+}
+
+function defaultSleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isPausableRefreshError(err) {
+  return d1Bridge.isRetryableD1Error(err) || STOP_REFRESH_ERROR_PATTERN.test(String(err?.message || ''));
+}
+
+function pauseReasonForError(err) {
+  return d1Bridge.isRetryableD1Error(err) ? 'd1-overloaded' : 'd1-cpu-limit';
 }
 
 /** 'YYYY-MM-DD' in UTC. created_at values ('YYYY-MM-DD HH:MM:SS' or ISO 8601) compare with it as text. */
@@ -182,12 +215,82 @@ async function readUsableSnapshot(snapshotKey, now, { useCache = true } = {}) {
   }
 }
 
+async function readProgressSnapshot(progressKey, cutoffDate) {
+  const result = await pool.query(READ_SNAPSHOT_SQL, [progressKey], {
+    d1: true,
+    useCache: false,
+    tag: SNAPSHOT_TABLE_TAG,
+  });
+  const row = result.rows?.[0];
+  if (!row || row.cutoff_date !== cutoffDate) return null;
+  try {
+    const parsed = JSON.parse(row.payload);
+    const lastRowid = Number(parsed?.lastRowid);
+    if (!parsed || typeof parsed !== 'object' || !Number.isFinite(lastRowid) || lastRowid <= 0 || !parsed.acc || typeof parsed.acc !== 'object' || Array.isArray(parsed.acc)) {
+      return null;
+    }
+    return {
+      lastRowid,
+      maxRowid: toCount(parsed.maxRowid),
+      acc: parsed.acc,
+    };
+  } catch {
+    return null;
+  }
+}
+
 async function writeSnapshot(snapshotKey, cutoffDate, now, payload) {
   await pool.query(
     WRITE_SNAPSHOT_SQL,
     [snapshotKey, cutoffDate, new Date(now).toISOString(), JSON.stringify(payload)],
     { d1: true }
   );
+}
+
+async function deleteSnapshot(snapshotKey) {
+  await pool.query(DELETE_SNAPSHOT_SQL, [snapshotKey], { d1: true });
+}
+
+function emptyTotalsPayload() {
+  return {
+    totalVendors: 0,
+    subscriptionVendors: 0,
+    networkSuppliers: 0,
+    buyerUploaded: 0,
+    verifiedActive: 0,
+    publicActive: 0,
+    monthly: {},
+  };
+}
+
+function mergeTotalsChunkRows(acc, rows) {
+  for (const row of rows) {
+    const rowTotal = toCount(row.total_suppliers);
+    acc.totalVendors = toCount(acc.totalVendors) + rowTotal;
+    acc.subscriptionVendors = toCount(acc.subscriptionVendors) + toCount(row.subscription_vendors);
+    acc.networkSuppliers = toCount(acc.networkSuppliers) + toCount(row.network_suppliers);
+    acc.buyerUploaded = toCount(acc.buyerUploaded) + toCount(row.buyer_uploaded);
+    acc.verifiedActive = toCount(acc.verifiedActive) + toCount(row.verified_active);
+    acc.publicActive = toCount(acc.publicActive) + toCount(row.public_active);
+    if (typeof row.ym === 'string') {
+      acc.monthly[row.ym] = toCount(acc.monthly[row.ym]) + rowTotal;
+    }
+  }
+}
+
+function mergeCategoryChunkRows(acc, rows) {
+  for (const row of rows) {
+    if (typeof row.category_key !== 'string') continue;
+    const prev = Array.isArray(acc[row.category_key]) ? acc[row.category_key] : [0, 0, ''];
+    const publicAll = toCount(prev[0]) + toCount(row.public_all);
+    const publicActive = toCount(prev[1]) + toCount(row.public_active);
+    const prevDisplay = typeof prev[2] === 'string' ? prev[2] : '';
+    const candidate = typeof row.display_name === 'string' ? row.display_name.trim() : '';
+    const displayName = !candidate
+      ? prevDisplay
+      : (!prevDisplay || candidate < prevDisplay ? candidate : prevDisplay);
+    acc[row.category_key] = displayName ? [publicAll, publicActive, displayName] : [publicAll, publicActive];
+  }
 }
 
 function totalsFromRow(row = {}) {
@@ -199,6 +302,186 @@ function totalsFromRow(row = {}) {
     verifiedActive: toCount(row.verified_active),
     publicActive: toCount(row.public_active),
     monthly: parseMonthly(row.monthly_json),
+  };
+}
+
+async function saveProgressCheckpoint(progressKey, cutoffDate, snapshotNow, state, logContext) {
+  try {
+    await writeSnapshot(progressKey, cutoffDate, snapshotNow, state);
+    return { saved: true, stoppedBy: null };
+  } catch (err) {
+    if (!isPausableRefreshError(err)) throw err;
+    const stoppedBy = pauseReasonForError(err);
+    logger.warn('Vendor stat snapshot checkpoint paused: D1 rejected progress write', {
+      ...logContext,
+      stoppedBy,
+      error: err,
+    }, 'DATABASE_QUERY');
+    return { saved: false, stoppedBy };
+  }
+}
+
+/**
+ * Walks `vendors` in rowid chunks for one snapshot key, pausing between chunks and checkpointing
+ * partial progress in `vendor_stat_snapshots` so large tables never trip D1's 10-second overload
+ * window. Small tables complete in a single chunk without writing a progress row.
+ */
+async function runChunkedSnapshotRefresh({
+  snapshotKey,
+  chunkSql,
+  createEmpty,
+  mergeRows,
+  now = Date.now(),
+  clock = Date.now,
+  sleep = defaultSleep,
+  maxChunks = VENDOR_STAT_SNAPSHOT_CONFIG.REFRESH_DAILY_MAX_CHUNKS_PER_RUN,
+  runBudgetMs = VENDOR_STAT_SNAPSHOT_CONFIG.REFRESH_DAILY_RUN_BUDGET_MS,
+  chunkRows = VENDOR_STAT_SNAPSHOT_CONFIG.REFRESH_CHUNK_ROWS,
+  pauseMs = VENDOR_STAT_SNAPSHOT_CONFIG.REFRESH_PAUSE_MS,
+  checkpointEvery = VENDOR_STAT_SNAPSHOT_CONFIG.REFRESH_CHECKPOINT_EVERY_CHUNKS,
+}) {
+  if (!canWriteSnapshots()) return null;
+  const snapshotNow = typeof now === 'function' ? now() : now;
+  const cutoffDate = utcDate(snapshotNow);
+  if (d1Bridge.isD1Overloaded()) {
+    logger.warn('Vendor stat snapshot refresh deferred: D1 is cooling down after overload', {
+      snapshotKey,
+      cutoffDate,
+    }, 'DATABASE_QUERY');
+    return { completed: false, cutoffDate, chunks: 0, cursor: 0, maxRowid: 0, stoppedBy: 'd1-overloaded' };
+  }
+
+  const progressKey = `${snapshotKey}${VENDOR_STAT_SNAPSHOT_CONFIG.PROGRESS_KEY_SUFFIX}`;
+  const startedAt = clock();
+  let progress;
+  let currentMaxRowid;
+  try {
+    progress = await readProgressSnapshot(progressKey, cutoffDate);
+    const maxRowidResult = await pool.query(MAX_VENDOR_ROWID_SQL, [], { d1: true });
+    currentMaxRowid = toCount(maxRowidResult.rows?.[0]?.max_rowid);
+  } catch (err) {
+    if (!isPausableRefreshError(err)) throw err;
+    const stoppedBy = pauseReasonForError(err);
+    logger.warn('Vendor stat snapshot refresh paused before scanning: D1 rejected setup query', {
+      snapshotKey,
+      cutoffDate,
+      stoppedBy,
+      error: err,
+    }, 'DATABASE_QUERY');
+    return { completed: false, cutoffDate, chunks: 0, cursor: 0, maxRowid: 0, stoppedBy };
+  }
+
+  const resuming = Boolean(progress);
+  let cursor = resuming ? progress.lastRowid : 0;
+  const maxRowid = Math.max(currentMaxRowid, resuming ? progress.maxRowid : 0);
+  const acc = resuming ? progress.acc : createEmpty();
+  let hasPersistedProgress = resuming;
+  let chunks = 0;
+  let chunksSinceCheckpoint = 0;
+  let stoppedBy = null;
+
+  while (cursor < maxRowid) {
+    if (chunks >= maxChunks) { stoppedBy = 'chunk-limit'; break; }
+    if (clock() - startedAt >= runBudgetMs) { stoppedBy = 'time-budget'; break; }
+    if (d1Bridge.isD1Overloaded()) { stoppedBy = 'd1-overloaded'; break; }
+
+    const upper = Math.min(cursor + chunkRows, maxRowid);
+    try {
+      const result = await pool.query(chunkSql, [cursor, upper, cutoffDate], { d1: true });
+      mergeRows(acc, result.rows || []);
+    } catch (err) {
+      if (!isPausableRefreshError(err)) throw err;
+      stoppedBy = pauseReasonForError(err);
+      logger.warn('Vendor stat snapshot refresh paused: D1 rejected a chunk; the next cron run continues', {
+        snapshotKey,
+        cutoffDate,
+        cursor,
+        maxRowid,
+        chunks,
+        stoppedBy,
+        error: err,
+      }, 'DATABASE_QUERY');
+      break;
+    }
+
+    cursor = upper;
+    chunks += 1;
+    chunksSinceCheckpoint += 1;
+
+    if (cursor < maxRowid && chunksSinceCheckpoint >= checkpointEvery && !d1Bridge.isD1Overloaded()) {
+      const saved = await saveProgressCheckpoint(
+        progressKey,
+        cutoffDate,
+        snapshotNow,
+        { lastRowid: cursor, maxRowid, acc },
+        { snapshotKey, cutoffDate, cursor, maxRowid, chunks }
+      );
+      if (!saved.saved) {
+        stoppedBy = saved.stoppedBy;
+        break;
+      }
+      hasPersistedProgress = true;
+      chunksSinceCheckpoint = 0;
+    }
+
+    if (cursor < maxRowid && chunks < maxChunks && clock() - startedAt < runBudgetMs && !d1Bridge.isD1Overloaded()) {
+      await sleep(pauseMs);
+    }
+  }
+
+  if (cursor < maxRowid) {
+    if (chunksSinceCheckpoint > 0 && !d1Bridge.isD1Overloaded()) {
+      await saveProgressCheckpoint(
+        progressKey,
+        cutoffDate,
+        snapshotNow,
+        { lastRowid: cursor, maxRowid, acc },
+        { snapshotKey, cutoffDate, cursor, maxRowid, chunks }
+      );
+    }
+    logger.info('Vendor stat snapshot refresh progressed', {
+      snapshotKey,
+      cutoffDate,
+      chunks,
+      cursor,
+      maxRowid,
+      stoppedBy,
+      durationMs: clock() - startedAt,
+    }, 'DATABASE_QUERY');
+    return { completed: false, cutoffDate, chunks, cursor, maxRowid, stoppedBy };
+  }
+
+  try {
+    await writeSnapshot(snapshotKey, cutoffDate, snapshotNow, acc);
+  } catch (err) {
+    if (!isPausableRefreshError(err)) throw err;
+    const writeStoppedBy = pauseReasonForError(err);
+    logger.warn('Vendor stat snapshot write paused: D1 rejected snapshot commit; the next cron run continues', {
+      snapshotKey,
+      cutoffDate,
+      cursor,
+      maxRowid,
+      chunks,
+      stoppedBy: writeStoppedBy,
+      error: err,
+    }, 'DATABASE_QUERY');
+    return { completed: false, cutoffDate, chunks, cursor, maxRowid, stoppedBy: writeStoppedBy };
+  }
+
+  if (hasPersistedProgress) {
+    try {
+      await deleteSnapshot(progressKey);
+    } catch (err) {
+      if (!isPausableRefreshError(err)) throw err;
+    }
+  }
+
+  return {
+    completed: true,
+    cutoffDate,
+    chunks,
+    durationMs: clock() - startedAt,
+    payload: acc,
   };
 }
 
@@ -280,7 +563,7 @@ async function countPublicVendorsInCategory({ category, activeOnly = false, now 
 
 /**
  * Distinct non-empty public major categories from the daily snapshot (1 row read instead of
- * scanning all ~630k rows in idx_vendors_major_category). Returns null when no usable snapshot exists.
+ * scanning all ~630k rows in vendors). Returns null when no usable snapshot exists.
  */
 async function getPublicVendorCategories({ now = Date.now() } = {}) {
   if (!canUseSnapshots()) return null;
@@ -293,68 +576,95 @@ async function getPublicVendorCategories({ now = Date.now() } = {}) {
   return categories.length > 0 ? categories : null;
 }
 
-/** Recomputes the vendor totals snapshot (one full read of vendors). Run by the daily cron. */
-async function refreshVendorTotalsSnapshot({ now = Date.now() } = {}) {
-  if (!canWriteSnapshots()) return null;
-  const cutoffDate = utcDate(now);
-  const startedAt = Date.now();
-  const result = await pool.query(SNAPSHOT_TOTALS_SQL, [cutoffDate], { d1: true });
-  const payload = totalsFromRow(result.rows?.[0]);
-  await writeSnapshot(VENDOR_STAT_SNAPSHOT_CONFIG.TOTALS_KEY, cutoffDate, now, payload);
+/** Recomputes the vendor totals snapshot in paced rowid chunks. Run by the daily cron. */
+async function refreshVendorTotalsSnapshot(options = {}) {
+  const outcome = await runChunkedSnapshotRefresh({
+    ...options,
+    snapshotKey: VENDOR_STAT_SNAPSHOT_CONFIG.TOTALS_KEY,
+    chunkSql: SNAPSHOT_TOTALS_CHUNK_SQL,
+    createEmpty: emptyTotalsPayload,
+    mergeRows: mergeTotalsChunkRows,
+  });
+  if (!outcome) return null;
+  if (!outcome.completed) return outcome;
   logger.info('Vendor totals snapshot refreshed', {
-    cutoffDate,
-    totalVendors: payload.totalVendors,
-    months: Object.keys(payload.monthly).length,
-    durationMs: Date.now() - startedAt,
+    cutoffDate: outcome.cutoffDate,
+    totalVendors: outcome.payload.totalVendors,
+    months: Object.keys(outcome.payload.monthly).length,
+    chunks: outcome.chunks,
+    durationMs: outcome.durationMs,
   }, 'DATABASE_QUERY');
-  return { cutoffDate, totalVendors: payload.totalVendors };
+  return { cutoffDate: outcome.cutoffDate, totalVendors: outcome.payload.totalVendors };
 }
 
-/** Recomputes the public vendors per category snapshot (one full read of vendors). Run by the daily cron. */
-async function refreshVendorCategorySnapshot({ now = Date.now() } = {}) {
-  if (!canWriteSnapshots()) return null;
-  const cutoffDate = utcDate(now);
-  const startedAt = Date.now();
-  const result = await pool.query(SNAPSHOT_PUBLIC_CATEGORY_SQL, [cutoffDate], { d1: true });
-  const payload = {};
-  for (const row of result.rows || []) {
-    if (typeof row.category_key !== 'string') continue;
-    const displayName = typeof row.display_name === 'string' ? row.display_name.trim() : '';
-    payload[row.category_key] = displayName
-      ? [toCount(row.public_all), toCount(row.public_active), displayName]
-      : [toCount(row.public_all), toCount(row.public_active)];
-  }
-  await writeSnapshot(VENDOR_STAT_SNAPSHOT_CONFIG.PUBLIC_CATEGORY_KEY, cutoffDate, now, payload);
+/** Recomputes the public vendors per category snapshot in paced rowid chunks. Run by the daily cron. */
+async function refreshVendorCategorySnapshot(options = {}) {
+  const outcome = await runChunkedSnapshotRefresh({
+    ...options,
+    snapshotKey: VENDOR_STAT_SNAPSHOT_CONFIG.PUBLIC_CATEGORY_KEY,
+    chunkSql: SNAPSHOT_PUBLIC_CATEGORY_CHUNK_SQL,
+    createEmpty: () => ({}),
+    mergeRows: mergeCategoryChunkRows,
+  });
+  if (!outcome) return null;
+  if (!outcome.completed) return outcome;
+  const categories = Object.keys(outcome.payload).length;
   logger.info('Vendor category snapshot refreshed', {
-    cutoffDate,
-    categories: Object.keys(payload).length,
-    durationMs: Date.now() - startedAt,
+    cutoffDate: outcome.cutoffDate,
+    categories,
+    chunks: outcome.chunks,
+    durationMs: outcome.durationMs,
   }, 'DATABASE_QUERY');
-  return { cutoffDate, categories: Object.keys(payload).length };
+  return { cutoffDate: outcome.cutoffDate, categories };
 }
 
 /**
- * Writes each vendor snapshot that has no usable row. Run by the 10-minute cron (worker.mjs).
+ * Progresses and writes each vendor snapshot that has no usable row. Run by the 10-minute cron.
  *
- * Without it, a database that had no snapshot yet (every environment right after migration 0052)
- * waited for the next 00:30 UTC run, and until then every supplier KPI request counted all vendors
- * live: on the test environment (2026-12-05) that read 1,267,703 rows for 6.7 s, and D1 rejected the
- * vendor searches queued behind it as overloaded. Each check is one primary-key read that skips the
- * read cache, so a snapshot another isolate just wrote is not computed again.
+ * Each check is one primary-key read that skips the read cache, so a snapshot another isolate just
+ * wrote is not computed again. Large tables progress across chunked runs without exceeding D1's
+ * 10-second resource window; if a snapshot pauses mid-way or D1 is overloaded, this run stops
+ * cleanly and the next 10-minute cron resumes from the checkpointed rowid.
  * Returns { refreshed: [snapshot keys written] }.
  */
-async function refreshMissingVendorStatSnapshots({ now = Date.now() } = {}) {
+async function refreshMissingVendorStatSnapshots({
+  now = Date.now(),
+  clock = Date.now,
+  sleep = defaultSleep,
+  maxChunks = VENDOR_STAT_SNAPSHOT_CONFIG.REFRESH_MAX_CHUNKS_PER_RUN,
+  runBudgetMs = VENDOR_STAT_SNAPSHOT_CONFIG.REFRESH_RUN_BUDGET_MS,
+  chunkRows = VENDOR_STAT_SNAPSHOT_CONFIG.REFRESH_CHUNK_ROWS,
+  pauseMs = VENDOR_STAT_SNAPSHOT_CONFIG.REFRESH_PAUSE_MS,
+  checkpointEvery = VENDOR_STAT_SNAPSHOT_CONFIG.REFRESH_CHECKPOINT_EVERY_CHUNKS,
+} = {}) {
   const refreshed = [];
+  if (d1Bridge.isD1Overloaded()) return { refreshed };
   const snapshots = [
     [VENDOR_STAT_SNAPSHOT_CONFIG.TOTALS_KEY, refreshVendorTotalsSnapshot],
     [VENDOR_STAT_SNAPSHOT_CONFIG.PUBLIC_CATEGORY_KEY, refreshVendorCategorySnapshot],
   ];
-  for (const [snapshotKey, refresh] of snapshots) {
+  for (let index = 0; index < snapshots.length; index += 1) {
+    const [snapshotKey, refresh] = snapshots[index];
     // Off D1, or while the table is missing (migration 0052 not applied), nothing can be written.
-    if (!canUseSnapshots()) break;
-    const usable = await readUsableSnapshot(snapshotKey, now, { useCache: false });
+    if (!canUseSnapshots() || d1Bridge.isD1Overloaded()) break;
+    let usable;
+    try {
+      usable = await readUsableSnapshot(snapshotKey, now, { useCache: false });
+    } catch (err) {
+      if (!isPausableRefreshError(err)) throw err;
+      logger.warn('Vendor stat snapshot check paused: D1 rejected snapshot lookup', {
+        snapshotKey,
+        stoppedBy: pauseReasonForError(err),
+        error: err,
+      }, 'DATABASE_QUERY');
+      break;
+    }
     if (usable || !canUseSnapshots()) continue;
-    await refresh({ now });
+    if (refreshed.length > 0 && pauseMs > 0) {
+      await sleep(pauseMs);
+    }
+    const outcome = await refresh({ now, clock, sleep, maxChunks, runBudgetMs, chunkRows, pauseMs, checkpointEvery });
+    if (!outcome || outcome.completed === false) break;
     refreshed.push(snapshotKey);
   }
   if (refreshed.length > 0) {
@@ -377,8 +687,8 @@ module.exports = {
   refreshVendorCategorySnapshot,
   refreshMissingVendorStatSnapshots,
   __resetForTests,
-  SNAPSHOT_TOTALS_SQL,
+  SNAPSHOT_TOTALS_CHUNK_SQL,
   RECENT_TOTALS_SQL,
-  SNAPSHOT_PUBLIC_CATEGORY_SQL,
+  SNAPSHOT_PUBLIC_CATEGORY_CHUNK_SQL,
   scopedCategoryRecentSql,
 };
