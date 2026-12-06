@@ -507,6 +507,8 @@ const DATABASE_QUERY_CACHE = Object.freeze({
 const VENDOR_STAT_SNAPSHOT_CONFIG = Object.freeze({
   TOTALS_KEY: 'vendor_totals_v1',
   PUBLIC_CATEGORY_KEY: 'vendor_public_category_counts_v1',
+  // Suffix for in-progress chunked refresh checkpoints stored in vendor_stat_snapshots.
+  PROGRESS_KEY_SUFFIX: ':progress',
   // A snapshot is used while its cutoff date is no more than this many days old (UTC). An older or
   // missing snapshot sends requests back to the full live count until the cron writes a new one.
   MAX_AGE_DAYS: 1,
@@ -515,6 +517,20 @@ const VENDOR_STAT_SNAPSHOT_CONFIG = Object.freeze({
   // After a "no such table" error (migration 0052 not applied yet, as on stage, whose deploy does not
   // run D1 migrations) an isolate counts live for this long instead of failing a query per request.
   MISSING_TABLE_RECHECK_MS: 10 * 60 * 1000,
+  // Rowid range aggregated per statement. Scanning all ~634k vendors in one statement read 3.17M
+  // rows over ~7.5s on test D1 and tripped D1's 10-second resource overload limit before the
+  // snapshot row could even be written. Small rowid chunks with pauses stay well inside D1's
+  // 10-second window and checkpoint progress across cron runs.
+  REFRESH_CHUNK_ROWS: 10000,
+  REFRESH_PAUSE_MS: 1000,
+  REFRESH_CHECKPOINT_EVERY_CHUNKS: 5,
+  // 10-minute missing-snapshot recovery budget: progresses ~200k rows per run (~22s wall time)
+  // while leaving D1 headroom for user traffic and vendor_search_text backfill.
+  REFRESH_MAX_CHUNKS_PER_RUN: 20,
+  REFRESH_RUN_BUDGET_MS: 30 * 1000,
+  // Daily 00:30 UTC cron budget: enough chunks to refresh ~1.2M vendors in one paced run (~2 min).
+  REFRESH_DAILY_MAX_CHUNKS_PER_RUN: 120,
+  REFRESH_DAILY_RUN_BUDGET_MS: 3 * 60 * 1000,
 });
 // The D1 vendor directory search reads vendor_search_text (migration 0055), a narrow copy of the
 // searched vendor fields that triggers on vendors keep current, instead of every vendor's raw JSON.

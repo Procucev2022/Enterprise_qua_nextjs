@@ -155,10 +155,30 @@ function defaultSleep(ms) {
  * marked complete: vendors added since the migration were already written by its insert trigger.
  * Returns { completed, batches, cursor, maxRowid, stoppedBy }.
  */
+function isPausableBackfillError(err) {
+  return d1Bridge.isRetryableD1Error(err) || STOP_BACKFILL_ERROR_PATTERN.test(String(err?.message || ''));
+}
+
+function backfillPauseReason(err) {
+  return d1Bridge.isRetryableD1Error(err) ? 'd1-overloaded' : 'd1-cpu-limit';
+}
+
 async function backfillVendorSearchText({ now = Date.now, sleep = defaultSleep } = {}) {
   const d1 = d1Bridge.getD1Binding() || d1Bridge.getD1HttpClient();
   if (!pool.hasStorage() || !d1) return { completed: false, batches: 0, stoppedBy: 'no-d1' };
-  const state = await readBackfillState();
+  if (d1Bridge.isD1Overloaded()) return { completed: false, batches: 0, stoppedBy: 'd1-overloaded' };
+  let state;
+  try {
+    state = await readBackfillState();
+  } catch (err) {
+    if (!isPausableBackfillError(err)) throw err;
+    const stoppedBy = backfillPauseReason(err);
+    logger.warn('Vendor search text copy paused: D1 rejected state read; the next cron run continues', {
+      error: err,
+      stoppedBy,
+    }, 'DATABASE_QUERY');
+    return { completed: false, batches: 0, stoppedBy };
+  }
   if (!state) {
     // Stage applies D1 migrations by hand, so this can repeat every 10 minutes: log it once per isolate.
     if (!notMigratedLogged) {
@@ -173,7 +193,19 @@ async function backfillVendorSearchText({ now = Date.now, sleep = defaultSleep }
   }
 
   const startedAt = now();
-  const maxRowidResult = await pool.query(MAX_VENDOR_ROWID_SQL, [], { d1: true });
+  let maxRowidResult;
+  try {
+    maxRowidResult = await pool.query(MAX_VENDOR_ROWID_SQL, [], { d1: true });
+  } catch (err) {
+    if (!isPausableBackfillError(err)) throw err;
+    const stoppedBy = backfillPauseReason(err);
+    logger.warn('Vendor search text copy paused: D1 rejected max rowid read; the next cron run continues', {
+      error: err,
+      cursor: state.lastVendorRowid,
+      stoppedBy,
+    }, 'DATABASE_QUERY');
+    return { completed: false, batches: 0, cursor: state.lastVendorRowid, stoppedBy };
+  }
   const maxRowid = Number(maxRowidResult.rows?.[0]?.max_rowid) || 0;
   let cursor = state.lastVendorRowid;
   let batches = 0;
@@ -189,8 +221,8 @@ async function backfillVendorSearchText({ now = Date.now, sleep = defaultSleep }
         { text: ADVANCE_CURSOR_SQL, params: [upper, new Date(now()).toISOString()] },
       ]);
     } catch (err) {
-      if (!d1Bridge.isRetryableD1Error(err) && !STOP_BACKFILL_ERROR_PATTERN.test(String(err?.message || ''))) throw err;
-      stoppedBy = d1Bridge.isRetryableD1Error(err) ? 'd1-overloaded' : 'd1-cpu-limit';
+      if (!isPausableBackfillError(err)) throw err;
+      stoppedBy = backfillPauseReason(err);
       logger.warn('Vendor search text copy paused: D1 rejected a batch; the next cron run continues', {
         error: err,
         cursor,
@@ -206,10 +238,22 @@ async function backfillVendorSearchText({ now = Date.now, sleep = defaultSleep }
     }
   }
 
-  const completed = cursor >= maxRowid;
+  let completed = cursor >= maxRowid;
   if (completed) {
-    await pool.query(COMPLETE_SQL, [new Date(now()).toISOString(), maxRowid], { d1: true });
-    searchTextReady = true;
+    try {
+      await pool.query(COMPLETE_SQL, [new Date(now()).toISOString(), maxRowid], { d1: true });
+      searchTextReady = true;
+    } catch (err) {
+      if (!isPausableBackfillError(err)) throw err;
+      completed = false;
+      stoppedBy = backfillPauseReason(err);
+      logger.warn('Vendor search text completion mark paused: D1 rejected update; the next cron run continues', {
+        error: err,
+        cursor,
+        maxRowid,
+        batches,
+      }, 'DATABASE_QUERY');
+    }
   }
   logger.info(completed ? 'Vendor search text copy complete' : 'Vendor search text copy progressed', {
     batches,

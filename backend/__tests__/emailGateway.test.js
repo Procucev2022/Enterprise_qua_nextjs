@@ -889,6 +889,22 @@ describe('emailGatewayService.pollViaGmailApi', () => {
     getCooldown.mockReturnValue({ until: until + 1000, reason: 'credentials rejected: invalid_grant' });
     await emailGatewayService.pollViaGmailApi(config);
     expect(skipWarnings()).toHaveLength(3);
+
+    // An already-persisted cooldown loaded by a fresh cold-started isolate logs once at INFO
+    // instead of repeating WARN alerts across every isolate recycle.
+    emailGatewayService.resetPollCooldownWarnings();
+    const info = jest.spyOn(logger, 'info').mockImplementation(() => {});
+    const isPersistedSpy = jest.spyOn(mailTransport, 'isPersistedCooldown').mockReturnValue(true);
+    await emailGatewayService.pollViaGmailApi(config);
+    await emailGatewayService.pollViaGmailApi(config);
+    expect(skipWarnings()).toHaveLength(3);
+    const persistedInfos = info.mock.calls.filter(([message]) => message === 'Email gateway poll skipped: Gmail credentials are cooling down');
+    expect(persistedInfos).toHaveLength(1);
+    expect(persistedInfos[0][1]).toEqual(expect.objectContaining({
+      providerKey: 'gmail:buyer:warnonce',
+      persisted: true,
+    }));
+    isPersistedSpy.mockRestore();
     emailGatewayService.resetPollCooldownWarnings();
   });
 

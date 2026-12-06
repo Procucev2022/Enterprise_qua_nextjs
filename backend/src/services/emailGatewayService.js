@@ -4429,11 +4429,15 @@ async function pollViaGmailApi(config = resolveConfig(), options = {}) {
       state.lastError = cooldown.reason;
       if (warnedPollCooldowns.get(providerKey) !== cooldown.until) {
         warnedPollCooldowns.set(providerKey, cooldown.until);
-        logger.warn('Email gateway poll skipped: Gmail credentials are cooling down', {
+        const alreadyPersisted = typeof mailTransport.isPersistedCooldown === 'function'
+          && mailTransport.isPersistedCooldown(providerKey, cooldown.until);
+        const logFn = alreadyPersisted ? logger.info : logger.warn;
+        logFn.call(logger, 'Email gateway poll skipped: Gmail credentials are cooling down', {
           providerKey,
           isVendorMailbox: !!config.isVendorMailbox,
           until: new Date(cooldown.until).toISOString(),
           reason: cooldown.reason,
+          ...(alreadyPersisted ? { persisted: true } : {}),
         }, 'EMAIL_GATEWAY');
       }
       return {
