@@ -51,7 +51,7 @@ function baseTaskRow(overrides = {}) {
 
 function routeQuery(sql, params = []) {
   const text = String(sql);
-  if (text.includes('WHERE internal_task_id =') && failApprovalSync) {
+  if (text.includes('UPDATE approvals SET') && failApprovalSync) {
     return Promise.reject(new Error('Sync failed'));
   }
   if (text.includes('FROM internal_tasks t') && text.includes('LEFT JOIN internal_task_types')) {

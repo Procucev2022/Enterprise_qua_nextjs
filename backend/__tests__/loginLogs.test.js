@@ -754,12 +754,31 @@ describe('Login Logs API & Controller', () => {
         expect(vendor.userType).toBe('vendor');
       });
 
-      test('syncDatabaseLogs respects cooldown and handles errors gracefully', async () => {
+      test('syncDatabaseLogs respects cooldown, scopes queries by userType, and handles errors gracefully', async () => {
         // Cooldown branch (called twice in quick succession)
         await loginLogsQueries.syncDatabaseLogs(false);
 
+        const querySpy = jest.spyOn(pool, 'query').mockResolvedValue({ rows: [] });
+
+        // Scoped category_manager sync only reads vendor_directory_sessions + vendor_presence (skips buyers/vendors)
+        querySpy.mockClear();
+        await loginLogsQueries.syncDatabaseLogs(true, { userType: 'category_manager' });
+        expect(querySpy.mock.calls.some(([sql]) => sql.includes('buyer_accounts'))).toBe(false);
+        expect(querySpy.mock.calls.some(([sql]) => sql.includes('FROM vendors'))).toBe(false);
+
+        // Scoped buyer sync only reads buyer_accounts
+        querySpy.mockClear();
+        await loginLogsQueries.syncDatabaseLogs(true, { userType: 'buyer' });
+        expect(querySpy.mock.calls.every(([sql]) => sql.includes('buyer_accounts'))).toBe(true);
+
+        // Scoped vendor sync reads vendor_presence + vendors (skips vendor_directory_sessions & buyer_accounts)
+        querySpy.mockClear();
+        await loginLogsQueries.syncDatabaseLogs(true, { userType: 'vendor' });
+        expect(querySpy.mock.calls.some(([sql]) => sql.includes('vendor_directory_sessions'))).toBe(false);
+        expect(querySpy.mock.calls.some(([sql]) => sql.includes('buyer_accounts'))).toBe(false);
+
         // Top level catch block
-        jest.spyOn(pool, 'query').mockRejectedValueOnce(new Error('Fatal pool error'));
+        querySpy.mockRejectedValueOnce(new Error('Fatal pool error'));
         await expect(loginLogsQueries.syncDatabaseLogs(true)).resolves.not.toThrow();
       });
 

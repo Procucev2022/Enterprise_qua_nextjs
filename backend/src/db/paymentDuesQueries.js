@@ -614,57 +614,14 @@ async function updateAcknowledgementStatus({
   requireStorage('acknowledgement update');
 
   const now = new Date().toISOString();
-  const sql = communicationId
-    ? `
+  const updateSetClause = `
       UPDATE payment_dues_communications
       SET acknowledgement_status = COALESCE($1, acknowledgement_status),
           delivery_status = COALESCE($2, delivery_status),
           notes = COALESCE($3, notes),
           acknowledged_at = CASE WHEN $1 = 'Acknowledged' THEN $4 ELSE acknowledged_at END,
           acknowledged_by = CASE WHEN $1 = 'Acknowledged' THEN $5 ELSE acknowledged_by END,
-          updated_at = $4
-      WHERE id = $6
-         OR metadata->>'gatewayMessageId' = $6
-         OR metadata->>'msgid' = $6
-          OR metadata->>'messageId' = $6
-         OR metadata->'smsResult'->>'messageId' = $6
-         OR metadata->'emailResult'->>'messageId' = $6
-      RETURNING *
-    `
-    : `
-      UPDATE payment_dues_communications
-      SET acknowledgement_status = COALESCE($1, acknowledgement_status),
-          delivery_status = COALESCE($2, delivery_status),
-          notes = COALESCE($3, notes),
-          acknowledged_at = CASE WHEN $1 = 'Acknowledged' THEN $4 ELSE acknowledged_at END,
-          acknowledged_by = CASE WHEN $1 = 'Acknowledged' THEN $5 ELSE acknowledged_by END,
-          updated_at = $4
-      WHERE id = (
-        SELECT id FROM payment_dues_communications
-        WHERE account_id = $6
-        ORDER BY sent_at DESC
-        LIMIT 1
-      )
-      RETURNING *
-    `;
-  const d1Sql = communicationId
-    ? `
-      UPDATE payment_dues_communications
-      SET acknowledgement_status = COALESCE($1, acknowledgement_status),
-          delivery_status = COALESCE($2, delivery_status),
-          notes = COALESCE($3, notes),
-          acknowledged_at = CASE WHEN $1 = 'Acknowledged' THEN $4 ELSE acknowledged_at END,
-          acknowledged_by = CASE WHEN $1 = 'Acknowledged' THEN $5 ELSE acknowledged_by END,
-          updated_at = $4
-      WHERE id = $6
-         OR json_extract(metadata, '$.gatewayMessageId') = $6
-         OR json_extract(metadata, '$.msgid') = $6
-         OR json_extract(metadata, '$.messageId') = $6
-         OR json_extract(metadata, '$.smsResult.messageId') = $6
-         OR json_extract(metadata, '$.emailResult.messageId') = $6
-      RETURNING *
-    `
-    : sql;
+          updated_at = $4`;
   const queryParams = [
     acknowledgementStatus || null,
     deliveryStatus || null,
@@ -675,7 +632,45 @@ async function updateAcknowledgementStatus({
   ];
   let result;
   try {
-    result = await pool.query(sql, queryParams, { d1: true, d1Text: d1Sql });
+    if (communicationId) {
+      // Fast PK update first (1 row via PRIMARY KEY) before falling back to webhook gateway
+      // message ID lookup inside JSON metadata, avoiding a full-table scan on normal UI acks.
+      const pkSql = `${updateSetClause}
+      WHERE id = $6
+      RETURNING *
+    `;
+      result = await pool.query(pkSql, queryParams, { d1: true, d1Text: pkSql });
+      if (!result?.rows?.length) {
+        const metaPgSql = `${updateSetClause}
+      WHERE metadata->>'gatewayMessageId' = $6
+         OR metadata->>'msgid' = $6
+         OR metadata->>'messageId' = $6
+         OR metadata->'smsResult'->>'messageId' = $6
+         OR metadata->'emailResult'->>'messageId' = $6
+      RETURNING *
+    `;
+        const metaD1Sql = `${updateSetClause}
+      WHERE json_extract(metadata, '$.gatewayMessageId') = $6
+         OR json_extract(metadata, '$.msgid') = $6
+         OR json_extract(metadata, '$.messageId') = $6
+         OR json_extract(metadata, '$.smsResult.messageId') = $6
+         OR json_extract(metadata, '$.emailResult.messageId') = $6
+      RETURNING *
+    `;
+        result = await pool.query(metaPgSql, queryParams, { d1: true, d1Text: metaD1Sql });
+      }
+    } else {
+      const latestSql = `${updateSetClause}
+      WHERE id = (
+        SELECT id FROM payment_dues_communications
+        WHERE account_id = $6
+        ORDER BY sent_at DESC
+        LIMIT 1
+      )
+      RETURNING *
+    `;
+      result = await pool.query(latestSql, queryParams, { d1: true, d1Text: latestSql });
+    }
   } catch (err) {
     throwPersistenceUnavailable('acknowledgement update', err);
   }

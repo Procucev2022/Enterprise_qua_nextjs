@@ -9,7 +9,6 @@ const storeService = require('../services/storeService');
 const r2Client = require('../services/r2Client');
 const vendorStatSnapshotQueries = require('./vendorStatSnapshotQueries');
 const { PAID_VENDOR_SQL_PG, PAID_VENDOR_SQL_D1, SELLER_KPI_COLUMNS_D1 } = require('./vendorKpiSql');
-const { resolveStandardizedCommunicationCategory } = require('../config/constants');
 
 const KPI_LOCAL_CACHE_TTL_MS = 5 * 60 * 1000;
 const KPI_SHARED_CACHE_TTL_MS = 10 * 60 * 1000;
@@ -91,78 +90,6 @@ async function getCachedKpiCounts(r2Key, loader) {
   return task;
 }
 
-function getDefaultOutreachAnalytics() {
-  return {
-    totalOutreach: 0,
-    byCategory: {
-      'Credit / Quote (Buyer / Seller)': 0,
-      'Follow-up / New': 0,
-      'Demo Schedule': 0,
-      'Send Proposal': 0,
-      'Send Corporate Email': 0,
-      'Onboarding Process': 0,
-      'Registration Task': 0,
-      'Internal Operations (Others)': 0,
-    },
-    byChannel: {
-      Call: 0,
-      SMS: 0,
-      WhatsApp: 0,
-      Email: 0,
-    },
-  };
-}
-
-async function getCommunicationOutreachAnalyticsFromDB({ accountType = 'all' } = {}) {
-  const analytics = getDefaultOutreachAnalytics();
-  if (!pool.hasStorage()) {
-    return analytics;
-  }
-  const conditions = [];
-  const params = [];
-  if (accountType && accountType !== 'all') {
-    if (accountType === 'buyer') {
-      conditions.push("lower(account_type) = 'buyer'");
-    } else if (accountType === 'seller' || accountType === 'vendor') {
-      conditions.push("lower(account_type) IN ('seller', 'vendor')");
-    }
-  }
-  const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
-  const sql = `
-    SELECT channel, metadata
-    FROM payment_dues_communications
-    ${whereClause}
-  `;
-  try {
-    const result = await pool.query(sql, params, { d1: true, d1Text: sql, useCache: true, tag: 'payment_dues_communications', ttlMs: 10000 });
-    const rows = result?.rows || [];
-    for (const r of rows) {
-      let meta = {};
-      try {
-        meta = typeof r.metadata === 'string' ? JSON.parse(r.metadata || '{}') : (r.metadata || {});
-      } catch {
-        meta = {};
-      }
-      const cat = resolveStandardizedCommunicationCategory(meta?.category || meta?.templateType || meta?.scenarioId);
-      analytics.byCategory[cat] = (analytics.byCategory[cat] || 0) + 1;
-
-      const ch = String(r.channel || '').toUpperCase();
-      if (ch === 'CALL') analytics.byChannel.Call++;
-      else if (ch === 'SMS') analytics.byChannel.SMS++;
-      else if (ch === 'WHATSAPP') analytics.byChannel.WhatsApp++;
-      else if (ch === 'EMAIL') analytics.byChannel.Email++;
-      else if (ch === 'BOTH') {
-        analytics.byChannel.Email++;
-        analytics.byChannel.SMS++;
-      }
-    }
-    analytics.totalOutreach = rows.length;
-    return analytics;
-  } catch {
-    return analytics;
-  }
-}
-
 const FREE_VENDOR_PLANS = Object.freeze(['none', 'free', 'free_tier', 'free_trial', 'premium']);
 const FREE_BUYER_PLANS = Object.freeze(['free_trial', 'free_tier', 'free', 'none']);
 
@@ -212,7 +139,6 @@ function computeBuyerKPIStatsFromAccounts(buyers = []) {
     verifiedBuyers: list.filter((b) => b.status === 'ACTIVE_VERIFIED' || b.status === 'VERIFIED').length,
     subscriptionBuyers: list.filter(isPaidBuyerRecord).length,
     modeCounts,
-    outreachAnalytics: getDefaultOutreachAnalytics(),
   };
 }
 
@@ -226,7 +152,6 @@ function computeSellerKPIStatsFromVendors(vendors = []) {
     networkSuppliers: list.filter((v) => v.source === 'procucev_network' || (!v.buyerId && !v.buyerAccountId)).length,
     buyerUploaded: list.filter((v) => v.source === 'buyer_uploaded' || v.buyerId || v.buyerAccountId).length,
     verifiedActive: list.filter((v) => String(v.status || '').toUpperCase().includes('ACTIVE') || String(v.status || '').toUpperCase().includes('VERIFIED')).length,
-    outreachAnalytics: getDefaultOutreachAnalytics(),
   };
 }
 
@@ -241,7 +166,6 @@ async function getBuyerDirectoryKPIStatsFromDB() {
     SELECT 
       COUNT(*)::int AS total_buyers,
       COUNT(CASE WHEN status IN ('ACTIVE_VERIFIED', 'VERIFIED') OR raw->>'status' IN ('ACTIVE_VERIFIED', 'VERIFIED') THEN 1 END)::int AS verified_buyers,
-      COUNT(CASE WHEN (raw->>'subscriptionPlan' IS NOT NULL AND raw->>'subscriptionPlan' NOT IN ('free_trial', 'none')) OR (raw->>'subscriptionTier' IS NOT NULL AND lower(raw->>'subscriptionTier') NOT LIKE '%free%') THEN 1 END)::int AS subscription_buyers,
       COUNT(CASE WHEN ${PAID_BUYER_SQL_PG} THEN 1 END)::int AS subscription_buyers,
       COUNT(CASE WHEN raw->>'sourcingMode' = 'Mode_0' OR raw->>'sourcingMode' IS NULL THEN 1 END)::int AS mode_0,
       COUNT(CASE WHEN raw->>'sourcingMode' = 'Mode_1' THEN 1 END)::int AS mode_1,
@@ -253,7 +177,6 @@ async function getBuyerDirectoryKPIStatsFromDB() {
     SELECT 
       CAST(COUNT(*) AS INTEGER) AS total_buyers,
       CAST(COUNT(CASE WHEN status IN ('ACTIVE_VERIFIED', 'VERIFIED') OR json_extract(raw, '$.status') IN ('ACTIVE_VERIFIED', 'VERIFIED') THEN 1 END) AS INTEGER) AS verified_buyers,
-      CAST(COUNT(CASE WHEN (json_extract(raw, '$.subscriptionPlan') IS NOT NULL AND json_extract(raw, '$.subscriptionPlan') NOT IN ('free_trial', 'none')) OR (json_extract(raw, '$.subscriptionTier') IS NOT NULL AND lower(json_extract(raw, '$.subscriptionTier')) NOT LIKE '%free%') THEN 1 END) AS INTEGER) AS subscription_buyers,
       CAST(COUNT(CASE WHEN ${PAID_BUYER_SQL_D1} THEN 1 END) AS INTEGER) AS subscription_buyers,
       CAST(COUNT(CASE WHEN json_extract(raw, '$.sourcingMode') = 'Mode_0' OR json_extract(raw, '$.sourcingMode') IS NULL THEN 1 END) AS INTEGER) AS mode_0,
       CAST(COUNT(CASE WHEN json_extract(raw, '$.sourcingMode') = 'Mode_1' THEN 1 END) AS INTEGER) AS mode_1,
@@ -283,11 +206,7 @@ async function getBuyerDirectoryKPIStatsFromDB() {
         },
       };
     });
-    const outreachAnalytics = await getCommunicationOutreachAnalyticsFromDB({ accountType: 'buyer' });
-    return {
-      ...counts,
-      outreachAnalytics,
-    };
+    return { ...counts };
   } catch {
     return computeBuyerKPIStatsFromAccounts(storeService.getBuyerAccounts() || []);
   }
@@ -346,11 +265,7 @@ async function getSellerDirectoryKPIStatsFromDB() {
         verifiedActive: Number(row.verified_active) || 0,
       };
     });
-    const outreachAnalytics = await getCommunicationOutreachAnalyticsFromDB({ accountType: 'seller' });
-    return {
-      ...counts,
-      outreachAnalytics,
-    };
+    return { ...counts };
   } catch {
     return computeSellerKPIStatsFromVendors(storeService.getVendors() || []);
   }
@@ -367,7 +282,6 @@ module.exports = {
   isPaidVendorRecord,
   computeBuyerKPIStatsFromAccounts,
   computeSellerKPIStatsFromVendors,
-  getCommunicationOutreachAnalyticsFromDB,
   getBuyerDirectoryKPIStatsFromDB,
   getSellerDirectoryKPIStatsFromDB,
 };

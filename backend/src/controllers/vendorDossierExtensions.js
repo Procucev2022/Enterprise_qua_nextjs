@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const storeService = require('../services/storeService');
 const domainQueries = require('../db/domainQueries');
 const pool = require('../db/pool');
@@ -77,6 +78,17 @@ async function resolveVendor(id, user) {
   return vendor;
 }
 
+/**
+ * Id of a ledger row the credit history seeds for a vendor with none. It is derived from the whole
+ * key: the former ids kept only the first characters of the vendor and RFQ ids, which vendors
+ * created close together share ("v-179620…", "v-hist-1…"), so a second vendor's seed hit the
+ * primary key ("UNIQUE constraint failed: vendor_credit_transactions.id", a 500 on its credit
+ * history in production, 2026-12-02). 41 characters at most, within the 64 of the Postgres column.
+ */
+function seededLedgerTransactionId(kind, key) {
+  return `vtx-${kind}-${crypto.createHash('sha256').update(String(key)).digest('hex').slice(0, 32)}`;
+}
+
 async function getCreditHistory(req, res, next) {
   try {
     const { id } = req.params;
@@ -100,7 +112,7 @@ async function getCreditHistory(req, res, next) {
     const alloc = Number(creditInfo.freeCreditsAllocated ?? 0);
     if (!transactions || transactions.length === 0) {
       await domainQueries.recordCreditTransactionInDB({
-        id: `vtx-init-${vendor.id.slice(0, 8)}`,
+        id: seededLedgerTransactionId('init', vendor.id),
         vendorId: vendor.id,
         rfqId: null,
         transactionType: 'INITIAL_ALLOCATION',
@@ -116,7 +128,7 @@ async function getCreditHistory(req, res, next) {
           runningBal = Math.max(0, runningBal - 1);
           try {
             await domainQueries.recordCreditTransactionInDB({
-              id: `vtx-rfq-${vendor.id.slice(0, 5)}-${String(rfqId).slice(0, 8)}`,
+              id: seededLedgerTransactionId('rfq', `${vendor.id}:${rfqId}`),
               vendorId: vendor.id,
               rfqId: String(rfqId),
               transactionType: 'RFQ_UNLOCK',
@@ -163,20 +175,47 @@ async function getCreditHistory(req, res, next) {
     const rfqNumberMap = new Map();
     const uniqueRfqIds = [...new Set(transactions.map((t) => t.rfq_id).filter(Boolean).map(String))];
     if (uniqueRfqIds.length > 0) {
-      await Promise.all(
-        uniqueRfqIds.map(async (rid) => {
-          try {
-            const rfq = (typeof storeService.getRFQByIdAsync === 'function'
-              ? await storeService.getRFQByIdAsync(rid)
-              : storeService.getRFQById(rid));
-            if (rfq?.rfqNumber) {
-              rfqNumberMap.set(rid, String(rfq.rfqNumber));
-            }
-          } catch (_) {
-            // Keep raw rfq_id fallback if lookup fails
+      let unresolvedIds = uniqueRfqIds;
+      if (pool.hasStorage()) {
+        try {
+          const CHUNK_SIZE = 45;
+          for (let offset = 0; offset < uniqueRfqIds.length; offset += CHUNK_SIZE) {
+            const chunk = uniqueRfqIds.slice(offset, offset + CHUNK_SIZE);
+            const placeholders = chunk.map((_, i) => `$${i + 1}`).join(', ');
+            const batchRes = await pool.query(
+              `SELECT id, rfq_number FROM rfqs WHERE id IN (${placeholders}) OR rfq_number IN (${placeholders})`,
+              chunk,
+              { d1: true, useCache: true, tag: 'rfqs', ttlMs: 30000 }
+            );
+            (batchRes.rows || []).forEach((row) => {
+              if (row && row.id && row.rfq_number) {
+                const rfqNum = String(row.rfq_number);
+                rfqNumberMap.set(String(row.id), rfqNum);
+                rfqNumberMap.set(rfqNum, rfqNum);
+              }
+            });
           }
-        })
-      );
+          unresolvedIds = uniqueRfqIds.filter((rid) => !rfqNumberMap.has(rid));
+        } catch (_) {
+          // Fall back to store lookups if batch query fails
+        }
+      }
+      if (unresolvedIds.length > 0) {
+        await Promise.all(
+          unresolvedIds.map(async (rid) => {
+            try {
+              const rfq = (typeof storeService.getRFQByIdAsync === 'function'
+                ? await storeService.getRFQByIdAsync(rid)
+                : storeService.getRFQById(rid));
+              if (rfq?.rfqNumber) {
+                rfqNumberMap.set(rid, String(rfq.rfqNumber));
+              }
+            } catch (_) {
+              // Keep raw rfq_id fallback if lookup fails
+            }
+          })
+        );
+      }
     }
 
     const formattedTransactions = formatCreditHistoryEntries(ledger, rfqNumberMap);

@@ -79,13 +79,16 @@ export default function VendorBillingHistory() {
   const sessionUser = authClient.getSessionUser();
   const sessionEmail = sessionUser?.email?.toLowerCase();
   const myVendor = buyerVendors.find((v) => v.email?.toLowerCase() === sessionEmail);
+  const hasVendor = Boolean(myVendor);
   const vendorId = myVendor?.id || 'me';
+  const lastSilentRefreshAtRef = React.useRef<number>(0);
 
-  // Load Invoices / Payment Links
+  // Load Invoices / Payment Links (keyed on hasVendor + vendorId rather than myVendor object
+  // identity so unrelated store refreshes do not trigger duplicate payment-link reconciliations).
   useEffect(() => {
     // Without the vendor record the page shows its loading or not-found state instead of the tabs. The
     // list stays in its loading state, so it does not flash "No payments yet" when the record arrives.
-    if (!myVendor) return;
+    if (!hasVendor) return;
     let cancelled = false;
     (async () => {
       setLoading(true);
@@ -109,9 +112,7 @@ export default function VendorBillingHistory() {
     return () => {
       cancelled = true;
     };
-  }, [myVendor, vendorId]);
-
-  const hasVendor = Boolean(myVendor);
+  }, [hasVendor, vendorId]);
 
   // Load Credit Usage History
   const loadCreditHistory = React.useCallback(async (opts?: { silent?: boolean }) => {
@@ -140,29 +141,38 @@ export default function VendorBillingHistory() {
     }
   }, [loadCreditHistory, refreshVendorCredits]);
 
-  // Auto-refresh credit history silently when page regains focus, becomes visible, or after RFQ download
+  // Auto-refresh credit history silently when the tab becomes visible or regains focus
+  // (shared 15s cooldown deduplicates focus+visibilitychange double-triggers) or after RFQ download.
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    
-    const handleFocus = () => {
-      void loadCreditHistory({ silent: true });
-    };
-    
-    const handleVisibilityChange = () => {
-      if (!document.hidden) {
+
+    const refreshIfCooledDown = () => {
+      if (Date.now() - lastSilentRefreshAtRef.current >= 15_000) {
+        lastSilentRefreshAtRef.current = Date.now();
         void loadCreditHistory({ silent: true });
       }
     };
-    
+
+    const handleFocus = () => {
+      refreshIfCooledDown();
+    };
+
+    const handleVisibilityChange = () => {
+      if (!document.hidden) {
+        refreshIfCooledDown();
+      }
+    };
+
     // Listen for custom event from opportunity-feed when RFQ is downloaded
     const handleRfqDownloaded = () => {
+      lastSilentRefreshAtRef.current = Date.now();
       void loadCreditHistory({ silent: true });
     };
-    
+
     window.addEventListener('focus', handleFocus);
     document.addEventListener('visibilitychange', handleVisibilityChange);
     window.addEventListener('rfq-downloaded', handleRfqDownloaded);
-    
+
     return () => {
       window.removeEventListener('focus', handleFocus);
       document.removeEventListener('visibilitychange', handleVisibilityChange);

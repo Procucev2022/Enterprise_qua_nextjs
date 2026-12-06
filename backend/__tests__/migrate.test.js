@@ -390,6 +390,10 @@ describe('PostgreSQL migration runner', () => {
         '0050_vendor_upload_history_record_emails',
         '0051_vendor_and_chaser_access_paths',
         '0052_vendor_stat_snapshots',
+        '0053_d1_query_optimization_and_index_cleanup',
+        '0054_drop_outreach_account_type_index',
+        '0055_vendor_search_text',
+        '0056_d1_pass2_index_and_query_optimization',
       ]);
     } finally {
       fs.rmSync(directory, { recursive: true, force: true });

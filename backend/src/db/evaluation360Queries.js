@@ -37,13 +37,13 @@ async function getEvaluationRequestedVendorsFromDB(limit = 500) {
         OR upper(COALESCE(status, raw->>'status', '')) = 'PENDING EVALUATION'
      ORDER BY COALESCE(NULLIF(raw->>'evaluationRequestedAt', ''), updated_at::text) DESC
      LIMIT $1`;
+  // D1 repeats migration 0053's partial index idx_vendors_evaluation_requested term-for-term
+  // so SQLite scans only evaluation-requested rows instead of all ~630k vendors.
   const d1Sql = `SELECT raw FROM vendors
-     WHERE (json_valid(raw) AND (
-              json_extract(raw, '$.evaluationRequested') IN (1, 'true', 'TRUE')
-              OR COALESCE(json_extract(raw, '$.evaluationRequestedAt'), '') <> ''
-           ))
-        OR upper(COALESCE(status, CASE WHEN json_valid(raw) THEN json_extract(raw, '$.status') END, '')) = 'PENDING EVALUATION'
-     ORDER BY COALESCE(NULLIF(CASE WHEN json_valid(raw) THEN json_extract(raw, '$.evaluationRequestedAt') END, ''), updated_at) DESC
+     WHERE json_extract(raw, '$.evaluationRequested') IN (1, 'true', 'TRUE')
+        OR COALESCE(json_extract(raw, '$.evaluationRequestedAt'), '') <> ''
+        OR upper(COALESCE(status, json_extract(raw, '$.status'), '')) = 'PENDING EVALUATION'
+     ORDER BY COALESCE(NULLIF(json_extract(raw, '$.evaluationRequestedAt'), ''), updated_at) DESC
      LIMIT $1`;
   const result = await pool.query(pgSql, [safeLimit], {
     d1: true,

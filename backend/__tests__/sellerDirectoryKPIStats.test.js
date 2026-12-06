@@ -283,45 +283,20 @@ describe('directoryKPIQueries KPI Stats functions', () => {
     });
   });
 
-  describe('getCommunicationOutreachAnalyticsFromDB', () => {
-    it('returns default analytics when storage is not configured', async () => {
-      jest.spyOn(pool, 'hasStorage').mockReturnValue(false);
-      const res = await directoryKPIQueries.getCommunicationOutreachAnalyticsFromDB();
-      expect(res.totalOutreach).toBe(0);
-      expect(res.byChannel.Call).toBe(0);
-    });
-
-    it('queries DB and tallies channels and categories accurately', async () => {
+  describe('communication outreach', () => {
+    it('is not part of the KPI cards: neither directory reads payment_dues_communications', async () => {
       jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
-      jest.spyOn(pool, 'query').mockResolvedValueOnce({
-        rows: [
-          { channel: 'CALL', metadata: JSON.stringify({ category: 'Demo Schedule' }) },
-          { channel: 'SMS', metadata: { category: 'Follow-up / New' } },
-          { channel: 'WHATSAPP', metadata: 'invalid-json' },
-          { channel: 'EMAIL', metadata: JSON.stringify({ templateType: 'Send Proposal' }) },
-          { channel: 'BOTH', metadata: JSON.stringify({ scenarioId: 'Send Corporate Email' }) },
-          { channel: 'OTHER', metadata: null },
-        ],
-      });
+      jest.spyOn(r2Client, 'getBinding').mockReturnValue(null);
+      const querySpy = jest.spyOn(pool, 'query').mockResolvedValue({ rows: [] });
 
-      const res = await directoryKPIQueries.getCommunicationOutreachAnalyticsFromDB({ accountType: 'buyer' });
-      expect(res.totalOutreach).toBe(6);
-      expect(res.byChannel.Call).toBe(1);
-      expect(res.byChannel.SMS).toBe(2);
-      expect(res.byChannel.WhatsApp).toBe(1);
-      expect(res.byChannel.Email).toBe(2);
-      expect(res.byCategory['Demo Schedule']).toBe(1);
-      expect(res.byCategory['Follow-up / New']).toBe(3);
-      expect(res.byCategory['Send Proposal']).toBe(1);
-      expect(res.byCategory['Send Corporate Email']).toBe(1);
-    });
+      const buyerStats = await directoryKPIQueries.getBuyerDirectoryKPIStatsFromDB();
+      const sellerStats = await directoryKPIQueries.getSellerDirectoryKPIStatsFromDB();
 
-    it('handles query error gracefully and supports seller/vendor filtering', async () => {
-      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
-      jest.spyOn(pool, 'query').mockRejectedValueOnce(new Error('Query error'));
-
-      const res = await directoryKPIQueries.getCommunicationOutreachAnalyticsFromDB({ accountType: 'vendor' });
-      expect(res.totalOutreach).toBe(0);
+      expect(buyerStats).not.toHaveProperty('outreachAnalytics');
+      expect(sellerStats).not.toHaveProperty('outreachAnalytics');
+      expect(directoryKPIQueries.computeBuyerKPIStatsFromAccounts([])).not.toHaveProperty('outreachAnalytics');
+      expect(directoryKPIQueries.computeSellerKPIStatsFromVendors([])).not.toHaveProperty('outreachAnalytics');
+      expect(querySpy.mock.calls.map(([sql]) => String(sql)).join('\n')).not.toContain('payment_dues_communications');
     });
   });
 
@@ -373,9 +348,8 @@ describe('directoryKPIQueries KPI Stats functions', () => {
       expect(stats.totalSuppliers).toBe(610000);
       expect(stats.networkSuppliers).toBe(590000);
       expect(mockR2.get).toHaveBeenCalledTimes(1);
-      // Only payment_dues_communications outreachAnalytics query should run, never FROM vendors
-      expect(querySpy).toHaveBeenCalledTimes(1);
-      expect(querySpy.mock.calls[0][0]).toContain('payment_dues_communications');
+      // The cached counts answer the request: no query runs, against vendors or anything else.
+      expect(querySpy).not.toHaveBeenCalled();
     });
 
     it('queries DB on expired R2 cache, writes refreshed counts to R2, and tolerates R2 errors', async () => {
@@ -399,8 +373,7 @@ describe('directoryKPIQueries KPI Stats functions', () => {
             buyer_uploaded: 50,
             verified_active: 300,
           }],
-        })
-        .mockResolvedValueOnce({ rows: [] });
+        });
 
       const stats = await directoryKPIQueries.getSellerDirectoryKPIStatsFromDB();
       expect(stats.totalSuppliers).toBe(500);

@@ -279,10 +279,12 @@ function cachePricing(pricing: SubscriptionPricingResponse): void {
   }
 }
 
+let inFlightPricingPromise: Promise<SubscriptionPricingResponse | null> | null = null;
+
 /**
  * Fetch subscription pricing from the API, using cached data if available.
  * Returns cached pricing instantly if available, or fetches fresh from the API.
- * Falls back to cache on network/server errors to ensure pricing is always available.
+ * Deduplicates concurrent in-flight requests on cold cache.
  */
 export async function fetchSubscriptionPricing(): Promise<SubscriptionPricingResponse | null> {
   // Return cached pricing immediately if available (instant render on page load)
@@ -291,12 +293,23 @@ export async function fetchSubscriptionPricing(): Promise<SubscriptionPricingRes
     return cached;
   }
 
-  // No cache; fetch fresh pricing and cache it
-  const fresh = await fetchSubscriptionPricingFresh();
-  if (fresh) {
-    cachePricing(fresh);
+  if (inFlightPricingPromise) {
+    return inFlightPricingPromise;
   }
-  return fresh;
+
+  // No cache; fetch fresh pricing and cache it
+  inFlightPricingPromise = fetchSubscriptionPricingFresh()
+    .then((fresh) => {
+      if (fresh) {
+        cachePricing(fresh);
+      }
+      return fresh;
+    })
+    .finally(() => {
+      inFlightPricingPromise = null;
+    });
+
+  return inFlightPricingPromise;
 }
 
 /** Internal function to fetch fresh pricing from the API without caching logic. */

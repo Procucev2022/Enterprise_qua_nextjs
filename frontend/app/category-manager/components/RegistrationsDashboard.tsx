@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import ActionCenterSummaryPopupModal from './ActionCenterSummaryPopupModal';
 import { UI_STRINGS } from '@/lib/uiStrings';
+import { useDebouncedValue } from '@/lib/useDebouncedValue';
 import type { RegisteredClient, ActionCenterSummaryPopupColumn, RegistrationColumnConfig, RegistrationColumnKey } from '@/lib/types';
 import {
   REGISTRATION_CLIENT_TYPES,
@@ -184,12 +185,14 @@ export default function RegistrationsDashboard({ onTotalCountChange }: Registrat
     records: [],
   });
 
+  const debouncedSearch = useDebouncedValue(search);
+
   const fetchRegistrations = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
       const params = new URLSearchParams();
-      if (search.trim()) params.append('search', search.trim());
+      if (debouncedSearch.trim()) params.append('search', debouncedSearch.trim());
       if (sourceType !== 'all') params.append('sourceType', sourceType);
       if (clientType !== 'all') params.append('clientType', clientType);
       if (startDate) params.append('startDate', startDate);
@@ -205,7 +208,7 @@ export default function RegistrationsDashboard({ onTotalCountChange }: Registrat
       if (json.success && Array.isArray(json.data)) {
         setClients(json.data);
         setTotalCount(json.total ?? json.data.length);
-        if (sourceType === 'all' && !search.trim()) {
+        if (sourceType === 'all' && !debouncedSearch.trim()) {
           const tally = { total: json.total ?? json.data.length, webApp: 0, whatsApp: 0, email: 0 };
           json.data.forEach((c: RegisteredClient) => {
             const s = String(c.sourceType || '').toLowerCase();
@@ -226,7 +229,7 @@ export default function RegistrationsDashboard({ onTotalCountChange }: Registrat
     } finally {
       setLoading(false);
     }
-  }, [search, sourceType, clientType, startDate, endDate, currentPage, pageSize, onTotalCountChange, strings.noClientsFound, strings.actionError]);
+  }, [debouncedSearch, sourceType, clientType, startDate, endDate, currentPage, pageSize, onTotalCountChange, strings.noClientsFound, strings.actionError]);
 
   useEffect(() => {
     fetchRegistrations();

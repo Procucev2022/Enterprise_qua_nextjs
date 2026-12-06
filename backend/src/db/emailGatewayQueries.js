@@ -295,16 +295,19 @@ async function claimPendingAcknowledgements(limit = 5, {
       { d1: true }
     );
     if (claimedRows.length === 0) return [];
+    const claimedIds = claimedRows.map((row) => row.message_id).filter(Boolean);
+    const idPlaceholders = claimedIds.map((_, i) => `$${i + 3}`).join(', ');
     return await pool.rows(
       `select messages.message_id, messages.rfq_id, messages.rfq_number, messages.from_address,
               messages.subject, messages.status, messages.detail, messages.processed_at,
               claims.claim_token as retry_claim_token
          from email_ingestion_log messages
          join email_ingestion_retry_claims claims on claims.message_id = messages.message_id
-        where claims.claim_token = $1 and messages.status = $2
+        where messages.message_id in (${idPlaceholders})
+          and claims.claim_token = $1 and messages.status = $2
         order by messages.processed_at asc
-        limit $3`,
-      [claimToken, INGESTION_OUTCOME.ACK_PENDING, capped],
+        limit $${claimedIds.length + 3}`,
+      [claimToken, INGESTION_OUTCOME.ACK_PENDING, ...claimedIds, capped],
       { d1: true }
     );
   } catch (err) {
@@ -596,7 +599,7 @@ async function countsByStatus() {
     const rows = await pool.rows(
       'select status, CAST(count(*) AS INTEGER) as total from email_ingestion_log group by status',
       [],
-      { d1: true }
+      { d1: true, useCache: true, tag: 'email_ingestion_log', ttlMs: 30000 }
     );
     return rows.reduce((acc, row) => ({ ...acc, [row.status]: row.total }), {});
   } catch (err) {

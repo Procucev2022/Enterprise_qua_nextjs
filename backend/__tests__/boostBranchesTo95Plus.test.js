@@ -1973,7 +1973,13 @@ describe('Full Branch & Function Benchmark Boost (>90%)', () => {
 
     // 6. applyVendorBuyerPrivacy branches
     expect(rfqController.applyVendorBuyerPrivacy(null, null)).toBeNull();
-    expect(rfqController.applyVendorBuyerPrivacy({ id: 'r1' }, null)).toEqual({ id: 'r1' });
+    // Without a resolved vendor record nothing on the RFQ is the viewer's (fail closed).
+    expect(rfqController.applyVendorBuyerPrivacy({ id: 'r1' }, null)).toEqual(expect.objectContaining({
+      id: 'r1',
+      quotes: [],
+      buyerDetailsHidden: true,
+      viewerAssignment: { hasAssignedVendors: false, isAssigned: false },
+    }));
     expect(rfqController.applyVendorBuyerPrivacy(null, { id: 'v1' })).toBeNull();
     // Vendor with no quotes on RFQ -> buyer details hidden
     const noQuotesRes = rfqController.applyVendorBuyerPrivacy({ id: 'r-no-quotes', quotes: [] }, { id: 'v-none' });

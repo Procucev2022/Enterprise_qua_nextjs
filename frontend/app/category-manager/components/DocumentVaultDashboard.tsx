@@ -24,6 +24,7 @@ import {
   X,
 } from 'lucide-react';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
+import { useDebouncedValue } from '@/lib/useDebouncedValue';
 import {
   DOCUMENT_VAULT_CATEGORIES,
   DOCUMENT_VAULT_SOURCES,
@@ -124,6 +125,8 @@ export default function DocumentVaultDashboard() {
     return () => clearTimeout(timer);
   }, []);
 
+  const debouncedSearchQuery = useDebouncedValue(searchQuery);
+
   const loadData = useCallback(async () => {
     setIsLoading(true);
     setLoadError(null);
@@ -132,7 +135,7 @@ export default function DocumentVaultDashboard() {
         fetchDocuments({
           category: selectedCategory === 'all' ? undefined : selectedCategory,
           source: selectedSource === 'all' ? undefined : selectedSource,
-          search: searchQuery.trim() || undefined,
+          search: debouncedSearchQuery.trim() || undefined,
         }),
         fetchDocumentVaultSummary(),
       ]);
@@ -150,7 +153,7 @@ export default function DocumentVaultDashboard() {
     } finally {
       setIsLoading(false);
     }
-  }, [selectedCategory, selectedSource, searchQuery]);
+  }, [selectedCategory, selectedSource, debouncedSearchQuery]);
 
   useEffect(() => {
     loadData();

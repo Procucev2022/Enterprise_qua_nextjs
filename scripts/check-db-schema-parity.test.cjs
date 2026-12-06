@@ -90,6 +90,15 @@ test('critical access path comparison accepts a composite leftmost prefix and re
     ['vendor_source_created', { table: 'vendors', columns: ['source', 'created_atdesc'] }],
     ['rfq_status_created', { table: 'rfqs', columns: ['status', 'created_atdesc'] }],
     ['chaser_channel_created', { table: 'chaser_queue', columns: ['channel', 'created_at'] }],
+    ['chaser_vendor_created', { table: 'chaser_queue', columns: ['vendor_id', 'created_atdesc'] }],
+    ['obd_rfq_vendor_created', { table: 'obd_call_campaigns', columns: ['rfq_number', 'vendor_id', 'created_atdesc'] }],
+    ['vmr_email_lower', { table: 'vendor_master_records', columns: ['lower(email)'] }],
+    ['vdir_email_lower_login', { table: 'vendor_directory_sessions', columns: ['lower(email)', 'login_atdesc'] }],
+    ['notif_recipient_id_created', { table: 'notifications', columns: ['recipient_id', 'created_atdesc'] }],
+    ['outbox_status_lease', { table: 'event_outbox', columns: ['status', 'lease_until'] }],
+    ['buyer_raw_user_id', { table: 'buyer_accounts', columns: ["(raw->>'userid')"] }],
+    ['buyer_raw_org_id', { table: 'buyer_accounts', columns: ["(raw->>'organizationid')"] }],
+    ['buyer_raw_org_name', { table: 'buyer_accounts', columns: ["lower(raw->>'organizationname')"] }],
   ]);
   const d1Indexes = new Map([
     ['org_name_type', { table: 'organization', columns: ['organization_name', 'org_type_uuid'] }],
@@ -108,6 +117,16 @@ test('critical access path comparison accepts a composite leftmost prefix and re
     ['vendor_source_created', { table: 'vendors', columns: ['source', 'created_atdesc'] }],
     ['rfq_status_created', { table: 'rfqs', columns: ['status', 'created_atdesc'] }],
     ['chaser_channel_created', { table: 'chaser_queue', columns: ['channel', 'created_at'] }],
+    ['chaser_vendor_created', { table: 'chaser_queue', columns: ['vendor_id', 'created_atdesc'] }],
+    ['obd_rfq_vendor_created', { table: 'obd_call_campaigns', columns: ['rfq_number', 'vendor_id', 'created_atdesc'] }],
+    ['vmr_email_lower', { table: 'vendor_master_records', columns: ['lower(email)'] }],
+    ['vdir_email_lower_login', { table: 'vendor_directory_sessions', columns: ['lower(email)', 'login_atdesc'] }],
+    ['notif_recipient_id_created', { table: 'notifications', columns: ['recipient_id', 'created_atdesc'] }],
+    ['outbox_status_lease', { table: 'event_outbox', columns: ['status', 'lease_until'] }],
+    ['search_text_vendor', { table: 'vendor_search_text', columns: ['vendor_id'] }],
+    ['buyer_raw_user_id', { table: 'buyer_accounts', columns: ["json_extract(raw,'$.userid')"] }],
+    ['buyer_raw_org_id', { table: 'buyer_accounts', columns: ["json_extract(raw,'$.organizationid')"] }],
+    ['buyer_raw_org_name', { table: 'buyer_accounts', columns: ["lower(json_extract(raw,'$.organizationname'))"] }],
   ]);
 
   assert.deepEqual(compareRequiredAccessPaths(postgresIndexes, d1Indexes), { postgres: [], d1: [] });

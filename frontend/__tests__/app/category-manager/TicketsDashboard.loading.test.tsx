@@ -1,5 +1,5 @@
 import React from 'react';
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import TicketsDashboard from '@/app/category-manager/components/TicketsDashboard';
 import * as ticketClient from '@/lib/ticketClient';
 import type { TicketSummaryResult } from '@/lib/ticketClient';
@@ -158,29 +158,28 @@ describe('TicketsDashboard loading states', () => {
     expect(screen.queryAllByTestId(LOADING_INDICATOR_TEST_IDS.value)).toHaveLength(0);
   });
 
-  it('keeps the KPI figures on screen while a search re-query reloads the summary and the list', async () => {
+  it('keeps the KPI figures on screen without redundantly re-querying summary while a debounced search reloads the list', async () => {
     mockFetchSummary.mockResolvedValueOnce({ summary: SUMMARY });
     mockFetchTickets.mockResolvedValueOnce(listResult(TICKETS));
     render(<TicketsDashboard />);
     expect(await screen.findByText('TCK-5001')).toBeInTheDocument();
 
-    const summaryRefresh = createDeferred<TicketSummaryResult>();
     const listRefresh = createDeferred<TicketsListResult>();
-    mockFetchSummary.mockReturnValueOnce(summaryRefresh.promise);
     mockFetchTickets.mockReturnValueOnce(listRefresh.promise);
     fireEvent.change(screen.getByPlaceholderText(strings.searchPlaceholder), { target: { value: 'flange' } });
 
-    expect(mockFetchSummary).toHaveBeenCalledTimes(2);
-    expect(mockFetchTickets).toHaveBeenLastCalledWith(expect.objectContaining({ search: 'flange' }));
+    await waitFor(() => {
+      expect(mockFetchTickets).toHaveBeenLastCalledWith(expect.objectContaining({ search: 'flange' }));
+    });
+    // Summary is decoupled from search keystrokes so typing does not re-run summary SQL queries.
+    expect(mockFetchSummary).toHaveBeenCalledTimes(1);
     SUMMARY_FIGURES.forEach((figure) => expect(screen.getByText(figure)).toBeInTheDocument());
     expect(screen.queryAllByTestId(LOADING_INDICATOR_TEST_IDS.value)).toHaveLength(0);
 
     await act(async () => {
-      summaryRefresh.resolve({ summary: { ...SUMMARY, total: 42 } });
       listRefresh.resolve(listResult(TICKETS));
     });
 
-    expect(screen.getByText('42')).toBeInTheDocument();
     expect(screen.getByText('TCK-5001')).toBeInTheDocument();
     expect(screen.queryAllByTestId(LOADING_INDICATOR_TEST_IDS.value)).toHaveLength(0);
   });

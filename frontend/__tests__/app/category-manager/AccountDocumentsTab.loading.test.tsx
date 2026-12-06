@@ -1,5 +1,5 @@
 import React from 'react';
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import AccountDocumentsTab from '@/app/category-manager/components/AccountDocumentsTab';
 import * as accountDocsClient from '@/lib/accountDocumentsClient';
 import type { AccountDocument } from '@/lib/types';
@@ -106,7 +106,9 @@ describe('AccountDocumentsTab loading states', () => {
     fetchSpy.mockReturnValueOnce(searchLoad.promise);
     fireEvent.change(screen.getByPlaceholderText(strings.searchPlaceholder), { target: { value: 'PAN' } });
 
-    expect(fetchSpy).toHaveBeenLastCalledWith('buyer', 'buyer-1', expect.objectContaining({ search: 'PAN' }));
+    await waitFor(() => {
+      expect(fetchSpy).toHaveBeenLastCalledWith('buyer', 'buyer-1', expect.objectContaining({ search: 'PAN' }));
+    });
     expect(within(countArea()).getByTestId(LOADING_INDICATOR_TEST_IDS.value)).toBeInTheDocument();
 
     await act(async () => {

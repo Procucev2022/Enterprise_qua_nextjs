@@ -15,6 +15,7 @@ import {
   isVendorActive,
   createBackdropClickHandler,
   canViewUnmaskedVendorContacts,
+  SEARCH_DEBOUNCE_MS,
 } from '@/lib/constants';
 import { FEATURE_FLAGS } from '@/lib/featureFlags';
 import { UI_STRINGS, formatString, extractionReasonMessage } from '@/lib/uiStrings';
@@ -27,6 +28,7 @@ import {
   requestVendorCategoryUpdateEmail,
 } from '@/lib/rfqClient';
 import { withVendorFetchSignal } from '@/lib/vendorFetchSignal';
+import { useDebouncedValue } from '@/lib/useDebouncedValue';
 import { buildExtractionRequest } from '@/lib/documentExtraction';
 import ExpandableCellInput from '@/app/components/ExpandableCellInput';
 import {
@@ -815,6 +817,25 @@ export default function IngestionWizard({
   const shouldLoadProcucevRanked =
     (ENABLE_MODE_3 && form.sourcingMode === 'mode_3') ||
     (canViewVendorContacts && (form.sourcingMode === 'mode_0' || form.sourcingMode === 'mode_1' || form.sourcingMode === 'mode_2'));
+  const normalizedDeliveryPincode = String(form.deliveryPincode || '').replace(/\D/g, '').slice(0, 6);
+  const effectivePreferredPincode = normalizedDeliveryPincode.length >= 3 ? normalizedDeliveryPincode : '';
+  const [debouncedPreferredPincode, setDebouncedPreferredPincode] = useState(effectivePreferredPincode);
+  useEffect(() => {
+    if (effectivePreferredPincode === debouncedPreferredPincode) return;
+    if (effectivePreferredPincode.length === 6) {
+      setDebouncedPreferredPincode(effectivePreferredPincode);
+      return;
+    }
+    const timer = setTimeout(() => {
+      setDebouncedPreferredPincode(effectivePreferredPincode);
+    }, SEARCH_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [effectivePreferredPincode, debouncedPreferredPincode]);
+  const queryPreferredPincode =
+    effectivePreferredPincode.length === 6 ? effectivePreferredPincode : debouncedPreferredPincode;
+  const debouncedDeliveryLocation = useDebouncedValue(form.deliveryLocation);
+  const lineItemCategoryKey = JSON.stringify(form.lineItems.map((it) => [it.majorCategory, it.minorCategory]));
+
   useEffect(() => {
     if (!shouldLoadProcucevRanked) {
       setProcucevV3Ranked([]);
@@ -824,7 +845,6 @@ export default function IngestionWizard({
     const { majors, minors } = extractRfqCategoryFilters(form);
     const seq = ++procucevV3FetchSeqRef.current;
     setProcucevV3Loading(true);
-    const cleanPreferredPincode = String(form.deliveryPincode || '').replace(/\D/g, '').slice(0, 6);
     // Pull an indexed public candidate pool covering every RFQ division and minor category;
     // the server prioritizes delivery pincode proximity and widens sparse minors cleanly.
     void withVendorFetchSignal(controller.signal, () =>
@@ -836,7 +856,7 @@ export default function IngestionWizard({
         publicOnly: true,
         ...(majors.length > 0 ? { majors } : {}),
         ...(minors.length > 0 ? { minors } : {}),
-        ...(cleanPreferredPincode.length >= 3 ? { preferredPincode: cleanPreferredPincode } : {}),
+        ...(queryPreferredPincode.length >= 3 ? { preferredPincode: queryPreferredPincode } : {}),
       })
     ).then((result) => {
       if (seq !== procucevV3FetchSeqRef.current) return;
@@ -857,8 +877,8 @@ export default function IngestionWizard({
     return () => {
       controller.abort();
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- re-rank only on the inputs that change the ranking
-  }, [shouldLoadProcucevRanked, form.sourcingMode, form.majorCategory, form.minorCategory, selectedMajorCategory, isAllCategories, form.deliveryLocation, form.deliveryPincode, JSON.stringify(form.lineItems.map((it) => [it.majorCategory, it.minorCategory]))]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- debounced location and pincode prevent per-keystroke 630k-row vendor scans while preserving proximity re-ranking
+  }, [shouldLoadProcucevRanked, form.sourcingMode, form.majorCategory, form.minorCategory, selectedMajorCategory, isAllCategories, debouncedDeliveryLocation, queryPreferredPincode, lineItemCategoryKey]);
 
   const toggleProcucevV3 = (id: string) => {
     setSelectedProcucevV3Ids((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));

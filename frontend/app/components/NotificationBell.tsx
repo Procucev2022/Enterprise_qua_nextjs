@@ -48,7 +48,10 @@ export default function NotificationBell() {
   const { currentRole, isLoggedIn, aiFeed, currentUserSession, isLoadingAIFeed } = useApp();
   const router = useRouter();
 
-  const hasInbox = isLoggedIn && INBOX_ROLES.has(currentRole);
+  const requiresOnboarding = Boolean(
+    currentUserSession?.passwordChangeRequired || currentUserSession?.onboardingRequired
+  );
+  const hasInbox = isLoggedIn && INBOX_ROLES.has(currentRole) && !requiresOnboarding;
   const sessionKey = hasInbox
     ? `${currentRole}:${currentUserSession?.id || currentUserSession?.email || ''}`
     : '';

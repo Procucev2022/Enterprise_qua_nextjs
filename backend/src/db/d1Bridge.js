@@ -31,6 +31,8 @@
 const { logger } = require('../services/loggerService');
 const { recordD1Statement, getRequestContext } = require('../services/requestContext');
 const { D1_RETRY_CONFIG, D1_SESSION_CONFIG } = require('../config/constants');
+const { queryCache } = require('./queryCache');
+const { queryAuditor } = require('./queryAuditor');
 
 /**
  * Returns the D1 binding (env.DB) when running on Workers with it configured, else null.
@@ -463,6 +465,23 @@ async function batchD1(db, statements) {
     }
   }
   recordBatchStatements(results, Date.now() - startedAt);
+  const invalidatedTables = new Set();
+  for (const statement of statements) {
+    const sql = statement && typeof statement.text === 'string' ? statement.text : '';
+    if (!sql || !/^\s*(?:INSERT|UPDATE|DELETE|REPLACE)\b/i.test(sql)) continue;
+    const table = queryAuditor.detectTable(sql);
+    if (table && table !== 'other' && !invalidatedTables.has(table)) {
+      invalidatedTables.add(table);
+      try {
+        queryCache.invalidate(table);
+      } catch (cacheErr) {
+        logger.warn('Failed to invalidate query cache after D1 batch write', {
+          table,
+          error: cacheErr && cacheErr.message ? cacheErr.message : String(cacheErr),
+        }, 'DATABASE_QUERY');
+      }
+    }
+  }
   return results.map((result) => {
     // Workers binding returns { results, meta }; HTTP client returns { rows, rowCount }
     if (result && result.rows !== undefined) return result;

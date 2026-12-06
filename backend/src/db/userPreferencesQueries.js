@@ -53,7 +53,7 @@ async function getPreferencesForUser(userKey) {
     pool.query(
       'SELECT pref_key, pref_value FROM user_preferences WHERE user_key = $1',
       [normalizedKey],
-      { d1: true }
+      { d1: true, useCache: true, tag: 'user_preferences', ttlMs: 60000 }
     )
   );
   const prefs = {};

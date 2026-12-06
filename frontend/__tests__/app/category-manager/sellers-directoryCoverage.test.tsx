@@ -12,8 +12,8 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import SellersDirectory from '@/app/category-manager/sellers-directory';
 import { useApp } from '@/lib/store';
 import * as rfqClient from '@/lib/rfqClient';
-import { UI_STRINGS } from '@/lib/uiStrings';
-import { RFQ_MODES, formatIndianDateTime } from '@/lib/constants';
+import { UI_STRINGS, formatString } from '@/lib/uiStrings';
+import { RFQ_MODES, VENDOR_DIRECTORY_SEARCH_DEBOUNCE_MS, formatIndianDateTime } from '@/lib/constants';
 
 jest.mock('@/lib/store', () => ({
   useApp: jest.fn(),
@@ -36,7 +36,7 @@ const SEARCHING_HINT = 'Searching...';
 const NO_RESULTS_MESSAGE = UI_STRINGS.sellerDirectory.noSellersFound;
 const DOSSIER_BUTTON = /360° Dossier/;
 const SEARCH_PLACEHOLDER = /Search company/i;
-const DEBOUNCE_MS = 350;
+const DEBOUNCE_MS = VENDOR_DIRECTORY_SEARCH_DEBOUNCE_MS;
 const TOAST_MS = 4000;
 
 const DOSSIER_SELLER: Fixture = {
@@ -240,6 +240,59 @@ describe('SellersDirectory coverage companion', () => {
       expect(mockFetchAllVendors).toHaveBeenCalledTimes(1);
       expect(screen.getByText('Stored Client Ltd')).toBeInTheDocument();
       expect(within(cardOf('Total Suppliers')).getByText('1')).toBeInTheDocument();
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        formatString(UI_STRINGS.sellerDirectory.vendorLoadFailed, { reason: UI_STRINGS.sellerDirectory.vendorLoadFailedFallback })
+      );
+    });
+
+    test('says a failed search did not update the list, and Retry sends the same search again', async () => {
+      const busy = 'Database storage is temporarily unavailable. No operation completed. Please retry shortly.';
+      jest.useFakeTimers();
+      setVendorResponse([{ id: 'n-1', name: 'Unfiltered Network Co' }]);
+      await renderDirectoryWithFakeTimers();
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+      mockFetchAllVendors.mockResolvedValueOnce({ success: false, reason: 'SERVER', error: busy });
+      fireEvent.change(screen.getByPlaceholderText(SEARCH_PLACEHOLDER), { target: { value: 'cyz' } });
+      act(() => {
+        jest.advanceTimersByTime(DEBOUNCE_MS);
+      });
+      await flushPromises();
+
+      const alert = screen.getByRole('alert');
+      expect(alert).toHaveTextContent(formatString(UI_STRINGS.sellerDirectory.vendorLoadFailed, { reason: busy }));
+      // The table is the previous load filtered on the page, which the note says.
+      expect(alert).toHaveTextContent(UI_STRINGS.sellerDirectory.vendorLoadStaleRows);
+
+      mockFetchAllVendors.mockResolvedValueOnce({ success: true, candidates: [{ id: 'n-2', name: 'Cyz Traders' }] });
+      fireEvent.click(within(alert).getByRole('button', { name: UI_STRINGS.sellerDirectory.vendorLoadRetry }));
+      await flushPromises();
+
+      expect(mockFetchAllVendors).toHaveBeenCalledTimes(3);
+      expect(mockFetchAllVendors).toHaveBeenLastCalledWith({ pageSize: 150, search: 'cyz', category: undefined });
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      expect(screen.getByText('Cyz Traders')).toBeInTheDocument();
+    });
+
+    test.each([
+      ['a superseded (aborted) request', { success: false, reason: 'ABORTED', error: 'Request cancelled' }],
+      ['an ended session', { success: false, reason: 'UNAUTHORIZED', error: 'Session expired' }],
+    ])('shows no vendor list error for %s', async (_description, response) => {
+      mockFetchAllVendors.mockResolvedValue(response);
+
+      await renderDirectory();
+
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    });
+
+    test('a failure without its own message uses the fallback and omits the stale-rows note when nothing was loaded', async () => {
+      mockFetchAllVendors.mockResolvedValue({ success: false, reason: 'NETWORK', error: '' });
+
+      await renderDirectory();
+
+      const alert = screen.getByRole('alert');
+      expect(alert).toHaveTextContent(formatString(UI_STRINGS.sellerDirectory.vendorLoadFailed, { reason: UI_STRINGS.sellerDirectory.vendorLoadFailedFallback }));
+      expect(alert).not.toHaveTextContent(UI_STRINGS.sellerDirectory.vendorLoadStaleRows);
     });
 
     test('discards a late response from a superseded request after the category filter changes', async () => {
@@ -298,7 +351,7 @@ describe('SellersDirectory coverage companion', () => {
       act(() => {
         jest.advanceTimersByTime(DEBOUNCE_MS - 1);
       });
-      // 549ms after the first keystroke, but only 349ms after the last one.
+      // More than the debounce after the first keystroke, but 1ms short of it after the last one.
       expect(mockFetchAllVendors).toHaveBeenCalledTimes(1);
 
       act(() => {

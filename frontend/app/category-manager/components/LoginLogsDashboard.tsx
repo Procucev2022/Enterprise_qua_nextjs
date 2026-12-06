@@ -27,6 +27,7 @@ import { UI_STRINGS } from '@/lib/uiStrings';
 import { LOADING_INDICATOR_SIZES, LOGIN_LOGS_REALTIME_POLL_INTERVAL_MS, USER_PREFERENCE_KEYS } from '@/lib/constants';
 import { deleteUserPreference, getUserPreference, saveUserPreference } from '@/lib/userPreferencesClient';
 import { startVisibleInterval } from '@/lib/visibleInterval';
+import { useDebouncedValue } from '@/lib/useDebouncedValue';
 import type {
   LoginLogEntry,
   LoginLogsSummary,
@@ -137,6 +138,8 @@ export default function LoginLogsDashboard() {
   // -------------------------------------------------------------------------
   // Data loading
   // -------------------------------------------------------------------------
+  const debouncedSearchQuery = useDebouncedValue(searchQuery);
+
   const loadData = useCallback(async (showRefreshing = false) => {
     if (showRefreshing) setIsRefreshing(true);
     try {
@@ -144,7 +147,7 @@ export default function LoginLogsDashboard() {
         fetchLoginLogs({
           userType: (selectedUserType !== 'all' ? selectedUserType : undefined) as LoginLogsFilterParams['userType'],
           status: (selectedStatus !== 'all' ? selectedStatus : undefined) as LoginLogsFilterParams['status'],
-          search: searchQuery || undefined,
+          search: debouncedSearchQuery || undefined,
           dateRangePreset: dateRangePreset as LoginLogsFilterParams['dateRangePreset'],
           startDate: dateRangePreset === 'custom' ? customStartDate : undefined,
           endDate: dateRangePreset === 'custom' ? customEndDate : undefined,
@@ -163,7 +166,7 @@ export default function LoginLogsDashboard() {
       setIsLoading(false);
       if (showRefreshing) setIsRefreshing(false);
     }
-  }, [selectedUserType, selectedStatus, searchQuery, dateRangePreset, customStartDate, customEndDate]);
+  }, [selectedUserType, selectedStatus, debouncedSearchQuery, dateRangePreset, customStartDate, customEndDate]);
 
   // Initial fetch and dependency refresh
   useEffect(() => {

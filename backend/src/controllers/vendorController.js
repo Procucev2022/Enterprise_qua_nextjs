@@ -1817,7 +1817,10 @@ async function bulkDeleteVendors(req, res, next) {
       typeof storeService.deleteVendorsDurably === 'function';
 
     if (useBatchDbPath) {
-      const dbVendors = await domainQueries.getVendorsByIdsFromDB(cleanedIds);
+      const [dbVendors, buyerContext] = await Promise.all([
+        domainQueries.getVendorsByIdsFromDB(cleanedIds),
+        user.role === 'buyer' ? buildBuyerOwnershipContext(user) : Promise.resolve(null),
+      ]);
       const vendorById = new Map(dbVendors.map((vendor) => [vendor.id, vendor]));
       const idsToDelete = [];
 
@@ -1829,7 +1832,7 @@ async function bulkDeleteVendors(req, res, next) {
           } else {
             skippedIds.push(id);
           }
-        } else if (await checkVendorOwnership(user, existing)) {
+        } else if (await checkVendorOwnership(user, existing, buyerContext)) {
           idsToDelete.push(existing.id);
         } else {
           skippedIds.push(id);
@@ -1841,6 +1844,7 @@ async function bulkDeleteVendors(req, res, next) {
         deletedIds.push(...idsToDelete);
       }
     } else {
+      const buyerContext = user.role === 'buyer' ? await buildBuyerOwnershipContext(user) : null;
       for (const id of cleanedIds) {
         let existing = await storeService.getVendorByIdWithDBFallback(id, 'all');
         if (!existing) {
@@ -1857,7 +1861,7 @@ async function bulkDeleteVendors(req, res, next) {
           continue;
         }
 
-        if (await checkVendorOwnership(user, existing)) {
+        if (await checkVendorOwnership(user, existing, buyerContext)) {
           const deleted = await storeService.deleteVendorDurably(existing.id, user.email);
           if (deleted) deletedIds.push(existing.id);
           else skippedIds.push(id);
@@ -2968,6 +2972,7 @@ async function sendBulkImportInvitations(req, res, next) {
     }
 
     const vendorIds = sanitizedData.vendorIds.map((id) => String(id).trim());
+    const buyerContext = req.user.role === 'buyer' ? await buildBuyerOwnershipContext(req.user) : null;
     const results = [];
 
     for (const vendorId of vendorIds) {
@@ -2975,7 +2980,7 @@ async function sendBulkImportInvitations(req, res, next) {
         // Use a fresh database read: the isolate cache can be stale after a
         // separate import request or a change by another worker.
         const vendor = await domainQueries.getVendorByIdFromDB(vendorId, { fresh: true });
-        if (!vendor || (req.user.role === 'buyer' && !(await checkVendorOwnership(req.user, vendor)))) {
+        if (!vendor || (req.user.role === 'buyer' && !(await checkVendorOwnership(req.user, vendor, buyerContext)))) {
           results.push({ vendorId, status: 'not_found' });
           continue;
         }

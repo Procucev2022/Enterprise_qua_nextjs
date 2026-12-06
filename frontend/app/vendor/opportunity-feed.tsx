@@ -551,7 +551,11 @@ export default function OpportunityFeed({
     const isV0 = mode === 'mode_0' || mode === 'v0' || mode === 'version_0';
     if (isV0) return false;
 
-    const assignedList = opp.assignedVendors || rfqRecord?.assignedVendors || (rfqRecord?.followUpData as { vendors?: unknown[] })?.vendors;
+    // A vendor's copy of an RFQ lists only its own invite entry, so the server's verdict decides.
+    // The list search below is for an RFQ without one.
+    const assignment = opp.viewerAssignment || rfqRecord?.viewerAssignment;
+    if (assignment?.hasAssignedVendors) return assignment.isAssigned;
+    const assignedList = assignment ? undefined : (opp.assignedVendors || rfqRecord?.assignedVendors || (rfqRecord?.followUpData as { vendors?: unknown[] })?.vendors);
     if (Array.isArray(assignedList) && assignedList.length > 0) {
       const isAssigned = assignedList.some((v: any) => {
         if (!v) return false;

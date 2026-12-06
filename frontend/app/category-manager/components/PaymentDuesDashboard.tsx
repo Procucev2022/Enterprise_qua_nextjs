@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { useDebouncedValue } from '@/lib/useDebouncedValue';
 import {
   CreditCard,
   Building2,
@@ -328,13 +329,15 @@ export default function PaymentDuesDashboard({ onSummaryChange }: PaymentDuesDas
     void saveUserPreference(PAYMENT_DUES_COL_PREF_KEY, newCols);
   }, []);
 
+  const debouncedSearch = useDebouncedValue(search);
+
   // Fetch low-credit accounts
   const loadData = useCallback(async () => {
     setIsLoading(true);
     setLoadError(null);
     try {
       const filters: PaymentDuesFilterParams = {
-        search,
+        search: debouncedSearch,
         accountType: accountTypeFilter,
         credits: creditsFilter,
         acknowledgementStatus: statusFilter,
@@ -368,7 +371,7 @@ export default function PaymentDuesDashboard({ onSummaryChange }: PaymentDuesDas
     } finally {
       setIsLoading(false);
     }
-  }, [search, accountTypeFilter, creditsFilter, statusFilter, sortBy, sortOrder, page, pageSize, showToast, onSummaryChange]);
+  }, [debouncedSearch, accountTypeFilter, creditsFilter, statusFilter, sortBy, sortOrder, page, pageSize, showToast, onSummaryChange]);
 
   useEffect(() => {
     loadData();

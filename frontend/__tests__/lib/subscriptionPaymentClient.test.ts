@@ -590,5 +590,32 @@ describe('subscriptionPaymentClient.fetchSubscriptionPricing localStorage cachin
 
     (global as any).window = originalWindow;
   });
+
+  test('deduplicates concurrent in-flight fetchSubscriptionPricing requests on cold cache', async () => {
+    jest.spyOn(Storage.prototype, 'getItem').mockReturnValue(null);
+    jest.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {});
+
+    let resolveFetch: (val: unknown) => void = () => {};
+    const fetchSpy = jest.fn().mockImplementation(
+      () => new Promise((resolve) => {
+        resolveFetch = resolve;
+      })
+    );
+    global.fetch = fetchSpy;
+
+    const first = fetchSubscriptionPricing();
+    const second = fetchSubscriptionPricing();
+
+    resolveFetch({
+      ok: true,
+      status: 200,
+      json: async () => ({ success: true, data: mockPricingData }),
+    });
+
+    const [res1, res2] = await Promise.all([first, second]);
+    expect(res1).toEqual(mockPricingData);
+    expect(res2).toEqual(mockPricingData);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+  });
 });
 

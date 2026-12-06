@@ -2601,3 +2601,44 @@ describe('OpportunityFeed: filter handlers and onboarding source resolution', ()
     expect(screen.getByText(OWN_ROSTER_BUYER)).toBeInTheDocument();
   });
 });
+
+describe('OpportunityFeed: the server decides whether the vendor was invited', () => {
+  // A vendor's copy of an RFQ carries only its own assignedVendors entry, and none when the server
+  // matched the vendor by name, so viewerAssignment decides whether the RFQ is a direct one.
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  test('an RFQ the vendor is invited to downloads on the Premium plan though its buyer is not on the roster', async () => {
+    serveRFQs([{ ...DIRECT_STEEL, assignedVendors: [], viewerAssignment: { hasAssignedVendors: true, isAssigned: true } }]);
+    await renderFeed({ subscription: 'premium' });
+
+    await act(async () => {
+      fireEvent.click(downloadButtons()[0]);
+    });
+
+    await waitFor(() => expect(screen.getByText('RFQ Downloaded')).toBeInTheDocument());
+    expect(screen.queryByText(/Upgrade to Premium Sourcing Plan/i)).not.toBeInTheDocument();
+  });
+
+  test('an invite list without the vendor makes even its own buyer\'s RFQ a marketplace RFQ', async () => {
+    serveRFQs([{ ...DIRECT_OWN, assignedVendors: [], viewerAssignment: { hasAssignedVendors: true, isAssigned: false } }]);
+    await renderFeed({ subscription: 'premium' });
+
+    fireEvent.click(downloadButtons()[0]);
+
+    expect(screen.getByText(/Upgrade to Premium Sourcing Plan/i)).toBeInTheDocument();
+  });
+
+  test('without an invite list the vendor\'s buyer roster decides', async () => {
+    serveRFQs([{ ...DIRECT_OWN, assignedVendors: [], viewerAssignment: { hasAssignedVendors: false, isAssigned: false } }]);
+    await renderFeed({ subscription: 'premium' });
+
+    await act(async () => {
+      fireEvent.click(downloadButtons()[0]);
+    });
+
+    await waitFor(() => expect(screen.getByText('RFQ Downloaded')).toBeInTheDocument());
+    expect(screen.queryByText(/Upgrade to Premium Sourcing Plan/i)).not.toBeInTheDocument();
+  });
+});
