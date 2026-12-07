@@ -1,0 +1,120 @@
+name: Playwright E2E Gate
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    branches: ['**']
+  push:
+    branches: [main, dev, 'feature/**', 'fix/**', test-v3]
+
+concurrency:
+  group: playwright-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+env:
+  CI: 'true'
+  NODE_OPTIONS: '--max-old-space-size=4096'
+
+jobs:
+  playwright-e2e:
+    name: Playwright E2E Gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: procucev_ci
+          POSTGRES_USER: postgres
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d procucev_ci"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install Root, Backend & Frontend Dependencies
+        run: |
+          npm ci --legacy-peer-deps
+          npm ci --prefix backend --legacy-peer-deps
+          npm ci --prefix frontend --legacy-peer-deps
+
+      - name: Run Database Migrations
+        run: npm run db:migrate --prefix backend
+        env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/procucev_ci
+
+      - name: Build Frontend Production Bundle
+        run: npm run build --prefix frontend
+        env:
+          NEXT_PUBLIC_BACKEND_URL: http://127.0.0.1:4000
+          NODE_BACKEND_URL: http://127.0.0.1:4000
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Run Intelligent Playwright E2E Selection
+        id: e2e
+        run: npm run test:e2e:affected
+        env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/procucev_ci
+          PLAYWRIGHT_BASE_URL: http://127.0.0.1:3000
+          PLAYWRIGHT_BACKEND_URL: http://127.0.0.1:4000
+
+      - name: Generate PR Test Report
+        if: always()
+        run: npm run test:e2e:report > playwright-summary.md
+
+      - name: Publish Playwright Report to PR
+        if: ${{ always() && github.event_name == 'pull_request' }}
+        continue-on-error: true
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            const fs = require('fs');
+            const marker = '<!-- procucev-playwright-e2e-comment -->';
+            const body = `${marker}\n${fs.readFileSync('playwright-summary.md', 'utf8')}`;
+            const { data: comments } = await github.rest.issues.listComments({
+              ...context.repo,
+              issue_number: context.issue.number,
+            });
+            const existing = comments.find((c) => c.user.type === 'Bot' && c.body?.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({ ...context.repo, comment_id: existing.id, body });
+            } else {
+              await github.rest.issues.createComment({ ...context.repo, issue_number: context.issue.number, body });
+            }
+
+      - name: Upload Playwright HTML Report & Traces
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 7
+
+      - name: Fail Job if Playwright Gate Failed
+        if: ${{ always() && steps.e2e.outcome != 'success' }}
+        run: exit 1
