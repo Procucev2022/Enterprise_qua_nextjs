@@ -12,13 +12,12 @@ import {
   getPaidVendorUpgradePrice,
   getPaidVendorPlanRfqQuota,
   getVendorCatalogueLimit,
-  getVendorTwelveMonthSavingPercent,
   paidPlanDisplayName,
   rfqQuotaFeatureCopy,
   catalogueFeatureCopy,
   type PaidVendorPlanId,
 } from './vendorPlanPricing';
-import { ShieldCheck, Check, Zap, Download, Shield, Crown, Gem, Calendar } from 'lucide-react';
+import { ShieldCheck, Check, Zap, Layers, AlertCircle, Download, Package, ArrowRight } from 'lucide-react';
 import { LoadingState, LoadingValue } from '@/app/components/LoadingIndicators';
 import { LOADING_INDICATOR_SIZES } from '@/lib/constants';
 
@@ -112,7 +111,6 @@ export default function VendorSubscriptionCenter() {
       isUpgradeDiscount?: boolean;
     };
   } | null>(null);
-  const [billingDuration, setBillingDuration] = useState<'6_months' | '12_months'>('12_months');
   const [isUpdatingPlan, setIsUpdatingPlan] = useState(false);
 
   // Plan prices and plan limits come only from the pricing API. Until it answers, prices show
@@ -137,11 +135,10 @@ export default function VendorSubscriptionCenter() {
   // The pricing request is in flight (including a retry). A failed request keeps the dash.
   const isPricingLoading = pricing === null && !pricingFailed;
 
-  const connectPrice = getPaidVendorPlanPrice(pricing, 'connect', billingDuration);
-  const selectPrice = getPaidVendorPlanPrice(pricing, 'select', billingDuration);
+  const connectPrice = getPaidVendorPlanPrice(pricing, 'connect');
+  const selectPrice = getPaidVendorPlanPrice(pricing, 'select');
   const paidPlanPrice = (plan: PaidVendorPlanId) => (plan === 'connect' ? connectPrice : selectPrice);
-  const upgradePlanPrice = (plan: PaidVendorPlanId) =>
-    getPaidVendorUpgradePrice(pricing, vendorSubscription, plan, billingDuration);
+  const upgradePlanPrice = (plan: PaidVendorPlanId) => getPaidVendorUpgradePrice(pricing, vendorSubscription, plan);
   const connectRfqQuota = getPaidVendorPlanRfqQuota(pricing, 'connect');
   const selectRfqQuota = getPaidVendorPlanRfqQuota(pricing, 'select');
   const catalogueLimit = getVendorCatalogueLimit(pricing);
@@ -184,7 +181,7 @@ export default function VendorSubscriptionCenter() {
       planId: plan,
       planName: planLabel(plan),
       price: price.totalWithGst,
-      billingDurationLabel: billingDuration === '12_months' ? '12 Months (Recommended)' : '6 Months',
+      billingDurationLabel: '12 Months (Recommended)',
       breakdown: {
         basePrice: price.basePrice,
         gstAmount: price.gstAmount,
@@ -242,20 +239,7 @@ export default function VendorSubscriptionCenter() {
       billing: 'included with Buyer Roster upload',
       description: 'Automatically granted to vendors uploaded by buyers. Access all direct RFQ invitations issued by your clients.',
       badge: 'Client Uploaded',
-      isRecommended: false,
-      savingPercent: null as number | null,
-      cardStyle: {
-        border: 'border-slate-300 dark:border-slate-700/80 hover:border-slate-400 shadow-md shadow-slate-500/5 hover:shadow-slate-500/15 ring-1 ring-slate-200/60 dark:ring-slate-800',
-        gradient: 'bg-gradient-to-b from-slate-100/90 via-white to-slate-50/60 dark:from-slate-900/90 dark:via-gray-900 dark:to-gray-900',
-        topStrip: 'bg-gradient-to-r from-slate-400 via-slate-200 to-slate-500 dark:from-slate-600 dark:via-slate-300 dark:to-slate-600',
-        badge: 'bg-gradient-to-r from-slate-600 via-slate-500 to-slate-700 text-white',
-        priceBox: 'bg-gradient-to-br from-slate-100/90 via-slate-50 to-slate-200/60 dark:from-slate-800/60 dark:via-slate-900/70 dark:to-slate-800/40 border-slate-300/80 dark:border-slate-700',
-        priceText: 'text-slate-900 dark:text-slate-100',
-        icon: 'Shield' as const,
-        iconBg: 'bg-gradient-to-br from-slate-200 via-slate-100 to-slate-300 dark:from-slate-700 dark:to-slate-800 border-slate-300/80 dark:border-slate-600 text-slate-700 dark:text-slate-200',
-        checkColor: 'text-slate-600 dark:text-slate-400',
-        button: 'bg-gradient-to-r from-slate-800 via-slate-700 to-slate-900 hover:from-slate-900 hover:to-black text-white shadow-md shadow-slate-900/20 dark:from-slate-200 dark:via-slate-100 dark:to-slate-300 dark:text-slate-950 dark:hover:from-white dark:hover:to-slate-200',
-      },
+      colorClass: 'border-slate-200 dark:border-gray-800',
       features: [
         'See all RFQs from buyers who uploaded your vendor profile',
         'Unlimited technical BOQ downloads for direct invitation RFQs',
@@ -277,20 +261,7 @@ export default function VendorSubscriptionCenter() {
       billing: 'per 50 credits',
       description: 'Expand your market reach. Access & download open RFQs across the entire Procucev Network Marketplace.',
       badge: 'Popular for Growth',
-      isRecommended: true,
-      savingPercent: getVendorTwelveMonthSavingPercent(pricing, 'connect'),
-      cardStyle: {
-        border: 'border-amber-400 dark:border-amber-500 shadow-xl shadow-amber-500/20 ring-2 ring-amber-400/50 hover:border-amber-300 hover:shadow-amber-500/30',
-        gradient: 'bg-gradient-to-b from-amber-500/[0.08] via-yellow-500/[0.03] to-white dark:from-amber-950/40 dark:via-yellow-950/20 dark:to-gray-900',
-        topStrip: 'bg-gradient-to-r from-amber-500 via-yellow-300 to-amber-600',
-        badge: 'bg-gradient-to-r from-amber-500 via-yellow-400 to-amber-600 text-slate-950 font-black tracking-wide',
-        priceBox: 'bg-gradient-to-br from-amber-100/90 via-yellow-50 to-amber-100/60 dark:from-amber-950/60 dark:via-yellow-950/40 dark:to-amber-950/30 border-amber-300 dark:border-amber-700/80',
-        priceText: 'text-amber-950 dark:text-yellow-100',
-        icon: 'Crown' as const,
-        iconBg: 'bg-gradient-to-br from-amber-200 via-yellow-300 to-amber-400 dark:from-amber-600 dark:to-yellow-700 border-amber-300 dark:border-amber-500 text-amber-950 dark:text-yellow-100',
-        checkColor: 'text-amber-600 dark:text-amber-400',
-        button: 'bg-gradient-to-r from-amber-400 via-yellow-400 to-amber-500 hover:from-amber-300 hover:via-yellow-300 hover:to-amber-400 text-slate-950 font-black shadow-lg shadow-amber-500/30',
-      },
+      colorClass: 'border-indigo-300 dark:border-indigo-800 shadow-indigo-500/10',
       features: [
         'All Premium Client-Uploaded features included',
         rfqQuotaFeatureCopy(connectRfqQuota),
@@ -311,20 +282,7 @@ export default function VendorSubscriptionCenter() {
       billing: 'per 100 credits',
       description: 'Complete tier for high-volume suppliers. Build your Item Catalogue and capture maximum marketplace demand.',
       badge: 'Full Suite',
-      isRecommended: false,
-      savingPercent: getVendorTwelveMonthSavingPercent(pricing, 'select'),
-      cardStyle: {
-        border: 'border-cyan-400 dark:border-cyan-500 shadow-xl shadow-cyan-500/15 ring-2 ring-cyan-400/40 hover:border-cyan-300 hover:shadow-cyan-500/25',
-        gradient: 'bg-gradient-to-b from-cyan-500/[0.09] via-sky-500/[0.03] to-white dark:from-cyan-950/45 dark:via-sky-950/25 dark:to-gray-900',
-        topStrip: 'bg-gradient-to-r from-cyan-400 via-sky-200 to-blue-600',
-        badge: 'bg-gradient-to-r from-cyan-500 via-sky-500 to-blue-600 text-white font-black tracking-wide',
-        priceBox: 'bg-gradient-to-br from-cyan-100/80 via-sky-50 to-blue-100/50 dark:from-cyan-950/60 dark:via-sky-950/40 dark:to-blue-950/30 border-cyan-300 dark:border-cyan-700/80',
-        priceText: 'text-cyan-950 dark:text-cyan-100',
-        icon: 'Gem' as const,
-        iconBg: 'bg-gradient-to-br from-cyan-200 via-sky-200 to-blue-300 dark:from-cyan-700 dark:to-blue-800 border-cyan-300 dark:border-cyan-500 text-cyan-950 dark:text-white',
-        checkColor: 'text-cyan-600 dark:text-cyan-400',
-        button: 'bg-gradient-to-r from-cyan-500 via-sky-500 to-blue-600 hover:from-cyan-400 hover:via-sky-400 hover:to-blue-500 text-white font-black shadow-lg shadow-cyan-500/30',
-      },
+      colorClass: 'border-purple-300 dark:border-purple-800 shadow-purple-500/10',
       features: [
         'All Premium & Connect Model features included',
         catalogueFeatureCopy(catalogueLimit),
@@ -459,131 +417,59 @@ export default function VendorSubscriptionCenter() {
         </div>
       )}
 
-      {/* Billing Duration Selector (6 Months vs 12 Months) */}
-      <div className="glass-panel p-4 rounded-xl border border-slate-200 dark:border-gray-800 bg-white dark:bg-gray-900/80 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <div className="flex items-center gap-2">
-            <Calendar size={16} className="text-indigo-600 dark:text-indigo-400" />
-            <h2 className="text-sm sm:text-base font-black text-slate-900 dark:text-white tracking-tight">
-              Select Billing Duration
-            </h2>
-          </div>
-          <p className="text-[11px] text-slate-500 dark:text-gray-400 mt-0.5">
-            Choose between 6 Months or 12 Months. Plan pricing updates dynamically.
-          </p>
-        </div>
-
-        <div
-          role="group"
-          aria-label="Billing duration selector"
-          className="inline-flex items-center p-1 rounded-xl bg-slate-100 dark:bg-gray-800/90 border border-slate-200/80 dark:border-gray-700/80 shadow-inner self-start sm:self-auto"
-        >
-          <button
-            type="button"
-            onClick={() => setBillingDuration('6_months')}
-            className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-              billingDuration === '6_months'
-                ? 'bg-white dark:bg-gray-900 text-slate-900 dark:text-white shadow-sm'
-                : 'text-slate-500 hover:text-slate-900 dark:text-gray-400 dark:hover:text-white'
-            }`}
-          >
-            6 Months
-          </button>
-          <button
-            type="button"
-            onClick={() => setBillingDuration('12_months')}
-            className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
-              billingDuration === '12_months'
-                ? 'bg-white dark:bg-gray-900 text-indigo-600 dark:text-indigo-400 shadow-sm'
-                : 'text-slate-500 hover:text-slate-900 dark:text-gray-400 dark:hover:text-white'
-            }`}
-          >
-            <span>12 Months</span>
-            <span className="px-1.5 py-0.2 rounded-full text-[9px] font-extrabold bg-indigo-50 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-800/70">
-              Recommended
-            </span>
-          </button>
-        </div>
-      </div>
-
       {/* Plan Grid Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
         {plans.map((p) => {
           const isActive = vendorSubscription === p.id;
-          const isRec = p.isRecommended;
 
           return (
             <div
               key={p.id}
-              className={`rounded-2xl border flex flex-col justify-between overflow-hidden transition-all relative ${p.cardStyle.gradient} ${
+              className={`rounded-3xl border bg-white dark:bg-gray-900 flex flex-col justify-between overflow-hidden transition-all shadow-md relative ${
                 isActive
-                  ? 'border-emerald-500 ring-2 ring-emerald-500/30 scale-[1.01] shadow-lg shadow-emerald-500/10'
-                  : p.cardStyle.border
+                  ? 'border-emerald-500 ring-2 ring-emerald-500/20 scale-[1.01]'
+                  : 'border-slate-200 dark:border-gray-800 hover:border-slate-400 dark:hover:border-gray-700'
               }`}
             >
-              {/* Top Accent Strip */}
-              <div className={`h-1.5 w-full ${p.cardStyle.topStrip}`} />
-
-              {/* Highlight Badges */}
-              {isActive ? (
-                <div className="absolute top-0 right-0 bg-emerald-600 text-white font-mono text-[9px] font-bold px-3 py-1 rounded-bl-xl uppercase tracking-widest shadow-sm">
-                  Active
+              {/* Highlight Ribbon */}
+              {isActive && (
+                <div className="absolute top-0 right-0 bg-emerald-600 text-white font-mono text-[9px] font-bold px-3 py-1 rounded-bl-xl uppercase tracking-widest">
+                  Active Plan
                 </div>
-              ) : isRec ? (
-                <div className={`absolute top-0 right-0 ${p.cardStyle.badge} text-[9px] font-black px-3 py-1 rounded-bl-xl uppercase tracking-wider shadow-sm`}>
-                  Recommended Tier
-                </div>
-              ) : null}
+              )}
 
               {/* Card Body */}
-              <div className="p-4 sm:p-5 space-y-4">
+              <div className="p-4 space-y-4">
                 <div className="space-y-1">
-                  <div className="flex items-center gap-3">
-                    <div className={`w-11 h-11 rounded-xl flex items-center justify-center border shadow-sm shrink-0 ${p.cardStyle.iconBg}`}>
-                      {p.cardStyle.icon === 'Shield' && <Shield size={22} />}
-                      {p.cardStyle.icon === 'Crown' && <Crown size={22} />}
-                      {p.cardStyle.icon === 'Gem' && <Gem size={22} />}
-                    </div>
-                    <div>
-                      <h3 className="text-xl font-black text-slate-900 dark:text-white tracking-tight leading-tight">
-                        {p.name}
-                      </h3>
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-gray-400">
-                        {p.subtext}
-                      </span>
-                    </div>
-                  </div>
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-450 dark:text-gray-500">
+                    {p.subtext}
+                  </span>
+                  <h3 className="text-lg font-black text-slate-900 dark:text-white flex items-center gap-1.5">
+                    {p.name}
+                  </h3>
                 </div>
 
-                {/* Price Display */}
-                <div className={`p-3.5 rounded-xl border space-y-1 shadow-xs ${p.cardStyle.priceBox}`}>
-                  <div className="flex items-baseline justify-between gap-2 flex-wrap">
-                    <div className="flex items-baseline gap-1.5 flex-wrap">
-                      <span className={`text-2xl sm:text-3xl font-black ${p.cardStyle.priceText}`}>
-                        <LoadingValue loading={p.id !== 'premium' && isPricingLoading} size={LOADING_INDICATOR_SIZES.block}>
-                          {p.price}
-                        </LoadingValue>
-                      </span>
-                      <span className="text-xs font-bold text-slate-500 dark:text-gray-400">{p.billing}</span>
-                    </div>
-                    {p.id !== 'premium' && (
-                      <span className="text-[10px] font-semibold text-slate-500 dark:text-gray-400 shrink-0">
-                        +{' '}
-                        <LoadingValue loading={isPricingLoading} size={LOADING_INDICATOR_SIZES.syncing}>
-                          {paidPlanPrice(p.id)?.gstLabel ?? 'GST'}
-                        </LoadingValue>{' '}
-                        GST
-                      </span>
-                    )}
+                <div className="flex items-baseline justify-between gap-2 flex-wrap">
+                  <div className="flex items-baseline gap-1.5 flex-wrap">
+                    <span className="text-3xl font-black text-slate-900 dark:text-white">
+                      <LoadingValue loading={p.id !== 'premium' && isPricingLoading} size={LOADING_INDICATOR_SIZES.block}>
+                        {p.price}
+                      </LoadingValue>
+                    </span>
+                    <span className="text-[11px] text-slate-400 dark:text-gray-500 font-medium">{p.billing}</span>
                   </div>
-                  {billingDuration === '12_months' && p.savingPercent !== null && (
-                    <span className="block text-[10px] font-bold text-emerald-700 dark:text-emerald-400">
-                      Save {p.savingPercent}% per month vs 6 months
+                  {p.id !== 'premium' && (
+                    <span className="text-[10px] font-semibold text-slate-500 dark:text-gray-400 shrink-0">
+                      +{' '}
+                      <LoadingValue loading={isPricingLoading} size={LOADING_INDICATOR_SIZES.syncing}>
+                        {paidPlanPrice(p.id)?.gstLabel ?? 'GST'}
+                      </LoadingValue>{' '}
+                      GST
                     </span>
                   )}
                 </div>
 
-                <p className="text-xs text-slate-600 dark:text-gray-400 leading-relaxed min-h-[48px]">
+                <p className="text-xs text-slate-500 dark:text-gray-400 leading-relaxed min-h-[48px]">
                   {p.description}
                 </p>
 
@@ -592,25 +478,25 @@ export default function VendorSubscriptionCenter() {
                 {/* Features List */}
                 <div className="space-y-2">
                   <span className="text-[10px] font-bold uppercase tracking-wider text-slate-450 dark:text-gray-500 block">
-                    Core Benefits & Features:
+                    Included Capabilities:
                   </span>
-                  <ul className="space-y-2">
+                  <ul className="space-y-1.5">
                     {p.features.map((feat, idx) => (
-                      <li key={idx} className="flex items-start gap-2 text-xs text-slate-700 dark:text-gray-300">
-                        <Check size={13} className={`${p.cardStyle.checkColor} shrink-0 mt-0.5`} />
-                        <span className="leading-tight">{feat}</span>
+                      <li key={idx} className="flex items-start gap-2 text-xs text-slate-650 dark:text-gray-300">
+                        <Check size={12} className="text-emerald-500 shrink-0 mt-0.5" />
+                        <span>{feat}</span>
                       </li>
                     ))}
                   </ul>
 
                   {p.limitations.length > 0 && (
                     <div className="pt-2">
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400 block">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-amber-500 block">
                         Tier Note:
                       </span>
                       <ul className="mt-1 space-y-1">
                         {p.limitations.map((lim, idx) => (
-                          <li key={idx} className="text-[11px] text-slate-500 dark:text-gray-400 flex items-start gap-1.5">
+                          <li key={idx} className="text-[11px] text-slate-400 dark:text-gray-500 flex items-start gap-1.5">
                             <span className="text-amber-500">•</span>
                             <span>{lim}</span>
                           </li>
@@ -622,18 +508,21 @@ export default function VendorSubscriptionCenter() {
               </div>
 
               {/* Card Footer Button */}
-              <div className="p-4 bg-slate-50/80 dark:bg-gray-950/40 border-t border-slate-150 dark:border-gray-800/60 mt-auto">
+              <div className="p-4 bg-slate-50 dark:bg-gray-950/40 border-t border-slate-150 dark:border-gray-800/60">
                 <button
-                  type="button"
                   onClick={() => handlePlanButtonClick(p.id)}
                   disabled={isActive || isUpdatingPlan || (p.id !== 'premium' && !paidPlanPrice(p.id))}
-                  className={`btn w-full text-xs font-bold py-2.5 flex items-center justify-center gap-1.5 rounded-xl transition-all ${
+                  className={`btn w-full text-xs font-bold py-2.5 flex items-center justify-center gap-1.5 ${
                     isActive
                       ? 'btn-secondary border-emerald-300 dark:border-emerald-800 bg-emerald-50/50 dark:bg-emerald-950/20 text-emerald-700 dark:text-emerald-300 cursor-default opacity-85'
-                      : `${p.cardStyle.button} shadow-md`
+                      : p.id === 'select'
+                      ? 'btn-primary bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 border-none text-white'
+                      : p.id === 'connect'
+                      ? 'btn-primary bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-500 hover:to-blue-500 border-none text-white'
+                      : 'btn-secondary'
                   }`}
                 >
-                  {isActive ? <ShieldCheck size={14} /> : <Zap size={14} />}
+                  {isActive ? <ShieldCheck size={13} /> : <Zap size={13} />}
                   {isActive ? 'Active Plan' : `Switch to ${p.name}`}
                 </button>
               </div>
@@ -648,14 +537,9 @@ export default function VendorSubscriptionCenter() {
         planId={pendingPayment?.planId || 'connect'}
         planName={pendingPayment?.planName || ''}
         price={pendingPayment?.price || ''}
-        billingDurationLabel={
-          pendingPayment?.billingDurationLabel ||
-          (billingDuration === '12_months' ? '12 Months (Recommended)' : '6 Months')
-        }
+        billingDurationLabel={pendingPayment?.billingDurationLabel || '12 Months (Recommended)'}
         breakdown={pendingPayment?.breakdown}
-        createPaymentLink={(planId) =>
-          createVendorPaymentLink(planId, billingDuration === '6_months' ? '6_months' : undefined)
-        }
+        createPaymentLink={createVendorPaymentLink}
       />
     </div>
   );
