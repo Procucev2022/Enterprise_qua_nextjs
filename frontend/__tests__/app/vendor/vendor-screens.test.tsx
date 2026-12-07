@@ -559,8 +559,11 @@ describe('Vendor Screens Comprehensive Suite', () => {
         await Promise.resolve();
       });
 
-      // Paid subscribers should not see a button to switch back to Free Model
-      expect(screen.queryByRole('button', { name: /Switch to (Free|Premium) Model/i })).not.toBeInTheDocument();
+      const freeBtn = await screen.findByRole('button', { name: /Switch to Free Model/i });
+      await act(async () => {
+        fireEvent.click(freeBtn);
+      });
+      expect(screen.getByText(/Vendor Subscription Updated!/i)).toBeInTheDocument();
 
       // Cancel also closes the (Connect/Select) checkout modal without paying.
       await waitFor(() => expect(screen.getByRole('button', { name: /Switch to Select Model/i })).toBeEnabled());

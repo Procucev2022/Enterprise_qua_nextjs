@@ -168,14 +168,8 @@ describe('vendor subscription pricing and payment reconciliation', () => {
     expect(showToast).not.toHaveBeenCalled();
   });
 
-  test('hides the Switch to Free Model button when user already has a paid subscription', () => {
-    mockApp.vendorSubscription = 'select';
-    render(<VendorSubscriptionCenter />);
-    expect(screen.queryByRole('button', { name: /Switch to (Free|Premium) Model/i })).not.toBeInTheDocument();
-  });
-
   test('does not announce a rejected subscription change and records a confirmed free-plan change', async () => {
-    mockApp.vendorSubscription = null as unknown as typeof mockApp.vendorSubscription;
+    mockApp.vendorSubscription = 'select';
     mockApp.currentUserSession = null;
     updateVendorSubscription.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
     render(<VendorSubscriptionCenter />);

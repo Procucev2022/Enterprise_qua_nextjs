@@ -559,29 +559,22 @@ export default function VendorSubscriptionCenter() {
               </div>
 
               {/* Card Footer Button */}
-              {!(
-                p.id === 'premium' &&
-                (vendorSubscription === 'connect' ||
-                  vendorSubscription === 'select' ||
-                  vendorSubscription === 'unlimited')
-              ) && (
-                <div className="p-4 pt-2 mt-auto">
-                  <button
-                    onClick={() => handlePlanButtonClick(p.id)}
-                    disabled={isActive || isUpdatingPlan || (p.id !== 'premium' && !paidPlanPrice(p.id))}
-                    className={`btn w-full text-xs font-bold py-2.5 flex items-center justify-center gap-1.5 rounded-xl ${
-                      isActive
-                        ? 'btn-secondary border-slate-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-slate-800 dark:text-gray-200 cursor-default'
-                        : p.id === 'select' || p.id === 'connect'
-                        ? 'btn-primary bg-gradient-to-r from-blue-600 to-cyan-500 hover:from-blue-500 hover:to-cyan-400 border-none text-white shadow-sm'
-                        : 'btn-secondary'
-                    }`}
-                  >
-                    {isActive ? <ShieldCheck size={14} /> : <Zap size={14} />}
-                    {isActive ? 'Active Plan' : p.buttonLabel}
-                  </button>
-                </div>
-              )}
+              <div className="p-4 pt-2 mt-auto">
+                <button
+                  onClick={() => handlePlanButtonClick(p.id)}
+                  disabled={isActive || isUpdatingPlan || (p.id !== 'premium' && !paidPlanPrice(p.id))}
+                  className={`btn w-full text-xs font-bold py-2.5 flex items-center justify-center gap-1.5 rounded-xl ${
+                    isActive
+                      ? 'btn-secondary border-slate-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-slate-800 dark:text-gray-200 cursor-default'
+                      : p.id === 'select' || p.id === 'connect'
+                      ? 'btn-primary bg-gradient-to-r from-blue-600 to-cyan-500 hover:from-blue-500 hover:to-cyan-400 border-none text-white shadow-sm'
+                      : 'btn-secondary'
+                  }`}
+                >
+                  {isActive ? <ShieldCheck size={14} /> : <Zap size={14} />}
+                  {isActive ? 'Active Plan' : p.buttonLabel}
+                </button>
+              </div>
             </div>
           );
         })}
