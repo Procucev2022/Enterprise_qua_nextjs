@@ -278,8 +278,67 @@ async function canAccessRfq(req, rfq) {
 }
 
 /**
+ * Normalizes per-line-item commercial fields (`discountPercent`, `gstPercent`,
+ * `warranty`, `warrantyYears`, `leadTimeDays`) with graceful fallback to quote-level
+ * values for older quotes that only recorded quote-level terms.
+ */
+function normalizeQuoteLineItems(quote) {
+  if (!quote || typeof quote !== 'object' || !Array.isArray(quote.lineItemQuotes)) {
+    return quote?.lineItemQuotes;
+  }
+  const hasAnyLineDiscount = quote.lineItemQuotes.some((li) =>
+    li && (
+      optionalQuoteNumber(li.discountPercent ?? li.discount) !== null ||
+      optionalQuoteNumber(li.discountAmount) !== null
+    )
+  );
+  const hasAnyLineGst = quote.lineItemQuotes.some((li) =>
+    li && (
+      optionalQuoteNumber(li.gstPercent ?? li.taxRate ?? li.gstRate ?? li.taxPercent) !== null ||
+      optionalQuoteNumber(li.taxAmount ?? li.gstAmount ?? li.tax) !== null
+    )
+  );
+  const quoteDiscount = optionalQuoteNumber(quote.discountPercent);
+  const quoteGst = optionalQuoteNumber(quote.gstPercent ?? quote.taxRate);
+  const quoteWarranty = optionalQuoteNumber(quote.warrantyYears ?? quote.warranty);
+  const quoteLeadTime = optionalQuoteNumber(quote.leadTimeDays);
+
+  return quote.lineItemQuotes.map((li) => {
+    if (!li || typeof li !== 'object') return li;
+    const itemDiscount = optionalQuoteNumber(li.discountPercent ?? li.discount);
+    const resolvedDiscount = itemDiscount !== null
+      ? itemDiscount
+      : (!hasAnyLineDiscount && quoteDiscount !== null ? quoteDiscount : undefined);
+
+    const itemGst = optionalQuoteNumber(li.gstPercent ?? li.taxRate ?? li.gstRate ?? li.taxPercent);
+    const resolvedGst = itemGst !== null
+      ? itemGst
+      : (!hasAnyLineGst && quoteGst !== null ? quoteGst : undefined);
+
+    const itemWarranty = optionalQuoteNumber(li.warrantyYears ?? li.warranty);
+    const resolvedWarranty = itemWarranty !== null
+      ? itemWarranty
+      : (quoteWarranty !== null ? quoteWarranty : undefined);
+
+    const itemLeadTime = optionalQuoteNumber(li.leadTimeDays ?? li.leadTime);
+    const resolvedLeadTime = itemLeadTime !== null
+      ? itemLeadTime
+      : (quoteLeadTime !== null ? quoteLeadTime : undefined);
+
+    return {
+      ...li,
+      ...(resolvedDiscount !== undefined ? { discountPercent: resolvedDiscount } : {}),
+      ...(resolvedGst !== undefined ? { gstPercent: resolvedGst, taxRate: li.taxRate ?? resolvedGst } : {}),
+      ...(resolvedWarranty !== undefined ? { warrantyYears: resolvedWarranty, warranty: resolvedWarranty } : {}),
+      ...(resolvedLeadTime !== undefined ? { leadTimeDays: resolvedLeadTime } : {}),
+    };
+  });
+}
+
+/**
  * Populates vendorEmail and vendorPhone on a quotation item using assignedVendors
- * or the vendor store when not already stored directly on the quote.
+ * or the vendor store when not already stored directly on the quote, and
+ * normalizes per-line-item commercial fields.
  */
 function enrichQuoteVendorContact(quote, rfq) {
   if (!quote || typeof quote !== 'object') return quote;
@@ -316,10 +375,13 @@ function enrichQuoteVendorContact(quote, rfq) {
     storeVendor?.mobileNumber ||
     '';
 
+  const normalizedLineItems = normalizeQuoteLineItems(quote);
+
   return {
     ...quote,
     vendorEmail,
     vendorPhone,
+    ...(Array.isArray(normalizedLineItems) ? { lineItemQuotes: normalizedLineItems } : {}),
   };
 }
 
@@ -1053,6 +1115,10 @@ async function getAllRFQs(req, res, next) {
               unitPrice: enriched.unitPrice,
               totalPrice: enriched.totalPrice || enriched.totalAmount || enriched.unitPrice,
               totalAmount: enriched.totalAmount || enriched.totalPrice || enriched.unitPrice,
+              subtotal: enriched.subtotal,
+              discountPercent: enriched.discountPercent,
+              discountAmount: enriched.discountAmount,
+              taxableAmount: enriched.taxableAmount,
               leadTimeDays: enriched.leadTimeDays,
               warrantyYears: enriched.warrantyYears,
               complianceStatus: enriched.complianceStatus,
@@ -1062,6 +1128,9 @@ async function getAllRFQs(req, res, next) {
               lineItemQuotes: enriched.lineItemQuotes || [],
               attachments: enriched.attachments || [],
               taxRate: enriched.taxRate,
+              gstPercent: enriched.gstPercent,
+              taxAmount: enriched.taxAmount,
+              gstAmount: enriched.gstAmount,
               taxes: enriched.taxes,
               deliveryCharges: enriched.deliveryCharges,
               aiMatchScore: enriched.aiMatchScore,
@@ -2728,7 +2797,25 @@ async function addQuote(req, res, next) {
       bidAttachments.push(stored.meta);
     }
 
-    const quote = {
+    const normalizedLineItemQuotesInput = Array.isArray(lineItemQuotes) && lineItemQuotes.length > 0
+      ? lineItemQuotes
+      : null;
+    const itemLeadTimes = normalizedLineItemQuotesInput
+      ? normalizedLineItemQuotesInput
+          .map((li) => optionalQuoteNumber(li && (li.leadTimeDays ?? li.leadTime)))
+          .filter((val) => val !== null)
+      : [];
+    const itemWarranties = normalizedLineItemQuotesInput
+      ? normalizedLineItemQuotesInput
+          .map((li) => optionalQuoteNumber(li && (li.warrantyYears ?? li.warranty)))
+          .filter((val) => val !== null)
+      : [];
+    const resolvedQuoteLeadTime =
+      optionalQuoteNumber(leadTimeDays) ?? (itemLeadTimes.length > 0 ? Math.max(...itemLeadTimes) : null);
+    const resolvedQuoteWarranty =
+      optionalQuoteNumber(warrantyYears) ?? (itemWarranties.length > 0 ? Math.max(...itemWarranties) : null);
+
+    const rawQuote = {
       id: req.body?.id || `quote-${Date.now()}-${Math.random().toString(36).substr(2, 6)}`,
       vendorId: vendorRecord.id,
       vendorName: vendorRecord.name,
@@ -2747,10 +2834,10 @@ async function addQuote(req, res, next) {
       taxAmount: optionalQuoteNumber(taxAmount ?? gstAmount ?? taxes),
       gstAmount: optionalQuoteNumber(gstAmount ?? taxAmount ?? taxes),
       taxes: optionalQuoteNumber(taxes ?? taxAmount ?? gstAmount),
-      leadTimeDays: optionalQuoteNumber(leadTimeDays),
+      leadTimeDays: resolvedQuoteLeadTime,
       // No score is computed for a quote submitted through this route, so none is invented here.
       aiMatchScore: null,
-      warrantyYears: optionalQuoteNumber(warrantyYears),
+      warrantyYears: resolvedQuoteWarranty,
       complianceStatus: complianceStatus || 'Pending Review',
       paymentTerms: paymentTerms || '',
       remarks: remarks || '',
@@ -2760,9 +2847,13 @@ async function addQuote(req, res, next) {
       // already populates (see emailGatewayService.js), so quote-matrix.tsx
       // compares portal and email quotes the same way regardless of
       // submission channel.
-      ...(Array.isArray(lineItemQuotes) && lineItemQuotes.length > 0 ? { lineItemQuotes } : {}),
+      ...(normalizedLineItemQuotesInput ? { lineItemQuotes: normalizedLineItemQuotesInput } : {}),
       ...(bidAttachments.length > 0 ? { attachments: bidAttachments } : {}),
     };
+    const normalizedQuoteLines = normalizeQuoteLineItems(rawQuote);
+    const quote = normalizedQuoteLines
+      ? { ...rawQuote, lineItemQuotes: normalizedQuoteLines }
+      : rawQuote;
     logger.info(`Adding quote from ${quote.vendorName} to RFQ ${id}`, { id, vendorName: quote.vendorName, price: quote.unitPrice }, 'RFQ_CONTROLLER');
     const updatedRFQ = await storeService.submitVendorQuoteDurably(targetRfq.id, quote);
     if (!updatedRFQ) {
