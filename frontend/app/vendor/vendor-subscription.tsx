@@ -234,7 +234,7 @@ export default function VendorSubscriptionCenter() {
     {
       id: 'premium' as const,
       name: 'Freemium',
-      buttonLabel: 'Switch to Free Model',
+      buttonLabel: 'Switch to Freemium Model',
       subtext: 'Client Uploaded Vendor',
       price: 'Free',
       billing: 'included with Buyer Roster upload',
