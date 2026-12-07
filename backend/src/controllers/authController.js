@@ -1,6 +1,6 @@
 const authService = require('../services/authService');
 const { logger } = require('../services/loggerService');
-const { VALIDATION_SCHEMAS, validatePayload, AUTH_MESSAGES } = require('../config/constants');
+const { VALIDATION_SCHEMAS, validatePayload, AUTH_MESSAGES, isProcucevCorporateEmail } = require('../config/constants');
 const { extractToken } = require('../middleware/auth');
 const vendorPresenceService = require('../services/vendorPresenceService');
 const vendorDirectorySessionQueries = require('../db/vendorDirectorySessionQueries');
@@ -276,10 +276,39 @@ async function getSession(req, res, next) {
       try {
         const freshUser = await identityQueries.findUserByUuid(subjectId);
         if (freshUser) {
+          const refreshedEmail = freshUser.email || sessionUser.email;
+          const isProcucevUser = isProcucevCorporateEmail(refreshedEmail);
+          let resolvedEmailVerified;
+          if (isProcucevUser) {
+            if (
+              authService.hasExplicitUnverifiedStatus({
+                email: refreshedEmail,
+                verificationStatus: freshUser.verificationStatus,
+              })
+            ) {
+              resolvedEmailVerified = false;
+            } else if (
+              authService.isProcucevEmailVerified({
+                ...sessionUser,
+                ...freshUser,
+                email: refreshedEmail,
+                verificationStatus: freshUser.verificationStatus ?? sessionUser.verificationStatus,
+              })
+            ) {
+              resolvedEmailVerified = true;
+            } else if (typeof sessionUser.emailVerified === 'boolean') {
+              resolvedEmailVerified = sessionUser.emailVerified;
+            }
+          } else if (typeof sessionUser.emailVerified === 'boolean' || freshUser.verificationStatus) {
+            resolvedEmailVerified =
+              String(freshUser.verificationStatus || '').toUpperCase() === 'EMAIL_VERIFIED' ||
+              sessionUser.emailVerified === true;
+          }
+
           sessionUser = {
             ...sessionUser,
             id: freshUser.id || sessionUser.id || subjectId,
-            email: freshUser.email || sessionUser.email,
+            email: refreshedEmail,
             name: freshUser.name || sessionUser.name,
             role: freshUser.role || sessionUser.role,
             orgId: freshUser.orgId ?? sessionUser.orgId,
@@ -288,13 +317,7 @@ async function getSession(req, res, next) {
             passwordChangeRequired: freshUser.resetPasswordRequired === true,
             vendorMasterUploaded: freshUser.vendorMasterUploaded === true || sessionUser.vendorMasterUploaded === true,
             ...(freshUser.verificationStatus ? { verificationStatus: freshUser.verificationStatus } : {}),
-            ...(typeof sessionUser.emailVerified === 'boolean' || freshUser.verificationStatus
-              ? {
-                  emailVerified:
-                    String(freshUser.verificationStatus || '').toUpperCase() === 'EMAIL_VERIFIED' ||
-                    sessionUser.emailVerified === true,
-                }
-              : {}),
+            ...(typeof resolvedEmailVerified === 'boolean' ? { emailVerified: resolvedEmailVerified } : {}),
           };
         }
       } catch (refreshErr) {

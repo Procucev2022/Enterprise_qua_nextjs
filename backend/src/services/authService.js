@@ -12,6 +12,8 @@ const {
   VENDOR_DIRECTORY_AUTH_CONFIG,
   VENDOR_FREE_CREDITS_LIMIT,
   BUYER_FREE_TRIAL_RFQ_CREDITS,
+  PROCUCEV_VERIFIED_STATUSES,
+  PROCUCEV_UNVERIFIED_STATUSES,
   isProcucevCorporateEmail,
   canAccessUnmaskedVendorContacts,
 } = require('../config/constants');
@@ -256,7 +258,8 @@ function isProcucevEmailVerified(user) {
   if (!user || !isProcucevCorporateEmail(user.email)) return false;
   if (user.emailVerified === false || user.procucevEmailVerified === false) return false;
   const status = String(user.verificationStatus || '').trim().toUpperCase();
-  if (status === IDENTITY_MASTER_DATA.VERIFICATION_VERIFIED) return true;
+  if (PROCUCEV_UNVERIFIED_STATUSES.includes(status)) return false;
+  if (PROCUCEV_VERIFIED_STATUSES.includes(status)) return true;
   return user.emailVerified === true;
 }
 
@@ -264,11 +267,7 @@ function hasExplicitUnverifiedStatus(user) {
   if (!user) return true;
   if (user.emailVerified === false || user.procucevEmailVerified === false) return true;
   const status = String(user.verificationStatus || '').trim().toUpperCase();
-  return (
-    status === 'PENDING_ONBOARDING' ||
-    status === IDENTITY_MASTER_DATA.VERIFICATION_PENDING ||
-    status === 'UNVERIFIED'
-  );
+  return PROCUCEV_UNVERIFIED_STATUSES.includes(status);
 }
 
 /**
@@ -477,9 +476,15 @@ function toPublicUser(user) {
     result.vendorMasterUploaded = user.vendorMasterUploaded === true;
   }
   if (isProcucevCorporateEmail(user.email) || typeof user.emailVerified === 'boolean') {
-    result.emailVerified = isProcucevCorporateEmail(user.email)
-      ? isProcucevEmailVerified(user)
-      : user.emailVerified === true;
+    if (isProcucevCorporateEmail(user.email)) {
+      if (hasExplicitUnverifiedStatus(user)) {
+        result.emailVerified = false;
+      } else if (isProcucevEmailVerified(user)) {
+        result.emailVerified = true;
+      }
+    } else {
+      result.emailVerified = user.emailVerified === true;
+    }
     if (user.verificationStatus) {
       result.verificationStatus = user.verificationStatus;
     }
@@ -528,8 +533,10 @@ async function authenticateWithPassword(email, password, ipAddress, mobile) {
     throw new Error(AUTH_MESSAGES.INVALID_LOGIN_CREDENTIALS);
   }
 
-  // Stage 4 — mandatory email OTP verification for @procucev.com accounts.
-  if (isProcucevCorporateEmail(normalizedEmail) && !isProcucevEmailVerified(user)) {
+  // Stage 4 — block @procucev.com accounts that explicitly hold an unverified/pending email status.
+  // Verified ('EMAIL_VERIFIED', 'VERIFIED', 'ACCEPTED', 'ACTIVE') and legacy pre-migration accounts
+  // without an explicit unverified marker may sign in with password + registered mobile.
+  if (isProcucevCorporateEmail(normalizedEmail) && hasExplicitUnverifiedStatus(user)) {
     logger.warn(
       `Password sign-in blocked for unverified @procucev.com account: ${normalizedEmail}`,
       { ipAddress, verificationStatus: user.verificationStatus || null },
@@ -990,15 +997,21 @@ async function requestOtp(email, mobile, roleHint, ipAddress, isRegistration = f
   });
 
   // Registration verifies both codes, so both must have gone out. Sign-in uses
-  // one code on both channels, so either one arriving is enough.
+  // one code on both channels, so SMS fallback works unless the @procucev.com
+  // account explicitly holds an unverified email status requiring inbox proof.
   if (isRegistration && delivery.email === OTP_DELIVERY_STATUS.FAILED) {
     throw new Error(AUTH_MESSAGES.OTP_EMAIL_DELIVERY_FAILED);
   }
   if (isRegistration && delivery.sms === OTP_DELIVERY_STATUS.FAILED) {
     throw new Error(AUTH_MESSAGES.OTP_SMS_DELIVERY_FAILED);
   }
-  if (!isRegistration && isProcucevCorporateEmail(normalizedEmail) && delivery.email === OTP_DELIVERY_STATUS.FAILED) {
-    throw new Error(AUTH_MESSAGES.OTP_EMAIL_DELIVERY_FAILED);
+  if (
+    !isRegistration &&
+    isProcucevCorporateEmail(normalizedEmail) &&
+    hasExplicitUnverifiedStatus(user) &&
+    delivery.email === OTP_DELIVERY_STATUS.FAILED
+  ) {
+    throw new Error(AUTH_MESSAGES.PROCUCEV_SIGNIN_EMAIL_OTP_DELIVERY_FAILED);
   }
   if (!isRegistration && delivery.email === OTP_DELIVERY_STATUS.FAILED && delivery.sms === OTP_DELIVERY_STATUS.FAILED) {
     throw new Error(AUTH_MESSAGES.OTP_DELIVERY_FAILED);
@@ -1116,14 +1129,18 @@ async function verifyOtp(email, code, ipAddress, mobile) {
 
   let verifiedUser = user;
   if (isProcucevCorporateEmail(normalizedEmail)) {
+    const alreadyVerified = isProcucevEmailVerified(user);
+    const nextVerificationStatus = alreadyVerified
+      ? (user.verificationStatus || IDENTITY_MASTER_DATA.VERIFICATION_VERIFIED)
+      : IDENTITY_MASTER_DATA.VERIFICATION_VERIFIED;
     verifiedUser = {
       ...user,
       emailVerified: true,
-      verificationStatus: IDENTITY_MASTER_DATA.VERIFICATION_VERIFIED,
+      verificationStatus: nextVerificationStatus,
     };
     if (
       user.id &&
-      String(user.verificationStatus || '').trim().toUpperCase() !== IDENTITY_MASTER_DATA.VERIFICATION_VERIFIED &&
+      !alreadyVerified &&
       typeof identityQueries.updateUserVerificationStatusByUuid === 'function'
     ) {
       try {
@@ -2055,6 +2072,7 @@ module.exports = {
   isProcucevCorporateEmail,
   canAccessUnmaskedVendorContacts,
   isProcucevEmailVerified,
+  hasExplicitUnverifiedStatus,
   hashPassword,
   verifyPassword,
   loadIdentityUser,
@@ -2065,6 +2083,7 @@ module.exports = {
   verifySessionToken,
   assertSessionActive,
   revokeSessionToken,
+  toPublicUser,
   authenticateWithPassword,
   changePassword,
   completeBuyerOnboarding,
