@@ -1694,8 +1694,47 @@ describe('Modals.tsx', () => {
       expect(screen.getByText(UI_STRINGS.modals.subscriptionPayment.gstLabel)).toBeInTheDocument();
       expect(screen.queryByText(/GST \(\d+%\)/)).not.toBeInTheDocument();
       expect(screen.getByText('₹899.82')).toBeInTheDocument();
-      expect(screen.getByText('Amount Due')).toBeInTheDocument();
+      expect(screen.getByText('Final Payable Amount')).toBeInTheDocument();
       expect(screen.getByText('₹5,898.82')).toBeInTheDocument();
+    });
+
+    it('renders transparent upgrade discount breakdown and available credits', () => {
+      render(
+        <SubscriptionPaymentModal
+          isOpen={true}
+          onClose={mockOnClose}
+          planId="select"
+          planName="Select Model (100 RFQ Downloads)"
+          price="₹8,850"
+          billingDurationLabel="12 Months (Recommended)"
+          breakdown={{
+            basePrice: '₹7,500',
+            gstAmount: '₹1,350',
+            gstPercent: 18,
+            isUpgradeDiscount: true,
+            originalBasePrice: '₹14,999',
+            originalGstAmount: '₹2,700',
+            originalTotalWithGst: '₹17,699',
+            discountAmount: '₹7,499',
+            discountLabel: 'Connect Plan Upgrade Credit',
+            availableCredits: 297,
+          }}
+          createPaymentLink={mockCreatePaymentLink}
+        />
+      );
+
+      expect(screen.getByText('Upgrade Discount Applied')).toBeInTheDocument();
+      expect(screen.getByText('Original Plan Price (Base)')).toBeInTheDocument();
+      expect(screen.getByText('₹14,999')).toBeInTheDocument();
+      expect(screen.getByText('Connect Plan Upgrade Credit')).toBeInTheDocument();
+      expect(screen.getByText('− ₹7,499')).toBeInTheDocument();
+      expect(screen.getByText('Discounted Base Price')).toBeInTheDocument();
+      expect(screen.getByText('₹7,500')).toBeInTheDocument();
+      expect(screen.getByText('₹1,350')).toBeInTheDocument();
+      expect(screen.getByText('₹17,699')).toBeInTheDocument();
+      expect(screen.getByText('₹8,850')).toBeInTheDocument();
+      expect(screen.getByText('297')).toBeInTheDocument();
+      expect(screen.getByText('297 credits')).toBeInTheDocument();
     });
 
     it('shows the GST rate in the label only when the pricing data supplies it', () => {

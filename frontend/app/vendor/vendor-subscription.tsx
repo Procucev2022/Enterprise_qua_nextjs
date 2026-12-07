@@ -100,6 +100,15 @@ export default function VendorSubscriptionCenter() {
     breakdown?: {
       basePrice: string;
       gstAmount: string;
+      gstPercent?: number;
+      originalBasePrice?: string;
+      originalGstAmount?: string;
+      originalTotalWithGst?: string;
+      discountAmount?: string;
+      discountTotalAmount?: string;
+      discountLabel?: string;
+      availableCredits?: number | null;
+      isUpgradeDiscount?: boolean;
     };
   } | null>(null);
   const [isUpdatingPlan, setIsUpdatingPlan] = useState(false);
@@ -176,6 +185,19 @@ export default function VendorSubscriptionCenter() {
       breakdown: {
         basePrice: price.basePrice,
         gstAmount: price.gstAmount,
+        gstPercent: price.gstPercent,
+        availableCredits: vendorFreeCreditsRemaining,
+        ...(price.isUpgradeDifference
+          ? {
+              isUpgradeDiscount: true,
+              originalBasePrice: price.originalBasePrice,
+              originalGstAmount: price.originalGstAmount,
+              originalTotalWithGst: price.originalTotalWithGst,
+              discountAmount: price.discountBaseAmount,
+              discountTotalAmount: price.discountTotalAmount,
+              discountLabel: price.discountLabel,
+            }
+          : {}),
       },
     });
   };
