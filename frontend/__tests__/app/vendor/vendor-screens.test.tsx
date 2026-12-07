@@ -559,7 +559,7 @@ describe('Vendor Screens Comprehensive Suite', () => {
         await Promise.resolve();
       });
 
-      const freeBtn = await screen.findByRole('button', { name: /Switch to Free Model/i });
+      const freeBtn = await screen.findByRole('button', { name: /Switch to Freemium/i });
       await act(async () => {
         fireEvent.click(freeBtn);
       });

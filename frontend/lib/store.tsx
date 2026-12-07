@@ -1189,6 +1189,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setAdminAccountsError(null);
     try {
       const result = await fetchAdminAccounts(params);
+      if (result.aborted) {
+        return;
+      }
       if (!result.success) {
         setAdminAccountsError(result.error || UI_STRINGS.infraControl.accountsLoadFailed);
         return;
@@ -1669,9 +1672,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         tasks.push(loaders.ensureVendors());
         tasks.push(loaders.ensureCategoryTaxonomy());
       } else if (r === 'admin' && path.startsWith('/admin/infra-control')) {
-        tasks.push(loaders.ensureRFQs(true));
-        tasks.push(loaders.ensureAdminAccounts(true));
-        tasks.push(loaders.refreshFromDB());
+        tasks.push(loaders.ensureAdminAccounts(reload('adminAccounts')));
       } else if (!isStandaloneDbDashboard) {
         // Vendors, evaluations, buyer accounts and audit logs all come from one shared
         // /api/bootstrap read. A separate refreshFromDB() here sent that read a second time.

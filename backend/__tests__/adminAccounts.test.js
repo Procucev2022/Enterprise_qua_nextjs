@@ -177,14 +177,13 @@ describe('Admin Accounts Control Plane (/api/admin/accounts)', () => {
 
     test('supports SQL search, role filter, sort column, and large-DB pagination', async () => {
       jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
-      const querySpy = jest.spyOn(pool, 'query').mockImplementation(async (sql, params) => {
+      const querySpy = jest.spyOn(pool, 'query').mockImplementation(async (sql, params, options) => {
         if (sql.includes('AS buyers_count')) {
+          expect(options).toEqual(expect.objectContaining({ useCache: true, tag: 'user' }));
           return { rows: [{ buyers_count: 1000, vendors_count: 3000, rfqs_count: 42 }] };
         }
-        if (sql.includes('SELECT COUNT(*) AS cnt')) {
-          return { rows: [{ cnt: 15 }] };
-        }
-        expect(params).toEqual(expect.arrayContaining(['%acme%']));
+        expect(sql).toContain('COUNT(*) OVER() AS total_count');
+        expect(params).toEqual(expect.arrayContaining(['acme', 'acme\uffff']));
         return {
           rows: [
             {
@@ -197,6 +196,7 @@ describe('Admin Accounts Control Plane (/api/admin/accounts)', () => {
               created_ts: '2026-11-01T00:00:00.000Z',
               is_active: 0,
               role_name: 'ClientInitiator',
+              total_count: 15,
             },
           ],
         };
@@ -822,6 +822,81 @@ describe('Admin Accounts Control Plane (/api/admin/accounts)', () => {
       await expect(
         realSessionQueries.isTokenRevoked('sig-new', { userId: 'u-rev-1', issuedAtMs: nowMs + 1000 })
       ).resolves.toBe(false);
+    });
+
+    test('uses indexed fast-path filters for phone digits, email, and short searches', async () => {
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+      const calls = [];
+      jest.spyOn(pool, 'query').mockImplementation(async (sql, params, options) => {
+        calls.push({ sql, params, options });
+        if (sql.includes('AS buyers_count')) {
+          return { rows: [{ buyers_count: 1000, vendors_count: 3000, rfqs_count: 10 }] };
+        }
+        return { rows: [] };
+      });
+
+      const phoneRes = await adminAccountsQueries.listAdminAccounts({ search: '9391877013' });
+      expect(phoneRes.totalMatching).toBe(0);
+      expect(calls[1].params).toEqual(['9391877013', '9391877013\uffff', 250, 0]);
+      expect(calls[1].options.d1Text).toContain('u.phone >= $1 AND u.phone < $2');
+
+      calls.length = 0;
+      await adminAccountsQueries.listAdminAccounts({ search: 'buyer@acme.com' });
+      expect(calls[1].params).toEqual(['buyer@acme.com', 'buyer@acme.com\uffff', 250, 0]);
+      expect(calls[1].options.d1Text).toContain('u.email >= $1 COLLATE NOCASE AND u.email < $2 COLLATE NOCASE');
+
+      calls.length = 0;
+      await adminAccountsQueries.listAdminAccounts({ search: 'a' });
+      expect(calls[1].params).toEqual([250, 0]);
+      expect(calls[1].options.d1Text).not.toContain('COUNT(*) OVER()');
+    });
+
+    test('D1 EXPLAIN QUERY PLAN uses user/org indexes for phone, email, and default listing', () => {
+      let DatabaseSync;
+      try {
+        ({ DatabaseSync } = require('node:sqlite'));
+      } catch {
+        return;
+      }
+      const fs = require('fs');
+      const path = require('path');
+      const migration0057 = fs.readFileSync(
+        path.resolve(__dirname, '../src/db/migrations/0057_d1_admin_accounts_access_paths.d1.sql'),
+        'utf8'
+      );
+      const db = new DatabaseSync(':memory:');
+      db.exec(`
+        CREATE TABLE role (uuid TEXT PRIMARY KEY, role_name TEXT NOT NULL);
+        CREATE TABLE organization (uuid TEXT PRIMARY KEY, organization_name TEXT, organization_phonenumber TEXT, address1 TEXT, city TEXT, state TEXT, pincode TEXT, zip_code TEXT, country TEXT);
+        CREATE TABLE "user" (uuid TEXT PRIMARY KEY, username TEXT, email TEXT, full_name TEXT, first_name TEXT, phone TEXT, organization_name TEXT, org_uuid TEXT, role_uuid TEXT, created_ts TEXT, is_active INTEGER DEFAULT 1);
+        CREATE INDEX idx_user_phone ON "user" (phone);
+        CREATE INDEX idx_user_email_nocase ON "user" (email COLLATE NOCASE);
+        CREATE INDEX idx_organization_name_nocase ON organization (organization_name COLLATE NOCASE);
+        ${migration0057}
+      `);
+      const phonePlan = db.prepare(
+        'EXPLAIN QUERY PLAN SELECT u.uuid FROM "user" u WHERE u.phone >= ? AND u.phone < ? LIMIT 250'
+      ).all('9391877013', '9391877013\uffff').map((r) => r.detail).join(' | ');
+      expect(phonePlan).toContain('idx_user_phone');
+      expect(phonePlan).not.toContain('SCAN u');
+
+      const emailPlan = db.prepare(
+        'EXPLAIN QUERY PLAN SELECT u.uuid FROM "user" u WHERE u.email >= ? COLLATE NOCASE AND u.email < ? COLLATE NOCASE LIMIT 250'
+      ).all('ops@acme.com', 'ops@acme.com\uffff').map((r) => r.detail).join(' | ');
+      expect(emailPlan).toContain('idx_user_email_nocase');
+      expect(emailPlan).not.toContain('SCAN u');
+
+      const fullNamePlan = db.prepare(
+        'EXPLAIN QUERY PLAN SELECT u.uuid FROM "user" u WHERE u.full_name >= ? COLLATE NOCASE AND u.full_name < ? COLLATE NOCASE LIMIT 250'
+      ).all('ops', 'ops\uffff').map((r) => r.detail).join(' | ');
+      expect(fullNamePlan).toContain('idx_user_full_name_nocase');
+      expect(fullNamePlan).not.toContain('SCAN u');
+
+      const listPlan = db.prepare(
+        'EXPLAIN QUERY PLAN SELECT u.uuid FROM "user" u ORDER BY u.created_ts DESC, u.uuid ASC LIMIT 250'
+      ).all().map((r) => r.detail).join(' | ');
+      expect(listPlan).toContain('idx_user_created_ts');
+      expect(listPlan).not.toContain('USE TEMP B-TREE FOR ORDER BY');
     });
   });
 });

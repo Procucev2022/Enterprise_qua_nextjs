@@ -3,7 +3,7 @@ import type { ReactNode } from 'react';
 export type UserRole = 'buyer' | 'category_manager' | 'vendor' | 'admin';
 
 /** Collections the route loader keeps loaded, each with its own freshness record. */
-export type RouteDataKey = 'rfqs' | 'bootstrap' | 'activeBuyerAccount' | 'aiFeed' | 'vendorCredits';
+export type RouteDataKey = 'rfqs' | 'bootstrap' | 'activeBuyerAccount' | 'aiFeed' | 'vendorCredits' | 'adminAccounts';
 
 /** When a collection's last successful load started, and how many API writes had settled by then. */
 export interface RouteDataLoad {
@@ -4327,6 +4327,7 @@ export interface AdminAccountsResponse {
   buyerAccounts?: BuyerAccount[];
   vendors?: VendorEntry[];
   error?: string;
+  aborted?: boolean;
 }
 
 export interface AdminAccountCreatePayload {

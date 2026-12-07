@@ -71,14 +71,31 @@ export default function ItemCatalogue() {
     categoryTaxonomy,
     isLoadingRFQs,
     isLoadingDB,
+    createVendorPaymentLink,
   } = useApp();
   const vendorLabel = currentUserSession?.orgName || currentUserSession?.name || 'Vendor';
+  const [isRedirectingToPayment, setIsRedirectingToPayment] = useState(false);
 
   const navigateToSubscription = () => {
     if (router) {
       router.push('/vendor/vendor-subscription');
     } else if (typeof window !== 'undefined') {
       window.location.href = '/vendor/vendor-subscription';
+    }
+  };
+
+  const handleDirectSelectUpgrade = async () => {
+    if (isRedirectingToPayment) return;
+    setIsRedirectingToPayment(true);
+    try {
+      const paymentUrl =
+        typeof createVendorPaymentLink === 'function' ? await createVendorPaymentLink('select') : null;
+      if (paymentUrl && typeof window !== 'undefined') {
+        window.location.href = paymentUrl;
+        return;
+      }
+    } finally {
+      setIsRedirectingToPayment(false);
     }
   };
 
@@ -567,13 +584,18 @@ export default function ItemCatalogue() {
         </div>
         <button
           type="button"
-          onClick={navigateToSubscription}
-          className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 transition-all flex items-center gap-2 shadow-sm shrink-0 cursor-pointer"
+          onClick={isSelectModel ? navigateToSubscription : () => void handleDirectSelectUpgrade()}
+          disabled={!isSelectModel && isRedirectingToPayment}
+          className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 transition-all flex items-center gap-2 shadow-sm shrink-0 cursor-pointer"
         >
           <Sparkles size={14} />
           <span>
             <LoadingValue loading={isPlanLoading} label={UI_STRINGS.loadingStates.messages.subscription}>
-              {isSelectModel ? 'Manage Subscription' : 'Upgrade to Select Model (₹14,999)'}
+              {isSelectModel
+                ? 'Manage Subscription'
+                : isRedirectingToPayment
+                ? 'Redirecting to payment…'
+                : 'Upgrade to Select Model (₹14,999)'}
             </LoadingValue>
           </span>
         </button>
@@ -865,10 +887,11 @@ export default function ItemCatalogue() {
                 </p>
                 <button
                   type="button"
-                  onClick={navigateToSubscription}
-                  className="btn btn-sm w-full font-bold text-xs bg-amber-600 hover:bg-amber-700 text-white rounded-lg py-1.5 shadow-xs cursor-pointer border-none flex items-center justify-center gap-1.5"
+                  onClick={() => void handleDirectSelectUpgrade()}
+                  disabled={isRedirectingToPayment}
+                  className="btn btn-sm w-full font-bold text-xs bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white rounded-lg py-1.5 shadow-xs cursor-pointer border-none flex items-center justify-center gap-1.5"
                 >
-                  <Sparkles size={13} /> Upgrade to Select Model
+                  <Sparkles size={13} /> {isRedirectingToPayment ? 'Redirecting to payment…' : 'Upgrade to Select Model'}
                 </button>
               </div>
             )}
