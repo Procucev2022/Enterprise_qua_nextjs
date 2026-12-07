@@ -13,6 +13,27 @@ const TOKEN_KEY = 'procucev_auth_token';
 const SESSION_KEY = 'procucev_user_session';
 
 /**
+ * Returns true only when `token` is a 3-part JWT whose numeric `exp` claim is in the past.
+ * Non-JWT test tokens or malformed strings return false so the backend stays authoritative.
+ */
+export function isJwtExpired(token: string | null): boolean {
+  if (!token) return false;
+  const parts = token.split('.');
+  if (parts.length !== 3) return false;
+  try {
+    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const padded = base64.padEnd(base64.length + ((4 - (base64.length % 4)) % 4), '=');
+    const decoded = typeof atob === 'function'
+      ? atob(padded)
+      : Buffer.from(padded, 'base64').toString('utf8');
+    const payload = JSON.parse(decoded) as { exp?: unknown };
+    return typeof payload.exp === 'number' && Number.isFinite(payload.exp) && payload.exp * 1000 <= Date.now();
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Transport for the authentication API.
  *
  * Every credential check is performed by the backend against the shared
@@ -27,7 +48,12 @@ class AuthClient {
 
   constructor() {
     if (typeof window !== 'undefined') {
-      this.token = localStorage.getItem(TOKEN_KEY) || sessionStorage.getItem(TOKEN_KEY) || null;
+      const savedToken = localStorage.getItem(TOKEN_KEY) || sessionStorage.getItem(TOKEN_KEY) || null;
+      if (savedToken && isJwtExpired(savedToken)) {
+        this.setSession(null, null);
+        return;
+      }
+      this.token = savedToken;
       const savedSession = localStorage.getItem(SESSION_KEY) || sessionStorage.getItem(SESSION_KEY);
       if (savedSession) {
         try {
@@ -40,6 +66,10 @@ class AuthClient {
   }
 
   public getToken(): string | null {
+    if (this.token && isJwtExpired(this.token)) {
+      this.setSession(null, null);
+      return null;
+    }
     return this.token;
   }
 

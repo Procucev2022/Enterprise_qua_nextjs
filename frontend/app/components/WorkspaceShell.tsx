@@ -95,7 +95,7 @@ export default function WorkspaceShell({ role, children }: WorkspaceShellProps) 
     if (!isLoggedIn || role !== 'vendor' || sessionRole !== 'vendor' || mustChangeVendorPassword) return;
 
     const heartbeat = () => {
-      if (document.visibilityState !== 'hidden') {
+      if (document.visibilityState !== 'hidden' && authClient.getToken()) {
         void sendVendorHeartbeat({ status: 'online' });
       }
     };

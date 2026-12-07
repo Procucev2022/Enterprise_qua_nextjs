@@ -57,7 +57,8 @@ export async function fetchDashboardMetrics(options: {
     const res = await fetch(url, { headers: authHeaders() });
     if (!res.ok) {
       const errorBody = await res.text().catch(() => '');
-      logger.error('Dashboard metrics request failed', {
+      const logMethod = res.status === 401 ? logger.warn : logger.error;
+      logMethod.call(logger, 'Dashboard metrics request failed', {
         status: res.status,
         url,
         errorBody,
@@ -109,7 +110,8 @@ export async function fetchDashboardRecords(options: {
     const res = await fetch(url, { headers: authHeaders() });
     if (!res.ok) {
       const errorBody = await res.text().catch(() => '');
-      logger.error('Dashboard records request failed', {
+      const logMethod = res.status === 401 ? logger.warn : logger.error;
+      logMethod.call(logger, 'Dashboard records request failed', {
         status: res.status,
         url,
         errorBody,
