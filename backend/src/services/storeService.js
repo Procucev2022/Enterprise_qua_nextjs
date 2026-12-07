@@ -4141,23 +4141,41 @@ class StoreService {
     const vendor = this.getVendorById(link.vendorId);
     if (!vendor) return null;
 
-    const prevBaseQuota = VENDOR_PLAN_RFQ_QUOTA[vendor.subscriptionPlan];
-    const carryover = prevBaseQuota !== undefined
-      ? Math.max(0, prevBaseQuota + (Number(vendor.bonusRfqCredits) || 0) - (Number(vendor.rfqDownloadsUsed) || 0))
-      : 0;
-    this.updateVendor(vendor.id, { subscriptionPlan: link.planId, rfqDownloadsUsed: 0, bonusRfqCredits: carryover });
+    const prevPlan = String(vendor.subscriptionPlan || '').toLowerCase();
+    const prevBaseQuota = VENDOR_PLAN_RFQ_QUOTA[prevPlan];
+    const isConnectToSelectUpgrade = prevPlan === 'connect' && link.planId === 'select';
+    const prevBonus = Math.max(0, Number(vendor.bonusRfqCredits) || 0);
+    const prevUsed = Math.max(0, Number(vendor.rfqDownloadsUsed) || 0);
+
+    let nextUsed = 0;
+    let nextBonus = 0;
+    let carryover = 0;
+    if (isConnectToSelectUpgrade) {
+      nextUsed = Math.min(prevUsed, prevBaseQuota + prevBonus);
+      nextBonus = prevBonus;
+      carryover = Math.max(0, prevBaseQuota + prevBonus - nextUsed);
+    } else {
+      carryover = prevBaseQuota !== undefined
+        ? Math.max(0, prevBaseQuota + prevBonus - prevUsed)
+        : 0;
+      nextUsed = 0;
+      nextBonus = carryover;
+    }
+
+    this.updateVendor(vendor.id, { subscriptionPlan: link.planId, rfqDownloadsUsed: nextUsed, bonusRfqCredits: nextBonus });
     const updatedLink = this.updatePaymentLinkRecord(link.id, { activated: true });
 
     const newBaseQuota = VENDOR_PLAN_RFQ_QUOTA[link.planId];
     if (newBaseQuota) {
-      const txType = prevBaseQuota ? 'SUBSCRIPTION_UPGRADE' : 'SUBSCRIPTION_PURCHASE';
+      const txType = prevBaseQuota !== undefined ? 'SUBSCRIPTION_UPGRADE' : 'SUBSCRIPTION_PURCHASE';
+      const creditDelta = isConnectToSelectUpgrade ? Math.max(0, newBaseQuota - prevBaseQuota) : newBaseQuota;
       domainQueries.recordCreditTransactionInDB({
         id: `vtx-sub-${link.id}`,
         vendorId: vendor.id,
         rfqId: null,
         transactionType: txType,
-        amount: newBaseQuota,
-        balanceAfter: newBaseQuota + carryover,
+        amount: creditDelta,
+        balanceAfter: creditDelta + carryover,
         idempotencyKey: `sub-activate-${link.id}`,
       }).catch(() => {});
     }

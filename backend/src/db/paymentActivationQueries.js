@@ -34,6 +34,14 @@ function activationError(message, code = 'PAYMENT_ACTIVATION_CONFLICT') {
   return error;
 }
 
+function isConnectToSelectUpgrade(existingVendor, link) {
+  return (
+    link?.payerType !== 'buyer' &&
+    String(existingVendor?.subscriptionPlan || '').toLowerCase() === 'connect' &&
+    link?.planId === 'select'
+  );
+}
+
 function computeVendorCarryoverCredits(existingVendor) {
   const prevPlan = String(existingVendor?.subscriptionPlan || '').toLowerCase();
   const prevBaseQuota = VENDOR_PLAN_RFQ_QUOTA[prevPlan];
@@ -44,13 +52,31 @@ function computeVendorCarryoverCredits(existingVendor) {
 }
 
 function updatedPayer(payer, link) {
-  const carryover = link.payerType !== 'buyer' ? computeVendorCarryoverCredits(payer) : 0;
+  if (link.payerType === 'buyer') {
+    return {
+      ...payer,
+      subscriptionPlan: link.planId,
+      ...(link.billingDuration ? { billingDuration: link.billingDuration } : {}),
+      ...(link.planId === 'free_trial' ? { remainingFreeRFQs: BUYER_FREE_TRIAL_RFQ_CREDITS } : {}),
+    };
+  }
+  const prevBonus = Math.max(0, Number(payer?.bonusRfqCredits) || 0);
+  const prevUsed = Math.max(0, Number(payer?.rfqDownloadsUsed) || 0);
+  if (isConnectToSelectUpgrade(payer, link)) {
+    const prevBaseQuota = VENDOR_PLAN_RFQ_QUOTA.connect;
+    return {
+      ...payer,
+      subscriptionPlan: link.planId,
+      rfqDownloadsUsed: Math.min(prevUsed, prevBaseQuota + prevBonus),
+      bonusRfqCredits: prevBonus,
+    };
+  }
+  const carryover = computeVendorCarryoverCredits(payer);
   return {
     ...payer,
     subscriptionPlan: link.planId,
-    ...(link.payerType === 'buyer' && link.billingDuration ? { billingDuration: link.billingDuration } : {}),
-    ...(link.payerType === 'buyer' && link.planId === 'free_trial' ? { remainingFreeRFQs: BUYER_FREE_TRIAL_RFQ_CREDITS } : {}),
-    ...(link.payerType !== 'buyer' ? { rfqDownloadsUsed: 0, bonusRfqCredits: carryover } : {}),
+    rfqDownloadsUsed: 0,
+    bonusRfqCredits: carryover,
   };
 }
 
@@ -93,7 +119,11 @@ async function activateInPostgres(paymentLinkId, rawResponse) {
     const planQuota = payer.payerType !== 'buyer' ? VENDOR_PLAN_RFQ_QUOTA[link.planId] : undefined;
     if (planQuota !== undefined) {
       const prevPlan = String(existingPayer.subscriptionPlan || '').toLowerCase();
-      const txType = VENDOR_PLAN_RFQ_QUOTA[prevPlan] !== undefined ? 'SUBSCRIPTION_UPGRADE' : 'SUBSCRIPTION_PURCHASE';
+      const prevQuota = VENDOR_PLAN_RFQ_QUOTA[prevPlan];
+      const txType = prevQuota !== undefined ? 'SUBSCRIPTION_UPGRADE' : 'SUBSCRIPTION_PURCHASE';
+      const creditDelta = isConnectToSelectUpgrade(existingPayer, link)
+        ? Math.max(0, planQuota - prevQuota)
+        : planQuota;
       await client.query(
         `INSERT INTO vendor_credit_transactions
           (id, vendor_id, rfq_id, transaction_type, amount, balance_after, idempotency_key, created_at)
@@ -103,7 +133,7 @@ async function activateInPostgres(paymentLinkId, rawResponse) {
            $5, now()
          )
          ON CONFLICT (idempotency_key) DO NOTHING`,
-        [`vtx-sub-${link.id}`, payer.id, txType, planQuota, `sub-activate-${link.id}`]
+        [`vtx-sub-${link.id}`, payer.id, txType, creditDelta, `sub-activate-${link.id}`]
       );
     }
     return {
@@ -142,16 +172,27 @@ function buyerUpdateStatement(link, payer) {
 }
 
 function vendorUpdateStatement(link, payer) {
+  const isUpgradeFromConnectSql = `($4 = 'select' AND lower(COALESCE(json_extract(raw, '$.subscriptionPlan'), '')) = 'connect')`;
+  const rfqDownloadsUsedExpr = `CASE
+    WHEN ${isUpgradeFromConnectSql}
+      THEN MIN(
+        MAX(0, COALESCE(CAST(json_extract(raw, '$.rfqDownloadsUsed') AS INTEGER), 0)),
+        ${VENDOR_PLAN_RFQ_QUOTA.connect} + MAX(0, COALESCE(CAST(json_extract(raw, '$.bonusRfqCredits') AS INTEGER), 0))
+      )
+    ELSE 0
+  END`;
   const carryoverExpr = `CASE
+    WHEN ${isUpgradeFromConnectSql}
+      THEN MAX(0, COALESCE(CAST(json_extract(raw, '$.bonusRfqCredits') AS INTEGER), 0))
     WHEN lower(COALESCE(json_extract(raw, '$.subscriptionPlan'), '')) = 'select'
-      THEN MAX(0, 100 + COALESCE(CAST(json_extract(raw, '$.bonusRfqCredits') AS INTEGER), 0) - COALESCE(CAST(json_extract(raw, '$.rfqDownloadsUsed') AS INTEGER), 0))
+      THEN MAX(0, ${VENDOR_PLAN_RFQ_QUOTA.select} + COALESCE(CAST(json_extract(raw, '$.bonusRfqCredits') AS INTEGER), 0) - COALESCE(CAST(json_extract(raw, '$.rfqDownloadsUsed') AS INTEGER), 0))
     WHEN lower(COALESCE(json_extract(raw, '$.subscriptionPlan'), '')) = 'connect'
-      THEN MAX(0, 50 + COALESCE(CAST(json_extract(raw, '$.bonusRfqCredits') AS INTEGER), 0) - COALESCE(CAST(json_extract(raw, '$.rfqDownloadsUsed') AS INTEGER), 0))
+      THEN MAX(0, ${VENDOR_PLAN_RFQ_QUOTA.connect} + COALESCE(CAST(json_extract(raw, '$.bonusRfqCredits') AS INTEGER), 0) - COALESCE(CAST(json_extract(raw, '$.rfqDownloadsUsed') AS INTEGER), 0))
     ELSE 0
   END`;
   return {
     text: `UPDATE vendors
-      SET raw = json_set(raw, '$.subscriptionPlan', $4, '$.rfqDownloadsUsed', 0, '$.bonusRfqCredits', ${carryoverExpr}),
+      SET raw = json_set(raw, '$.subscriptionPlan', $4, '$.rfqDownloadsUsed', ${rfqDownloadsUsedExpr}, '$.bonusRfqCredits', ${carryoverExpr}),
           updated_at = CURRENT_TIMESTAMP
       WHERE id = $2 AND EXISTS (
         SELECT 1 FROM payment_links
@@ -163,10 +204,16 @@ function vendorUpdateStatement(link, payer) {
   };
 }
 
-function vendorCreditTransactionStatement(link, payer) {
+function vendorCreditTransactionStatement(link, payer, existingVendor = null) {
   const planQuota = VENDOR_PLAN_RFQ_QUOTA[link.planId];
   if (planQuota === undefined) return null;
-  const txTypeExpr = `CASE WHEN COALESCE(CAST(json_extract(raw, '$.bonusRfqCredits') AS INTEGER), 0) > 0 THEN 'SUBSCRIPTION_UPGRADE' ELSE 'SUBSCRIPTION_PURCHASE' END`;
+  const prevPlan = String(existingVendor?.subscriptionPlan || '').toLowerCase();
+  const prevQuota = VENDOR_PLAN_RFQ_QUOTA[prevPlan];
+  const isUpgradeFromConnect = isConnectToSelectUpgrade(existingVendor, link);
+  const creditDelta = isUpgradeFromConnect ? Math.max(0, planQuota - prevQuota) : planQuota;
+  const txTypeExpr = prevQuota !== undefined
+    ? `'SUBSCRIPTION_UPGRADE'`
+    : `CASE WHEN COALESCE(CAST(json_extract(raw, '$.bonusRfqCredits') AS INTEGER), 0) > 0 THEN 'SUBSCRIPTION_UPGRADE' ELSE 'SUBSCRIPTION_PURCHASE' END`;
   return {
     text: `INSERT INTO vendor_credit_transactions
         (id, vendor_id, rfq_id, transaction_type, amount, balance_after, idempotency_key, created_at)
@@ -176,7 +223,7 @@ function vendorCreditTransactionStatement(link, payer) {
       FROM vendors
       WHERE id = $2 AND changes() > 0
       ON CONFLICT (idempotency_key) DO NOTHING`,
-    params: [link.id, payer.id, 'vendor', `vtx-sub-${link.id}`, planQuota, `sub-activate-${link.id}`],
+    params: [link.id, payer.id, 'vendor', `vtx-sub-${link.id}`, creditDelta, `sub-activate-${link.id}`],
   };
 }
 
@@ -207,8 +254,19 @@ async function activateInD1(paymentLinkId, rawResponse, binding) {
   const payer = payerConfig(link);
   if (!payer.id || !link.planId) throw activationError('The paid link is missing its payer or subscription plan.');
 
+  let existingVendor = null;
+  if (link.payerType !== 'buyer' && link.planId === 'select') {
+    const vendorSql = 'SELECT raw FROM vendors WHERE id = $1 LIMIT 1';
+    const vendorResult = await pool.query(vendorSql, [payer.id], {
+      d1: true,
+      d1Text: vendorSql,
+      useCache: false,
+    });
+    existingVendor = vendorResult.rows?.[0] ? parseRaw(vendorResult.rows[0].raw) : null;
+  }
+
   const payerUpdate = link.payerType === 'buyer' ? buyerUpdateStatement(link, payer) : vendorUpdateStatement(link, payer);
-  const vendorCreditTx = link.payerType === 'buyer' ? null : vendorCreditTransactionStatement(link, payer);
+  const vendorCreditTx = link.payerType === 'buyer' ? null : vendorCreditTransactionStatement(link, payer, existingVendor);
   const batch = [
     payerUpdate,
     ...(vendorCreditTx ? [vendorCreditTx] : []),
