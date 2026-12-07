@@ -1007,6 +1007,29 @@ describe('rfqController Comprehensive Branch Coverage', () => {
         next
       );
       expect(resDlOk.headers['Content-Type']).toBe('application/pdf');
+      expect(resDlOk.headers['Content-Disposition']).toBe('attachment; filename="quote.pdf"');
+
+      // downloadQuoteAttachment inline view mode (?inline=true) + unsealed vs 48h sealed buyer check
+      const resInlineOk = mockRes();
+      await rfqController.downloadQuoteAttachment(
+        { user: { role: 'vendor', id: 'v-att-1', email: 'v@test.com' }, params: { id: 'rfq-att-1', attachmentId: 'att-found' }, query: { inline: 'true' } },
+        resInlineOk,
+        next
+      );
+      expect(resInlineOk.headers['Content-Type']).toBe('application/pdf');
+      expect(resInlineOk.headers['Content-Disposition']).toBe('inline; filename="quote.pdf"');
+
+      rfq.buyerAccountId = 'ba-1';
+      jest.spyOn(storeService, 'ensureBuyerAccountForUser').mockResolvedValue({ id: 'ba-1' });
+      const resBuyerSealed = mockRes();
+      await rfqController.downloadQuoteAttachment(
+        { user: { role: 'buyer', buyerAccountId: 'ba-1', email: 'b@test.com' }, params: { id: 'rfq-att-1', attachmentId: 'att-found' }, query: { inline: '1' } },
+        resBuyerSealed,
+        next
+      );
+      expect(resBuyerSealed.statusCode).toBe(403);
+
+      storeService.ensureBuyerAccountForUser.mockRestore();
 
       storeService.getRFQByIdAsync.mockRestore();
       storeService.getVendorById.mockRestore();

@@ -415,10 +415,39 @@ export function resolveQuoteWarrantyLabel(
     if (min === max) {
       return formatWarrantyLabel(min, emptyFallback);
     }
-    return formatString(QM.warrantyRangeFormat, { min, max });
+    return formatString(QM.itemWiseWarrantyRangeFormat, { min, max });
   }
 
-  return formatWarrantyLabel(quote.warrantyYears, emptyFallback);
+  const extQuote = quote as QuoteWithTaxFields;
+  return formatWarrantyLabel(quote.warrantyYears ?? extQuote.warranty, emptyFallback);
+}
+
+/** Resolves aggregated Lead Time summary text across line items (or quote-level fallback). */
+export function resolveQuoteLeadTimeLabel(
+  quote: QuoteComparison,
+  emptyFallback: string = EMPTY_CELL
+): string {
+  const lineLeads = (quote.lineItemQuotes || [])
+    .map((li) => {
+      const extLi = li as LineItemWithTaxFields;
+      return parseOptionalFiniteNumber(extLi.leadTimeDays ?? extLi.leadTime);
+    })
+    .filter((val): val is number => val !== null && val >= 0);
+
+  if (lineLeads.length > 0) {
+    const min = Math.min(...lineLeads);
+    const max = Math.max(...lineLeads);
+    if (min === max) {
+      return formatString(QM.leadTimeDaysFormat, { count: min });
+    }
+    return formatString(QM.itemWiseLeadTimeRangeFormat, { min, max });
+  }
+
+  const quoteLead = parseOptionalFiniteNumber(quote.leadTimeDays);
+  if (quoteLead !== null && quoteLead > 0) {
+    return formatString(QM.leadTimeDaysFormat, { count: quoteLead });
+  }
+  return emptyFallback;
 }
 
 /**
@@ -887,8 +916,9 @@ export function downloadSingleVendorQuoteExcel(rfq: RFQItem, quote: QuoteCompari
 
 /**
  * Builds and downloads the vendor's own line-item quotation as it currently
- * stands in the bid form — all 9 columns: Item, Quantity, UOM, Rate (INR),
- * Discount (%), GST (%), Warranty (Years), Lead Time (Days), Amount (INR).
+ * stands in the bid form.
+ * - Default (7 columns): Item, Quantity, UOM, Rate (INR), Discount (%), GST (%), Amount (INR)
+ * - Item-wise mode (9 columns): adds Warranty (Years) and Lead Time (Days) before Amount (INR)
  */
 export function downloadVendorQuotationExcel(
   rfqNumber: string,
@@ -897,7 +927,8 @@ export function downloadVendorQuotationExcel(
   discounts: Record<string, string> = {},
   gstRates: Record<string, string> = {},
   warranties: Record<string, string> = {},
-  leadTimes: Record<string, string> = {}
+  leadTimes: Record<string, string> = {},
+  includeWarrantyAndLeadTime: boolean = false
 ): void {
   const rows = lineItems.map((item) => {
     const rate = Number(rates[item.id]) || 0;
@@ -915,33 +946,37 @@ export function downloadVendorQuotationExcel(
       amount = roundToTwoDecimals(taxableAmt + gstAmt);
     }
 
-    return {
+    const baseRow: Record<string, string | number> = {
       Item: item.description,
       Quantity: item.quantity,
       UOM: item.unit || '',
       'Rate (INR)': rate > 0 ? rate : '',
       'Discount (%)': disc !== null && disc >= 0 ? disc : '',
       'GST (%)': gst !== null && gst >= 0 ? gst : '',
-      'Warranty (Years)': warranty !== null && warranty >= 0 ? warranty : '',
-      'Lead Time (Days)': leadTime !== null && leadTime >= 0 ? leadTime : '',
-      'Amount (INR)': amount,
     };
+
+    if (includeWarrantyAndLeadTime) {
+      baseRow['Warranty (Years)'] = warranty !== null && warranty >= 0 ? warranty : '';
+      baseRow['Lead Time (Days)'] = leadTime !== null && leadTime >= 0 ? leadTime : '';
+    }
+
+    baseRow['Amount (INR)'] = amount;
+    return baseRow;
   });
 
-  downloadWorkbook(
-    'Quotation',
-    rows,
-    [
-      'Item',
-      'Quantity',
-      'UOM',
-      'Rate (INR)',
-      'Discount (%)',
-      'GST (%)',
-      'Warranty (Years)',
-      'Lead Time (Days)',
-      'Amount (INR)',
-    ],
-    `Quotation_${rfqNumber}.xlsx`
-  );
+  const headers = includeWarrantyAndLeadTime
+    ? [
+        'Item',
+        'Quantity',
+        'UOM',
+        'Rate (INR)',
+        'Discount (%)',
+        'GST (%)',
+        'Warranty (Years)',
+        'Lead Time (Days)',
+        'Amount (INR)',
+      ]
+    : ['Item', 'Quantity', 'UOM', 'Rate (INR)', 'Discount (%)', 'GST (%)', 'Amount (INR)'];
+
+  downloadWorkbook('Quotation', rows, headers, `Quotation_${rfqNumber}.xlsx`);
 }

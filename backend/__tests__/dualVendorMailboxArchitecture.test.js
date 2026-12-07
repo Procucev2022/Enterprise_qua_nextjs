@@ -1180,9 +1180,12 @@ describe('Dual-Mailbox Vendor Email Architecture & CM Vendor Credentials', () =>
           'ch-net@sup.in',
           expect.objectContaining({
             isReminder: true,
-            inviteChannel: 'invite',
+            inviteChannel: 'direct',
+            mailboxChannel: 'direct',
             inviteOrigin: 'auto_matched_network',
-            replyToQuoteAllowed: false,
+            replyToQuoteAllowed: true,
+            from: expect.stringContaining(DIRECT_MAILBOX),
+            replyTo: DIRECT_MAILBOX,
           })
         );
 
@@ -1195,8 +1198,11 @@ describe('Dual-Mailbox Vendor Email Architecture & CM Vendor Credentials', () =>
           expect.objectContaining({
             isReminder: true,
             inviteChannel: 'direct',
+            mailboxChannel: 'direct',
             inviteOrigin: 'cm_assigned',
             replyToQuoteAllowed: true,
+            from: expect.stringContaining(DIRECT_MAILBOX),
+            replyTo: DIRECT_MAILBOX,
           })
         );
       } finally {
@@ -1576,7 +1582,13 @@ describe('Dual-Mailbox Vendor Email Architecture & CM Vendor Credentials', () =>
         );
         expect(sendChaserSpy).toHaveBeenCalledWith(
           'corp@sup.in',
-          expect.objectContaining({ replyToQuoteAllowed: false, inviteChannel: 'invite' })
+          expect.objectContaining({
+            replyToQuoteAllowed: true,
+            inviteChannel: 'direct',
+            mailboxChannel: 'direct',
+            from: expect.stringContaining(DIRECT_MAILBOX),
+            replyTo: DIRECT_MAILBOX,
+          })
         );
       } finally {
         process.env.NODE_ENV = origEnv;
