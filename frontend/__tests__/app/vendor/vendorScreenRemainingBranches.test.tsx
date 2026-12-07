@@ -173,7 +173,7 @@ describe('vendor subscription pricing and payment reconciliation', () => {
     mockApp.currentUserSession = null;
     updateVendorSubscription.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
     render(<VendorSubscriptionCenter />);
-    const freeModelButton = screen.getByRole('button', { name: 'Switch to Free Model' });
+    const freeModelButton = screen.getByRole('button', { name: 'Switch to Freemium Model' });
     await act(async () => { fireEvent.click(freeModelButton); });
     expect(showToast).not.toHaveBeenCalled();
     expect(addAuditLog).not.toHaveBeenCalled();
