@@ -619,6 +619,109 @@ describe('Controllers Error & Edge-Case Coverage', () => {
     expect(storedRFQ.quotes[0]).not.toHaveProperty('lineItemQuotes');
   });
 
+  test('addQuote persists per-line commercial terms and getRFQById falls back to quote-level terms for legacy quotes', async () => {
+    const next = jest.fn();
+    const vendorUser = { role: 'vendor', email: 'peritem-terms-vendor@test.com' };
+    const vendorProfile = storeService.addVendor({
+      name: 'Per Item Terms Co',
+      email: vendorUser.email,
+      majorCategory: 'Mechanical',
+    });
+
+    const seededRfq = storeService.createRFQ({
+      title: 'RFQ for per-item warranty & lead time test',
+      category: 'Mechanical',
+      targetDeliveryDate: A_FUTURE_DATE,
+      status: 'Closed',
+    });
+    storeService.updateRFQ(seededRfq.id, {
+      assignedVendors: [{ id: vendorProfile.id, email: vendorUser.email, name: vendorProfile.name }],
+    });
+
+    const res = mockRes();
+    await rfqController.addQuote(
+      {
+        params: { id: seededRfq.id },
+        body: {
+          unitPrice: 112.1,
+          totalPrice: 224.2,
+          lineItemQuotes: [
+            {
+              lineItemId: 'li-1',
+              itemName: 'Pump',
+              quantity: 1,
+              unitPrice: 100,
+              discountPercent: 5,
+              gstPercent: 18,
+              warrantyYears: 2,
+              leadTimeDays: 14,
+              totalPrice: 112.1,
+            },
+            {
+              lineItemId: 'li-2',
+              itemName: 'Valve',
+              quantity: 1,
+              unitPrice: 100,
+              discountPercent: 0,
+              gstPercent: 18,
+              warrantyYears: 3,
+              leadTimeDays: 21,
+              totalPrice: 118,
+            },
+          ],
+        },
+        user: vendorUser,
+      },
+      res,
+      next
+    );
+
+    const submitted = res.json.mock.calls[0][0].data.quotes[0];
+    expect(submitted.leadTimeDays).toBe(21);
+    expect(submitted.warrantyYears).toBe(3);
+    expect(submitted.lineItemQuotes[0]).toMatchObject({
+      discountPercent: 5,
+      gstPercent: 18,
+      warranty: 2,
+      warrantyYears: 2,
+      leadTimeDays: 14,
+    });
+
+    // Legacy quote stored with only quote-level terms gets normalized on read
+    storeService.updateRFQ(seededRfq.id, {
+      quotes: [
+        {
+          vendorId: 'legacy-v1',
+          vendorName: 'Legacy Vendor',
+          unitPrice: 500,
+          totalPrice: 500,
+          discountPercent: 10,
+          taxRate: 18,
+          warrantyYears: 2,
+          leadTimeDays: 9,
+          lineItemQuotes: [
+            { lineItemId: 'li-1', itemName: 'Pump', quantity: 1, unitPrice: 500, totalPrice: 500 },
+          ],
+        },
+      ],
+    });
+
+    const readRes = mockRes();
+    await rfqController.getRFQById(
+      { params: { id: seededRfq.id }, user: { role: 'category_manager', email: 'cm@procucev.com' } },
+      readRes,
+      next
+    );
+    const readQuote = readRes.json.mock.calls[0][0].data.quotes[0];
+    expect(readQuote.lineItemQuotes[0]).toMatchObject({
+      discountPercent: 10,
+      gstPercent: 18,
+      warranty: 2,
+      warrantyYears: 2,
+      leadTimeDays: 9,
+    });
+  });
+
   test('supportChatController methods & error handling', async () => {
     const next = jest.fn();
     const res = mockRes();
