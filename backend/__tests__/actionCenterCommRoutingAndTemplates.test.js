@@ -5,7 +5,6 @@ const {
   resolveStandardizedCommunicationCategory,
 } = require('../src/config/constants');
 const internalTaskQueries = require('../src/db/internalTaskQueries');
-const directoryKPIQueries = require('../src/db/directoryKPIQueries');
 const pool = require('../src/db/pool');
 
 describe('Action Center Communication Templates, Two-Track Routing & Analytics Linkage', () => {
@@ -305,86 +304,6 @@ describe('Action Center Communication Templates, Two-Track Routing & Analytics L
         {}
       );
       expect(res).toEqual([]);
-    });
-  });
-
-  describe('Category Manager Outreach Analytics Live DB Linkage', () => {
-    afterEach(() => {
-      jest.restoreAllMocks();
-    });
-
-    test('aggregates communication records into 8 categories and 4 channels', async () => {
-      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
-      const mockRows = [
-        { channel: 'EMAIL', metadata: { scenarioId: 'credit_quote' } },
-        { channel: 'CALL', metadata: { category: 'Follow-up / New' } },
-        { channel: 'SMS', metadata: { scenarioId: 'demo_schedule' } },
-        { channel: 'WHATSAPP', metadata: { templateType: 'send_proposal' } },
-        { channel: 'BOTH', metadata: { scenarioId: 'send_corporate_email' } },
-        { channel: 'EMAIL', metadata: { scenarioId: 'onboarding_process' } },
-        { channel: 'SMS', metadata: { scenarioId: 'registration_task' } },
-        { channel: 'EMAIL', metadata: { scenarioId: 'internal_operations' } },
-      ];
-      jest.spyOn(pool, 'query').mockResolvedValue({ rows: mockRows });
-
-      const analytics = await directoryKPIQueries.getCommunicationOutreachAnalyticsFromDB({ accountType: 'buyer' });
-
-      expect(analytics.totalOutreach).toBe(8);
-      expect(analytics.byCategory['Credit / Quote (Buyer / Seller)']).toBe(1);
-      expect(analytics.byCategory['Follow-up / New']).toBe(1);
-      expect(analytics.byCategory['Demo Schedule']).toBe(1);
-      expect(analytics.byCategory['Send Proposal']).toBe(1);
-      expect(analytics.byCategory['Send Corporate Email']).toBe(1);
-      expect(analytics.byCategory['Onboarding Process']).toBe(1);
-      expect(analytics.byCategory['Registration Task']).toBe(1);
-      expect(analytics.byCategory['Internal Operations (Others)']).toBe(1);
-
-      expect(analytics.byChannel.Call).toBe(1);
-      expect(analytics.byChannel.WhatsApp).toBe(1);
-      expect(analytics.byChannel.SMS).toBe(3); // 2 SMS + 1 BOTH
-      expect(analytics.byChannel.Email).toBe(4); // 3 EMAIL + 1 BOTH
-    });
-
-    test('returns default zero counts when pool has no storage or error occurs', async () => {
-      jest.spyOn(pool, 'hasStorage').mockReturnValue(false);
-      const analytics = await directoryKPIQueries.getCommunicationOutreachAnalyticsFromDB();
-
-      expect(analytics.totalOutreach).toBe(0);
-      expect(analytics.byCategory['Credit / Quote (Buyer / Seller)']).toBe(0);
-      expect(analytics.byChannel.Email).toBe(0);
-
-      // Error thrown by pool.query
-      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
-      jest.spyOn(pool, 'query').mockRejectedValue(new Error('DB Query Failure'));
-      const analyticsOnErr = await directoryKPIQueries.getCommunicationOutreachAnalyticsFromDB({ accountType: 'seller' });
-      expect(analyticsOnErr.totalOutreach).toBe(0);
-    });
-
-    test('handles accountType vendor, all, stringified metadata and unknown channels', async () => {
-      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
-      const mockRows = [
-        { channel: 'UNKNOWN_CHANNEL', metadata: JSON.stringify({ scenarioId: 'followup_new' }) },
-        { channel: 'sms', metadata: 'invalid json {' },
-        { channel: null, metadata: null },
-      ];
-      jest.spyOn(pool, 'query').mockResolvedValue({ rows: mockRows });
-
-      const analyticsVendor = await directoryKPIQueries.getCommunicationOutreachAnalyticsFromDB({ accountType: 'vendor' });
-      expect(analyticsVendor.totalOutreach).toBe(3);
-
-      const analyticsAll = await directoryKPIQueries.getCommunicationOutreachAnalyticsFromDB({ accountType: 'all' });
-      expect(analyticsAll.totalOutreach).toBe(3);
-    });
-
-    test('wires outreachAnalytics into getBuyerDirectoryKPIStatsFromDB and getSellerDirectoryKPIStatsFromDB', async () => {
-      jest.spyOn(pool, 'hasStorage').mockReturnValue(false);
-      const buyerStats = await directoryKPIQueries.getBuyerDirectoryKPIStatsFromDB();
-      const sellerStats = await directoryKPIQueries.getSellerDirectoryKPIStatsFromDB();
-
-      expect(buyerStats.outreachAnalytics).toBeDefined();
-      expect(buyerStats.outreachAnalytics.totalOutreach).toBe(0);
-      expect(sellerStats.outreachAnalytics).toBeDefined();
-      expect(sellerStats.outreachAnalytics.totalOutreach).toBe(0);
     });
   });
 });

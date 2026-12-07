@@ -19,6 +19,7 @@ import {
 } from '@/lib/constants';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import { fetchAllRFQs } from '@/lib/rfqClient';
+import { useDebouncedValue } from '@/lib/useDebouncedValue';
 import { exportReportToCsv } from '@/lib/reportsClient';
 import {
   Search,
@@ -430,23 +431,26 @@ export default function AllRFQsConsole({ onNavigateToMatrix, onViewDetails }: Al
     setCurrentPage(1);
   };
 
+  // Debounce server-backed search queries so typing does not fire an API/D1 query per keystroke.
+  const debouncedSearch = useDebouncedValue(search);
+
   // Reset to Page 1 whenever search, status, buyer or date filters change, and fetch from server if server-paginated
   useEffect(() => {
     const prev = prevFiltersRef.current;
     const changed =
-      prev.search !== search ||
+      prev.search !== debouncedSearch ||
       prev.statusFilter !== statusFilter ||
       prev.buyerFilter !== buyerFilter ||
       prev.startDate !== startDate ||
       prev.endDate !== endDate;
     if (changed) {
-      prevFiltersRef.current = { search, statusFilter, buyerFilter, startDate, endDate };
+      prevFiltersRef.current = { search: debouncedSearch, statusFilter, buyerFilter, startDate, endDate };
       setCurrentPage(1);
       if (isServerPaginated) {
-        void load(1, search, statusFilter, buyerFilter, startDate, endDate);
+        void load(1, debouncedSearch, statusFilter, buyerFilter, startDate, endDate);
       }
     }
-  }, [search, statusFilter, buyerFilter, startDate, endDate, isServerPaginated, load]);
+  }, [debouncedSearch, statusFilter, buyerFilter, startDate, endDate, isServerPaginated, load]);
 
   const sortedRfqs = useMemo(() => {
     return sortTableRows(filtered, allRfqsSort);

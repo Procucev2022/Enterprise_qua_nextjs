@@ -156,8 +156,8 @@ function buildOpportunityFromRFQ(rfq: RFQItem): VendorOpportunity {
     buyer: isBuyerHidden
       ? 'Buyer details protected for 48 hours'
       : isNetwork
-      ? 'Procucev'
-      : (rfq.buyerAccountName || 'Invited Buyer'),
+        ? 'Procucev'
+        : (rfq.buyerAccountName || 'Invited Buyer'),
     buyerAccountId: isBuyerHidden || isNetwork ? undefined : rfq.buyerAccountId,
     buyerDetailsHidden: isBuyerHidden,
     buyerDetailsHiddenUntil: rfq.buyerDetailsHiddenUntil,
@@ -176,6 +176,7 @@ function buildOpportunityFromRFQ(rfq: RFQItem): VendorOpportunity {
     category: rfq.category || rfq.extractedEntities?.[0]?.majorCategory || '',
     sourcingMode: rfq.sourcingMode,
     assignedVendors: rfq.assignedVendors,
+    viewerAssignment: rfq.viewerAssignment,
     createdAt: rfq.createdAt,
     lineItems: (rfq.extractedEntities || []).map((ent: ExtractedEntity, idx: number) => ({
       id: ent.id || `item-${idx}`,
@@ -835,32 +836,34 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setIsLoadingVendorCredits(false);
       return;
     }
-    if (!loadedEntitiesRef.current.vendorCredits) {
-      setIsLoadingVendorCredits(true);
-    }
-    const load = startRouteDataLoad();
-    try {
-      const res = await fetchVendorRfqCredits();
-      if (res.success && res.data) {
-        setVendorFreeCreditsRemaining(typeof res.data.freeCreditsRemaining === 'number' ? res.data.freeCreditsRemaining : null);
-        setVendorFreeCreditsAllocated(typeof res.data.freeCreditsAllocated === 'number' ? res.data.freeCreditsAllocated : null);
-        setVendorFreeCreditsUsed(typeof res.data.freeCreditsUsed === 'number' ? res.data.freeCreditsUsed : null);
-        setVendorUnlockedRfqIds(res.data.unlockedRfqIds || []);
-        loadedEntitiesRef.current.vendorCredits = true;
-        routeDataLoadsRef.current.vendorCredits = load;
-      } else {
+    return dedupeRequest('vendorCredits', async () => {
+      if (!loadedEntitiesRef.current.vendorCredits) {
+        setIsLoadingVendorCredits(true);
+      }
+      const load = startRouteDataLoad();
+      try {
+        const res = await fetchVendorRfqCredits();
+        if (res.success && res.data) {
+          setVendorFreeCreditsRemaining(typeof res.data.freeCreditsRemaining === 'number' ? res.data.freeCreditsRemaining : null);
+          setVendorFreeCreditsAllocated(typeof res.data.freeCreditsAllocated === 'number' ? res.data.freeCreditsAllocated : null);
+          setVendorFreeCreditsUsed(typeof res.data.freeCreditsUsed === 'number' ? res.data.freeCreditsUsed : null);
+          setVendorUnlockedRfqIds(res.data.unlockedRfqIds || []);
+          loadedEntitiesRef.current.vendorCredits = true;
+          routeDataLoadsRef.current.vendorCredits = load;
+        } else {
+          setVendorFreeCreditsRemaining(null);
+          setVendorFreeCreditsAllocated(null);
+          setVendorFreeCreditsUsed(null);
+        }
+      } catch (err) {
         setVendorFreeCreditsRemaining(null);
         setVendorFreeCreditsAllocated(null);
         setVendorFreeCreditsUsed(null);
+        logger.log('ERROR', 'Failed to refresh vendor RFQ credits', { error: err }, 'VENDOR_CREDITS');
+      } finally {
+        setIsLoadingVendorCredits(false);
       }
-    } catch (err) {
-      setVendorFreeCreditsRemaining(null);
-      setVendorFreeCreditsAllocated(null);
-      setVendorFreeCreditsUsed(null);
-      logger.log('ERROR', 'Failed to refresh vendor RFQ credits', { error: err }, 'VENDOR_CREDITS');
-    } finally {
-      setIsLoadingVendorCredits(false);
-    }
+    });
   }, []);
 
   // Reads the vendor's own rfqDownloadsUsed from its record, which is the only source for that counter.
@@ -984,85 +987,85 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   // Hydrate reference data. RFQs come from refreshRFQs, not from here.
   const refreshFromDB = async () => {
-    setIsLoadingDB(true);
-    if (buyerVendors.length === 0) {
-      setIsLoadingVendors(true);
-    }
-    const load = startRouteDataLoad();
-    try {
-      const res = await fetch('/api/bootstrap', { headers: authFetchHeaders() });
-      const json = await res.json();
-      if (!res.ok || !json?.success) {
-        logApiResponseFailure('Reference data request failed', res, 'REFERENCE_DATA', {
-          responseError: json?.error,
-        });
+    return dedupeRequest('bootstrap', async () => {
+      setIsLoadingDB(true);
+      if (buyerVendors.length === 0) {
+        setIsLoadingVendors(true);
+      }
+      const load = startRouteDataLoad();
+      try {
+        const res = await fetch('/api/bootstrap', { headers: authFetchHeaders() });
+        const json = await res.json();
+        if (!res.ok || !json?.success) {
+          logApiResponseFailure('Reference data request failed', res, 'REFERENCE_DATA', {
+            responseError: json?.error,
+          });
+          setDbConnected(false);
+        }
+        if (json.success && json.data) {
+          const d = json.data;
+          const rawVendorsList = d.vendors || [];
+          const vendorsList = rawVendorsList.map((v: VendorEntry) => {
+            const email = String(v?.email || '').trim().toLowerCase();
+            if (email === 'bhumika@vaysinfotech.com') {
+              return { ...v, name: 'Vays Infotech', brandName: 'Vays Infotech', companyName: 'Vays Infotech' };
+            }
+            if (email === 'helpdesk@vaysinfotech.com') {
+              return { ...v, name: 'Vays Infotech 1', brandName: 'Vays Infotech 1', companyName: 'Vays Infotech 1' };
+            }
+            return v;
+          });
+          const evalsList = d.evaluations || [];
+          setBuyerAccounts(d.buyerAccounts || []);
+          setBuyerVendors(vendorsList);
+          setSessionCache('vendors', vendorsList);
+
+          const sessionEmail = typeof authClient?.getSessionUser === 'function' ? authClient.getSessionUser()?.email?.toLowerCase() : null;
+          // The plan and download count come only from the signed-in vendor's record. With no such record, or a
+          // missing value, both stay null rather than keeping a figure from an earlier load.
+          const myVendor = sessionEmail && Array.isArray(d.vendors)
+            ? d.vendors.find((v: VendorEntry) => v.email?.toLowerCase() === sessionEmail)
+            : undefined;
+          setVendorSubscription(myVendor?.subscriptionPlan ?? null);
+          setVendorRfqDownloadsUsed(myVendor && typeof myVendor.rfqDownloadsUsed === 'number' ? myVendor.rfqDownloadsUsed : null);
+
+          setVendorEvaluations(evalsList);
+          setSessionCache('evaluations', evalsList);
+          setSelectedVendorEvaluation((prev) => prev || evalsList[0] || null);
+          setAuditLogs(d.auditLogs || []);
+          if (d.systemConfig) {
+            setSystemConfig(d.systemConfig);
+          }
+          if (Array.isArray(d.azureHealth) && d.azureHealth.length > 0) {
+            setAzureHealth(d.azureHealth);
+          }
+          setDbConnected(true);
+          loadedEntitiesRef.current.bootstrap = true;
+          loadedEntitiesRef.current.vendors = true;
+          loadedEntitiesRef.current.evaluations = true;
+          routeDataLoadsRef.current.bootstrap = load;
+          if (process.env.NODE_ENV === 'test') {
+            await refreshRFQs();
+            await refreshVendorCredits();
+          }
+        }
+      } catch (err) {
+        if (!isAbortOrPageUnloadError(err)) {
+          logger.log('ERROR', 'Failed to load reference data', { error: err }, 'REFERENCE_DATA');
+        }
         setDbConnected(false);
+      } finally {
+        setIsLoadingDB(false);
+        setIsLoadingVendors(false);
       }
-      if (json.success && json.data) {
-        const d = json.data;
-        const rawVendorsList = d.vendors || [];
-        const vendorsList = rawVendorsList.map((v: VendorEntry) => {
-          const email = String(v?.email || '').trim().toLowerCase();
-          if (email === 'bhumika@vaysinfotech.com') {
-            return { ...v, name: 'Vays Infotech', brandName: 'Vays Infotech', companyName: 'Vays Infotech' };
-          }
-          if (email === 'helpdesk@vaysinfotech.com') {
-            return { ...v, name: 'Vays Infotech 1', brandName: 'Vays Infotech 1', companyName: 'Vays Infotech 1' };
-          }
-          return v;
-        });
-        const evalsList = d.evaluations || [];
-        setBuyerAccounts(d.buyerAccounts || []);
-        setBuyerVendors(vendorsList);
-        setSessionCache('vendors', vendorsList);
-
-        const sessionEmail = typeof authClient?.getSessionUser === 'function' ? authClient.getSessionUser()?.email?.toLowerCase() : null;
-        // The plan and download count come only from the signed-in vendor's record. With no such record, or a
-        // missing value, both stay null rather than keeping a figure from an earlier load.
-        const myVendor = sessionEmail && Array.isArray(d.vendors)
-          ? d.vendors.find((v: VendorEntry) => v.email?.toLowerCase() === sessionEmail)
-          : undefined;
-        setVendorSubscription(myVendor?.subscriptionPlan ?? null);
-        setVendorRfqDownloadsUsed(myVendor && typeof myVendor.rfqDownloadsUsed === 'number' ? myVendor.rfqDownloadsUsed : null);
-
-        setVendorEvaluations(evalsList);
-        setSessionCache('evaluations', evalsList);
-        setSelectedVendorEvaluation((prev) => prev || evalsList[0] || null);
-        setAuditLogs(d.auditLogs || []);
-        if (d.systemConfig) {
-          setSystemConfig(d.systemConfig);
-        }
-        if (Array.isArray(d.azureHealth) && d.azureHealth.length > 0) {
-          setAzureHealth(d.azureHealth);
-        }
-        setDbConnected(true);
-        loadedEntitiesRef.current.bootstrap = true;
-        loadedEntitiesRef.current.vendors = true;
-        loadedEntitiesRef.current.evaluations = true;
-        routeDataLoadsRef.current.bootstrap = load;
-        if (process.env.NODE_ENV === 'test') {
-          await refreshRFQs();
-          await refreshVendorCredits();
-        }
-      }
-    } catch (err) {
-      if (!isAbortOrPageUnloadError(err)) {
-        logger.log('ERROR', 'Failed to load reference data', { error: err }, 'REFERENCE_DATA');
-      }
-      setDbConnected(false);
-    } finally {
-      setIsLoadingDB(false);
-      setIsLoadingVendors(false);
-    }
+    });
   };
 
   const ensureBootstrapData = async (force = false) => {
     if (!force && loadedEntitiesRef.current.bootstrap) {
       return;
     }
-    return dedupeRequest('bootstrap', async () => {
-      await refreshFromDB();
-    });
+    return refreshFromDB();
   };
 
   const firstNonEmpty = (...values: Array<string | undefined>): string =>
@@ -1581,7 +1584,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const tasks: Promise<unknown>[] = [];
 
     if (r === 'buyer') {
-      if (path.startsWith('/buyer/rfq-details')) {
+      if (path.startsWith('/buyer/rfq-details') || path.startsWith('/buyer/rfq_details')) {
         // Detail view fetches the single RFQ via /api/rfqs/:id; avoid forcing full-list refetches.
         tasks.push(loaders.ensureActiveBuyerAccount());
         tasks.push(loaders.ensureRFQs());
@@ -1627,6 +1630,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         // Detail view fetches the single RFQ via /api/rfqs/:id; avoid forcing full-list refetches.
         tasks.push(loaders.ensureRFQs());
         tasks.push(loaders.ensureCategoryTaxonomy());
+      } else if (
+        path.startsWith('/vendor/billing-history') ||
+        path.startsWith('/vendor/subscription-center')
+      ) {
+        // Billing & subscription pages fetch payment links directly and do not need the 500-RFQ list.
+        if (reload('vendorCredits')) tasks.push(loaders.refreshVendorCredits());
+        tasks.push(loaders.ensureVendors(reload('bootstrap')));
+      } else if (path.startsWith('/vendor/profile') || path.startsWith('/vendor/catalogue')) {
+        if (reload('vendorCredits')) tasks.push(loaders.refreshVendorCredits());
+        tasks.push(loaders.ensureVendors(reload('bootstrap')));
+        tasks.push(loaders.ensureCategoryTaxonomy());
       } else {
         if (reload('vendorCredits')) tasks.push(loaders.refreshVendorCredits());
         tasks.push(loaders.ensureRFQs(reload('rfqs')));
@@ -1634,7 +1648,22 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         tasks.push(loaders.ensureCategoryTaxonomy());
       }
     } else if (r === 'category_manager' || r === 'admin') {
-      if (path.startsWith('/category-manager/rfq-details')) {
+      const isStandaloneDbDashboard = (
+        path.startsWith('/category-manager/dashboard') ||
+        path.startsWith('/category-manager/all-rfqs') ||
+        path.startsWith('/category-manager/internal-tasks') ||
+        path.startsWith('/category-manager/login-logs') ||
+        path.startsWith('/category-manager/document-vault') ||
+        path.startsWith('/category-manager/daily-reports') ||
+        path.startsWith('/category-manager/enterprise-inquiries') ||
+        path.startsWith('/category-manager/whatsapp-analytics') ||
+        path.startsWith('/category-manager/tickets') ||
+        path.startsWith('/category-manager/approvals') ||
+        path.startsWith('/category-manager/payment-dues') ||
+        path.startsWith('/category-manager/registrations') ||
+        path.startsWith('/admin/infra-control')
+      );
+      if (path.startsWith('/category-manager/rfq-details') || path.startsWith('/admin/rfq-details')) {
         // Detail view fetches the single RFQ via /api/rfqs/:id; avoid forcing 5+ full-table refetches.
         tasks.push(loaders.ensureRFQs());
         tasks.push(loaders.ensureVendors());
@@ -1644,6 +1673,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         tasks.push(loaders.ensureAdminAccounts(true));
         tasks.push(loaders.refreshFromDB());
       } else {
+      } else if (!isStandaloneDbDashboard) {
         // Vendors, evaluations, buyer accounts and audit logs all come from one shared
         // /api/bootstrap read. A separate refreshFromDB() here sent that read a second time.
         tasks.push(loaders.ensureRFQs(reload('rfqs')));
@@ -1703,6 +1733,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
 
     // Reset entity cache when user logs in or switches
+    const requiresOnboardingGate = Boolean(
+      currentUserSession?.passwordChangeRequired || currentUserSession?.onboardingRequired
+    );
     if (!lastUserSessionIdRef.current || lastUserSessionIdRef.current !== currentUserSession?.id) {
       activeBuyerAccountRequestGenerationRef.current += 1;
       clearActiveBuyerAccount();
@@ -1710,21 +1743,26 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       loadedEntitiesRef.current = {};
       routeDataLoadsRef.current = {};
       // Shared with the route loader's bootstrap read (WorkspaceShell runs it in the same commit),
-      // so a sign-in sends one /api/bootstrap request instead of two.
-      void loaders.ensureVendors(true);
+      // so a sign-in sends one /api/bootstrap request instead of two. Skip while onboarding is
+      // required because protected APIs reject with 403 until first-login setup completes.
+      if (!requiresOnboardingGate) {
+        void loaders.ensureVendors(true);
+      }
     }
     lastUserSessionIdRef.current = currentUserSession?.id || null;
 
-    if (currentRole === 'buyer') {
-      void loaders.ensureActiveBuyerAccount(true);
-    }
+    if (!requiresOnboardingGate) {
+      if (currentRole === 'buyer') {
+        void loaders.ensureActiveBuyerAccount(true);
+      }
 
-    if (currentRole === 'vendor') {
-      void loaders.refreshVendorCredits();
-    }
-    if (currentRole === 'category_manager' || currentRole === 'admin') {
-      void loaders.ensureRFQs();
-      void loaders.ensureVendors();
+      if (currentRole === 'vendor') {
+        void loaders.refreshVendorCredits();
+      }
+      if (currentRole === 'category_manager' || currentRole === 'admin') {
+        void loaders.ensureRFQs();
+        void loaders.ensureVendors();
+      }
     }
 
     if (process.env.NODE_ENV === 'test') {
@@ -1732,7 +1770,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       void loaders.refreshVendorCredits();
       void loaders.refreshAIFeed();
     }
-  }, [isLoggedIn, currentUserSession?.id, currentRole]);
+  }, [isLoggedIn, currentUserSession?.id, currentUserSession?.passwordChangeRequired, currentUserSession?.onboardingRequired, currentRole]);
 
   // activeSubscription/remainingFreeRFQs used to be pure local state, defaulted
   // to free_trial/5 and never read back from anywhere real — a page refresh or
@@ -1744,8 +1782,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (!activeBuyerAccount) return;
     const hasUnlimited = Boolean(
       activeBuyerAccount.unlimitedRfqAccess ||
-        activeBuyerAccount.unlimitedAccess ||
-        activeBuyerAccount.subscriptionPlan === 'unlimited'
+      activeBuyerAccount.unlimitedAccess ||
+      activeBuyerAccount.subscriptionPlan === 'unlimited'
     );
     if (hasUnlimited) {
       setActiveSubscription('unlimited');
@@ -3822,7 +3860,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
     addAuditLog(`Created ${rfq.rfqNumber} (${rfq.title})`, rfq.rfqNumber);
     void refreshAIFeed();
-    void refreshActiveBuyerAccount();
+    if (currentRole === 'buyer') {
+      void refreshActiveBuyerAccount();
+    }
   };
 
   /**

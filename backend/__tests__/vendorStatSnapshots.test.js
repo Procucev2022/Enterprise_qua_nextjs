@@ -3,6 +3,7 @@
 // cutoff on the request path, and step aside (null) whenever it cannot be trusted.
 const { DatabaseSync, createD1SqliteDatabase, installD1Binding } = require('./fixtures/d1SqliteDatabase');
 const pool = require('../src/db/pool');
+const d1Bridge = require('../src/db/d1Bridge');
 const { queryCache } = require('../src/db/queryCache');
 const vendorStatSnapshots = require('../src/db/vendorStatSnapshotQueries');
 const domainQueries = require('../src/db/domainQueries');
@@ -65,6 +66,7 @@ describeWithSqlite('vendor stat snapshots (migration 0052)', () => {
     statements = installD1Binding(db);
     queryCache.clear();
     vendorStatSnapshots.__resetForTests();
+    d1Bridge.resetD1OverloadState();
   });
 
   afterEach(() => {
@@ -72,6 +74,7 @@ describeWithSqlite('vendor stat snapshots (migration 0052)', () => {
     globalThis.__CF_ENV__ = previousEnv;
     queryCache.clear();
     vendorStatSnapshots.__resetForTests();
+    d1Bridge.resetD1OverloadState();
     db.close();
   });
 
@@ -116,16 +119,197 @@ describeWithSqlite('vendor stat snapshots (migration 0052)', () => {
     expect(recentPlan).not.toMatch(/SCAN vendors(?! USING)/);
   });
 
-  test('the daily snapshot statements read the table once rather than through an index and the table', async () => {
+  test('the snapshot refresh statements read vendors in rowid chunks via INTEGER PRIMARY KEY without scalar subqueries', async () => {
     seedVendors(db, { days: beforeCutoff, perDay: 5 });
     await vendorStatSnapshots.refreshVendorTotalsSnapshot({ now: NOW });
     await vendorStatSnapshots.refreshVendorCategorySnapshot({ now: NOW });
     const [totalsPlan] = planOf('+created_at < ?');
-    expect(totalsPlan).toMatch(/^SCAN vendors/);
+    expect(totalsPlan).toContain('SEARCH vendors USING INTEGER PRIMARY KEY (rowid>? AND rowid<?)');
     expect(totalsPlan).not.toContain('MULTI-INDEX OR');
+    expect(totalsPlan).not.toContain('SCALAR SUBQUERY');
+    expect(totalsPlan).not.toMatch(/SCAN vendors(?! USING)/);
     const [categoryPlan] = planOf('AS category_key');
-    expect(categoryPlan).toMatch(/^SCAN vendors/);
+    expect(categoryPlan).toContain('SEARCH vendors USING INTEGER PRIMARY KEY (rowid>? AND rowid<?)');
     expect(categoryPlan).not.toContain('MULTI-INDEX OR');
+    expect(categoryPlan).not.toMatch(/SCAN vendors(?! USING)/);
+  });
+
+  test('chunked refresh checkpoints progress across cron runs and matches live totals and categories', async () => {
+    seedVendors(db, { days: beforeCutoff, perDay: 12 });
+    // Include mixed-case and whitespace-only category display names across chunks.
+    insertVendor(db, { createdAt: '2026-10-15 00:00:00', category: '  it  ', status: 'ACTIVE', raw: { name: 'Spaced Category Vendor' } });
+    insertVendor(db, { createdAt: '2026-11-01 00:00:00', category: '   ', status: 'ACTIVE' });
+    insertVendor(db, { createdAt: '2026-11-02 00:00:00', category: 'IT', status: 'ACTIVE' });
+
+    const sleeps = [];
+    const sleep = jest.fn(async (ms) => { sleeps.push(ms); });
+    const progressTotalsKey = `${VENDOR_STAT_SNAPSHOT_CONFIG.TOTALS_KEY}${VENDOR_STAT_SNAPSHOT_CONFIG.PROGRESS_KEY_SUFFIX}`;
+
+    const run1 = await vendorStatSnapshots.refreshVendorTotalsSnapshot({
+      now: () => NOW,
+      chunkRows: 15,
+      maxChunks: 2,
+      checkpointEvery: 1,
+      pauseMs: 25,
+      sleep,
+    });
+    expect(run1).toEqual(expect.objectContaining({ completed: false, cutoffDate: CUTOFF, chunks: 2, stoppedBy: 'chunk-limit' }));
+    expect(sleeps).toEqual([25]);
+    expect(db.prepare('SELECT snapshot_key FROM vendor_stat_snapshots WHERE snapshot_key = ?').get(progressTotalsKey)).toBeTruthy();
+
+    const run2 = await vendorStatSnapshots.refreshVendorTotalsSnapshot({
+      now: NOW,
+      chunkRows: 15,
+      maxChunks: 10,
+      checkpointEvery: 2,
+      pauseMs: 25,
+      sleep,
+    });
+    expect(run2).toEqual({ cutoffDate: CUTOFF, totalVendors: liveKpi().total_suppliers });
+    // Progress row is cleaned up once the final snapshot commits.
+    expect(db.prepare('SELECT snapshot_key FROM vendor_stat_snapshots WHERE snapshot_key = ?').get(progressTotalsKey)).toBeUndefined();
+
+    const totals = await vendorStatSnapshots.getVendorTotals({ now: NOW });
+    expect(totals.totalVendors).toBe(liveKpi().total_suppliers);
+    expect(totals.subscriptionVendors).toBe(liveKpi().subscription_vendors);
+    expect(totals.verifiedActive).toBe(liveKpi().verified_active);
+
+    // Category snapshot across multiple chunks merges counts and picks binary-minimum display_name.
+    const catRun1 = await vendorStatSnapshots.refreshVendorCategorySnapshot({
+      now: NOW,
+      chunkRows: 15,
+      maxChunks: 2,
+      checkpointEvery: 5,
+      pauseMs: 1,
+      // Uses real defaultSleep timer for coverage of defaultSleep.
+    });
+    expect(catRun1).toEqual(expect.objectContaining({ completed: false, stoppedBy: 'chunk-limit' }));
+    const catRun2 = await vendorStatSnapshots.refreshVendorCategorySnapshot({
+      now: NOW,
+      chunkRows: 15,
+      maxChunks: 10,
+      checkpointEvery: 5,
+      pauseMs: 0,
+      sleep,
+    });
+    expect(catRun2).toEqual({ cutoffDate: CUTOFF, categories: 5 });
+    const storedCategories = JSON.parse(
+      db.prepare('SELECT payload FROM vendor_stat_snapshots WHERE snapshot_key = ?').get(VENDOR_STAT_SNAPSHOT_CONFIG.PUBLIC_CATEGORY_KEY).payload
+    );
+    expect(storedCategories.it[2]).toBe('IT');
+    expect(storedCategories['   ']).toEqual([1, 1]);
+  });
+
+  test('chunked refresh ignores corrupt/invalid/stale progress rows and stops cleanly on time budget or D1 overload', async () => {
+    seedVendors(db, { days: beforeCutoff, perDay: 8 });
+    const progressKey = `${VENDOR_STAT_SNAPSHOT_CONFIG.TOTALS_KEY}${VENDOR_STAT_SNAPSHOT_CONFIG.PROGRESS_KEY_SUFFIX}`;
+    const warn = jest.spyOn(logger, 'warn').mockImplementation(() => {});
+
+    // Corrupt JSON progress is ignored.
+    db.prepare('INSERT INTO vendor_stat_snapshots (snapshot_key, cutoff_date, computed_at, payload) VALUES (?, ?, ?, ?)')
+      .run(progressKey, CUTOFF, new Date(NOW).toISOString(), '{not-json');
+    let clockMs = 0;
+    const clock = () => clockMs;
+    const advancingSleep = jest.fn(async () => { clockMs += 100; });
+    const budgetRun = await vendorStatSnapshots.refreshVendorTotalsSnapshot({
+      now: NOW,
+      clock,
+      sleep: advancingSleep,
+      chunkRows: 10,
+      maxChunks: 10,
+      runBudgetMs: 50,
+      checkpointEvery: 5,
+      pauseMs: 10,
+    });
+    expect(budgetRun).toEqual(expect.objectContaining({ completed: false, chunks: 1, stoppedBy: 'time-budget' }));
+
+    // Invalid shape progress (non-positive lastRowid / non-object acc) is ignored.
+    db.prepare('UPDATE vendor_stat_snapshots SET payload = ? WHERE snapshot_key = ?')
+      .run(JSON.stringify({ lastRowid: 0, acc: [] }), progressKey);
+    // Upfront D1 overload defers without scanning.
+    jest.spyOn(d1Bridge, 'isD1Overloaded').mockReturnValueOnce(true);
+    await expect(vendorStatSnapshots.refreshVendorTotalsSnapshot({ now: NOW })).resolves.toEqual(
+      expect.objectContaining({ completed: false, chunks: 0, stoppedBy: 'd1-overloaded' })
+    );
+
+    // Mid-loop overload check stops before next chunk.
+    jest.spyOn(d1Bridge, 'isD1Overloaded').mockReturnValueOnce(false).mockReturnValueOnce(true);
+    await expect(vendorStatSnapshots.refreshVendorTotalsSnapshot({ now: NOW, chunkRows: 10 })).resolves.toEqual(
+      expect.objectContaining({ completed: false, chunks: 0, stoppedBy: 'd1-overloaded' })
+    );
+
+    // Setup query overload pauses cleanly; non-pausable setup error rethrows.
+    const realQuery = pool.query.bind(pool);
+    jest.spyOn(pool, 'query').mockRejectedValueOnce(new Error('D1_ERROR: D1 DB is overloaded'));
+    await expect(vendorStatSnapshots.refreshVendorTotalsSnapshot({ now: NOW })).resolves.toEqual(
+      expect.objectContaining({ completed: false, chunks: 0, stoppedBy: 'd1-overloaded' })
+    );
+    pool.query.mockRejectedValueOnce(new Error('disk I/O error'));
+    await expect(vendorStatSnapshots.refreshVendorTotalsSnapshot({ now: NOW })).rejects.toThrow('disk I/O error');
+
+    // Chunk query CPU limit pauses cleanly; non-pausable chunk error rethrows.
+    pool.query.mockImplementation(async (sql, params, options) => {
+      if (sql.includes('rowid > $1')) throw new Error('D1_ERROR: exceeded its CPU time limit');
+      return realQuery(sql, params, options);
+    });
+    await expect(vendorStatSnapshots.refreshVendorTotalsSnapshot({ now: NOW, chunkRows: 10 })).resolves.toEqual(
+      expect.objectContaining({ completed: false, chunks: 0, stoppedBy: 'd1-cpu-limit' })
+    );
+    pool.query.mockImplementation(async (sql, params, options) => {
+      if (sql.includes('rowid > $1')) throw new Error('syntax error near x');
+      return realQuery(sql, params, options);
+    });
+    await expect(vendorStatSnapshots.refreshVendorTotalsSnapshot({ now: NOW, chunkRows: 10 })).rejects.toThrow('syntax error');
+
+    // Checkpoint write overload pauses cleanly; non-pausable checkpoint error rethrows.
+    pool.query.mockImplementation(async (sql, params, options) => {
+      if (sql.startsWith('INSERT INTO vendor_stat_snapshots') && params?.[0] === progressKey) {
+        throw new Error('D1_ERROR: D1 DB is overloaded');
+      }
+      return realQuery(sql, params, options);
+    });
+    await expect(vendorStatSnapshots.refreshVendorTotalsSnapshot({
+      now: NOW, chunkRows: 10, checkpointEvery: 1, maxChunks: 3, sleep: async () => {},
+    })).resolves.toEqual(expect.objectContaining({ completed: false, chunks: 1, stoppedBy: 'd1-overloaded' }));
+    pool.query.mockImplementation(async (sql, params, options) => {
+      if (sql.startsWith('INSERT INTO vendor_stat_snapshots') && params?.[0] === progressKey) {
+        throw new Error('readonly database');
+      }
+      return realQuery(sql, params, options);
+    });
+    await expect(vendorStatSnapshots.refreshVendorTotalsSnapshot({
+      now: NOW, chunkRows: 10, checkpointEvery: 1, maxChunks: 3, sleep: async () => {},
+    })).rejects.toThrow('readonly database');
+
+    // Final snapshot write overload pauses cleanly; non-pausable write error rethrows.
+    pool.query.mockImplementation(async (sql, params, options) => {
+      if (sql.startsWith('INSERT INTO vendor_stat_snapshots') && params?.[0] === VENDOR_STAT_SNAPSHOT_CONFIG.TOTALS_KEY) {
+        throw new Error('D1_ERROR: D1 DB is overloaded');
+      }
+      return realQuery(sql, params, options);
+    });
+    await expect(vendorStatSnapshots.refreshVendorTotalsSnapshot({ now: NOW })).resolves.toEqual(
+      expect.objectContaining({ completed: false, stoppedBy: 'd1-overloaded' })
+    );
+
+    // Progress delete error: pausable is ignored; non-pausable rethrows.
+    db.prepare('UPDATE vendor_stat_snapshots SET payload = ? WHERE snapshot_key = ?')
+      .run(JSON.stringify({ lastRowid: 1, maxRowid: 10, acc: { totalVendors: 0, subscriptionVendors: 0, networkSuppliers: 0, buyerUploaded: 0, verifiedActive: 0, publicActive: 0, monthly: {} } }), progressKey);
+    pool.query.mockImplementation(async (sql, params, options) => {
+      if (sql.startsWith('DELETE FROM vendor_stat_snapshots')) throw new Error('D1_ERROR: D1 DB is overloaded');
+      return realQuery(sql, params, options);
+    });
+    await expect(vendorStatSnapshots.refreshVendorTotalsSnapshot({ now: NOW })).resolves.toEqual(
+      expect.objectContaining({ cutoffDate: CUTOFF })
+    );
+    db.prepare('INSERT OR REPLACE INTO vendor_stat_snapshots (snapshot_key, cutoff_date, computed_at, payload) VALUES (?, ?, ?, ?)')
+      .run(progressKey, CUTOFF, new Date(NOW).toISOString(), JSON.stringify({ lastRowid: 1, maxRowid: 10, acc: { totalVendors: 0, subscriptionVendors: 0, networkSuppliers: 0, buyerUploaded: 0, verifiedActive: 0, publicActive: 0, monthly: {} } }));
+    pool.query.mockImplementation(async (sql, params, options) => {
+      if (sql.startsWith('DELETE FROM vendor_stat_snapshots')) throw new Error('delete failed');
+      return realQuery(sql, params, options);
+    });
+    await expect(vendorStatSnapshots.refreshVendorTotalsSnapshot({ now: NOW })).rejects.toThrow('delete failed');
+    expect(warn).toHaveBeenCalled();
   });
 
   test('a buyer category total from the snapshot matches the live directory count, with and without activeOnly', async () => {
@@ -349,5 +533,152 @@ describeWithSqlite('vendor stat snapshots (migration 0052)', () => {
     const stored = JSON.parse(db.prepare('SELECT payload FROM vendor_stat_snapshots WHERE snapshot_key = ?').get(VENDOR_STAT_SNAPSHOT_CONFIG.PUBLIC_CATEGORY_KEY).payload);
     expect(Object.keys(stored).sort()).toEqual(['civil works', 'electrical', 'it']);
     expect(stored.it[0]).toBeGreaterThanOrEqual(stored.it[1]);
+    expect(stored.it[2]).toBe('IT');
+
+    // Public category counts and filter list reuse the same snapshot.
+    const pubAll = await vendorStatSnapshots.countPublicVendorsInCategory({ category: 'IT', activeOnly: false, now: NOW });
+    const pubActive = await vendorStatSnapshots.countPublicVendorsInCategory({ category: 'IT', activeOnly: true, now: NOW });
+    expect(pubAll).toBeGreaterThanOrEqual(pubActive);
+    expect(await vendorStatSnapshots.countPublicVendorsInCategory()).toBeNull();
+    expect(await vendorStatSnapshots.getPublicVendorCategories({ now: NOW })).toEqual(['Civil Works', 'Electrical', 'IT']);
+
+    // Legacy snapshot payloads without display names return null so callers fall back to live DISTINCT.
+    db.prepare('UPDATE vendor_stat_snapshots SET payload = ? WHERE snapshot_key = ?').run(
+      JSON.stringify({ it: [3, 2] }),
+      VENDOR_STAT_SNAPSHOT_CONFIG.PUBLIC_CATEGORY_KEY
+    );
+    queryCache.clear();
+    expect(await vendorStatSnapshots.getPublicVendorCategories({ now: NOW })).toBeNull();
+    expect(await vendorStatSnapshots.countPublicVendorsInCategory({ category: 'Unknown', activeOnly: true, now: NOW })).toBe(0);
+
+    // Off D1 or without a usable snapshot, both readers return null.
+    expireSnapshots();
+    expect(await vendorStatSnapshots.countPublicVendorsInCategory({ category: 'IT', now: NOW })).toBeNull();
+    expect(await vendorStatSnapshots.getPublicVendorCategories({ now: NOW })).toBeNull();
+    globalThis.__CF_ENV__ = undefined;
+    expect(await vendorStatSnapshots.countPublicVendorsInCategory({ category: 'IT', now: NOW })).toBeNull();
+    expect(await vendorStatSnapshots.getPublicVendorCategories({ now: NOW })).toBeNull();
+  });
+
+  describe('refreshMissingVendorStatSnapshots (10-minute cron)', () => {
+    const fullScans = () => statements.filter((s) => s.sql.includes('+created_at < ?'));
+    const noSleep = () => Promise.resolve();
+    const storedKeys = () => db.prepare('SELECT snapshot_key FROM vendor_stat_snapshots ORDER BY snapshot_key')
+      .all().map((row) => row.snapshot_key);
+
+    test('writes both snapshots when none exist, after which KPI reads use them', async () => {
+      seedVendors(db, { days: beforeCutoff, perDay: 10 });
+      const info = jest.spyOn(logger, 'info').mockImplementation(() => {});
+      await expect(vendorStatSnapshots.getVendorTotals({ now: NOW })).resolves.toBeNull();
+
+      const result = await vendorStatSnapshots.refreshMissingVendorStatSnapshots({ now: NOW, sleep: noSleep });
+
+      expect(result).toEqual({ refreshed: [VENDOR_STAT_SNAPSHOT_CONFIG.TOTALS_KEY, VENDOR_STAT_SNAPSHOT_CONFIG.PUBLIC_CATEGORY_KEY] });
+      expect(storedKeys()).toEqual([VENDOR_STAT_SNAPSHOT_CONFIG.PUBLIC_CATEGORY_KEY, VENDOR_STAT_SNAPSHOT_CONFIG.TOTALS_KEY].sort());
+      expect(info).toHaveBeenCalledWith('Wrote missing vendor stat snapshots', { refreshed: result.refreshed }, 'DATABASE_QUERY');
+      await expect(vendorStatSnapshots.getVendorTotals({ now: NOW })).resolves.toEqual(
+        expect.objectContaining({ cutoffDate: CUTOFF, totalVendors: liveKpi().total_suppliers })
+      );
+    });
+
+    test('a usable snapshot costs one primary-key read each and is not recomputed', async () => {
+      seedVendors(db, { days: beforeCutoff, perDay: 5 });
+      await vendorStatSnapshots.refreshMissingVendorStatSnapshots({ now: NOW, sleep: noSleep });
+      statements.length = 0;
+      const info = jest.spyOn(logger, 'info').mockImplementation(() => {});
+
+      await expect(vendorStatSnapshots.refreshMissingVendorStatSnapshots({ now: NOW + 60 * 60 * 1000, sleep: noSleep })).resolves.toEqual({ refreshed: [] });
+
+      expect(statements.map((s) => s.sql)).toEqual([
+        'SELECT cutoff_date, payload FROM vendor_stat_snapshots WHERE snapshot_key = ?',
+        'SELECT cutoff_date, payload FROM vendor_stat_snapshots WHERE snapshot_key = ?',
+      ]);
+      expect(statements[0].plan.join(' | ')).toContain('USING INDEX sqlite_autoindex_vendor_stat_snapshots_1 (snapshot_key=?)');
+      expect(fullScans()).toHaveLength(0);
+      expect(info).not.toHaveBeenCalledWith('Wrote missing vendor stat snapshots', expect.anything(), 'DATABASE_QUERY');
+    });
+
+    test('rewrites only the snapshot that is missing or older than MAX_AGE_DAYS', async () => {
+      seedVendors(db, { days: beforeCutoff, perDay: 5 });
+      await vendorStatSnapshots.refreshVendorTotalsSnapshot({ now: NOW - (VENDOR_STAT_SNAPSHOT_CONFIG.MAX_AGE_DAYS + 1) * DAY_MS });
+      await vendorStatSnapshots.refreshVendorCategorySnapshot({ now: NOW });
+
+      const result = await vendorStatSnapshots.refreshMissingVendorStatSnapshots({ now: NOW });
+
+      expect(result).toEqual({ refreshed: [VENDOR_STAT_SNAPSHOT_CONFIG.TOTALS_KEY] });
+      const cutoffs = db.prepare('SELECT snapshot_key, cutoff_date FROM vendor_stat_snapshots').all();
+      expect(cutoffs.every((row) => row.cutoff_date === CUTOFF)).toBe(true);
+    });
+
+    test('reads past the cache, so a snapshot written by another isolate is not computed again', async () => {
+      // This isolate cached "no snapshot" for both keys.
+      await vendorStatSnapshots.getVendorTotals({ now: NOW });
+      await vendorStatSnapshots.countScopedVendorsInCategory({ category: 'IT', buyerId: 'b-alpha', now: NOW });
+      // Another isolate wrote both rows meanwhile (straight into the table, so this cache still holds the miss).
+      const insert = db.prepare('INSERT INTO vendor_stat_snapshots (snapshot_key, cutoff_date, computed_at, payload) VALUES (?, ?, ?, ?)');
+      insert.run(VENDOR_STAT_SNAPSHOT_CONFIG.TOTALS_KEY, CUTOFF, new Date(NOW).toISOString(), '{"totalVendors":0}');
+      insert.run(VENDOR_STAT_SNAPSHOT_CONFIG.PUBLIC_CATEGORY_KEY, CUTOFF, new Date(NOW).toISOString(), '{}');
+      statements.length = 0;
+
+      await expect(vendorStatSnapshots.refreshMissingVendorStatSnapshots({ now: NOW })).resolves.toEqual({ refreshed: [] });
+      expect(fullScans()).toHaveLength(0);
+    });
+
+    test('does nothing off D1 or before migration 0052, and never scans vendors for a table it cannot write', async () => {
+      globalThis.__CF_ENV__ = undefined;
+      await expect(vendorStatSnapshots.refreshMissingVendorStatSnapshots()).resolves.toEqual({ refreshed: [] });
+
+      installD1Binding(db, statements);
+      seedVendors(db, { days: beforeCutoff, perDay: 5 });
+      db.exec('DROP TABLE vendor_stat_snapshots');
+      const warn = jest.spyOn(logger, 'warn').mockImplementation(() => {});
+      const query = jest.spyOn(pool, 'query');
+      await expect(vendorStatSnapshots.refreshMissingVendorStatSnapshots({ now: NOW })).resolves.toEqual({ refreshed: [] });
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('does not exist yet'), expect.any(Object), 'DATABASE_QUERY');
+      // One failed snapshot read, and no vendor scan for a snapshot that could not be stored.
+      expect(query).toHaveBeenCalledTimes(1);
+      expect(fullScans()).toHaveLength(0);
+
+      // Within the missing-table backoff the next run sends nothing at all.
+      query.mockClear();
+      await expect(vendorStatSnapshots.refreshMissingVendorStatSnapshots({ now: NOW })).resolves.toEqual({ refreshed: [] });
+      expect(query).not.toHaveBeenCalled();
+    });
+
+    test('a non-retryable refresh failure is reported to the cron, while D1 overload or chunk pauses stop cleanly and resume next run', async () => {
+      seedVendors(db, { days: beforeCutoff, perDay: 10 });
+      const realQuery = pool.query.bind(pool);
+      const warn = jest.spyOn(logger, 'warn').mockImplementation(() => {});
+
+      // Non-retryable error during chunk refresh rejects to the cron.
+      jest.spyOn(pool, 'query').mockImplementation(async (sql, params, options) => {
+        if (sql.includes('+created_at < $3')) throw new Error('disk I/O error');
+        return realQuery(sql, params, options);
+      });
+      await expect(vendorStatSnapshots.refreshMissingVendorStatSnapshots({ now: NOW, sleep: noSleep })).rejects.toThrow('disk I/O error');
+      expect(storedKeys()).toEqual([]);
+
+      // Non-retryable error on snapshot lookup rejects; overload on lookup pauses cleanly.
+      pool.query.mockRejectedValueOnce(new Error('corrupt index'));
+      await expect(vendorStatSnapshots.refreshMissingVendorStatSnapshots({ now: NOW, sleep: noSleep })).rejects.toThrow('corrupt index');
+      pool.query.mockRejectedValueOnce(new Error('D1_ERROR: D1 DB is overloaded'));
+      await expect(vendorStatSnapshots.refreshMissingVendorStatSnapshots({ now: NOW, sleep: noSleep })).resolves.toEqual({ refreshed: [] });
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('D1 rejected snapshot lookup'), expect.any(Object), 'DATABASE_QUERY');
+
+      // Already-overloaded isolate exits immediately without querying.
+      jest.spyOn(d1Bridge, 'isD1Overloaded').mockReturnValueOnce(true);
+      await expect(vendorStatSnapshots.refreshMissingVendorStatSnapshots({ now: NOW, sleep: noSleep })).resolves.toEqual({ refreshed: [] });
+
+      // Chunk-limited run pauses after totals progress and completes on subsequent runs.
+      pool.query.mockRestore();
+      const firstPass = await vendorStatSnapshots.refreshMissingVendorStatSnapshots({
+        now: NOW, chunkRows: 15, maxChunks: 2, sleep: noSleep,
+      });
+      expect(firstPass).toEqual({ refreshed: [] });
+      const secondPass = await vendorStatSnapshots.refreshMissingVendorStatSnapshots({
+        now: NOW, chunkRows: 15, maxChunks: 10, sleep: noSleep,
+      });
+      expect(secondPass).toEqual({ refreshed: [VENDOR_STAT_SNAPSHOT_CONFIG.TOTALS_KEY, VENDOR_STAT_SNAPSHOT_CONFIG.PUBLIC_CATEGORY_KEY] });
+    });
   });
 });

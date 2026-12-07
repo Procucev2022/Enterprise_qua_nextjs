@@ -19,7 +19,7 @@ class QueryAuditor {
   }
 
   detectTable(queryText = '') {
-    const match = queryText.match(/(?:FROM|INTO|UPDATE|JOIN)\s+([a-zA-Z0-9_]+)/i);
+    const match = queryText.match(/(?:FROM|INTO|UPDATE|JOIN)\s+["`]?([a-zA-Z0-9_]+)["`]?/i);
     return match ? match[1].toLowerCase() : 'other';
   }
 

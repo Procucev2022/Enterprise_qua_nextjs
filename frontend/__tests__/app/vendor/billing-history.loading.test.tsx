@@ -240,8 +240,13 @@ describe('VendorBillingHistory payment receipts', () => {
     });
     expect(await screen.findByText(LINKS[0].id)).toBeInTheDocument();
 
-    // The vendor list was re-fetched, so the vendor record is a new object and the receipts reload.
+    // Re-rendering with a cloned object for the same vendor id must NOT re-fetch payment links.
     store.buyerVendors = vendorList({ ...MY_VENDOR });
+    rerender(<VendorBillingHistory />);
+    expect(screen.queryByTestId(LOADING_INDICATOR_TEST_IDS.syncing)).not.toBeInTheDocument();
+
+    // Switching to a different vendor id triggers a genuine re-fetch while keeping receipts on screen.
+    store.buyerVendors = vendorList({ ...MY_VENDOR, id: 'vendor-2' });
     rerender(<VendorBillingHistory />);
     const table = screen.getByRole('table');
     expect(within(table).getByText(LINKS[0].id)).toBeInTheDocument();

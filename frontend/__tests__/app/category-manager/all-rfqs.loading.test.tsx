@@ -1,5 +1,5 @@
 import React from 'react';
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import AllRFQsConsole from '@/app/category-manager/all-rfqs';
 import * as rfqClient from '@/lib/rfqClient';
 import * as storeModule from '@/lib/store';
@@ -143,7 +143,9 @@ describe('AllRFQsConsole loading states', () => {
     mockFetch.mockReturnValueOnce(searchResult.promise);
     fireEvent.change(screen.getByLabelText(S.searchLabel), { target: { value: 'turbine' } });
 
-    expect(mockFetch).toHaveBeenLastCalledWith(expect.objectContaining({ search: 'turbine', page: 1 }));
+    await waitFor(() => {
+      expect(mockFetch).toHaveBeenLastCalledWith(expect.objectContaining({ search: 'turbine', page: 1 }));
+    });
     expect(screen.getByTestId(LOADING_INDICATOR_TEST_IDS.state)).toHaveTextContent(S.loading);
     expect(screen.queryByText(S.noMatches)).not.toBeInTheDocument();
     expect(screen.queryByRole('table')).not.toBeInTheDocument();

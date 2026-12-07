@@ -14,7 +14,7 @@ function makeResponse() {
 }
 
 function makeRequest(overrides = {}) {
-  return { method: 'GET', path: '/api/rfqs', requestId: 'req-1', ...overrides };
+  return { method: 'GET', path: '/api/audit', requestId: 'req-1', ...overrides };
 }
 
 function makeStore({ hydrated = false, load } = {}) {
@@ -106,7 +106,7 @@ describe('createStoreHydrationGate', () => {
     const first = jest.fn();
     const second = jest.fn();
     gate(makeRequest(), makeResponse(), first);
-    gate(makeRequest({ path: '/api/bootstrap' }), makeResponse(), second);
+    gate(makeRequest({ path: '/api/evaluations' }), makeResponse(), second);
     await flushPromises();
     expect(deps.storeService.hydrateFromDB).toHaveBeenCalledTimes(1);
     expect(first).toHaveBeenCalledTimes(1);
@@ -186,7 +186,7 @@ describe('createStoreHydrationGate', () => {
     });
     expect(logger.error).toHaveBeenCalledWith(
       'Lazy on-request hydration failed; rejecting store-backed request',
-      expect.objectContaining({ requestId: 'fallback-id', method: 'GET', path: '/api/rfqs' }),
+      expect.objectContaining({ requestId: 'fallback-id', method: 'GET', path: '/api/audit' }),
       'APP'
     );
 
@@ -289,7 +289,13 @@ describe('createStoreHydrationGate', () => {
     expect(next).toHaveBeenCalledTimes(1);
   });
 
-  test('bypasses full-store hydration for direct single-vendor GET routes', () => {
+  test('bypasses full-store hydration for direct single-vendor and direct-DB GET routes', () => {
+    expect(isDirectDatabaseRead({ method: 'GET', path: '/api/bootstrap' })).toBe(true);
+    expect(isDirectDatabaseRead({ method: 'GET', path: '/api/buyer-accounts' })).toBe(true);
+    expect(isDirectDatabaseRead({ method: 'GET', path: '/api/rfqs' })).toBe(true);
+    expect(isDirectDatabaseRead({ method: 'GET', path: '/api/rfqs/all' })).toBe(true);
+    expect(isDirectDatabaseRead({ method: 'GET', path: '/api/rfqs/rfq-1' })).toBe(true);
+    expect(isDirectDatabaseRead({ method: 'GET', path: '/api/rfqs/summary' })).toBe(false);
     expect(isDirectDatabaseRead({ method: 'GET', path: '/api/rfqs/rfq-1/vendor-candidates' })).toBe(true);
     expect(isDirectDatabaseRead({ method: 'GET', path: '/api/vendors/v-123' })).toBe(true);
     expect(isDirectDatabaseRead({ method: 'GET', path: '/api/vendors/user%40example.com/' })).toBe(true);

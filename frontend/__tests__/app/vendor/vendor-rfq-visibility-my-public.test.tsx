@@ -392,6 +392,60 @@ describe('Vendor RFQ Visibility: My Enquiries and Public Enquiries in QuotationF
     expect(screen.queryByText('RFQ-PUBLIC-03')).not.toBeInTheDocument();
   });
 
+  test('My Enquiries follows the server\'s invite verdict on a vendor copy, which lists no other supplier', async () => {
+    // The server sends a vendor only its own assignedVendors entry, and none when it matched by name.
+    const vendorCopy = (overrides: Partial<RFQItem>): RFQItem => ({ ...RFQ_UNINVITED_SAME_BUYER, assignedVendors: [], ...overrides });
+    const invitedByOtherBuyer = vendorCopy({
+      id: 'rfq-srv-invited',
+      rfqNumber: 'RFQ-SRV-INVITED-07',
+      buyerAccountId: 'buyer-unmapped-303',
+      buyerAccountName: 'Unmapped Buyer Ltd',
+      viewerAssignment: { hasAssignedVendors: true, isAssigned: true },
+    });
+    const leftOffOwnBuyerList = vendorCopy({
+      id: 'rfq-srv-left-off',
+      rfqNumber: 'RFQ-SRV-LEFTOFF-08',
+      viewerAssignment: { hasAssignedVendors: true, isAssigned: false },
+    });
+    const ownBuyerWithoutList = vendorCopy({
+      id: 'rfq-srv-no-list',
+      rfqNumber: 'RFQ-SRV-NOLIST-09',
+      viewerAssignment: { hasAssignedVendors: false, isAssigned: false },
+    });
+    const prevFetch = global.fetch as jest.Mock;
+    global.fetch = jest.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).includes('/api/rfqs')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({ success: true, data: [invitedByOtherBuyer, leftOffOwnBuyerList, ownBuyerWithoutList] }),
+        } as Response);
+      }
+      return prevFetch(input, init);
+    }) as jest.Mock;
+
+    await act(async () => {
+      render(
+        <AppProvider>
+          <QuotationForm onBack={jest.fn()} />
+        </AppProvider>
+      );
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /My Enquiries/i }));
+    await waitFor(() => {
+      expect(screen.getByText('RFQ-SRV-INVITED-07')).toBeInTheDocument();
+      expect(screen.getByText('RFQ-SRV-NOLIST-09')).toBeInTheDocument();
+    });
+    expect(screen.queryByText('RFQ-SRV-LEFTOFF-08')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Public Enquiries/i }));
+    await waitFor(() => {
+      expect(screen.getByText('RFQ-SRV-LEFTOFF-08')).toBeInTheDocument();
+    });
+    expect(screen.queryByText('RFQ-SRV-INVITED-07')).not.toBeInTheDocument();
+  });
+
   test('covers pincode chip removal, checkbox deselect, Clear Pincodes, hidden select fallback, lineItems & address pincode matching', async () => {
     const lineItemMode0Rfq: RFQItem = {
       id: 'rfq-li-pin-06',

@@ -376,6 +376,30 @@ const D1_NOTIFICATION_INSERT_BATCH_SIZE = 14;
 const EVENT_OUTBOX_NOTIFICATION_BATCH_SIZE = D1_NOTIFICATION_INSERT_BATCH_SIZE;
 const RFQ_AUTO_CLOSE_AFTER_MS = 48 * 60 * 60 * 1000;
 const VENDOR_BUYER_VISIBILITY_WINDOW_MS = 50 * 60 * 60 * 1000;
+/**
+ * RFQ fields removed from every response to a vendor (rfqController.applyVendorBuyerPrivacy). They
+ * describe other vendors, other buyers or staff, and the vendor portal never displays them. Before
+ * this list every vendor who could open an RFQ received followUpData.vendors (each invited supplier's
+ * name, email, phone, GSTIN, PAN, turnover, credits and bid status) and vendorInvitationTargets.
+ * assignedVendors and inquiries are reduced to the vendor's own entries instead of removed.
+ */
+const VENDOR_RFQ_HIDDEN_FIELDS = Object.freeze([
+  'followUpData',
+  'vendorInvitationTargets',
+  'sharedBuyerEmails',
+  'sharedBuyerAccountIds',
+  'closedByEmail',
+  'extendedByEmail',
+]);
+/** Award and purchase-order fields, kept only for the vendor the RFQ was awarded to. */
+const VENDOR_RFQ_AWARD_FIELDS = Object.freeze([
+  'awardedVendor',
+  'awardedVendorId',
+  'awardedAmount',
+  'poNumber',
+  'poShaSignature',
+  'poIssueDate',
+]);
 const RFQ_AUTO_CLOSE_POLL_INTERVAL_MS = 60 * 1000;
 const RFQ_AUTO_CLOSE_REASON = 'Official closure 48 hours after release';
 const RFQ_QUOTES_SEALED_REASON = 'Received quotes remain hidden from the buyer for 48 hours after release to preserve bidding integrity.';
@@ -483,6 +507,8 @@ const DATABASE_QUERY_CACHE = Object.freeze({
 const VENDOR_STAT_SNAPSHOT_CONFIG = Object.freeze({
   TOTALS_KEY: 'vendor_totals_v1',
   PUBLIC_CATEGORY_KEY: 'vendor_public_category_counts_v1',
+  // Suffix for in-progress chunked refresh checkpoints stored in vendor_stat_snapshots.
+  PROGRESS_KEY_SUFFIX: ':progress',
   // A snapshot is used while its cutoff date is no more than this many days old (UTC). An older or
   // missing snapshot sends requests back to the full live count until the cron writes a new one.
   MAX_AGE_DAYS: 1,
@@ -491,6 +517,37 @@ const VENDOR_STAT_SNAPSHOT_CONFIG = Object.freeze({
   // After a "no such table" error (migration 0052 not applied yet, as on stage, whose deploy does not
   // run D1 migrations) an isolate counts live for this long instead of failing a query per request.
   MISSING_TABLE_RECHECK_MS: 10 * 60 * 1000,
+  // Rowid range aggregated per statement. Scanning all ~634k vendors in one statement read 3.17M
+  // rows over ~7.5s on test D1 and tripped D1's 10-second resource overload limit before the
+  // snapshot row could even be written. Small rowid chunks with pauses stay well inside D1's
+  // 10-second window and checkpoint progress across cron runs.
+  REFRESH_CHUNK_ROWS: 10000,
+  REFRESH_PAUSE_MS: 1000,
+  REFRESH_CHECKPOINT_EVERY_CHUNKS: 5,
+  // 10-minute missing-snapshot recovery budget: progresses ~200k rows per run (~22s wall time)
+  // while leaving D1 headroom for user traffic and vendor_search_text backfill.
+  REFRESH_MAX_CHUNKS_PER_RUN: 20,
+  REFRESH_RUN_BUDGET_MS: 30 * 1000,
+  // Daily 00:30 UTC cron budget: enough chunks to refresh ~1.2M vendors in one paced run (~2 min).
+  REFRESH_DAILY_MAX_CHUNKS_PER_RUN: 120,
+  REFRESH_DAILY_RUN_BUDGET_MS: 3 * 60 * 1000,
+});
+// The D1 vendor directory search reads vendor_search_text (migration 0055), a narrow copy of the
+// searched vendor fields that triggers on vendors keep current, instead of every vendor's raw JSON.
+// The 10-minute cron copies the vendors that existed before the migration in rowid batches, and the
+// search uses the table only once that copy is complete. See db/vendorSearchTextQueries.js.
+const VENDOR_SEARCH_TEXT_CONFIG = Object.freeze({
+  // Vendor rowids copied per statement. A batch parses about ten JSON fields per vendor and writes
+  // two rows per vendor (the row and its vendor_id index entry).
+  BACKFILL_BATCH_ROWS: 1000,
+  // One cron run stops after this many batches, or once it has run for RUN_BUDGET_MS.
+  BACKFILL_MAX_BATCHES_PER_RUN: 60,
+  BACKFILL_RUN_BUDGET_MS: 60 * 1000,
+  // Wait between batches, so user queries run in between.
+  BACKFILL_PAUSE_MS: 500,
+  // How long an isolate keeps a "copy not complete" answer before reading the state row again.
+  // A complete copy is remembered for the life of the isolate.
+  READY_RECHECK_MS: 5 * 60 * 1000,
 });
 // How many rows of each collection a Worker isolate loads into its in-memory store on first use.
 // VENDORS matches the bootstrap payload cap (MAX_BOOTSTRAP_VENDORS in storeService.getBootstrapData):
@@ -577,6 +634,9 @@ const STORE_HYDRATION_CONFIG = Object.freeze({
     '/api/auth',
     '/api/bot',
     '/api/buyer-accounts/active',
+    '/api/buyer-accounts/analytics',
+    '/api/buyer-accounts/kpi-stats',
+    '/api/buyer-accounts/subscription-pricing',
     '/api/buyer-profile',
     '/api/category-manager/dashboard',
     '/api/crypto',
@@ -584,14 +644,19 @@ const STORE_HYDRATION_CONFIG = Object.freeze({
     '/api/document-vault',
     '/api/enterprise-inquiries',
     '/api/internal-tasks',
+    '/api/login-logs',
     '/api/notifications',
     '/api/payment-dues',
     '/api/pincode',
+    '/api/rfqs/call-webhook',
+    '/api/scorecard',
     '/api/subscriptions',
     '/api/tickets',
+    '/api/transactional-emails',
     '/api/user-preferences',
     '/api/vendor-ingestion',
     '/api/vendors/heartbeat',
+    '/api/vendors/kpi-stats',
     '/api/vendors/presence',
     '/api/vendors/public',
     '/api/vendors/rfq-credits',
@@ -600,6 +665,11 @@ const STORE_HYDRATION_CONFIG = Object.freeze({
     '/api/zoho',
   ]),
   DIRECT_GET_PATH_PATTERNS: Object.freeze([
+    /^\/api\/bootstrap$/,
+    /^\/api\/buyer-accounts$/,
+    /^\/api\/rfqs$/,
+    /^\/api\/rfqs\/all$/,
+    /^\/api\/rfqs\/(?!summary$|email-gateway$|attachments$)[^/]+$/,
     /^\/api\/rfqs\/[^/]+\/vendor-candidates$/,
     /^\/api\/vendors\/[^/]+$/,
     /^\/api\/vendors\/[^/]+\/rfq-credits$/,
@@ -611,6 +681,9 @@ const STORE_HYDRATION_CONFIG = Object.freeze({
     /^\/api\/buyer-accounts\/[^/]+\/payment-history$/,
     /^\/api\/buyer-accounts\/[^/]+\/uploaded-vendors$/,
     /^\/api\/buyer-accounts\/[^/]+\/documents$/,
+    /^\/api\/buyer-accounts\/[^/]+\/payment-links$/,
+    /^\/api\/buyer-accounts\/[^/]+\/payment-links\/[^/]+\/invoice$/,
+    /^\/api\/evaluations\/requests$/,
     /^\/api\/vendors\/[^/]+\/credit-history$/,
     /^\/api\/vendors\/[^/]+\/communications$/,
     /^\/api\/vendors\/[^/]+\/payment-history$/,
@@ -775,6 +848,7 @@ const APPROVAL_MESSAGES = Object.freeze({
   PASSWORD_CONFIGURATION_UNAVAILABLE: 'Approver password verification is not configured. Contact an administrator.',
   OTP_SENT: 'Verification OTP sent to the approver email.',
   OTP_INVALID: 'Invalid or expired OTP code. Please request a new OTP.',
+  OTP_NOT_DELIVERED: 'The verification code could not be emailed to {email} because the mail service is unavailable, so no code was issued. Use the approver password instead, or request a new code in a few minutes.',
   APPROVER_EMAIL_NOT_CONFIGURED: 'No email address is configured for this approver.',
 });
 
@@ -2689,6 +2763,11 @@ const RFQ_CREATION_ERRORS = Object.freeze({
   FREE_CREDITS_EXHAUSTED: `Your ${BUYER_FREE_TRIAL_RFQ_CREDITS} free trial RFQ credits for V1/V2/V3 have been fully used. Upgrade to a paid plan to raise more V1/V2/V3 RFQs, or continue using V0 Free Starter for Procucev Network RFQs.`,
 });
 
+const RFQ_INQUIRY_MESSAGES = Object.freeze({
+  VENDOR_REPLY_FORBIDDEN:
+    'Only the buyer or a category manager can reply to a vendor inquiry. To add to your question, post a new message on it instead.',
+});
+
 const RFQ_NOTIFICATION_MESSAGES = Object.freeze({
   VENDOR_CATEGORY_UPDATE_EMAIL_QUEUED:
     'The vendor category update request is saved and queued. Delivery will retry automatically if the email provider is unavailable.',
@@ -3993,6 +4072,7 @@ function canAccessUnmaskedVendorContacts(user) {
 
 const VENDOR_DIRECTORY_AUTH_CONFIG = Object.freeze({
   INACTIVITY_TIMEOUT_SECONDS: 300,
+  ACTIVITY_WRITE_THROTTLE_SECONDS: 60,
   OTP_TTL_SECONDS: 300,
   MAX_OTP_ATTEMPTS: 5,
   ALLOWED_EMAIL_DOMAIN: PROCUCEV_CORPORATE_EMAIL_DOMAIN,
@@ -4833,6 +4913,7 @@ module.exports = {
   DATABASE_QUERY_LOGGING,
   DATABASE_QUERY_CACHE,
   VENDOR_STAT_SNAPSHOT_CONFIG,
+  VENDOR_SEARCH_TEXT_CONFIG,
   STORE_HYDRATION_READ_LIMITS,
   PUBLIC_VENDOR_MAJOR_LOOKUP_CONFIG,
   PINCODE_LOOKUP_CONFIG,
@@ -4892,6 +4973,7 @@ module.exports = {
   VENDOR_FREE_CREDITS_LIMIT,
   RFQ_DOWNLOAD_ERRORS,
   RFQ_CREATION_ERRORS,
+  RFQ_INQUIRY_MESSAGES,
   RFQ_NOTIFICATION_MESSAGES,
   RFQ_NOTIFICATION_ERROR_CODES,
   VENDOR_CREDITS_EXHAUSTED_NOTIFICATION,
@@ -4990,6 +5072,8 @@ module.exports = {
   EVENT_OUTBOX_NOTIFICATION_BATCH_SIZE,
   RFQ_AUTO_CLOSE_AFTER_MS,
   VENDOR_BUYER_VISIBILITY_WINDOW_MS,
+  VENDOR_RFQ_HIDDEN_FIELDS,
+  VENDOR_RFQ_AWARD_FIELDS,
   RFQ_AUTO_CLOSE_POLL_INTERVAL_MS,
   RFQ_AUTO_CLOSE_REASON,
   RFQ_QUOTES_SEALED_REASON,

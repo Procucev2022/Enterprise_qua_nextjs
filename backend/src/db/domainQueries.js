@@ -20,6 +20,7 @@ const vendorRfqUnlockQueries = require('./vendorRfqUnlockQueries');
 const vendorQuoteCreditQueries = require('./vendorQuoteCreditQueries');
 const vendorQuoteSubmissionQueries = require('./vendorQuoteSubmissionQueries');
 const vendorStatSnapshotQueries = require('./vendorStatSnapshotQueries');
+const vendorSearchTextQueries = require('./vendorSearchTextQueries');
 const { queryCache } = require('./queryCache');
 const {
   INDIAN_STATES,
@@ -322,6 +323,9 @@ function buildVendorsPageQuerySpec({
   activeOnly,
   subscriptionOnly,
   buyerUploadedOnly,
+  // D1 only: test search tokens against vendor_search_text (alias s) instead of each vendor's raw
+  // JSON. getVendorsPageFromDB sets it when the table is complete and the search qualifies.
+  d1SearchTable = false,
 }) {
   const params = [];
   // Two parallel condition lists, not one translated after the fact: ILIKE
@@ -337,6 +341,7 @@ function buildVendorsPageQuerySpec({
   if (searchTokens.length > 0) {
     const tokenConditions = [];
     const d1TokenConditions = [];
+    const d1SearchTextTests = [];
 
     for (const token of searchTokens) {
       const trimmed = String(token || '').trim();
@@ -428,7 +433,12 @@ function buildVendorsPageQuerySpec({
         OR raw->>'city' ILIKE $${p}
         OR raw->>'deliveryLocation' ILIKE $${p})`);
 
-      const d1SearchPrefilter = `(raw LIKE $${p} OR major_category LIKE $${p} OR email LIKE $${p})`;
+      // The search text holds every field tested below, so it is the same pre-check, on ~60 bytes
+      // per vendor instead of its whole raw JSON.
+      const d1SearchPrefilter = d1SearchTable
+        ? `s.search_text LIKE $${p}`
+        : `(raw LIKE $${p} OR major_category LIKE $${p} OR email LIKE $${p})`;
+      if (d1SearchTable) d1SearchTextTests.push(d1SearchPrefilter);
       const d1SearchCondition = `(${d1SearchPrefilter} AND (${d1CatCondition}
         OR lower(email) LIKE lower($${p})
         OR ${d1NameCondition}
@@ -443,6 +453,10 @@ function buildVendorsPageQuerySpec({
 
     if (tokenConditions.length > 0) {
       conditions.push(`(${tokenConditions.join(' OR ')})`);
+      // With several tokens the OR below names both tables, so SQLite could only test it after
+      // reading the vendor row. Their search text tests alone are a separate term that it applies
+      // to each search row before the vendor lookup.
+      if (d1SearchTextTests.length > 1) d1Conditions.push(`(${d1SearchTextTests.join(' OR ')})`);
       d1Conditions.push(`(${d1TokenConditions.join(' OR ')})`);
     }
   }
@@ -633,6 +647,7 @@ function buildVendorsPageQuerySpec({
     d1BaseParams,
     pgOrderPrefix,
     d1OrderPrefix,
+    d1SearchTable: Boolean(d1SearchTable),
   };
 }
 
@@ -716,7 +731,9 @@ async function executeVendorsPageSingleQuery({
     }
   }
   if (!skipCount && !isD1SearchWithoutCount && !totalFromSnapshot) {
-    const isUnfiltered = conditions.length === 0 || (publicOnly && conditions.length === 1) || (scopedBuyerId && !searchText && !category && cleanMinorTerms.length === 0 && !cleanPincode && !email && !state && !city);
+    const isUnfiltered = conditions.length === 0
+      || (publicOnly && !searchText && !category && cleanMinorTerms.length === 0 && !cleanPincode && !email && !state && !city && !subscriptionOnly)
+      || (scopedBuyerId && !searchText && !category && cleanMinorTerms.length === 0 && !cleanPincode && !email && !state && !city && !subscriptionOnly && !buyerUploadedOnly);
     if (
       isUnfiltered &&
       cachedUnfilteredVendorsTotal !== null &&
@@ -728,7 +745,7 @@ async function executeVendorsPageSingleQuery({
       try {
         const d1CountSql = isUnfiltered && !d1Where
           ? 'SELECT CAST(coalesce(MAX(rowid), 0) AS INTEGER) AS total FROM vendors'
-          : `SELECT CAST(COUNT(*) AS INTEGER) AS total FROM vendors ${d1Where}`;
+          : `SELECT CAST(COUNT(*) AS INTEGER) AS total FROM ${spec.d1SearchTable ? vendorSearchTextQueries.VENDOR_SEARCH_TEXT_FROM : 'vendors'} ${d1Where}`;
         const countResult = await pool.query(
           `SELECT COUNT(*)::int AS total FROM vendors ${where}`,
           [...params],
@@ -806,6 +823,12 @@ async function executeVendorsPageSingleQuery({
 /** The data statement of one vendor directory page. Shared by the page read and the hydration batch. */
 function buildVendorsPageDataStatement(spec, queryLimit, offset) {
   const { params, where, d1Where, d1BaseParams, pgOrderPrefix, d1OrderPrefix } = spec;
+  // On the search table the vendor columns are qualified (both tables have created_at), and the
+  // order comes from s.created_at, which the table's primary key already provides.
+  const d1Select = spec.d1SearchTable
+    ? `SELECT vendors.id AS id, vendors.created_at AS created_at, vendors.updated_at AS updated_at, vendors.raw AS raw FROM ${vendorSearchTextQueries.VENDOR_SEARCH_TEXT_FROM}`
+    : 'SELECT id, created_at, updated_at, raw FROM vendors';
+  const d1OrderColumn = spec.d1SearchTable ? 's.created_at' : 'created_at';
   const dataParams = [...params, queryLimit, offset];
   const d1DataParams = d1BaseParams ? [...d1BaseParams, queryLimit, offset] : null;
   const d1LimitIdx = d1DataParams ? d1DataParams.length - 1 : dataParams.length - 1;
@@ -813,7 +836,7 @@ function buildVendorsPageDataStatement(spec, queryLimit, offset) {
   return {
     text: `SELECT id, created_at, updated_at, raw FROM vendors ${where} ORDER BY ${pgOrderPrefix}created_at DESC LIMIT $${dataParams.length - 1} OFFSET $${dataParams.length}`,
     params: dataParams,
-    d1Text: `SELECT id, created_at, updated_at, raw FROM vendors ${d1Where} ORDER BY ${d1OrderPrefix}created_at DESC LIMIT $${d1LimitIdx} OFFSET $${d1OffsetIdx}`,
+    d1Text: `${d1Select} ${d1Where} ORDER BY ${d1OrderPrefix}${d1OrderColumn} DESC LIMIT $${d1LimitIdx} OFFSET $${d1OffsetIdx}`,
     // pool.query's override for D1: set only when the D1 text binds a different parameter list.
     d1Params: d1DataParams,
     d1BoundParams: d1DataParams || dataParams,
@@ -879,6 +902,19 @@ async function getVendorsPageFromDB({ limit, offset, search = '', email = '', ca
   const effectiveLimit = Number.isInteger(Number(limit)) && Number(limit) > 0 ? Math.min(Number(limit), 1000) : (limit !== undefined ? limit : 50);
   const effectiveOffset = Number.isInteger(Number(offset)) && Number(offset) >= 0 ? Number(offset) : (offset !== undefined ? offset : 0);
   const searchTokens = search ? parseSearchTokens(search) : [];
+  const isD1Runtime = Boolean(d1Bridge.getD1Binding() || d1Bridge.getD1HttpClient());
+  // vendor_search_text replaces the raw JSON scan for a free-text search whose other filters are
+  // tested on each candidate vendor anyway. A category, email, plan or buyer-upload filter is left
+  // on the vendors indexes that serve it, and so is an email token.
+  const d1SearchTable = isD1Runtime
+    && searchTokens.length > 0
+    && !searchTokens.some((token) => String(token).includes('@'))
+    && !email
+    && !category
+    && cleanMinorTerms.length === 0
+    && !subscriptionOnly
+    && !(buyerUploadedOnly && !publicOnly)
+    && await vendorSearchTextQueries.isVendorSearchTextReady();
   const buildSpec = (tokensSubset) => buildVendorsPageQuerySpec({
     searchTokens: tokensSubset,
     email,
@@ -892,10 +928,10 @@ async function getVendorsPageFromDB({ limit, offset, search = '', email = '', ca
     activeOnly,
     subscriptionOnly,
     buyerUploadedOnly,
+    d1SearchTable,
   });
 
   const fullSpec = buildSpec(searchTokens);
-  const isD1Runtime = Boolean(d1Bridge.getD1Binding() || d1Bridge.getD1HttpClient());
   const maxD1Params = VENDOR_DIRECTORY_QUERY_CONFIG.MAX_D1_SEARCH_PARAMS;
 
   if (isD1Runtime && searchTokens.length > 1 && countD1WhereParamOccurrences(fullSpec.d1Where) > maxD1Params) {
@@ -1806,7 +1842,7 @@ async function getVendorsUploadedByBuyerFromDB(buyerId, buyerEmail = null, buyer
      WHERE (lower(json_extract(raw,'$.buyerId')) IN (${placeholders})
         OR lower(json_extract(raw,'$.buyerAccountId')) IN (${placeholders})
         OR lower(json_extract(raw,'$.buyerEmail')) IN (${placeholders})
-        OR lower(json_extract(raw,'$.addedByBuyerCompany')) IN (${placeholders}))
+        OR (json_extract(raw,'$.addedByBuyerCompany') IS NOT NULL AND lower(json_extract(raw,'$.addedByBuyerCompany')) IN (${placeholders})))
      ORDER BY created_at DESC
      LIMIT ${limitPlaceholder}`;
 
@@ -1959,31 +1995,50 @@ async function getAssociatedBuyersForVendorFromDB(vendor, limit = 100) {
   if (allIds.length > 0 || allEmails.length > 0 || allCompanies.length > 0) {
     const conditions = [];
     const params = [];
+    const d1Branches = [];
+    const d1Params = [];
 
     if (allIds.length > 0) {
       const idPlaceholders = allIds.map((_, i) => `$${params.length + i + 1}`).join(', ');
       params.push(...allIds);
       conditions.push(`id IN (${idPlaceholders}) OR lower(raw->>'id') IN (${idPlaceholders.toLowerCase()})`);
+
+      const d1IdPlaceholders = allIds.map((_, i) => `$${d1Params.length + i + 1}`).join(', ');
+      d1Params.push(...allIds);
+      d1Branches.push(`SELECT rowid FROM buyer_accounts WHERE id IN (${d1IdPlaceholders})`);
     }
 
     if (allEmails.length > 0) {
       const emailPlaceholders = allEmails.map((_, i) => `$${params.length + i + 1}`).join(', ');
       params.push(...allEmails);
       conditions.push(`lower(corporate_email) IN (${emailPlaceholders})`);
+
+      const d1EmailPlaceholders = allEmails.map((_, i) => `$${d1Params.length + i + 1}`).join(', ');
+      d1Params.push(...allEmails);
+      d1Branches.push(`SELECT rowid FROM buyer_accounts WHERE lower(corporate_email) IN (${d1EmailPlaceholders})`);
     }
 
     if (allCompanies.length > 0) {
       const compPlaceholders = allCompanies.map((_, i) => `$${params.length + i + 1}`).join(', ');
       params.push(...allCompanies);
       conditions.push(`lower(raw->>'organizationName') IN (${compPlaceholders}) OR lower(raw->>'companyName') IN (${compPlaceholders})`);
+
+      const d1CompPlaceholders = allCompanies.map((_, i) => `$${d1Params.length + i + 1}`).join(', ');
+      d1Params.push(...allCompanies);
+      // Uses migration 0056's partial expression index idx_buyer_accounts_raw_org_name_lower.
+      d1Branches.push(
+        `SELECT rowid FROM buyer_accounts WHERE json_extract(raw, '$.organizationName') IS NOT NULL AND lower(json_extract(raw, '$.organizationName')) IN (${d1CompPlaceholders})`
+      );
     }
 
     if (conditions.length > 0) {
       try {
+        const safeBuyerLimit = Number(limit) || 50;
+        const d1Text = `SELECT id, corporate_email, status, created_at, raw FROM buyer_accounts WHERE rowid IN (${d1Branches.join(' UNION ')}) LIMIT ${safeBuyerLimit}`;
         const buyersResult = await pool.query(
-          `SELECT id, corporate_email, status, created_at, raw FROM buyer_accounts WHERE (${conditions.join(' OR ')}) LIMIT ${Number(limit) || 50}`,
+          `SELECT id, corporate_email, status, created_at, raw FROM buyer_accounts WHERE (${conditions.join(' OR ')}) LIMIT ${safeBuyerLimit}`,
           params,
-          { d1: true, useCache: true, tag: 'buyer_accounts', ttlMs: 120000 }
+          { d1: true, d1Text, d1Params, useCache: true, tag: 'buyer_accounts', ttlMs: 120000 }
         );
         for (const row of buyersResult.rows || []) {
           const rawBuyer = parseRaw(row.raw) || {};
@@ -2057,7 +2112,20 @@ async function getActiveCategoryMatchedRFQsForVendorFromDB(vendor, limit = 100) 
        ORDER BY created_at DESC
        LIMIT 300`,
       [],
-      { d1: true }
+      {
+        d1: true,
+        d1Text: `SELECT id, rfq_number, category, status, created_at, updated_at, raw
+       FROM rfqs
+       WHERE lower(COALESCE(status, '')) NOT LIKE '%closed%'
+         AND lower(COALESCE(status, '')) NOT LIKE '%cancel%'
+         AND lower(COALESCE(status, '')) NOT LIKE '%expire%'
+         AND lower(COALESCE(status, '')) NOT LIKE '%complete%'
+       ORDER BY created_at DESC
+       LIMIT 300`,
+        useCache: true,
+        tag: 'rfqs',
+        ttlMs: 30000,
+      }
     );
   } catch (err) {
     logger.warn('Failed querying active RFQs from DB for vendor category matching', { error: err.message }, 'DATABASE_QUERY');
@@ -2153,7 +2221,10 @@ async function getVendorSnapshotByEmailFromDB(email) {
   const result = await pool.query(
     'SELECT id, raw FROM vendors WHERE lower(email) = lower($1) LIMIT 1',
     [email],
-    { d1: true }
+    {
+      d1: true,
+      d1Text: 'SELECT id, raw FROM vendors WHERE email = $1 COLLATE NOCASE LIMIT 1',
+    }
   );
   const row = result.rows[0];
   if (!row) return null;
@@ -3084,7 +3155,7 @@ async function findOpenVendorInvitesWithinWindowFromDB({ vendorId = null, vendor
               i.invite_channel, i.invite_origin, i.sender_mailbox, i.reply_to_quote_allowed
        FROM rfq_vendor_invites i
        LEFT JOIN rfqs r ON r.rfq_number = i.rfq_number
-       WHERE ((($1 IS NOT NULL) AND lower(i.vendor_email) = $1)
+       WHERE ((($1 IS NOT NULL) AND i.vendor_email = $1)
            OR (($2 IS NOT NULL) AND i.vendor_id = $2))
          AND i.invited_at >= $3
          AND COALESCE(r.status, json_extract(r.raw, '$.status'), '') NOT IN ('Closed', 'Expired', 'PO Generated')
@@ -3576,12 +3647,15 @@ async function deleteBuyerAccountInDB(id) {
 // pointer unchanged from the caller's perspective (no row matches either way).
 async function setActiveBuyerAccountInDB(id) {
   if (!pool.hasStorage()) return;
-  // (id = $1) evaluates to a boolean in Postgres and to 0/1 in SQLite —
-  // both assignable straight into is_active, no divergence needed here.
+  // Filter to only currently-active rows and the target id so at most 2 rows are written
+  // instead of rewriting every buyer_accounts row and all its indexes.
   await pool.query(
-    'UPDATE buyer_accounts SET is_active = (id = $1)',
+    'UPDATE buyer_accounts SET is_active = (id = $1) WHERE is_active = TRUE OR id = $1',
     [id],
-    { d1: true }
+    {
+      d1: true,
+      d1Text: 'UPDATE buyer_accounts SET is_active = (id = $1) WHERE is_active = 1 OR id = $1',
+    }
   );
   queryCache.invalidate('buyer_accounts');
 }
@@ -3591,10 +3665,18 @@ async function setActiveBuyerAccountDurablyInDB(id) {
   const result = await pool.query(
     `UPDATE buyer_accounts
      SET is_active = (id = $1)
-     WHERE EXISTS (SELECT 1 FROM buyer_accounts WHERE id = $1)
+     WHERE (is_active = TRUE OR id = $1)
+       AND EXISTS (SELECT 1 FROM buyer_accounts WHERE id = $1)
      RETURNING id, raw`,
     [id],
-    { d1: true }
+    {
+      d1: true,
+      d1Text: `UPDATE buyer_accounts
+       SET is_active = (id = $1)
+       WHERE (is_active = 1 OR id = $1)
+         AND EXISTS (SELECT 1 FROM buyer_accounts WHERE id = $1)
+       RETURNING id, raw`,
+    }
   );
   queryCache.invalidate('buyer_accounts');
   const activeRow = (result.rows || []).find((row) => row.id === id);
@@ -3615,7 +3697,12 @@ async function deleteBuyerAccountAndPromoteActiveInDB(id) {
                  SELECT id FROM buyer_accounts
                  ORDER BY is_active DESC, created_at DESC, id ASC
                  LIMIT 1
-               ), false)`,
+               ), 0)
+               WHERE is_active = 1 OR id = (
+                 SELECT id FROM buyer_accounts
+                 ORDER BY is_active DESC, created_at DESC, id ASC
+                 LIMIT 1
+               )`,
         params: [],
       },
       { text: 'SELECT raw FROM buyer_accounts WHERE is_active = true ORDER BY created_at DESC, id ASC LIMIT 1', params: [] },
@@ -3638,7 +3725,12 @@ async function deleteBuyerAccountAndPromoteActiveInDB(id) {
            SELECT id FROM buyer_accounts
            ORDER BY is_active DESC, created_at DESC, id ASC
            LIMIT 1
-         ), false)`
+         ), false)
+         WHERE is_active = TRUE OR id = (
+           SELECT id FROM buyer_accounts
+           ORDER BY is_active DESC, created_at DESC, id ASC
+           LIMIT 1
+         )`
       );
       const active = await client.query(
         'SELECT raw FROM buyer_accounts WHERE is_active = true ORDER BY created_at DESC, id ASC LIMIT 1'
@@ -4843,10 +4935,19 @@ async function getPublicVendorsPageFromDB({
     `lower(raw->>'buyerId') IS NULL AND lower(raw->>'buyerAccountId') IS NULL`,
     `(status IS NULL OR upper(status) != 'INACTIVE')`,
   ];
+  // Match migration 0032's idx_vendors_public_created_at partial index predicate exactly so D1
+  // walks newest-first and stops at LIMIT instead of scanning all 630k NULL buyerAccountId entries.
   const d1Conditions = [
-    `lower(json_extract(raw,'$.buyerId')) IS NULL AND lower(json_extract(raw,'$.buyerAccountId')) IS NULL`,
+    `(
+      (source IS NULL OR source NOT IN ('buyer_manual', 'buyer_uploaded', 'buyer_excel', 'historical_purchase_dump'))
+      AND json_extract(raw,'$.buyerId') IS NULL
+      AND json_extract(raw,'$.buyerAccountId') IS NULL
+    )`,
     `(status IS NULL OR upper(status) != 'INACTIVE')`,
   ];
+
+  const hasCategoryFilter = Boolean(category && category !== 'all' && category !== 'All Categories');
+  const hasStateFilter = Boolean(state && state !== 'all' && state !== 'All States');
 
   if (search) {
     params.push(`%${search}%`);
@@ -4860,7 +4961,7 @@ async function getPublicVendorsPageFromDB({
       OR (raw->'minorCategories')::text ILIKE $${p}
     )`);
     d1Conditions.push(`(
-      lower(coalesce(major_category, json_extract(raw,\'$.majorCategory\'), json_extract(raw,\'$.category\'), \'\')) LIKE lower($${p})
+      lower(coalesce(major_category, json_extract(raw,'$.majorCategory'), json_extract(raw,'$.category'), '')) LIKE lower($${p})
       OR lower(json_extract(raw,'$.name')) LIKE lower($${p})
       OR lower(json_extract(raw,'$.brandName')) LIKE lower($${p})
       OR lower(json_extract(raw,'$.products')) LIKE lower($${p})
@@ -4868,14 +4969,15 @@ async function getPublicVendorsPageFromDB({
     )`);
   }
 
-  if (category && category !== 'all' && category !== 'All Categories') {
+  if (hasCategoryFilter) {
     params.push(category);
     const p = params.length;
     pgConditions.push(`(major_category ILIKE $${p} OR raw->>'majorCategory' ILIKE $${p} OR raw->>'category' ILIKE $${p})`);
-    d1Conditions.push(`(lower(coalesce(major_category, raw->>\'majorCategory\', raw->>\'category\', \'\')) = lower($${p}) OR lower(json_extract(raw,'$.majorCategory')) = lower($${p}) OR lower(json_extract(raw,'$.category')) = lower($${p}))`);
+    // Uses idx_vendors_major_category_created_at (major_category COLLATE NOCASE, created_at DESC) on D1.
+    d1Conditions.push(`major_category = $${p} COLLATE NOCASE`);
   }
 
-  if (state && state !== 'all' && state !== 'All States') {
+  if (hasStateFilter) {
     params.push(state.toLowerCase());
     const p = params.length;
     pgConditions.push(`(lower(raw->>'state') = $${p} OR lower(raw->>'location') = $${p} OR lower(raw->>'city') = $${p})`);
@@ -4909,12 +5011,35 @@ async function getPublicVendorsPageFromDB({
   const pgWhere = `WHERE ${pgConditions.join(' AND ')}`;
   const d1Where = `WHERE ${d1Conditions.join(' AND ')}`;
 
-  const countResult = await pool.query(
-    `SELECT COUNT(*)::int AS total FROM vendors ${pgWhere}`,
-    [...params],
-    { d1: true, d1Text: `SELECT CAST(COUNT(*) AS INTEGER) AS total FROM vendors ${d1Where}`, useCache: true, tag: 'vendors', ttlMs: 300000 }
-  );
-  const total = countResult.rows[0]?.total || 0;
+  // Reuse daily vendor_stat_snapshots on D1 for unfiltered or category-only public totals to
+  // avoid 630k-row COUNT(*) scans on every uncached public page request.
+  let total = null;
+  if (!search && !hasStateFilter && !(minRating > 0) && !verifiedOnly) {
+    try {
+      if (hasCategoryFilter) {
+        total = await vendorStatSnapshotQueries.countPublicVendorsInCategory({
+          category,
+          activeOnly: true,
+        });
+      } else {
+        const snapshotTotals = await vendorStatSnapshotQueries.getVendorTotals();
+        if (snapshotTotals && typeof snapshotTotals.publicActive === 'number') {
+          total = snapshotTotals.publicActive;
+        }
+      }
+    } catch {
+      total = null;
+    }
+  }
+
+  if (total === null) {
+    const countResult = await pool.query(
+      `SELECT COUNT(*)::int AS total FROM vendors ${pgWhere}`,
+      [...params],
+      { d1: true, d1Text: `SELECT CAST(COUNT(*) AS INTEGER) AS total FROM vendors ${d1Where}`, useCache: true, tag: 'vendors', ttlMs: 300000 }
+    );
+    total = countResult.rows[0]?.total || 0;
+  }
 
   const dataParams = [...params, limit, offset];
   const limitIdx = dataParams.length - 1;
@@ -4933,12 +5058,24 @@ async function getPublicVendorsPageFromDB({
      LIMIT $${limitIdx} OFFSET $${offsetIdx}`,
     }
   );
+  const rows = (dataResult && dataResult.rows) ? dataResult.rows.map((row) => ({ ...parseRaw(row.raw), _status: row.status, _createdAt: row.created_at, _majorCategory: row.major_category })) : [];
   const response = {
-    rows: (dataResult && dataResult.rows) ? dataResult.rows.map((row) => ({ ...parseRaw(row.raw), _status: row.status, _createdAt: row.created_at, _majorCategory: row.major_category })) : [],
-    total,
+    rows,
+    total: Math.max(total, rows.length > 0 ? offset + rows.length : 0),
   };
   queryCache.set(cacheKey, [], response, { tag: 'vendors', ttlMs: 300000 });
   return response;
+}
+
+function filterValidPublicCategories(rawCategories) {
+  return rawCategories
+    .map((c) => (c ? String(c).trim() : ''))
+    .filter((c) => (
+      c &&
+      c.length >= 2 &&
+      !/^(uncategorized|new category|sample|test|n\/a|na|none|dummy)/i.test(c) &&
+      !c.includes('(No Past POs)')
+    ));
 }
 
 /**
@@ -4946,8 +5083,8 @@ async function getPublicVendorsPageFromDB({
  * Extracts distinct major categories and states populated across public vendors
  * so the frontend filters stay 100% in sync with the database at all times.
  *
- * Uses 5-minute TTL caching to avoid redundant aggregate compute while keeping
- * response latency under ~5ms for subsequent requests.
+ * Reads the daily vendor_stat_snapshots row on D1 (1 row read instead of scanning ~630k
+ * rows in idx_vendors_major_category), falling back to a cached DISTINCT query otherwise.
  */
 async function getPublicVendorFiltersFromDB() {
   const defaultStates = Array.isArray(INDIAN_STATES) ? [...INDIAN_STATES] : [];
@@ -4956,6 +5093,14 @@ async function getPublicVendorFiltersFromDB() {
   }
 
   try {
+    const snapshotCategories = await vendorStatSnapshotQueries.getPublicVendorCategories();
+    if (Array.isArray(snapshotCategories) && snapshotCategories.length > 0) {
+      return {
+        categories: filterValidPublicCategories(snapshotCategories),
+        states: defaultStates,
+      };
+    }
+
     const catResult = await pool.query(
       `SELECT DISTINCT TRIM(major_category) AS category
        FROM vendors
@@ -4975,14 +5120,7 @@ async function getPublicVendorFiltersFromDB() {
     );
 
     const categories = (catResult && catResult.rows)
-      ? catResult.rows
-        .map((r) => (r && r.category ? String(r.category).trim() : ''))
-        .filter((c) => (
-          c &&
-          c.length >= 2 &&
-          !/^(uncategorized|new category|sample|test|n\/a|na|none|dummy)/i.test(c) &&
-          !c.includes('(No Past POs)')
-        ))
+      ? filterValidPublicCategories(catResult.rows.map((r) => (r && r.category ? r.category : '')))
       : [];
 
     return { categories, states: defaultStates };

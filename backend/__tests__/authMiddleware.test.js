@@ -289,7 +289,7 @@ describe('auth middleware', () => {
       expect(res.status).toHaveBeenCalledWith(401);
     });
 
-    test('allows active session, updates activity, attaches directorySession and calls next()', async () => {
+    test('skips redundant activity write when session was updated within throttle window', async () => {
       jest.spyOn(vendorDirectorySessionQueries, 'findSessionById').mockResolvedValue(validSession);
       const updateSpy = jest.spyOn(vendorDirectorySessionQueries, 'updateSessionActivity').mockResolvedValue({});
 
@@ -300,14 +300,39 @@ describe('auth middleware', () => {
       const next = jest.fn();
       await requireVendorDirectorySession(req, res, next);
 
-      expect(updateSpy).toHaveBeenCalledWith('session-cm-1');
+      expect(updateSpy).not.toHaveBeenCalled();
       expect(req.directorySession).toEqual(validSession);
       expect(next).toHaveBeenCalled();
       expect(res.status).not.toHaveBeenCalled();
     });
 
+    test('allows active session, updates activity after throttle window, attaches directorySession and calls next()', async () => {
+      const staleActivitySession = {
+        ...validSession,
+        lastActivityAt: new Date(Date.now() - 90000).toISOString(),
+      };
+      jest.spyOn(vendorDirectorySessionQueries, 'findSessionById').mockResolvedValue(staleActivitySession);
+      const updateSpy = jest.spyOn(vendorDirectorySessionQueries, 'updateSessionActivity').mockResolvedValue({});
+
+      const req = {
+        user: { id: 'user-cm-1', role: 'category_manager', scope: 'vendor_directory', sessionId: 'session-cm-1' },
+      };
+      const res = mockRes();
+      const next = jest.fn();
+      await requireVendorDirectorySession(req, res, next);
+
+      expect(updateSpy).toHaveBeenCalledWith('session-cm-1');
+      expect(req.directorySession).toEqual(staleActivitySession);
+      expect(next).toHaveBeenCalled();
+      expect(res.status).not.toHaveBeenCalled();
+    });
+
     test('handles updateSessionActivity throw gracefully and still proceeds', async () => {
-      jest.spyOn(vendorDirectorySessionQueries, 'findSessionById').mockResolvedValue(validSession);
+      const staleActivitySession = {
+        ...validSession,
+        lastActivityAt: new Date(Date.now() - 90000).toISOString(),
+      };
+      jest.spyOn(vendorDirectorySessionQueries, 'findSessionById').mockResolvedValue(staleActivitySession);
       jest.spyOn(vendorDirectorySessionQueries, 'updateSessionActivity').mockRejectedValue(new Error('update fail'));
 
       const req = {
@@ -318,11 +343,15 @@ describe('auth middleware', () => {
       await requireVendorDirectorySession(req, res, next);
 
       expect(next).toHaveBeenCalled();
-      expect(req.directorySession).toEqual(validSession);
+      expect(req.directorySession).toEqual(staleActivitySession);
     });
 
     test('returns a retryable service error when activity persistence fails', async () => {
-      jest.spyOn(vendorDirectorySessionQueries, 'findSessionById').mockResolvedValue(validSession);
+      const staleActivitySession = {
+        ...validSession,
+        lastActivityAt: new Date(Date.now() - 90000).toISOString(),
+      };
+      jest.spyOn(vendorDirectorySessionQueries, 'findSessionById').mockResolvedValue(staleActivitySession);
       jest.spyOn(vendorDirectorySessionQueries, 'updateSessionActivity').mockRejectedValue(
         Object.assign(new Error('D1 unavailable'), { code: 'PERSISTENCE_UNAVAILABLE' })
       );

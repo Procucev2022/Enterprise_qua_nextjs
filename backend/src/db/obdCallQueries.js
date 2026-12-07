@@ -44,6 +44,7 @@ const D1_CREATE_TABLE_SQL = `CREATE TABLE IF NOT EXISTS obd_call_campaigns (
 )`;
 
 const INDEX_SQL = 'CREATE INDEX IF NOT EXISTS idx_obd_call_campaigns_phone_created ON obd_call_campaigns (phone, created_at)';
+const RFQ_VENDOR_INDEX_SQL = 'CREATE INDEX IF NOT EXISTS idx_obd_call_campaigns_rfq_vendor_created ON obd_call_campaigns (rfq_number, vendor_id, created_at DESC)';
 
 const SELECT_COLUMNS = `campaign_id, rfq_id, rfq_number, vendor_id, vendor_name, phone, buyer_account_id,
   source, status, duration, dtmf, created_at, updated_at, completed_at`;
@@ -56,6 +57,7 @@ function isMissingTableError(err) {
 async function ensureTable() {
   await pool.query(PG_CREATE_TABLE_SQL, [], { d1: true, d1Text: D1_CREATE_TABLE_SQL });
   await pool.query(INDEX_SQL, [], { d1: true });
+  await pool.query(RFQ_VENDOR_INDEX_SQL, [], { d1: true });
 }
 
 async function runWithTableRetry(fn) {

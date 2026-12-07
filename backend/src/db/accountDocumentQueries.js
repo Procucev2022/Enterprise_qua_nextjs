@@ -279,7 +279,12 @@ async function listAccountDocuments(filters = {}) {
       WHERE account_type = $1 AND account_id = $2 AND is_active = 1
       ORDER BY created_at ${orderClause}
     `;
-    const result = await pool.query(queryText, [normType, normId], { d1: true });
+    const result = await pool.query(queryText, [normType, normId], {
+      d1: true,
+      useCache: true,
+      tag: 'account_documents',
+      ttlMs: 30000,
+    });
     persistedDocs = (result?.rows || []).map(mapRow);
   } catch (err) {
     throw persistenceUnavailable('list', err);
@@ -442,31 +447,37 @@ async function getAllAccountDocuments(filters = {}) {
   if (!pool.hasStorage()) throw persistenceUnavailable('vault list', null);
 
   const conditions = [];
+  const d1Conditions = [];
   const values = [];
 
   if (activeOnly) {
     conditions.push('is_active = 1');
+    d1Conditions.push('is_active = 1');
   }
 
   if (accountType && accountType !== 'all') {
     values.push(String(accountType).toLowerCase());
     conditions.push(`account_type = $${values.length}`);
+    d1Conditions.push(`account_type = $${values.length}`);
   }
 
   if (category && category !== 'all') {
     values.push(category);
     conditions.push(`category = $${values.length}`);
+    d1Conditions.push(`category = $${values.length}`);
   }
 
   if (search && search.trim()) {
     values.push(`%${escapeLikeWildcards(search.trim())}%`);
     const pIndex = values.length;
     conditions.push(`(document_name ILIKE $${pIndex} OR file_name ILIKE $${pIndex} OR description ILIKE $${pIndex})`);
+    d1Conditions.push(`(LOWER(document_name) LIKE LOWER($${pIndex}) ESCAPE '\\' OR LOWER(file_name) LIKE LOWER($${pIndex}) ESCAPE '\\' OR LOWER(description) LIKE LOWER($${pIndex}) ESCAPE '\\')`);
   }
 
   let list;
   try {
     const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+    const d1WhereClause = d1Conditions.length > 0 ? `WHERE ${d1Conditions.join(' AND ')}` : '';
     const queryText = `
       SELECT id, account_type, account_id, document_name, file_name, file_size, mime_type,
              category, file_url, description, uploaded_by, is_active, created_at, updated_at
@@ -474,7 +485,20 @@ async function getAllAccountDocuments(filters = {}) {
        ${whereClause}
        ORDER BY created_at DESC
     `;
-    const result = await pool.query(queryText, values, { d1: true });
+    const d1QueryText = `
+      SELECT id, account_type, account_id, document_name, file_name, file_size, mime_type,
+             category, file_url, description, uploaded_by, is_active, created_at, updated_at
+        FROM account_documents
+       ${d1WhereClause}
+       ORDER BY created_at DESC
+    `;
+    const result = await pool.query(queryText, values, {
+      d1: true,
+      d1Text: d1QueryText,
+      useCache: true,
+      tag: 'account_documents',
+      ttlMs: 30000,
+    });
     list = result.rows.map(mapRow);
   } catch (err) {
     throw persistenceUnavailable('vault list', err);

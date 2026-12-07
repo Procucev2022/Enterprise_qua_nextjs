@@ -515,8 +515,10 @@ class StoreService {
       await this.refreshInfrastructureHealth().catch((err) =>
         logger.warn('Infrastructure health probe failed after hydration', { error: err.message }, 'STORE_SERVICE')
       );
+      // The store loads from D1 on Workers and from PostgreSQL elsewhere; the line used to name
+      // PostgreSQL on every Worker hydration.
       logger.info(
-        'Domain records loaded from PostgreSQL',
+        'Domain records loaded from the database',
         {
           vendors: vendorPage.rows.length,
           vendorsTotal: vendorPage.total,
@@ -7096,12 +7098,15 @@ class StoreService {
       timestamp,
     };
 
-    // Check if there is an existing thread for this vendor
+    // The vendor's existing thread, by vendor id or email. The name decides only for a message that
+    // carries neither: two suppliers can share a name, and a vendor naming a competitor would
+    // otherwise post into the competitor's thread and receive it back.
+    const hasVendorIdentity = Boolean(vendorId || vendorEmail);
     const existingIndex = existingInquiries.findIndex(
       (inq) =>
         (vendorId && inq.vendorId === vendorId) ||
         (vendorEmail && inq.vendorEmail && inq.vendorEmail.toLowerCase() === vendorEmail.toLowerCase()) ||
-        (inq.vendorName && inq.vendorName.toLowerCase() === vendorName.toLowerCase())
+        (!hasVendorIdentity && inq.vendorName && inq.vendorName.toLowerCase() === vendorName.toLowerCase())
     );
 
     let updatedInquiry;
@@ -13159,12 +13164,30 @@ class StoreService {
     let scopedCatalogue = [];
     if (sessionEmail) {
       const email = String(sessionEmail).toLowerCase();
-      const ownVendor = (this.vendors || []).find((v) => (v.email || '').toLowerCase() === email);
+      const ownVendor =
+        (Array.isArray(vendors) ? vendors : []).find((v) => (v.email || '').toLowerCase() === email) ||
+        (this.vendors || []).find((v) => (v.email || '').toLowerCase() === email);
       if (ownVendor) {
-        scopedCatalogue = (this.vendorCatalogue || []).filter((p) => p.vendorId === ownVendor.id);
+        if (pool.hasStorage() && !this.isHydratedFromDB && typeof domainQueries.getVendorCatalogueByVendorFromDB === 'function') {
+          try {
+            scopedCatalogue = (await domainQueries.getVendorCatalogueByVendorFromDB(ownVendor.id, 100)) || [];
+          } catch {
+            scopedCatalogue = (this.vendorCatalogue || []).filter((p) => p.vendorId === ownVendor.id);
+          }
+        } else {
+          scopedCatalogue = (this.vendorCatalogue || []).filter((p) => p.vendorId === ownVendor.id);
+        }
       }
     } else if (!scopedBuyerId) {
-      scopedCatalogue = (this.vendorCatalogue || []).slice(0, 50);
+      if (pool.hasStorage() && !this.isHydratedFromDB && typeof domainQueries.getVendorCatalogueFromDB === 'function') {
+        try {
+          scopedCatalogue = (await domainQueries.getVendorCatalogueFromDB(50)) || [];
+        } catch {
+          scopedCatalogue = (this.vendorCatalogue || []).slice(0, 50);
+        }
+      } else {
+        scopedCatalogue = (this.vendorCatalogue || []).slice(0, 50);
+      }
     }
 
     let buyerAccounts = this.buyerAccounts;

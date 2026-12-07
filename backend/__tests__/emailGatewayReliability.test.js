@@ -384,6 +384,23 @@ describe('pollViaGmailApi reliability', () => {
     );
   });
 
+  test('mail not addressed to the buyer RFQ mailbox is logged as an expected skip, not an error', async () => {
+    const { logger } = require('../src/services/loggerService');
+    const logSpy = jest.spyOn(logger, 'log');
+    jest.spyOn(googleapis.google, 'gmail').mockReturnValue(gmailApi([{ messages: [{ id: 'cc-1' }] }]));
+    jest.spyOn(emailGatewayQueries, 'hasProcessed').mockResolvedValue(false);
+    jest.spyOn(emailGatewayService, 'processMessage').mockResolvedValue({
+      status: INGESTION_OUTCOME.SKIPPED_NON_BUYER_MAILBOX,
+      detail: EMAIL_GATEWAY_MESSAGES.SKIPPED_NON_BUYER_MAILBOX,
+      message: { messageId: '<cc-copy@supplier.test>', fromAddress: 'sales@supplier.test', subject: 'Price list' },
+    });
+
+    await emailGatewayService.pollViaGmailApi(enabledConfig());
+
+    const outcomeLogs = logSpy.mock.calls.filter(([, message]) => String(message).includes(INGESTION_OUTCOME.SKIPPED_NON_BUYER_MAILBOX));
+    expect(outcomeLogs.map(([level]) => level)).toEqual(['WARN']);
+  });
+
   test('a message already recorded under its Message-ID header is skipped and marked read', async () => {
     const api = gmailApi([{ messages: [{ id: 'dup1' }] }]);
     jest.spyOn(googleapis.google, 'gmail').mockReturnValue(api);

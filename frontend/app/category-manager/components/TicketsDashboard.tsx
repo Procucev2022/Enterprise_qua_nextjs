@@ -28,6 +28,7 @@ import {
   ArrowDown,
 } from 'lucide-react';
 import ColumnSettingsPopup, { type ColumnDef } from './ColumnSettingsPopup';
+import { useDebouncedValue } from '@/lib/useDebouncedValue';
 import { LOADING_INDICATOR_SIZES, USER_PREFERENCE_KEYS } from '@/lib/constants';
 import { deleteUserPreference, getUserPreference, saveUserPreference } from '@/lib/userPreferencesClient';
 import { LoadingValue } from '@/app/components/LoadingIndicators';
@@ -225,12 +226,14 @@ export default function TicketsDashboard() {
     }
   }, []);
 
+  const debouncedSearch = useDebouncedValue(search);
+
   const loadTickets = useCallback(async () => {
     setIsLoading(true);
     setErrorMessage(null);
     try {
       const res = await fetchTickets({
-        search,
+        search: debouncedSearch,
         status: statusFilter,
         priority: priorityFilter,
         category: categoryFilter,
@@ -252,7 +255,7 @@ export default function TicketsDashboard() {
     } finally {
       setIsLoading(false);
     }
-  }, [search, statusFilter, priorityFilter, categoryFilter, projectFilter, dateFrom, dateTo, page]);
+  }, [debouncedSearch, statusFilter, priorityFilter, categoryFilter, projectFilter, dateFrom, dateTo, page]);
 
   const sortedTickets = useMemo(() => {
     const list = [...tickets];
@@ -277,8 +280,11 @@ export default function TicketsDashboard() {
 
   useEffect(() => {
     void loadSummary();
+  }, [loadSummary]);
+
+  useEffect(() => {
     void loadTickets();
-  }, [loadSummary, loadTickets]);
+  }, [loadTickets]);
 
   useEffect(() => {
     let isSubscribed = true;

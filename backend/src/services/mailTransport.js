@@ -40,6 +40,7 @@ const MAIL_TRANSPORT_CONFIG = {
 };
 
 const cooldowns = new Map();
+const persistedCooldowns = new Map();
 const pendingCooldownWrites = new Map();
 let lastPersistedLoadAt = 0;
 let persistedLoadPromise = null;
@@ -281,6 +282,12 @@ function getCooldown(providerKey) {
   return isCoolingDown(providerKey) ? cooldowns.get(providerKey) : null;
 }
 
+function isPersistedCooldown(providerKey, until) {
+  if (!persistedCooldowns.has(providerKey)) return false;
+  if (until === undefined) return true;
+  return persistedCooldowns.get(providerKey) === until;
+}
+
 function trackPendingWrite(providerKey, promise) {
   const tracked = Promise.resolve(promise).finally(() => {
     if (pendingCooldownWrites.get(providerKey) === tracked) {
@@ -377,6 +384,7 @@ async function loadPersistedCooldowns(options = {}) {
             reason: row.reason || 'persisted provider cooldown',
             since: existing ? existing.since : now,
           });
+          persistedCooldowns.set(key, until);
         }
       }
       lastPersistedLoadAt = now;
@@ -405,6 +413,7 @@ function startCooldown(providerKey, durationMs, reason, now = Date.now(), option
   const capped = Math.min(Math.max(Number(durationMs) || 0, 1000), MAIL_TRANSPORT_CONFIG.MAX_COOLDOWN_MS);
   const entry = { until: now + capped, reason, since: now };
   cooldowns.set(providerKey, entry);
+  persistedCooldowns.delete(providerKey);
   if (options.persist !== false && pool.hasStorage()) {
     trackPendingWrite(providerKey, persistCooldown(providerKey, entry));
   }
@@ -433,6 +442,7 @@ function noteProviderFailure(providerKey, err, now = Date.now()) {
 
 function clearCooldown(providerKey) {
   cooldowns.delete(providerKey);
+  persistedCooldowns.delete(providerKey);
   if (pool.hasStorage()) {
     trackPendingWrite(providerKey, deletePersistedCooldown(providerKey));
   }
@@ -440,6 +450,7 @@ function clearCooldown(providerKey) {
 
 function resetCooldowns() {
   cooldowns.clear();
+  persistedCooldowns.clear();
   pendingCooldownWrites.clear();
   lastPersistedLoadAt = 0;
   persistedLoadPromise = null;
@@ -640,6 +651,7 @@ module.exports = {
   classifyDeliveryError,
   isCoolingDown,
   getCooldown,
+  isPersistedCooldown,
   startCooldown,
   noteProviderFailure,
   clearCooldown,

@@ -35,6 +35,7 @@ const {
   EVENT_OUTBOX_TYPES,
   VENDOR_FREE_CREDITS_LIMIT,
   RFQ_NOTIFICATION_MESSAGES,
+  RFQ_INQUIRY_MESSAGES,
   RFQ_NOTIFICATION_ERROR_CODES,
   CHASER_OUTCOME_STATUS,
   EMAIL_GATEWAY_CONFIG,
@@ -50,6 +51,8 @@ const {
   resolveAttachmentContentType,
   canAccessUnmaskedVendorContacts,
   MASKED_CONFIDENTIAL_VENDOR_PREFIX,
+  VENDOR_RFQ_HIDDEN_FIELDS,
+  VENDOR_RFQ_AWARD_FIELDS,
 } = require('../config/constants');
 const { validateRFQLineItemsForCreate } = require('../config/validationSchemas');
 
@@ -651,30 +654,124 @@ const STRIPPED_BUYER_FIELDS = Object.freeze({
   userEmail: '',
 });
 
+function normalizeVendorIdentity(value) {
+  return value === undefined || value === null ? '' : String(value).trim().toLowerCase();
+}
+
+/** The id, email and name a vendor viewer can be named by on an RFQ entry. */
+function vendorViewerIdentity(vendorRecord) {
+  return {
+    id: normalizeVendorIdentity(vendorRecord?.id),
+    email: normalizeVendorIdentity(vendorRecord?.email),
+    name: normalizeVendorIdentity(vendorRecord?.name),
+  };
+}
+
+/**
+ * Whether an RFQ entry (an assigned vendor, a follow-up row or an inquiry) is the viewer's own, by
+ * id or email. A name is not enough to hand an entry over: two suppliers can share a name.
+ */
+function isViewerVendorEntry(entry, viewer) {
+  if (typeof entry === 'string') {
+    const value = normalizeVendorIdentity(entry);
+    return Boolean(value && (value === viewer.id || value === viewer.email));
+  }
+  if (!entry || typeof entry !== 'object') return false;
+  const ids = [entry.id, entry.vendorId].map(normalizeVendorIdentity).filter(Boolean);
+  const emails = [entry.email, entry.vendorEmail, entry.recipientEmail, entry.corporateEmail]
+    .map(normalizeVendorIdentity)
+    .filter(Boolean);
+  return Boolean((viewer.id && ids.includes(viewer.id)) || (viewer.email && emails.includes(viewer.email)));
+}
+
+/**
+ * Broadcasts as a vendor may see them. The author's email is never shown in the portal, so it is
+ * removed. A buyer author's name is buyer identity, so it is removed while the buyer's details are
+ * hidden from this vendor, like the RFQ's own buyer fields. A category manager's name stays.
+ */
+function broadcastsForVendor(broadcasts, buyerDetailsHidden) {
+  return broadcasts.map((broadcast) => {
+    if (!broadcast || typeof broadcast !== 'object') return broadcast;
+    const visible = { ...broadcast };
+    delete visible.authorEmail;
+    if (buyerDetailsHidden && String(visible.authorRole || 'buyer') === 'buyer') visible.authorName = '';
+    return visible;
+  });
+}
+
+/**
+ * Removes other vendors' data from an RFQ a vendor is about to receive. The vendor portal decided
+ * "My Enquiries" by finding itself in assignedVendors (or followUpData.vendors), so every vendor got
+ * the whole roster: names, emails, phones, and in followUpData each supplier's GSTIN, PAN, turnover
+ * and bid status. The server now makes that decision (viewerAssignment, with the portal's own id,
+ * email or name match) and sends only the viewer's own entries.
+ */
+function stripCompetitorDataForVendor(rfq, vendorRecord) {
+  const viewer = vendorViewerIdentity(vendorRecord);
+  const assigned = Array.isArray(rfq.assignedVendors) ? rfq.assignedVendors : null;
+  const followUpVendors = Array.isArray(rfq.followUpData?.vendors) ? rfq.followUpData.vendors : [];
+  // The list the portal looked itself up in: assignedVendors whenever the RFQ has that array, even
+  // an empty one, and followUpData.vendors only when it has none.
+  const roster = assigned || followUpVendors;
+  const isRosterEntryForViewer = (entry) => isViewerVendorEntry(entry, viewer)
+    || Boolean(viewer.name && entry && typeof entry === 'object' && normalizeVendorIdentity(entry.name) === viewer.name);
+  const awardedVendorId = normalizeVendorIdentity(rfq.awardedVendorId);
+  // rfq.quotes already holds only the viewer's own quotes (applyVendorBuyerContactPrivacy).
+  const awardedToViewer = Boolean(
+    (awardedVendorId && (awardedVendorId === viewer.id || awardedVendorId === viewer.email))
+    || (Array.isArray(rfq.quotes) && rfq.quotes.some((quote) => quote && quote.awarded === true))
+  );
+
+  const visible = { ...rfq };
+  VENDOR_RFQ_HIDDEN_FIELDS.forEach((field) => { delete visible[field]; });
+  if (!awardedToViewer) VENDOR_RFQ_AWARD_FIELDS.forEach((field) => { delete visible[field]; });
+  if (assigned) visible.assignedVendors = assigned.filter((entry) => isViewerVendorEntry(entry, viewer));
+  if (Array.isArray(rfq.inquiries)) {
+    visible.inquiries = rfq.inquiries.filter((inquiry) => isViewerVendorEntry(inquiry, viewer));
+  }
+  if (Array.isArray(rfq.broadcasts)) {
+    visible.broadcasts = broadcastsForVendor(rfq.broadcasts, rfq.buyerDetailsHidden === true);
+  }
+  visible.viewerAssignment = {
+    hasAssignedVendors: roster.length > 0,
+    isAssigned: roster.some(isRosterEntryForViewer),
+  };
+  return visible;
+}
+
+/**
+ * Everything a vendor receives about an RFQ: buyer contact privacy (below), then only the vendor's
+ * own entries from the RFQ's vendor lists. With no resolved vendor record nothing is the viewer's,
+ * so no quote, buyer detail or other vendor is shown.
+ */
+function applyVendorBuyerPrivacy(rfq, vendorRecord) {
+  if (!rfq) return rfq;
+  return stripCompetitorDataForVendor(applyVendorBuyerContactPrivacy(rfq, vendorRecord), vendorRecord);
+}
+
 /**
  * Vendor Dashboard — Two-Way Buyer Privacy (50-Hour Post-Submission Window).
  * - Before submitting a non-draft quote: strip buyer identity/contact fields (buyerDetailsHidden: true).
  * - Upon submission: expose buyer details (buyerDetailsHidden: false) for 50 hours from earliest submitted quote.
  * - After 50 hours have elapsed: re-strip buyer identity/contact fields (buyerDetailsHidden: true).
  */
-function applyVendorBuyerPrivacy(rfq, vendorRecord) {
-  if (!rfq) return rfq;
-  if (!vendorRecord) return rfq;
+function applyVendorBuyerContactPrivacy(rfq, vendorRecord) {
+  const vId = vendorRecord?.id ? String(vendorRecord.id).toLowerCase() : null;
+  const vEmail = vendorRecord?.email ? String(vendorRecord.email).toLowerCase() : null;
+  const vName = vendorRecord?.name ? String(vendorRecord.name).trim().toLowerCase() : null;
 
-  const vId = vendorRecord.id ? String(vendorRecord.id).toLowerCase() : null;
-  const vEmail = vendorRecord.email ? String(vendorRecord.email).toLowerCase() : null;
-  const vName = vendorRecord.name ? String(vendorRecord.name).trim().toLowerCase() : null;
-
+  // A quote is the viewer's by vendor id or email. The name match is kept only for legacy quotes
+  // that carry neither, so a supplier never receives a same-named competitor's quote.
   const vendorQuotes = (Array.isArray(rfq.quotes) ? rfq.quotes : []).filter(
     (q) => {
       if (!q) return false;
       const qvId = q.vendorId ? String(q.vendorId).toLowerCase() : null;
       const qvEmail = q.vendorEmail ? String(q.vendorEmail).toLowerCase() : null;
       const qvName = q.vendorName ? String(q.vendorName).trim().toLowerCase() : null;
-      return (
+      return Boolean(
         (vId && qvId === vId) ||
         (vEmail && (qvEmail === vEmail || qvId === vEmail)) ||
-        (vName && qvName === vName)
+        (!qvId && !qvEmail && vName && qvName === vName)
       );
     }
   );
@@ -2773,7 +2870,11 @@ async function generateEmailPreview(req, res, next) {
       }
     }
 
-    const vendor = vendorId ? storeService.getVendorById(vendorId, 'all') : null;
+    // The preview is addressed to the vendor named in ?vendorId=, with its name, contact person and
+    // email. A vendor caller gets the unaddressed preview whatever it passes, so it cannot look up
+    // another supplier's contact details by id or email.
+    const isVendorCaller = Boolean(req.user && req.user.role === 'vendor');
+    const vendor = vendorId && !isVendorCaller ? storeService.getVendorById(vendorId, 'all') : null;
     const emailPayload = generateStandardRFQEmail(rfq, vendor);
     res.json({ success: true, data: emailPayload });
   } catch (err) {
@@ -2938,15 +3039,26 @@ async function addInquiry(req, res, next) {
     if (!rfq && rfqNumber) {
       rfq = await storeService.getRFQByIdAsync(rfqNumber);
     }
-    if (!rfq) {
+    // The same 404 as an unknown id for an RFQ the caller may not open. The response carries the
+    // whole updated RFQ, so without this a vendor could read any RFQ by posting a question on it.
+    if (!rfq || !(await canAccessRfq(req, rfq))) {
       return res.status(404).json({ success: false, error: 'RFQ not found.' });
     }
+    const isVendorCaller = Boolean(req.user && req.user.role === 'vendor');
+    // A vendor's inquiry is filed under its signed-in email and its vendor profile's name, never
+    // under an address or name from the request body. The email decides whose thread the message
+    // joins and who gets the acknowledgement with the buyer in CC; the name is what the buyer reads.
+    const vendorProfile = isVendorCaller ? req._resolvedVendor : null;
+    const filedVendorEmail = isVendorCaller
+      ? (req.user.email || null)
+      : (vendorEmail || (req.user && req.user.email) || null);
+    const filedVendorName = (vendorProfile && vendorProfile.name) || vendorName || (req.user && req.user.name) || 'Vendor Partner';
 
     const result = await storeService.addInquiryToRFQ(rfq.id, {
       message: message.trim(),
-      vendorName: vendorName || (req.user && req.user.name) || 'Vendor Partner',
-      vendorEmail: vendorEmail || (req.user && req.user.email) || null,
-      vendorId: req.user && req.user.role === 'vendor' ? req.user.id : undefined,
+      vendorName: filedVendorName,
+      vendorEmail: filedVendorEmail,
+      vendorId: isVendorCaller ? req.user.id : undefined,
       queueAcknowledgement: true,
     });
 
@@ -2955,7 +3067,7 @@ async function addInquiry(req, res, next) {
     }
 
     // Dispatch acknowledgment email to vendor with buyer in CC
-    const recipientVendorEmail = vendorEmail || (req.user && req.user.email);
+    const recipientVendorEmail = filedVendorEmail;
     const buyerEmail = storeService.resolveBuyerEmailForRFQ(rfq);
     let acknowledgementStatus;
     if (recipientVendorEmail && result.duplicate) {
@@ -2981,7 +3093,7 @@ async function addInquiry(req, res, next) {
           rfq,
           rfqNumber: rfq.rfqNumber,
           rfqTitle: rfq.title,
-          vendorName: vendorName || (req.user && req.user.name) || 'Vendor Partner',
+          vendorName: filedVendorName,
           issueMessage: message.trim(),
           cc: buyerEmail || undefined,
         }),
@@ -2993,13 +3105,23 @@ async function addInquiry(req, res, next) {
     res.status(201).json({
       success: true,
       data: result.inquiry,
-      rfq: result.updatedRfq,
+      rfq: await visibleRfqForCaller(req, result.updatedRfq),
       ...(acknowledgementStatus ? { acknowledgementStatus } : {}),
     });
   } catch (err) {
     logger.error(`Error adding inquiry for RFQ ${req.params.id}`, err, 'RFQ_CONTROLLER');
     next(err);
   }
+}
+
+/** An RFQ as the caller may see it: the same visibility rules as GET /api/rfqs/:id. */
+async function visibleRfqForCaller(req, rfq) {
+  if (!rfq) return rfq;
+  const role = req.user && req.user.role;
+  const visible = applyQuotesVisibility(rfq, role, req.user || null);
+  if (role !== 'vendor') return visible;
+  const vendorRecord = (req && req._resolvedVendor) || (await resolveVendorForUser(req.user));
+  return applyVendorBuyerPrivacy(visible, vendorRecord);
 }
 
 async function replyInquiry(req, res, next) {
@@ -3010,11 +3132,17 @@ async function replyInquiry(req, res, next) {
       return res.status(400).json({ success: false, error: 'Reply message is required.' });
     }
 
+    // Replies come from the buyer side. A vendor could otherwise answer another vendor's question as
+    // the procurement officer and receive the whole RFQ, every quote included, in the response.
+    if (req.user && req.user.role === 'vendor') {
+      return res.status(403).json({ success: false, error: RFQ_INQUIRY_MESSAGES.VENDOR_REPLY_FORBIDDEN });
+    }
+
     let rfq = await storeService.getRFQByIdAsync(id);
     if (!rfq && rfqNumber) {
       rfq = await storeService.getRFQByIdAsync(rfqNumber);
     }
-    if (!rfq) {
+    if (!rfq || !(await canAccessRfq(req, rfq))) {
       return res.status(404).json({ success: false, error: 'RFQ not found.' });
     }
 
@@ -3028,7 +3156,7 @@ async function replyInquiry(req, res, next) {
       return res.status(404).json({ success: false, error: 'Inquiry not found on this RFQ.' });
     }
 
-    res.status(200).json({ success: true, data: result.inquiry, rfq: result.updatedRfq });
+    res.status(200).json({ success: true, data: result.inquiry, rfq: await visibleRfqForCaller(req, result.updatedRfq) });
   } catch (err) {
     logger.error(`Error replying to inquiry for RFQ ${req.params.id}`, err, 'RFQ_CONTROLLER');
     next(err);
@@ -3042,7 +3170,9 @@ async function getBroadcasts(req, res, next) {
     if (!rfq || !(await canAccessRfq(req, rfq))) {
       return res.status(404).json({ success: false, error: 'RFQ not found.' });
     }
-    return res.status(200).json({ success: true, data: rfq.broadcasts || [] });
+    // A vendor gets the broadcasts as they appear on its copy of the RFQ, without author emails.
+    const visible = await visibleRfqForCaller(req, rfq);
+    return res.status(200).json({ success: true, data: visible.broadcasts || [] });
   } catch (err) {
     logger.error(`Error getting broadcasts for RFQ ${req.params.id}`, err, 'RFQ_CONTROLLER');
     next(err);

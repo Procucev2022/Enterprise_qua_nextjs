@@ -441,7 +441,10 @@ async function revokeSessionToken(token) {
     return false;
   }
 
-  logger.info(`Session token revoked, expiring at ${expiresAtSeconds}`, {}, 'AUTH_SERVICE');
+  // An ISO time, not the epoch seconds: the log redactor masks any 10-15 digit run in a message as
+  // a phone number, which printed this line as "expiring at ***48". revokeToken has already
+  // converted the same expiry to a date, so this cannot throw.
+  logger.info('Session token revoked', { expiresAt: new Date(expiresAtSeconds * 1000).toISOString() }, 'AUTH_SERVICE');
   return true;
 }
 
@@ -809,7 +812,14 @@ async function dispatchOtpCodes({ email, emailCode, mobile, mobileCode, isRegist
     .then((result) => {
       const status = toOtpDeliveryStatus(result);
       if (status !== OTP_DELIVERY_STATUS.SENT) {
-        logger.error('OTP SMS dispatch failed', { error: result && result.error, status: result && result.status }, 'AUTH_SERVICE');
+        // A throttled send is the SMS gateway's per-recipient limit after repeated OTP requests
+        // ("Retry after 30 seconds"), not a fault, so it is a warning. Other refusals are errors.
+        const throttled = Boolean(result && (result.throttled === true || result.status === 'throttled'));
+        logger[throttled ? 'warn' : 'error'](
+          'OTP SMS dispatch failed',
+          { error: result && result.error, status: result && result.status },
+          'AUTH_SERVICE'
+        );
       }
       return { status };
     })
@@ -1602,7 +1612,18 @@ async function registerUser(payload, ipAddress) {
           identityQueries.normalizePhone(existingVendorByEmail.phone) === normalizedRegisteredPhone)
           ? existingVendorByEmail
           : null;
-      if (!existingVendor) {
+      if (existingVendorByEmail && !existingVendor) {
+        // vendors.email is unique, so a second supplier profile with this email cannot exist. The
+        // registration used to insert one anyway and failed with "UNIQUE constraint failed:
+        // vendors.email" (two production registrations on 2026-12-05). The profile kept under the
+        // other mobile number is not overwritten by this registration; it is flagged for review.
+        logger.warn('Vendor registration matched a supplier profile kept under a different mobile number; the profile was left unchanged', {
+          email: normalizedEmail,
+          userId: result.user?.id || null,
+          existingVendorId: existingVendorByEmail.id || null,
+          repairRequired: true,
+        }, 'AUTH_SERVICE');
+      } else if (!existingVendor) {
         const vendorData = {
           name: orgName || name,
           brandName: orgName || name,

@@ -553,7 +553,12 @@ describe('getAllAccountDocuments', () => {
     await getAllAccountDocuments({ activeOnly: true });
 
     expect(pool.query.mock.calls[0][0]).toContain('is_active = 1');
-    expect(pool.query.mock.calls[0][2]).toEqual({ d1: true });
+    expect(pool.query.mock.calls[0][2]).toEqual(expect.objectContaining({
+      d1: true,
+      useCache: true,
+      tag: 'account_documents',
+      ttlMs: 30000,
+    }));
   });
 
   test('builds parameterised filters for account type, category, and escaped search text', async () => {

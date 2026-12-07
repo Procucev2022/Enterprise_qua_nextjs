@@ -18,10 +18,12 @@ const SENSITIVE_LOG_KEYS = new Set([
   'refreshtoken', 'bearertoken', 'secret', 'authorization', 'cookie', 'apikey', 'apitoken',
   'sessionid', 'sessiontoken', 'jwt', 'privatekey', 'encryptionkey', 'secretkey', 'clientsecret',
 ]);
+// queryid: a hex hash of the SQL text. One made only of digits was masked as a phone number
+// ("queryId":"***68"), so its slow-query warnings could not be matched to the statement.
 const IDENTIFIER_LOG_KEYS = new Set([
   'vendorid', 'buyerid', 'userid', 'rfqid', 'rfqnumber', 'requestid', 'correlationid',
   'taskid', 'approvalid', 'registrationid', 'documentid', 'paymentlinkid',
-  'messageid', 'smsgid', 'jobid', 'shasignature', 'externalid',
+  'messageid', 'smsgid', 'jobid', 'shasignature', 'externalid', 'queryid',
 ]);
 
 function maskEmail(value) {
@@ -35,12 +37,15 @@ function maskPhone(value) {
   return `***${digits.slice(-2)}`;
 }
 
+// A digit run joined to a letter, digit, hyphen or underscore is part of an identifier, not a phone
+// number. Underscores were not excluded, so the epoch-ms part of ids such as
+// log_sess_1796457367325_01502469 was masked ("log_sess_***25_01502469").
 function redactLogText(value) {
   return String(value)
     .replace(/([?&](?:email|recipient|phone|mobile|token|otp|password|authorization)=)[^&#\s]*/gi, `$1${REDACTED_VALUE}`)
     .replace(/\b([A-Z0-9._%+-]{1,64})@([A-Z0-9.-]+\.[A-Z]{2,})\b/gi, (_match, local, domain) => `${local.slice(0, 1)}***@${domain}`)
-    .replace(/(^|[^A-Z0-9-])(\+?\d{10,15})(?=$|[^A-Z0-9-])/gi, (_match, prefix, phone) => `${prefix}${maskPhone(phone)}`)
-    .replace(/(^|[^A-Z0-9-])(\+?\d{1,3}[\s.-]\d{3,5}[\s.-]\d{4,6})(?=$|[^A-Z0-9-])/gi, (_match, prefix, phone) => `${prefix}${maskPhone(phone)}`);
+    .replace(/(^|[^A-Z0-9_-])(\+?\d{10,15})(?=$|[^A-Z0-9_-])/gi, (_match, prefix, phone) => `${prefix}${maskPhone(phone)}`)
+    .replace(/(^|[^A-Z0-9_-])(\+?\d{1,3}[\s.-]\d{3,5}[\s.-]\d{4,6})(?=$|[^A-Z0-9_-])/gi, (_match, prefix, phone) => `${prefix}${maskPhone(phone)}`);
 }
 
 function redactLogValue(value, key = '', seen = new WeakSet(), preserveAuditIdentity = false) {

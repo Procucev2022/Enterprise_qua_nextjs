@@ -92,6 +92,19 @@ describe('vendorPresenceQueries', () => {
     ], { d1: true });
   });
 
+  it('chunks large identifier lists into <=45-identifier queries to stay under D1 parameter caps', async () => {
+    const ids = Array.from({ length: 50 }, (_, i) => `vendor-${i}@example.com`);
+    const query = jest.spyOn(pool, 'query')
+      .mockResolvedValueOnce({ rows: [{ identifier: 'vendor-0@example.com' }] })
+      .mockResolvedValueOnce({ rows: [{ identifier: 'vendor-49@example.com' }] });
+
+    const rows = await vendorPresenceQueries.getVendorPresenceByIdentifiers(ids);
+    expect(query).toHaveBeenCalledTimes(2);
+    expect(query.mock.calls[0][1]).toHaveLength(90);
+    expect(query.mock.calls[1][1]).toHaveLength(10);
+    expect(rows).toEqual([{ identifier: 'vendor-0@example.com' }, { identifier: 'vendor-49@example.com' }]);
+  });
+
   it('loads a bounded set of recent online rows', async () => {
     const rows = [{ identifier: 'vendor@example.com' }];
     const query = jest.spyOn(pool, 'query').mockResolvedValue({ rows });

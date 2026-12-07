@@ -222,6 +222,17 @@ describe('zohoReconciliationService', () => {
       });
     });
 
+    test('reconcilePendingLinks skips durable writes and returns 0 when pending link statuses are unchanged', async () => {
+      zohoPaymentService.getPaymentLinkStatus.mockResolvedValueOnce({ status: 'active', rawResponse: {} });
+
+      const changedCount = await zohoReconciliationService.reconcilePendingLinks([
+        { id: 'pl-same-1', zohoPaymentLinkId: 'z-same-1', status: 'active' },
+      ]);
+
+      expect(changedCount).toBe(0);
+      expect(storeService.updatePaymentLinkRecordDurably).not.toHaveBeenCalled();
+    });
+
     test('does nothing when there is nothing pending', async () => {
       storeService.getPaymentLinksByStatusIn.mockReturnValue([]);
       await expect(zohoReconciliationService.reconcileOnce()).resolves.toEqual({ checked: 0 });

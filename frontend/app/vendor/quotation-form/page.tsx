@@ -61,10 +61,10 @@ function VendorQuotationFormContent() {
   React.useEffect(() => {
     if (!hasFetchedRef.current && vendorOpportunities.length === 0) {
       hasFetchedRef.current = true;
-      if (typeof refreshRFQs === 'function') {
-        void refreshRFQs();
-      } else if (typeof ensureRFQs === 'function') {
+      if (typeof ensureRFQs === 'function') {
         void ensureRFQs();
+      } else if (typeof refreshRFQs === 'function') {
+        void refreshRFQs();
       }
     }
   }, [vendorOpportunities.length, refreshRFQs, ensureRFQs]);

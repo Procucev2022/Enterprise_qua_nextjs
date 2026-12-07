@@ -11802,3 +11802,110 @@ Please proceed with all the DB optimization fixes possible you have observed.
 ```text
 resolve the files conflict issues as well in the PR raised for this branch
 ```
+
+
+---
+### Prompt 536
+**Timestamp**: 2026-12-05T11:18:17+05:30
+```text
+Database Optimization : Configure assistant instructions to audit database queries for efficiency and to streamline data fetching across the application. 
+
+Additionally, implement optimizations to minimize database compute hours, reduce resource usage, and enhance overall infrastructure efficiency.
+
+Please review the codebase to identify any locations where excessive or redundant data is being retrieved, and determine how to eliminate those unnecessary fetches.
+
+Currently we are using D1 database, where i see a lot of unnecessary database queries are happening, Can you please check & how we can optimize D1 database.
+```
+
+
+---
+### Prompt 537
+**Timestamp**: 2026-12-05T12:35:19+05:30
+```text
+please commit the changes
+```
+
+
+---
+### Prompt 538
+**Timestamp**: 2026-12-05T13:27:27+05:30
+```text
+Check for any other DB optimization issue as well
+```
+
+---
+### Prompt 539
+**Timestamp**: 2026-12-05T13:43:28+05:30
+```text
+Please analyse & fix all the issues reported in these logs
+```
+
+---
+### Prompt 540
+**Timestamp**: 2026-12-05T13:44:28+05:30
+```text
+resume
+```
+
+---
+### Prompt 541
+**Timestamp**: 2026-12-05T15:58:18+05:30
+```text
+resume
+```
+
+---
+### Prompt 542
+**Timestamp**: 2026-12-05T16:15:46+05:30
+```text
+Please commit the current changes so far. 
+
+ 
+
+Also,
+
+1. Worker location, don't do any change for now
+2. Vendor RFQ list: Please fix this privacy issue. 
+3. Vendor search: I am ok with proposed solution but make sure this migration passed fine in github actions, last time, we tried similar change, but it failed. 
+4. Unused query: Remove any unneccaessary thing, if not needed.
+5. Skip for now
+6. Skip for now
+```
+---
+### Prompt 543
+**Timestamp**: 2026-12-05T17:15:05+05:30
+```text
+resume
+```
+
+---
+### Prompt 544
+**Timestamp**: 2026-12-05T20:08:08+05:30
+```text
+Database Optimization : Configure assistant instructions to audit database queries for efficiency and to streamline data fetching across the application. 
+
+Additionally, implement optimizations to minimize database compute hours, reduce resource usage, and enhance overall infrastructure efficiency.
+
+Please review the codebase to identify any locations where excessive or redundant data is being retrieved, and determine how to eliminate those unnecessary fetches.
+
+Currently we are using D1 database, where i see a lot of unnecessary database queries are happening, Can you please check & how we can optimize D1 database.
+```
+
+---
+### Prompt 545
+**Timestamp**: 2026-12-05T21:30:21+05:30
+```text
+keep commiting the changes
+```
+
+---
+### Prompt 546
+**Timestamp**: 2026-12-06T08:05:50+05:30
+```text
+@[c:\Users\procu\Desktop\Code\work\Enterprise_qua_nextjs\logs-2026-12-06T02_34_00.971Z.csv] 
+
+
+Still some errors & warnings please check
+```
+
+

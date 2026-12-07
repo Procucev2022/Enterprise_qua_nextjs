@@ -368,6 +368,9 @@ describe('Domain queries (vendors + RFQs, Neon PostgreSQL)', () => {
       test('skips full-table COUNT(*) on D1 free-text search and uses limit + 1 pagination window', async () => {
         const d1Bridge = require('../src/db/d1Bridge');
         jest.spyOn(d1Bridge, 'getD1Binding').mockReturnValue({});
+        // The raw JSON search, as before vendor_search_text is complete (vendorSearchText.test.js
+        // covers the table path).
+        jest.spyOn(require('../src/db/vendorSearchTextQueries'), 'isVendorSearchTextReady').mockResolvedValue(false);
         try {
           const query = jest
             .fn()
@@ -1672,7 +1675,10 @@ describe('Domain queries (vendors + RFQs, Neon PostgreSQL)', () => {
     test('setActiveBuyerAccountInDB flags exactly the given id active', async () => {
       pool.pool = { query: jest.fn().mockResolvedValue({}) };
       await domainQueries.setActiveBuyerAccountInDB('buyer-2');
-      expect(pool.pool.query).toHaveBeenCalledWith('UPDATE buyer_accounts SET is_active = (id = $1)', ['buyer-2']);
+      expect(pool.pool.query).toHaveBeenCalledWith(
+        'UPDATE buyer_accounts SET is_active = (id = $1) WHERE is_active = TRUE OR id = $1',
+        ['buyer-2']
+      );
     });
 
     test('setActiveBuyerAccountDurablyInDB returns the persisted target row', async () => {
@@ -3113,7 +3119,8 @@ describe('D1 streamlined vendor search queries', () => {
     const d1Queries = query.mock.calls.map(([, , options]) => options?.d1Text).filter(Boolean);
     expect(d1Queries).toHaveLength(2);
     expect(d1Queries.every((sql) => !sql.includes('vendors_search_fts'))).toBe(true);
-    expect(d1Queries[0]).toContain("lower(json_extract(raw,'$.buyerId')) IS NULL");
+    expect(d1Queries[0]).toContain("json_extract(raw,'$.buyerId') IS NULL");
+    expect(d1Queries[0]).not.toContain("lower(json_extract(raw,'$.buyerId')) IS NULL");
     expect(d1Queries[0]).toContain('lower(json_extract(raw,\'$.name\')) LIKE lower($1)');
 
     // Test category, state, minRating, verifiedOnly filters

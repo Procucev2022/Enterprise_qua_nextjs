@@ -848,6 +848,87 @@ describe('emailGatewayService.pollViaGmailApi', () => {
     expect(api.users.messages.list).not.toHaveBeenCalled();
     mailTransport.resetCooldowns();
   });
+
+  test('pollViaGmailApi warns once per cooldown instead of on every skipped poll', async () => {
+    const mailTransport = require('../src/services/mailTransport');
+    emailGatewayService.resetPollCooldownWarnings();
+    jest.spyOn(mailTransport, 'loadPersistedCooldowns').mockResolvedValue(true);
+    if (typeof mailerService.getGmailOAuthClient !== 'function') mailerService.getGmailOAuthClient = () => ({});
+    if (typeof mailerService.getGmailProviderKey !== 'function') mailerService.getGmailProviderKey = () => '';
+    jest.spyOn(mailerService, 'getGmailOAuthClient').mockReturnValue({});
+    jest.spyOn(mailerService, 'getGmailProviderKey').mockReturnValue('gmail:buyer:warnonce');
+    const until = Date.now() + 60 * 60 * 1000;
+    const getCooldown = jest.spyOn(mailTransport, 'getCooldown')
+      .mockReturnValue({ until, reason: 'credentials rejected: invalid_grant' });
+    const warn = jest.spyOn(logger, 'warn').mockImplementation(() => {});
+    const skipWarnings = () => warn.mock.calls.filter(([message]) => message === 'Email gateway poll skipped: Gmail credentials are cooling down');
+    const config = emailGatewayService.resolveConfig(FULL_ENV);
+
+    for (let minute = 0; minute < 3; minute += 1) {
+      await expect(emailGatewayService.pollViaGmailApi(config)).resolves.toEqual({
+        skipped: true,
+        status: 'cooling_down',
+        reason: 'credentials rejected: invalid_grant',
+        until: new Date(until).toISOString(),
+      });
+    }
+    expect(skipWarnings()).toHaveLength(1);
+    expect(skipWarnings()[0][1]).toEqual(expect.objectContaining({ providerKey: 'gmail:buyer:warnonce', until: new Date(until).toISOString() }));
+
+    // A new cooldown (the replaced token failed again) is reported.
+    getCooldown.mockReturnValue({ until: until + 1000, reason: 'credentials rejected: invalid_grant' });
+    await emailGatewayService.pollViaGmailApi(config);
+    expect(skipWarnings()).toHaveLength(2);
+
+    // Once the cooldown ends, the next one is reported even if it ends at the same time.
+    jest.spyOn(googleapis.google, 'gmail').mockReturnValue({
+      users: { labels: { list: jest.fn().mockRejectedValue(new Error('network down')), create: jest.fn() }, messages: { list: jest.fn() } },
+    });
+    getCooldown.mockReturnValue(null);
+    await emailGatewayService.pollViaGmailApi(config);
+    getCooldown.mockReturnValue({ until: until + 1000, reason: 'credentials rejected: invalid_grant' });
+    await emailGatewayService.pollViaGmailApi(config);
+    expect(skipWarnings()).toHaveLength(3);
+
+    // An already-persisted cooldown loaded by a fresh cold-started isolate logs once at INFO
+    // instead of repeating WARN alerts across every isolate recycle.
+    emailGatewayService.resetPollCooldownWarnings();
+    const info = jest.spyOn(logger, 'info').mockImplementation(() => {});
+    const isPersistedSpy = jest.spyOn(mailTransport, 'isPersistedCooldown').mockReturnValue(true);
+    await emailGatewayService.pollViaGmailApi(config);
+    await emailGatewayService.pollViaGmailApi(config);
+    expect(skipWarnings()).toHaveLength(3);
+    const persistedInfos = info.mock.calls.filter(([message]) => message === 'Email gateway poll skipped: Gmail credentials are cooling down');
+    expect(persistedInfos).toHaveLength(1);
+    expect(persistedInfos[0][1]).toEqual(expect.objectContaining({
+      providerKey: 'gmail:buyer:warnonce',
+      persisted: true,
+    }));
+    isPersistedSpy.mockRestore();
+    emailGatewayService.resetPollCooldownWarnings();
+  });
+
+  test('pollBothInboxesOnce names the skipped mailboxes in its summary', async () => {
+    const info = jest.spyOn(logger, 'info').mockImplementation(() => {});
+    jest.spyOn(emailGatewayService, 'pollOnce').mockResolvedValueOnce({ skipped: true, status: 'cooling_down', reason: 'revoked' });
+    jest.spyOn(emailGatewayService, 'pollVendorViaGmailApi').mockResolvedValueOnce({ skipped: true, reason: 'disabled' });
+
+    await emailGatewayService.pollBothInboxesOnce();
+
+    expect(info).toHaveBeenCalledWith(
+      'Dual-inbox poll completed: 0 ingested of 0 considered across mailboxes; 2 skipped (buyer:cooling_down, vendor:skipped)',
+      expect.objectContaining({ skippedMailboxes: ['buyer:cooling_down', 'vendor:skipped'] }),
+      'EMAIL_GATEWAY'
+    );
+
+    info.mockClear();
+    jest.spyOn(emailGatewayService, 'pollOnce').mockResolvedValueOnce({ skipped: false, considered: 1, ingested: 1 });
+    jest.spyOn(emailGatewayService, 'pollVendorViaGmailApi').mockResolvedValueOnce({ skipped: false, considered: 0, ingested: 0 });
+    await emailGatewayService.pollBothInboxesOnce();
+    const [message, meta] = info.mock.calls.find(([text]) => text.startsWith('Dual-inbox poll completed'));
+    expect(message).toBe('Dual-inbox poll completed: 1 ingested of 1 considered across mailboxes');
+    expect(meta).not.toHaveProperty('skippedMailboxes');
+  });
 });
 
 describe('emailGatewayService start and stop', () => {

@@ -159,6 +159,25 @@ describe('Backend LoggerService Unit Tests', () => {
     expect(serialized).not.toContain('private-key-value');
   });
 
+  test('keeps query ids and underscore-joined ids intact while still masking phone numbers', () => {
+    const entry = testLogger.info(
+      'Recorded login log_sess_1796457367325_01502469; call 9876543210 or +919876543210',
+      {
+        id: 'log_sess_1796457367325_01502469',
+        queryId: '120934455768',
+        note: 'vendor phone 9876543210',
+      },
+      'AUTH_LOGIN'
+    );
+
+    expect(entry.message).toContain('log_sess_1796457367325_01502469');
+    expect(entry.message).not.toContain('9876543210');
+    expect(entry.message).toContain('call ***10 or ***10');
+    expect(entry.metadata.id).toBe('log_sess_1796457367325_01502469');
+    expect(entry.metadata.queryId).toBe('120934455768');
+    expect(entry.metadata.note).toBe('vendor phone ***10');
+  });
+
   test('accepts client stack traces and redacts them before persistence', () => {
     const entry = testLogger.error('Browser request failed', {
       stackTrace: 'Error: request failed at buyer@example.com?token=private-token',
