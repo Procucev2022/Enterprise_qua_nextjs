@@ -1734,7 +1734,9 @@ describe('Modals.tsx', () => {
       expect(screen.getByText('₹17,699')).toBeInTheDocument();
       expect(screen.getByText('₹8,850')).toBeInTheDocument();
       expect(screen.getByText('297')).toBeInTheDocument();
-      expect(screen.getByText('297 credits')).toBeInTheDocument();
+      expect(screen.queryByText(/Billing Cycle:/i)).not.toBeInTheDocument();
+      expect(screen.queryByText(/Available RFQ Credits \(Account Balance\)/i)).not.toBeInTheDocument();
+      expect(screen.queryByText(/256-bit SSL Encrypted Checkout/i)).not.toBeInTheDocument();
     });
 
     it('shows the GST rate in the label only when the pricing data supplies it', () => {

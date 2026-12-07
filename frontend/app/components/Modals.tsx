@@ -1839,11 +1839,11 @@ export function SubscriptionPaymentModal({ isOpen, onClose, planId, planName, pr
       }}
     >
       <div
-        className="modal-content max-w-lg w-full overflow-hidden bg-white dark:bg-gray-900 text-slate-900 dark:text-white rounded-2xl shadow-2xl border border-slate-200/90 dark:border-indigo-500/30"
+        className="modal-content max-w-lg w-full max-h-[90vh] flex flex-col overflow-hidden bg-white dark:bg-gray-900 text-slate-900 dark:text-white rounded-2xl shadow-2xl border border-slate-200/90 dark:border-indigo-500/30"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Top Header */}
-        <div className="px-6 py-4 bg-gradient-to-r from-slate-50 via-indigo-50/50 to-slate-50 dark:from-gray-900 dark:via-indigo-950/30 dark:to-gray-900 border-b border-slate-200/80 dark:border-gray-800 flex items-center justify-between gap-3">
+        <div className="px-6 py-4 bg-gradient-to-r from-slate-50 via-indigo-50/50 to-slate-50 dark:from-gray-900 dark:via-indigo-950/30 dark:to-gray-900 border-b border-slate-200/80 dark:border-gray-800 flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
             <div className="w-10 h-10 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0 shadow-sm shadow-indigo-500/20">
               <CreditCard size={19} />
@@ -1873,7 +1873,7 @@ export function SubscriptionPaymentModal({ isOpen, onClose, planId, planName, pr
           </button>
         </div>
 
-        <div className="p-6 space-y-4 text-xs">
+        <div className="p-6 space-y-4 text-xs overflow-y-auto flex-1">
           {/* Selected Plan Banner */}
           <div className="p-4 rounded-xl bg-slate-50/90 dark:bg-gray-800/60 border border-slate-200/90 dark:border-gray-700/80 flex flex-wrap items-center justify-between gap-2">
             <div>
@@ -1883,11 +1883,6 @@ export function SubscriptionPaymentModal({ isOpen, onClose, planId, planName, pr
               <div className="text-sm font-extrabold text-slate-900 dark:text-white mt-0.5">
                 {planName}
               </div>
-              {billingDurationLabel && (
-                <div className="text-[11px] text-slate-500 dark:text-gray-400 mt-0.5">
-                  Billing Cycle: <span className="font-semibold text-slate-700 dark:text-gray-300">{billingDurationLabel}</span>
-                </div>
-              )}
             </div>
             <div className="flex flex-col items-end gap-1.5">
               {breakdown?.isUpgradeDiscount && (
@@ -1953,13 +1948,6 @@ export function SubscriptionPaymentModal({ isOpen, onClose, planId, planName, pr
                   <span>{gstLabelFor(breakdown.gstPercent)}</span>
                   <span className="mono font-semibold text-slate-900 dark:text-white">{breakdown.gstAmount}</span>
                 </div>
-
-                {typeof breakdown.availableCredits === 'number' && (
-                  <div className="border-t border-slate-100 dark:border-gray-800 pt-2 flex items-center justify-between text-[11px] text-slate-500 dark:text-gray-400">
-                    <span>Available RFQ Credits (Account Balance)</span>
-                    <span className="mono font-bold text-slate-700 dark:text-gray-200">{breakdown.availableCredits} credits</span>
-                  </div>
-                )}
               </div>
             </div>
           )}
@@ -1992,30 +1980,24 @@ export function SubscriptionPaymentModal({ isOpen, onClose, planId, planName, pr
         </div>
 
         {/* Footer */}
-        <div className="px-6 py-4 bg-slate-50/80 dark:bg-gray-900/80 border-t border-slate-200/80 dark:border-gray-800 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-gray-400">
-            <Lock size={12} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
-            <span>256-bit SSL Encrypted Checkout</span>
-          </div>
-          <div className="flex items-center gap-2.5 ml-auto">
-            <button
-              type="button"
-              onClick={onClose}
-              disabled={processing}
-              className="btn btn-ghost btn-sm font-semibold"
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              onClick={() => void handlePay()}
-              disabled={processing}
-              className="btn btn-primary bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-500 hover:to-blue-500 border-none text-white font-bold px-5 py-2 rounded-xl shadow-md shadow-indigo-500/20 flex items-center gap-2"
-            >
-              <CreditCard size={14} />
-              <span>{processing ? 'Redirecting to secure payment…' : `Pay ${price}`}</span>
-            </button>
-          </div>
+        <div className="px-6 py-4 bg-slate-50/80 dark:bg-gray-900/80 border-t border-slate-200/80 dark:border-gray-800 flex items-center justify-end gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={processing}
+            className="btn btn-ghost btn-sm font-semibold"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={() => void handlePay()}
+            disabled={processing}
+            className="btn btn-primary bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-500 hover:to-blue-500 border-none text-white font-bold px-5 py-2 rounded-xl shadow-md shadow-indigo-500/20 flex items-center gap-2"
+          >
+            <CreditCard size={14} />
+            <span>{processing ? 'Redirecting to secure payment…' : `Pay ${price}`}</span>
+          </button>
         </div>
       </div>
     </div>
