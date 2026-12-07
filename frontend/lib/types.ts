@@ -84,6 +84,7 @@ export interface LineItemQuote {
   gstAmount?: number;
   leadTimeDays?: number;
   warrantyYears?: number;
+  warranty?: number;
   remarks?: string;
 }
 
@@ -4183,6 +4184,7 @@ export interface BidComparisonLineItemPricing {
 /** Computed commercial summary values for one vendor quote column. */
 export interface BidComparisonQuoteSummary {
   basicAmount: number | null;
+  discountAmount: number | null;
   gstAmount: number | null;
   totalAmount: number | null;
   deliveryCharges: number;
