@@ -1908,6 +1908,8 @@ export const UI_STRINGS = {
     signedInAs: 'Signed in as {userName} ({userRole}) — {orgName}.',
     otpDispatched:
       'A {codeLength}-digit verification code has been emailed to {email}. It expires in {expiryMinutes} minutes.',
+    otpDispatchedSmsFallbackBanner:
+      'Verification OTP sent to your mobile +91 {mobile} because email could not be delivered right now. Enter it below to sign in.',
     // OTP requests. The server's own message is shown whenever it is present; these
     // strings supply the titles and fallbacks. "Requested" is the accurate word: a
     // code can still be pending, or only partly delivered, when the response arrives.

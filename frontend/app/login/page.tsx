@@ -145,6 +145,7 @@ function LoginPageContent() {
   // the role comes from the account record after authentication.
   const [loginAuthMode, setLoginAuthMode] = useState<'password' | 'email_otp'>('password');
   const [loginOtpSent, setLoginOtpSent] = useState(false);
+  const [loginOtpDelivery, setLoginOtpDelivery] = useState<OtpDeliveryReport | null>(null);
   const [loginOtpInput, setLoginOtpInput] = useState('');
   const [otpVerificationWarning, setOtpVerificationWarning] = useState(false);
 
@@ -375,6 +376,7 @@ function LoginPageContent() {
       }
       // The code is never filled in or shown here. The user types the one that arrives.
       setLoginOtpInput('');
+      setLoginOtpDelivery(response.delivery || null);
       setLoginOtpSent(true);
       showToast(
         AUTH.otpRequestedTitle,
@@ -401,6 +403,7 @@ function LoginPageContent() {
         failOtpRequest(AUTH.otpRequestFailedTitle, response.error);
         return;
       }
+      setLoginOtpDelivery(response.delivery || null);
       showToast(
         AUTH.otpRequestedTitle,
         response.message || otpDispatchFallback(email),
@@ -664,6 +667,7 @@ function LoginPageContent() {
   const helperText = 'text-[11px] leading-snug text-slate-500 dark:text-gray-400 italic block mt-1.5';
 
   const otpModeActive = loginAuthMode === 'email_otp';
+  const smsFallbackOnly = loginOtpDelivery?.email === 'failed' && loginOtpDelivery?.sms === 'sent';
 
   const tabClass = (active: boolean) =>
     `pb-2.5 -mb-px text-sm sm:text-base border-b-2 transition-all ${active
@@ -772,14 +776,14 @@ function LoginPageContent() {
               <div className="flex items-center gap-6 border-b border-slate-200 dark:border-gray-800">
                 <button
                   type="button"
-                  onClick={() => { setAuthTab('login'); setLoginOtpSent(false); setOtpVerificationWarning(false); }}
+                  onClick={() => { setAuthTab('login'); setLoginOtpSent(false); setLoginOtpDelivery(null); setOtpVerificationWarning(false); }}
                   className={tabClass(authTab === 'login')}
                 >
                   Sign In
                 </button>
                 <button
                   type="button"
-                  onClick={() => { setAuthTab('register'); setLoginOtpSent(false); setOtpVerificationWarning(false); }}
+                  onClick={() => { setAuthTab('register'); setLoginOtpSent(false); setLoginOtpDelivery(null); setOtpVerificationWarning(false); }}
                   className={tabClass(authTab === 'register')}
                 >
                   Create Account
@@ -797,14 +801,14 @@ function LoginPageContent() {
                     <div className="flex rounded-xl bg-[#EEF2F6] dark:bg-gray-800/80 p-1">
                       <button
                         type="button"
-                        onClick={() => { setLoginAuthMode('password'); setLoginOtpSent(false); setOtpVerificationWarning(false); }}
+                        onClick={() => { setLoginAuthMode('password'); setLoginOtpSent(false); setLoginOtpDelivery(null); setOtpVerificationWarning(false); }}
                         className={modeClass(loginAuthMode === 'password')}
                       >
                         Password
                       </button>
                       <button
                         type="button"
-                        onClick={() => { setLoginAuthMode('email_otp'); setLoginOtpSent(false); setOtpVerificationWarning(false); }}
+                        onClick={() => { setLoginAuthMode('email_otp'); setLoginOtpSent(false); setLoginOtpDelivery(null); setOtpVerificationWarning(false); }}
                         className={modeClass(loginAuthMode === 'email_otp')}
                       >
                         Email OTP
@@ -946,7 +950,13 @@ function LoginPageContent() {
                       /* VERIFY OTP */
                       <form onSubmit={handleVerifyOtp} className="flex-1 flex flex-col justify-between gap-2">
                         <div className="p-3 rounded-xl bg-blue-50 dark:bg-blue-950/40 text-xs text-blue-700 dark:text-blue-300 border border-blue-200/60 break-words">
-                          A verification code has been emailed to <strong>{loginEmail}</strong>. Enter it below to sign in.
+                          {smsFallbackOnly ? (
+                            formatString(AUTH.otpDispatchedSmsFallbackBanner, { mobile: loginMobile })
+                          ) : (
+                            <>
+                              A verification code has been emailed to <strong>{loginEmail}</strong>. Enter it below to sign in.
+                            </>
+                          )}
                         </div>
 
                         <div>
@@ -978,7 +988,11 @@ function LoginPageContent() {
                         </div>
 
                         <div className="flex gap-2 pt-1">
-                          <button type="button" onClick={() => setLoginOtpSent(false)} className="btn btn-secondary text-sm w-1/3 py-3 rounded-xl">
+                          <button
+                            type="button"
+                            onClick={() => { setLoginOtpSent(false); setLoginOtpDelivery(null); }}
+                            className="btn btn-secondary text-sm w-1/3 py-3 rounded-xl"
+                          >
                             Back
                           </button>
                           <button type="submit" disabled={submitting} className={`${primaryBtn} w-2/3`}>
