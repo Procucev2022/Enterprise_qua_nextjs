@@ -5,7 +5,6 @@ import { useRouter } from 'next/navigation';
 import { useApp } from '@/lib/store';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import { authClient } from '@/lib/authClient';
-import { rfqAttachmentUrl } from '@/lib/rfqClient';
 import { logger } from '@/lib/logger';
 import { SubscriptionPaymentModal } from '@/app/components/Modals';
 import CategorySearchInput from '@/app/components/CategorySearchInput';
@@ -121,6 +120,7 @@ export default function OpportunityFeed({
   );
   const [selectedSubmittedBid, setSelectedSubmittedBid] = React.useState<any | null>(null);
   const [locallyDownloadedRfqIds, setLocallyDownloadedRfqIds] = React.useState<string[]>([]);
+  const downloadingRfqRef = React.useRef<Set<string>>(new Set());
 
   // Helper to determine if a quote was submitted by this vendor
   const isMyQuote = React.useCallback((q: any) => {
@@ -646,6 +646,9 @@ export default function OpportunityFeed({
       'Content-Type': 'application/json',
       ...vendorAuthHeaders(),
     };
+    const rfqKey = rfqNum || rfqId || String(opp.rfqNumber || '');
+    if (downloadingRfqRef.current.has(rfqKey)) return;
+    downloadingRfqRef.current.add(rfqKey);
     try {
       const res = await fetch(`/api/rfqs/${encodeURIComponent(opp.rfqNumber)}/download`, {
         method: 'POST',
@@ -679,7 +682,7 @@ export default function OpportunityFeed({
         throw new Error(data.error || 'Could not generate the RFQ specification.');
       }
 
-      // The RFQ text info as a real downloaded file
+      // The RFQ text info as a real downloaded file (single file per click)
       const htmlBody: string = data.data?.htmlBody || '';
       const specUrl = URL.createObjectURL(new Blob([htmlBody], { type: 'text/html' }));
       const specLink = document.createElement('a');
@@ -689,28 +692,6 @@ export default function OpportunityFeed({
       specLink.click();
       specLink.remove();
       URL.revokeObjectURL(specUrl);
-
-      // Supporting documents the buyer attached
-      try {
-        const rfqRes = await fetch(`/api/rfqs/${encodeURIComponent(opp.rfqNumber)}`, { headers: authHeaders });
-        const rfqData = await rfqRes.json();
-        const attachments = rfqRes.ok && rfqData.success ? rfqData.data?.attachments || [] : [];
-        for (const file of attachments) {
-          const fileRes = await fetch(rfqAttachmentUrl(file.id), { headers: authHeaders });
-          if (!fileRes.ok) continue;
-          const blob = await fileRes.blob();
-          const fileUrl = URL.createObjectURL(blob);
-          const fileLink = document.createElement('a');
-          fileLink.href = fileUrl;
-          fileLink.download = file.fileName || `${opp.rfqNumber}-attachment`;
-          document.body.appendChild(fileLink);
-          fileLink.click();
-          fileLink.remove();
-          URL.revokeObjectURL(fileUrl);
-        }
-      } catch {
-        // Ignored
-      }
 
       setLocallyDownloadedRfqIds((prev) => (prev.includes(opp.rfqNumber) ? prev : [...prev, opp.rfqNumber]));
       await refreshVendorCredits();
@@ -731,6 +712,8 @@ export default function OpportunityFeed({
         err instanceof Error && err.message ? err.message : 'Could not download the RFQ specification.',
         'warning'
       );
+    } finally {
+      downloadingRfqRef.current.delete(rfqKey);
     }
   };
 
