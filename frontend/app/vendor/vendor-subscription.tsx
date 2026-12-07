@@ -127,8 +127,9 @@ export default function VendorSubscriptionCenter() {
   const isPricingLoading = pricing === null && !pricingFailed;
 
   const connectPrice = getPaidVendorPlanPrice(pricing, 'connect');
-  const selectPrice = getPaidVendorUpgradePrice(pricing, vendorSubscription, 'select');
+  const selectPrice = getPaidVendorPlanPrice(pricing, 'select');
   const paidPlanPrice = (plan: PaidVendorPlanId) => (plan === 'connect' ? connectPrice : selectPrice);
+  const upgradePlanPrice = (plan: PaidVendorPlanId) => getPaidVendorUpgradePrice(pricing, vendorSubscription, plan);
   const connectRfqQuota = getPaidVendorPlanRfqQuota(pricing, 'connect');
   const selectRfqQuota = getPaidVendorPlanRfqQuota(pricing, 'select');
   const catalogueLimit = getVendorCatalogueLimit(pricing);
@@ -162,7 +163,7 @@ export default function VendorSubscriptionCenter() {
       void handleSubscribe(plan);
       return;
     }
-    const price = paidPlanPrice(plan);
+    const price = upgradePlanPrice(plan);
     if (!price) {
       showToast(UI_STRINGS.vendorWorkspace.pricingUnavailableTitle, UI_STRINGS.vendorWorkspace.pricingUnavailableMessage, 'warning');
       return;
