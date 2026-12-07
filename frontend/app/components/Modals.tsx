@@ -1770,6 +1770,22 @@ interface SubscriptionPaymentModalProps {
     gstAmount: string;
     /** GST rate in percent from the pricing response. Omitted, the label shows "GST" with no rate. */
     gstPercent?: number;
+    /** Original full plan base price before any upgrade discount/credit. */
+    originalBasePrice?: string;
+    /** Original full plan GST amount before any upgrade discount/credit. */
+    originalGstAmount?: string;
+    /** Original full plan total (with GST) before any upgrade discount/credit. */
+    originalTotalWithGst?: string;
+    /** Discount / upgrade credit applied to the base plan price. */
+    discountAmount?: string;
+    /** Discount / upgrade credit applied including GST. */
+    discountTotalAmount?: string;
+    /** Human-readable label explaining the discount (e.g., "Connect Plan Upgrade Credit"). */
+    discountLabel?: string;
+    /** Available RFQ credits on the vendor's account (shown for transparency). */
+    availableCredits?: number | null;
+    /** Whether this payment is an upgrade from an existing paid plan. */
+    isUpgradeDiscount?: boolean;
   };
   /** Creates a real Zoho payment link for `planId` and resolves its redirect URL, or null on failure (a toast is already shown by the caller). */
   createPaymentLink: (planId: string) => Promise<string | null>;
@@ -1816,64 +1832,171 @@ export function SubscriptionPaymentModal({ isOpen, onClose, planId, planName, pr
     <div
       role="dialog"
       aria-modal="true"
-      className="modal-overlay"
+      aria-labelledby="secure-payment-modal-title"
+      className="modal-overlay backdrop-blur-xs"
       onClick={(e) => {
         if (e.target === e.currentTarget && !processing) onClose();
       }}
     >
       <div
-        className="modal-content max-w-md p-6 bg-white dark:bg-gray-900 text-slate-900 dark:text-white rounded-2xl shadow-2xl border border-slate-200 dark:border-indigo-500/40"
+        className="modal-content max-w-lg w-full max-h-[90vh] flex flex-col overflow-hidden bg-white dark:bg-gray-900 text-slate-900 dark:text-white rounded-2xl shadow-2xl border border-slate-200/90 dark:border-indigo-500/30"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-gray-800">
-          <div className="flex items-center gap-2.5">
-            <div className="p-2 rounded-lg bg-indigo-50 dark:bg-indigo-500/20 text-indigo-600 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-500/30">
-              <CreditCard size={18} />
+        {/* Top Header */}
+        <div className="px-6 py-4 bg-gradient-to-r from-slate-50 via-indigo-50/50 to-slate-50 dark:from-gray-900 dark:via-indigo-950/30 dark:to-gray-900 border-b border-slate-200/80 dark:border-gray-800 flex items-center justify-between gap-3 shrink-0">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0 shadow-sm shadow-indigo-500/20">
+              <CreditCard size={19} />
             </div>
-            <div>
-              <h3 className="text-base font-bold text-slate-900 dark:text-white">Secure Payment</h3>
-              <p className="text-xs text-slate-500 dark:text-gray-400">You&apos;ll complete payment on Zoho&apos;s secure checkout page</p>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <h3 id="secure-payment-modal-title" className="text-base font-extrabold tracking-tight text-slate-900 dark:text-white">
+                  Secure Payment
+                </h3>
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/70">
+                  <ShieldCheck size={11} /> Zoho Verified
+                </span>
+              </div>
+              <p className="text-xs text-slate-500 dark:text-gray-400 mt-0.5">
+                You&apos;ll complete payment on Zoho&apos;s secure checkout page
+              </p>
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
             disabled={processing}
-            className="text-slate-400 hover:text-slate-900 dark:hover:text-white p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-gray-800 disabled:opacity-40"
+            aria-label="Close payment modal"
+            className="text-slate-400 hover:text-slate-800 dark:hover:text-white p-1.5 rounded-lg hover:bg-slate-200/60 dark:hover:bg-gray-800 transition-colors disabled:opacity-40 cursor-pointer"
           >
             <X size={18} />
           </button>
         </div>
 
-        <div className="space-y-3 my-4 text-xs">
-          <div className="p-3 rounded-lg bg-slate-50 dark:bg-gray-800/80 border border-slate-200 dark:border-gray-700 flex items-center justify-between">
-            <span className="text-slate-500 dark:text-gray-400">Plan</span>
-            <span className="font-bold text-slate-900 dark:text-white">{planName}</span>
-          </div>
-          {breakdown && (
-            <div className="p-3 rounded-lg bg-slate-50 dark:bg-gray-800/80 border border-slate-200 dark:border-gray-700 space-y-1.5">
-              <div className="flex items-center justify-between text-slate-500 dark:text-gray-400">
-                <span>Base Plan Price</span>
-                <span className="font-semibold text-slate-700 dark:text-gray-200">{breakdown.basePrice}</span>
+        <div className="p-6 space-y-4 text-xs overflow-y-auto flex-1">
+          {/* Selected Plan Banner */}
+          <div className="p-4 rounded-xl bg-slate-50/90 dark:bg-gray-800/60 border border-slate-200/90 dark:border-gray-700/80 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-gray-400">
+                Selected Plan
               </div>
-              <div className="flex items-center justify-between text-slate-500 dark:text-gray-400">
-                <span>{gstLabelFor(breakdown.gstPercent)}</span>
-                <span className="font-semibold text-slate-700 dark:text-gray-200">{breakdown.gstAmount}</span>
+              <div className="text-sm font-extrabold text-slate-900 dark:text-white mt-0.5">
+                {planName}
+              </div>
+            </div>
+            <div className="flex flex-col items-end gap-1.5">
+              {breakdown?.isUpgradeDiscount && (
+                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-bold bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
+                  <Sparkles size={11} /> Upgrade Discount Applied
+                </span>
+              )}
+              {typeof breakdown?.availableCredits === 'number' && (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/70">
+                  Available Credits: <span className="mono font-black">{breakdown.availableCredits}</span>
+                </span>
+              )}
+            </div>
+          </div>
+
+          {/* Detailed Price Breakdown */}
+          {breakdown && (
+            <div className="rounded-xl border border-slate-200/90 dark:border-gray-700/80 bg-white dark:bg-gray-800/40 overflow-hidden">
+              <div className="px-4 py-2.5 bg-slate-50/80 dark:bg-gray-800/80 border-b border-slate-200/80 dark:border-gray-700/80 flex items-center justify-between">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-gray-400">
+                  Price Breakdown
+                </span>
+                {breakdown.isUpgradeDiscount && breakdown.discountAmount && (
+                  <span className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400">
+                    You save {breakdown.discountAmount} + GST
+                  </span>
+                )}
+              </div>
+
+              <div className="p-4 space-y-2.5">
+                {breakdown.isUpgradeDiscount && breakdown.originalBasePrice ? (
+                  <>
+                    <div className="flex items-center justify-between text-slate-600 dark:text-gray-300">
+                      <span>Original Plan Price (Base)</span>
+                      <span className="mono font-semibold text-slate-900 dark:text-white">{breakdown.originalBasePrice}</span>
+                    </div>
+
+                    {breakdown.discountAmount && (
+                      <div className="p-2.5 rounded-lg bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-800/60 space-y-1">
+                        <div className="flex items-center justify-between text-emerald-700 dark:text-emerald-300 font-semibold">
+                          <span>{breakdown.discountLabel || 'Applicable Upgrade Discount'}</span>
+                          <span className="mono font-bold">− {breakdown.discountAmount}</span>
+                        </div>
+                        <p className="text-[10px] text-emerald-700/80 dark:text-emerald-300/80 leading-relaxed">
+                          Your existing paid plan value is deducted from the full plan price ({breakdown.originalBasePrice} − {breakdown.discountAmount} = {breakdown.basePrice}).
+                        </p>
+                      </div>
+                    )}
+
+                    <div className="border-t border-dashed border-slate-200 dark:border-gray-700 pt-2.5 flex items-center justify-between text-slate-700 dark:text-gray-200">
+                      <span className="font-semibold">Discounted Base Price</span>
+                      <span className="mono font-bold text-slate-900 dark:text-white">{breakdown.basePrice}</span>
+                    </div>
+                  </>
+                ) : (
+                  <div className="flex items-center justify-between text-slate-600 dark:text-gray-300">
+                    <span>Base Plan Price</span>
+                    <span className="mono font-semibold text-slate-900 dark:text-white">{breakdown.basePrice}</span>
+                  </div>
+                )}
+
+                <div className="flex items-center justify-between text-slate-600 dark:text-gray-300">
+                  <span>{gstLabelFor(breakdown.gstPercent)}</span>
+                  <span className="mono font-semibold text-slate-900 dark:text-white">{breakdown.gstAmount}</span>
+                </div>
               </div>
             </div>
           )}
-          <div className="p-3 rounded-lg bg-slate-50 dark:bg-gray-800/80 border border-slate-200 dark:border-gray-700 flex items-center justify-between">
-            <span className="text-slate-500 dark:text-gray-400">Amount Due</span>
-            <span className="font-black text-lg text-indigo-600 dark:text-indigo-400">{price}</span>
+
+          {/* Final Payable Amount */}
+          <div className="p-4 rounded-xl bg-gradient-to-r from-indigo-50 via-blue-50/70 to-indigo-50 dark:from-indigo-950/50 dark:via-blue-950/30 dark:to-indigo-950/50 border border-indigo-200/90 dark:border-indigo-500/40 flex items-center justify-between gap-3">
+            <div>
+              <div className="text-xs font-extrabold text-slate-900 dark:text-white">Final Payable Amount</div>
+              <div className="text-[10px] text-slate-500 dark:text-gray-400 mt-0.5">
+                Inclusive of all applicable taxes
+              </div>
+            </div>
+            <div className="text-right">
+              {breakdown?.isUpgradeDiscount && breakdown.originalTotalWithGst && (
+                <div className="text-[11px] text-slate-400 dark:text-gray-500 line-through mono">
+                  {breakdown.originalTotalWithGst}
+                </div>
+              )}
+              <div className="text-xl font-black tracking-tight text-indigo-700 dark:text-indigo-300 mono">
+                {price}
+              </div>
+            </div>
           </div>
-          {error && <p className="text-[11px] text-rose-600 dark:text-rose-400">{error}</p>}
+
+          {error && (
+            <div className="p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-[11px] text-rose-700 dark:text-rose-300 font-medium">
+              {error}
+            </div>
+          )}
         </div>
 
-        <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-200 dark:border-gray-800">
-          <button onClick={onClose} disabled={processing} className="btn btn-ghost btn-sm">
+        {/* Footer */}
+        <div className="px-6 py-4 bg-slate-50/80 dark:bg-gray-900/80 border-t border-slate-200/80 dark:border-gray-800 flex items-center justify-end gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={processing}
+            className="btn btn-ghost btn-sm font-semibold"
+          >
             Cancel
           </button>
-          <button onClick={() => void handlePay()} disabled={processing} className="btn btn-primary">
-            <CreditCard size={14} /> {processing ? 'Redirecting to secure payment…' : `Pay ${price}`}
+          <button
+            type="button"
+            onClick={() => void handlePay()}
+            disabled={processing}
+            className="btn btn-primary bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-500 hover:to-blue-500 border-none text-white font-bold px-5 py-2 rounded-xl shadow-md shadow-indigo-500/20 flex items-center gap-2"
+          >
+            <CreditCard size={14} />
+            <span>{processing ? 'Redirecting to secure payment…' : `Pay ${price}`}</span>
           </button>
         </div>
       </div>

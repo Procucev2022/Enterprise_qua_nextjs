@@ -909,12 +909,24 @@ describe('bid form access', () => {
     await renderForm({
       vendorOpportunities: [opportunity()],
       vendorFreeCreditsRemaining: 0,
-      vendorUnlockedRfqIds: ['RFQ-100'],
+      vendorUnlockedRfqIds: [],
       currentUserSession: { ...VENDOR_SESSION, email: 'anyone@example.test' },
     });
 
     expect(within(rowFor('RFQ-100')).queryByRole('button', { name: /^Submit Quote$/ })).not.toBeInTheDocument();
     expect(within(rowFor('RFQ-100')).getByText('🔒 Premium Locked')).toBeInTheDocument();
+  });
+
+  test('allows submitting quote on an already-downloaded RFQ even when free credits are exhausted', async () => {
+    await renderForm({
+      vendorOpportunities: [opportunity()],
+      vendorFreeCreditsRemaining: 0,
+      vendorUnlockedRfqIds: ['RFQ-100'],
+      currentUserSession: { ...VENDOR_SESSION, email: 'anyone@example.test' },
+    });
+
+    expect(within(rowFor('RFQ-100')).getByRole('button', { name: /^Submit Quote$/ })).toBeEnabled();
+    expect(within(rowFor('RFQ-100')).queryByText('🔒 Premium Locked')).not.toBeInTheDocument();
   });
 });
 

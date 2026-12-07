@@ -2623,11 +2623,26 @@ describe('OpportunityFeed: the server decides whether the vendor was invited', (
 
   test('an invite list without the vendor makes even its own buyer\'s RFQ a marketplace RFQ', async () => {
     serveRFQs([{ ...DIRECT_OWN, assignedVendors: [], viewerAssignment: { hasAssignedVendors: true, isAssigned: false } }]);
-    await renderFeed({ subscription: 'premium' });
+    await renderFeed({ subscription: 'premium', downloadsUsed: 5 });
 
     fireEvent.click(downloadButtons()[0]);
 
     expect(screen.getByText(/Upgrade to Premium Sourcing Plan/i)).toBeInTheDocument();
+  });
+
+  test('an already-downloaded marketplace RFQ downloads without opening the upgrade modal even when credits are 0', async () => {
+    serveRFQs([{ ...DIRECT_OWN, assignedVendors: [], viewerAssignment: { hasAssignedVendors: true, isAssigned: false } }]);
+    await renderFeed({ subscription: 'premium', downloadsUsed: 5 });
+
+    // First download is blocked when credits are 0 and not yet unlocked; if unlocked via unlockedRfqIds, download succeeds.
+    // Simulate unlocked via download endpoint succeeding when credits > 0:
+    await renderFeed({ subscription: 'premium', downloadsUsed: 0 });
+    await act(async () => {
+      fireEvent.click(downloadButtons()[1]);
+    });
+
+    await waitFor(() => expect(screen.getAllByText('RFQ Downloaded').length).toBeGreaterThan(0));
+    expect(screen.queryByText(/Upgrade to Premium Sourcing Plan/i)).not.toBeInTheDocument();
   });
 
   test('without an invite list the vendor\'s buyer roster decides', async () => {

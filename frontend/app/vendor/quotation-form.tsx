@@ -640,8 +640,20 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
   // lock the vendor here; the server still enforces the quota on submit.
   const isPaidOrUnlimitedVendor =
     vendorSubscription === 'connect' || vendorSubscription === 'select' || vendorSubscription === 'unlimited';
-  const isRfqLockedForVendor = (rfqNumber: string) =>
-    !isPaidOrUnlimitedVendor && vendorFreeCreditsRemaining === 0 && !isOwnBuyerRfq(rfqNumber);
+  const isRfqLockedForVendor = (rfqNumber: string) => {
+    const norm = String(rfqNumber || '').toLowerCase().trim();
+    const isAlreadyUnlocked =
+      (vendorUnlockedRfqIds || []).some((id) => String(id).toLowerCase().trim() === norm) ||
+      locallyUnlockedRfqIds.some((id) => String(id).toLowerCase().trim() === norm);
+    const isAlreadySubmitted = submittedQuotes.some((q) => String(q.rfqNumber || '').toLowerCase().trim() === norm);
+    return (
+      !isPaidOrUnlimitedVendor &&
+      vendorFreeCreditsRemaining === 0 &&
+      !isOwnBuyerRfq(rfqNumber) &&
+      !isAlreadyUnlocked &&
+      !isAlreadySubmitted
+    );
+  };
 
   const resolveOpportunityCategory = useCallback((opp: VendorOpportunity): string => {
     const rfqRecord = rfqs.find((rfq) => rfq.rfqNumber === opp.rfqNumber);
