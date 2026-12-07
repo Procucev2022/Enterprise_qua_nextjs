@@ -1723,16 +1723,9 @@ describe('RFQ specification download', () => {
     fireEvent.click(await within(rowFor(rfqNumber)).findByRole('button', { name: /Download RFQ/ }));
   };
 
-  test('downloads the specification and every readable attachment, naming unnamed files after the RFQ', async () => {
+  test('downloads only the specification file once per click without downloading attached documents', async () => {
     stubFetch({
       preview: () => ({ body: { success: true, data: { htmlBody: '<p>Specification</p>' } } }),
-      rfq: () => ({
-        body: {
-          success: true,
-          data: { attachments: [{ id: 'att-1', fileName: 'drawing.pdf' }, { id: 'att-2' }, { id: 'att-3', fileName: 'gone.pdf' }] },
-        },
-      }),
-      attachment: (url) => (url.endsWith('att-3') ? { ok: false, status: 404 } : { blob: new Blob(['bytes']) }),
     });
     await renderForm({ vendorOpportunities: [opportunity()] });
 
@@ -1745,14 +1738,10 @@ describe('RFQ specification download', () => {
         'success'
       )
     );
-    expect(downloadedFileNames).toEqual(['RFQ-100-specification.html', 'drawing.pdf', 'RFQ-100-attachment']);
-    // Every temporary object URL is released once its file has been handed to the browser.
-    expect(URL.revokeObjectURL).toHaveBeenCalledTimes(3);
-    expect(callsTo('attachment').map(([url]) => url)).toEqual([
-      '/api/rfqs/attachments/att-1',
-      '/api/rfqs/attachments/att-2',
-      '/api/rfqs/attachments/att-3',
-    ]);
+    expect(downloadedFileNames).toEqual(['RFQ-100-specification.html']);
+    // Only the single specification object URL is created and released.
+    expect(URL.revokeObjectURL).toHaveBeenCalledTimes(1);
+    expect(callsTo('attachment')).toEqual([]);
     expect(mockRefreshVendorCredits).toHaveBeenCalledTimes(1);
     expect(mockRefreshFromDB).toHaveBeenCalledTimes(1);
     expect(mockAddAuditLog).toHaveBeenCalledWith(

@@ -5,7 +5,6 @@ import { useRouter } from 'next/navigation';
 import { useApp } from '@/lib/store';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import { authClient } from '@/lib/authClient';
-import { rfqAttachmentUrl } from '@/lib/rfqClient';
 import { logger } from '@/lib/logger';
 import { SubscriptionPaymentModal } from '@/app/components/Modals';
 import QuoteAttachmentLink from '@/app/components/QuoteAttachmentLink';
@@ -122,6 +121,7 @@ export default function OpportunityFeed({
   );
   const [selectedSubmittedBid, setSelectedSubmittedBid] = React.useState<any | null>(null);
   const [locallyDownloadedRfqIds, setLocallyDownloadedRfqIds] = React.useState<string[]>([]);
+  const downloadingRfqRef = React.useRef<Set<string>>(new Set());
 
   // Helper to determine if a quote was submitted by this vendor
   const isMyQuote = React.useCallback((q: any) => {
@@ -598,6 +598,10 @@ export default function OpportunityFeed({
 
 
   const handleDownloadRfq = async (opp: VendorOpportunity) => {
+    if (opp.status === 'Closed' || opp.status === 'Expired') {
+      showToast('RFQ Closed', 'Closed RFQs cannot be downloaded.', 'warning');
+      return;
+    }
     const rfqRecord = rfqs?.find((r) => r.rfqNumber === opp.rfqNumber);
     const mode = String(opp.sourcingMode || rfqRecord?.sourcingMode || '').toLowerCase().trim();
     const isPublicMode =
@@ -647,6 +651,9 @@ export default function OpportunityFeed({
       'Content-Type': 'application/json',
       ...vendorAuthHeaders(),
     };
+    const rfqKey = rfqNum || rfqId || String(opp.rfqNumber || '');
+    if (downloadingRfqRef.current.has(rfqKey)) return;
+    downloadingRfqRef.current.add(rfqKey);
     try {
       const res = await fetch(`/api/rfqs/${encodeURIComponent(opp.rfqNumber)}/download`, {
         method: 'POST',
@@ -680,7 +687,7 @@ export default function OpportunityFeed({
         throw new Error(data.error || 'Could not generate the RFQ specification.');
       }
 
-      // The RFQ text info as a real downloaded file
+      // The RFQ text info as a real downloaded file (single file per click)
       const htmlBody: string = data.data?.htmlBody || '';
       const specUrl = URL.createObjectURL(new Blob([htmlBody], { type: 'text/html' }));
       const specLink = document.createElement('a');
@@ -690,28 +697,6 @@ export default function OpportunityFeed({
       specLink.click();
       specLink.remove();
       URL.revokeObjectURL(specUrl);
-
-      // Supporting documents the buyer attached
-      try {
-        const rfqRes = await fetch(`/api/rfqs/${encodeURIComponent(opp.rfqNumber)}`, { headers: authHeaders });
-        const rfqData = await rfqRes.json();
-        const attachments = rfqRes.ok && rfqData.success ? rfqData.data?.attachments || [] : [];
-        for (const file of attachments) {
-          const fileRes = await fetch(rfqAttachmentUrl(file.id), { headers: authHeaders });
-          if (!fileRes.ok) continue;
-          const blob = await fileRes.blob();
-          const fileUrl = URL.createObjectURL(blob);
-          const fileLink = document.createElement('a');
-          fileLink.href = fileUrl;
-          fileLink.download = file.fileName || `${opp.rfqNumber}-attachment`;
-          document.body.appendChild(fileLink);
-          fileLink.click();
-          fileLink.remove();
-          URL.revokeObjectURL(fileUrl);
-        }
-      } catch {
-        // Ignored
-      }
 
       setLocallyDownloadedRfqIds((prev) => (prev.includes(opp.rfqNumber) ? prev : [...prev, opp.rfqNumber]));
       await refreshVendorCredits();
@@ -732,6 +717,8 @@ export default function OpportunityFeed({
         err instanceof Error && err.message ? err.message : 'Could not download the RFQ specification.',
         'warning'
       );
+    } finally {
+      downloadingRfqRef.current.delete(rfqKey);
     }
   };
 
@@ -1334,9 +1321,19 @@ export default function OpportunityFeed({
               </button>
             )}
             <button
+              type="button"
+              disabled={opp.status === 'Closed' || opp.status === 'Expired'}
               onClick={() => handleDownloadRfq(opp)}
-              className="btn btn-secondary btn-xs font-semibold inline-flex items-center justify-center p-1.5 border border-slate-200 text-slate-700 dark:text-gray-300 hover:bg-slate-100 rounded-lg shadow-2xs cursor-pointer"
-              title="Download RFQ Technical BOQ Spreadsheet on Email"
+              className={`btn btn-secondary btn-xs font-semibold inline-flex items-center justify-center p-1.5 border border-slate-200 text-slate-700 dark:text-gray-300 rounded-lg shadow-2xs ${
+                opp.status === 'Closed' || opp.status === 'Expired'
+                  ? 'opacity-40 cursor-not-allowed'
+                  : 'hover:bg-slate-100 cursor-pointer'
+              }`}
+              title={
+                opp.status === 'Closed' || opp.status === 'Expired'
+                  ? 'Closed RFQs cannot be downloaded'
+                  : 'Download RFQ Technical BOQ Spreadsheet on Email'
+              }
               aria-label="Download RFQ"
             >
               <Download size={13} />
@@ -1743,16 +1740,16 @@ export default function OpportunityFeed({
                   </select>
                 </div>
 
-                {/* Search Specs */}
+                {/* Search RFQ / Specs */}
                 <div className="flex flex-col gap-1">
-                  <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Search Specs</span>
+                  <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Search RFQ / Specs</span>
                   <div className="relative">
                     <span className="absolute inset-y-0 left-0 flex items-center pl-2.5 text-slate-400">
                       <Search size={13} />
                     </span>
                     <input
                       type="text"
-                      placeholder="Specs, location, keywords..."
+                      placeholder="Search RFQ Number, Specs, location, keywords..."
                       value={rfqSearchTerm}
                       onChange={handleSearchChange}
                       className="input pl-8 py-2 text-xs w-full bg-white dark:bg-gray-900 border border-slate-200 dark:border-gray-700 rounded-xl font-medium text-slate-800 dark:text-white"
@@ -2302,14 +2299,14 @@ export default function OpportunityFeed({
 
               {/* Sourcing Intelligence Search Bar */}
               <div className="flex flex-col gap-1">
-                <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Search Specs</span>
+                <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Search RFQ / Specs</span>
                 <div className="relative">
                   <span className="absolute inset-y-0 left-0 flex items-center pl-2.5 text-slate-400">
                     <Search size={13} />
                   </span>
                   <input
                     type="text"
-                    placeholder="Specs, location, keywords..."
+                    placeholder="Search RFQ Number, Specs, location, keywords..."
                     value={rfqSearchTermNet}
                     onChange={handleSearchNet}
                     className="input pl-8 py-2 text-xs w-full bg-white dark:bg-gray-900 border border-slate-200 dark:border-gray-700 rounded-xl font-medium text-slate-800 dark:text-white"

@@ -1030,31 +1030,9 @@ describe("QuotationForm Comprehensive Suite", () => {
     ).toBeInTheDocument();
   });
 
-  test("downloading an RFQ also downloads its real attachments, skipping any that fail to fetch", async () => {
+  test("downloading an RFQ downloads only the specification file once per click without downloading attached documents", async () => {
     const onBack = jest.fn();
-    const rfqSpecific = jest.fn((url: string, options: any = {}) => {
-      if (/\/api\/rfqs\/RFQ-2026-00421$/.test(url)) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({
-            success: true,
-            data: {
-              attachments: [
-                { id: "att-1", fileName: "boq.pdf" },
-                { id: "att-2", fileName: "specs.xlsx" },
-              ],
-            },
-          }),
-        });
-      }
-      if (/\/api\/rfqs\/attachments\/att-1$/.test(url)) {
-        return Promise.resolve({ ok: true, blob: async () => new Blob(["pdf"]) });
-      }
-      if (/\/api\/rfqs\/attachments\/att-2$/.test(url)) {
-        return Promise.resolve({ ok: false });
-      }
-      return defaultMockFetchImpl(url, options);
-    });
+    const rfqSpecific = jest.fn((url: string, options: any = {}) => defaultMockFetchImpl(url, options));
     (global.fetch as jest.Mock).mockImplementation(rfqSpecific);
 
     renderWithProvider(
@@ -1072,74 +1050,13 @@ describe("QuotationForm Comprehensive Suite", () => {
 
     await waitFor(() =>
       expect(rfqSpecific).toHaveBeenCalledWith(
-        expect.stringContaining("/api/rfqs/attachments/att-1"),
+        expect.stringContaining("/email-preview"),
         expect.anything(),
       ),
     );
-    expect(rfqSpecific).toHaveBeenCalledWith(
-      expect.stringContaining("/api/rfqs/attachments/att-2"),
+    expect(rfqSpecific).not.toHaveBeenCalledWith(
+      expect.stringContaining("/api/rfqs/attachments/"),
       expect.anything(),
-    );
-  });
-
-  test("downloads nothing extra when the RFQ lookup responds but with no success flag", async () => {
-    const onBack = jest.fn();
-    (global.fetch as jest.Mock).mockImplementation((url: string, options: any = {}) => {
-      if (/\/api\/rfqs\/RFQ-2026-00421$/.test(url)) {
-        return Promise.resolve({ ok: true, json: async () => ({ success: false }) });
-      }
-      return defaultMockFetchImpl(url, options);
-    });
-
-    renderWithProvider(
-      <QuotationFormCustomWrapper onBack={onBack} withSession customSubscription="select" />,
-    );
-
-    const downloadBtns = await waitFor(() => {
-      const btns = screen.getAllByRole("button", { name: /Download RFQ/i });
-      expect(btns.length).toBeGreaterThan(0);
-      return btns;
-    });
-    await act(async () => {
-      fireEvent.click(downloadBtns[0]);
-    });
-
-    await waitFor(() =>
-      expect(
-        screen.getByText(/Active sourcing enquiries/i),
-      ).toBeInTheDocument(),
-    );
-  });
-
-  test("gracefully continues past a failed attachment-listing fetch after the specification already downloaded", async () => {
-    const onBack = jest.fn();
-    (global.fetch as jest.Mock).mockImplementation((url: string, options: any = {}) => {
-      if (/\/api\/rfqs\/RFQ-2026-00421$/.test(url)) {
-        return Promise.reject(new Error("network down"));
-      }
-      return defaultMockFetchImpl(url, options);
-    });
-
-    renderWithProvider(
-      <QuotationFormCustomWrapper onBack={onBack} withSession customSubscription="select" />,
-    );
-
-    const downloadBtns = await waitFor(() => {
-      const btns = screen.getAllByRole("button", { name: /Download RFQ/i });
-      expect(btns.length).toBeGreaterThan(0);
-      return btns;
-    });
-    await act(async () => {
-      fireEvent.click(downloadBtns[0]);
-    });
-
-    // The RFQ text info already downloaded before the attachment-listing
-    // fetch rejected; the screen stays intact rather than crashing or
-    // surfacing a blocking error over an already-successful download.
-    await waitFor(() =>
-      expect(
-        screen.getByText(/Active sourcing enquiries/i),
-      ).toBeInTheDocument(),
     );
   });
 
@@ -1938,5 +1855,34 @@ describe("QuotationForm Comprehensive Suite", () => {
     expect(screen.getByText("₹80")).toBeInTheDocument();
     expect(screen.getByText("+₹14.4")).toBeInTheDocument();
     expect(screen.getByText("₹94.4")).toBeInTheDocument();
+  });
+
+  test("disables Download button and prevents download for Closed RFQs", async () => {
+    const closedRfq = { ...DEFAULT_RFQ, status: "Closed" };
+    (global.fetch as jest.Mock).mockImplementation((url: string, options: any = {}) => {
+      const method = options.method || "GET";
+      if (/\/api\/rfqs(\?|$)/.test(url) && method === "GET") {
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({ success: true, data: [closedRfq] }),
+        });
+      }
+      return defaultMockFetchImpl(url, options);
+    });
+
+    renderWithProvider(
+      <QuotationFormCustomWrapper onBack={jest.fn()} withSession customSubscription="select" />,
+    );
+
+    const downloadBtn = await waitFor(() =>
+      screen.getByTitle("Closed RFQs cannot be downloaded"),
+    );
+    expect(downloadBtn).toBeDisabled();
+    fireEvent.click(downloadBtn);
+    expect(
+      (global.fetch as jest.Mock).mock.calls.some(([u]) =>
+        typeof u === "string" && /\/(download|email-preview)/.test(u),
+      ),
+    ).toBe(false);
   });
 });

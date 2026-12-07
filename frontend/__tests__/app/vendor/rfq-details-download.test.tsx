@@ -516,6 +516,10 @@ describe('Vendor RFQ Details download and submit quote interaction', () => {
     const submitBtns = screen.getAllByRole('button', { name: /Submit Quote/i });
     expect(submitBtns[0]).toBeDisabled();
     expect(submitBtns[0]).toHaveAttribute('title', 'Bidding is closed for this RFQ');
+
+    const downloadBtns = screen.getAllByTitle('Closed RFQs cannot be downloaded');
+    expect(downloadBtns.length).toBeGreaterThan(0);
+    downloadBtns.forEach((btn) => expect(btn).toBeDisabled());
   });
 
   test('handles credit exhaustion gracefully during download click', async () => {

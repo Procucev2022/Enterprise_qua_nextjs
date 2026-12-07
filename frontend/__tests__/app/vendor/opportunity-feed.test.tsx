@@ -443,7 +443,7 @@ async function renderFeed(props: HarnessProps = {}) {
     </AppProvider>
   );
   await waitFor(() =>
-    expect(screen.getAllByTitle(/Download RFQ Technical BOQ/i).length).toBeGreaterThan(0)
+    expect(screen.getAllByTitle(/Download RFQ Technical BOQ|Closed RFQs cannot be downloaded/i).length).toBeGreaterThan(0)
   );
   return result;
 }
@@ -863,67 +863,22 @@ describe('OpportunityFeed: downloads, locking and plan upgrades', () => {
     expect(screen.queryByText(/Upgrade to Premium Sourcing Plan/i)).not.toBeInTheDocument();
   });
 
-  test('downloading an RFQ also downloads its real attachments, skipping any that fail to fetch', async () => {
+  test('downloading an RFQ downloads only the specification file once per click without downloading attached documents', async () => {
     await renderFeed({ subscription: 'premium' });
 
     const priorImpl = (global.fetch as jest.Mock).getMockImplementation()!;
-    const rfqSpecific = jest.fn((url: string, init?: unknown) => {
-      if (typeof url === 'string' && new RegExp(`/api/rfqs/${DIRECT_OWN.rfqNumber}$`).test(url)) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({
-            success: true,
-            data: {
-              attachments: [
-                { id: 'att-1', fileName: 'boq.pdf' },
-                { id: 'att-2', fileName: 'specs.xlsx' },
-              ],
-            },
-          }),
-        });
-      }
-      if (typeof url === 'string' && /\/api\/rfqs\/attachments\/att-1$/.test(url)) {
-        return Promise.resolve({ ok: true, blob: async () => new Blob(['pdf']) });
-      }
-      if (typeof url === 'string' && /\/api\/rfqs\/attachments\/att-2$/.test(url)) {
-        return Promise.resolve({ ok: false });
-      }
-      return priorImpl(url, init);
-    });
+    const rfqSpecific = jest.fn((url: string, init?: unknown) => priorImpl(url, init));
     (global.fetch as jest.Mock).mockImplementation(rfqSpecific);
 
     await act(async () => {
       fireEvent.click(downloadButtons()[0]);
     });
 
-    await waitFor(() =>
-      expect(rfqSpecific).toHaveBeenCalledWith(
-        expect.stringContaining('/api/rfqs/attachments/att-1'),
-        expect.anything(),
-      ),
-    );
-    expect(rfqSpecific).toHaveBeenCalledWith(
-      expect.stringContaining('/api/rfqs/attachments/att-2'),
+    await waitFor(() => expect(screen.getByText('RFQ Downloaded')).toBeInTheDocument());
+    expect(rfqSpecific).not.toHaveBeenCalledWith(
+      expect.stringContaining('/api/rfqs/attachments/'),
       expect.anything(),
     );
-  });
-
-  test('gracefully continues past a failed attachment-listing fetch after the specification already downloaded', async () => {
-    await renderFeed({ subscription: 'premium' });
-
-    const priorImpl = (global.fetch as jest.Mock).getMockImplementation()!;
-    (global.fetch as jest.Mock).mockImplementation((url: string, init?: unknown) => {
-      if (typeof url === 'string' && new RegExp(`/api/rfqs/${DIRECT_OWN.rfqNumber}$`).test(url)) {
-        return Promise.reject(new Error('network down'));
-      }
-      return priorImpl(url, init);
-    });
-
-    await act(async () => {
-      fireEvent.click(downloadButtons()[0]);
-    });
-
-    await waitFor(() => expect(screen.getByText('RFQ Downloaded')).toBeInTheDocument());
   });
 
   test('blocks a marketplace download on the client-uploaded Premium plan', async () => {
@@ -1413,6 +1368,9 @@ describe('OpportunityFeed: filter handlers and onboarding source resolution', ()
     serveRFQs([closedDirect, expiredNetwork]);
     await renderFeed();
     expect(screen.getAllByText('🔒 Closed').length).toBe(2);
+    const closedDownloadBtns = screen.getAllByTitle('Closed RFQs cannot be downloaded');
+    expect(closedDownloadBtns.length).toBe(2);
+    closedDownloadBtns.forEach((btn) => expect(btn).toBeDisabled());
   });
 
   test('matches minor category when major differs', async () => {
@@ -2528,8 +2486,11 @@ describe('OpportunityFeed: filter handlers and onboarding source resolution', ()
     const clearCatBtns = screen.queryAllByTitle(UI_STRINGS.categorySearch.clearAria);
     if (clearCatBtns.length > 0) fireEvent.click(clearCatBtns[0]);
 
-    // Search specs input
-    const searchSpecsInput = screen.getByPlaceholderText('Specs, location, keywords...');
+    // Search RFQ / Specs input (supports RFQ Number as well as specs/location/keywords)
+    const searchSpecsInput = screen.getByPlaceholderText(/Specs, location, keywords/i);
+    fireEvent.change(searchSpecsInput, { target: { value: 'RFQ-ALL-1' } });
+    expect(screen.getAllByText('RFQ-ALL-1').length).toBeGreaterThan(0);
+    fireEvent.change(searchSpecsInput, { target: { value: '' } });
     fireEvent.change(searchSpecsInput, { target: { value: 'Pumps' } });
     expect(searchSpecsInput).toHaveValue('Pumps');
 

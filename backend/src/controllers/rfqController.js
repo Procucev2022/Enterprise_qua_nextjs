@@ -2749,6 +2749,13 @@ async function addQuote(req, res, next) {
       logger.warn(`RFQ not found or out of scope for quote submission: ${id}`, { id }, 'RFQ_CONTROLLER');
       return res.status(404).json({ success: false, error: `RFQ with ID ${id} not found.` });
     }
+    if (isRfqClosedOrExpired(targetRfq)) {
+      return res.status(400).json({
+        success: false,
+        closed: true,
+        error: 'This RFQ is closed and no longer accepts quotations.',
+      });
+    }
 
     const isPublic = storeService.isPublicRfq(targetRfq);
     const isUnlimitedVendor = hasUnlimitedQuoteAccess(vendorRecord) || hasUnlimitedQuoteAccess(req.user);
@@ -2880,6 +2887,11 @@ async function addQuote(req, res, next) {
   }
 }
 
+function isRfqClosedOrExpired(rfq) {
+  const status = String(rfq?.status || '').trim().toLowerCase();
+  return status === 'closed' || status === 'expired';
+}
+
 function respondToVendorUnlockFailure(res, unlockResult) {
   if (unlockResult && unlockResult.success) return false;
 
@@ -2919,6 +2931,13 @@ async function downloadRFQ(req, res, next) {
       const requestingVendor = await resolveVendorForUser(req.user);
       if (!requestingVendor) {
         return res.status(400).json({ success: false, error: 'Vendor profile not found.' });
+      }
+      if (isRfqClosedOrExpired(rfq)) {
+        return res.status(400).json({
+          success: false,
+          closed: true,
+          error: 'This RFQ is closed and can no longer be downloaded.',
+        });
       }
 
       // Counted inside unlockRFQForVendor, and only when the download is new.
@@ -2960,6 +2979,13 @@ async function generateEmailPreview(req, res, next) {
     if (req.user && req.user.role === 'vendor') {
       const requestingVendor = await resolveVendorForUser(req.user);
       if (requestingVendor) {
+        if (isRfqClosedOrExpired(rfq)) {
+          return res.status(400).json({
+            success: false,
+            closed: true,
+            error: 'This RFQ is closed and can no longer be downloaded.',
+          });
+        }
         // Counted inside unlockRFQForVendor, and only when the download is new.
         const unlockResult = await storeService.unlockRFQForVendor(requestingVendor.id, rfq.id);
         if (respondToVendorUnlockFailure(res, unlockResult)) return;

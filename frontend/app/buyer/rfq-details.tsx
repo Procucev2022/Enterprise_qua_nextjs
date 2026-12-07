@@ -873,7 +873,7 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
   const isSubmitDisabled = isClosedOrExpired || requiresDownload;
 
   const handleDownloadRfq = async () => {
-    if (!activeRfq || isDownloading) return;
+    if (!activeRfq || isDownloading || isClosedOrExpired) return;
     setIsDownloading(true);
     try {
       let downloadData: any = null;
@@ -2131,14 +2131,18 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
                 <button
                   type="button"
                   onClick={handleDownloadRfq}
-                  disabled={isDownloading}
-                  className={`btn btn-sm font-bold inline-flex items-center gap-1.5 rounded-xl shadow-xs px-3.5 py-1.5 cursor-pointer text-xs border transition-all ${
-                    requiresDownload
-                      ? 'bg-blue-600 hover:bg-blue-700 text-white border-blue-600'
-                      : 'bg-white hover:bg-slate-100 text-slate-700 dark:bg-gray-800 dark:hover:bg-gray-700 dark:text-gray-200 border-slate-300 dark:border-gray-600'
+                  disabled={isDownloading || isClosedOrExpired}
+                  className={`btn btn-sm font-bold inline-flex items-center gap-1.5 rounded-xl shadow-xs px-3.5 py-1.5 text-xs border transition-all ${
+                    isClosedOrExpired
+                      ? 'bg-slate-200 dark:bg-gray-800 text-slate-400 border-slate-300 dark:border-gray-700 cursor-not-allowed opacity-60'
+                      : requiresDownload
+                      ? 'bg-blue-600 hover:bg-blue-700 text-white border-blue-600 cursor-pointer'
+                      : 'bg-white hover:bg-slate-100 text-slate-700 dark:bg-gray-800 dark:hover:bg-gray-700 dark:text-gray-200 border-slate-300 dark:border-gray-600 cursor-pointer'
                   }`}
                   title={
-                    isDownloading
+                    isClosedOrExpired
+                      ? 'Closed RFQs cannot be downloaded'
+                      : isDownloading
                       ? 'Downloading RFQ specification...'
                       : isDownloaded
                       ? 'Download RFQ specification file again'
@@ -4428,11 +4432,11 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
             </div>
           </div>
           <div className="flex items-center gap-2 shrink-0 flex-wrap">
-            {requiresDownload && (
+            {requiresDownload && !isClosedOrExpired && (
               <button
                 type="button"
                 onClick={handleDownloadRfq}
-                disabled={isDownloading}
+                disabled={isDownloading || isClosedOrExpired}
                 className="btn btn-sm font-bold bg-blue-600 hover:bg-blue-700 text-white rounded-xl px-3.5 py-2 shadow-xs cursor-pointer border-none flex items-center gap-1.5"
                 title="Download RFQ specification file to unlock bidding"
                 aria-label="Download RFQ to Bid"

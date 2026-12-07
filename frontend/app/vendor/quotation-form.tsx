@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation';
 import { useApp } from '@/lib/store';
 import { authClient } from '@/lib/authClient';
 import { createBackdropClickHandler, formatFileSize, registerOutsideClickClose } from '@/lib/constants';
-import { rfqAttachmentUrl, submitRFQInquiry } from '@/lib/rfqClient';
+import { submitRFQInquiry } from '@/lib/rfqClient';
 import { downloadVendorQuotationExcel } from '@/lib/bidComparisonExport';
 import { fetchSubscriptionPricing, type SubscriptionPricingResponse } from '@/lib/subscriptionPaymentClient';
 import { SubscriptionPaymentModal } from '@/app/components/Modals';
@@ -354,6 +354,7 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
   );
   const [userSelectedTab, setUserSelectedTab] = useState<'all' | 'my_enquiries' | 'public_enquiries' | null>(null);
   const [locallyUnlockedRfqIds, setLocallyUnlockedRfqIds] = useState<string[]>([]);
+  const downloadingRfqRef = useRef<Set<string>>(new Set());
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
   const [showUpgradeModal, setShowUpgradeModal] = useState(false);
@@ -1450,6 +1451,13 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
   }, [vendorOpportunities, rfqs, isOwnBuyerRfq, vendorUnlockedRfqIds, locallyUnlockedRfqIds]);
 
   const handleDownloadRfq = async (opp: VendorOpportunity) => {
+    if (opp.status === 'Closed' || opp.status === 'Expired') {
+      showToast('RFQ Closed', 'Closed RFQs cannot be downloaded.', 'warning');
+      return;
+    }
+    const rfqKey = String(opp.rfqNumber || opp.id || '').toLowerCase().trim();
+    if (downloadingRfqRef.current.has(rfqKey)) return;
+    downloadingRfqRef.current.add(rfqKey);
     try {
       const oppMode = String(opp.sourcingMode || '').toLowerCase().trim();
       const isOppPublic = oppMode === 'mode_0' || oppMode === 'v0' || oppMode === 'version_0' || oppMode === 'mode_3' || oppMode === 'v3' || oppMode === 'version_3' || Boolean((opp as any)?.isPublic);
@@ -1487,24 +1495,9 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
         throw new Error(data.error || 'Could not generate the RFQ specification.');
       }
 
-      // The RFQ text info (BOQ, deadline, budget etc.) as a real file
+      // The RFQ text info (BOQ, deadline, budget etc.) as a real single file per click
       const htmlBody: string = data.data?.htmlBody || '';
       triggerBlobDownload(new Blob([htmlBody], { type: 'text/html' }), `${opp.rfqNumber}-specification.html`);
-
-      // Supporting documents the buyer attached
-      try {
-        const rfqRes = await fetch(`/api/rfqs/${encodeURIComponent(opp.rfqNumber)}`, { headers: authHeaders() });
-        const rfqData = await rfqRes.json();
-        const attachments = rfqRes.ok && rfqData.success ? rfqData.data?.attachments || [] : [];
-        for (const file of attachments) {
-          const fileRes = await fetch(rfqAttachmentUrl(file.id), { headers: authHeaders() });
-          if (!fileRes.ok) continue;
-          const blob = await fileRes.blob();
-          triggerBlobDownload(blob, file.fileName || `${opp.rfqNumber}-attachment`);
-        }
-      } catch {
-        // Ignored
-      }
 
       setLocallyUnlockedRfqIds((prev) => (prev.includes(opp.rfqNumber) ? prev : [...prev, opp.rfqNumber]));
       if (typeof refreshVendorCredits === 'function') await refreshVendorCredits();
@@ -1528,6 +1521,8 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
         err instanceof Error && err.message ? err.message : 'Could not download the RFQ specification.',
         'warning'
       );
+    } finally {
+      downloadingRfqRef.current.delete(rfqKey);
     }
   };
 
@@ -2009,8 +2004,11 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                         </td>
 
                         {/* 3. Requirement / Title */}
-                        <td data-label="Requirement / Title" className="py-3 px-3">
-                          <div className="font-bold text-slate-900 dark:text-gray-100">
+                        <td data-label="Requirement / Title" className="py-3 px-3 max-w-[240px]">
+                          <div
+                            className="font-bold text-slate-900 dark:text-gray-100 truncate whitespace-nowrap"
+                            title={(opp.title || '').replace(/\bV[0-3]\b\s*·?\s*/gi, '')}
+                          >
                             {(opp.title || '').replace(/\bV[0-3]\b\s*·?\s*/gi, '')}
                           </div>
                           {Boolean(opp.deliveryLocation || rfqRecord?.deliveryLocation) && (
@@ -2176,7 +2174,9 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                         <td data-label="Download RFQ" className="py-3 px-3 text-center">
                           <button
                             type="button"
+                            disabled={opp.status === 'Closed' || opp.status === 'Expired'}
                             onClick={() => {
+                              if (opp.status === 'Closed' || opp.status === 'Expired') return;
                               if (isLocked) {
                                 setShowUpgradeModal(true);
                                 showToast(
@@ -2188,8 +2188,16 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                                 handleDownloadRfq(opp);
                               }
                             }}
-                            className="btn btn-secondary btn-xs py-1 px-2.5 inline-flex items-center gap-1 text-[11px] font-bold border border-slate-200 hover:bg-slate-50 dark:border-slate-700"
-                            title="Download RFQ Specification"
+                            className={`btn btn-secondary btn-xs py-1 px-2.5 inline-flex items-center gap-1 text-[11px] font-bold border border-slate-200 dark:border-slate-700 ${
+                              opp.status === 'Closed' || opp.status === 'Expired'
+                                ? 'opacity-40 cursor-not-allowed'
+                                : 'hover:bg-slate-50'
+                            }`}
+                            title={
+                              opp.status === 'Closed' || opp.status === 'Expired'
+                                ? 'Closed RFQs cannot be downloaded'
+                                : 'Download RFQ Specification'
+                            }
                             aria-label="Download RFQ"
                           >
                             <Download size={12} className="text-blue-600" />

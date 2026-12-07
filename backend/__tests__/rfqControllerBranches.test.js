@@ -1353,6 +1353,61 @@ describe('rfqController Comprehensive Branch Coverage', () => {
       storeService.updateVendor.mockRestore();
       storeService.unlockRFQForVendor.mockRestore();
     });
+
+    test('rejects downloadRFQ, generateEmailPreview, and addQuote for Closed and Expired RFQs without deducting credits', async () => {
+      const next = jest.fn();
+      const unlockSpy = jest.spyOn(storeService, 'unlockRFQForVendor').mockResolvedValue({ success: true });
+      const quoteSpy = jest.spyOn(storeService, 'submitVendorQuoteDurably').mockResolvedValue({ success: true });
+      jest.spyOn(storeService, 'getVendorById').mockReturnValue({ id: 'v-closed-1', email: 'v@closed.com' });
+      jest.spyOn(storeService, 'vendorCoversRFQ').mockReturnValue(true);
+
+      for (const status of ['Closed', 'Expired']) {
+        const closedRfq = { id: `rfq-${status.toLowerCase()}`, rfqNumber: `RFQ-${status}`, status };
+        jest.spyOn(storeService, 'getRFQByIdAsync').mockResolvedValue(closedRfq);
+        jest.spyOn(storeService, 'getRFQById').mockReturnValue(closedRfq);
+
+        const resDl = mockRes();
+        await rfqController.downloadRFQ(
+          { user: { role: 'vendor', id: 'v-closed-1', email: 'v@closed.com' }, params: { id: closedRfq.id } },
+          resDl,
+          next
+        );
+        expect(resDl.statusCode).toBe(400);
+        expect(resDl.data).toMatchObject({ success: false, closed: true });
+
+        const resPreview = mockRes();
+        await rfqController.generateEmailPreview(
+          { user: { role: 'vendor', id: 'v-closed-1', email: 'v@closed.com' }, params: { id: closedRfq.id }, query: {} },
+          resPreview,
+          next
+        );
+        expect(resPreview.statusCode).toBe(400);
+        expect(resPreview.data).toMatchObject({ success: false, closed: true });
+
+        const resQuote = mockRes();
+        await rfqController.addQuote(
+          {
+            user: { role: 'vendor', id: 'v-closed-1', email: 'v@closed.com' },
+            params: { id: closedRfq.id },
+            body: { unitPrice: 1000, totalPrice: 1000, leadTimeDays: 5 },
+          },
+          resQuote,
+          next
+        );
+        expect(resQuote.statusCode).toBe(400);
+        expect(resQuote.data).toMatchObject({ success: false, closed: true });
+      }
+
+      expect(unlockSpy).not.toHaveBeenCalled();
+      expect(quoteSpy).not.toHaveBeenCalled();
+
+      storeService.getRFQByIdAsync.mockRestore();
+      storeService.getRFQById.mockRestore();
+      storeService.getVendorById.mockRestore();
+      storeService.vendorCoversRFQ.mockRestore();
+      unlockSpy.mockRestore();
+      quoteSpy.mockRestore();
+    });
   });
 
   describe('addInquiry and replyInquiry comprehensive suite', () => {
