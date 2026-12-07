@@ -443,7 +443,7 @@ async function renderFeed(props: HarnessProps = {}) {
     </AppProvider>
   );
   await waitFor(() =>
-    expect(screen.getAllByTitle(/Download RFQ Technical BOQ/i).length).toBeGreaterThan(0)
+    expect(screen.getAllByTitle(/Download RFQ Technical BOQ|Closed RFQs cannot be downloaded/i).length).toBeGreaterThan(0)
   );
   return result;
 }
@@ -1368,6 +1368,9 @@ describe('OpportunityFeed: filter handlers and onboarding source resolution', ()
     serveRFQs([closedDirect, expiredNetwork]);
     await renderFeed();
     expect(screen.getAllByText('🔒 Closed').length).toBe(2);
+    const closedDownloadBtns = screen.getAllByTitle('Closed RFQs cannot be downloaded');
+    expect(closedDownloadBtns.length).toBe(2);
+    closedDownloadBtns.forEach((btn) => expect(btn).toBeDisabled());
   });
 
   test('matches minor category when major differs', async () => {

@@ -597,6 +597,10 @@ export default function OpportunityFeed({
 
 
   const handleDownloadRfq = async (opp: VendorOpportunity) => {
+    if (opp.status === 'Closed' || opp.status === 'Expired') {
+      showToast('RFQ Closed', 'Closed RFQs cannot be downloaded.', 'warning');
+      return;
+    }
     const rfqRecord = rfqs?.find((r) => r.rfqNumber === opp.rfqNumber);
     const mode = String(opp.sourcingMode || rfqRecord?.sourcingMode || '').toLowerCase().trim();
     const isPublicMode =
@@ -1316,9 +1320,19 @@ export default function OpportunityFeed({
               </button>
             )}
             <button
+              type="button"
+              disabled={opp.status === 'Closed' || opp.status === 'Expired'}
               onClick={() => handleDownloadRfq(opp)}
-              className="btn btn-secondary btn-xs font-semibold inline-flex items-center justify-center p-1.5 border border-slate-200 text-slate-700 dark:text-gray-300 hover:bg-slate-100 rounded-lg shadow-2xs cursor-pointer"
-              title="Download RFQ Technical BOQ Spreadsheet on Email"
+              className={`btn btn-secondary btn-xs font-semibold inline-flex items-center justify-center p-1.5 border border-slate-200 text-slate-700 dark:text-gray-300 rounded-lg shadow-2xs ${
+                opp.status === 'Closed' || opp.status === 'Expired'
+                  ? 'opacity-40 cursor-not-allowed'
+                  : 'hover:bg-slate-100 cursor-pointer'
+              }`}
+              title={
+                opp.status === 'Closed' || opp.status === 'Expired'
+                  ? 'Closed RFQs cannot be downloaded'
+                  : 'Download RFQ Technical BOQ Spreadsheet on Email'
+              }
               aria-label="Download RFQ"
             >
               <Download size={13} />

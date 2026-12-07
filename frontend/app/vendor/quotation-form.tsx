@@ -1350,6 +1350,10 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
   }, [vendorOpportunities, rfqs, isOwnBuyerRfq, vendorUnlockedRfqIds, locallyUnlockedRfqIds]);
 
   const handleDownloadRfq = async (opp: VendorOpportunity) => {
+    if (opp.status === 'Closed' || opp.status === 'Expired') {
+      showToast('RFQ Closed', 'Closed RFQs cannot be downloaded.', 'warning');
+      return;
+    }
     const rfqKey = String(opp.rfqNumber || opp.id || '').toLowerCase().trim();
     if (downloadingRfqRef.current.has(rfqKey)) return;
     downloadingRfqRef.current.add(rfqKey);
@@ -2058,7 +2062,9 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                         <td data-label="Download RFQ" className="py-3 px-3 text-center">
                           <button
                             type="button"
+                            disabled={opp.status === 'Closed' || opp.status === 'Expired'}
                             onClick={() => {
+                              if (opp.status === 'Closed' || opp.status === 'Expired') return;
                               if (isLocked) {
                                 setShowUpgradeModal(true);
                                 showToast(
@@ -2070,8 +2076,16 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                                 handleDownloadRfq(opp);
                               }
                             }}
-                            className="btn btn-secondary btn-xs py-1 px-2.5 inline-flex items-center gap-1 text-[11px] font-bold border border-slate-200 hover:bg-slate-50 dark:border-slate-700"
-                            title="Download RFQ Specification"
+                            className={`btn btn-secondary btn-xs py-1 px-2.5 inline-flex items-center gap-1 text-[11px] font-bold border border-slate-200 dark:border-slate-700 ${
+                              opp.status === 'Closed' || opp.status === 'Expired'
+                                ? 'opacity-40 cursor-not-allowed'
+                                : 'hover:bg-slate-50'
+                            }`}
+                            title={
+                              opp.status === 'Closed' || opp.status === 'Expired'
+                                ? 'Closed RFQs cannot be downloaded'
+                                : 'Download RFQ Specification'
+                            }
                             aria-label="Download RFQ"
                           >
                             <Download size={12} className="text-blue-600" />

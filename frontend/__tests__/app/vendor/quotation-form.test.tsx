@@ -1787,4 +1787,33 @@ describe("QuotationForm Comprehensive Suite", () => {
     expect(screen.getByText("+₹14.4")).toBeInTheDocument();
     expect(screen.getByText("₹94.4")).toBeInTheDocument();
   });
+
+  test("disables Download button and prevents download for Closed RFQs", async () => {
+    const closedRfq = { ...DEFAULT_RFQ, status: "Closed" };
+    (global.fetch as jest.Mock).mockImplementation((url: string, options: any = {}) => {
+      const method = options.method || "GET";
+      if (/\/api\/rfqs(\?|$)/.test(url) && method === "GET") {
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({ success: true, data: [closedRfq] }),
+        });
+      }
+      return defaultMockFetchImpl(url, options);
+    });
+
+    renderWithProvider(
+      <QuotationFormCustomWrapper onBack={jest.fn()} withSession customSubscription="select" />,
+    );
+
+    const downloadBtn = await waitFor(() =>
+      screen.getByTitle("Closed RFQs cannot be downloaded"),
+    );
+    expect(downloadBtn).toBeDisabled();
+    fireEvent.click(downloadBtn);
+    expect(
+      (global.fetch as jest.Mock).mock.calls.some(([u]) =>
+        typeof u === "string" && /\/(download|email-preview)/.test(u),
+      ),
+    ).toBe(false);
+  });
 });

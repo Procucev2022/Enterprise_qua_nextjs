@@ -632,7 +632,7 @@ describe('Controllers Error & Edge-Case Coverage', () => {
       title: 'RFQ for per-item warranty & lead time test',
       category: 'Mechanical',
       targetDeliveryDate: A_FUTURE_DATE,
-      status: 'Closed',
+      status: 'Published',
     });
     storeService.updateRFQ(seededRfq.id, {
       assignedVendors: [{ id: vendorProfile.id, email: vendorUser.email, name: vendorProfile.name }],
@@ -689,6 +689,7 @@ describe('Controllers Error & Edge-Case Coverage', () => {
 
     // Legacy quote stored with only quote-level terms gets normalized on read
     storeService.updateRFQ(seededRfq.id, {
+      status: 'Closed',
       quotes: [
         {
           vendorId: 'legacy-v1',
