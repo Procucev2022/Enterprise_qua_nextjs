@@ -2481,8 +2481,11 @@ describe('OpportunityFeed: filter handlers and onboarding source resolution', ()
     const clearCatBtns = screen.queryAllByTitle(UI_STRINGS.categorySearch.clearAria);
     if (clearCatBtns.length > 0) fireEvent.click(clearCatBtns[0]);
 
-    // Search specs input
-    const searchSpecsInput = screen.getByPlaceholderText('Specs, location, keywords...');
+    // Search RFQ / Specs input (supports RFQ Number as well as specs/location/keywords)
+    const searchSpecsInput = screen.getByPlaceholderText(/Specs, location, keywords/i);
+    fireEvent.change(searchSpecsInput, { target: { value: 'RFQ-ALL-1' } });
+    expect(screen.getAllByText('RFQ-ALL-1').length).toBeGreaterThan(0);
+    fireEvent.change(searchSpecsInput, { target: { value: '' } });
     fireEvent.change(searchSpecsInput, { target: { value: 'Pumps' } });
     expect(searchSpecsInput).toHaveValue('Pumps');
 

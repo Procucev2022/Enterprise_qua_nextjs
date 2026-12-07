@@ -1725,16 +1725,16 @@ export default function OpportunityFeed({
                   </select>
                 </div>
 
-                {/* Search Specs */}
+                {/* Search RFQ / Specs */}
                 <div className="flex flex-col gap-1">
-                  <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Search Specs</span>
+                  <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Search RFQ / Specs</span>
                   <div className="relative">
                     <span className="absolute inset-y-0 left-0 flex items-center pl-2.5 text-slate-400">
                       <Search size={13} />
                     </span>
                     <input
                       type="text"
-                      placeholder="Specs, location, keywords..."
+                      placeholder="Search RFQ Number, Specs, location, keywords..."
                       value={rfqSearchTerm}
                       onChange={handleSearchChange}
                       className="input pl-8 py-2 text-xs w-full bg-white dark:bg-gray-900 border border-slate-200 dark:border-gray-700 rounded-xl font-medium text-slate-800 dark:text-white"
@@ -2284,14 +2284,14 @@ export default function OpportunityFeed({
 
               {/* Sourcing Intelligence Search Bar */}
               <div className="flex flex-col gap-1">
-                <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Search Specs</span>
+                <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Search RFQ / Specs</span>
                 <div className="relative">
                   <span className="absolute inset-y-0 left-0 flex items-center pl-2.5 text-slate-400">
                     <Search size={13} />
                   </span>
                   <input
                     type="text"
-                    placeholder="Specs, location, keywords..."
+                    placeholder="Search RFQ Number, Specs, location, keywords..."
                     value={rfqSearchTermNet}
                     onChange={handleSearchNet}
                     className="input pl-8 py-2 text-xs w-full bg-white dark:bg-gray-900 border border-slate-200 dark:border-gray-700 rounded-xl font-medium text-slate-800 dark:text-white"
