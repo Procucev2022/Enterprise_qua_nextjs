@@ -610,6 +610,8 @@ const D1_RETRY_CONFIG = Object.freeze({
   MAX_ATTEMPTS: 3,
   BACKOFF_BASE_MS: 250,
   BACKOFF_JITTER_MS: 100,
+  READ_RETRY_BACKOFF_MS: Object.freeze([80, 180, 350]),
+  READ_RETRY_JITTER_MS: 40,
 });
 // D1 Sessions API, used only when the env var is 'true' (see d1Bridge.getRequestD1Session).
 // Each request's first query goes to the primary, so a request starts from the latest data;
@@ -4800,6 +4802,9 @@ const ADMIN_ACCOUNT_LIMITS = {
   AUTO_FULL_RETURN_THRESHOLD: 2500,
   LARGE_DB_DEFAULT_PAGE_LIMIT: 250,
   MAX_PAGE_LIMIT: 5000,
+  COUNTS_CACHE_TTL_MS: 30000,
+  MIN_SEARCH_LENGTH: 2,
+  PHONE_EXACT_MIN_DIGITS: 7,
 };
 
 const ADMIN_ACCOUNT_MESSAGES = {

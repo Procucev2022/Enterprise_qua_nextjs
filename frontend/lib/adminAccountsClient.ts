@@ -61,6 +61,7 @@ export interface FetchAdminAccountsParams {
   sortOrder?: 'asc' | 'desc';
   limit?: number;
   offset?: number;
+  signal?: AbortSignal;
 }
 
 export async function fetchAdminAccounts(params: FetchAdminAccountsParams = {}): Promise<AdminAccountsResponse> {
@@ -81,6 +82,7 @@ export async function fetchAdminAccounts(params: FetchAdminAccountsParams = {}):
       method: 'GET',
       headers: buildHeaders(false),
       cache: 'no-store',
+      ...(params.signal ? { signal: params.signal } : {}),
     });
     const json = await res.json().catch(() => null);
     if (!res.ok || !json?.success) {
@@ -97,6 +99,9 @@ export async function fetchAdminAccounts(params: FetchAdminAccountsParams = {}):
       hasMore: Boolean(json.hasMore),
     };
   } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      return { success: false, accounts: [], counts: EMPTY_COUNTS, aborted: true };
+    }
     const message = getErrorMessage(err, 'Unable to reach server.');
     logger.error('Admin accounts network error', { error: err }, LOG_CATEGORY);
     return { success: false, accounts: [], counts: EMPTY_COUNTS, error: message };
