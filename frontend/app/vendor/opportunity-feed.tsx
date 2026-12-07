@@ -597,15 +597,18 @@ export default function OpportunityFeed({
 
 
   const handleDownloadRfq = async (opp: VendorOpportunity) => {
-    const isDirect = isOwnBuyerRfq(opp);
-
-    // Instant client-side feedback for the obviously-blocked cases — the
-    // backend is the real authority below and enforces this regardless.
-    if (vendorSubscription === 'premium' && !isDirect) {
-      setShowUpgradeModal(true);
-      showToast('Upgrade Required', 'Marketplace RFQs outside client roster require Connect or Select plan.', 'info');
-      return;
-    }
+    const rfqRecord = rfqs?.find((r) => r.rfqNumber === opp.rfqNumber);
+    const mode = String(opp.sourcingMode || rfqRecord?.sourcingMode || '').toLowerCase().trim();
+    const isPublicMode =
+      mode === 'mode_0' ||
+      mode === 'v0' ||
+      mode === 'version_0' ||
+      mode === 'mode_3' ||
+      mode === 'v3' ||
+      mode === 'version_3' ||
+      Boolean((opp as any)?.isPublic) ||
+      Boolean((rfqRecord as any)?.isPublic);
+    const isDirect = isOwnBuyerRfq(opp) && !isPublicMode;
 
     // The remaining balance comes from the backend credits. It is null until the credits load,
     // and the server still enforces the quota on download, so null does not block the click here.
@@ -620,10 +623,15 @@ export default function OpportunityFeed({
         const norm = String(id).toLowerCase().trim();
         return norm === rfqNum || norm === rfqId;
       });
-    const paidQuotaExhausted = (vendorSubscription === 'connect' || vendorSubscription === 'select') && vendorFreeCreditsRemaining === 0;
-    if (paidQuotaExhausted && !isDirect && !isAlreadyDownloaded) {
+    const isSubmitted = submittedBids.some((b) => b.rfqNumber === opp.rfqNumber);
+    const creditsExhausted = !isUnlimited && vendorFreeCreditsRemaining === 0;
+    if (creditsExhausted && !isDirect && !isAlreadyDownloaded && !isSubmitted) {
       setShowUpgradeModal(true);
-      showToast(UI_STRINGS.vendorWorkspace.downloadQuotaReachedTitle, UI_STRINGS.vendorWorkspace.downloadQuotaReachedMessage, 'warning');
+      if (vendorSubscription === 'premium') {
+        showToast('Upgrade Required', 'Marketplace RFQs outside client roster require Connect or Select plan.', 'info');
+      } else {
+        showToast(UI_STRINGS.vendorWorkspace.downloadQuotaReachedTitle, UI_STRINGS.vendorWorkspace.downloadQuotaReachedMessage, 'warning');
+      }
       return;
     }
 

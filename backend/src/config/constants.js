@@ -791,6 +791,8 @@ const AUTH_MESSAGES = {
     'We could not deliver your verification code by email or SMS right now. Please try again in a few minutes.',
   OTP_EMAIL_DELIVERY_FAILED:
     'We could not send the verification email right now, so registration cannot be verified. Please try again in a few minutes.',
+  PROCUCEV_SIGNIN_EMAIL_OTP_DELIVERY_FAILED:
+    'We could not send the verification email to your @procucev.com address right now, so sign-in verification could not be completed. Please wait a few minutes and try again, or ask your administrator to check the SMTP settings.',
   OTP_SMS_DELIVERY_FAILED:
     'We could not send the verification SMS right now, so registration cannot be verified. Please try again in a few minutes.',
   ACCOUNT_INACTIVE:
@@ -4036,6 +4038,18 @@ const VENDOR_DIRECTORY_LOGOUT_REASONS = Object.freeze({
 
 const PROCUCEV_CORPORATE_EMAIL_DOMAIN = '@procucev.com';
 const MASKED_CONFIDENTIAL_VENDOR_PREFIX = 'Procucev Verified Vendor #';
+const PROCUCEV_VERIFIED_STATUSES = Object.freeze([
+  'EMAIL_VERIFIED',
+  'VERIFIED',
+  'ACCEPTED',
+  'ACTIVE',
+]);
+const PROCUCEV_UNVERIFIED_STATUSES = Object.freeze([
+  'PENDING_ONBOARDING',
+  'PENDING_EMAIL_VERIFICATION',
+  'UNVERIFIED',
+  'REJECTED',
+]);
 
 /**
  * Safely checks whether an email address belongs to the @procucev.com corporate domain.
@@ -4058,11 +4072,7 @@ function canAccessUnmaskedVendorContacts(user) {
       return false;
     }
     const normStatus = String(user.verificationStatus || '').trim().toUpperCase();
-    if (
-      normStatus === 'PENDING_ONBOARDING' ||
-      normStatus === 'PENDING_EMAIL_VERIFICATION' ||
-      normStatus === 'UNVERIFIED'
-    ) {
+    if (PROCUCEV_UNVERIFIED_STATUSES.includes(normStatus)) {
       return false;
     }
     return true;
@@ -4864,6 +4874,8 @@ module.exports = {
   VENDOR_DIRECTORY_LOGOUT_REASONS,
   VENDOR_DIRECTORY_AUTH_CONFIG,
   PROCUCEV_CORPORATE_EMAIL_DOMAIN,
+  PROCUCEV_VERIFIED_STATUSES,
+  PROCUCEV_UNVERIFIED_STATUSES,
   MASKED_CONFIDENTIAL_VENDOR_PREFIX,
   isProcucevCorporateEmail,
   canAccessUnmaskedVendorContacts,

@@ -193,6 +193,76 @@ function buildInitialLineItemGst(
   return itemGst;
 }
 
+/** Pre-fills per-line-item warranty (years) when reopening an existing quotation for resubmission. */
+function buildInitialLineItemWarranties(
+  lineItems: LineItemBid[],
+  existingQuote: QuoteComparison | null | undefined
+): Record<string, string> {
+  const itemWarranties: Record<string, string> = {};
+  if (!existingQuote) return itemWarranties;
+  const lineItemQuotes = Array.isArray(existingQuote.lineItemQuotes) ? existingQuote.lineItemQuotes : [];
+  lineItemQuotes.forEach((lq) => {
+    const val = lq.warrantyYears ?? lq.warranty;
+    if (lq.lineItemId && val != null) {
+      itemWarranties[lq.lineItemId] = String(val);
+    }
+  });
+  lineItems.forEach((li) => {
+    if (itemWarranties[li.id] != null) return;
+    const normalizedDesc = (li.description || '').trim().toLowerCase();
+    if (!normalizedDesc) return;
+    const matchedByName = lineItemQuotes.find(
+      (lq) => (lq.warrantyYears ?? lq.warranty) != null && (lq.itemName || '').trim().toLowerCase() === normalizedDesc
+    );
+    if (matchedByName) {
+      const val = matchedByName.warrantyYears ?? matchedByName.warranty;
+      if (val != null) itemWarranties[li.id] = String(val);
+    }
+  });
+  if (existingQuote.warrantyYears != null) {
+    lineItems.forEach((li) => {
+      if (itemWarranties[li.id] == null) {
+        itemWarranties[li.id] = String(existingQuote.warrantyYears);
+      }
+    });
+  }
+  return itemWarranties;
+}
+
+/** Pre-fills per-line-item lead time (days) when reopening an existing quotation for resubmission. */
+function buildInitialLineItemLeadTimes(
+  lineItems: LineItemBid[],
+  existingQuote: QuoteComparison | null | undefined
+): Record<string, string> {
+  const itemLeadTimes: Record<string, string> = {};
+  if (!existingQuote) return itemLeadTimes;
+  const lineItemQuotes = Array.isArray(existingQuote.lineItemQuotes) ? existingQuote.lineItemQuotes : [];
+  lineItemQuotes.forEach((lq) => {
+    if (lq.lineItemId && lq.leadTimeDays != null) {
+      itemLeadTimes[lq.lineItemId] = String(lq.leadTimeDays);
+    }
+  });
+  lineItems.forEach((li) => {
+    if (itemLeadTimes[li.id] != null) return;
+    const normalizedDesc = (li.description || '').trim().toLowerCase();
+    if (!normalizedDesc) return;
+    const matchedByName = lineItemQuotes.find(
+      (lq) => lq.leadTimeDays != null && (lq.itemName || '').trim().toLowerCase() === normalizedDesc
+    );
+    if (matchedByName && matchedByName.leadTimeDays != null) {
+      itemLeadTimes[li.id] = String(matchedByName.leadTimeDays);
+    }
+  });
+  if (existingQuote.leadTimeDays != null) {
+    lineItems.forEach((li) => {
+      if (itemLeadTimes[li.id] == null) {
+        itemLeadTimes[li.id] = String(existingQuote.leadTimeDays);
+      }
+    });
+  }
+  return itemLeadTimes;
+}
+
 interface QuotationFormProps {
   opportunity?: VendorOpportunity;
   onBack: () => void;
@@ -570,8 +640,20 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
   // lock the vendor here; the server still enforces the quota on submit.
   const isPaidOrUnlimitedVendor =
     vendorSubscription === 'connect' || vendorSubscription === 'select' || vendorSubscription === 'unlimited';
-  const isRfqLockedForVendor = (rfqNumber: string) =>
-    !isPaidOrUnlimitedVendor && vendorFreeCreditsRemaining === 0 && !isOwnBuyerRfq(rfqNumber);
+  const isRfqLockedForVendor = (rfqNumber: string) => {
+    const norm = String(rfqNumber || '').toLowerCase().trim();
+    const isAlreadyUnlocked =
+      (vendorUnlockedRfqIds || []).some((id) => String(id).toLowerCase().trim() === norm) ||
+      locallyUnlockedRfqIds.some((id) => String(id).toLowerCase().trim() === norm);
+    const isAlreadySubmitted = submittedQuotes.some((q) => String(q.rfqNumber || '').toLowerCase().trim() === norm);
+    return (
+      !isPaidOrUnlimitedVendor &&
+      vendorFreeCreditsRemaining === 0 &&
+      !isOwnBuyerRfq(rfqNumber) &&
+      !isAlreadyUnlocked &&
+      !isAlreadySubmitted
+    );
+  };
 
   const resolveOpportunityCategory = useCallback((opp: VendorOpportunity): string => {
     const rfqRecord = rfqs.find((rfq) => rfq.rfqNumber === opp.rfqNumber);
@@ -784,6 +866,8 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
   const [bidLineItemPrices, setBidLineItemPrices] = useState<Record<string, string>>({});
   const [bidLineItemDiscounts, setBidLineItemDiscounts] = useState<Record<string, string>>({});
   const [bidLineItemGst, setBidLineItemGst] = useState<Record<string, string>>({});
+  const [bidLineItemWarranties, setBidLineItemWarranties] = useState<Record<string, string>>({});
+  const [bidLineItemLeadTimes, setBidLineItemLeadTimes] = useState<Record<string, string>>({});
   const [bidLeadTimeDays, setBidLeadTimeDays] = useState('');
   const [bidWarrantyYears, setBidWarrantyYears] = useState('');
   // Blank until the vendor states terms. A default here would be submitted as the vendor's own commercial term.
@@ -822,6 +906,8 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
         const newPrices: Record<string, string> = { ...bidLineItemPrices };
         const newDiscounts: Record<string, string> = { ...bidLineItemDiscounts };
         const newGst: Record<string, string> = { ...bidLineItemGst };
+        const newWarranties: Record<string, string> = { ...bidLineItemWarranties };
+        const newLeadTimes: Record<string, string> = { ...bidLineItemLeadTimes };
         let matchedCount = 0;
 
         jsonRows.forEach((row) => {
@@ -829,9 +915,17 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
           const rawRate = row['Rate (INR)'] ?? row['Rate'] ?? row['Unit Price (INR)'] ?? row['Unit Price'] ?? row['Price'];
           const rateVal = Number(rawRate);
           const rawDisc = row['Discount (%)'] ?? row['Discount'] ?? row['Discount %'];
-          const discVal = Number(rawDisc);
+          const hasDisc = rawDisc !== undefined && rawDisc !== null && String(rawDisc).trim() !== '';
+          const discVal = hasDisc ? Number(rawDisc) : NaN;
           const rawGstRate = row['GST (%)'] ?? row['GST'] ?? row['GST %'] ?? row['Tax (%)'];
-          const gstVal = Number(rawGstRate);
+          const hasGst = rawGstRate !== undefined && rawGstRate !== null && String(rawGstRate).trim() !== '';
+          const gstVal = hasGst ? Number(rawGstRate) : NaN;
+          const rawWarranty = row['Warranty (Years)'] ?? row['Warranty (Yrs)'] ?? row['Warranty'];
+          const hasWarranty = rawWarranty !== undefined && rawWarranty !== null && String(rawWarranty).trim() !== '';
+          const warrantyVal = hasWarranty ? Number(rawWarranty) : NaN;
+          const rawLeadTime = row['Lead Time (Days)'] ?? row['Lead Time'] ?? row['LeadTime'];
+          const hasLeadTime = rawLeadTime !== undefined && rawLeadTime !== null && String(rawLeadTime).trim() !== '';
+          const leadTimeVal = hasLeadTime ? Number(rawLeadTime) : NaN;
 
           if (rawItem && Number.isFinite(rateVal) && rateVal > 0) {
             const matched = (biddingOn.lineItems || []).find(
@@ -847,6 +941,12 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
               if (Number.isFinite(gstVal) && gstVal >= 0 && gstVal <= 99.99) {
                 newGst[matched.id] = String(gstVal);
               }
+              if (Number.isFinite(warrantyVal) && warrantyVal >= 0) {
+                newWarranties[matched.id] = String(warrantyVal);
+              }
+              if (Number.isFinite(leadTimeVal) && leadTimeVal >= 0) {
+                newLeadTimes[matched.id] = String(leadTimeVal);
+              }
               matchedCount++;
             }
           }
@@ -855,6 +955,8 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
         setBidLineItemPrices(newPrices);
         setBidLineItemDiscounts(newDiscounts);
         setBidLineItemGst(newGst);
+        setBidLineItemWarranties(newWarranties);
+        setBidLineItemLeadTimes(newLeadTimes);
         showToast('Excel Imported', `Successfully imported pricing for ${matchedCount} item(s).`, 'success');
       } catch (err: unknown) {
         showToast(
@@ -881,6 +983,8 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
       setBidLineItemPrices(buildInitialLineItemPrices(resolvedOpp.lineItems || [], existingQuote));
       setBidLineItemDiscounts(buildInitialLineItemDiscounts(resolvedOpp.lineItems || [], existingQuote));
       setBidLineItemGst(buildInitialLineItemGst(resolvedOpp.lineItems || [], existingQuote));
+      setBidLineItemWarranties(buildInitialLineItemWarranties(resolvedOpp.lineItems || [], existingQuote));
+      setBidLineItemLeadTimes(buildInitialLineItemLeadTimes(resolvedOpp.lineItems || [], existingQuote));
       setBidLeadTimeDays(existingQuote.leadTimeDays != null ? String(existingQuote.leadTimeDays) : '');
       setBidWarrantyYears(existingQuote.warrantyYears != null ? String(existingQuote.warrantyYears) : '');
       setBidPaymentTerms(existingQuote.paymentTerms || '');
@@ -892,6 +996,8 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
       setBidLineItemPrices({});
       setBidLineItemDiscounts({});
       setBidLineItemGst({});
+      setBidLineItemWarranties({});
+      setBidLineItemLeadTimes({});
       setBidLeadTimeDays('');
       setBidWarrantyYears('');
       setBidPaymentTerms('');
@@ -913,6 +1019,8 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
     setBidLineItemPrices({});
     setBidLineItemDiscounts({});
     setBidLineItemGst({});
+    setBidLineItemWarranties({});
+    setBidLineItemLeadTimes({});
     setBidLeadTimeDays('');
     setBidWarrantyYears('');
     setBidPaymentTerms('');
@@ -1003,6 +1111,8 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
     let gstPercent: number;
     let taxAmount: number;
     let gstAmount: number;
+    let resolvedLeadTimeDays: number;
+    let resolvedWarrantyYears: number | undefined;
     let lineItemQuotes: LineItemQuote[] | undefined;
 
     if (hasLineItems) {
@@ -1019,6 +1129,11 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
         const price = Number(bidLineItemPrices[li.id]);
         const disc = Number(bidLineItemDiscounts[li.id]) || 0;
         const gst = Number(bidLineItemGst[li.id]) || 0;
+        const rawLead = (bidLineItemLeadTimes[li.id] || '').trim();
+        const leadDays = rawLead !== '' && Number.isFinite(Number(rawLead)) ? Number(rawLead) : undefined;
+        const rawWarranty = (bidLineItemWarranties[li.id] || '').trim();
+        const hasWarranty = rawWarranty !== '' && Number.isFinite(Number(rawWarranty)) && Number(rawWarranty) >= 0;
+        const warrantyVal = hasWarranty ? Number(rawWarranty) : undefined;
         const baseAmt = round2(price * li.quantity);
         const discAmt = round2(baseAmt * (disc / 100));
         const taxableAmt = round2(baseAmt - discAmt);
@@ -1030,6 +1145,8 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
           quantity: li.quantity,
           unitPrice: price,
           totalPrice: liTotal,
+          ...(leadDays !== undefined ? { leadTimeDays: leadDays } : {}),
+          ...(warrantyVal !== undefined ? { warrantyYears: warrantyVal, warranty: warrantyVal } : {}),
           ...(disc > 0 ? { discountPercent: disc, discountAmount: discAmt } : {}),
           ...(taxableAmt !== baseAmt ? { taxableAmount: taxableAmt } : {}),
           ...(gst > 0 ? { taxRate: gst, gstPercent: gst, taxAmount: gstAmt, gstAmount: gstAmt } : {}),
@@ -1051,6 +1168,20 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
         showToast('Validation Error', 'Check the line-item quantities and rates.', 'warning');
         return;
       }
+      const missingLeadTime = rfqLineItems.some((li) => {
+        const rawLead = (bidLineItemLeadTimes[li.id] || '').trim();
+        return !rawLead || !Number.isFinite(Number(rawLead)) || Number(rawLead) < 0;
+      });
+      if (missingLeadTime) {
+        setSubmitModalError(UI_STRINGS.vendorWorkspace.leadTimeRequiredMessage);
+        showToast('Validation Error', UI_STRINGS.vendorWorkspace.leadTimeRequiredMessage, 'warning');
+        return;
+      }
+      resolvedLeadTimeDays = Math.max(...lineItemQuotes.map((li) => li.leadTimeDays ?? 0));
+      const warrantyValues = lineItemQuotes
+        .map((li) => li.warrantyYears)
+        .filter((w): w is number => typeof w === 'number' && Number.isFinite(w));
+      resolvedWarrantyYears = warrantyValues.length > 0 ? Math.max(...warrantyValues) : undefined;
     } else {
       const price = Number(bidUnitPrice);
       if (!price || price <= 0) {
@@ -1080,14 +1211,15 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
         showToast('Validation Error', 'Check the rate and quantity.', 'warning');
         return;
       }
-    }
-
-    // Lead time is a quote term the buyer compares, so a blank value is not submitted as zero days.
-    const leadTimeText = bidLeadTimeDays.trim();
-    if (!leadTimeText || !Number.isFinite(Number(leadTimeText)) || Number(leadTimeText) < 0) {
-      setSubmitModalError(UI_STRINGS.vendorWorkspace.leadTimeRequiredMessage);
-      showToast('Validation Error', UI_STRINGS.vendorWorkspace.leadTimeRequiredMessage, 'warning');
-      return;
+      // Lead time is a quote term the buyer compares, so a blank value is not submitted as zero days.
+      const leadTimeText = bidLeadTimeDays.trim();
+      if (!leadTimeText || !Number.isFinite(Number(leadTimeText)) || Number(leadTimeText) < 0) {
+        setSubmitModalError(UI_STRINGS.vendorWorkspace.leadTimeRequiredMessage);
+        showToast('Validation Error', UI_STRINGS.vendorWorkspace.leadTimeRequiredMessage, 'warning');
+        return;
+      }
+      resolvedLeadTimeDays = Number(leadTimeText);
+      resolvedWarrantyYears = bidWarrantyYears.trim() ? Number(bidWarrantyYears) : undefined;
     }
 
     setIsSubmittingQuote(true);
@@ -1134,9 +1266,9 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
           ...(taxableAmount !== undefined && taxableAmount > 0 && taxableAmount !== subtotal ? { taxableAmount } : {}),
           ...(taxRate > 0 ? { taxRate, gstPercent, taxAmount, gstAmount, taxes: taxAmount } : {}),
           ...(lineItemQuotes ? { lineItemQuotes } : {}),
-          leadTimeDays: Number(leadTimeText),
+          leadTimeDays: resolvedLeadTimeDays,
           // Omitted when the vendor leaves warranty blank, rather than sent as zero years.
-          ...(bidWarrantyYears.trim() ? { warrantyYears: Number(bidWarrantyYears) } : {}),
+          ...(resolvedWarrantyYears !== undefined ? { warrantyYears: resolvedWarrantyYears } : {}),
           paymentTerms: bidPaymentTerms,
           remarks: bidRemarks,
           ...(attachments.length ? { attachments } : {}),
@@ -2391,7 +2523,15 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                           <button
                             type="button"
                             onClick={() =>
-                              downloadVendorQuotationExcel(biddingOn.rfqNumber, biddingOn.lineItems || [], bidLineItemPrices)
+                              downloadVendorQuotationExcel(
+                                biddingOn.rfqNumber,
+                                biddingOn.lineItems || [],
+                                bidLineItemPrices,
+                                bidLineItemDiscounts,
+                                bidLineItemGst,
+                                bidLineItemWarranties,
+                                bidLineItemLeadTimes
+                              )
                             }
                             className="text-[10px] font-bold text-indigo-700 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/50 hover:bg-indigo-100 px-2 py-1 rounded border border-indigo-200 dark:border-indigo-800 flex items-center gap-1 transition-colors"
                             title="Download pre-filled RFQ Excel sheet"
@@ -2401,15 +2541,17 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                         </div>
                       </div>
                       <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-gray-800">
-                        <table className="w-full min-w-[960px] text-left text-[11px] border-collapse">
+                        <table className="w-full min-w-[1140px] text-left text-[11px] border-collapse">
                           <thead>
                             <tr className="bg-slate-50 dark:bg-gray-950/60 text-slate-500 dark:text-gray-400 border-b border-slate-200 dark:border-gray-800">
                               <th className="px-2.5 py-2 text-[10px] uppercase font-bold">Item</th>
                               <th className="px-2.5 py-2 text-[10px] uppercase font-bold text-right">Qty</th>
                               <th className="px-2.5 py-2 text-[10px] uppercase font-bold">UOM</th>
-                              <th className="px-2.5 py-2 text-[10px] uppercase font-bold min-w-[8rem]">Rate (₹)</th>
-                              <th className="px-2.5 py-2 text-[10px] uppercase font-bold min-w-[6rem]">Discount (%)</th>
-                              <th className="px-2.5 py-2 text-[10px] uppercase font-bold min-w-[6rem]">GST (%)</th>
+                              <th className="px-2.5 py-2 text-[10px] uppercase font-bold min-w-[7.5rem]">Rate (₹)</th>
+                              <th className="px-2.5 py-2 text-[10px] uppercase font-bold min-w-[5.5rem]">Discount (%)</th>
+                              <th className="px-2.5 py-2 text-[10px] uppercase font-bold min-w-[5.5rem]">GST (%)</th>
+                              <th className="px-2.5 py-2 text-[10px] uppercase font-bold min-w-[6rem]">Warranty (Yrs)</th>
+                              <th className="px-2.5 py-2 text-[10px] uppercase font-bold min-w-[6.5rem]">Lead Time (Days)</th>
                               <th className="px-2.5 py-2 text-[10px] uppercase font-bold text-right min-w-[8rem]">Amount (₹)</th>
                             </tr>
                           </thead>
@@ -2496,6 +2638,35 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                                       className="w-20 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-gray-800 text-[12px] font-mono bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white"
                                     />
                                   </td>
+                                  <td className="px-2.5 py-1.5">
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      step="any"
+                                      aria-label={`Warranty for ${li.description}`}
+                                      value={bidLineItemWarranties[li.id] || ''}
+                                      onChange={(e) =>
+                                        setBidLineItemWarranties((prev) => ({ ...prev, [li.id]: e.target.value }))
+                                      }
+                                      disabled={isSubmittingQuote || biddingOn.status === 'Closed' || biddingOn.status === 'Expired'}
+                                      placeholder="e.g. 2"
+                                      className="w-20 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-gray-800 text-[12px] font-mono bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white"
+                                    />
+                                  </td>
+                                  <td className="px-2.5 py-1.5">
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      aria-label={`Lead time for ${li.description}`}
+                                      value={bidLineItemLeadTimes[li.id] || ''}
+                                      onChange={(e) =>
+                                        setBidLineItemLeadTimes((prev) => ({ ...prev, [li.id]: e.target.value }))
+                                      }
+                                      disabled={isSubmittingQuote || biddingOn.status === 'Closed' || biddingOn.status === 'Expired'}
+                                      placeholder="e.g. 14"
+                                      className="w-20 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-gray-800 text-[12px] font-mono bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white"
+                                    />
+                                  </td>
                                   <td className="px-2.5 py-1.5 text-right mono font-bold text-slate-900 dark:text-white">
                                     {lineTotal > 0 ? (
                                       <div>
@@ -2541,7 +2712,7 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                                   {hasDiscOrGst && (
                                     <>
                                       <tr className="border-t border-slate-200 dark:border-gray-800 bg-slate-50/50 dark:bg-gray-950/40 text-slate-600 dark:text-gray-400">
-                                        <td colSpan={6} className="px-2.5 py-1 text-right font-medium text-[10px]">
+                                        <td colSpan={8} className="px-2.5 py-1 text-right font-medium text-[10px]">
                                           Subtotal (Base):
                                         </td>
                                         <td className="px-2.5 py-1 text-right mono font-semibold text-slate-800 dark:text-gray-200">
@@ -2550,7 +2721,7 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                                       </tr>
                                       {totalDisc > 0 && (
                                         <tr className="bg-slate-50/50 dark:bg-gray-950/40 text-amber-600 dark:text-amber-400">
-                                          <td colSpan={6} className="px-2.5 py-1 text-right font-medium text-[10px]">
+                                          <td colSpan={8} className="px-2.5 py-1 text-right font-medium text-[10px]">
                                             Discount:
                                           </td>
                                           <td className="px-2.5 py-1 text-right mono font-semibold">
@@ -2559,7 +2730,7 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                                         </tr>
                                       )}
                                       <tr className="bg-slate-50/50 dark:bg-gray-950/40 text-slate-600 dark:text-gray-400">
-                                        <td colSpan={6} className="px-2.5 py-1 text-right font-medium text-[10px]">
+                                        <td colSpan={8} className="px-2.5 py-1 text-right font-medium text-[10px]">
                                           Final Quote Price (Taxable Base):
                                         </td>
                                         <td className="px-2.5 py-1 text-right mono font-semibold text-slate-800 dark:text-gray-200">
@@ -2568,7 +2739,7 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                                       </tr>
                                       {totalGst > 0 && (
                                         <tr className="bg-slate-50/50 dark:bg-gray-950/40 text-indigo-600 dark:text-indigo-400">
-                                          <td colSpan={6} className="px-2.5 py-1 text-right font-medium text-[10px]">
+                                          <td colSpan={8} className="px-2.5 py-1 text-right font-medium text-[10px]">
                                             GST Amount:
                                           </td>
                                           <td className="px-2.5 py-1 text-right mono font-semibold">
@@ -2579,7 +2750,7 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                                     </>
                                   )}
                                   <tr className="border-t-2 border-slate-200 dark:border-gray-800 bg-slate-50 dark:bg-gray-950/60">
-                                    <td colSpan={6} className="px-2.5 py-2 text-right font-bold text-slate-700 dark:text-gray-300">
+                                    <td colSpan={8} className="px-2.5 py-2 text-right font-bold text-slate-700 dark:text-gray-300">
                                       Total
                                     </td>
                                     <td className="px-2.5 py-2 text-right mono font-black text-slate-900 dark:text-white">
@@ -2594,7 +2765,7 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                       </div>
                     </div>
                   ) : (
-                    <div>
+                    <div className="space-y-3">
                       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                         <div>
                           <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block mb-1">Quote Price (₹) *</label>
@@ -2708,34 +2879,34 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                           </div>
                         </div>
                       )}
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block mb-1">Lead Time (Days)</label>
+                          <input
+                            type="number"
+                            min={0}
+                            value={bidLeadTimeDays}
+                            onChange={(e) => setBidLeadTimeDays(e.target.value)}
+                            disabled={isSubmittingQuote || biddingOn.status === 'Closed' || biddingOn.status === 'Expired'}
+                            placeholder="e.g. 14"
+                            className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-gray-800 text-xs font-mono font-medium bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white"
+                          />
+                        </div>
+                        <div>
+                          <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block mb-1">Warranty (Years)</label>
+                          <input
+                            type="number"
+                            min={0}
+                            value={bidWarrantyYears}
+                            onChange={(e) => setBidWarrantyYears(e.target.value)}
+                            disabled={isSubmittingQuote || biddingOn.status === 'Closed' || biddingOn.status === 'Expired'}
+                            placeholder="e.g. 1"
+                            className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-gray-800 text-xs font-mono font-medium bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white"
+                          />
+                        </div>
+                      </div>
                     </div>
                   )}
-                  <div className="grid grid-cols-2 gap-2">
-                    <div>
-                      <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block mb-1">Lead Time (Days)</label>
-                      <input
-                        type="number"
-                        min={0}
-                        value={bidLeadTimeDays}
-                        onChange={(e) => setBidLeadTimeDays(e.target.value)}
-                        disabled={isSubmittingQuote || biddingOn.status === 'Closed' || biddingOn.status === 'Expired'}
-                        placeholder="e.g. 14"
-                        className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-gray-800 text-xs font-mono font-medium bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white"
-                      />
-                    </div>
-                    <div>
-                      <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block mb-1">Warranty (Years)</label>
-                      <input
-                        type="number"
-                        min={0}
-                        value={bidWarrantyYears}
-                        onChange={(e) => setBidWarrantyYears(e.target.value)}
-                        disabled={isSubmittingQuote || biddingOn.status === 'Closed' || biddingOn.status === 'Expired'}
-                        placeholder="e.g. 1"
-                        className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-gray-800 text-xs font-mono font-medium bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white"
-                      />
-                    </div>
-                  </div>
                   <div>
                     <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block mb-1">Payment Terms</label>
                     <input

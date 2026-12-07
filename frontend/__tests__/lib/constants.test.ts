@@ -1630,6 +1630,8 @@ describe('Indian address location extraction helpers', () => {
       expect(canViewUnmaskedVendorContacts({ role: 'buyer', email: 'b@procucev.com', verificationStatus: 'PENDING_ONBOARDING' })).toBe(false);
       expect(canViewUnmaskedVendorContacts({ role: 'buyer', email: 'b@procucev.com', verificationStatus: 'PENDING_EMAIL_VERIFICATION' })).toBe(false);
       expect(canViewUnmaskedVendorContacts({ role: 'buyer', email: 'b@procucev.com', verificationStatus: 'UNVERIFIED' })).toBe(false);
+      expect(canViewUnmaskedVendorContacts({ role: 'buyer', email: 'b@procucev.com', verificationStatus: 'REJECTED' })).toBe(false);
+      expect(canViewUnmaskedVendorContacts({ role: 'buyer', email: 'b@procucev.com', verificationStatus: 'VERIFIED' })).toBe(true);
       expect(canViewUnmaskedVendorContacts({ role: 'buyer', email: 'b@external.com', emailVerified: true })).toBe(false);
       expect(canViewUnmaskedVendorContacts(undefined, undefined)).toBe(false);
 
