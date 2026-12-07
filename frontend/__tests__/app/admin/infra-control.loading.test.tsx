@@ -1,20 +1,14 @@
 import React from 'react';
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import InfraControl from '@/app/admin/infra-control';
-import { AppProvider, useApp } from '@/lib/store';
+import { AppProvider } from '@/lib/store';
 import { logger } from '@/lib/logger';
-import { DB_STATUS_ENDPOINT, LOADING_INDICATOR_TEST_IDS } from '@/lib/constants';
+import { ADMIN_ACCOUNTS_ENDPOINT, DB_STATUS_ENDPOINT } from '@/lib/constants';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 
-// Mirrors admin.test.tsx: the real store, with every request answered by URL.
 global.fetch = jest.fn();
 
 const strings = UI_STRINGS.infraControl;
-const BOOTSTRAP_URL = '/api/bootstrap';
-// Label of the test-only button that starts a reference data re-fetch, as an admin navigation does.
-const REFRESH_PROBE_LABEL = 'Refresh reference data';
-// Model, temperature, provider, status icon and the three loaded-record counts.
-const DATA_VALUE_COUNT = 7;
 
 interface MockResponse {
   ok: boolean;
@@ -34,10 +28,6 @@ function createDeferred<T>(): { promise: Promise<T>; resolve: (value: T) => void
   return { promise, resolve };
 }
 
-/**
- * Answers each request by a substring of its URL. A route may hold a pending promise, to keep it in
- * flight, or an Error, to simulate a network failure.
- */
 function routeFetch(routes: Record<string, MockResponse | Promise<MockResponse> | Error>) {
   (global.fetch as jest.Mock).mockImplementation((url: string) => {
     const key = Object.keys(routes).find((route) => String(url).includes(route));
@@ -46,48 +36,43 @@ function routeFetch(routes: Record<string, MockResponse | Promise<MockResponse> 
   });
 }
 
-// Shaped like GET /api/db/status.
 const CONNECTED_STATUS = {
   success: true,
   isConfigured: true,
   isConnected: true,
+  provider: 'cloudflare_d1',
   providerLabel: 'Cloudflare D1',
+  database: 'enterprise-qua-d1',
   latencyMs: 12,
-  loadedRecords: { isLoadedFromDatabase: true, buyerAccounts: 6, vendors: 15, rfqs: 12 },
 };
-const SERVER_SYSTEM_CONFIG = { aiModel: 'test-model-a', aiTemperature: 0.2 };
-const SERVER_HEALTH_ROW = {
-  service: 'Cloudflare D1 Database',
-  status: 'ONLINE',
-  latency: '12ms',
-  uptime: '99.9%',
-  details: '3 active account(s), 15 vendor(s), 9 RFQ(s).',
-};
-const BOOTSTRAP_WITH_DATA = jsonResponse({
-  success: true,
-  data: { systemConfig: SERVER_SYSTEM_CONFIG, azureHealth: [SERVER_HEALTH_ROW] },
-});
 
-function RefreshProbe() {
-  const { refreshFromDB } = useApp();
-  return (
-    <button type="button" onClick={() => void refreshFromDB()}>
-      {REFRESH_PROBE_LABEL}
-    </button>
-  );
-}
+const ACCOUNTS_SNAPSHOT = {
+  success: true,
+  accounts: [
+    {
+      id: 'usr-load-1',
+      companyName: 'Apex Steel Works',
+      name: 'Rohan Sharma',
+      email: 'rohan@apexsteel.com',
+      phone: '+919876543210',
+      address: 'Mumbai',
+      registerDate: '2026-01-01T00:00:00.000Z',
+      role: 'buyer',
+      status: 'Active',
+    },
+  ],
+  counts: { allAccountsCount: 1, buyersCount: 1, vendorsCount: 0, rfqsCount: 4 },
+  totalMatching: 1,
+  hasMore: false,
+};
 
 function renderInfra() {
   return render(
     <AppProvider>
       <InfraControl onNavigateToAuditLog={jest.fn()} />
-      <RefreshProbe />
     </AppProvider>
   );
 }
-
-/** The value element shown next to a label in the configuration and database panels. */
-const valueFor = (label: string) => screen.getByText(label).nextSibling as HTMLElement;
 
 describe('InfraControl loading states', () => {
   const originalRemoteSync = logger.isRemoteSyncEnabled;
@@ -103,99 +88,86 @@ describe('InfraControl loading states', () => {
     logger.clearLogs();
   });
 
-  it('shows spinners, not "not available" or empty messages, until the reference data and the first status read arrive', async () => {
-    const bootstrap = createDeferred<MockResponse>();
+  it('shows checking and loading indicators until status and accounts arrive', async () => {
     const status = createDeferred<MockResponse>();
-    routeFetch({ [BOOTSTRAP_URL]: bootstrap.promise, [DB_STATUS_ENDPOINT]: status.promise });
+    const accounts = createDeferred<MockResponse>();
+    routeFetch({ [DB_STATUS_ENDPOINT]: status.promise, [ADMIN_ACCOUNTS_ENDPOINT]: accounts.promise });
 
     renderInfra();
 
-    expect(screen.getByTestId(LOADING_INDICATOR_TEST_IDS.state)).toHaveTextContent(
-      UI_STRINGS.loadingStates.messages.infraHealth
-    );
-    expect(screen.queryByText(strings.healthEmpty)).not.toBeInTheDocument();
-    expect(screen.queryByText(strings.configEmpty)).not.toBeInTheDocument();
-    expect(screen.queryByText(strings.notAvailable)).not.toBeInTheDocument();
-    expect(screen.getAllByTestId(LOADING_INDICATOR_TEST_IDS.value)).toHaveLength(DATA_VALUE_COUNT);
-    expect(within(valueFor(strings.loadedVendors)).getByTestId(LOADING_INDICATOR_TEST_IDS.value)).toBeInTheDocument();
-    expect(within(valueFor(strings.configModelLabel)).getByTestId(LOADING_INDICATOR_TEST_IDS.value)).toBeInTheDocument();
+    expect(screen.getByTestId('db-engine-value')).toHaveTextContent(strings.databaseChecking);
+    expect(screen.getByText(strings.loadingAccounts)).toBeInTheDocument();
+    expect(screen.queryByText(strings.emptyAccountsTitle)).not.toBeInTheDocument();
 
     await act(async () => {
       status.resolve(jsonResponse(CONNECTED_STATUS));
+      accounts.resolve(jsonResponse(ACCOUNTS_SNAPSHOT));
     });
 
     expect(await screen.findByText(formatString(strings.databaseConnected, { latencyMs: 12 }))).toBeInTheDocument();
-    expect(screen.getByText(CONNECTED_STATUS.providerLabel)).toBeInTheDocument();
-    expect(valueFor(strings.loadedVendors)).toHaveTextContent('15');
-    // The configuration is still on its first load.
-    expect(screen.getAllByTestId(LOADING_INDICATOR_TEST_IDS.value)).toHaveLength(2);
-    expect(screen.getByTestId(LOADING_INDICATOR_TEST_IDS.state)).toBeInTheDocument();
-
-    await act(async () => {
-      bootstrap.resolve(BOOTSTRAP_WITH_DATA);
-    });
-
-    expect(await screen.findByText(SERVER_HEALTH_ROW.service)).toBeInTheDocument();
-    expect(valueFor(strings.configModelLabel)).toHaveTextContent(SERVER_SYSTEM_CONFIG.aiModel);
-    expect(valueFor(strings.configTemperatureLabel)).toHaveTextContent(String(SERVER_SYSTEM_CONFIG.aiTemperature));
-    expect(screen.queryByTestId(LOADING_INDICATOR_TEST_IDS.state)).not.toBeInTheDocument();
-    expect(screen.queryAllByTestId(LOADING_INDICATOR_TEST_IDS.value)).toHaveLength(0);
+    expect(screen.getByText('Apex Steel Works')).toBeInTheDocument();
+    expect(screen.queryByText(strings.loadingAccounts)).not.toBeInTheDocument();
   });
 
-  it('shows the real empty states once the server sends no health, no configuration and no record counts', async () => {
+  it('shows unconfigured and empty account states when no database or accounts exist', async () => {
     routeFetch({
-      [BOOTSTRAP_URL]: jsonResponse({ success: true, data: {} }),
       [DB_STATUS_ENDPOINT]: jsonResponse({ success: true, isConfigured: false, isConnected: false }),
+      [ADMIN_ACCOUNTS_ENDPOINT]: jsonResponse({
+        success: true,
+        accounts: [],
+        counts: { allAccountsCount: 0, buyersCount: 0, vendorsCount: 0, rfqsCount: 0 },
+        totalMatching: 0,
+        hasMore: false,
+      }),
     });
 
     renderInfra();
 
-    expect(await screen.findByText(strings.healthEmpty)).toBeInTheDocument();
-    expect(screen.getByText(strings.configEmpty)).toBeInTheDocument();
     expect(await screen.findByText(strings.databaseNotConfigured)).toBeInTheDocument();
-    expect(valueFor(strings.configModelLabel)).toHaveTextContent(strings.notAvailable);
-    expect(valueFor(strings.loadedRfqs)).toHaveTextContent(strings.notAvailable);
-    expect(screen.queryByTestId(LOADING_INDICATOR_TEST_IDS.state)).not.toBeInTheDocument();
-    expect(screen.queryAllByTestId(LOADING_INDICATOR_TEST_IDS.value)).toHaveLength(0);
+    expect(await screen.findByText(strings.emptyAccountsTitle)).toBeInTheDocument();
   });
 
-  it('shows "not available", not a spinner, when the status read fails', async () => {
-    routeFetch({ [BOOTSTRAP_URL]: BOOTSTRAP_WITH_DATA, [DB_STATUS_ENDPOINT]: new Error('offline') });
+  it('shows unavailable alert when the database status read fails', async () => {
+    routeFetch({
+      [DB_STATUS_ENDPOINT]: new Error('offline'),
+      [ADMIN_ACCOUNTS_ENDPOINT]: jsonResponse(ACCOUNTS_SNAPSHOT),
+    });
 
     renderInfra();
 
     expect(await screen.findByRole('alert')).toHaveTextContent(strings.databaseStatusFailed);
-    expect(await screen.findByText(SERVER_HEALTH_ROW.service)).toBeInTheDocument();
     expect(screen.getByText(strings.databaseStatusUnavailable)).toBeInTheDocument();
-    expect(valueFor(strings.loadedVendors)).toHaveTextContent(strings.notAvailable);
-    expect(valueFor(strings.databaseTitle)).toHaveTextContent(strings.notAvailable);
-    expect(screen.queryAllByTestId(LOADING_INDICATOR_TEST_IDS.value)).toHaveLength(0);
   });
 
-  it('keeps the loaded values on screen during a reference data re-fetch and a Test Connection re-read', async () => {
-    routeFetch({ [BOOTSTRAP_URL]: BOOTSTRAP_WITH_DATA, [DB_STATUS_ENDPOINT]: jsonResponse(CONNECTED_STATUS) });
+  it('keeps loaded rows visible and disables the refresh button while re-fetching', async () => {
+    routeFetch({
+      [DB_STATUS_ENDPOINT]: jsonResponse(CONNECTED_STATUS),
+      [ADMIN_ACCOUNTS_ENDPOINT]: jsonResponse(ACCOUNTS_SNAPSHOT),
+    });
+
     renderInfra();
-    expect(await screen.findByText(SERVER_HEALTH_ROW.service)).toBeInTheDocument();
+
+    expect(await screen.findByText('Apex Steel Works')).toBeInTheDocument();
     expect(await screen.findByText(formatString(strings.databaseConnected, { latencyMs: 12 }))).toBeInTheDocument();
 
-    const refetch = createDeferred<MockResponse>();
-    const reread = createDeferred<MockResponse>();
-    routeFetch({ [BOOTSTRAP_URL]: refetch.promise, [DB_STATUS_ENDPOINT]: reread.promise });
-    fireEvent.click(screen.getByRole('button', { name: REFRESH_PROBE_LABEL }));
-    fireEvent.click(screen.getByRole('button', { name: strings.testConnection }));
+    const statusRefetch = createDeferred<MockResponse>();
+    const accountsRefetch = createDeferred<MockResponse>();
+    routeFetch({
+      [DB_STATUS_ENDPOINT]: statusRefetch.promise,
+      [ADMIN_ACCOUNTS_ENDPOINT]: accountsRefetch.promise,
+    });
 
-    expect(screen.getByText(SERVER_HEALTH_ROW.service)).toBeInTheDocument();
-    expect(valueFor(strings.configModelLabel)).toHaveTextContent(SERVER_SYSTEM_CONFIG.aiModel);
-    expect(valueFor(strings.loadedVendors)).toHaveTextContent('15');
-    expect(screen.getByRole('button', { name: strings.testingConnection })).toBeDisabled();
-    expect(screen.queryByTestId(LOADING_INDICATOR_TEST_IDS.state)).not.toBeInTheDocument();
-    expect(screen.queryAllByTestId(LOADING_INDICATOR_TEST_IDS.value)).toHaveLength(0);
+    const refreshBtn = screen.getByTestId('toolbar-refresh-btn');
+    fireEvent.click(refreshBtn);
+
+    expect(refreshBtn).toBeDisabled();
+    expect(screen.getByText('Apex Steel Works')).toBeInTheDocument();
 
     await act(async () => {
-      refetch.resolve(BOOTSTRAP_WITH_DATA);
-      reread.resolve(jsonResponse(CONNECTED_STATUS));
+      statusRefetch.resolve(jsonResponse(CONNECTED_STATUS));
+      accountsRefetch.resolve(jsonResponse(ACCOUNTS_SNAPSHOT));
     });
-    expect(await screen.findByRole('button', { name: strings.testConnection })).toBeEnabled();
-    expect(valueFor(strings.loadedVendors)).toHaveTextContent('15');
+
+    await waitFor(() => expect(refreshBtn).toBeEnabled());
   });
 });

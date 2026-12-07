@@ -100,6 +100,7 @@ beforeAll(async () => {
 // double half way through a file.
 const otpRows = new Map();
 const revokedSignatures = new Map();
+const revokedUserBarriers = new Map();
 
 // The real implementations are kept reachable so authSessionQueries.test.js can
 // exercise the actual SQL against a stubbed pool. Without this the double would
@@ -110,6 +111,7 @@ const realAuthSessionQueries = { ...authSessionQueries };
 function resetAuthSessionDouble() {
   otpRows.clear();
   revokedSignatures.clear();
+  revokedUserBarriers.clear();
 }
 
 authSessionQueries.saveOtp = async (otpKey, code, expiresAt) => {
@@ -136,7 +138,37 @@ authSessionQueries.revokeToken = async (signature, expiresAt) => {
   }
 };
 
-authSessionQueries.isTokenRevoked = async (signature) => revokedSignatures.has(signature);
+authSessionQueries.isTokenRevoked = async (signature, userContext = null) => {
+  if (revokedSignatures.has(signature)) return true;
+  if (userContext && userContext.userId) {
+    const entry = revokedUserBarriers.get(String(userContext.userId));
+    if (entry && entry.expiresAt > Date.now()) {
+      const issuedAtMs = Number(userContext.issuedAtMs || 0);
+      if (issuedAtMs <= entry.revokedAtMs) return true;
+    }
+  }
+  return false;
+};
+
+authSessionQueries.revokeUserSessions = async (userId, revokedAtMs = Date.now(), ttlMs = 7 * 24 * 60 * 60 * 1000) => {
+  revokedUserBarriers.set(String(userId), {
+    revokedAtMs: Number(revokedAtMs) || Date.now(),
+    expiresAt: (Number(revokedAtMs) || Date.now()) + Math.max(Number(ttlMs) || 60000, 60000),
+  });
+  return true;
+};
+
+authSessionQueries.markUserSessionsRevokedInMemory = (userId, revokedAtMs = Date.now(), ttlMs = 7 * 24 * 60 * 60 * 1000) => {
+  revokedUserBarriers.set(String(userId), {
+    revokedAtMs: Number(revokedAtMs) || Date.now(),
+    expiresAt: (Number(revokedAtMs) || Date.now()) + Math.max(Number(ttlMs) || 60000, 60000),
+  });
+};
+
+authSessionQueries.clearMemoryRevocations = () => {
+  revokedSignatures.clear();
+  revokedUserBarriers.clear();
+};
 
 authSessionQueries.purgeExpiredAuthState = async () => {
   const now = Date.now();

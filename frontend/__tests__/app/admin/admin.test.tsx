@@ -388,52 +388,77 @@ describe('Admin Components (AuditLog & InfraControl)', () => {
       loadedRecords: { isLoadedFromDatabase: true, buyerAccounts: 6, vendors: 15, rfqs: 12 },
     };
 
-    // Shaped like GET /api/bootstrap: systemConfig and azureHealth come from the store.
-    const SERVER_SYSTEM_CONFIG = { aiModel: 'test-model-a', aiTemperature: 0.2 };
-    const SERVER_HEALTH_ROW = {
-      service: 'Cloudflare D1 Database',
-      status: 'ONLINE',
-      latency: '12ms',
-      uptime: '—',
-      details: '3 active account(s), 15 vendor(s), 9 RFQ(s).',
-    };
-    const BOOTSTRAP_WITH_CONFIG = jsonResponse({
+    // Shaped like GET /api/admin/accounts: live DB snapshot of buyer & vendor accounts.
+    const ACCOUNTS_SNAPSHOT = {
       success: true,
-      data: { systemConfig: SERVER_SYSTEM_CONFIG, azureHealth: [SERVER_HEALTH_ROW] },
-    });
+      accounts: [
+        {
+          id: 'usr-buyer-1',
+          companyName: 'Apex Steel Works Pvt Ltd',
+          name: 'Rohan Sharma',
+          email: 'rohan@apexsteel.com',
+          phone: '+919876543210',
+          address: 'Mumbai, Maharashtra',
+          registerDate: '2026-01-01T00:00:00.000Z',
+          role: 'buyer',
+          status: 'Active',
+        },
+        {
+          id: 'usr-vendor-1',
+          companyName: 'Bharat Pumps Ltd',
+          name: 'Anita Verma',
+          email: 'anita@bharatpumps.com',
+          phone: '+919876543211',
+          address: 'Pune, Maharashtra',
+          registerDate: '2026-01-02T00:00:00.000Z',
+          role: 'vendor',
+          status: 'Active',
+        },
+      ],
+      counts: {
+        allAccountsCount: 2,
+        buyersCount: 1,
+        vendorsCount: 1,
+        rfqsCount: 9,
+      },
+      totalMatching: 2,
+      hasMore: false,
+    };
+
     const BOOTSTRAP_EMPTY = jsonResponse({ success: true, data: {} });
 
     const countStatusReads = () => (global.fetch as jest.Mock).mock.calls.filter(([url]) => url === '/api/db/status').length;
 
     beforeEach(() => {
+      window.localStorage.clear();
       routeInfraFetch({
         '/api/db/status': jsonResponse(CONNECTED_STATUS),
-        '/api/bootstrap': BOOTSTRAP_WITH_CONFIG,
+        '/api/admin/accounts': jsonResponse(ACCOUNTS_SNAPSHOT),
+        '/api/bootstrap': BOOTSTRAP_EMPTY,
       });
     });
 
-    test('renders infrastructure health, read-only AI configuration and the database status from the server', async () => {
+    test('renders single-section telemetry, account counts, and removes legacy cards/buttons', async () => {
       renderInfra();
 
       expect(await screen.findByText(strings.title)).toBeInTheDocument();
       expect(await screen.findByText(formatString(strings.databaseConnected, { latencyMs: 12 }))).toBeInTheDocument();
-      expect(screen.getByText('Cloudflare D1')).toBeInTheDocument();
-      expect(screen.getByText(SERVER_HEALTH_ROW.service)).toBeInTheDocument();
-      expect(screen.getByText(strings.statusOnline)).toBeInTheDocument();
-      expect(screen.getByText(SERVER_SYSTEM_CONFIG.aiModel)).toBeInTheDocument();
-      expect(screen.getByText('0.2')).toBeInTheDocument();
-      expect(screen.getByText(strings.configReadOnlyNote)).toBeInTheDocument();
-      expect(screen.getByText(strings.loadedVendors).nextSibling).toHaveTextContent('15');
-      expect(global.fetch).toHaveBeenCalledWith('/api/db/status');
+      expect(screen.getByTestId('db-engine-value')).toHaveTextContent('Cloudflare D1 — enterprise-qua-d1');
+      expect(screen.getByTestId('telemetry-buyers-count')).toHaveTextContent('1');
+      expect(screen.getByTestId('telemetry-vendors-count')).toHaveTextContent('1');
+      expect(screen.getByTestId('telemetry-rfqs-count')).toHaveTextContent('9');
+      expect(screen.getByText('Apex Steel Works Pvt Ltd')).toBeInTheDocument();
+      expect(screen.getByText('Bharat Pumps Ltd')).toBeInTheDocument();
+      expect(screen.queryByText(/AI Engine Configuration/i)).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /Test Connection/i })).not.toBeInTheDocument();
     });
 
-    test('offers no editable setting and none of the removed actions', async () => {
+    test('offers no editable AI setting and none of the removed infrastructure actions', async () => {
       renderInfra();
       await screen.findByText(formatString(strings.databaseConnected, { latencyMs: 12 }));
 
       expect(screen.queryByRole('slider')).not.toBeInTheDocument();
       expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
-      expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
       expect(screen.queryByRole('button', { name: /Migrations|Sync Data|Backup|Key Vault|RBAC/i })).not.toBeInTheDocument();
       expect(screen.queryByText(/Sub-Procucev|kv-procucev|Llama 3 Active|Multi-Region/i)).not.toBeInTheDocument();
     });
@@ -442,7 +467,7 @@ describe('Admin Components (AuditLog & InfraControl)', () => {
       renderInfra();
       await screen.findByText(formatString(strings.databaseConnected, { latencyMs: 12 }));
       const readsBeforeClick = countStatusReads();
-      fireEvent.click(screen.getByRole('button', { name: strings.testConnection }));
+      fireEvent.click(screen.getByTestId('toolbar-refresh-btn'));
       await waitFor(() => expect(countStatusReads()).toBeGreaterThan(readsBeforeClick));
 
       const requestedUrls = (global.fetch as jest.Mock).mock.calls.map(([url]) => String(url));
@@ -451,7 +476,7 @@ describe('Admin Components (AuditLog & InfraControl)', () => {
       expect(requestedUrls.some((url) => url.includes('/api/db/sync'))).toBe(false);
     });
 
-    test('marks every value the server did not send as not available', async () => {
+    test('marks unavailable database provider when not configured', async () => {
       routeInfraFetch({
         '/api/db/status': jsonResponse({
           success: true,
@@ -460,22 +485,15 @@ describe('Admin Components (AuditLog & InfraControl)', () => {
           provider: 'not_configured',
           errorMessage: 'DATABASE_URL is not set.',
         }),
+        '/api/admin/accounts': jsonResponse(ACCOUNTS_SNAPSHOT),
         '/api/bootstrap': BOOTSTRAP_EMPTY,
       });
       renderInfra();
 
       expect(await screen.findByText(strings.databaseNotConfigured)).toBeInTheDocument();
-      expect(screen.getByText('DATABASE_URL is not set.')).toBeInTheDocument();
-      expect(screen.getByText(strings.healthEmpty)).toBeInTheDocument();
-      expect(screen.getByText(strings.configEmpty)).toBeInTheDocument();
-      expect(screen.getByText(strings.configModelLabel).nextSibling).toHaveTextContent(strings.notAvailable);
-      expect(screen.getByText(strings.configTemperatureLabel).nextSibling).toHaveTextContent(strings.notAvailable);
-      expect(screen.getByText(strings.loadedBuyerAccounts).nextSibling).toHaveTextContent(strings.notAvailable);
-      expect(screen.getByText(strings.loadedVendors).nextSibling).toHaveTextContent(strings.notAvailable);
-      expect(screen.getByText(strings.loadedRfqs).nextSibling).toHaveTextContent(strings.notAvailable);
     });
 
-    test('shows the server connection error when the database is configured but unreachable', async () => {
+    test('shows connection error and warns on refresh when database is unreachable', async () => {
       routeInfraFetch({
         '/api/db/status': jsonResponse({
           success: true,
@@ -484,14 +502,14 @@ describe('Admin Components (AuditLog & InfraControl)', () => {
           providerLabel: 'Test provider',
           errorMessage: 'Connection refused on port 5432',
         }),
+        '/api/admin/accounts': jsonResponse(ACCOUNTS_SNAPSHOT),
         '/api/bootstrap': BOOTSTRAP_EMPTY,
       });
       const { onToast } = renderInfra();
 
       expect(await screen.findByText(strings.databaseConnectionError)).toBeInTheDocument();
-      expect(screen.getByText('Connection refused on port 5432')).toBeInTheDocument();
 
-      fireEvent.click(screen.getByRole('button', { name: strings.testConnection }));
+      fireEvent.click(screen.getByTestId('toolbar-refresh-btn'));
       await waitFor(() => expect(onToast).toHaveBeenCalledWith({
         title: strings.notConnectedToastTitle,
         description: 'Connection refused on port 5432',
@@ -502,14 +520,15 @@ describe('Admin Components (AuditLog & InfraControl)', () => {
     test('reports a not-connected database by its provider label when no error message is sent', async () => {
       routeInfraFetch({
         '/api/db/status': jsonResponse({ success: true, isConfigured: false, isConnected: false, providerLabel: 'Test provider' }),
+        '/api/admin/accounts': jsonResponse(ACCOUNTS_SNAPSHOT),
         '/api/bootstrap': BOOTSTRAP_EMPTY,
       });
       const { onToast } = renderInfra();
 
       expect(await screen.findByText(strings.databaseNotConfigured)).toBeInTheDocument();
-      expect(screen.getByText('Test provider')).toBeInTheDocument();
+      expect(screen.getByTestId('db-engine-value')).toHaveTextContent('Test provider');
 
-      fireEvent.click(screen.getByRole('button', { name: strings.testConnection }));
+      fireEvent.click(screen.getByTestId('toolbar-refresh-btn'));
       await waitFor(() => expect(onToast).toHaveBeenCalledWith({
         title: strings.notConnectedToastTitle,
         description: 'Test provider',
@@ -517,27 +536,28 @@ describe('Admin Components (AuditLog & InfraControl)', () => {
       }));
     });
 
-    test('reports a not-connected database as not available when it sends neither a message nor a provider', async () => {
+    test('reports a not-connected database error when no provider label is returned', async () => {
       routeInfraFetch({
         '/api/db/status': jsonResponse({ success: true, isConfigured: false, isConnected: false }),
+        '/api/admin/accounts': jsonResponse(ACCOUNTS_SNAPSHOT),
         '/api/bootstrap': BOOTSTRAP_EMPTY,
       });
       const { onToast } = renderInfra();
 
       expect(await screen.findByText(strings.databaseNotConfigured)).toBeInTheDocument();
-      expect(screen.getByText(strings.databaseTitle).nextSibling).toHaveTextContent(strings.notAvailable);
 
-      fireEvent.click(screen.getByRole('button', { name: strings.testConnection }));
+      fireEvent.click(screen.getByTestId('toolbar-refresh-btn'));
       await waitFor(() => expect(onToast).toHaveBeenCalledWith({
         title: strings.notConnectedToastTitle,
-        description: strings.notAvailable,
+        description: strings.databaseConnectionError,
         type: 'warning',
       }));
     });
 
-    test('shows a visible error and no stale values when the status request is rejected by the server', async () => {
+    test('shows a visible alert when the status request is rejected by the server', async () => {
       routeInfraFetch({
         '/api/db/status': jsonResponse({ success: false, error: 'Database migration is required.' }, 503),
+        '/api/admin/accounts': jsonResponse(ACCOUNTS_SNAPSHOT),
         '/api/bootstrap': BOOTSTRAP_EMPTY,
       });
       renderInfra();
@@ -545,12 +565,12 @@ describe('Admin Components (AuditLog & InfraControl)', () => {
       expect(await screen.findByRole('alert')).toHaveTextContent('Database migration is required.');
       expect(screen.getByText(strings.databaseStatusUnavailable)).toBeInTheDocument();
       expect(screen.queryByText(formatString(strings.databaseConnected, { latencyMs: 12 }))).not.toBeInTheDocument();
-      expect(screen.getByText(strings.loadedVendors).nextSibling).toHaveTextContent(strings.notAvailable);
     });
 
     test('uses the generic status message when a failed response carries no reason', async () => {
       routeInfraFetch({
         '/api/db/status': jsonResponse({ success: false }),
+        '/api/admin/accounts': jsonResponse(ACCOUNTS_SNAPSHOT),
         '/api/bootstrap': BOOTSTRAP_EMPTY,
       });
       renderInfra();
@@ -561,6 +581,7 @@ describe('Admin Components (AuditLog & InfraControl)', () => {
     test('logs the failure and shows the status error when the request throws', async () => {
       routeInfraFetch({
         '/api/db/status': new Error('Fatal DB health error'),
+        '/api/admin/accounts': jsonResponse(ACCOUNTS_SNAPSHOT),
         '/api/bootstrap': BOOTSTRAP_EMPTY,
       });
       renderInfra();
@@ -569,16 +590,16 @@ describe('Admin Components (AuditLog & InfraControl)', () => {
       expect(logger.buffer).toEqual(expect.arrayContaining([
         expect.objectContaining({
           level: 'ERROR',
-          category: 'INFRASTRUCTURE',
-          message: 'Failed to fetch database status',
-          metadata: expect.objectContaining({ error: expect.any(Error) }),
+          category: 'ADMIN_INFRA_CONTROL',
+          message: 'Failed to probe database status',
         }),
       ]));
     });
 
-    test('Test Connection clears an earlier error and reports the connected database', async () => {
+    test('Refresh clears an earlier error and reports the connected database', async () => {
       routeInfraFetch({
         '/api/db/status': jsonResponse({ success: false, error: 'Database migration is required.' }, 503),
+        '/api/admin/accounts': jsonResponse(ACCOUNTS_SNAPSHOT),
         '/api/bootstrap': BOOTSTRAP_EMPTY,
       });
       const { onToast } = renderInfra();
@@ -586,28 +607,30 @@ describe('Admin Components (AuditLog & InfraControl)', () => {
 
       routeInfraFetch({
         '/api/db/status': jsonResponse(CONNECTED_STATUS),
+        '/api/admin/accounts': jsonResponse(ACCOUNTS_SNAPSHOT),
         '/api/bootstrap': BOOTSTRAP_EMPTY,
       });
-      fireEvent.click(screen.getByRole('button', { name: strings.testConnection }));
+      fireEvent.click(screen.getByTestId('toolbar-refresh-btn'));
 
       expect(await screen.findByText(formatString(strings.databaseConnected, { latencyMs: 12 }))).toBeInTheDocument();
       expect(screen.queryByRole('alert')).not.toBeInTheDocument();
       await waitFor(() => expect(onToast).toHaveBeenCalledWith({
-        title: strings.connectedToastTitle,
-        description: formatString(strings.connectedToastMessage, { provider: 'Cloudflare D1', latencyMs: 12 }),
+        title: strings.refreshedToastTitle,
+        description: strings.refreshedToastMessage,
         type: 'success',
       }));
     });
 
-    test('Test Connection reports a failed re-read in place with a warning', async () => {
+    test('Refresh reports a failed re-read in place with a warning', async () => {
       const { onToast } = renderInfra();
       expect(await screen.findByText(formatString(strings.databaseConnected, { latencyMs: 12 }))).toBeInTheDocument();
 
       routeInfraFetch({
         '/api/db/status': new Error('offline'),
+        '/api/admin/accounts': jsonResponse(ACCOUNTS_SNAPSHOT),
         '/api/bootstrap': BOOTSTRAP_EMPTY,
       });
-      fireEvent.click(screen.getByRole('button', { name: strings.testConnection }));
+      fireEvent.click(screen.getByTestId('toolbar-refresh-btn'));
 
       expect(await screen.findByRole('alert')).toHaveTextContent(strings.databaseStatusFailed);
       expect(screen.getByText(strings.databaseStatusUnavailable)).toBeInTheDocument();
@@ -618,38 +641,22 @@ describe('Admin Components (AuditLog & InfraControl)', () => {
       }));
     });
 
-    test('shows connected without a latency figure and keeps an unrecognised health status as received', async () => {
+    test('shows connected without a latency figure and notifies on refresh', async () => {
       routeInfraFetch({
         '/api/db/status': jsonResponse({ success: true, isConfigured: true, isConnected: true }),
-        '/api/bootstrap': jsonResponse({
-          success: true,
-          data: {
-            azureHealth: [{ service: 'Probe row', status: 'DEGRADED', latency: '—', uptime: '—', details: 'Probe detail' }],
-          },
-        }),
+        '/api/admin/accounts': jsonResponse(ACCOUNTS_SNAPSHOT),
+        '/api/bootstrap': BOOTSTRAP_EMPTY,
       });
       const { onToast } = renderInfra();
 
       expect(await screen.findByText(strings.databaseConnectedNoLatency)).toBeInTheDocument();
-      expect(screen.getByText('DEGRADED')).toBeInTheDocument();
 
-      fireEvent.click(screen.getByRole('button', { name: strings.testConnection }));
+      fireEvent.click(screen.getByTestId('toolbar-refresh-btn'));
       await waitFor(() => expect(onToast).toHaveBeenCalledWith({
-        title: strings.connectedToastTitle,
-        description: formatString(strings.connectedToastMessageNoLatency, { provider: strings.notAvailable }),
+        title: strings.refreshedToastTitle,
+        description: strings.refreshedToastMessage,
         type: 'success',
       }));
-    });
-
-    test('shows the infrastructure health empty state and no configuration when the server sends neither', async () => {
-      routeInfraFetch({
-        '/api/db/status': jsonResponse(CONNECTED_STATUS),
-        '/api/bootstrap': BOOTSTRAP_EMPTY,
-      });
-      renderInfra();
-
-      expect(await screen.findByText(strings.healthEmpty)).toBeInTheDocument();
-      expect(screen.getByText(strings.configEmpty)).toBeInTheDocument();
     });
 
     test('re-reads the database status on the poll interval', async () => {

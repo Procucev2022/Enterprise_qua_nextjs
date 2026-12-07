@@ -1546,6 +1546,12 @@ export const API_MUTATION_TRACKING_EXEMPT_PATTERNS: readonly RegExp[] = Object.f
 ]);
 /** Read-only database status endpoint (GET). */
 export const DB_STATUS_ENDPOINT = '/api/db/status';
+/** Admin Infrastructure & Account Control REST API endpoint. */
+export const ADMIN_ACCOUNTS_ENDPOINT = '/api/admin/accounts';
+/** LocalStorage key persisting admin account table column visibility & order. */
+export const ADMIN_INFRA_COLUMNS_STORAGE_KEY = 'procucev_admin_infra_columns_v1';
+/** Default row fetch ceiling for admin account listing while keeping live SQL counts exact. */
+export const ADMIN_ACCOUNTS_DEFAULT_FETCH_LIMIT = 5000;
 /** Support chat endpoint (POST). It answers only when a support service is connected. */
 export const SUPPORT_CHAT_ENDPOINT = '/api/support-chat';
 /** How long the support chat widget shows the copied confirmation (ms). */

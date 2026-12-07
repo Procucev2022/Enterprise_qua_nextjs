@@ -4676,4 +4676,258 @@ describe('lib/store.tsx - channel chasers and bids', () => {
       });
     });
   });
+
+  describe('Admin infra-control store hydration & mutation sync', () => {
+    it('hydrates via ensureRouteData, handles loadMore/errors, and syncs create/convert/delete into buyerAccounts & buyerVendors', async () => {
+      try {
+        const rawCtx = await mountStore(STORE_RFQ_FIXTURES[0] as unknown as RFQItem);
+        const ctx = () => {
+          const val = rawCtx() as ReturnType<typeof useApp> | null;
+          if (!val) throw new Error('AppContext unavailable');
+          return val;
+        };
+        authClient.setSession(
+          {
+            id: 'adm-store-1',
+            email: 'admin@procucev.com',
+            name: 'Platform Admin',
+            role: 'admin',
+            orgId: 'org-admin',
+            orgName: 'Procucev',
+          },
+          'admin-tok'
+        );
+        const defaultImpl = mockFetch.getMockImplementation();
+        let accountsFetchMode: 'initial' | 'moreFail' | 'moreOk' | 'reject' = 'initial';
+        mockFetch.mockImplementation((url: string, init?: { method?: string; body?: string }) => {
+          if (typeof url === 'string' && url.includes('/api/admin/accounts')) {
+            if (accountsFetchMode === 'reject') {
+              return Promise.reject(new Error('network drop'));
+            }
+            if (accountsFetchMode === 'moreFail') {
+              return Promise.resolve({
+                ok: false,
+                status: 500,
+                json: async () => ({ success: false, error: 'Page fetch failed' }),
+              });
+            }
+            if (accountsFetchMode === 'moreOk') {
+              return Promise.resolve({
+                ok: true,
+                status: 200,
+                json: async () => ({
+                  success: true,
+                  accounts: [
+                    {
+                      id: 'buyer-acc-1',
+                      companyName: 'Larsen & Toubro Limited',
+                      name: 'Vikram Malhotra',
+                      email: 'buyer@procucev.com',
+                      phone: '+919820144820',
+                      address: 'Mumbai',
+                      registerDate: '2026-08-29T00:00:00.000Z',
+                      role: 'buyer',
+                      status: 'Active',
+                    },
+                    {
+                      id: 'v-append-99',
+                      companyName: 'Appended Hydraulics',
+                      name: 'Rajesh Kumar',
+                      email: 'rajesh@hydraulics.in',
+                      phone: '+919900112233',
+                      address: 'Chennai',
+                      registerDate: '2026-09-05T00:00:00.000Z',
+                      role: 'vendor',
+                      status: 'Inactive',
+                    },
+                  ],
+                  counts: { buyersCount: 1, vendorsCount: 2, allAccountsCount: 3, rfqsCount: 1 },
+                  totalMatching: 3,
+                  hasMore: false,
+                }),
+              });
+            }
+            return Promise.resolve({
+              ok: true,
+              status: 200,
+              json: async () => ({
+                success: true,
+                accounts: [
+                  {
+                    id: 'buyer-acc-1',
+                    companyName: 'Larsen & Toubro Limited',
+                    name: 'Vikram Malhotra',
+                    email: 'buyer@procucev.com',
+                    phone: '+919820144820',
+                    address: 'Mumbai',
+                    registerDate: '2026-08-29T00:00:00.000Z',
+                    role: 'buyer',
+                    status: 'Active',
+                  },
+                  {
+                    id: 'v-existing-1',
+                    companyName: 'Apex Supplies Ltd.',
+                    name: 'Rajesh Nair',
+                    email: 'v1@procucev.com',
+                    phone: '+919820144821',
+                    address: 'Pune',
+                    registerDate: '2026-08-30T00:00:00.000Z',
+                    role: 'vendor',
+                    status: 'Active',
+                  },
+                ],
+                counts: { buyersCount: 1, vendorsCount: 2, allAccountsCount: 3, rfqsCount: 1 },
+                totalMatching: 3,
+                hasMore: true,
+              }),
+            });
+          }
+          return defaultImpl ? defaultImpl(url, init) : Promise.resolve({ ok: true, status: 200, json: async () => ({ success: true, data: {} }) });
+        });
+
+        await act(async () => {
+          await ctx().ensureRouteData('/admin/infra-control', 'admin');
+        });
+        expect(ctx().adminAccountsCounts?.allAccountsCount).toBe(3);
+        expect(ctx().adminAccountsHasMore).toBe(true);
+
+        // ensureAdminAccounts without force short-circuits when already loaded
+        const callsBeforeShortCircuit = mockFetch.mock.calls.filter(([u]) => String(u).includes('/api/admin/accounts')).length;
+        await act(async () => {
+          await ctx().ensureAdminAccounts();
+        });
+        expect(mockFetch.mock.calls.filter(([u]) => String(u).includes('/api/admin/accounts')).length).toBe(callsBeforeShortCircuit);
+
+        // loadMore failure branch
+        accountsFetchMode = 'moreFail';
+        await act(async () => {
+          await ctx().loadMoreAdminAccounts();
+        });
+        expect(ctx().adminAccountsError).toBe('Page fetch failed');
+
+        // loadMore success + deduplication branch
+        accountsFetchMode = 'moreOk';
+        await act(async () => {
+          await ctx().loadMoreAdminAccounts();
+        });
+        expect(ctx().adminAccounts.some((a) => a.id === 'v-append-99')).toBe(true);
+        expect(ctx().buyerVendors.some((v) => v.id === 'v-append-99')).toBe(true);
+
+        // loadMore when hasMore=false returns early without fetching
+        const countBeforeNoMore = mockFetch.mock.calls.filter(([u]) => String(u).includes('/api/admin/accounts')).length;
+        await act(async () => {
+          await ctx().loadMoreAdminAccounts();
+        });
+        expect(mockFetch.mock.calls.filter(([u]) => String(u).includes('/api/admin/accounts')).length).toBe(countBeforeNoMore);
+
+        // refreshAdminAccounts network error propagates surfaced client message
+        accountsFetchMode = 'reject';
+        await act(async () => {
+          await ctx().refreshAdminAccounts();
+        });
+        expect(ctx().adminAccountsError).toBe('network drop');
+
+        // applyAdminAccountMutation: create sparse buyer, create vendor with profile, convert vendor->buyer with profile, delete buyer
+        act(() => {
+          ctx().applyAdminAccountMutation('create', {
+            success: true,
+            account: {
+              id: 'adm-buyer-created',
+              companyName: '',
+              name: '',
+              email: 'neha@newbuyer.com',
+              phone: '',
+              address: '',
+              registerDate: '',
+              role: 'buyer',
+              status: 'Active',
+            },
+            counts: { buyersCount: 2, vendorsCount: 2, allAccountsCount: 4, rfqsCount: 1 },
+          });
+          ctx().applyAdminAccountMutation('create', {
+            success: true,
+            account: {
+              id: 'adm-vendor-with-prof',
+              companyName: 'With Profile Vendor',
+              name: 'Suresh',
+              email: 'suresh@withprof.com',
+              phone: '+919900001111',
+              address: 'Surat',
+              registerDate: '2026-10-02T00:00:00.000Z',
+              role: 'vendor',
+              status: 'Active',
+            },
+            vendorProfile: {
+              id: 'adm-vendor-with-prof',
+              name: 'With Profile Vendor',
+              contactPerson: 'Suresh',
+              email: 'suresh@withprof.com',
+              phone: '+919900001111',
+              location: 'Surat',
+              majorCategory: 'Pumps',
+              minorCategories: [],
+              rating: 4.5,
+            } as unknown as VendorEntry,
+            counts: { buyersCount: 2, vendorsCount: 3, allAccountsCount: 5, rfqsCount: 1 },
+          });
+        });
+        expect(ctx().buyerAccounts.some((b) => b.id === 'adm-buyer-created')).toBe(true);
+        expect(ctx().buyerVendors.some((v) => v.id === 'adm-vendor-with-prof')).toBe(true);
+
+        act(() => {
+          ctx().applyAdminAccountMutation('convert', {
+            success: true,
+            account: {
+              id: 'v-append-99',
+              companyName: 'Appended Hydraulics',
+              name: 'Rajesh Kumar',
+              email: 'rajesh@hydraulics.in',
+              phone: '+919900112233',
+              address: 'Chennai',
+              registerDate: '2026-09-05T00:00:00.000Z',
+              role: 'buyer',
+              status: 'Active',
+            },
+            buyerProfile: {
+              id: 'v-append-99',
+              userId: 'v-append-99',
+              organizationName: 'Appended Hydraulics',
+              brandName: 'Appended Hydraulics',
+              corporateEmail: 'rajesh@hydraulics.in',
+              contactPerson: 'Rajesh Kumar',
+              mobileNumber: '+919900112233',
+              gstin: '',
+              industrySector: 'Industrial',
+              sourcingMode: 'mode_2',
+              subscriptionPlan: 'free_trial',
+              remainingFreeRFQs: 3,
+              accountSource: 'web_registration',
+              status: 'ACTIVE_VERIFIED',
+              primaryPlantLocation: 'Chennai',
+              supportedMajorCategories: [],
+              totalRFQsCreated: 0,
+              totalSpend: '0',
+              syncTimestamp: '2026-09-05',
+              createdDate: '2026-09-05',
+            } as unknown as BuyerAccount,
+            counts: { buyersCount: 3, vendorsCount: 1, allAccountsCount: 4, rfqsCount: 1 },
+          });
+        });
+        expect(ctx().buyerAccounts.some((b) => b.id === 'v-append-99')).toBe(true);
+        expect(ctx().buyerVendors.some((v) => v.id === 'v-append-99')).toBe(false);
+
+        act(() => {
+          ctx().applyAdminAccountMutation('delete', {
+            success: true,
+            removedId: 'adm-buyer-created',
+            removedEmail: 'neha@newbuyer.com',
+            counts: { buyersCount: 2, vendorsCount: 1, allAccountsCount: 3, rfqsCount: 1 },
+          });
+        });
+        expect(ctx().buyerAccounts.some((b) => b.id === 'adm-buyer-created')).toBe(false);
+      } finally {
+        authClient.setSession(null);
+      }
+    });
+  });
 });

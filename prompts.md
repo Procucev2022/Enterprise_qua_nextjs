@@ -11558,8 +11558,6 @@ Strict Code-Reuse & Architecture Constraints:
 
 1. Backend Changes (Request Login OTP Endpoint):
 - In the Request Login OTP handler, look up the user/buyer record by normalized `email` FIRST before checking whether `(email, mobile)` matches or dispatching an OTP.
-- If an account exists for that email and is still pending onboarding/verification—determined by reusing `isBuyerProfileUpdateRequired(buyer)` or checking `verificationStatus === 'PENDING_ONBOARDING' || onboardingRequired === true || tempPasswordRequired === true || phone === PLACEHOLDER_MOBILE_NUMBER || !phoneVerified`:
-  - Abort OTP generation immediately (do not send an OTP and do not fall through to the generic `"Invalid email or mobile number"` error).
 ... [truncated for diff preview]
 
 
@@ -11611,6 +11609,10 @@ Implement the two-way Vendor/Buyer visibility rules in Enterprise_qua_nextjs by 
 Create the new pr and pass all the coverages and ready to merge in test-v3 , i  can merge the pr manually
 ### Prompt 524
 
+**Timestamp**: 2026-12-03T18:11:59+05:30
+
+```text
+create the pr and pass all the coverages and ready to merge in test-v3 i can merge?
 **Timestamp**: 2026-12-03T15:00:44+05:30
 
 ```text
