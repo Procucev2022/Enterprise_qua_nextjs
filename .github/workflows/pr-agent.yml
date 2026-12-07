@@ -15,6 +15,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
+      issues: write
 
     steps:
       - name: Checkout Repository
@@ -31,7 +32,7 @@ jobs:
           GEMINI_API_KEY_3: ${{ secrets.GEMINI_API_KEY_3 }}
           GEMINI_API_KEY_4: ${{ secrets.GEMINI_API_KEY_4 }}
           GEMINI_API_KEY_5: ${{ secrets.GEMINI_API_KEY_5 }}
-          GITHUB_TOKEN: ${{ secrets.COPILOT_REVIEW_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_TITLE: ${{ github.event.pull_request.title }}
           PR_BODY: ${{ github.event.pull_request.body }}
@@ -245,7 +246,7 @@ jobs:
             ERR=$(echo "$LAST_RESPONSE" | jq -r '.error.message // empty' 2>/dev/null)
             MSG=$(printf "### ⚠️ Gemini review failed (HTTP %s)\n\n%s" "$LAST_STATUS" "${ERR:-No valid response received.}")
             jq -n --arg body "$MSG" '{body: $body}' | \
-              curl -s -X POST -H "Authorization: token $GITHUB_TOKEN" \
+              curl -s -X POST -H "Authorization: Bearer $GITHUB_TOKEN" \
                 -H "Accept: application/vnd.github.v3+json" \
                 "https://api.github.com/repos/${REPO}/issues/${PR_NUMBER}/comments" -d @- >/dev/null
             # Change to "exit 1" if a failed review should also block the PR
@@ -281,7 +282,7 @@ jobs:
           echo "$REVIEW_JSON" | jq -f review.jq > review.json
 
           HTTP=$(curl -s -o review_result.json -w "%{http_code}" -X POST \
-            -H "Authorization: token $GITHUB_TOKEN" \
+            -H "Authorization: Bearer $GITHUB_TOKEN" \
             -H "Accept: application/vnd.github.v3+json" \
             "https://api.github.com/repos/${REPO}/pulls/${PR_NUMBER}/reviews" -d @review.json)
 
@@ -290,7 +291,7 @@ jobs:
             echo "::warning::Inline review failed (HTTP $HTTP): $(cat review_result.json)"
             echo "$REVIEW_JSON" | jq '{body: ("## 🤖 AI Code Review\n\n**Risk:** " + .risk_level + "\n\n" + .summary + "\n\n" +
                 ([.findings[] | "### " + .severity + " · `" + .file + ":" + (.line|tostring) + "` — " + .title + "\n" + .explanation] | join("\n\n")))}' | \
-              curl -s -X POST -H "Authorization: token $GITHUB_TOKEN" \
+              curl -s -X POST -H "Authorization: Bearer $GITHUB_TOKEN" \
                 -H "Accept: application/vnd.github.v3+json" \
                 "https://api.github.com/repos/${REPO}/issues/${PR_NUMBER}/comments" -d @- >/dev/null
           fi
