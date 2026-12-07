@@ -1075,6 +1075,9 @@ async function createVendor(req, res, next) {
       logger.warn('Failed to create vendor: Missing name or valid category', { body }, 'VENDOR_CONTROLLER');
       return res.status(400).json({ success: false, error: VENDOR_CATEGORY_VALIDATION_MESSAGES.CATEGORY_REQUIRED });
     }
+    if (req.user.role === 'vendor' && cleanCategories.minorCategories.length > MAX_VENDOR_SELF_SELECTED_CATEGORIES) {
+      return res.status(400).json({ success: false, error: VENDOR_CATEGORY_LIMIT_MESSAGE });
+    }
     body.name = cleanVendorName;
     body.majorCategory = cleanCategories.majorCategory;
     if (cleanCategories.minorCategories.length > 0) {
@@ -1232,6 +1235,19 @@ async function createVendor(req, res, next) {
   }
 }
 
+const MAX_VENDOR_SELF_SELECTED_CATEGORIES = 10;
+const VENDOR_CATEGORY_LIMIT_MESSAGE = `Vendors can select up to ${MAX_VENDOR_SELF_SELECTED_CATEGORIES} categories (excluding buyer-mapped categories).`;
+
+function countNonBuyerMappedCategories(categories, buyerMappedCategories) {
+  const buyerSet = new Set(
+    normalizeVendorCategoryList(Array.isArray(buyerMappedCategories) ? buyerMappedCategories : [])
+      .map((c) => c.toLowerCase())
+  );
+  return normalizeVendorCategoryList(Array.isArray(categories) ? categories : [])
+    .filter((c) => !buyerSet.has(c.toLowerCase()))
+    .length;
+}
+
 function sanitizeVendorCategoryUpdates(updates, existing, userRole, res) {
   if (!updates || typeof updates !== 'object') return true;
   const hasMajorUpdate = Object.prototype.hasOwnProperty.call(updates, 'majorCategory');
@@ -1253,6 +1269,13 @@ function sanitizeVendorCategoryUpdates(updates, existing, userRole, res) {
       return false;
     }
     updates.minorCategories = cleanedMinors;
+    if (
+      userRole === 'vendor' &&
+      countNonBuyerMappedCategories(cleanedMinors, existing?.clientMappedCategories) > MAX_VENDOR_SELF_SELECTED_CATEGORIES
+    ) {
+      res.status(400).json({ success: false, error: VENDOR_CATEGORY_LIMIT_MESSAGE });
+      return false;
+    }
     if (userRole === 'buyer' && updates.clientMappedCategories === undefined) {
       updates.clientMappedCategories = [...cleanedMinors];
     }
@@ -2743,6 +2766,17 @@ async function updateCategories(req, res, next) {
     // fell through to a 403, so a buyer could never save category taxonomy
     // for a vendor they themselves uploaded.
     if (!(await assertVendorOwnership(req, res, existing))) return;
+    if (req.user?.role === 'vendor') {
+      const effectiveSelfSelected = Array.isArray(vendorSelectedCategories)
+        ? vendorSelectedCategories
+        : cleanMinors || [];
+      if (
+        countNonBuyerMappedCategories(effectiveSelfSelected, existing.clientMappedCategories) >
+        MAX_VENDOR_SELF_SELECTED_CATEGORIES
+      ) {
+        return res.status(400).json({ success: false, error: VENDOR_CATEGORY_LIMIT_MESSAGE });
+      }
+    }
     if (isBuyerActor && (majorCategory !== undefined || cleanMinors !== undefined || cleanClientMapped !== undefined)) {
       const effectiveMajor = majorCategory !== undefined ? majorCategory : existing.majorCategory;
       const effectiveMinors = cleanMinors !== undefined ? cleanMinors : cleanClientMapped !== undefined ? cleanClientMapped : existing.minorCategories;

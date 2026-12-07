@@ -78,9 +78,9 @@ describe('VendorProfilePage while the saved profile loads', () => {
   test('shows spinners for the category counts and loading states for the category lists', async () => {
     render(<VendorProfilePage />);
 
-    // Categories selected, alignment badge, client-mapped count, self-selected count, aligned count,
-    // vendor-extended count and the one division's selected count.
-    expect(profileSpinners()).toHaveLength(7);
+    // Self-selected limit badge, categories selected, alignment badge, client-mapped count,
+    // self-selected count, aligned count, vendor-extended count and the one division's selected count.
+    expect(profileSpinners()).toHaveLength(8);
     expect(screen.getByTestId(LOADING_INDICATOR_TEST_IDS.tableRow)).toHaveTextContent(LOADING.messages.categories);
     // The client-mapped list and the self-selected table both load instead of reading as empty.
     expect(screen.getAllByText(LOADING.messages.categories)).toHaveLength(2);
