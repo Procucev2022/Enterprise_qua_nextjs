@@ -1083,10 +1083,14 @@ async function routeDelivery(message, label, { channel = DELIVERY_CHANNEL.BUYER,
 
   const attempts = [];
   let lastError;
+  let earliestCooldownUntil = null;
   try {
     for (const step of steps) {
       const cooldown = mailTransport.getCooldown(step.key);
       if (cooldown) {
+        if (Number.isFinite(cooldown.until) && (earliestCooldownUntil === null || cooldown.until < earliestCooldownUntil)) {
+          earliestCooldownUntil = cooldown.until;
+        }
         attempts.push({ provider: step.label, skipped: `cooling down until ${new Date(cooldown.until).toISOString()}` });
         continue;
       }
@@ -1112,11 +1116,19 @@ async function routeDelivery(message, label, { channel = DELIVERY_CHANNEL.BUYER,
       }
     }
 
+    const allSkippedOnCooldown = !lastError;
     const failure =
       lastError ||
-      Object.assign(new Error(`Every mail provider is cooling down — ${label} not sent`), { code: 'MAIL_PROVIDERS_COOLING_DOWN' });
+      Object.assign(new Error(`Every mail provider is cooling down — ${label} not sent`), {
+        code: 'MAIL_PROVIDERS_COOLING_DOWN',
+        ...(earliestCooldownUntil !== null ? { cooldownUntil: earliestCooldownUntil } : {}),
+      });
     failure.deliveryAttempts = attempts;
-    logger.error(`All mail providers failed for ${label} to ${message.to}`, { attempts, channel }, 'MAILER_SERVICE');
+    if (allSkippedOnCooldown) {
+      logger.warn(`Mail delivery deferred (all providers cooling down) for ${label} to ${message.to}`, { attempts, channel }, 'MAILER_SERVICE');
+    } else {
+      logger.error(`All mail providers failed for ${label} to ${message.to}`, { attempts, channel }, 'MAILER_SERVICE');
+    }
     throw failure;
   } finally {
     await mailTransport.flushPendingCooldownWrites();

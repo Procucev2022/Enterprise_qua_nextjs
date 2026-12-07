@@ -42,6 +42,7 @@ const ACK = { suppliersInvited: 3, rfqNumber: 'RFQ-ROUTE', rfqTitle: 'Routing ch
  */
 function loadMailer(env, behaviour = {}, { smtpSend } = {}) {
   let mailer;
+  let logger;
   const sends = [];
   // mailerService requires googleapis on first Gmail use, outside the
   // isolateModules block that registers this mock, so drop any mock instance
@@ -79,9 +80,10 @@ function loadMailer(env, behaviour = {}, { smtpSend } = {}) {
     if (smtpSend) {
       jest.doMock('nodemailer', () => ({ createTransport: jest.fn(() => ({ sendMail: smtpSend })) }));
     }
+    ({ logger } = require('../src/services/loggerService'));
     mailer = require('../src/services/mailerService');
   });
-  return { mailer, sends };
+  return { mailer, sends, logger };
 }
 
 function rateLimited() {
@@ -269,22 +271,49 @@ describe('mailerService delivery routing', () => {
 
   test('on Workers, raw SMTP is never attempted and an all-failed send throws with every attempt listed', async () => {
     const smtpSend = jest.fn();
-    const { mailer } = loadMailer(
-      { GMAIL_REFRESH_TOKEN: 'buyer', SMTP_USER: 's@procucev.com', SMTP_PASSWORD: 'pw', VENDOR_SMTP_USER: 'v@procucev.com', VENDOR_SMTP_PASSWORD: 'pw' },
-      { buyer: () => { throw new Error('invalid_grant'); } },
+    const { mailer, logger } = loadMailer(
+      {
+        GMAIL_REFRESH_TOKEN: 'buyer',
+        QUOTE_ALERT_GMAIL_REFRESH_TOKEN: 'quote',
+        SMTP_USER: 's@procucev.com',
+        SMTP_PASSWORD: 'pw',
+        VENDOR_SMTP_USER: 'v@procucev.com',
+        VENDOR_SMTP_PASSWORD: 'pw',
+      },
+      {
+        buyer: () => { throw new Error('invalid_grant'); },
+        quote: rateLimited,
+      },
       { smtpSend }
     );
     globalThis.__CF_ENV__ = {};
     const error = await mailer.sendOtpEmail('u@example.com', '111111', 600).catch((err) => err);
-    expect(error.message).toBe('invalid_grant');
-    expect(error.deliveryAttempts).toEqual([expect.objectContaining({ provider: 'Gmail API (buyer)', kind: 'AUTH_REVOKED' })]);
+    expect(error.message).toContain('User-rate limit exceeded');
+    expect(error.deliveryAttempts).toEqual([
+      expect.objectContaining({ provider: 'Gmail API (buyer)', kind: 'AUTH_REVOKED' }),
+      expect.objectContaining({ provider: 'Gmail API (quoteAlert)', kind: 'RATE_LIMITED' }),
+    ]);
     expect(smtpSend).not.toHaveBeenCalled();
     expect(mailer.getDeliveryHealth().smtp.usable).toBe(false);
 
-    // Every provider is now cooling down: reported as such instead of re-trying a dead grant.
+    // Every provider is now cooling down: reported as such instead of re-trying a dead grant,
+    // attaching earliest cooldownUntil (15m from quoteAlert < 24h from buyer) and logging via logger.warn.
+    const warnSpy = jest.spyOn(logger, 'warn');
+    const errorSpy = jest.spyOn(logger, 'error');
     const cooling = await mailer.sendOtpEmail('u@example.com', '111111', 600).catch((err) => err);
     expect(cooling.code).toBe('MAIL_PROVIDERS_COOLING_DOWN');
+    expect(Number.isFinite(cooling.cooldownUntil)).toBe(true);
+    expect(cooling.cooldownUntil).toBeGreaterThan(Date.now());
+    expect(cooling.cooldownUntil).toBeLessThan(Date.now() + 60 * 60 * 1000);
     expect(cooling.deliveryAttempts[0].skipped).toContain('cooling down until');
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining('Mail delivery deferred (all providers cooling down)'),
+      expect.objectContaining({ attempts: expect.any(Array) }),
+      'MAILER_SERVICE'
+    );
+    expect(errorSpy).not.toHaveBeenCalled();
+    warnSpy.mockRestore();
+    errorSpy.mockRestore();
 
     // Vendor channel on Workers also skips vendor SMTP.
     await expect(mailer.deliverVendor({ to: 'v@example.com', subject: 's', html: 'h' }, 'vendor mail')).rejects.toMatchObject({

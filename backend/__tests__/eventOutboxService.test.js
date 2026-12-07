@@ -1614,4 +1614,97 @@ describe('background event retry outbox', () => {
     await eventOutboxService.purgeExpiredEventOutboxRows();
     expect(purgeSpy).toHaveBeenCalledTimes(EVENT_OUTBOX_PURGE_MAX_BATCHES_PER_RUN);
   });
+
+  test('defers MAIL_PROVIDERS_COOLING_DOWN jobs by 15-30m without dead-lettering or error storms, preserving attempts', async () => {
+    const originalEncryptionKey = process.env.AES_ENCRYPTION_KEY;
+    process.env.AES_ENCRYPTION_KEY = 'a'.repeat(64);
+    const { EVENT_OUTBOX_MAX_ATTEMPTS, EVENT_OUTBOX_MAIL_COOLDOWN_DEFER_MIN_MS, EVENT_OUTBOX_MAIL_COOLDOWN_DEFER_MAX_MS } = require('../src/config/constants');
+    const identityQueries = require('../src/db/identityQueries');
+    const encryptedTempPassword = cryptoService.encrypt('Temp#123', {
+      additionalData: 'vendor-onboarding-email:v-cool-1',
+    }).encoded;
+    const historicalPayload = {
+      to: 'hist@example.test',
+      subject: 'Historical invite',
+      html: '<p>Hi</p>',
+    };
+    const encryptedEmailPayload = cryptoService.encrypt(JSON.stringify(historicalPayload), {
+      additionalData: 'vendor-historical-onboarding-email:v-cool-3',
+    }).encoded;
+
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+    jest.spyOn(eventOutboxQueries, 'claimDueEventOutboxInDB').mockResolvedValue([
+      {
+        id: 'cool-onboarding',
+        event_type: EVENT_OUTBOX_TYPES.VENDOR_ONBOARDING_EMAIL,
+        raw: { vendorId: 'v-cool-1', encryptedTempPassword },
+        attempts: EVENT_OUTBOX_MAX_ATTEMPTS,
+        lease_token: 'lease-cool-1',
+      },
+      {
+        id: 'cool-bulk',
+        event_type: EVENT_OUTBOX_TYPES.VENDOR_BULK_IMPORT_INVITATION_EMAIL,
+        raw: { vendorId: 'v-cool-2' },
+        attempts: EVENT_OUTBOX_MAX_ATTEMPTS,
+        lease_token: 'lease-cool-2',
+      },
+      {
+        id: 'cool-historical',
+        event_type: EVENT_OUTBOX_TYPES.HISTORICAL_VENDOR_ONBOARDING_EMAIL,
+        raw: { vendorId: 'v-cool-3', encryptedEmailPayload },
+        attempts: EVENT_OUTBOX_MAX_ATTEMPTS,
+        lease_token: 'lease-cool-3',
+      },
+    ]);
+    jest.spyOn(domainQueries, 'getVendorByIdFromDB').mockImplementation(async (id) => {
+      if (id === 'v-cool-1') return { id, email: 'v1@example.test', name: 'V1', onboardingEmailStatus: 'pending' };
+      if (id === 'v-cool-2') return { id, email: 'v2@example.test', name: 'V2', onboardingEmailStatus: 'skipped' };
+      return { id, email: 'hist@example.test', name: 'V3', onboardingEmailStatus: 'pending' };
+    });
+    jest.spyOn(identityQueries, 'findUserByEmail').mockResolvedValue({ id: 'u-cool-2' });
+
+    const nowMs = Date.now();
+    const cooldownErrWithUntil = Object.assign(new Error('All providers cooling down'), {
+      code: 'MAIL_PROVIDERS_COOLING_DOWN',
+      cooldownUntil: nowMs + 2 * 60 * 60 * 1000, // 2h -> clamped to max 30m
+    });
+    const cooldownErrWithoutUntil = Object.assign(new Error('All providers cooling down'), {
+      code: 'MAIL_PROVIDERS_COOLING_DOWN',
+    });
+    jest.spyOn(mailerService, 'sendVendorIngestionEmail')
+      .mockRejectedValueOnce(cooldownErrWithUntil)
+      .mockRejectedValueOnce(cooldownErrWithoutUntil)
+      .mockRejectedValueOnce(cooldownErrWithUntil);
+
+    const rescheduleSpy = jest.spyOn(eventOutboxQueries, 'rescheduleEventOutboxInDB').mockResolvedValue(true);
+    const warnSpy = jest.spyOn(logger, 'warn');
+    const errorSpy = jest.spyOn(logger, 'error');
+
+    try {
+      const result = await eventOutboxService.dispatchDueEventOutboxJobs(10);
+      expect(result).toMatchObject({ claimed: 3, completed: 0, retried: 3, dead: 0, authUnavailable: true });
+      expect(rescheduleSpy).toHaveBeenCalledTimes(3);
+
+      // Every deferred job stays pending (never dead), restores attempts via decrementAttempt: true,
+      // and defers between 15m and 30m.
+      for (const [callArg] of rescheduleSpy.mock.calls) {
+        expect(callArg.status).toBe('pending');
+        expect(callArg.decrementAttempt).toBe(true);
+        const deferMs = Date.parse(callArg.availableAt) - nowMs;
+        expect(deferMs).toBeGreaterThanOrEqual(EVENT_OUTBOX_MAIL_COOLDOWN_DEFER_MIN_MS - 1000);
+        expect(deferMs).toBeLessThanOrEqual(EVENT_OUTBOX_MAIL_COOLDOWN_DEFER_MAX_MS + 5000);
+      }
+
+      // Single summary WARN for the whole batch; zero per-job ERROR logs.
+      expect(warnSpy).toHaveBeenCalledWith(
+        'Deferred email outbox jobs while all mail providers are cooling down',
+        expect.objectContaining({ deferredCount: 3 }),
+        'EVENT_OUTBOX'
+      );
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      if (originalEncryptionKey === undefined) delete process.env.AES_ENCRYPTION_KEY;
+      else process.env.AES_ENCRYPTION_KEY = originalEncryptionKey;
+    }
+  });
 });

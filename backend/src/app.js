@@ -74,10 +74,7 @@ function pathMatchesPrefix(requestPath, prefix) {
 function shouldSkipStoreHydration(requestPath = '/') {
   const normalized = String(requestPath || '/');
   if (
-    normalized !== '/graphql'
-    && !normalized.startsWith('/graphql/')
-    && normalized !== '/api'
-    && !normalized.startsWith('/api/')
+    !STORE_HYDRATION_CONFIG.HYDRATED_PREFIXES.some((prefix) => pathMatchesPrefix(normalized, prefix))
   ) {
     return true;
   }

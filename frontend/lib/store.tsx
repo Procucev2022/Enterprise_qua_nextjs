@@ -947,6 +947,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           logger.log('WARN', 'RFQ list not loaded because the session ended', { reason: result.reason }, 'RFQ_STORE');
           authClient.setSession(null, null);
           setCurrentUserSession(null);
+          setIsLoggedIn(false);
           setRfqs([]);
           setVendorOpportunities([]);
           setSessionCache('rfqs', []);
@@ -1345,7 +1346,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           status: res.status,
           statusText: res.statusText,
         };
-        if (res.status === 404 || res.status === 409) {
+        if (res.status === 401) {
+          logger.log('WARN', 'Active buyer account lookup skipped because the session expired', metadata, 'BUYER_ACCOUNT');
+          authClient.setSession(null, null);
+          setCurrentUserSession(null);
+          setIsLoggedIn(false);
+        } else if (res.status === 404 || res.status === 409) {
           logger.log('WARN', 'Active buyer account is not linked to this session', metadata, 'BUYER_ACCOUNT');
         } else {
           logApiResponseFailure('Active buyer account lookup failed', res, 'BUYER_ACCOUNT', {
