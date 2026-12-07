@@ -125,8 +125,7 @@ describe('vendor subscription pricing and payment reconciliation', () => {
     expect(container.querySelector('[style="width: 20%;"]')).toBeInTheDocument();
     expect(screen.getByText('10 / 50')).toBeInTheDocument();
     expect(screen.getByText('40 downloads remaining')).toBeInTheDocument();
-    const buttons = screen.getAllByRole('button');
-    fireEvent.click(buttons[2]);
+    fireEvent.click(screen.getByRole('button', { name: 'Switch to Select Model' }));
     expect(screen.getByTestId('checkout')).toHaveAttribute('data-plan', 'select');
     expect(screen.getByTestId('checkout')).toHaveAttribute('data-price', '₹1,999');
     fireEvent.click(screen.getByRole('button', { name: UI_STRINGS.actions.cancel }));
@@ -169,16 +168,22 @@ describe('vendor subscription pricing and payment reconciliation', () => {
     expect(showToast).not.toHaveBeenCalled();
   });
 
-  test('does not announce a rejected subscription change and records a confirmed free-plan change', async () => {
+  test('hides the Switch to Free Model button when user already has a paid subscription', () => {
     mockApp.vendorSubscription = 'select';
+    render(<VendorSubscriptionCenter />);
+    expect(screen.queryByRole('button', { name: /Switch to (Free|Premium) Model/i })).not.toBeInTheDocument();
+  });
+
+  test('does not announce a rejected subscription change and records a confirmed free-plan change', async () => {
+    mockApp.vendorSubscription = null as unknown as typeof mockApp.vendorSubscription;
     mockApp.currentUserSession = null;
     updateVendorSubscription.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
     render(<VendorSubscriptionCenter />);
-    const premiumButton = screen.getAllByRole('button')[0];
-    await act(async () => { fireEvent.click(premiumButton); });
+    const freeModelButton = screen.getByRole('button', { name: 'Switch to Free Model' });
+    await act(async () => { fireEvent.click(freeModelButton); });
     expect(showToast).not.toHaveBeenCalled();
     expect(addAuditLog).not.toHaveBeenCalled();
-    await act(async () => { fireEvent.click(premiumButton); });
+    await act(async () => { fireEvent.click(freeModelButton); });
     expect(updateVendorSubscription).toHaveBeenNthCalledWith(2, 'premium');
     expect(showToast).toHaveBeenCalledWith(expect.any(String), expect.any(String), 'success');
     expect(addAuditLog).toHaveBeenCalledWith(expect.stringContaining('Vendor'));

@@ -145,7 +145,7 @@ export default function VendorSubscriptionCenter() {
 
   const planLabel = (plan: 'premium' | 'connect' | 'select') =>
     plan === 'premium'
-      ? 'Premium Model (Client Uploaded Vendor)'
+      ? 'Free Model (Client Uploaded Vendor)'
       : paidPlanDisplayName(plan, plan === 'connect' ? connectRfqQuota : selectRfqQuota);
 
   const handleSubscribe = async (plan: 'premium' | 'connect' | 'select') => {
@@ -233,8 +233,8 @@ export default function VendorSubscriptionCenter() {
   const plans = [
     {
       id: 'premium' as const,
-      name: 'Freemium',
-      buttonLabel: 'Switch to Premium Model',
+      name: 'Free Model',
+      buttonLabel: 'Switch to Free Model',
       subtext: 'Client Uploaded Vendor',
       price: 'Free',
       billing: 'included with Buyer Roster upload',
@@ -271,7 +271,7 @@ export default function VendorSubscriptionCenter() {
       badge: 'Popular for Growth',
       colorClass: 'border-indigo-300 dark:border-indigo-800 shadow-indigo-500/10',
       features: [
-        'All Premium Client-Uploaded features included',
+        'All Free Model Client-Uploaded features included',
         'Download RFQs within the 3-month plan quota (90-day period)',
         'Access to full Open Network Marketplace RFQs',
         'Instant email dispatch of technical BOQ spreadsheets & specifications',
@@ -296,7 +296,7 @@ export default function VendorSubscriptionCenter() {
       badge: 'Full Suite',
       colorClass: 'border-purple-300 dark:border-purple-800 shadow-purple-500/10',
       features: [
-        'All Premium & Connect Model features included',
+        'All Free Model & Connect Model features included',
         'Item Catalogueing: Host products (SKUs, MOQs & Specs) within the plan limit',
         'Bidirectional Cross-Highlighting (Catalogue Match & RFQs Available)',
         'Priority category positioning in AI matching',
@@ -338,7 +338,7 @@ export default function VendorSubscriptionCenter() {
                   size={LOADING_INDICATOR_SIZES.syncing}
                   label={UI_STRINGS.loadingStates.messages.subscription}
                 >
-                  {vendorSubscription === 'select' ? 'Select Model' : vendorSubscription === 'connect' ? 'Connect Model' : 'Premium Model (Client Uploaded)'}
+                  {vendorSubscription === 'select' ? 'Select Model' : vendorSubscription === 'connect' ? 'Connect Model' : 'Free Model (Client Uploaded)'}
                 </LoadingValue>
               </span>
             </div>
@@ -559,22 +559,29 @@ export default function VendorSubscriptionCenter() {
               </div>
 
               {/* Card Footer Button */}
-              <div className="p-4 pt-2 mt-auto">
-                <button
-                  onClick={() => handlePlanButtonClick(p.id)}
-                  disabled={isActive || isUpdatingPlan || (p.id !== 'premium' && !paidPlanPrice(p.id))}
-                  className={`btn w-full text-xs font-bold py-2.5 flex items-center justify-center gap-1.5 rounded-xl ${
-                    isActive
-                      ? 'btn-secondary border-slate-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-slate-800 dark:text-gray-200 cursor-default'
-                      : p.id === 'select' || p.id === 'connect'
-                      ? 'btn-primary bg-gradient-to-r from-blue-600 to-cyan-500 hover:from-blue-500 hover:to-cyan-400 border-none text-white shadow-sm'
-                      : 'btn-secondary'
-                  }`}
-                >
-                  {isActive ? <ShieldCheck size={14} /> : <Zap size={14} />}
-                  {isActive ? 'Active Plan' : p.buttonLabel}
-                </button>
-              </div>
+              {!(
+                p.id === 'premium' &&
+                (vendorSubscription === 'connect' ||
+                  vendorSubscription === 'select' ||
+                  vendorSubscription === 'unlimited')
+              ) && (
+                <div className="p-4 pt-2 mt-auto">
+                  <button
+                    onClick={() => handlePlanButtonClick(p.id)}
+                    disabled={isActive || isUpdatingPlan || (p.id !== 'premium' && !paidPlanPrice(p.id))}
+                    className={`btn w-full text-xs font-bold py-2.5 flex items-center justify-center gap-1.5 rounded-xl ${
+                      isActive
+                        ? 'btn-secondary border-slate-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-slate-800 dark:text-gray-200 cursor-default'
+                        : p.id === 'select' || p.id === 'connect'
+                        ? 'btn-primary bg-gradient-to-r from-blue-600 to-cyan-500 hover:from-blue-500 hover:to-cyan-400 border-none text-white shadow-sm'
+                        : 'btn-secondary'
+                    }`}
+                  >
+                    {isActive ? <ShieldCheck size={14} /> : <Zap size={14} />}
+                    {isActive ? 'Active Plan' : p.buttonLabel}
+                  </button>
+                </div>
+              )}
             </div>
           );
         })}

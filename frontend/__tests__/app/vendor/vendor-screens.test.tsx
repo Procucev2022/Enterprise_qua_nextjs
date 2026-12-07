@@ -493,7 +493,7 @@ describe('Vendor Screens Comprehensive Suite', () => {
       });
 
       expect(screen.queryByRole('heading', { name: /Vendor Subscription Plans & Quotas/i })).not.toBeInTheDocument();
-      expect(screen.getAllByText(/Premium Model/i)[0]).toBeInTheDocument();
+      expect(screen.getAllByText(/Free Model/i)[0]).toBeInTheDocument();
       expect(screen.getAllByText(/Connect Model/i)[0]).toBeInTheDocument();
       expect(screen.getAllByText(/Select Model/i)[0]).toBeInTheDocument();
 
@@ -559,16 +559,13 @@ describe('Vendor Screens Comprehensive Suite', () => {
         await Promise.resolve();
       });
 
-      const premBtn = await screen.findByRole('button', { name: /Switch to Premium Model/i });
-      await act(async () => {
-        fireEvent.click(premBtn);
-      });
-      expect(screen.getByText(/Vendor Subscription Updated!/i)).toBeInTheDocument();
+      // Paid subscribers should not see a button to switch back to Free Model
+      expect(screen.queryByRole('button', { name: /Switch to (Free|Premium) Model/i })).not.toBeInTheDocument();
 
       // Cancel also closes the (Connect/Select) checkout modal without paying.
-      await waitFor(() => expect(screen.getByRole('button', { name: /Switch to Connect Model/i })).toBeEnabled());
-      const connectBtn = screen.getByRole('button', { name: /Switch to Connect Model/i });
-      fireEvent.click(connectBtn);
+      await waitFor(() => expect(screen.getByRole('button', { name: /Switch to Select Model/i })).toBeEnabled());
+      const selectBtn = screen.getByRole('button', { name: /Switch to Select Model/i });
+      fireEvent.click(selectBtn);
       expect(screen.getByText(/Secure Payment/i)).toBeInTheDocument();
       fireEvent.click(screen.getByRole('button', { name: /^Cancel$/i }));
       expect(screen.queryByText(/Secure Payment/i)).not.toBeInTheDocument();
