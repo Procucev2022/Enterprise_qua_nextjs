@@ -613,6 +613,35 @@ describe('mailerService', () => {
       });
       expect(email.html).toContain('No vendor quotations were submitted');
     });
+
+    test('lists vendor quote attachments (filename and size) in compiled V0 comparison email', () => {
+      const email = mailerService.buildRfqFinalComparisonEmail('buyer@example.com', {
+        rfq: { rfqNumber: 'RFQ260409000999', title: 'Hydraulic Pumps', sourcingMode: 'mode_0' },
+        quotes: [
+          {
+            vendorName: 'Email Quote Supplier',
+            unitPrice: 7200,
+            leadTimeDays: 7,
+            warrantyYears: 2,
+            complianceStatus: 'Compliant',
+            attachments: [
+              { id: 'att-1', fileName: 'pump_quote_sheet.pdf', size: 20480 },
+              { id: 'att-2', fileName: 'iso_certificate.png', sizeBytes: 512000 },
+            ],
+          },
+          {
+            vendorName: 'Plain Supplier',
+            unitPrice: 8000,
+            attachments: [],
+          },
+        ],
+      });
+      expect(email.html).toContain('Bid Documents');
+      expect(email.html).toContain('pump_quote_sheet.pdf');
+      expect(email.html).toContain('20 KB');
+      expect(email.html).toContain('iso_certificate.png');
+      expect(email.html).toContain('500 KB');
+    });
   });
 
   describe('buildRfqAutoClosureAcknowledgementEmail / sendRfqAutoClosureAcknowledgementEmail', () => {

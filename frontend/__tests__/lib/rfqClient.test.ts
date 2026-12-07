@@ -3,6 +3,7 @@ import {
   stageDocumentForExtraction,
   classifyLineItems,
   downloadQuoteAttachment,
+  fetchQuoteAttachmentBlob,
   uploadRFQAttachment,
   rfqAttachmentUrl,
   createRFQ,
@@ -2078,6 +2079,20 @@ describe('rfqClient.downloadQuoteAttachment', () => {
     })).resolves.toEqual({ success: true, url: 'blob:quote-file' });
     expect(global.fetch).toHaveBeenCalledWith('/api/rfqs/RFQ%2F1/quote-attachments/attachment%2F1', { headers: {} });
     expect(urlSpy).toHaveBeenCalledWith(blob);
+
+    // Inline view blob fetch appends ?inline=true
+    const inlineResult = await fetchQuoteAttachmentBlob('RFQ/1', {
+      id: 'attachment/1',
+      fileName: 'quote.pdf',
+      mimeType: 'application/pdf',
+      size: 10,
+      uploadedAt: '2026-10-10',
+    }, { inline: true });
+    expect(inlineResult).toEqual({ success: true, blob, contentType: null });
+    expect(global.fetch).toHaveBeenLastCalledWith(
+      '/api/rfqs/RFQ%2F1/quote-attachments/attachment%2F1?inline=true',
+      { headers: {} }
+    );
   });
 
   test('returns a server message or a useful fallback when the download is rejected', async () => {

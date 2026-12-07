@@ -14,6 +14,7 @@ import {
   formatGstPercentLabel,
   resolveLineItemWarrantyLabel,
   resolveLineItemLeadTimeLabel,
+  resolveQuoteLeadTimeLabel,
   resolveQuoteWarrantyLabel,
   rankComparisonQuotes,
   formatWarrantyLabel,
@@ -229,7 +230,43 @@ describe('downloadVendorQuotationExcel', () => {
     { id: 'li-2', description: 'Valve', quantity: 5, unit: 'Nos', unitPrice: 0, leadTimeDays: 0, marketBandStatus: 'optimal', paymentTerms: '' },
   ];
 
-  test('builds one row per line item with all 9 columns including discount, GST, warranty, and lead time', () => {
+  test('exports strictly 7 columns by default when includeWarrantyAndLeadTime is false', () => {
+    downloadVendorQuotationExcel(
+      'RFQ-2026-TEST01',
+      lineItems,
+      { 'li-1': '500', 'li-2': '50' },
+      { 'li-1': '10' },
+      { 'li-1': '18' }
+    );
+
+    expect(XLSX.utils.json_to_sheet).toHaveBeenCalledWith(
+      [
+        {
+          Item: 'Pump',
+          Quantity: 2,
+          UOM: 'Nos',
+          'Rate (INR)': 500,
+          'Discount (%)': 10,
+          'GST (%)': 18,
+          'Amount (INR)': 1062,
+        },
+        {
+          Item: 'Valve',
+          Quantity: 5,
+          UOM: 'Nos',
+          'Rate (INR)': 50,
+          'Discount (%)': '',
+          'GST (%)': '',
+          'Amount (INR)': 250,
+        },
+      ],
+      {
+        header: ['Item', 'Quantity', 'UOM', 'Rate (INR)', 'Discount (%)', 'GST (%)', 'Amount (INR)'],
+      }
+    );
+  });
+
+  test('builds one row per line item with all 9 columns when includeWarrantyAndLeadTime is true', () => {
     downloadVendorQuotationExcel(
       'RFQ-2026-TEST01',
       lineItems,
@@ -237,7 +274,8 @@ describe('downloadVendorQuotationExcel', () => {
       { 'li-1': '10' },
       { 'li-1': '18' },
       { 'li-1': '2', 'li-2': '1' },
-      { 'li-1': '14', 'li-2': '7' }
+      { 'li-1': '14', 'li-2': '7' },
+      true
     );
 
     expect(XLSX.utils.json_to_sheet).toHaveBeenCalledWith(
@@ -281,8 +319,23 @@ describe('downloadVendorQuotationExcel', () => {
     );
   });
 
-  test('leaves rate/amount blank (not 0) for a line item not yet priced', () => {
+  test('leaves rate/amount blank (not 0) for a line item not yet priced (both 7-col and 9-col modes)', () => {
     downloadVendorQuotationExcel('RFQ-2026-TEST01', lineItems, { 'li-1': '500' });
+
+    expect(XLSX.utils.json_to_sheet).toHaveBeenCalledWith(
+      expect.arrayContaining([
+        expect.objectContaining({
+          Item: 'Valve',
+          'Rate (INR)': '',
+          'Discount (%)': '',
+          'GST (%)': '',
+          'Amount (INR)': '',
+        }),
+      ]),
+      expect.anything(),
+    );
+
+    downloadVendorQuotationExcel('RFQ-2026-TEST01', lineItems, { 'li-1': '500' }, {}, {}, {}, {}, true);
 
     expect(XLSX.utils.json_to_sheet).toHaveBeenCalledWith(
       expect.arrayContaining([
@@ -835,8 +888,19 @@ describe('bidComparisonExport Additional Branch Coverage', () => {
     expect(formatDiscountPercentLabel(0)).toBe(UI_STRINGS.dataLoad.emptyCell);
     expect(formatDiscountPercentLabel(null, '')).toBe('');
 
-    expect(resolveQuoteWarrantyLabel(portalQuote)).toBe('1–3 Year(s)');
+    expect(resolveQuoteWarrantyLabel(portalQuote)).toBe('Item-wise: 1–3 Year(s)');
     expect(resolveQuoteWarrantyLabel(emailQuote)).toBe('1 Year(s)');
+    expect(resolveQuoteLeadTimeLabel(portalQuote)).toBe('Item-wise: 10–20 Days');
+    expect(resolveQuoteLeadTimeLabel(emailQuote)).toBe('12 Days');
+    expect(
+      resolveQuoteLeadTimeLabel(
+        makeQuote({
+          leadTimeDays: 0,
+          lineItemQuotes: [{ itemName: 'Uniform', quantity: 1, unitPrice: 100, totalPrice: 100, leadTimeDays: 5 }],
+        })
+      )
+    ).toBe('5 Days');
+    expect(resolveQuoteLeadTimeLabel(makeQuote({ leadTimeDays: 0, lineItemQuotes: [] }))).toBe(UI_STRINGS.dataLoad.emptyCell);
     expect(resolveLineItemWarrantyLabel(portalQuote, { rate: null, amount: null, matched: undefined })).toBe(UI_STRINGS.dataLoad.emptyCell);
     expect(resolveLineItemLeadTimeLabel(portalQuote, { rate: null, amount: null, matched: undefined })).toBe(UI_STRINGS.dataLoad.emptyCell);
 

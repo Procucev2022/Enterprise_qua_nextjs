@@ -4575,6 +4575,39 @@ function makeInquiry(overrides: any = {}): any {
       expect(screen.getByText('+91 9381877813')).toBeInTheDocument();
     });
 
+    it('renders View and Download buttons via QuoteAttachmentLink for vendor email-submitted quote attachments', () => {
+      (useApp as unknown as jest.Mock).mockReturnValue({
+        showToast: mockShowToast,
+        refreshFromDB: jest.fn().mockResolvedValue(undefined),
+        currentRole: 'vendor',
+        buyerVendors: [],
+        currentUserSession: { name: 'Apex Vendor', email: 'apex@vendor.com', role: 'vendor', orgId: 'v-001' },
+      });
+
+      renderDetails(
+        buildRFQ({
+          id: 'rfq-vendor-email-att',
+          rfqNumber: 'RFQ-VATT-01',
+          buyerDetailsHidden: true,
+          quotes: [
+            quote({
+              vendorId: 'v-001',
+              vendorName: 'Apex Vendor',
+              vendorEmail: 'apex@vendor.com',
+              source: 'email',
+              attachments: [
+                { id: 'att-email-1', fileName: 'emailed_bid.pdf', mimeType: 'application/pdf', size: 4096, uploadedAt: '2026-10-10T00:00:00Z' },
+              ],
+            }),
+          ],
+        }),
+        { isVendorView: true }
+      );
+
+      expect(screen.getByRole('button', { name: 'Open emailed_bid.pdf document preview' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'emailed_bid.pdf' })).toBeInTheDocument();
+    });
+
     it('renders nothing below Raised On in Submission Detail when buyerDetailsHidden is true', () => {
       (useApp as unknown as jest.Mock).mockReturnValue({
         showToast: mockShowToast,

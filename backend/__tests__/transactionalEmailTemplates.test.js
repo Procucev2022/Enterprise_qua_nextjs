@@ -665,6 +665,28 @@ describe('Qua AI Transactional Email Templates Suite', () => {
       expect(resVendor.sent).toBe(true);
       expect(deliverVendorSpy).toHaveBeenCalled();
 
+      // Vendor 24h deadline reminder (Email 9) must default to direct RFQ mailbox
+      deliverVendorSpy.mockClear();
+      const prevDirectAddr = process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS;
+      process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS = 'direct-rfq@procucev.test';
+      try {
+        const resReminder = await sendTransactionalEmail('EMAIL_9_QUOTE_DEADLINE_REMINDER', 'vendor@test.com', FULL);
+        expect(resReminder.sent).toBe(true);
+        expect(deliverVendorSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            replyTo: 'direct-rfq@procucev.test',
+            from: expect.stringContaining('direct-rfq@procucev.test'),
+          }),
+          expect.any(String),
+          expect.objectContaining({
+            vendorChannel: 'direct',
+          })
+        );
+      } finally {
+        if (prevDirectAddr === undefined) delete process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS;
+        else process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS = prevDirectAddr;
+      }
+
       deliverSpy.mockRestore();
       deliverVendorSpy.mockRestore();
     });

@@ -255,11 +255,15 @@ function hasVendorQuoted(rfq, vendor) {
   const v = mergeVendorWithRfq(rfq, vendor);
   if (v.bidStatus === 'Submitted' || v.overallStatus === 'Responded') return true;
   const quotes = Array.isArray(rfq?.quotes) ? rfq.quotes : [];
-  const ids = [vendor?.id, vendor?.vendorId, v.id, v.vendorId].filter(Boolean).map(String);
-  const email = String(v.email || '').trim().toLowerCase();
+  const ids = [vendor?.id, vendor?.vendorId, v.id, v.vendorId]
+    .filter(Boolean)
+    .map((id) => String(id).trim().toLowerCase());
+  const emails = [vendor?.email, vendor?.corporateEmail, v.email, v.corporateEmail]
+    .filter(Boolean)
+    .map((email) => String(email).trim().toLowerCase());
   return quotes.some((q) => q && (
-    (q.vendorId && ids.includes(String(q.vendorId)))
-    || (email && String(q.vendorEmail || '').trim().toLowerCase() === email)
+    (q.vendorId && ids.includes(String(q.vendorId).trim().toLowerCase()))
+    || (q.vendorEmail && emails.includes(String(q.vendorEmail).trim().toLowerCase()))
   ));
 }
 

@@ -1971,9 +1971,11 @@ describe('OpportunityFeed: filter handlers and onboarding source resolution', ()
     if (submittedTabBtn) {
       fireEvent.click(submittedTabBtn);
       
-      const viewBidBtn = screen.queryByRole('button', { name: /View Submitted Bid|View Bid/i }) || screen.queryByText('RFQ-SUB-100');
-      if (viewBidBtn) {
-        fireEvent.click(viewBidBtn);
+      const viewBidBtns = screen.queryAllByRole('button', { name: /View Details/i });
+      if (viewBidBtns.length > 0) {
+        fireEvent.click(viewBidBtns[0]);
+        expect(screen.getByRole('button', { name: 'Open Quote_Breakdown.pdf document preview' })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Quote_Breakdown.pdf' })).toBeInTheDocument();
         const openWorkspaceBtn = screen.queryByRole('button', { name: /Open Full RFQ Workspace/i });
         if (openWorkspaceBtn) fireEvent.click(openWorkspaceBtn);
         const closeBtn = screen.queryByRole('button', { name: /^Close$/i });
