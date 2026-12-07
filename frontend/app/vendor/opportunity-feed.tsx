@@ -7,9 +7,10 @@ import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import { authClient } from '@/lib/authClient';
 import { logger } from '@/lib/logger';
 import { SubscriptionPaymentModal } from '@/app/components/Modals';
+import QuoteAttachmentLink from '@/app/components/QuoteAttachmentLink';
 import CategorySearchInput from '@/app/components/CategorySearchInput';
 import { LoadingState, LoadingValue } from '@/app/components/LoadingIndicators';
-import { VendorOpportunity } from '@/lib/types';
+import type { RFQQuoteAttachment, VendorOpportunity } from '@/lib/types';
 import { fetchSubscriptionPricing, type SubscriptionPricingResponse } from '@/lib/subscriptionPaymentClient';
 import {
   getPaidVendorPlanPrice,
@@ -2684,13 +2685,16 @@ export default function OpportunityFeed({
 
               {Array.isArray(selectedSubmittedBid.quote?.attachments) && selectedSubmittedBid.quote.attachments.length > 0 && (
                 <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-gray-800/50 border border-slate-100 dark:border-gray-800">
-                  <span className="text-[10px] text-slate-400 block uppercase font-bold mb-1">Attached Bid Documents</span>
-                  <div className="space-y-1">
-                    {selectedSubmittedBid.quote.attachments.map((att: any, idx: number) => (
-                      <div key={att.id || idx} className="flex items-center gap-1.5 text-xs text-indigo-600 dark:text-indigo-400">
-                        <FileText size={12} />
-                        <span>{att.fileName || att.name || `Document-${idx + 1}`}</span>
-                      </div>
+                  <span className="text-[10px] text-slate-400 block uppercase font-bold mb-1.5">
+                    {UI_STRINGS.rfqDetails.quoteAttachmentAttachedHeading}
+                  </span>
+                  <div className="flex flex-wrap gap-2">
+                    {selectedSubmittedBid.quote.attachments.map((att: RFQQuoteAttachment, idx: number) => (
+                      <QuoteAttachmentLink
+                        key={att.id || idx}
+                        rfqId={selectedSubmittedBid.rfq?.id || selectedSubmittedBid.rfqNumber}
+                        attachment={att}
+                      />
                     ))}
                   </div>
                 </div>

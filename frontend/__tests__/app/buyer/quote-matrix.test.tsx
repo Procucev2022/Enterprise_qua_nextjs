@@ -1097,9 +1097,9 @@ describe('QuoteMatrix Component Tests', () => {
       expect(topHeaderCells[5]).toHaveAttribute('colSpan', '4');
       expect(screen.getAllByText('18%')).toHaveLength(2);
 
-      // Exact row order: 2 header rows + 1 line item + 9 bottom rows = 12 rows total (zero blank rows, zero Best Price row)
+      // Exact row order in default compact mode: 2 header rows + 1 line item + 10 bottom rows (Warranty + Lead Time + commercial rows) = 13 rows total
       const allRows = within(table).getAllByRole('row');
-      expect(allRows).toHaveLength(12);
+      expect(allRows).toHaveLength(13);
       const tbodyRows = allRows.slice(2);
       expect(tbodyRows.map((row) => row.querySelectorAll('td')[1]?.textContent?.trim())).toEqual([
         'MPL-B320P-SJ72AASpec: MP-Series MPL Low-Inertia Brushless Servo Motor',
@@ -1108,6 +1108,7 @@ describe('QuoteMatrix Component Tests', () => {
         UI_STRINGS.screens.quoteMatrix.rowGstAmount,
         UI_STRINGS.screens.quoteMatrix.rowTotalAmount,
         UI_STRINGS.screens.quoteMatrix.rowWarranty,
+        UI_STRINGS.screens.quoteMatrix.rowLeadTime,
         UI_STRINGS.screens.quoteMatrix.rowPaymentTerms,
         UI_STRINGS.screens.quoteMatrix.rowSubmitted,
         UI_STRINGS.screens.quoteMatrix.rowRemarks,
@@ -1558,8 +1559,8 @@ describe('QuoteMatrix Component Tests', () => {
       );
 
       const table = within(screen.getByTestId('bid-comparison-matrix-card')).getByRole('table');
-      // 2 header rows + 3 line items + 9 bottom rows = 14 rows
-      expect(within(table).getAllByRole('row')).toHaveLength(14);
+      // 2 header rows + 3 line items + 10 bottom rows = 15 rows
+      expect(within(table).getAllByRole('row')).toHaveLength(15);
 
       fireEvent.click(screen.getByRole('button', { name: 'Select Automation' }));
       expect(onSelectVendor).toHaveBeenCalledWith(multiItemRfq.quotes[0], multiItemRfq);
@@ -1953,8 +1954,9 @@ describe('QuoteMatrix Component Tests', () => {
         expect(screen.getAllByText('5%')).toHaveLength(2);
         expect(screen.getByText('0.05%')).toBeInTheDocument();
 
-        // Warranty range aggregated across line items (1-3 Year(s))
-        expect(screen.getByText('1–3 Year(s)')).toBeInTheDocument();
+        // Warranty and Lead Time ranges aggregated across differing line items in compact mode
+        expect(screen.getByText('Item-wise: 1–3 Year(s)')).toBeInTheDocument();
+        expect(screen.getByText('Item-wise: 10–12 Days')).toBeInTheDocument();
 
         // L1 green primary button vs L2 white bordered button
         const selectL1 = screen.getByRole('button', { name: 'Select Cyz' });
@@ -1979,6 +1981,51 @@ describe('QuoteMatrix Component Tests', () => {
         expect(screen.getByTestId('spec-hover-tooltip')).toBeInTheDocument();
         fireEvent.blur(itemCell);
         expect(screen.queryByTestId('spec-hover-tooltip')).not.toBeInTheDocument();
+
+        // Toggle Show Item-wise Warranty & Lead Time ON -> 6 sub-columns & unmounted bottom Warranty/Lead Time rows
+        const matrixToggle = screen.getByRole('switch', { name: UI_STRINGS.screens.quoteMatrix.showItemWiseToggle });
+        expect(matrixToggle).toHaveAttribute('aria-checked', 'false');
+        fireEvent.click(matrixToggle);
+        expect(matrixToggle).toHaveAttribute('aria-checked', 'true');
+
+        const matrixTable = within(screen.getByTestId('bid-comparison-matrix-card')).getByRole('table');
+        const expandedRows = within(matrixTable).getAllByRole('row');
+        const vendorTopHeaders = within(expandedRows[0]).getAllByRole('columnheader');
+        expect(vendorTopHeaders[4]).toHaveAttribute('colSpan', '6');
+        expect(vendorTopHeaders[5]).toHaveAttribute('colSpan', '6');
+
+        expect(within(expandedRows[1]).getAllByRole('columnheader').map((el) => el.textContent?.trim())).toEqual([
+          UI_STRINGS.screens.quoteMatrix.colRate,
+          UI_STRINGS.screens.quoteMatrix.colDiscShort,
+          UI_STRINGS.screens.quoteMatrix.colGstPercent,
+          UI_STRINGS.screens.quoteMatrix.rowWarranty,
+          UI_STRINGS.screens.quoteMatrix.colLeadTime,
+          UI_STRINGS.screens.quoteMatrix.colAmount,
+          UI_STRINGS.screens.quoteMatrix.colRate,
+          UI_STRINGS.screens.quoteMatrix.colDiscShort,
+          UI_STRINGS.screens.quoteMatrix.colGstPercent,
+          UI_STRINGS.screens.quoteMatrix.rowWarranty,
+          UI_STRINGS.screens.quoteMatrix.colLeadTime,
+          UI_STRINGS.screens.quoteMatrix.colAmount,
+        ]);
+
+        // Per-item Warranty & Lead Time cells visible for item rows, bottom summary rows removed
+        expect(screen.getByText('1 Year(s)')).toBeInTheDocument();
+        expect(screen.getByText('3 Year(s)')).toBeInTheDocument();
+        expect(screen.getByText('10 Days')).toBeInTheDocument();
+        expect(screen.getByText('12 Days')).toBeInTheDocument();
+        expect(
+          expandedRows.slice(4).map((row) => row.querySelectorAll('td')[1]?.textContent?.trim())
+        ).toEqual([
+          UI_STRINGS.screens.quoteMatrix.rowBasicAmount,
+          UI_STRINGS.screens.quoteMatrix.rowDiscountAmount,
+          UI_STRINGS.screens.quoteMatrix.rowGstAmount,
+          UI_STRINGS.screens.quoteMatrix.rowTotalAmount,
+          UI_STRINGS.screens.quoteMatrix.rowPaymentTerms,
+          UI_STRINGS.screens.quoteMatrix.rowSubmitted,
+          UI_STRINGS.screens.quoteMatrix.rowRemarks,
+          UI_STRINGS.screens.quoteMatrix.rowSelectionAction,
+        ]);
 
         unmount();
       }

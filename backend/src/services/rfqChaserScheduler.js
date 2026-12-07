@@ -38,6 +38,7 @@ const {
   RFQ_COMPARISON_STALE_CLAIM_MS,
   RFQ_COMPARISON_QUEUE_MAX_LIMIT,
   RFQ_COMPARISON_MEMORY_DEDUPE_LIMIT,
+  VENDOR_MAILBOX_CHANNELS,
 } = require('../config/constants');
 const smsService = require('./smsService');
 const whatsAppService = require('./whatsAppService');
@@ -564,10 +565,12 @@ async function _dispatchSms(rfq, vendor, jobId, attempt = 1, followUpOptions = {
 }
 
 /**
- * Fire-and-forget 24h reminder email for one vendor.
- * Uses the same sendRfqInviteEmail used on creation — vendors receive the full
- * RFQ detail email again as a formal reminder, labelled as a follow-up, sent
- * from the exact mailbox channel originally assigned to this vendor/RFQ invite.
+ * Fire-and-forget 24h reminder email for one vendor who has not yet quoted.
+ * Uses the same sendRfqInviteEmail used on creation — non-responding vendors
+ * receive the full RFQ detail email again as a formal reminder, labelled as a
+ * follow-up, always routed from the configured direct RFQ mailbox
+ * (VENDOR_DIRECT_RFQ_EMAIL_ADDRESS) with From & Reply-To pointing there so
+ * vendor replies with quotes are processed cleanly by the email gateway.
  */
 async function _dispatchReminderEmail(rfq, vendor, creditInfo = {}, jobId, attempt = 1, followUpOptions = {}) {
   if (process.env.NODE_ENV === 'test') return { channel: 'email', skipped: true };
@@ -577,21 +580,63 @@ async function _dispatchReminderEmail(rfq, vendor, creditInfo = {}, jobId, attem
     return { channel: 'email', skipped: true };
   }
   try {
+    const storeService = require('./storeService');
+    const liveRfq = (!followUpOptions.preferFallback && (rfq?.id || rfq?.rfqNumber) && typeof storeService.getRFQById === 'function'
+      ? storeService.getRFQById(rfq.id || rfq.rfqNumber)
+      : null) || rfq;
+
+    if (obdCallRules.isRfqStopped(liveRfq)) {
+      logger.info(
+        `[CHASER] Reminder email skipped for ${vendor.email} on ${liveRfq?.rfqNumber || 'unknown'} — RFQ is ${liveRfq?.status || 'closed'}`,
+        { rfqNumber: liveRfq?.rfqNumber || null, vendorId: vendor.id || null },
+        'RFQ_CHASER'
+      );
+      await _recordChaserJobFired(jobId, followUpOptions);
+      return { channel: 'email', skipped: true, reason: 'rfq_closed' };
+    }
+
+    if (obdCallRules.hasVendorQuoted(liveRfq, vendor)) {
+      logger.info(
+        `[CHASER] Reminder email skipped for ${vendor.email} on ${liveRfq.rfqNumber} — vendor already submitted a quote`,
+        { rfqNumber: liveRfq.rfqNumber, vendorId: vendor.id || null },
+        'RFQ_CHASER'
+      );
+      await _recordChaserJobFired(jobId, followUpOptions);
+      return { channel: 'email', skipped: true, reason: 'quote_submitted' };
+    }
+
     const normEmail = String(vendor.email || '').trim().toLowerCase();
     const vendorIdStr = vendor.id ? String(vendor.id) : null;
-    const assignedMatch = (Array.isArray(rfq.assignedVendors) ? rfq.assignedVendors : []).find((entry) =>
+    const assignedMatch = (Array.isArray(liveRfq.assignedVendors) ? liveRfq.assignedVendors : []).find((entry) =>
       entry && (
         (vendorIdStr && (String(entry.id || '') === vendorIdStr || String(entry.vendorId || '') === vendorIdStr)) ||
         (normEmail && String(entry.email || entry.corporateEmail || '').trim().toLowerCase() === normEmail)
       )
     ) || null;
+    const followUpVendorMatch = (Array.isArray(liveRfq.followUpData?.vendors) ? liveRfq.followUpData.vendors : []).find((entry) =>
+      entry && (
+        (vendorIdStr && (String(entry.id || '') === vendorIdStr || String(entry.vendorId || '') === vendorIdStr)) ||
+        (normEmail && String(entry.email || entry.vendorEmail || entry.corporateEmail || '').trim().toLowerCase() === normEmail)
+      )
+    ) || null;
+
+    if (followUpVendorMatch?.email24h?.is24hReminderSent === true) {
+      logger.info(
+        `[CHASER] Reminder email skipped for ${vendor.email} on ${liveRfq.rfqNumber} — 24h reminder already sent`,
+        { rfqNumber: liveRfq.rfqNumber, vendorId: vendor.id || null },
+        'RFQ_CHASER'
+      );
+      await _recordChaserJobFired(jobId, followUpOptions);
+      return { channel: 'email', skipped: true, reason: 'already_sent' };
+    }
+
     let trackedInvite = null;
     if (
       pool.hasStorage() &&
       typeof domainQueries.findRfqVendorInvitesByRfqNumberFromDB === 'function' &&
-      rfq.rfqNumber
+      liveRfq.rfqNumber
     ) {
-      const dbInvites = await domainQueries.findRfqVendorInvitesByRfqNumberFromDB(rfq.rfqNumber).catch(() => []);
+      const dbInvites = await domainQueries.findRfqVendorInvitesByRfqNumberFromDB(liveRfq.rfqNumber).catch(() => []);
       trackedInvite = (Array.isArray(dbInvites) ? dbInvites : []).find((row) =>
         row && (
           (vendorIdStr && String(row.vendor_id || '') === vendorIdStr) ||
@@ -600,34 +645,27 @@ async function _dispatchReminderEmail(rfq, vendor, creditInfo = {}, jobId, attem
       ) || null;
     }
 
-    const mergedVendor = assignedMatch ? { ...assignedMatch, ...vendor } : vendor;
+    const mergedVendor = { ...(assignedMatch || {}), ...(followUpVendorMatch || {}), ...vendor };
     const isBuyerUploaded = mailerService.isBuyerUploadedVendor
-      ? mailerService.isBuyerUploadedVendor(mergedVendor, {}, rfq)
+      ? mailerService.isBuyerUploadedVendor(mergedVendor, {}, liveRfq)
       : false;
-    const inviteChannel =
-      trackedInvite?.invite_channel ||
-      mergedVendor.inviteChannel ||
-      null;
     const inviteOrigin =
       trackedInvite?.invite_origin ||
       mergedVendor.inviteOrigin ||
       null;
-    const senderMailbox =
-      trackedInvite?.sender_mailbox ||
-      mergedVendor.senderMailbox ||
-      null;
-    const replyToQuoteAllowed =
-      typeof trackedInvite?.reply_to_quote_allowed === 'boolean'
-        ? trackedInvite.reply_to_quote_allowed
-        : (trackedInvite?.reply_to_quote_allowed === 1 || trackedInvite?.reply_to_quote_allowed === 0
-          ? trackedInvite.reply_to_quote_allowed === 1
-          : mergedVendor.replyToQuoteAllowed);
+    const directChannel = VENDOR_MAILBOX_CHANNELS.DIRECT;
+    const directFrom = typeof mailerService.vendorFromAddress === 'function'
+      ? mailerService.vendorFromAddress({ channel: directChannel })
+      : undefined;
+    const directReplyTo = typeof mailerService.vendorGatewayAddress === 'function'
+      ? mailerService.vendorGatewayAddress({ channel: directChannel })
+      : undefined;
 
-    const inviteMessageId = rfq.rfqNumber && typeof mailerService.buildRfqInviteMessageId === 'function'
-      ? mailerService.buildRfqInviteMessageId(rfq.rfqNumber, vendor.id || 'vendor')
+    const inviteMessageId = liveRfq.rfqNumber && typeof mailerService.buildRfqInviteMessageId === 'function'
+      ? mailerService.buildRfqInviteMessageId(liveRfq.rfqNumber, vendor.id || 'vendor')
       : undefined;
     const result = await mailerService.sendRfqInviteEmail(vendor.email, {
-      rfq,
+      rfq: liveRfq,
       recipientName: mergedVendor.contactPerson || mergedVendor.name,
       freeCreditsRemaining: creditInfo.freeCreditsRemaining ?? null,
       isSubscribed: creditInfo.isSubscribed ?? false,
@@ -636,15 +674,17 @@ async function _dispatchReminderEmail(rfq, vendor, creditInfo = {}, jobId, attem
       isBuyerUploaded,
       isCmAssigned: Boolean(mergedVendor.isCmAssigned || inviteOrigin === 'cm_assigned'),
       isCmCreated: Boolean(mergedVendor.isCmCreated || mergedVendor.createdByRole === 'category_manager' || inviteOrigin === 'cm_created'),
-      ...(inviteChannel ? { inviteChannel, mailboxChannel: inviteChannel } : {}),
+      inviteChannel: directChannel,
+      mailboxChannel: directChannel,
+      replyToQuoteAllowed: true,
       ...(inviteOrigin ? { inviteOrigin } : {}),
-      ...(senderMailbox ? { senderMailbox } : {}),
-      ...(typeof replyToQuoteAllowed === 'boolean' ? { replyToQuoteAllowed } : {}),
+      ...(directFrom ? { from: directFrom } : {}),
+      ...(directReplyTo ? { replyTo: directReplyTo, senderMailbox: directReplyTo } : {}),
       ...(inviteMessageId ? { messageId: inviteMessageId } : {}),
     });
     logger.info(
-      `[CHASER] Reminder email → ${vendor.email} for ${rfq.rfqNumber}: ${result.sent ? 'sent' : `not sent — ${result.reason || 'unknown'}`}`,
-      { rfqNumber: rfq.rfqNumber, vendorId: vendor.id, sent: result.sent },
+      `[CHASER] Reminder email → ${vendor.email} for ${liveRfq.rfqNumber}: ${result.sent ? 'sent' : `not sent — ${result.reason || 'unknown'}`}`,
+      { rfqNumber: liveRfq.rfqNumber, vendorId: vendor.id, sent: result.sent, mailboxChannel: directChannel },
       'RFQ_CHASER'
     );
     if (jobId) {
@@ -652,7 +692,7 @@ async function _dispatchReminderEmail(rfq, vendor, creditInfo = {}, jobId, attem
       else await domainQueries.markChaserJobFailedInDB(jobId, result.reason || 'email delivery failed', attempt).catch(_ignoreError);
     }
     if (result.sent) {
-      _updateLiveFollowUpStats(rfq.rfqNumber, 'email', vendor, rfq, followUpOptions);
+      _updateLiveFollowUpStats(liveRfq.rfqNumber, 'email', vendor, liveRfq, followUpOptions);
     }
     return { channel: 'email', sent: result.sent };
   } catch (err) {

@@ -49,6 +49,7 @@ import type {
   RFQBroadcast,
   RFQInquiry,
   RFQItem,
+  RFQQuoteAttachment,
   RFQSource,
   SupplierCategoryFilterResult,
   SupplierCategoryOption,
@@ -4584,13 +4585,16 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
 
               {Array.isArray(myQuote.attachments) && myQuote.attachments.length > 0 && (
                 <div className="p-3 rounded-xl bg-slate-50 dark:bg-gray-800/60 border border-slate-200 dark:border-gray-700">
-                  <span className="text-[10px] text-slate-400 block uppercase font-bold mb-1.5">Submitted Bid Documents</span>
+                  <span className="text-[10px] text-slate-400 block uppercase font-bold mb-1.5">
+                    {DETAILS.quoteAttachmentSubmittedHeading}
+                  </span>
                   <div className="flex flex-wrap gap-2">
-                    {myQuote.attachments.map((att: any, attIdx: number) => (
-                      <span key={att.id || attIdx} className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 text-xs font-semibold border border-indigo-200 dark:border-indigo-800">
-                        <FileText size={12} />
-                        <span>{att.fileName || att.name || `Document-${attIdx + 1}`}</span>
-                      </span>
+                    {myQuote.attachments.map((att: RFQQuoteAttachment, attIdx: number) => (
+                      <QuoteAttachmentLink
+                        key={att.id || attIdx}
+                        rfqId={activeRfq?.id || activeRfq?.rfqNumber || ''}
+                        attachment={att}
+                      />
                     ))}
                   </div>
                 </div>

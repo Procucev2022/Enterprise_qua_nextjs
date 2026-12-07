@@ -21,11 +21,12 @@ import {
   Tag,
 } from 'lucide-react';
 import { useApp } from '@/lib/store';
-import type { QuoteComparison, RFQAssignedVendor, RFQItem, VendorEntry } from '@/lib/types';
+import type { QuoteComparison, RFQAssignedVendor, RFQItem, RFQQuoteAttachment, VendorEntry } from '@/lib/types';
 import { LOADING_INDICATOR_SIZES, formatCurrency, formatIndianDateTime, normalizeVendorRating } from '@/lib/constants';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import { isDummyPan } from '@/lib/validationSchemas';
 import { LoadingValue } from '@/app/components/LoadingIndicators';
+import QuoteAttachmentLink from '@/app/components/QuoteAttachmentLink';
 
 // Spinner size for the 9-10px badges and tags. Values in the body use the default size.
 const BADGE_SPINNER_SIZE = LOADING_INDICATOR_SIZES.syncing;
@@ -397,6 +398,23 @@ export default function VendorDetailsModal({
                     <p className="text-xs text-slate-700 dark:text-gray-300 mt-0.5 italic">
                       {`"${resolvedQuote.remarks}"`}
                     </p>
+                  </div>
+                )}
+
+                {Array.isArray(resolvedQuote.attachments) && resolvedQuote.attachments.length > 0 && (
+                  <div className="col-span-2 sm:col-span-4 pt-2 border-t border-teal-100 dark:border-teal-900/40">
+                    <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block mb-1.5">
+                      {UI_STRINGS.rfqDetails.quoteAttachmentAttachedHeading}
+                    </span>
+                    <div className="flex flex-wrap gap-2">
+                      {resolvedQuote.attachments.map((att: RFQQuoteAttachment, idx: number) => (
+                        <QuoteAttachmentLink
+                          key={att.id || idx}
+                          rfqId={rfq?.id || rfq?.rfqNumber || ''}
+                          attachment={att}
+                        />
+                      ))}
+                    </div>
                   </div>
                 )}
               </div>

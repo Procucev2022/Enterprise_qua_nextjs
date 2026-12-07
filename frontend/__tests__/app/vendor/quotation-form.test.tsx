@@ -10,6 +10,7 @@ import "@testing-library/jest-dom";
 import QuotationForm from "@/app/vendor/quotation-form";
 import { AppProvider, useApp } from "@/lib/store";
 import { authClient } from "@/lib/authClient";
+import { UI_STRINGS } from "@/lib/uiStrings";
 import * as XLSX from "xlsx";
 
 const mockRouterPush = jest.fn();
@@ -728,6 +729,11 @@ describe("QuotationForm Comprehensive Suite", () => {
     const itemPriceInputs = screen.getAllByLabelText(/Rate for/i);
     expect(itemPriceInputs).toHaveLength(2);
 
+    const itemWiseSwitch = screen.getByRole("switch", { name: UI_STRINGS.vendorQuotationPage.itemWiseToggleLabel });
+    expect(itemWiseSwitch).toHaveAttribute("aria-checked", "false");
+    expect(screen.getByLabelText(/Lead Time \(Days\)/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/Warranty \(Years\)/i)).toBeInTheDocument();
+
     const worksheet = XLSX.utils.json_to_sheet([
       { "Item ID": "li-1", Item: "Centrifugal Pump 15HP", "Rate (INR)": 1000, "Warranty (Years)": 2, "Lead Time (Days)": 7 },
       { "Item ID": "li-2", Item: "Mounting Base Plate", "Rate (INR)": 200, "Warranty (Years)": 1, "Lead Time (Days)": 10 },
@@ -743,6 +749,7 @@ describe("QuotationForm Comprehensive Suite", () => {
     expect(excelInput).not.toBeNull();
     fireEvent.change(excelInput!, { target: { files: [pricedFile] } });
     await waitFor(() => expect(itemPriceInputs[0]).toHaveValue(1000));
+    expect(itemWiseSwitch).toHaveAttribute("aria-checked", "true");
     expect(itemPriceInputs[1]).toHaveValue(200);
     expect(screen.getByLabelText("Warranty for Centrifugal Pump 15HP")).toHaveValue(2);
     expect(screen.getByLabelText("Lead time for Centrifugal Pump 15HP")).toHaveValue(7);
@@ -787,6 +794,60 @@ describe("QuotationForm Comprehensive Suite", () => {
     expect(body.totalPrice).toBe(2800); // 2000 + 800
   });
 
+  test("keeps Item-wise toggle OFF cleanly when uploading a 7-column priced Excel without Warranty or Lead Time", async () => {
+    const multiItemRfq = {
+      ...DEFAULT_RFQ,
+      id: "rfq-7col-001",
+      rfqNumber: "RFQ-2026-7COL01",
+      title: "Standard Pumps & Plates",
+      extractedEntities: [
+        { id: "li-1", itemName: "Centrifugal Pump 15HP", quantity: 2, unit: "Nos", targetDate: "", technicalSpecs: "", confidence: 1, category: "Mechanical", minorCategory: "Pumps" },
+        { id: "li-2", itemName: "Mounting Base Plate", quantity: 4, unit: "Nos", targetDate: "", technicalSpecs: "", confidence: 1, category: "Mechanical", minorCategory: "Plates" },
+      ],
+    };
+    (global.fetch as jest.Mock).mockImplementation((url: string, options: any = {}) => {
+      const method = options.method || "GET";
+      if (/\/api\/rfqs(\?|$)/.test(url) && method === "GET") {
+        return Promise.resolve({ ok: true, json: async () => ({ success: true, data: [multiItemRfq] }) });
+      }
+      return defaultMockFetchImpl(url, options);
+    });
+
+    renderWithProvider(
+      <QuotationFormCustomWrapper onBack={jest.fn()} withSession customSubscription="select" />,
+    );
+
+    const submitBtns = await waitFor(() => {
+      const btns = screen.getAllByRole("button", { name: /Submit Quote$/i });
+      expect(btns.length).toBeGreaterThan(0);
+      return btns;
+    });
+    fireEvent.click(submitBtns[0]);
+
+    const itemWiseSwitch = screen.getByRole("switch", { name: UI_STRINGS.vendorQuotationPage.itemWiseToggleLabel });
+    fireEvent.click(itemWiseSwitch);
+    expect(itemWiseSwitch).toHaveAttribute("aria-checked", "true");
+
+    const worksheet7Col = XLSX.utils.json_to_sheet([
+      { Item: "Centrifugal Pump 15HP", Quantity: 2, UOM: "Nos", "Rate (INR)": 900, "Discount (%)": 0, "GST (%)": 18 },
+      { Item: "Mounting Base Plate", Quantity: 4, UOM: "Nos", "Rate (INR)": 150, "Discount (%)": 0, "GST (%)": 18 },
+    ]);
+    const workbook7Col = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook7Col, worksheet7Col, "Priced RFQ");
+    const bytes7Col = XLSX.write(workbook7Col, { bookType: "xlsx", type: "array" });
+    const file7Col = new File([bytes7Col], "priced-7col.xlsx", {
+      type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    });
+    const uploadButton = screen.getByRole("button", { name: /Upload Priced Excel/i });
+    const excelInput = uploadButton.parentElement?.querySelector('input[type="file"]');
+    fireEvent.change(excelInput!, { target: { files: [file7Col] } });
+
+    await waitFor(() => expect(screen.getByLabelText("Rate for Centrifugal Pump 15HP")).toHaveValue(900));
+    expect(itemWiseSwitch).toHaveAttribute("aria-checked", "false");
+    expect(screen.getByLabelText(/Lead Time \(Days\)/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/Warranty \(Years\)/i)).toBeInTheDocument();
+  });
+
   test("reuses the line-item pricing details UI for a single line item RFQ", async () => {
     const singleItemRfq = {
       ...DEFAULT_RFQ,
@@ -819,12 +880,16 @@ describe("QuotationForm Comprehensive Suite", () => {
     expect(screen.getByText(/Line Item Pricing \(1 item\)/i)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Upload Priced Excel/i })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Export as Excel/i })).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: UI_STRINGS.vendorQuotationPage.itemWiseToggleLabel })).toHaveAttribute("aria-checked", "false");
 
     const rateInput = screen.getByLabelText(/Rate for Business Laptops/i);
     fireEvent.change(rateInput, { target: { value: "50000" } });
     expect(screen.getAllByText("5,00,000").length).toBeGreaterThanOrEqual(2);
 
-    fireEvent.change(screen.getByLabelText("Lead time for Business Laptops"), { target: { value: "7" } });
+    // Default Single-Line Mode collects Lead Time (Days) and Warranty (Years) below the 7-column table
+    expect(screen.queryByLabelText("Lead time for Business Laptops")).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/Lead Time \(Days\)/i), { target: { value: "7" } });
+    fireEvent.change(screen.getByLabelText(/Warranty \(Years\)/i), { target: { value: "2" } });
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: /Submit Quotation/i }));
     });
@@ -835,8 +900,10 @@ describe("QuotationForm Comprehensive Suite", () => {
     expect(quoteCall).toBeDefined();
     const body = JSON.parse(quoteCall![1].body);
     expect(body.lineItemQuotes).toEqual([
-      { lineItemId: "li-single-1", itemName: "Business Laptops", quantity: 10, unitPrice: 50000, totalPrice: 500000, leadTimeDays: 7 },
+      { lineItemId: "li-single-1", itemName: "Business Laptops", quantity: 10, unitPrice: 50000, totalPrice: 500000 },
     ]);
+    expect(body.leadTimeDays).toBe(7);
+    expect(body.warrantyYears).toBe(2);
     expect(body.unitPrice).toBe(50000);
     expect(body.totalPrice).toBe(500000);
   });
@@ -1713,6 +1780,8 @@ describe("QuotationForm Comprehensive Suite", () => {
     expect(screen.getByText("-20%")).toBeInTheDocument();
     expect(screen.getByText("+18% GST")).toBeInTheDocument();
 
+    // Enable Item-wise Warranty & Lead Time toggle so per-row Warranty & Lead Time inputs appear
+    fireEvent.click(screen.getByRole("switch", { name: UI_STRINGS.vendorQuotationPage.itemWiseToggleLabel }));
     fireEvent.change(screen.getByLabelText("Warranty for Precision Gear"), { target: { value: "2" } });
     fireEvent.change(screen.getByLabelText("Lead time for Precision Gear"), { target: { value: "5" } });
 

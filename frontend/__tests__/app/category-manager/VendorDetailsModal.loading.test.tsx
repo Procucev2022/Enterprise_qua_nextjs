@@ -191,4 +191,31 @@ describe('VendorDetailsModal loading states', () => {
     expect(spinners()).toHaveLength(13);
     expect(screen.queryByText(NOT_PROVIDED)).not.toBeInTheDocument();
   });
+
+  test('renders attached bid documents with View and Download actions when rfq and quote attachments are present', async () => {
+    mockFetch.mockResolvedValue(FOUND_RESPONSE);
+    render(
+      <VendorDetailsModal
+        isOpen
+        onClose={jest.fn()}
+        vendorId={VENDOR_ID}
+        vendorName={VENDOR_NAME}
+        rfq={{ id: 'RFQ-MODAL-ATT-1', rfqNumber: 'RFQ-MODAL-ATT-1' } as never}
+        quote={{
+          vendorId: VENDOR_ID,
+          vendorName: VENDOR_NAME,
+          unitPrice: 1200,
+          leadTimeDays: 5,
+          attachments: [
+            { id: 'att-cm-1', fileName: 'email_bid_doc.pdf', mimeType: 'application/pdf', size: 2048, uploadedAt: '2026-10-10T00:00:00Z' },
+          ],
+        } as never}
+      />
+    );
+    await flushPromises();
+
+    expect(screen.getByText(UI_STRINGS.rfqDetails.quoteAttachmentAttachedHeading)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Open email_bid_doc.pdf document preview' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'email_bid_doc.pdf' })).toBeInTheDocument();
+  });
 });

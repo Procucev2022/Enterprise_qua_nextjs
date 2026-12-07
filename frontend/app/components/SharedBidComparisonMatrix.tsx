@@ -49,7 +49,10 @@ import {
   rankComparisonQuotes,
   resolveLineItemDiscountPercent,
   resolveLineItemGstPercent,
+  resolveLineItemLeadTimeLabel,
   resolveLineItemPricing,
+  resolveLineItemWarrantyLabel,
+  resolveQuoteLeadTimeLabel,
   resolveQuoteWarrantyLabel,
 } from '@/lib/bidComparisonExport';
 
@@ -180,6 +183,7 @@ export default function SharedBidComparisonMatrix({
   const [poModalOpen, setPoModalOpen] = useState<boolean>(false);
   const [selectedVendorForPO, setSelectedVendorForPO] = useState<QuoteComparison | null>(null);
   const [specTooltip, setSpecTooltip] = useState<{ title: string; spec: string; x: number; y: number } | null>(null);
+  const [showItemWiseWarrantyLeadTime, setShowItemWiseWarrantyLeadTime] = useState<boolean>(false);
   const attemptedStandaloneRef = useRef<string | null>(null);
   const latestRfqParamRef = useRef<string | null>(rfqParam);
   latestRfqParamRef.current = rfqParam;
@@ -314,6 +318,8 @@ export default function SharedBidComparisonMatrix({
       .filter(Boolean)
       .join(', ') ||
     QM.untitledRfq;
+
+  const vendorColSpan = showItemWiseWarrantyLeadTime ? 6 : 4;
 
   const poMetaRfq = currentRFQ as RFQItem & { poNumber?: string; poFinalised?: boolean };
 
@@ -565,7 +571,28 @@ export default function SharedBidComparisonMatrix({
                 })}
               </p>
             </div>
-            <div className="flex items-center gap-2 flex-wrap shrink-0">
+            <div className="flex items-center gap-3 flex-wrap shrink-0">
+              <label className="inline-flex items-center gap-2 cursor-pointer select-none text-xs font-medium text-slate-700 dark:text-gray-300">
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={showItemWiseWarrantyLeadTime}
+                  aria-label={QM.showItemWiseToggle}
+                  onClick={() => setShowItemWiseWarrantyLeadTime((prev) => !prev)}
+                  className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-emerald-500/40 ${
+                    showItemWiseWarrantyLeadTime
+                      ? 'bg-emerald-600 dark:bg-emerald-500'
+                      : 'bg-slate-300 dark:bg-gray-600'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
+                      showItemWiseWarrantyLeadTime ? 'translate-x-5' : 'translate-x-0.5'
+                    }`}
+                  />
+                </button>
+                <span>{QM.showItemWiseToggle}</span>
+              </label>
               <button
                 type="button"
                 onClick={() => downloadFullQuotesExcel(currentRFQ, quotes)}
@@ -618,9 +645,11 @@ export default function SharedBidComparisonMatrix({
                     return (
                       <th
                         key={quote.vendorId || qIdx}
-                        colSpan={4}
+                        colSpan={vendorColSpan}
                         scope="colgroup"
-                        className={`border border-slate-300 dark:border-gray-700 px-3 py-2 text-center min-w-[360px] align-middle ${
+                        className={`border border-slate-300 dark:border-gray-700 px-3 py-2 text-center ${
+                          showItemWiseWarrantyLeadTime ? 'min-w-[490px]' : 'min-w-[360px]'
+                        } align-middle ${
                           isL1 ? 'bg-emerald-50/80 dark:bg-emerald-950/35' : ''
                         }`}
                       >
@@ -659,16 +688,36 @@ export default function SharedBidComparisonMatrix({
                         </th>
                         <th
                           scope="col"
-                          className={`border border-slate-300 dark:border-gray-700 px-2 py-1.5 text-center min-w-[85px] ${subHeaderBg}`}
+                          className={`border border-slate-300 dark:border-gray-700 px-2 py-1.5 text-center ${
+                            showItemWiseWarrantyLeadTime ? 'min-w-[65px]' : 'min-w-[85px]'
+                          } ${subHeaderBg}`}
                         >
-                          {QM.colDiscountPercent}
+                          {showItemWiseWarrantyLeadTime ? QM.colDiscShort : QM.colDiscountPercent}
                         </th>
                         <th
                           scope="col"
-                          className={`border border-slate-300 dark:border-gray-700 px-2 py-1.5 text-center min-w-[75px] ${subHeaderBg}`}
+                          className={`border border-slate-300 dark:border-gray-700 px-2 py-1.5 text-center ${
+                            showItemWiseWarrantyLeadTime ? 'min-w-[65px]' : 'min-w-[75px]'
+                          } ${subHeaderBg}`}
                         >
                           {QM.colGstPercent}
                         </th>
+                        {showItemWiseWarrantyLeadTime && (
+                          <>
+                            <th
+                              scope="col"
+                              className={`border border-slate-300 dark:border-gray-700 px-2 py-1.5 text-center min-w-[75px] ${subHeaderBg}`}
+                            >
+                              {QM.rowWarranty}
+                            </th>
+                            <th
+                              scope="col"
+                              className={`border border-slate-300 dark:border-gray-700 px-2 py-1.5 text-center min-w-[75px] ${subHeaderBg}`}
+                            >
+                              {QM.colLeadTime}
+                            </th>
+                          </>
+                        )}
                         <th
                           scope="col"
                           className={`border border-slate-300 dark:border-gray-700 px-2.5 py-1.5 text-center min-w-[105px] ${subHeaderBg}`}
@@ -776,6 +825,20 @@ export default function SharedBidComparisonMatrix({
                             >
                               {formatGstPercentLabel(gstPercent)}
                             </td>
+                            {showItemWiseWarrantyLeadTime && (
+                              <>
+                                <td
+                                  className={`border border-slate-300 dark:border-gray-700 px-2.5 py-2 text-center text-slate-700 dark:text-gray-300 ${colTint}`}
+                                >
+                                  {resolveLineItemWarrantyLabel(quotes[qIdx], pricing)}
+                                </td>
+                                <td
+                                  className={`border border-slate-300 dark:border-gray-700 px-2.5 py-2 text-center mono tabular-nums text-slate-700 dark:text-gray-300 ${colTint}`}
+                                >
+                                  {resolveLineItemLeadTimeLabel(quotes[qIdx], pricing)}
+                                </td>
+                              </>
+                            )}
                             <td
                               className={`border border-slate-300 dark:border-gray-700 px-3 py-2 text-right mono tabular-nums text-slate-800 dark:text-gray-200 ${
                                 isL1Col
@@ -805,7 +868,7 @@ export default function SharedBidComparisonMatrix({
                     return (
                       <td
                         key={quote.vendorId || qIdx}
-                        colSpan={4}
+                        colSpan={vendorColSpan}
                         className="border border-slate-300 dark:border-gray-700 px-3 py-2 text-right mono tabular-nums font-semibold text-slate-800 dark:text-gray-200"
                       >
                         {summary.basicAmount !== null ? formatIndianNumber(summary.basicAmount) : EMPTY_CELL}
@@ -827,7 +890,7 @@ export default function SharedBidComparisonMatrix({
                     return (
                       <td
                         key={quote.vendorId || qIdx}
-                        colSpan={4}
+                        colSpan={vendorColSpan}
                         className="border border-slate-300 dark:border-gray-700 px-3 py-2 text-right mono tabular-nums text-slate-800 dark:text-gray-200"
                       >
                         {summary.discountAmount !== null && summary.discountAmount > 0
@@ -851,7 +914,7 @@ export default function SharedBidComparisonMatrix({
                     return (
                       <td
                         key={quote.vendorId || qIdx}
-                        colSpan={4}
+                        colSpan={vendorColSpan}
                         className="border border-slate-300 dark:border-gray-700 px-3 py-2 text-right mono tabular-nums text-slate-800 dark:text-gray-200"
                       >
                         {summary.gstAmount !== null ? formatIndianNumber(summary.gstAmount) : EMPTY_CELL}
@@ -875,7 +938,7 @@ export default function SharedBidComparisonMatrix({
                     return (
                       <td
                         key={quote.vendorId || qIdx}
-                        colSpan={4}
+                        colSpan={vendorColSpan}
                         className={`border border-slate-300 dark:border-gray-700 px-3 py-2 text-right mono tabular-nums font-extrabold ${
                           isL1Col
                             ? 'bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-900 dark:text-emerald-200'
@@ -888,26 +951,47 @@ export default function SharedBidComparisonMatrix({
                   })}
                 </tr>
 
-                {/* 5. Warranty */}
-                <tr className="bg-white dark:bg-gray-900/80">
-                  <td className="border border-slate-300 dark:border-gray-700 px-2.5 py-2" />
-                  <td className="border border-slate-300 dark:border-gray-700 px-3 py-2 font-semibold text-slate-800 dark:text-gray-200">
-                    {QM.rowWarranty}
-                  </td>
-                  <td className="border border-slate-300 dark:border-gray-700 px-2.5 py-2" />
-                  <td className="border border-slate-300 dark:border-gray-700 px-2.5 py-2" />
-                  {quotes.map((quote, qIdx) => (
-                    <td
-                      key={quote.vendorId || qIdx}
-                      colSpan={4}
-                      className="border border-slate-300 dark:border-gray-700 px-3 py-2 text-right text-slate-800 dark:text-gray-200"
-                    >
-                      {resolveQuoteWarrantyLabel(quote)}
-                    </td>
-                  ))}
-                </tr>
+                {/* 5 & 6. Summary Warranty and Lead Time (compact view only; item-wise columns move to table body when toggled ON) */}
+                {!showItemWiseWarrantyLeadTime && (
+                  <>
+                    <tr className="bg-white dark:bg-gray-900/80">
+                      <td className="border border-slate-300 dark:border-gray-700 px-2.5 py-2" />
+                      <td className="border border-slate-300 dark:border-gray-700 px-3 py-2 font-semibold text-slate-800 dark:text-gray-200">
+                        {QM.rowWarranty}
+                      </td>
+                      <td className="border border-slate-300 dark:border-gray-700 px-2.5 py-2" />
+                      <td className="border border-slate-300 dark:border-gray-700 px-2.5 py-2" />
+                      {quotes.map((quote, qIdx) => (
+                        <td
+                          key={quote.vendorId || qIdx}
+                          colSpan={vendorColSpan}
+                          className="border border-slate-300 dark:border-gray-700 px-3 py-2 text-right text-slate-800 dark:text-gray-200"
+                        >
+                          {resolveQuoteWarrantyLabel(quote)}
+                        </td>
+                      ))}
+                    </tr>
+                    <tr className="bg-slate-50/70 dark:bg-gray-900/50">
+                      <td className="border border-slate-300 dark:border-gray-700 px-2.5 py-2" />
+                      <td className="border border-slate-300 dark:border-gray-700 px-3 py-2 font-semibold text-slate-800 dark:text-gray-200">
+                        {QM.rowLeadTime}
+                      </td>
+                      <td className="border border-slate-300 dark:border-gray-700 px-2.5 py-2" />
+                      <td className="border border-slate-300 dark:border-gray-700 px-2.5 py-2" />
+                      {quotes.map((quote, qIdx) => (
+                        <td
+                          key={quote.vendorId || qIdx}
+                          colSpan={vendorColSpan}
+                          className="border border-slate-300 dark:border-gray-700 px-3 py-2 text-right mono tabular-nums text-slate-800 dark:text-gray-200"
+                        >
+                          {resolveQuoteLeadTimeLabel(quote)}
+                        </td>
+                      ))}
+                    </tr>
+                  </>
+                )}
 
-                {/* 6. Payment Terms */}
+                {/* Payment Terms */}
                 <tr className="bg-white dark:bg-gray-900/80">
                   <td className="border border-slate-300 dark:border-gray-700 px-2.5 py-2" />
                   <td className="border border-slate-300 dark:border-gray-700 px-3 py-2 font-semibold text-slate-800 dark:text-gray-200">
@@ -918,7 +1002,7 @@ export default function SharedBidComparisonMatrix({
                   {quotes.map((quote, qIdx) => (
                     <td
                       key={quote.vendorId || qIdx}
-                      colSpan={4}
+                      colSpan={vendorColSpan}
                       className="border border-slate-300 dark:border-gray-700 px-3 py-2 text-right text-slate-800 dark:text-gray-200"
                     >
                       {quote.paymentTerms || EMPTY_CELL}
@@ -926,7 +1010,7 @@ export default function SharedBidComparisonMatrix({
                   ))}
                 </tr>
 
-                {/* 7. Submitted */}
+                {/* Submitted */}
                 <tr className="bg-slate-100/80 dark:bg-gray-800/40">
                   <td className="border border-slate-300 dark:border-gray-700 px-2.5 py-2" />
                   <td className="border border-slate-300 dark:border-gray-700 px-3 py-2 font-semibold text-slate-800 dark:text-gray-200">
@@ -937,7 +1021,7 @@ export default function SharedBidComparisonMatrix({
                   {quotes.map((quote, qIdx) => (
                     <td
                       key={quote.vendorId || qIdx}
-                      colSpan={4}
+                      colSpan={vendorColSpan}
                       className="border border-slate-300 dark:border-gray-700 px-3 py-2 text-right mono tabular-nums text-slate-800 dark:text-gray-200"
                     >
                       {formatIndianSlashDate(quote.submittedAt) || EMPTY_CELL}
@@ -945,7 +1029,7 @@ export default function SharedBidComparisonMatrix({
                   ))}
                 </tr>
 
-                {/* 8. Remarks */}
+                {/* Remarks */}
                 <tr className="bg-white dark:bg-gray-900/80">
                   <td className="border border-slate-300 dark:border-gray-700 px-2.5 py-2" />
                   <td className="border border-slate-300 dark:border-gray-700 px-3 py-2 font-semibold text-slate-800 dark:text-gray-200 align-top">
@@ -958,7 +1042,7 @@ export default function SharedBidComparisonMatrix({
                     return (
                       <td
                         key={quote.vendorId || qIdx}
-                        colSpan={4}
+                        colSpan={vendorColSpan}
                         className="border border-slate-300 dark:border-gray-700 px-3 py-2 text-left text-slate-700 dark:text-gray-300 align-top leading-relaxed"
                       >
                         <div>{quote.remarks || EMPTY_CELL}</div>
@@ -994,7 +1078,7 @@ export default function SharedBidComparisonMatrix({
                     return (
                       <td
                         key={quote.vendorId || qIdx}
-                        colSpan={4}
+                        colSpan={vendorColSpan}
                         className="border border-slate-300 dark:border-gray-700 px-3 py-2.5 text-center"
                       >
                         {isPOFinalised ? (

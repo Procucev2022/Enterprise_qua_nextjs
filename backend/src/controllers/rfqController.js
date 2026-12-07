@@ -2422,10 +2422,15 @@ async function downloadQuoteAttachment(req, res, next) {
       return res.status(404).json({ success: false, error: 'Document not found.' });
     }
 
-    res.setHeader('Content-Type', stored.meta.mimeType || 'application/octet-stream');
+    const fileName = stored.meta && stored.meta.fileName ? stored.meta.fileName : 'attachment';
+    const contentType = resolveAttachmentContentType(stored.meta && stored.meta.mimeType, fileName);
+    const isInline = req.query && (req.query.inline === 'true' || req.query.inline === '1');
+    const disposition = isInline ? 'inline' : 'attachment';
+
+    res.setHeader('Content-Type', contentType);
     res.setHeader('Content-Length', stored.content.length);
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Content-Disposition', `attachment; filename="${stored.meta.fileName.replace(/["\r\n]/g, '')}"`);
+    res.setHeader('Content-Disposition', `${disposition}; filename="${fileName.replace(/["\r\n]/g, '')}"`);
     return res.send(stored.content);
   } catch (err) {
     logger.error('Error reading vendor bid attachment', err, 'RFQ_CONTROLLER');
