@@ -277,11 +277,11 @@ describe('d1Bridge', () => {
     it('does not retry a D1 overload, so the caller gets the failure at once', async () => {
       const overload = new Error('D1_ERROR: D1 DB is overloaded. Too many resources consumed within a 10 second window');
       const all = jest.fn().mockRejectedValue(overload);
-      const prepare = jest.fn().mockReturnValue({ all });
+      const prepare = jest.fn().mockReturnValue({ bind: jest.fn().mockReturnValue({ all }) });
       const db = { prepare };
 
       const { queryD1 } = require('../src/db/d1Bridge');
-      await expect(queryD1(db, 'select * from t')).rejects.toBe(overload);
+      await expect(queryD1(db, 'insert into t (id) values ($1)', ['x'])).rejects.toBe(overload);
       expect(all).toHaveBeenCalledTimes(1);
       expect(overload.d1Attempts).toBe(1);
     });
@@ -309,14 +309,47 @@ describe('d1Bridge', () => {
       expect(all).toHaveBeenCalledTimes(1);
     });
 
-    it('stops after the first attempt for an overload, however the error repeats', async () => {
+    it('stops after the first attempt for an overload on writes, however the error repeats', async () => {
       const all = jest.fn().mockRejectedValue(new Error('D1_ERROR: D1 DB is overloaded'));
-      const prepare = jest.fn().mockReturnValue({ all });
+      const prepare = jest.fn().mockReturnValue({ bind: jest.fn().mockReturnValue({ all }) });
       const db = { prepare };
 
       const { queryD1 } = require('../src/db/d1Bridge');
-      await expect(queryD1(db, 'select * from t')).rejects.toThrow('overloaded');
+      await expect(queryD1(db, 'insert into t (id) values ($1)', ['x'])).rejects.toThrow('overloaded');
       expect(all).toHaveBeenCalledTimes(1);
+    });
+
+    it('retries SELECT reads up to MAX_ATTEMPTS on SQLITE_BUSY/overload and succeeds when D1 recovers', async () => {
+      const all = jest.fn()
+        .mockRejectedValueOnce(new Error('SQLITE_BUSY: database is busy'))
+        .mockRejectedValueOnce(new Error('D1_ERROR: D1 DB is overloaded'))
+        .mockResolvedValueOnce({ results: [{ id: 7 }] });
+      const prepare = jest.fn().mockReturnValue({ bind: jest.fn().mockReturnValue({ all }) });
+      const db = { prepare };
+
+      const { queryD1 } = require('../src/db/d1Bridge');
+      const result = await queryD1(db, 'select * from t where id = $1', [7]);
+      expect(all).toHaveBeenCalledTimes(3);
+      expect(result).toEqual({ rows: [{ id: 7 }] });
+    });
+
+    it('deduplicates identical concurrent in-flight SELECT queries against the same D1 binding', async () => {
+      let resolveQuery;
+      const all = jest.fn().mockImplementation(
+        () => new Promise((resolve) => { resolveQuery = resolve; })
+      );
+      const prepare = jest.fn().mockReturnValue({ bind: jest.fn().mockReturnValue({ all }) });
+      const db = { prepare };
+
+      const { queryD1 } = require('../src/db/d1Bridge');
+      const p1 = queryD1(db, 'select * from t where id = $1', [99]);
+      const p2 = queryD1(db, 'select * from t where id = $1', [99]);
+      await Promise.resolve();
+      resolveQuery({ results: [{ id: 99 }] });
+      const [r1, r2] = await Promise.all([p1, p2]);
+      expect(all).toHaveBeenCalledTimes(1);
+      expect(r1).toEqual({ rows: [{ id: 99 }] });
+      expect(r2).toEqual({ rows: [{ id: 99 }] });
     });
 
     it('gives up after the configured attempts when a transient error keeps repeating', async () => {
