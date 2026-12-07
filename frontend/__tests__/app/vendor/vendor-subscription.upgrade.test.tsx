@@ -29,8 +29,14 @@ const PRICING = {
   gstRate: 0.18,
   buyer: {},
   seller: {
-    connect: { '12_months': { price: 7499, totalWithGst: 8849, baseDurationPrice: 7499, gstAmount: 1350 } },
-    select: { '12_months': { price: 14999, totalWithGst: 17699, baseDurationPrice: 14999, gstAmount: 2700 } },
+    connect: {
+      '6_months': { price: 4499, totalWithGst: 5309, baseDurationPrice: 4499, gstAmount: 810 },
+      '12_months': { price: 7499, totalWithGst: 8849, baseDurationPrice: 7499, gstAmount: 1350 },
+    },
+    select: {
+      '6_months': { price: 8999, totalWithGst: 10619, baseDurationPrice: 8999, gstAmount: 1620 },
+      '12_months': { price: 14999, totalWithGst: 17699, baseDurationPrice: 14999, gstAmount: 2700 },
+    },
   },
 } as unknown as Awaited<ReturnType<typeof fetchSubscriptionPricing>>;
 
@@ -86,6 +92,37 @@ describe('VendorSubscriptionCenter Connect to Select pricing display', () => {
           discountAmount: '₹7,499',
           discountLabel: 'Connect Plan Upgrade Credit',
           availableCredits: 40,
+        }),
+      })
+    );
+  });
+
+  test('switches between 6 Months and 12 Months billing durations and updates prices and payment link duration', async () => {
+    await act(async () => {
+      render(<VendorSubscriptionCenter />);
+    });
+
+    // 12 Months is selected by default and shows monthly savings vs 6 months
+    expect(screen.getByText('₹14,999')).toBeInTheDocument();
+    expect(screen.getAllByText(/Save 17% per month vs 6 months/i).length).toBeGreaterThan(0);
+
+    // Switch to 6 Months
+    fireEvent.click(screen.getByRole('button', { name: /6 Months/i }));
+
+    expect(screen.getByText('₹8,999')).toBeInTheDocument();
+    expect(screen.getByText('₹4,499')).toBeInTheDocument();
+    expect(screen.queryByText(/per month vs 6 months/i)).not.toBeInTheDocument();
+
+    // Opening checkout while 6 Months is selected passes 6 Months duration
+    fireEvent.click(screen.getByRole('button', { name: /Switch to Select Model/i }));
+    expect(mockModalSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        billingDurationLabel: '6 Months',
+        breakdown: expect.objectContaining({
+          basePrice: '₹4,500',
+          gstAmount: '₹810',
+          originalBasePrice: '₹8,999',
+          discountAmount: '₹4,499',
         }),
       })
     );

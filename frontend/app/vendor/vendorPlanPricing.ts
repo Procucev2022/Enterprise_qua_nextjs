@@ -93,6 +93,26 @@ export function getPaidVendorUpgradePrice(
 }
 
 /**
+ * Computes the percentage savings per month when choosing 12_months over 6_months for a paid vendor plan.
+ * Returns null if either duration is missing or if 12_months is not cheaper per month.
+ */
+export function getVendorTwelveMonthSavingPercent(
+  pricing: SubscriptionPricingResponse | null,
+  plan: PaidVendorPlanId
+): number | null {
+  const six = pricing?.seller?.[plan]?.['6_months'];
+  const twelve = pricing?.seller?.[plan]?.['12_months'];
+  if (!six || !twelve || !isFiniteNumber(six.baseDurationPrice) || !isFiniteNumber(twelve.baseDurationPrice)) {
+    return null;
+  }
+  const sixMonthly = six.baseDurationPrice / 6;
+  const twelveMonthly = twelve.baseDurationPrice / 12;
+  if (sixMonthly <= 0 || twelveMonthly >= sixMonthly) return null;
+  const pct = Math.round(((sixMonthly - twelveMonthly) / sixMonthly) * 100);
+  return pct > 0 ? pct : null;
+}
+
+/**
  * Reads a plan limit that the pricing API returns on a seller plan entry. The API may omit
  * it, so a missing or non-positive value is null, and the copy built from it names no number.
  */
