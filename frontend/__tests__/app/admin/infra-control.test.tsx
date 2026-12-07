@@ -703,7 +703,25 @@ describe('Admin InfraControl Excel-Style Single-Row Control Plane', () => {
       fireEvent.click(screen.getByTestId('sort-col-registerDate'));
       fireEvent.click(screen.getByTestId('toggle-column-filters-btn'));
       fireEvent.change(screen.getByTestId('col-filter-role'), { target: { value: 'buyer' } });
+      // Single-char search does not trigger a server search, and 250ms is before the 450ms debounce
+      fireEvent.change(screen.getByTestId('accounts-search-input'), { target: { value: 'A' } });
+      await act(async () => {
+        jest.advanceTimersByTime(500);
+      });
+      const preShortUrls = (global.fetch as jest.Mock).mock.calls
+        .map(([u]) => String(u))
+        .filter((u) => u.includes('search=A'));
+      expect(preShortUrls.length).toBe(0);
+
       fireEvent.change(screen.getByTestId('accounts-search-input'), { target: { value: 'Apex' } });
+
+      await act(async () => {
+        jest.advanceTimersByTime(250);
+      });
+      const midUrls = (global.fetch as jest.Mock).mock.calls
+        .map(([u]) => String(u))
+        .filter((u) => u.includes('search=Apex'));
+      expect(midUrls.length).toBe(0);
 
       await act(async () => {
         jest.advanceTimersByTime(250);
@@ -767,5 +785,18 @@ describe('Admin InfraControl Excel-Style Single-Row Control Plane', () => {
     expect(await screen.findByText(BASE_ACCOUNTS[1].companyName)).toBeInTheDocument();
     fireEvent.click(screen.getByTestId('toolbar-refresh-btn'));
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('DB down'));
+  });
+
+  test('ignores AbortError cleanly when fetchAdminAccounts is cancelled', async () => {
+    const { fetchAdminAccounts } = await import('@/lib/adminAccountsClient');
+    const abortErr = new Error('The operation was aborted.');
+    abortErr.name = 'AbortError';
+    (global.fetch as jest.Mock).mockRejectedValueOnce(abortErr);
+
+    const controller = new AbortController();
+    const res = await fetchAdminAccounts({ search: '939187', signal: controller.signal });
+    expect(res.success).toBe(false);
+    expect(res.aborted).toBe(true);
+    expect(res.accounts).toEqual([]);
   });
 });

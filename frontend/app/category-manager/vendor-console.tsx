@@ -226,7 +226,7 @@ export const isBuyerOrSelfOnboardedVendor = (v: Parameters<typeof classifyVendor
 // list is not limited to the bootstrap payload. Aggregate metrics cover only
 // the pages loaded so far, as in InviteVendorsModal.tsx.
 const VENDOR_CARDS_PAGE_SIZE = 20;
-const SEARCH_DEBOUNCE_MS = 350;
+const SEARCH_DEBOUNCE_MS = 450;
 // Indian pincodes are 6 digits; 3+ digits already narrows to a postal region (e.g. 560 = Bengaluru).
 const PINCODE_MIN_DIGITS = 3;
 const PINCODE_MAX_DIGITS = 6;

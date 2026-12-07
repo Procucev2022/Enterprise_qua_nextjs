@@ -916,6 +916,44 @@ describe('Database pool (Neon PostgreSQL)', () => {
           jest.resetModules();
         }
       });
+
+      test('retries once on SQLITE_BUSY and recovers, or falls back to cachedD1Health on persistent busy', async () => {
+        const prevEnv = process.env.NODE_ENV;
+        process.env.NODE_ENV = 'production';
+        try {
+          jest.resetModules();
+          const queryD1 = jest.fn()
+            .mockRejectedValueOnce(new Error('SQLITE_BUSY: database is busy'))
+            .mockResolvedValueOnce({ rows: [{ user_count: '5', vendor_count: '12', rfq_count: '3' }] });
+          jest.doMock('../src/db/d1Bridge', () => ({
+            getD1Binding: jest.fn().mockReturnValue({ id: 'fake-d1' }),
+            queryD1,
+          }));
+          const freshPool = require('../src/db/pool');
+
+          const recovered = await freshPool.checkDatabaseHealth();
+          expect(recovered.isConnected).toBe(true);
+          expect(recovered.userCount).toBe(5);
+          expect(queryD1).toHaveBeenCalledTimes(2);
+
+          // Now expire the 60s TTL cache by shifting Date.now forward 65s, and simulate persistent busy
+          const realNow = Date.now;
+          Date.now = () => realNow() + 65000;
+          try {
+            queryD1.mockRejectedValue(new Error('D1 DB is overloaded'));
+            const fallback = await freshPool.checkDatabaseHealth();
+            expect(fallback.isConnected).toBe(true);
+            expect(fallback.poolStatus).toBe('BUSY (D1 recovering)');
+            expect(fallback.userCount).toBe(5);
+          } finally {
+            Date.now = realNow;
+          }
+        } finally {
+          process.env.NODE_ENV = prevEnv;
+          jest.dontMock('../src/db/d1Bridge');
+          jest.resetModules();
+        }
+      });
     });
   });
 

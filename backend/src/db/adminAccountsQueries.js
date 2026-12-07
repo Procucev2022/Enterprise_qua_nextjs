@@ -260,17 +260,13 @@ async function getLiveAdminCounts() {
   }
   const result = await pool.query(
     `SELECT
-       (SELECT COUNT(*)
-          FROM "user" u
-          JOIN role r ON r.uuid = u.role_uuid
-         WHERE lower(r.role_name) IN (${BUYER_ROLE_SQL_LIST})) AS buyers_count,
-       (SELECT COUNT(*)
-          FROM "user" u
-          JOIN role r ON r.uuid = u.role_uuid
-         WHERE lower(r.role_name) IN (${VENDOR_ROLE_SQL_LIST})) AS vendors_count,
-       (SELECT COUNT(*) FROM rfqs) AS rfqs_count`,
+       COALESCE(SUM(CASE WHEN lower(r.role_name) IN (${BUYER_ROLE_SQL_LIST}) THEN 1 ELSE 0 END), 0) AS buyers_count,
+       COALESCE(SUM(CASE WHEN lower(r.role_name) IN (${VENDOR_ROLE_SQL_LIST}) THEN 1 ELSE 0 END), 0) AS vendors_count,
+       (SELECT COUNT(*) FROM rfqs) AS rfqs_count
+       FROM "user" u
+       JOIN role r ON r.uuid = u.role_uuid`,
     [],
-    { d1: true }
+    { d1: true, useCache: true, tag: 'user', ttlMs: ADMIN_ACCOUNT_LIMITS.COUNTS_CACHE_TTL_MS }
   );
   const row = result.rows[0] || {};
   const buyersCount = Number(row.buyers_count || 0);
@@ -281,6 +277,40 @@ async function getLiveAdminCounts() {
     vendorsCount,
     allAccountsCount: buyersCount + vendorsCount,
     rfqsCount,
+  };
+}
+
+function buildAdminAccountSearchFilter(cleanSearch, params) {
+  if (!cleanSearch || cleanSearch.length < ADMIN_ACCOUNT_LIMITS.MIN_SEARCH_LENGTH) {
+    return { hasFilter: false, pgClause: '', d1Clause: '' };
+  }
+  const digitsOnly = cleanSearch.replace(/\D/g, '');
+  if (
+    digitsOnly.length >= ADMIN_ACCOUNT_LIMITS.PHONE_EXACT_MIN_DIGITS &&
+    /^[+\d\s()-]+$/.test(cleanSearch)
+  ) {
+    const startIdx = params.length + 1;
+    const endIdx = params.length + 2;
+    params.push(digitsOnly, `${digitsOnly}\uffff`);
+    const phoneClause = `(u.phone >= $${startIdx} AND u.phone < $${endIdx})`;
+    return { hasFilter: true, pgClause: phoneClause, d1Clause: phoneClause };
+  }
+
+  const startIdx = params.length + 1;
+  const endIdx = params.length + 2;
+  params.push(cleanSearch, `${cleanSearch}\uffff`);
+  if (cleanSearch.includes('@')) {
+    return {
+      hasFilter: true,
+      pgClause: `((lower(u.email) >= $${startIdx} AND lower(u.email) < $${endIdx}) OR (lower(u.username) >= $${startIdx} AND lower(u.username) < $${endIdx}))`,
+      d1Clause: `((u.email >= $${startIdx} COLLATE NOCASE AND u.email < $${endIdx} COLLATE NOCASE) OR (u.username >= $${startIdx} COLLATE NOCASE AND u.username < $${endIdx} COLLATE NOCASE))`,
+    };
+  }
+
+  return {
+    hasFilter: true,
+    pgClause: `((lower(u.email) >= $${startIdx} AND lower(u.email) < $${endIdx}) OR (lower(u.full_name) >= $${startIdx} AND lower(u.full_name) < $${endIdx}) OR (lower(o.organization_name) >= $${startIdx} AND lower(o.organization_name) < $${endIdx}))`,
+    d1Clause: `((u.email >= $${startIdx} COLLATE NOCASE AND u.email < $${endIdx} COLLATE NOCASE) OR (u.full_name >= $${startIdx} COLLATE NOCASE AND u.full_name < $${endIdx} COLLATE NOCASE) OR (o.organization_name >= $${startIdx} COLLATE NOCASE AND o.organization_name < $${endIdx} COLLATE NOCASE))`,
   };
 }
 
@@ -302,43 +332,23 @@ async function listAdminAccounts({
 
   const cleanSearch = String(search || '').trim().toLowerCase();
   const params = [];
-  const whereClauses = [`lower(r.role_name) IN (${roleSqlList})`];
-  if (cleanSearch) {
-    params.push(`%${cleanSearch}%`);
-    whereClauses.push(
-      `(lower(coalesce(u.organization_name, o.organization_name, '')) LIKE $1
-        OR lower(coalesce(u.full_name, u.first_name, '')) LIKE $1
-        OR lower(coalesce(u.email, u.username, '')) LIKE $1
-        OR lower(coalesce(u.phone, o.organization_phonenumber, '')) LIKE $1
-        OR lower(coalesce(o.address1, '') || ' ' || coalesce(o.city, '') || ' ' || coalesce(o.state, '')) LIKE $1)`
-    );
-  }
-  const whereSql = whereClauses.join(' AND ');
+  const searchFilter = buildAdminAccountSearchFilter(cleanSearch, params);
+  const roleClause = `lower(r.role_name) IN (${roleSqlList})`;
+  const pgWhereSql = searchFilter.hasFilter ? `${roleClause} AND ${searchFilter.pgClause}` : roleClause;
+  const d1WhereSql = searchFilter.hasFilter ? `${roleClause} AND ${searchFilter.d1Clause}` : roleClause;
 
-  let totalMatching;
-  if (!cleanSearch) {
-    if (role === 'buyer') totalMatching = counts.buyersCount;
-    else if (role === 'vendor') totalMatching = counts.vendorsCount;
-    else totalMatching = counts.allAccountsCount;
-  } else {
-    const countRes = await pool.query(
-      `SELECT COUNT(*) AS cnt
-         FROM "user" u
-         JOIN role r ON r.uuid = u.role_uuid
-         LEFT JOIN organization o ON o.uuid = u.org_uuid
-        WHERE ${whereSql}`,
-      params,
-      { d1: true }
-    );
-    totalMatching = Number(countRes.rows[0]?.cnt || 0);
-  }
+  let unfilteredTotal = counts.allAccountsCount;
+  if (role === 'buyer') unfilteredTotal = counts.buyersCount;
+  else if (role === 'vendor') unfilteredTotal = counts.vendorsCount;
 
   const numericLimit = Number(limit);
   let effectiveLimit;
   if (Number.isInteger(numericLimit) && numericLimit > 0) {
     effectiveLimit = Math.min(numericLimit, ADMIN_ACCOUNT_LIMITS.MAX_PAGE_LIMIT);
-  } else if (totalMatching <= ADMIN_ACCOUNT_LIMITS.AUTO_FULL_RETURN_THRESHOLD) {
-    effectiveLimit = Math.max(totalMatching, 1);
+  } else if (searchFilter.hasFilter) {
+    effectiveLimit = ADMIN_ACCOUNT_LIMITS.LARGE_DB_DEFAULT_PAGE_LIMIT;
+  } else if (unfilteredTotal <= ADMIN_ACCOUNT_LIMITS.AUTO_FULL_RETURN_THRESHOLD) {
+    effectiveLimit = Math.max(unfilteredTotal, 1);
   } else {
     effectiveLimit = ADMIN_ACCOUNT_LIMITS.LARGE_DB_DEFAULT_PAGE_LIMIT;
   }
@@ -351,14 +361,24 @@ async function listAdminAccounts({
   const offsetIdx = params.length + 2;
   const queryParams = [...params, effectiveLimit, safeOffset];
 
-  const rowsRes = await pool.query(
-    `${USER_ACCOUNT_SELECT}
-      WHERE ${whereSql}
+  const selectWithWindowCount = searchFilter.hasFilter
+    ? USER_ACCOUNT_SELECT.replace('FROM "user" u', ', COUNT(*) OVER() AS total_count\n    FROM "user" u')
+    : USER_ACCOUNT_SELECT;
+
+  const pgSql = `${selectWithWindowCount}
+      WHERE ${pgWhereSql}
       ORDER BY ${sortExpr} ${dir}, u.uuid ASC
-      LIMIT $${limitIdx} OFFSET $${offsetIdx}`,
-    queryParams,
-    { d1: true }
-  );
+      LIMIT $${limitIdx} OFFSET $${offsetIdx}`;
+  const d1Sql = `${selectWithWindowCount}
+      WHERE ${d1WhereSql}
+      ORDER BY ${sortExpr} ${dir}, u.uuid ASC
+      LIMIT $${limitIdx} OFFSET $${offsetIdx}`;
+
+  const rowsRes = await pool.query(pgSql, queryParams, { d1: true, d1Text: d1Sql });
+
+  const totalMatching = searchFilter.hasFilter
+    ? (rowsRes.rows.length > 0 ? Number(rowsRes.rows[0].total_count ?? rowsRes.rows.length) : 0)
+    : unfilteredTotal;
 
   const accounts = rowsRes.rows.map(mapAccountRow).filter(Boolean);
   return {

@@ -29,10 +29,13 @@ import {
   validateFormData,
 } from '@/lib/validationSchemas';
 import {
+  ADMIN_ACCOUNTS_MIN_SEARCH_LENGTH,
+  ADMIN_ACCOUNTS_SEARCH_DEBOUNCE_MS,
   ADMIN_INFRA_COLUMNS_STORAGE_KEY,
   DB_STATUS_ENDPOINT,
   DB_STATUS_POLL_INTERVAL_MS,
 } from '@/lib/constants';
+import { startVisibleInterval } from '@/lib/visibleInterval';
 import type {
   AdminAccountCreatePayload,
   AdminAccountRecord,
@@ -196,6 +199,7 @@ export default function InfraControl({ onNavigateToAuditLog }: { onNavigateToAud
     adminAccountsHasMore,
     isLoadingAdminAccounts,
     adminAccountsError,
+    ensureAdminAccounts,
     refreshAdminAccounts,
     loadMoreAdminAccounts,
     applyAdminAccountMutation,
@@ -287,16 +291,10 @@ export default function InfraControl({ onNavigateToAuditLog }: { onNavigateToAud
 
   useEffect(() => {
     void loadDatabaseStatus(false);
-    void refreshAdminAccounts({
-      role: 'all',
-      search: '',
-      sortBy: 'registerDate',
-      sortOrder: 'desc',
-    });
-    const timer = setInterval(() => {
+    void ensureAdminAccounts(false);
+    return startVisibleInterval(() => {
       void loadDatabaseStatus(false);
     }, DB_STATUS_POLL_INTERVAL_MS);
-    return () => clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -309,15 +307,24 @@ export default function InfraControl({ onNavigateToAuditLog }: { onNavigateToAud
     if (!adminAccountsHasMore && (!adminAccountsCounts || adminAccountsCounts.allAccountsCount === adminAccounts.length)) {
       return;
     }
+    const trimmedSearch = searchQuery.trim();
+    if (trimmedSearch.length > 0 && trimmedSearch.length < ADMIN_ACCOUNTS_MIN_SEARCH_LENGTH) {
+      return;
+    }
+    const controller = new AbortController();
     const timer = setTimeout(() => {
       void refreshAdminAccounts({
         role: roleFilter,
-        search: searchQuery,
+        search: trimmedSearch,
         sortBy: sortField,
         sortOrder,
+        signal: controller.signal,
       });
-    }, 200);
-    return () => clearTimeout(timer);
+    }, ADMIN_ACCOUNTS_SEARCH_DEBOUNCE_MS);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
   }, [roleFilter, searchQuery, sortField, sortOrder, adminAccountsHasMore, adminAccountsCounts, adminAccounts.length, refreshAdminAccounts]);
 
   const handleSortClick = useCallback((field: AdminAccountSortField) => {
