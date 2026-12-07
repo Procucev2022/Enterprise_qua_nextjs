@@ -233,7 +233,7 @@ export default function VendorSubscriptionCenter() {
   const plans = [
     {
       id: 'premium' as const,
-      name: 'Free Model',
+      name: 'Freemium',
       buttonLabel: 'Switch to Free Model',
       subtext: 'Client Uploaded Vendor',
       price: 'Free',
