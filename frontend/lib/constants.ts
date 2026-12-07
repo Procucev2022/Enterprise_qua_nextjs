@@ -4034,7 +4034,8 @@ export function canViewUnmaskedVendorContacts(
     if (
       status === 'PENDING_ONBOARDING' ||
       status === 'PENDING_EMAIL_VERIFICATION' ||
-      status === 'UNVERIFIED'
+      status === 'UNVERIFIED' ||
+      status === 'REJECTED'
     ) {
       return false;
     }

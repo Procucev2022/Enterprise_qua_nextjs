@@ -713,6 +713,37 @@ describe('LoginPage', () => {
 
       expect(screen.getByRole('button', { name: /Request Login OTP/i })).toBeInTheDocument();
     });
+
+    it('shows the SMS fallback banner on Step 2 when email fails and SMS succeeds', async () => {
+      (authClient.requestOtp as jest.Mock).mockResolvedValue({
+        success: true,
+        message: 'Verification OTP sent to your mobile +91 9876543210. The email could not be delivered right now.',
+        delivery: { email: 'failed', sms: 'sent' },
+      });
+
+      render(<LoginPage />);
+      switchToOtp();
+      fillOtpIdentity('buyer@procucev.com');
+      fireEvent.click(screen.getByRole('button', { name: /Request Login OTP/i }));
+
+      await waitFor(() => {
+        expect(
+          screen.getByText(/Verification OTP sent to your mobile \+91 9876543210 because email could not be delivered right now\./i)
+        ).toBeInTheDocument();
+      });
+      expect(screen.queryByText(/has been emailed to/i)).not.toBeInTheDocument();
+
+      // Clicking Resend OTP updates banner back to email when email succeeds
+      (authClient.requestOtp as jest.Mock).mockResolvedValueOnce({
+        success: true,
+        message: 'Verification OTP dispatched',
+        delivery: { email: 'sent', sms: 'sent' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: /Resend OTP/i }));
+      await waitFor(() => {
+        expect(screen.getByText(/has been emailed to/i)).toBeInTheDocument();
+      });
+    });
   });
 
   describe('registration', () => {

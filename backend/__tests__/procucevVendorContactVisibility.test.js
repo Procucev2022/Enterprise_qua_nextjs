@@ -60,11 +60,15 @@ describe('Domain-Restricted Vendor Contact Visibility (@procucev.com)', () => {
       expect(canAccessUnmaskedVendorContacts({ role: 'admin', email: 'admin@other.com' })).toBe(true);
       expect(canAccessUnmaskedVendorContacts({ role: 'buyer', email: 'buyer@procucev.com', emailVerified: true })).toBe(true);
       expect(canAccessUnmaskedVendorContacts({ role: 'buyer', email: 'buyer@procucev.com', verificationStatus: 'EMAIL_VERIFIED' })).toBe(true);
+      expect(canAccessUnmaskedVendorContacts({ role: 'buyer', email: 'buyer@procucev.com', verificationStatus: 'VERIFIED' })).toBe(true);
+      expect(canAccessUnmaskedVendorContacts({ role: 'buyer', email: 'buyer@procucev.com', verificationStatus: 'ACCEPTED' })).toBe(true);
+      expect(canAccessUnmaskedVendorContacts({ role: 'buyer', email: 'buyer@procucev.com', verificationStatus: 'ACTIVE' })).toBe(true);
       expect(canAccessUnmaskedVendorContacts({ role: 'buyer', email: 'buyer@procucev.com', emailVerified: false })).toBe(false);
       expect(canAccessUnmaskedVendorContacts({ role: 'buyer', email: 'buyer@procucev.com', procucevEmailVerified: false })).toBe(false);
       expect(canAccessUnmaskedVendorContacts({ role: 'buyer', email: 'buyer@procucev.com', verificationStatus: 'PENDING_ONBOARDING' })).toBe(false);
       expect(canAccessUnmaskedVendorContacts({ role: 'buyer', email: 'buyer@procucev.com', verificationStatus: 'PENDING_EMAIL_VERIFICATION' })).toBe(false);
       expect(canAccessUnmaskedVendorContacts({ role: 'buyer', email: 'buyer@procucev.com', verificationStatus: 'UNVERIFIED' })).toBe(false);
+      expect(canAccessUnmaskedVendorContacts({ role: 'buyer', email: 'buyer@procucev.com', verificationStatus: 'REJECTED' })).toBe(false);
       expect(canAccessUnmaskedVendorContacts({ role: 'buyer', email: 'buyer@gmail.com', emailVerified: true })).toBe(false);
       expect(canAccessUnmaskedVendorContacts({ role: 'vendor', email: 'vendor@procucev.com', emailVerified: true })).toBe(false);
     });
@@ -187,34 +191,100 @@ describe('Domain-Restricted Vendor Contact Visibility (@procucev.com)', () => {
       );
       expect(authService.verifySessionToken(otpRes.token).user.emailVerified).toBe(true);
 
-      // Once verified, password login succeeds too
-      jest.spyOn(identityQueries, 'findUserByEmailAndPhone').mockResolvedValue({
+      // Verified (VERIFIED / ACCEPTED / ACTIVE) & legacy pre-migration (null) accounts also pass password login
+      for (const allowedStatus of ['VERIFIED', 'ACCEPTED', 'ACTIVE', null]) {
+        jest.spyOn(identityQueries, 'findUserByEmailAndPhone').mockResolvedValueOnce({
+          ...unverifiedRow,
+          verificationStatus: allowedStatus,
+        });
+        const allowedRes = await authService.authenticateWithPassword(PROCUCEV_EMAIL, 'Password@123', '::1', MOBILE);
+        expect(allowedRes.success).toBe(true);
+        expect(allowedRes.user.emailVerified).toBe(true);
+      }
+
+      // REJECTED @procucev.com account stays blocked from password login
+      jest.spyOn(identityQueries, 'findUserByEmailAndPhone').mockResolvedValueOnce({
         ...unverifiedRow,
-        verificationStatus: IDENTITY_MASTER_DATA.VERIFICATION_VERIFIED,
+        verificationStatus: 'REJECTED',
       });
-      const pwdRes = await authService.authenticateWithPassword(PROCUCEV_EMAIL, 'Password@123', '::1', MOBILE);
-      expect(pwdRes.success).toBe(true);
-      expect(pwdRes.user.emailVerified).toBe(true);
+      await expect(
+        authService.authenticateWithPassword(PROCUCEV_EMAIL, 'Password@123', '::1', MOBILE)
+      ).rejects.toThrow(AUTH_MESSAGES.PROCUCEV_EMAIL_VERIFICATION_REQUIRED);
+
+      // Already-verified @procucev.com OTP login skips redundant DB verification write
+      persistVerifySpy.mockClear();
+      jest.spyOn(identityQueries, 'findUserByEmailAndPhone').mockResolvedValueOnce({
+        ...unverifiedRow,
+        verificationStatus: 'VERIFIED',
+      });
+      jest.spyOn(authSessionQueries, 'findOtp').mockResolvedValueOnce({
+        code: '778899',
+        expiresAt: Date.now() + 300000,
+      });
+      const alreadyVerifiedOtpRes = await authService.verifyOtp(PROCUCEV_EMAIL, '778899', '::1', MOBILE);
+      expect(alreadyVerifiedOtpRes.success).toBe(true);
+      expect(alreadyVerifiedOtpRes.user.emailVerified).toBe(true);
+      expect(alreadyVerifiedOtpRes.user.verificationStatus).toBe('VERIFIED');
+      expect(persistVerifySpy).not.toHaveBeenCalled();
     });
 
-    test('requestOtp for @procucev.com sign-in rejects if email delivery fails', async () => {
+    test('requestOtp for @procucev.com sign-in falls back to SMS when already verified or legacy, and blocks SMS-only for unverified accounts', async () => {
       jest.spyOn(identityQueries, 'findUserByEmail').mockResolvedValue(null);
       jest.spyOn(storeService, 'getBuyerAccountByEmail').mockResolvedValue(null);
-      jest.spyOn(identityQueries, 'findUserByEmailAndPhone').mockResolvedValue({
+      jest.spyOn(authSessionQueries, 'saveOtp').mockResolvedValue(true);
+
+      // 1. Explicitly unverified @procucev.com account still requires email OTP delivery
+      jest.spyOn(identityQueries, 'findUserByEmailAndPhone').mockResolvedValueOnce({
+        id: 'u-proc-unv-1',
+        email: PROCUCEV_EMAIL,
+        role: 'buyer',
+        mobile: `+91${MOBILE}`,
+        isActive: true,
+        isApproved: true,
+        verificationStatus: IDENTITY_MASTER_DATA.VERIFICATION_PENDING,
+      });
+      jest.spyOn(mailerService, 'sendOtpEmail').mockResolvedValueOnce({ success: false, status: 'failed' });
+      jest.spyOn(smsService, 'sendOtpSms').mockResolvedValueOnce({ success: true, status: 'sent' });
+
+      await expect(authService.requestOtp(PROCUCEV_EMAIL, MOBILE, 'buyer', '::1', false)).rejects.toThrow(
+        AUTH_MESSAGES.PROCUCEV_SIGNIN_EMAIL_OTP_DELIVERY_FAILED
+      );
+
+      // 2. Verified ('EMAIL_VERIFIED', 'VERIFIED') or legacy (null) @procucev.com account falls back to SMS OTP when email fails
+      for (const status of [IDENTITY_MASTER_DATA.VERIFICATION_VERIFIED, 'VERIFIED', null]) {
+        jest.spyOn(identityQueries, 'findUserByEmailAndPhone').mockResolvedValueOnce({
+          id: 'u-proc-1',
+          email: PROCUCEV_EMAIL,
+          role: 'buyer',
+          mobile: `+91${MOBILE}`,
+          isActive: true,
+          isApproved: true,
+          verificationStatus: status,
+        });
+        jest.spyOn(mailerService, 'sendOtpEmail').mockResolvedValueOnce({ success: false, status: 'failed' });
+        jest.spyOn(smsService, 'sendOtpSms').mockResolvedValueOnce({ success: true, status: 'sent' });
+
+        const otpRes = await authService.requestOtp(PROCUCEV_EMAIL, MOBILE, 'buyer', '::1', false);
+        expect(otpRes.success).toBe(true);
+        expect(otpRes.delivery).toEqual({ email: 'failed', sms: 'sent' });
+        expect(otpRes.message).toContain(`+91 ${MOBILE}`);
+      }
+
+      // 3. When BOTH email and SMS fail for verified @procucev.com sign-in, OTP_DELIVERY_FAILED is thrown
+      jest.spyOn(identityQueries, 'findUserByEmailAndPhone').mockResolvedValueOnce({
         id: 'u-proc-1',
         email: PROCUCEV_EMAIL,
         role: 'buyer',
         mobile: `+91${MOBILE}`,
         isActive: true,
         isApproved: true,
-        verificationStatus: IDENTITY_MASTER_DATA.VERIFICATION_VERIFIED,
+        verificationStatus: 'VERIFIED',
       });
-      jest.spyOn(authSessionQueries, 'saveOtp').mockResolvedValue(true);
-      jest.spyOn(mailerService, 'sendOtpEmail').mockResolvedValue({ success: false, status: 'failed' });
-      jest.spyOn(smsService, 'sendOtpSms').mockResolvedValue({ success: true, status: 'sent' });
+      jest.spyOn(mailerService, 'sendOtpEmail').mockResolvedValueOnce({ success: false, status: 'failed' });
+      jest.spyOn(smsService, 'sendOtpSms').mockResolvedValueOnce({ success: false, status: 'failed' });
 
       await expect(authService.requestOtp(PROCUCEV_EMAIL, MOBILE, 'buyer', '::1', false)).rejects.toThrow(
-        AUTH_MESSAGES.OTP_EMAIL_DELIVERY_FAILED
+        AUTH_MESSAGES.OTP_DELIVERY_FAILED
       );
     });
   });
@@ -642,15 +712,96 @@ describe('Domain-Restricted Vendor Contact Visibility (@procucev.com)', () => {
       const sessRes3 = mockRes();
       await authController.getSession({ headers: { authorization: 'Bearer tok-3' } }, sessRes3, jest.fn());
       expect(sessRes3.json.mock.calls[0][0].success).toBe(true);
+
+      // DB VERIFIED/ACCEPTED/ACTIVE status promotes emailVerified=true, while REJECTED revokes stale emailVerified=true
+      jest.spyOn(authService, 'assertSessionActive').mockResolvedValue({
+        valid: true,
+        user: { sub: 'u-proc-3', email: 'proc@procucev.com', name: 'Old', role: 'buyer', emailVerified: true },
+      });
+      jest.spyOn(identityQueries, 'findUserByUuid').mockResolvedValueOnce({
+        id: 'u-proc-3',
+        email: 'proc@procucev.com',
+        role: 'buyer',
+        verificationStatus: 'VERIFIED',
+      });
+      const sessRes4 = mockRes();
+      await authController.getSession({ headers: { authorization: 'Bearer tok-4' } }, sessRes4, jest.fn());
+      expect(sessRes4.json.mock.calls[0][0].user.emailVerified).toBe(true);
+
+      jest.spyOn(identityQueries, 'findUserByUuid').mockResolvedValueOnce({
+        id: 'u-proc-3',
+        email: 'proc@procucev.com',
+        role: 'buyer',
+        verificationStatus: 'REJECTED',
+      });
+      const sessRes5 = mockRes();
+      await authController.getSession({ headers: { authorization: 'Bearer tok-5' } }, sessRes5, jest.fn());
+      expect(sessRes5.json.mock.calls[0][0].user.emailVerified).toBe(false);
+
+      // External-domain user with verificationStatus/emailVerified in DB & sparse @procucev.com without emailVerified
+      jest.spyOn(authService, 'assertSessionActive').mockResolvedValueOnce({
+        valid: true,
+        user: { sub: 'u-ext-5', email: 'ext@gmail.com', name: 'Ext', role: 'buyer' },
+      });
+      jest.spyOn(identityQueries, 'findUserByUuid').mockResolvedValueOnce({
+        id: 'u-ext-5',
+        email: 'ext@gmail.com',
+        role: 'buyer',
+        verificationStatus: 'EMAIL_VERIFIED',
+      });
+      const sessRes6 = mockRes();
+      await authController.getSession({ headers: { authorization: 'Bearer tok-6' } }, sessRes6, jest.fn());
+      expect(sessRes6.json.mock.calls[0][0].user.emailVerified).toBe(true);
+
+      jest.spyOn(authService, 'assertSessionActive').mockResolvedValueOnce({
+        valid: true,
+        user: { sub: 'u-proc-sparse', email: 'sparse@procucev.com', role: 'buyer' },
+      });
+      jest.spyOn(identityQueries, 'findUserByUuid').mockResolvedValueOnce({
+        id: 'u-proc-sparse',
+        email: 'sparse@procucev.com',
+        role: 'buyer',
+      });
+      const sessRes7 = mockRes();
+      await authController.getSession({ headers: { authorization: 'Bearer tok-7' } }, sessRes7, jest.fn());
+      expect(sessRes7.json.mock.calls[0][0].user.emailVerified).toBeUndefined();
     });
 
-    test('authService.generateSessionToken & isProcucevEmailVerified cover @procucev.com verified vs unverified variants', async () => {
+    test('authService.generateSessionToken, isProcucevEmailVerified & hasExplicitUnverifiedStatus cover @procucev.com variants', async () => {
       expect(authService.isProcucevEmailVerified(null)).toBe(false);
       expect(authService.isProcucevEmailVerified({ email: 'u@procucev.com', emailVerified: false })).toBe(false);
       expect(authService.isProcucevEmailVerified({ email: 'u@procucev.com', procucevEmailVerified: false })).toBe(false);
       expect(authService.isProcucevEmailVerified({ email: 'u@procucev.com', emailVerified: true })).toBe(true);
       expect(authService.isProcucevEmailVerified({ email: 'u@procucev.com', verificationStatus: 'EMAIL_VERIFIED' })).toBe(true);
+      expect(authService.isProcucevEmailVerified({ email: 'u@procucev.com', verificationStatus: 'VERIFIED' })).toBe(true);
+      expect(authService.isProcucevEmailVerified({ email: 'u@procucev.com', verificationStatus: 'ACCEPTED' })).toBe(true);
+      expect(authService.isProcucevEmailVerified({ email: 'u@procucev.com', verificationStatus: 'ACTIVE' })).toBe(true);
+      expect(authService.isProcucevEmailVerified({ email: 'u@procucev.com', verificationStatus: 'REJECTED', emailVerified: true })).toBe(false);
       expect(authService.isProcucevEmailVerified({ email: 'u@procucev.com', verificationStatus: 'pending_email_verification' })).toBe(false);
+
+      expect(authService.hasExplicitUnverifiedStatus(null)).toBe(true);
+      expect(authService.hasExplicitUnverifiedStatus({ email: 'u@procucev.com', emailVerified: false })).toBe(true);
+      expect(authService.hasExplicitUnverifiedStatus({ email: 'u@procucev.com', procucevEmailVerified: false })).toBe(true);
+      expect(authService.hasExplicitUnverifiedStatus({ email: 'u@procucev.com', verificationStatus: 'REJECTED' })).toBe(true);
+      expect(authService.hasExplicitUnverifiedStatus({ email: 'u@procucev.com', verificationStatus: null })).toBe(false);
+      expect(authService.hasExplicitUnverifiedStatus({ email: 'u@procucev.com', verificationStatus: 'VERIFIED' })).toBe(false);
+
+      expect(authService.toPublicUser({
+        id: 'u-pub-1',
+        email: 'unv@procucev.com',
+        name: 'Unv',
+        role: 'buyer',
+        verificationStatus: 'PENDING_EMAIL_VERIFICATION',
+      })).toEqual(expect.objectContaining({
+        emailVerified: false,
+        verificationStatus: 'PENDING_EMAIL_VERIFICATION',
+      }));
+      expect(authService.toPublicUser({
+        id: 'u-pub-2',
+        email: 'legacy@procucev.com',
+        name: 'Legacy',
+        role: 'buyer',
+      }).emailVerified).toBeUndefined();
 
       const unverifiedToken = authService.generateSessionToken({
         id: 'u-pv-1',
