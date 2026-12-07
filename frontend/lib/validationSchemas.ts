@@ -999,6 +999,57 @@ export const REQUEST_VENDOR_EVALUATION_SCHEMA = {
   notes: { maxLength: 1000 },
 } as const;
 
+/** Admin Infrastructure & Account Control creation schema */
+export const ADMIN_ACCOUNT_CREATE_SCHEMA: FormSchema = {
+  role: {
+    required: true,
+    type: 'string',
+    enum: ['buyer', 'vendor'],
+    message: 'Select a valid portal role (buyer or vendor).',
+  },
+  email: {
+    required: true,
+    type: 'string',
+    maxLength: 320,
+    pattern: EMAIL_PATTERN,
+    message: 'Enter a valid corporate email address.',
+  },
+  phone: {
+    required: true,
+    type: 'string',
+    minLength: 8,
+    maxLength: 32,
+    pattern: PHONE_PATTERN,
+    message: 'Enter a valid mobile / phone number (e.g. +919876543210).',
+  },
+  companyName: {
+    required: false,
+    type: 'string',
+    minLength: 2,
+    maxLength: 200,
+    message: 'Company name must be 2 to 200 characters.',
+  },
+  name: {
+    required: false,
+    type: 'string',
+    maxLength: 150,
+    message: 'Contact name must not exceed 150 characters.',
+  },
+  address: {
+    required: false,
+    type: 'string',
+    maxLength: 500,
+    message: 'Address must not exceed 500 characters.',
+  },
+  password: {
+    required: false,
+    type: 'string',
+    minLength: 8,
+    maxLength: 128,
+    message: 'Password must be 8 to 128 characters.',
+  },
+};
+
 // ==============================================================================
 // HISTORICAL PO DUMP (Step 3 of the vendor ingestion wizard)
 // ==============================================================================
