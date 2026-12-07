@@ -469,6 +469,14 @@ async function runHealthCheckQuery(queryFn) {
   }
 }
 
+const D1_HEALTH_BUSY_PATTERN = /SQLITE_BUSY|database is busy|database is locked|D1 DB is overloaded|too many resources/i;
+const D1_HEALTH_STALE_FALLBACK_MAX_AGE_MS = 5 * 60 * 1000;
+
+function isD1HealthBusyError(err) {
+  const message = err && (err.message || String(err));
+  return Boolean(message && D1_HEALTH_BUSY_PATTERN.test(message));
+}
+
 async function checkDatabaseHealth() {
   const timestamp = new Date().toISOString();
 
@@ -492,7 +500,14 @@ async function checkDatabaseHealth() {
     }
     const startedAt = Date.now();
     try {
-      const result = await runHealthCheckQuery(() => queryD1(d1, D1_HEALTH_CHECK_SQL));
+      let result;
+      try {
+        result = await runHealthCheckQuery(() => queryD1(d1, D1_HEALTH_CHECK_SQL));
+      } catch (firstErr) {
+        if (!isD1HealthBusyError(firstErr)) throw firstErr;
+        await new Promise((resolve) => setTimeout(resolve, 120));
+        result = await runHealthCheckQuery(() => queryD1(d1, D1_HEALTH_CHECK_SQL));
+      }
       const row = (result.rows && result.rows[0]) || {};
       const healthData = {
         isConfigured: true,
@@ -511,6 +526,18 @@ async function checkDatabaseHealth() {
       lastD1HealthCheckTime = Date.now();
       return healthData;
     } catch (err) {
+      if (
+        isD1HealthBusyError(err) &&
+        cachedD1Health &&
+        Date.now() - lastD1HealthCheckTime < D1_HEALTH_STALE_FALLBACK_MAX_AGE_MS
+      ) {
+        return {
+          ...cachedD1Health,
+          poolStatus: 'BUSY (D1 recovering)',
+          latencyMs: Date.now() - startedAt,
+          timestamp,
+        };
+      }
       return {
         isConfigured: true,
         isConnected: false,

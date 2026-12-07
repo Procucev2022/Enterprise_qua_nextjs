@@ -99,6 +99,8 @@ test('critical access path comparison accepts a composite leftmost prefix and re
     ['buyer_raw_user_id', { table: 'buyer_accounts', columns: ["(raw->>'userid')"] }],
     ['buyer_raw_org_id', { table: 'buyer_accounts', columns: ["(raw->>'organizationid')"] }],
     ['buyer_raw_org_name', { table: 'buyer_accounts', columns: ["lower(raw->>'organizationname')"] }],
+    ['user_created_ts', { table: 'user', columns: ['created_tsdesc', 'uuidasc'] }],
+    ['user_full_name_lower', { table: 'user', columns: ['lower(full_name)'] }],
   ]);
   const d1Indexes = new Map([
     ['org_name_type', { table: 'organization', columns: ['organization_name', 'org_type_uuid'] }],
@@ -127,6 +129,8 @@ test('critical access path comparison accepts a composite leftmost prefix and re
     ['buyer_raw_user_id', { table: 'buyer_accounts', columns: ["json_extract(raw,'$.userid')"] }],
     ['buyer_raw_org_id', { table: 'buyer_accounts', columns: ["json_extract(raw,'$.organizationid')"] }],
     ['buyer_raw_org_name', { table: 'buyer_accounts', columns: ["lower(json_extract(raw,'$.organizationname'))"] }],
+    ['user_created_ts', { table: 'user', columns: ['created_tsdesc', 'uuidasc'] }],
+    ['user_full_name_nocase', { table: 'user', columns: ['full_namecollatenocase'] }],
   ]);
 
   assert.deepEqual(compareRequiredAccessPaths(postgresIndexes, d1Indexes), { postgres: [], d1: [] });

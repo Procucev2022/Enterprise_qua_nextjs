@@ -1551,7 +1551,11 @@ export const ADMIN_ACCOUNTS_ENDPOINT = '/api/admin/accounts';
 /** LocalStorage key persisting admin account table column visibility & order. */
 export const ADMIN_INFRA_COLUMNS_STORAGE_KEY = 'procucev_admin_infra_columns_v1';
 /** Default row fetch ceiling for admin account listing while keeping live SQL counts exact. */
-export const ADMIN_ACCOUNTS_DEFAULT_FETCH_LIMIT = 5000;
+export const ADMIN_ACCOUNTS_DEFAULT_FETCH_LIMIT = 250;
+/** Debounce delay (ms) for /admin/infra-control account search so rapid typing cancels stale queries. */
+export const ADMIN_ACCOUNTS_SEARCH_DEBOUNCE_MS = 450;
+/** Minimum characters required before triggering a server-side admin account search. */
+export const ADMIN_ACCOUNTS_MIN_SEARCH_LENGTH = 2;
 /** Support chat endpoint (POST). It answers only when a support service is connected. */
 export const SUPPORT_CHAT_ENDPOINT = '/api/support-chat';
 /** How long the support chat widget shows the copied confirmation (ms). */

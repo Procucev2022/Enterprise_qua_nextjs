@@ -57,10 +57,10 @@ describe('query failure diagnostics', () => {
       sqlPreview: "SELECT id FROM vendors WHERE email = $1 AND note = '?'",
       parameterCount: 1,
       provider: 'cloudflare-d1',
-      // An overload is retryable by the client after a pause, and it is never retried inside the Worker.
+      // Read-only SELECT queries retry up to 3 attempts on D1 busy/overload windows.
       retryable: true,
       overloaded: true,
-      attempts: 1,
+      attempts: 3,
       errorName: 'Error',
     }));
     expect(failureLine(errorSpy)[1]).not.toHaveProperty('undefinedParameterIndexes');
