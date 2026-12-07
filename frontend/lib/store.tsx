@@ -1672,7 +1672,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         tasks.push(loaders.ensureRFQs(true));
         tasks.push(loaders.ensureAdminAccounts(true));
         tasks.push(loaders.refreshFromDB());
-      } else {
       } else if (!isStandaloneDbDashboard) {
         // Vendors, evaluations, buyer accounts and audit logs all come from one shared
         // /api/bootstrap read. A separate refreshFromDB() here sent that read a second time.

@@ -1,4 +1,4 @@
-'use client';
+﻿'use client';
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -48,13 +48,6 @@ import { formatString, UI_STRINGS } from '@/lib/uiStrings';
 import { logger } from '@/lib/logger';
 import ColumnSettingsPopup, { type ColumnDef } from '@/app/category-manager/components/ColumnSettingsPopup';
 import ExcelCellPopover from '@/app/components/ExcelCellPopover';
-import type { AzureServiceHealth, DBHealthStatus, DBStatusResponse } from '@/lib/types';
-import { DB_STATUS_ENDPOINT, DB_STATUS_POLL_INTERVAL_MS, LOADING_INDICATOR_SIZES } from '@/lib/constants';
-import { formatString, UI_STRINGS } from '@/lib/uiStrings';
-import { logger } from '@/lib/logger';
-import { startVisibleInterval } from '@/lib/visibleInterval';
-import { LoadingState, LoadingValue } from '@/app/components/LoadingIndicators';
-import { AlertCircle, Cloud, Database, Lock, RefreshCw, Server, ShieldCheck, Sparkles } from 'lucide-react';
 
 type DatabaseState = 'checking' | 'connected' | 'connectionError' | 'notConfigured' | 'unavailable';
 type ColumnKey = AdminAccountSortField | 'actions';
@@ -214,9 +207,6 @@ export default function InfraControl({ onNavigateToAuditLog }: { onNavigateToAud
   const [dbStatus, setDbStatus] = useState<DBHealthStatus | null>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
-export default function InfraControl({ onNavigateToAuditLog }: InfraControlProps) {
-  const { azureHealth, systemConfig, isLoadingDB, showToast } = useApp();
-  const strings = UI_STRINGS.infraControl;
 
   // Filter & sort state
   const [roleFilter, setRoleFilter] = useState<AdminAccountRoleFilter>('all');
@@ -314,18 +304,6 @@ export default function InfraControl({ onNavigateToAuditLog }: InfraControlProps
   useEffect(() => {
     if (isFirstFilterRunRef.current) {
       isFirstFilterRunRef.current = false;
-    void fetchDbHealth();
-    // Paused in a hidden tab; showing the tab again re-reads the status once and resumes.
-    return startVisibleInterval(() => void fetchDbHealth(), DB_STATUS_POLL_INTERVAL_MS);
-  }, [fetchDbHealth]);
-
-  const handleTestConnection = async () => {
-    setTestingConnection(true);
-    const health = await fetchDbHealth();
-    setTestingConnection(false);
-
-    if (!health) {
-      showToast(strings.statusFailedToastTitle, strings.databaseStatusFailed, 'warning');
       return;
     }
     if (!adminAccountsHasMore && (!adminAccountsCounts || adminAccountsCounts.allAccountsCount === adminAccounts.length)) {
@@ -457,22 +435,6 @@ export default function InfraControl({ onNavigateToAuditLog }: InfraControlProps
       setConvertingAccountId(null);
     }
   };
-  const databaseState = getDatabaseState(dbHealth, dbStatusError !== null);
-  // The health rows and the configuration arrive with the reference data load. Until its first response,
-  // an empty list or a missing configuration is not yet "not received", so they show a spinner instead.
-  const isHealthLoading = Boolean(isLoadingDB) && azureHealth.length === 0;
-  const isConfigLoading = Boolean(isLoadingDB) && !systemConfig;
-  // The first status read is in flight. Values from it show a spinner, not "not available".
-  const isDbStatusChecking = databaseState === 'checking';
-  const aiModelText = systemConfig?.aiModel || strings.notAvailable;
-  const aiTemperatureText = typeof systemConfig?.aiTemperature === 'number'
-    ? String(systemConfig.aiTemperature)
-    : strings.notAvailable;
-  const loadedMetrics = [
-    { label: strings.loadedBuyerAccounts, value: dbHealth?.loadedRecords?.buyerAccounts },
-    { label: strings.loadedVendors, value: dbHealth?.loadedRecords?.vendors },
-    { label: strings.loadedRfqs, value: dbHealth?.loadedRecords?.rfqs },
-  ];
 
   const handleRequestDelete = (account: AdminAccountRecord) => {
     const isSelfAdmin =
@@ -751,37 +713,6 @@ export default function InfraControl({ onNavigateToAuditLog }: InfraControlProps
               {STRINGS.countersRfqs}{' '}
               <strong className="text-slate-900 dark:text-white">{liveCounts.rfqsCount}</strong>
             </span>
-          <div className="space-y-3">
-            {isHealthLoading ? (
-              <LoadingState compact message={UI_STRINGS.loadingStates.messages.infraHealth} />
-            ) : azureHealth.length === 0 && (
-              <p className="text-xs text-slate-500 dark:text-gray-400">{strings.healthEmpty}</p>
-            )}
-            {azureHealth.map((srv, idx) => (
-              <div
-                key={`${srv.service}-${idx}`}
-                className="p-3.5 rounded-xl bg-slate-50 dark:bg-gray-900/90 border border-slate-200 dark:border-gray-800 flex items-center justify-between gap-3 text-xs"
-              >
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="p-2 rounded-lg bg-white dark:bg-gray-800 text-sky-600 dark:text-cyan-400 border border-slate-200 dark:border-gray-700 shadow-sm">
-                    <Server size={16} />
-                  </div>
-                  <div className="min-w-0">
-                    <h4 className="font-bold text-slate-900 dark:text-gray-100 truncate">{srv.service}</h4>
-                    <p className="text-[11px] text-slate-500 dark:text-gray-400 mt-0.5">{srv.details}</p>
-                  </div>
-                </div>
-
-                <div className="text-right shrink-0">
-                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${HEALTH_STATUS_STYLE[srv.status] ?? PILL_NEUTRAL}`}>
-                    {HEALTH_STATUS_LABEL[srv.status] ?? srv.status}
-                  </span>
-                  <div className="text-[10px] text-slate-500 dark:text-gray-400 mono mt-1">
-                    {strings.latencyLabel}: <span className="font-bold text-slate-700 dark:text-gray-200">{srv.latency}</span>
-                  </div>
-                </div>
-              </div>
-            ))}
           </div>
         </div>
 
@@ -835,19 +766,6 @@ export default function InfraControl({ onNavigateToAuditLog }: InfraControlProps
                   {tab.label}
                 </button>
               ))}
-          <div className="space-y-3 text-xs">
-            <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-gray-900/90 border border-slate-200 dark:border-gray-800 flex items-center justify-between gap-3">
-              <span className="font-bold text-slate-800 dark:text-gray-200">{strings.configModelLabel}</span>
-              <span className="mono font-bold text-slate-900 dark:text-white text-right break-all">
-                <LoadingValue loading={isConfigLoading} size={LOADING_INDICATOR_SIZES.syncing}>{aiModelText}</LoadingValue>
-              </span>
-            </div>
-
-            <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-gray-900/90 border border-slate-200 dark:border-gray-800 flex items-center justify-between gap-3">
-              <span className="font-bold text-slate-800 dark:text-gray-200">{strings.configTemperatureLabel}</span>
-              <span className="mono font-bold text-slate-900 dark:text-white">
-                <LoadingValue loading={isConfigLoading} size={LOADING_INDICATOR_SIZES.syncing}>{aiTemperatureText}</LoadingValue>
-              </span>
             </div>
           </div>
 
@@ -908,8 +826,6 @@ export default function InfraControl({ onNavigateToAuditLog }: InfraControlProps
             >
               <RotateCcw size={15} className={isRefreshing ? 'animate-spin text-purple-600' : ''} />
             </button>
-            {!systemConfig && !isConfigLoading && <p className="text-slate-500 dark:text-gray-400">{strings.configEmpty}</p>}
-            <p className="text-[10px] text-slate-500 dark:text-gray-400">{strings.configReadOnlyNote}</p>
           </div>
         </div>
 
@@ -930,15 +846,6 @@ export default function InfraControl({ onNavigateToAuditLog }: InfraControlProps
           ) : isLoadingAdminAccounts && adminAccounts.length === 0 ? (
             <div className="flex-1 flex items-center justify-center p-10 text-xs text-slate-500">
               {STRINGS.loadingAccounts}
-            <div>
-              <h2 className="text-sm font-black uppercase tracking-wider text-slate-900 dark:text-white">
-                {strings.databaseTitle}
-              </h2>
-              <p className="text-xs text-slate-500 dark:text-gray-400 mt-0.5">
-                <LoadingValue loading={isDbStatusChecking} size={LOADING_INDICATOR_SIZES.syncing}>
-                  {dbHealth?.providerLabel || strings.notAvailable}
-                </LoadingValue>
-              </p>
             </div>
           ) : (
             <table className="w-full table-fixed text-left text-xs border-collapse min-w-[1040px]">
@@ -1060,15 +967,6 @@ export default function InfraControl({ onNavigateToAuditLog }: InfraControlProps
                   </tr>
                 )}
               </thead>
-          <div className="flex items-center gap-2">
-            <span className={`px-3 py-1 rounded-full text-xs font-bold border flex items-center gap-1.5 shadow-sm ${DATABASE_STATE_STYLE[databaseState]}`}>
-              <LoadingValue loading={isDbStatusChecking} size={LOADING_INDICATOR_SIZES.value}>
-                {databaseState === 'connected' ? <span className="live-dot" /> : <AlertCircle size={13} />}
-              </LoadingValue>
-              {getDatabaseStateLabel(databaseState, dbHealth?.latencyMs)}
-            </span>
-          </div>
-        </div>
 
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-slate-700 dark:text-slate-300">
                 {filteredAndSortedAccounts.length === 0 ? (
@@ -1159,17 +1057,6 @@ export default function InfraControl({ onNavigateToAuditLog }: InfraControlProps
               >
                 <X size={16} />
               </button>
-        {/* Records held by this server process. Each value shows a spinner until the first status read, and
-            "not available" when the read failed or the server did not send it. */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-          {loadedMetrics.map((metric) => (
-            <div key={metric.label} className="p-3 rounded-xl bg-slate-50 dark:bg-gray-950 border border-slate-200 dark:border-gray-800">
-              <span className="text-[10px] uppercase font-bold text-slate-400 dark:text-gray-500 block">{metric.label}</span>
-              <span className="text-base font-black text-slate-900 dark:text-white mt-0.5 block">
-                <LoadingValue loading={isDbStatusChecking} size={LOADING_INDICATOR_SIZES.value}>
-                  {metric.value ?? strings.notAvailable}
-                </LoadingValue>
-              </span>
             </div>
 
             <form onSubmit={(e) => void handleCreateSubmit(e)} className="p-5 space-y-3 text-xs">
