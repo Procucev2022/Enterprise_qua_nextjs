@@ -729,8 +729,8 @@ describe("QuotationForm Comprehensive Suite", () => {
     expect(itemPriceInputs).toHaveLength(2);
 
     const worksheet = XLSX.utils.json_to_sheet([
-      { "Item ID": "li-1", Item: "Centrifugal Pump 15HP", "Rate (INR)": 1000 },
-      { "Item ID": "li-2", Item: "Mounting Base Plate", "Rate (INR)": 200 },
+      { "Item ID": "li-1", Item: "Centrifugal Pump 15HP", "Rate (INR)": 1000, "Warranty (Years)": 2, "Lead Time (Days)": 7 },
+      { "Item ID": "li-2", Item: "Mounting Base Plate", "Rate (INR)": 200, "Warranty (Years)": 1, "Lead Time (Days)": 10 },
     ]);
     const workbook = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(workbook, worksheet, "Priced RFQ");
@@ -744,6 +744,10 @@ describe("QuotationForm Comprehensive Suite", () => {
     fireEvent.change(excelInput!, { target: { files: [pricedFile] } });
     await waitFor(() => expect(itemPriceInputs[0]).toHaveValue(1000));
     expect(itemPriceInputs[1]).toHaveValue(200);
+    expect(screen.getByLabelText("Warranty for Centrifugal Pump 15HP")).toHaveValue(2);
+    expect(screen.getByLabelText("Lead time for Centrifugal Pump 15HP")).toHaveValue(7);
+    expect(screen.getByLabelText("Warranty for Mounting Base Plate")).toHaveValue(1);
+    expect(screen.getByLabelText("Lead time for Mounting Base Plate")).toHaveValue(10);
 
     fireEvent.change(itemPriceInputs[0], { target: { value: "1000" } });
     fireEvent.change(itemPriceInputs[1], { target: { value: "200" } });
@@ -753,6 +757,9 @@ describe("QuotationForm Comprehensive Suite", () => {
     expect(screen.getByText("800")).toBeInTheDocument(); // 200 * qty 4
     expect(screen.getByText("2,800")).toBeInTheDocument(); // Total
 
+    // Standalone bottom Warranty/Lead Time inputs are removed for line-item RFQs
+    expect(screen.queryByText(/^Warranty \(Years\)$/i)).not.toBeInTheDocument();
+
     // Export as Excel — downloads the line items exactly as currently entered.
     const createObjectURLSpy = jest.fn(() => "blob:mock-quotation");
     const revokeObjectURLSpy = jest.fn();
@@ -761,8 +768,6 @@ describe("QuotationForm Comprehensive Suite", () => {
     fireEvent.click(screen.getByText(/Export as Excel/i));
     expect(createObjectURLSpy).toHaveBeenCalled();
 
-    // Lead time is a required quote term, so the multi-item bid states one before it is submitted.
-    fireEvent.change(screen.getByPlaceholderText("e.g. 14"), { target: { value: "7" } });
     const submitQuotationBtn = screen.getByRole("button", { name: /Submit Quotation/i });
     await act(async () => {
       fireEvent.click(submitQuotationBtn);
@@ -774,9 +779,11 @@ describe("QuotationForm Comprehensive Suite", () => {
     expect(quoteCall).toBeDefined();
     const body = JSON.parse(quoteCall![1].body);
     expect(body.lineItemQuotes).toEqual([
-      { lineItemId: "li-1", itemName: "Centrifugal Pump 15HP", quantity: 2, unitPrice: 1000, totalPrice: 2000 },
-      { lineItemId: "li-2", itemName: "Mounting Base Plate", quantity: 4, unitPrice: 200, totalPrice: 800 },
+      { lineItemId: "li-1", itemName: "Centrifugal Pump 15HP", quantity: 2, unitPrice: 1000, totalPrice: 2000, leadTimeDays: 7, warrantyYears: 2, warranty: 2 },
+      { lineItemId: "li-2", itemName: "Mounting Base Plate", quantity: 4, unitPrice: 200, totalPrice: 800, leadTimeDays: 10, warrantyYears: 1, warranty: 1 },
     ]);
+    expect(body.leadTimeDays).toBe(10);
+    expect(body.warrantyYears).toBe(2);
     expect(body.totalPrice).toBe(2800); // 2000 + 800
   });
 
@@ -817,7 +824,7 @@ describe("QuotationForm Comprehensive Suite", () => {
     fireEvent.change(rateInput, { target: { value: "50000" } });
     expect(screen.getAllByText("5,00,000").length).toBeGreaterThanOrEqual(2);
 
-    fireEvent.change(screen.getByPlaceholderText("e.g. 14"), { target: { value: "7" } });
+    fireEvent.change(screen.getByLabelText("Lead time for Business Laptops"), { target: { value: "7" } });
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: /Submit Quotation/i }));
     });
@@ -828,7 +835,7 @@ describe("QuotationForm Comprehensive Suite", () => {
     expect(quoteCall).toBeDefined();
     const body = JSON.parse(quoteCall![1].body);
     expect(body.lineItemQuotes).toEqual([
-      { lineItemId: "li-single-1", itemName: "Business Laptops", quantity: 10, unitPrice: 50000, totalPrice: 500000 },
+      { lineItemId: "li-single-1", itemName: "Business Laptops", quantity: 10, unitPrice: 50000, totalPrice: 500000, leadTimeDays: 7 },
     ]);
     expect(body.unitPrice).toBe(50000);
     expect(body.totalPrice).toBe(500000);
@@ -1789,7 +1796,8 @@ describe("QuotationForm Comprehensive Suite", () => {
     expect(screen.getByText("-20%")).toBeInTheDocument();
     expect(screen.getByText("+18% GST")).toBeInTheDocument();
 
-    fireEvent.change(screen.getByPlaceholderText("e.g. 14"), { target: { value: "5" } });
+    fireEvent.change(screen.getByLabelText("Warranty for Precision Gear"), { target: { value: "2" } });
+    fireEvent.change(screen.getByLabelText("Lead time for Precision Gear"), { target: { value: "5" } });
 
     const submitQuotationBtn = screen.getByRole("button", { name: /Submit Quotation/i });
     await act(async () => {
@@ -1813,6 +1821,9 @@ describe("QuotationForm Comprehensive Suite", () => {
       quantity: 1,
       unitPrice: 100,
       totalPrice: 94.4,
+      leadTimeDays: 5,
+      warrantyYears: 2,
+      warranty: 2,
       discountPercent: 20,
       discountAmount: 20,
       taxableAmount: 80,

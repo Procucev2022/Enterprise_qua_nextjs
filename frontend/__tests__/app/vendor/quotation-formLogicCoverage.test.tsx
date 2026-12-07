@@ -800,6 +800,57 @@ describe('priced Excel import', () => {
     expect(screen.getByLabelText('Rate for Hose')).toHaveValue(77);
   });
 
+  test('imports Discount, GST, Warranty, and Lead Time columns from Excel using supported header aliases', async () => {
+    await openMultiItemForm();
+
+    fireEvent.change(excelInput(), {
+      target: {
+        files: [
+          workbookFile([
+            {
+              Item: 'Pump',
+              'Rate (INR)': 500,
+              'Discount (%)': 5,
+              'GST (%)': 18,
+              'Warranty (Years)': 2,
+              'Lead Time (Days)': 14,
+            },
+            {
+              Item: 'Valve',
+              'Rate (INR)': 200,
+              Discount: 2.5,
+              GST: 12,
+              'Warranty (Yrs)': 1,
+              'Lead Time': 7,
+            },
+            {
+              Item: 'Gasket',
+              'Rate (INR)': 30,
+              'Discount %': '',
+              'GST %': '',
+              Warranty: 3,
+              LeadTime: 5,
+            },
+          ]),
+        ],
+      },
+    });
+
+    await waitFor(() =>
+      expect(mockShowToast).toHaveBeenCalledWith('Excel Imported', 'Successfully imported pricing for 3 item(s).', 'success')
+    );
+    expect(screen.getByLabelText('Discount for Pump')).toHaveValue('5');
+    expect(screen.getByLabelText('GST for Pump')).toHaveValue('18');
+    expect(screen.getByLabelText('Warranty for Pump')).toHaveValue(2);
+    expect(screen.getByLabelText('Lead time for Pump')).toHaveValue(14);
+    expect(screen.getByLabelText('Discount for Valve')).toHaveValue('2.5');
+    expect(screen.getByLabelText('GST for Valve')).toHaveValue('12');
+    expect(screen.getByLabelText('Warranty for Valve')).toHaveValue(1);
+    expect(screen.getByLabelText('Lead time for Valve')).toHaveValue(7);
+    expect(screen.getByLabelText('Warranty for Gasket')).toHaveValue(3);
+    expect(screen.getByLabelText('Lead time for Gasket')).toHaveValue(5);
+  });
+
   test('ignores a file chooser change that carries no file', async () => {
     await openMultiItemForm();
 
@@ -1065,8 +1116,11 @@ describe('quote submission', () => {
   const fillBlanketPrice = (value: string): boolean =>
     fireEvent.change(screen.getByPlaceholderText('e.g. 25000'), { target: { value } });
   // Lead time is a required quote term, so every bid that is submitted states one.
-  const fillLeadTime = (days = '7'): boolean =>
-    fireEvent.change(screen.getByPlaceholderText('e.g. 14'), { target: { value: days } });
+  const fillLeadTime = (days = '7'): void => {
+    screen.getAllByPlaceholderText('e.g. 14').forEach((input) => {
+      fireEvent.change(input, { target: { value: days } });
+    });
+  };
   const attachFiles = (...files: File[]): boolean => fireEvent.change(documentsInput(), { target: { files } });
 
   async function openSingleItemForm(overrides: Partial<AppState> = {}, props: Partial<FormProps> = {}): Promise<void> {
@@ -1115,8 +1169,8 @@ describe('quote submission', () => {
 
       fillPrice('1500');
       expect(screen.getAllByText('3,000').length).toBeGreaterThanOrEqual(2); // row amount + total
-      fireEvent.change(screen.getByPlaceholderText('e.g. 14'), { target: { value: '12' } });
-      fireEvent.change(screen.getByPlaceholderText('e.g. 1'), { target: { value: '2' } });
+      fireEvent.change(screen.getByLabelText('Lead time for Centrifugal Pump'), { target: { value: '12' } });
+      fireEvent.change(screen.getByLabelText('Warranty for Centrifugal Pump'), { target: { value: '2' } });
       fireEvent.change(screen.getByPlaceholderText(/e\.g\. 45 Days Net/), { target: { value: '30 Days Net' } });
       fireEvent.change(screen.getByPlaceholderText(/Special notes/), { target: { value: 'Freight included' } });
       fireEvent.click(submitQuotationButton());
@@ -1134,6 +1188,9 @@ describe('quote submission', () => {
             quantity: 2,
             unitPrice: 1500,
             totalPrice: 3000,
+            leadTimeDays: 12,
+            warrantyYears: 2,
+            warranty: 2,
           },
         ],
         leadTimeDays: 12,
@@ -1217,6 +1274,96 @@ describe('quote submission', () => {
       expect(await screen.findByLabelText('Rate for Centrifugal Pump')).toHaveValue(5100);
     });
 
+    test('pre-populates per-line discount, GST, warranty, and lead time on Resubmit Bid across ID, name, and quote fallbacks', async () => {
+      await renderForm({
+        vendorOpportunities: [
+          opportunity({
+            type: 'direct_invitation',
+            lineItems: [
+              lineItem({ id: 'li-1', description: 'Centrifugal Pump', quantity: 2 }),
+              lineItem({ id: 'li-2', description: 'Check Valve', quantity: 4 }),
+            ],
+          }),
+        ],
+        rfqs: [
+          rfq({
+            id: 'rfq-resub-terms',
+            rfqNumber: 'RFQ-100',
+            quotes: [
+              quote({
+                vendorEmail: VENDOR_EMAIL,
+                unitPrice: 1000,
+                totalPrice: 4000,
+                discountPercent: 5,
+                taxRate: 18,
+                warrantyYears: 2,
+                leadTimeDays: 15,
+                lineItemQuotes: [
+                  {
+                    lineItemId: 'li-1',
+                    itemName: 'Centrifugal Pump',
+                    quantity: 2,
+                    unitPrice: 1000,
+                    totalPrice: 2000,
+                    discountPercent: 10,
+                    gstPercent: 12,
+                    warrantyYears: 3,
+                    leadTimeDays: 10,
+                  },
+                  {
+                    itemName: 'check valve',
+                    quantity: 4,
+                    unitPrice: 500,
+                    totalPrice: 2000,
+                    warranty: 4,
+                    leadTimeDays: 20,
+                  } as unknown as NonNullable<QuoteComparison['lineItemQuotes']>[number],
+                ],
+              }),
+            ],
+          }),
+        ],
+      });
+
+      fireEvent.click(within(rowFor('RFQ-100')).getByRole('button', { name: /Resubmit Bid/i }));
+      expect(await screen.findByLabelText('Discount for Centrifugal Pump')).toHaveValue('10');
+      expect(screen.getByLabelText('GST for Centrifugal Pump')).toHaveValue('12');
+      expect(screen.getByLabelText('Warranty for Centrifugal Pump')).toHaveValue(3);
+      expect(screen.getByLabelText('Lead time for Centrifugal Pump')).toHaveValue(10);
+      expect(screen.getByLabelText('Warranty for Check Valve')).toHaveValue(4);
+      expect(screen.getByLabelText('Lead time for Check Valve')).toHaveValue(20);
+    });
+
+    test('falls back to quote-level warranty and lead time on Resubmit Bid when line items omit them', async () => {
+      await renderForm({
+        vendorOpportunities: [opportunity({ type: 'direct_invitation' })],
+        rfqs: [
+          rfq({
+            id: 'rfq-resub-fallback',
+            rfqNumber: 'RFQ-100',
+            quotes: [
+              quote({
+                vendorEmail: VENDOR_EMAIL,
+                unitPrice: 1000,
+                totalPrice: 2000,
+                discountPercent: 7,
+                gstPercent: 18,
+                warrantyYears: 2,
+                leadTimeDays: 14,
+                lineItemQuotes: [{ lineItemId: 'li-1', itemName: 'Centrifugal Pump', quantity: 2, unitPrice: 1000, totalPrice: 2000 }],
+              }),
+            ],
+          }),
+        ],
+      });
+
+      fireEvent.click(within(rowFor('RFQ-100')).getByRole('button', { name: /Resubmit Bid/i }));
+      expect(await screen.findByLabelText('Warranty for Centrifugal Pump')).toHaveValue(2);
+      expect(screen.getByLabelText('Lead time for Centrifugal Pump')).toHaveValue(14);
+      expect(screen.getByLabelText('Discount for Centrifugal Pump')).toHaveValue('7');
+      expect(screen.getByLabelText('GST for Centrifugal Pump')).toHaveValue('18');
+    });
+
     test('names the submitter "Vendor" in the audit entry when nobody has a name', async () => {
       stubFetch({
         vendor: () => ({ ok: false, status: 404, body: { success: false } }),
@@ -1279,6 +1426,27 @@ describe('quote submission', () => {
       expect(callsTo('quote')).toHaveLength(0);
     });
 
+    test('requires a valid lead time on every line item before submitting', async () => {
+      await openMultiItemForm([
+        lineItem({ id: 'li-1', description: 'Pump', quantity: 2 }),
+        lineItem({ id: 'li-2', description: 'Valve', quantity: 3 }),
+      ]);
+
+      fireEvent.change(screen.getByLabelText('Rate for Pump'), { target: { value: '100' } });
+      fireEvent.change(screen.getByLabelText('Rate for Valve'), { target: { value: '50' } });
+      fireEvent.change(screen.getByLabelText('Lead time for Pump'), { target: { value: '10' } });
+      // Leave Valve lead time blank
+      fireEvent.click(submitQuotationButton());
+
+      expect(await screen.findByText(UI_STRINGS.vendorWorkspace.leadTimeRequiredMessage)).toBeInTheDocument();
+      expect(mockShowToast).toHaveBeenCalledWith(
+        'Validation Error',
+        UI_STRINGS.vendorWorkspace.leadTimeRequiredMessage,
+        'warning'
+      );
+      expect(callsTo('quote')).toHaveLength(0);
+    });
+
     test('rejects line-item rates whose total is not a number', async () => {
       await openMultiItemForm([
         lineItem({ id: 'li-1', description: 'Pump', quantity: undefined as unknown as number }),
@@ -1311,8 +1479,8 @@ describe('quote submission', () => {
       expect(body.unitPrice).toBe(0);
       expect(body.totalPrice).toBe(0);
       expect(body.lineItemQuotes).toEqual([
-        { lineItemId: 'li-1', itemName: 'Pump', quantity: 0, unitPrice: 10, totalPrice: 0 },
-        { lineItemId: 'li-2', itemName: 'Valve', quantity: 0, unitPrice: 20, totalPrice: 0 },
+        { lineItemId: 'li-1', itemName: 'Pump', quantity: 0, unitPrice: 10, totalPrice: 0, leadTimeDays: 7 },
+        { lineItemId: 'li-2', itemName: 'Valve', quantity: 0, unitPrice: 20, totalPrice: 0, leadTimeDays: 7 },
       ]);
     });
   });
