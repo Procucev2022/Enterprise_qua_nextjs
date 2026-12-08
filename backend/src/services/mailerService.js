@@ -2870,6 +2870,10 @@ async function sendBuyerCredentialsEmail(params) {
   return deliver(buildBuyerCredentialsEmail(params), 'Buyer credentials email');
 }
 
+async function sendVendorCredentialsEmail(params) {
+  return deliver(buildVendorOnboardingEmail(params), 'Vendor credentials email');
+}
+
 /**
  * Qua AI Email 1 — Unregistered Buyer RFQ Creation & Account Auto-Created.
  * Sent when an unknown email address writes to RFQ@procucev.com.
@@ -3468,6 +3472,7 @@ module.exports = {
   buildVendorBulkImportInvitationEmail,
   buildBuyerCredentialsEmail,
   sendBuyerCredentialsEmail,
+  sendVendorCredentialsEmail,
   buildBuyerOnboardingWithRfqEmail,
   sendBuyerOnboardingWithRfqEmail,
   buildBuyerProfileCompletionReminderEmail,

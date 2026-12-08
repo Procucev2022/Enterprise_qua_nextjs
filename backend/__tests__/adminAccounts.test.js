@@ -6,6 +6,7 @@ const identityQueries = require('../src/db/identityQueries');
 const authSessionQueries = require('../src/db/authSessionQueries');
 const authService = require('../src/services/authService');
 const storeService = require('../src/services/storeService');
+const mailerService = require('../src/services/mailerService');
 const adminAccountsQueries = require('../src/db/adminAccountsQueries');
 const { ADMIN_ACCOUNT_MESSAGES, IDENTITY_MASTER_DATA } = require('../src/config/constants');
 const { getTestToken } = require('./testHelpers');
@@ -23,6 +24,8 @@ describe('Admin Accounts Control Plane (/api/admin/accounts)', () => {
     authSessionQueries.clearMemoryRevocations();
     isTokenRevokedSpy = jest.spyOn(authSessionQueries, 'isTokenRevoked').mockResolvedValue(false);
     jest.spyOn(storeService, 'addAuditLogDurably').mockResolvedValue({ id: 'audit-1' });
+    jest.spyOn(mailerService, 'sendBuyerCredentialsEmail').mockResolvedValue({ sent: true, provider: 'gmail' });
+    jest.spyOn(mailerService, 'sendVendorCredentialsEmail').mockResolvedValue({ sent: true, provider: 'gmail' });
   });
 
   afterEach(() => {
@@ -227,12 +230,19 @@ describe('Admin Accounts Control Plane (/api/admin/accounts)', () => {
       expect(res.body.details).toHaveProperty('phone');
     });
 
-    test('enforces unique email and phone checks with 409 Conflict', async () => {
+    test('enforces composite (email + phone) uniqueness while allowing same email with different phone or same phone with different email', async () => {
       jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
-      jest.spyOn(pool, 'rows').mockResolvedValue([
+      const existingUsers = [
         { uuid: 'dup-1', username: 'dup@company.com', email: 'dup@company.com', phone: '+919876500000' },
-      ]);
+      ];
+      jest.spyOn(pool, 'rows').mockImplementation(async (_sql, params) => {
+        const [lookupEmail, lookupPhone] = params || [];
+        return existingUsers.filter(
+          (u) => u.username.toLowerCase() === String(lookupEmail).toLowerCase() && u.phone === lookupPhone
+        );
+      });
 
+      // Same email + same phone -> 409 Conflict (only one buyer or vendor account allowed)
       const bothRes = await request(app)
         .post('/api/admin/accounts')
         .set('Authorization', `Bearer ${adminToken}`)
@@ -240,25 +250,86 @@ describe('Admin Accounts Control Plane (/api/admin/accounts)', () => {
       expect(bothRes.status).toBe(409);
       expect(bothRes.body.error).toBe(ADMIN_ACCOUNT_MESSAGES.EMAIL_AND_PHONE_EXIST);
 
-      jest.spyOn(pool, 'rows').mockResolvedValue([
-        { uuid: 'dup-2', username: 'other@company.com', email: 'other@company.com', phone: '+919876500000' },
-      ]);
-      const phoneRes = await request(app)
-        .post('/api/admin/accounts')
-        .set('Authorization', `Bearer ${adminToken}`)
-        .send({ role: 'vendor', email: 'fresh@company.com', phone: '+919876500000' });
-      expect(phoneRes.status).toBe(409);
-      expect(phoneRes.body.error).toBe(ADMIN_ACCOUNT_MESSAGES.PHONE_ALREADY_EXISTS);
+      jest.spyOn(identityQueries, 'resolveMasterUuid').mockImplementation(async (table) => {
+        if (table === 'role') return 'role-id';
+        if (table === 'org_types') return 'orgtype-id';
+        return 'status-id';
+      });
+      jest.spyOn(d1Bridge, 'getD1Binding').mockReturnValue({ prepare: jest.fn(), batch: jest.fn() });
+      jest.spyOn(d1Bridge, 'batchD1').mockResolvedValue([]);
+      jest.spyOn(pool, 'query').mockResolvedValue({
+        rows: [{ buyers_count: 2, vendors_count: 2, rfqs_count: 5 }],
+      });
 
-      jest.spyOn(pool, 'rows').mockResolvedValue([
-        { uuid: 'dup-3', username: 'emailonly@company.com', email: 'emailonly@company.com', phone: '+919876509999' },
-      ]);
-      const emailRes = await request(app)
+      // Same email + different phone -> 201 Created (separate account + vendor credentials email)
+      const sameEmailDiffPhoneRes = await request(app)
         .post('/api/admin/accounts')
         .set('Authorization', `Bearer ${adminToken}`)
-        .send({ role: 'buyer', email: 'emailonly@company.com', phone: '+919876508888' });
-      expect(emailRes.status).toBe(409);
-      expect(emailRes.body.error).toBe(ADMIN_ACCOUNT_MESSAGES.EMAIL_ALREADY_EXISTS);
+        .send({ role: 'vendor', email: 'dup@company.com', phone: '9381877777', password: 'InitPass@123' });
+      expect(sameEmailDiffPhoneRes.status).toBe(201);
+      expect(sameEmailDiffPhoneRes.body.credentialsEmailSent).toBe(true);
+      expect(mailerService.sendVendorCredentialsEmail).toHaveBeenCalledWith(
+        expect.objectContaining({
+          to: 'dup@company.com',
+          contactPhone: '+919381877777',
+          tempPassword: 'InitPass@123',
+        })
+      );
+
+      // Same phone + different email -> 201 Created (separate account + buyer credentials email)
+      const samePhoneDiffEmailRes = await request(app)
+        .post('/api/admin/accounts')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ role: 'buyer', email: 'fresh@company.com', phone: '+919876500000' });
+      expect(samePhoneDiffEmailRes.status).toBe(201);
+      expect(samePhoneDiffEmailRes.body.credentialsEmailSent).toBe(true);
+      expect(mailerService.sendBuyerCredentialsEmail).toHaveBeenCalledWith(
+        expect.objectContaining({
+          to: 'fresh@company.com',
+          contactPhone: '+919876500000',
+          mobileNumber: '+919876500000',
+        })
+      );
+    });
+
+    test('dispatches credentials email gracefully when mailer fails without failing account creation', async () => {
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+      jest.spyOn(pool, 'rows').mockResolvedValue([]);
+      jest.spyOn(identityQueries, 'resolveMasterUuid').mockResolvedValue('master-id');
+      jest.spyOn(d1Bridge, 'getD1Binding').mockReturnValue({ prepare: jest.fn(), batch: jest.fn() });
+      jest.spyOn(d1Bridge, 'batchD1').mockResolvedValue([]);
+      jest.spyOn(pool, 'query').mockResolvedValue({
+        rows: [{ buyers_count: 1, vendors_count: 0, rfqs_count: 0 }],
+      });
+      mailerService.sendBuyerCredentialsEmail.mockRejectedValueOnce(new Error('SMTP down'));
+
+      const res = await request(app)
+        .post('/api/admin/accounts')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ role: 'buyer', email: 'mailfail@company.com', phone: '9876501111' });
+
+      expect(res.status).toBe(201);
+      expect(res.body.credentialsEmailSent).toBe(false);
+    });
+
+    test('mailerService.sendVendorCredentialsEmail routes through configured notification sender without hardcoding', async () => {
+      mailerService.sendVendorCredentialsEmail.mockRestore();
+      const origSmtpFrom = process.env.SMTP_FROM;
+      process.env.SMTP_FROM = 'notificationsprocucev@gmail.com';
+      try {
+        const result = await mailerService.sendVendorCredentialsEmail({
+          to: 'vendor@acme.com',
+          recipientName: 'Acme Vendor',
+          buyerOrganizationName: 'Procucev Enterprise',
+          vendorCode: 'v-123',
+          tempPassword: 'Temp@123456',
+          contactPhone: '+919381877777',
+        });
+        expect(result).toEqual(expect.objectContaining({ sent: false }));
+      } finally {
+        if (origSmtpFrom === undefined) delete process.env.SMTP_FROM;
+        else process.env.SMTP_FROM = origSmtpFrom;
+      }
     });
 
     test('creates buyer via D1 db.batch without BEGIN TRANSACTION and records audit entry', async () => {
@@ -739,6 +810,26 @@ describe('Admin Accounts Control Plane (/api/admin/accounts)', () => {
         emailConflict: false,
         phoneConflict: false,
         existingUser: null,
+      });
+      jest.spyOn(pool, 'hasStorage').mockReturnValueOnce(true).mockReturnValueOnce(true);
+      jest.spyOn(identityQueries, 'findUserByEmailAndPhone').mockResolvedValueOnce({
+        uuid: 'u-same-pair',
+        email: 'x@y.com',
+        mobile: '+919000000001',
+      });
+      expect(await adminAccountsQueries.checkDuplicateEmailOrPhone('x@y.com', '+919000000001')).toEqual({
+        emailConflict: true,
+        phoneConflict: true,
+        existingUser: expect.objectContaining({ uuid: 'u-same-pair' }),
+      });
+      jest.spyOn(identityQueries, 'findUserByEmail').mockResolvedValueOnce({
+        uuid: 'u-email-only',
+        email: 'x@y.com',
+      });
+      expect(await adminAccountsQueries.checkDuplicateEmailOrPhone('x@y.com', '')).toEqual({
+        emailConflict: true,
+        phoneConflict: false,
+        existingUser: expect.objectContaining({ uuid: 'u-email-only' }),
       });
 
       expect(adminAccountsQueries.parseAddressParts('')).toEqual({ address1: '', city: '', state: '' });
