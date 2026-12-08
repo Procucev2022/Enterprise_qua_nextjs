@@ -11606,3 +11606,25 @@ please  check why the otp is not coming for category manager approval no mobile 
 ```text
 please create pr and pass all the coverages to fix this error and check there are working in admin portal also if there error is there and ready to merge in test-v3
 ```
+
+
+---
+
+### Prompt 533
+
+**Timestamp**: 2026-12-08T16:39:49+05:30
+
+```text
+create the pr and pass all the coverages and ready to merge in test-v3
+```
+
+
+---
+
+### Prompt 534
+
+**Timestamp**: 2026-12-08T16:42:21+05:30
+
+```text
+continue
+```

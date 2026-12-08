@@ -1591,12 +1591,15 @@ export default function IngestionWizard({
         email?: string | null;
         contactPerson?: string | null;
         phone?: string | null;
+        source?: string | null;
+        buyerId?: string | null;
+        buyerAccountId?: string | null;
+        addedByBuyerCompany?: string | null;
         /** Classifies the entry for the RFQ details view's confidentiality gate. */
         vendorCategory?: 'Client List' | 'Procucev Network';
         /** Non-identifying fields the details view may show for a Procucev vendor. */
         majorCategory?: string | null;
         minorCategories?: string[] | null;
-        source?: string | null;
         location?: string | null;
         matchScore?: number | null;
       };
@@ -1606,6 +1609,10 @@ export default function IngestionWizard({
         email: v.email || null,
         contactPerson: v.contactPerson || v.name || null,
         phone: v.phone || (v as any).mobile || (v as any).mobileNumber || null,
+        ...(v.source ? { source: v.source } : {}),
+        ...(v.buyerId ? { buyerId: v.buyerId } : {}),
+        ...(v.buyerAccountId ? { buyerAccountId: v.buyerAccountId } : {}),
+        ...(v.addedByBuyerCompany ? { addedByBuyerCompany: v.addedByBuyerCompany } : {}),
         // Tag the entry so the confirmation modal and RFQ details view classify
         // it without needing the vendor's source: a buyer-uploaded vendor is the
         // buyer's own ('Client List'); anything else here is a Procucev vendor.

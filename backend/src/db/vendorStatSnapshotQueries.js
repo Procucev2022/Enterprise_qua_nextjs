@@ -576,6 +576,45 @@ async function getPublicVendorCategories({ now = Date.now() } = {}) {
   return categories.length > 0 ? categories : null;
 }
 
+/**
+ * Counts per lowercased major_category from the daily snapshot plus recent public vendors
+ * created since its cutoff. Returns null when no usable snapshot exists.
+ */
+async function getPublicVendorCategoryCounts({ activeOnly = true, now = Date.now() } = {}) {
+  if (!canUseSnapshots()) return null;
+  const snapshot = await readUsableSnapshot(VENDOR_STAT_SNAPSHOT_CONFIG.PUBLIC_CATEGORY_KEY, now);
+  if (!snapshot) return null;
+
+  const countsByKey = new Map();
+  for (const [key, entry] of Object.entries(snapshot.payload || {})) {
+    if (!key || !Array.isArray(entry)) continue;
+    const count = toCount(activeOnly ? entry[1] : entry[0]);
+    if (count > 0) {
+      const normalized = asciiLower(key.trim());
+      countsByKey.set(normalized, (countsByKey.get(normalized) || 0) + count);
+    }
+  }
+
+  const activeSql = activeOnly ? ` AND ${ACTIVE_VENDOR_SQL}` : '';
+  const recentResult = await pool.query(
+    `SELECT lower(TRIM(major_category)) AS category_key, CAST(COUNT(*) AS INTEGER) AS cnt
+     FROM vendors
+     WHERE created_at >= $1
+       AND major_category IS NOT NULL
+       AND TRIM(major_category) != ''
+       AND ${PUBLIC_VENDOR_SQL}${activeSql}
+     GROUP BY category_key`,
+    [snapshot.cutoffDate],
+    { d1: true }
+  );
+  for (const row of recentResult.rows || []) {
+    const key = typeof row.category_key === 'string' ? asciiLower(row.category_key.trim()) : '';
+    if (!key) continue;
+    countsByKey.set(key, (countsByKey.get(key) || 0) + toCount(row.cnt));
+  }
+  return Object.fromEntries(countsByKey);
+}
+
 /** Recomputes the vendor totals snapshot in paced rowid chunks. Run by the daily cron. */
 async function refreshVendorTotalsSnapshot(options = {}) {
   const outcome = await runChunkedSnapshotRefresh({
@@ -683,6 +722,7 @@ module.exports = {
   countScopedVendorsInCategory,
   countPublicVendorsInCategory,
   getPublicVendorCategories,
+  getPublicVendorCategoryCounts,
   refreshVendorTotalsSnapshot,
   refreshVendorCategorySnapshot,
   refreshMissingVendorStatSnapshots,
