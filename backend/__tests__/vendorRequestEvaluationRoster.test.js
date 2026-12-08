@@ -338,4 +338,107 @@ describe('vendor evaluation request: suppliers on the buyer roster', () => {
       expect.objectContaining({ majorCategory: 'Electrical', minorCategories: ['Switchgear'], clientMappedCategories: ['Switchgear'] })
     );
   });
+
+  test('resolves v-master-* email collision without 404 and enforces 403 ownership on unowned/other-buyer vendors', async () => {
+    jest.spyOn(buyerProfileQueries, 'findProfileByUserId').mockResolvedValue({
+      found: true,
+      profile: { organizationId: 'org-buyer-1' },
+    });
+    jest.spyOn(storeService, 'getBuyerAccountByEmail').mockResolvedValue({
+      id: 'ba-buyer-1',
+      organizationId: 'org-buyer-1',
+      organizationName: 'Navin Industries',
+      corporateEmail: BUYER.email,
+    });
+
+    // 1. v-master-* whose email collides with an unowned/foreign vendor in vendors table -> returns 200 (not 404)
+    jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockImplementation(async (lookup, scope) => {
+      if (lookup === 'veera@example.com' && scope === 'all') {
+        return { id: 'v-platform-veera', email: 'veera@example.com', source: 'self_registered' };
+      }
+      return null;
+    });
+    jest.spyOn(vendorIngestionQueries, 'findVendorMasterRecord').mockResolvedValue({
+      id: 'vmr-veera-1',
+      organizationId: 'org-buyer-1',
+      companyName: 'Veera Solutions Pvt LTD',
+      email: 'veera@example.com',
+    });
+    jest.spyOn(vendorIngestionQueries, 'updateVendorMasterRecordActiveStatus').mockResolvedValue({
+      id: 'vmr-veera-1',
+    });
+
+    const resCollision = mockRes();
+    const collisionNext = jest.fn();
+    await vendorController.updateVendor(
+      {
+        params: { id: 'v-master-vmr-veera-1' },
+        body: { majorCategory: 'Mechanical', minorCategories: ['Valves'], name: 'Veera Solutions Pvt LTD', email: 'veera@example.com' },
+        user: BUYER,
+      },
+      resCollision,
+      collisionNext
+    );
+    expect(collisionNext).not.toHaveBeenCalled();
+    expect(resCollision.status.mock.calls).toEqual([]);
+    expect(resCollision.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        success: true,
+        data: expect.objectContaining({
+          id: 'v-master-vmr-veera-1',
+          majorCategory: 'Mechanical',
+          minorCategories: ['Valves'],
+        }),
+      })
+    );
+
+    // 2. Existing unowned self-registered vendor -> buyer update is rejected with 403 (authorization preserved)
+    const platformVendor = {
+      id: 'v-platform-veera',
+      name: 'Veera Solutions Pvt LTD',
+      email: 'veera@example.com',
+      source: 'self_registered',
+    };
+    jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValue(platformVendor);
+    const updateDurablySpy = jest.spyOn(storeService, 'updateVendorDurably').mockResolvedValue(platformVendor);
+    const resPlatformCat = mockRes();
+    await vendorController.updateVendor(
+      {
+        params: { id: 'v-platform-veera' },
+        body: { majorCategory: 'Mechanical', minorCategories: ['Valves'], name: 'Should Be Rejected' },
+        user: BUYER,
+      },
+      resPlatformCat,
+      jest.fn()
+    );
+    expect(resPlatformCat.status).toHaveBeenCalledWith(403);
+    expect(updateDurablySpy).not.toHaveBeenCalled();
+
+    // 3. Second buyer cannot revise rating on first buyer's vendor -> 403
+    const firstBuyerVendor = {
+      id: 'v-buyer-1-vendor',
+      name: 'Owned Supplier',
+      email: 'owned@example.com',
+      buyerId: 'ba-buyer-other',
+      buyerAccountId: 'ba-buyer-other',
+      source: 'buyer_manual',
+    };
+    jest.spyOn(storeService, 'getVendorById').mockImplementation((lookupId, scope) => {
+      if (lookupId === 'v-buyer-1-vendor' && scope === 'all') return firstBuyerVendor;
+      return null;
+    });
+    const reviseDurablySpy = jest.spyOn(storeService, 'reviseVendorRatingDurably').mockResolvedValue(null);
+    const resSecondBuyerRate = mockRes();
+    await vendorController.reviseRating(
+      {
+        params: { id: 'v-buyer-1-vendor' },
+        body: { qualityScore: 90, costScore: 85, deliveryScore: 88, remarks: 'Cross-buyer test' },
+        user: BUYER,
+      },
+      resSecondBuyerRate,
+      jest.fn()
+    );
+    expect(resSecondBuyerRate.status).toHaveBeenCalledWith(403);
+    expect(reviseDurablySpy).not.toHaveBeenCalledWith('v-buyer-1-vendor', expect.anything(), 'all');
+  });
 });

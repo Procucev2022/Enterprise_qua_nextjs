@@ -252,6 +252,8 @@ describe('AddVendorButton', () => {
     fireEvent.click(screen.getByTestId('open-add-vendor-modal'));
     fillCoreValidFields();
 
+    const divisionSelect = screen.getByLabelText(/Division/i);
+    fireEvent.change(divisionSelect, { target: { value: CATEGORY_TAXONOMY_FIXTURE[0].majorCategory } });
     const catInput = screen.getByPlaceholderText(CAT_SELECT.searchPlaceholder);
     fireEvent.change(catInput, { target: { value: CATEGORY_TAXONOMY_FIXTURE[0].minorCategories[0] } });
     fireEvent.click(screen.getByTestId('submit-add-vendor'));

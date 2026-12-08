@@ -1911,7 +1911,7 @@ export const UI_STRINGS = {
     // Network / backend reachability. These replace the previous behaviour of
     // silently fabricating a valid session when the API could not be reached.
     networkUnreachable:
-      'Cannot reach the Procucev API, so your credentials could not be verified. Check that the backend is running on the configured port and that you are online, then try again.',
+      'Internet connection error. Please check your connection, try switching Wi-Fi networks or mobile data, and retry.',
     requestCancelled: 'Request superseded by a newer search.',
     serverErrorFallback:
       'The server rejected the request but did not explain why. Please retry, and contact support if it persists.',

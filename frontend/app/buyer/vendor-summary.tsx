@@ -193,6 +193,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
     isLoadingRFQs,
     isLoadingCategoryTaxonomy,
     fetchVendorEvaluation,
+    refreshFromDB,
   } = useApp();
 
   // The RFQ engagement badges are computed from the buyer's RFQs, which this route loads next to the
@@ -717,6 +718,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
     if (saved) {
       setCategoryModalOpen(false);
       setSelectedVendorForCrud(null);
+      void refreshFromDB?.();
     }
   };
 
@@ -859,6 +861,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
     if (saved) {
       setEditModalOpen(false);
       setSelectedVendorForCrud(null);
+      void refreshFromDB?.();
     }
   };
 
@@ -1170,6 +1173,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
       if (saved) {
         setSelectedVendorForRevision(null);
         setRemarks('');
+        void refreshFromDB?.();
       }
     } finally {
       isSubmittingRevisionRef.current = false;
@@ -1628,15 +1632,26 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
                 {isUploaded && (
                   <button
                     type="button"
-                    onClick={() => handleOpenCategoryModal(vendor)}
+                    disabled={!canManage}
+                    onClick={() => {
+                      if (!canManage) return;
+                      handleOpenCategoryModal(vendor);
+                    }}
+                    title={
+                      canManage
+                        ? undefined
+                        : 'Read-only: you can only update categories for vendors owned by your organization'
+                    }
                     data-testid={
                       normalizedRowMinors.length > 0
                         ? `edit-category-vendor-${vendor.id}`
                         : `add-category-vendor-${vendor.id}`
                     }
-                    className={`inline-flex items-center gap-1 text-[10px] font-bold rounded-md px-1.5 py-0.5 transition-colors ${normalizedRowMinors.length === 0
-                      ? 'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 hover:bg-amber-100'
-                      : 'text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/50'
+                    className={`inline-flex items-center gap-1 text-[10px] font-bold rounded-md px-1.5 py-0.5 transition-colors ${!canManage
+                      ? 'opacity-50 cursor-not-allowed bg-slate-100 dark:bg-gray-800 text-slate-400 border border-slate-200 dark:border-gray-700'
+                      : normalizedRowMinors.length === 0
+                        ? 'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 hover:bg-amber-100'
+                        : 'text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/50'
                       }`}
                   >
                     <Tag size={10} />
@@ -1879,9 +1894,17 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
             {ENABLE_VENDOR_RATING && (
               <button
                 type="button"
-                onClick={() => openRevisionModal(vendor)}
-                className="btn btn-amber btn-xs font-bold flex items-center gap-1 shadow-xs"
-                title="Rate supplier manually or request vendor evaluation"
+                disabled={!canManage}
+                onClick={() => {
+                  if (!canManage) return;
+                  openRevisionModal(vendor);
+                }}
+                className={`btn btn-amber btn-xs font-bold flex items-center gap-1 shadow-xs ${!canManage ? 'opacity-50 cursor-not-allowed' : ''}`}
+                title={
+                  canManage
+                    ? 'Rate supplier manually or request vendor evaluation'
+                    : 'Read-only: you can only revise ratings for vendors owned by your organization'
+                }
               >
                 <Star size={11} className="fill-current" /> Revise Rating
               </button>
@@ -2365,6 +2388,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
         onImportComplete={() => {
           loadUploadHistory();
           setInitialSetupCompleted?.(true);
+          void refreshFromDB();
         }}
       />
 
