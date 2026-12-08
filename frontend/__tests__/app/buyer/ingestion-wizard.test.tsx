@@ -582,7 +582,7 @@ describe('IngestionWizard (Direct Manual Form with Top Document Upload)', () => 
     });
   });
 
-  it('surfaces the server-supplied technical detail for a failed extraction', async () => {
+  it('shows the friendly fallback message without exposing raw debug details on failed extraction', async () => {
     renderWizard();
     uploadFile(new File(['dummy'], 'scan.pdf', { type: 'application/pdf' }));
 
@@ -590,13 +590,11 @@ describe('IngestionWizard (Direct Manual Form with Top Document Upload)', () => 
     mockExtract.mockResolvedValueOnce({ success: false, reason: 'AI_FAILED', detail });
     clickExtract();
 
-    // The friendly reason message leads the banner...
     await waitFor(() =>
       expect(screen.getByText(EXTRACTION.reasonMessages.AI_FAILED)).toBeInTheDocument()
     );
-    // ...and the raw underlying cause is available beneath it for debugging.
-    expect(screen.getByText(EXTRACTION.errorDetailLabel)).toBeInTheDocument();
-    expect(screen.getByText(detail)).toBeInTheDocument();
+    expect(screen.queryByText(EXTRACTION.errorDetailLabel)).not.toBeInTheDocument();
+    expect(screen.queryByText(detail)).not.toBeInTheDocument();
   });
 
   it('handles auto-categorization errors and empty line items', async () => {
