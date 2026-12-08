@@ -1362,5 +1362,47 @@ describe('InviteVendorsModal — All Vendors tab', () => {
         })
       );
     });
+
+    test('does not close Add New Vendor modal on outside backdrop clicks, preserves form data, and closes only via X/Cancel while parent modal still closes on backdrop click', async () => {
+      render(<InviteVendorsModal isOpen={true} rfq={RFQ} onClose={mockOnClose} onInvited={mockOnInvited} />);
+      await waitFor(() => expect(screen.getByText(S.noCandidates)).toBeInTheDocument());
+
+      // Open Add New Vendor modal
+      fireEvent.click(screen.getByTestId('add-new-vendor-button'));
+      const addVendorBackdrop = screen.getByTestId('add-vendor-modal');
+
+      // Populate form fields
+      const companyInput = within(addVendorBackdrop).getByPlaceholderText(S.companyNamePlaceholder) as HTMLInputElement;
+      const contactInput = within(addVendorBackdrop).getByPlaceholderText(S.contactPersonPlaceholder) as HTMLInputElement;
+      const phoneInput = within(addVendorBackdrop).getByPlaceholderText(S.contactNumberPlaceholder) as HTMLInputElement;
+      const emailInput = within(addVendorBackdrop).getByPlaceholderText(S.emailPlaceholder) as HTMLInputElement;
+
+      fireEvent.change(companyInput, { target: { value: 'Preserved Vendor Co' } });
+      fireEvent.change(contactInput, { target: { value: 'Rohan Mehta' } });
+      fireEvent.change(phoneInput, { target: { value: '+91 98765 11111' } });
+      fireEvent.change(emailInput, { target: { value: 'rohan@preserved.test' } });
+
+      // Click outside on the Add New Vendor dark backdrop multiple times
+      fireEvent.mouseDown(addVendorBackdrop);
+      fireEvent.click(addVendorBackdrop);
+      fireEvent.click(addVendorBackdrop);
+
+      // Modal stays open and all entered data is preserved; parent modal also stays open
+      expect(screen.getByTestId('add-vendor-modal')).toBeInTheDocument();
+      expect(mockOnClose).not.toHaveBeenCalled();
+      expect(companyInput.value).toBe('Preserved Vendor Co');
+      expect(contactInput.value).toBe('Rohan Mehta');
+      expect(phoneInput.value).toBe('+91 98765 11111');
+      expect(emailInput.value).toBe('rohan@preserved.test');
+
+      // Explicit close via top-right X button closes Add New Vendor cleanly without closing parent InviteVendorsModal
+      fireEvent.click(within(addVendorBackdrop).getByRole('button', { name: S.closeAria }));
+      expect(screen.queryByTestId('add-vendor-modal')).not.toBeInTheDocument();
+      expect(mockOnClose).not.toHaveBeenCalled();
+
+      // Parent InviteVendorsModal still closes on outside backdrop click
+      fireEvent.click(screen.getByTestId('invite-vendors-modal'));
+      expect(mockOnClose).toHaveBeenCalledTimes(1);
+    });
   });
 });
