@@ -1985,10 +1985,7 @@ async function reviseRating(req, res, next) {
           ? await storeService.getVendorByIdWithDBFallback(id, 'all')
           : null);
       if (candidateAll) {
-        const hasExplicitOwner = Boolean(
-          candidateAll.buyerId || candidateAll.buyerAccountId || candidateAll.buyerEmail
-        );
-        if (hasExplicitOwner && !(await assertVendorOwnership(req, res, candidateAll))) return;
+        if (!(await assertVendorOwnership(req, res, candidateAll))) return;
         result = await storeService.reviseVendorRatingDurably(id, ratingData, 'all');
       }
     }
