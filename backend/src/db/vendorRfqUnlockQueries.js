@@ -72,7 +72,7 @@ function includesRfq(vendor, rfqId, rfqNumber) {
   return ids.includes(String(rfqId).toLowerCase()) || (rfqNumber && ids.includes(String(rfqNumber).toLowerCase()));
 }
 
-function buildUpdatedVendor(vendor, { rfqId, rfqNumber, creditCharged }) {
+function buildUpdatedVendor(vendor, { rfqId, rfqNumber, creditCharged, effectiveBalance = null }) {
   const state = vendorCreditState(vendor);
   const unlockedRfqIds = Array.isArray(vendor.unlockedRfqIds) ? [...vendor.unlockedRfqIds] : [];
   if (!unlockedRfqIds.some((id) => String(id).toLowerCase() === String(rfqId).toLowerCase())) unlockedRfqIds.push(String(rfqId));
@@ -85,10 +85,11 @@ function buildUpdatedVendor(vendor, { rfqId, rfqNumber, creditCharged }) {
     rfqDownloadsUsed: downloadsUsed,
   };
   if (creditCharged) {
-    const nextBalance = Math.max(0, state.currentCredits - 1);
+    const baseBalance = effectiveBalance !== null ? effectiveBalance : state.currentCredits;
+    const nextBalance = Math.max(0, baseBalance - 1);
     updatedVendor.freeQuotationCredits = nextBalance;
     updatedVendor.freeRfqDownloadCredits = nextBalance;
-    updatedVendor.freeCreditsUsed = Math.max(0, Number(vendor.freeCreditsUsed) || (state.allocated - state.currentCredits)) + 1;
+    updatedVendor.freeCreditsUsed = Math.max(0, Number(vendor.freeCreditsUsed) || (state.allocated - baseBalance)) + 1;
   }
   return { vendor: updatedVendor, state: vendorCreditState(updatedVendor) };
 }
@@ -122,9 +123,16 @@ async function unlockVendorRfqInPostgres(options) {
   } = options;
 
   return pool.withTransaction(async (client) => {
-    const vendorResult = await client.query('SELECT raw FROM vendors WHERE id = $1 FOR UPDATE', [vendorId]);
+    const vendorResult = await client.query(
+      `SELECT raw,
+         (SELECT COUNT(*) FROM vendor_credit_transactions WHERE vendor_id = $1) AS ledger_count,
+         (SELECT COALESCE(SUM(amount), 0) FROM vendor_credit_transactions WHERE vendor_id = $1) AS ledger_balance
+       FROM vendors WHERE id = $1 FOR UPDATE`,
+      [vendorId]
+    );
     if (!vendorResult.rows?.[0]) return null;
-    const vendor = parseVendorRaw(vendorResult.rows[0].raw);
+    const vendorRow = vendorResult.rows[0];
+    const vendor = parseVendorRaw(vendorRow.raw);
 
     const unlockResult = await client.query(
       'SELECT * FROM rfq_unlocks WHERE vendor_id = $1 AND rfq_id = $2 LIMIT 1',
@@ -146,10 +154,25 @@ async function unlockVendorRfqInPostgres(options) {
     }
 
     const state = vendorCreditState(vendor);
-    if (state.shouldCharge && state.currentCredits <= 0) return exhaustedResult(vendor);
+    let effectiveCurrentCredits = state.currentCredits;
+    let ledgerBalance = null;
+    if (state.shouldCharge) {
+      if (Number(vendorRow.ledger_count || 0) > 0) {
+        ledgerBalance = Math.max(0, Number(vendorRow.ledger_balance) || 0);
+        effectiveCurrentCredits = ledgerBalance;
+      }
+      if (effectiveCurrentCredits <= 0) {
+        return { ...exhaustedResult(vendor), freeCreditsRemaining: 0 };
+      }
+    }
 
     const creditCharged = state.shouldCharge ? 1 : 0;
-    const { vendor: updatedVendor } = buildUpdatedVendor(vendor, { rfqId, rfqNumber, creditCharged });
+    const { vendor: updatedVendor } = buildUpdatedVendor(vendor, {
+      rfqId,
+      rfqNumber,
+      creditCharged,
+      effectiveBalance: ledgerBalance,
+    });
     const savedVendorResult = await client.query(
       'UPDATE vendors SET raw = $2::jsonb, updated_at = now() WHERE id = $1 RETURNING raw',
       [vendorId, JSON.stringify(updatedVendor)]
@@ -214,6 +237,11 @@ const D1_BALANCE = `MAX(0, COALESCE(
   CAST(json_extract(raw, '$.freeRfqDownloadCredits') AS INTEGER),
   ${VENDOR_FREE_CREDITS_LIMIT}
 ))`;
+const D1_EFFECTIVE_BALANCE = `(CASE
+  WHEN EXISTS (SELECT 1 FROM vendor_credit_transactions WHERE vendor_id = $1)
+    THEN MAX(0, COALESCE((SELECT SUM(amount) FROM vendor_credit_transactions WHERE vendor_id = $1), 0))
+  ELSE ${D1_BALANCE}
+END)`;
 const D1_CHARGE = `(CASE WHEN ${D1_SUBSCRIBED} THEN 0 ELSE 1 END)`;
 const D1_SOURCE = `(CASE WHEN ${D1_UNLIMITED} THEN 'unlimited_entitlement' WHEN ${D1_SUBSCRIBED} THEN 'subscription' ELSE 'free_credit' END)`;
 const D1_HAS_PLAN_QUOTA = `(lower(COALESCE(json_extract(raw, '$.subscriptionPlan'), '')) IN ('connect', 'select') AND NOT ${D1_UNLIMITED})`;
@@ -238,10 +266,10 @@ function makeD1UnlockStatements(options) {
       {
         text: `UPDATE vendors SET raw = json_set(
             raw,
-            '$.freeQuotationCredits', CASE WHEN ${D1_CHARGE} = 1 THEN ${D1_BALANCE} - 1 ELSE ${D1_BALANCE} END,
-            '$.freeRfqDownloadCredits', CASE WHEN ${D1_CHARGE} = 1 THEN ${D1_BALANCE} - 1 ELSE ${D1_BALANCE} END,
+            '$.freeQuotationCredits', CASE WHEN ${D1_CHARGE} = 1 THEN ${D1_EFFECTIVE_BALANCE} - 1 ELSE ${D1_EFFECTIVE_BALANCE} END,
+            '$.freeRfqDownloadCredits', CASE WHEN ${D1_CHARGE} = 1 THEN ${D1_EFFECTIVE_BALANCE} - 1 ELSE ${D1_EFFECTIVE_BALANCE} END,
             '$.freeCreditsUsed', CASE WHEN ${D1_CHARGE} = 1 THEN
-              COALESCE(CAST(json_extract(raw, '$.freeCreditsUsed') AS INTEGER), MAX(0, ${VENDOR_FREE_CREDITS_LIMIT} - ${D1_BALANCE})) + 1
+              COALESCE(CAST(json_extract(raw, '$.freeCreditsUsed') AS INTEGER), MAX(0, ${VENDOR_FREE_CREDITS_LIMIT} - ${D1_EFFECTIVE_BALANCE})) + 1
               ELSE COALESCE(CAST(json_extract(raw, '$.freeCreditsUsed') AS INTEGER), 0) END,
             '$.rfqDownloadsUsed', COALESCE(CAST(json_extract(raw, '$.rfqDownloadsUsed') AS INTEGER), 0) + 1,
             '$.unlockedRfqIds', json(CASE
@@ -268,7 +296,7 @@ function makeD1UnlockStatements(options) {
               WHERE lower(CAST(unlocked.value AS TEXT)) = lower($2)
                  OR ($3 IS NOT NULL AND lower(CAST(unlocked.value AS TEXT)) = lower($3))
             )
-            AND (${D1_CHARGE} = 0 OR ${D1_BALANCE} > 0)
+            AND (${D1_CHARGE} = 0 OR ${D1_EFFECTIVE_BALANCE} > 0)
           RETURNING raw`, params,
       },
       {
