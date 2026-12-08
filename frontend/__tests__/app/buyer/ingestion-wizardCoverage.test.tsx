@@ -885,7 +885,7 @@ describe('IngestionWizard coverage: documents and manual recovery', () => {
     expect(screen.queryByText('multi-1.txt')).not.toBeInTheDocument();
   });
 
-  it('shows the plain-text cause when extraction is rejected with a non-error value', async () => {
+  it('shows the friendly message without raw debug details when extraction is rejected with a non-error value', async () => {
     const store = setupStore();
     mockExtract.mockRejectedValueOnce('socket hang up');
     renderWizard();
@@ -894,8 +894,8 @@ describe('IngestionWizard coverage: documents and manual recovery', () => {
     fireEvent.click(screen.getByRole('button', { name: /Extract Line Items with AI/i }));
 
     expect(await screen.findByText(EXTRACTION.unreadableResponse, {}, { timeout: 10000 })).toBeInTheDocument();
-    expect(screen.getByText(EXTRACTION.errorDetailLabel)).toBeInTheDocument();
-    expect(screen.getByText('socket hang up')).toBeInTheDocument();
+    expect(screen.queryByText(EXTRACTION.errorDetailLabel)).not.toBeInTheDocument();
+    expect(screen.queryByText('socket hang up')).not.toBeInTheDocument();
     expect(mockExtract).toHaveBeenCalledWith({ fileName: 'requisition.txt', documentText: 'Need 10 centrifugal pumps' });
     expect(store.showToast).toHaveBeenCalledWith(EXTRACTION.fallbackTitle, EXTRACTION.unreadableResponse, 'warning');
   });

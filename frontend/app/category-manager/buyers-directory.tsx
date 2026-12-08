@@ -77,9 +77,11 @@ import {
   formatIndianDateTime,
   DEFAULT_BUYER_DIRECTORY_COLUMNS,
   BUYER_DIRECTORY_COLUMN_PREF_KEY,
+  LOADING_INDICATOR_SIZES,
 } from '@/lib/constants';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import { getUserPreference, saveUserPreference } from '@/lib/userPreferencesClient';
+import { LoadingTableRow, LoadingValue, SyncingIndicator } from '@/app/components/LoadingIndicators';
 
 interface BuyersDirectoryProps {
   onSelectRFQ?: (rfq: RFQItem) => void;
@@ -87,8 +89,23 @@ interface BuyersDirectoryProps {
   initialTab?: 'profile' | 'rfqs' | 'credits' | 'communications' | 'payments' | 'documents' | 'uploaded-vendors';
 }
 
+const LOADING = UI_STRINGS.loadingStates;
+// Spinner sizes matched to the text each one stands in for: the text-lg KPI figures and the
+// 10px card subtexts. Table cells use the default size.
+const KPI_SPINNER_SIZE = LOADING_INDICATOR_SIZES.compact;
+const SUBTEXT_SPINNER_SIZE = LOADING_INDICATOR_SIZES.syncing;
+
 export default function BuyersDirectory({ onSelectRFQ, initialBuyerId, initialTab }: BuyersDirectoryProps) {
-  const { buyerAccounts = [], rfqs = [], auditLogs = [] } = useApp();
+  const { buyerAccounts = [], rfqs = [], auditLogs = [], isLoadingDB, isLoadingRFQs } = useApp();
+
+  // Buyer accounts arrive with the bootstrap, which category manager routes re-fetch on every
+  // navigation, so only an empty list during that fetch counts as still loading. RFQs load separately.
+  const buyersLoading = isLoadingDB && buyerAccounts.length === 0;
+  const rfqsLoading = isLoadingRFQs;
+  // A re-fetch of buyer accounts that are already on screen keeps them visible.
+  const buyersSyncing = isLoadingDB && buyerAccounts.length > 0;
+  // Paid and free RFQs are classified against the buyer accounts, so they wait for both.
+  const rfqSplitLoading = rfqsLoading || buyersLoading;
 
   // Search & Filters
   const [searchTerm, setSearchTerm] = useState('');
@@ -284,6 +301,9 @@ export default function BuyersDirectory({ onSelectRFQ, initialBuyerId, initialTa
     subscriptionBuyers: number;
     modeCounts?: Record<string, number>;
   } | null>(null);
+  // Set when the directory stats request ends without usable stats. The stats are requested on
+  // mount, so until they arrive or this is set the buyer counts show as loading.
+  const [kpiStatsUnavailable, setKpiStatsUnavailable] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -301,12 +321,21 @@ export default function BuyersDirectory({ onSelectRFQ, initialBuyerId, initialTa
           subscriptionBuyers: typeof res.subscriptionBuyers === 'number' ? res.subscriptionBuyers : 0,
           modeCounts: res.modeCounts,
         });
+        return;
       }
-    }).catch(() => {});
+      if (active) setKpiStatsUnavailable(true);
+    }).catch(() => {
+      if (active) setKpiStatsUnavailable(true);
+    });
     return () => {
       active = false;
     };
   }, []);
+
+  const isLoadingKPIStats = !dbKPIStats && !kpiStatsUnavailable;
+  // The buyer counts come from the directory stats, or from the loaded accounts when the stats are
+  // unavailable, so they wait for the stats request and, without stats, for the accounts as well.
+  const buyerCountsLoading = isLoadingKPIStats || (!dbKPIStats && buyersLoading);
 
   // KPI Metrics Calculation (5 Summary Cards)
   const totalBuyers = dbKPIStats ? dbKPIStats.totalBuyers : buyerAccounts.length;
@@ -745,10 +774,15 @@ export default function BuyersDirectory({ onSelectRFQ, initialBuyerId, initialTa
             {UI_STRINGS.buyerDirectory.totalBuyers}
           </p>
           <p className="text-base sm:text-lg font-bold text-slate-900 dark:text-white leading-none mt-1">
-            {totalBuyers}
+            <LoadingValue loading={buyerCountsLoading} size={KPI_SPINNER_SIZE}>
+              {totalBuyers}
+            </LoadingValue>
           </p>
           <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-medium whitespace-nowrap mt-1">
-            {verifiedBuyers} Active Verified
+            <LoadingValue loading={buyerCountsLoading} size={SUBTEXT_SPINNER_SIZE}>
+              {verifiedBuyers}
+            </LoadingValue>{' '}
+            Active Verified
           </span>
         </div>
 
@@ -769,10 +803,15 @@ export default function BuyersDirectory({ onSelectRFQ, initialBuyerId, initialTa
             {UI_STRINGS.buyerDirectory.subscriptionBuyers}
           </p>
           <p className="text-base sm:text-lg font-bold text-indigo-600 dark:text-indigo-400 leading-none mt-1">
-            {subscriptionBuyers}
+            <LoadingValue loading={buyerCountsLoading} size={KPI_SPINNER_SIZE}>
+              {subscriptionBuyers}
+            </LoadingValue>
           </p>
           <span className="text-[10px] text-slate-400 dark:text-slate-500 whitespace-nowrap mt-1">
-            {Math.max(0, totalBuyers - subscriptionBuyers)} Free Trial
+            <LoadingValue loading={buyerCountsLoading} size={SUBTEXT_SPINNER_SIZE}>
+              {Math.max(0, totalBuyers - subscriptionBuyers)}
+            </LoadingValue>{' '}
+            Free Trial
           </span>
         </div>
 
@@ -793,7 +832,9 @@ export default function BuyersDirectory({ onSelectRFQ, initialBuyerId, initialTa
             {UI_STRINGS.buyerDirectory.totalRfqs}
           </p>
           <p className="text-base sm:text-lg font-bold text-blue-600 dark:text-blue-400 leading-none mt-1">
-            {totalRFQs}
+            <LoadingValue loading={rfqsLoading} size={KPI_SPINNER_SIZE}>
+              {totalRFQs}
+            </LoadingValue>
           </p>
           <span className="text-[10px] text-slate-400 dark:text-slate-500 whitespace-nowrap mt-1">
             Enterprise
@@ -817,7 +858,9 @@ export default function BuyersDirectory({ onSelectRFQ, initialBuyerId, initialTa
             {UI_STRINGS.buyerDirectory.freeRfqs}
           </p>
           <p className="text-base sm:text-lg font-bold text-amber-600 dark:text-amber-400 leading-none mt-1">
-            {freeRFQs}
+            <LoadingValue loading={rfqSplitLoading} size={KPI_SPINNER_SIZE}>
+              {freeRFQs}
+            </LoadingValue>
           </p>
           <span className="text-[10px] text-slate-400 dark:text-slate-500 whitespace-nowrap mt-1">
             Trial credits
@@ -841,7 +884,9 @@ export default function BuyersDirectory({ onSelectRFQ, initialBuyerId, initialTa
             {UI_STRINGS.buyerDirectory.paidRfqs}
           </p>
           <p className="text-base sm:text-lg font-bold text-emerald-600 dark:text-emerald-400 leading-none mt-1">
-            {paidRFQs}
+            <LoadingValue loading={rfqSplitLoading} size={KPI_SPINNER_SIZE}>
+              {paidRFQs}
+            </LoadingValue>
           </p>
           <span className="text-[10px] text-slate-400 dark:text-slate-500 whitespace-nowrap mt-1">
             Subscription
@@ -904,6 +949,7 @@ export default function BuyersDirectory({ onSelectRFQ, initialBuyerId, initialTa
 
         {/* Gear icon aligned to right */}
         <div className="ml-auto flex items-center gap-2 shrink-0">
+          <SyncingIndicator active={buyersSyncing} className="shrink-0" />
           <button
             type="button"
             onClick={() => setShowColumnSettings(true)}
@@ -1043,12 +1089,16 @@ export default function BuyersDirectory({ onSelectRFQ, initialBuyerId, initialTa
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-slate-800 dark:text-slate-200">
               {sortedBuyers.length === 0 ? (
-                <tr>
-                  <td colSpan={visibleColumns.length} className="px-4 py-12 text-center text-slate-500">
-                    <Filter className="w-8 h-8 text-slate-300 dark:text-slate-700 mx-auto mb-2" />
-                    <p className="font-medium">No buyer accounts found matching your query.</p>
-                  </td>
-                </tr>
+                buyersLoading ? (
+                  <LoadingTableRow colSpan={visibleColumns.length} message={LOADING.messages.buyers} />
+                ) : (
+                  <tr>
+                    <td colSpan={visibleColumns.length} className="px-4 py-12 text-center text-slate-500">
+                      <Filter className="w-8 h-8 text-slate-300 dark:text-slate-700 mx-auto mb-2" />
+                      <p className="font-medium">No buyer accounts found matching your query.</p>
+                    </td>
+                  </tr>
+                )
               ) : (
                 paginatedBuyers.map((buyer) => {
                   const modeLabel = RFQ_MODE_LABELS[buyer.sourcingMode] || 'Mode 0';
@@ -1133,7 +1183,9 @@ export default function BuyersDirectory({ onSelectRFQ, initialBuyerId, initialTa
                           case 'totalRFQsCreated':
                             return (
                               <td key={col.key} className="px-4 py-3 font-semibold text-slate-800 dark:text-slate-200">
-                                {rfqCount} {rfqCount === 1 ? 'RFQ' : 'RFQs'}
+                                <LoadingValue loading={rfqsLoading}>
+                                  {rfqCount} {rfqCount === 1 ? 'RFQ' : 'RFQs'}
+                                </LoadingValue>
                               </td>
                             );
                           case 'remainingFreeRFQs':
@@ -1145,7 +1197,7 @@ export default function BuyersDirectory({ onSelectRFQ, initialBuyerId, initialTa
                           case 'totalSpend':
                             return (
                               <td key={col.key} className="px-4 py-3 font-semibold text-slate-800 dark:text-slate-200">
-                                {spendDisplay}
+                                <LoadingValue loading={rfqsLoading}>{spendDisplay}</LoadingValue>
                               </td>
                             );
                           case 'status':

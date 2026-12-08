@@ -113,6 +113,31 @@ describe('authService OTP delivery confirmation', () => {
       });
     });
 
+    test('logs a throttled SMS as a warning and any other refused SMS as an error', async () => {
+      const { logger } = require('../src/services/loggerService');
+      const warn = jest.spyOn(logger, 'warn');
+      const error = jest.spyOn(logger, 'error');
+      jest.spyOn(mailerService, 'sendOtpEmail').mockResolvedValue({ sent: true });
+      const smsFailures = () => ({
+        warned: warn.mock.calls.filter(([message]) => message === 'OTP SMS dispatch failed').length,
+        errored: error.mock.calls.filter(([message]) => message === 'OTP SMS dispatch failed').length,
+      });
+
+      jest.spyOn(smsService, 'sendOtpSms').mockResolvedValue({
+        success: false,
+        status: 'throttled',
+        error: 'SMS was not dispatched because this recipient is temporarily rate-limited. Retry after 30 seconds.',
+      });
+      await authService.dispatchOtpCodes(args);
+      smsService.sendOtpSms.mockResolvedValue({ success: true, throttled: true });
+      await authService.dispatchOtpCodes(args);
+      expect(smsFailures()).toEqual({ warned: 2, errored: 0 });
+
+      smsService.sendOtpSms.mockResolvedValue({ success: false, status: 'failed', error: 'DLT template rejected' });
+      await authService.dispatchOtpCodes(args);
+      expect(smsFailures()).toEqual({ warned: 2, errored: 1 });
+    });
+
     test('maps only a provider-accepted send to SENT, whether it reports success or the legacy sent flag', async () => {
       jest.spyOn(mailerService, 'sendOtpEmail').mockResolvedValue({ success: true, status: 'sent', messageId: 'm2' });
       jest.spyOn(smsService, 'sendOtpSms').mockResolvedValue({ success: true, status: 'sent' });

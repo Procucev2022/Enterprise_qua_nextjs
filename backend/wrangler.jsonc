@@ -6,6 +6,11 @@
   "compatibility_flags": [
     "nodejs_compat"
   ],
+  // Runs the Worker's fetch handler near GCP us-east4, for every environment below. The hint
+  // was added to stop Gemini's "User location is not supported" errors (#287), so keep it while
+  // this Worker calls Gemini. Each D1 query travels from here to the database's primary region.
+  // With D1 read replication enabled on the database and D1_READ_REPLICATION_ENABLED = "true"
+  // in the environment's vars, a request's later reads can use a replica near the Worker.
   "placement": {
     "region": "gcp:us-east4"
   },

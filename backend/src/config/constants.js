@@ -362,17 +362,48 @@ const EVENT_OUTBOX_MAX_BATCH_SIZE = 25;
 const EVENT_OUTBOX_LEASE_MS = 5 * 60 * 1000;
 const EVENT_OUTBOX_RETRY_BASE_MS = 1000;
 const EVENT_OUTBOX_RETRY_MAX_MS = 15 * 60 * 1000;
+// When every mail provider is already cooling down (e.g., revoked OAuth token), defer email
+// outbox jobs in 15–30 minute steps without burning attempts toward dead-letter.
+const EVENT_OUTBOX_MAIL_COOLDOWN_DEFER_MIN_MS = 15 * 60 * 1000;
+const EVENT_OUTBOX_MAIL_COOLDOWN_DEFER_MAX_MS = 30 * 60 * 1000;
 const EVENT_OUTBOX_ENQUEUE_ATTEMPTS = 3;
 const EVENT_OUTBOX_ENQUEUE_RETRY_MS = 50;
 const EVENT_OUTBOX_POLL_INTERVAL_MS = 60 * 1000;
 const EVENT_OUTBOX_RETENTION_DAYS = 30;
-// Expired outbox rows removed per purge run. Larger backlogs drain over later runs, so one run never
-// rewrites an unbounded number of rows in a single D1 window.
+// Expired outbox rows removed per purge statement, so one statement never rewrites an unbounded
+// number of rows in a single D1 window.
 const EVENT_OUTBOX_PURGE_BATCH_SIZE = 500;
+// The purge runs once a day (the 30 0 * * * cron). It repeats full batches up to this many times; a
+// larger backlog drains over the next days.
+const EVENT_OUTBOX_PURGE_MAX_BATCHES_PER_RUN = 20;
 const D1_NOTIFICATION_INSERT_BATCH_SIZE = 14;
 const EVENT_OUTBOX_NOTIFICATION_BATCH_SIZE = D1_NOTIFICATION_INSERT_BATCH_SIZE;
 const RFQ_AUTO_CLOSE_AFTER_MS = 48 * 60 * 60 * 1000;
 const VENDOR_BUYER_VISIBILITY_WINDOW_MS = 50 * 60 * 60 * 1000;
+/**
+ * RFQ fields removed from every response to a vendor (rfqController.applyVendorBuyerPrivacy). They
+ * describe other vendors, other buyers or staff, and the vendor portal never displays them. Before
+ * this list every vendor who could open an RFQ received followUpData.vendors (each invited supplier's
+ * name, email, phone, GSTIN, PAN, turnover, credits and bid status) and vendorInvitationTargets.
+ * assignedVendors and inquiries are reduced to the vendor's own entries instead of removed.
+ */
+const VENDOR_RFQ_HIDDEN_FIELDS = Object.freeze([
+  'followUpData',
+  'vendorInvitationTargets',
+  'sharedBuyerEmails',
+  'sharedBuyerAccountIds',
+  'closedByEmail',
+  'extendedByEmail',
+]);
+/** Award and purchase-order fields, kept only for the vendor the RFQ was awarded to. */
+const VENDOR_RFQ_AWARD_FIELDS = Object.freeze([
+  'awardedVendor',
+  'awardedVendorId',
+  'awardedAmount',
+  'poNumber',
+  'poShaSignature',
+  'poIssueDate',
+]);
 const RFQ_AUTO_CLOSE_POLL_INTERVAL_MS = 60 * 1000;
 const RFQ_AUTO_CLOSE_REASON = 'Official closure 48 hours after release';
 const RFQ_QUOTES_SEALED_REASON = 'Received quotes remain hidden from the buyer for 48 hours after release to preserve bidding integrity.';
@@ -465,6 +496,76 @@ const DATABASE_QUERY_LOGGING = Object.freeze({
 });
 const DATABASE_QUERY_CACHE = Object.freeze({
   VENDOR_PAGE_COUNT_TTL_MS: 30 * 1000,
+  // Per-isolate cache lifetimes of the list reads that the store hydration batch also primes.
+  VENDOR_PAGE_TTL_MS: 120 * 1000,
+  EVALUATIONS_TTL_MS: 60 * 1000,
+  CATALOGUE_TTL_MS: 60 * 1000,
+  PAYMENT_LINKS_TTL_MS: 60 * 1000,
+  BUYER_ACCOUNTS_TTL_MS: 60 * 1000,
+  AI_FEED_TTL_MS: 30 * 1000,
+  NOTIFICATIONS_TTL_MS: 15 * 1000,
+});
+// Whole-table vendor aggregates (supplier KPI cards, the vendor growth chart, a category's directory
+// total) come from a snapshot that the daily cron writes, plus the vendors created since its cutoff
+// date. See db/vendorStatSnapshotQueries.js.
+const VENDOR_STAT_SNAPSHOT_CONFIG = Object.freeze({
+  TOTALS_KEY: 'vendor_totals_v1',
+  PUBLIC_CATEGORY_KEY: 'vendor_public_category_counts_v1',
+  // Suffix for in-progress chunked refresh checkpoints stored in vendor_stat_snapshots.
+  PROGRESS_KEY_SUFFIX: ':progress',
+  // A snapshot is used while its cutoff date is no more than this many days old (UTC). An older or
+  // missing snapshot sends requests back to the full live count until the cron writes a new one.
+  MAX_AGE_DAYS: 1,
+  // Per-isolate cache of a snapshot row.
+  READ_CACHE_TTL_MS: 60 * 1000,
+  // After a "no such table" error (migration 0052 not applied yet, as on stage, whose deploy does not
+  // run D1 migrations) an isolate counts live for this long instead of failing a query per request.
+  MISSING_TABLE_RECHECK_MS: 10 * 60 * 1000,
+  // Rowid range aggregated per statement. Scanning all ~634k vendors in one statement read 3.17M
+  // rows over ~7.5s on test D1 and tripped D1's 10-second resource overload limit before the
+  // snapshot row could even be written. Small rowid chunks with pauses stay well inside D1's
+  // 10-second window and checkpoint progress across cron runs.
+  REFRESH_CHUNK_ROWS: 10000,
+  REFRESH_PAUSE_MS: 1000,
+  REFRESH_CHECKPOINT_EVERY_CHUNKS: 5,
+  // 10-minute missing-snapshot recovery budget: progresses ~200k rows per run (~22s wall time)
+  // while leaving D1 headroom for user traffic and vendor_search_text backfill.
+  REFRESH_MAX_CHUNKS_PER_RUN: 20,
+  REFRESH_RUN_BUDGET_MS: 30 * 1000,
+  // Daily 00:30 UTC cron budget: enough chunks to refresh ~1.2M vendors in one paced run (~2 min).
+  REFRESH_DAILY_MAX_CHUNKS_PER_RUN: 120,
+  REFRESH_DAILY_RUN_BUDGET_MS: 3 * 60 * 1000,
+});
+// The D1 vendor directory search reads vendor_search_text (migration 0055), a narrow copy of the
+// searched vendor fields that triggers on vendors keep current, instead of every vendor's raw JSON.
+// The 10-minute cron copies the vendors that existed before the migration in rowid batches, and the
+// search uses the table only once that copy is complete. See db/vendorSearchTextQueries.js.
+const VENDOR_SEARCH_TEXT_CONFIG = Object.freeze({
+  // Vendor rowids copied per statement. A batch parses about ten JSON fields per vendor and writes
+  // two rows per vendor (the row and its vendor_id index entry).
+  BACKFILL_BATCH_ROWS: 1000,
+  // One cron run stops after this many batches, or once it has run for RUN_BUDGET_MS.
+  BACKFILL_MAX_BATCHES_PER_RUN: 60,
+  BACKFILL_RUN_BUDGET_MS: 60 * 1000,
+  // Wait between batches, so user queries run in between.
+  BACKFILL_PAUSE_MS: 500,
+  // How long an isolate keeps a "copy not complete" answer before reading the state row again.
+  // A complete copy is remembered for the life of the isolate.
+  READY_RECHECK_MS: 5 * 60 * 1000,
+});
+// How many rows of each collection a Worker isolate loads into its in-memory store on first use.
+// VENDORS matches the bootstrap payload cap (MAX_BOOTSTRAP_VENDORS in storeService.getBootstrapData):
+// this.vendors is one in-memory cache shared by both paths.
+const STORE_HYDRATION_READ_LIMITS = Object.freeze({
+  VENDORS: 500,
+  RFQS: 100,
+  EVALUATIONS: 100,
+  CATALOGUE: 100,
+  BUYER_ACCOUNTS: 500,
+  AI_FEED: 100,
+  AUDIT_LOGS: 100,
+  NOTIFICATIONS: 100,
+  PAYMENT_LINKS: 100,
 });
 // Public-vendor lookups by major category read the indexed major_category column. The limits
 // bound how many vendor rows one lookup returns and how many category signals it accepts.
@@ -513,6 +614,16 @@ const D1_RETRY_CONFIG = Object.freeze({
   MAX_ATTEMPTS: 3,
   BACKOFF_BASE_MS: 250,
   BACKOFF_JITTER_MS: 100,
+  READ_RETRY_BACKOFF_MS: Object.freeze([80, 180, 350]),
+  READ_RETRY_JITTER_MS: 40,
+});
+// D1 Sessions API, used only when the env var is 'true' (see d1Bridge.getRequestD1Session).
+// Each request's first query goes to the primary, so a request starts from the latest data;
+// its later queries can be answered by a read replica near the Worker.
+const D1_SESSION_CONFIG = Object.freeze({
+  ENABLED_ENV_VAR: 'D1_READ_REPLICATION_ENABLED',
+  ENABLED_VALUE: 'true',
+  FIRST_QUERY_CONSTRAINT: 'first-primary',
 });
 const STORE_HYDRATION_CONFIG = Object.freeze({
   // Frontend log ingestion never reads the store, so it must not wait for a load.
@@ -520,14 +631,36 @@ const STORE_HYDRATION_CONFIG = Object.freeze({
   // After a failed load, store-backed requests fail fast for this long instead of starting another load.
   FAILURE_BACKOFF_MS: 5000,
   FAILURE_RETRY_AFTER_SECONDS: 5,
+  // Explicit allowlist of route prefixes that still have any legacy storeService-backed handlers.
+  // Any unknown /api/* path (such as /api/.env or scanner 404 probes) falls outside this list and
+  // skips the 8-table cold-isolate hydrateFromDB() batch before Express returns 404.
+  HYDRATED_PREFIXES: Object.freeze([
+    '/graphql',
+    '/api/graphql',
+    '/api/rfqs',
+    '/api/vendors',
+    '/api/buyer-accounts',
+    '/api/bootstrap',
+    '/api/evaluations',
+    '/api/audit',
+    '/api/ai-feed',
+    '/api/system-config',
+    '/api/support-chat',
+    '/api/catalogue',
+    '/api/reports',
+  ]),
   SKIP_PATHS: Object.freeze([
     '/',
     '/health',
+    '/api/admin/accounts',
     '/api/action-center/communications',
     '/api/approvals',
     '/api/auth',
     '/api/bot',
     '/api/buyer-accounts/active',
+    '/api/buyer-accounts/analytics',
+    '/api/buyer-accounts/kpi-stats',
+    '/api/buyer-accounts/subscription-pricing',
     '/api/buyer-profile',
     '/api/category-manager/dashboard',
     '/api/crypto',
@@ -535,14 +668,19 @@ const STORE_HYDRATION_CONFIG = Object.freeze({
     '/api/document-vault',
     '/api/enterprise-inquiries',
     '/api/internal-tasks',
+    '/api/login-logs',
     '/api/notifications',
     '/api/payment-dues',
     '/api/pincode',
+    '/api/rfqs/call-webhook',
+    '/api/scorecard',
     '/api/subscriptions',
     '/api/tickets',
+    '/api/transactional-emails',
     '/api/user-preferences',
     '/api/vendor-ingestion',
     '/api/vendors/heartbeat',
+    '/api/vendors/kpi-stats',
     '/api/vendors/presence',
     '/api/vendors/public',
     '/api/vendors/rfq-credits',
@@ -551,6 +689,11 @@ const STORE_HYDRATION_CONFIG = Object.freeze({
     '/api/zoho',
   ]),
   DIRECT_GET_PATH_PATTERNS: Object.freeze([
+    /^\/api\/bootstrap$/,
+    /^\/api\/buyer-accounts$/,
+    /^\/api\/rfqs$/,
+    /^\/api\/rfqs\/all$/,
+    /^\/api\/rfqs\/(?!summary$|email-gateway$|attachments$)[^/]+$/,
     /^\/api\/rfqs\/[^/]+\/vendor-candidates$/,
     /^\/api\/vendors\/[^/]+$/,
     /^\/api\/vendors\/[^/]+\/rfq-credits$/,
@@ -562,6 +705,9 @@ const STORE_HYDRATION_CONFIG = Object.freeze({
     /^\/api\/buyer-accounts\/[^/]+\/payment-history$/,
     /^\/api\/buyer-accounts\/[^/]+\/uploaded-vendors$/,
     /^\/api\/buyer-accounts\/[^/]+\/documents$/,
+    /^\/api\/buyer-accounts\/[^/]+\/payment-links$/,
+    /^\/api\/buyer-accounts\/[^/]+\/payment-links\/[^/]+\/invoice$/,
+    /^\/api\/evaluations\/requests$/,
     /^\/api\/vendors\/[^/]+\/credit-history$/,
     /^\/api\/vendors\/[^/]+\/communications$/,
     /^\/api\/vendors\/[^/]+\/payment-history$/,
@@ -669,6 +815,8 @@ const AUTH_MESSAGES = {
     'We could not deliver your verification code by email or SMS right now. Please try again in a few minutes.',
   OTP_EMAIL_DELIVERY_FAILED:
     'We could not send the verification email right now, so registration cannot be verified. Please try again in a few minutes.',
+  PROCUCEV_SIGNIN_EMAIL_OTP_DELIVERY_FAILED:
+    'We could not send the verification email to your @procucev.com address right now, so sign-in verification could not be completed. Please wait a few minutes and try again, or ask your administrator to check the SMTP settings.',
   OTP_SMS_DELIVERY_FAILED:
     'We could not send the verification SMS right now, so registration cannot be verified. Please try again in a few minutes.',
   ACCOUNT_INACTIVE:
@@ -697,6 +845,10 @@ const AUTH_MESSAGES = {
     'Vendor Directory sign-in is temporarily unavailable because the database could not be reached. Please retry in a few minutes.',
   VENDOR_DIRECTORY_INACTIVITY_TIMEOUT:
     'Your directory session ended due to 5 minutes of inactivity. Please sign in again.',
+  PROCUCEV_EMAIL_OTP_REQUIRED:
+    'Email OTP verification is mandatory for @procucev.com accounts. Please enter the 6-digit verification code sent to your @procucev.com email.',
+  PROCUCEV_EMAIL_VERIFICATION_REQUIRED:
+    'Your @procucev.com account must complete email OTP verification before signing in. Please verify using Email OTP.',
 };
 
 const DOCUMENT_VAULT_MESSAGES = Object.freeze({
@@ -722,6 +874,7 @@ const APPROVAL_MESSAGES = Object.freeze({
   PASSWORD_CONFIGURATION_UNAVAILABLE: 'Approver password verification is not configured. Contact an administrator.',
   OTP_SENT: 'Verification OTP sent to the approver email.',
   OTP_INVALID: 'Invalid or expired OTP code. Please request a new OTP.',
+  OTP_NOT_DELIVERED: 'The verification code could not be emailed to {email} because the mail service is unavailable, so no code was issued. Use the approver password instead, or request a new code in a few minutes.',
   APPROVER_EMAIL_NOT_CONFIGURED: 'No email address is configured for this approver.',
 });
 
@@ -2636,6 +2789,11 @@ const RFQ_CREATION_ERRORS = Object.freeze({
   FREE_CREDITS_EXHAUSTED: `Your ${BUYER_FREE_TRIAL_RFQ_CREDITS} free trial RFQ credits for V1/V2/V3 have been fully used. Upgrade to a paid plan to raise more V1/V2/V3 RFQs, or continue using V0 Free Starter for Procucev Network RFQs.`,
 });
 
+const RFQ_INQUIRY_MESSAGES = Object.freeze({
+  VENDOR_REPLY_FORBIDDEN:
+    'Only the buyer or a category manager can reply to a vendor inquiry. To add to your question, post a new message on it instead.',
+});
+
 const RFQ_NOTIFICATION_MESSAGES = Object.freeze({
   VENDOR_CATEGORY_UPDATE_EMAIL_QUEUED:
     'The vendor category update request is saved and queued. Delivery will retry automatically if the email provider is unavailable.',
@@ -3902,11 +4060,56 @@ const VENDOR_DIRECTORY_LOGOUT_REASONS = Object.freeze({
   SESSION_EXPIRED: 'SESSION_EXPIRED',
 });
 
+const PROCUCEV_CORPORATE_EMAIL_DOMAIN = '@procucev.com';
+const MASKED_CONFIDENTIAL_VENDOR_PREFIX = 'Procucev Verified Vendor #';
+const PROCUCEV_VERIFIED_STATUSES = Object.freeze([
+  'EMAIL_VERIFIED',
+  'VERIFIED',
+  'ACCEPTED',
+  'ACTIVE',
+]);
+const PROCUCEV_UNVERIFIED_STATUSES = Object.freeze([
+  'PENDING_ONBOARDING',
+  'PENDING_EMAIL_VERIFICATION',
+  'UNVERIFIED',
+  'REJECTED',
+]);
+
+/**
+ * Safely checks whether an email address belongs to the @procucev.com corporate domain.
+ */
+function isProcucevCorporateEmail(email) {
+  return typeof email === 'string' && email.trim().toLowerCase().endsWith(PROCUCEV_CORPORATE_EMAIL_DOMAIN);
+}
+
+/**
+ * Determines whether the authenticated user is authorized to view unmasked vendor
+ * company names, email addresses, and phone numbers.
+ * Granted only to category_manager, admin, or OTP-verified @procucev.com buyers.
+ */
+function canAccessUnmaskedVendorContacts(user) {
+  if (!user || typeof user !== 'object') return false;
+  const role = String(user.role || '').trim().toLowerCase();
+  if (role === 'category_manager' || role === 'admin') return true;
+  if (role === 'buyer' && isProcucevCorporateEmail(user.email)) {
+    if (user.emailVerified === false || user.procucevEmailVerified === false) {
+      return false;
+    }
+    const normStatus = String(user.verificationStatus || '').trim().toUpperCase();
+    if (PROCUCEV_UNVERIFIED_STATUSES.includes(normStatus)) {
+      return false;
+    }
+    return true;
+  }
+  return false;
+}
+
 const VENDOR_DIRECTORY_AUTH_CONFIG = Object.freeze({
   INACTIVITY_TIMEOUT_SECONDS: 300,
+  ACTIVITY_WRITE_THROTTLE_SECONDS: 60,
   OTP_TTL_SECONDS: 300,
   MAX_OTP_ATTEMPTS: 5,
-  ALLOWED_EMAIL_DOMAIN: '@procucev.com',
+  ALLOWED_EMAIL_DOMAIN: PROCUCEV_CORPORATE_EMAIL_DOMAIN,
   REQUIRED_ROLE: 'category_manager',
   SESSION_SCOPE: 'vendor_directory',
 });
@@ -4617,6 +4820,31 @@ const API_NO_STORE_HEADERS = Object.freeze({
   EXPIRES: '0',
 });
 
+const ADMIN_ACCOUNT_LIMITS = {
+  AUTO_FULL_RETURN_THRESHOLD: 2500,
+  LARGE_DB_DEFAULT_PAGE_LIMIT: 250,
+  MAX_PAGE_LIMIT: 5000,
+  COUNTS_CACHE_TTL_MS: 30000,
+  MIN_SEARCH_LENGTH: 2,
+  PHONE_EXACT_MIN_DIGITS: 7,
+};
+
+const ADMIN_ACCOUNT_MESSAGES = {
+  CREATED: 'Account created and synced with identity and portal role tables.',
+  CONVERTED: 'Account portal role switched and active sessions revoked.',
+  DELETED: 'Account deleted and active sessions revoked.',
+  NOT_FOUND: 'Account not found.',
+  CANNOT_DELETE_SELF: 'You cannot delete the currently authenticated administrator account.',
+  CANNOT_MODIFY_STAFF: 'Administrator and Category Manager accounts cannot be converted or deleted from this control plane.',
+  EMAIL_ALREADY_EXISTS: 'An account with this email address already exists.',
+  PHONE_ALREADY_EXISTS: 'An account with this mobile number already exists.',
+  EMAIL_AND_PHONE_EXIST: 'An account with this email address and mobile number already exists.',
+  ALREADY_TARGET_ROLE: 'Account is already assigned to this portal role.',
+  DEFAULT_VENDOR_CATEGORY: 'General Engineering',
+  DEFAULT_VENDOR_STATUS: 'CONDITIONAL / UNDER REVIEW',
+  DEFAULT_BUYER_STATUS: 'ACTIVE_VERIFIED',
+};
+
 module.exports = {
   USER_PREFERENCE_CONFIG,
   VENDOR_UPLOAD_HISTORY_CONFIG,
@@ -4672,6 +4900,12 @@ module.exports = {
   VENDOR_DIRECTORY_SESSION_STATUS,
   VENDOR_DIRECTORY_LOGOUT_REASONS,
   VENDOR_DIRECTORY_AUTH_CONFIG,
+  PROCUCEV_CORPORATE_EMAIL_DOMAIN,
+  PROCUCEV_VERIFIED_STATUSES,
+  PROCUCEV_UNVERIFIED_STATUSES,
+  MASKED_CONFIDENTIAL_VENDOR_PREFIX,
+  isProcucevCorporateEmail,
+  canAccessUnmaskedVendorContacts,
   INDIAN_STATES,
   normalizePoDate,
   VENDOR_INGESTION_SESSION_STATUS,
@@ -4717,6 +4951,9 @@ module.exports = {
   INFRASTRUCTURE_HEALTH,
   DATABASE_QUERY_LOGGING,
   DATABASE_QUERY_CACHE,
+  VENDOR_STAT_SNAPSHOT_CONFIG,
+  VENDOR_SEARCH_TEXT_CONFIG,
+  STORE_HYDRATION_READ_LIMITS,
   PUBLIC_VENDOR_MAJOR_LOOKUP_CONFIG,
   PINCODE_LOOKUP_CONFIG,
   DEPRECATED_DATABASE_TABLES,
@@ -4725,6 +4962,7 @@ module.exports = {
   CHANNEL_DISPATCH_CONCURRENCY,
   D1_OVERLOAD_CONFIG,
   D1_RETRY_CONFIG,
+  D1_SESSION_CONFIG,
   SYSTEM_ACTOR_EMAIL,
   RFQ_DEFAULTS,
   QUALIFICATION_PILLARS,
@@ -4774,6 +5012,7 @@ module.exports = {
   VENDOR_FREE_CREDITS_LIMIT,
   RFQ_DOWNLOAD_ERRORS,
   RFQ_CREATION_ERRORS,
+  RFQ_INQUIRY_MESSAGES,
   RFQ_NOTIFICATION_MESSAGES,
   RFQ_NOTIFICATION_ERROR_CODES,
   VENDOR_CREDITS_EXHAUSTED_NOTIFICATION,
@@ -4862,15 +5101,20 @@ module.exports = {
   EVENT_OUTBOX_LEASE_MS,
   EVENT_OUTBOX_RETRY_BASE_MS,
   EVENT_OUTBOX_RETRY_MAX_MS,
+  EVENT_OUTBOX_MAIL_COOLDOWN_DEFER_MIN_MS,
+  EVENT_OUTBOX_MAIL_COOLDOWN_DEFER_MAX_MS,
   EVENT_OUTBOX_ENQUEUE_ATTEMPTS,
   EVENT_OUTBOX_ENQUEUE_RETRY_MS,
   EVENT_OUTBOX_POLL_INTERVAL_MS,
   EVENT_OUTBOX_RETENTION_DAYS,
   EVENT_OUTBOX_PURGE_BATCH_SIZE,
+  EVENT_OUTBOX_PURGE_MAX_BATCHES_PER_RUN,
   D1_NOTIFICATION_INSERT_BATCH_SIZE,
   EVENT_OUTBOX_NOTIFICATION_BATCH_SIZE,
   RFQ_AUTO_CLOSE_AFTER_MS,
   VENDOR_BUYER_VISIBILITY_WINDOW_MS,
+  VENDOR_RFQ_HIDDEN_FIELDS,
+  VENDOR_RFQ_AWARD_FIELDS,
   RFQ_AUTO_CLOSE_POLL_INTERVAL_MS,
   RFQ_AUTO_CLOSE_REASON,
   RFQ_QUOTES_SEALED_REASON,
@@ -4934,6 +5178,8 @@ module.exports = {
   STANDARDIZED_COMMUNICATION_SCENARIO_IDS,
   SCENARIO_TO_STANDARDIZED_CATEGORY,
   resolveStandardizedCommunicationCategory,
+  ADMIN_ACCOUNT_LIMITS,
+  ADMIN_ACCOUNT_MESSAGES,
   normalizeSourcingMode,
   isDirectVendorAddSupportedRfqMode,
 };

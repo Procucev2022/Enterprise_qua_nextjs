@@ -17,7 +17,9 @@ import {
   catalogueFeatureCopy,
   type PaidVendorPlanId,
 } from './vendorPlanPricing';
-import { ShieldCheck, Check, Zap, Layers, AlertCircle, Download, Package, ArrowRight } from 'lucide-react';
+import { ShieldCheck, Check, Zap, Layers, AlertCircle, Download, Package, ArrowRight, Calendar } from 'lucide-react';
+import { LoadingState, LoadingValue } from '@/app/components/LoadingIndicators';
+import { LOADING_INDICATOR_SIZES } from '@/lib/constants';
 
 export default function VendorSubscriptionCenter() {
   const {
@@ -34,7 +36,13 @@ export default function VendorSubscriptionCenter() {
     createVendorPaymentLink,
     checkVendorPaymentLinkStatus,
     buyerVendors,
+    isLoadingDB,
+    isLoadingVendorCredits,
   } = useApp();
+  // The plan comes from the bootstrap, which also re-fetches, so it is still loading only while it is not known.
+  const isPlanLoading = Boolean(isLoadingDB) && vendorSubscription === null;
+  // First load of the credit balance. Once it has ended, a balance that is still null could not be loaded.
+  const isCreditsLoading = Boolean(isLoadingVendorCredits);
 
   // Zoho redirects the vendor back here to the same URL whether they actually
   // paid or cancelled on its hosted checkout page, so the outcome can't be
@@ -92,6 +100,15 @@ export default function VendorSubscriptionCenter() {
     breakdown?: {
       basePrice: string;
       gstAmount: string;
+      gstPercent?: number;
+      originalBasePrice?: string;
+      originalGstAmount?: string;
+      originalTotalWithGst?: string;
+      discountAmount?: string;
+      discountTotalAmount?: string;
+      discountLabel?: string;
+      availableCredits?: number | null;
+      isUpgradeDiscount?: boolean;
     };
   } | null>(null);
   const [isUpdatingPlan, setIsUpdatingPlan] = useState(false);
@@ -115,17 +132,20 @@ export default function VendorSubscriptionCenter() {
     };
   }, [pricingAttempt]);
   const retryPricing = () => setPricingAttempt((attempt) => attempt + 1);
+  // The pricing request is in flight (including a retry). A failed request keeps the dash.
+  const isPricingLoading = pricing === null && !pricingFailed;
 
   const connectPrice = getPaidVendorPlanPrice(pricing, 'connect');
-  const selectPrice = getPaidVendorUpgradePrice(pricing, vendorSubscription, 'select');
+  const selectPrice = getPaidVendorPlanPrice(pricing, 'select');
   const paidPlanPrice = (plan: PaidVendorPlanId) => (plan === 'connect' ? connectPrice : selectPrice);
+  const upgradePlanPrice = (plan: PaidVendorPlanId) => getPaidVendorUpgradePrice(pricing, vendorSubscription, plan);
   const connectRfqQuota = getPaidVendorPlanRfqQuota(pricing, 'connect');
   const selectRfqQuota = getPaidVendorPlanRfqQuota(pricing, 'select');
   const catalogueLimit = getVendorCatalogueLimit(pricing);
 
   const planLabel = (plan: 'premium' | 'connect' | 'select') =>
     plan === 'premium'
-      ? 'Premium Model (Client Uploaded Vendor)'
+      ? 'Free Model (Client Uploaded Vendor)'
       : paidPlanDisplayName(plan, plan === 'connect' ? connectRfqQuota : selectRfqQuota);
 
   const handleSubscribe = async (plan: 'premium' | 'connect' | 'select') => {
@@ -152,7 +172,7 @@ export default function VendorSubscriptionCenter() {
       void handleSubscribe(plan);
       return;
     }
-    const price = paidPlanPrice(plan);
+    const price = upgradePlanPrice(plan);
     if (!price) {
       showToast(UI_STRINGS.vendorWorkspace.pricingUnavailableTitle, UI_STRINGS.vendorWorkspace.pricingUnavailableMessage, 'warning');
       return;
@@ -165,6 +185,19 @@ export default function VendorSubscriptionCenter() {
       breakdown: {
         basePrice: price.basePrice,
         gstAmount: price.gstAmount,
+        gstPercent: price.gstPercent,
+        availableCredits: vendorFreeCreditsRemaining,
+        ...(price.isUpgradeDifference
+          ? {
+              isUpgradeDiscount: true,
+              originalBasePrice: price.originalBasePrice,
+              originalGstAmount: price.originalGstAmount,
+              originalTotalWithGst: price.originalTotalWithGst,
+              discountAmount: price.discountBaseAmount,
+              discountTotalAmount: price.discountTotalAmount,
+              discountLabel: price.discountLabel,
+            }
+          : {}),
       },
     });
   };
@@ -200,11 +233,15 @@ export default function VendorSubscriptionCenter() {
   const plans = [
     {
       id: 'premium' as const,
-      name: 'Premium Model',
+      name: 'Freemium',
+      buttonLabel: 'Switch to Freemium Model',
       subtext: 'Client Uploaded Vendor',
       price: 'Free',
       billing: 'included with Buyer Roster upload',
       description: 'Automatically granted to vendors uploaded by buyers. Access all direct RFQ invitations issued by your clients.',
+      creditsLabel: '5 Trial',
+      creditsSubtext: '(Unlimited if Buyer Added)',
+      validityLabel: 'Unlimited',
       badge: 'Client Uploaded',
       colorClass: 'border-slate-200 dark:border-gray-800',
       features: [
@@ -220,18 +257,22 @@ export default function VendorSubscriptionCenter() {
     },
     {
       id: 'connect' as const,
-      name: 'Connect Model',
+      name: 'Connect',
+      buttonLabel: 'Switch to Connect Model',
       subtext: 'Marketplace Expansion',
       // The price shown is the base price from the pricing API. The payment modal
       // charges the GST-inclusive total from the same response.
       price: connectPrice?.basePrice ?? '—',
-      billing: 'per year',
+      billing: '',
       description: 'Expand your market reach. Access & download open RFQs across the entire Procucev Network Marketplace.',
+      creditsLabel: String(connectRfqQuota ?? 50),
+      creditsSubtext: '',
+      validityLabel: '90 Days',
       badge: 'Popular for Growth',
       colorClass: 'border-indigo-300 dark:border-indigo-800 shadow-indigo-500/10',
       features: [
-        'All Premium Client-Uploaded features included',
-        rfqQuotaFeatureCopy(connectRfqQuota),
+        'All Free Model Client-Uploaded features included',
+        'Download RFQs within the 3-month plan quota (90-day period)',
         'Access to full Open Network Marketplace RFQs',
         'Instant email dispatch of technical BOQ spreadsheets & specifications',
         'Automated category & location proximity matching alerts',
@@ -243,19 +284,22 @@ export default function VendorSubscriptionCenter() {
     },
     {
       id: 'select' as const,
-      name: 'Select Model',
+      name: 'Select',
+      buttonLabel: 'Switch to Select Model',
       subtext: 'Item Catalogue & High Volume',
       price: selectPrice?.basePrice ?? '—',
-      billing: 'per year',
+      billing: '',
       description: 'Complete tier for high-volume suppliers. Build your Item Catalogue and capture maximum marketplace demand.',
+      creditsLabel: String(selectRfqQuota ?? 100),
+      creditsSubtext: '',
+      validityLabel: '90 Days',
       badge: 'Full Suite',
       colorClass: 'border-purple-300 dark:border-purple-800 shadow-purple-500/10',
       features: [
-        'All Premium & Connect Model features included',
-        catalogueFeatureCopy(catalogueLimit),
-        rfqQuotaFeatureCopy(selectRfqQuota),
-        'Bidirectional Cross-Highlighting (📦 Catalogue Match & 🔔 RFQs Available)',
-        'Priority category positioning in Buyer Mode 2 & Mode 3 AI matching',
+        'All Free Model & Connect Model features included',
+        'Item Catalogueing: Host products (SKUs, MOQs & Specs) within the plan limit',
+        'Bidirectional Cross-Highlighting (Catalogue Match & RFQs Available)',
+        'Priority category positioning in AI matching',
         'Bulk CSV/Excel Catalogue import and export tools',
       ],
       limitations: [],
@@ -265,9 +309,6 @@ export default function VendorSubscriptionCenter() {
   return (
     <div className="space-y-6 animate-fade-in pb-10">
       <div className="flex flex-col items-start justify-between gap-3 sm:flex-row sm:items-center">
-        <p className="max-w-3xl text-xs leading-relaxed text-slate-500 dark:text-gray-400">
-          Compare vendor access tiers, quotation quotas, and catalogue features.
-        </p>
       </div>
 
       {/* Active Subscription Status Banner */}
@@ -292,7 +333,13 @@ export default function VendorSubscriptionCenter() {
                   ? 'bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 border border-indigo-300'
                   : 'bg-slate-200 dark:bg-gray-800 text-slate-700 dark:text-gray-300 border border-slate-300'
               }`}>
-                {vendorSubscription === 'select' ? 'Select Model' : vendorSubscription === 'connect' ? 'Connect Model' : 'Premium Model (Client Uploaded)'}
+                <LoadingValue
+                  loading={isPlanLoading}
+                  size={LOADING_INDICATOR_SIZES.syncing}
+                  label={UI_STRINGS.loadingStates.messages.subscription}
+                >
+                  {vendorSubscription === 'select' ? 'Select Model' : vendorSubscription === 'connect' ? 'Connect Model' : 'Free Model (Client Uploaded)'}
+                </LoadingValue>
               </span>
             </div>
             <p className="text-xs text-slate-600 dark:text-gray-300 mt-1 font-medium">
@@ -304,14 +351,24 @@ export default function VendorSubscriptionCenter() {
         </div>
 
         {/* Quota Progress box */}
-        {vendorSubscription !== 'premium' ? (
+        {isPlanLoading ? (
+          <div className="p-3 rounded-xl bg-slate-50 dark:bg-gray-950 border border-slate-200 dark:border-gray-800 min-w-[220px]">
+            <LoadingState compact message={UI_STRINGS.loadingStates.messages.subscription} />
+          </div>
+        ) : vendorSubscription !== 'premium' ? (
           <div className="p-3 rounded-xl bg-slate-50 dark:bg-gray-950 border border-slate-200 dark:border-gray-800 min-w-[220px] space-y-1.5">
             <div className="flex justify-between items-center text-[11px] font-extrabold">
               <span className="text-slate-500 dark:text-gray-400 flex items-center gap-1">
                 <Download size={12} /> {meterLabel}
               </span>
               <span className="text-indigo-650 dark:text-indigo-400 font-mono">
-                {downloadsUsedText}
+                <LoadingValue
+                  loading={isCreditsLoading}
+                  size={LOADING_INDICATOR_SIZES.syncing}
+                  label={UI_STRINGS.loadingStates.messages.credits}
+                >
+                  {downloadsUsedText}
+                </LoadingValue>
               </span>
             </div>
             <div className="w-full bg-slate-200 dark:bg-gray-800 h-2 rounded-full overflow-hidden">
@@ -332,7 +389,15 @@ export default function VendorSubscriptionCenter() {
               <Link href="/vendor/billing-history?tab=credits" className="text-indigo-650 dark:text-indigo-400 hover:underline font-bold">
                 Credit History &rarr;
               </Link>
-              <span>{remainingDownloadsText}</span>
+              <span>
+                <LoadingValue
+                  loading={isCreditsLoading}
+                  size={LOADING_INDICATOR_SIZES.syncing}
+                  label={UI_STRINGS.loadingStates.messages.credits}
+                >
+                  {remainingDownloadsText}
+                </LoadingValue>
+              </span>
             </div>
           </div>
         ) : (
@@ -385,45 +450,88 @@ export default function VendorSubscriptionCenter() {
               )}
 
               {/* Card Body */}
-              <div className="p-6 space-y-5">
-                <div className="space-y-1">
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-450 dark:text-gray-500">
+              <div className="p-5 space-y-4">
+                <div className="space-y-0.5 text-center pt-1">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-gray-400 block">
                     {p.subtext}
                   </span>
-                  <h3 className="text-lg font-black text-slate-900 dark:text-white flex items-center gap-1.5">
+                  <h3 className="text-2xl font-black text-slate-900 dark:text-white tracking-tight">
                     {p.name}
                   </h3>
                 </div>
 
                 <div className="flex items-baseline justify-between gap-2 flex-wrap">
                   <div className="flex items-baseline gap-1.5 flex-wrap">
-                    <span className="text-3xl font-black text-slate-900 dark:text-white">{p.price}</span>
-                    <span className="text-[11px] text-slate-400 dark:text-gray-500 font-medium">{p.billing}</span>
+                    <span className="text-3xl font-black text-slate-900 dark:text-white">
+                      <LoadingValue loading={p.id !== 'premium' && isPricingLoading} size={LOADING_INDICATOR_SIZES.block}>
+                        {p.price}
+                      </LoadingValue>
+                    </span>
+                    {p.billing && (
+                      <span className="text-[11px] text-slate-500 dark:text-gray-400 font-medium">{p.billing}</span>
+                    )}
                   </div>
                   {p.id !== 'premium' && (
-                    <span className="text-[10px] font-semibold text-slate-500 dark:text-gray-400 shrink-0">
-                      + {paidPlanPrice(p.id)?.gstLabel ?? 'GST'} GST
-                    </span>
-                  )}
-                  {p.id !== 'premium' && (
-                    <span className="text-[9px] font-bold uppercase tracking-wide text-amber-600 dark:text-amber-400 w-full">
-                      #Annual Billing Only
+                    <span className="text-[11px] font-semibold text-slate-600 dark:text-gray-300 shrink-0">
+                      +{' '}
+                      <LoadingValue loading={isPricingLoading} size={LOADING_INDICATOR_SIZES.syncing}>
+                        {paidPlanPrice(p.id)?.gstLabel ?? 'GST'}
+                      </LoadingValue>{' '}
+                      GST
                     </span>
                   )}
                 </div>
 
-                <p className="text-xs text-slate-500 dark:text-gray-400 leading-relaxed min-h-[48px]">
+                <p className="text-xs text-slate-600 dark:text-gray-400 leading-relaxed min-h-[40px]">
                   {p.description}
                 </p>
 
-                <hr className="border-slate-100 dark:border-gray-800/80" />
+                {/* Credits Granted & Validity Summary Box */}
+                <div
+                  className={`rounded-xl border px-3.5 py-2.5 flex items-center justify-between gap-2 ${
+                    isActive
+                      ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200/80 dark:border-emerald-800/60'
+                      : 'bg-slate-50 dark:bg-gray-800/60 border-slate-200/80 dark:border-gray-700/80'
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5 flex-1 min-w-0">
+                    <Layers size={16} className="text-slate-600 dark:text-gray-300 shrink-0" />
+                    <div className="min-w-0">
+                      <span className="text-[10px] font-bold text-slate-700 dark:text-gray-300 block leading-tight">
+                        Credits Granted
+                      </span>
+                      <span className="text-sm font-black text-amber-600 dark:text-amber-400 block leading-tight mt-0.5">
+                        {p.creditsLabel}
+                      </span>
+                      {p.creditsSubtext && (
+                        <span className="text-[9px] text-slate-500 dark:text-gray-400 block leading-tight mt-0.5">
+                          {p.creditsSubtext}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="w-px self-stretch bg-slate-200 dark:bg-gray-700 shrink-0" />
+
+                  <div className="flex items-center gap-2.5 flex-1 min-w-0 pl-1">
+                    <Calendar size={16} className="text-slate-600 dark:text-gray-300 shrink-0" />
+                    <div className="min-w-0">
+                      <span className="text-[10px] font-bold text-slate-700 dark:text-gray-300 block leading-tight">
+                        Validity
+                      </span>
+                      <span className="text-sm font-black text-amber-600 dark:text-amber-400 block leading-tight mt-0.5">
+                        {p.validityLabel}
+                      </span>
+                    </div>
+                  </div>
+                </div>
 
                 {/* Features List */}
-                <div className="space-y-2.5">
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-450 dark:text-gray-500 block">
+                <div className="space-y-2 pt-1">
+                  <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-700 dark:text-gray-300 block">
                     Included Capabilities:
                   </span>
-                  <ul className="space-y-2">
+                  <ul className="space-y-1.5">
                     {p.features.map((feat, idx) => (
                       <li key={idx} className="flex items-start gap-2 text-xs text-slate-650 dark:text-gray-300">
                         <Check size={12} className="text-emerald-500 shrink-0 mt-0.5" />
@@ -434,12 +542,12 @@ export default function VendorSubscriptionCenter() {
 
                   {p.limitations.length > 0 && (
                     <div className="pt-2">
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-amber-500 block">
+                      <span className="text-[10px] font-extrabold uppercase tracking-wider text-amber-600 dark:text-amber-400 block">
                         Tier Note:
                       </span>
                       <ul className="mt-1 space-y-1">
                         {p.limitations.map((lim, idx) => (
-                          <li key={idx} className="text-[11px] text-slate-400 dark:text-gray-500 flex items-start gap-1.5">
+                          <li key={idx} className="text-[11px] text-slate-500 dark:text-gray-400 flex items-start gap-1.5">
                             <span className="text-amber-500">•</span>
                             <span>{lim}</span>
                           </li>
@@ -451,22 +559,20 @@ export default function VendorSubscriptionCenter() {
               </div>
 
               {/* Card Footer Button */}
-              <div className="p-6 bg-slate-50 dark:bg-gray-950/40 border-t border-slate-150 dark:border-gray-800/60">
+              <div className="p-4 pt-2 mt-auto">
                 <button
                   onClick={() => handlePlanButtonClick(p.id)}
                   disabled={isActive || isUpdatingPlan || (p.id !== 'premium' && !paidPlanPrice(p.id))}
-                  className={`btn w-full text-xs font-bold py-2.5 flex items-center justify-center gap-1.5 ${
+                  className={`btn w-full text-xs font-bold py-2.5 flex items-center justify-center gap-1.5 rounded-xl ${
                     isActive
-                      ? 'btn-secondary border-emerald-300 dark:border-emerald-800 bg-emerald-50/50 dark:bg-emerald-950/20 text-emerald-700 dark:text-emerald-300 cursor-default opacity-85'
-                      : p.id === 'select'
-                      ? 'btn-primary bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 border-none text-white'
-                      : p.id === 'connect'
-                      ? 'btn-primary bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-500 hover:to-blue-500 border-none text-white'
+                      ? 'btn-secondary border-slate-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-slate-800 dark:text-gray-200 cursor-default'
+                      : p.id === 'select' || p.id === 'connect'
+                      ? 'btn-primary bg-gradient-to-r from-blue-600 to-cyan-500 hover:from-blue-500 hover:to-cyan-400 border-none text-white shadow-sm'
                       : 'btn-secondary'
                   }`}
                 >
-                  {isActive ? <ShieldCheck size={13} /> : <Zap size={13} />}
-                  {isActive ? 'Active Plan' : `Switch to ${p.name}`}
+                  {isActive ? <ShieldCheck size={14} /> : <Zap size={14} />}
+                  {isActive ? 'Active Plan' : p.buttonLabel}
                 </button>
               </div>
             </div>

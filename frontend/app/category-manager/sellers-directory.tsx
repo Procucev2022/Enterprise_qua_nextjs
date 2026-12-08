@@ -52,6 +52,8 @@ import {
   DEFAULT_SELLER_DIRECTORY_COLUMNS,
   getVendorCreditBalance,
   normalizeVendorRating,
+  LOADING_INDICATOR_SIZES,
+  VENDOR_DIRECTORY_SEARCH_DEBOUNCE_MS,
 } from '@/lib/constants';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import { usablePan } from '@/lib/validationSchemas';
@@ -59,6 +61,7 @@ import { fetchAllVendors } from '@/lib/rfqClient';
 import { fetchSellerDirectoryKPIStats } from '@/lib/accountDocumentsClient';
 import { getUserPreference, saveUserPreference } from '@/lib/userPreferencesClient';
 import { withVendorFetchSignal } from '@/lib/vendorFetchSignal';
+import { LoadingTableRow, LoadingValue } from '@/app/components/LoadingIndicators';
 import SupplierDossierDrawer from './components/SupplierDossierDrawer';
 import ActionCenterSummaryPopupModal from './components/ActionCenterSummaryPopupModal';
 
@@ -107,6 +110,12 @@ function getSellerActualLastLogin(
 // Shown wherever a value is missing from the record. Never a substitute value.
 const EMPTY_VALUE = UI_STRINGS.dataLoad.emptyCell;
 
+const LOADING = UI_STRINGS.loadingStates;
+// Spinner sizes matched to the text each one stands in for: the text-lg KPI figures and the
+// 10-11px card subtexts.
+const KPI_SPINNER_SIZE = LOADING_INDICATOR_SIZES.compact;
+const SUBTEXT_SPINNER_SIZE = LOADING_INDICATOR_SIZES.syncing;
+
 // The Source label for a supplier. A record with no recorded source shows a dash rather than a guessed origin.
 function sourceLabelFor(source: unknown): string {
   if (source === 'procucev_network') return UI_STRINGS.sellerDirectory.procucevNetwork;
@@ -132,12 +141,25 @@ function toNumberOrNull(value: unknown): number | null {
 }
 
 export default function SellersDirectory({ onSelectRFQ, initialSellerId }: SellersDirectoryProps) {
-  const { buyerVendors = [], rfqs = [], auditLogs = [], categoryTaxonomy = [] } = useApp();
+  const {
+    buyerVendors = [],
+    rfqs = [],
+    auditLogs = [],
+    categoryTaxonomy = [],
+    isLoadingVendors,
+    isLoadingRFQs,
+    isLoadingCategoryTaxonomy,
+  } = useApp();
   const strings = UI_STRINGS.sellerDirectory;
 
   // Remote vendors from backend + local buyer vendors
   const [remoteVendors, setRemoteVendors] = useState<RFQVendorCandidate[]>([]);
   const [loadingVendors, setLoadingVendors] = useState<boolean>(true);
+  // Why the latest vendor request failed, or null. The rows on screen are then from an earlier
+  // load, so the page says so rather than presenting them as the result of the current search.
+  const [vendorLoadError, setVendorLoadError] = useState<string | null>(null);
+  // Bumped by the Retry action to send the current vendor request again.
+  const [vendorReloadKey, setVendorReloadKey] = useState(0);
 
   // Search & Filters (Single unified search field for company, contact, email, category, city)
   const [searchTerm, setSearchTerm] = useState('');
@@ -243,11 +265,12 @@ export default function SellersDirectory({ onSelectRFQ, initialSellerId }: Selle
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [showColumnSettings]);
 
-  // Debounce search input for backend querying
+  // Debounce search input for backend querying. Each search scans the vendor table in D1, so a
+  // superseded keystroke is not cheap (see VENDOR_DIRECTORY_SEARCH_DEBOUNCE_MS).
   useEffect(() => {
     const handler = setTimeout(() => {
       setDebouncedSearch(searchTerm);
-    }, 350);
+    }, VENDOR_DIRECTORY_SEARCH_DEBOUNCE_MS);
     return () => clearTimeout(handler);
   }, [searchTerm]);
 
@@ -259,6 +282,7 @@ export default function SellersDirectory({ onSelectRFQ, initialSellerId }: Selle
     const query = debouncedSearch.trim();
     const seq = ++fetchSeqRef.current;
     setLoadingVendors(true);
+    setVendorLoadError(null);
 
     async function load() {
       try {
@@ -270,11 +294,18 @@ export default function SellersDirectory({ onSelectRFQ, initialSellerId }: Selle
             subscription: selectedSubscription ? true : undefined,
           })
         );
-        if (active && seq === fetchSeqRef.current && res.success && (res.candidates || (res as any).data)) {
+        const isLatest = active && seq === fetchSeqRef.current;
+        if (isLatest && res.success && (res.candidates || (res as any).data)) {
           setRemoteVendors(res.candidates || (res as any).data);
+        } else if (isLatest && !res.success && res.reason !== 'ABORTED' && res.reason !== 'UNAUTHORIZED') {
+          // A superseded request is aborted, and a 401 has already ended the session.
+          setVendorLoadError(res.error || strings.vendorLoadFailedFallback);
         }
       } catch {
-        // Keep current vendors on network error
+        // Keep current vendors on network error, and say they were not refreshed.
+        if (active && seq === fetchSeqRef.current) {
+          setVendorLoadError(strings.vendorLoadFailedFallback);
+        }
       } finally {
         if (active && seq === fetchSeqRef.current) {
           setLoadingVendors(false);
@@ -286,7 +317,7 @@ export default function SellersDirectory({ onSelectRFQ, initialSellerId }: Selle
       active = false;
       controller.abort();
     };
-  }, [debouncedSearch, selectedCategory, selectedSubscription]);
+  }, [debouncedSearch, selectedCategory, selectedSubscription, vendorReloadKey, strings.vendorLoadFailedFallback]);
 
   // Merge remote vendors and buyer-uploaded vendors into unified seller entities
   const allSellers = useMemo(() => {
@@ -405,6 +436,9 @@ export default function SellersDirectory({ onSelectRFQ, initialSellerId }: Selle
     buyerUploaded: number;
     verifiedActive: number;
   } | null>(null);
+  // Set when the directory stats request ends without usable stats. The stats are requested on
+  // mount, so until they arrive or this is set the supplier counts show as loading.
+  const [kpiStatsUnavailable, setKpiStatsUnavailable] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -424,12 +458,29 @@ export default function SellersDirectory({ onSelectRFQ, initialSellerId }: Selle
           buyerUploaded: typeof res.buyerUploaded === 'number' ? res.buyerUploaded : 0,
           verifiedActive: typeof res.verifiedActive === 'number' ? res.verifiedActive : 0,
         });
+        return;
       }
-    }).catch(() => {});
+      if (active) setKpiStatsUnavailable(true);
+    }).catch(() => {
+      if (active) setKpiStatsUnavailable(true);
+    });
     return () => {
       active = false;
     };
   }, []);
+
+  const isLoadingKPIStats = !dbKPIStats && !kpiStatsUnavailable;
+
+  // Network vendors come from this screen's own request and buyer-uploaded ones from the store, so
+  // the merged list is still loading while either source has nothing loaded yet.
+  const sellersLoading = (loadingVendors && remoteVendors.length === 0) || isLoadingVendors;
+  // A request for the current search or filters is in flight, so an empty table is not yet a real
+  // "no vendors found". Rows already on screen stay visible while it runs.
+  const sellersTableLoading = loadingVendors || isLoadingVendors;
+  // The supplier counts come from the directory stats, or from the loaded list when the stats are
+  // unavailable, so they wait for the stats request and, without stats, for the list as well.
+  const sellerCountsLoading = isLoadingKPIStats || (!dbKPIStats && sellersLoading);
+  const categoriesLoading = isLoadingCategoryTaxonomy && categoryTaxonomy.length === 0;
 
   // KPI Metrics Calculation
   const totalSellersCount = dbKPIStats ? dbKPIStats.totalSuppliers : allSellers.length;
@@ -792,10 +843,15 @@ export default function SellersDirectory({ onSelectRFQ, initialSellerId }: Selle
             {strings.totalSuppliers}
           </p>
           <p className="text-base sm:text-lg font-bold text-slate-900 dark:text-white leading-none mt-1">
-            {totalSellersCount}
+            <LoadingValue loading={sellerCountsLoading} size={KPI_SPINNER_SIZE}>
+              {totalSellersCount}
+            </LoadingValue>
           </p>
           <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-medium whitespace-nowrap mt-1">
-            {verifiedCount} Verified active
+            <LoadingValue loading={sellerCountsLoading} size={SUBTEXT_SPINNER_SIZE}>
+              {verifiedCount}
+            </LoadingValue>{' '}
+            Verified active
           </span>
         </div>
 
@@ -815,10 +871,14 @@ export default function SellersDirectory({ onSelectRFQ, initialSellerId }: Selle
             {strings.subscriptionVendors}
           </p>
           <p className="text-base sm:text-lg font-bold text-indigo-600 dark:text-indigo-400 leading-none mt-1">
-            {subscriptionVendorsCount}
+            <LoadingValue loading={sellerCountsLoading} size={KPI_SPINNER_SIZE}>
+              {subscriptionVendorsCount}
+            </LoadingValue>
           </p>
           <span className="text-[10px] text-slate-400 dark:text-slate-500 whitespace-nowrap mt-1">
-            {formatString(strings.freeTierSubtext, { count: String(Math.max(0, totalSellersCount - subscriptionVendorsCount)) })}
+            <LoadingValue loading={sellerCountsLoading} size={SUBTEXT_SPINNER_SIZE}>
+              {formatString(strings.freeTierSubtext, { count: String(Math.max(0, totalSellersCount - subscriptionVendorsCount)) })}
+            </LoadingValue>
           </span>
         </div>
 
@@ -834,7 +894,9 @@ export default function SellersDirectory({ onSelectRFQ, initialSellerId }: Selle
             {strings.networkSuppliers}
           </p>
           <p className="text-base sm:text-lg font-bold text-indigo-600 dark:text-indigo-400 leading-none mt-1">
-            {networkSellersCount}
+            <LoadingValue loading={sellerCountsLoading} size={KPI_SPINNER_SIZE}>
+              {networkSellersCount}
+            </LoadingValue>
           </p>
           <span className="text-[10px] text-slate-400 dark:text-slate-500 whitespace-nowrap mt-1">
             {strings.procucevMarketplace}
@@ -853,7 +915,9 @@ export default function SellersDirectory({ onSelectRFQ, initialSellerId }: Selle
             {strings.buyerUploadedCard}
           </p>
           <p className="text-base sm:text-lg font-bold text-amber-600 dark:text-amber-400 leading-none mt-1">
-            {buyerUploadedCount}
+            <LoadingValue loading={sellerCountsLoading} size={KPI_SPINNER_SIZE}>
+              {buyerUploadedCount}
+            </LoadingValue>
           </p>
           <span className="text-[10px] text-slate-400 dark:text-slate-500 whitespace-nowrap mt-1">
             {strings.privateEnterpriseRoster}
@@ -873,10 +937,15 @@ export default function SellersDirectory({ onSelectRFQ, initialSellerId }: Selle
           </p>
           <div className="flex items-center gap-1.5 mt-1">
             <span className="text-base sm:text-lg font-bold text-slate-900 dark:text-white leading-none">
-              {avgScore ?? EMPTY_VALUE}
+              <LoadingValue loading={sellersLoading} size={KPI_SPINNER_SIZE}>
+                {avgScore ?? EMPTY_VALUE}
+              </LoadingValue>
             </span>
             <span className="text-[11px] text-amber-500 font-semibold leading-none">
-              ★ {avgRating ?? EMPTY_VALUE}
+              ★{' '}
+              <LoadingValue loading={sellersLoading} size={SUBTEXT_SPINNER_SIZE}>
+                {avgRating ?? EMPTY_VALUE}
+              </LoadingValue>
             </span>
           </div>
           <span className="text-[10px] text-slate-400 dark:text-slate-500 whitespace-nowrap mt-1">
@@ -896,7 +965,9 @@ export default function SellersDirectory({ onSelectRFQ, initialSellerId }: Selle
             {strings.quotedOpportunities}
           </p>
           <p className="text-base sm:text-lg font-bold text-emerald-600 dark:text-emerald-400 leading-none mt-1">
-            {rfqs.reduce((acc, r) => acc + (r.quotes || []).length, 0)}
+            <LoadingValue loading={isLoadingRFQs} size={KPI_SPINNER_SIZE}>
+              {rfqs.reduce((acc, r) => acc + (r.quotes || []).length, 0)}
+            </LoadingValue>
           </p>
           <span className="text-[10px] text-slate-400 dark:text-slate-500 whitespace-nowrap mt-1">
             {strings.totalBidsDelivered}
@@ -955,6 +1026,11 @@ export default function SellersDirectory({ onSelectRFQ, initialSellerId }: Selle
           className="!w-auto shrink-0 h-8.5 px-2.5 py-1 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 max-w-[180px] focus:outline-none focus:ring-1 focus:ring-emerald-500 whitespace-nowrap cursor-pointer truncate"
         >
           <option value="all">{strings.allCategories}</option>
+          {categoriesLoading && (
+            <option value="" disabled>
+              {LOADING.messages.categories}
+            </option>
+          )}
           {categoryOptions.map((cat) => (
             <option key={cat} value={cat}>
               {cat}
@@ -987,6 +1063,27 @@ export default function SellersDirectory({ onSelectRFQ, initialSellerId }: Selle
           </button>
         </div>
       </div>
+
+      {vendorLoadError && !loadingVendors && (
+        <div
+          role="alert"
+          className="flex items-start gap-2 rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 px-3 py-2 text-xs text-amber-800 dark:text-amber-200"
+        >
+          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+          <div className="flex-1 min-w-0">
+            <p className="font-semibold">{formatString(strings.vendorLoadFailed, { reason: vendorLoadError })}</p>
+            {remoteVendors.length > 0 && <p className="mt-0.5">{strings.vendorLoadStaleRows}</p>}
+          </div>
+          <button
+            type="button"
+            onClick={() => setVendorReloadKey((key) => key + 1)}
+            className="inline-flex items-center gap-1 shrink-0 rounded-lg border border-amber-300 dark:border-amber-700 px-2 py-1 font-semibold hover:bg-amber-100 dark:hover:bg-amber-900/40 cursor-pointer"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            {strings.vendorLoadRetry}
+          </button>
+        </div>
+      )}
 
       {/* DYNAMIC COLUMN SETTINGS MODAL */}
       {showColumnSettings && (
@@ -1117,12 +1214,16 @@ export default function SellersDirectory({ onSelectRFQ, initialSellerId }: Selle
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-slate-800 dark:text-slate-200">
               {paginatedSellers.length === 0 ? (
-                <tr>
-                  <td colSpan={visibleColumns.length} className="px-4 py-12 text-center text-slate-400">
-                    <p className="text-sm font-medium">{strings.noSellersFound}</p>
-                    <p className="text-xs mt-1">Try adjusting search criteria or filter selections.</p>
-                  </td>
-                </tr>
+                sellersTableLoading ? (
+                  <LoadingTableRow colSpan={visibleColumns.length} message={LOADING.messages.vendors} />
+                ) : (
+                  <tr>
+                    <td colSpan={visibleColumns.length} className="px-4 py-12 text-center text-slate-400">
+                      <p className="text-sm font-medium">{strings.noSellersFound}</p>
+                      <p className="text-xs mt-1">Try adjusting search criteria or filter selections.</p>
+                    </td>
+                  </tr>
+                )
               ) : (
                 paginatedSellers.map((seller) => {
                   const isVerified =

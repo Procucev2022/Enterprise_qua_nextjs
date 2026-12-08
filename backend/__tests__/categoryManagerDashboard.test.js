@@ -574,17 +574,17 @@ describe('Category Manager Dashboard Backend Suite', () => {
       const ym = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
 
       jest.spyOn(pool, 'query').mockImplementation(async (sql) => {
-        if (sql.includes('AS open_rfqs')) {
-          return { rows: [{ total_rfqs: 240, open_rfqs: 10, rfqs_without_quotes: 6 }] };
-        }
-        if (sql.includes('AS buyer_subscriptions')) {
-          return { rows: [{ total_buyers: 1925, buyer_subscriptions: 5 }] };
-        }
         if (sql.includes('FROM rfqs GROUP BY ym')) {
-          return { rows: [{ ym, rfqs: 160, quotes: 22 }] };
+          return { rows: [{ ym, rfqs: 240, quotes: 22, open_rfqs: 10, rfqs_without_quotes: 6 }] };
+        }
+        if (sql.includes('AS open_rfqs')) {
+          return { rows: [{ total_rfqs: 160, open_rfqs: 8, rfqs_without_quotes: 4 }] };
         }
         if (sql.includes('FROM buyer_accounts GROUP BY ym')) {
-          return { rows: [{ ym, cnt: 43, subs: 4 }] };
+          return { rows: [{ ym, cnt: 1925, subs: 5 }] };
+        }
+        if (sql.includes('AS buyer_subscriptions')) {
+          return { rows: [{ total_buyers: 43, buyer_subscriptions: 4 }] };
         }
         if (sql.includes('AS m5') && sql.includes('FROM vendors')) {
           return { rows: [{ total_vendors: 633851, m0: 0, m1: 0, m2: 0, m3: 0, m4: 610325, m5: 23526 }] };

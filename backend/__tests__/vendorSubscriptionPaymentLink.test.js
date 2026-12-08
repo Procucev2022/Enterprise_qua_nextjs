@@ -486,6 +486,6 @@ describe('GET /api/vendors/:id/payment-links and invoice download', () => {
     expect(activated.activated).toBe(true);
     const credits = storeService.getVendorRfqCredits(vendor.id);
     expect(credits.subscriptionPlan).toBe('select');
-    expect(credits.freeCreditsRemaining).toBe(149);
+    expect(credits.freeCreditsRemaining).toBe(99);
   });
 });

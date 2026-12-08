@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const storeService = require('../services/storeService');
 const domainQueries = require('../db/domainQueries');
 const pool = require('../db/pool');
@@ -77,6 +78,17 @@ async function resolveVendor(id, user) {
   return vendor;
 }
 
+/**
+ * Id of a ledger row the credit history seeds for a vendor with none. It is derived from the whole
+ * key: the former ids kept only the first characters of the vendor and RFQ ids, which vendors
+ * created close together share ("v-179620…", "v-hist-1…"), so a second vendor's seed hit the
+ * primary key ("UNIQUE constraint failed: vendor_credit_transactions.id", a 500 on its credit
+ * history in production, 2026-12-02). 41 characters at most, within the 64 of the Postgres column.
+ */
+function seededLedgerTransactionId(kind, key) {
+  return `vtx-${kind}-${crypto.createHash('sha256').update(String(key)).digest('hex').slice(0, 32)}`;
+}
+
 async function getCreditHistory(req, res, next) {
   try {
     const { id } = req.params;
@@ -90,7 +102,7 @@ async function getCreditHistory(req, res, next) {
     const creditInfo = storeService.getVendorRfqCredits(vendor.id);
     let transactions = [];
     try {
-      transactions = (await domainQueries.getVendorCreditTransactionsFromDB(vendor.id, 100)) || [];
+      transactions = (await domainQueries.getVendorCreditTransactionsFromDB(vendor.id, 1000)) || [];
     } catch (dbErr) {
       logger.warn('Failed to load vendor credit transactions from database', { vendorId: vendor.id, error: dbErr.message }, 'VENDOR_CONTROLLER');
       transactions = [];
@@ -100,7 +112,7 @@ async function getCreditHistory(req, res, next) {
     const alloc = Number(creditInfo.freeCreditsAllocated ?? 0);
     if (!transactions || transactions.length === 0) {
       await domainQueries.recordCreditTransactionInDB({
-        id: `vtx-init-${vendor.id.slice(0, 8)}`,
+        id: seededLedgerTransactionId('init', vendor.id),
         vendorId: vendor.id,
         rfqId: null,
         transactionType: 'INITIAL_ALLOCATION',
@@ -116,7 +128,7 @@ async function getCreditHistory(req, res, next) {
           runningBal = Math.max(0, runningBal - 1);
           try {
             await domainQueries.recordCreditTransactionInDB({
-              id: `vtx-rfq-${vendor.id.slice(0, 5)}-${String(rfqId).slice(0, 8)}`,
+              id: seededLedgerTransactionId('rfq', `${vendor.id}:${rfqId}`),
               vendorId: vendor.id,
               rfqId: String(rfqId),
               transactionType: 'RFQ_UNLOCK',
@@ -130,143 +142,83 @@ async function getCreditHistory(req, res, next) {
         }
       }
 
-      transactions = await domainQueries.getVendorCreditTransactionsFromDB(vendor.id, 100);
+      transactions = await domainQueries.getVendorCreditTransactionsFromDB(vendor.id, 1000);
     }
 
-    const { VENDOR_PLAN_RFQ_QUOTA } = require('../config/constants');
-    const basePlanQuota = VENDOR_PLAN_RFQ_QUOTA[vendor.subscriptionPlan];
-    const planQuota = basePlanQuota !== undefined
-      ? basePlanQuota + Math.max(0, Number(vendor.bonusRfqCredits) || 0)
-      : undefined;
+    const { reconcileVendorCreditLedger, formatCreditHistoryEntries } = require('../services/vendorCreditLedgerService');
+    const ledger = reconcileVendorCreditLedger(transactions);
     const isSubscribed = Boolean(
       creditInfo.isSubscribed ||
-      planQuota !== undefined ||
       vendor.subscriptionPlan === 'connect' ||
       vendor.subscriptionPlan === 'select'
     );
-    const liveAvailableCredits = creditInfo.freeCreditsRemaining ?? (
-      planQuota !== undefined ? Math.max(0, planQuota - (Number(vendor.rfqDownloadsUsed) || 0)) : (vendor.freeQuotationCredits ?? 0)
-    );
+    const totalCreditsAllocated = ledger.totalCreditsAllocated > 0
+      ? ledger.totalCreditsAllocated
+      : alloc;
+    const snapshotUsed = Number(creditInfo.freeCreditsUsed || vendor.rfqDownloadsUsed || 0);
+    const totalCreditsConsumed = ledger.totalCreditsConsumed > 0
+      ? Math.max(ledger.totalCreditsConsumed, snapshotUsed)
+      : snapshotUsed;
+    const availableCredits = Math.max(0, totalCreditsAllocated - totalCreditsConsumed);
 
-    let totalAllocated = 0;
-    let totalConsumed = 0;
-    let purchasedCredits = 0;
-    let adjustedCredits = 0;
-
-    for (const t of transactions) {
-      const type = String(t.transaction_type || '').toUpperCase();
-      const amt = Math.abs(Number(t.amount || 0));
-      if (/INITIAL|ALLOCATION|ADDITION/.test(type)) {
-        totalAllocated += amt;
-      } else if (/PURCHASE|UPGRADE/.test(type)) {
-        purchasedCredits += amt;
-        totalAllocated += amt;
-      } else if (/ADJUSTMENT|REFUND/.test(type)) {
-        adjustedCredits += amt;
-      } else if (Number(t.amount || 0) < 0 || type.includes('UNLOCK') || type.includes('DEDUCT') || type.includes('CONSUM') || type.includes('DELETE')) {
-        totalConsumed += amt;
-      }
-    }
-
-    if (totalAllocated === 0) {
-      totalAllocated = isSubscribed && planQuota ? planQuota : alloc;
-    }
-
-    if (totalConsumed === 0) {
-      if (Number(creditInfo.freeCreditsUsed || 0) > 0) {
-        totalConsumed = Number(creditInfo.freeCreditsUsed);
-      } else if (Number(vendor.rfqDownloadsUsed || 0) > 0) {
-        totalConsumed = Number(vendor.rfqDownloadsUsed);
-      }
-    }
-
-    const curBal = liveAvailableCredits;
     const summary = {
-      totalCreditsAllocated: isSubscribed && planQuota ? Math.max(totalAllocated, planQuota) : totalAllocated,
-      totalCreditsConsumed: totalConsumed,
-      remainingFreeCredits: curBal,
-      purchasedCredits,
-      adjustedCredits,
-      currentCreditBalance: curBal,
-      isSubscribed: Boolean(isSubscribed),
+      totalCreditsAllocated,
+      totalCreditsConsumed,
+      remainingFreeCredits: availableCredits,
+      purchasedCredits: ledger.purchasedCredits,
+      adjustedCredits: ledger.adjustedCredits,
+      currentCreditBalance: availableCredits,
+      isSubscribed,
       subscriptionPlan: creditInfo.subscriptionPlan || vendor.subscriptionPlan || 'Free Tier',
     };
 
     const rfqNumberMap = new Map();
-    const uniqueRfqIds = [...new Set((transactions || []).map((t) => t?.rfq_id).filter(Boolean).map(String))];
+    const uniqueRfqIds = [...new Set(transactions.map((t) => t.rfq_id).filter(Boolean).map(String))];
     if (uniqueRfqIds.length > 0) {
-      await Promise.all(
-        uniqueRfqIds.map(async (rid) => {
-          try {
-            const rfq = (typeof storeService.getRFQByIdAsync === 'function'
-              ? await storeService.getRFQByIdAsync(rid)
-              : null) || (typeof storeService.getRFQById === 'function' ? storeService.getRFQById(rid) : null);
-            if (rfq && rfq.rfqNumber) {
-              rfqNumberMap.set(rid, String(rfq.rfqNumber));
-            }
-          } catch (_) {
-            // Keep raw rfq_id fallback if lookup fails
+      let unresolvedIds = uniqueRfqIds;
+      if (pool.hasStorage()) {
+        try {
+          const CHUNK_SIZE = 45;
+          for (let offset = 0; offset < uniqueRfqIds.length; offset += CHUNK_SIZE) {
+            const chunk = uniqueRfqIds.slice(offset, offset + CHUNK_SIZE);
+            const placeholders = chunk.map((_, i) => `$${i + 1}`).join(', ');
+            const batchRes = await pool.query(
+              `SELECT id, rfq_number FROM rfqs WHERE id IN (${placeholders}) OR rfq_number IN (${placeholders})`,
+              chunk,
+              { d1: true, useCache: true, tag: 'rfqs', ttlMs: 30000 }
+            );
+            (batchRes.rows || []).forEach((row) => {
+              if (row && row.id && row.rfq_number) {
+                const rfqNum = String(row.rfq_number);
+                rfqNumberMap.set(String(row.id), rfqNum);
+                rfqNumberMap.set(rfqNum, rfqNum);
+              }
+            });
           }
-        })
-      );
-    }
-
-    let runningSubscribedBal = liveAvailableCredits;
-    const formattedTransactions = (transactions || []).map((t, idx) => {
-      const amt = Number(t.amount || 0);
-      const typeStr = String(t.transaction_type || '').toUpperCase();
-      const isDeduction = amt < 0 ||
-        typeStr.includes('UNLOCK') ||
-        typeStr.includes('DEDUCT') ||
-        typeStr.includes('CONSUM') ||
-        typeStr.includes('DELETE');
-      const txType = t.transaction_type || (isDeduction ? 'Credits Consumed' : 'Credits Added');
-      const absAmt = Math.abs(amt);
-
-      let creditSource = 'Qua Quotation Engine';
-      if (typeStr.includes('INITIAL')) {
-        creditSource = 'Free Tier Allocation';
-      } else if (typeStr.includes('SUBSCRIPTION') || typeStr.includes('UPGRADE')) {
-        creditSource = 'Subscription Upgrade';
-      }
-
-      let displayedBalance = t.balance_after ?? t.balanceAfter ?? null;
-      if (isSubscribed && planQuota && displayedBalance !== null) {
-        if (Number(displayedBalance) <= (alloc || 5) && planQuota > (alloc || 5)) {
-          displayedBalance = runningSubscribedBal;
-          runningSubscribedBal = Math.max(
-            0,
-            runningSubscribedBal + (isDeduction ? absAmt : -absAmt)
-          );
+          unresolvedIds = uniqueRfqIds.filter((rid) => !rfqNumberMap.has(rid));
+        } catch (_) {
+          // Fall back to store lookups if batch query fails
         }
       }
-      if (
-        idx === 0 &&
-        liveAvailableCredits !== undefined &&
-        displayedBalance !== null &&
-        (!isSubscribed || planQuota !== undefined)
-      ) {
-        displayedBalance = liveAvailableCredits;
+      if (unresolvedIds.length > 0) {
+        await Promise.all(
+          unresolvedIds.map(async (rid) => {
+            try {
+              const rfq = (typeof storeService.getRFQByIdAsync === 'function'
+                ? await storeService.getRFQByIdAsync(rid)
+                : storeService.getRFQById(rid));
+              if (rfq?.rfqNumber) {
+                rfqNumberMap.set(rid, String(rfq.rfqNumber));
+              }
+            } catch (_) {
+              // Keep raw rfq_id fallback if lookup fails
+            }
+          })
+        );
       }
+    }
 
-      const resolvedRfqId = t.rfq_id ? (rfqNumberMap.get(String(t.rfq_id)) || t.rfq_id) : null;
-
-      return {
-        id: t.id,
-        transactionId: t.id,
-        transactionDate: t.created_at || null,
-        transactionType: txType,
-        creditSource,
-        creditsAdded: isDeduction ? 0 : absAmt,
-        creditsConsumed: isDeduction ? absAmt : 0,
-        previousBalance: t.balance_after ? Number(t.balance_after) + (isDeduction ? absAmt : -absAmt) : null,
-        updatedBalance: displayedBalance,
-        relatedRfqId: resolvedRfqId,
-        status: 'COMPLETED',
-        notes: t.notes || null,
-        description: t.description || (isDeduction ? `Quotation Unlock / Deduction (${absAmt} Credits)` : `Credit top-up (${absAmt} Credits)`),
-      };
-    });
+    const formattedTransactions = formatCreditHistoryEntries(ledger, rfqNumberMap);
 
     return res.json({ success: true, summary, transactions: formattedTransactions });
   } catch (err) {

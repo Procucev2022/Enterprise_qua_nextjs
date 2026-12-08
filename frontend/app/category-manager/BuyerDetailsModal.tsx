@@ -20,8 +20,12 @@ import {
 import { useApp } from '@/lib/store';
 import authClient from '@/lib/authClient';
 import type { BuyerAccount, RFQItem } from '@/lib/types';
-import { formatCurrency } from '@/lib/constants';
+import { LOADING_INDICATOR_SIZES, formatCurrency } from '@/lib/constants';
 import { UI_STRINGS } from '@/lib/uiStrings';
+import { LoadingValue } from '@/app/components/LoadingIndicators';
+
+// Spinner size for the 9-10px badges. Values in the body use the default size.
+const BADGE_SPINNER_SIZE = LOADING_INDICATOR_SIZES.syncing;
 
 interface BuyerDetailsModalProps {
   isOpen: boolean;
@@ -40,10 +44,11 @@ export default function BuyerDetailsModal({
   rfq,
   onOpenDossier,
 }: BuyerDetailsModalProps) {
-  const { buyerAccounts = [] } = useApp() || {};
+  const { buyerAccounts = [], isLoadingDB } = useApp() || {};
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const [liveProfile, setLiveProfile] = useState<any>(null);
-  const [loadingProfile, setLoadingProfile] = useState<boolean>(false);
+  // The profile is requested when the modal opens, so the first paint after opening is the loading state.
+  const [loadingProfile, setLoadingProfile] = useState<boolean>(true);
   const [profileLoadError, setProfileLoadError] = useState<string | null>(null);
   const [profileSyncWarning, setProfileSyncWarning] = useState<string | null>(null);
   const [profileRetryToken, setProfileRetryToken] = useState(0);
@@ -73,6 +78,8 @@ export default function BuyerDetailsModal({
       setLiveProfile(null);
       setProfileLoadError(null);
       setProfileSyncWarning(null);
+      // Reopening requests the profile again, so the next first paint shows it as loading.
+      setLoadingProfile(true);
       return;
     }
     let isMounted = true;
@@ -135,6 +142,13 @@ export default function BuyerDetailsModal({
 
   if (!isOpen) return null;
 
+  // Buyer accounts arrive with the bootstrap. While none has loaded, an account that is not found
+  // is not yet a real "no account".
+  const accountsLoading = Boolean(isLoadingDB) && buyerAccounts.length === 0;
+  // A value the live profile or the store account may still supply shows as loading, not as
+  // "Not Provided" or a default, until both have loaded.
+  const detailsLoading = loadingProfile || accountsLoading;
+
   // Resolved display attributes prioritizing database profile with comprehensive fallbacks
   const displayOrgName =
     liveProfile?.companyName ||
@@ -148,10 +162,10 @@ export default function BuyerDetailsModal({
     liveProfile?.brandName ||
     (account?.brandName && account.brandName !== displayOrgName ? account.brandName : null);
 
-  const displayOrgType =
+  const recordedOrgType =
     liveProfile?.organizationType ||
-    (account as any)?.organizationType ||
-    'Public Limited';
+    (account as any)?.organizationType;
+  const displayOrgType = recordedOrgType || 'Public Limited';
 
   const hasRealContact = Boolean(liveProfile?.contactName || liveProfile?.contactPerson || account?.contactPerson || (rfq as any)?.raisedByName);
   const displayContact =
@@ -256,8 +270,10 @@ export default function BuyerDetailsModal({
   const displayCategories: Array<{ major?: string; minor?: string } | string> =
     liveProfile?.categories?.length ? liveProfile.categories : (account as any)?.categories || [];
 
-  const displaySourcingMode = rfq?.sourcingMode || account?.sourcingMode || liveProfile?.sourcingMode || 'mode_0';
-  const displayPlan = account?.subscriptionPlan || liveProfile?.subscriptionPlan || 'free_trial';
+  const recordedSourcingMode = rfq?.sourcingMode || account?.sourcingMode || liveProfile?.sourcingMode;
+  const displaySourcingMode = recordedSourcingMode || 'mode_0';
+  const recordedPlan = account?.subscriptionPlan || liveProfile?.subscriptionPlan;
+  const displayPlan = recordedPlan || 'free_trial';
 
     const isVerified = Boolean(
     account?.status === 'ACTIVE_VERIFIED' ||
@@ -300,7 +316,10 @@ export default function BuyerDetailsModal({
                     ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 border-emerald-200/60 dark:border-emerald-800/60'
                     : 'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border-amber-200/60 dark:border-amber-800/60'
                 }`}>
-                  <CheckCircle2 size={11} /> {isVerified ? UI_STRINGS.buyerProfile.verifiedBuyer : UI_STRINGS.buyerProfile.unverifiedBuyer}
+                  {/* The profile may still supply the GSTIN that verifies the buyer. */}
+                  <LoadingValue loading={!isVerified && detailsLoading} size={BADGE_SPINNER_SIZE}>
+                    <CheckCircle2 size={11} /> {isVerified ? UI_STRINGS.buyerProfile.verifiedBuyer : UI_STRINGS.buyerProfile.unverifiedBuyer}
+                  </LoadingValue>
                 </span>
                 {loadingProfile && (
                   <span className="inline-flex items-center gap-1 text-[11px] text-slate-400">
@@ -367,25 +386,28 @@ export default function BuyerDetailsModal({
             <div>
               <span className="text-[10px] uppercase font-bold text-slate-400 tracking-wider block">Entity Type</span>
               <span className="font-extrabold text-slate-800 dark:text-gray-200 mt-0.5 block truncate">
-                {displayOrgType}
+                <LoadingValue loading={detailsLoading && !recordedOrgType}>{displayOrgType}</LoadingValue>
               </span>
             </div>
             <div>
               <span className="text-[10px] uppercase font-bold text-slate-400 tracking-wider block">Sourcing Mode</span>
               <span className="font-extrabold text-indigo-600 dark:text-indigo-400 uppercase mt-0.5 block">
-                {displaySourcingMode.replace('_', ' ')}
+                <LoadingValue loading={detailsLoading && !recordedSourcingMode}>
+                  {displaySourcingMode.replace('_', ' ')}
+                </LoadingValue>
               </span>
             </div>
             <div>
               <span className="text-[10px] uppercase font-bold text-slate-400 tracking-wider block">Plan Tier</span>
               <span className="font-extrabold text-slate-800 dark:text-gray-200 capitalize mt-0.5 block">
-                {displayPlan.replace('_', ' ')}
+                <LoadingValue loading={detailsLoading && !recordedPlan}>{displayPlan.replace('_', ' ')}</LoadingValue>
               </span>
             </div>
             <div>
               <span className="text-[10px] uppercase font-bold text-slate-400 tracking-wider block">Total Spend</span>
               <span className="font-extrabold text-emerald-600 dark:text-emerald-400 mt-0.5 block">
-                {account?.totalSpend || '₹0'}
+                {/* Total spend is held on the store account only, not on the live profile. */}
+                <LoadingValue loading={accountsLoading}>{account?.totalSpend || '₹0'}</LoadingValue>
               </span>
             </div>
           </div>
@@ -413,7 +435,13 @@ export default function BuyerDetailsModal({
                       ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-400 border border-emerald-200/60 dark:border-emerald-800/60'
                       : 'bg-slate-100 dark:bg-gray-800 text-slate-400 border border-slate-200 dark:border-slate-700'
                   }`}>
-                    {displayContact ? 'Verified' : 'Unavailable'}
+                    {displayContact ? (
+                      'Verified'
+                    ) : (
+                      <LoadingValue loading={detailsLoading} size={BADGE_SPINNER_SIZE}>
+                        Unavailable
+                      </LoadingValue>
+                    )}
                   </span>
                 </div>
                 <div className="mt-1">
@@ -430,7 +458,7 @@ export default function BuyerDetailsModal({
                     </>
                   ) : (
                     <span className="text-slate-400 dark:text-gray-500 italic text-xs block">
-                      Not Provided
+                      <LoadingValue loading={detailsLoading}>Not Provided</LoadingValue>
                     </span>
                   )}
                 </div>
@@ -462,7 +490,9 @@ export default function BuyerDetailsModal({
                       {displayEmail}
                     </a>
                   ) : (
-                    <span className="text-slate-400 dark:text-gray-500 italic text-xs">Not Provided</span>
+                    <span className="text-slate-400 dark:text-gray-500 italic text-xs">
+                      <LoadingValue loading={detailsLoading}>Not Provided</LoadingValue>
+                    </span>
                   )}
                 </div>
               </div>
@@ -493,7 +523,9 @@ export default function BuyerDetailsModal({
                       {displayPhone}
                     </a>
                   ) : (
-                    <span className="text-slate-400 dark:text-gray-500 italic text-xs">Not Provided</span>
+                    <span className="text-slate-400 dark:text-gray-500 italic text-xs">
+                      <LoadingValue loading={detailsLoading}>Not Provided</LoadingValue>
+                    </span>
                   )}
                 </div>
               </div>
@@ -526,7 +558,9 @@ export default function BuyerDetailsModal({
                         </p>
                       </>
                     ) : (
-                      <span className="text-slate-400 dark:text-gray-500 italic text-xs">Location Not Provided</span>
+                      <span className="text-slate-400 dark:text-gray-500 italic text-xs">
+                        <LoadingValue loading={detailsLoading}>Location Not Provided</LoadingValue>
+                      </span>
                     )}
                   </div>
                 </div>
@@ -556,7 +590,9 @@ export default function BuyerDetailsModal({
                     </button>
                   </div>
                 ) : (
-                  <span className="italic text-slate-400 text-xs">Not Provided</span>
+                  <span className="italic text-slate-400 text-xs">
+                    <LoadingValue loading={detailsLoading}>Not Provided</LoadingValue>
+                  </span>
                 )}
               </div>
 
@@ -576,7 +612,9 @@ export default function BuyerDetailsModal({
                     </button>
                   </div>
                 ) : (
-                  <span className="italic text-slate-400 text-xs">Not Provided</span>
+                  <span className="italic text-slate-400 text-xs">
+                    <LoadingValue loading={detailsLoading}>Not Provided</LoadingValue>
+                  </span>
                 )}
               </div>
 
@@ -596,7 +634,9 @@ export default function BuyerDetailsModal({
                     </button>
                   </div>
                 ) : (
-                  <span className="italic text-slate-400 text-xs">Not Provided</span>
+                  <span className="italic text-slate-400 text-xs">
+                    <LoadingValue loading={detailsLoading}>Not Provided</LoadingValue>
+                  </span>
                 )}
               </div>
             </div>
@@ -611,11 +651,13 @@ export default function BuyerDetailsModal({
               <div className="flex items-start gap-2">
                 <MapPin size={15} className="text-indigo-500 mt-0.5 shrink-0" />
                 <div className="min-w-0">
-                  <p className="font-bold text-slate-900 dark:text-white">{displayStreet}</p>
-                  <p className="text-slate-700 dark:text-gray-300 font-medium">
-                    {displayCity}, {displayState} — <span className="font-mono font-bold">{displayPincode}</span>
-                  </p>
-                  <p className="text-[11px] text-slate-400 font-extrabold uppercase tracking-wider">{displayCountry}</p>
+                  <LoadingValue loading={detailsLoading && !fullLocationString}>
+                    <p className="font-bold text-slate-900 dark:text-white">{displayStreet}</p>
+                    <p className="text-slate-700 dark:text-gray-300 font-medium">
+                      {displayCity}, {displayState} — <span className="font-mono font-bold">{displayPincode}</span>
+                    </p>
+                    <p className="text-[11px] text-slate-400 font-extrabold uppercase tracking-wider">{displayCountry}</p>
+                  </LoadingValue>
                 </div>
               </div>
             </div>

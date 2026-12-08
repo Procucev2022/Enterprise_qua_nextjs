@@ -2,6 +2,15 @@ import type { ReactNode } from 'react';
 
 export type UserRole = 'buyer' | 'category_manager' | 'vendor' | 'admin';
 
+/** Collections the route loader keeps loaded, each with its own freshness record. */
+export type RouteDataKey = 'rfqs' | 'bootstrap' | 'activeBuyerAccount' | 'aiFeed' | 'vendorCredits' | 'adminAccounts';
+
+/** When a collection's last successful load started, and how many API writes had settled by then. */
+export interface RouteDataLoad {
+  startedAt: number;
+  settledWrites: number;
+}
+
 export type SourcingMode = 'mode_0' | 'mode_1' | 'mode_2' | 'mode_3';
 
 export type VendorSubscriptionPlan = 'premium' | 'connect' | 'select' | 'premium_network' | 'unlimited';
@@ -75,6 +84,7 @@ export interface LineItemQuote {
   gstAmount?: number;
   leadTimeDays?: number;
   warrantyYears?: number;
+  warranty?: number;
   remarks?: string;
 }
 
@@ -161,9 +171,12 @@ export interface VendorChannelEmail {
 export interface VendorFollowUpRecord {
   id?: string;
   name?: string;
+  companyName?: string | null;
   vendorId: string;
   vendorName: string;
   phone: string;
+  vendorPhone?: string | null;
+  vendorEmail?: string | null;
   contactPerson: string;
   isBuyerUploaded?: boolean | null;
   source?: string | null;
@@ -461,6 +474,8 @@ export interface FetchAllVendorsOptions {
   /** Filter to only subscription (paid/tier) vendors. */
   subscription?: boolean;
   subscriptionOnly?: boolean;
+  /** Filter to only buyer-uploaded vendors (across all buyers for CM/Admin; scoped to own for buyer). */
+  buyerUploadedOnly?: boolean;
 }
 
 /** Outcome of fetching one page of the full (unfiltered-by-category) vendor directory. */
@@ -662,6 +677,18 @@ export interface RFQAiSummary {
   generatedAt: string;
 }
 
+/**
+ * Whether the signed-in vendor is on an RFQ's invite list, decided by the server. A vendor's copy
+ * of an RFQ carries only its own assignedVendors entry, never the other invited suppliers, so the
+ * vendor portal reads this instead of searching the list. Absent for buyers and category managers.
+ */
+export interface VendorRfqViewerAssignment {
+  /** The RFQ has an invite list (assignedVendors, or followUpData.vendors when it has none). */
+  hasAssignedVendors: boolean;
+  /** The signed-in vendor is on that list, by id, email or name. */
+  isAssigned: boolean;
+}
+
 export interface RFQItem {
   id: string;
   rfqNumber: string;
@@ -724,6 +751,8 @@ export interface RFQItem {
    * category-manager/all-rfqs.tsx's "Invite Vendors" action.
    */
   assignedVendors?: RFQAssignedVendor[];
+  /** Set on a vendor's copy of the RFQ. See VendorRfqViewerAssignment. */
+  viewerAssignment?: VendorRfqViewerAssignment;
   /** Count of Procucev network vendors associated with this RFQ version */
   procucevVendorCount?: number;
   /** Whether RFQ is pending manual vendor assignment by a Category Manager */
@@ -804,6 +833,7 @@ export interface RFQBroadcast {
 export interface RFQAssignedVendor {
   id?: string;
   name: string;
+  companyName?: string | null;
   /** Ownership fields copied from the vendor record. isBuyerUploaded (vendor-summary) reads them. */
   isBuyerUploaded?: boolean | null;
   isProcucevNetwork?: boolean | null;
@@ -943,6 +973,8 @@ export interface VendorOpportunity {
   sourcingMode?: string;
   category?: string;
   assignedVendors?: RFQAssignedVendor[];
+  /** Copied from the RFQ (RFQItem.viewerAssignment). */
+  viewerAssignment?: VendorRfqViewerAssignment;
   createdAt?: string;
 }
 
@@ -1083,6 +1115,7 @@ export interface VendorEvaluationSelectOption {
   phone: string | null;
   isBuyerUploaded: boolean;
   overallScore: number | null;
+  buyerAttribution?: string | null;
 }
 
 /** Props of the buyer evaluation summary screen. */
@@ -1090,6 +1123,7 @@ export interface VendorEvaluationSummaryProps {
   evaluationRecord?: VendorEvaluationRecord | null;
   vendorEvaluation?: VendorEvaluationRecord | null;
   onBack?: () => void;
+  portalMode?: 'buyer' | 'management';
 }
 
 export interface VendorEvaluationRecord {
@@ -2474,6 +2508,8 @@ export interface UserSession {
    */
   vendorMasterUploaded?: boolean;
   authMethod?: 'PASSWORD' | 'EMAIL_OTP' | 'TEMP_PASSWORD' | 'INSTANT_DEMO';
+  emailVerified?: boolean;
+  verificationStatus?: string | null;
 }
 
 export interface BuyerOnboardingPayload {
@@ -4010,6 +4046,8 @@ export interface ActionCenterSummaryPopupModalProps<T = Record<string, unknown>>
   searchPlaceholder?: string;
   searchKeys?: string[];
   initialPageSize?: number;
+  isLoading?: boolean;
+  error?: string | null;
 }
 
 /** Category properties present on a resolved assigned/invited supplier entry. */
@@ -4146,6 +4184,7 @@ export interface BidComparisonLineItemPricing {
 /** Computed commercial summary values for one vendor quote column. */
 export interface BidComparisonQuoteSummary {
   basicAmount: number | null;
+  discountAmount: number | null;
   gstAmount: number | null;
   totalAmount: number | null;
   deliveryCharges: number;
@@ -4245,6 +4284,76 @@ export interface WorkspaceViewProps {
   basePath?: WorkspaceBasePath;
 }
 
+export type AdminAccountRole = 'buyer' | 'vendor';
+
+export type AdminAccountRoleFilter = 'all' | AdminAccountRole;
+
+export type AdminAccountSortField =
+  | 'companyName'
+  | 'name'
+  | 'email'
+  | 'phone'
+  | 'address'
+  | 'registerDate'
+  | 'role'
+  | 'status';
+
+export interface AdminAccountRecord {
+  id: string;
+  companyName: string;
+  name: string;
+  email: string;
+  phone: string;
+  address: string;
+  registerDate: string;
+  role: AdminAccountRole;
+  status: string;
+  organizationId?: string | null;
+}
+
+export interface AdminAccountsCounts {
+  allAccountsCount: number;
+  buyersCount: number;
+  vendorsCount: number;
+  rfqsCount: number;
+}
+
+export interface AdminAccountsResponse {
+  success: boolean;
+  accounts: AdminAccountRecord[];
+  counts: AdminAccountsCounts;
+  totalMatching?: number;
+  hasMore?: boolean;
+  buyerAccounts?: BuyerAccount[];
+  vendors?: VendorEntry[];
+  error?: string;
+  aborted?: boolean;
+}
+
+export interface AdminAccountCreatePayload {
+  role: AdminAccountRole;
+  email: string;
+  phone: string;
+  companyName?: string;
+  name?: string;
+  address?: string;
+  password?: string;
+}
+
+export interface AdminAccountMutationResponse {
+  success: boolean;
+  account?: AdminAccountRecord;
+  accounts?: AdminAccountRecord[];
+  counts?: AdminAccountsCounts;
+  buyerAccounts?: BuyerAccount[];
+  vendors?: VendorEntry[];
+  removedId?: string;
+  removedEmail?: string;
+  message?: string;
+  error?: string;
+  details?: Record<string, string>;
+}
+
 /** Result of resolving and validating submitted division and category tags on buyer vendor forms. */
 export type VendorSubmittedCategoriesResult =
   | {
@@ -4272,5 +4381,67 @@ export interface AddVendorButtonProps {
   /** Optional icon size in pixels for the `+` icon inside the trigger button (default 14). */
   iconSize?: number;
   /** Optional `data-testid` attribute for the trigger button (default `'open-add-vendor-modal'`). */
+  testId?: string;
+}
+
+/**
+ * Props for `LoadingValue`: an inline spinner shown in place of a count, amount or
+ * badge value whose data is still being fetched, so the screen never shows a zero
+ * or a dash that is not real.
+ */
+export interface LoadingValueProps {
+  /** True while the value is still being fetched. When false, `children` render unchanged. */
+  loading: boolean;
+  /** The real value, rendered once loading has finished. */
+  children?: ReactNode;
+  /** Accessible name and tooltip for the spinner. Defaults to `UI_STRINGS.loadingStates.value`. */
+  label?: string;
+  /** Icon size in pixels. Defaults to `LOADING_INDICATOR_SIZES.value`. */
+  size?: number;
+  /** Extra classes for the spinner wrapper, e.g. a text colour matching the value it replaces. */
+  className?: string;
+  /** `data-testid` for the spinner wrapper. Defaults to `LOADING_INDICATOR_TEST_IDS.value`. */
+  testId?: string;
+}
+
+/**
+ * Props for `LoadingState`: a block placeholder (spinner plus message) for a list,
+ * table body, chart or panel whose data is still being fetched.
+ */
+export interface LoadingStateProps {
+  /** Message under the spinner. Defaults to `UI_STRINGS.loadingStates.fetching`. */
+  message?: string;
+  /** Icon size in pixels. Defaults to `LOADING_INDICATOR_SIZES.block` (or `.compact` when `compact`). */
+  size?: number;
+  /** Uses less vertical padding, for table rows, dropdowns and small cards. */
+  compact?: boolean;
+  /** Extra classes for the wrapper. */
+  className?: string;
+  /** `data-testid` for the wrapper. Defaults to `LOADING_INDICATOR_TEST_IDS.state`. */
+  testId?: string;
+}
+
+/** Props for `LoadingTableRow`: a full-width table row holding a `LoadingState`. */
+export interface LoadingTableRowProps {
+  /** Number of columns the row spans. */
+  colSpan: number;
+  /** Message under the spinner. Defaults to `UI_STRINGS.loadingStates.fetching`. */
+  message?: string;
+  /** `data-testid` for the row. Defaults to `LOADING_INDICATOR_TEST_IDS.tableRow`. */
+  testId?: string;
+}
+
+/**
+ * Props for `SyncingIndicator`: a small "Syncing…" badge shown while data that is
+ * already on screen is being refreshed in the background.
+ */
+export interface SyncingIndicatorProps {
+  /** True while the refresh is in flight. Nothing renders when false. */
+  active: boolean;
+  /** Badge text. Defaults to `UI_STRINGS.loadingStates.syncing`. */
+  label?: string;
+  /** Extra classes for the badge. */
+  className?: string;
+  /** `data-testid` for the badge. Defaults to `LOADING_INDICATOR_TEST_IDS.syncing`. */
   testId?: string;
 }

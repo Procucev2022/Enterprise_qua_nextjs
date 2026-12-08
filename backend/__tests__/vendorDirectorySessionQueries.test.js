@@ -473,18 +473,17 @@ describe('vendorDirectorySessionQueries', () => {
         .rejects.toMatchObject({ code: 'PERSISTENCE_UNAVAILABLE' });
     });
 
-    test('queries DB with all filter conditions and pagination', async () => {
-      jest.spyOn(pool, 'rows')
-        .mockResolvedValueOnce([{ total: 1 }]) // count
-        .mockResolvedValueOnce([
-          {
-            id: 'sess-hist-1',
-            user_uuid: 'u-1',
-            email: 'hist@procucev.com',
-            status: 'CLOSED',
-            login_at: '2026-10-29T10:00:00.000Z',
-          },
-        ]); // list
+    test('queries DB with all filter conditions and pagination in one window-count statement', async () => {
+      const rowsSpy = jest.spyOn(pool, 'rows').mockResolvedValueOnce([
+        {
+          id: 'sess-hist-1',
+          user_uuid: 'u-1',
+          email: 'hist@procucev.com',
+          status: 'CLOSED',
+          login_at: '2026-10-29T10:00:00.000Z',
+          total_count: 1,
+        },
+      ]);
 
       const result = await vendorDirectorySessionQueries.listSessionHistory({
         email: 'hist@procucev.com',
@@ -498,11 +497,26 @@ describe('vendorDirectorySessionQueries', () => {
         offset: 0,
       });
 
+      expect(rowsSpy).toHaveBeenCalledTimes(1);
       expect(result.total).toBe(1);
       expect(result.sessions).toHaveLength(1);
+      expect(result.sessions[0].total_count).toBeUndefined();
       expect(result.page).toBe(1);
       expect(result.pageSize).toBe(10);
       expect(result.totalPages).toBe(1);
+    });
+
+    test('falls back to a count query only when offset > 0 returns an empty page', async () => {
+      const rowsSpy = jest.spyOn(pool, 'rows')
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([{ total: 14 }]);
+
+      const result = await vendorDirectorySessionQueries.listSessionHistory({ limit: 10, page: 3, offset: 20 });
+
+      expect(rowsSpy).toHaveBeenCalledTimes(2);
+      expect(result.sessions).toEqual([]);
+      expect(result.total).toBe(14);
+      expect(result.totalPages).toBe(2);
     });
 
     test('falls back to memory filtering when DB query fails', async () => {

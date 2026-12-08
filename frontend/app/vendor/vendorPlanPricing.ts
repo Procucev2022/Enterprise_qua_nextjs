@@ -1,5 +1,6 @@
 import type { SubscriptionPricingResponse } from '@/lib/subscriptionPaymentClient';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
+import { VENDOR_PLAN_PRICING_CONSTANTS } from '@/lib/constants';
 
 /** The paid vendor tiers that are sold through a Zoho payment link. */
 export type PaidVendorPlanId = 'connect' | 'select';
@@ -41,6 +42,8 @@ export function getPaidVendorPlanPrice(
     basePrice: formatVendorPlanAmount(row.baseDurationPrice),
     gstAmount: formatVendorPlanAmount(row.gstAmount),
     gstLabel: isFiniteNumber(gstPercent) ? `${gstPercent}%` : 'GST',
+    gstPercent: isFiniteNumber(gstPercent) ? gstPercent : undefined,
+    isUpgradeDifference: false as const,
   };
 }
 
@@ -77,7 +80,15 @@ export function getPaidVendorUpgradePrice(
     basePrice: formatVendorPlanAmount(selectRow.baseDurationPrice - connectRow.baseDurationPrice),
     gstAmount: formatVendorPlanAmount(selectRow.gstAmount - connectRow.gstAmount),
     gstLabel: isFiniteNumber(gstPercent) ? `${gstPercent}%` : 'GST',
-    isUpgradeDifference: true,
+    gstPercent: isFiniteNumber(gstPercent) ? gstPercent : undefined,
+    isUpgradeDifference: true as const,
+    originalBasePrice: formatVendorPlanAmount(selectRow.baseDurationPrice),
+    originalGstAmount: formatVendorPlanAmount(selectRow.gstAmount),
+    originalTotalWithGst: formatVendorPlanAmount(selectRow.totalWithGst),
+    discountBaseAmount: formatVendorPlanAmount(connectRow.baseDurationPrice),
+    discountGstAmount: formatVendorPlanAmount(connectRow.gstAmount),
+    discountTotalAmount: formatVendorPlanAmount(connectRow.totalWithGst),
+    discountLabel: 'Connect Plan Upgrade Credit',
   };
 }
 

@@ -126,7 +126,7 @@ function LoginPageContent() {
           return sp.get('email');
         }
       }
-    } catch {}
+    } catch { }
     return null;
   })();
   const initialEmail = (emailQuery || emailFromRedirect || '').trim();
@@ -145,6 +145,7 @@ function LoginPageContent() {
   // the role comes from the account record after authentication.
   const [loginAuthMode, setLoginAuthMode] = useState<'password' | 'email_otp'>('password');
   const [loginOtpSent, setLoginOtpSent] = useState(false);
+  const [loginOtpDelivery, setLoginOtpDelivery] = useState<OtpDeliveryReport | null>(null);
   const [loginOtpInput, setLoginOtpInput] = useState('');
   const [otpVerificationWarning, setOtpVerificationWarning] = useState(false);
 
@@ -234,8 +235,8 @@ function LoginPageContent() {
         currentUserSession?.role === 'vendor' && currentUserSession.passwordChangeRequired
           ? (redirectParam ? `/vendor-first-login?redirect=${encodeURIComponent(targetRoute)}` : '/vendor-first-login')
           : currentUserSession?.role === 'buyer' && (currentUserSession.passwordChangeRequired || currentUserSession.onboardingRequired)
-          ? (redirectParam ? `/buyer-first-login?redirect=${encodeURIComponent(targetRoute)}` : '/buyer-first-login')
-          : targetRoute;
+            ? (redirectParam ? `/buyer-first-login?redirect=${encodeURIComponent(targetRoute)}` : '/buyer-first-login')
+            : targetRoute;
       router.replace(destination);
     }
   }, [isLoggedIn, currentRole, currentUserSession, router, redirectParam]);
@@ -249,7 +250,12 @@ function LoginPageContent() {
     setCurrentUserSession(user);
     setIsLoggedIn(true);
     setCurrentRole(user.role);
-    if (typeof refreshFromDB === 'function') {
+    const requiresFirstLoginOnboarding =
+      (user.role === 'vendor' && Boolean(user.passwordChangeRequired)) ||
+      (user.role === 'buyer' && Boolean(user.passwordChangeRequired || user.onboardingRequired));
+    // Deduped in store.tsx via dedupeRequest('bootstrap') so it coalesces with WorkspaceShell.
+    // Skip while mandatory first-login onboarding is active so /api/bootstrap is not fetched prematurely.
+    if (!requiresFirstLoginOnboarding && typeof refreshFromDB === 'function') {
       void refreshFromDB();
     }
     showToast(
@@ -270,8 +276,8 @@ function LoginPageContent() {
       user.role === 'vendor' && user.passwordChangeRequired
         ? (redirectParam ? `/vendor-first-login?redirect=${encodeURIComponent(targetRoute)}` : '/vendor-first-login')
         : user.role === 'buyer' && (user.passwordChangeRequired || user.onboardingRequired)
-        ? (redirectParam ? `/buyer-first-login?redirect=${encodeURIComponent(targetRoute)}` : '/buyer-first-login')
-        : targetRoute
+          ? (redirectParam ? `/buyer-first-login?redirect=${encodeURIComponent(targetRoute)}` : '/buyer-first-login')
+          : targetRoute
     );
   };
 
@@ -296,8 +302,9 @@ function LoginPageContent() {
     const email = loginEmail.trim();
     const rawMobile = loginMobile.trim();
     const mobile = rawMobile.replace(/\D/g, '');
+    const password = loginPassword.trim();
 
-    if (!email || !mobile || !loginPassword) {
+    if (!email || !mobile || !password) {
       showToast(AUTH.missingFieldsTitle, AUTH.loginFieldsRequired, 'warning');
       return;
     }
@@ -310,7 +317,7 @@ function LoginPageContent() {
     const { isValid, fieldErrors } = validateFormData(FORM_SCHEMAS.loginForm, {
       email,
       mobile,
-      password: loginPassword,
+      password,
     });
     if (!isValid) {
       showToast(AUTH.signInFailedTitle, Object.values(fieldErrors)[0], 'warning');
@@ -319,7 +326,7 @@ function LoginPageContent() {
 
     setSubmitting(true);
     try {
-      const response = await authClient.loginWithPassword(email.toLowerCase(), loginPassword, mobile);
+      const response = await authClient.loginWithPassword(email.toLowerCase(), password, mobile);
       if (response.success && response.user) {
         if (response.user.role === 'buyer' && typeof window !== 'undefined') {
           const dismissKey = `procucev_profile_completion_dismissed_${String(response.user.id || response.user.email || 'buyer').toLowerCase()}`;
@@ -369,6 +376,7 @@ function LoginPageContent() {
       }
       // The code is never filled in or shown here. The user types the one that arrives.
       setLoginOtpInput('');
+      setLoginOtpDelivery(response.delivery || null);
       setLoginOtpSent(true);
       showToast(
         AUTH.otpRequestedTitle,
@@ -395,6 +403,7 @@ function LoginPageContent() {
         failOtpRequest(AUTH.otpRequestFailedTitle, response.error);
         return;
       }
+      setLoginOtpDelivery(response.delivery || null);
       showToast(
         AUTH.otpRequestedTitle,
         response.message || otpDispatchFallback(email),
@@ -629,10 +638,6 @@ function LoginPageContent() {
         // The plan and free-RFQ balance come from the stored account record, which the
         // store syncs into state. The page does not write its own values here.
         setInitialSetupModalOpen(true);
-      } else if (selectedRegRole === 'vendor') {
-        if (typeof refreshFromDB === 'function') {
-          void refreshFromDB();
-        }
       }
 
       showToast(
@@ -662,19 +667,18 @@ function LoginPageContent() {
   const helperText = 'text-[11px] leading-snug text-slate-500 dark:text-gray-400 italic block mt-1.5';
 
   const otpModeActive = loginAuthMode === 'email_otp';
+  const smsFallbackOnly = loginOtpDelivery?.email === 'failed' && loginOtpDelivery?.sms === 'sent';
 
   const tabClass = (active: boolean) =>
-    `pb-2.5 -mb-px text-sm sm:text-base border-b-2 transition-all ${
-      active
-        ? 'font-bold text-[#0B1B3D] dark:text-white border-[#1D5BD8]'
-        : 'font-semibold text-slate-500 dark:text-gray-500 border-transparent hover:text-slate-700 dark:hover:text-gray-300'
+    `pb-2.5 -mb-px text-sm sm:text-base border-b-2 transition-all ${active
+      ? 'font-bold text-[#0B1B3D] dark:text-white border-[#1D5BD8]'
+      : 'font-semibold text-slate-500 dark:text-gray-500 border-transparent hover:text-slate-700 dark:hover:text-gray-300'
     }`;
 
   const modeClass = (active: boolean) =>
-    `flex-1 py-1.5 rounded-lg text-sm leading-5 transition-all flex items-center justify-center ${
-      active
-        ? 'bg-white dark:bg-gray-900 text-[#0B1B3D] dark:text-white font-bold shadow-[0_1px_3px_rgba(15,23,42,0.12)]'
-        : 'text-slate-600 dark:text-gray-400 font-semibold hover:text-slate-800'
+    `flex-1 py-1.5 rounded-lg text-sm leading-5 transition-all flex items-center justify-center ${active
+      ? 'bg-white dark:bg-gray-900 text-[#0B1B3D] dark:text-white font-bold shadow-[0_1px_3px_rgba(15,23,42,0.12)]'
+      : 'text-slate-600 dark:text-gray-400 font-semibold hover:text-slate-800'
     }`;
 
   return (
@@ -742,23 +746,20 @@ function LoginPageContent() {
                     }
                   >
                     <div
-                      className={`w-7 h-7 rounded-full flex items-center justify-center font-bold text-xs mb-2 ${
-                        s.highlight ? 'bg-[#38C3F2] text-[#0B1B3D]' : 'bg-[#0E2A5C] text-white'
-                      }`}
+                      className={`w-7 h-7 rounded-full flex items-center justify-center font-bold text-xs mb-2 ${s.highlight ? 'bg-[#38C3F2] text-[#0B1B3D]' : 'bg-[#0E2A5C] text-white'
+                        }`}
                     >
                       {s.n}
                     </div>
                     <div
-                      className={`font-bold text-sm leading-snug ${
-                        s.highlight ? 'text-white' : 'text-[#0B1B3D] dark:text-white'
-                      }`}
+                      className={`font-bold text-sm leading-snug ${s.highlight ? 'text-white' : 'text-[#0B1B3D] dark:text-white'
+                        }`}
                     >
                       {s.title}
                     </div>
                     <div
-                      className={`text-xs mt-1 leading-snug ${
-                        s.highlight ? 'text-blue-200' : 'text-slate-500 dark:text-slate-400'
-                      }`}
+                      className={`text-xs mt-1 leading-snug ${s.highlight ? 'text-blue-200' : 'text-slate-500 dark:text-slate-400'
+                        }`}
                     >
                       {s.sub}
                     </div>
@@ -775,14 +776,14 @@ function LoginPageContent() {
               <div className="flex items-center gap-6 border-b border-slate-200 dark:border-gray-800">
                 <button
                   type="button"
-                  onClick={() => { setAuthTab('login'); setLoginOtpSent(false); setOtpVerificationWarning(false); }}
+                  onClick={() => { setAuthTab('login'); setLoginOtpSent(false); setLoginOtpDelivery(null); setOtpVerificationWarning(false); }}
                   className={tabClass(authTab === 'login')}
                 >
                   Sign In
                 </button>
                 <button
                   type="button"
-                  onClick={() => { setAuthTab('register'); setLoginOtpSent(false); setOtpVerificationWarning(false); }}
+                  onClick={() => { setAuthTab('register'); setLoginOtpSent(false); setLoginOtpDelivery(null); setOtpVerificationWarning(false); }}
                   className={tabClass(authTab === 'register')}
                 >
                   Create Account
@@ -800,14 +801,14 @@ function LoginPageContent() {
                     <div className="flex rounded-xl bg-[#EEF2F6] dark:bg-gray-800/80 p-1">
                       <button
                         type="button"
-                        onClick={() => { setLoginAuthMode('password'); setLoginOtpSent(false); setOtpVerificationWarning(false); }}
+                        onClick={() => { setLoginAuthMode('password'); setLoginOtpSent(false); setLoginOtpDelivery(null); setOtpVerificationWarning(false); }}
                         className={modeClass(loginAuthMode === 'password')}
                       >
                         Password
                       </button>
                       <button
                         type="button"
-                        onClick={() => { setLoginAuthMode('email_otp'); setLoginOtpSent(false); setOtpVerificationWarning(false); }}
+                        onClick={() => { setLoginAuthMode('email_otp'); setLoginOtpSent(false); setLoginOtpDelivery(null); setOtpVerificationWarning(false); }}
                         className={modeClass(loginAuthMode === 'email_otp')}
                       >
                         Email OTP
@@ -949,7 +950,13 @@ function LoginPageContent() {
                       /* VERIFY OTP */
                       <form onSubmit={handleVerifyOtp} className="flex-1 flex flex-col justify-between gap-2">
                         <div className="p-3 rounded-xl bg-blue-50 dark:bg-blue-950/40 text-xs text-blue-700 dark:text-blue-300 border border-blue-200/60 break-words">
-                          A verification code has been emailed to <strong>{loginEmail}</strong>. Enter it below to sign in.
+                          {smsFallbackOnly ? (
+                            formatString(AUTH.otpDispatchedSmsFallbackBanner, { mobile: loginMobile })
+                          ) : (
+                            <>
+                              A verification code has been emailed to <strong>{loginEmail}</strong>. Enter it below to sign in.
+                            </>
+                          )}
                         </div>
 
                         <div>
@@ -981,7 +988,11 @@ function LoginPageContent() {
                         </div>
 
                         <div className="flex gap-2 pt-1">
-                          <button type="button" onClick={() => setLoginOtpSent(false)} className="btn btn-secondary text-sm w-1/3 py-3 rounded-xl">
+                          <button
+                            type="button"
+                            onClick={() => { setLoginOtpSent(false); setLoginOtpDelivery(null); }}
+                            className="btn btn-secondary text-sm w-1/3 py-3 rounded-xl"
+                          >
                             Back
                           </button>
                           <button type="submit" disabled={submitting} className={`${primaryBtn} w-2/3`}>
@@ -1002,11 +1013,10 @@ function LoginPageContent() {
                           setSelectedRegRole('buyer');
                           setRegStep('form');
                         }}
-                        className={`py-2 px-3 rounded-lg text-sm font-bold flex items-center justify-center gap-1.5 transition-all ${
-                          selectedRegRole === 'buyer'
-                            ? 'bg-white dark:bg-gray-900 text-indigo-600 dark:text-indigo-400 shadow-xs'
-                            : 'text-slate-500 dark:text-gray-400 hover:text-slate-700'
-                        }`}
+                        className={`py-2 px-3 rounded-lg text-sm font-bold flex items-center justify-center gap-1.5 transition-all ${selectedRegRole === 'buyer'
+                          ? 'bg-white dark:bg-gray-900 text-indigo-600 dark:text-indigo-400 shadow-xs'
+                          : 'text-slate-500 dark:text-gray-400 hover:text-slate-700'
+                          }`}
                       >
                         <Building2 size={14} />
                         <span>Buyer</span>
@@ -1017,11 +1027,10 @@ function LoginPageContent() {
                           setSelectedRegRole('vendor');
                           setRegStep('form');
                         }}
-                        className={`py-2 px-3 rounded-lg text-sm font-bold flex items-center justify-center gap-1.5 transition-all ${
-                          selectedRegRole === 'vendor'
-                            ? 'bg-white dark:bg-gray-900 text-indigo-600 dark:text-indigo-400 shadow-xs'
-                            : 'text-slate-500 dark:text-gray-400 hover:text-slate-700'
-                        }`}
+                        className={`py-2 px-3 rounded-lg text-sm font-bold flex items-center justify-center gap-1.5 transition-all ${selectedRegRole === 'vendor'
+                          ? 'bg-white dark:bg-gray-900 text-indigo-600 dark:text-indigo-400 shadow-xs'
+                          : 'text-slate-500 dark:text-gray-400 hover:text-slate-700'
+                          }`}
                       >
                         <Truck size={14} />
                         <span>Vendor Partner</span>

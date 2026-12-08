@@ -5,6 +5,7 @@ const storeService = require('../src/services/storeService');
 const { queryCache } = require('../src/db/queryCache');
 const { handleGraphQL } = require('../src/controllers/graphqlController');
 const { logger } = require('../src/services/loggerService');
+const authService = require('../src/services/authService');
 const { authHeader, TEST_USERS } = require('./testHelpers');
 
 describe('GraphQL API & Controller Integration Tests', () => {
@@ -123,7 +124,21 @@ describe('GraphQL API & Controller Integration Tests', () => {
     expect(res.body.data.rfqById.id).toBe(testRFQ.id);
     expect(res.body.data.rfqByNum.rfqNumber).toBe(testRFQ.rfqNumber);
     expect(res.body.data.vendorById.id).toBe(testVendor.id);
-    expect(res.body.data.vendorByEmail.email.toLowerCase()).toBe('fxxxx@graphql-vendor.test');
+    expect(res.body.data.vendorByEmail.email.toLowerCase()).toBe('filter@graphql-vendor.test');
+
+    // External non-@procucev.com buyers must still receive masked vendor emails in GraphQL
+    const externalToken = authService.generateSessionToken({
+      id: 'usr-ext-graphql',
+      email: 'external@clientcorp.com',
+      name: 'External Buyer',
+      role: 'buyer',
+    });
+    const extRes = await request(app)
+      .post('/graphql')
+      .set({ Authorization: `Bearer ${externalToken}` })
+      .send({ query, variables })
+      .expect(200);
+    expect(extRes.body.data.vendorByEmail.email.toLowerCase()).toBe('fxxxx@graphql-vendor.test');
   });
 
   test('POST /graphql queries evaluations, auditLogs, catalogue, aiFeed, config, dbHealth, and optimizationMetrics', async () => {

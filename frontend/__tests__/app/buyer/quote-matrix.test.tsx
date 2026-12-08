@@ -615,10 +615,12 @@ describe('QuoteMatrix Component Tests', () => {
     render(<QuoteMatrix onBackToDashboard={mockOnBackToDashboard} />);
 
     const basicRow = screen.getByText(UI_STRINGS.screens.quoteMatrix.rowBasicAmount).closest('tr') as HTMLElement;
+    const discountRow = screen.getByText(UI_STRINGS.screens.quoteMatrix.rowDiscountAmount).closest('tr') as HTMLElement;
     const gstRow = screen.getByText(UI_STRINGS.screens.quoteMatrix.rowGstAmount).closest('tr') as HTMLElement;
     const totalRow = screen.getByText(UI_STRINGS.screens.quoteMatrix.rowTotalAmount).closest('tr') as HTMLElement;
 
-    expect(within(basicRow).getByText('160')).toBeInTheDocument();
+    expect(within(basicRow).getByText('200')).toBeInTheDocument();
+    expect(within(discountRow).getByText('40')).toBeInTheDocument();
     expect(within(gstRow).getByText('29')).toBeInTheDocument();
     expect(within(totalRow).getByText(formatCurrency(189))).toBeInTheDocument();
   });
@@ -1069,39 +1071,44 @@ describe('QuoteMatrix Component Tests', () => {
       expect(screen.getByText(UI_STRINGS.screens.quoteMatrix.colSno)).toBeInTheDocument();
       expect(screen.getByText(UI_STRINGS.screens.quoteMatrix.colItemDescription)).toBeInTheDocument();
       expect(screen.getAllByText(UI_STRINGS.screens.quoteMatrix.colRate)).toHaveLength(2);
+      expect(screen.getAllByText(UI_STRINGS.screens.quoteMatrix.colDiscountPercent)).toHaveLength(2);
       expect(screen.getAllByText(UI_STRINGS.screens.quoteMatrix.colGstPercent)).toHaveLength(2);
       expect(screen.getAllByText(UI_STRINGS.screens.quoteMatrix.colAmount)).toHaveLength(2);
       expect(screen.getByText('L2')).toBeInTheDocument();
       expect(screen.getByText(UI_STRINGS.screens.quoteMatrix.rankL1Badge)).toBeInTheDocument();
 
-      // Sub-header columns appear strictly in Rate (₹) -> GST % -> Amount (₹) order under each vendor
+      // Sub-header columns appear strictly in Rate (₹) -> Discount (%) -> GST % -> Amount (₹) order under each vendor
       const headerRows = within(table).getAllByRole('row').slice(0, 2);
       const subHeaders = within(headerRows[1]).getAllByRole('columnheader').map((cell) => cell.textContent?.trim());
       expect(subHeaders).toEqual([
         UI_STRINGS.screens.quoteMatrix.colRate,
+        UI_STRINGS.screens.quoteMatrix.colDiscountPercent,
         UI_STRINGS.screens.quoteMatrix.colGstPercent,
         UI_STRINGS.screens.quoteMatrix.colAmount,
         UI_STRINGS.screens.quoteMatrix.colRate,
+        UI_STRINGS.screens.quoteMatrix.colDiscountPercent,
         UI_STRINGS.screens.quoteMatrix.colGstPercent,
         UI_STRINGS.screens.quoteMatrix.colAmount,
       ]);
 
-      // Vendor header cells span 3 sub-columns cleanly, and GST % displays percentage-only (18%)
+      // Vendor header cells span 4 sub-columns cleanly, and GST % displays percentage-only (18%)
       const topHeaderCells = within(headerRows[0]).getAllByRole('columnheader');
-      expect(topHeaderCells[4]).toHaveAttribute('colSpan', '3');
-      expect(topHeaderCells[5]).toHaveAttribute('colSpan', '3');
+      expect(topHeaderCells[4]).toHaveAttribute('colSpan', '4');
+      expect(topHeaderCells[5]).toHaveAttribute('colSpan', '4');
       expect(screen.getAllByText('18%')).toHaveLength(2);
 
-      // Exact row order: 2 header rows + 1 line item + 8 bottom rows = 11 rows total (zero blank rows, zero Best Price row)
+      // Exact row order in default compact mode: 2 header rows + 1 line item + 10 bottom rows (Warranty + Lead Time + commercial rows) = 13 rows total
       const allRows = within(table).getAllByRole('row');
-      expect(allRows).toHaveLength(11);
+      expect(allRows).toHaveLength(13);
       const tbodyRows = allRows.slice(2);
       expect(tbodyRows.map((row) => row.querySelectorAll('td')[1]?.textContent?.trim())).toEqual([
-        'MPL-B320P-SJ72AA(MP-Series MPL Low-Inertia Brushless Servo Motor)',
+        'MPL-B320P-SJ72AASpec: MP-Series MPL Low-Inertia Brushless Servo Motor',
         UI_STRINGS.screens.quoteMatrix.rowBasicAmount,
+        UI_STRINGS.screens.quoteMatrix.rowDiscountAmount,
         UI_STRINGS.screens.quoteMatrix.rowGstAmount,
         UI_STRINGS.screens.quoteMatrix.rowTotalAmount,
         UI_STRINGS.screens.quoteMatrix.rowWarranty,
+        UI_STRINGS.screens.quoteMatrix.rowLeadTime,
         UI_STRINGS.screens.quoteMatrix.rowPaymentTerms,
         UI_STRINGS.screens.quoteMatrix.rowSubmitted,
         UI_STRINGS.screens.quoteMatrix.rowRemarks,
@@ -1552,8 +1559,8 @@ describe('QuoteMatrix Component Tests', () => {
       );
 
       const table = within(screen.getByTestId('bid-comparison-matrix-card')).getByRole('table');
-      // 2 header rows + 3 line items + 8 bottom rows = 13 rows
-      expect(within(table).getAllByRole('row')).toHaveLength(13);
+      // 2 header rows + 3 line items + 10 bottom rows = 15 rows
+      expect(within(table).getAllByRole('row')).toHaveLength(15);
 
       fireEvent.click(screen.getByRole('button', { name: 'Select Automation' }));
       expect(onSelectVendor).toHaveBeenCalledWith(multiItemRfq.quotes[0], multiItemRfq);
@@ -1800,37 +1807,225 @@ describe('QuoteMatrix Component Tests', () => {
         const subHeaderLabels = within(rows[1]).getAllByRole('columnheader').map((el) => el.textContent?.trim());
         expect(subHeaderLabels).toEqual([
           UI_STRINGS.screens.quoteMatrix.colRate,
+          UI_STRINGS.screens.quoteMatrix.colDiscountPercent,
           UI_STRINGS.screens.quoteMatrix.colGstPercent,
           UI_STRINGS.screens.quoteMatrix.colAmount,
           UI_STRINGS.screens.quoteMatrix.colRate,
+          UI_STRINGS.screens.quoteMatrix.colDiscountPercent,
           UI_STRINGS.screens.quoteMatrix.colGstPercent,
           UI_STRINGS.screens.quoteMatrix.colAmount,
         ]);
 
         // Row 1 (item 1): Alpha 18%, Beta 12.5% (quote-level fallback)
         const item1Cells = within(rows[2]).getAllByRole('cell');
-        expect(item1Cells[5].textContent?.trim()).toBe('18%');
-        expect(item1Cells[5].textContent).not.toContain('₹');
-        expect(item1Cells[8].textContent?.trim()).toBe('12.5%');
-        expect(item1Cells[8].textContent).not.toContain('₹');
+        expect(item1Cells[5].textContent?.trim()).toBe(UI_STRINGS.dataLoad.emptyCell);
+        expect(item1Cells[6].textContent?.trim()).toBe('18%');
+        expect(item1Cells[6].textContent).not.toContain('₹');
+        expect(item1Cells[9].textContent?.trim()).toBe(UI_STRINGS.dataLoad.emptyCell);
+        expect(item1Cells[10].textContent?.trim()).toBe('12.5%');
+        expect(item1Cells[10].textContent).not.toContain('₹');
 
         // Row 2 (item 2): Alpha derived 2000/9000 = 22.22%, Beta 12.5%
         const item2Cells = within(rows[3]).getAllByRole('cell');
-        expect(item2Cells[5].textContent?.trim()).toBe('22.22%');
-        expect(item2Cells[5].textContent).not.toContain('₹');
-        expect(item2Cells[8].textContent?.trim()).toBe('12.5%');
+        expect(item2Cells[6].textContent?.trim()).toBe('22.22%');
+        expect(item2Cells[6].textContent).not.toContain('₹');
+        expect(item2Cells[10].textContent?.trim()).toBe('12.5%');
 
         // Row 3 (item 3): Alpha unquoted GST (mixed per-line quote) -> '—', Beta unquoted item -> '—'
         const item3Cells = within(rows[4]).getAllByRole('cell');
-        expect(item3Cells[5].textContent?.trim()).toBe(UI_STRINGS.dataLoad.emptyCell);
-        expect(item3Cells[8].textContent?.trim()).toBe(UI_STRINGS.dataLoad.emptyCell);
+        expect(item3Cells[6].textContent?.trim()).toBe(UI_STRINGS.dataLoad.emptyCell);
+        expect(item3Cells[10].textContent?.trim()).toBe(UI_STRINGS.dataLoad.emptyCell);
 
-        // All 8 bottom summary/commercial rows span all 3 sub-columns per vendor
+        // All 9 bottom summary/commercial rows span all 4 sub-columns per vendor
         rows.slice(5).forEach((summaryRow) => {
           const cells = within(summaryRow).getAllByRole('cell');
-          expect(cells[4]).toHaveAttribute('colSpan', '3');
-          expect(cells[5]).toHaveAttribute('colSpan', '3');
+          expect(cells[4]).toHaveAttribute('colSpan', '4');
+          expect(cells[5]).toHaveAttribute('colSpan', '4');
         });
+
+        unmount();
+      }
+    });
+
+    it('renders 2-line clamped specs, multi-line ellipsis, dark-slate hover tooltip, Discount %, and L1 green CTA parity across portals', () => {
+      const richRfq = {
+        ...mockRFQs[0],
+        id: 'rfq-tooltip-1',
+        rfqNumber: 'RFQ-TOOLTIP-001',
+        title: 'Hydraulic Actuators & Valves',
+        sourcingMode: 'mode_1',
+        extractedEntities: [
+          {
+            id: 't-1',
+            itemName: 'Actuator Assembly',
+            quantity: 2,
+            unit: 'Nos',
+            technicalSpecs: '316L Stainless Steel Body\nIP68 Waterproof Rating\n24V DC Control',
+          },
+          {
+            id: 't-2',
+            itemName: 'Seal Kit',
+            quantity: 4,
+            unit: 'Set',
+            technicalSpecs: 'Viton High-Temp Seals',
+          },
+        ],
+        quotes: [
+          {
+            ...mockRFQs[0].quotes[0],
+            vendorId: 'v-l1',
+            vendorName: 'Cyz Engineering',
+            unitPrice: 1000,
+            totalPrice: 2478,
+            subtotal: 2400,
+            discountAmount: 120,
+            taxes: 398,
+            warrantyYears: 2,
+            lineItemQuotes: [
+              {
+                lineItemId: 't-1',
+                itemName: 'Actuator Assembly',
+                quantity: 2,
+                unitPrice: 1000,
+                discountPercent: 5,
+                discountAmount: 100,
+                taxableAmount: 1900,
+                gstPercent: 18,
+                taxAmount: 342,
+                totalPrice: 2242,
+                warrantyYears: 1,
+                leadTimeDays: 10,
+              },
+              {
+                lineItemId: 't-2',
+                itemName: 'Seal Kit',
+                quantity: 4,
+                unitPrice: 100,
+                discountPercent: 5,
+                discountAmount: 20,
+                taxableAmount: 380,
+                gstPercent: 18,
+                taxAmount: 68.4,
+                totalPrice: 448.4,
+                warrantyYears: 3,
+                leadTimeDays: 12,
+              },
+            ],
+          },
+          {
+            ...mockRFQs[0].quotes[1],
+            vendorId: 'v-l2',
+            vendorName: 'Beta Motors',
+            unitPrice: 2000,
+            totalPrice: 4000,
+            lineItemQuotes: [
+              {
+                lineItemId: 't-1',
+                itemName: 'Actuator Assembly',
+                quantity: 2,
+                unitPrice: 2000,
+                discountPercent: 0.05,
+                gstPercent: 18,
+                totalPrice: 3998,
+              },
+            ],
+          },
+        ],
+      } as unknown as RFQItem;
+
+      (useApp as jest.Mock).mockReturnValue({
+        currentRole: 'category_manager',
+        rfqs: [richRfq],
+        selectedRFQForMatrix: richRfq,
+        setSelectedRFQForMatrix: mockSetSelectedRFQForMatrix,
+        showToast: mockShowToast,
+      });
+
+      const portals: Array<'category_manager' | 'buyer'> = ['category_manager', 'buyer'];
+      for (const portal of portals) {
+        const { unmount } = render(<SharedBidComparisonMatrix portal={portal} rfq={richRfq} />);
+
+        // Multi-line spec clamps to first line + '...'
+        expect(screen.getByText('Spec: 316L Stainless Steel Body...')).toBeInTheDocument();
+        expect(screen.getByText('Spec: Viton High-Temp Seals')).toBeInTheDocument();
+        expect(screen.getByText('RFQ #RFQ-TOOLTIP-001 • Hydraulic Actuators & Valves')).toBeInTheDocument();
+
+        // Discount % cells render with max 2 decimal places
+        expect(screen.getAllByText('5%')).toHaveLength(2);
+        expect(screen.getByText('0.05%')).toBeInTheDocument();
+
+        // Warranty and Lead Time ranges aggregated across differing line items in compact mode
+        expect(screen.getByText('Item-wise: 1–3 Year(s)')).toBeInTheDocument();
+        expect(screen.getByText('Item-wise: 10–12 Days')).toBeInTheDocument();
+
+        // L1 green primary button vs L2 white bordered button
+        const selectL1 = screen.getByRole('button', { name: 'Select Cyz' });
+        const selectL2 = screen.getByRole('button', { name: 'Select Beta' });
+        expect(selectL1).toHaveClass('btn-emerald', 'w-full');
+        expect(selectL2).toHaveClass('bg-white', 'w-full');
+
+        // Dark-slate hover tooltip opens on mouseEnter/mouseMove and closes on mouseLeave
+        const itemCell = screen.getByText('Actuator Assembly').closest('td') as HTMLElement;
+        fireEvent.mouseEnter(itemCell, { clientX: 120, clientY: 200 });
+        fireEvent.mouseMove(itemCell, { clientX: 140, clientY: 220 });
+        const tooltip = screen.getByTestId('spec-hover-tooltip');
+        expect(tooltip).toHaveClass('bg-slate-900');
+        expect(within(tooltip).getByText(UI_STRINGS.screens.quoteMatrix.fullSpecificationLabel)).toBeInTheDocument();
+        expect(within(tooltip).getByText(/IP68 Waterproof Rating/)).toBeInTheDocument();
+        expect(within(tooltip).getByText(/24V DC Control/)).toBeInTheDocument();
+        fireEvent.mouseLeave(itemCell);
+        expect(screen.queryByTestId('spec-hover-tooltip')).not.toBeInTheDocument();
+
+        // Keyboard focus/blur also opens and closes tooltip
+        fireEvent.focus(itemCell);
+        expect(screen.getByTestId('spec-hover-tooltip')).toBeInTheDocument();
+        fireEvent.blur(itemCell);
+        expect(screen.queryByTestId('spec-hover-tooltip')).not.toBeInTheDocument();
+
+        // Toggle Show Item-wise Warranty & Lead Time ON -> 6 sub-columns & unmounted bottom Warranty/Lead Time rows
+        const matrixToggle = screen.getByRole('switch', { name: UI_STRINGS.screens.quoteMatrix.showItemWiseToggle });
+        expect(matrixToggle).toHaveAttribute('aria-checked', 'false');
+        fireEvent.click(matrixToggle);
+        expect(matrixToggle).toHaveAttribute('aria-checked', 'true');
+
+        const matrixTable = within(screen.getByTestId('bid-comparison-matrix-card')).getByRole('table');
+        const expandedRows = within(matrixTable).getAllByRole('row');
+        const vendorTopHeaders = within(expandedRows[0]).getAllByRole('columnheader');
+        expect(vendorTopHeaders[4]).toHaveAttribute('colSpan', '6');
+        expect(vendorTopHeaders[5]).toHaveAttribute('colSpan', '6');
+
+        expect(within(expandedRows[1]).getAllByRole('columnheader').map((el) => el.textContent?.trim())).toEqual([
+          UI_STRINGS.screens.quoteMatrix.colRate,
+          UI_STRINGS.screens.quoteMatrix.colDiscShort,
+          UI_STRINGS.screens.quoteMatrix.colGstPercent,
+          UI_STRINGS.screens.quoteMatrix.rowWarranty,
+          UI_STRINGS.screens.quoteMatrix.colLeadTime,
+          UI_STRINGS.screens.quoteMatrix.colAmount,
+          UI_STRINGS.screens.quoteMatrix.colRate,
+          UI_STRINGS.screens.quoteMatrix.colDiscShort,
+          UI_STRINGS.screens.quoteMatrix.colGstPercent,
+          UI_STRINGS.screens.quoteMatrix.rowWarranty,
+          UI_STRINGS.screens.quoteMatrix.colLeadTime,
+          UI_STRINGS.screens.quoteMatrix.colAmount,
+        ]);
+
+        // Per-item Warranty & Lead Time cells visible for item rows, bottom summary rows removed
+        expect(screen.getByText('1 Year(s)')).toBeInTheDocument();
+        expect(screen.getByText('3 Year(s)')).toBeInTheDocument();
+        expect(screen.getByText('10 Days')).toBeInTheDocument();
+        expect(screen.getByText('12 Days')).toBeInTheDocument();
+        expect(
+          expandedRows.slice(4).map((row) => row.querySelectorAll('td')[1]?.textContent?.trim())
+        ).toEqual([
+          UI_STRINGS.screens.quoteMatrix.rowBasicAmount,
+          UI_STRINGS.screens.quoteMatrix.rowDiscountAmount,
+          UI_STRINGS.screens.quoteMatrix.rowGstAmount,
+          UI_STRINGS.screens.quoteMatrix.rowTotalAmount,
+          UI_STRINGS.screens.quoteMatrix.rowPaymentTerms,
+          UI_STRINGS.screens.quoteMatrix.rowSubmitted,
+          UI_STRINGS.screens.quoteMatrix.rowRemarks,
+          UI_STRINGS.screens.quoteMatrix.rowSelectionAction,
+        ]);
 
         unmount();
       }

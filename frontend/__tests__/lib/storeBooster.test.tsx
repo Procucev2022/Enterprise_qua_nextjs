@@ -4,12 +4,14 @@ import {
   AppProvider,
   useApp,
   dedupeRequest,
+  clearInFlightRequests,
   getSessionCache,
   setSessionCache,
   clearSessionCache,
   getLastHistoricalDataError,
 } from '@/lib/store';
-import { RFQ_MODES } from '@/lib/constants';
+import { RFQ_MODES, ROUTE_DATA_FRESH_MS } from '@/lib/constants';
+import { recordApiMutation } from '@/lib/apiMutationTracker';
 import { authClient } from '@/lib/authClient';
 import * as rfqClient from '@/lib/rfqClient';
 import * as buyerProfileClient from '@/lib/buyerProfileClient';
@@ -82,6 +84,24 @@ describe('lib/store.tsx Dedicated Booster Suite', () => {
       // Next call after settlement creates a new promise
       const p3 = dedupeRequest('test-key', () => Promise.resolve('fresh-call'));
       expect(await p3).toBe('fresh-call');
+    });
+
+    test('clearInFlightRequests makes the next caller start its own request, which a stale settle does not evict', async () => {
+      let resolveStale: (val: string) => void = () => { };
+      const stale = dedupeRequest('session-key', () => new Promise<string>((res) => { resolveStale = res; }));
+
+      clearInFlightRequests();
+      let resolveFresh: (val: string) => void = () => { };
+      const fresh = dedupeRequest('session-key', () => new Promise<string>((res) => { resolveFresh = res; }));
+      expect(fresh).not.toBe(stale);
+
+      // The previous session's request settling must not remove the new session's entry.
+      resolveStale('previous-session');
+      await stale;
+      expect(dedupeRequest('session-key', () => Promise.resolve('unused'))).toBe(fresh);
+
+      resolveFresh('current-session');
+      expect(await fresh).toBe('current-session');
     });
 
     test('getSessionCache, setSessionCache, and clearSessionCache execute safely', () => {
@@ -570,6 +590,118 @@ describe('lib/store.tsx Dedicated Booster Suite', () => {
       });
 
       expect(screen.getByTestId('ready')).toBeInTheDocument();
+    });
+
+    const bootstrapCalls = () => (global.fetch as jest.Mock).mock.calls
+      .filter(([url]) => String(url).includes('/api/bootstrap')).length;
+
+    async function renderSettledProvider(token: string) {
+      jest.spyOn(authClient, 'getToken').mockReturnValue(token);
+      render(
+        <AppProvider>
+          <TestConsumer onReady={(app) => { capturedApp = app; }} />
+        </AppProvider>
+      );
+      await waitFor(() => expect(screen.getByTestId('ready')).toBeInTheDocument());
+      // Let the provider's own startup loads settle so only the route loads below are counted.
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+    }
+
+    test('a stale management or unrecognised-role route load sends one shared /api/bootstrap request', async () => {
+      await renderSettledProvider('valid-token-dedupe');
+
+      for (const [routePath, role] of [
+        ['/category-manager/kanban', 'category_manager'],
+        ['/admin/overview', 'admin'],
+        ['/somewhere', 'custom_role'],
+      ] as const) {
+        // A write makes every loaded collection stale, so this load must reload the bootstrap data once.
+        recordApiMutation();
+        const before = bootstrapCalls();
+        await act(async () => {
+          await capturedApp?.ensureRouteData(routePath, role as never);
+        });
+        expect(bootstrapCalls() - before).toBe(1);
+      }
+    });
+
+    test('page changes inside the freshness window reuse loaded data until a write or the window ends', async () => {
+      await renderSettledProvider('valid-token-fresh');
+      // The provider picks the list endpoint from its own role, so both RFQ list reads are counted.
+      const rfqListCalls = () =>
+        (rfqClient.fetchAllRFQs as jest.Mock).mock.calls.length + (rfqClient.fetchRFQList as jest.Mock).mock.calls.length;
+      const loadConsole = () => act(async () => {
+        await capturedApp?.ensureRouteData('/category-manager/kanban', 'category_manager');
+      });
+
+      recordApiMutation();
+      await loadConsole();
+      const bootstrapAfterFirst = bootstrapCalls();
+      const rfqsAfterFirst = rfqListCalls();
+
+      // Inside the window with no write since the loads started: nothing is fetched again.
+      await loadConsole();
+      expect(bootstrapCalls()).toBe(bootstrapAfterFirst);
+      expect(rfqListCalls()).toBe(rfqsAfterFirst);
+
+      // A write that settles afterwards makes the next page change reload once, through the shared request.
+      recordApiMutation();
+      await loadConsole();
+      expect(bootstrapCalls()).toBe(bootstrapAfterFirst + 1);
+      expect(rfqListCalls()).toBeGreaterThan(rfqsAfterFirst);
+
+      // With no further write, the data goes stale when the window ends.
+      const rfqsAfterWrite = rfqListCalls();
+      const later = Date.now() + ROUTE_DATA_FRESH_MS + 1;
+      const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(later);
+      try {
+        await loadConsole();
+      } finally {
+        nowSpy.mockRestore();
+      }
+      expect(bootstrapCalls()).toBe(bootstrapAfterFirst + 2);
+      expect(rfqListCalls()).toBeGreaterThan(rfqsAfterWrite);
+    });
+
+    test('a vendor page change reloads RFQ credits only when they are stale', async () => {
+      await renderSettledProvider('valid-token-vendor-fresh');
+      const creditCalls = () => (rfqClient.fetchVendorRfqCredits as jest.Mock).mock.calls.length;
+      const loadDashboard = () => act(async () => {
+        await capturedApp?.ensureRouteData('/vendor/dashboard', 'vendor');
+      });
+
+      recordApiMutation();
+      await loadDashboard();
+      const afterFirst = creditCalls();
+      expect(afterFirst).toBeGreaterThan(0);
+
+      await loadDashboard();
+      expect(creditCalls()).toBe(afterFirst);
+
+      recordApiMutation();
+      await loadDashboard();
+      expect(creditCalls()).toBeGreaterThan(afterFirst);
+    });
+
+    test('a failed load is not reused, so the next page change retries it', async () => {
+      await renderSettledProvider('valid-token-failed-load');
+      const creditCalls = () => (rfqClient.fetchVendorRfqCredits as jest.Mock).mock.calls.length;
+      const loadDashboard = () => act(async () => {
+        await capturedApp?.ensureRouteData('/vendor/dashboard', 'vendor');
+      });
+
+      recordApiMutation();
+      (rfqClient.fetchVendorRfqCredits as jest.Mock).mockResolvedValue({ success: false, error: 'unavailable' });
+      try {
+        await loadDashboard();
+        const afterFailure = creditCalls();
+        await loadDashboard();
+        expect(creditCalls()).toBeGreaterThan(afterFailure);
+      } finally {
+        (rfqClient.fetchVendorRfqCredits as jest.Mock).mockResolvedValue({ success: true, data: { credits: 10, unlockedRfqIds: [] } });
+      }
     });
 
     test('addAuditLog writes the event to the frontend log and never posts it to the server or the audit list', async () => {

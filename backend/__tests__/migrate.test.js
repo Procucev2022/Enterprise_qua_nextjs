@@ -385,6 +385,16 @@ describe('PostgreSQL migration runner', () => {
         '0045_obd_call_campaigns',
         '0046_user_email_phone_composite_unique',
         '0047_buyer_accounts_drop_corporate_email_unique',
+        '0048_buyer_accounts_corporate_email_lower_index',
+        '0049_rfq_open_and_buyer_access_paths',
+        '0050_vendor_upload_history_record_emails',
+        '0051_vendor_and_chaser_access_paths',
+        '0052_vendor_stat_snapshots',
+        '0053_d1_query_optimization_and_index_cleanup',
+        '0054_drop_outreach_account_type_index',
+        '0055_vendor_search_text',
+        '0056_d1_pass2_index_and_query_optimization',
+        '0057_d1_admin_accounts_access_paths',
       ]);
     } finally {
       fs.rmSync(directory, { recursive: true, force: true });

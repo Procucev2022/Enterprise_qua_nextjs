@@ -36,8 +36,10 @@ const documentVaultRoutes = require('./documentVault');
 const loginLogsRoutes = require('./loginLogs');
 const categoryManagerRoutes = require('./categoryManager');
 const userPreferencesRoutes = require('./userPreferences');
+const adminAccountsRoutes = require('./adminAccounts');
 
 // Mount sub-routers
+router.use('/admin/accounts', adminAccountsRoutes);
 router.use('/user-preferences', userPreferencesRoutes);
 router.use('/category-manager', categoryManagerRoutes);
 router.use('/action-center/communications', actionCenterCommRoutes);

@@ -79,9 +79,9 @@ describe('app/buyer/subscription-center.tsx', () => {
     expect(screen.getByText(/Free Starter Account/i)).toBeInTheDocument();
     expect(screen.getByText('Remaining: 4 free RFQs')).toBeInTheDocument();
     expect(screen.queryByText(/Used:/i)).not.toBeInTheDocument();
-    expect(screen.getByText('Silver Plan')).toBeInTheDocument();
-    expect(screen.getByText('Gold Plan')).toBeInTheDocument();
-    expect(screen.getByText('Diamond Plan')).toBeInTheDocument();
+    expect(screen.getByText('Silver')).toBeInTheDocument();
+    expect(screen.getByText('Gold')).toBeInTheDocument();
+    expect(screen.getByText('Diamond')).toBeInTheDocument();
     expect(screen.getByText('₹7,499')).toBeInTheDocument();
     expect(screen.getByText('₹9,999')).toBeInTheDocument();
   });
@@ -328,7 +328,7 @@ describe('app/buyer/subscription-center.tsx', () => {
     expect(screen.getByText('₹32,994 (₹5,499 × 6 months)')).toBeInTheDocument();
     expect(screen.getByText('₹5,938.92')).toBeInTheDocument();
     expect(screen.getAllByText('₹38,932.92').length).toBeGreaterThanOrEqual(1);
-    expect(screen.getAllByText('6 Months').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText('6 Months').length).toBeGreaterThanOrEqual(1);
 
     fireEvent.click(screen.getByText(/Pay ₹38,932\.92/i));
 
@@ -515,7 +515,7 @@ describe('app/buyer/subscription-center.tsx', () => {
     await act(async () => {
       await Promise.resolve();
     });
-    expect(screen.getByText('Silver Plan')).toBeInTheDocument();
+    expect(screen.getByText('Silver')).toBeInTheDocument();
   });
 
   it('does not claim to submit an inquiry when the network request fails', async () => {

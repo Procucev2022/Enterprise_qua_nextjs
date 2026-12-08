@@ -1678,11 +1678,11 @@ describe('Full Branch & Function Benchmark Boost (>90%)', () => {
     );
     expect(smsFail.success).toBe(false);
 
-    // _dispatchReminderEmail failure
+    // _dispatchReminderEmail failure (on a vendor whose 24h reminder has not yet been sent)
     jest.spyOn(mailerService, 'sendRfqInviteEmail').mockResolvedValue({ sent: false, reason: 'SMTP rejected' });
     const emailFail = await scheduler._dispatchReminderEmail(
       { rfqNumber: 'RFQ-FUP-BOOST' },
-      { id: 'v-101', name: 'Vendor 101', email: 'v101@test.com' },
+      { id: 'v-102', name: 'Vendor 102', email: 'v102@test.com' },
       {},
       'job-mail-1'
     );
@@ -1692,7 +1692,7 @@ describe('Full Branch & Function Benchmark Boost (>90%)', () => {
     mailerService.sendRfqInviteEmail.mockResolvedValueOnce({ sent: true });
     const emailOk = await scheduler._dispatchReminderEmail(
       { rfqNumber: 'RFQ-FUP-BOOST' },
-      { id: 'v-101', name: 'Vendor 101', email: 'v101@test.com' },
+      { id: 'v-102', name: 'Vendor 102', email: 'v102@test.com' },
       {},
       'job-mail-2'
     );
@@ -1973,7 +1973,13 @@ describe('Full Branch & Function Benchmark Boost (>90%)', () => {
 
     // 6. applyVendorBuyerPrivacy branches
     expect(rfqController.applyVendorBuyerPrivacy(null, null)).toBeNull();
-    expect(rfqController.applyVendorBuyerPrivacy({ id: 'r1' }, null)).toEqual({ id: 'r1' });
+    // Without a resolved vendor record nothing on the RFQ is the viewer's (fail closed).
+    expect(rfqController.applyVendorBuyerPrivacy({ id: 'r1' }, null)).toEqual(expect.objectContaining({
+      id: 'r1',
+      quotes: [],
+      buyerDetailsHidden: true,
+      viewerAssignment: { hasAssignedVendors: false, isAssigned: false },
+    }));
     expect(rfqController.applyVendorBuyerPrivacy(null, { id: 'v1' })).toBeNull();
     // Vendor with no quotes on RFQ -> buyer details hidden
     const noQuotesRes = rfqController.applyVendorBuyerPrivacy({ id: 'r-no-quotes', quotes: [] }, { id: 'v-none' });

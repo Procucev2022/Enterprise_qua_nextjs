@@ -5,7 +5,9 @@ import { useApp } from '@/lib/store';
 import { buildAuditCsvDataUrl, fetchAuditVerification } from '@/lib/auditClient';
 import { logger } from '@/lib/logger';
 import type { AuditLogEntry, AuditVerificationReport } from '@/lib/types';
+import { LOADING_INDICATOR_SIZES } from '@/lib/constants';
 import { formatString, UI_STRINGS } from '@/lib/uiStrings';
+import { LoadingTableRow, LoadingValue } from '@/app/components/LoadingIndicators';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -29,7 +31,7 @@ function identityLabel(log: AuditLogEntry): string {
 }
 
 export default function AuditLog({ onBackToInfra }: AuditLogProps) {
-  const { auditLogs, showToast } = useApp();
+  const { auditLogs, isLoadingDB, showToast } = useApp();
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedLogForDetail, setSelectedLogForDetail] = useState<AuditLogEntry | null>(null);
   const [verification, setVerification] = useState<AuditVerificationReport | null>(null);
@@ -76,6 +78,12 @@ export default function AuditLog({ onBackToInfra }: AuditLogProps) {
   );
   const fullChainVerified = verificationState === 'ready' && verification?.complete === true && verification.valid === true;
   const totalRecordedEvents = verification?.expectedCount ?? auditLogs.length;
+  // The entries arrive with the reference data load. Until its first response an empty list is not "no events".
+  const isAuditLogsLoading = Boolean(isLoadingDB) && auditLogs.length === 0;
+  // The total is the verified chain length when the report has one, otherwise the number of loaded entries.
+  // It shows a spinner until its source has arrived, so it never shows 0 and then jumps. "Verify Again" keeps it.
+  const isTotalLoading = typeof verification?.expectedCount !== 'number' &&
+    (isAuditLogsLoading || (verification === null && verificationState === 'loading' && verificationAttempt === 0));
   const strings = UI_STRINGS.screens.auditLogs;
 
   const getRowStatus = (log: AuditLogEntry): 'verified' | 'issue' | 'unverified' => {
@@ -162,10 +170,16 @@ export default function AuditLog({ onBackToInfra }: AuditLogProps) {
         <div className="flex flex-wrap items-center gap-3 text-slate-600 dark:text-gray-300 text-[11px] self-end sm:self-auto">
           <span>
             {strings.totalRecordedEvents}:{' '}
-            <span className="mono font-bold text-slate-900 dark:text-white">{totalRecordedEvents}</span>
+            <span className="mono font-bold text-slate-900 dark:text-white">
+              <LoadingValue loading={isTotalLoading} size={LOADING_INDICATOR_SIZES.syncing}>
+                {totalRecordedEvents}
+              </LoadingValue>
+            </span>
           </span>
           <span className={`font-semibold flex items-center gap-1 ${fullChainVerified ? 'text-emerald-700 dark:text-emerald-300' : verification?.valid === false ? 'text-rose-700 dark:text-rose-300' : 'text-amber-700 dark:text-amber-300'}`}>
-            {fullChainVerified ? <CheckCircle2 size={13} /> : verification?.valid === false ? <AlertTriangle size={13} /> : <CircleHelp size={13} />}
+            <LoadingValue loading={verificationState === 'loading'} size={LOADING_INDICATOR_SIZES.value}>
+              {fullChainVerified ? <CheckCircle2 size={13} /> : verification?.valid === false ? <AlertTriangle size={13} /> : <CircleHelp size={13} />}
+            </LoadingValue>
             {verificationMessage}
           </span>
           {verificationState !== 'loading' && (
@@ -239,7 +253,9 @@ export default function AuditLog({ onBackToInfra }: AuditLogProps) {
                   </tr>
                 );
               })}
-              {filteredLogs.length === 0 && (
+              {isAuditLogsLoading ? (
+                <LoadingTableRow colSpan={5} message={UI_STRINGS.loadingStates.messages.auditLogs} />
+              ) : filteredLogs.length === 0 && (
                 <tr>
                   <td className="p-8 text-center text-slate-500 dark:text-gray-400" colSpan={5}>{strings.noEvents}</td>
                 </tr>

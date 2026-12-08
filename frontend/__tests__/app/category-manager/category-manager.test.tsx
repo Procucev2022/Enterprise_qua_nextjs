@@ -573,8 +573,9 @@ describe('Category Manager Screens Suite', () => {
       const vendorsCard = screen.getByText('Avg Vendors / RFQ').closest('button') as HTMLButtonElement;
       const responseCard = screen.getByText('Vendor Response Rate').closest('button') as HTMLButtonElement;
 
-      // The fixtures record no follow-up attempts, so the response rate is a dash rather than a percentage.
-      expect(within(responseCard).getByText(UI_STRINGS.dataLoad.emptyCell)).toBeInTheDocument();
+      // The fixtures record no follow-up attempts, so once the RFQs load (a spinner stands in until then)
+      // the response rate is a dash rather than a percentage.
+      expect(await within(responseCard).findByText(UI_STRINGS.dataLoad.emptyCell)).toBeInTheDocument();
 
       // The fixture RFQ has no assignedVendors, so the per-RFQ average is a real 0.0 once the RFQ loads.
       await waitFor(() => expect(within(vendorsCard).getByText('0.0')).toBeInTheDocument());

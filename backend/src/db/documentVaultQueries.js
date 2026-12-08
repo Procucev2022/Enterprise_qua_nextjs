@@ -106,29 +106,41 @@ async function listDocuments(filters = {}) {
     conditions.push(`(LOWER(document_name) LIKE LOWER($${pIndex}) ESCAPE '!' OR LOWER(file_name) LIKE LOWER($${pIndex}) ESCAPE '!' OR LOWER(description) LIKE LOWER($${pIndex}) ESCAPE '!')`);
   }
 
-  let vaultDocs;
-  try {
-    const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
-    const queryText = `SELECT id, document_name, file_name, file_size, mime_type, category, file_url, description, uploaded_by, is_active, created_at, updated_at FROM document_vault ${whereClause} ORDER BY created_at DESC`;
+  const includeVaultDocs = targetSource !== 'buyer' && targetSource !== 'seller';
+  const includeAccountDocs = targetSource !== 'vault' && targetSource !== 'platform';
 
-    const result = await pool.query(queryText, values, { d1: true });
-    vaultDocs = result.rows.map(mapRow);
-  } catch (err) {
-    throw persistenceUnavailable('list', err);
+  let vaultDocs = [];
+  if (includeVaultDocs) {
+    try {
+      const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+      const queryText = `SELECT id, document_name, file_name, file_size, mime_type, category, file_url, description, uploaded_by, is_active, created_at, updated_at FROM document_vault ${whereClause} ORDER BY created_at DESC`;
+
+      const result = await pool.query(queryText, values, {
+        d1: true,
+        useCache: true,
+        tag: 'document_vault',
+        ttlMs: 30000,
+      });
+      vaultDocs = result.rows.map(mapRow);
+    } catch (err) {
+      throw persistenceUnavailable('list', err);
+    }
   }
 
-  // Buyer and seller dossier documents are part of the vault listing. A failed
+  // Buyer and seller dossier documents are part of the vault listing when requested. A failed
   // lookup fails the whole listing so callers never receive a partial answer.
-  let accountDocs;
-  try {
-    accountDocs = await accountDocumentQueries.getAllAccountDocuments({
-      category,
-      search,
-      activeOnly,
-      accountType: (targetSource === 'vault' || targetSource === 'platform') ? null : (targetSource !== 'all' ? targetSource : undefined),
-    });
-  } catch (err) {
-    throw persistenceUnavailable('account document list', err);
+  let accountDocs = [];
+  if (includeAccountDocs) {
+    try {
+      accountDocs = await accountDocumentQueries.getAllAccountDocuments({
+        category,
+        search,
+        activeOnly,
+        accountType: targetSource !== 'all' ? targetSource : undefined,
+      });
+    } catch (err) {
+      throw persistenceUnavailable('account document list', err);
+    }
   }
 
   let combined = [...vaultDocs, ...(accountDocs || [])];

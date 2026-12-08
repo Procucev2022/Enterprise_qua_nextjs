@@ -484,6 +484,18 @@ describe('Batch Chaser & Purchase Order API', () => {
   });
 
   describe('RFQ Opportunity opp- prefix resolution and clarification inquiry dispatch', () => {
+    // A vendor may ask a question only on an RFQ it can open, so the inquiring vendor is invited.
+    beforeAll(() => {
+      const inquiringVendor = storeService.addVendor({
+        name: 'Apex Tools Ltd',
+        email: TEST_USERS.vendor.email,
+        phone: '9000000003',
+        majorCategory: 'Engineering Spares - Mechanical',
+      });
+      const rfq = storeService.rfqs.find((r) => r.id === chaserRfqId);
+      rfq.assignedVendors = [...(rfq.assignedVendors || []), inquiringVendor];
+    });
+
     test('storeService._matchRfqId covers all branches', () => {
       const record = { id: 'rfq-real-123', rfqNumber: 'RFQ260101000001' };
       expect(storeService._matchRfqId(null, 'rfq-real-123')).toBe(false);

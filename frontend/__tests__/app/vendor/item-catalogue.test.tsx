@@ -875,4 +875,58 @@ describe('ItemCatalogue Comprehensive Suite', () => {
     // Upgrade CTA banner must be visible
     expect(screen.getByText(/Select Model Plan Required \(₹14,999 \/ yr\)/i)).toBeInTheDocument();
   });
+
+  test('redirects directly to payment link when clicking Upgrade to Select Model', async () => {
+    authClient.setSession({
+      id: 'user-1',
+      email: 'vendor@test.com',
+      name: 'Test Vendor',
+      role: 'vendor',
+      orgId: 'org-1',
+      orgName: 'Test Vendor Co',
+    });
+    const baseFetch = global.fetch as jest.Mock;
+    baseFetch.mockImplementation((url: string, init?: any) => {
+      if (typeof url === 'string' && /\/api\/bootstrap/.test(url)) {
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({
+            success: true,
+            data: {
+              vendors: [{ id: 'v-test-1', email: 'vendor@test.com', name: 'Test Vendor Co' }],
+            },
+          }),
+        });
+      }
+      if (typeof url === 'string' && /\/payment-link$/.test(url)) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: { paymentUrl: 'https://payments.zoho.in/test-select-upgrade' },
+          }),
+        });
+      }
+      return mockFetchImpl(url, init);
+    });
+
+    renderWithProvider(<ItemCatalogue />, 'premium');
+
+    const upgradeBtn = await screen.findByRole('button', { name: /Upgrade to Select Model \(₹14,999\)/i });
+    await act(async () => {
+      fireEvent.click(upgradeBtn);
+    });
+
+    await waitFor(() => {
+      expect(baseFetch).toHaveBeenCalledWith(
+        '/api/vendors/v-test-1/payment-link',
+        expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify({ plan: 'select' }),
+        })
+      );
+    });
+    authClient.setSession(null);
+  });
 });

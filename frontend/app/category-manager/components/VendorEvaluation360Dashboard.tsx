@@ -21,11 +21,13 @@ import {
 } from 'lucide-react';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import {
+  LOADING_INDICATOR_SIZES,
   USER_PREFERENCE_KEYS,
   VENDOR_EVALUATION_360_DEFAULT_COLUMNS,
   VENDOR_EVALUATION_360_STATUS_FILTER_OPTIONS,
 } from '@/lib/constants';
 import { deleteUserPreference, getUserPreference, saveUserPreference } from '@/lib/userPreferencesClient';
+import { LoadingValue } from '@/app/components/LoadingIndicators';
 import {
   exportVendorEvaluation360Csv,
   fetchVendorEvaluation360Requests,
@@ -279,6 +281,10 @@ export default function VendorEvaluation360Dashboard() {
     searchQuery.trim() || statusFilter !== 'all' || docsFilter !== 'all' || startDate || endDate
   );
 
+  // `isLoading` is only true during the first load (the refresh button uses `isRefreshing`), so the KPI
+  // figures and the record count show a spinner until then. A refresh keeps the figures on screen.
+  const isSummaryFirstLoad = isLoading && !summary;
+
   return (
     <div className="space-y-3.5 w-full min-w-0 max-w-full" data-testid="vendor-evaluation-360-dashboard">
       <div className="sr-only">
@@ -336,7 +342,9 @@ export default function VendorEvaluation360Dashboard() {
             {strings.stats.totalRequests}
           </p>
           <p className="text-base sm:text-lg font-bold leading-none mt-1">
-            {summary?.total ?? emptyCell}
+            <LoadingValue loading={isSummaryFirstLoad} size={LOADING_INDICATOR_SIZES.compact}>
+              {summary?.total ?? emptyCell}
+            </LoadingValue>
           </p>
           <span className={`text-[10px] whitespace-nowrap mt-1 ${
             statusFilter === 'all' && docsFilter === 'all' ? 'opacity-70' : 'text-slate-400 dark:text-slate-500'
@@ -376,7 +384,9 @@ export default function VendorEvaluation360Dashboard() {
           <p className={`text-base sm:text-lg font-bold leading-none mt-1 ${
             statusFilter === 'completed' ? 'text-white' : 'text-emerald-600 dark:text-emerald-400'
           }`}>
-            {summary?.completed ?? emptyCell}
+            <LoadingValue loading={isSummaryFirstLoad} size={LOADING_INDICATOR_SIZES.compact}>
+              {summary?.completed ?? emptyCell}
+            </LoadingValue>
           </p>
           <span className={`text-[10px] whitespace-nowrap mt-1 ${
             statusFilter === 'completed' ? 'text-emerald-100' : 'text-slate-400 dark:text-slate-500'
@@ -416,7 +426,9 @@ export default function VendorEvaluation360Dashboard() {
           <p className={`text-base sm:text-lg font-bold leading-none mt-1 ${
             statusFilter === 'pending' ? 'text-white' : 'text-amber-600 dark:text-amber-400'
           }`}>
-            {summary?.pending ?? emptyCell}
+            <LoadingValue loading={isSummaryFirstLoad} size={LOADING_INDICATOR_SIZES.compact}>
+              {summary?.pending ?? emptyCell}
+            </LoadingValue>
           </p>
           <span className={`text-[10px] whitespace-nowrap mt-1 ${
             statusFilter === 'pending' ? 'text-amber-100' : 'text-slate-400 dark:text-slate-500'
@@ -456,7 +468,9 @@ export default function VendorEvaluation360Dashboard() {
           <p className={`text-base sm:text-lg font-bold leading-none mt-1 ${
             docsFilter === 'with_docs' ? 'text-white' : 'text-indigo-600 dark:text-indigo-400'
           }`}>
-            {summary?.withDocuments ?? emptyCell}
+            <LoadingValue loading={isSummaryFirstLoad} size={LOADING_INDICATOR_SIZES.compact}>
+              {summary?.withDocuments ?? emptyCell}
+            </LoadingValue>
           </p>
           <span className={`text-[10px] whitespace-nowrap mt-1 ${
             docsFilter === 'with_docs' ? 'text-indigo-100' : 'text-slate-400 dark:text-slate-500'
@@ -474,7 +488,9 @@ export default function VendorEvaluation360Dashboard() {
             {strings.stats.avgScore}
           </p>
           <p className="text-base sm:text-lg font-bold text-sky-600 dark:text-sky-400 leading-none mt-1">
-            {summary?.avgScore !== null && summary?.avgScore !== undefined ? `${summary.avgScore}%` : emptyCell}
+            <LoadingValue loading={isSummaryFirstLoad} size={LOADING_INDICATOR_SIZES.compact}>
+              {summary?.avgScore !== null && summary?.avgScore !== undefined ? `${summary.avgScore}%` : emptyCell}
+            </LoadingValue>
           </p>
           <span className="text-[10px] text-slate-400 dark:text-slate-500 whitespace-nowrap mt-1">
             {strings.stats.avgScoreSubtitle}
@@ -823,10 +839,12 @@ export default function VendorEvaluation360Dashboard() {
         {/* Pagination Footer */}
         <div className="flex flex-col sm:flex-row items-center justify-between gap-3 px-4 py-3 bg-slate-50 dark:bg-slate-800/40 border-t border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
           <div>
-            {formatString(strings.table.showingRecords, {
-              showing: paginatedRecords.length,
-              total: filteredAndSortedRecords.length,
-            })}
+            <LoadingValue loading={isLoading}>
+              {formatString(strings.table.showingRecords, {
+                showing: paginatedRecords.length,
+                total: filteredAndSortedRecords.length,
+              })}
+            </LoadingValue>
           </div>
           <div className="flex items-center gap-2">
             <button

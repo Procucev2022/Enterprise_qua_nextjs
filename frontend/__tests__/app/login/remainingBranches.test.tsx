@@ -120,7 +120,8 @@ describe('login redirects and session initialization', () => {
     await act(async () => { submit(container); });
     expect(setCurrentUserSession).toHaveBeenCalledWith(user);
     expect(setInitialSetupModalOpen).not.toHaveBeenCalled();
-    expect(refreshFromDB).toHaveBeenCalledTimes(1);
+    const requiresFirstLoginOnboarding = Boolean(user.onboardingRequired || user.passwordChangeRequired);
+    expect(refreshFromDB).toHaveBeenCalledTimes(requiresFirstLoginOnboarding ? 0 : 1);
     expect(mockReplace).toHaveBeenCalledWith(user.role === 'vendor'
       ? '/vendor-first-login?redirect=%2Fbuyer%2Fcommand-center'
       : user.onboardingRequired ? '/buyer-first-login?redirect=%2Fbuyer%2Fcommand-center' : '/buyer/command-center');

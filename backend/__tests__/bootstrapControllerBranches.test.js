@@ -55,7 +55,7 @@ describe('bootstrapController 100% Branch Coverage', () => {
     expect(getBootSpy).toHaveBeenCalledWith(
       ['acc-full-1', 'org-full-1', 'sub-1', 'user-id-1', 'org-full-1'],
       null,
-      { includeManagementCollections: false }
+      { includeManagementCollections: false, sessionVendorOnly: false }
     );
 
     // Partial buyerAccount (only corporateEmail)
@@ -77,7 +77,7 @@ describe('bootstrapController 100% Branch Coverage', () => {
     const resSub = mockRes();
     await bootstrapController.getBootstrap(reqSub, resSub, jest.fn());
     expect(resSub.statusCode).toBe(200);
-    expect(getBootSpy).toHaveBeenCalledWith(['sub-only'], null, { includeManagementCollections: false });
+    expect(getBootSpy).toHaveBeenCalledWith(['sub-only'], null, { includeManagementCollections: false, sessionVendorOnly: false });
 
     // Without sub, with email
     const reqEmail = {
@@ -89,7 +89,7 @@ describe('bootstrapController 100% Branch Coverage', () => {
     const resEmail = mockRes();
     await bootstrapController.getBootstrap(reqEmail, resEmail, jest.fn());
     expect(resEmail.statusCode).toBe(200);
-    expect(getBootSpy).toHaveBeenCalledWith(['fallback@buyer.com'], 'fallback@buyer.com', { includeManagementCollections: false });
+    expect(getBootSpy).toHaveBeenCalledWith(['fallback@buyer.com'], 'fallback@buyer.com', { includeManagementCollections: false, sessionVendorOnly: false });
   });
 
   test('non-buyer user with query buyerId and refresh = true with persisted source', async () => {
@@ -113,7 +113,7 @@ describe('bootstrapController 100% Branch Coverage', () => {
     expect(hydrateSpy).toHaveBeenCalled();
     expect(res.data.source).toBe('persisted');
     expect(res.data.data.evaluations).toEqual([ownEvaluation]);
-    expect(getBootSpy).toHaveBeenCalledWith(['query-buyer-1'], 'v@corp.com', { includeManagementCollections: false });
+    expect(getBootSpy).toHaveBeenCalledWith(['query-buyer-1'], 'v@corp.com', { includeManagementCollections: false, sessionVendorOnly: true });
 
     storeService.isHydratedFromDB = false;
   });
@@ -164,7 +164,7 @@ test('non-buyer user with query refresh = true handles hydration failure gracefu
     expect(res.statusCode).toBe(200);
     expect(res.data.source).toBe('in_memory');
     expect(res.data.data.evaluations).toEqual([]);
-    expect(getBootSpy).toHaveBeenCalledWith(null, undefined, { includeManagementCollections: false });
+    expect(getBootSpy).toHaveBeenCalledWith(null, undefined, { includeManagementCollections: false, sessionVendorOnly: false });
   });
 
   test('catch block forwards error to next middleware', async () => {
@@ -757,31 +757,11 @@ test('non-buyer user with query refresh = true handles hydration failure gracefu
         ],
       },
     ]);
-    jest.spyOn(vendorUploadHistoryQueries, 'listAllUploadHistory').mockResolvedValueOnce([
-      {
-        id: 'up-cm-1',
-        role: 'category_manager',
-        ownerKey: 'cm@procucev.com',
-        records: [{ email: 'cm@network.test' }],
-      },
-      {
-        id: 'up-veera-1',
-        role: 'buyer',
-        ownerKey: 'ba-veera',
-        buyerId: 'ba-veera',
-        records: [{ email: 'own@veera.test' }],
-      },
-      {
-        id: 'up-chinna-1',
-        role: 'buyer',
-        status: 'COMPLETED',
-        ownerKey: 'org-chinna',
-        buyerId: 'ba-chinna',
-        records: [
-          { id: 'v-chinna-1', name: 'Chinna Leaked Vendor', email: 'leaked@chinna.test' },
-          { id: 'v-shared-1', name: 'Shared Email Vendor', email: 'own@veera.test' },
-        ],
-      },
+    const allHistorySpy = jest.spyOn(vendorUploadHistoryQueries, 'listAllUploadHistory');
+    jest.spyOn(vendorUploadHistoryQueries, 'listRecentUploadRecordEmails').mockResolvedValueOnce([
+      { role: 'category_manager', ownerKey: 'cm@procucev.com', buyerId: '', emails: ['cm@network.test'] },
+      { role: 'buyer', ownerKey: 'ba-veera', buyerId: 'ba-veera', emails: ['own@veera.test'] },
+      { role: 'buyer', ownerKey: 'org-chinna', buyerId: 'ba-chinna', emails: ['leaked@chinna.test', 'own@veera.test'] },
     ]);
 
     const res = mockRes();
@@ -796,6 +776,8 @@ test('non-buyer user with query refresh = true handles hydration failure gracefu
     expect(ids).toContain('v-veera-nominor');
     expect(ids).not.toContain('v-chinna-leaked');
     expect(ids).not.toContain('v-failed');
+    // Other buyers' batches are read as email lists, never as full records.
+    expect(allHistorySpy).not.toHaveBeenCalled();
 
     // Also covers upload history query failure fallback gracefully
     jest.spyOn(storeService, 'ensureBuyerAccountForUser').mockResolvedValueOnce(null);

@@ -19,7 +19,7 @@ function formatReceiptStatus(link) {
   if (link?.activated) return 'Paid & Activated';
   const rawStatus = String(link?.status || '').trim().toLowerCase();
   if (rawStatus === 'canceled' || rawStatus === 'cancelled') return 'Cancelled';
-  if (rawStatus === 'expired') return 'Expired';
+  if (rawStatus === 'expired' || rawStatus === 'failed') return 'Failed';
   if (rawStatus === 'paid') return 'Paid';
   if (!rawStatus || rawStatus === 'active' || rawStatus === 'created' || rawStatus === 'pending') {
     return 'Unpaid / Pending';

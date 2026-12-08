@@ -28,8 +28,10 @@ import {
   ArrowDown,
 } from 'lucide-react';
 import ColumnSettingsPopup, { type ColumnDef } from './ColumnSettingsPopup';
-import { USER_PREFERENCE_KEYS } from '@/lib/constants';
+import { useDebouncedValue } from '@/lib/useDebouncedValue';
+import { LOADING_INDICATOR_SIZES, USER_PREFERENCE_KEYS } from '@/lib/constants';
 import { deleteUserPreference, getUserPreference, saveUserPreference } from '@/lib/userPreferencesClient';
+import { LoadingValue } from '@/app/components/LoadingIndicators';
 import {
   fetchTicketSummary,
   fetchTickets,
@@ -96,9 +98,10 @@ const EMPTY_VALUE = UI_STRINGS.dataLoad.emptyCell;
 export default function TicketsDashboard() {
   const [tickets, setTickets] = useState<Ticket[]>([]);
   const [total, setTotal] = useState<number>(0);
-  // Null until the summary loads. Cards show a dash in that state, never a zero.
+  // Null until the summary loads. Cards show a spinner while it loads and a dash if it fails, never a zero.
   const [summary, setSummary] = useState<TicketSummary | null>(null);
   const [summaryError, setSummaryError] = useState<string | null>(null);
+  const [isLoadingSummary, setIsLoadingSummary] = useState<boolean>(true);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -213,17 +216,24 @@ export default function TicketsDashboard() {
   }, []);
 
   const loadSummary = useCallback(async () => {
-    const result = await fetchTicketSummary();
-    setSummary(result.summary);
-    setSummaryError(result.error ?? null);
+    setIsLoadingSummary(true);
+    try {
+      const result = await fetchTicketSummary();
+      setSummary(result.summary);
+      setSummaryError(result.error ?? null);
+    } finally {
+      setIsLoadingSummary(false);
+    }
   }, []);
+
+  const debouncedSearch = useDebouncedValue(search);
 
   const loadTickets = useCallback(async () => {
     setIsLoading(true);
     setErrorMessage(null);
     try {
       const res = await fetchTickets({
-        search,
+        search: debouncedSearch,
         status: statusFilter,
         priority: priorityFilter,
         category: categoryFilter,
@@ -245,7 +255,7 @@ export default function TicketsDashboard() {
     } finally {
       setIsLoading(false);
     }
-  }, [search, statusFilter, priorityFilter, categoryFilter, projectFilter, dateFrom, dateTo, page]);
+  }, [debouncedSearch, statusFilter, priorityFilter, categoryFilter, projectFilter, dateFrom, dateTo, page]);
 
   const sortedTickets = useMemo(() => {
     const list = [...tickets];
@@ -270,8 +280,11 @@ export default function TicketsDashboard() {
 
   useEffect(() => {
     void loadSummary();
+  }, [loadSummary]);
+
+  useEffect(() => {
     void loadTickets();
-  }, [loadSummary, loadTickets]);
+  }, [loadTickets]);
 
   useEffect(() => {
     let isSubscribed = true;
@@ -421,6 +434,9 @@ export default function TicketsDashboard() {
 
   const strings = UI_STRINGS.actionCenter.tickets;
 
+  // The KPI figures show a spinner until the first summary arrives. A refresh keeps them on screen.
+  const isSummaryFirstLoad = isLoadingSummary && !summary;
+
   return (
     <div className="space-y-4">
       {/* Toast Notification */}
@@ -443,7 +459,11 @@ export default function TicketsDashboard() {
             <span>{strings.total}</span>
             <TicketIcon size={16} />
           </div>
-          <div className="mt-2 text-2xl font-black text-sky-900 dark:text-sky-100">{summary ? summary.total : UI_STRINGS.dataLoad.emptyCell}</div>
+          <div className="mt-2 text-2xl font-black text-sky-900 dark:text-sky-100">
+            <LoadingValue loading={isSummaryFirstLoad} size={LOADING_INDICATOR_SIZES.block}>
+              {summary ? summary.total : UI_STRINGS.dataLoad.emptyCell}
+            </LoadingValue>
+          </div>
         </div>
 
         <div className="bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 rounded-xl p-3.5 shadow-xs">
@@ -451,7 +471,11 @@ export default function TicketsDashboard() {
             <span>{strings.pending}</span>
             <Clock size={16} />
           </div>
-          <div className="mt-2 text-2xl font-black text-amber-900 dark:text-amber-100">{summary ? summary.pending : UI_STRINGS.dataLoad.emptyCell}</div>
+          <div className="mt-2 text-2xl font-black text-amber-900 dark:text-amber-100">
+            <LoadingValue loading={isSummaryFirstLoad} size={LOADING_INDICATOR_SIZES.block}>
+              {summary ? summary.pending : UI_STRINGS.dataLoad.emptyCell}
+            </LoadingValue>
+          </div>
         </div>
 
         <div className="bg-orange-50/70 dark:bg-orange-950/30 border border-orange-200 dark:border-orange-800/60 rounded-xl p-3.5 shadow-xs">
@@ -459,7 +483,11 @@ export default function TicketsDashboard() {
             <span>{strings.escalated}</span>
             <Flame size={16} />
           </div>
-          <div className="mt-2 text-2xl font-black text-orange-900 dark:text-orange-100">{summary ? summary.escalated : UI_STRINGS.dataLoad.emptyCell}</div>
+          <div className="mt-2 text-2xl font-black text-orange-900 dark:text-orange-100">
+            <LoadingValue loading={isSummaryFirstLoad} size={LOADING_INDICATOR_SIZES.block}>
+              {summary ? summary.escalated : UI_STRINGS.dataLoad.emptyCell}
+            </LoadingValue>
+          </div>
         </div>
 
         <div className="bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 rounded-xl p-3.5 shadow-xs">
@@ -467,7 +495,11 @@ export default function TicketsDashboard() {
             <span>{strings.completed}</span>
             <CheckCircle2 size={16} />
           </div>
-          <div className="mt-2 text-2xl font-black text-emerald-900 dark:text-emerald-100">{summary ? summary.completed : UI_STRINGS.dataLoad.emptyCell}</div>
+          <div className="mt-2 text-2xl font-black text-emerald-900 dark:text-emerald-100">
+            <LoadingValue loading={isSummaryFirstLoad} size={LOADING_INDICATOR_SIZES.block}>
+              {summary ? summary.completed : UI_STRINGS.dataLoad.emptyCell}
+            </LoadingValue>
+          </div>
         </div>
 
         <div className="bg-rose-50/70 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800/60 rounded-xl p-3.5 shadow-xs col-span-2 sm:col-span-1">
@@ -475,7 +507,11 @@ export default function TicketsDashboard() {
             <span>{strings.critical}</span>
             <AlertCircle size={16} />
           </div>
-          <div className="mt-2 text-2xl font-black text-rose-900 dark:text-rose-100">{summary ? summary.criticalCount : UI_STRINGS.dataLoad.emptyCell}</div>
+          <div className="mt-2 text-2xl font-black text-rose-900 dark:text-rose-100">
+            <LoadingValue loading={isSummaryFirstLoad} size={LOADING_INDICATOR_SIZES.block}>
+              {summary ? summary.criticalCount : UI_STRINGS.dataLoad.emptyCell}
+            </LoadingValue>
+          </div>
         </div>
       </div>
 

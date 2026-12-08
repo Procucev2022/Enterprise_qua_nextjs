@@ -11558,8 +11558,6 @@ Strict Code-Reuse & Architecture Constraints:
 
 1. Backend Changes (Request Login OTP Endpoint):
 - In the Request Login OTP handler, look up the user/buyer record by normalized `email` FIRST before checking whether `(email, mobile)` matches or dispatching an OTP.
-- If an account exists for that email and is still pending onboarding/verification—determined by reusing `isBuyerProfileUpdateRequired(buyer)` or checking `verificationStatus === 'PENDING_ONBOARDING' || onboardingRequired === true || tempPasswordRequired === true || phone === PLACEHOLDER_MOBILE_NUMBER || !phoneVerified`:
-  - Abort OTP generation immediately (do not send an OTP and do not fall through to the generic `"Invalid email or mobile number"` error).
 ... [truncated for diff preview]
 
 
@@ -11570,148 +11568,19 @@ Strict Code-Reuse & Architecture Constraints:
 **Timestamp**: 2026-12-03T12:27:19+05:30
 
 ```text
-Implement the two-way Vendor/Buyer visibility rules in Enterprise_qua_nextjs by strictly reusing the existing privacy, RFQ scoping, quotation seal, and UI table/card components. Do NOT duplicate logic, create parallel helper functions, or break any existing functionality.
-
-### 1. Backend (`rfqController.js` & existing RFQ/Quote serializers)
-- Reuse the existing privacy filter (`applyVendorBuyerPrivacy` / `scopedRfqList`) as the single source of truth across RFQ detail, list, and Excel export endpoints. Keep Category Manager / Admin roles unscoped (`!scope?.restricted`).
-- **Vendor Side (50-Hour Post-Submission Window):**
-  - Before the vendor submits a non-draft quote: strip `buyerName`, `buyerAccountName`, `buyerCompany`, `buyerEmail`, `buyerPhone`, `buyerContactPerson`, and `sourceEmail` on the backend and set `buyerDetailsHidden: true`.
-  - Immediately upon quote submission: expose buyer details (`buyerDetailsHidden: false`) for **50 hours** anchored to the vendor's earliest submitted quote timestamp (`firstSubmittedAt + 50 * 60 * 60 * 1000`).
-  - Once 50 hours have elapsed after submission: re-strip all buyer identity/contact fields on the backend and return `buyerDetailsHidden: true`.
-- **Buyer Side (Reuse Existing Quotation Unseal Gate):**
-  - Keep the existing `Quotes Sealed (48-Hour Bidding Period)` logic untouched (unseals after 48 hours from release, when all invited vendors submit quotations, or when the RFQ is closed).
-  - Ensure the Buyer quote serializer populates `vendorEmail` and `vendorPhone` on every quotation item.
-  - Once quotations open/unseal, return **full, unmasked** vendor details across the entire RFQ payload (company name, contact person, `vendorEmail`, `vendorPhone`, quotations, and inquiries)—do NOT hide or mask any vendor details once open.
-
-### 2. Frontend — Vendor Portal (`Submission Detail` Card)
-- Reuse the existing `Submission Detail` key-value rows directly below `Raised On`.
-- When `!rfq.buyerDetailsHidden`, render:
-  1. `Buyer Company Name`
-  2. `Buyer Email ID`
-  3. `Buyer Phone Number`
-- When `rfq.buyerDetailsHidden` is `true` (both before submission and after 50 hours), render nothing below `Raised On`—do **not** display any notice, warning, or countdown message.
-- On `Submit Quote` mutation success, invalidate/refetch the RFQ detail query so the three buyer fields appear immediately without a page reload.
-
-### 3. Frontend — Buyer Portal (`/buyer/rfq-details` `Vendor Quotations` Table)
-- Keep the existing `Quotes Sealed (48-Hour Bidding Period)` card, invited vendor cards, and `Vendor Inquiries & Clarifications` behavior untouched.
-- In the unsealed `Vendor Quotations` table (and its corresponding Excel export columns), insert two columns immediately after `VENDOR` (vendor company name) and before `UNIT PRICE`:
-  1. `VENDOR EMAIL` (`quote.vendorEmail`)
-  2. `VENDOR PHONE` (`quote.vendorPhone`)
-- Ensure that once quotations open, all vendor details remain completely visible with no masking.
-```
+... [truncated for diff preview]
 
 
 ---
 
+... [truncated for diff preview]
+
+---
 ### Prompt 528
-
-**Timestamp**: 2026-12-03T12:54:49+05:30
-
+**Timestamp**: 2026-12-07T23:59:19+05:30
 ```text
-Create the new pr and pass all the coverages and ready to merge in test-v3 , i  can merge the pr manually
-### Prompt 524
-
-**Timestamp**: 2026-12-03T15:00:44+05:30
-
-```text
-please check when category manger invite the new vendor is it trying to login via otp is it login or show warning message
-**Timestamp**: 2026-12-03T16:33:16+05:30
-
-```text
-Fix two bugs in the Category Manager workspace (`/category-manager/all-rfqs` and `/category-manager/rfq-details`, plus their shared `/admin/*` wrappers) by reusing existing code and without breaking any existing functionality:
-
-### Issue 1: Fix Crash ("This page couldn't load") When Searching on `/category-manager/all-rfqs`
-1. Inspect `frontend/app/category-manager/all-rfqs.tsx` (and any RFQ search/filter helper or API query it calls).
-2. **Null-Safe Client & Server Filtering:**
-   - Ensure every searchable field (`rfq.rfqNumber`, `rfq.id`, `rfq.title`, `rfq.category`, `rfq.division`, `rfq.buyer`, `rfq.buyerName`, `rfq.status`, and nested `rfq.items`) is safely coerced with `String(val ?? '').toLowerCase()` before calling `.includes(...)`. Never call `.toLowerCase()` or `.trim()` directly on potentially `null`/`undefined` database fields.
-   - Ensure `rfqs` defaults to `[]` while `"Loading every RFQ..."` is hydrating so typing in the search bar before initial fetch completes never throws a `TypeError`.
-   - If the search input triggers debounced API requests or URL query updates (`router.replace`), wrap fetch calls in `try/catch` and abort stale requests cleanly instead of throwing unhandled rejections into Next.js `error.tsx`.
-3. **Search Input Icon Overlap Fix:**
-   - In the search bar (`"RFQ number, title, category or buyer..."`), ensure the input has sufficient left padding (`pl-10`) so the magnifying glass icon never overlaps the `"R"` in `"RFQ"`.
-4. **Preserve Existing Functionality:**
-   - Keep status filter dropdown (`All Statuses`), `Start Date` / `End Date` filters, `Export` CSV, column configuration gear icon, refresh button, and row navigation to `rfq-details` / `quote-matrix` working identically.
-
-### Issue 2: Open Category Dropdown ABOVE the Category Column in `rfq-details` Edit Modal
-1. Inspect `frontend/app/category-manager/rfq-details/` (the RFQ Items edit modal where `"Search category..."` and `"SHOWING 10 OF 28 CATEGORIES. KEEP TYPING TO NARROW THE LIST."` render).
-2. **Render Dropdown Above the Input via Portal:**
-   - Replace downward positioning (`top-full`) on the line-item category autocomplete dropdown with a `createPortal(..., document.body)` menu positioned `6px` above the active Category input (`position: fixed`, `bottom: window.innerHeight - rect.top + 6`, `left: rect.left`, `width: Math.max(rect.width, 260)`, `zIndex: 9999`), updating coordinates on `scroll` (capture phase) and `resize`.
-   - This ensures the category list opens cleanly above the Category input across all rows (including the first and last line items) without being clipped by the scrollable `Line Items` container.
-3. **Preserve Existing Functionality:**
-   - Keep search filtering, keyboard navigation, outside-click dismissal, `Auto-Categorize All (AI)`, `+ Add Line Item`, supporting document attachments, and saving RFQ edits working identically for both `/category-manager/rfq-details` and `/admin/rfq-details`.
-
-### Tests & Quality Gate
-- Add/update Jest unit tests in `frontend/__tests__/` covering:
-  1. Searching on `all-rfqs` with `null`/`undefined` RFQ fields and while loading (confirming zero runtime crashes).
-  2. Opening the category dropdown in `rfq-details` edit mode (confirming upward `bottom` placement above the input and item selection).
-- Run `npm run qc` and verify >= 90% coverage across statements, branches, functions, and lines.
-```
-
-**Timestamp**: 2026-12-03T11:31:50+05:30
-
-```text
-Update the shared **Bid Comparison Matrix** (`SharedBidComparisonMatrix.tsx` and `bidComparisonExport.ts`) so that **both the Category Manager Portal and the Buyer Portal** display the new **`GST %`** sub-column between **`Rate (₹)`** and **`Amount (₹)`**, matching the previous shared matrix unification (PR #549).
-
-### 1. Apply Identically Across Both Portals (Reuse Existing Code)
-- **Single Shared Implementation for Both Portals:** Ensure this change takes effect identically in **both**:
-  1. **Category Manager Portal:** `All RFQs` → `Quote Matrix` (`/category-manager/quote-matrix`)
-  2. **Buyer Portal:** `RFQ Summary` (`/buyer/rfq-summary`) → `Quotes ->`
-- **Verify No Portal-Specific Overrides:** Check both the Category Manager and Buyer route/page wrappers to confirm neither portal has separate column definitions, legacy table overrides, or prop flags that hide or alter the `GST %` column.
-- **Reuse Existing GST Logic (Zero Duplication):** Inspect how line-item GST percentage / GST rate is already parsed, normalized, and stored in `SharedBidComparisonMatrix.tsx`, quote parsing services, and `bidComparisonExport.ts`. Reuse that exact existing field and helper—do not create duplicate backend endpoints or duplicate calculation logic.
-
----
-
-### 2. Vendor Sub-Columns (`Rate (₹)` | `GST %` | `Amount (₹)`)
-- **Two-Tier Header Update:**
-  - Increase each merged vendor header `colSpan` from `2` to `3` (keeping the vendor company name and `L1 - Best Price` / `L2` / `L3` rank badges at the top).
-  - Render the 3 sub-header columns in this exact order under every vendor:
-    1. `Rate (₹)`
-    2. `GST %`
-    3. `Amount (₹)`
-- **GST % Cell Formatting Rules (Percentage Only, Max 2 Decimals):**
-  - Display **only the GST percentage** — NEVER display a currency/rupee amount (`₹`) in this column.
-  - Format the percentage cleanly with **up to 2 decimal places**:
-    - Whole numbers display without unnecessary decimals (e.g., `18` → `18%`).
-    - Decimal values format up to 2 decimal places (e.g., `22.22` → `22.22%`, `12.5` → `12.5%` via `Number(val.toFixed(2))` + `%`).
-    - Unquoted/missing GST displays `—`.
-- **Bottom Summary & Commercial Rows Alignment:**
-  - Update `colSpan` values across `Basic Amount`, `GST Amount`, `Total Amount`, `Warranty`, `Payment Terms`, `Submitted`, `Remarks`, and `Selection Action` so numeric totals align cleanly under each vendor's `Amount (₹)` column and full-width fields span all 3 vendor sub-columns, with no `Best Price` row and no blank spacer rows.
-
----
-
-### 3. Sync Excel Export & Tests for Both Portals
-- Update `downloadFullQuotesExcel` in `bidComparisonExport.ts` so Excel exports triggered from **either** the Category Manager Portal or the Buyer Portal include the exact same 3 sub-columns per vendor (`Rate`, `GST %`, `Amount`) with percentage-only formatting up to 2 decimal places.
-- Update `quote-matrix.test.tsx` and `routes.test.tsx` to verify that **both Category Manager and Buyer portal routes** render `Rate (₹)`, `GST %`, and `Amount (₹)` in order, handle whole-number (`18%`) and 2-decimal (`22.22%`) values accurately, and maintain `>= 90%` per-file coverage.
-- Run `tsc --noEmit`, `next lint`, Jest suites, and `next build`.
-```
+@[c:\Users\procu\Desktop\Code\work\Enterprise_qua_nextjs\logs-2026-12-07T18_26_29.249Z.csv] @[c:\Users\procu\Desktop\Code\work\Enterprise_qua_nextjs\logs-2026-12-07T18_27_34.205Z.csv] 
 
 
----
-
-### Prompt 525
-
-**Timestamp**: 2026-12-03T17:29:24+05:30
-
-```text
-create the pr and pass all the coveragees and ready to merge in test-v3
-```
-
-**Timestamp**: 2026-12-03T11:50:21+05:30
-
-```text
-create a pr and pass all the coverages and ready to merge in test-v3 i can merge manually
-```
-
-
----
-
-### Prompt 526
-
-**Timestamp**: 2026-12-03T18:11:59+05:30
-
-```text
-create the pr and pass all the coverages and ready to merge in test-v3 i can merge?
-**Timestamp**: 2026-12-03T11:52:24+05:30
-
-```text
-i want to give the buyer deatils to vendor after submit bid and vendor details to buyer after 48 hr or all the invited vendors bbid or close give me thesuggestion for this process?
+Still too many errors & too many warnings, please check & fix all
 ```

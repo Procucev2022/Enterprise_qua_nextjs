@@ -21,10 +21,24 @@ import {
   Tag,
 } from 'lucide-react';
 import { useApp } from '@/lib/store';
-import type { QuoteComparison, RFQAssignedVendor, RFQItem, VendorEntry } from '@/lib/types';
-import { formatCurrency, formatIndianDateTime, normalizeVendorRating } from '@/lib/constants';
+import type { QuoteComparison, RFQAssignedVendor, RFQItem, RFQQuoteAttachment, VendorEntry } from '@/lib/types';
+import { LOADING_INDICATOR_SIZES, formatCurrency, formatIndianDateTime, normalizeVendorRating } from '@/lib/constants';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import { isDummyPan } from '@/lib/validationSchemas';
+import { LoadingValue } from '@/app/components/LoadingIndicators';
+import QuoteAttachmentLink from '@/app/components/QuoteAttachmentLink';
+
+// Spinner size for the 9-10px badges and tags. Values in the body use the default size.
+const BADGE_SPINNER_SIZE = LOADING_INDICATOR_SIZES.syncing;
+
+/** The directory id the vendor record is fetched by, taken from whichever prop identifies the vendor. */
+function vendorRecordIdFor(
+  vendorId: string | null | undefined,
+  quote: QuoteComparison | null | undefined,
+  assignedVendor: RFQAssignedVendor | null | undefined
+): string | undefined {
+  return vendorId || quote?.vendorId || assignedVendor?.id || (assignedVendor as any)?.vendorId;
+}
 
 interface VendorDetailsModalProps {
   isOpen: boolean;
@@ -47,16 +61,20 @@ export default function VendorDetailsModal({
   rfq,
   onNavigateToMatrix,
 }: VendorDetailsModalProps) {
-  const { buyerVendors = [] } = useApp() || {};
+  const { buyerVendors = [], isLoadingVendors } = useApp() || {};
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const [remoteVendor, setRemoteVendor] = useState<VendorEntry | null>(null);
+  // The id whose directory lookup has finished. Until it matches the id being looked up, the
+  // record is still loading, which also holds on the first paint after the modal opens.
+  const [settledVendorId, setSettledVendorId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!isOpen) {
       setRemoteVendor(null);
+      setSettledVendorId(null);
       return;
     }
-    const resolvedId = vendorId || directQuote?.vendorId || assignedVendor?.id || (assignedVendor as any)?.vendorId;
+    const resolvedId = vendorRecordIdFor(vendorId, directQuote, assignedVendor);
     if (resolvedId) {
       fetch(`/api/vendors/${encodeURIComponent(resolvedId)}`)
         .then((res) => (res.ok ? res.json() : null))
@@ -65,7 +83,8 @@ export default function VendorDetailsModal({
             setRemoteVendor(data.data);
           }
         })
-        .catch(() => {});
+        .catch(() => {})
+        .finally(() => setSettledVendorId(resolvedId));
     }
   }, [isOpen, vendorId, directQuote, assignedVendor]);
 
@@ -92,6 +111,14 @@ export default function VendorDetailsModal({
       if (assignedVendor?.name && v.name?.trim().toLowerCase() === assignedVendor.name.trim().toLowerCase()) return true;
       return false;
     });
+
+  // The directory record is still loading while its lookup has not finished or, with no record
+  // matched yet, while the store's vendor list is still loading. Until then a missing value is
+  // shown as loading rather than as "Not Provided" or a default.
+  const requestedVendorId = vendorRecordIdFor(vendorId, directQuote, assignedVendor);
+  const vendorRecordLoading =
+    (Boolean(requestedVendorId) && settledVendorId !== requestedVendorId) ||
+    (Boolean(isLoadingVendors) && !matchedVendor);
 
   // Resolve matching assigned vendor from RFQ invite list
   const matchedAssignedVendor: RFQAssignedVendor | undefined =
@@ -164,12 +191,13 @@ export default function VendorDetailsModal({
     assignedVendor?.pincode ||
     null;
 
-  const displayMajorCategory =
+  const recordedMajorCategory =
     matchedVendor?.majorCategory ||
     assignedVendor?.majorCategory ||
     (matchedAssignedVendor as any)?.majorCategory ||
-    (matchedVendor as any)?.category ||
-    'General Supplies';
+    (matchedVendor as any)?.category;
+  const displayMajorCategory = recordedMajorCategory || 'General Supplies';
+  const majorCategoryLoading = vendorRecordLoading && !recordedMajorCategory;
 
   const displayMinorCategories =
     matchedVendor?.minorCategories && matchedVendor.minorCategories.length > 0
@@ -178,7 +206,8 @@ export default function VendorDetailsModal({
 
   const displayRating = normalizeVendorRating(matchedVendor?.rating, matchedVendor?.score);
   const displayScore = matchedVendor?.score ?? resolvedQuote?.aiMatchScore ?? null;
-  const displayStatus = matchedVendor?.status || 'PREFERRED ENTERPRISE SUPPLIER';
+  const recordedStatus = matchedVendor?.status;
+  const displayStatus = recordedStatus || 'PREFERRED ENTERPRISE SUPPLIER';
 
   const displayGstin =
     matchedVendor?.gstin ||
@@ -233,7 +262,10 @@ export default function VendorDetailsModal({
                   </span>
                 ) : (
                   <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 dark:bg-amber-950/60 px-2.5 py-0.5 text-[10px] font-bold text-amber-700 dark:text-amber-300 border border-amber-200/60 dark:border-amber-800/60">
-                    <AlertCircle size={11} /> Registered Supplier
+                    {/* The directory record may still show the vendor as empanelled. */}
+                    <LoadingValue loading={vendorRecordLoading} size={BADGE_SPINNER_SIZE}>
+                      <AlertCircle size={11} /> Registered Supplier
+                    </LoadingValue>
                   </span>
                 )}
                 {resolvedQuote?.isBestPrice && (
@@ -243,7 +275,7 @@ export default function VendorDetailsModal({
                 )}
               </div>
               <p className="text-xs text-slate-500 dark:text-gray-450 mt-0.5 truncate">
-                {displayMajorCategory} • Vendor Profile & Quotation Details
+                <LoadingValue loading={majorCategoryLoading}>{displayMajorCategory}</LoadingValue> • Vendor Profile & Quotation Details
               </p>
             </div>
           </div>
@@ -270,20 +302,28 @@ export default function VendorDetailsModal({
                     <span className="font-extrabold text-slate-800 dark:text-gray-200">{displayRating.toFixed(1)} / 5.0</span>
                   </>
                 ) : (
-                  <span className="font-bold text-slate-400 dark:text-gray-500">Unrated</span>
+                  <span className="font-bold text-slate-400 dark:text-gray-500">
+                    <LoadingValue loading={vendorRecordLoading}>Unrated</LoadingValue>
+                  </span>
                 )}
               </div>
             </div>
             <div>
               <span className="text-[10px] uppercase font-bold text-slate-400 tracking-wider block">Match Score</span>
               <span className="font-extrabold text-indigo-600 dark:text-indigo-400 mt-0.5 block">
-                {displayScore ? `${displayScore}%` : 'High Match'}
+                {displayScore ? (
+                  `${displayScore}%`
+                ) : (
+                  <LoadingValue loading={vendorRecordLoading}>High Match</LoadingValue>
+                )}
               </span>
             </div>
             <div>
               <span className="text-[10px] uppercase font-bold text-slate-400 tracking-wider block">Network Status</span>
               <span className="font-extrabold text-slate-800 dark:text-gray-200 mt-0.5 block truncate text-[11px]">
-                {displayStatus}
+                <LoadingValue loading={vendorRecordLoading && !recordedStatus} size={BADGE_SPINNER_SIZE}>
+                  {displayStatus}
+                </LoadingValue>
               </span>
             </div>
             <div>
@@ -360,6 +400,23 @@ export default function VendorDetailsModal({
                     </p>
                   </div>
                 )}
+
+                {Array.isArray(resolvedQuote.attachments) && resolvedQuote.attachments.length > 0 && (
+                  <div className="col-span-2 sm:col-span-4 pt-2 border-t border-teal-100 dark:border-teal-900/40">
+                    <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block mb-1.5">
+                      {UI_STRINGS.rfqDetails.quoteAttachmentAttachedHeading}
+                    </span>
+                    <div className="flex flex-wrap gap-2">
+                      {resolvedQuote.attachments.map((att: RFQQuoteAttachment, idx: number) => (
+                        <QuoteAttachmentLink
+                          key={att.id || idx}
+                          rfqId={rfq?.id || rfq?.rfqNumber || ''}
+                          attachment={att}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           ) : (
@@ -396,7 +453,13 @@ export default function VendorDetailsModal({
                       ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-400 border border-emerald-200/60 dark:border-emerald-800/60'
                       : 'bg-slate-100 dark:bg-gray-800 text-slate-400 border border-slate-200 dark:border-slate-700'
                   }`}>
-                    {displayContact ? 'Verified' : 'Unavailable'}
+                    {displayContact ? (
+                      'Verified'
+                    ) : (
+                      <LoadingValue loading={vendorRecordLoading} size={BADGE_SPINNER_SIZE}>
+                        Unavailable
+                      </LoadingValue>
+                    )}
                   </span>
                 </div>
                 <div className="mt-1">
@@ -413,7 +476,7 @@ export default function VendorDetailsModal({
                     </>
                   ) : (
                     <span className="text-slate-400 dark:text-gray-500 italic text-xs block">
-                      Not Provided
+                      <LoadingValue loading={vendorRecordLoading}>Not Provided</LoadingValue>
                     </span>
                   )}
                 </div>
@@ -445,7 +508,9 @@ export default function VendorDetailsModal({
                       {displayEmail}
                     </a>
                   ) : (
-                    <span className="text-slate-400 dark:text-gray-500 italic text-xs">Not Provided</span>
+                    <span className="text-slate-400 dark:text-gray-500 italic text-xs">
+                      <LoadingValue loading={vendorRecordLoading}>Not Provided</LoadingValue>
+                    </span>
                   )}
                 </div>
               </div>
@@ -476,7 +541,9 @@ export default function VendorDetailsModal({
                       {displayPhone}
                     </a>
                   ) : (
-                    <span className="text-slate-400 dark:text-gray-500 italic text-xs">Not Provided</span>
+                    <span className="text-slate-400 dark:text-gray-500 italic text-xs">
+                      <LoadingValue loading={vendorRecordLoading}>Not Provided</LoadingValue>
+                    </span>
                   )}
                 </div>
               </div>
@@ -509,7 +576,9 @@ export default function VendorDetailsModal({
                         </p>
                       </>
                     ) : (
-                      <span className="text-slate-400 dark:text-gray-500 italic text-xs">Location Not Provided</span>
+                      <span className="text-slate-400 dark:text-gray-500 italic text-xs">
+                        <LoadingValue loading={vendorRecordLoading}>Location Not Provided</LoadingValue>
+                      </span>
                     )}
                     {displayPincode && (
                       <span
@@ -547,7 +616,9 @@ export default function VendorDetailsModal({
                     </button>
                   </div>
                 ) : (
-                  <span className="italic text-slate-400 text-xs">Not Provided</span>
+                  <span className="italic text-slate-400 text-xs">
+                    <LoadingValue loading={vendorRecordLoading}>Not Provided</LoadingValue>
+                  </span>
                 )}
               </div>
 
@@ -555,7 +626,11 @@ export default function VendorDetailsModal({
               <div className="space-y-1">
                 <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">PAN</span>
                 <div className="flex items-center justify-between gap-1 p-1.5 rounded-lg bg-slate-50 dark:bg-gray-900 border border-slate-200 dark:border-slate-800">
-                  <span className="font-mono font-bold text-slate-800 dark:text-slate-200 text-[11px] truncate">{displayPan}</span>
+                  <span className="font-mono font-bold text-slate-800 dark:text-slate-200 text-[11px] truncate">
+                    <LoadingValue loading={vendorRecordLoading && !displayPan} size={BADGE_SPINNER_SIZE}>
+                      {displayPan}
+                    </LoadingValue>
+                  </span>
                   <button
                     type="button"
                     onClick={() => copyToClipboard(displayPan, 'pan')}
@@ -574,7 +649,10 @@ export default function VendorDetailsModal({
                 </span>
                 <div className="flex flex-wrap gap-1.5">
                   <span className="inline-flex items-center gap-1 rounded-md bg-indigo-50 dark:bg-indigo-950/60 px-2 py-0.5 text-[10px] font-bold text-indigo-700 dark:text-indigo-300">
-                    <Tag size={10} /> {displayMajorCategory}
+                    <Tag size={10} />{' '}
+                    <LoadingValue loading={majorCategoryLoading} size={BADGE_SPINNER_SIZE}>
+                      {displayMajorCategory}
+                    </LoadingValue>
                   </span>
                   {displayMinorCategories.map((c, i) => (
                     <span

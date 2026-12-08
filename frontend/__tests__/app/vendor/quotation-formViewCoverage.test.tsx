@@ -1075,10 +1075,30 @@ describe('bid form', () => {
     fireEvent.click(screen.getByRole('button', { name: /Export as Excel/ }));
 
     expect(mockedExcelExport).toHaveBeenCalledTimes(1);
-    expect(mockedExcelExport).toHaveBeenCalledWith(BID_RFQ_NUMBER, opportunity.lineItems, {
-      'li-1': '1250',
-      'li-2': '300',
-    });
+    expect(mockedExcelExport).toHaveBeenCalledWith(
+      BID_RFQ_NUMBER,
+      opportunity.lineItems,
+      { 'li-1': '1250', 'li-2': '300' },
+      {},
+      {},
+      {},
+      {},
+      false
+    );
+
+    // Toggling Item-wise Warranty & Lead Time ON switches Excel export flag to true
+    fireEvent.click(screen.getByRole('switch', { name: UI_STRINGS.vendorQuotationPage.itemWiseToggleLabel }));
+    fireEvent.click(screen.getByRole('button', { name: /Export as Excel/ }));
+    expect(mockedExcelExport).toHaveBeenCalledWith(
+      BID_RFQ_NUMBER,
+      opportunity.lineItems,
+      { 'li-1': '1250', 'li-2': '300' },
+      {},
+      {},
+      {},
+      {},
+      true
+    );
   });
 
   test('the upload button opens the file chooser of the Excel input', async () => {

@@ -19,6 +19,7 @@ import {
 } from '@/lib/constants';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import { fetchAllRFQs } from '@/lib/rfqClient';
+import { useDebouncedValue } from '@/lib/useDebouncedValue';
 import { exportReportToCsv } from '@/lib/reportsClient';
 import {
   Search,
@@ -34,6 +35,7 @@ import {
   Settings,
   Calendar,
 } from 'lucide-react';
+import { LoadingState, SyncingIndicator } from '@/app/components/LoadingIndicators';
 import InviteVendorsModal from './InviteVendorsModal';
 import BuyerDetailsModal from './BuyerDetailsModal';
 import VendorDetailsModal from './VendorDetailsModal';
@@ -407,6 +409,12 @@ export default function AllRFQsConsole({ onNavigateToMatrix, onViewDetails }: Al
     });
   }, [rfqs, search, statusFilter, buyerFilter, startDate, endDate]);
 
+  // Only the first load, with no rows on screen yet, shows the loading state. A refresh, a
+  // page change or a server-side filter re-query keeps the rows already on screen and shows
+  // the syncing badge instead of blanking the table.
+  const hasRowsOnScreen = !error && filtered.length > 0;
+  const isSyncing = loading && hasRowsOnScreen;
+
   const hasFilters =
     search.trim().length > 0 ||
     statusFilter !== 'all' ||
@@ -423,23 +431,26 @@ export default function AllRFQsConsole({ onNavigateToMatrix, onViewDetails }: Al
     setCurrentPage(1);
   };
 
+  // Debounce server-backed search queries so typing does not fire an API/D1 query per keystroke.
+  const debouncedSearch = useDebouncedValue(search);
+
   // Reset to Page 1 whenever search, status, buyer or date filters change, and fetch from server if server-paginated
   useEffect(() => {
     const prev = prevFiltersRef.current;
     const changed =
-      prev.search !== search ||
+      prev.search !== debouncedSearch ||
       prev.statusFilter !== statusFilter ||
       prev.buyerFilter !== buyerFilter ||
       prev.startDate !== startDate ||
       prev.endDate !== endDate;
     if (changed) {
-      prevFiltersRef.current = { search, statusFilter, buyerFilter, startDate, endDate };
+      prevFiltersRef.current = { search: debouncedSearch, statusFilter, buyerFilter, startDate, endDate };
       setCurrentPage(1);
       if (isServerPaginated) {
-        void load(1, search, statusFilter, buyerFilter, startDate, endDate);
+        void load(1, debouncedSearch, statusFilter, buyerFilter, startDate, endDate);
       }
     }
-  }, [search, statusFilter, buyerFilter, startDate, endDate, isServerPaginated, load]);
+  }, [debouncedSearch, statusFilter, buyerFilter, startDate, endDate, isServerPaginated, load]);
 
   const sortedRfqs = useMemo(() => {
     return sortTableRows(filtered, allRfqsSort);
@@ -707,6 +718,8 @@ export default function AllRFQsConsole({ onNavigateToMatrix, onViewDetails }: Al
             <Settings size={15} />
           </button>
 
+          <SyncingIndicator active={isSyncing} className="shrink-0" />
+
           {/* 7. Refresh/Retry icon button */}
           <button
             type="button"
@@ -722,7 +735,7 @@ export default function AllRFQsConsole({ onNavigateToMatrix, onViewDetails }: Al
         </div>
       </div>
 
-      {loading && <p className="text-sm text-slate-500 dark:text-gray-450 py-10 text-center">{S.loading}</p>}
+      {loading && !hasRowsOnScreen && <LoadingState message={S.loading} />}
 
       {!loading && error && (
         <div className="flex flex-col items-center gap-3 py-10 text-center">
@@ -762,7 +775,7 @@ export default function AllRFQsConsole({ onNavigateToMatrix, onViewDetails }: Al
       />
 
       {/* 1-Line Excel-Style Spreadsheet Table */}
-      {!loading && !error && filtered.length > 0 && (
+      {hasRowsOnScreen && (
         <div className="w-full rounded-xl border border-slate-200 bg-white shadow-2xs dark:border-slate-800 dark:bg-gray-950 overflow-hidden">
           <div ref={tableContainerRef} className="overflow-x-auto w-full">
             <table className="w-full min-w-max table-auto text-xs">

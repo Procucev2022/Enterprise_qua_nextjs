@@ -23,6 +23,7 @@ import {
   exportReportToCsv,
 } from '@/lib/reportsClient';
 import { UI_STRINGS } from '@/lib/uiStrings';
+import { LoadingValue } from '@/app/components/LoadingIndicators';
 
 // Shown in place of any cell the report does not contain. Report values are
 // never filled in from a default.
@@ -52,8 +53,8 @@ export default function DailyDownloadableReports({ initialCategory = 'seller' }:
   // Request sequence counter to guard against race conditions from rapid filter changes
   const requestSeqRef = useRef<number>(0);
 
-  // Data fetching state
-  const [loading, setLoading] = useState<boolean>(false);
+  // Data fetching state. The report is queried on mount, so the first paint is already the loading state.
+  const [loading, setLoading] = useState<boolean>(true);
   const [reportData, setReportData] = useState<any[]>([]);
   const [appliedMetadata, setAppliedMetadata] = useState<{
     reportConfig: ReportConfig;
@@ -193,6 +194,10 @@ export default function DailyDownloadableReports({ initialCategory = 'seller' }:
     const start = (currentPage - 1) * pageSize;
     return filteredData.slice(start, start + pageSize);
   }, [filteredData, currentPage, pageSize]);
+
+  // With no rows on screen yet the record count is unknown, so it shows a spinner instead of "0".
+  // A re-query keeps the count of the rows already loaded.
+  const isLoadingWithoutRows = loading && reportData.length === 0;
 
   // Dynamic table headers from data keys
   const tableHeaders = useMemo(() => {
@@ -458,8 +463,10 @@ export default function DailyDownloadableReports({ initialCategory = 'seller' }:
 
             <div className="flex items-center gap-3 text-xs text-slate-500 dark:text-slate-400 w-full sm:w-auto justify-between sm:justify-end">
               <span>
-                Showing {filteredData.length === 0 ? 0 : (currentPage - 1) * pageSize + 1}-
-                {Math.min(currentPage * pageSize, filteredData.length)} of {filteredData.length} records
+                <LoadingValue loading={isLoadingWithoutRows}>
+                  Showing {filteredData.length === 0 ? 0 : (currentPage - 1) * pageSize + 1}-
+                  {Math.min(currentPage * pageSize, filteredData.length)} of {filteredData.length} records
+                </LoadingValue>
               </span>
               <select
                 value={pageSize}

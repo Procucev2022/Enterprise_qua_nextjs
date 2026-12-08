@@ -4,6 +4,7 @@ import React, { useState, useRef } from 'react';
 import * as XLSX from 'xlsx';
 import { useApp, getLastHistoricalDataError } from '@/lib/store';
 import { authClient } from '@/lib/authClient';
+import { startVisibleInterval } from '@/lib/visibleInterval';
 import { deleteVendorUploadHistoryBatch, saveVendorUploadHistoryBatch } from '@/lib/vendorUploadHistoryClient';
 import {
   formatCurrency,
@@ -732,60 +733,71 @@ export default function InitialSetupModal() {
     if (active.length === 0) return;
 
     let cancelled = false;
-    const interval = setInterval(async () => {
-      for (const [which, job] of active) {
-        if (!job) continue;
-        try {
-          const res = await fetch(`/api/vendor-ingestion/${sessionId}/jobs/${job.id}`, {
-            headers: {
-              ...authFetchHeaders(),
-              'Cache-Control': 'no-cache, no-store',
-              Pragma: 'no-cache',
-            },
-            cache: 'no-store',
-          });
-          if (!res.ok || cancelled) continue;
-          const json = await res.json();
-          const freshJob: IngestionJobState | undefined = json?.data?.job;
-          if (!freshJob || cancelled) continue;
-          if (which === 'vendor') {
-            setVendorJob(reconcileVendorJobProgress(freshJob, vendorDedupeSummaryRef.current));
-            const serverSkippedList = extractSkippedDuplicatesFromJob(freshJob);
-            if (serverSkippedList.length > 0) {
-              setSkippedDuplicateVendors((prev) => (prev.length > 0 ? prev : serverSkippedList));
-            }
-          } else if (which === 'po') {
-            const reconciledPo = reconcileVendorJobProgress(freshJob, poDedupeSummaryRef.current);
-            setPoJob(reconciledPo);
-            const serverSkippedPos = extractSkippedDuplicatePosFromJob(freshJob);
-            if (serverSkippedPos.length > 0) {
-              setSkippedDuplicatePoRows((prev) => (prev.length > 0 ? prev : serverSkippedPos));
-            }
-            if (
-              reconciledPo.status === 'COMPLETED' &&
-              reconciledPo.importedRecords === 0 &&
-              reconciledPo.skippedRecords > 0 &&
-              reconciledPo.failedRecords === 0
-            ) {
-              setPoLineItems([]);
-              setPoDataUploaded(false);
-              setPoUploadError(
-                formatString(UI_STRINGS.vendorPoIngestion.poDump.allDuplicatesError, {
-                  count: reconciledPo.skippedRecords,
-                  fileName: reconciledPo.fileName || poFileName,
-                })
-              );
-            }
-          } else setAiJob((prev) => ({ ...freshJob, fileName: freshJob.fileName || prev?.fileName || '' }));
-        } catch (err) {
-          logger.log('WARN', 'Could not refresh ingestion job progress', { error: err, jobType: which }, 'VENDOR_INGESTION');
+    let inFlight = false;
+    const pollActiveJobs = async () => {
+      if (inFlight || cancelled) return;
+      inFlight = true;
+      try {
+        for (const [which, job] of active) {
+          if (!job || cancelled) continue;
+          try {
+            const res = await fetch(`/api/vendor-ingestion/${sessionId}/jobs/${job.id}`, {
+              headers: {
+                ...authFetchHeaders(),
+                'Cache-Control': 'no-cache, no-store',
+                Pragma: 'no-cache',
+              },
+              cache: 'no-store',
+            });
+            if (!res.ok || cancelled) continue;
+            const json = await res.json();
+            const freshJob: IngestionJobState | undefined = json?.data?.job;
+            if (!freshJob || cancelled) continue;
+            if (which === 'vendor') {
+              setVendorJob(reconcileVendorJobProgress(freshJob, vendorDedupeSummaryRef.current));
+              const serverSkippedList = extractSkippedDuplicatesFromJob(freshJob);
+              if (serverSkippedList.length > 0) {
+                setSkippedDuplicateVendors((prev) => (prev.length > 0 ? prev : serverSkippedList));
+              }
+            } else if (which === 'po') {
+              const reconciledPo = reconcileVendorJobProgress(freshJob, poDedupeSummaryRef.current);
+              setPoJob(reconciledPo);
+              const serverSkippedPos = extractSkippedDuplicatePosFromJob(freshJob);
+              if (serverSkippedPos.length > 0) {
+                setSkippedDuplicatePoRows((prev) => (prev.length > 0 ? prev : serverSkippedPos));
+              }
+              if (
+                reconciledPo.status === 'COMPLETED' &&
+                reconciledPo.importedRecords === 0 &&
+                reconciledPo.skippedRecords > 0 &&
+                reconciledPo.failedRecords === 0
+              ) {
+                setPoLineItems([]);
+                setPoDataUploaded(false);
+                setPoUploadError(
+                  formatString(UI_STRINGS.vendorPoIngestion.poDump.allDuplicatesError, {
+                    count: reconciledPo.skippedRecords,
+                    fileName: reconciledPo.fileName || poFileName,
+                  })
+                );
+              }
+            } else setAiJob((prev) => ({ ...freshJob, fileName: freshJob.fileName || prev?.fileName || '' }));
+          } catch (err) {
+            logger.log('WARN', 'Could not refresh ingestion job progress', { error: err, jobType: which }, 'VENDOR_INGESTION');
+          }
         }
+      } finally {
+        inFlight = false;
       }
+    };
+
+    const stopPolling = startVisibleInterval(() => {
+      void pollActiveJobs();
     }, 2000);
 
     return () => {
       cancelled = true;
-      clearInterval(interval);
+      stopPolling();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionId, vendorJob?.id, vendorJob?.status, poJob?.id, poJob?.status, aiJob?.id, aiJob?.status]);

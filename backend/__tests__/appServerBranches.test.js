@@ -93,6 +93,10 @@ describe('App & Server Dedicated Branch Boost Suite', () => {
       await request(app).get('/api/enterprise-inquiries').expect(401);
       await request(app).get('/api/db/status');
       await request(app).get('/api/bot/webhook');
+      await request(app).get('/api/.env').expect(404);
+      await request(app).get('/api/v1/.env').expect(404);
+      await request(app).get('/api/staging/.env').expect(404);
+      await request(app).get('/api/unknown-scanner-probe').expect(404);
       expect(hydrateSpy).not.toHaveBeenCalled();
 
       storeService.isHydratedFromDB = origHydrated;
@@ -108,18 +112,18 @@ describe('App & Server Dedicated Branch Boost Suite', () => {
       }).mockResolvedValueOnce({ hydrated: true, source: 'postgres' });
       const logErrorSpy = jest.spyOn(logger, 'error');
 
-      const res = await request(app).get('/api/rfqs');
+      const res = await request(app).get('/api/audit');
       expect(res.statusCode).toBe(503);
       expect(res.body.retryable).toBe(true);
       expect(res.headers['retry-after']).toBe(String(STORE_HYDRATION_CONFIG.FAILURE_RETRY_AFTER_SECONDS));
       expect(logErrorSpy).toHaveBeenCalledWith(
         'Lazy on-request hydration failed; rejecting store-backed request',
-        expect.objectContaining({ error: expect.any(Error), path: '/api/rfqs' }),
+        expect.objectContaining({ error: expect.any(Error), path: '/api/audit' }),
         'APP'
       );
 
       // Inside the failure backoff window the request fails fast and no second load starts.
-      const backedOffRes = await request(app).get('/api/rfqs');
+      const backedOffRes = await request(app).get('/api/audit');
       expect(backedOffRes.statusCode).toBe(503);
       expect(backedOffRes.body.error).toMatch(/temporarily unavailable/i);
       expect(storeService.hydrateFromDB).toHaveBeenCalledTimes(1);
@@ -127,7 +131,7 @@ describe('App & Server Dedicated Branch Boost Suite', () => {
 
       // After the backoff expires, the next request loads the store again.
       const dateSpy = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + STORE_HYDRATION_CONFIG.FAILURE_BACKOFF_MS + 1);
-      await request(app).get('/api/rfqs');
+      await request(app).get('/api/audit');
       expect(storeService.hydrateFromDB).toHaveBeenCalledTimes(2);
       dateSpy.mockRestore();
 

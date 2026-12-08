@@ -2,6 +2,7 @@ import React from 'react';
 import { render, screen, fireEvent, within, waitFor } from '@testing-library/react';
 import BuyersDirectory, { isPendingBuyer } from '@/app/category-manager/buyers-directory';
 import { useApp } from '@/lib/store';
+import { fetchBuyerDirectoryKPIStats } from '@/lib/buyerProfileClient';
 import * as userPreferencesClient from '@/lib/userPreferencesClient';
 import { CURRENCY, RFQ_MODES, RFQ_MODE_LABELS, formatCurrency, formatIndianDateTime } from '@/lib/constants';
 import type { AuditLogEntry, BuyerAccount, RFQItem } from '@/lib/types';
@@ -100,8 +101,11 @@ afterEach(() => {
 });
 
 describe('BuyersDirectory with no store data', () => {
-  test('renders zero KPIs and the no-results row when the store provides no collections', () => {
+  test('renders zero KPIs and the no-results row when the store provides no collections', async () => {
+    // Without directory stats the buyer counts come from the store once the stats request settles.
+    (fetchBuyerDirectoryKPIStats as jest.Mock).mockResolvedValueOnce({ success: false });
     render(<BuyersDirectory />);
+    await screen.findByText('0 Active Verified');
 
     expect(valueBelow('Total Buyers')).toBe('0');
     expect(screen.getByText('0 Active Verified')).toBeInTheDocument();
@@ -122,7 +126,9 @@ describe('BuyersDirectory with no store data', () => {
 });
 
 describe('BuyersDirectory summary cards', () => {
-  test('counts buyers, active accounts, sourced RFQs and per-mode buyers from the store', () => {
+  test('counts buyers, active accounts, sourced RFQs and per-mode buyers from the store', async () => {
+    // Without directory stats the buyer counts come from the store once the stats request settles.
+    (fetchBuyerDirectoryKPIStats as jest.Mock).mockResolvedValueOnce({ success: false });
     mockStore({
       buyerAccounts: [
         makeBuyer({ id: 'k-1', organizationName: 'Kpi One', sourcingMode: RFQ_MODES.MODE_1, status: 'ACTIVE_VERIFIED' }),
@@ -137,6 +143,7 @@ describe('BuyersDirectory summary cards', () => {
       ],
     });
     render(<BuyersDirectory />);
+    await screen.findByText('4 Active Verified');
 
     expect(valueBelow('Total Buyers')).toBe('5');
     expect(screen.getByText('4 Active Verified')).toBeInTheDocument();

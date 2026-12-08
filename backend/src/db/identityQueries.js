@@ -233,7 +233,28 @@ async function findUserByEmail(email) {
  */
 async function findExistingUsernames(emails = []) {
   if (!pool.hasStorage() || emails.length === 0) return new Set();
-  const lowered = emails.map((e) => String(e).trim().toLowerCase());
+  const lowered = Array.from(new Set(emails.map((e) => String(e).trim().toLowerCase()).filter(Boolean)));
+  if (lowered.length === 0) return new Set();
+  // D1 caps bound parameters at 100 per statement; chunk large bulk imports into <=90-param batches.
+  const D1_CHUNK_SIZE = 90;
+  if (hasD1() && lowered.length > D1_CHUNK_SIZE) {
+    const existing = new Set();
+    for (let offset = 0; offset < lowered.length; offset += D1_CHUNK_SIZE) {
+      const chunk = lowered.slice(offset, offset + D1_CHUNK_SIZE);
+      const inPlaceholders = chunk.map((_, i) => `$${i + 1}`).join(', ');
+      const rows = await pool.rows(
+        `select lower(username) as username from "user" where lower(username) = any($1)`,
+        [chunk],
+        {
+          d1: true,
+          d1Text: `select lower(username) as username from "user" where lower(username) in (${inPlaceholders})`,
+          d1Params: chunk,
+        }
+      );
+      rows.forEach((row) => existing.add(row.username));
+    }
+    return existing;
+  }
   const inPlaceholders = lowered.map((_, i) => `$${i + 1}`).join(', ');
   const result = await pool.rows(
     `select lower(username) as username from "user" where lower(username) = any($1)`,
@@ -342,17 +363,19 @@ async function resolveMasterUuid(table, column, value, extraActiveFilter = false
   // role/org_types/master_status have already been ported to D1 (see
   // d1Bridge.js) — this opts in explicitly. { d1: true } is a no-op on
   // Node/Render, so this still runs the same query against Postgres there.
+  // cacheEmpty: false ensures missing/empty master lookups are never pinned in cache.
+  const readOptions = { d1: true, useCache: true, tag: table, ttlMs: 60000, cacheEmpty: false };
   const result = await pool.rows(
     `select uuid from "${table}" where lower(${column}) = lower($1)${activeClause} limit 1`,
     [value],
-    { d1: true }
+    readOptions
   );
   if (result[0]) return result[0].uuid;
 
   const fallback = await pool.rows(
     `select uuid from "${table}" where 1=1${activeClause} order by is_active desc limit 1`,
     [],
-    { d1: true }
+    readOptions
   );
   return fallback[0] ? fallback[0].uuid : null;
 }
@@ -1054,6 +1077,7 @@ async function insertVendorAccount({
                last_modified_by = $2, last_modified_ts = strftime('%Y-%m-%dT%H:%M:%fZ','now') where uuid = $3`,
         }
       );
+      queryCache.invalidate('user');
     }
     return {
       created: false,
@@ -1554,6 +1578,25 @@ async function ensureBuyerOrganization({
   return orgUuid;
 }
 
+async function updateUserVerificationStatusByUuid(
+  userUuid,
+  verificationStatus = IDENTITY_MASTER_DATA.VERIFICATION_VERIFIED,
+  actorEmail = 'email-otp-verification'
+) {
+  if (!pool.hasStorage() || !userUuid) return false;
+  const result = await pool.query(
+    'update "user" set verification_status = $1, last_modified_by = $2, last_modified_ts = now() where uuid = $3',
+    [verificationStatus, actorEmail, String(userUuid)],
+    {
+      d1: true,
+      d1Text:
+        'update "user" set verification_status = $1, last_modified_by = $2, last_modified_ts = strftime(\'%Y-%m-%dT%H:%M:%fZ\',\'now\') where uuid = $3',
+    }
+  );
+  queryCache.invalidate('user');
+  return (result?.rowCount || 0) > 0;
+}
+
 module.exports = {
   normalizePhone,
   mapRoleName,
@@ -1573,6 +1616,7 @@ module.exports = {
   insertStaffAccount,
   updateUserPassword,
   updateUserPasswordByUuid,
+  updateUserVerificationStatusByUuid,
   updateBuyerOnboardingStatus,
   ensureBuyerOrganization,
   MASTER_TABLES,

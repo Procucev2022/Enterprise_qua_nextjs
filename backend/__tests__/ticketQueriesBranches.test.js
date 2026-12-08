@@ -65,6 +65,10 @@ function routeQuery(sql, params = []) {
   if (text.includes('INSERT INTO ticket_activities') && text.includes('RETURNING *')) {
     return Promise.resolve({ rows: commentRows(params) });
   }
+  if (text.trim().startsWith('SELECT *, COUNT(*) OVER() as total_count FROM tickets')) {
+    const totalCount = countRows && countRows[0] ? countRows[0].total : tickets.length;
+    return Promise.resolve({ rows: tickets.map((t) => ({ ...t, total_count: totalCount })) });
+  }
   if (text.trim().startsWith('SELECT * FROM tickets')) return Promise.resolve({ rows: tickets });
   return Promise.resolve({ rows: [] });
 }
@@ -140,46 +144,47 @@ describe('getTickets', () => {
       raw: {},
     });
 
-    const [countSql, countParams, countOptions] = queriesMatching(/count\(\*\) as total FROM tickets/)[0];
-    expect(countParams).toEqual(['Pending', 'High', 'Access', 'Portal', 'Support', '%Support%', '2026-01-01', '2026-12-31', '%login%']);
-    expect(countSql).toContain('ILIKE');
-    expect(countOptions.d1Text).toContain(' LIKE ');
-    expect(countOptions.d1Text).not.toContain('ILIKE');
-
-    const dataParams = queriesMatching(/SELECT \* FROM tickets/)[0][1];
-    expect(dataParams.slice(-2)).toEqual([50, 0]);
+    const [dataSql, dataParams, dataOptions] = queriesMatching(/FROM tickets/)[0];
+    expect(dataParams).toEqual(['Pending', 'High', 'Access', 'Portal', 'Support', '%Support%', '2026-01-01', '2026-12-31', '%login%', 50, 0]);
+    expect(dataSql).toContain('ILIKE');
+    expect(dataOptions.d1Text).toContain(' LIKE ');
+    expect(dataOptions.d1Text).not.toContain('ILIKE');
+    expect(dataOptions.useCache).toBe(true);
+    expect(dataOptions.tag).toBe('tickets');
+    expect(pool.query).toHaveBeenCalledTimes(1);
   });
 
   test('uses default paging and no filters when called without arguments', async () => {
     await getTickets();
 
-    expect(queriesMatching(/count\(\*\) as total FROM tickets/)[0][1]).toEqual([]);
-    expect(queriesMatching(/SELECT \* FROM tickets/)[0][1]).toEqual([50, 0]);
+    expect(queriesMatching(/FROM tickets/)[0][1]).toEqual([50, 0]);
+    expect(pool.query).toHaveBeenCalledTimes(1);
   });
 
   test('caps the page size at 200 and skips the all placeholders', async () => {
     await getTickets({ limit: 1000, status: 'all', priority: 'all', category: 'all', project: 'all', assignedTo: 'all' });
 
-    expect(queriesMatching(/count\(\*\) as total FROM tickets/)[0][1]).toEqual([]);
-    expect(queriesMatching(/SELECT \* FROM tickets/)[0][1]).toEqual([200, 0]);
+    expect(queriesMatching(/FROM tickets/)[0][1]).toEqual([200, 0]);
   });
 
-  test('filters on the date range alone', async () => {
-    await getTickets({ dateFrom: '2026-02-01', dateTo: '2026-02-28' });
+  test('filters on the date range alone and supports skipCount', async () => {
+    await getTickets({ dateFrom: '2026-02-01', dateTo: '2026-02-28', skipCount: true });
 
-    expect(queriesMatching(/count\(\*\) as total FROM tickets/)[0][1]).toEqual(['2026-02-01', '2026-02-28']);
+    const [sql, params] = queriesMatching(/FROM tickets/)[0];
+    expect(sql).toContain('SELECT * FROM tickets');
+    expect(sql).not.toContain('COUNT(*) OVER()');
+    expect(params).toEqual(['2026-02-01', '2026-02-28', 50, 0]);
   });
 
-  test('throws when the count query returns no row', async () => {
+  test('throws when the fallback count query returns no row for an empty offset page', async () => {
+    tickets = [];
     countRows = [];
 
-    await expect(getTickets()).rejects.toMatchObject({ code: 'PERSISTENCE_UNAVAILABLE', statusCode: 503 });
+    await expect(getTickets({ offset: 50 })).rejects.toMatchObject({ code: 'PERSISTENCE_UNAVAILABLE', statusCode: 503 });
   });
 
   test('throws when the data query returns no row set', async () => {
-    pool.query
-      .mockResolvedValueOnce({ rows: [{ total: 0 }] })
-      .mockResolvedValueOnce({});
+    pool.query.mockResolvedValueOnce({});
 
     await expect(getTickets()).rejects.toMatchObject({ code: 'PERSISTENCE_UNAVAILABLE', statusCode: 503 });
   });

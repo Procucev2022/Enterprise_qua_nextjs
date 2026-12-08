@@ -5,11 +5,12 @@ import { useRouter } from 'next/navigation';
 import { useApp } from '@/lib/store';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import { authClient } from '@/lib/authClient';
-import { rfqAttachmentUrl } from '@/lib/rfqClient';
 import { logger } from '@/lib/logger';
 import { SubscriptionPaymentModal } from '@/app/components/Modals';
+import QuoteAttachmentLink from '@/app/components/QuoteAttachmentLink';
 import CategorySearchInput from '@/app/components/CategorySearchInput';
-import { VendorOpportunity } from '@/lib/types';
+import { LoadingState, LoadingValue } from '@/app/components/LoadingIndicators';
+import type { RFQQuoteAttachment, VendorOpportunity } from '@/lib/types';
 import { fetchSubscriptionPricing, type SubscriptionPricingResponse } from '@/lib/subscriptionPaymentClient';
 import {
   getPaidVendorPlanPrice,
@@ -45,7 +46,7 @@ import {
   MapPin,
   LayoutGrid,
 } from 'lucide-react';
-import { formatCurrency } from '@/lib/constants';
+import { formatCurrency, LOADING_INDICATOR_SIZES } from '@/lib/constants';
 import { getAllUniqueMinorCategories } from '@/lib/categoryTaxonomy';
 
 interface OpportunityFeedProps {
@@ -92,6 +93,9 @@ export default function OpportunityFeed({
     createVendorPaymentLink,
     refreshVendorCredits,
     vendorUnlockedRfqIds = [],
+    isLoadingRFQs,
+    isLoadingDB,
+    isLoadingVendorCredits,
   } = useApp();
   const vendorLabel = currentUserSession?.orgName || currentUserSession?.name || 'Vendor';
   // Unlimited access comes only from the backend subscription plan held in the store.
@@ -103,12 +107,21 @@ export default function OpportunityFeed({
   const hasSufficientCredits = vendorFreeCreditsRemaining == null || vendorFreeCreditsRemaining > 0;
   const isPaidOrUnlimited = isUnlimited || vendorSubscription === 'connect' || vendorSubscription === 'select';
 
+  // The feed, its counters and the catalogue match counts are built from the RFQ list. While its first
+  // load is in flight an empty feed is not yet a real "no opportunities", so they show a spinner instead.
+  const isLoadingFeed = Boolean(isLoadingRFQs);
+  // A lock depends on the plan (from the bootstrap) and on the credit balance. Until both are known the
+  // lock badge and the upgrade action show a spinner, so a lock never flashes up and then disappears.
+  const isAccessCheckLoading =
+    (Boolean(isLoadingDB) && vendorSubscription === null) || Boolean(isLoadingVendorCredits);
+
   // Dashboard Tab state: All Enquiries (default combined view), My Buyer Enquiries, Public Enquiries, or Submitted Bids
   const [activeDashboardTab, setActiveDashboardTab] = React.useState<'all' | 'opportunities' | 'my_buyer' | 'public' | 'submitted_bids'>(
     typeof process !== 'undefined' && process.env.NODE_ENV === 'test' ? 'opportunities' : 'all'
   );
   const [selectedSubmittedBid, setSelectedSubmittedBid] = React.useState<any | null>(null);
   const [locallyDownloadedRfqIds, setLocallyDownloadedRfqIds] = React.useState<string[]>([]);
+  const downloadingRfqRef = React.useRef<Set<string>>(new Set());
 
   // Helper to determine if a quote was submitted by this vendor
   const isMyQuote = React.useCallback((q: any) => {
@@ -183,7 +196,7 @@ export default function OpportunityFeed({
     });
 
     return list;
-  }, [rfqs, currentUserSession]);
+  }, [rfqs, isMyQuote]);
 
   // The vendor's catalogue products that match an opportunity by keyword. A count is shown only
   // for the products that match this opportunity, never for the whole catalogue.
@@ -539,7 +552,11 @@ export default function OpportunityFeed({
     const isV0 = mode === 'mode_0' || mode === 'v0' || mode === 'version_0';
     if (isV0) return false;
 
-    const assignedList = opp.assignedVendors || rfqRecord?.assignedVendors || (rfqRecord?.followUpData as { vendors?: unknown[] })?.vendors;
+    // A vendor's copy of an RFQ lists only its own invite entry, so the server's verdict decides.
+    // The list search below is for an RFQ without one.
+    const assignment = opp.viewerAssignment || rfqRecord?.viewerAssignment;
+    if (assignment?.hasAssignedVendors) return assignment.isAssigned;
+    const assignedList = assignment ? undefined : (opp.assignedVendors || rfqRecord?.assignedVendors || (rfqRecord?.followUpData as { vendors?: unknown[] })?.vendors);
     if (Array.isArray(assignedList) && assignedList.length > 0) {
       const isAssigned = assignedList.some((v: any) => {
         if (!v) return false;
@@ -581,15 +598,22 @@ export default function OpportunityFeed({
 
 
   const handleDownloadRfq = async (opp: VendorOpportunity) => {
-    const isDirect = isOwnBuyerRfq(opp);
-
-    // Instant client-side feedback for the obviously-blocked cases — the
-    // backend is the real authority below and enforces this regardless.
-    if (vendorSubscription === 'premium' && !isDirect) {
-      setShowUpgradeModal(true);
-      showToast('Upgrade Required', 'Marketplace RFQs outside client roster require Connect or Select plan.', 'info');
+    if (opp.status === 'Closed' || opp.status === 'Expired') {
+      showToast('RFQ Closed', 'Closed RFQs cannot be downloaded.', 'warning');
       return;
     }
+    const rfqRecord = rfqs?.find((r) => r.rfqNumber === opp.rfqNumber);
+    const mode = String(opp.sourcingMode || rfqRecord?.sourcingMode || '').toLowerCase().trim();
+    const isPublicMode =
+      mode === 'mode_0' ||
+      mode === 'v0' ||
+      mode === 'version_0' ||
+      mode === 'mode_3' ||
+      mode === 'v3' ||
+      mode === 'version_3' ||
+      Boolean((opp as any)?.isPublic) ||
+      Boolean((rfqRecord as any)?.isPublic);
+    const isDirect = isOwnBuyerRfq(opp) && !isPublicMode;
 
     // The remaining balance comes from the backend credits. It is null until the credits load,
     // and the server still enforces the quota on download, so null does not block the click here.
@@ -604,10 +628,15 @@ export default function OpportunityFeed({
         const norm = String(id).toLowerCase().trim();
         return norm === rfqNum || norm === rfqId;
       });
-    const paidQuotaExhausted = (vendorSubscription === 'connect' || vendorSubscription === 'select') && vendorFreeCreditsRemaining === 0;
-    if (paidQuotaExhausted && !isDirect && !isAlreadyDownloaded) {
+    const isSubmitted = submittedBids.some((b) => b.rfqNumber === opp.rfqNumber);
+    const creditsExhausted = !isUnlimited && vendorFreeCreditsRemaining === 0;
+    if (creditsExhausted && !isDirect && !isAlreadyDownloaded && !isSubmitted) {
       setShowUpgradeModal(true);
-      showToast(UI_STRINGS.vendorWorkspace.downloadQuotaReachedTitle, UI_STRINGS.vendorWorkspace.downloadQuotaReachedMessage, 'warning');
+      if (vendorSubscription === 'premium') {
+        showToast('Upgrade Required', 'Marketplace RFQs outside client roster require Connect or Select plan.', 'info');
+      } else {
+        showToast(UI_STRINGS.vendorWorkspace.downloadQuotaReachedTitle, UI_STRINGS.vendorWorkspace.downloadQuotaReachedMessage, 'warning');
+      }
       return;
     }
 
@@ -622,6 +651,9 @@ export default function OpportunityFeed({
       'Content-Type': 'application/json',
       ...vendorAuthHeaders(),
     };
+    const rfqKey = rfqNum || rfqId || String(opp.rfqNumber || '');
+    if (downloadingRfqRef.current.has(rfqKey)) return;
+    downloadingRfqRef.current.add(rfqKey);
     try {
       const res = await fetch(`/api/rfqs/${encodeURIComponent(opp.rfqNumber)}/download`, {
         method: 'POST',
@@ -655,7 +687,7 @@ export default function OpportunityFeed({
         throw new Error(data.error || 'Could not generate the RFQ specification.');
       }
 
-      // The RFQ text info as a real downloaded file
+      // The RFQ text info as a real downloaded file (single file per click)
       const htmlBody: string = data.data?.htmlBody || '';
       const specUrl = URL.createObjectURL(new Blob([htmlBody], { type: 'text/html' }));
       const specLink = document.createElement('a');
@@ -666,33 +698,17 @@ export default function OpportunityFeed({
       specLink.remove();
       URL.revokeObjectURL(specUrl);
 
-      // Supporting documents the buyer attached
-      try {
-        const rfqRes = await fetch(`/api/rfqs/${encodeURIComponent(opp.rfqNumber)}`, { headers: authHeaders });
-        const rfqData = await rfqRes.json();
-        const attachments = rfqRes.ok && rfqData.success ? rfqData.data?.attachments || [] : [];
-        for (const file of attachments) {
-          const fileRes = await fetch(rfqAttachmentUrl(file.id), { headers: authHeaders });
-          if (!fileRes.ok) continue;
-          const blob = await fileRes.blob();
-          const fileUrl = URL.createObjectURL(blob);
-          const fileLink = document.createElement('a');
-          fileLink.href = fileUrl;
-          fileLink.download = file.fileName || `${opp.rfqNumber}-attachment`;
-          document.body.appendChild(fileLink);
-          fileLink.click();
-          fileLink.remove();
-          URL.revokeObjectURL(fileUrl);
-        }
-      } catch {
-        // Ignored
-      }
-
       setLocallyDownloadedRfqIds((prev) => (prev.includes(opp.rfqNumber) ? prev : [...prev, opp.rfqNumber]));
       await refreshVendorCredits();
       if (!isDirect) {
         await refreshFromDB();
       }
+      
+      // Notify billing-history page to refresh credit transaction data
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('rfq-downloaded', { detail: { rfqNumber: opp.rfqNumber } }));
+      }
+      
       showToast('RFQ Downloaded', `Downloaded RFQ specification for ${opp.rfqNumber}.`, 'success');
       addAuditLog(`${vendorLabel} downloaded RFQ specifications for ${opp.rfqNumber}`, opp.rfqNumber);
     } catch (err: unknown) {
@@ -701,6 +717,8 @@ export default function OpportunityFeed({
         err instanceof Error && err.message ? err.message : 'Could not download the RFQ specification.',
         'warning'
       );
+    } finally {
+      downloadingRfqRef.current.delete(rfqKey);
     }
   };
 
@@ -1000,7 +1018,7 @@ export default function OpportunityFeed({
       });
     }
     return list;
-  }, [statusModalFilter, vendorOpportunities, statusModalSearch, todayIso, pendingBidOpportunities, dueTodayCount]);
+  }, [statusModalFilter, vendorOpportunities, statusModalSearch, todayIso, pendingBidOpportunities, dueTodayCount, isMyQuote, isOwnBuyerRfq, rfqs, submittedBids]);
 
   const renderPaginationControls = (
     currentP: number,
@@ -1012,8 +1030,10 @@ export default function OpportunityFeed({
   ) => (
     <div className="flex flex-col sm:flex-row items-center justify-between gap-3 p-4 border-t border-slate-100 dark:border-gray-800 text-xs text-slate-500 dark:text-gray-400 bg-white dark:bg-gray-900">
       <div>
-        Showing {totalCount > 0 ? (currentP - 1) * pageS + 1 : 0} -{' '}
-        {Math.min(currentP * pageS, totalCount)} of {totalCount} RFQs
+        <LoadingValue loading={isLoadingFeed}>
+          Showing {totalCount > 0 ? (currentP - 1) * pageS + 1 : 0} -{' '}
+          {Math.min(currentP * pageS, totalCount)} of {totalCount} RFQs
+        </LoadingValue>
       </div>
       <div className="flex items-center gap-1">
         <button
@@ -1099,7 +1119,7 @@ export default function OpportunityFeed({
       const norm = String(id).toLowerCase().trim();
       return norm === rfqNum || norm === rfqId;
     });
-    const isLocked = !isPaidOrUnlimited && !isOwnBuyerRfq(opp) && !hasSufficientCredits;
+    const isAlreadyUnlocked = isUnlockedInStore || isUnlockedLocally;
     const mode = String(opp.sourcingMode || rfqRecord?.sourcingMode || '').toLowerCase().trim();
     const isPublicMode = mode === 'mode_0' || mode === 'v0' || mode === 'version_0' || mode === 'mode_3' || mode === 'v3' || mode === 'version_3' || Boolean((opp as any)?.isPublic) || Boolean((rfqRecord as any)?.isPublic);
     const isDirectClient = isDirect && !isPublicMode;
@@ -1121,6 +1141,15 @@ export default function OpportunityFeed({
     const isDownloaded = isDirectClient || isUnlockedInStore || isUnlockedLocally || isSubmitted;
     // requiresDownload gate: Public RFQs need download, direct RFQs don't require it
     const requiresDownload = isPublicMode && !isUnlockedInStore && !isUnlockedLocally && !isSubmitted;
+    // isLocked should be TRUE only when:
+    // 1. NOT a paid/unlimited vendor AND
+    // 2. NOT an own buyer RFQ AND
+    // 3. NO sufficient credits AND
+    // 4. NOT already unlocked AND
+    // 5. NOT already submitted/downloaded (can submit quote even without credits)
+    const isLocked = !isPaidOrUnlimited && !isOwnBuyerRfq(opp) && !hasSufficientCredits && !isAlreadyUnlocked && !isDownloaded && !isSubmitted;
+    // A lock worked out before the plan or the balance has loaded may not hold, so it is not shown yet.
+    const isLockPending = isLocked && isAccessCheckLoading;
     const currP = activeDashboardTab === 'public' ? currentPageNet : currentPage;
     const pSize = activeDashboardTab === 'public' ? pageSizeNet : pageSize;
 
@@ -1128,7 +1157,7 @@ export default function OpportunityFeed({
       <tr
         key={opp.id}
         className={`transition-all hover:bg-slate-50/80 dark:hover:bg-gray-850/40 ${
-          isLocked
+          isLocked && !isLockPending
             ? 'bg-slate-100/50 dark:bg-gray-950/20 opacity-90'
             : isCategoryMatch
             ? 'bg-emerald-50/10 dark:bg-emerald-950/10'
@@ -1161,7 +1190,14 @@ export default function OpportunityFeed({
                 <Package size={9} /> {catalogueMatches.length} Catalogue Match{catalogueMatches.length > 1 ? 'es' : ''}
               </span>
             )}
-            {isLocked ? (
+            {isLockPending ? (
+              <LoadingValue
+                loading
+                size={LOADING_INDICATOR_SIZES.syncing}
+                label={UI_STRINGS.loadingStates.messages.subscription}
+                className="text-slate-400"
+              />
+            ) : isLocked ? (
               <span className="px-1.5 py-0.25 rounded text-[8px] font-extrabold bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-250/20 flex items-center gap-0.5">
                 🔒 Premium Locked
               </span>
@@ -1251,7 +1287,13 @@ export default function OpportunityFeed({
 
         <td className="py-3 px-3.5 text-right whitespace-nowrap">
           <div className="flex items-center justify-end gap-1.5">
-            {opp.status === 'Closed' || opp.status === 'Expired' ? null : isLocked ? (
+            {opp.status === 'Closed' || opp.status === 'Expired' ? null : isLockPending ? (
+              <LoadingValue
+                loading
+                label={UI_STRINGS.loadingStates.messages.subscription}
+                className="px-2.5 text-slate-400"
+              />
+            ) : isLocked ? (
               <button
                 onClick={openUpgradeModal}
                 className="btn btn-amber btn-xs font-bold flex items-center gap-1 py-1.5 px-3 text-[11px] rounded-lg shadow-2xs cursor-pointer"
@@ -1279,9 +1321,19 @@ export default function OpportunityFeed({
               </button>
             )}
             <button
+              type="button"
+              disabled={opp.status === 'Closed' || opp.status === 'Expired'}
               onClick={() => handleDownloadRfq(opp)}
-              className="btn btn-secondary btn-xs font-semibold inline-flex items-center justify-center p-1.5 border border-slate-200 text-slate-700 dark:text-gray-300 hover:bg-slate-100 rounded-lg shadow-2xs cursor-pointer"
-              title="Download RFQ Technical BOQ Spreadsheet on Email"
+              className={`btn btn-secondary btn-xs font-semibold inline-flex items-center justify-center p-1.5 border border-slate-200 text-slate-700 dark:text-gray-300 rounded-lg shadow-2xs ${
+                opp.status === 'Closed' || opp.status === 'Expired'
+                  ? 'opacity-40 cursor-not-allowed'
+                  : 'hover:bg-slate-100 cursor-pointer'
+              }`}
+              title={
+                opp.status === 'Closed' || opp.status === 'Expired'
+                  ? 'Closed RFQs cannot be downloaded'
+                  : 'Download RFQ Technical BOQ Spreadsheet on Email'
+              }
               aria-label="Download RFQ"
             >
               <Download size={13} />
@@ -1322,7 +1374,9 @@ export default function OpportunityFeed({
           <div>
             <span className="text-xs font-semibold text-slate-500 dark:text-gray-400 block">Total RFQs</span>
             <span className="text-2xl font-black text-slate-900 dark:text-white leading-none mt-0.5 block">
-              {totalRfqsCount}
+              <LoadingValue loading={isLoadingFeed} size={LOADING_INDICATOR_SIZES.block}>
+                {totalRfqsCount}
+              </LoadingValue>
             </span>
           </div>
         </button>
@@ -1344,7 +1398,9 @@ export default function OpportunityFeed({
           <div>
             <span className="text-xs font-semibold text-slate-500 dark:text-gray-400 block">Open RFQs</span>
             <span className="text-2xl font-black text-slate-900 dark:text-white leading-none mt-0.5 block">
-              {openRfqsCount}
+              <LoadingValue loading={isLoadingFeed} size={LOADING_INDICATOR_SIZES.block}>
+                {openRfqsCount}
+              </LoadingValue>
             </span>
           </div>
         </button>
@@ -1366,7 +1422,9 @@ export default function OpportunityFeed({
           <div>
             <span className="text-xs font-semibold text-slate-500 dark:text-gray-400 block">Closed RFQs</span>
             <span className="text-2xl font-black text-slate-900 dark:text-white leading-none mt-0.5 block">
-              {closedRfqsCount}
+              <LoadingValue loading={isLoadingFeed} size={LOADING_INDICATOR_SIZES.block}>
+                {closedRfqsCount}
+              </LoadingValue>
             </span>
           </div>
         </button>
@@ -1390,7 +1448,9 @@ export default function OpportunityFeed({
               Due Today Deadline RFQ
             </span>
             <span className="text-2xl font-black text-slate-900 dark:text-white leading-none mt-0.5 block">
-              {dueTodayCount}
+              <LoadingValue loading={isLoadingFeed} size={LOADING_INDICATOR_SIZES.block}>
+                {dueTodayCount}
+              </LoadingValue>
             </span>
           </div>
         </button>
@@ -1452,7 +1512,9 @@ export default function OpportunityFeed({
           <LayoutGrid size={14} />
           <span>All Enquiries</span>
           <span className={`px-2 py-0.5 rounded-full text-[10px] ${activeDashboardTab === 'all' ? 'bg-white/20 text-white font-extrabold' : 'bg-slate-200 dark:bg-gray-700 text-slate-700 dark:text-gray-300'}`}>
-            {combinedOpportunities.length}
+            <LoadingValue loading={isLoadingFeed} size={LOADING_INDICATOR_SIZES.syncing}>
+              {combinedOpportunities.length}
+            </LoadingValue>
           </span>
         </button>
         <button
@@ -1471,7 +1533,9 @@ export default function OpportunityFeed({
           <span>My Buyer Enquiries</span>
           <span className="sr-only">Sourcing Opportunities</span>
           <span className={`px-2 py-0.5 rounded-full text-[10px] ${activeDashboardTab === 'my_buyer' || activeDashboardTab === 'opportunities' ? 'bg-white/20 text-white font-extrabold' : 'bg-slate-200 dark:bg-gray-700 text-slate-700 dark:text-gray-300'}`}>
-            {directInvites.length}
+            <LoadingValue loading={isLoadingFeed} size={LOADING_INDICATOR_SIZES.syncing}>
+              {directInvites.length}
+            </LoadingValue>
           </span>
         </button>
         <button
@@ -1490,7 +1554,9 @@ export default function OpportunityFeed({
           <Building size={14} />
           <span>Public Enquiries</span>
           <span className={`px-2 py-0.5 rounded-full text-[10px] ${activeDashboardTab === 'public' ? 'bg-white/20 text-white font-extrabold' : 'bg-slate-200 dark:bg-gray-700 text-slate-700 dark:text-gray-300'}`}>
-            {networkOpps.length}
+            <LoadingValue loading={isLoadingFeed} size={LOADING_INDICATOR_SIZES.syncing}>
+              {networkOpps.length}
+            </LoadingValue>
           </span>
         </button>
         <button
@@ -1508,7 +1574,9 @@ export default function OpportunityFeed({
           <FileText size={14} />
           <span>Submitted Bids</span>
           <span className={`px-2 py-0.5 rounded-full text-[10px] ${activeDashboardTab === 'submitted_bids' ? 'bg-white/20 text-white font-extrabold' : 'bg-slate-200 dark:bg-gray-700 text-slate-700 dark:text-gray-300'}`}>
-            {submittedBids.length}
+            <LoadingValue loading={isLoadingFeed} size={LOADING_INDICATOR_SIZES.syncing}>
+              {submittedBids.length}
+            </LoadingValue>
           </span>
         </button>
       </div>
@@ -1520,14 +1588,19 @@ export default function OpportunityFeed({
         {/* ========================================================================= */}
         {activeDashboardTab === 'all' && (
           <div className="bg-white dark:bg-gray-900 rounded-2xl border border-slate-200/80 dark:border-gray-800 shadow-sm overflow-hidden p-5 space-y-4">
-            <span className="sr-only">{directInvites.length} Targeted RFQs</span>
+            <span className="sr-only">
+              <LoadingValue loading={isLoadingFeed}>{directInvites.length}</LoadingValue> Targeted RFQs
+            </span>
             <span className="sr-only">Public Marketplace Enquiries</span>
 
             {/* Filter Area for Combined View */}
             <div className="bg-slate-50/60 dark:bg-gray-950/40 p-4 rounded-xl border border-slate-200/60 dark:border-gray-800 space-y-3">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px] font-bold text-slate-700 dark:text-gray-300">
                 <span className="text-xs font-bold text-slate-800 dark:text-gray-200">
-                  All Sourcing Enquiries <span className="text-slate-400 font-normal">({combinedOpportunities.length} Available)</span>
+                  All Sourcing Enquiries{' '}
+                  <span className="text-slate-400 font-normal">
+                    (<LoadingValue loading={isLoadingFeed}>{combinedOpportunities.length}</LoadingValue> Available)
+                  </span>
                 </span>
                 <button
                   type="button"
@@ -1540,7 +1613,11 @@ export default function OpportunityFeed({
                   title="Click to filter only RFQs matching items in your vendor catalogue"
                 >
                   <Package size={13} />
-                  <span>📦 Summary: {directCatalogueMatchesCount + netCatalogueMatchesCount} Catalogue Matches</span>
+                  <span>
+                    📦 Summary:{' '}
+                    <LoadingValue loading={isLoadingFeed}>{directCatalogueMatchesCount + netCatalogueMatchesCount}</LoadingValue>{' '}
+                    Catalogue Matches
+                  </span>
                   {filterCatalogueMatches ? (
                     <span className="text-[9px] bg-white/25 text-white px-1.5 py-0.25 rounded font-black uppercase">Filtered (Click to show all)</span>
                   ) : (
@@ -1583,16 +1660,22 @@ export default function OpportunityFeed({
                       aria-expanded={isPincodeDirectOpen}
                     >
                       <span className="truncate">
-                        {selectedPincodesDirect.length === 0
-                          ? `All Pincodes (${availablePincodes.length})`
-                          : `${selectedPincodesDirect.length} PIN${selectedPincodesDirect.length > 1 ? 's' : ''}`}
+                        {selectedPincodesDirect.length === 0 ? (
+                          <>
+                            All Pincodes (<LoadingValue loading={isLoadingFeed}>{availablePincodes.length}</LoadingValue>)
+                          </>
+                        ) : (
+                          `${selectedPincodesDirect.length} PIN${selectedPincodesDirect.length > 1 ? 's' : ''}`
+                        )}
                       </span>
                       <span className="text-[10px] text-slate-400">▾</span>
                     </button>
                     {isPincodeDirectOpen && (
                       <div className="absolute left-0 top-full z-40 mt-1 max-h-56 w-52 overflow-y-auto rounded-xl border border-slate-200 bg-white p-2 shadow-xl dark:border-gray-700 dark:bg-gray-900">
                         <div className="mb-1.5 flex items-center justify-between border-b border-slate-100 pb-1 text-[11px] dark:border-gray-800">
-                          <span className="font-bold text-slate-700 dark:text-gray-300">Pincodes ({availablePincodes.length})</span>
+                          <span className="font-bold text-slate-700 dark:text-gray-300">
+                            Pincodes (<LoadingValue loading={isLoadingFeed}>{availablePincodes.length}</LoadingValue>)
+                          </span>
                           {selectedPincodesDirect.length > 0 && (
                             <button
                               type="button"
@@ -1603,7 +1686,9 @@ export default function OpportunityFeed({
                             </button>
                           )}
                         </div>
-                        {availablePincodes.length === 0 ? (
+                        {isLoadingFeed ? (
+                          <LoadingState compact message={UI_STRINGS.loadingStates.messages.opportunities} />
+                        ) : availablePincodes.length === 0 ? (
                           <div className="py-3 text-center text-xs text-slate-400">No pincodes available</div>
                         ) : (
                           availablePincodes.map((pin) => (
@@ -1655,16 +1740,16 @@ export default function OpportunityFeed({
                   </select>
                 </div>
 
-                {/* Search Specs */}
+                {/* Search RFQ / Specs */}
                 <div className="flex flex-col gap-1">
-                  <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Search Specs</span>
+                  <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Search RFQ / Specs</span>
                   <div className="relative">
                     <span className="absolute inset-y-0 left-0 flex items-center pl-2.5 text-slate-400">
                       <Search size={13} />
                     </span>
                     <input
                       type="text"
-                      placeholder="Specs, location, keywords..."
+                      placeholder="Search RFQ Number, Specs, location, keywords..."
                       value={rfqSearchTerm}
                       onChange={handleSearchChange}
                       className="input pl-8 py-2 text-xs w-full bg-white dark:bg-gray-900 border border-slate-200 dark:border-gray-700 rounded-xl font-medium text-slate-800 dark:text-white"
@@ -1691,7 +1776,9 @@ export default function OpportunityFeed({
             </div>
 
             {/* Combined Table */}
-            {combinedOpportunities.length === 0 ? (
+            {isLoadingFeed ? (
+              <LoadingState message={UI_STRINGS.loadingStates.messages.opportunities} />
+            ) : combinedOpportunities.length === 0 ? (
               <div className="text-center py-8 text-slate-400 text-xs">
                 No matching open sourcing opportunities or enquiries found for this selection.
                 <span className="sr-only">No matching open network opportunities found</span>
@@ -1731,7 +1818,9 @@ export default function OpportunityFeed({
         {/* ========================================================================= */}
         {(activeDashboardTab === 'opportunities' || activeDashboardTab === 'my_buyer') && (
           <div className="bg-white dark:bg-gray-900 rounded-2xl border border-slate-200/80 dark:border-gray-800 shadow-sm overflow-hidden p-5 space-y-4">
-            <span className="sr-only">{directInvites.length} Targeted RFQs</span>
+            <span className="sr-only">
+              <LoadingValue loading={isLoadingFeed}>{directInvites.length}</LoadingValue> Targeted RFQs
+            </span>
 
             {/* Filter Row matching Screenshot */}
             <div className="bg-slate-50/60 dark:bg-gray-950/40 p-4 rounded-xl border border-slate-200/60 dark:border-gray-800 space-y-3">
@@ -1748,7 +1837,10 @@ export default function OpportunityFeed({
                   title="Click to filter only RFQs matching items in your vendor catalogue"
                 >
                   <Package size={13} />
-                  <span>📦 Summary: {directCatalogueMatchesCount} Catalogue Match{directCatalogueMatchesCount !== 1 ? 'es' : ''}</span>
+                  <span>
+                    📦 Summary: <LoadingValue loading={isLoadingFeed}>{directCatalogueMatchesCount}</LoadingValue> Catalogue
+                    Match{directCatalogueMatchesCount !== 1 ? 'es' : ''}
+                  </span>
                   {filterCatalogueMatchesDirect ? (
                     <span className="text-[9px] bg-white/25 text-white px-1.5 py-0.25 rounded font-black uppercase">Filtered (Click to show all)</span>
                   ) : (
@@ -1842,16 +1934,22 @@ export default function OpportunityFeed({
                       aria-expanded={isPincodeDirectOpen}
                     >
                       <span className="truncate">
-                        {selectedPincodesDirect.length === 0
-                          ? `All Pincodes (${availablePincodesDirect.length})`
-                          : `${selectedPincodesDirect.length} PIN${selectedPincodesDirect.length > 1 ? 's' : ''}`}
+                        {selectedPincodesDirect.length === 0 ? (
+                          <>
+                            All Pincodes (<LoadingValue loading={isLoadingFeed}>{availablePincodesDirect.length}</LoadingValue>)
+                          </>
+                        ) : (
+                          `${selectedPincodesDirect.length} PIN${selectedPincodesDirect.length > 1 ? 's' : ''}`
+                        )}
                       </span>
                       <span className="text-[10px] text-slate-400">▾</span>
                     </button>
                     {isPincodeDirectOpen && (
                       <div className="absolute left-0 top-full z-40 mt-1 max-h-56 w-52 overflow-y-auto rounded-xl border border-slate-200 bg-white p-2 shadow-xl dark:border-gray-700 dark:bg-gray-900">
                         <div className="mb-1.5 flex items-center justify-between border-b border-slate-100 pb-1 text-[11px] dark:border-gray-800">
-                          <span className="font-bold text-slate-700 dark:text-gray-300">Pincodes ({availablePincodesDirect.length})</span>
+                          <span className="font-bold text-slate-700 dark:text-gray-300">
+                            Pincodes (<LoadingValue loading={isLoadingFeed}>{availablePincodesDirect.length}</LoadingValue>)
+                          </span>
                           {selectedPincodesDirect.length > 0 && (
                             <button
                               type="button"
@@ -1862,7 +1960,9 @@ export default function OpportunityFeed({
                             </button>
                           )}
                         </div>
-                        {availablePincodesDirect.length === 0 ? (
+                        {isLoadingFeed ? (
+                          <LoadingState compact message={UI_STRINGS.loadingStates.messages.opportunities} />
+                        ) : availablePincodesDirect.length === 0 ? (
                           <div className="py-3 text-center text-xs text-slate-400">No pincodes available</div>
                         ) : (
                           availablePincodesDirect.map((pin) => (
@@ -1970,7 +2070,9 @@ export default function OpportunityFeed({
               )}
             </div>
 
-            {directInvites.length === 0 ? (
+            {isLoadingFeed ? (
+              <LoadingState message={UI_STRINGS.loadingStates.messages.opportunities} />
+            ) : directInvites.length === 0 ? (
               <div className="text-center py-8 text-slate-400 text-xs">
                 No matching targeted RFQ invitations found for this selection.
               </div>
@@ -2038,7 +2140,10 @@ export default function OpportunityFeed({
                 title="Click to filter only marketplace RFQs matching items in your vendor catalogue"
               >
                 <Package size={13} />
-                <span>📦 Summary: {netCatalogueMatchesCount} Catalogue Match{netCatalogueMatchesCount !== 1 ? 'es' : ''}</span>
+                <span>
+                  📦 Summary: <LoadingValue loading={isLoadingFeed}>{netCatalogueMatchesCount}</LoadingValue> Catalogue
+                  Match{netCatalogueMatchesCount !== 1 ? 'es' : ''}
+                </span>
                 {filterCatalogueMatchesNet ? (
                   <span className="text-[9px] bg-white/25 text-white px-1.5 py-0.25 rounded font-black uppercase">Filtered (Click to show all)</span>
                 ) : (
@@ -2116,16 +2221,22 @@ export default function OpportunityFeed({
                     aria-expanded={isPincodeNetOpen}
                   >
                     <span className="truncate">
-                      {selectedPincodesNet.length === 0
-                        ? `All Pincodes (${availablePincodesNet.length})`
-                        : `${selectedPincodesNet.length} PIN${selectedPincodesNet.length > 1 ? 's' : ''}`}
+                      {selectedPincodesNet.length === 0 ? (
+                        <>
+                          All Pincodes (<LoadingValue loading={isLoadingFeed}>{availablePincodesNet.length}</LoadingValue>)
+                        </>
+                      ) : (
+                        `${selectedPincodesNet.length} PIN${selectedPincodesNet.length > 1 ? 's' : ''}`
+                      )}
                     </span>
                     <span className="text-[10px] text-slate-400">▾</span>
                   </button>
                   {isPincodeNetOpen && (
                     <div className="absolute left-0 top-full z-40 mt-1 max-h-56 w-52 overflow-y-auto rounded-xl border border-slate-200 bg-white p-2 shadow-xl dark:border-gray-700 dark:bg-gray-900">
                       <div className="mb-1.5 flex items-center justify-between border-b border-slate-100 pb-1 text-[11px] dark:border-gray-800">
-                        <span className="font-bold text-slate-700 dark:text-gray-300">Pincodes ({availablePincodesNet.length})</span>
+                        <span className="font-bold text-slate-700 dark:text-gray-300">
+                          Pincodes (<LoadingValue loading={isLoadingFeed}>{availablePincodesNet.length}</LoadingValue>)
+                        </span>
                         {selectedPincodesNet.length > 0 && (
                           <button
                             type="button"
@@ -2136,7 +2247,9 @@ export default function OpportunityFeed({
                           </button>
                         )}
                       </div>
-                      {availablePincodesNet.length === 0 ? (
+                      {isLoadingFeed ? (
+                        <LoadingState compact message={UI_STRINGS.loadingStates.messages.opportunities} />
+                      ) : availablePincodesNet.length === 0 ? (
                         <div className="py-3 text-center text-xs text-slate-400">No pincodes available</div>
                       ) : (
                         availablePincodesNet.map((pin) => (
@@ -2186,14 +2299,14 @@ export default function OpportunityFeed({
 
               {/* Sourcing Intelligence Search Bar */}
               <div className="flex flex-col gap-1">
-                <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Search Specs</span>
+                <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Search RFQ / Specs</span>
                 <div className="relative">
                   <span className="absolute inset-y-0 left-0 flex items-center pl-2.5 text-slate-400">
                     <Search size={13} />
                   </span>
                   <input
                     type="text"
-                    placeholder="Specs, location, keywords..."
+                    placeholder="Search RFQ Number, Specs, location, keywords..."
                     value={rfqSearchTermNet}
                     onChange={handleSearchNet}
                     className="input pl-8 py-2 text-xs w-full bg-white dark:bg-gray-900 border border-slate-200 dark:border-gray-700 rounded-xl font-medium text-slate-800 dark:text-white"
@@ -2245,7 +2358,9 @@ export default function OpportunityFeed({
             )}
           </div>
 
-          {networkOpps.length === 0 ? (
+          {isLoadingFeed ? (
+            <LoadingState message={UI_STRINGS.loadingStates.messages.opportunities} />
+          ) : networkOpps.length === 0 ? (
             <div className="text-center py-8 text-slate-400 text-xs">
               No matching open network opportunities found for this selection.
             </div>
@@ -2290,10 +2405,17 @@ export default function OpportunityFeed({
                 Submitted Bids
               </h3>
             </div>
-            <span className="badge badge-emerald">{submittedBids.length} Submitted Bids</span>
+            <span className="badge badge-emerald">
+              <LoadingValue loading={isLoadingFeed} size={LOADING_INDICATOR_SIZES.syncing}>
+                {submittedBids.length}
+              </LoadingValue>{' '}
+              Submitted Bids
+            </span>
           </div>
 
-          {submittedBids.length === 0 ? (
+          {isLoadingFeed ? (
+            <LoadingState message={UI_STRINGS.loadingStates.messages.quotes} />
+          ) : submittedBids.length === 0 ? (
             <div className="p-8 text-center text-slate-400 dark:text-gray-500 rounded-xl bg-slate-50/50 dark:bg-gray-950/20 border border-slate-200/60 dark:border-gray-800">
               <FileText size={28} className="mx-auto mb-2 text-slate-400 opacity-50" />
               <p className="text-xs font-semibold text-slate-600 dark:text-gray-400">No submitted bids yet</p>
@@ -2563,13 +2685,16 @@ export default function OpportunityFeed({
 
               {Array.isArray(selectedSubmittedBid.quote?.attachments) && selectedSubmittedBid.quote.attachments.length > 0 && (
                 <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-gray-800/50 border border-slate-100 dark:border-gray-800">
-                  <span className="text-[10px] text-slate-400 block uppercase font-bold mb-1">Attached Bid Documents</span>
-                  <div className="space-y-1">
-                    {selectedSubmittedBid.quote.attachments.map((att: any, idx: number) => (
-                      <div key={att.id || idx} className="flex items-center gap-1.5 text-xs text-indigo-600 dark:text-indigo-400">
-                        <FileText size={12} />
-                        <span>{att.fileName || att.name || `Document-${idx + 1}`}</span>
-                      </div>
+                  <span className="text-[10px] text-slate-400 block uppercase font-bold mb-1.5">
+                    {UI_STRINGS.rfqDetails.quoteAttachmentAttachedHeading}
+                  </span>
+                  <div className="flex flex-wrap gap-2">
+                    {selectedSubmittedBid.quote.attachments.map((att: RFQQuoteAttachment, idx: number) => (
+                      <QuoteAttachmentLink
+                        key={att.id || idx}
+                        rfqId={selectedSubmittedBid.rfq?.id || selectedSubmittedBid.rfqNumber}
+                        attachment={att}
+                      />
                     ))}
                   </div>
                 </div>
@@ -2665,7 +2790,8 @@ export default function OpportunityFeed({
                       : 'bg-blue-100 text-blue-800 dark:bg-blue-900/60 dark:text-blue-300'
                   }`}
                 >
-                  {statusModalRfqs.length} RFQ{statusModalRfqs.length !== 1 ? 's' : ''}
+                  <LoadingValue loading={isLoadingFeed}>{statusModalRfqs.length}</LoadingValue> RFQ
+                  {statusModalRfqs.length !== 1 ? 's' : ''}
                 </span>
               </div>
               <button
@@ -2694,7 +2820,9 @@ export default function OpportunityFeed({
 
             {/* Modal RFQ Table / Scrollable list */}
             <div className="flex-1 overflow-y-auto border border-slate-100 dark:border-gray-800 rounded-2xl">
-              {statusModalRfqs.length === 0 ? (
+              {isLoadingFeed ? (
+                <LoadingState message={UI_STRINGS.loadingStates.messages.rfqs} />
+              ) : statusModalRfqs.length === 0 ? (
                 <div className="py-12 text-center text-slate-400 dark:text-gray-500">
                   <p className="font-semibold text-sm">No matching RFQs found</p>
                   <p className="text-xs mt-1">Try adjusting your search criteria</p>
@@ -2791,15 +2919,17 @@ export default function OpportunityFeed({
             {/* Footer */}
             <div className="flex justify-between items-center pt-2">
               <span className="text-[11px] text-slate-400">
-                Showing {statusModalRfqs.length} of{' '}
-                {statusModalFilter === 'open'
-                  ? openRfqsCount
-                  : statusModalFilter === 'closed'
-                  ? closedRfqsCount
-                  : statusModalFilter === 'due_today'
-                  ? dueTodayCount
-                  : totalRfqsCount}{' '}
-                RFQs
+                <LoadingValue loading={isLoadingFeed}>
+                  Showing {statusModalRfqs.length} of{' '}
+                  {statusModalFilter === 'open'
+                    ? openRfqsCount
+                    : statusModalFilter === 'closed'
+                    ? closedRfqsCount
+                    : statusModalFilter === 'due_today'
+                    ? dueTodayCount
+                    : totalRfqsCount}{' '}
+                  RFQs
+                </LoadingValue>
               </span>
               <button
                 type="button"

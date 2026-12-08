@@ -11,6 +11,7 @@ const describeWithSqlite = DatabaseSync ? describe : describe.skip;
 const pool = require('../src/db/pool');
 const d1Bridge = require('../src/db/d1Bridge');
 const domainQueries = require('../src/db/domainQueries');
+const vendorSearchTextQueries = require('../src/db/vendorSearchTextQueries');
 const storeService = require('../src/services/storeService');
 const vendorController = require('../src/controllers/vendorController');
 const rfqChaserScheduler = require('../src/services/rfqChaserScheduler');
@@ -255,6 +256,97 @@ describeWithSqlite('vendor pincode proximity index & tiered RFQ vendor queries',
       { pincode: '110002' }
     );
     expect(splitMatches.map((v) => v.id)).toEqual(['v-delhi-exact', 'v-delhi-dist']);
+
+    // Dash-folded taxonomy label ("others - new product" for en-dash "Others – New Product")
+    // still narrows by major_category COLLATE NOCASE IN (...) and matches en-dash vendor rows.
+    db.prepare(
+      'INSERT INTO vendors (id, email, major_category, source, created_at, raw) VALUES (?, ?, ?, ?, ?, ?)'
+    ).run(
+      'v-en-dash-delhi',
+      'endash@pin.test',
+      'Others – New Product',
+      'procucev_network',
+      '2026-04-01 10:00:00',
+      JSON.stringify({
+        id: 'v-en-dash-delhi',
+        name: 'En-Dash Supplier',
+        email: 'endash@pin.test',
+        majorCategory: 'Others – New Product',
+        pincode: '110002',
+        source: 'procucev_network',
+      })
+    );
+    const dashFoldedQueries = [];
+    const origPrepare = mockD1.prepare.bind(mockD1);
+    mockD1.prepare = (sql) => {
+      dashFoldedQueries.push(sql);
+      return origPrepare(sql);
+    };
+    const dashFolded = await domainQueries.getPublicVendorsMatchingCategories(
+      ['others - new product'],
+      3,
+      { pincode: '110002' }
+    );
+    expect(dashFolded.map((v) => v.id)).toEqual(['v-en-dash-delhi']);
+    expect(dashFoldedQueries.every((q) => q.includes('major_category COLLATE NOCASE IN'))).toBe(true);
+
+    // Unmapped/custom category signal on D1 (!hasMajorScope) executes ONE scan (never 5 tiered scans)
+    // and ranks results by pincode proximity in JS instead of blowing D1 CPU/row budget.
+    dashFoldedQueries.length = 0;
+    jest.spyOn(vendorSearchTextQueries, 'isVendorSearchTextReady').mockResolvedValueOnce(false);
+    const customMatches = await domainQueries.getPublicVendorsMatchingCategories(
+      ['custom-unmapped-widget-xyz'],
+      3,
+      { pincode: '110002' }
+    );
+    expect(customMatches).toEqual([]);
+    expect(dashFoldedQueries).toHaveLength(1);
+    expect(dashFoldedQueries[0]).not.toContain('UNION ALL');
+
+    // When vendor_search_text is ready, an unmapped signal scans compact vendor_search_text instead of vendors.raw
+    db.exec(`
+      CREATE TABLE vendor_search_text (
+        vendor_id TEXT PRIMARY KEY,
+        search_text TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      INSERT INTO vendor_search_text (vendor_id, search_text, created_at) VALUES
+        ('v-kerala-new', 'custom-unmapped-widget-xyz kerala', '2026-11-16 12:00:00'),
+        ('v-delhi-exact', 'custom-unmapped-widget-xyz delhi', '2026-01-01 10:00:00');
+    `);
+    dashFoldedQueries.length = 0;
+    jest.spyOn(vendorSearchTextQueries, 'isVendorSearchTextReady').mockResolvedValueOnce(true);
+    const searchTextMatches = await domainQueries.getPublicVendorsMatchingCategories(
+      ['custom-unmapped-widget-xyz'],
+      2,
+      { pincode: '110002' }
+    );
+    expect(dashFoldedQueries).toHaveLength(1);
+    expect(dashFoldedQueries[0]).toContain('vendor_search_text');
+    expect(searchTextMatches.map((v) => v.id)).toEqual(['v-delhi-exact', 'v-kerala-new']);
+
+    // Overload early-stop: stops extra pincode stages / nationwide fallback and skips broad minor cascade
+    jest.spyOn(d1Bridge, 'isD1Overloaded').mockReturnValue(true);
+    dashFoldedQueries.length = 0;
+    const overloadedMatches = await domainQueries.getPublicVendorsByMinorCategoryFromDB(
+      ['semiconductors'],
+      ['engineering spares - electrical'],
+      5,
+      { pincode: '110002' }
+    );
+    expect(overloadedMatches.map((v) => v.id)).toEqual(['v-delhi-exact', 'v-delhi-dist']);
+    expect(dashFoldedQueries).toHaveLength(1);
+
+    // Overload early-stop also triggers in split-arm mode when many terms exceed the UNION ALL param cap
+    dashFoldedQueries.length = 0;
+    const overloadedSplit = await domainQueries.getPublicVendorsByMinorCategoryFromDB(
+      manyTerms,
+      ['engineering spares - electrical', 'electrical'],
+      5,
+      { pincode: '110002' }
+    );
+    expect(overloadedSplit.map((v) => v.id)).toEqual(['v-delhi-exact']);
+    expect(dashFoldedQueries).toHaveLength(1);
   });
 
   test('PostgreSQL queries build tiered UNION ALL and fallback queries when pincode is provided', async () => {

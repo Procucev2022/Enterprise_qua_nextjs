@@ -87,6 +87,13 @@ async function claimDueEventOutboxInDB({ now, staleBefore, leaseUntil, leaseToke
   if (Array.isArray(ids) && ids.length === 0) return [];
   if (!pool.hasStorage()) return [];
   const eventIds = Array.isArray(ids) ? ids : null;
+  // On D1, omit the optional json_each($6) predicate when claiming all due rows (every 1-min
+  // cron tick) so SQLite uses idx_event_outbox_status_available + idx_event_outbox_status_lease
+  // without scanning json_each / creating a bloom filter.
+  const d1IdClause = eventIds ? 'AND id IN (SELECT value FROM json_each($6))' : '';
+  const d1Params = eventIds
+    ? [now, staleBefore, limit, leaseToken, leaseUntil, JSON.stringify(eventIds)]
+    : [now, staleBefore, limit, leaseToken, leaseUntil];
   const result = await execute(
     'claim-due',
     `WITH due AS (
@@ -111,11 +118,11 @@ async function claimDueEventOutboxInDB({ now, staleBefore, leaseUntil, leaseToke
          SELECT id FROM event_outbox
          WHERE ((status = 'pending' AND available_at <= $1)
             OR (status = 'processing' AND lease_until <= $2))
-           AND ($6 IS NULL OR id IN (SELECT value FROM json_each($6)))
+           ${d1IdClause}
          ORDER BY available_at ASC, created_at ASC LIMIT $3
        )
        RETURNING id, event_type, raw, attempts, lease_token`,
-      d1Params: [now, staleBefore, limit, leaseToken, leaseUntil, eventIds ? JSON.stringify(eventIds) : null],
+      d1Params,
     }
   );
   return result.rows.map((row) => {
@@ -256,20 +263,23 @@ async function markEventOutboxCompleteInDB(id, leaseToken) {
   return result.rows.length > 0;
 }
 
-async function rescheduleEventOutboxInDB({ id, leaseToken, status, availableAt, lastError }) {
+async function rescheduleEventOutboxInDB({ id, leaseToken, status, availableAt, lastError, decrementAttempt = false }) {
   if (!pool.hasStorage()) return false;
+  const attemptsClause = decrementAttempt
+    ? ', attempts = CASE WHEN attempts > 0 THEN attempts - 1 ELSE 0 END'
+    : '';
   const result = await execute(
     'reschedule',
     `UPDATE event_outbox
      SET status = $3, available_at = $4, lease_token = NULL, lease_until = NULL,
-         last_error = $5, updated_at = CURRENT_TIMESTAMP
+         last_error = $5, updated_at = CURRENT_TIMESTAMP${attemptsClause}
      WHERE id = $1 AND status = 'processing' AND lease_token = $2
      RETURNING id`,
     [id, leaseToken, status, availableAt, lastError],
     {
       d1Text: `UPDATE event_outbox
        SET status = $3, available_at = $4, lease_token = NULL, lease_until = NULL,
-           last_error = $5, updated_at = CURRENT_TIMESTAMP
+           last_error = $5, updated_at = CURRENT_TIMESTAMP${attemptsClause}
        WHERE id = $1 AND status = 'processing' AND lease_token = $2
        RETURNING id`,
     }

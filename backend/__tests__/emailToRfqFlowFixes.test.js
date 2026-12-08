@@ -1542,8 +1542,8 @@ describe('emailGatewayQueries pending acknowledgement claims', () => {
       '%#notice-vendor\\_quote\\_ack#ack',
       '%#notice-vendor\\_quote\\_failure#ack',
     ]);
-    expect(rows).toHaveBeenNthCalledWith(2, expect.stringContaining('claims.claim_token = $1'), [
-      claimParams[0], INGESTION_OUTCOME.ACK_PENDING, 50,
+    expect(rows).toHaveBeenNthCalledWith(2, expect.stringContaining('messages.message_id in ($3)'), [
+      claimParams[0], INGESTION_OUTCOME.ACK_PENDING, 'claimed-row#ack', 50,
     ], { d1: true });
   });
 

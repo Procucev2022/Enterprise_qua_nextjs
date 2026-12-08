@@ -1083,10 +1083,14 @@ async function routeDelivery(message, label, { channel = DELIVERY_CHANNEL.BUYER,
 
   const attempts = [];
   let lastError;
+  let earliestCooldownUntil = null;
   try {
     for (const step of steps) {
       const cooldown = mailTransport.getCooldown(step.key);
       if (cooldown) {
+        if (Number.isFinite(cooldown.until) && (earliestCooldownUntil === null || cooldown.until < earliestCooldownUntil)) {
+          earliestCooldownUntil = cooldown.until;
+        }
         attempts.push({ provider: step.label, skipped: `cooling down until ${new Date(cooldown.until).toISOString()}` });
         continue;
       }
@@ -1112,11 +1116,19 @@ async function routeDelivery(message, label, { channel = DELIVERY_CHANNEL.BUYER,
       }
     }
 
+    const allSkippedOnCooldown = !lastError;
     const failure =
       lastError ||
-      Object.assign(new Error(`Every mail provider is cooling down — ${label} not sent`), { code: 'MAIL_PROVIDERS_COOLING_DOWN' });
+      Object.assign(new Error(`Every mail provider is cooling down — ${label} not sent`), {
+        code: 'MAIL_PROVIDERS_COOLING_DOWN',
+        ...(earliestCooldownUntil !== null ? { cooldownUntil: earliestCooldownUntil } : {}),
+      });
     failure.deliveryAttempts = attempts;
-    logger.error(`All mail providers failed for ${label} to ${message.to}`, { attempts, channel }, 'MAILER_SERVICE');
+    if (allSkippedOnCooldown) {
+      logger.warn(`Mail delivery deferred (all providers cooling down) for ${label} to ${message.to}`, { attempts, channel }, 'MAILER_SERVICE');
+    } else {
+      logger.error(`All mail providers failed for ${label} to ${message.to}`, { attempts, channel }, 'MAILER_SERVICE');
+    }
     throw failure;
   } finally {
     await mailTransport.flushPendingCooldownWrites();
@@ -1406,8 +1418,8 @@ function buildRfqInviteEmail(to, context = {}) {
       ? `Item: ${items[0].itemName || items[0].name || MAILER_NOT_SPECIFIED}\nUnit Price: ₹[Enter Unit Price]\nLead Time: [e.g. 7] Days\nWarranty: [e.g. 1] Year(s)\nPayment Terms: [e.g. Net 30 Days]\nRemarks: [e.g. Inclusions / Delivery terms]`
       : `Unit Price: ₹[Enter Unit Price]\nTotal Price: ₹[Enter Total Price]\nLead Time: [e.g. 7] Days\nWarranty: [e.g. 1] Year(s)\nPayment Terms: [e.g. Net 30 Days]\nRemarks: [e.g. Inclusions / Delivery terms]`;
 
-  const gatewayEmail = routing.replyTo || vendorGatewayAddress({ channel: routing.channel });
-  const fromEmailAddr = routing.from || vendorFromAddress({ channel: routing.channel });
+  const gatewayEmail = context.replyTo || routing.replyTo || vendorGatewayAddress({ channel: routing.channel });
+  const fromEmailAddr = context.from || routing.from || vendorFromAddress({ channel: routing.channel });
   const buyerNormalized = (buyerEmail || (rfq && (rfq.buyerEmail || rfq.raisedByEmail)) || '').toLowerCase().trim();
   let inviteCc = undefined;
   if (cc) {
@@ -1950,6 +1962,19 @@ function buildLineItemsBreakdownHtml(rfq = {}, quote = {}) {
   return '';
 }
 
+function buildQuoteAttachmentsHtml(quote) {
+  if (!quote || !Array.isArray(quote.attachments) || quote.attachments.length === 0) {
+    return '';
+  }
+  return quote.attachments
+    .map((att) => {
+      const name = escapeHtml((att && (att.fileName || att.name)) || MAILER_NOT_SPECIFIED);
+      const sizeStr = formatAttachmentSize(att && (att.size ?? att.sizeBytes));
+      return `<span style="display: inline-block; background: #e0f2fe; color: #0369a1; padding: 3px 8px; border-radius: 4px; font-size: 12px; font-weight: 600; margin: 2px 4px 2px 0;">📎 ${name}${sizeStr ? ` (${sizeStr})` : ''}</span>`;
+    })
+    .join(' ');
+}
+
 function buildQuoteReceivedEmail(to, { rfq = {}, quote = {}, recipientName }) {
   const isEmailSource = rfq.source === 'email' || rfq.source === 'email_gateway' || rfq.source === 'inbound_email';
   const isV0 =
@@ -1971,16 +1996,7 @@ function buildQuoteReceivedEmail(to, { rfq = {}, quote = {}, recipientName }) {
   const matrixUrl = `${frontendUrl}/buyer/quote-matrix?rfq=${encodeURIComponent(rfq.rfqNumber || rfq.id || '')}`;
   const rfqDetailsUrl = `${frontendUrl}/buyer/rfq-details?rfq=${encodeURIComponent(rfq.rfqNumber || rfq.id || '')}`;
 
-  let attachmentsHtml = '';
-  if (Array.isArray(quote.attachments) && quote.attachments.length > 0) {
-    attachmentsHtml = quote.attachments
-      .map((att) => {
-        const name = escapeHtml(att.fileName || att.name || MAILER_NOT_SPECIFIED);
-        const sizeStr = formatAttachmentSize(att.size);
-        return `<span style="display: inline-block; background: #e0f2fe; color: #0369a1; padding: 3px 8px; border-radius: 4px; font-size: 12px; font-weight: 600; margin: 2px 4px 2px 0;">📎 ${name}${sizeStr ? ` (${sizeStr})` : ''}</span>`;
-      })
-      .join(' ');
-  }
+  const attachmentsHtml = buildQuoteAttachmentsHtml(quote);
 
   if (isSealed) {
     const unsealDateStr = windowEndMs > 0
@@ -2088,6 +2104,7 @@ function buildRfqFinalComparisonEmail(toOrParams, maybeContext) {
   const sortedQuotes = quotesList.slice().sort((a, b) => (Number(a.unitPrice) || Number(a.totalPrice) || 0) - (Number(b.unitPrice) || Number(b.totalPrice) || 0));
   const quotesRows = sortedQuotes.map((q, idx) => {
     const isLowest = idx === 0 && sortedQuotes.length > 1;
+    const attachmentsHtml = buildQuoteAttachmentsHtml(q);
     return `
       <tr style="border-bottom: 1px solid #e2e8f0; ${isLowest ? 'background: #f0fdf4;' : ''}">
         <td style="padding: 10px; font-size: 13px; font-weight: 600; color: #0f172a;">
@@ -2099,6 +2116,7 @@ function buildRfqFinalComparisonEmail(toOrParams, maybeContext) {
         <td style="padding: 10px; font-size: 13px; color: #334155;">${q.warrantyYears != null ? `${q.warrantyYears} yr(s)` : '-'}</td>
         <td style="padding: 10px; font-size: 13px; color: #334155;">${q.aiMatchScore != null ? `${q.aiMatchScore}%` : '-'}</td>
         <td style="padding: 10px; font-size: 12px; color: #475569;">${q.complianceStatus || MAILER_NOT_SPECIFIED}</td>
+        <td style="padding: 10px; font-size: 12px; color: #475569;">${attachmentsHtml || '-'}</td>
       </tr>
     `;
   }).join('');
@@ -2130,6 +2148,7 @@ function buildRfqFinalComparisonEmail(toOrParams, maybeContext) {
             <th style="padding: 10px; border-bottom: 2px solid #cbd5e1;">Warranty</th>
             <th style="padding: 10px; border-bottom: 2px solid #cbd5e1;">AI Match</th>
             <th style="padding: 10px; border-bottom: 2px solid #cbd5e1;">Compliance</th>
+            <th style="padding: 10px; border-bottom: 2px solid #cbd5e1;">Bid Documents</th>
           </tr>
         </thead>
         <tbody>
@@ -2721,11 +2740,11 @@ function buildVendorOnboardingEmail({
         <table style="width: 100%; border-collapse: collapse;">
           <tr>
             <td style="padding: 12px 0; color: #64748b; font-size: 13px; font-weight: 600;">Email Address</td>
-            <td style="padding: 12px 0; color: #0f172a; font-size: 14px; font-weight: 600;">${escapeHtml(to)}</td>
+            <td style="padding: 12px 0; color: #0f172a; font-size: 14px; font-weight: 600;"><code style="display: inline-block; user-select: all; -webkit-user-select: all; font-family: monospace;">${escapeHtml(String(to || '').trim())}</code></td>
           </tr>
           <tr>
             <td style="padding: 12px 0; color: #64748b; font-size: 13px; font-weight: 600;">Temporary Password</td>
-            <td style="padding: 12px 0; color: #0f172a; font-size: 14px; font-weight: 600; background: #fff; padding: 8px 12px; border-radius: 4px; border: 1px solid #cbd5e1;">${escapeHtml(tempPassword || 'Set during first login')}</td>
+            <td style="padding: 12px 0; color: #0f172a; font-size: 14px; font-weight: 600;"><code style="display: inline-block; user-select: all; -webkit-user-select: all; background: #fff; padding: 8px 12px; border-radius: 4px; border: 1px solid #cbd5e1; font-family: monospace;">${escapeHtml(tempPassword ? String(tempPassword).trim() : 'Set during first login')}</code></td>
           </tr>
           <tr>
             <td style="padding: 12px 0; color: #64748b; font-size: 13px; font-weight: 600;">Login URL</td>

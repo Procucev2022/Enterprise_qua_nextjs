@@ -27,10 +27,12 @@ import {
   isBuyerQuotesSealed,
   resolveQuotesUnsealIso,
   createBackdropClickHandler,
+  canViewUnmaskedVendorContacts,
 } from '@/lib/constants';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import { rfqAttachmentUrl, updateRFQ, extendRFQ, replyToRFQInquiry, submitRFQInquiry, publishRFQBroadcast, uploadRFQAttachment } from '@/lib/rfqClient';
 import { getVendorPresence } from '@/lib/vendorPresenceClient';
+import { startVisibleInterval } from '@/lib/visibleInterval';
 import QuoteAttachmentLink from '@/app/components/QuoteAttachmentLink';
 import AttachmentPreviewModal from '@/app/components/AttachmentPreviewModal';
 import AddVendorButton from '@/app/components/AddVendorButton';
@@ -47,6 +49,7 @@ import type {
   RFQBroadcast,
   RFQInquiry,
   RFQItem,
+  RFQQuoteAttachment,
   RFQSource,
   SupplierCategoryFilterResult,
   SupplierCategoryOption,
@@ -602,7 +605,11 @@ export function isPublicRfqForVendor(
   const myVendorId = String(session?.orgId || session?.vendorId || '').toLowerCase().trim();
   const myVendorName = String(session?.orgName || session?.name || '').toLowerCase().trim();
 
-  const assignedList = rfq.assignedVendors || storeRfq?.assignedVendors;
+  // A vendor's copy of an RFQ lists only its own invite entry, so the server's verdict decides.
+  // The list search below is for an RFQ without one.
+  const assignment = rfq.viewerAssignment || storeRfq?.viewerAssignment;
+  if (assignment?.hasAssignedVendors) return !assignment.isAssigned;
+  const assignedList = assignment ? undefined : (rfq.assignedVendors || storeRfq?.assignedVendors);
   if (Array.isArray(assignedList) && assignedList.length > 0) {
     const isExplicitlyAssigned = assignedList.some((v: any) => {
       if (!v) return false;
@@ -772,10 +779,11 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
     rfqs = [],
   } = useApp();
   const isVendor = Boolean(isVendorView || currentUserSession?.role === 'vendor' || currentRole === 'vendor');
-  // Category managers and admins are internal oversight roles: they see full vendor
-  // contact details (no double-blind) and a tabbed Procucev / Buyer's-own split
-  // in the assigned-suppliers panel. The buyer keeps the confidential view.
+  // Category managers, admins, and verified @procucev.com buyers can see full
+  // vendor contact details across all sourcing modes (Mode 0-3).
+  // Category-manager tab split remains scoped to internal oversight roles.
   const isCategoryManager = (currentRole === 'category_manager' || currentRole === 'admin') && !isVendor;
+  const canViewVendorContacts = !isVendor && canViewUnmaskedVendorContacts(currentUserSession, currentRole);
   const oversightBasePath = useWorkspaceBasePath();
   const [localRfq, setLocalRfq] = useState<RFQItem | null>(rfq);
   const [locallyDownloaded, setLocallyDownloaded] = useState(false);
@@ -865,7 +873,7 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
   const isSubmitDisabled = isClosedOrExpired || requiresDownload;
 
   const handleDownloadRfq = async () => {
-    if (!activeRfq || isDownloading) return;
+    if (!activeRfq || isDownloading || isClosedOrExpired) return;
     setIsDownloading(true);
     try {
       let downloadData: any = null;
@@ -940,9 +948,6 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
       }
 
       setLocallyDownloaded(true);
-      if (typeof refreshVendorCredits === 'function') {
-        void refreshVendorCredits();
-      }
       showToast(
         'RFQ Downloaded',
         `Downloaded RFQ specification for ${activeRfq.rfqNumber}. Quote submission is now unlocked.`,
@@ -1409,11 +1414,12 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
 
       const lastMsg = msgs.length > 0 ? msgs[msgs.length - 1] : undefined;
 
+      const hideChannelContact = isProc && !canViewVendorContacts;
       map.set(key, {
         key,
         vendorId: inq.vendorId,
         vendorName: inq.vendorName || 'Vendor',
-        vendorEmail: isProc ? undefined : inq.vendorEmail,
+        vendorEmail: hideChannelContact ? undefined : inq.vendorEmail,
         inquiryId: inq.id,
         inquiry: inq,
         messages: msgs,
@@ -1441,6 +1447,7 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
         typeof v === 'object' ? v : undefined
       );
 
+      const hideAssignedContact = isProc && !canViewVendorContacts;
       // Retain the classification for the buyer-only filter below.
       const key = vId || vEmail || vName;
       const existing = Array.from(map.values()).find(
@@ -1452,16 +1459,16 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
           key,
           vendorId: typeof v === 'string' ? v : v.id,
           vendorName: vName,
-          vendorEmail: isProc ? undefined : vEmail,
+          vendorEmail: hideAssignedContact ? undefined : vEmail,
           messages: [],
           status: 'no_messages',
-          contactPerson: isProc ? undefined : vContact,
-          phone: isProc ? undefined : vPhone,
+          contactPerson: hideAssignedContact ? undefined : vContact,
+          phone: hideAssignedContact ? undefined : vPhone,
           isProcucev: isProc,
         });
       } else {
-        if (!existing.contactPerson && vContact && !isProc) existing.contactPerson = vContact;
-        if (!existing.phone && vPhone && !isProc) existing.phone = vPhone;
+        if (!existing.contactPerson && vContact && !hideAssignedContact) existing.contactPerson = vContact;
+        if (!existing.phone && vPhone && !hideAssignedContact) existing.phone = vPhone;
         if (existing.isProcucev === undefined) existing.isProcucev = isProc;
       }
     });
@@ -1500,32 +1507,42 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
         if (b.messages.length > 0 && a.messages.length === 0) return 1;
         return 0;
       });
-  }, [activeRfq, isVendor, isV0, currentUserSession, checkIsProcucevVendor, quotesSealed]);
+  }, [activeRfq, isVendor, isV0, currentUserSession, checkIsProcucevVendor, quotesSealed, canViewVendorContacts]);
 
   // Live vendor presence state (Online / Offline based on heartbeat / session activity)
   const [onlineVendors, setOnlineVendors] = useState<Set<string>>(new Set());
 
+  const presenceIdentifiers = useMemo(() => {
+    if (isVendor) return [];
+    return Array.from(
+      new Set(
+        vendorChannels.flatMap((c) => [c.vendorEmail, c.vendorId].filter(Boolean) as string[])
+      )
+    ).sort();
+  }, [vendorChannels, isVendor]);
+  const presenceKey = presenceIdentifiers.join('|');
+
   useEffect(() => {
+    if (isVendor || !presenceKey) return;
     let mounted = true;
+    const identifiers = presenceKey.split('|').filter(Boolean);
     const fetchPresence = async () => {
-      if (isVendor) return;
-      const identifiers = vendorChannels.flatMap((c) =>
-        [c.vendorEmail, c.vendorId].filter(Boolean) as string[]
-      );
-      if (identifiers.length === 0) return;
       const res = await getVendorPresence(identifiers);
       if (mounted && res.success && Array.isArray(res.onlineVendors)) {
         setOnlineVendors(new Set(res.onlineVendors.map((s) => s.toLowerCase())));
       }
     };
 
-    fetchPresence();
-    const timer = setInterval(fetchPresence, PRESENCE_POLL_INTERVAL_MS);
+    void fetchPresence();
+    // Paused in a hidden tab; showing the tab again re-reads presence once and resumes.
+    const stopPolling = startVisibleInterval(() => {
+      void fetchPresence();
+    }, PRESENCE_POLL_INTERVAL_MS);
     return () => {
       mounted = false;
-      clearInterval(timer);
+      stopPolling();
     };
-  }, [vendorChannels, isVendor]);
+  }, [presenceKey, isVendor]);
 
   // Set default selected vendor
   useEffect(() => {
@@ -2114,14 +2131,18 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
                 <button
                   type="button"
                   onClick={handleDownloadRfq}
-                  disabled={isDownloading}
-                  className={`btn btn-sm font-bold inline-flex items-center gap-1.5 rounded-xl shadow-xs px-3.5 py-1.5 cursor-pointer text-xs border transition-all ${
-                    requiresDownload
-                      ? 'bg-blue-600 hover:bg-blue-700 text-white border-blue-600'
-                      : 'bg-white hover:bg-slate-100 text-slate-700 dark:bg-gray-800 dark:hover:bg-gray-700 dark:text-gray-200 border-slate-300 dark:border-gray-600'
+                  disabled={isDownloading || isClosedOrExpired}
+                  className={`btn btn-sm font-bold inline-flex items-center gap-1.5 rounded-xl shadow-xs px-3.5 py-1.5 text-xs border transition-all ${
+                    isClosedOrExpired
+                      ? 'bg-slate-200 dark:bg-gray-800 text-slate-400 border-slate-300 dark:border-gray-700 cursor-not-allowed opacity-60'
+                      : requiresDownload
+                      ? 'bg-blue-600 hover:bg-blue-700 text-white border-blue-600 cursor-pointer'
+                      : 'bg-white hover:bg-slate-100 text-slate-700 dark:bg-gray-800 dark:hover:bg-gray-700 dark:text-gray-200 border-slate-300 dark:border-gray-600 cursor-pointer'
                   }`}
                   title={
-                    isDownloading
+                    isClosedOrExpired
+                      ? 'Closed RFQs cannot be downloaded'
+                      : isDownloading
                       ? 'Downloading RFQ specification...'
                       : isDownloaded
                       ? 'Download RFQ specification file again'
@@ -2746,11 +2767,10 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
         </div>
       </Panel>
 
-      {/* Assigned & Invited Suppliers. Hidden for vendors always, and for the
-          buyer on V0 (where sourcing is email-direct); the category manager —
-          an oversight role — always sees the invited suppliers with full
-          details, including on V0 RFQs. */}
-      {!isVendor && (!isV0 || isCategoryManager) && (() => {
+      {/* Assigned & Invited Suppliers. Hidden for vendors always, and for external
+          buyers on V0 (where sourcing is email-direct); category managers and
+          verified @procucev.com buyers always see invited suppliers with full details. */}
+      {!isVendor && (!isV0 || canViewVendorContacts) && (() => {
         // Deduplicate assigned and invited vendors across assignedVendors and followUpData.vendors
         const sourceList: any[] = [
           ...(Array.isArray(activeRfq?.assignedVendors) ? activeRfq.assignedVendors : []),
@@ -2849,8 +2869,8 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
         const procucevVendors = visibleAssigned.filter((v: any) => v.isProcucev);
         const ownVendors = visibleAssigned.filter((v: any) => !v.isProcucev);
 
-        // For V2 RFQs on the buyer side, hide Procucev network vendor details
-        const displayAssigned = (isV2 && !isCategoryManager) ? ownVendors : visibleAssigned;
+        // For V2 RFQs on external buyer views, hide Procucev network vendor details
+        const displayAssigned = (isV2 && !canViewVendorContacts) ? ownVendors : visibleAssigned;
 
         // Full-detail card (name + contact + email + phone + category). Used for
         // the buyer's own vendors everywhere, and for ALL vendors in the
@@ -3209,9 +3229,11 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
                   </div>
                 )
               ) : (
-                // ── Buyer view: Procucev double-blind, own vendors full detail (hidden if V2) ──
+                // ── Buyer view: Procucev double-blind for external buyers; full detail for @procucev.com buyers ──
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-                  {displayAssigned.map((v: any) => (v.isProcucev ? renderConfidentialCard(v) : renderFullCard(v)))}
+                  {displayAssigned.map((v: any) =>
+                    v.isProcucev && !canViewVendorContacts ? renderConfidentialCard(v) : renderFullCard(v)
+                  )}
                 </div>
               )}
             </div>
@@ -4410,11 +4432,11 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
             </div>
           </div>
           <div className="flex items-center gap-2 shrink-0 flex-wrap">
-            {requiresDownload && (
+            {requiresDownload && !isClosedOrExpired && (
               <button
                 type="button"
                 onClick={handleDownloadRfq}
-                disabled={isDownloading}
+                disabled={isDownloading || isClosedOrExpired}
                 className="btn btn-sm font-bold bg-blue-600 hover:bg-blue-700 text-white rounded-xl px-3.5 py-2 shadow-xs cursor-pointer border-none flex items-center gap-1.5"
                 title="Download RFQ specification file to unlock bidding"
                 aria-label="Download RFQ to Bid"
@@ -4563,13 +4585,16 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
 
               {Array.isArray(myQuote.attachments) && myQuote.attachments.length > 0 && (
                 <div className="p-3 rounded-xl bg-slate-50 dark:bg-gray-800/60 border border-slate-200 dark:border-gray-700">
-                  <span className="text-[10px] text-slate-400 block uppercase font-bold mb-1.5">Submitted Bid Documents</span>
+                  <span className="text-[10px] text-slate-400 block uppercase font-bold mb-1.5">
+                    {DETAILS.quoteAttachmentSubmittedHeading}
+                  </span>
                   <div className="flex flex-wrap gap-2">
-                    {myQuote.attachments.map((att: any, attIdx: number) => (
-                      <span key={att.id || attIdx} className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 text-xs font-semibold border border-indigo-200 dark:border-indigo-800">
-                        <FileText size={12} />
-                        <span>{att.fileName || att.name || `Document-${attIdx + 1}`}</span>
-                      </span>
+                    {myQuote.attachments.map((att: RFQQuoteAttachment, attIdx: number) => (
+                      <QuoteAttachmentLink
+                        key={att.id || attIdx}
+                        rfqId={activeRfq?.id || activeRfq?.rfqNumber || ''}
+                        attachment={att}
+                      />
                     ))}
                   </div>
                 </div>

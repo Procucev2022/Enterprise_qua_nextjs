@@ -204,7 +204,24 @@ async function sendApprovalOtp(req, res) {
         approvalId: id || req.params?.id || 'pending',
       });
     } catch (mailErr) {
+      // This used to answer "Verification code sent" anyway, so an approver waited for a code that
+      // never arrived (test environment, 2026-12-05: both OTP emails failed on revoked Gmail tokens,
+      // then both approval attempts were rejected). The undelivered code is withdrawn.
       logger.warn('Failed to deliver approval OTP email', { error: mailErr, email }, 'APPROVAL_CONTROLLER');
+      try {
+        await authSessionQueries.deleteOtp(otpKey);
+      } catch (deleteErr) {
+        logger.warn('Could not withdraw an undelivered approval OTP; it expires on its own', {
+          error: deleteErr,
+          expiresAt: new Date(expiresAt).toISOString(),
+        }, 'APPROVAL_CONTROLLER');
+      }
+      return res.status(503).json({
+        success: false,
+        code: 'APPROVAL_OTP_NOT_DELIVERED',
+        error: APPROVAL_MESSAGES.OTP_NOT_DELIVERED.replace('{email}', email),
+        retryable: true,
+      });
     }
 
     logger.info('Approval OTP issued', { approver: approver.name, email, actor: actor.email }, 'APPROVAL_CONTROLLER');

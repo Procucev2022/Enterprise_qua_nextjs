@@ -668,16 +668,6 @@ export const ROLE_SIDEBAR_NAV: Record<UserRole, SidebarNavItem[]> = {
       route: '/category-manager/buyer-console',
     },
     {
-      id: 'vendor_evaluation_summary',
-      screenTag: 'Screen 2.4',
-      shortTag: '2.4',
-      label: NAV_ITEMS.modeEvaluations.label,
-      description: NAV_ITEMS.modeEvaluations.description,
-      icon: 'FileCheck',
-      group: NAV_GROUPS.categoryConsoles,
-      route: '/category-manager/vendor-evaluation-summary',
-    },
-    {
       id: 'vendor_console',
       screenTag: 'Screen 2.5',
       shortTag: '2.5',
@@ -686,6 +676,16 @@ export const ROLE_SIDEBAR_NAV: Record<UserRole, SidebarNavItem[]> = {
       icon: 'Truck',
       group: NAV_GROUPS.categoryConsoles,
       route: '/category-manager/vendor-console',
+    },
+    {
+      id: 'vendor_evaluation_summary',
+      screenTag: 'Screen 2.4',
+      shortTag: '2.4',
+      label: NAV_ITEMS.modeEvaluations.label,
+      description: NAV_ITEMS.modeEvaluations.description,
+      icon: 'FileCheck',
+      group: NAV_GROUPS.categoryConsoles,
+      route: '/category-manager/vendor-evaluation-summary',
     },
     {
       id: 'category_summary',
@@ -872,16 +872,6 @@ export const ROLE_SIDEBAR_NAV: Record<UserRole, SidebarNavItem[]> = {
       route: '/admin/buyer-console',
     },
     {
-      id: 'vendor_evaluation_summary',
-      screenTag: 'Screen 4.8',
-      shortTag: '4.8',
-      label: NAV_ITEMS.modeEvaluations.label,
-      description: NAV_ITEMS.modeEvaluations.description,
-      icon: 'FileCheck',
-      group: NAV_GROUPS.adminConsoles,
-      route: '/admin/vendor-evaluation-summary',
-    },
-    {
       id: 'vendor_console',
       screenTag: 'Screen 4.9',
       shortTag: '4.9',
@@ -890,6 +880,16 @@ export const ROLE_SIDEBAR_NAV: Record<UserRole, SidebarNavItem[]> = {
       icon: 'Truck',
       group: NAV_GROUPS.adminConsoles,
       route: '/admin/vendor-console',
+    },
+    {
+      id: 'vendor_evaluation_summary',
+      screenTag: 'Screen 4.8',
+      shortTag: '4.8',
+      label: NAV_ITEMS.modeEvaluations.label,
+      description: NAV_ITEMS.modeEvaluations.description,
+      icon: 'FileCheck',
+      group: NAV_GROUPS.adminConsoles,
+      route: '/admin/vendor-evaluation-summary',
     },
     {
       id: 'category_summary',
@@ -1472,6 +1472,26 @@ export const ROLE_ROUTE_PREFIX: Record<UserRole, string> = {
   admin: '/admin',
 };
 
+/**
+ * Icon sizes (px) for the shared loading indicators in app/components/LoadingIndicators.tsx.
+ * `value` replaces a count or badge value inline, `block` and `compact` sit in an empty
+ * list, table or panel, and `syncing` is the small background-refresh badge.
+ */
+export const LOADING_INDICATOR_SIZES = Object.freeze({
+  value: 14,
+  block: 22,
+  compact: 18,
+  syncing: 11,
+});
+
+/** Default `data-testid` values for the shared loading indicators. */
+export const LOADING_INDICATOR_TEST_IDS = Object.freeze({
+  value: 'loading-value',
+  state: 'loading-state',
+  tableRow: 'loading-table-row',
+  syncing: 'syncing-indicator',
+});
+
 /** Vendor live presence threshold & polling intervals (ms) */
 export const PRESENCE_ONLINE_THRESHOLD_MS = 10 * 60 * 1000;
 export const PRESENCE_HEARTBEAT_INTERVAL_MS = 4 * 60 * 1000;
@@ -1479,8 +1499,63 @@ export const PRESENCE_POLL_INTERVAL_MS = 30 * 1000;
 
 /** Admin infrastructure screen: how often the database status is re-read (ms). */
 export const DB_STATUS_POLL_INTERVAL_MS = 15 * 1000;
+/** Login logs dashboard: how often the real-time feed re-reads the logs while it is switched on (ms). */
+export const LOGIN_LOGS_REALTIME_POLL_INTERVAL_MS = 15 * 1000;
+/**
+ * How long data loaded for one page is reused when the user moves to another page (ms). Any write
+ * through the API ends the reuse early, so the next page change reloads.
+ */
+export const ROUTE_DATA_FRESH_MS = 30 * 1000;
+/** Shared debounce delay (ms) for server-backed search inputs across dashboards. */
+export const SEARCH_DEBOUNCE_MS = 350;
+/**
+ * Debounce delay (ms) for the category manager's vendor directory search. Its text search scans
+ * every vendor in D1 (about 2.3 s for a rare term on the 634k-vendor test database), and D1 runs one
+ * query at a time, so each superseded keystroke still costs a full scan. At 350 ms, typing about
+ * two keys a second sent five searches in two seconds (test environment logs, 2026-12-05).
+ */
+export const VENDOR_DIRECTORY_SEARCH_DEBOUNCE_MS = 700;
+/** In-memory TTL (ms) for the read-only category taxonomy tree. */
+export const CATEGORY_TAXONOMY_CACHE_TTL_MS = 5 * 60 * 1000;
+/** POST/PUT/PATCH endpoints that change none of the shared collections pages load (log beacons, presence heartbeat, notification read state, pre-creation extractors, OTP dispatches). */
+export const API_MUTATION_TRACKING_EXEMPT_PATHS: readonly string[] = Object.freeze([
+  '/api/logs',
+  '/api/logs/client-error',
+  '/api/vendors/heartbeat',
+  '/api/notifications/read-all',
+  '/api/support-chat',
+  '/api/rfqs/extract',
+  '/api/rfqs/extract-file',
+  '/api/rfqs/extract-email',
+  '/api/rfqs/ingest',
+  '/api/rfqs/attachments',
+  '/api/auth/request-otp',
+  '/api/auth/vendor-directory/request-otp',
+  '/api/auth/vendor-directory/verify-otp',
+  '/api/auth/logout',
+  '/api/approvals/send-otp',
+  '/api/internal-tasks/check-reminders',
+  '/api/rfqs/email-gateway/poll',
+]);
+/** Parameterized non-GET endpoints exempt from busting shared route collection caches. */
+export const API_MUTATION_TRACKING_EXEMPT_PATTERNS: readonly RegExp[] = Object.freeze([
+  /^\/api\/notifications\/[^/]+\/read$/,
+  /^\/api\/user-preferences\/[^/]+$/,
+  /^\/api\/approvals\/[^/]+\/send-otp$/,
+  /^\/api\/rfqs\/[^/]+\/quote-attachments$/,
+]);
 /** Read-only database status endpoint (GET). */
 export const DB_STATUS_ENDPOINT = '/api/db/status';
+/** Admin Infrastructure & Account Control REST API endpoint. */
+export const ADMIN_ACCOUNTS_ENDPOINT = '/api/admin/accounts';
+/** LocalStorage key persisting admin account table column visibility & order. */
+export const ADMIN_INFRA_COLUMNS_STORAGE_KEY = 'procucev_admin_infra_columns_v1';
+/** Default row fetch ceiling for admin account listing while keeping live SQL counts exact. */
+export const ADMIN_ACCOUNTS_DEFAULT_FETCH_LIMIT = 250;
+/** Debounce delay (ms) for /admin/infra-control account search so rapid typing cancels stale queries. */
+export const ADMIN_ACCOUNTS_SEARCH_DEBOUNCE_MS = 450;
+/** Minimum characters required before triggering a server-side admin account search. */
+export const ADMIN_ACCOUNTS_MIN_SEARCH_LENGTH = 2;
 /** Support chat endpoint (POST). It answers only when a support service is connected. */
 export const SUPPORT_CHAT_ENDPOINT = '/api/support-chat';
 /** How long the support chat widget shows the copied confirmation (ms). */
@@ -3777,6 +3852,70 @@ export function formatIndianSlashDate(value?: string | number | Date | null): st
   }).format(new Date(parsed));
 }
 
+
+
+/**
+ * ═══════════════════════════════════════════════════════════════════════
+ * Vendor Plan Pricing Constants
+ * ═══════════════════════════════════════════════════════════════════════
+ * Credit-based pricing model: Connect (50 credits) and Select (100 credits).
+ * Price shown is per year. Pricing is per 50 credits for Connect and per 100 credits for Select.
+ */
+export const VENDOR_PLAN_PRICING_CONSTANTS = {
+  CONNECT_CREDITS_PER_PRICING: 50,
+  SELECT_CREDITS_PER_PRICING: 100,
+  CONNECT_LABEL: 'Connect Model',
+  SELECT_LABEL: 'Select Model',
+} as const;
+
+/**
+ * Payment Status Constants
+ * Tracks all possible payment/subscription statuses
+ */
+export const PAYMENT_STATUS = {
+  ACTIVE: 'Active',
+  PENDING: 'Pending / Unpaid',
+  CANCELLED: 'Cancelled',
+  FAILED: 'Failed',
+  CREATED: 'Created',
+  PAID: 'PAID',
+  EXPIRED: 'EXPIRED',
+  PENDING_UNPAID: 'PENDING_UNPAID',
+} as const;
+
+export type PaymentStatusType = typeof PAYMENT_STATUS[keyof typeof PAYMENT_STATUS];
+
+/**
+ * Payment Status Display Mapping
+ * Maps internal statuses to user-friendly display text
+ */
+export const PAYMENT_STATUS_DISPLAY: Record<string, string> = {
+  'ACTIVE': PAYMENT_STATUS.ACTIVE,
+  'PENDING': PAYMENT_STATUS.PENDING,
+  'PENDING_UNPAID': PAYMENT_STATUS.PENDING,
+  'CANCELLED': PAYMENT_STATUS.CANCELLED,
+  'FAILED': PAYMENT_STATUS.FAILED,
+  'CREATED': PAYMENT_STATUS.CREATED,
+  'PAID': PAYMENT_STATUS.ACTIVE,
+  'EXPIRED': PAYMENT_STATUS.FAILED,
+  'Active': PAYMENT_STATUS.ACTIVE,
+  'Pending / Unpaid': PAYMENT_STATUS.PENDING,
+  'Cancelled': PAYMENT_STATUS.CANCELLED,
+  'Failed': PAYMENT_STATUS.FAILED,
+} as const;
+
+/**
+ * Payment Status Badge Colors
+ * Styling for different payment statuses
+ */
+export const PAYMENT_STATUS_BADGE_STYLES: Record<string, string> = {
+  'Active': 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-400 border border-emerald-300 dark:border-emerald-800',
+  'Pending / Unpaid': 'bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-400 border border-amber-300 dark:border-amber-800',
+  'Cancelled': 'bg-slate-100 text-slate-700 dark:bg-gray-800 dark:text-gray-300 border border-slate-300 dark:border-gray-700',
+  'Failed': 'bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-400 border border-rose-300 dark:border-rose-800',
+  'Created': 'bg-blue-100 text-blue-700 dark:bg-blue-950 dark:text-blue-400 border border-blue-300 dark:border-blue-800',
+} as const;
+
 /** Extracts unique valid procurement Divisions (major categories) from a taxonomy list. */
 export function getAvailableVendorDivisions(categoryTaxonomy?: MajorMinorCategory[] | null): string[] {
   return Array.from(
@@ -3858,5 +3997,90 @@ export function resolveVendorSubmittedCategories(params: {
   }
 
   return { ok: true, majorCategory, minorCategories, majorCategories: validDivisions };
+}
+
+export const PROCUCEV_CORPORATE_EMAIL_DOMAIN = '@procucev.com';
+
+export const MASKED_CONFIDENTIAL_VENDOR_PREFIX = 'Procucev Verified Vendor #';
+
+/**
+ * Safely checks whether an email address belongs to the @procucev.com corporate domain.
+ */
+export function isProcucevCorporateEmail(email?: string | null): boolean {
+  return typeof email === 'string' && email.trim().toLowerCase().endsWith(PROCUCEV_CORPORATE_EMAIL_DOMAIN);
+}
+
+/**
+ * Determines whether the active user session may view unmasked vendor company names,
+ * email addresses, and phone numbers across follow-up details, RFQ details, and create RFQ flows.
+ */
+export function canViewUnmaskedVendorContacts(
+  session?: {
+    role?: string | null;
+    email?: string | null;
+    emailVerified?: boolean;
+    verificationStatus?: string | null;
+  } | null,
+  currentRole?: string | null
+): boolean {
+  const effectiveRole = String(currentRole || session?.role || '').trim().toLowerCase();
+  if (effectiveRole === 'vendor') {
+    return false;
+  }
+  if (effectiveRole === 'category_manager' || effectiveRole === 'admin') {
+    return true;
+  }
+  if (effectiveRole === 'buyer' && isProcucevCorporateEmail(session?.email)) {
+    if (session?.emailVerified === false) {
+      return false;
+    }
+    const status = String(session?.verificationStatus || '').trim().toUpperCase();
+    if (
+      status === 'PENDING_ONBOARDING' ||
+      status === 'PENDING_EMAIL_VERIFICATION' ||
+      status === 'UNVERIFIED' ||
+      status === 'REJECTED'
+    ) {
+      return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Resolves a vendor follow-up record's email address string when present, ignoring
+ * channel-status objects stored under `email`.
+ */
+export function resolveFollowUpVendorEmail(vendor?: {
+  vendorEmail?: string | null;
+  email?: unknown;
+} | null): string | null {
+  if (!vendor) return null;
+  if (typeof vendor.vendorEmail === 'string' && vendor.vendorEmail.trim()) {
+    return vendor.vendorEmail.trim();
+  }
+  if (typeof vendor.email === 'string' && vendor.email.trim()) {
+    return vendor.email.trim();
+  }
+  if (vendor.email && typeof vendor.email === 'object' && 'address' in vendor.email) {
+    const addr = (vendor.email as { address?: unknown }).address;
+    if (typeof addr === 'string' && addr.trim()) {
+      return addr.trim();
+    }
+  }
+  return null;
+}
+
+/**
+ * Resolves a vendor follow-up record's phone number string when present.
+ */
+export function resolveFollowUpVendorPhone(vendor?: {
+  vendorPhone?: string | null;
+  phone?: string | null;
+} | null): string | null {
+  if (!vendor) return null;
+  const raw = vendor.phone || vendor.vendorPhone || '';
+  return typeof raw === 'string' && raw.trim() ? raw.trim() : null;
 }
 

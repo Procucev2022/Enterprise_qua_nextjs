@@ -51,6 +51,7 @@ const {
   VENDOR_STATUS_MESSAGES,
   isVendorInactive,
   normalizeVendorRating,
+  canAccessUnmaskedVendorContacts,
   isDirectVendorAddSupportedRfqMode,
 } = require('../config/constants');
 const vendorPresenceService = require('../services/vendorPresenceService');
@@ -397,8 +398,9 @@ function maskPublicPhone(phone) {
   return `${prefix}${firstDigit}${maskedMiddle}${lastTwo}`;
 }
 
-function sanitizePublicVendor(vendor) {
+function sanitizePublicVendor(vendor, options = {}) {
   if (!vendor || typeof vendor !== 'object') return null;
+  const unmaskContacts = Boolean(options && options.unmaskContacts);
   const rawObj = vendor.raw && typeof vendor.raw === 'object' ? vendor.raw : {};
   const v = { ...rawObj, ...vendor };
   const majorCategory = v._majorCategory || v.major_category || v.majorCategory || rawObj.majorCategory || 'General Industrial';
@@ -407,12 +409,14 @@ function sanitizePublicVendor(vendor) {
   const state = v.state || null;
   const location = [city, state].filter(Boolean).join(', ') || v.location || city || state || 'India';
   const publicPan = usablePan(v.pan || v.panNumber);
+  const rawEmail = v.email || null;
+  const rawPhone = v.phone || v.mobile || v.mobileNumber || null;
   return {
     id: v.id || null,
     name: v.name || 'Unnamed Supplier',
     brandName: v.brandName || null,
-    email: maskPublicEmail(v.email),
-    phone: maskPublicPhone(v.phone),
+    email: unmaskContacts ? rawEmail : maskPublicEmail(rawEmail),
+    phone: unmaskContacts ? rawPhone : maskPublicPhone(rawPhone),
     contactPerson: v.contactPerson || null,
     contactDesignation: v.contactDesignation || null,
     website: v.website || null,
@@ -437,6 +441,33 @@ function sanitizePublicVendor(vendor) {
     isVerified: Boolean(v.gstin || v.gst),
     isProcucevNetwork: true,
     createdAt: v._createdAt || v.created_at || v.createdAt || null,
+  };
+}
+
+function maskVendorResponseForCaller(vendor, user, { publicOnly = false } = {}) {
+  const clean = withoutTemporaryPassword(vendor);
+  if (!clean) return clean;
+  if (canAccessUnmaskedVendorContacts(user) || (user && user.role === 'vendor')) {
+    return clean;
+  }
+  const src = String(clean.source || '').trim().toLowerCase();
+  const isBuyerOwned =
+    !publicOnly &&
+    (Boolean(clean.buyerId || clean.buyerAccountId || clean.addedByBuyerCompany) ||
+      ['buyer_uploaded', 'buyer_excel', 'buyer_manual', 'vendor_master_ingestion'].includes(src));
+  if (isBuyerOwned) {
+    return clean;
+  }
+  const maskedEmail = maskPublicEmail(clean.email);
+  const maskedPhone = maskPublicPhone(clean.phone || clean.mobile || clean.mobileNumber);
+  return {
+    ...clean,
+    ...(clean.email !== undefined ? { email: maskedEmail } : {}),
+    ...(clean.corporateEmail !== undefined ? { corporateEmail: maskPublicEmail(clean.corporateEmail) } : {}),
+    ...(clean.phone !== undefined ? { phone: maskedPhone } : {}),
+    ...(clean.mobile !== undefined ? { mobile: maskPublicPhone(clean.mobile) } : {}),
+    ...(clean.mobileNumber !== undefined ? { mobileNumber: maskPublicPhone(clean.mobileNumber) } : {}),
+    ...(clean.contactPerson !== undefined ? { contactPerson: null } : {}),
   };
 }
 
@@ -512,7 +543,7 @@ function validateVendorDirectoryQuery(rawQuery) {
   if (q.activeOnly !== undefined && String(q.activeOnly).trim() !== '') {
     normalized.activeOnly = String(q.activeOnly).trim().toLowerCase();
   }
-  for (const subKey of ['subscription', 'subscriptionOnly']) {
+  for (const subKey of ['subscription', 'subscriptionOnly', 'buyerUploadedOnly']) {
     if (q[subKey] !== undefined && String(q[subKey]).trim() !== '') {
       normalized[subKey] = String(q[subKey]).trim().toLowerCase();
     }
@@ -663,6 +694,7 @@ async function getVendors(req, res, next) {
     const publicOnly = ['true', '1'].includes(String(cleanQuery.publicOnly || '').trim().toLowerCase());
     const activeOnly = ['true', '1'].includes(String(cleanQuery.activeOnly || '').trim().toLowerCase());
     const subscriptionOnly = ['true', '1'].includes(String(cleanQuery.subscription || cleanQuery.subscriptionOnly || '').trim().toLowerCase());
+    const buyerUploadedOnly = !publicOnly && ['true', '1'].includes(String(cleanQuery.buyerUploadedOnly || '').trim().toLowerCase());
     const minors = dedupeCategoryStrings([
       ...parseCategoryFilterList(cleanQuery.minors),
       ...parseCategoryFilterList(cleanQuery.minor),
@@ -734,7 +766,7 @@ async function getVendors(req, res, next) {
           return res.json({
             success: true,
             source: 'persisted',
-            data: candidates.map(withoutTemporaryPassword),
+            data: candidates.map((v) => maskVendorResponseForCaller(v, user, { publicOnly })),
             pagination: { page: 1, pageSize, total: candidates.length, totalPages: 1 },
           });
         }
@@ -752,13 +784,14 @@ async function getVendors(req, res, next) {
           ...(publicOnly ? { publicOnly: true } : {}),
           ...(activeOnly ? { activeOnly: true } : {}),
           ...(subscriptionOnly ? { subscriptionOnly: true } : {}),
+          ...(buyerUploadedOnly ? { buyerUploadedOnly: true } : {}),
           scopedBuyerId: !publicOnly && buyerId && buyerId !== 'all' ? buyerId : '',
         });
         const filteredRows = (publicOnly || activeOnly) ? rows.filter((v) => !isVendorInactive(v)) : rows;
         return res.json({
           success: true,
           source: 'persisted',
-          data: filteredRows.map(withoutTemporaryPassword),
+          data: filteredRows.map((v) => maskVendorResponseForCaller(v, user, { publicOnly })),
           pagination: { page: pageNumber, pageSize, total, totalPages: Math.max(1, Math.ceil(total / pageSize)) },
         });
       } catch (err) {
@@ -784,13 +817,15 @@ async function getVendors(req, res, next) {
       }
     }
 
-    const hasFilters = Boolean(search || email || category || state || city || pincode || minors.length > 0 || majors.length > 0 || publicOnly || activeOnly || subscriptionOnly);
+    const hasFilters = Boolean(search || email || category || state || city || pincode || minors.length > 0 || majors.length > 0 || publicOnly || activeOnly || subscriptionOnly || buyerUploadedOnly);
     const limitQuery = (!hasFilters && rawQuery.limit)
       ? Math.min(Number(rawQuery.limit), 500)
       : null;
     let vendors = await storeService.getVendors(publicOnly ? null : buyerId, limitQuery);
     if (publicOnly) {
       vendors = vendors.filter((v) => !isVendorInactive(v) && storeService.isProcucevVendor(v));
+    } else if (buyerUploadedOnly) {
+      vendors = vendors.filter((v) => (!activeOnly || !isVendorInactive(v)) && storeService.isBuyerUploaded(v));
     } else if (activeOnly) {
       vendors = vendors.filter((v) => !isVendorInactive(v));
     }
@@ -877,7 +912,7 @@ async function getVendors(req, res, next) {
       return res.json({
         success: true,
         source: storeService.isHydratedFromDB ? 'persisted' : 'in_memory',
-        data: pageData.map(withoutTemporaryPassword),
+        data: pageData.map((v) => maskVendorResponseForCaller(v, user, { publicOnly })),
         pagination: { page: pageNumber, pageSize, total, totalPages: Math.max(1, Math.ceil(total / pageSize)) },
       });
     }
@@ -892,7 +927,7 @@ async function getVendors(req, res, next) {
     res.json({
       success: true,
       source: storeService.isHydratedFromDB ? 'persisted' : 'in_memory',
-      data: vendors.map(withoutTemporaryPassword),
+      data: vendors.map((v) => maskVendorResponseForCaller(v, user, { publicOnly })),
     });
   } catch (err) {
     logger.error('Error fetching vendors', err, 'VENDOR_CONTROLLER');
@@ -933,7 +968,7 @@ async function getVendorById(req, res, next) {
     res.json({
       success: true,
       source: storeService.isHydratedFromDB ? 'persisted' : 'in_memory',
-      data: withoutTemporaryPassword(vendor),
+      data: maskVendorResponseForCaller(vendor, user),
     });
   } catch (err) {
     logger.error(`Error fetching vendor ${req.params.id}`, err, 'VENDOR_CONTROLLER');
@@ -1039,6 +1074,9 @@ async function createVendor(req, res, next) {
     if (!cleanVendorName || !cleanCategories.majorCategory || hasOnlyPlaceholderMinors) {
       logger.warn('Failed to create vendor: Missing name or valid category', { body }, 'VENDOR_CONTROLLER');
       return res.status(400).json({ success: false, error: VENDOR_CATEGORY_VALIDATION_MESSAGES.CATEGORY_REQUIRED });
+    }
+    if (req.user.role === 'vendor' && cleanCategories.minorCategories.length > MAX_VENDOR_SELF_SELECTED_CATEGORIES) {
+      return res.status(400).json({ success: false, error: VENDOR_CATEGORY_LIMIT_MESSAGE });
     }
     body.name = cleanVendorName;
     body.majorCategory = cleanCategories.majorCategory;
@@ -1197,6 +1235,19 @@ async function createVendor(req, res, next) {
   }
 }
 
+const MAX_VENDOR_SELF_SELECTED_CATEGORIES = 10;
+const VENDOR_CATEGORY_LIMIT_MESSAGE = `Vendors can select up to ${MAX_VENDOR_SELF_SELECTED_CATEGORIES} categories (excluding buyer-mapped categories).`;
+
+function countNonBuyerMappedCategories(categories, buyerMappedCategories) {
+  const buyerSet = new Set(
+    normalizeVendorCategoryList(Array.isArray(buyerMappedCategories) ? buyerMappedCategories : [])
+      .map((c) => c.toLowerCase())
+  );
+  return normalizeVendorCategoryList(Array.isArray(categories) ? categories : [])
+    .filter((c) => !buyerSet.has(c.toLowerCase()))
+    .length;
+}
+
 function sanitizeVendorCategoryUpdates(updates, existing, userRole, res) {
   if (!updates || typeof updates !== 'object') return true;
   const hasMajorUpdate = Object.prototype.hasOwnProperty.call(updates, 'majorCategory');
@@ -1218,6 +1269,13 @@ function sanitizeVendorCategoryUpdates(updates, existing, userRole, res) {
       return false;
     }
     updates.minorCategories = cleanedMinors;
+    if (
+      userRole === 'vendor' &&
+      countNonBuyerMappedCategories(cleanedMinors, existing?.clientMappedCategories) > MAX_VENDOR_SELF_SELECTED_CATEGORIES
+    ) {
+      res.status(400).json({ success: false, error: VENDOR_CATEGORY_LIMIT_MESSAGE });
+      return false;
+    }
     if (userRole === 'buyer' && updates.clientMappedCategories === undefined) {
       updates.clientMappedCategories = [...cleanedMinors];
     }
@@ -1782,7 +1840,10 @@ async function bulkDeleteVendors(req, res, next) {
       typeof storeService.deleteVendorsDurably === 'function';
 
     if (useBatchDbPath) {
-      const dbVendors = await domainQueries.getVendorsByIdsFromDB(cleanedIds);
+      const [dbVendors, buyerContext] = await Promise.all([
+        domainQueries.getVendorsByIdsFromDB(cleanedIds),
+        user.role === 'buyer' ? buildBuyerOwnershipContext(user) : Promise.resolve(null),
+      ]);
       const vendorById = new Map(dbVendors.map((vendor) => [vendor.id, vendor]));
       const idsToDelete = [];
 
@@ -1794,7 +1855,7 @@ async function bulkDeleteVendors(req, res, next) {
           } else {
             skippedIds.push(id);
           }
-        } else if (await checkVendorOwnership(user, existing)) {
+        } else if (await checkVendorOwnership(user, existing, buyerContext)) {
           idsToDelete.push(existing.id);
         } else {
           skippedIds.push(id);
@@ -1806,6 +1867,7 @@ async function bulkDeleteVendors(req, res, next) {
         deletedIds.push(...idsToDelete);
       }
     } else {
+      const buyerContext = user.role === 'buyer' ? await buildBuyerOwnershipContext(user) : null;
       for (const id of cleanedIds) {
         let existing = await storeService.getVendorByIdWithDBFallback(id, 'all');
         if (!existing) {
@@ -1822,7 +1884,7 @@ async function bulkDeleteVendors(req, res, next) {
           continue;
         }
 
-        if (await checkVendorOwnership(user, existing)) {
+        if (await checkVendorOwnership(user, existing, buyerContext)) {
           const deleted = await storeService.deleteVendorDurably(existing.id, user.email);
           if (deleted) deletedIds.push(existing.id);
           else skippedIds.push(id);
@@ -2704,6 +2766,17 @@ async function updateCategories(req, res, next) {
     // fell through to a 403, so a buyer could never save category taxonomy
     // for a vendor they themselves uploaded.
     if (!(await assertVendorOwnership(req, res, existing))) return;
+    if (req.user?.role === 'vendor') {
+      const effectiveSelfSelected = Array.isArray(vendorSelectedCategories)
+        ? vendorSelectedCategories
+        : cleanMinors || [];
+      if (
+        countNonBuyerMappedCategories(effectiveSelfSelected, existing.clientMappedCategories) >
+        MAX_VENDOR_SELF_SELECTED_CATEGORIES
+      ) {
+        return res.status(400).json({ success: false, error: VENDOR_CATEGORY_LIMIT_MESSAGE });
+      }
+    }
     if (isBuyerActor && (majorCategory !== undefined || cleanMinors !== undefined || cleanClientMapped !== undefined)) {
       const effectiveMajor = majorCategory !== undefined ? majorCategory : existing.majorCategory;
       const effectiveMinors = cleanMinors !== undefined ? cleanMinors : cleanClientMapped !== undefined ? cleanClientMapped : existing.minorCategories;
@@ -2933,6 +3006,7 @@ async function sendBulkImportInvitations(req, res, next) {
     }
 
     const vendorIds = sanitizedData.vendorIds.map((id) => String(id).trim());
+    const buyerContext = req.user.role === 'buyer' ? await buildBuyerOwnershipContext(req.user) : null;
     const results = [];
 
     for (const vendorId of vendorIds) {
@@ -2940,7 +3014,7 @@ async function sendBulkImportInvitations(req, res, next) {
         // Use a fresh database read: the isolate cache can be stale after a
         // separate import request or a change by another worker.
         const vendor = await domainQueries.getVendorByIdFromDB(vendorId, { fresh: true });
-        if (!vendor || (req.user.role === 'buyer' && !(await checkVendorOwnership(req.user, vendor)))) {
+        if (!vendor || (req.user.role === 'buyer' && !(await checkVendorOwnership(req.user, vendor, buyerContext)))) {
           results.push({ vendorId, status: 'not_found' });
           continue;
         }
@@ -3083,6 +3157,20 @@ async function getVendorRfqCredits(req, res, next) {
     }
 
     const creditsInfo = storeService.getVendorRfqCredits(vendor.id, vendor);
+    if (pool.hasStorage() && typeof domainQueries.getVendorCreditTransactionsFromDB === 'function') {
+      try {
+        const ledgerRows = await domainQueries.getVendorCreditTransactionsFromDB(vendor.id, 1000);
+        if (Array.isArray(ledgerRows) && ledgerRows.length > 0) {
+          const { reconcileVendorCreditLedger } = require('../services/vendorCreditLedgerService');
+          const ledger = reconcileVendorCreditLedger(ledgerRows);
+          creditsInfo.freeCreditsAllocated = ledger.totalCreditsAllocated;
+          creditsInfo.freeCreditsUsed = ledger.totalCreditsConsumed;
+          creditsInfo.freeCreditsRemaining = ledger.availableCredits;
+        }
+      } catch (ledgerErr) {
+        logger.warn('Failed to reconcile header credits from ledger; using vendor snapshot', { vendorId: vendor.id, error: ledgerErr.message }, 'VENDOR_CONTROLLER');
+      }
+    }
     res.json({
       success: true,
       data: creditsInfo,
@@ -3188,7 +3276,8 @@ async function getPublicVendors(req, res, next) {
       verifiedOnly: isVerifiedOnly,
     });
 
-    const sanitized = rows.map(sanitizePublicVendor).filter(Boolean);
+    const unmaskContacts = canAccessUnmaskedVendorContacts(req && req.user);
+    const sanitized = rows.map((row) => sanitizePublicVendor(row, { unmaskContacts })).filter(Boolean);
     logger.info('Public vendor directory fetched', {
       page: pageNumber,
       limit,
@@ -3268,7 +3357,8 @@ async function getPublicVendorById(req, res, next) {
     if (vendor.buyerId || vendor.buyerAccountId) {
       return res.status(404).json({ success: false, error: 'Vendor not found.' });
     }
-    const sanitized = sanitizePublicVendor(vendor);
+    const unmaskContacts = canAccessUnmaskedVendorContacts(req && req.user);
+    const sanitized = sanitizePublicVendor(vendor, { unmaskContacts });
     if (!sanitized) {
       return res.status(404).json({ success: false, error: 'Vendor not found.' });
     }

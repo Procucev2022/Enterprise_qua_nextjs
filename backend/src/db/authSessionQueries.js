@@ -11,6 +11,8 @@ const d1Bridge = require('./d1Bridge');
 
 const memoryOtpStore = new Map();
 const memoryRevokedTokens = new Map();
+const memoryRevokedUsers = new Map();
+const USER_REVOKE_PREFIX = 'USER_REVOKE:';
 
 function parseExpiryTimestamp(raw) {
   if (!raw) return 0;
@@ -239,32 +241,84 @@ async function revokeToken(signature, expiresAt) {
   }
 }
 
-/** Whether this token signature has been revoked. */
-async function isTokenRevoked(signature) {
+/** Check and evict per-user in-memory session revocation barrier. */
+function isUserRevokedInMemory(userId, issuedAtMs) {
+  if (!userId) return false;
+  const userEntry = memoryRevokedUsers.get(userId);
+  if (!userEntry) return false;
+  if (userEntry.expiresAt <= Date.now()) {
+    memoryRevokedUsers.delete(userId);
+    return false;
+  }
+  return issuedAtMs <= userEntry.revokedAtMs;
+}
+
+/** Write a per-user session revocation entry into isolate memory and invalidate SQL cache. */
+function recordMemoryUserRevocation(userId, revokedAtMs = Date.now(), ttlMs = 7 * 24 * 60 * 60 * 1000) {
+  const uid = String(userId);
+  const safeRevokedMs = Number(revokedAtMs) || Date.now();
+  const safeExpiresMs = safeRevokedMs + Math.max(Number(ttlMs) || 60000, 60000);
+  memoryRevokedUsers.set(uid, { revokedAtMs: safeRevokedMs, expiresAt: safeExpiresMs });
+  queryCache.invalidate('auth_revoked_tokens');
+  return { uid, safeRevokedMs, safeExpiresMs };
+}
+
+/** Whether this token signature or user session epoch has been revoked. */
+async function isTokenRevoked(signature, userContext = null) {
+  const userId = userContext && userContext.userId ? String(userContext.userId) : '';
+  const issuedAtMs = userContext && Number.isFinite(Number(userContext.issuedAtMs))
+    ? Number(userContext.issuedAtMs)
+    : 0;
+
   if (!pool.hasStorage()) {
     const expiry = memoryRevokedTokens.get(signature);
-    if (!expiry) return false;
-    if (expiry <= Date.now()) {
-      memoryRevokedTokens.delete(signature);
-      return false;
+    if (expiry) {
+      if (expiry <= Date.now()) {
+        memoryRevokedTokens.delete(signature);
+      } else {
+        return true;
+      }
     }
-    return true;
+    return isUserRevokedInMemory(userId, issuedAtMs);
   }
+
   const expiry = memoryRevokedTokens.get(signature);
   if (expiry && expiry > Date.now()) return true;
   if (expiry) memoryRevokedTokens.delete(signature);
+
+  if (isUserRevokedInMemory(userId, issuedAtMs)) {
+    return true;
+  }
+
   if (d1Bridge.isD1Overloaded()) {
     const error = new Error('Session revocation storage is temporarily unavailable.');
     error.code = 'PERSISTENCE_UNAVAILABLE';
     throwPersistenceUnavailable('token revocation lookup', error);
   }
   try {
+    if (!userId) {
+      const rows = await pool.rows(
+        'select 1 from auth_revoked_tokens where signature = $1 limit 1',
+        [signature],
+        { d1: true, useCache: true, tag: 'auth_revoked_tokens', ttlMs: 30000 }
+      );
+      return rows.length > 0;
+    }
+    const sentinelKey = `${USER_REVOKE_PREFIX}${userId}`;
     const rows = await pool.rows(
-      'select 1 from auth_revoked_tokens where signature = $1 limit 1',
-      [signature],
+      'select signature, revoked_at, expires_at from auth_revoked_tokens where signature in ($1, $2)',
+      [signature, sentinelKey],
       { d1: true, useCache: true, tag: 'auth_revoked_tokens', ttlMs: 30000 }
     );
-    return rows.length > 0;
+    return rows.some((row) => {
+      if (row.signature === sentinelKey) {
+        const expMs = parseExpiryTimestamp(row.expires_at);
+        if (expMs && expMs <= Date.now()) return false;
+        const revokedAtMs = parseExpiryTimestamp(row.revoked_at);
+        return revokedAtMs > 0 && issuedAtMs <= revokedAtMs;
+      }
+      return true;
+    });
   } catch (err) {
     if (d1Bridge.isRetryableD1Error(err) || d1Bridge.isD1Overloaded()) {
       logger.warn('D1 unavailable during token revocation lookup; failing closed', {
@@ -274,6 +328,50 @@ async function isTokenRevoked(signature) {
     }
     throwPersistenceUnavailable('token revocation lookup', err);
   }
+}
+
+/**
+ * Record a per-user session revocation barrier so any JWT issued at or before
+ * `revokedAtMs` is rejected immediately on the next authenticated request.
+ */
+async function revokeUserSessions(userId, revokedAtMs, ttlMs) {
+  if (!userId) return false;
+  const { uid, safeRevokedMs, safeExpiresMs } = recordMemoryUserRevocation(userId, revokedAtMs, ttlMs);
+  const sentinelKey = `${USER_REVOKE_PREFIX}${uid}`;
+
+  if (!pool.hasStorage()) {
+    return true;
+  }
+
+  const isoRevoked = new Date(safeRevokedMs).toISOString();
+  const isoExpiry = new Date(safeExpiresMs).toISOString();
+  try {
+    await pool.query('delete from auth_revoked_tokens where signature = $1', [sentinelKey], { d1: true });
+    await pool.query(
+      `insert into auth_revoked_tokens (signature, expires_at, revoked_at)
+       values ($1, $2, $3)`,
+      [sentinelKey, isoExpiry, isoRevoked],
+      { d1: true }
+    );
+    return true;
+  } catch (err) {
+    throwPersistenceUnavailable('user session revocation', err);
+  }
+}
+
+/**
+ * Record an in-isolate revocation barrier when the database row was already
+ * written inside an atomic batch/transaction by a caller such as admin role conversion.
+ */
+function markUserSessionsRevokedInMemory(userId, revokedAtMs, ttlMs) {
+  if (!userId) return;
+  recordMemoryUserRevocation(userId, revokedAtMs, ttlMs);
+}
+
+/** Clear all in-memory user revocation barriers (used by tests). */
+function clearMemoryRevocations() {
+  memoryRevokedTokens.clear();
+  memoryRevokedUsers.clear();
 }
 
 /**
@@ -334,6 +432,10 @@ module.exports = {
   deleteOtp,
   incrementOtpAttempts,
   revokeToken,
+  revokeUserSessions,
+  markUserSessionsRevokedInMemory,
   isTokenRevoked,
   purgeExpiredAuthState,
+  clearMemoryRevocations,
+  USER_REVOKE_PREFIX,
 };

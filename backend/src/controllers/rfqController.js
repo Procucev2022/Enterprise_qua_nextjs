@@ -35,6 +35,7 @@ const {
   EVENT_OUTBOX_TYPES,
   VENDOR_FREE_CREDITS_LIMIT,
   RFQ_NOTIFICATION_MESSAGES,
+  RFQ_INQUIRY_MESSAGES,
   RFQ_NOTIFICATION_ERROR_CODES,
   CHASER_OUTCOME_STATUS,
   EMAIL_GATEWAY_CONFIG,
@@ -48,6 +49,10 @@ const {
   isRfqConcluded,
   resolveRfqBiddingWindowEndMs,
   resolveAttachmentContentType,
+  canAccessUnmaskedVendorContacts,
+  MASKED_CONFIDENTIAL_VENDOR_PREFIX,
+  VENDOR_RFQ_HIDDEN_FIELDS,
+  VENDOR_RFQ_AWARD_FIELDS,
 } = require('../config/constants');
 const { validateRFQLineItemsForCreate } = require('../config/validationSchemas');
 
@@ -164,18 +169,18 @@ async function resolveRfqReadScope(req) {
   const role = req.user && req.user.role;
   if (role === 'buyer') {
     const account = await storeService.ensureBuyerAccountForUser(req.user);
-    const scope = { role, restricted: true, buyerAccountId: account ? account.id : null };
+    const scope = { role, restricted: true, buyerAccountId: account ? account.id : null, user: req.user || null };
     if (req) req._resolvedRfqScope = scope;
     return scope;
   }
   if (role === 'vendor') {
     const vendor = (req && req._resolvedVendor) || (await resolveVendorForUser(req.user));
     if (req) req._resolvedVendor = vendor;
-    const scope = { role, restricted: true, vendor: vendor || null };
+    const scope = { role, restricted: true, vendor: vendor || null, user: req.user || null };
     if (req) req._resolvedRfqScope = scope;
     return scope;
   }
-  const scope = { role, restricted: false };
+  const scope = { role, restricted: false, user: req.user || null };
   if (req) req._resolvedRfqScope = scope;
   return scope;
 }
@@ -273,8 +278,67 @@ async function canAccessRfq(req, rfq) {
 }
 
 /**
+ * Normalizes per-line-item commercial fields (`discountPercent`, `gstPercent`,
+ * `warranty`, `warrantyYears`, `leadTimeDays`) with graceful fallback to quote-level
+ * values for older quotes that only recorded quote-level terms.
+ */
+function normalizeQuoteLineItems(quote) {
+  if (!quote || typeof quote !== 'object' || !Array.isArray(quote.lineItemQuotes)) {
+    return quote?.lineItemQuotes;
+  }
+  const hasAnyLineDiscount = quote.lineItemQuotes.some((li) =>
+    li && (
+      optionalQuoteNumber(li.discountPercent ?? li.discount) !== null ||
+      optionalQuoteNumber(li.discountAmount) !== null
+    )
+  );
+  const hasAnyLineGst = quote.lineItemQuotes.some((li) =>
+    li && (
+      optionalQuoteNumber(li.gstPercent ?? li.taxRate ?? li.gstRate ?? li.taxPercent) !== null ||
+      optionalQuoteNumber(li.taxAmount ?? li.gstAmount ?? li.tax) !== null
+    )
+  );
+  const quoteDiscount = optionalQuoteNumber(quote.discountPercent);
+  const quoteGst = optionalQuoteNumber(quote.gstPercent ?? quote.taxRate);
+  const quoteWarranty = optionalQuoteNumber(quote.warrantyYears ?? quote.warranty);
+  const quoteLeadTime = optionalQuoteNumber(quote.leadTimeDays);
+
+  return quote.lineItemQuotes.map((li) => {
+    if (!li || typeof li !== 'object') return li;
+    const itemDiscount = optionalQuoteNumber(li.discountPercent ?? li.discount);
+    const resolvedDiscount = itemDiscount !== null
+      ? itemDiscount
+      : (!hasAnyLineDiscount && quoteDiscount !== null ? quoteDiscount : undefined);
+
+    const itemGst = optionalQuoteNumber(li.gstPercent ?? li.taxRate ?? li.gstRate ?? li.taxPercent);
+    const resolvedGst = itemGst !== null
+      ? itemGst
+      : (!hasAnyLineGst && quoteGst !== null ? quoteGst : undefined);
+
+    const itemWarranty = optionalQuoteNumber(li.warrantyYears ?? li.warranty);
+    const resolvedWarranty = itemWarranty !== null
+      ? itemWarranty
+      : (quoteWarranty !== null ? quoteWarranty : undefined);
+
+    const itemLeadTime = optionalQuoteNumber(li.leadTimeDays ?? li.leadTime);
+    const resolvedLeadTime = itemLeadTime !== null
+      ? itemLeadTime
+      : (quoteLeadTime !== null ? quoteLeadTime : undefined);
+
+    return {
+      ...li,
+      ...(resolvedDiscount !== undefined ? { discountPercent: resolvedDiscount } : {}),
+      ...(resolvedGst !== undefined ? { gstPercent: resolvedGst, taxRate: li.taxRate ?? resolvedGst } : {}),
+      ...(resolvedWarranty !== undefined ? { warrantyYears: resolvedWarranty, warranty: resolvedWarranty } : {}),
+      ...(resolvedLeadTime !== undefined ? { leadTimeDays: resolvedLeadTime } : {}),
+    };
+  });
+}
+
+/**
  * Populates vendorEmail and vendorPhone on a quotation item using assignedVendors
- * or the vendor store when not already stored directly on the quote.
+ * or the vendor store when not already stored directly on the quote, and
+ * normalizes per-line-item commercial fields.
  */
 function enrichQuoteVendorContact(quote, rfq) {
   if (!quote || typeof quote !== 'object') return quote;
@@ -311,10 +375,259 @@ function enrichQuoteVendorContact(quote, rfq) {
     storeVendor?.mobileNumber ||
     '';
 
+  const normalizedLineItems = normalizeQuoteLineItems(quote);
+
   return {
     ...quote,
     vendorEmail,
     vendorPhone,
+    ...(Array.isArray(normalizedLineItems) ? { lineItemQuotes: normalizedLineItems } : {}),
+  };
+}
+
+function resolveVendorMasterRecord(entry) {
+  if (!entry) return null;
+  if (typeof entry === 'string') {
+    const byStr = typeof storeService.getVendorById === 'function' ? storeService.getVendorById(entry, 'all') : null;
+    if (byStr) return byStr;
+  }
+  const idOrEmail =
+    (typeof entry === 'object' &&
+      (entry.vendorId ||
+        entry.id ||
+        entry.vendorEmail ||
+        (typeof entry.email === 'string' ? entry.email : null))) ||
+    null;
+  if (idOrEmail && typeof storeService.getVendorById === 'function') {
+    const found = storeService.getVendorById(idOrEmail, 'all');
+    if (found) return found;
+  }
+  const targetName =
+    typeof entry === 'object'
+      ? String(entry.vendorName || entry.name || entry.companyName || '').trim().toLowerCase()
+      : String(entry).trim().toLowerCase();
+  if (targetName && Array.isArray(storeService.vendors)) {
+    return (
+      storeService.vendors.find(
+        (v) => v && String(v.name || '').trim().toLowerCase() === targetName
+      ) || null
+    );
+  }
+  return null;
+}
+
+function isBuyerOwnedVendorEntry(entry, rfq, master) {
+  if (entry && typeof entry === 'object') {
+    const cat = String(entry.vendorCategory || entry.category || '').trim().toLowerCase();
+    if (cat === 'client list') return true;
+    if (cat === 'procucev network' || cat === 'procucev - ai rec') return false;
+    if (entry.isBuyerUploaded === true) return true;
+    if (entry.isBuyerUploaded === false || entry.isProcucevNetwork === true) return false;
+    if (entry.buyerId || entry.buyerAccountId || entry.addedByBuyerCompany) return true;
+  }
+  const src = String((entry && entry.source) || (master && master.source) || '').trim().toLowerCase();
+  if (['buyer_uploaded', 'buyer_excel', 'buyer_manual', 'vendor_master_ingestion'].includes(src)) {
+    return true;
+  }
+  if (['procucev_network', 'category_manager_upload', 'self_onboarded', 'self_registration', 'platform_roster', 'excel'].includes(src)) {
+    return false;
+  }
+  if (master && (master.buyerId || master.buyerAccountId || master.addedByBuyerCompany)) {
+    return true;
+  }
+  const mode = String((rfq && rfq.sourcingMode) || '').trim().toLowerCase();
+  if (mode === 'mode_1' || mode === 'v1' || mode === 'version_1') {
+    return true;
+  }
+  return false;
+}
+
+function enrichAssignedVendorForAuthorized(entry) {
+  const master = resolveVendorMasterRecord(entry);
+  if (typeof entry === 'string') {
+    const resolvedName = (master && master.name) || entry;
+    return {
+      id: (master && master.id) || entry,
+      name: resolvedName,
+      companyName: resolvedName,
+      email: (master && master.email) || null,
+      phone: (master && (master.phone || master.mobile || master.mobileNumber)) || null,
+      contactPerson: (master && master.contactPerson) || null,
+    };
+  }
+  if (!entry || typeof entry !== 'object') return entry;
+  const resolvedName = entry.name || entry.vendorName || entry.companyName || (master && master.name) || '';
+  return {
+    ...entry,
+    id: entry.id || entry.vendorId || (master && master.id) || undefined,
+    name: resolvedName,
+    companyName: entry.companyName || (master && master.name) || resolvedName || null,
+    email: entry.email || (master && master.email) || null,
+    phone: entry.phone || entry.mobile || entry.mobileNumber || (master && (master.phone || master.mobile || master.mobileNumber)) || null,
+    contactPerson: entry.contactPerson || (master && master.contactPerson) || null,
+  };
+}
+
+function enrichFollowUpVendorForAuthorized(entry) {
+  if (!entry || typeof entry !== 'object') return entry;
+  const master = resolveVendorMasterRecord(entry);
+  const hasChannelEmailObj = Boolean(entry.email && typeof entry.email === 'object');
+  const resolvedEmail =
+    (!hasChannelEmailObj && typeof entry.email === 'string' && entry.email) ||
+    entry.vendorEmail ||
+    (master && master.email) ||
+    null;
+  const resolvedPhone =
+    entry.phone ||
+    entry.vendorPhone ||
+    entry.mobile ||
+    entry.mobileNumber ||
+    (master && (master.phone || master.mobile || master.mobileNumber)) ||
+    null;
+  const resolvedName =
+    entry.vendorName ||
+    entry.name ||
+    entry.companyName ||
+    (master && master.name) ||
+    '';
+  const resolvedCompany = entry.companyName || (master && master.name) || resolvedName || null;
+  return {
+    ...entry,
+    vendorName: resolvedName,
+    companyName: resolvedCompany,
+    vendorEmail: resolvedEmail,
+    email: hasChannelEmailObj ? entry.email : resolvedEmail,
+    ...(hasChannelEmailObj && !entry.email24h ? { email24h: entry.email } : {}),
+    phone: resolvedPhone,
+    vendorPhone: resolvedPhone,
+    contactPerson: entry.contactPerson || (master && master.contactPerson) || null,
+  };
+}
+
+function sanitizeChannelObj(channelObj) {
+  if (!channelObj || typeof channelObj !== 'object') return channelObj;
+  const copy = { ...channelObj };
+  delete copy.address;
+  delete copy.email;
+  delete copy.phone;
+  return copy;
+}
+
+/**
+ * Enforces domain-gated vendor contact visibility on RFQ responses:
+ * - Authorized callers (category_manager, admin, OTP-verified @procucev.com buyers)
+ *   receive enriched company names, emails, and phone numbers across all modes.
+ * - Restricted callers (external-domain or unverified buyers) receive null emails/phones
+ *   in followUpData.vendors and masked names for Procucev network / confidential vendors.
+ */
+function applyBuyerVendorContactVisibility(rfq, user) {
+  if (!rfq || typeof rfq !== 'object') return rfq;
+  const allowUnmasked = canAccessUnmaskedVendorContacts(user);
+
+  if (allowUnmasked) {
+    const enrichedAssigned = Array.isArray(rfq.assignedVendors)
+      ? rfq.assignedVendors.map(enrichAssignedVendorForAuthorized)
+      : rfq.assignedVendors;
+    const enrichedFollowUp = rfq.followUpData && typeof rfq.followUpData === 'object'
+      ? {
+          ...rfq.followUpData,
+          ...(Array.isArray(rfq.followUpData.vendors)
+            ? { vendors: rfq.followUpData.vendors.map(enrichFollowUpVendorForAuthorized) }
+            : {}),
+        }
+      : rfq.followUpData;
+
+    return {
+      ...rfq,
+      ...(enrichedAssigned !== undefined ? { assignedVendors: enrichedAssigned } : {}),
+      ...(enrichedFollowUp !== undefined ? { followUpData: enrichedFollowUp } : {}),
+    };
+  }
+
+  let confidentialCounter = 0;
+  const maskedLabelMap = new Map();
+  const getMaskedLabel = (entry, fallbackIdx) => {
+    const key =
+      typeof entry === 'string'
+        ? entry.trim().toLowerCase()
+        : String(
+            (entry && (entry.vendorId || entry.id || entry.vendorName || entry.name || entry.companyName)) ||
+              `idx-${fallbackIdx}`
+          )
+            .trim()
+            .toLowerCase();
+    if (maskedLabelMap.has(key)) return maskedLabelMap.get(key);
+    confidentialCounter += 1;
+    const label = `${MASKED_CONFIDENTIAL_VENDOR_PREFIX}${confidentialCounter}`;
+    maskedLabelMap.set(key, label);
+    return label;
+  };
+
+  const redactedAssigned = Array.isArray(rfq.assignedVendors)
+    ? rfq.assignedVendors.map((av, idx) => {
+        const master = resolveVendorMasterRecord(av);
+        if (isBuyerOwnedVendorEntry(av, rfq, master)) {
+          return av;
+        }
+        const maskedLabel = getMaskedLabel(av, idx);
+        if (typeof av === 'string') {
+          return { id: (master && master.id) || av, name: maskedLabel, companyName: maskedLabel, email: null, phone: null, contactPerson: null, vendorCategory: 'Procucev Network' };
+        }
+        if (!av || typeof av !== 'object') return av;
+        return {
+          ...av,
+          name: maskedLabel,
+          vendorName: maskedLabel,
+          companyName: maskedLabel,
+          email: null,
+          phone: null,
+          mobile: null,
+          mobileNumber: null,
+          contactPerson: null,
+        };
+      })
+    : rfq.assignedVendors;
+
+  const redactedFollowUp = rfq.followUpData && typeof rfq.followUpData === 'object'
+    ? {
+        ...rfq.followUpData,
+        ...(Array.isArray(rfq.followUpData.vendors)
+          ? {
+              vendors: rfq.followUpData.vendors.map((v, idx) => {
+                if (!v || typeof v !== 'object') return v;
+                const master = resolveVendorMasterRecord(v);
+                const isOwn = isBuyerOwnedVendorEntry(v, rfq, master);
+                const hasChannelEmailObj = Boolean(v.email && typeof v.email === 'object');
+                const nextEmail24h = v.email24h
+                  ? sanitizeChannelObj(v.email24h)
+                  : hasChannelEmailObj
+                    ? sanitizeChannelObj(v.email)
+                    : undefined;
+                const maskedName = isOwn ? (v.vendorName || v.name || '') : getMaskedLabel(v, idx);
+                return {
+                  ...v,
+                  vendorName: maskedName,
+                  ...(v.name !== undefined ? { name: maskedName } : {}),
+                  ...(v.companyName !== undefined || !isOwn ? { companyName: isOwn ? v.companyName : maskedName } : {}),
+                  email: null,
+                  vendorEmail: null,
+                  phone: null,
+                  vendorPhone: null,
+                  mobile: null,
+                  mobileNumber: null,
+                  contactPerson: null,
+                  ...(nextEmail24h ? { email24h: nextEmail24h } : {}),
+                };
+              }),
+            }
+          : {}),
+      }
+    : rfq.followUpData;
+
+  return {
+    ...rfq,
+    ...(redactedAssigned !== undefined ? { assignedVendors: redactedAssigned } : {}),
+    ...(redactedFollowUp !== undefined ? { followUpData: redactedFollowUp } : {}),
   };
 }
 
@@ -322,14 +635,19 @@ function enrichQuoteVendorContact(quote, rfq) {
  * Received quotes shall remain hidden from the buyer for 48 hours after RFQ release.
  * After 48 hours or upon RFQ closure, quotes become visible.
  */
-function applyQuotesVisibility(rfq, role) {
+function applyQuotesVisibility(rfq, role, user = null) {
   if (!rfq) return rfq;
-  if (role === 'vendor') return rfq;
-  if (role !== 'buyer') {
+  const effectiveUser = role && typeof role === 'object' ? role : user || { role };
+  const effectiveRole = String(effectiveUser.role || role || '').trim().toLowerCase();
+  if (effectiveRole === 'vendor') return rfq;
+  const hasUnmaskedContactAccess = canAccessUnmaskedVendorContacts(effectiveUser);
+
+  if (effectiveRole !== 'buyer') {
     const enrichedQuotes = Array.isArray(rfq.quotes)
       ? rfq.quotes.map((q) => enrichQuoteVendorContact(q, rfq))
       : rfq.quotes;
-    return Array.isArray(enrichedQuotes) ? { ...rfq, quotes: enrichedQuotes } : rfq;
+    const withQuotes = Array.isArray(enrichedQuotes) ? { ...rfq, quotes: enrichedQuotes } : rfq;
+    return applyBuyerVendorContactVisibility(withQuotes, effectiveUser);
   }
 
   const isV0 =
@@ -338,14 +656,21 @@ function applyQuotesVisibility(rfq, role) {
     rfq.sourcingMode === 'version_0';
 
   if (isV0) {
-    // For V0: Quotes and vendor details are not displayed in the buyer portal.
-    // The 48-hour restriction does not apply to V0.
-    return {
-      ...rfq,
-      quotes: [],
-      assignedVendors: [],
-      quotesHidden: false,
-    };
+    // For V0: Quotes are not displayed in the buyer portal.
+    // External buyers also have assignedVendors stripped; verified @procucev.com buyers keep enriched vendor contacts.
+    const v0Base = hasUnmaskedContactAccess
+      ? {
+          ...rfq,
+          quotes: [],
+          quotesHidden: false,
+        }
+      : {
+          ...rfq,
+          quotes: [],
+          assignedVendors: [],
+          quotesHidden: false,
+        };
+    return applyBuyerVendorContactVisibility(v0Base, effectiveUser);
   }
 
   const windowEndMs = resolveRfqBiddingWindowEndMs(rfq);
@@ -354,25 +679,25 @@ function applyQuotesVisibility(rfq, role) {
 
   if (isWithinWindow && !concluded) {
     const unsealMs = windowEndMs > 0 ? windowEndMs : Date.now() + RFQ_AUTO_CLOSE_AFTER_MS;
-    return {
+    return applyBuyerVendorContactVisibility({
       ...rfq,
       quotes: [],
       ...(rfq.aiRecommendation !== undefined ? { aiRecommendation: null } : {}),
       quotesHidden: true,
       quotesHiddenUntil: new Date(unsealMs).toISOString(),
       quotesHiddenReason: RFQ_QUOTES_SEALED_REASON,
-    };
+    }, effectiveUser);
   }
 
   const enrichedQuotes = Array.isArray(rfq.quotes)
     ? rfq.quotes.map((q) => enrichQuoteVendorContact(q, rfq))
     : rfq.quotes;
 
-  return {
+  return applyBuyerVendorContactVisibility({
     ...rfq,
     ...(Array.isArray(enrichedQuotes) ? { quotes: enrichedQuotes } : {}),
     quotesHidden: false,
-  };
+  }, effectiveUser);
 }
 
 const STRIPPED_BUYER_FIELDS = Object.freeze({
@@ -391,30 +716,124 @@ const STRIPPED_BUYER_FIELDS = Object.freeze({
   userEmail: '',
 });
 
+function normalizeVendorIdentity(value) {
+  return value === undefined || value === null ? '' : String(value).trim().toLowerCase();
+}
+
+/** The id, email and name a vendor viewer can be named by on an RFQ entry. */
+function vendorViewerIdentity(vendorRecord) {
+  return {
+    id: normalizeVendorIdentity(vendorRecord?.id),
+    email: normalizeVendorIdentity(vendorRecord?.email),
+    name: normalizeVendorIdentity(vendorRecord?.name),
+  };
+}
+
+/**
+ * Whether an RFQ entry (an assigned vendor, a follow-up row or an inquiry) is the viewer's own, by
+ * id or email. A name is not enough to hand an entry over: two suppliers can share a name.
+ */
+function isViewerVendorEntry(entry, viewer) {
+  if (typeof entry === 'string') {
+    const value = normalizeVendorIdentity(entry);
+    return Boolean(value && (value === viewer.id || value === viewer.email));
+  }
+  if (!entry || typeof entry !== 'object') return false;
+  const ids = [entry.id, entry.vendorId].map(normalizeVendorIdentity).filter(Boolean);
+  const emails = [entry.email, entry.vendorEmail, entry.recipientEmail, entry.corporateEmail]
+    .map(normalizeVendorIdentity)
+    .filter(Boolean);
+  return Boolean((viewer.id && ids.includes(viewer.id)) || (viewer.email && emails.includes(viewer.email)));
+}
+
+/**
+ * Broadcasts as a vendor may see them. The author's email is never shown in the portal, so it is
+ * removed. A buyer author's name is buyer identity, so it is removed while the buyer's details are
+ * hidden from this vendor, like the RFQ's own buyer fields. A category manager's name stays.
+ */
+function broadcastsForVendor(broadcasts, buyerDetailsHidden) {
+  return broadcasts.map((broadcast) => {
+    if (!broadcast || typeof broadcast !== 'object') return broadcast;
+    const visible = { ...broadcast };
+    delete visible.authorEmail;
+    if (buyerDetailsHidden && String(visible.authorRole || 'buyer') === 'buyer') visible.authorName = '';
+    return visible;
+  });
+}
+
+/**
+ * Removes other vendors' data from an RFQ a vendor is about to receive. The vendor portal decided
+ * "My Enquiries" by finding itself in assignedVendors (or followUpData.vendors), so every vendor got
+ * the whole roster: names, emails, phones, and in followUpData each supplier's GSTIN, PAN, turnover
+ * and bid status. The server now makes that decision (viewerAssignment, with the portal's own id,
+ * email or name match) and sends only the viewer's own entries.
+ */
+function stripCompetitorDataForVendor(rfq, vendorRecord) {
+  const viewer = vendorViewerIdentity(vendorRecord);
+  const assigned = Array.isArray(rfq.assignedVendors) ? rfq.assignedVendors : null;
+  const followUpVendors = Array.isArray(rfq.followUpData?.vendors) ? rfq.followUpData.vendors : [];
+  // The list the portal looked itself up in: assignedVendors whenever the RFQ has that array, even
+  // an empty one, and followUpData.vendors only when it has none.
+  const roster = assigned || followUpVendors;
+  const isRosterEntryForViewer = (entry) => isViewerVendorEntry(entry, viewer)
+    || Boolean(viewer.name && entry && typeof entry === 'object' && normalizeVendorIdentity(entry.name) === viewer.name);
+  const awardedVendorId = normalizeVendorIdentity(rfq.awardedVendorId);
+  // rfq.quotes already holds only the viewer's own quotes (applyVendorBuyerContactPrivacy).
+  const awardedToViewer = Boolean(
+    (awardedVendorId && (awardedVendorId === viewer.id || awardedVendorId === viewer.email))
+    || (Array.isArray(rfq.quotes) && rfq.quotes.some((quote) => quote && quote.awarded === true))
+  );
+
+  const visible = { ...rfq };
+  VENDOR_RFQ_HIDDEN_FIELDS.forEach((field) => { delete visible[field]; });
+  if (!awardedToViewer) VENDOR_RFQ_AWARD_FIELDS.forEach((field) => { delete visible[field]; });
+  if (assigned) visible.assignedVendors = assigned.filter((entry) => isViewerVendorEntry(entry, viewer));
+  if (Array.isArray(rfq.inquiries)) {
+    visible.inquiries = rfq.inquiries.filter((inquiry) => isViewerVendorEntry(inquiry, viewer));
+  }
+  if (Array.isArray(rfq.broadcasts)) {
+    visible.broadcasts = broadcastsForVendor(rfq.broadcasts, rfq.buyerDetailsHidden === true);
+  }
+  visible.viewerAssignment = {
+    hasAssignedVendors: roster.length > 0,
+    isAssigned: roster.some(isRosterEntryForViewer),
+  };
+  return visible;
+}
+
+/**
+ * Everything a vendor receives about an RFQ: buyer contact privacy (below), then only the vendor's
+ * own entries from the RFQ's vendor lists. With no resolved vendor record nothing is the viewer's,
+ * so no quote, buyer detail or other vendor is shown.
+ */
+function applyVendorBuyerPrivacy(rfq, vendorRecord) {
+  if (!rfq) return rfq;
+  return stripCompetitorDataForVendor(applyVendorBuyerContactPrivacy(rfq, vendorRecord), vendorRecord);
+}
+
 /**
  * Vendor Dashboard — Two-Way Buyer Privacy (50-Hour Post-Submission Window).
  * - Before submitting a non-draft quote: strip buyer identity/contact fields (buyerDetailsHidden: true).
  * - Upon submission: expose buyer details (buyerDetailsHidden: false) for 50 hours from earliest submitted quote.
  * - After 50 hours have elapsed: re-strip buyer identity/contact fields (buyerDetailsHidden: true).
  */
-function applyVendorBuyerPrivacy(rfq, vendorRecord) {
-  if (!rfq) return rfq;
-  if (!vendorRecord) return rfq;
+function applyVendorBuyerContactPrivacy(rfq, vendorRecord) {
+  const vId = vendorRecord?.id ? String(vendorRecord.id).toLowerCase() : null;
+  const vEmail = vendorRecord?.email ? String(vendorRecord.email).toLowerCase() : null;
+  const vName = vendorRecord?.name ? String(vendorRecord.name).trim().toLowerCase() : null;
 
-  const vId = vendorRecord.id ? String(vendorRecord.id).toLowerCase() : null;
-  const vEmail = vendorRecord.email ? String(vendorRecord.email).toLowerCase() : null;
-  const vName = vendorRecord.name ? String(vendorRecord.name).trim().toLowerCase() : null;
-
+  // A quote is the viewer's by vendor id or email. The name match is kept only for legacy quotes
+  // that carry neither, so a supplier never receives a same-named competitor's quote.
   const vendorQuotes = (Array.isArray(rfq.quotes) ? rfq.quotes : []).filter(
     (q) => {
       if (!q) return false;
       const qvId = q.vendorId ? String(q.vendorId).toLowerCase() : null;
       const qvEmail = q.vendorEmail ? String(q.vendorEmail).toLowerCase() : null;
       const qvName = q.vendorName ? String(q.vendorName).trim().toLowerCase() : null;
-      return (
+      return Boolean(
         (vId && qvId === vId) ||
         (vEmail && (qvEmail === vEmail || qvId === vEmail)) ||
-        (vName && qvName === vName)
+        (!qvId && !qvEmail && vName && qvName === vName)
       );
     }
   );
@@ -527,7 +946,7 @@ function scopedRfqList(scope) {
       }
       return false;
     });
-    list = buyerRfqs.map((rfq) => applyQuotesVisibility(rfq, scope.role));
+    list = buyerRfqs.map((rfq) => applyQuotesVisibility(rfq, scope.role, scope.user || null));
   }
   return list.slice().sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
 }
@@ -580,16 +999,17 @@ function pickUpdatableRfqFields(body) {
 async function getRFQs(req, res, next) {
   try {
     const scope = await resolveRfqReadScope(req);
-    if (scope.restricted && scope.role === 'buyer' && scope.buyerAccountId) {
-      await storeService.syncRFQsFromDB(true, scope.buyerAccountId);
-    } else {
-      await storeService.syncRFQsFromDB(true);
-    }
-    let rfqs = scopedRfqList(scope);
-    rfqs = rfqs.slice().sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
     const limit = (req.query && req.query.limit && Number.isInteger(Number(req.query.limit)) && Number(req.query.limit) > 0)
       ? Math.min(Number(req.query.limit), 500)
       : 200;
+    const syncLimit = (scope.restricted && scope.role === 'vendor') ? 200 : limit;
+    if (scope.restricted && scope.role === 'buyer' && scope.buyerAccountId) {
+      await storeService.syncRFQsFromDB(true, scope.buyerAccountId, limit);
+    } else {
+      await storeService.syncRFQsFromDB(true, null, syncLimit);
+    }
+    let rfqs = scopedRfqList(scope);
+    rfqs = rfqs.slice().sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
     rfqs = rfqs.slice(0, limit);
     const summaryOnly = req.query && req.query.summary === 'true';
     const data = summaryOnly
@@ -633,8 +1053,9 @@ async function getRFQs(req, res, next) {
  */
 async function getAllRFQs(req, res, next) {
   try {
-    await storeService.syncRFQsFromDB(true);
-
+    // getRFQsPage reads this page (and its total) straight from storage. It does not read the
+    // isolate's in-memory RFQ list, so a full syncRFQsFromDB here would only re-read 200 RFQ
+    // records on every console load without changing the response.
     const page = Math.max(1, parseInt(req.query?.page, 10) || 1);
     const limit = (req.query && req.query.limit && Number.isInteger(Number(req.query.limit)) && Number(req.query.limit) > 0)
       ? Math.min(Number(req.query.limit), 500)
@@ -695,6 +1116,10 @@ async function getAllRFQs(req, res, next) {
               unitPrice: enriched.unitPrice,
               totalPrice: enriched.totalPrice || enriched.totalAmount || enriched.unitPrice,
               totalAmount: enriched.totalAmount || enriched.totalPrice || enriched.unitPrice,
+              subtotal: enriched.subtotal,
+              discountPercent: enriched.discountPercent,
+              discountAmount: enriched.discountAmount,
+              taxableAmount: enriched.taxableAmount,
               leadTimeDays: enriched.leadTimeDays,
               warrantyYears: enriched.warrantyYears,
               complianceStatus: enriched.complianceStatus,
@@ -704,6 +1129,9 @@ async function getAllRFQs(req, res, next) {
               lineItemQuotes: enriched.lineItemQuotes || [],
               attachments: enriched.attachments || [],
               taxRate: enriched.taxRate,
+              gstPercent: enriched.gstPercent,
+              taxAmount: enriched.taxAmount,
+              gstAmount: enriched.gstAmount,
               taxes: enriched.taxes,
               deliveryCharges: enriched.deliveryCharges,
               aiMatchScore: enriched.aiMatchScore,
@@ -750,7 +1178,15 @@ async function getVendorCandidates(req, res, next) {
     if (candidateLimit && Array.isArray(candidates) && candidates.length > candidateLimit) {
       candidates = candidates.slice(0, candidateLimit);
     }
-    res.json({ success: true, data: candidates });
+    const allowUnmaskedCandidates = canAccessUnmaskedVendorContacts(req.user);
+    const responseCandidates = allowUnmaskedCandidates
+      ? candidates
+      : candidates.map((c) =>
+          isBuyerOwnedVendorEntry(c, rfq, c)
+            ? c
+            : { ...c, email: null, phone: null, mobile: null, mobileNumber: null, contactPerson: null }
+        );
+    res.json({ success: true, data: responseCandidates });
   } catch (err) {
     logger.error(`Error fetching vendor candidates for RFQ ${req.params.id}`, err, 'RFQ_CONTROLLER');
     next(err);
@@ -792,7 +1228,7 @@ async function inviteVendors(req, res, next) {
     const role = req.user && req.user.role;
     res.json({
       success: true,
-      data: applyQuotesVisibility(result.updatedRFQ, role),
+      data: applyQuotesVisibility(result.updatedRFQ, role, req.user || null),
       invitedCount: result.invitedCount,
       excludedCount: result.excludedCount || 0,
       excludedVendors: result.excludedVendors || [],
@@ -1057,7 +1493,7 @@ async function getRFQById(req, res, next) {
         logger.warn('Auto-assignment on RFQ view failed', { id, error: assignErr.message }, 'RFQ_CONTROLLER');
       }
     }
-    let data = applyQuotesVisibility(rfq, role);
+    let data = applyQuotesVisibility(rfq, role, req.user || null);
     if (role === 'vendor') {
       const vendorRecord = (req && req._resolvedVendor) || (await resolveVendorForUser(req.user));
       data = applyVendorBuyerPrivacy(data, vendorRecord);
@@ -1454,9 +1890,10 @@ async function createRFQ(req, res, next) {
       finalRFQ.remainingFreeRFQs = remainingFreeRFQs;
     }
 
+    const responseRfq = applyQuotesVisibility(finalRFQ, req.user && req.user.role, req.user || null);
     res.status(201).json({
       success: true,
-      data: finalRFQ,
+      data: responseRfq,
       remainingFreeRFQs,
       consumedFreeTrial,
     });
@@ -1986,10 +2423,15 @@ async function downloadQuoteAttachment(req, res, next) {
       return res.status(404).json({ success: false, error: 'Document not found.' });
     }
 
-    res.setHeader('Content-Type', stored.meta.mimeType || 'application/octet-stream');
+    const fileName = stored.meta && stored.meta.fileName ? stored.meta.fileName : 'attachment';
+    const contentType = resolveAttachmentContentType(stored.meta && stored.meta.mimeType, fileName);
+    const isInline = req.query && (req.query.inline === 'true' || req.query.inline === '1');
+    const disposition = isInline ? 'inline' : 'attachment';
+
+    res.setHeader('Content-Type', contentType);
     res.setHeader('Content-Length', stored.content.length);
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Content-Disposition', `attachment; filename="${stored.meta.fileName.replace(/["\r\n]/g, '')}"`);
+    res.setHeader('Content-Disposition', `${disposition}; filename="${fileName.replace(/["\r\n]/g, '')}"`);
     return res.send(stored.content);
   } catch (err) {
     logger.error('Error reading vendor bid attachment', err, 'RFQ_CONTROLLER');
@@ -2162,7 +2604,7 @@ async function updateRFQ(req, res, next) {
       logger.warn(`RFQ not found for update: ${id}`, { id }, 'RFQ_CONTROLLER');
       return res.status(404).json({ success: false, error: `RFQ with ID ${id} not found.` });
     }
-    res.json({ success: true, data: applyQuotesVisibility(updated, role) });
+    res.json({ success: true, data: applyQuotesVisibility(updated, role, req.user || null) });
   } catch (err) {
     logger.error(`Error updating RFQ ${req.params.id}`, err, 'RFQ_CONTROLLER');
     next(err);
@@ -2204,7 +2646,7 @@ async function extendRFQ(req, res, next) {
     }, 'RFQ_CONTROLLER');
 
     const role = req.user && req.user.role;
-    res.json({ success: true, data: applyQuotesVisibility(result.rfq, role) });
+    res.json({ success: true, data: applyQuotesVisibility(result.rfq, role, req.user || null) });
   } catch (err) {
     logger.error(`Error extending RFQ ${req.params.id}`, err, 'RFQ_CONTROLLER');
     next(err);
@@ -2308,6 +2750,13 @@ async function addQuote(req, res, next) {
       logger.warn(`RFQ not found or out of scope for quote submission: ${id}`, { id }, 'RFQ_CONTROLLER');
       return res.status(404).json({ success: false, error: `RFQ with ID ${id} not found.` });
     }
+    if (isRfqClosedOrExpired(targetRfq)) {
+      return res.status(400).json({
+        success: false,
+        closed: true,
+        error: 'This RFQ is closed and no longer accepts quotations.',
+      });
+    }
 
     const isPublic = storeService.isPublicRfq(targetRfq);
     const isUnlimitedVendor = hasUnlimitedQuoteAccess(vendorRecord) || hasUnlimitedQuoteAccess(req.user);
@@ -2361,7 +2810,25 @@ async function addQuote(req, res, next) {
       bidAttachments.push(stored.meta);
     }
 
-    const quote = {
+    const normalizedLineItemQuotesInput = Array.isArray(lineItemQuotes) && lineItemQuotes.length > 0
+      ? lineItemQuotes
+      : null;
+    const itemLeadTimes = normalizedLineItemQuotesInput
+      ? normalizedLineItemQuotesInput
+          .map((li) => optionalQuoteNumber(li && (li.leadTimeDays ?? li.leadTime)))
+          .filter((val) => val !== null)
+      : [];
+    const itemWarranties = normalizedLineItemQuotesInput
+      ? normalizedLineItemQuotesInput
+          .map((li) => optionalQuoteNumber(li && (li.warrantyYears ?? li.warranty)))
+          .filter((val) => val !== null)
+      : [];
+    const resolvedQuoteLeadTime =
+      optionalQuoteNumber(leadTimeDays) ?? (itemLeadTimes.length > 0 ? Math.max(...itemLeadTimes) : null);
+    const resolvedQuoteWarranty =
+      optionalQuoteNumber(warrantyYears) ?? (itemWarranties.length > 0 ? Math.max(...itemWarranties) : null);
+
+    const rawQuote = {
       id: req.body?.id || `quote-${Date.now()}-${Math.random().toString(36).substr(2, 6)}`,
       vendorId: vendorRecord.id,
       vendorName: vendorRecord.name,
@@ -2380,10 +2847,10 @@ async function addQuote(req, res, next) {
       taxAmount: optionalQuoteNumber(taxAmount ?? gstAmount ?? taxes),
       gstAmount: optionalQuoteNumber(gstAmount ?? taxAmount ?? taxes),
       taxes: optionalQuoteNumber(taxes ?? taxAmount ?? gstAmount),
-      leadTimeDays: optionalQuoteNumber(leadTimeDays),
+      leadTimeDays: resolvedQuoteLeadTime,
       // No score is computed for a quote submitted through this route, so none is invented here.
       aiMatchScore: null,
-      warrantyYears: optionalQuoteNumber(warrantyYears),
+      warrantyYears: resolvedQuoteWarranty,
       complianceStatus: complianceStatus || 'Pending Review',
       paymentTerms: paymentTerms || '',
       remarks: remarks || '',
@@ -2393,9 +2860,13 @@ async function addQuote(req, res, next) {
       // already populates (see emailGatewayService.js), so quote-matrix.tsx
       // compares portal and email quotes the same way regardless of
       // submission channel.
-      ...(Array.isArray(lineItemQuotes) && lineItemQuotes.length > 0 ? { lineItemQuotes } : {}),
+      ...(normalizedLineItemQuotesInput ? { lineItemQuotes: normalizedLineItemQuotesInput } : {}),
       ...(bidAttachments.length > 0 ? { attachments: bidAttachments } : {}),
     };
+    const normalizedQuoteLines = normalizeQuoteLineItems(rawQuote);
+    const quote = normalizedQuoteLines
+      ? { ...rawQuote, lineItemQuotes: normalizedQuoteLines }
+      : rawQuote;
     logger.info(`Adding quote from ${quote.vendorName} to RFQ ${id}`, { id, vendorName: quote.vendorName, price: quote.unitPrice }, 'RFQ_CONTROLLER');
     const updatedRFQ = await storeService.submitVendorQuoteDurably(targetRfq.id, quote);
     if (!updatedRFQ) {
@@ -2415,6 +2886,11 @@ async function addQuote(req, res, next) {
     logger.error(`Error adding quote to RFQ ${req.params.id}`, err, 'RFQ_CONTROLLER');
     next(err);
   }
+}
+
+function isRfqClosedOrExpired(rfq) {
+  const status = String(rfq?.status || '').trim().toLowerCase();
+  return status === 'closed' || status === 'expired';
 }
 
 function respondToVendorUnlockFailure(res, unlockResult) {
@@ -2457,6 +2933,13 @@ async function downloadRFQ(req, res, next) {
       if (!requestingVendor) {
         return res.status(400).json({ success: false, error: 'Vendor profile not found.' });
       }
+      if (isRfqClosedOrExpired(rfq)) {
+        return res.status(400).json({
+          success: false,
+          closed: true,
+          error: 'This RFQ is closed and can no longer be downloaded.',
+        });
+      }
 
       // Counted inside unlockRFQForVendor, and only when the download is new.
 
@@ -2497,13 +2980,24 @@ async function generateEmailPreview(req, res, next) {
     if (req.user && req.user.role === 'vendor') {
       const requestingVendor = await resolveVendorForUser(req.user);
       if (requestingVendor) {
+        if (isRfqClosedOrExpired(rfq)) {
+          return res.status(400).json({
+            success: false,
+            closed: true,
+            error: 'This RFQ is closed and can no longer be downloaded.',
+          });
+        }
         // Counted inside unlockRFQForVendor, and only when the download is new.
         const unlockResult = await storeService.unlockRFQForVendor(requestingVendor.id, rfq.id);
         if (respondToVendorUnlockFailure(res, unlockResult)) return;
       }
     }
 
-    const vendor = vendorId ? storeService.getVendorById(vendorId, 'all') : null;
+    // The preview is addressed to the vendor named in ?vendorId=, with its name, contact person and
+    // email. A vendor caller gets the unaddressed preview whatever it passes, so it cannot look up
+    // another supplier's contact details by id or email.
+    const isVendorCaller = Boolean(req.user && req.user.role === 'vendor');
+    const vendor = vendorId && !isVendorCaller ? storeService.getVendorById(vendorId, 'all') : null;
     const emailPayload = generateStandardRFQEmail(rfq, vendor);
     res.json({ success: true, data: emailPayload });
   } catch (err) {
@@ -2668,15 +3162,26 @@ async function addInquiry(req, res, next) {
     if (!rfq && rfqNumber) {
       rfq = await storeService.getRFQByIdAsync(rfqNumber);
     }
-    if (!rfq) {
+    // The same 404 as an unknown id for an RFQ the caller may not open. The response carries the
+    // whole updated RFQ, so without this a vendor could read any RFQ by posting a question on it.
+    if (!rfq || !(await canAccessRfq(req, rfq))) {
       return res.status(404).json({ success: false, error: 'RFQ not found.' });
     }
+    const isVendorCaller = Boolean(req.user && req.user.role === 'vendor');
+    // A vendor's inquiry is filed under its signed-in email and its vendor profile's name, never
+    // under an address or name from the request body. The email decides whose thread the message
+    // joins and who gets the acknowledgement with the buyer in CC; the name is what the buyer reads.
+    const vendorProfile = isVendorCaller ? req._resolvedVendor : null;
+    const filedVendorEmail = isVendorCaller
+      ? (req.user.email || null)
+      : (vendorEmail || (req.user && req.user.email) || null);
+    const filedVendorName = (vendorProfile && vendorProfile.name) || vendorName || (req.user && req.user.name) || 'Vendor Partner';
 
     const result = await storeService.addInquiryToRFQ(rfq.id, {
       message: message.trim(),
-      vendorName: vendorName || (req.user && req.user.name) || 'Vendor Partner',
-      vendorEmail: vendorEmail || (req.user && req.user.email) || null,
-      vendorId: req.user && req.user.role === 'vendor' ? req.user.id : undefined,
+      vendorName: filedVendorName,
+      vendorEmail: filedVendorEmail,
+      vendorId: isVendorCaller ? req.user.id : undefined,
       queueAcknowledgement: true,
     });
 
@@ -2685,7 +3190,7 @@ async function addInquiry(req, res, next) {
     }
 
     // Dispatch acknowledgment email to vendor with buyer in CC
-    const recipientVendorEmail = vendorEmail || (req.user && req.user.email);
+    const recipientVendorEmail = filedVendorEmail;
     const buyerEmail = storeService.resolveBuyerEmailForRFQ(rfq);
     let acknowledgementStatus;
     if (recipientVendorEmail && result.duplicate) {
@@ -2711,7 +3216,7 @@ async function addInquiry(req, res, next) {
           rfq,
           rfqNumber: rfq.rfqNumber,
           rfqTitle: rfq.title,
-          vendorName: vendorName || (req.user && req.user.name) || 'Vendor Partner',
+          vendorName: filedVendorName,
           issueMessage: message.trim(),
           cc: buyerEmail || undefined,
         }),
@@ -2723,13 +3228,23 @@ async function addInquiry(req, res, next) {
     res.status(201).json({
       success: true,
       data: result.inquiry,
-      rfq: result.updatedRfq,
+      rfq: await visibleRfqForCaller(req, result.updatedRfq),
       ...(acknowledgementStatus ? { acknowledgementStatus } : {}),
     });
   } catch (err) {
     logger.error(`Error adding inquiry for RFQ ${req.params.id}`, err, 'RFQ_CONTROLLER');
     next(err);
   }
+}
+
+/** An RFQ as the caller may see it: the same visibility rules as GET /api/rfqs/:id. */
+async function visibleRfqForCaller(req, rfq) {
+  if (!rfq) return rfq;
+  const role = req.user && req.user.role;
+  const visible = applyQuotesVisibility(rfq, role, req.user || null);
+  if (role !== 'vendor') return visible;
+  const vendorRecord = (req && req._resolvedVendor) || (await resolveVendorForUser(req.user));
+  return applyVendorBuyerPrivacy(visible, vendorRecord);
 }
 
 async function replyInquiry(req, res, next) {
@@ -2740,11 +3255,17 @@ async function replyInquiry(req, res, next) {
       return res.status(400).json({ success: false, error: 'Reply message is required.' });
     }
 
+    // Replies come from the buyer side. A vendor could otherwise answer another vendor's question as
+    // the procurement officer and receive the whole RFQ, every quote included, in the response.
+    if (req.user && req.user.role === 'vendor') {
+      return res.status(403).json({ success: false, error: RFQ_INQUIRY_MESSAGES.VENDOR_REPLY_FORBIDDEN });
+    }
+
     let rfq = await storeService.getRFQByIdAsync(id);
     if (!rfq && rfqNumber) {
       rfq = await storeService.getRFQByIdAsync(rfqNumber);
     }
-    if (!rfq) {
+    if (!rfq || !(await canAccessRfq(req, rfq))) {
       return res.status(404).json({ success: false, error: 'RFQ not found.' });
     }
 
@@ -2758,7 +3279,7 @@ async function replyInquiry(req, res, next) {
       return res.status(404).json({ success: false, error: 'Inquiry not found on this RFQ.' });
     }
 
-    res.status(200).json({ success: true, data: result.inquiry, rfq: result.updatedRfq });
+    res.status(200).json({ success: true, data: result.inquiry, rfq: await visibleRfqForCaller(req, result.updatedRfq) });
   } catch (err) {
     logger.error(`Error replying to inquiry for RFQ ${req.params.id}`, err, 'RFQ_CONTROLLER');
     next(err);
@@ -2772,7 +3293,9 @@ async function getBroadcasts(req, res, next) {
     if (!rfq || !(await canAccessRfq(req, rfq))) {
       return res.status(404).json({ success: false, error: 'RFQ not found.' });
     }
-    return res.status(200).json({ success: true, data: rfq.broadcasts || [] });
+    // A vendor gets the broadcasts as they appear on its copy of the RFQ, without author emails.
+    const visible = await visibleRfqForCaller(req, rfq);
+    return res.status(200).json({ success: true, data: visible.broadcasts || [] });
   } catch (err) {
     logger.error(`Error getting broadcasts for RFQ ${req.params.id}`, err, 'RFQ_CONTROLLER');
     next(err);
@@ -3106,6 +3629,7 @@ module.exports = {
   canVendorViewRfq,
   applyVendorBuyerPrivacy,
   applyQuotesVisibility,
+  applyBuyerVendorContactVisibility,
   handleCallWebhook,
   verifyCallWebhookAuthenticity,
   verifyCallWebhookSignature,

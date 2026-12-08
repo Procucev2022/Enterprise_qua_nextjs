@@ -64,7 +64,7 @@ describe('paymentActivationQueries', () => {
     expect(buyer.text).toContain("json_set(raw, '$.subscriptionPlan', $4, '$.billingDuration', $5, '$.remainingFreeRFQs', $6)");
     expect(buyer.params.slice(3)).toEqual(['free_trial', 'annual', 5]);
     expect(buyer.text).toContain("json_extract(raw, '$.activated')");
-    expect(vendor.text).toContain("'$.rfqDownloadsUsed', 0");
+    expect(vendor.text).toContain("'$.rfqDownloadsUsed', CASE");
     expect(payment.text).toContain("json_extract(raw, '$.activated')");
     expect(payment.params[3]).toBe('{"event":"paid"}');
     expect(buyerPayment.text).toContain('buyer_account_id = $2');
@@ -301,19 +301,58 @@ describe('paymentActivationQueries', () => {
     expect(pool.queryCache.invalidate).toHaveBeenCalledWith('payment_links');
   });
 
-  test('carries over remaining Connect credits as bonusRfqCredits when upgrading to Select', () => {
+  test('adds only the 50-credit plan difference when upgrading from Connect to Select', async () => {
     const updated = paymentActivationQueries.updatedPayer(
       { id: 'v-1', subscriptionPlan: 'connect', rfqDownloadsUsed: 1, bonusRfqCredits: 0 },
       { id: 'pl-1', payerType: 'vendor', planId: 'select' }
     );
     expect(updated.subscriptionPlan).toBe('select');
-    expect(updated.rfqDownloadsUsed).toBe(0);
-    expect(updated.bonusRfqCredits).toBe(49);
+    expect(updated.rfqDownloadsUsed).toBe(1);
+    expect(updated.bonusRfqCredits).toBe(0);
 
     const noCarryover = paymentActivationQueries.updatedPayer(
       { id: 'v-2', subscriptionPlan: 'premium', rfqDownloadsUsed: 2 },
       { id: 'pl-2', payerType: 'vendor', planId: 'connect' }
     );
     expect(noCarryover.bonusRfqCredits).toBe(0);
+    expect(noCarryover.rfqDownloadsUsed).toBe(0);
+
+    // PostgreSQL ledger records +50 (100 - 50) for Connect -> Select upgrade
+    const upgradeLink = linkFixture({ id: 'pl-upg', planId: 'select' });
+    const connectPayer = { id: 'vendor-1', subscriptionPlan: 'connect', rfqDownloadsUsed: 10, bonusRfqCredits: 0 };
+    const savedSelectPayer = { ...connectPayer, subscriptionPlan: 'select', rfqDownloadsUsed: 10, bonusRfqCredits: 0 };
+    const savedUpgradeLink = { ...upgradeLink, status: 'PAID', activated: true };
+    const client = {
+      query: jest.fn()
+        .mockResolvedValueOnce({ rows: [{ raw: upgradeLink }] })
+        .mockResolvedValueOnce({ rows: [{ raw: connectPayer }] })
+        .mockResolvedValueOnce({ rows: [{ raw: savedSelectPayer }] })
+        .mockResolvedValueOnce({ rows: [{ raw: savedUpgradeLink }] })
+        .mockResolvedValueOnce({ rows: [] }),
+    };
+    jest.spyOn(pool, 'withTransaction').mockImplementation((callback) => callback(client));
+
+    await paymentActivationQueries.activateInPostgres(upgradeLink.id, { event: 'paid' });
+    const ledgerCall = client.query.mock.calls[4];
+    expect(ledgerCall[0]).toContain('INSERT INTO vendor_credit_transactions');
+    expect(ledgerCall[1]).toEqual(['vtx-sub-pl-upg', 'vendor-1', 'SUBSCRIPTION_UPGRADE', 50, 'sub-activate-pl-upg']);
+
+    // D1 ledger records +50 (100 - 50) for Connect -> Select upgrade
+    const binding = { batch: jest.fn() };
+    jest.spyOn(d1Bridge, 'getD1Binding').mockReturnValue(binding);
+    jest.spyOn(pool, 'query')
+      .mockResolvedValueOnce({ rows: [{ raw: upgradeLink }] })
+      .mockResolvedValueOnce({ rows: [{ raw: connectPayer }] });
+    jest.spyOn(d1Bridge, 'batchD1').mockResolvedValue([
+      { rows: [{ raw: savedSelectPayer }], rowCount: 1 },
+      { rows: [], rowCount: 1 },
+      { rows: [{ raw: savedUpgradeLink }], rowCount: 1 },
+      { rows: [{ raw: savedUpgradeLink }], rowCount: 1 },
+      { rows: [{ raw: savedSelectPayer }], rowCount: 1 },
+    ]);
+
+    await paymentActivationQueries.activateInD1(upgradeLink.id, { event: 'paid' }, binding);
+    const d1Batch = d1Bridge.batchD1.mock.calls[0][1];
+    expect(d1Batch[1].params[4]).toBe(50);
   });
 });

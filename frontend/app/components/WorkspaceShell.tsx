@@ -6,6 +6,7 @@ import { useApp, clearSessionCache } from '@/lib/store';
 import { authClient } from '@/lib/authClient';
 import { LOGIN_ROUTE, PRESENCE_HEARTBEAT_INTERVAL_MS, ROLE_LANDING_ROUTE } from '@/lib/constants';
 import { sendVendorHeartbeat } from '@/lib/vendorPresenceClient';
+import { startVisibleInterval } from '@/lib/visibleInterval';
 import { UI_STRINGS } from '@/lib/uiStrings';
 import type { UserRole } from '@/lib/types';
 import RoleNavigation from '@/app/components/RoleNavigation';
@@ -94,17 +95,12 @@ export default function WorkspaceShell({ role, children }: WorkspaceShellProps) 
     if (!isLoggedIn || role !== 'vendor' || sessionRole !== 'vendor' || mustChangeVendorPassword) return;
 
     const heartbeat = () => {
-      if (document.visibilityState === 'visible') {
+      if (document.visibilityState !== 'hidden' && authClient.getToken()) {
         void sendVendorHeartbeat({ status: 'online' });
       }
     };
     heartbeat();
-    const timer = window.setInterval(heartbeat, PRESENCE_HEARTBEAT_INTERVAL_MS);
-    document.addEventListener('visibilitychange', heartbeat);
-    return () => {
-      window.clearInterval(timer);
-      document.removeEventListener('visibilitychange', heartbeat);
-    };
+    return startVisibleInterval(heartbeat, PRESENCE_HEARTBEAT_INTERVAL_MS);
   }, [isLoggedIn, role, sessionRole, mustChangeVendorPassword]);
 
   const handleLogout = () => {
