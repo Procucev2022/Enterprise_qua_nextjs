@@ -341,7 +341,7 @@ export default function CategorySummaryDashboard() {
         endDate: end || undefined,
         signal: controller.signal,
       });
-      if (result.success && result.data) {
+      if (result.success && result.data && Array.isArray(result.data.divisions)) {
         setApiData(result.data);
       }
     } finally {
