@@ -212,6 +212,7 @@ describe('SupportChatWidget', () => {
 
     expect(screen.getByText(strings.quickRfqDownloadLabel)).toBeInTheDocument();
     expect(screen.queryByText(strings.quickCreateRfqLabel)).not.toBeInTheDocument();
+    expect(screen.queryByText(strings.quickSourcingModesLabel)).not.toBeInTheDocument();
   });
 
   it('disables sending while the service is answering, then re-enables it', async () => {

@@ -1637,6 +1637,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     } else if (r === 'vendor') {
       if (path.startsWith('/vendor/rfq-details')) {
         // Detail view fetches the single RFQ via /api/rfqs/:id; avoid forcing full-list refetches.
+        if (reload('vendorCredits')) tasks.push(loaders.refreshVendorCredits());
         tasks.push(loaders.ensureRFQs());
         tasks.push(loaders.ensureCategoryTaxonomy());
       } else if (
@@ -1659,6 +1660,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     } else if (r === 'category_manager' || r === 'admin') {
       const isStandaloneDbDashboard = (
         path.startsWith('/category-manager/dashboard') ||
+        path.startsWith('/category-manager/category-summary') ||
+        path.startsWith('/admin/category-summary') ||
         path.startsWith('/category-manager/all-rfqs') ||
         path.startsWith('/category-manager/internal-tasks') ||
         path.startsWith('/category-manager/login-logs') ||
