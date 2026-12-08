@@ -8,7 +8,7 @@ import { authClient } from '@/lib/authClient';
 import { logger } from '@/lib/logger';
 import { SubscriptionPaymentModal } from '@/app/components/Modals';
 import QuoteAttachmentLink from '@/app/components/QuoteAttachmentLink';
-import CategorySearchInput from '@/app/components/CategorySearchInput';
+import { searchCategoryOptions } from '@/lib/categorySearch';
 import { LoadingState, LoadingValue } from '@/app/components/LoadingIndicators';
 import type { RFQQuoteAttachment, VendorOpportunity } from '@/lib/types';
 import { fetchSubscriptionPricing, type SubscriptionPricingResponse } from '@/lib/subscriptionPaymentClient';
@@ -71,6 +71,150 @@ function extractPincode(value: unknown): string {
   if (!value) return '';
   const match = String(value).match(/\b\d{6}\b/);
   return match ? match[0] : '';
+}
+
+interface CombinedCategoryRfqSearchProps {
+  options: string[];
+  selectedCategory: string;
+  searchTerm: string;
+  onSelectCategory: (category: string) => void;
+  onSearchChange: (term: string) => void;
+  placeholder?: string;
+}
+
+/** Combined search input for filtering by Category (with 3-char suggestions) or RFQ Number. */
+function CombinedCategoryRfqSearch({
+  options,
+  selectedCategory,
+  searchTerm,
+  onSelectCategory,
+  onSearchChange,
+  placeholder = 'Search category or RFQ number...',
+}: CombinedCategoryRfqSearchProps) {
+  const [open, setOpen] = React.useState(false);
+  const [activeIndex, setActiveIndex] = React.useState(0);
+  const listboxId = React.useId();
+  const containerRef = React.useRef<HTMLDivElement>(null);
+
+  const displayValue = selectedCategory !== 'all' ? selectedCategory : searchTerm;
+  const trimmed = displayValue.trim();
+  const meetsMinChars = trimmed.length >= 3;
+  const matches =
+    selectedCategory === 'all' && meetsMinChars
+      ? searchCategoryOptions(options, trimmed).shown
+      : [];
+  const hasList = open && matches.length > 0;
+  const highlighted = Math.min(activeIndex, Math.max(matches.length - 1, 0));
+
+  React.useEffect(() => {
+    if (!open) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, [open]);
+
+  const chooseCategory = (cat: string) => {
+    onSelectCategory(cat);
+    onSearchChange('');
+    setOpen(false);
+    setActiveIndex(0);
+  };
+
+  return (
+    <div ref={containerRef} className="relative w-full">
+      <span className="absolute inset-y-0 left-0 flex items-center pl-2.5 text-slate-400 pointer-events-none">
+        <Search size={13} />
+      </span>
+      <input
+        type="text"
+        role="combobox"
+        aria-label="Category"
+        aria-expanded={hasList}
+        aria-controls={listboxId}
+        aria-autocomplete="list"
+        placeholder={placeholder}
+        value={displayValue}
+        onClick={() => setOpen(true)}
+        onFocus={() => setOpen(true)}
+        onChange={(e) => {
+          const next = e.target.value;
+          if (selectedCategory !== 'all') {
+            onSelectCategory('all');
+          }
+          onSearchChange(next);
+          setOpen(true);
+          setActiveIndex(0);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'ArrowDown' && hasList) {
+            e.preventDefault();
+            setActiveIndex((prev) => Math.min(prev + 1, matches.length - 1));
+          } else if (e.key === 'ArrowUp' && hasList) {
+            e.preventDefault();
+            setActiveIndex((prev) => Math.max(prev - 1, 0));
+          } else if (e.key === 'Enter' && hasList && matches[highlighted]) {
+            e.preventDefault();
+            chooseCategory(matches[highlighted]);
+          } else if (e.key === 'Escape') {
+            setOpen(false);
+          }
+        }}
+        className="input pl-8 pr-7 py-2 text-xs w-full bg-white dark:bg-gray-900 border border-slate-200 dark:border-gray-700 rounded-xl font-medium text-slate-800 dark:text-white"
+      />
+      {displayValue && (
+        <button
+          type="button"
+          title={UI_STRINGS.categorySearch.clearAria}
+          aria-label={UI_STRINGS.categorySearch.clearAria}
+          onClick={() => {
+            onSelectCategory('all');
+            onSearchChange('');
+            setOpen(false);
+          }}
+          className="absolute inset-y-0 right-0 flex items-center pr-2 text-slate-400 hover:text-slate-600 dark:hover:text-gray-200 cursor-pointer"
+        >
+          <X size={13} />
+        </button>
+      )}
+      {open && !meetsMinChars && selectedCategory === 'all' && (
+        <div className="absolute left-0 right-0 top-full z-30 mt-1 min-w-[220px] rounded-xl border border-slate-200 bg-white px-3 py-2 text-[11px] text-slate-500 shadow-xl dark:border-gray-700 dark:bg-gray-900 dark:text-gray-400">
+          Type at least 3 characters to search categories or enter RFQ number
+        </div>
+      )}
+      {hasList && (
+        <div
+          id={listboxId}
+          role="listbox"
+          aria-label="Category"
+          className="absolute left-0 right-0 top-full z-30 mt-1 max-h-56 min-w-[220px] overflow-y-auto rounded-xl border border-slate-200 bg-white py-1 shadow-xl dark:border-gray-700 dark:bg-gray-900"
+        >
+          {matches.map((cat, idx) => (
+            <button
+              key={cat}
+              type="button"
+              role="option"
+              aria-selected={idx === highlighted}
+              onMouseDown={(e) => {
+                e.preventDefault();
+                chooseCategory(cat);
+              }}
+              className={`w-full px-3 py-1.5 text-left text-xs font-medium cursor-pointer truncate ${
+                idx === highlighted
+                  ? 'bg-indigo-50 text-indigo-700 dark:bg-gray-800 dark:text-indigo-300'
+                  : 'text-slate-700 hover:bg-indigo-50 hover:text-indigo-700 dark:text-gray-200 dark:hover:bg-gray-800'
+              }`}
+            >
+              {cat}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
 }
 
 export default function OpportunityFeed({
@@ -749,7 +893,7 @@ export default function OpportunityFeed({
     const isBuyerHidden = Boolean(opp.buyerDetailsHidden) || Boolean((rfqRecord as any)?.buyerDetailsHidden) || Boolean(isWithin48h);
     const canView = !isBuyerHidden && (isDirectClient || (isSubmitted && !isWithin48h));
     const displayBuyer = isBuyerHidden ? 'buyer details protected' : canView ? (opp.buyer || '') : 'procucev';
-    const corpus = `${opp.title} ${opp.rfqNumber} ${displayBuyer} ${opp.deliveryLocation} ${cats.major} ${cats.minor} ${(opp.lineItems || []).map((li) => li.description).join(' ')}`.toLowerCase();
+    const corpus = `${opp.rfqNumber} ${cats.major} ${cats.minor} ${opp.title}`.toLowerCase();
     return corpus.includes(t);
   };
 
@@ -1626,25 +1770,26 @@ export default function OpportunityFeed({
                 </button>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-[11px] items-end">
-                {/* Category Search Input */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-[11px] items-end">
+                {/* Combined Category & RFQ Number Search */}
                 <div className="flex flex-col gap-1 relative">
-                  <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Category</span>
-                  <CategorySearchInput
-                    label="Category"
+                  <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Category / RFQ Number</span>
+                  <CombinedCategoryRfqSearch
                     options={allMinorCategories}
-                    value={selectedMinorCategory === 'all' ? '' : selectedMinorCategory}
-                    onChange={(minor) => {
-                      const next = minor || 'all';
-                      setSelectedMinorCategory(next);
-                      setSelectedMinorCategoryDirect(next);
-                      setSelectedMinorCategoryNet(next);
+                    selectedCategory={selectedMinorCategory}
+                    searchTerm={rfqSearchTerm}
+                    onSelectCategory={(cat) => {
+                      setSelectedMinorCategory(cat);
+                      setSelectedMinorCategoryDirect(cat);
+                      setSelectedMinorCategoryNet(cat);
                       setCurrentPage(1);
                     }}
-                    placeholder="Search category (min 3 chars)..."
-                    minChars={3}
-                    className="w-full min-w-[200px]"
-                    dropdownClassName="absolute z-30 left-0 right-0 min-w-[240px]"
+                    onSearchChange={(term) => {
+                      setRfqSearchTerm(term);
+                      setRfqSearchTermDirect(term);
+                      setRfqSearchTermNet(term);
+                      setCurrentPage(1);
+                    }}
                   />
                 </div>
 
@@ -1740,23 +1885,6 @@ export default function OpportunityFeed({
                   </select>
                 </div>
 
-                {/* Search RFQ / Specs */}
-                <div className="flex flex-col gap-1">
-                  <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Search RFQ / Specs</span>
-                  <div className="relative">
-                    <span className="absolute inset-y-0 left-0 flex items-center pl-2.5 text-slate-400">
-                      <Search size={13} />
-                    </span>
-                    <input
-                      type="text"
-                      placeholder="Search RFQ Number, Specs, location, keywords..."
-                      value={rfqSearchTerm}
-                      onChange={handleSearchChange}
-                      className="input pl-8 py-2 text-xs w-full bg-white dark:bg-gray-900 border border-slate-200 dark:border-gray-700 rounded-xl font-medium text-slate-800 dark:text-white"
-                    />
-                  </div>
-                </div>
-
                 {/* Reset Button */}
                 <div className="flex items-center">
                   <button
@@ -1849,7 +1977,47 @@ export default function OpportunityFeed({
                 </button>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 text-[11px] items-end">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-[11px] items-end">
+                {/* Combined Category & RFQ Number Search */}
+                <div className="flex flex-col gap-1 relative">
+                  <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Category / RFQ Number</span>
+                  <CombinedCategoryRfqSearch
+                    options={allMinorCategories}
+                    selectedCategory={selectedMinorCategoryDirect}
+                    searchTerm={rfqSearchTermDirect}
+                    onSelectCategory={(cat) => {
+                      setSelectedMinorCategoryDirect(cat);
+                      setSelectedMinorCategory(cat);
+                      setCurrentPage(1);
+                    }}
+                    onSearchChange={(term) => {
+                      setRfqSearchTermDirect(term);
+                      setRfqSearchTerm(term);
+                      setCurrentPage(1);
+                    }}
+                  />
+                  {/* Preserved hidden select for backwards-compatibility */}
+                  <select
+                    aria-label="Direct Category"
+                    aria-hidden="true"
+                    tabIndex={-1}
+                    value={selectedMinorCategoryDirect}
+                    onChange={handleMinorCategoryDirect}
+                    className="sr-only"
+                  >
+                    <option value="all">All Categories</option>
+                    {selectedMajorCategoryDirect !== 'all' ? (
+                      feedMinorCategoriesFor(selectedMajorCategoryDirect).map((minor) => (
+                        <option key={minor} value={minor}>{minor}</option>
+                      ))
+                    ) : (
+                      allMinorCategories.map((minor) => (
+                        <option key={minor} value={minor}>{minor}</option>
+                      ))
+                    )}
+                  </select>
+                </div>
+
                 {/* Buyer Filter */}
                 <div className="flex flex-col gap-1">
                   <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">
@@ -1879,46 +2047,6 @@ export default function OpportunityFeed({
                     {feedMajorCategories.map((major) => (
                       <option key={major} value={major}>{major}</option>
                     ))}
-                  </select>
-                </div>
-
-                {/* Category Filter with 3-char autocomplete search */}
-                <div className="flex flex-col gap-1 relative">
-                  <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Category</span>
-                  <CategorySearchInput
-                    label="Category"
-                    options={allMinorCategories}
-                    value={selectedMinorCategoryDirect === 'all' ? '' : selectedMinorCategoryDirect}
-                    onChange={(minor) => {
-                      const next = minor || 'all';
-                      setSelectedMinorCategoryDirect(next);
-                      setSelectedMinorCategory(next);
-                      setCurrentPage(1);
-                    }}
-                    placeholder="Search category (min 3 chars)..."
-                    minChars={3}
-                    className="w-full min-w-[200px]"
-                    dropdownClassName="absolute z-30 left-0 right-0 min-w-[240px]"
-                  />
-                  {/* Preserved hidden select for backwards-compatibility */}
-                  <select
-                    aria-label="Direct Category"
-                    aria-hidden="true"
-                    tabIndex={-1}
-                    value={selectedMinorCategoryDirect}
-                    onChange={handleMinorCategoryDirect}
-                    className="sr-only"
-                  >
-                    <option value="all">All Categories</option>
-                    {selectedMajorCategoryDirect !== 'all' ? (
-                      feedMinorCategoriesFor(selectedMajorCategoryDirect).map((minor) => (
-                        <option key={minor} value={minor}>{minor}</option>
-                      ))
-                    ) : (
-                      allMinorCategories.map((minor) => (
-                        <option key={minor} value={minor}>{minor}</option>
-                      ))
-                    )}
                   </select>
                 </div>
 
@@ -2008,23 +2136,6 @@ export default function OpportunityFeed({
                     <option value="submitted">Bid Submitted</option>
                     <option value="closed">Closed</option>
                   </select>
-                </div>
-
-                {/* Search Box */}
-                <div className="flex flex-col gap-1">
-                  <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Search</span>
-                  <div className="relative">
-                    <span className="absolute inset-y-0 left-0 flex items-center pl-2.5 text-slate-400">
-                      <Search size={13} />
-                    </span>
-                    <input
-                      type="text"
-                      placeholder="Search RFQ ID, Buyer... Specs, location, keywords"
-                      value={rfqSearchTermDirect}
-                      onChange={handleSearchDirect}
-                      className="input pl-8 py-2 text-xs w-full bg-white dark:bg-gray-900 border border-slate-200 dark:border-gray-700 rounded-xl font-medium text-slate-800 dark:text-white"
-                    />
-                  </div>
                 </div>
 
                 {/* Reset Button */}
@@ -2152,7 +2263,7 @@ export default function OpportunityFeed({
               </button>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-[11px] items-end">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-[11px] items-end">
               {/* Major Category Dropdown (hidden in browser, preserved for unit tests) */}
               <div className="sr-only">
                 <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Division</span>
@@ -2169,23 +2280,23 @@ export default function OpportunityFeed({
                 </select>
               </div>
 
-              {/* Minor Category Dropdown with 3-char autocomplete search */}
+              {/* Combined Category & RFQ Number Search */}
               <div className="flex flex-col gap-1 relative">
-                <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Category</span>
-                <CategorySearchInput
-                  label="Category"
+                <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Category / RFQ Number</span>
+                <CombinedCategoryRfqSearch
                   options={allMinorCategories}
-                  value={selectedMinorCategoryNet === 'all' ? '' : selectedMinorCategoryNet}
-                  onChange={(minor) => {
-                    const next = minor || 'all';
-                    setSelectedMinorCategoryNet(next);
-                    setSelectedMinorCategory(next);
+                  selectedCategory={selectedMinorCategoryNet}
+                  searchTerm={rfqSearchTermNet}
+                  onSelectCategory={(cat) => {
+                    setSelectedMinorCategoryNet(cat);
+                    setSelectedMinorCategory(cat);
                     setCurrentPageNet(1);
                   }}
-                  placeholder="Search category (min 3 chars)..."
-                  minChars={3}
-                  className="w-full min-w-[200px]"
-                  dropdownClassName="absolute z-30 left-0 right-0 min-w-[240px]"
+                  onSearchChange={(term) => {
+                    setRfqSearchTermNet(term);
+                    setRfqSearchTerm(term);
+                    setCurrentPageNet(1);
+                  }}
                 />
                 {/* Preserved hidden select for backwards-compatibility */}
                 <select
@@ -2295,23 +2406,6 @@ export default function OpportunityFeed({
                   <option value="submitted">Bid Submitted</option>
                   <option value="closed">Closed</option>
                 </select>
-              </div>
-
-              {/* Sourcing Intelligence Search Bar */}
-              <div className="flex flex-col gap-1">
-                <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Search RFQ / Specs</span>
-                <div className="relative">
-                  <span className="absolute inset-y-0 left-0 flex items-center pl-2.5 text-slate-400">
-                    <Search size={13} />
-                  </span>
-                  <input
-                    type="text"
-                    placeholder="Search RFQ Number, Specs, location, keywords..."
-                    value={rfqSearchTermNet}
-                    onChange={handleSearchNet}
-                    className="input pl-8 py-2 text-xs w-full bg-white dark:bg-gray-900 border border-slate-200 dark:border-gray-700 rounded-xl font-medium text-slate-800 dark:text-white"
-                  />
-                </div>
               </div>
 
               {/* Reset Button for Network */}
@@ -2440,21 +2534,23 @@ export default function OpportunityFeed({
                 <tbody className="divide-y divide-slate-100 dark:divide-gray-800">
                   {submittedBids.map((bid) => (
                     <tr key={bid.rfqNumber} className="hover:bg-slate-50/80 dark:hover:bg-gray-850/40 transition-colors">
-                      <td className="px-3 py-3 font-mono font-bold text-slate-900 dark:text-white">{bid.rfqNumber}</td>
-                      <td className="px-3 py-3 font-medium text-slate-800 dark:text-gray-200 max-w-[200px] truncate" title={bid.title}>
+                      <td className="px-3 py-3 font-mono font-bold text-slate-900 dark:text-white whitespace-nowrap" title={bid.rfqNumber}>
+                        {bid.rfqNumber}
+                      </td>
+                      <td className="px-3 py-3 font-medium text-slate-800 dark:text-gray-200 max-w-[200px] truncate whitespace-nowrap" title={bid.title}>
                         {bid.title}
                       </td>
-                      <td className="px-3 py-3 text-slate-600 dark:text-gray-400">
-                        <span className="flex items-center gap-1">
+                      <td className="px-3 py-3 text-slate-600 dark:text-gray-400 max-w-[180px] whitespace-nowrap">
+                        <span className="flex items-center gap-1" title={bid.buyerDetails}>
                           <Building size={12} className="text-slate-400 shrink-0" />
-                          <span>{bid.buyerDetails}</span>
+                          <span className="truncate">{bid.buyerDetails}</span>
                         </span>
                       </td>
-                      <td className="px-3 py-3 font-mono font-bold text-slate-900 dark:text-white text-right">
+                      <td className="px-3 py-3 font-mono font-bold text-slate-900 dark:text-white text-right whitespace-nowrap">
                         {bid.submittedQuoteAmount != null ? formatCurrency(bid.submittedQuoteAmount) : '—'}
                       </td>
-                      <td className="px-3 py-3 text-slate-500 dark:text-gray-400 text-[11px]">{bid.submissionDate}</td>
-                      <td className="px-3 py-3">
+                      <td className="px-3 py-3 text-slate-500 dark:text-gray-400 text-[11px] whitespace-nowrap">{bid.submissionDate}</td>
+                      <td className="px-3 py-3 whitespace-nowrap">
                         <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
                           bid.bidStatus.includes('PO') || bid.bidStatus.includes('Awarded')
                             ? 'bg-purple-100 text-purple-800 dark:bg-purple-950 dark:text-purple-300'
