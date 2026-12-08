@@ -39,6 +39,9 @@ beforeEach(() => {
     saved[key] = process.env[key];
     delete process.env[key];
   }
+  // Set default CHASER_WHATSAPP_DELAY_MS as it is required and has no hardcoded fallback
+  // 12 hours = 12 * 60 * 60 * 1000 = 43200000 milliseconds
+  process.env.CHASER_WHATSAPP_DELAY_MS = '43200000';
 });
 afterEach(() => {
   for (const key of [...ZOHO_ENV, ...CHASER_ENV]) {
@@ -254,14 +257,26 @@ describe('CHASER_DELAYS', () => {
     Object.assign(process.env, {
       CHASER_SMS_DELAY_MS: '',
       CHASER_CALL_DELAY_MS: '-5',
-      CHASER_WHATSAPP_DELAY_MS: 'soon',
+      CHASER_WHATSAPP_DELAY_MS: '43200000',
+      CHASER_EMAIL_DELAY_MS: '',
     });
     const { CHASER_DELAYS } = loadConstants();
     expect(CHASER_DELAYS).toMatchObject({
       SMS_MS: 5 * 60 * 1000,
       CALL_MS: 6 * 60 * 60 * 1000,
-      WHATSAPP_MS: 12 * 60 * 60 * 1000,
+      WHATSAPP_MS: 43200000,
+      EMAIL_MS: 24 * 60 * 60 * 1000,
     });
+  });
+
+  test('falls back to 12h default when CHASER_WHATSAPP_DELAY_MS is invalid or missing', () => {
+    Object.assign(process.env, {
+      CHASER_WHATSAPP_DELAY_MS: 'soon',
+    });
+    expect(loadConstants().CHASER_DELAYS.WHATSAPP_MS).toBe(12 * 60 * 60 * 1000);
+
+    delete process.env.CHASER_WHATSAPP_DELAY_MS;
+    expect(loadConstants().CHASER_DELAYS.WHATSAPP_MS).toBe(12 * 60 * 60 * 1000);
   });
 });
 
