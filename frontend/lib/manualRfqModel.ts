@@ -512,6 +512,10 @@ export function toRFQCreatePayload(
     email?: string | null;
     contactPerson?: string | null;
     phone?: string | null;
+    source?: string | null;
+    buyerId?: string | null;
+    buyerAccountId?: string | null;
+    addedByBuyerCompany?: string | null;
     vendorCategory?: 'Client List' | 'Procucev Network';
     majorCategory?: string | null;
     minorCategories?: string[] | null;

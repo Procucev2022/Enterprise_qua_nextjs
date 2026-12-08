@@ -11,7 +11,11 @@ const storeService = require('../services/storeService');
 const mailerService = require('../services/mailerService');
 const { logger } = require('../services/loggerService');
 const { VALIDATION_SCHEMAS, validatePayload } = require('../config/validationSchemas');
-const { ADMIN_ACCOUNT_MESSAGES, PERSISTENCE_MESSAGES } = require('../config/constants');
+const {
+  ADMIN_ACCOUNT_MESSAGES,
+  PERSISTENCE_MESSAGES,
+  ACCOUNT_CREDENTIALS_MAILBOX_CHANNEL,
+} = require('../config/constants');
 
 function buildClientIp(req) {
   return req.headers['x-forwarded-for'] || req.headers['cf-connecting-ip'] || 'unknown';
@@ -183,6 +187,7 @@ async function createAccount(req, res, next) {
             vendorCode: created.account.id,
             tempPassword: created.temporaryPassword,
             contactPhone: created.account.phone,
+            mailboxChannel: ACCOUNT_CREDENTIALS_MAILBOX_CHANNEL,
           })
         : await mailerService.sendBuyerCredentialsEmail({
             to: created.account.email,
@@ -190,6 +195,7 @@ async function createAccount(req, res, next) {
             tempPassword: created.temporaryPassword,
             contactPhone: created.account.phone,
             mobileNumber: created.account.phone,
+            mailboxChannel: ACCOUNT_CREDENTIALS_MAILBOX_CHANNEL,
           });
       credentialsEmailSent = Boolean(delivery?.sent);
     } catch (mailErr) {

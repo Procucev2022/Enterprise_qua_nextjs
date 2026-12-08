@@ -1217,6 +1217,7 @@ describe('IngestionWizard: Mode 1 private vendor roster preview', () => {
         email: 'rajesh@apex.in',
         contactPerson: 'Rajesh Nair',
         phone: '+91 98200 11111',
+        source: 'historical_purchase_dump',
         vendorCategory: 'Client List',
       },
     ]);
@@ -1298,6 +1299,63 @@ describe('IngestionWizard: Mode 1 private vendor roster preview', () => {
         email: null,
         contactPerson: 'Apex Industrial Dynamics',
         phone: null,
+        source: 'historical_purchase_dump',
+        vendorCategory: 'Client List',
+      },
+    ]);
+  });
+
+  it('preserves buyerId, buyerAccountId, addedByBuyerCompany, and source on Mode 2 client-list assignedVendors', async () => {
+    serveBootstrap([
+      {
+        id: 'v-own-meta-1',
+        name: 'Owner Meta Suppliers',
+        email: 'sales@ownmeta.in',
+        contactPerson: 'Anil Sharma',
+        phone: '9820099999',
+        source: 'buyer_uploaded',
+        buyerId: 'buyer-acc-77',
+        buyerAccountId: 'buyer-acc-77',
+        addedByBuyerCompany: 'Buyer Titan Corp',
+        majorCategory: FIXTURE_MAJOR,
+        minorCategories: ['Abrasives'],
+      },
+    ]);
+    renderWizard();
+    chooseSourcingMode('mode_2');
+    await waitFor(() => expect(screen.getByText(/1 (Hybrid|Private) Suppliers Matched/i)).toBeInTheDocument());
+
+    fireEvent.change(screen.getByPlaceholderText(MODAL.deliveryLocationPlaceholder), {
+      target: { value: 'Navi Mumbai Plant' },
+    });
+    fireEvent.change(screen.getByPlaceholderText(MODAL.deliveryPincodePlaceholder), {
+      target: { value: '400701' },
+    });
+    const row = screen.getByPlaceholderText(MODAL.itemPlaceholder).closest('tr')!;
+    fireEvent.change(within(row).getByPlaceholderText(MODAL.itemPlaceholder), {
+      target: { value: 'Grinding Discs' },
+    });
+    const [majorSelect, minorSelect] = within(row).getAllByRole('combobox') as HTMLSelectElement[];
+    fireEvent.change(majorSelect, { target: { value: FIXTURE_MAJOR } });
+    chooseCategory(minorSelect, 'Abrasives');
+    fireEvent.change(within(row).getByPlaceholderText(MODAL.qtyPlaceholder), { target: { value: '20' } });
+    fireEvent.change(within(row).getByPlaceholderText(MODAL.unitPlaceholder), { target: { value: 'Nos' } });
+
+    completeRFQFields();
+    fireEvent.click(screen.getByRole('button', { name: /Create & Dispatch RFQ/i }));
+
+    await waitFor(() => expect(mockCreateRFQ).toHaveBeenCalled());
+    expect(mockCreateRFQ.mock.calls[0][0].assignedVendors).toEqual([
+      {
+        id: 'v-own-meta-1',
+        name: 'Owner Meta Suppliers',
+        email: 'sales@ownmeta.in',
+        contactPerson: 'Anil Sharma',
+        phone: '9820099999',
+        source: 'buyer_uploaded',
+        buyerId: 'buyer-acc-77',
+        buyerAccountId: 'buyer-acc-77',
+        addedByBuyerCompany: 'Buyer Titan Corp',
         vendorCategory: 'Client List',
       },
     ]);

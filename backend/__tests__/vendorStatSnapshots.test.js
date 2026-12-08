@@ -680,5 +680,24 @@ describeWithSqlite('vendor stat snapshots (migration 0052)', () => {
       });
       expect(secondPass).toEqual({ refreshed: [VENDOR_STAT_SNAPSHOT_CONFIG.TOTALS_KEY, VENDOR_STAT_SNAPSHOT_CONFIG.PUBLIC_CATEGORY_KEY] });
     });
+
+    test('getPublicVendorCategoryCounts combines snapshot category counts with recent vendors', async () => {
+      seedVendors(db, {
+        days: [new Date(NOW - 2 * DAY_MS), new Date(NOW + 1000)],
+        perDay: 4,
+      });
+      await vendorStatSnapshots.refreshVendorCategorySnapshot({ now: NOW, sleep: noSleep });
+      const counts = await vendorStatSnapshots.getPublicVendorCategoryCounts({ activeOnly: true, now: NOW });
+      expect(counts).toBeTruthy();
+      expect(counts['civil works']).toBeGreaterThan(0);
+
+      const allCounts = await vendorStatSnapshots.getPublicVendorCategoryCounts({ activeOnly: false, now: NOW });
+      expect(allCounts).toBeTruthy();
+      expect(allCounts['civil works']).toBeGreaterThanOrEqual(counts['civil works']);
+
+      jest.spyOn(pool, 'hasStorage').mockReturnValueOnce(false);
+      const nullCounts = await vendorStatSnapshots.getPublicVendorCategoryCounts({ now: NOW });
+      expect(nullCounts).toBeNull();
+    });
   });
 });
