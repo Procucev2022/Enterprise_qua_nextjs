@@ -30,7 +30,7 @@ describe('obdCallRules', () => {
 
     test('reads a rule with a comma-separated vendorType and fills optional fields', () => {
       const { rules, error } = obdCallRules.parseRules(JSON.stringify([
-        { name: 'cm', vendorType: 'cm_assigned, cm_created', when: 'quote_pending', delayMinutes: 90, promptId: 320940 },
+        { name: 'cm', vendorType: 'cm_assigned, cm_created', when: 'quote_pending', delayMinutes: 90, promptId: 322756 },
       ]));
       expect(error).toBeNull();
       expect(rules[0]).toEqual({
@@ -40,7 +40,7 @@ describe('obdCallRules', () => {
         delayMinutes: 90,
         retryAfterMinutes: 30,
         maxRetries: 0,
-        promptId: '320940',
+        promptId: '322756',
         enabled: true,
       });
     });
@@ -169,6 +169,58 @@ describe('obdCallRules', () => {
     expect(obdCallRules.nextRetryJobId('chaser-RFQ1-v1-call-retry1')).toBe('chaser-RFQ1-v1-call-retry2');
     expect(obdCallRules.retryNumberFromJobId('chaser-RFQ1-v1-call')).toBe(0);
     expect(obdCallRules.retryNumberFromJobId('chaser-RFQ1-v1-call-retry2')).toBe(2);
+  });
+
+  describe('"RFQ raised" stage', () => {
+    const { rules, error } = obdCallRules.parseRules(JSON.stringify([
+      { name: 'client_raised', vendorType: 'buyer_uploaded', when: 'rfq_raised', delayMinutes: 0, promptId: '322751' },
+      { name: 'client_no_quote', vendorType: 'buyer_uploaded', when: 'quote_pending', delayMinutes: 360, promptId: '322758' },
+      { name: 'procucev_not_dl', vendorType: 'auto_matched_network', when: 'not_downloaded', delayMinutes: 360 },
+    ]));
+    const now = new Date('2026-12-03T06:30:00Z');
+    const base = { rules, rfq: { status: 'Quotes Pending' }, vendorType: 'buyer_uploaded', quoted: false, downloaded: false, retryNumber: 0, now, callWindow: { start: 540, end: 1260 } };
+
+    test('accepts rfq_raised rules and keeps the stages apart', () => {
+      expect(error).toBeNull();
+      expect(obdCallRules.ruleStage(rules[0])).toBe('raised');
+      expect(obdCallRules.ruleStage(rules[1])).toBe('reminder');
+      expect(obdCallRules.decideCall({ ...base, stage: 'raised' }).rule.name).toBe('client_raised');
+      expect(obdCallRules.decideCall(base).rule.name).toBe('client_no_quote');
+      expect(obdCallRules.decideCall({ ...base, stage: 'raised', quoted: true }).reason).toBe('quote_submitted');
+      expect(obdCallRules.decideCall({ ...base, stage: 'raised', vendorType: 'auto_matched_network' }).reason).toBe('no_matching_rule');
+    });
+
+    test('delays are worked out per stage', () => {
+      expect(obdCallRules.firstCallDelayMinutes(rules, 'buyer_uploaded', 'raised')).toBe(0);
+      expect(obdCallRules.firstCallDelayMinutes(rules, 'buyer_uploaded')).toBe(360);
+      expect(obdCallRules.firstCallDelayMinutes(rules, 'auto_matched_network', 'raised')).toBeNull();
+    });
+
+    test('reads the stage from the job ID and keeps it on retries', () => {
+      expect(obdCallRules.callStageFromJobId('chaser-RFQ1-v1-call-raised')).toBe('raised');
+      expect(obdCallRules.callStageFromJobId('chaser-RFQ1-v1-call-raised-retry1')).toBe('raised');
+      expect(obdCallRules.callStageFromJobId('chaser-RFQ1-v1-call')).toBe('reminder');
+      expect(obdCallRules.callStageFromJobId('chaser-RFQ1-v1-call-retry1')).toBe('reminder');
+      expect(obdCallRules.callStageFromJobId(null)).toBe('reminder');
+      expect(obdCallRules.nextRetryJobId('chaser-RFQ1-v1-call-raised')).toBe('chaser-RFQ1-v1-call-raised-retry1');
+    });
+
+    test('voiceForVendor gives the reminder rule file, never the raised one', () => {
+      expect(obdCallRules.voiceForVendor(rules, 'buyer_uploaded', false)).toBe('322758');
+      expect(obdCallRules.voiceForVendor(rules, 'auto_matched_network', false)).toBe('');
+      expect(obdCallRules.voiceForVendor(rules, 'cm_assigned', false)).toBe('');
+    });
+
+    test('needsDownloadState only for download-based rules', () => {
+      expect(obdCallRules.needsDownloadState(rules, 'buyer_uploaded')).toBe(false);
+      expect(obdCallRules.needsDownloadState(rules, 'auto_matched_network')).toBe(true);
+      expect(obdCallRules.needsDownloadState(undefined, 'auto_matched_network')).toBe(false);
+    });
+
+    test('the default rules have no RFQ-raised call', () => {
+      const defaults = obdCallRules.parseRules('').rules;
+      expect(obdCallRules.VENDOR_TYPES.every((t) => obdCallRules.firstCallDelayMinutes(defaults, t, 'raised') === null)).toBe(true);
+    });
   });
 
   test('firstCallDelayMinutes is the shortest enabled delay for the type', () => {

@@ -138,8 +138,7 @@ describe('OBD Voice Calling Service (obdVoiceService)', () => {
       expect(obdVoiceService.isConfigured()).toBe(false);
       process.env.OBD_USERNAME = 'u';
       process.env.OBD_PASSWORD = 'p';
-      expect(obdVoiceService.getConfigProblem()).toMatch(/OBD_DEFAULT_PROMPT_ID/);
-      process.env.OBD_DEFAULT_PROMPT_ID = '1';
+      // No default voice file is needed: each rule carries its own.
       expect(obdVoiceService.getConfigProblem()).toMatch(/OBD_LOCATION/);
       process.env.OBD_LOCATION = '{"locationList":[{"locationId":1,"locationName":"ahmedabad"}]}';
       expect(obdVoiceService.getConfigProblem()).toBeNull();
@@ -555,6 +554,76 @@ describe('OBD Voice Calling Service (obdVoiceService)', () => {
       const result = await obdVoiceService.dispatchVendorCall({ rfq, vendor: { id: 'v', name: 'N', phone: '9876543210' } });
       expect(result).toMatchObject({ success: true, tracked: false });
     });
+
+    describe('voice file of a manual or batch call', () => {
+      const rules = [
+        { name: 'raised', vendorType: 'auto_matched_network', when: 'rfq_raised', delayMinutes: 0, promptId: '322752' },
+        { name: 'not_dl', vendorType: 'auto_matched_network', when: 'not_downloaded', delayMinutes: 360, promptId: '322752' },
+        { name: 'dl', vendorType: 'auto_matched_network', when: 'downloaded_no_quote', delayMinutes: 360, promptId: '322754' },
+        { name: 'cm', vendorType: 'cm_assigned,cm_created', when: 'quote_pending', delayMinutes: 60, promptId: '322756' },
+        { name: 'client', vendorType: 'buyer_uploaded', when: 'quote_pending', delayMinutes: 360, promptId: '' },
+      ];
+      let unlocked;
+      beforeEach(() => {
+        configureGateway({ OBD_CALL_RULES: JSON.stringify(rules) });
+        delete process.env.OBD_DEFAULT_PROMPT_ID;
+        jest.spyOn(obdCallQueries, 'insertCallCampaign').mockResolvedValue(true);
+        unlocked = jest.spyOn(domainQueries, 'hasVendorUnlockedRfqInDB').mockResolvedValue(false);
+      });
+
+      test('plays the file of the reminder rule that fits the vendor now', async () => {
+        let fetchMock = routeFetch();
+        await obdVoiceService.dispatchVendorCall({ rfq, vendor: { id: 'v1', phone: '9000000001' } });
+        expect((await sentCampaign(fetchMock)).welcomePId).toBe(322752);
+
+        unlocked.mockResolvedValue(true);
+        fetchMock = routeFetch();
+        await obdVoiceService.dispatchVendorCall({ rfq, vendor: { id: 'v2', phone: '9000000002' } });
+        expect((await sentCampaign(fetchMock)).welcomePId).toBe(322754);
+
+        fetchMock = routeFetch();
+        const cmRfq = { ...rfq, assignedVendors: [{ id: 'v3', inviteOrigin: 'cm_assigned' }] };
+        await obdVoiceService.dispatchVendorCall({ rfq: cmRfq, vendor: { id: 'v3', phone: '9000000003' } });
+        expect((await sentCampaign(fetchMock)).welcomePId).toBe(322756);
+        expect(unlocked).toHaveBeenCalledTimes(2);
+      });
+
+      test('places no call when no voice file fits and no fallback is set', async () => {
+        const fetchMock = routeFetch();
+        const clientRfq = { ...rfq, assignedVendors: [{ id: 'v4', inviteOrigin: 'buyer_uploaded' }] };
+        const result = await obdVoiceService.dispatchVendorCall({ rfq: clientRfq, vendor: { id: 'v4', phone: '9000000004' } });
+        expect(result).toMatchObject({ success: false, status: 'skipped', tracked: false });
+        expect(result.error).toMatch(/promptId/);
+        expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/compose/outdial'))).toBe(false);
+      });
+
+      test('uses OBD_DEFAULT_PROMPT_ID only as a fallback, including when the rules are broken', async () => {
+        process.env.OBD_DEFAULT_PROMPT_ID = '999';
+        process.env.OBD_CALL_RULES = '[{"name":';
+        const fetchMock = routeFetch();
+        await obdVoiceService.dispatchVendorCall({ rfq, vendor: { id: 'v5', phone: '9000000005' } });
+        expect((await sentCampaign(fetchMock)).welcomePId).toBe(999);
+        expect(unlocked).not.toHaveBeenCalled();
+      });
+
+      test('a file passed by the scheduler wins, and an empty one means no call', async () => {
+        let fetchMock = routeFetch();
+        await obdVoiceService.dispatchVendorCall({ rfq, vendor: { id: 'v6', phone: '9000000006' }, promptId: '322751', source: 'scheduler' });
+        expect((await sentCampaign(fetchMock)).welcomePId).toBe(322751);
+
+        fetchMock = routeFetch();
+        const result = await obdVoiceService.dispatchVendorCall({ rfq, vendor: { id: 'v7', phone: '9000000007' }, promptId: '', source: 'scheduler' });
+        expect(result.status).toBe('skipped');
+        expect(unlocked).not.toHaveBeenCalled();
+      });
+
+      test('a vendor without an ID is not looked up for downloads', async () => {
+        const fetchMock = routeFetch();
+        await obdVoiceService.dispatchVendorCall({ rfq, vendor: { phone: '9000000008' } });
+        expect((await sentCampaign(fetchMock)).welcomePId).toBe(322752);
+        expect(unlocked).not.toHaveBeenCalled();
+      });
+    });
   });
 
   describe('findCallCampaign() and completeCallCampaign()', () => {
@@ -747,11 +816,11 @@ describe('OBD Voice Calling Service (obdVoiceService)', () => {
 
     test('returns 503 with the reason when the gateway is not configured', async () => {
       storeService.rfqs = [callRfq()];
-      delete process.env.OBD_DEFAULT_PROMPT_ID;
+      delete process.env.OBD_LOCATION;
       const res = mockRes();
       await rfqController.initiateVendorCall({ user: admin, params: { id: 'rfq-call-1' }, body: { vendorId: 'v-1' } }, res, jest.fn());
       expect(res.status).toHaveBeenCalledWith(503);
-      expect(res.json.mock.calls[0][0].error).toMatch(/OBD_DEFAULT_PROMPT_ID/);
+      expect(res.json.mock.calls[0][0].error).toMatch(/OBD_LOCATION/);
     });
 
     test('refuses to call a number that does not belong to a vendor on the RFQ', async () => {
@@ -1090,6 +1159,45 @@ describe('OBD Voice Calling Service (obdVoiceService)', () => {
         process.env.OBD_CALL_RULES = JSON.stringify([{ name: 'cm_only', vendorType: 'cm_assigned', when: 'quote_pending', delayMinutes: 60 }]);
         const result = await rfqChaserScheduler._dispatchCall(rfq, vendor, 'job-none', {}, 1, { createdAt: longAgo });
         expect(result).toMatchObject({ skipped: true, reason: 'no_matching_rule' });
+      });
+
+      describe('"RFQ raised" call', () => {
+        const rules = [
+          { name: 'procucev_raised', vendorType: 'auto_matched_network', when: 'rfq_raised', delayMinutes: 0, promptId: '322752', maxRetries: 1, retryAfterMinutes: 30 },
+          { name: 'not_dl', vendorType: 'auto_matched_network', when: 'not_downloaded', delayMinutes: 360, promptId: '111', maxRetries: 0 },
+          { name: 'dl_no_quote', vendorType: 'auto_matched_network', when: 'downloaded_no_quote', delayMinutes: 360, promptId: '322754', maxRetries: 0 },
+        ];
+        beforeEach(() => { process.env.OBD_CALL_RULES = JSON.stringify(rules); });
+
+        test('a "-call-raised" job plays the RFQ-raised voice file and queues its own retry', async () => {
+          const result = await rfqChaserScheduler._dispatchCall(rfq, vendor, 'chaser-RFQ-S-v-s-call-raised', {}, 1, { createdAt: new Date().toISOString() });
+          expect(result).toMatchObject({ success: true, rule: 'procucev_raised' });
+          expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ promptId: '322752' }));
+          expect(domainQueries.hasVendorUnlockedRfqInDB).not.toHaveBeenCalled();
+          expect(domainQueries.insertChaserJobInDB).toHaveBeenCalledWith(expect.objectContaining({ id: 'chaser-RFQ-S-v-s-call-raised-retry1', channel: 'call' }));
+        });
+
+        test('the reminder job still uses the reminder rule, not the raised one', async () => {
+          domainQueries.hasVendorUnlockedRfqInDB.mockResolvedValue(true);
+          const result = await rfqChaserScheduler._dispatchCall(rfq, vendor, 'chaser-RFQ-S-v-s-call', {}, 1, { createdAt: longAgo });
+          expect(result).toMatchObject({ success: true, rule: 'dl_no_quote' });
+          expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ promptId: '322754' }));
+        });
+
+        test('a raised retry is skipped once the vendor has quoted', async () => {
+          jest.spyOn(obdVoiceService, 'getLatestCallStatus').mockResolvedValue('no_answer');
+          const quotedRfq = { ...rfq, quotes: [{ vendorId: 'v-s' }] };
+          const result = await rfqChaserScheduler._dispatchCall(quotedRfq, vendor, 'chaser-RFQ-S-v-s-call-raised-retry1');
+          expect(result).toMatchObject({ skipped: true, reason: 'quote_submitted' });
+          expect(dispatch).not.toHaveBeenCalled();
+        });
+
+        test('a raised job is skipped when no rfq_raised rule covers the vendor', async () => {
+          process.env.OBD_CALL_RULES = JSON.stringify(rules.slice(1));
+          const result = await rfqChaserScheduler._dispatchCall(rfq, vendor, 'chaser-RFQ-S-v-s-call-raised', {}, 1, { createdAt: longAgo });
+          expect(result).toMatchObject({ skipped: true, reason: 'no_matching_rule' });
+          expect(dispatch).not.toHaveBeenCalled();
+        });
       });
     });
   });

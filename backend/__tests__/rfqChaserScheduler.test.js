@@ -129,6 +129,20 @@ describe('scheduleVendorChaser', () => {
       process.env.OBD_CALL_RULES = 'not json';
       scheduler.scheduleVendorChaser(RFQ, VENDOR);
       expect(callRow(persistSpy.mock.calls[3][0])).toBeDefined();
+      expect(persistSpy.mock.calls[3][0].some((row) => row.id.endsWith('-call-raised'))).toBe(false);
+
+      // An rfq_raised rule adds a second call job with its own ID and delay.
+      process.env.OBD_CALL_RULES = JSON.stringify([
+        { name: 'raised', vendorType: 'auto_matched_network,buyer_uploaded', when: 'rfq_raised', delayMinutes: 2, promptId: '322752' },
+        { name: 'reminder', vendorType: 'auto_matched_network,buyer_uploaded', when: 'quote_pending', delayMinutes: 360 },
+      ]);
+      scheduler.scheduleVendorChaser(RFQ, VENDOR);
+      const rows = persistSpy.mock.calls[4][0];
+      expect(rows).toHaveLength(5);
+      const raisedRow = rows.find((row) => row.id.endsWith('-call-raised'));
+      expect(raisedRow).toMatchObject({ channel: 'call' });
+      expect(minutesUntil(raisedRow)).toBe(2);
+      expect(minutesUntil(rows.find((row) => row.id.endsWith('-call')))).toBe(360);
     } finally {
       if (previousRules === undefined) delete process.env.OBD_CALL_RULES;
       else process.env.OBD_CALL_RULES = previousRules;
