@@ -488,7 +488,7 @@ describe('enquiry rows', () => {
     expect(within(rowFor('RFQ-NOMODE-1')).queryByText(/^V\d/)).not.toBeInTheDocument();
   });
 
-  test('lists the first two items of an enquiry and summarises the rest', async () => {
+  test('lists the first item of an enquiry and summarises the rest', async () => {
     const threeItems = makeRfq({
       id: 'rfq-three',
       rfqNumber: 'RFQ-THREE-1',
@@ -518,15 +518,15 @@ describe('enquiry rows', () => {
 
     const threeRow = within(rowFor('RFQ-THREE-1'));
     expect(threeRow.getByText(`Centrifugal Pump ${MIDDLE_DOT} 2 Nos`)).toBeInTheDocument();
-    expect(threeRow.getByText(`Gate Valve ${MIDDLE_DOT} 5`)).toBeInTheDocument();
+    expect(threeRow.queryByText(/Gate Valve/)).not.toBeInTheDocument();
     expect(threeRow.queryByText(/Seal Kit/)).not.toBeInTheDocument();
-    expect(threeRow.getByText('+1 more item')).toBeInTheDocument();
+    expect(threeRow.getByText('+2 more items')).toBeInTheDocument();
 
     const fourRow = within(rowFor('RFQ-FOUR-1'));
     expect(fourRow.getByText('Cable Gland')).toBeInTheDocument();
-    expect(fourRow.getByText(`Lug Terminal ${MIDDLE_DOT} 100 Nos`)).toBeInTheDocument();
+    expect(fourRow.queryByText(/Lug Terminal/)).not.toBeInTheDocument();
     expect(fourRow.queryByText(/Conduit Pipe/)).not.toBeInTheDocument();
-    expect(fourRow.getByText('+2 more items')).toBeInTheDocument();
+    expect(fourRow.getByText('+3 more items')).toBeInTheDocument();
   });
 
   test('falls back to the enquiry line items and its own delivery location when no RFQ record is loaded', async () => {
@@ -551,9 +551,9 @@ describe('enquiry rows', () => {
 
     const row = within(rowFor('RFQ-NOREC-1'));
     expect(row.getByText(`Flange DN100 ${MIDDLE_DOT} 6`)).toBeInTheDocument();
-    expect(row.getByText(`Gasket Set ${MIDDLE_DOT} 12`)).toBeInTheDocument();
+    expect(row.queryByText(/Gasket Set/)).not.toBeInTheDocument();
     expect(row.queryByText(/Bolt M12/)).not.toBeInTheDocument();
-    expect(row.getByText('+1 more item')).toBeInTheDocument();
+    expect(row.getByText('+2 more items')).toBeInTheDocument();
     expect(row.getByText(/Nagpur Depot/)).toBeInTheDocument();
     // With no categories anywhere there is nothing to offer as a category chip.
     expect(screen.queryByText('Categories:')).not.toBeInTheDocument();
