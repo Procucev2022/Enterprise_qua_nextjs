@@ -811,15 +811,25 @@ describe('Admin Accounts Control Plane (/api/admin/accounts)', () => {
         phoneConflict: false,
         existingUser: null,
       });
-      jest.spyOn(identityQueries, 'findExistingUserForAccount').mockResolvedValueOnce({
-        uuid: 'u-diff-phone',
+      jest.spyOn(pool, 'hasStorage').mockReturnValueOnce(true).mockReturnValueOnce(true);
+      jest.spyOn(identityQueries, 'findUserByEmailAndPhone').mockResolvedValueOnce({
+        uuid: 'u-same-pair',
         email: 'x@y.com',
-        phone: '+919000000002',
+        mobile: '+919000000001',
       });
       expect(await adminAccountsQueries.checkDuplicateEmailOrPhone('x@y.com', '+919000000001')).toEqual({
-        emailConflict: false,
+        emailConflict: true,
+        phoneConflict: true,
+        existingUser: expect.objectContaining({ uuid: 'u-same-pair' }),
+      });
+      jest.spyOn(identityQueries, 'findUserByEmail').mockResolvedValueOnce({
+        uuid: 'u-email-only',
+        email: 'x@y.com',
+      });
+      expect(await adminAccountsQueries.checkDuplicateEmailOrPhone('x@y.com', '')).toEqual({
+        emailConflict: true,
         phoneConflict: false,
-        existingUser: null,
+        existingUser: expect.objectContaining({ uuid: 'u-email-only' }),
       });
 
       expect(adminAccountsQueries.parseAddressParts('')).toEqual({ address1: '', city: '', state: '' });

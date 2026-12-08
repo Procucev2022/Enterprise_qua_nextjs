@@ -399,18 +399,24 @@ async function findAccountById(accountId) {
   return mapAccountRow(rows[0]);
 }
 
+/**
+ * Checks composite `(email, phone)` uniqueness against `idx_user_email_phone_unique`
+ * (`0046_user_email_phone_composite_unique`).
+ * - Same email + different phone -> returns no conflict (separate account allowed).
+ * - Same phone + different email -> returns no conflict (separate account allowed).
+ * - Same email + same phone      -> returns `{ emailConflict: true, phoneConflict: true }` (409).
+ * Falls back to `findUserByEmail` only when `normalizedPhone` is empty.
+ */
 async function checkDuplicateEmailOrPhone(email, normalizedPhone) {
   if (!pool.hasStorage()) {
     return { emailConflict: false, phoneConflict: false, existingUser: null };
   }
   const cleanEmail = String(email).trim().toLowerCase();
   const cleanPhone = String(normalizedPhone || '').trim();
-  const existingUser = await identityQueries.findExistingUserForAccount(cleanEmail, cleanPhone);
+  const existingUser = cleanPhone
+    ? await identityQueries.findUserByEmailAndPhone(cleanEmail, cleanPhone)
+    : await identityQueries.findUserByEmail(cleanEmail);
   if (!existingUser) {
-    return { emailConflict: false, phoneConflict: false, existingUser: null };
-  }
-  const existingPhone = String(existingUser.mobile ?? existingUser.phone ?? existingUser.mobileNumber ?? '').trim();
-  if (cleanPhone && existingPhone !== cleanPhone) {
     return { emailConflict: false, phoneConflict: false, existingUser: null };
   }
   return {
