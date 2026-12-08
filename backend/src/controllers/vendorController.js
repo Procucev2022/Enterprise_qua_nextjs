@@ -2128,7 +2128,9 @@ async function resolveFallbackVendorRecord({
 
   if (sanitizedVendorEmail) {
     vendor = await storeService.getVendorByIdWithDBFallback(sanitizedVendorEmail, buyerScope, { fresh: true });
-    if (vendor) return { vendor, missingEmail: false, missingCategory: false, promoted: false };
+    if (vendor && (allowForeign || checkForeignOwnership(vendor) || !id.startsWith(SYNTHETIC_MASTER_PREFIX))) {
+      return { vendor, missingEmail: false, missingCategory: false, promoted: false };
+    }
     // Trigger cross-buyer DB sync without exposing foreign buyer record in buyerScope
     const foreignCheck = await storeService.getVendorByIdWithDBFallback(sanitizedVendorEmail, 'all', { fresh: true });
     if (foreignCheck) {
@@ -2200,8 +2202,12 @@ async function resolveFallbackVendorRecord({
       if (requireEmail && !candidateEmail) return { vendor: null, missingEmail: true, missingCategory: false, promoted: false };
       if (candidateEmail) {
         vendor = await storeService.getVendorByIdWithDBFallback(candidateEmail, buyerScope, { fresh: true });
-        if (vendor) return { vendor, missingEmail: false, missingCategory: false, promoted: false };
-        const foreignMasterMatch = await storeService.getVendorByIdWithDBFallback(candidateEmail, 'all', { fresh: true });
+        if (vendor && (allowForeign || checkForeignOwnership(vendor))) {
+          return { vendor, missingEmail: false, missingCategory: false, promoted: false };
+        }
+        const foreignMasterMatch = (vendor && !allowForeign && !checkForeignOwnership(vendor))
+          ? vendor
+          : await storeService.getVendorByIdWithDBFallback(candidateEmail, 'all', { fresh: true });
         if (foreignMasterMatch) {
           if (allowForeign || checkForeignOwnership(foreignMasterMatch)) return { vendor: foreignMasterMatch, missingEmail: false, missingCategory: false, promoted: false };
           const hasExplicitForeignOwner = Boolean(
