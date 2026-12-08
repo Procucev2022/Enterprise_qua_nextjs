@@ -2045,6 +2045,14 @@ describe('Dual-Mailbox Vendor Email Architecture & CM Vendor Credentials', () =>
         inviteChannel: 'direct',
         replyToQuoteAllowed: true,
       });
+
+      // Hydrate handles string candidate IDs, missing DB rows, empty arrays, and unconfigured storage cleanly
+      storeService.vendors = null;
+      await storeService._hydrateAssignedVendorsFromDB(['v-missing-db-1', '']);
+      expect(Array.isArray(storeService.vendors)).toBe(true);
+      await storeService._hydrateAssignedVendorsFromDB([]);
+      jest.spyOn(pool, 'hasStorage').mockReturnValueOnce(false);
+      await storeService._hydrateAssignedVendorsFromDB(['v-no-storage']);
     });
   });
 });
