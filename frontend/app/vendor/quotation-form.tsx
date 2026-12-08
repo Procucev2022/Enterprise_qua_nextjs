@@ -1943,7 +1943,7 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                         quantity: item.quantity,
                         unit: '',
                       }));
-                    const itemDetails = allItemDetails.slice(0, 2);
+                    const itemDetails = allItemDetails.slice(0, 1);
                     const additionalItemCount = Math.max(0, allItemDetails.length - itemDetails.length);
                     const firstItem = allItemDetails[0];
                     const ownInquiries = (rfqRecord?.inquiries || []).filter((inquiry) =>
@@ -2011,20 +2011,36 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                           >
                             {(opp.title || '').replace(/\bV[0-3]\b\s*·?\s*/gi, '')}
                           </div>
-                          {Boolean(opp.deliveryLocation || rfqRecord?.deliveryLocation) && (
-                            <div className="text-[10px] text-slate-400 mt-0.5">
-                              📍 {(opp.deliveryLocation || rfqRecord?.deliveryLocation || '').split('/')[0]}
-                            </div>
-                          )}
+                          {Boolean(opp.deliveryLocation || rfqRecord?.deliveryLocation) && (() => {
+                            const locationText = (opp.deliveryLocation || rfqRecord?.deliveryLocation || '').split('/')[0];
+                            return (
+                              <div
+                                className="text-[10px] text-slate-400 mt-0.5 truncate whitespace-nowrap"
+                                title={locationText}
+                              >
+                                📍 {locationText}
+                              </div>
+                            );
+                          })()}
                           {itemDetails.length > 0 && (
                             <ul className="mt-1 space-y-0.5 text-[10px] text-slate-600 dark:text-gray-300">
-                              {itemDetails.map((item) => (
-                                <li key={item.id}>
-                                  {item.itemName}
-                                  {item.quantity > 0 && ` · ${item.quantity}${item.unit ? ` ${item.unit}` : ''}`}
+                              {itemDetails.map((item) => {
+                                const itemLineText = `${item.itemName}${item.quantity > 0 ? ` · ${item.quantity}${item.unit ? ` ${item.unit}` : ''}` : ''}`;
+                                return (
+                                  <li
+                                    key={item.id}
+                                    className="truncate whitespace-nowrap"
+                                    title={itemLineText}
+                                  >
+                                    {itemLineText}
+                                  </li>
+                                );
+                              })}
+                              {additionalItemCount > 0 && (
+                                <li className="truncate whitespace-nowrap">
+                                  +{additionalItemCount} more item{additionalItemCount === 1 ? '' : 's'}
                                 </li>
-                              ))}
-                              {additionalItemCount > 0 && <li>+{additionalItemCount} more item{additionalItemCount === 1 ? '' : 's'}</li>}
+                              )}
                             </ul>
                           )}
                         </td>
