@@ -138,7 +138,7 @@ function checkVendorOwnershipWithContext(user, vendorOrEmail, buyerContext = nul
       }
       if (!hasExplicitOwnerId) {
         const matchesBuyerEmail = vBuyerEmail && (vBuyerEmail === uEmail || vBuyerEmail === sId || scopeSet.has(vBuyerEmail));
-        const matchesCompany = vCompany && orgName && vCompany === orgName;
+        const matchesCompany = Boolean(vCompany && orgName && vCompany === orgName);
         if (matchesBuyerEmail || matchesCompany) {
           return true;
         }
@@ -1959,7 +1959,15 @@ async function reviseRating(req, res, next) {
     const scopedArg = buyerScope && buyerScope.length > 0 ? buyerScope : buyerId;
     let result = await storeService.reviseVendorRatingDurably(id, ratingData, scopedArg);
     if (!result && req.user.role === 'buyer') {
-      result = await storeService.reviseVendorRatingDurably(id, ratingData, 'all');
+      const candidateAll =
+        storeService.getVendorById(id, 'all') ||
+        (typeof storeService.getVendorByIdWithDBFallback === 'function'
+          ? await storeService.getVendorByIdWithDBFallback(id, 'all')
+          : null);
+      if (candidateAll) {
+        if (!(await assertVendorOwnership(req, res, candidateAll))) return;
+        result = await storeService.reviseVendorRatingDurably(id, ratingData, 'all');
+      }
     }
     if (!result && req.user.role === 'buyer') {
       const resolved = await resolveFallbackVendorRecord({
@@ -2125,7 +2133,29 @@ async function resolveFallbackVendorRecord({
     const foreignCheck = await storeService.getVendorByIdWithDBFallback(sanitizedVendorEmail, 'all', { fresh: true });
     if (foreignCheck) {
       if (allowForeign || checkForeignOwnership(foreignCheck)) return { vendor: foreignCheck, missingEmail: false, missingCategory: false, promoted: false };
-      return { vendor: null, missingEmail: false, missingCategory: false, promoted: false };
+      let hasMasterRecord = Boolean(preloadedMasterRecord);
+      if (!hasMasterRecord && id.startsWith(SYNTHETIC_MASTER_PREFIX) && typeof vendorIngestionQueries.findVendorMasterRecord === 'function') {
+        const rawMasterId = id.slice(SYNTHETIC_MASTER_PREFIX.length);
+        const candidateOrgIds = Array.from(new Set(buyerScope.filter(Boolean)));
+        for (const orgCandidate of candidateOrgIds) {
+          const found = await vendorIngestionQueries.findVendorMasterRecord(rawMasterId, orgCandidate).catch(() => null);
+          if (found) {
+            preloadedMasterRecord = found;
+            hasMasterRecord = true;
+            break;
+          }
+        }
+        if (!hasMasterRecord && typeof vendorIngestionQueries.findVendorMasterRecordById === 'function') {
+          const foundById = await vendorIngestionQueries.findVendorMasterRecordById(rawMasterId).catch(() => null);
+          if (foundById) {
+            preloadedMasterRecord = foundById;
+            hasMasterRecord = true;
+          }
+        }
+      }
+      if (!hasMasterRecord) {
+        return { vendor: null, missingEmail: false, missingCategory: false, promoted: false };
+      }
     }
   }
 
@@ -2174,6 +2204,35 @@ async function resolveFallbackVendorRecord({
         const foreignMasterMatch = await storeService.getVendorByIdWithDBFallback(candidateEmail, 'all', { fresh: true });
         if (foreignMasterMatch) {
           if (allowForeign || checkForeignOwnership(foreignMasterMatch)) return { vendor: foreignMasterMatch, missingEmail: false, missingCategory: false, promoted: false };
+          const hasExplicitForeignOwner = Boolean(
+            foreignMasterMatch.buyerId || foreignMasterMatch.buyerAccountId || foreignMasterMatch.buyerEmail
+          );
+          const masterBelongsToCallerOrg = Boolean(
+            masterRec.organizationId &&
+              (masterRec.organizationId === resolvedOrgId || buyerScope.includes(masterRec.organizationId))
+          );
+          if (user?.role === 'buyer' && updates && typeof updates === 'object' && (!hasExplicitForeignOwner || masterBelongsToCallerOrg)) {
+            const masterTargetOrg = resolvedOrgId || masterRec.organizationId;
+            if (masterRec.id && masterTargetOrg && typeof vendorIngestionQueries.updateVendorMasterRecordActiveStatus === 'function') {
+              await vendorIngestionQueries
+                .updateVendorMasterRecordActiveStatus(masterRec.id, masterTargetOrg, updates)
+                .catch(() => null);
+            }
+            const fallbackVendor = buildBuyerMasterStatusFallbackVendor({
+              masterRec,
+              isActive: typeof updates.isActive === 'boolean' ? updates.isActive : true,
+              user,
+              buyerAccount,
+              buyerCompany,
+              metadataHint: bodyData,
+            });
+            return {
+              vendor: { ...fallbackVendor, ...updates },
+              missingEmail: false,
+              missingCategory: false,
+              promoted: true,
+            };
+          }
           return { vendor: null, missingEmail: false, missingCategory: false, promoted: false };
         }
       }

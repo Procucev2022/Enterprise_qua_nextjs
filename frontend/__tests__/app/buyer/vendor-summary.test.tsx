@@ -5220,8 +5220,17 @@ describe('app/buyer/vendor-summary.tsx', () => {
         UI_STRINGS.addVendorModal.invalidDivisionError
       );
 
-      // Type a valid category without pressing Enter (auto-committed on submit & infers Division)
+      // Type a valid category without selecting Division * -> validation blocks API call
       fireEvent.change(catInput, { target: { value: 'Laptops' } });
+      fireEvent.click(screen.getByTestId('submit-vendor-category-modal'));
+      expect(screen.getByTestId('vendor-modal-error-banner')).toHaveTextContent(
+        UI_STRINGS.addVendorModal.categoryRequiredError
+      );
+      expect(mockUpdateBuyerVendor).not.toHaveBeenCalled();
+
+      // Select required Division * and submit
+      const divisionSelect = within(modal).getByLabelText(/Division/i);
+      fireEvent.change(divisionSelect, { target: { value: 'IT Infrastructure' } });
       fireEvent.click(screen.getByTestId('submit-vendor-category-modal'));
 
       // First call resolves false -> modal stays open

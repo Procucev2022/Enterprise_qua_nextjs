@@ -919,6 +919,8 @@ describe('Vendor Directory, Buyer Isolation & Full Unit Coverage Suite', () => {
 
       // Vendor not found in storeService
       const res404 = mockRes();
+      jest.spyOn(storeService, 'getVendorById').mockReturnValueOnce(null);
+      jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValueOnce(null);
       jest.spyOn(storeService, 'reviseVendorRatingDurably').mockResolvedValueOnce(null);
       await vendorController.reviseRating(
         { user: { role: 'buyer', email: 'buyer@test.com' }, params: { id: 'v1' }, body: { qualityScore: 90, costScore: 90, deliveryScore: 90 } },

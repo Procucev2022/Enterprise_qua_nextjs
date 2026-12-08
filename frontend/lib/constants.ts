@@ -2390,77 +2390,25 @@ export function isRfqOrPoSummaryEntity(candidate: RfqOrPoSummaryCandidate | null
   return false;
 }
 
-/** Safely reads locally saved vendor upload batches from browser storage. */
+/** Vendor upload history is hydrated exclusively from backend APIs; clear any legacy browser cache. */
 export function loadVendorUploadHistoryFromStorage(): VendorUploadHistoryBatch[] {
   try {
-    if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') return [];
-    const raw = window.localStorage.getItem(VENDOR_UPLOAD_HISTORY_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed: unknown = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as VendorUploadHistoryBatch[]) : [];
+    if (typeof window !== 'undefined' && typeof window.localStorage !== 'undefined') {
+      window.localStorage.removeItem(VENDOR_UPLOAD_HISTORY_STORAGE_KEY);
+    }
   } catch {
-    return [];
+    // ignore storage errors
   }
+  return [];
 }
 
 /**
- * Removes vendors from `procucev_vendor_upload_history` in browser localStorage
- * matching any deleted vendor ID, email, or name.
+ * Legacy helper retained for API compatibility; vendor upload history is no longer cached in localStorage.
  */
 export function removeVendorsFromUploadHistoryInStorage(
-  deletedIdentifiers: readonly string[]
+  _deletedIdentifiers: readonly string[]
 ): VendorUploadHistoryBatch[] {
-  if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') return [];
-  if (!Array.isArray(deletedIdentifiers) || deletedIdentifiers.length === 0) {
-    return loadVendorUploadHistoryFromStorage();
-  }
-
-  const lookupSet = new Set(
-    deletedIdentifiers
-      .filter((id): id is string => typeof id === 'string' && Boolean(id.trim()))
-      .map((id) => id.trim().toLowerCase())
-  );
-
-  if (lookupSet.size === 0) {
-    return loadVendorUploadHistoryFromStorage();
-  }
-
-  try {
-    const raw = window.localStorage.getItem(VENDOR_UPLOAD_HISTORY_STORAGE_KEY);
-    if (!raw) return [];
-    const batches: unknown = JSON.parse(raw);
-    if (!Array.isArray(batches)) return [];
-
-    const updatedBatches = (batches as VendorUploadHistoryBatch[])
-      .map((batch, batchIdx) => {
-        if (!Array.isArray(batch?.records)) return batch;
-        const filteredRecords = batch.records.filter(
-          (rec: Record<string, unknown>, recIdx: number) =>
-            !matchesUploadHistoryRecord(rec, batch.id, batchIdx, recIdx, lookupSet)
-        );
-
-        return {
-          ...batch,
-          records: filteredRecords,
-          totalRecords: filteredRecords.length,
-          processedRecords: filteredRecords.length,
-        };
-      })
-      .filter((batch) => Array.isArray(batch.records) && batch.records.length > 0);
-
-    if (updatedBatches.length > 0) {
-      window.localStorage.setItem(VENDOR_UPLOAD_HISTORY_STORAGE_KEY, JSON.stringify(updatedBatches));
-    } else {
-      window.localStorage.removeItem(VENDOR_UPLOAD_HISTORY_STORAGE_KEY);
-    }
-    if (typeof window.dispatchEvent === 'function') {
-      window.dispatchEvent(new Event('vendor_upload_history_updated'));
-      window.dispatchEvent(new StorageEvent('storage', { key: VENDOR_UPLOAD_HISTORY_STORAGE_KEY }));
-    }
-    return updatedBatches;
-  } catch {
-    return [];
-  }
+  return loadVendorUploadHistoryFromStorage();
 }
 
 /** Shared matcher identifying a cached upload-history vendor record by synthetic ID, DB ID, email, name, or code. */
@@ -2491,12 +2439,11 @@ function matchesUploadHistoryRecord(
 }
 
 /**
- * Updates matching vendor records inside `procucev_vendor_upload_history` in browser
- * localStorage after a buyer edits, disables/reactivates, or promotes a synthetic fallback vendor.
+ * Legacy helper retained for API compatibility; vendor upload history is no longer cached in localStorage.
  */
 export function updateVendorInUploadHistoryStorage(
-  vendorIdentifiers: readonly string[],
-  updates: {
+  _vendorIdentifiers: readonly string[],
+  _updates: {
     id?: string;
     name?: string;
     email?: string;
@@ -2515,66 +2462,7 @@ export function updateVendorInUploadHistoryStorage(
     previousStatus?: string | null;
   }
 ): VendorUploadHistoryBatch[] {
-  if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') return [];
-  const lookupSet = new Set(
-    (vendorIdentifiers || [])
-      .filter((id): id is string => typeof id === 'string' && Boolean(id.trim()))
-      .map((id) => id.trim().toLowerCase())
-  );
-  if (lookupSet.size === 0) return loadVendorUploadHistoryFromStorage();
-
-  try {
-    const raw = window.localStorage.getItem(VENDOR_UPLOAD_HISTORY_STORAGE_KEY);
-    if (!raw) return [];
-    const batches: unknown = JSON.parse(raw);
-    if (!Array.isArray(batches)) return [];
-
-    let changed = false;
-    const updatedBatches = (batches as VendorUploadHistoryBatch[]).map((batch, batchIdx) => {
-      if (!Array.isArray(batch?.records)) return batch;
-      const nextRecords = batch.records.map((rec: Record<string, unknown>, recIdx: number) => {
-        if (!matchesUploadHistoryRecord(rec, batch.id, batchIdx, recIdx, lookupSet)) return rec;
-        changed = true;
-        return {
-          ...rec,
-          ...(updates.id ? { vendorId: updates.id, id: updates.id } : {}),
-          ...(updates.name ? { name: updates.name } : {}),
-          ...(updates.email ? { email: updates.email } : {}),
-          ...(updates.majorCategory !== undefined
-            ? {
-                category: isPlaceholderVendorCategory(updates.majorCategory) ? '' : updates.majorCategory,
-                majorCategory: isPlaceholderVendorCategory(updates.majorCategory) ? '' : updates.majorCategory,
-              }
-            : {}),
-          ...(updates.minorCategories !== undefined
-            ? { minorCategories: normalizeVendorCategoryList(updates.minorCategories) }
-            : {}),
-          ...(updates.contactPerson !== undefined ? { contactPerson: updates.contactPerson } : {}),
-          ...(updates.phone !== undefined ? { phone: updates.phone } : {}),
-          ...(updates.city !== undefined ? { city: updates.city } : {}),
-          ...(updates.state !== undefined ? { state: updates.state } : {}),
-          ...(updates.pincode !== undefined ? { pincode: updates.pincode } : {}),
-          ...(updates.location !== undefined ? { location: updates.location } : {}),
-          ...(updates.isActive !== undefined ? { isActive: updates.isActive } : {}),
-          ...(updates.disabled !== undefined ? { disabled: updates.disabled } : {}),
-          ...(updates.status !== undefined ? { status: updates.status } : {}),
-          ...(updates.disabledAt !== undefined ? { disabledAt: updates.disabledAt } : {}),
-          ...(updates.previousStatus !== undefined ? { previousStatus: updates.previousStatus } : {}),
-        };
-      });
-      return { ...batch, records: nextRecords };
-    });
-
-    if (changed) {
-      window.localStorage.setItem(VENDOR_UPLOAD_HISTORY_STORAGE_KEY, JSON.stringify(updatedBatches));
-      if (typeof window.dispatchEvent === 'function') {
-        window.dispatchEvent(new Event('vendor_upload_history_updated'));
-      }
-    }
-    return updatedBatches;
-  } catch {
-    return [];
-  }
+  return loadVendorUploadHistoryFromStorage();
 }
 
 /**
@@ -3470,24 +3358,12 @@ export function resolveAttachmentMimeType(fileName?: string | null, declaredMime
 }
 
 /**
- * Subscribes to cross-tab `storage` updates for `VENDOR_UPLOAD_HISTORY_STORAGE_KEY`
- * and returns a cleanup callback safe for React `useEffect`.
+ * Legacy helper retained for API compatibility; vendor upload history is no longer cached in localStorage.
  */
 export function subscribeVendorUploadHistory(
-  onUpdate: (batches: VendorUploadHistoryBatch[]) => void
+  _onUpdate: (batches: VendorUploadHistoryBatch[]) => void
 ): () => void {
-  if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') {
-    return () => {};
-  }
-  const handleStorage = (event: StorageEvent) => {
-    if (event.key === VENDOR_UPLOAD_HISTORY_STORAGE_KEY || event.key === null) {
-      onUpdate(loadVendorUploadHistoryFromStorage());
-    }
-  };
-  window.addEventListener('storage', handleStorage);
-  return () => {
-    window.removeEventListener('storage', handleStorage);
-  };
+  return () => {};
 }
 
 /**
@@ -3983,11 +3859,7 @@ export function resolveVendorSubmittedCategories(params: {
     };
   }
 
-  let majorCategory = validDivisions[0] || '';
-  if (!majorCategory && minorCategories.length > 0) {
-    majorCategory = findMajorCategoryForMinor(minorCategories[0], params.categoryTaxonomy) || '';
-  }
-
+  const majorCategory = validDivisions[0] || '';
   if (!majorCategory || minorCategories.length === 0) {
     return {
       ok: false,
