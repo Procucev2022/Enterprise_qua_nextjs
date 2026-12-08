@@ -158,7 +158,6 @@ function checkVendorOwnershipWithContext(user, vendorOrEmail, buyerContext = nul
         'buyer_uploaded',
         'buyer_manual',
         'buyer_excel',
-        'vendor_master_ingestion',
         'historical_purchase_dump',
         'buyer',
         'manual_buyer_upload'
@@ -1348,15 +1347,16 @@ async function updateVendor(req, res, next) {
       (req.body?.majorCategory !== undefined ||
         req.body?.minorCategories !== undefined ||
         req.body?.clientMappedCategories !== undefined);
+    // A vendor is explicitly owned by a buyer if it has explicit buyer ID fields OR buyer company name
     const hasExplicitForeignOwner = Boolean(
-      existing.buyerId || existing.buyerAccountId || existing.buyerEmail
+      existing.buyerId || existing.buyerAccountId || existing.buyerEmail || existing.addedByBuyerCompany
     );
+    
     let buyerCategoryOnlyPlatformEdit = false;
-    if (isBuyerCategoryRequest && !hasExplicitForeignOwner) {
-      const isOwner = await checkVendorOwnership(req.user, existing);
-      if (!isOwner) {
-        buyerCategoryOnlyPlatformEdit = true;
-      }
+    // Special case: buyer trying to update categories on an unowned vendor
+    // The buyer can send other fields but they will be ignored
+    if (req.user?.role === 'buyer' && isBuyerCategoryRequest && !hasExplicitForeignOwner) {
+      buyerCategoryOnlyPlatformEdit = true;
     }
     if (!buyerCategoryOnlyPlatformEdit && !(await assertVendorOwnership(req, res, existing))) return;
     // A vendor editing their own record only gets the self-service field set. A buyer's edit drops the locked
@@ -1365,6 +1365,7 @@ async function updateVendor(req, res, next) {
     if (req.user.role === 'vendor') {
       updates = pickVendorSelfEditFields(req.body);
     } else if (buyerCategoryOnlyPlatformEdit) {
+      // Buyer editing unowned vendor: only extract category fields, ignore everything else
       updates = {};
       if (req.body.majorCategory !== undefined) updates.majorCategory = req.body.majorCategory;
       if (req.body.minorCategories !== undefined) updates.minorCategories = req.body.minorCategories;
