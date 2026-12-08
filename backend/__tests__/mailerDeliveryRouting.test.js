@@ -16,6 +16,11 @@ const ROUTING_ENV = [
   'GMAIL_SENDER_EMAIL',
   'OTP_GMAIL_REFRESH_TOKEN',
   'OTP_GMAIL_SENDER_EMAIL',
+  'NOTIFICATIONS_EMAIL_ADDRESS',
+  'NOTIFICATIONS_GMAIL_SENDER_EMAIL',
+  'NOTIFICATIONS_GMAIL_REFRESH_TOKEN',
+  'NOTIFICATIONS_GMAIL_CLIENT_ID',
+  'NOTIFICATIONS_GMAIL_CLIENT_SECRET',
   'VENDOR_GMAIL_REFRESH_TOKEN',
   'VENDOR_GMAIL_SENDER_EMAIL',
   'VENDOR_EMAIL_GATEWAY_ADDRESS',
@@ -503,5 +508,98 @@ describe('mailerService delivery routing', () => {
     expect(res).toEqual({ sent: true, success: true, status: 'sent', messageId: 'resend-cf' });
     const resendPayload = JSON.parse(global.fetch.mock.calls[0][1].body);
     expect(resendPayload.from).toBe('rfq@procucev.com');
+  });
+
+  test('DELIVERY_CHANNEL.NOTIFICATIONS routes Admin buyer and vendor credentials via configured Notifications Gmail identity and honors CM direct boundary', async () => {
+    const { mailer, sends } = loadMailer({
+      NOTIFICATIONS_EMAIL_ADDRESS: 'notifications@procucev.store',
+      NOTIFICATIONS_GMAIL_SENDER_EMAIL: 'notifications@procucev.store',
+      NOTIFICATIONS_GMAIL_REFRESH_TOKEN: 'notif-token',
+      NOTIFICATIONS_GMAIL_CLIENT_ID: 'notif-cid',
+      NOTIFICATIONS_GMAIL_CLIENT_SECRET: 'notif-secret',
+      OTP_GMAIL_REFRESH_TOKEN: 'otp-token',
+      OTP_GMAIL_SENDER_EMAIL: 'otp@procucev.store',
+      GMAIL_REFRESH_TOKEN: 'buyer',
+      GMAIL_SENDER_EMAIL: 'rfq@procucev.com',
+      VENDOR_DIRECT_RFQ_EMAIL_ADDRESS: 'gmtrfq@procucev.com',
+      VENDOR_DIRECT_RFQ_GMAIL_REFRESH_TOKEN: 'vendor-direct-token',
+    });
+
+    expect(mailer.notificationsAddress()).toBe('notifications@procucev.store');
+
+    const buyerRes = await mailer.sendBuyerCredentialsEmail({
+      to: 'newbuyer@company.test',
+      recipientName: 'Asha Rao',
+      tempPassword: 'Temp#1234',
+      mobileNumber: '9876543210',
+      mailboxChannel: mailer.DELIVERY_CHANNEL.NOTIFICATIONS,
+    });
+    expect(buyerRes).toMatchObject({ sent: true, messageId: 'id-notif-token' });
+
+    const vendorRes = await mailer.sendVendorCredentialsEmail({
+      to: 'newvendor@supplier.test',
+      recipientName: 'Vikram Dev',
+      buyerOrganizationName: 'Procucev Enterprise',
+      vendorCode: 'V-ADMIN-1',
+      tempPassword: 'Temp#5678',
+      contactPhone: '9876543211',
+      useNotificationsMailbox: true,
+    });
+    expect(vendorRes).toMatchObject({ sent: true, messageId: 'id-notif-token' });
+
+    expect(sends.map((s) => s.token)).toEqual(['notif-token', 'notif-token']);
+    expect(sends[0].raw).toContain('From: "Procucev Enterprise" <notifications@procucev.store>');
+    expect(sends[0].raw).toContain('Reply-To: notifications@procucev.store');
+    expect(sends[1].raw).toContain('From: "Procucev Enterprise" <notifications@procucev.store>');
+    expect(sends[1].raw).toContain('Reply-To: notifications@procucev.store');
+
+    // CM-created vendor credentials must remain untouched on the direct mailbox.
+    const cmMsg = mailer.buildVendorOnboardingEmail({
+      to: 'cmvendor@supplier.test',
+      recipientName: 'CM Vendor',
+      buyerOrganizationName: 'Procucev Enterprise',
+      vendorCode: 'V-CM-1',
+      tempPassword: 'Temp#9999',
+      contactPhone: '9876543212',
+      isCmCreated: true,
+      useNotificationsMailbox: true,
+    });
+    expect(cmMsg.from).toContain('gmtrfq@procucev.com');
+    expect(cmMsg.replyTo).toBe('gmtrfq@procucev.com');
+
+    // Angle-bracket formatted NOTIFICATIONS_EMAIL_ADDRESS + fallback client credentials + unset notifications address fallback
+    const formatted = loadMailer({
+      NOTIFICATIONS_EMAIL_ADDRESS: '"Procucev Alerts" <notifications@procucev.store>',
+      NOTIFICATIONS_GMAIL_REFRESH_TOKEN: 'notif-fallback-cid',
+      GMAIL_CLIENT_ID: 'shared-cid',
+      GMAIL_CLIENT_SECRET: 'shared-secret',
+      SMTP_FROM: 'fallback@procucev.com',
+    });
+    const formattedRes = await formatted.mailer.sendBuyerCredentialsEmail({
+      to: 'angle@company.test',
+      recipientName: 'Angle Buyer',
+      tempPassword: 'Temp#1111',
+      useNotificationsMailbox: true,
+    });
+    expect(formattedRes).toMatchObject({ sent: true, messageId: 'id-notif-fallback-cid' });
+    expect(formatted.sends[0].raw).toContain('notifications@procucev.store');
+    expect(
+      formatted.mailer.buildBuyerCredentialsEmail({
+        to: 'angle@company.test',
+        recipientName: 'Angle Buyer',
+        tempPassword: 'Temp#1111',
+        useNotificationsMailbox: true,
+      }).from
+    ).toBe('"Procucev Alerts" <notifications@procucev.store>');
+
+    const unsetNotif = loadMailer({ SMTP_FROM: 'fallback@procucev.com' });
+    const unsetMsg = unsetNotif.mailer.buildBuyerCredentialsEmail({
+      to: 'unset@company.test',
+      recipientName: 'Unset Buyer',
+      tempPassword: 'Temp#2222',
+      mailboxChannel: unsetNotif.mailer.DELIVERY_CHANNEL.NOTIFICATIONS,
+    });
+    expect(unsetMsg.from).toBe('"Procucev Enterprise" <fallback@procucev.com>');
+    expect(unsetMsg.replyTo).toBeUndefined();
   });
 });
