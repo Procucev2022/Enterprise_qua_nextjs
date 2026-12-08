@@ -2440,21 +2440,23 @@ export default function OpportunityFeed({
                 <tbody className="divide-y divide-slate-100 dark:divide-gray-800">
                   {submittedBids.map((bid) => (
                     <tr key={bid.rfqNumber} className="hover:bg-slate-50/80 dark:hover:bg-gray-850/40 transition-colors">
-                      <td className="px-3 py-3 font-mono font-bold text-slate-900 dark:text-white">{bid.rfqNumber}</td>
-                      <td className="px-3 py-3 font-medium text-slate-800 dark:text-gray-200 max-w-[200px] truncate" title={bid.title}>
+                      <td className="px-3 py-3 font-mono font-bold text-slate-900 dark:text-white whitespace-nowrap" title={bid.rfqNumber}>
+                        {bid.rfqNumber}
+                      </td>
+                      <td className="px-3 py-3 font-medium text-slate-800 dark:text-gray-200 max-w-[200px] truncate whitespace-nowrap" title={bid.title}>
                         {bid.title}
                       </td>
-                      <td className="px-3 py-3 text-slate-600 dark:text-gray-400">
-                        <span className="flex items-center gap-1">
+                      <td className="px-3 py-3 text-slate-600 dark:text-gray-400 max-w-[180px] whitespace-nowrap">
+                        <span className="flex items-center gap-1" title={bid.buyerDetails}>
                           <Building size={12} className="text-slate-400 shrink-0" />
-                          <span>{bid.buyerDetails}</span>
+                          <span className="truncate">{bid.buyerDetails}</span>
                         </span>
                       </td>
-                      <td className="px-3 py-3 font-mono font-bold text-slate-900 dark:text-white text-right">
+                      <td className="px-3 py-3 font-mono font-bold text-slate-900 dark:text-white text-right whitespace-nowrap">
                         {bid.submittedQuoteAmount != null ? formatCurrency(bid.submittedQuoteAmount) : '—'}
                       </td>
-                      <td className="px-3 py-3 text-slate-500 dark:text-gray-400 text-[11px]">{bid.submissionDate}</td>
-                      <td className="px-3 py-3">
+                      <td className="px-3 py-3 text-slate-500 dark:text-gray-400 text-[11px] whitespace-nowrap">{bid.submissionDate}</td>
+                      <td className="px-3 py-3 whitespace-nowrap">
                         <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
                           bid.bidStatus.includes('PO') || bid.bidStatus.includes('Awarded')
                             ? 'bg-purple-100 text-purple-800 dark:bg-purple-950 dark:text-purple-300'

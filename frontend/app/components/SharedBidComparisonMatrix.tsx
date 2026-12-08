@@ -417,21 +417,31 @@ export default function SharedBidComparisonMatrix({
       {/* RFQ Context Header & Follow-Up Strip */}
       <div className="p-3 sm:p-3.5 rounded-xl glass-panel space-y-2.5 border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80 shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <div className="p-2 rounded-lg bg-indigo-50 dark:bg-indigo-600/20 text-indigo-600 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-500/30">
+          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+            <div className="p-2 rounded-lg bg-indigo-50 dark:bg-indigo-600/20 text-indigo-600 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-500/30 shrink-0">
               <Layers size={18} />
             </div>
-            <div>
+            <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2 flex-wrap">
                 <span className="font-extrabold text-slate-900 dark:text-white text-sm mono">{currentRFQ.rfqNumber}</span>
-                {currentRFQ.category && <span className="badge badge-blue">{currentRFQ.category}</span>}
+                {currentRFQ.category && (
+                  <span
+                    className="badge badge-blue max-w-[220px] truncate whitespace-nowrap"
+                    title={currentRFQ.category}
+                  >
+                    {currentRFQ.category}
+                  </span>
+                )}
                 {currentRFQ.chasingActive && (
                   <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/30 flex items-center gap-1">
                     <span className="live-dot" /> {QM.aiChasingActive}
                   </span>
                 )}
               </div>
-              <p className="text-slate-600 dark:text-gray-300 font-medium text-xs mt-0.5">
+              <p
+                className="text-slate-600 dark:text-gray-300 font-medium text-xs mt-0.5 truncate whitespace-nowrap"
+                title={currentRFQ.title || QM.untitledRfq}
+              >
                 {currentRFQ.title || QM.untitledRfq}
               </p>
             </div>
@@ -564,7 +574,13 @@ export default function SharedBidComparisonMatrix({
                 <Globe size={16} className="text-slate-600 dark:text-slate-300 shrink-0" />
                 <span>{QM.matrixHeading}</span>
               </h2>
-              <p className="text-[11px] text-slate-500 dark:text-gray-400 truncate mt-0.5">
+              <p
+                className="text-[11px] text-slate-500 dark:text-gray-400 truncate whitespace-nowrap mt-0.5"
+                title={formatString(QM.rfqSubtitleFormat, {
+                  rfqNumber: currentRFQ.rfqNumber,
+                  summary: rfqSummaryText,
+                })}
+              >
                 {formatString(QM.rfqSubtitleFormat, {
                   rfqNumber: currentRFQ.rfqNumber,
                   summary: rfqSummaryText,
@@ -654,7 +670,10 @@ export default function SharedBidComparisonMatrix({
                         }`}
                       >
                         <div className="inline-flex items-center justify-center gap-1.5 flex-wrap">
-                          <span className="font-bold text-slate-900 dark:text-white">
+                          <span
+                            className="font-bold text-slate-900 dark:text-white truncate whitespace-nowrap max-w-[220px]"
+                            title={quote.vendorName || QM.defaultVendorName}
+                          >
                             {quote.vendorName || QM.defaultVendorName}
                           </span>
                           {badgeText && (
@@ -750,43 +769,35 @@ export default function SharedBidComparisonMatrix({
                         {itemIdx + 1}
                       </td>
                       <td
-                        className={`border border-slate-300 dark:border-gray-700 px-3 py-2 text-left w-[260px] min-w-[240px] max-w-[300px] ${
-                          subtitle ? 'cursor-help' : ''
-                        }`}
-                        tabIndex={subtitle ? 0 : undefined}
-                        onMouseEnter={
-                          subtitle
-                            ? (e) => setSpecTooltip({ title: itemTitle, spec: subtitle, x: e.clientX, y: e.clientY })
-                            : undefined
+                        className="border border-slate-300 dark:border-gray-700 px-3 py-2 text-left w-[260px] min-w-[240px] max-w-[300px] whitespace-nowrap cursor-help"
+                        tabIndex={0}
+                        title={subtitle ? `${itemTitle}\n${QM.specPrefix} ${subtitle}` : itemTitle}
+                        onMouseEnter={(e) =>
+                          setSpecTooltip({ title: itemTitle, spec: subtitle || '', x: e.clientX, y: e.clientY })
                         }
-                        onMouseMove={
-                          subtitle
-                            ? (e) =>
-                                setSpecTooltip({ title: itemTitle, spec: subtitle, x: e.clientX, y: e.clientY })
-                            : undefined
+                        onMouseMove={(e) =>
+                          setSpecTooltip({ title: itemTitle, spec: subtitle || '', x: e.clientX, y: e.clientY })
                         }
-                        onMouseLeave={subtitle ? () => setSpecTooltip(null) : undefined}
-                        onFocus={
-                          subtitle
-                            ? (e) => {
-                                const rect = e.currentTarget.getBoundingClientRect();
-                                setSpecTooltip({ title: itemTitle, spec: subtitle, x: rect.left, y: rect.bottom });
-                              }
-                            : undefined
-                        }
-                        onBlur={subtitle ? () => setSpecTooltip(null) : undefined}
+                        onMouseLeave={() => setSpecTooltip(null)}
+                        onFocus={(e) => {
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          setSpecTooltip({ title: itemTitle, spec: subtitle || '', x: rect.left, y: rect.bottom });
+                        }}
+                        onBlur={() => setSpecTooltip(null)}
                       >
-                        <div className="font-bold text-slate-900 dark:text-white truncate">{itemTitle}</div>
+                        <div className="font-bold text-slate-900 dark:text-white truncate whitespace-nowrap max-w-[276px]">
+                          {itemTitle}
+                        </div>
                         {singleLineSpec && (
-                          <div className="text-[11px] text-slate-500 dark:text-gray-400 mt-0.5 truncate">
+                          <div className="text-[11px] text-slate-500 dark:text-gray-400 mt-0.5 truncate whitespace-nowrap max-w-[276px]">
                             {`${QM.specPrefix} ${singleLineSpec}`}
                           </div>
                         )}
                       </td>
-                      <td className="border border-slate-300 dark:border-gray-700 px-2.5 py-2 text-center mono text-slate-800 dark:text-gray-200 font-medium">
+                      <td className="border border-slate-300 dark:border-gray-700 px-2.5 py-2 text-center mono whitespace-nowrap text-slate-800 dark:text-gray-200 font-medium">
                         {hasQty ? qtyNum : EMPTY_CELL}
                       </td>
-                      <td className="border border-slate-300 dark:border-gray-700 px-2.5 py-2 text-center text-slate-700 dark:text-gray-300 font-medium">
+                      <td className="border border-slate-300 dark:border-gray-700 px-2.5 py-2 text-center whitespace-nowrap text-slate-700 dark:text-gray-300 font-medium">
                         {item.unit || BID_COMPARISON_DEFAULT_UOM}
                       </td>
                       {rowPricings.map((pricing, qIdx) => {
@@ -1003,9 +1014,14 @@ export default function SharedBidComparisonMatrix({
                     <td
                       key={quote.vendorId || qIdx}
                       colSpan={vendorColSpan}
-                      className="border border-slate-300 dark:border-gray-700 px-3 py-2 text-right text-slate-800 dark:text-gray-200"
+                      className="border border-slate-300 dark:border-gray-700 px-3 py-2 text-right whitespace-nowrap text-slate-800 dark:text-gray-200"
                     >
-                      {quote.paymentTerms || EMPTY_CELL}
+                      <div
+                        className="max-w-[220px] ml-auto truncate whitespace-nowrap"
+                        title={quote.paymentTerms || undefined}
+                      >
+                        {quote.paymentTerms || EMPTY_CELL}
+                      </div>
                     </td>
                   ))}
                 </tr>
@@ -1043,9 +1059,14 @@ export default function SharedBidComparisonMatrix({
                       <td
                         key={quote.vendorId || qIdx}
                         colSpan={vendorColSpan}
-                        className="border border-slate-300 dark:border-gray-700 px-3 py-2 text-left text-slate-700 dark:text-gray-300 align-top leading-relaxed"
+                        className="border border-slate-300 dark:border-gray-700 px-3 py-2 text-left text-slate-700 dark:text-gray-300 align-top leading-relaxed max-w-[260px]"
                       >
-                        <div>{quote.remarks || EMPTY_CELL}</div>
+                        <div
+                          className="truncate whitespace-nowrap"
+                          title={quote.remarks || undefined}
+                        >
+                          {quote.remarks || EMPTY_CELL}
+                        </div>
                         {attachments.length > 0 && (
                           <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
                             <span className="text-[10px] font-semibold text-slate-500 dark:text-gray-400">
@@ -1123,7 +1144,7 @@ export default function SharedBidComparisonMatrix({
         </div>
       )}
 
-      {/* Full Specification Dark-Slate Hover Tooltip Popover */}
+      {/* Full Specification & Line Item Hover Tooltip Popover */}
       {specTooltip && (
         <div
           role="tooltip"
@@ -1131,11 +1152,15 @@ export default function SharedBidComparisonMatrix({
           style={{ top: specTooltip.y + 14, left: specTooltip.x + 14 }}
           className="fixed z-50 max-w-md rounded-lg border border-slate-700 bg-slate-900 px-3.5 py-2.5 text-xs text-slate-100 shadow-xl pointer-events-none"
         >
-          <div className="font-bold text-white mb-1">{specTooltip.title}</div>
-          <div className="text-[11px] font-semibold text-slate-300 mb-0.5">{QM.fullSpecificationLabel}</div>
-          <div className="whitespace-pre-wrap break-words leading-relaxed text-slate-100">
-            {specTooltip.spec}
-          </div>
+          <div className="font-bold text-white break-words">{specTooltip.title}</div>
+          {specTooltip.spec && (
+            <>
+              <div className="text-[11px] font-semibold text-slate-300 mt-1 mb-0.5">{QM.fullSpecificationLabel}</div>
+              <div className="whitespace-pre-wrap break-words leading-relaxed text-slate-100">
+                {specTooltip.spec}
+              </div>
+            </>
+          )}
         </div>
       )}
 
