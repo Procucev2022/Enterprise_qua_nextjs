@@ -1343,12 +1343,32 @@ async function updateVendor(req, res, next) {
       logger.warn(`Vendor not found for update: ${id}`, { id }, 'VENDOR_CONTROLLER');
       return res.status(404).json({ success: false, error: `Vendor with ID ${id} not found.` });
     }
-    if (!(await assertVendorOwnership(req, res, existing))) return;
+    const isBuyerCategoryRequest =
+      req.user?.role === 'buyer' &&
+      (req.body?.majorCategory !== undefined ||
+        req.body?.minorCategories !== undefined ||
+        req.body?.clientMappedCategories !== undefined);
+    const hasExplicitForeignOwner = Boolean(
+      existing.buyerId || existing.buyerAccountId || existing.buyerEmail
+    );
+    let buyerCategoryOnlyPlatformEdit = false;
+    if (isBuyerCategoryRequest && !hasExplicitForeignOwner) {
+      const isOwner = await checkVendorOwnership(req.user, existing);
+      if (!isOwner) {
+        buyerCategoryOnlyPlatformEdit = true;
+      }
+    }
+    if (!buyerCategoryOnlyPlatformEdit && !(await assertVendorOwnership(req, res, existing))) return;
     // A vendor editing their own record only gets the self-service field set. A buyer's edit drops the locked
     // statutory identifiers. An admin keeps full field access.
     let updates = { ...(req.body || {}) };
     if (req.user.role === 'vendor') {
       updates = pickVendorSelfEditFields(req.body);
+    } else if (buyerCategoryOnlyPlatformEdit) {
+      updates = {};
+      if (req.body.majorCategory !== undefined) updates.majorCategory = req.body.majorCategory;
+      if (req.body.minorCategories !== undefined) updates.minorCategories = req.body.minorCategories;
+      if (req.body.clientMappedCategories !== undefined) updates.clientMappedCategories = req.body.clientMappedCategories;
     } else if (req.user.role === 'buyer') {
       const { kept, dropped } = splitBuyerLockedFields(req.body);
       updates = kept;
