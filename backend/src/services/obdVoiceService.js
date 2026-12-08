@@ -77,7 +77,8 @@ const _memoryCampaigns = new Map();
  */
 function getConfigProblem() {
   if (!OBD_CONFIG.USERNAME || !OBD_CONFIG.PASSWORD) return 'OBD_USERNAME and OBD_PASSWORD are not set';
-  if (!OBD_CONFIG.DEFAULT_PROMPT_ID) return 'OBD_DEFAULT_PROMPT_ID is not set';
+  // No default voice file is required: each call uses the voice file of its
+  // OBD_CALL_RULES rule. OBD_DEFAULT_PROMPT_ID is only an optional fallback.
   // ICS rejects an empty location ("Parameter Incorrect : location"). An empty
   // `clis` is accepted: ICS assigns the caller number itself.
   if (!OBD_CONFIG.LOCATION) return 'OBD_LOCATION is not set';
@@ -325,7 +326,14 @@ async function sendRfqVoiceReminder(params = {}) {
 
     const safeVendor = String(params.vendorName || 'Partner').replace(/[^a-zA-Z0-9 ]/g, '').slice(0, 30);
     const safeRfq = String(params.rfqNumber || 'RFQ').replace(/[^a-zA-Z0-9-]/g, '').slice(0, 30);
-    const promptId = String(params.promptId || OBD_CONFIG.DEFAULT_PROMPT_ID);
+    const promptId = String(params.promptId || OBD_CONFIG.DEFAULT_PROMPT_ID || '').trim();
+    if (!promptId) {
+      return {
+        success: false,
+        status: 'skipped',
+        error: 'No voice file for this call: set "promptId" on the matching rule in OBD_CALL_RULES',
+      };
+    }
     const isDtmf = Boolean(params.dtmf);
     const useTts = Boolean(params.useTts || (getEnv('OBD_USE_TTS') === 'true'));
     const templateId = useTts ? (isDtmf ? '8' : '7') : (isDtmf ? '1' : '0');
@@ -568,18 +576,39 @@ function recordCallOutcome(rfq, outcome = {}) {
  * @param {string} [args.dtmf]
  * @returns {Promise<object>} sendRfqVoiceReminder result plus `tracked`
  */
+/**
+ * Voice file for a call that does not name one (manual "Call" button, batch
+ * chaser): the reminder rule in OBD_CALL_RULES that fits this vendor now.
+ * '' when the rules are broken or no rule with a voice file fits.
+ */
+async function _voiceForVendor(rfq, vendor) {
+  const obdCallRules = require('./obdCallRules');
+  const { rules, error } = obdCallRules.getRules();
+  if (error) return '';
+  const vendorType = obdCallRules.classifyVendor(rfq, vendor);
+  let downloaded = false;
+  const vendorId = vendor && (vendor.id || vendor.vendorId);
+  if (vendorId && obdCallRules.needsDownloadState(rules, vendorType)) {
+    const domainQueries = require('../db/domainQueries');
+    downloaded = await domainQueries.hasVendorUnlockedRfqInDB(vendorId, [rfq.id, rfq.rfqNumber]).catch(() => false);
+  }
+  return obdCallRules.voiceForVendor(rules, vendorType, downloaded);
+}
+
 async function dispatchVendorCall({ rfq, vendor, source, dtmf, promptId } = {}) {
   const phone = cleanPhoneNumber(vendor?.phone || vendor?.mobile || vendor?.mobileNumber);
   if (!phone) {
     return { success: false, status: 'skipped', error: 'No phone number on record for this vendor', tracked: false };
   }
+  // The scheduler always passes its rule's file (possibly ''); other callers pass none.
+  const voice = promptId !== undefined ? promptId : await _voiceForVendor(rfq, vendor);
   const result = await sendRfqVoiceReminder({
     phone,
     vendorName: vendor.name || vendor.vendorName,
     rfqNumber: rfq.rfqNumber,
     rfqTitle: rfq.title,
     dtmf,
-    ...(promptId ? { promptId } : {}),
+    ...(voice ? { promptId: voice } : {}),
   });
   if (!result.success || !result.campaignId) return { ...result, tracked: false };
 

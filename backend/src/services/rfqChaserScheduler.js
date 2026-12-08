@@ -751,9 +751,10 @@ async function _dispatchCall(rfq, vendor, jobId, followUpOptions = {}, attempt =
   const vendorType = obdCallRules.classifyVendor(rfq, vendor);
   const quoted = obdCallRules.hasVendorQuoted(rfq, vendor);
   const retryNumber = obdCallRules.retryNumberFromJobId(jobId);
+  const stage = obdCallRules.callStageFromJobId(jobId);
 
   let downloaded = false;
-  const needsDownloadState = !quoted && rules.some((r) => r.enabled && r.vendorTypes.includes(vendorType) && r.when !== 'quote_pending');
+  const needsDownloadState = !quoted && stage === obdCallRules.STAGE_REMINDER && obdCallRules.needsDownloadState(rules, vendorType);
   if (needsDownloadState && vendor.id) {
     downloaded = await domainQueries.hasVendorUnlockedRfqInDB(vendor.id, [rfq.id, rfq.rfqNumber]).catch((err) => {
       logger.warn(`[CHASER] Could not read whether ${vendor.name} downloaded ${rfq.rfqNumber}; treating it as not downloaded: ${err.message}`, {}, 'RFQ_CHASER');
@@ -777,10 +778,11 @@ async function _dispatchCall(rfq, vendor, jobId, followUpOptions = {}, attempt =
     lastCallStatus,
     scheduledFrom: createdAt,
     callWindow,
+    stage,
   });
 
   if (decision.action === 'skip') {
-    return skip(decision.reason, { vendorType, rule: decision.rule ? decision.rule.name : null, retryNumber });
+    return skip(decision.reason, { vendorType, stage, rule: decision.rule ? decision.rule.name : null, retryNumber });
   }
   if (decision.action === 'defer') {
     const moved = jobId ? await domainQueries.rescheduleChaserJobInDB(jobId, decision.fireAt.toISOString()).catch(() => false) : false;
@@ -801,7 +803,7 @@ async function _dispatchCall(rfq, vendor, jobId, followUpOptions = {}, attempt =
       rfq,
       vendor: callVendor,
       source: 'scheduler',
-      ...(rule.promptId ? { promptId: rule.promptId } : {}),
+      promptId: rule.promptId || '',
     });
     logger.info(
       `[CHASER] Call → ${vendor.name} for ${rfq.rfqNumber} (rule ${rule.name}${retryNumber ? `, retry ${retryNumber}` : ''}): ${result.success ? `queued (${result.campaignId})` : `not placed — ${result.error || result.status}`}`,
@@ -856,6 +858,18 @@ function _callDelayMsFor(rfq, vendor, fallbackMs) {
   const { rules, error } = obdCallRules.getRules();
   if (error) return fallbackMs;
   const minutes = obdCallRules.firstCallDelayMinutes(rules, obdCallRules.classifyVendor(rfq, vendor));
+  return minutes === null ? null : Math.round(minutes * 60000);
+}
+
+/**
+ * Milliseconds before the "RFQ raised" call to this vendor (rules with
+ * when "rfq_raised"). null when no such rule calls this kind of vendor, or the
+ * rules are broken (nothing new is queued from a broken setting).
+ */
+function _raisedCallDelayMsFor(rfq, vendor) {
+  const { rules, error } = obdCallRules.getRules();
+  if (error) return null;
+  const minutes = obdCallRules.firstCallDelayMinutes(rules, obdCallRules.classifyVendor(rfq, vendor), obdCallRules.STAGE_RAISED);
   return minutes === null ? null : Math.round(minutes * 60000);
 }
 
@@ -992,11 +1006,19 @@ function _chaserDelays() {
 function _buildVendorChaserRows(rfq, vendor, { isV0, smsDelay, callDelay, waDelay, emailDelay }) {
   const vendorKey = _vendorKey(vendor);
   const vendorCallDelay = isV0 ? null : _callDelayMsFor(rfq, vendor, callDelay);
+  const raisedCallDelay = isV0 ? null : _raisedCallDelayMsFor(rfq, vendor);
+  // [job id suffix, channel, delay]. The "RFQ raised" call is a call job with its own ID.
   const steps = isV0
-    ? [['sms', smsDelay]]
-    : [['sms', smsDelay], ...(vendorCallDelay === null ? [] : [['call', vendorCallDelay]]), ['whatsapp', waDelay], ['email', emailDelay]];
-  return steps.map(([channel, delay]) =>
-    _buildChaserJobRecord(_chaserJobId(rfq.rfqNumber, vendorKey, channel), rfq, vendor, channel, delay)
+    ? [['sms', 'sms', smsDelay]]
+    : [
+        ['sms', 'sms', smsDelay],
+        ...(raisedCallDelay === null ? [] : [[obdCallRules.RAISED_JOB_CHANNEL, 'call', raisedCallDelay]]),
+        ...(vendorCallDelay === null ? [] : [['call', 'call', vendorCallDelay]]),
+        ['whatsapp', 'whatsapp', waDelay],
+        ['email', 'email', emailDelay],
+      ];
+  return steps.map(([suffix, channel, delay]) =>
+    _buildChaserJobRecord(_chaserJobId(rfq.rfqNumber, vendorKey, suffix), rfq, vendor, channel, delay)
   );
 }
 
@@ -1087,12 +1109,17 @@ function scheduleVendorChaser(rfq, vendor, creditInfo = {}) {
     return;
   }
 
-  // 2. Call reminder — timing and rules come from OBD_CALL_RULES (obdCallRules.js)
-  const callKey = `${rfqNumber}:${vendorKey}:call`;
-  const vendorCallDelay = _callDelayMsFor(rfq, vendor, callDelay);
-  if (vendorCallDelay !== null && !activeScheduledTimers.has(callKey)) {
-    const callJobId = _chaserJobId(rfqNumber, vendorKey, 'call');
-    const persistPromise = _persistChaserJob(callJobId, rfq, vendor, 'call', vendorCallDelay);
+  // 2. Calls — timing and rules come from OBD_CALL_RULES (obdCallRules.js):
+  //    the "RFQ raised" call (rfq_raised rules) and the reminder call.
+  const callSteps = [
+    [obdCallRules.RAISED_JOB_CHANNEL, _raisedCallDelayMsFor(rfq, vendor)],
+    ['call', _callDelayMsFor(rfq, vendor, callDelay)],
+  ];
+  for (const [suffix, stepDelay] of callSteps) {
+    const callKey = `${rfqNumber}:${vendorKey}:${suffix}`;
+    if (stepDelay === null || activeScheduledTimers.has(callKey)) continue;
+    const callJobId = _chaserJobId(rfqNumber, vendorKey, suffix);
+    const persistPromise = _persistChaserJob(callJobId, rfq, vendor, 'call', stepDelay);
     const callScheduledAt = new Date().toISOString();
     let callPromiseResolve;
     const callPromise = new Promise((resolve) => { callPromiseResolve = resolve; });
@@ -1106,7 +1133,7 @@ function scheduleVendorChaser(rfq, vendor, creditInfo = {}) {
         activeScheduledTimers.delete(callKey);
         callPromiseResolve();
       }
-    }, vendorCallDelay);
+    }, stepDelay);
     activeScheduledTimers.set(callKey, callHandle);
     _registerTimer(rfqNumber, callHandle);
     if (waitUntil) waitUntil(callPromise);
