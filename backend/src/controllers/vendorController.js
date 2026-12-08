@@ -2205,9 +2205,7 @@ async function resolveFallbackVendorRecord({
         if (vendor && (allowForeign || checkForeignOwnership(vendor))) {
           return { vendor, missingEmail: false, missingCategory: false, promoted: false };
         }
-        const foreignMasterMatch = (vendor && !allowForeign && !checkForeignOwnership(vendor))
-          ? vendor
-          : await storeService.getVendorByIdWithDBFallback(candidateEmail, 'all', { fresh: true });
+        const foreignMasterMatch = await storeService.getVendorByIdWithDBFallback(candidateEmail, 'all', { fresh: true });
         if (foreignMasterMatch) {
           if (allowForeign || checkForeignOwnership(foreignMasterMatch)) return { vendor: foreignMasterMatch, missingEmail: false, missingCategory: false, promoted: false };
           const hasExplicitForeignOwner = Boolean(
