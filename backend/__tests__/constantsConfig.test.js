@@ -269,20 +269,14 @@ describe('CHASER_DELAYS', () => {
     });
   });
 
-  test('throws error when CHASER_WHATSAPP_DELAY_MS is invalid (required, no fallback)', () => {
+  test('falls back to 12h default when CHASER_WHATSAPP_DELAY_MS is invalid or missing', () => {
     Object.assign(process.env, {
       CHASER_WHATSAPP_DELAY_MS: 'soon',
     });
-    expect(() => {
-      loadConstants();
-    }).toThrow('Invalid chaser delay value');
-  });
+    expect(loadConstants().CHASER_DELAYS.WHATSAPP_MS).toBe(12 * 60 * 60 * 1000);
 
-  test('throws error when CHASER_WHATSAPP_DELAY_MS is missing (required, no fallback)', () => {
     delete process.env.CHASER_WHATSAPP_DELAY_MS;
-    expect(() => {
-      loadConstants();
-    }).toThrow('Chaser delay is required');
+    expect(loadConstants().CHASER_DELAYS.WHATSAPP_MS).toBe(12 * 60 * 60 * 1000);
   });
 });
 

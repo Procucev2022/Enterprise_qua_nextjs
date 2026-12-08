@@ -2301,45 +2301,24 @@ const SIX_HOURS_MS = 6 * 60 * 60 * 1000;
 const TWELVE_HOURS_MS = 12 * 60 * 60 * 1000;
 const TWENTY_FOUR_HOURS_MS = 24 * 60 * 60 * 1000;
 
-/**
- * Resolves a chaser delay from environment variable, optionally with a fallback default.
- * For WhatsApp delays, the env var is mandatory (no fallback allowed).
- *
- * @param {string|undefined} envVal - The environment variable value
- * @param {number} defaultMs - The fallback default in milliseconds (required for all but WhatsApp)
- * @param {boolean} isRequired - If true, throw an error if envVal is missing or invalid
- * @returns {number} The resolved delay in milliseconds
- * @throws {Error} If isRequired is true and envVal is missing/invalid
- */
-function resolveChaserDelay(envVal, defaultMs, isRequired = false) {
+function resolveChaserDelay(envVal, defaultMs) {
   if (envVal !== undefined && envVal !== null && envVal !== '') {
     const val = Number(envVal);
     if (!isNaN(val) && val >= 0) {
       return val;
     }
-    if (isRequired) {
-      throw new Error(`Invalid chaser delay value: "${envVal}" is not a valid non-negative number`);
-    }
-  }
-  if (isRequired && defaultMs === undefined) {
-    throw new Error('Chaser delay is required but no environment variable or default was provided');
   }
   return defaultMs;
 }
 
 /**
  * RFQ chaser message delays in milliseconds.
- * This object is frozen and exported at module-load time, ensuring that if CHASER_WHATSAPP_DELAY_MS
- * is missing or invalid, the error is thrown immediately during Worker startup before any request handler runs.
- * The backend will fail to initialize with a clear error message, preventing silent misconfiguration.
+ * Defaults to 5m (SMS), 6h (Call), 12h (WhatsApp), 24h (Email) when env vars are unset.
  */
 const CHASER_DELAYS = {
   SMS_MS: resolveChaserDelay(process.env.CHASER_SMS_DELAY_MS, FIVE_MINUTES_MS),
   CALL_MS: resolveChaserDelay(process.env.CHASER_CALL_DELAY_MS, SIX_HOURS_MS),
-  // CHASER_WHATSAPP_DELAY_MS is REQUIRED and has no hardcoded fallback (must be set via environment).
-  // Required env var is validated at module-load time to fail fast and prevent deployment without it.
-  // 12 hours = 12 * 60 * 60 * 1000 = 43,200,000 milliseconds
-  WHATSAPP_MS: resolveChaserDelay(process.env.CHASER_WHATSAPP_DELAY_MS, undefined, true),
+  WHATSAPP_MS: resolveChaserDelay(process.env.CHASER_WHATSAPP_DELAY_MS, TWELVE_HOURS_MS),
   EMAIL_MS: resolveChaserDelay(process.env.CHASER_EMAIL_DELAY_MS, TWENTY_FOUR_HOURS_MS),
 };
 

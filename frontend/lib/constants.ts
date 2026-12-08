@@ -1110,27 +1110,20 @@ export const IST_UTC_OFFSET_MINUTES = 5 * 60 + 30;
  * Throws an error if missing, null, empty, or invalid (non-numeric or negative).
  * The error will block the frontend build to prevent deployment without the required configuration.
  */
-const resolveRequiredWhatsAppDelayMinutes = (): number => {
+const resolveWhatsAppDelayMinutes = (): number => {
   const envValue = process.env.NEXT_PUBLIC_RFQ_WHATSAPP_DELAY_MINUTES;
-  if (envValue === undefined || envValue === null || envValue === '') {
-    throw new Error(
-      'NEXT_PUBLIC_RFQ_WHATSAPP_DELAY_MINUTES environment variable is required. ' +
-      'Set it to 720 (12 hours) or appropriate minutes value. ' +
-      'Without this, the frontend build will fail.'
-    );
+  if (envValue !== undefined && envValue !== null && envValue !== '') {
+    const minutes = Number(envValue);
+    if (!Number.isNaN(minutes) && minutes >= 0) {
+      return minutes;
+    }
   }
-  const minutes = Number(envValue);
-  if (Number.isNaN(minutes) || minutes < 0) {
-    throw new Error(
-      `NEXT_PUBLIC_RFQ_WHATSAPP_DELAY_MINUTES must be a valid non-negative number, got "${envValue}"`
-    );
-  }
-  return minutes;
+  return 12 * 60;
 };
 
 export const RFQ_FOLLOW_UP_DELAY_MINUTES = {
   CALL: 6 * 60,
-  WHATSAPP: resolveRequiredWhatsAppDelayMinutes(),
+  WHATSAPP: resolveWhatsAppDelayMinutes(),
   SMS: 5,
   EMAIL: 24 * 60,
 } as const;
