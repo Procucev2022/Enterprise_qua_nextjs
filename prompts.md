@@ -11606,3 +11606,67 @@ please  check why the otp is not coming for category manager approval no mobile 
 ```text
 please create pr and pass all the coverages to fix this error and check there are working in admin portal also if there error is there and ready to merge in test-v3
 ```
+
+
+---
+
+### Prompt 528
+
+**Timestamp**: 2026-12-08T13:25:09+05:30
+
+```text
+Disable outside-click (backdrop) closing **exclusively** for the **Category Manager Portal → Add New Vendor** (`Register vendor on Procucev and dispatch credentials`) modal so it only closes via its explicit close action (the top-right **`X`** button, **`Cancel`**, or after successful **`Create & Select Vendor`** submission), without affecting any other modal or breaking existing functionality.
+
+### 1. Scope & Strict Isolation (Category Manager `Add New Vendor` Modal Only)
+- **Target Modal ONLY:** Locate the **Add New Vendor** (`Register vendor on Procucev and dispatch credentials`) popup modal used in the **Category Manager Portal** (when inviting/adding a new vendor).
+- **Disable Outside / Backdrop Click Dismissal:**
+  - Remove or disable the backdrop overlay click handler (`onClick` / `onMouseDown` outside the modal dialog container, and `onInteractOutside` / `onEscapeKeyDown` if using a dialog primitive) **for this specific modal only**.
+  - Clicking anywhere on the dimmed background outside the modal card must be a complete no-op so accidental outside clicks never discard entered vendor details.
+- **Explicit Close via `X` Button (and Existing Form Flow):**
+  - Keep the top-right **`X`** icon button wired to close the modal immediately when clicked.
+  - Keep the existing **`Cancel`** button and post-submission auto-close after **`Create & Select Vendor`** succeeds working identically to before so the existing workflow is unbroken.
+- **DO NOT Change Any Other Modal:**
+  - If this modal uses a shared `<Modal>` or `<Dialog>` wrapper component, add an optional prop (e.g., `closeOnOutsideClick?: boolean`, defaulting to `true`) and set `closeOnOutsideClick={false}` **only** on the Category Manager **Add New Vendor** modal.
+  - Leave all other popups and modals across the Category Manager Portal (KPI detail popups, vendor/RFQ modals, etc.) and all other portals completely untouched so they continue closing on outside click as before.
+
+---
+
+### 2. Preserve All Existing Functionality & Flow
+- Do **NOT** alter any form fields, validation, API calls, or state behavior inside **Add New Vendor**:
+  - `COMPANY / VENDOR NAME *`, `CONTACT PERSON *`, `CONTACT NUMBER *`, `EMAIL ADDRESS (CREDENTIALS WILL BE SENT HERE) *`
+  - `DIVISION *` tag selector and `CATEGORY` 3-character search + `Add Tag`
+  - `PINCODE` auto-fill for `STATE` and `CITY`
+  - Credential dispatch email and **`Create & Select Vendor`** selection callback
+
+---
+
+### 3. Verification
+- **Category Manager → Add New Vendor Modal:**
+  - Open the **Add New Vendor** popup, click outside on the dark backdrop overlay multiple times, and confirm the modal stays open with all entered data preserved.
+  - Click the top-right **`X`** button and confirm the modal closes cleanly.
+  - Complete a vendor creation via **`Create & Select Vendor`** and confirm credentials dispatch and vendor selection still work as expected.
+- **Other Category Manager Popups:**
+  - Open another Category Manager popup (e.g., KPI card detail modal or vendor directory modal) and verify clicking outside still closes it normally.
+- Add/update Jest unit tests covering outside-click prevention vs. `X` button close (`>= 90%` per-file coverage), and run `tsc --noEmit`, `next lint`, Jest suites, and `next build`.
+```
+
+
+---
+
+### Prompt 529
+
+**Timestamp**: 2026-12-08T13:30:58+05:30
+
+```text
+create the pr and pass all the coverages and ready to merge in test-v3
+```
+
+---
+
+### Prompt 531
+
+**Timestamp**: 2026-12-08T14:37:06+05:30
+
+```text
+check why when buyer create the rfq in mode1 ,mode2 and add their own vendor the rfq deatils goes to gmtrfqprocucev@gmail in dev and gmtrfq@procucev.com in production but it is goes through invitations only it is goes to procucev vendor not for buyer vendors?
+```
