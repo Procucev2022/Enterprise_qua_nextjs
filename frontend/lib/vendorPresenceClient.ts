@@ -70,6 +70,11 @@ export async function sendVendorHeartbeat(data?: {
       body: JSON.stringify(data || {}),
     });
 
+    if (res.status === 401) {
+      authClient.setSession(null, null);
+      return { success: false };
+    }
+
     if (!res.ok) {
       throw new Error(`HTTP ${res.status}`);
     }

@@ -362,6 +362,10 @@ const EVENT_OUTBOX_MAX_BATCH_SIZE = 25;
 const EVENT_OUTBOX_LEASE_MS = 5 * 60 * 1000;
 const EVENT_OUTBOX_RETRY_BASE_MS = 1000;
 const EVENT_OUTBOX_RETRY_MAX_MS = 15 * 60 * 1000;
+// When every mail provider is already cooling down (e.g., revoked OAuth token), defer email
+// outbox jobs in 15–30 minute steps without burning attempts toward dead-letter.
+const EVENT_OUTBOX_MAIL_COOLDOWN_DEFER_MIN_MS = 15 * 60 * 1000;
+const EVENT_OUTBOX_MAIL_COOLDOWN_DEFER_MAX_MS = 30 * 60 * 1000;
 const EVENT_OUTBOX_ENQUEUE_ATTEMPTS = 3;
 const EVENT_OUTBOX_ENQUEUE_RETRY_MS = 50;
 const EVENT_OUTBOX_POLL_INTERVAL_MS = 60 * 1000;
@@ -627,6 +631,24 @@ const STORE_HYDRATION_CONFIG = Object.freeze({
   // After a failed load, store-backed requests fail fast for this long instead of starting another load.
   FAILURE_BACKOFF_MS: 5000,
   FAILURE_RETRY_AFTER_SECONDS: 5,
+  // Explicit allowlist of route prefixes that still have any legacy storeService-backed handlers.
+  // Any unknown /api/* path (such as /api/.env or scanner 404 probes) falls outside this list and
+  // skips the 8-table cold-isolate hydrateFromDB() batch before Express returns 404.
+  HYDRATED_PREFIXES: Object.freeze([
+    '/graphql',
+    '/api/graphql',
+    '/api/rfqs',
+    '/api/vendors',
+    '/api/buyer-accounts',
+    '/api/bootstrap',
+    '/api/evaluations',
+    '/api/audit',
+    '/api/ai-feed',
+    '/api/system-config',
+    '/api/support-chat',
+    '/api/catalogue',
+    '/api/reports',
+  ]),
   SKIP_PATHS: Object.freeze([
     '/',
     '/health',
@@ -5079,6 +5101,8 @@ module.exports = {
   EVENT_OUTBOX_LEASE_MS,
   EVENT_OUTBOX_RETRY_BASE_MS,
   EVENT_OUTBOX_RETRY_MAX_MS,
+  EVENT_OUTBOX_MAIL_COOLDOWN_DEFER_MIN_MS,
+  EVENT_OUTBOX_MAIL_COOLDOWN_DEFER_MAX_MS,
   EVENT_OUTBOX_ENQUEUE_ATTEMPTS,
   EVENT_OUTBOX_ENQUEUE_RETRY_MS,
   EVENT_OUTBOX_POLL_INTERVAL_MS,

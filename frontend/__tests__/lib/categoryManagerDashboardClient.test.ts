@@ -3,6 +3,7 @@ import {
   fetchDashboardRecords,
 } from '@/lib/categoryManagerDashboardClient';
 import { authClient } from '@/lib/authClient';
+import { logger } from '@/lib/logger';
 
 describe('categoryManagerDashboardClient Suite', () => {
   beforeEach(() => {
@@ -90,6 +91,23 @@ describe('categoryManagerDashboardClient Suite', () => {
       expect(resFallback.success).toBe(false);
       expect(resFallback.status).toBe(502);
       expect(resFallback.error).toBe('HTTP 502: Bad Gateway');
+
+      // 401 session expiration logs at WARN rather than ERROR
+      const warnSpy = jest.spyOn(logger, 'warn');
+      const errorSpy = jest.spyOn(logger, 'error');
+      global.fetch = jest.fn().mockResolvedValueOnce({
+        ok: false,
+        status: 401,
+        statusText: 'Unauthorized',
+        text: jest.fn().mockResolvedValue('Session expired'),
+      });
+      const res401 = await fetchDashboardMetrics();
+      expect(res401.success).toBe(false);
+      expect(res401.status).toBe(401);
+      expect(warnSpy).toHaveBeenCalledWith('Dashboard metrics request failed', expect.objectContaining({ status: 401 }), 'CM_DASHBOARD_CLIENT');
+      expect(errorSpy).not.toHaveBeenCalled();
+      warnSpy.mockRestore();
+      errorSpy.mockRestore();
     });
 
     test('handles network exceptions (Error and non-Error objects)', async () => {
@@ -173,6 +191,23 @@ describe('categoryManagerDashboardClient Suite', () => {
       expect(resFallback.success).toBe(false);
       expect(resFallback.status).toBe(500);
       expect(resFallback.error).toBe('HTTP 500: Internal Error');
+
+      // 401 session expiration logs at WARN rather than ERROR
+      const warnSpy = jest.spyOn(logger, 'warn');
+      const errorSpy = jest.spyOn(logger, 'error');
+      global.fetch = jest.fn().mockResolvedValueOnce({
+        ok: false,
+        status: 401,
+        statusText: 'Unauthorized',
+        text: jest.fn().mockResolvedValue('Session expired'),
+      });
+      const res401 = await fetchDashboardRecords({ type: 'total_rfqs' });
+      expect(res401.success).toBe(false);
+      expect(res401.status).toBe(401);
+      expect(warnSpy).toHaveBeenCalledWith('Dashboard records request failed', expect.objectContaining({ status: 401 }), 'CM_DASHBOARD_CLIENT');
+      expect(errorSpy).not.toHaveBeenCalled();
+      warnSpy.mockRestore();
+      errorSpy.mockRestore();
     });
 
     test('handles network exceptions for records', async () => {

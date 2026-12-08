@@ -93,6 +93,10 @@ describe('App & Server Dedicated Branch Boost Suite', () => {
       await request(app).get('/api/enterprise-inquiries').expect(401);
       await request(app).get('/api/db/status');
       await request(app).get('/api/bot/webhook');
+      await request(app).get('/api/.env').expect(404);
+      await request(app).get('/api/v1/.env').expect(404);
+      await request(app).get('/api/staging/.env').expect(404);
+      await request(app).get('/api/unknown-scanner-probe').expect(404);
       expect(hydrateSpy).not.toHaveBeenCalled();
 
       storeService.isHydratedFromDB = origHydrated;

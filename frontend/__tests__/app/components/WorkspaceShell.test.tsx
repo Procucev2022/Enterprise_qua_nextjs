@@ -70,6 +70,21 @@ describe('WorkspaceShell route guard', () => {
     unmount();
   });
 
+  it('skips vendor heartbeat when no active auth token is available', () => {
+    const tokenSpy = jest.spyOn(authClient, 'getToken').mockReturnValue(null);
+    mockStore({ isLoggedIn: true, currentRole: 'vendor' });
+
+    const { unmount } = render(
+      <WorkspaceShell role="vendor">
+        <p>vendor screen</p>
+      </WorkspaceShell>
+    );
+
+    expect(sendVendorHeartbeat).not.toHaveBeenCalled();
+    unmount();
+    tokenSpy.mockRestore();
+  });
+
   it('renders the requested screen for a matching role', () => {
     mockStore({ isLoggedIn: true, currentRole: 'buyer' });
 

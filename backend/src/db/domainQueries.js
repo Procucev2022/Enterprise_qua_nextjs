@@ -46,6 +46,8 @@ const {
   normalizePincodeDigits,
   exclusiveDigitPrefixUpperBound,
   exclusiveNocasePrefixUpperBound,
+  compareVendorPincodeProximity,
+  foldCategoryDashes,
   expandCategoryDashVariants,
   isVendorInactive,
 } = require('../config/constants');
@@ -71,6 +73,11 @@ const TAXONOMY_TERM_MAJORS = new Map();
   }
 
   for (const [canonicalLower, family] of majorFamilies.entries()) {
+    for (const majorLabel of Array.from(family)) {
+      for (const variant of expandCategoryDashVariants([majorLabel])) {
+        family.add(variant);
+      }
+    }
     for (const majorLabel of family) {
       TAXONOMY_MAJOR_NAMES.add(majorLabel);
       if (!TAXONOMY_TERM_MAJORS.has(majorLabel)) TAXONOMY_TERM_MAJORS.set(majorLabel, new Set());
@@ -80,9 +87,11 @@ const TAXONOMY_TERM_MAJORS = new Map();
   }
 
   const registerMinorKey = (termKey, family) => {
-    if (!TAXONOMY_TERM_MAJORS.has(termKey)) TAXONOMY_TERM_MAJORS.set(termKey, new Set());
-    const targetSet = TAXONOMY_TERM_MAJORS.get(termKey);
-    for (const famLabel of family) targetSet.add(famLabel);
+    for (const variant of expandCategoryDashVariants([termKey])) {
+      if (!TAXONOMY_TERM_MAJORS.has(variant)) TAXONOMY_TERM_MAJORS.set(variant, new Set());
+      const targetSet = TAXONOMY_TERM_MAJORS.get(variant);
+      for (const famLabel of family) targetSet.add(famLabel);
+    }
   };
 
   for (const group of DEFAULT_CATEGORY_TAXONOMY) {
@@ -145,12 +154,24 @@ function buildD1CategoryMatchFilter(cleaned) {
         OR raw LIKE $${pJson}
       )`);
     } else {
-      d1Params.push(`%${sig}%`);
-      const p = d1Params.length;
-      d1OrGroups.push(`(
-        major_category LIKE $${p}
-        OR raw LIKE $${p}
-      )`);
+      const majorFamily = TAXONOMY_MAJOR_NAMES.has(sig) ? TAXONOMY_TERM_MAJORS.get(sig) : null;
+      const isDashVariantMajor = Boolean(
+        majorFamily && Array.from(majorFamily).some((label) => label !== sig && foldCategoryDashes(label) === foldCategoryDashes(sig))
+      );
+      if (isDashVariantMajor) {
+        const famPlaceholders = Array.from(majorFamily).map((label) => {
+          d1Params.push(label);
+          return `$${d1Params.length}`;
+        });
+        d1OrGroups.push(`major_category COLLATE NOCASE IN (${famPlaceholders.join(', ')})`);
+      } else {
+        d1Params.push(`%${sig}%`);
+        const p = d1Params.length;
+        d1OrGroups.push(`(
+          major_category LIKE $${p}
+          OR raw LIKE $${p}
+        )`);
+      }
     }
   }
 
@@ -161,6 +182,7 @@ function buildD1CategoryMatchFilter(cleaned) {
     AND json_extract(raw,'$.buyerAccountId') IS NULL`;
 
   return {
+    allSignalsCovered,
     d1Params,
     whereD1: `WHERE ${majorPrefixClause}(${d1OrGroups.join(' OR ')}) AND ${publicD1}`,
   };
@@ -1216,6 +1238,7 @@ async function executePincodeTieredPublicVendorQuery({
   baseD1Params,
   safeLimit,
   pincode,
+  hasMajorScope = true,
   fallbackPgSql,
   fallbackD1Sql,
   fallbackPgParams,
@@ -1243,6 +1266,19 @@ async function executePincodeTieredPublicVendorQuery({
   if (stages.length === 0) {
     const rawRows = await runFallbackQuery(safeLimit);
     return rawRows.map((row) => parseVendorRaw(row.raw));
+  }
+
+  // On D1, idx_vendors_major_pincode_created_at leads with major_category COLLATE NOCASE.
+  // Without a major_category prefix, running progressive pincode stages executes up to 5 full
+  // table scans of vendors (~634k rows) and trips D1 overload. Run ONE scan and rank by pincode
+  // proximity in JavaScript instead.
+  const isD1 = Boolean(d1Bridge.getD1Binding() || d1Bridge.getD1HttpClient());
+  if (!hasMajorScope && isD1) {
+    const fetchLimit = Math.min(Math.max(safeLimit * 4, 200), 500);
+    const rawRows = await runFallbackQuery(fetchLimit);
+    const parsed = rawRows.map((row) => parseVendorRaw(row.raw)).filter(Boolean);
+    parsed.sort((a, b) => compareVendorPincodeProximity(a, b, pincode));
+    return parsed.slice(0, safeLimit);
   }
 
   const collected = [];
@@ -1293,8 +1329,10 @@ async function executePincodeTieredPublicVendorQuery({
     appendUniqueVendors(collected, seenKeys, res?.rows || [], safeLimit);
   };
 
-  for (const stageTiers of stages) {
+  for (let stageIdx = 0; stageIdx < stages.length; stageIdx += 1) {
+    const stageTiers = stages[stageIdx];
     if (collected.length >= safeLimit) break;
+    if (stageIdx > 0 && collected.length > 0 && d1Bridge.isD1Overloaded()) break;
     // Request up to safeLimit per tier arm so narrower pincode rows matched earlier in the same
     // range (which get deduplicated) cannot crowd out new regional/district rows.
     if (stageTiers.length === 1) {
@@ -1322,12 +1360,13 @@ async function executePincodeTieredPublicVendorQuery({
     } else {
       for (const tier of stageTiers) {
         if (collected.length >= safeLimit) break;
+        if (collected.length > 0 && d1Bridge.isD1Overloaded()) break;
         await runSingleArm(tier, safeLimit);
       }
     }
   }
 
-  if (collected.length < safeLimit) {
+  if (collected.length < safeLimit && !(collected.length > 0 && d1Bridge.isD1Overloaded())) {
     // Request full safeLimit when overlapping local rows exist so nationwide fallback can top up cleanly.
     const fallbackRows = await runFallbackQuery(safeLimit);
     appendUniqueVendors(collected, seenKeys, fallbackRows, safeLimit);
@@ -1472,7 +1511,7 @@ async function getPublicVendorsByMinorCategoryFromDB(minorSearchTerms, majorCate
       .toLowerCase();
     return terms.some((term) => haystack.includes(term));
   }).length;
-  if (verifiedPrimaryCount >= safeLimit || broadTerms.length === 0) {
+  if (verifiedPrimaryCount >= safeLimit || broadTerms.length === 0 || d1Bridge.isD1Overloaded()) {
     return primaryRows;
   }
 
@@ -1565,8 +1604,27 @@ async function getPublicVendorsMatchingCategories(signals, limit = 100, options 
   const publicPg = `lower(raw->>'buyerId') IS NULL AND lower(raw->>'buyerAccountId') IS NULL`;
   const wherePg = `WHERE (${orGroups.join(' OR ')}) AND ${publicPg}`;
   const basePgWhere = wherePg.replace(/^WHERE\s+/i, '');
-  const { d1Params, whereD1 } = buildD1CategoryMatchFilter(cleaned);
+  const { allSignalsCovered, d1Params, whereD1 } = buildD1CategoryMatchFilter(cleaned);
   const baseD1Where = whereD1.replace(/^WHERE\s+/i, '');
+
+  // When a custom/unmapped signal cannot be narrowed by major_category, scan the compact
+  // vendor_search_text table (60-byte rows vs ~1 KB vendor JSON) once completed.
+  const useSearchTextOnD1 = !allSignalsCovered
+    && Boolean(d1Bridge.getD1Binding() || d1Bridge.getD1HttpClient())
+    && await vendorSearchTextQueries.isVendorSearchTextReady();
+  let fallbackD1Params = d1Params;
+  let fallbackD1Sql = (limitIdx) => `SELECT raw FROM vendors ${whereD1} ORDER BY created_at DESC LIMIT $${limitIdx}`;
+  if (useSearchTextOnD1) {
+    const stParams = cleaned.map((sig) => `%${sig}%`);
+    const stOr = stParams.map((_, idx) => `s.search_text LIKE $${idx + 1}`).join(' OR ');
+    const stPublic = `(vendors.source IS NULL OR vendors.source NOT IN ('buyer_manual', 'buyer_uploaded', 'buyer_excel', 'historical_purchase_dump'))
+      AND json_extract(vendors.raw,'$.buyerId') IS NULL
+      AND json_extract(vendors.raw,'$.buyerAccountId') IS NULL`;
+    fallbackD1Params = stParams;
+    fallbackD1Sql = (limitIdx) => `SELECT vendors.raw AS raw FROM ${vendorSearchTextQueries.VENDOR_SEARCH_TEXT_FROM}
+      WHERE (${stOr}) AND ${stPublic}
+      ORDER BY s.created_at DESC LIMIT $${limitIdx}`;
+  }
 
   const safeLimit = Math.min(Math.max(Number(limit) || 100, 1), 500);
   return executePincodeTieredPublicVendorQuery({
@@ -1576,10 +1634,11 @@ async function getPublicVendorsMatchingCategories(signals, limit = 100, options 
     baseD1Params: d1Params,
     safeLimit,
     pincode: options?.pincode,
+    hasMajorScope: allSignalsCovered,
     fallbackPgSql: (limitIdx) => `SELECT raw FROM vendors ${wherePg} ORDER BY created_at DESC LIMIT $${limitIdx}`,
-    fallbackD1Sql: (limitIdx) => `SELECT raw FROM vendors ${whereD1} ORDER BY created_at DESC LIMIT $${limitIdx}`,
+    fallbackD1Sql,
     fallbackPgParams: params,
-    fallbackD1Params: d1Params,
+    fallbackD1Params,
   });
 }
 
@@ -2699,22 +2758,12 @@ async function getRFQsPageFromDB({
   const pgWhere = pgConditions.length > 0 ? `WHERE ${pgConditions.join(' AND ')}` : '';
   const d1Where = d1Conditions.length > 0 ? `WHERE ${d1Conditions.join(' AND ')}` : '';
 
-  const countSql = `SELECT COUNT(*)::int AS total FROM rfqs ${pgWhere}`.trim();
-  const d1CountSql = `SELECT CAST(COUNT(*) AS INTEGER) AS total FROM rfqs ${d1Where}`.trim();
-
-  const countResult = await pool.query(
-    countSql,
-    params,
-    { d1: true, d1Text: d1CountSql }
-  );
-  const total = parseInt(countResult.rows[0]?.total || 0, 10);
-
   const dataParams = [...params, parsedLimit, offset];
   const limitIdx = dataParams.length - 1;
   const offsetIdx = dataParams.length;
 
-  const dataSql = `SELECT raw FROM rfqs ${pgWhere} ORDER BY created_at DESC LIMIT $${limitIdx} OFFSET $${offsetIdx}`.trim();
-  const d1DataSql = `SELECT raw FROM rfqs ${d1Where} ORDER BY created_at DESC LIMIT $${limitIdx} OFFSET $${offsetIdx}`.trim();
+  const dataSql = `SELECT raw, COUNT(*) OVER()::int AS total_count FROM rfqs ${pgWhere} ORDER BY created_at DESC LIMIT $${limitIdx} OFFSET $${offsetIdx}`.trim();
+  const d1DataSql = `SELECT raw, CAST(COUNT(*) OVER() AS INTEGER) AS total_count FROM rfqs ${d1Where} ORDER BY created_at DESC LIMIT $${limitIdx} OFFSET $${offsetIdx}`.trim();
 
   const dataResult = await pool.query(
     dataSql,
@@ -2722,7 +2771,20 @@ async function getRFQsPageFromDB({
     { d1: true, d1Text: d1DataSql }
   );
 
-  const rows = (dataResult && dataResult.rows) ? dataResult.rows.map((row) => parseRaw(row.raw)) : [];
+  const rawRows = (dataResult && Array.isArray(dataResult.rows)) ? dataResult.rows : [];
+  let total = rawRows.length > 0 ? parseInt(rawRows[0].total_count || 0, 10) : 0;
+  if (rawRows.length === 0 && offset > 0) {
+    const countSql = `SELECT COUNT(*)::int AS total FROM rfqs ${pgWhere}`.trim();
+    const d1CountSql = `SELECT CAST(COUNT(*) AS INTEGER) AS total FROM rfqs ${d1Where}`.trim();
+    const countResult = await pool.query(
+      countSql,
+      params,
+      { d1: true, d1Text: d1CountSql }
+    );
+    total = parseInt(countResult.rows?.[0]?.total || 0, 10);
+  }
+
+  const rows = rawRows.map((row) => parseRaw(row.raw));
   return { rows, total };
 }
 
@@ -3102,6 +3164,136 @@ async function recordRfqVendorInviteInDB({
     senderMailbox: cleanMailbox,
     replyToQuoteAllowed: normalizedReplyAllowed,
   };
+}
+
+const D1_BULK_BATCH_MAX_STATEMENTS = 50;
+
+const RECORD_RFQ_VENDOR_INVITE_D1_SQL = `INSERT INTO rfq_vendor_invites (
+  id, rfq_id, rfq_number, vendor_id, vendor_email, invite_message_id, invited_at,
+  invite_channel, invite_origin, sender_mailbox, reply_to_quote_allowed, updated_at
+)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, CURRENT_TIMESTAMP)
+ON CONFLICT (rfq_number, vendor_email) DO UPDATE SET
+  rfq_id = COALESCE(excluded.rfq_id, rfq_vendor_invites.rfq_id),
+  vendor_id = COALESCE(excluded.vendor_id, rfq_vendor_invites.vendor_id),
+  invite_message_id = COALESCE(excluded.invite_message_id, rfq_vendor_invites.invite_message_id),
+  invite_channel = COALESCE(excluded.invite_channel, rfq_vendor_invites.invite_channel),
+  invite_origin = COALESCE(excluded.invite_origin, rfq_vendor_invites.invite_origin),
+  sender_mailbox = COALESCE(excluded.sender_mailbox, rfq_vendor_invites.sender_mailbox),
+  reply_to_quote_allowed = COALESCE(excluded.reply_to_quote_allowed, rfq_vendor_invites.reply_to_quote_allowed),
+  invited_at = CASE
+    WHEN excluded.invited_at < rfq_vendor_invites.invited_at THEN excluded.invited_at
+    ELSE rfq_vendor_invites.invited_at
+  END,
+  updated_at = CURRENT_TIMESTAMP`;
+
+const STAMP_RFQ_QUOTES_DISPATCH_DUE_D1_SQL = `UPDATE rfqs
+  SET quotes_dispatch_due_at = COALESCE(quotes_dispatch_due_at, $2),
+      raw = CASE
+        WHEN COALESCE(json_extract(raw, '$.quotesDispatchDueAt'), '') = '' THEN json_patch(raw, $3)
+        ELSE raw
+      END,
+      updated_at = CURRENT_TIMESTAMP
+  WHERE rfq_number = $1`;
+
+/**
+ * Bulk-persist multiple outbound RFQ vendor invite rows in a single D1 batch (plus ONE
+ * `UPDATE rfqs` per RFQ for quotesDispatchDueAt instead of one per invited vendor).
+ */
+async function bulkRecordRfqVendorInvitesInDB(invites = [], { quotesDispatchDueAt = null } = {}) {
+  if (!pool.hasStorage() || !Array.isArray(invites) || invites.length === 0) return [];
+  const normalized = [];
+  const seen = new Set();
+  for (const item of invites) {
+    if (!item || !item.rfqNumber || !item.vendorEmail) continue;
+    const cleanRfqNumber = String(item.rfqNumber).trim();
+    const cleanEmail = String(item.vendorEmail).trim().toLowerCase();
+    if (!cleanRfqNumber || !cleanEmail) continue;
+    const dedupeKey = `${cleanRfqNumber}:${cleanEmail}`;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+    const normalizedReplyAllowed = typeof item.replyToQuoteAllowed === 'boolean' ? item.replyToQuoteAllowed : null;
+    normalized.push({
+      id: `invite:${cleanRfqNumber}:${cleanEmail}`.slice(0, 128),
+      rfqId: item.rfqId || null,
+      rfqNumber: cleanRfqNumber,
+      vendorId: item.vendorId || null,
+      vendorEmail: cleanEmail,
+      inviteMessageId: item.inviteMessageId || null,
+      invitedAt: item.invitedAt || new Date().toISOString(),
+      quotesDispatchDueAt: item.quotesDispatchDueAt || quotesDispatchDueAt || null,
+      inviteChannel: item.inviteChannel ? String(item.inviteChannel).trim().toLowerCase() : null,
+      inviteOrigin: item.inviteOrigin ? String(item.inviteOrigin).trim().toLowerCase() : null,
+      senderMailbox: item.senderMailbox ? String(item.senderMailbox).trim().toLowerCase() : null,
+      replyToQuoteAllowed: normalizedReplyAllowed,
+    });
+  }
+  if (normalized.length === 0) return [];
+  if (normalized.length === 1) {
+    const single = await recordRfqVendorInviteInDB(normalized[0]);
+    return single ? [single] : [];
+  }
+
+  const dueByRfq = new Map();
+  for (const row of normalized) {
+    if (row.quotesDispatchDueAt && !dueByRfq.has(row.rfqNumber)) {
+      dueByRfq.set(row.rfqNumber, row.quotesDispatchDueAt);
+    }
+  }
+
+  const d1Binding = d1Bridge.getD1Binding();
+  if (d1Binding) {
+    const statements = normalized.map((row) => ({
+      text: RECORD_RFQ_VENDOR_INVITE_D1_SQL,
+      params: [
+        row.id,
+        row.rfqId,
+        row.rfqNumber,
+        row.vendorId,
+        row.vendorEmail,
+        row.inviteMessageId,
+        row.invitedAt,
+        row.inviteChannel,
+        row.inviteOrigin,
+        row.senderMailbox,
+        row.replyToQuoteAllowed === null ? null : (row.replyToQuoteAllowed ? 1 : 0),
+      ],
+    }));
+    for (const [rfqNumber, dueIso] of dueByRfq.entries()) {
+      statements.push({
+        text: STAMP_RFQ_QUOTES_DISPATCH_DUE_D1_SQL,
+        params: [rfqNumber, dueIso, JSON.stringify({ quotesDispatchDueAt: dueIso })],
+      });
+    }
+    for (let i = 0; i < statements.length; i += D1_BULK_BATCH_MAX_STATEMENTS) {
+      await d1Bridge.batchD1(d1Binding, statements.slice(i, i + D1_BULK_BATCH_MAX_STATEMENTS));
+    }
+    if (dueByRfq.size > 0) queryCache.invalidate('rfqs');
+    return normalized;
+  }
+
+  // Non-Workers (PostgreSQL / D1 HTTP): insert rows without repeating UPDATE rfqs per row,
+  // then stamp quotesDispatchDueAt once per RFQ.
+  for (const row of normalized) {
+    await recordRfqVendorInviteInDB({ ...row, quotesDispatchDueAt: null });
+  }
+  for (const [rfqNumber, dueIso] of dueByRfq.entries()) {
+    const duePatch = JSON.stringify({ quotesDispatchDueAt: dueIso });
+    await pool.query(
+      `UPDATE rfqs
+       SET quotes_dispatch_due_at = COALESCE(quotes_dispatch_due_at, $2),
+           raw = CASE
+             WHEN COALESCE(raw->>'quotesDispatchDueAt', '') = '' THEN raw || $3::jsonb
+             ELSE raw
+           END,
+           updated_at = now()
+       WHERE rfq_number = $1`,
+      [rfqNumber, dueIso, duePatch],
+      { d1: true, d1Text: STAMP_RFQ_QUOTES_DISPATCH_DUE_D1_SQL }
+    );
+  }
+  if (dueByRfq.size > 0) queryCache.invalidate('rfqs');
+  return normalized;
 }
 
 /** Look up an RFQ vendor invite by one or more RFC2822 Message-IDs. */
@@ -3940,10 +4132,21 @@ async function bulkInsertNotificationsInDB(notifications) {
 
   const d1Binding = d1Bridge.getD1Binding();
   if (d1Binding) {
-    const statements = notifications.map((notification) => makeInsertStatement([notification]));
-    const results = await d1Bridge.batchD1(d1Binding, statements);
+    // Pack up to D1_NOTIFICATION_INSERT_BATCH_SIZE rows per INSERT (14 * 7 = 98 <= 100 D1 params)
+    // and send up to D1_BULK_BATCH_MAX_STATEMENTS per db.batch() round trip.
+    const statements = [];
+    for (let index = 0; index < notifications.length; index += D1_NOTIFICATION_INSERT_BATCH_SIZE) {
+      statements.push(makeInsertStatement(notifications.slice(index, index + D1_NOTIFICATION_INSERT_BATCH_SIZE)));
+    }
+    const insertedIds = [];
+    for (let index = 0; index < statements.length; index += D1_BULK_BATCH_MAX_STATEMENTS) {
+      const results = await d1Bridge.batchD1(d1Binding, statements.slice(index, index + D1_BULK_BATCH_MAX_STATEMENTS));
+      for (const result of results) {
+        insertedIds.push(...(result.rows || []).map((row) => row.id));
+      }
+    }
     queryCache.invalidate('notifications');
-    return results.flatMap((result) => result.rows.map((row) => row.id));
+    return insertedIds;
   }
 
   const d1HttpClient = d1Bridge.getD1HttpClient();
@@ -5195,6 +5398,7 @@ module.exports = {
   extendRFQOnceInDB,
   deleteRFQInDB,
   recordRfqVendorInviteInDB,
+  bulkRecordRfqVendorInvitesInDB,
   findRfqVendorInviteByMessageIdsFromDB,
   findOpenVendorInvitesWithinWindowFromDB,
   findRfqVendorInvitesByRfqNumberFromDB,

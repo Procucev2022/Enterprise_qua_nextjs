@@ -999,16 +999,17 @@ function pickUpdatableRfqFields(body) {
 async function getRFQs(req, res, next) {
   try {
     const scope = await resolveRfqReadScope(req);
-    if (scope.restricted && scope.role === 'buyer' && scope.buyerAccountId) {
-      await storeService.syncRFQsFromDB(true, scope.buyerAccountId);
-    } else {
-      await storeService.syncRFQsFromDB(true);
-    }
-    let rfqs = scopedRfqList(scope);
-    rfqs = rfqs.slice().sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
     const limit = (req.query && req.query.limit && Number.isInteger(Number(req.query.limit)) && Number(req.query.limit) > 0)
       ? Math.min(Number(req.query.limit), 500)
       : 200;
+    const syncLimit = (scope.restricted && scope.role === 'vendor') ? 200 : limit;
+    if (scope.restricted && scope.role === 'buyer' && scope.buyerAccountId) {
+      await storeService.syncRFQsFromDB(true, scope.buyerAccountId, limit);
+    } else {
+      await storeService.syncRFQsFromDB(true, null, syncLimit);
+    }
+    let rfqs = scopedRfqList(scope);
+    rfqs = rfqs.slice().sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
     rfqs = rfqs.slice(0, limit);
     const summaryOnly = req.query && req.query.summary === 'true';
     const data = summaryOnly

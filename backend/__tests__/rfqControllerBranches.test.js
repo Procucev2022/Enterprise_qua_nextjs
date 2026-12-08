@@ -2803,9 +2803,21 @@ describe('rfqController Comprehensive Branch Coverage', () => {
           listRes,
           next
         );
-        expect(syncSpy).toHaveBeenCalledWith(true, 'buyer-sync-1');
+        expect(syncSpy).toHaveBeenCalledWith(true, 'buyer-sync-1', 200);
         expect(listRes.setHeader).toHaveBeenCalledWith('Cache-Control', 'private, no-cache, no-store, must-revalidate');
         expect(listRes.data.data[0].status).toBe('Closed');
+
+        syncSpy.mockClear();
+        const cappedRes = { ...mockRes(), setHeader: jest.fn() };
+        await rfqController.getRFQs(
+          {
+            query: { limit: '25' },
+            user: { role: 'buyer', buyerAccountId: 'buyer-sync-1', email: 'buyer@sync.test' },
+          },
+          cappedRes,
+          next
+        );
+        expect(syncSpy).toHaveBeenCalledWith(true, 'buyer-sync-1', 25);
       } finally {
         getByIdSpy.mockRestore();
         getByIdAsyncSpy.mockRestore();

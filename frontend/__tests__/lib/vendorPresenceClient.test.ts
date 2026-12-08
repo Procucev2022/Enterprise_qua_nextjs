@@ -1,5 +1,6 @@
 import { getVendorPresence, sendVendorHeartbeat } from '@/lib/vendorPresenceClient';
 import { authClient } from '@/lib/authClient';
+import { logger } from '@/lib/logger';
 
 jest.mock('@/lib/logger', () => ({
   logger: {
@@ -151,6 +152,20 @@ describe('vendorPresenceClient', () => {
 
       const res = await sendVendorHeartbeat({ identifier: 'bad' });
       expect(res.success).toBe(false);
+    });
+
+    it('silently clears session and returns success: false on 401 without warning noise', async () => {
+      const setSessionSpy = jest.spyOn(authClient, 'setSession').mockImplementation(() => {});
+      global.fetch = jest.fn().mockResolvedValue({
+        ok: false,
+        status: 401,
+      } as Response);
+
+      const res = await sendVendorHeartbeat({ status: 'online' });
+      expect(res).toEqual({ success: false });
+      expect(setSessionSpy).toHaveBeenCalledWith(null, null);
+      expect(logger.warn).not.toHaveBeenCalled();
+      setSessionSpy.mockRestore();
     });
   });
 });

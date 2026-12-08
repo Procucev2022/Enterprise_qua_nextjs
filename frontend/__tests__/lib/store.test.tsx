@@ -2321,6 +2321,22 @@ describe('lib/store.tsx - AppProvider and useApp', () => {
     expect(logger.getLogs({ level: 'ERROR', category: 'BUYER_ACCOUNT' })).toHaveLength(0);
     expect(logger.getLogs({ level: 'ERROR', category: 'REFERENCE_DATA' })).toHaveLength(0);
 
+    // 401 session expiration logs WARN (not ERROR) and clears local session/login state
+    logger.clearLogs();
+    mockFetch.mockImplementation((url: string) => {
+      if (typeof url === 'string' && url.includes('/api/buyer-accounts/active')) {
+        return Promise.resolve({ ok: false, status: 401, statusText: 'Unauthorized' });
+      }
+      return Promise.resolve({ ok: true, json: async () => ({ success: true, data: {} }) });
+    });
+    await act(async () => contextValue.refreshActiveBuyerAccount());
+    expect(logger.getLogs({ level: 'ERROR', category: 'BUYER_ACCOUNT' })).toHaveLength(0);
+    expect(logger.getLogs({ level: 'WARN', category: 'BUYER_ACCOUNT' }).some((entry) =>
+      entry.message === 'Active buyer account lookup skipped because the session expired'
+    )).toBe(true);
+    expect(authClient.getToken()).toBeNull();
+    expect(contextValue.isLoggedIn).toBe(false);
+
     authClient.setSession(null);
   });
 
