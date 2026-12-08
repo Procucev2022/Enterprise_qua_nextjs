@@ -392,7 +392,7 @@ describe('vendor evaluation request: suppliers on the buyer roster', () => {
       })
     );
 
-    // 2. Existing unowned self-registered vendor -> buyer update is rejected with 403 (authorization preserved)
+    // 2. Existing unowned self-registered vendor -> buyer category-only update succeeds (non-category fields ignored)
     const platformVendor = {
       id: 'v-platform-veera',
       name: 'Veera Solutions Pvt LTD',
@@ -400,19 +400,29 @@ describe('vendor evaluation request: suppliers on the buyer roster', () => {
       source: 'self_registered',
     };
     jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValue(platformVendor);
-    const updateDurablySpy = jest.spyOn(storeService, 'updateVendorDurably').mockResolvedValue(platformVendor);
+    const updateDurablySpy = jest.spyOn(storeService, 'updateVendorDurably').mockResolvedValue({
+      ...platformVendor,
+      majorCategory: 'Mechanical',
+      minorCategories: ['Valves'],
+      clientMappedCategories: ['Valves'],
+    });
     const resPlatformCat = mockRes();
     await vendorController.updateVendor(
       {
         params: { id: 'v-platform-veera' },
-        body: { majorCategory: 'Mechanical', minorCategories: ['Valves'], name: 'Should Be Rejected' },
+        body: { majorCategory: 'Mechanical', minorCategories: ['Valves'], name: 'Should Be Ignored' },
         user: BUYER,
       },
       resPlatformCat,
       jest.fn()
     );
-    expect(resPlatformCat.status).toHaveBeenCalledWith(403);
-    expect(updateDurablySpy).not.toHaveBeenCalled();
+    expect(resPlatformCat.status).not.toHaveBeenCalledWith(403);
+    expect(resPlatformCat.json).toHaveBeenCalledWith(expect.objectContaining({ success: true }));
+    expect(updateDurablySpy).toHaveBeenCalledWith(
+      'v-platform-veera',
+      expect.objectContaining({ majorCategory: 'Mechanical', minorCategories: ['Valves'], clientMappedCategories: ['Valves'] })
+    );
+    expect(updateDurablySpy.mock.calls[0][1].name).toBeUndefined();
 
     // 3. Second buyer cannot revise rating on first buyer's vendor -> 403
     const firstBuyerVendor = {
