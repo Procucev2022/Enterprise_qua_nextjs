@@ -2875,12 +2875,20 @@ async function addQuote(req, res, next) {
     }
     const updatedVendor = storeService.getVendorById(vendorRecord.id, 'all') || vendorRecord;
     const finalData = applyVendorBuyerPrivacy(updatedRFQ, vendorRecord);
+    let quoteFreeCreditsRemaining;
+    if (updatedVendor) {
+      const { reconcileCreditsSnapshotWithLedger } = require('../services/vendorCreditLedgerService');
+      const reconciled = await reconcileCreditsSnapshotWithLedger(
+        updatedVendor.id,
+        storeService.getVendorRfqCredits(updatedVendor.id, updatedVendor),
+        { pool, logger }
+      );
+      quoteFreeCreditsRemaining = reconciled?.freeCreditsRemaining ?? updatedVendor.freeQuotationCredits;
+    }
     res.json({
       success: true,
       data: finalData,
-      freeCreditsRemaining: updatedVendor ? (
-        storeService.getVendorRfqCredits(updatedVendor.id, updatedVendor)?.freeCreditsRemaining ?? updatedVendor.freeQuotationCredits
-      ) : undefined,
+      freeCreditsRemaining: quoteFreeCreditsRemaining,
     });
   } catch (err) {
     logger.error(`Error adding quote to RFQ ${req.params.id}`, err, 'RFQ_CONTROLLER');
@@ -2947,6 +2955,12 @@ async function downloadRFQ(req, res, next) {
       if (respondToVendorUnlockFailure(res, unlockResult)) return;
 
       const vendor = (await resolveVendorForUser(req.user)) || requestingVendor;
+      const { reconcileCreditsSnapshotWithLedger } = require('../services/vendorCreditLedgerService');
+      const reconciled = await reconcileCreditsSnapshotWithLedger(
+        requestingVendor.id,
+        { freeCreditsRemaining: unlockResult.freeCreditsRemaining },
+        { pool, logger }
+      );
       const emailPayload = generateStandardRFQEmail(rfq, vendor);
       return res.json({
         success: true,
@@ -2954,7 +2968,7 @@ async function downloadRFQ(req, res, next) {
         unlocked: true,
         alreadyUnlocked: !!unlockResult.alreadyUnlocked,
         creditBalance: unlockResult.creditBalance,
-        freeCreditsRemaining: unlockResult.freeCreditsRemaining,
+        freeCreditsRemaining: reconciled.freeCreditsRemaining,
       });
     }
 
