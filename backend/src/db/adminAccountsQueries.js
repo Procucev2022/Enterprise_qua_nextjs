@@ -409,6 +409,10 @@ async function checkDuplicateEmailOrPhone(email, normalizedPhone) {
   if (!existingUser) {
     return { emailConflict: false, phoneConflict: false, existingUser: null };
   }
+  const existingPhone = String(existingUser.mobile ?? existingUser.phone ?? existingUser.mobileNumber ?? '').trim();
+  if (cleanPhone && existingPhone !== cleanPhone) {
+    return { emailConflict: false, phoneConflict: false, existingUser: null };
+  }
   return {
     emailConflict: true,
     phoneConflict: Boolean(cleanPhone),
