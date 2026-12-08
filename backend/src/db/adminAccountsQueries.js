@@ -399,45 +399,30 @@ async function findAccountById(accountId) {
   return mapAccountRow(rows[0]);
 }
 
+/**
+ * Checks composite `(email, phone)` uniqueness against `idx_user_email_phone_unique`
+ * (`0046_user_email_phone_composite_unique`).
+ * - Same email + different phone -> returns no conflict (separate account allowed).
+ * - Same phone + different email -> returns no conflict (separate account allowed).
+ * - Same email + same phone      -> returns `{ emailConflict: true, phoneConflict: true }` (409).
+ * Falls back to `findUserByEmail` only when `normalizedPhone` is empty.
+ */
 async function checkDuplicateEmailOrPhone(email, normalizedPhone) {
   if (!pool.hasStorage()) {
     return { emailConflict: false, phoneConflict: false, existingUser: null };
   }
   const cleanEmail = String(email).trim().toLowerCase();
-  const cleanPhone = String(normalizedPhone).trim();
-  const rows = cleanPhone
-    ? await pool.rows(
-        `SELECT uuid, username, email, phone
-           FROM "user"
-          WHERE lower(username) = lower($1)
-             OR lower(coalesce(email, '')) = lower($1)
-             OR phone = $2
-          LIMIT 10`,
-        [cleanEmail, cleanPhone],
-        { d1: true }
-      )
-    : await pool.rows(
-        `SELECT uuid, username, email, phone
-           FROM "user"
-          WHERE lower(username) = lower($1)
-             OR lower(coalesce(email, '')) = lower($1)
-          LIMIT 10`,
-        [cleanEmail],
-        { d1: true }
-      );
-
-  let emailConflict = false;
-  let phoneConflict = false;
-  for (const row of rows) {
-    const rowEmail = String(row.email || row.username || '').trim().toLowerCase();
-    if (rowEmail === cleanEmail) emailConflict = true;
-    if (cleanPhone && String(row.phone || '').trim() === cleanPhone) phoneConflict = true;
+  const cleanPhone = String(normalizedPhone || '').trim();
+  const existingUser = cleanPhone
+    ? await identityQueries.findUserByEmailAndPhone(cleanEmail, cleanPhone)
+    : await identityQueries.findUserByEmail(cleanEmail);
+  if (!existingUser) {
+    return { emailConflict: false, phoneConflict: false, existingUser: null };
   }
-
   return {
-    emailConflict,
-    phoneConflict,
-    existingUser: rows[0] || null,
+    emailConflict: true,
+    phoneConflict: Boolean(cleanPhone),
+    existingUser,
   };
 }
 
@@ -488,12 +473,12 @@ function buildRoleProfileStatements({ targetRole, accountId, email, buyerProfile
   if (targetRole === 'vendor') {
     return [
       {
-        text: 'DELETE FROM buyer_accounts WHERE id = $1 OR lower(corporate_email) = lower($2)',
-        params: [accountId, email],
+        text: 'DELETE FROM buyer_accounts WHERE id = $1',
+        params: [accountId],
       },
       {
-        text: 'DELETE FROM vendors WHERE id = $1 OR lower(email) = lower($2)',
-        params: [accountId, email],
+        text: 'DELETE FROM vendors WHERE id = $1',
+        params: [accountId],
       },
       {
         text: `INSERT INTO vendors (id, email, major_category, status, source, created_at, updated_at, raw)
@@ -513,12 +498,12 @@ function buildRoleProfileStatements({ targetRole, accountId, email, buyerProfile
 
   return [
     {
-      text: 'DELETE FROM vendors WHERE id = $1 OR lower(email) = lower($2)',
-      params: [accountId, email],
+      text: 'DELETE FROM vendors WHERE id = $1',
+      params: [accountId],
     },
     {
-      text: 'DELETE FROM buyer_accounts WHERE id = $1 OR lower(corporate_email) = lower($2)',
-      params: [accountId, email],
+      text: 'DELETE FROM buyer_accounts WHERE id = $1',
+      params: [accountId],
     },
     {
       text: `INSERT INTO buyer_accounts (id, corporate_email, status, is_active, created_at, updated_at, raw)
@@ -676,6 +661,7 @@ async function createAdminAccount({ role, email, phone, companyName, name, addre
     account: createdAccount,
     buyerProfile,
     vendorProfile,
+    temporaryPassword: resolvedPassword,
   };
 }
 
@@ -801,12 +787,12 @@ async function deleteAdminAccount({ account }) {
   const revokedAtMs = Date.now();
   const statements = [
     {
-      text: 'DELETE FROM buyer_accounts WHERE id = $1 OR lower(corporate_email) = lower($2)',
-      params: [account.id, account.email],
+      text: 'DELETE FROM buyer_accounts WHERE id = $1',
+      params: [account.id],
     },
     {
-      text: 'DELETE FROM vendors WHERE id = $1 OR lower(email) = lower($2)',
-      params: [account.id, account.email],
+      text: 'DELETE FROM vendors WHERE id = $1',
+      params: [account.id],
     },
     {
       text: 'DELETE FROM "user" WHERE uuid = $1',
