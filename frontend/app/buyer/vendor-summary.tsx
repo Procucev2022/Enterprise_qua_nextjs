@@ -1883,9 +1883,17 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
             {ENABLE_VENDOR_RATING && (
               <button
                 type="button"
-                onClick={() => openRevisionModal(vendor)}
-                className="btn btn-amber btn-xs font-bold flex items-center gap-1 shadow-xs"
-                title="Rate supplier manually or request vendor evaluation"
+                disabled={!canManage}
+                onClick={() => {
+                  if (!canManage) return;
+                  openRevisionModal(vendor);
+                }}
+                className={`btn btn-amber btn-xs font-bold flex items-center gap-1 shadow-xs ${!canManage ? 'opacity-50 cursor-not-allowed' : ''}`}
+                title={
+                  canManage
+                    ? 'Rate supplier manually or request vendor evaluation'
+                    : 'Read-only: you can only revise ratings for vendors owned by your organization'
+                }
               >
                 <Star size={11} className="fill-current" /> Revise Rating
               </button>
