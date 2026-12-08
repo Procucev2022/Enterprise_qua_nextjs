@@ -202,6 +202,25 @@ export default function VendorSubscriptionCenter() {
     });
   };
 
+  // Auto-open the Secure Payment modal for Select Model when redirected from Item Catalogue (?upgrade=select)
+  const handledAutoUpgradeRef = useRef(false);
+  useEffect(() => {
+    if (handledAutoUpgradeRef.current || typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const upgradePlan = params.get('upgrade');
+    if (upgradePlan !== 'select') return;
+    if (isPlanLoading || !pricing) return;
+
+    handledAutoUpgradeRef.current = true;
+    params.delete('upgrade');
+    const next = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ''}`;
+    window.history.replaceState(null, '', next);
+
+    if (vendorSubscription !== 'select' && vendorSubscription !== 'unlimited') {
+      handlePlanButtonClick('select');
+    }
+  });
+
   // Download figures are the vendor's own balance from the backend credits endpoint.
   // A figure that has not loaded is shown as "Not available", never as a number.
   const notAvailable = UI_STRINGS.vendorWorkspace.notAvailable;

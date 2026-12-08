@@ -1637,6 +1637,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     } else if (r === 'vendor') {
       if (path.startsWith('/vendor/rfq-details')) {
         // Detail view fetches the single RFQ via /api/rfqs/:id; avoid forcing full-list refetches.
+        if (reload('vendorCredits')) tasks.push(loaders.refreshVendorCredits());
         tasks.push(loaders.ensureRFQs());
         tasks.push(loaders.ensureCategoryTaxonomy());
       } else if (
