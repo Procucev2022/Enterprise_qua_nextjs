@@ -23,4 +23,12 @@ router.get(
   categoryManagerDashboardController.getRecords
 );
 
+// GET /api/category-manager/category-summary - Categories & Trends analytics
+router.get(
+  '/category-summary',
+  authenticate,
+  requireRole('admin', 'category_manager'),
+  categoryManagerDashboardController.getCategorySummary
+);
+
 module.exports = router;

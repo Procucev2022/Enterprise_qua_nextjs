@@ -662,6 +662,7 @@ const STORE_HYDRATION_CONFIG = Object.freeze({
     '/api/buyer-accounts/kpi-stats',
     '/api/buyer-accounts/subscription-pricing',
     '/api/buyer-profile',
+    '/api/category-manager/category-summary',
     '/api/category-manager/dashboard',
     '/api/crypto',
     '/api/db',
@@ -2341,6 +2342,25 @@ const CHASER_DELAYS = {
   WHATSAPP_MS: resolveChaserDelay(process.env.CHASER_WHATSAPP_DELAY_MS, undefined, true),
   EMAIL_MS: resolveChaserDelay(process.env.CHASER_EMAIL_DELAY_MS, TWENTY_FOUR_HOURS_MS),
 };
+
+const ACCOUNT_CREDENTIALS_MAILBOX_CHANNEL = 'notifications';
+
+/**
+ * Returns the configured notifications sender mailbox from environment variables.
+ * Never hardcodes email addresses — reads NOTIFICATIONS_EMAIL_ADDRESS,
+ * NOTIFICATIONS_GMAIL_SENDER_EMAIL, or OTP_GMAIL_SENDER_EMAIL.
+ * @param {NodeJS.ProcessEnv} [env=process.env]
+ * @returns {string}
+ */
+function getConfiguredNotificationsMailbox(env = process.env) {
+  const src = env && typeof env === 'object' ? env : {};
+  return String(
+    src.NOTIFICATIONS_EMAIL_ADDRESS ||
+    src.NOTIFICATIONS_GMAIL_SENDER_EMAIL ||
+    src.OTP_GMAIL_SENDER_EMAIL ||
+    ''
+  ).trim();
+}
 
 const PRESENCE_ONLINE_THRESHOLD_MS = 10 * 60 * 1000;
 const PRESENCE_MIN_WRITE_INTERVAL_MS = 2 * 60 * 1000;
@@ -5022,9 +5042,11 @@ module.exports = {
   EMAIL_RFQ_SCENARIOS,
   GMAIL_GATEWAY_LABELS,
   VENDOR_MAILBOX_CHANNELS,
+  ACCOUNT_CREDENTIALS_MAILBOX_CHANNEL,
   VENDOR_INVITE_ORIGINS,
   VENDOR_EMAIL_GATEWAY_CONFIG,
   getConfiguredVendorMailboxes,
+  getConfiguredNotificationsMailbox,
   EMAIL_GATEWAY_MESSAGES,
   EMAIL_GATEWAY_DELIVERY_KIND,
   VENDOR_INVITE_PORTAL_REDIRECT_NOTIFICATION,

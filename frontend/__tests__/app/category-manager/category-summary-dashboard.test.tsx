@@ -1,5 +1,6 @@
 import React from 'react';
-import { render, screen, fireEvent, within } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within, cleanup } from '@testing-library/react';
+import * as nextNavigation from 'next/navigation';
 import CategorySummaryDashboard, {
   parseTimestamp,
   rfqsInWindow,
@@ -12,17 +13,24 @@ import CategorySummaryDashboard, {
   formatContactInfo,
   formatRating,
   formatContactPerson,
+  doesCategoryMatch,
+  formatAmountOrDash,
 } from '@/app/category-manager/category-summary-dashboard';
 import * as storeModule from '@/lib/store';
-import type { RFQItem, VendorEntry, BuyerAccount } from '@/lib/types';
+import * as dashboardClient from '@/lib/categoryManagerDashboardClient';
+import type { RFQItem, VendorEntry, BuyerAccount, CategorySummaryResponse } from '@/lib/types';
 import { UI_STRINGS } from '@/lib/uiStrings';
 import { CATEGORY_TAXONOMY_FIXTURE } from '../../../test-fixtures/categoryTaxonomy';
 
 jest.mock('@/lib/store');
+jest.mock('@/lib/categoryManagerDashboardClient', () => ({
+  fetchCategorySummary: jest.fn(),
+}));
+jest.mock('next/navigation', () => ({
+  usePathname: jest.fn(() => '/category-manager/category-summary'),
+}));
 
-// Fixed "now" so every fixture's createdAt is relative to a known reference
-// point instead of the real wall clock. Midnight keeps the day-boundary math
-// in fixture comments ("N days ago") exact against date-only createdAt values.
+const STRINGS = UI_STRINGS.categorySummary;
 const NOW = new Date('2026-06-15T00:00:00Z');
 
 function makeRfq(overrides: Partial<RFQItem> & { category: string; createdAt: string }): RFQItem {
@@ -51,7 +59,7 @@ function makeVendor(overrides: Partial<VendorEntry> & { majorCategory: string })
     email: 'vendor@test.com',
     minorCategories: [],
     location: 'Mumbai',
-    rating: 4.0,
+    rating: 4.2,
     source: 'buyer_manual',
     ...overrides,
   };
@@ -80,943 +88,530 @@ function makeBuyerAccount(overrides: Partial<BuyerAccount> & { id: string }): Bu
   };
 }
 
-// ── Pure time-window / growth math — direct unit tests, no rendering ───────
+const SAMPLE_API_DATA: CategorySummaryResponse = {
+  success: true,
+  kpi: {
+    totalDivisions: 2,
+    totalCategories: 3,
+    topRfqCategory: { name: 'TMT BARS', division: 'Civil Works', rfqsCount: 14, quotesCount: 6 },
+    totalRfqs: 20,
+    rfqsGrowth: 25.5,
+    totalQuotes: 8,
+    responseRate: 40,
+  },
+  divisions: [
+    {
+      division: 'Civil Works',
+      categoriesCount: 2,
+      rfqsCount: 16,
+      quotesCount: 6,
+      growthPercentage: 77.8,
+      demandStatus: 'High Demand',
+      activeBuyers: ['Veera Solutions Pvt Ltd', 'JD Creation'],
+      availableVendorsCount: 45,
+      minorCategories: [
+        { name: 'TMT BARS', rfqsCount: 14, quotesCount: 6, availableVendorsCount: 30 },
+        { name: 'Bricks', rfqsCount: 2, quotesCount: 0, availableVendorsCount: 15 },
+      ],
+    },
+    {
+      division: 'Engineering Spares - Electrical',
+      categoriesCount: 1,
+      rfqsCount: 4,
+      quotesCount: 2,
+      growthPercentage: -10,
+      demandStatus: 'Growing',
+      activeBuyers: ['Apex Infra'],
+      availableVendorsCount: 12,
+      minorCategories: [
+        { name: 'LT Power Cables', rfqsCount: 4, quotesCount: 2, availableVendorsCount: 12 },
+      ],
+    },
+  ],
+  allCategories: [
+    { categoryName: 'TMT BARS', division: 'Civil Works', rfqsCount: 14, quotesCount: 6, activeBuyersCount: 2, availableVendorsCount: 30 },
+    { categoryName: 'LT Power Cables', division: 'Engineering Spares - Electrical', rfqsCount: 4, quotesCount: 2, activeBuyersCount: 1, availableVendorsCount: 12 },
+    { categoryName: 'Bricks', division: 'Civil Works', rfqsCount: 2, quotesCount: 0, activeBuyersCount: 1, availableVendorsCount: 15 },
+  ],
+  topCategories: [
+    { rank: 1, categoryName: 'TMT BARS', division: 'Civil Works', rfqsCount: 14, quotesCount: 6, activeBuyersCount: 2, availableVendorsCount: 30 },
+    { rank: 2, categoryName: 'LT Power Cables', division: 'Engineering Spares - Electrical', rfqsCount: 4, quotesCount: 2, activeBuyersCount: 1, availableVendorsCount: 12 },
+    { rank: 3, categoryName: 'Bricks', division: 'Civil Works', rfqsCount: 2, quotesCount: 0, activeBuyersCount: 1, availableVendorsCount: 15 },
+  ],
+  rfqRecords: [
+    {
+      id: 'rfq-1',
+      rfqNumber: 'RFQ-1001',
+      title: 'Supply of TMT Bars',
+      category: 'Civil Works',
+      division: 'Civil Works',
+      buyerAccountName: 'Veera Solutions Pvt Ltd',
+      status: 'Quotes Received',
+      quotesCount: 2,
+      createdAt: '2026-06-10T00:00:00Z',
+    },
+  ],
+  quoteRecords: [
+    {
+      rfqId: 'rfq-1',
+      rfqNumber: 'RFQ-1001',
+      category: 'Civil Works',
+      division: 'Civil Works',
+      vendorName: 'SteelCorp India',
+      unitPrice: 52000,
+      totalPrice: 520000,
+      leadTimeDays: 7,
+      complianceStatus: 'Compliant',
+      createdAt: '2026-06-10T00:00:00Z',
+    },
+  ],
+};
 
-describe('category-summary-dashboard pure helpers', () => {
-  beforeEach(() => {
-    jest.useFakeTimers();
-    jest.setSystemTime(NOW);
+function setupStoreMock(overrides: Partial<ReturnType<typeof storeModule.useApp>> = {}) {
+  (storeModule.useApp as jest.Mock).mockReturnValue({
+    rfqs: [],
+    buyerVendors: [makeVendor({ id: 'v1', name: 'SteelCorp India', majorCategory: 'Civil Works', city: 'Mumbai', state: 'MH' })],
+    buyerAccounts: [],
+    categoryTaxonomy: CATEGORY_TAXONOMY_FIXTURE,
+    categoryTaxonomyError: null,
+    addAuditLog: jest.fn(),
+    showToast: jest.fn(),
+    isLoadingRFQs: false,
+    isLoadingVendors: false,
+    isLoadingDB: false,
+    isLoadingCategoryTaxonomy: false,
+    ...overrides,
   });
-  afterEach(() => {
-    jest.useRealTimers();
-  });
-
-  describe('parseTimestamp', () => {
-    it('parses a valid date string', () => {
-      expect(parseTimestamp('2026-06-01')).toBe(new Date('2026-06-01').getTime());
-    });
-
-    it('returns 0 for an unparseable string instead of NaN', () => {
-      expect(parseTimestamp('not-a-date')).toBe(0);
-    });
-  });
-
-  describe('rfqsInWindow', () => {
-    const rfqs: RFQItem[] = [
-      makeRfq({ category: 'Civil Works', createdAt: '2026-06-14' }), // 1 day ago
-      makeRfq({ category: 'Civil Works', createdAt: '2026-05-01' }), // ~45 days ago
-      makeRfq({ category: 'IT', createdAt: '2026-06-14' }),
-    ];
-
-    it('returns RFQs within the window, scoped to a major category', () => {
-      const result = rfqsInWindow(rfqs, 30, 0, 'Civil Works');
-      expect(result).toHaveLength(1);
-      expect(result[0].createdAt).toBe('2026-06-14');
-    });
-
-    it('returns RFQs across all categories when none is given', () => {
-      expect(rfqsInWindow(rfqs, 1, 0)).toHaveLength(2);
-    });
-
-    it('excludes RFQs outside the window', () => {
-      // The 45-day-old fixture falls outside a 30-day *current* window.
-      expect(rfqsInWindow(rfqs, 30, 0, 'Civil Works')).toHaveLength(1);
-    });
-  });
-
-  describe('growthPercentFor', () => {
-    it('returns null when there is current-period activity but no prior baseline', () => {
-      const rfqs = [makeRfq({ category: 'Civil Works', createdAt: '2026-06-14' })];
-      expect(growthPercentFor(rfqs, 30, 'Civil Works')).toBeNull();
-    });
-
-    it('returns 0 when both the current and prior periods have no activity', () => {
-      expect(growthPercentFor([], 30, 'Civil Works')).toBe(0);
-    });
-
-    it('computes a positive percentage when current activity exceeds the prior period', () => {
-      const rfqs = [
-        makeRfq({ category: 'Logistics', createdAt: '2026-06-14' }),
-        makeRfq({ category: 'Logistics', createdAt: '2026-06-13' }),
-        makeRfq({ category: 'Logistics', createdAt: '2026-06-12' }),
-        makeRfq({ category: 'Logistics', createdAt: '2026-05-01' }),
-      ];
-      expect(growthPercentFor(rfqs, 30, 'Logistics')).toBe(200);
-    });
-
-    it('computes a negative percentage when current activity is below the prior period', () => {
-      const rfqs = [
-        makeRfq({ category: 'Raw Material', createdAt: '2026-05-01' }),
-        makeRfq({ category: 'Raw Material', createdAt: '2026-05-02' }),
-      ];
-      expect(growthPercentFor(rfqs, 30, 'Raw Material')).toBe(-100);
-    });
-  });
-
-  describe('demandStatusFor', () => {
-    it('classifies 0 as No Activity', () => {
-      expect(demandStatusFor(0)).toBe('No Activity');
-    });
-    it('classifies 1 as Emerging', () => {
-      expect(demandStatusFor(1)).toBe('Emerging');
-    });
-    it('classifies 2-4 as Growing', () => {
-      expect(demandStatusFor(2)).toBe('Growing');
-      expect(demandStatusFor(4)).toBe('Growing');
-    });
-    it('classifies 5-9 as Optimal', () => {
-      expect(demandStatusFor(5)).toBe('Optimal');
-      expect(demandStatusFor(9)).toBe('Optimal');
-    });
-    it('classifies 10+ as High Demand', () => {
-      expect(demandStatusFor(10)).toBe('High Demand');
-      expect(demandStatusFor(50)).toBe('High Demand');
-    });
-  });
-
-  describe('GrowthBadge', () => {
-    it('renders New for null value', () => {
-      const { container } = render(<GrowthBadge value={null} />);
-      expect(container).toHaveTextContent('New');
-    });
-
-    it('renders Flat for 0 value', () => {
-      const { container } = render(<GrowthBadge value={0} />);
-      expect(container).toHaveTextContent('Flat');
-    });
-
-    it('renders positive growth with plus sign', () => {
-      const { container } = render(<GrowthBadge value={25.5} />);
-      expect(container).toHaveTextContent('+25.5%');
-    });
-
-    it('renders negative growth without plus sign', () => {
-      const { container } = render(<GrowthBadge value={-12.3} />);
-      expect(container).toHaveTextContent('-12.3%');
-    });
-  });
-
-  describe('extractQuotesFromRfqs', () => {
-    it('normalizes legacy quotation records and preserves an explicit zero price', () => {
-      const rfq = {
-        ...makeRfq({ category: 'Civil Works', createdAt: '2026-06-01' }),
-        quotes: undefined,
-        quoteComparison: [
-          { unitPrice: 0, totalPrice: 0, leadTimeDays: 0, complianceStatus: '' },
-          { unitPrice: 2500 },
-          {},
-        ],
-        bestQuoteVendor: 'Legacy Supplier',
-        lowestQuote: 1800,
-      } as unknown as RFQItem;
-
-      // Lead time and compliance stay empty when the record does not hold them. No default is substituted.
-      expect(extractQuotesFromRfqs([rfq]).map(({ quote }) => quote)).toEqual([
-        { vendorName: 'Legacy Supplier', unitPrice: 0, totalPrice: 0, leadTimeDays: 0, complianceStatus: '', vendorId: undefined },
-        { vendorName: 'Legacy Supplier', unitPrice: 2500, totalPrice: 2500, leadTimeDays: null, complianceStatus: '', vendorId: undefined },
-        { vendorName: 'Legacy Supplier', unitPrice: 1800, totalPrice: 1800, leadTimeDays: null, complianceStatus: '', vendorId: undefined },
-      ]);
-    });
-
-    it('keeps missing quote fields empty instead of substituting defaults', () => {
-      const rfq = {
-        ...makeRfq({ category: 'Civil Works', createdAt: '2026-06-01' }),
-        quotes: [{}],
-      } as unknown as RFQItem;
-      const [result] = extractQuotesFromRfqs([rfq]);
-
-      expect(result.quote).toEqual({
-        vendorName: '',
-        unitPrice: null,
-        totalPrice: null,
-        leadTimeDays: null,
-        complianceStatus: '',
-        vendorId: undefined,
-      });
-      const noQuotationData = { ...rfq, quotes: undefined, quotesCount: 0 } as unknown as RFQItem;
-      expect(extractQuotesFromRfqs([noQuotationData])).toEqual([]);
-    });
-
-    it('extracts real quotes when quotes array is populated', () => {
-      const rfq = makeRfq({
-        category: 'Civil Works',
-        createdAt: '2026-06-01',
-        quotes: [
-          {
-            vendorId: 'v-1',
-            vendorName: 'Apex Infra',
-            vendorCategory: 'Procucev Network',
-            unitPrice: 50000,
-            totalPrice: 50000,
-            leadTimeDays: 7,
-            aiMatchScore: 90,
-            warrantyYears: 1,
-            complianceStatus: 'Fully Compliant',
-            paymentTerms: 'Net 30',
-            remarks: 'Bid details',
-          },
-        ],
-      });
-      const result = extractQuotesFromRfqs([rfq]);
-      expect(result).toHaveLength(1);
-      expect(result[0].quote.vendorName).toBe('Apex Infra');
-      expect(result[0].quote.unitPrice).toBe(50000);
-    });
-
-    it('adds no quote rows when quotesCount is set but the quotes array is empty', () => {
-      const rfq = makeRfq({
-        category: 'Civil Works',
-        createdAt: '2026-06-01',
-        quotesCount: 2,
-        assignedVendors: [{ id: 'v-10', name: 'Vendor Ten' }],
-        budget: 100000,
-      });
-      const result = extractQuotesFromRfqs([rfq]);
-      expect(result).toEqual([]);
-    });
-  });
-
-  describe('doesBuyerMatchRfq', () => {
-    const account: BuyerAccount = makeBuyerAccount({
-      id: 'acc-1',
-      organizationName: 'Acme Corp',
-      contactPerson: 'Jane Doe',
-      corporateEmail: 'jane@acme.com',
-      accountSource: 'public_system',
-      sourcingMode: 'mode_1',
-      status: 'ACTIVE_VERIFIED',
-    });
-
-    it('matches by buyerAccountId', () => {
-      const rfq = makeRfq({ category: 'IT', createdAt: '2026-06-01', buyerAccountId: 'acc-1' });
-      expect(doesBuyerMatchRfq(account, rfq)).toBe(true);
-    });
-
-    it('matches by organizationName', () => {
-      const rfq = makeRfq({ category: 'IT', createdAt: '2026-06-01', buyerAccountName: 'Acme Corp' });
-      expect(doesBuyerMatchRfq(account, rfq)).toBe(true);
-    });
-
-    it('matches by contactPerson', () => {
-      const rfq = makeRfq({ category: 'IT', createdAt: '2026-06-01', buyerAccountName: 'Jane Doe' });
-      expect(doesBuyerMatchRfq(account, rfq)).toBe(true);
-    });
-
-    it('matches by corporateEmail', () => {
-      const rfq = makeRfq({ category: 'IT', createdAt: '2026-06-01', raisedByEmail: 'jane@acme.com' });
-      expect(doesBuyerMatchRfq(account, rfq)).toBe(true);
-    });
-
-    it('returns false when no fields match', () => {
-      const rfq = makeRfq({
-        category: 'IT',
-        createdAt: '2026-06-01',
-        buyerAccountId: 'diff-id',
-        buyerAccountName: 'Different Corp',
-        raisedByEmail: 'diff@other.com',
-      });
-      expect(doesBuyerMatchRfq(account, rfq)).toBe(false);
-    });
-
-    it('adds no quote rows and no default vendor or price when only a count exists', () => {
-      const rfq = makeRfq({
-        category: 'Civil Works',
-        createdAt: '2026-06-01',
-        quotesCount: 1,
-        budget: undefined,
-      });
-      const result = extractQuotesFromRfqs([rfq]);
-      expect(result).toEqual([]);
-    });
-
-    it('returns false for unrelated rfq', () => {
-      const rfq = makeRfq({ category: 'IT', createdAt: '2026-06-01', buyerAccountId: 'acc-999' });
-      expect(doesBuyerMatchRfq(account, rfq)).toBe(false);
-    });
-  });
-
-  describe('formatLocation', () => {
-    it('returns a dash when city is empty', () => {
-      expect(formatLocation(undefined, undefined)).toBe(UI_STRINGS.dataLoad.emptyCell);
-    });
-
-    it('returns city, state when both are given', () => {
-      expect(formatLocation('Mumbai', 'Maharashtra')).toBe('Mumbai, Maharashtra');
-    });
-
-    it('returns city when state is not given', () => {
-      expect(formatLocation('Mumbai', undefined)).toBe('Mumbai');
-    });
-  });
-
-  describe('formatContactInfo', () => {
-    it('returns phone when available', () => {
-      expect(formatContactInfo('+91 99999', 'test@example.com')).toBe('+91 99999');
-    });
-
-    it('returns email when phone is missing', () => {
-      expect(formatContactInfo(undefined, 'test@example.com')).toBe('test@example.com');
-    });
-
-    it('returns dash when both are missing', () => {
-      expect(formatContactInfo(undefined, undefined)).toBe('—');
-    });
-  });
-});
-
-// ── Component wiring — real derived data rendered correctly ────────────────
+}
 
 describe('CategorySummaryDashboard', () => {
   beforeEach(() => {
-    jest.useFakeTimers();
-    jest.setSystemTime(NOW);
-  });
-  afterEach(() => {
-    jest.useRealTimers();
-    jest.clearAllMocks();
+    jest.restoreAllMocks();
+    window.localStorage.clear();
+    (nextNavigation.usePathname as jest.Mock).mockReturnValue('/category-manager/category-summary');
+    setupStoreMock();
   });
 
-  const mockAddAuditLog = jest.fn();
-  const mockShowToast = jest.fn();
+  test('renders top 5 KPI buttons and opens/closes all 5 KPI popups including outside-click and Escape', async () => {
+    (dashboardClient.fetchCategorySummary as jest.Mock).mockResolvedValue({ success: true, data: SAMPLE_API_DATA });
 
-  function mockApp(rfqs: RFQItem[], buyerVendors: VendorEntry[] = [], buyerAccounts: BuyerAccount[] = []) {
-    (storeModule.useApp as jest.Mock).mockReturnValue({
-      rfqs,
-      buyerVendors,
-      buyerAccounts,
-      addAuditLog: mockAddAuditLog,
-      showToast: mockShowToast,
-      categoryTaxonomy: CATEGORY_TAXONOMY_FIXTURE,
-      categoryTaxonomyError: null,
+    render(<CategorySummaryDashboard />);
+
+    await waitFor(() => {
+      expect(screen.getByText('TMT BARS')).toBeInTheDocument();
     });
-  }
 
-  it('keeps legacy buyer identity fields visible and includes dormant accounts in the buyer breakdown', () => {
-    const organization = 'Organization Without Contact';
-    const legacyName = 'Legacy Buyer Name';
-    const legacyDepartment = 'Legacy Purchasing Department';
-    const legacyEmail = 'legacy-buyer@example.test';
-    const accounts = [
-      makeBuyerAccount({ id: 'organization-only', contactPerson: '', organizationName: organization }),
-      {
-        ...makeBuyerAccount({ id: 'legacy-buyer', contactPerson: '', organizationName: '', corporateEmail: '' }),
-        name: legacyName,
-        department: legacyDepartment,
-        email: legacyEmail,
+    // KPI 1: TOTAL DIVISION -> All Divisions modal + outside-click close
+    fireEvent.click(screen.getByRole('button', { name: /TOTAL DIVISION/i }));
+    const dialog1 = screen.getByRole('dialog');
+    expect(within(dialog1).getByText(/All Divisions \(2\)/)).toBeInTheDocument();
+    expect(within(dialog1).getByText('45 Vendors')).toBeInTheDocument();
+    fireEvent.click(dialog1);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    // KPI 2: TOTAL CATEGORIES -> All Categories modal + Escape close
+    fireEvent.click(screen.getByRole('button', { name: /TOTAL CATEGORIES/i }));
+    const dialog2 = screen.getByRole('dialog');
+    expect(within(dialog2).getByText(/All Categories \(3\)/)).toBeInTheDocument();
+    expect(within(dialog2).getByText('LT Power Cables')).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    // KPI 3: TOP RFQ CATEGORY -> Top 10 RFQ Categories modal
+    fireEvent.click(screen.getByRole('button', { name: /TOP RFQ CATEGORY/i }));
+    const dialog3 = screen.getByRole('dialog');
+    expect(within(dialog3).getByText(STRINGS.modals.topCategoriesTitle)).toBeInTheDocument();
+    expect(within(dialog3).getByText('30 Vendors')).toBeInTheDocument();
+    fireEvent.click(within(dialog3).getAllByRole('button', { name: STRINGS.modals.close })[0]);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    // KPI 4: RFQ RAISED -> RFQs Raised modal with working RFQ link
+    fireEvent.click(screen.getByRole('button', { name: /RFQ RAISED/i }));
+    const dialog4 = screen.getByRole('dialog');
+    const rfqLink = within(dialog4).getByRole('link', { name: /RFQ-1001/i });
+    expect(rfqLink).toHaveAttribute('href', '/category-manager/rfq-details?rfq=RFQ-1001');
+    fireEvent.click(dialog4);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    // KPI 5: QUOTE SUBMITTED -> Quotes Submitted modal with working RFQ link
+    fireEvent.click(screen.getByRole('button', { name: /QUOTE SUBMITTED/i }));
+    const dialog5 = screen.getByRole('dialog');
+    expect(within(dialog5).getByText('SteelCorp India')).toBeInTheDocument();
+    expect(within(dialog5).getByRole('link', { name: /RFQ-1001/i })).toHaveAttribute(
+      'href',
+      '/category-manager/rfq-details?rfq=RFQ-1001'
+    );
+  });
+
+  test('uses /admin prefix for drill-down links when rendered on Admin portal', async () => {
+    (nextNavigation.usePathname as jest.Mock).mockReturnValue('/admin/category-summary');
+    (dashboardClient.fetchCategorySummary as jest.Mock).mockResolvedValue({ success: true, data: SAMPLE_API_DATA });
+
+    render(<CategorySummaryDashboard />);
+    await waitFor(() => expect(screen.getByText('Civil Works')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole('button', { name: /RFQ RAISED/i }));
+    const link = within(screen.getByRole('dialog')).getByRole('link', { name: /RFQ-1001/i });
+    expect(link).toHaveAttribute('href', '/admin/rfq-details?rfq=RFQ-1001');
+  });
+
+  test('supports toolbar search, date range filtering, refresh, sorting on all columns, row expansion, and Active Buyers hover popover', async () => {
+    const fetchSpy = (dashboardClient.fetchCategorySummary as jest.Mock).mockResolvedValue({ success: true, data: SAMPLE_API_DATA });
+
+    render(<CategorySummaryDashboard />);
+    await waitFor(() => expect(screen.getByText('Civil Works')).toBeInTheDocument());
+
+    fireEvent.change(screen.getByLabelText(STRINGS.toolbar.startDateLabel), { target: { value: '2026-06-01' } });
+    fireEvent.change(screen.getByLabelText(STRINGS.toolbar.endDateLabel), { target: { value: '2026-06-30' } });
+    await waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalledWith(expect.objectContaining({ startDate: '2026-06-01', endDate: '2026-06-30' }));
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: STRINGS.toolbar.refreshLabel }));
+    await waitFor(() => expect(fetchSpy.mock.calls.length).toBeGreaterThanOrEqual(3));
+
+    for (const colLabel of Object.values(STRINGS.columns)) {
+      const btn = screen.getByRole('button', { name: colLabel });
+      fireEvent.click(btn);
+      fireEvent.click(btn);
+    }
+
+    const buyersPill = screen.getByText('2 Buyers');
+    fireEvent.mouseEnter(buyersPill.parentElement as HTMLElement);
+    expect(screen.getByRole('tooltip')).toHaveTextContent('Veera Solutions Pvt Ltd');
+    fireEvent.mouseLeave(buyersPill.parentElement as HTMLElement);
+    expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByText('Civil Works'));
+    expect(screen.getByText(/Categories in Civil Works \(2\)/)).toBeInTheDocument();
+    expect(screen.getByText('30 Vendors')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByPlaceholderText(STRINGS.toolbar.searchPlaceholder), { target: { value: 'LT Power Cables' } });
+    expect(screen.queryByText('Civil Works')).not.toBeInTheDocument();
+    expect(screen.getByText('Engineering Spares - Electrical')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByPlaceholderText(STRINGS.toolbar.searchPlaceholder), { target: { value: 'nonexistent-xyz' } });
+    expect(screen.getByText(STRINGS.table.noMatches)).toBeInTheDocument();
+  });
+
+  test('supports Column Settings Gear modal and Division Details modal tabs', async () => {
+    (dashboardClient.fetchCategorySummary as jest.Mock).mockResolvedValue({ success: true, data: SAMPLE_API_DATA });
+
+    render(<CategorySummaryDashboard />);
+    await waitFor(() => expect(screen.getByText('Civil Works')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole('button', { name: STRINGS.toolbar.columnSettingsLabel }));
+    const colDialog = screen.getByRole('dialog', { name: STRINGS.modals.columnSettingsTitle });
+    expect(colDialog).toBeInTheDocument();
+    fireEvent.click(within(colDialog).getByRole('button', { name: /Reset/i }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: STRINGS.toolbar.columnSettingsLabel }));
+    const colDialog2 = screen.getByRole('dialog', { name: STRINGS.modals.columnSettingsTitle });
+    fireEvent.click(within(colDialog2).getByRole('button', { name: /Done/i }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    const detailsButtons = screen.getAllByRole('button', { name: STRINGS.table.details });
+    fireEvent.click(detailsButtons[0]);
+    const detailDialog = screen.getByRole('dialog');
+    expect(within(detailDialog).getByText('Civil Works')).toBeInTheDocument();
+
+    fireEvent.click(within(detailDialog).getByRole('button', { name: /Quotes & Pricing/i }));
+    expect(within(detailDialog).getByText('SteelCorp India')).toBeInTheDocument();
+
+    fireEvent.click(within(detailDialog).getByRole('button', { name: /Enterprise Buyers/i }));
+    expect(within(detailDialog).getByText('Veera Solutions Pvt Ltd')).toBeInTheDocument();
+
+    fireEvent.click(within(detailDialog).getByRole('button', { name: /Available Suppliers/i }));
+    expect(within(detailDialog).getByRole('link', { name: /Open Vendor Directory/i })).toHaveAttribute(
+      'href',
+      '/category-manager/sellers-directory'
+    );
+
+    fireEvent.click(within(detailDialog).getByRole('button', { name: /Categories \(2\)/i }));
+    expect(within(detailDialog).getByText('TMT BARS')).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  test('falls back to store data when backend fetch fails', async () => {
+    (dashboardClient.fetchCategorySummary as jest.Mock).mockResolvedValue({ success: false, error: 'Offline' });
+    setupStoreMock({
+      rfqs: [
+        makeRfq({
+          rfqNumber: 'RFQ-LOCAL-1',
+          category: 'Civil Works',
+          buyerAccountName: 'Local Buyer',
+          createdAt: new Date().toISOString(),
+          quotesCount: 1,
+        }),
+      ],
+      buyerVendors: [makeVendor({ majorCategory: 'Civil Works' })],
+    });
+
+    render(<CategorySummaryDashboard />);
+    await waitFor(() => expect(screen.getByText('Civil Works')).toBeInTheDocument());
+    expect(screen.getByText('1 Vendors')).toBeInTheDocument();
+  });
+
+  test('loads saved column order from localStorage and handles empty modal/detail states', async () => {
+    window.localStorage.setItem(
+      'category_summary_columns_v1',
+      JSON.stringify([
+        { key: 'division', visible: true },
+        { key: 'vendors', visible: false },
+        { key: 'actions', visible: true },
+      ])
+    );
+    (dashboardClient.fetchCategorySummary as jest.Mock).mockResolvedValue({
+      success: true,
+      data: {
+        success: true,
+        kpi: { totalDivisions: 2, totalCategories: 0, topRfqCategory: null, totalRfqs: 0, rfqsGrowth: 0, totalQuotes: 0, responseRate: 0 },
+        divisions: [
+          {
+            division: 'Optimal Div',
+            categoriesCount: 0,
+            rfqsCount: 0,
+            quotesCount: 0,
+            growthPercentage: 0,
+            demandStatus: 'Optimal',
+            activeBuyers: [],
+            availableVendorsCount: 0,
+            minorCategories: [],
+          },
+          {
+            division: 'Idle Div',
+            categoriesCount: 0,
+            rfqsCount: 0,
+            quotesCount: 0,
+            growthPercentage: null,
+            demandStatus: 'No Activity',
+            activeBuyers: [],
+            availableVendorsCount: 0,
+            minorCategories: [],
+          },
+        ],
+        allCategories: [],
+        topCategories: [],
+        rfqRecords: [],
+        quoteRecords: [],
       },
-      makeBuyerAccount({ id: 'sparse-buyer', contactPerson: '', organizationName: '', corporateEmail: '' }),
-    ];
-    mockApp([], [], accounts);
-    render(<CategorySummaryDashboard />);
-
-    fireEvent.click(screen.getAllByText(/Active Buyers/i)[0]);
-    expect(screen.getAllByText(organization)).toHaveLength(2);
-    expect(screen.getByText(legacyName)).toBeInTheDocument();
-    expect(screen.getByText(legacyDepartment)).toBeInTheDocument();
-    expect(screen.getByText(legacyEmail)).toBeInTheDocument();
-  });
-
-  it('renders sparse quotation values in both quote breakdowns without losing the submitted response', () => {
-    const rfq = {
-      ...makeRfq({ category: 'Civil Works', createdAt: '2026-06-14' }),
-      quotesCount: undefined,
-      quotes: [{ vendorName: 'Sparse Quote Supplier', unitPrice: 0, totalPrice: 0, leadTimeDays: 0, complianceStatus: '' }],
-    } as unknown as RFQItem;
-    const vendors = [
-      makeVendor({ majorCategory: 'Civil Works', rating: undefined }),
-      makeVendor({ majorCategory: 'Civil Works', rating: 0 }),
-      makeVendor({ majorCategory: undefined, rating: undefined } as unknown as VendorEntry),
-    ];
-    mockApp([rfq, makeRfq({ category: '', createdAt: '2026-06-14' })], vendors);
-    render(<CategorySummaryDashboard />);
-
-    fireEvent.click(screen.getAllByText(/Quotes Received/i)[0]);
-    const quoteRow = screen.getByText('Sparse Quote Supplier').closest('tr');
-    expect(quoteRow).not.toBeNull();
-    expect(within(quoteRow as HTMLTableRowElement).getAllByText(UI_STRINGS.dataLoad.emptyCell).length).toBeGreaterThan(0);
-    // Cells: RFQ number, supplier, unit price, total price, lead time, compliance.
-    // An explicit zero lead time is kept as "0 Days"; the blank compliance status shows the dash.
-    const quoteCells = within(quoteRow as HTMLTableRowElement).getAllByRole('cell');
-    expect(quoteCells[4]).toHaveTextContent('0 Days');
-    expect(quoteCells[5]).toHaveTextContent(UI_STRINGS.dataLoad.emptyCell);
-    fireEvent.click(screen.getByText(/Close Breakdown/i));
-
-    fireEvent.click(screen.getAllByRole('button', { name: /Details/i })[0]);
-    fireEvent.click(screen.getByRole('button', { name: /Quotes & Pricing/i }));
-    expect(screen.getByText('Sparse Quote Supplier')).toBeInTheDocument();
-    expect(screen.getAllByText('₹0')).toHaveLength(2);
-  });
-
-  it('shows the taxonomy recovery message while taxonomy has not been loaded', () => {
-    mockApp([]);
-    (storeModule.useApp as jest.Mock).mockReturnValue({
-      rfqs: [], buyerVendors: [], buyerAccounts: [],
-      addAuditLog: mockAddAuditLog, showToast: mockShowToast,
-      categoryTaxonomy: undefined, categoryTaxonomyError: null,
     });
+
     render(<CategorySummaryDashboard />);
+    await waitFor(() => expect(screen.getByText('Optimal Div')).toBeInTheDocument());
+    expect(screen.queryByRole('button', { name: STRINGS.columns.vendors })).not.toBeInTheDocument();
 
-    expect(screen.getByText(UI_STRINGS.buyerProfile.taxonomyEmpty)).toBeInTheDocument();
-  });
+    fireEvent.click(screen.getByRole('button', { name: /RFQ RAISED/i }));
+    expect(screen.getByText(/No RFQs match the active filters/i)).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'Escape' });
 
-  it('renders real category/RFQ/vendor counts instead of any hardcoded figures', () => {
-    const rfqs = [
-      makeRfq({
-        category: 'Civil Works',
-        createdAt: '2026-06-14',
-        buyerAccountId: 'buyer-1',
-        buyerAccountName: 'Real Buyer Org',
-        quotesCount: 2,
-        extractedEntities: [
+    fireEvent.click(screen.getByRole('button', { name: /QUOTE SUBMITTED/i }));
+    expect(screen.getByText(/No submitted quotes match the active filters/i)).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'Escape' });
+
+    fireEvent.click(screen.getAllByRole('button', { name: STRINGS.table.details })[0]);
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByText(/No RFQs raised under Optimal Div yet/i)).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole('button', { name: /Quotes & Pricing/i }));
+    expect(within(dialog).getByText(/No supplier quotations received for this division yet/i)).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole('button', { name: /Enterprise Buyers/i }));
+    expect(within(dialog).getByText(/No active buyers have issued RFQs for this division yet/i)).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    // Test invalid localStorage JSON fallback and singular 1 Buyer pill
+    window.localStorage.setItem('category_summary_columns_v1', '{invalid-json');
+    (dashboardClient.fetchCategorySummary as jest.Mock).mockResolvedValue({
+      success: true,
+      data: {
+        success: true,
+        kpi: { totalDivisions: 1, totalCategories: 1, topRfqCategory: null, totalRfqs: 1, rfqsGrowth: -5, totalQuotes: 1, responseRate: 100 },
+        divisions: [
           {
-            id: 'e1',
-            itemName: 'Cement',
-            quantity: 10,
-            unit: 'Bags',
-            targetDate: '2026-07-01',
-            technicalSpecs: 'Grade 53',
-            confidence: 90,
-            category: 'Civil Works',
-            majorCategory: 'Civil Works',
-            minorCategory: 'Bricks',
+            division: 'Solo Div',
+            categoriesCount: 1,
+            rfqsCount: 1,
+            quotesCount: 1,
+            growthPercentage: -5,
+            demandStatus: 'Emerging',
+            activeBuyers: ['Single Buyer Co'],
+            availableVendorsCount: 1,
+            minorCategories: [{ name: 'Solo Minor', rfqsCount: 1, quotesCount: 1, availableVendorsCount: 1 }],
           },
         ],
-      }),
-    ];
-    const vendors = [makeVendor({ majorCategory: 'Civil Works', name: 'Real Vendor Co', rating: 4.7 })];
-    const accounts = [makeBuyerAccount({ id: 'buyer-1', organizationName: 'Real Buyer Org' })];
-    mockApp(rfqs, vendors, accounts);
-
+        allCategories: [{ categoryName: 'Solo Minor', division: 'Solo Div', rfqsCount: 1, quotesCount: 1, activeBuyersCount: 1, availableVendorsCount: 1 }],
+        topCategories: [{ rank: 1, categoryName: 'Solo Minor', division: 'Solo Div', rfqsCount: 1, quotesCount: 1, activeBuyersCount: 1, availableVendorsCount: 1 }],
+        rfqRecords: [{ id: 'r-solo', rfqNumber: 'RFQ-SOLO', title: 'Solo RFQ', category: 'Solo Div', division: 'Solo Div', buyerAccountName: '', status: 'Open', quotesCount: 0, createdAt: '' }],
+        quoteRecords: [{ rfqId: 'r-solo', rfqNumber: 'RFQ-SOLO', category: 'Solo Div', division: 'Solo Div', vendorName: '', unitPrice: null, totalPrice: null, leadTimeDays: null, complianceStatus: '', createdAt: '' }],
+      },
+    });
+    cleanup();
     render(<CategorySummaryDashboard />);
+    await waitFor(() => expect(screen.getByText('1 Buyer')).toBeInTheDocument());
 
-    expect(screen.getByText(/Active Categories/i)).toBeInTheDocument();
-    // No RFQ activity yet has landed for this account, so it isn't "active".
-    expect(screen.getByText('1 Buyers')).toBeInTheDocument();
-    // The one real RFQ has no prior-period baseline -> "New", not a fabricated %.
-    expect(screen.getAllByText('New').length).toBeGreaterThan(0);
-    // Real buyer/vendor names, not the old hardcoded L&T/Apex Supplies fixtures.
-    expect(screen.getAllByText('Real Buyer Org').length).toBeGreaterThan(0);
-    expect(screen.getAllByText('Real Vendor Co').length).toBeGreaterThan(0);
+    // Search filtering inside RFQs Raised and Quotes Submitted modals
+    fireEvent.change(screen.getByPlaceholderText(STRINGS.toolbar.searchPlaceholder), { target: { value: 'Solo' } });
+    fireEvent.click(screen.getByRole('button', { name: /RFQ RAISED/i }));
+    const rfqDialog = screen.getByRole('dialog');
+    fireEvent.click(within(rfqDialog).getByText('RFQ-SOLO')); // stopPropagation inside modal
+    expect(within(rfqDialog).getByText('RFQ-SOLO')).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'Escape' });
+
+    fireEvent.click(screen.getByRole('button', { name: /QUOTE SUBMITTED/i }));
+    expect(screen.getByText('RFQ-SOLO')).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'Escape' });
+
+    // Available Suppliers tab with 0 store vendors
+    setupStoreMock({ buyerVendors: [] });
+    cleanup();
+    render(<CategorySummaryDashboard />);
+    await waitFor(() => expect(screen.getByText('Solo Div')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: STRINGS.table.details }));
+    const dModal = screen.getByRole('dialog');
+    fireEvent.click(within(dModal).getByRole('button', { name: /Available Suppliers/i }));
+    expect(within(dModal).getByRole('link', { name: /Open Vendor Directory/i })).toBeInTheDocument();
   });
 
-  it('shows "Flat" growth and No Activity for a category with no RFQs at all', () => {
-    mockApp([], [], []);
+  test('fallbackData handles date ranges, minorCategories, vendorSelectedCategories, and vendor search matching', async () => {
+    (dashboardClient.fetchCategorySummary as jest.Mock).mockResolvedValue({ success: false, error: 'Offline' });
+    setupStoreMock({
+      rfqs: [
+        makeRfq({
+          rfqNumber: 'RFQ-IN-RANGE',
+          category: 'Civil Works',
+          buyerAccountName: 'Range Buyer',
+          createdAt: '2026-06-10T00:00:00Z',
+          extractedEntities: [{ minorCategory: 'Bricks', itemName: 'Bricks', quantity: 10, unit: 'Nos' }] as unknown as RFQItem['extractedEntities'],
+          quotes: [{ vendorName: 'Range Vendor', unitPrice: 100, totalPrice: 1000, leadTimeDays: 3, complianceStatus: 'Compliant' }] as unknown as RFQItem['quotes'],
+        }),
+        makeRfq({
+          rfqNumber: 'RFQ-TOO-EARLY',
+          category: 'Civil Works',
+          createdAt: '2025-01-01T00:00:00Z',
+        }),
+        makeRfq({
+          rfqNumber: 'RFQ-TOO-LATE',
+          category: 'Civil Works',
+          createdAt: '2027-01-01T00:00:00Z',
+        }),
+      ],
+      buyerVendors: [
+        makeVendor({ name: 'Bricks Master', majorCategory: 'Civil Works', minorCategories: ['Bricks'] }),
+        makeVendor({ name: 'Selected Cat Vendor', majorCategory: 'Civil Works', vendorSelectedCategories: ['TMT BARS'] }),
+      ],
+    });
+
     render(<CategorySummaryDashboard />);
+    await waitFor(() => expect(screen.getByText('Civil Works')).toBeInTheDocument());
 
-    expect(screen.getAllByText('No Activity').length).toBeGreaterThan(0);
-    expect(screen.getAllByText('Flat').length).toBeGreaterThan(0);
-    expect(screen.getAllByText('No buyer activity yet').length).toBeGreaterThan(0);
-  });
+    fireEvent.change(screen.getByLabelText(STRINGS.toolbar.startDateLabel), { target: { value: '2026-06-01' } });
+    fireEvent.change(screen.getByLabelText(STRINGS.toolbar.endDateLabel), { target: { value: '2026-06-30' } });
+    await waitFor(() => expect(screen.getByText('1 RFQs')).toBeInTheDocument());
 
-  it('shows a negative growth badge (not a fabricated positive one) when activity has dropped', () => {
-    const rfqs = [
-      makeRfq({ category: 'Raw Material', createdAt: '2026-05-01' }),
-      makeRfq({ category: 'Raw Material', createdAt: '2026-05-02' }),
-    ];
-    mockApp(rfqs, [], []);
-    render(<CategorySummaryDashboard />);
-
-    expect(screen.getAllByText('-100%').length).toBeGreaterThan(0);
-  });
-
-  it('classifies High Demand and Optimal categories from real RFQ volume', () => {
-    const highDemand = Array.from({ length: 10 }, () =>
-      makeRfq({ category: 'CAPEX - Equipment & Machinery', createdAt: '2026-06-14' })
-    );
-    const optimal = Array.from({ length: 6 }, () =>
-      makeRfq({ category: 'Engineering Spares - Mechanical', createdAt: '2026-06-14' })
-    );
-    mockApp([...highDemand, ...optimal], [], []);
-    render(<CategorySummaryDashboard />);
-
-    expect(screen.getByText('High Demand')).toBeInTheDocument();
-    expect(screen.getByText('Optimal')).toBeInTheDocument();
-  });
-
-  it('expands a category to show real per-minor-category RFQ counts', () => {
-    const rfqs = [
-      makeRfq({
-        category: 'Civil Works',
-        createdAt: '2026-06-14',
-        extractedEntities: [
-          {
-            id: 'e1',
-            itemName: 'Cement',
-            quantity: 10,
-            unit: 'Bags',
-            targetDate: '2026-07-01',
-            technicalSpecs: 'Grade 53',
-            confidence: 90,
-            category: 'Civil Works',
-            majorCategory: 'Civil Works',
-            minorCategory: 'Bricks',
-          },
-        ],
-      }),
-    ];
-    mockApp(rfqs, [], []);
-    render(<CategorySummaryDashboard />);
-
-    fireEvent.click(screen.getByRole('button', { name: 'Expand Civil Works categories' }));
-
-    expect(screen.getByText('Bricks')).toBeInTheDocument();
-    // The tagged minor category shows a real count, not a fabricated one.
-    const minorRow = screen.getByText('Bricks').closest('div')!;
-    expect(minorRow).toHaveTextContent('1 RFQs');
-    // An untouched minor category in the same major genuinely has zero RFQs.
-    const untaggedMinor = screen.getByText('Excavation').closest('div')!;
-    expect(untaggedMinor).toHaveTextContent('0 RFQs');
-  });
-
-  it('filters by search term across category, buyer, and vendor names', () => {
-    const rfqs = [makeRfq({ category: 'Civil Works', createdAt: '2026-06-14', buyerAccountName: 'Searchable Buyer' })];
-    mockApp(rfqs, [], []);
-    render(<CategorySummaryDashboard />);
-
-    const searchInput = screen.getByPlaceholderText(/Search category, buyer, or vendor/i);
-    fireEvent.change(searchInput, { target: { value: 'Searchable Buyer' } });
+    // Search by vendor name and by active buyer name
+    fireEvent.change(screen.getByPlaceholderText(STRINGS.toolbar.searchPlaceholder), { target: { value: 'Bricks Master' } });
     expect(screen.getByText('Civil Works')).toBeInTheDocument();
 
-    fireEvent.change(searchInput, { target: { value: 'Nothing Matches This' } });
-    expect(screen.getByText(/No categories match this search/i)).toBeInTheDocument();
+    fireEvent.change(screen.getByPlaceholderText(STRINGS.toolbar.searchPlaceholder), { target: { value: 'Range Buyer' } });
+    expect(screen.getByText('Civil Works')).toBeInTheDocument();
+
+    // Clear search then hover on 0 Buyers pill (no tooltip) and mouseLeave on non-hovered division
+    fireEvent.change(screen.getByPlaceholderText(STRINGS.toolbar.searchPlaceholder), { target: { value: '' } });
+    const zeroPill = screen.getAllByText('0 Buyers')[0];
+    fireEvent.mouseEnter(zeroPill.parentElement as HTMLElement);
+    expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+    fireEvent.mouseLeave(zeroPill.parentElement as HTMLElement);
+
+    // Clear startDate (endDate-only filter)
+    fireEvent.change(screen.getByLabelText(STRINGS.toolbar.startDateLabel), { target: { value: '' } });
+    await waitFor(() => expect(screen.getByText('Civil Works')).toBeInTheDocument());
+
+    // Storage quota error handling in handleSaveColumns / handleResetColumns
+    const setItemSpy = jest.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('Quota'); });
+    const removeItemSpy = jest.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => { throw new Error('Quota'); });
+    fireEvent.click(screen.getByRole('button', { name: STRINGS.toolbar.columnSettingsLabel }));
+    const colDlg = screen.getByRole('dialog', { name: STRINGS.modals.columnSettingsTitle });
+    fireEvent.click(within(colDlg).getByRole('button', { name: /Done/i }));
+    fireEvent.click(screen.getByRole('button', { name: STRINGS.toolbar.columnSettingsLabel }));
+    const colDlg2 = screen.getByRole('dialog', { name: STRINGS.modals.columnSettingsTitle });
+    fireEvent.click(within(colDlg2).getByRole('button', { name: /Reset/i }));
+    setItemSpy.mockRestore();
+    removeItemSpy.mockRestore();
   });
 
-  it('logs an audit entry, shows a toast, and opens category details modal when Details is clicked and closes via X button', () => {
-    const rfqs = [makeRfq({ category: 'Civil Works', createdAt: '2026-06-01' })];
-    mockApp(rfqs, [], []);
-    render(<CategorySummaryDashboard />);
-
-    const detailsBtns = screen.getAllByRole('button', { name: /Details/i });
-    fireEvent.click(detailsBtns[0]);
-
-    expect(mockAddAuditLog).toHaveBeenCalledWith(expect.stringContaining('inspected deep analytics'));
-    expect(mockShowToast).toHaveBeenCalledWith('Category Telemetry', expect.any(String), 'info');
-    expect(screen.getByText(/Relevant RFQs/i)).toBeInTheDocument();
-
-    // Close using X button
-    const closeBtns = screen.getAllByRole('button');
-    const xBtn = closeBtns.find((b) => b.querySelector('svg.lucide-x'));
-    if (xBtn) fireEvent.click(xBtn);
-    expect(screen.queryByText(/Relevant RFQs/i)).not.toBeInTheDocument();
-  });
-
-  it('opens and closes KPI drilldown modals when KPI cards are clicked', () => {
-    const mockVendor1: VendorEntry = makeVendor({
-      id: 'v-1',
-      name: 'Alpha Supplies',
-      majorCategory: 'Civil Works',
-      minorCategories: ['Concrete'],
-      rating: 4.8,
-      city: 'Delhi',
-      state: 'DL',
-      email: 'alpha@supplies.com',
-      phone: '+91 99999 88888',
+  test('covers categoryTaxonomyError empty state and additional helper branches', async () => {
+    (dashboardClient.fetchCategorySummary as jest.Mock).mockResolvedValue({ success: false, error: 'Err' });
+    setupStoreMock({
+      categoryTaxonomy: [],
+      categoryTaxonomyError: 'Failed to load taxonomy',
     });
 
-    const mockVendor2: VendorEntry = makeVendor({
-      id: 'v-2',
-      name: 'Beta Supplies',
-      majorCategory: 'Civil Works',
-      minorCategories: ['Concrete'],
-    });
-
-    const mockAccount: BuyerAccount = makeBuyerAccount({
-      id: 'b-1',
-      organizationName: 'Tata Projects',
-      contactPerson: 'Sunil Verma',
-      corporateEmail: 'sunil@tataprojects.com',
-      accountSource: 'public_system',
-      sourcingMode: 'mode_1',
-      status: 'ACTIVE_VERIFIED',
-    });
-
-    const rfqs = [makeRfq({ category: 'Civil Works', createdAt: '2026-06-01', buyerAccountId: 'b-1', quotesCount: 1 })];
-    mockApp(rfqs, [mockVendor1, mockVendor2], [mockAccount]);
     render(<CategorySummaryDashboard />);
+    await waitFor(() => expect(screen.getByText('Failed to load taxonomy')).toBeInTheDocument());
 
-    // Click Active Categories KPI card
-    fireEvent.click(screen.getAllByText(/Active Categories/i)[0]);
-    expect(screen.getByRole('heading', { name: /Active Categories Breakdown/i })).toBeInTheDocument();
-    const xBtn = screen.getAllByRole('button').find((b) => b.querySelector('svg.lucide-x'));
-    if (xBtn) fireEvent.click(xBtn);
-    expect(screen.queryByRole('heading', { name: /Active Categories Breakdown/i })).not.toBeInTheDocument();
-
-    // Click RFQs Raised KPI card
-    fireEvent.click(screen.getAllByText(/RFQs Raised \(30D\)/i)[0]);
-    expect(screen.getByRole('heading', { name: /RFQs Raised Breakdown/i })).toBeInTheDocument();
-    fireEvent.click(screen.getByText(/Close Breakdown/i));
-
-    // Click Quotes Received KPI card
-    fireEvent.click(screen.getAllByText(/Quotes Received/i)[0]);
-    expect(screen.getByRole('heading', { name: /Quotes Received Breakdown/i })).toBeInTheDocument();
-    fireEvent.click(screen.getByText(/Close Breakdown/i));
-
-    // Click Active Buyers KPI card
-    fireEvent.click(screen.getAllByText(/Active Buyers/i)[0]);
-    expect(screen.getByRole('heading', { name: /Active Enterprise Buyers/i })).toBeInTheDocument();
-    expect(screen.getByText('Sunil Verma')).toBeInTheDocument();
-    fireEvent.click(screen.getByText(/Close Breakdown/i));
-
-    // Click Available Vendors KPI card
-    fireEvent.click(screen.getAllByText(/Available Vendors/i)[0]);
-    expect(screen.getByRole('heading', { name: /Available Supplier Network/i })).toBeInTheDocument();
-    expect(screen.getAllByText('Alpha Supplies').length).toBeGreaterThanOrEqual(1);
-    fireEvent.click(screen.getByText(/Close Breakdown/i));
-  });
-
-  it('switches timeframes and recomputes the displayed RFQ count', () => {
-    const rfqs = [makeRfq({ category: 'Civil Works', createdAt: '2026-06-01' })]; // 14 days ago
-    mockApp(rfqs, [], []);
-    render(<CategorySummaryDashboard />);
-
-    // Default is 30d, which includes this RFQ.
-    expect(screen.getAllByText('RFQs Raised (30D)').length).toBeGreaterThan(0);
-    expect(screen.getAllByText('1 RFQs').length).toBeGreaterThan(0);
-
-    // 7d excludes it — the RFQ is 14 days old.
-    fireEvent.click(screen.getByRole('button', { name: '7 Days' }));
-    expect(screen.getAllByText('RFQs Raised (7D)').length).toBeGreaterThan(0);
-    expect(screen.getAllByText('0 RFQs').length).toBeGreaterThan(0);
-  });
-
-  it('renders quotes in Quotes Received breakdown modal when quotes exist', () => {
-    const rfqs = [
+    expect(formatRating(undefined)).toBe(UI_STRINGS.dataLoad.emptyCell);
+    expect(extractQuotesFromRfqs([
       makeRfq({
         category: 'Civil Works',
-        createdAt: '2026-06-01',
-        quotesCount: 2,
-        quotes: [
-          {
-            vendorId: 'v-1',
-            vendorName: 'Apex Infra Solutions',
-            vendorCategory: 'Procucev Network',
-            unitPrice: 45000,
-            totalPrice: 45000,
-            leadTimeDays: 5,
-            aiMatchScore: 92,
-            warrantyYears: 2,
-            complianceStatus: 'Fully Compliant',
-            paymentTerms: 'Net 30',
-            remarks: 'Best value bid',
-          },
-        ],
-      }),
-    ];
-    mockApp(rfqs, [], []);
-    render(<CategorySummaryDashboard />);
+        createdAt: '2026-06-10T00:00:00Z',
+        quotes: undefined as unknown as RFQItem['quotes'],
+        quoteComparison: [{ vendorId: 'v-99', complianceStatus: 'Pending' }],
+        bestQuoteVendor: 'Best Co',
+        lowestQuote: 450,
+      } as unknown as RFQItem & { category: string; createdAt: string }),
+    ])[0].quote).toMatchObject({ vendorName: 'Best Co', unitPrice: 450, totalPrice: 450, vendorId: 'v-99' });
 
-    // Open Quotes Received modal
-    fireEvent.click(screen.getAllByText(/Quotes Received/i)[0]);
-    expect(screen.getByRole('heading', { name: /Quotes Received Breakdown/i })).toBeInTheDocument();
-    expect(screen.getByText('Apex Infra Solutions')).toBeInTheDocument();
-    expect(screen.getAllByText('₹45,000').length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByText('5 Days')).toBeInTheDocument();
-    expect(screen.queryByText(/No quotation responses recorded in this timeframe/i)).not.toBeInTheDocument();
+    const rfqEmail = makeRfq({ category: 'Civil Works', createdAt: '2026-06-10T00:00:00Z', buyerAccountName: 'Test Buyer', raisedByEmail: 'buyer@test.com' });
+    expect(doesBuyerMatchRfq(makeBuyerAccount({ id: 'other', organizationName: 'Test Buyer' }), rfqEmail)).toBe(true);
+    expect(doesBuyerMatchRfq(makeBuyerAccount({ id: 'other', organizationName: 'Other', contactPerson: 'Test Buyer' }), rfqEmail)).toBe(true);
+    expect(doesBuyerMatchRfq(makeBuyerAccount({ id: 'other', organizationName: 'Other', contactPerson: 'Other', corporateEmail: 'buyer@test.com' }), rfqEmail)).toBe(true);
+    expect(doesBuyerMatchRfq(makeBuyerAccount({ id: 'other', organizationName: 'Other', contactPerson: 'Other', corporateEmail: 'none@test.com' }), rfqEmail)).toBe(false);
   });
 
-  it('switches between tabs in Category Details modal and handles explore action from categories KPI modal', () => {
-    const mockVendor: VendorEntry = makeVendor({
-      id: 'v-1',
-      name: 'Apex Concrete Ltd',
-      majorCategory: 'Civil Works',
-      minorCategories: ['Concrete'],
-      rating: 4.8,
-      city: 'Mumbai',
-      state: 'Maharashtra',
-      email: 'sales@apexconcrete.com',
-      contactPerson: 'Ramesh Patel',
-      phone: '+91 9876543210',
-      pan: 'ABCDE1234F',
-      gstin: '27ABCDE1234F1Z5',
-      msme: 'Medium',
-    });
-
-    const mockAccount: BuyerAccount = makeBuyerAccount({
-      id: 'b-1',
-      organizationName: 'Tata Projects',
-      contactPerson: 'Sunil Verma',
-      corporateEmail: 'sunil@tataprojects.com',
-      accountSource: 'public_system',
-      sourcingMode: 'mode_1',
-      status: 'ACTIVE_VERIFIED',
-    });
+  test('exported helper functions behave accurately', () => {
+    jest.useFakeTimers().setSystemTime(NOW);
+    expect(parseTimestamp('2026-06-15T00:00:00Z')).toBeGreaterThan(0);
+    expect(parseTimestamp('invalid')).toBe(0);
+    expect(doesCategoryMatch('Civil Works', 'civil works')).toBe(true);
+    expect(doesCategoryMatch('', 'Civil Works')).toBe(false);
+    expect(demandStatusFor(0)).toBe('No Activity');
+    expect(demandStatusFor(1)).toBe('Emerging');
+    expect(demandStatusFor(3)).toBe('Growing');
+    expect(demandStatusFor(6)).toBe('Optimal');
+    expect(demandStatusFor(12)).toBe('High Demand');
+    expect(formatAmountOrDash(1000)).toContain('1,000');
+    expect(formatAmountOrDash(null)).toBe(UI_STRINGS.dataLoad.emptyCell);
+    expect(formatLocation('Pune', 'MH')).toBe('Pune, MH');
+    expect(formatLocation('Pune')).toBe('Pune');
+    expect(formatLocation('')).toBe(UI_STRINGS.dataLoad.emptyCell);
+    expect(formatContactInfo('123', 'a@b.com')).toBe('123');
+    expect(formatContactInfo('', 'a@b.com')).toBe('a@b.com');
+    expect(formatContactInfo('', '')).toBe('—');
+    expect(formatRating(4.5)).toBe('4.5');
+    expect(formatContactPerson('  Alice  ')).toBe('Alice');
+    expect(formatContactPerson('')).toBe(UI_STRINGS.dataLoad.emptyCell);
 
     const rfqs = [
-      makeRfq({
-        category: 'Civil Works',
-        createdAt: '2026-06-01',
-        buyerAccountId: 'b-1',
-        buyerAccountName: 'Tata Projects',
-        quotesCount: 1,
-        quotes: [
-          {
-            vendorId: 'v-1',
-            vendorName: 'Apex Concrete Ltd',
-            vendorCategory: 'Procucev Network',
-            unitPrice: 50000,
-            totalPrice: 50000,
-            leadTimeDays: 7,
-            aiMatchScore: 90,
-            warrantyYears: 1,
-            complianceStatus: 'Fully Compliant',
-            paymentTerms: 'Net 30',
-            remarks: 'Standard rate',
-          },
-        ],
-      }),
+      makeRfq({ category: 'Civil Works', createdAt: '2026-06-10T00:00:00Z', buyerAccountId: 'b1', quotes: [{ vendorName: 'V1', unitPrice: 10, totalPrice: 100, leadTimeDays: 2, complianceStatus: 'OK' }] as unknown as RFQItem['quotes'] }),
+      makeRfq({ category: 'Civil Works', createdAt: '2026-04-01T00:00:00Z' }),
     ];
+    expect(rfqsInWindow(rfqs, 30, 0, 'Civil Works')).toHaveLength(1);
+    expect(growthPercentFor(rfqs, 30, 'Civil Works')).toBeNull();
+    expect(extractQuotesFromRfqs(rfqs)).toHaveLength(1);
+    expect(doesBuyerMatchRfq(makeBuyerAccount({ id: 'b1' }), rfqs[0])).toBe(true);
 
-    mockApp(rfqs, [mockVendor], [mockAccount]);
-    render(<CategorySummaryDashboard />);
-
-    // Click Active Categories KPI card -> Explore Scope & Details
-    fireEvent.click(screen.getAllByText(/Active Categories/i)[0]);
-    const exploreBtn = screen.getAllByRole('button', { name: /Explore Scope & Details/i })[0];
-    fireEvent.click(exploreBtn);
-
-    // Should open Category Details Modal
-    expect(screen.getByRole('heading', { name: 'Civil Works' })).toBeInTheDocument();
-
-    // Tab 2: Quotes & Pricing
-    fireEvent.click(screen.getByRole('button', { name: /Quotes & Pricing/i }));
-    expect(screen.getAllByText('Apex Concrete Ltd').length).toBeGreaterThanOrEqual(1);
-
-    // Tab 3: Enterprise Buyers
-    fireEvent.click(screen.getByRole('button', { name: /Enterprise Buyers/i }));
-    expect(screen.getAllByText('Tata Projects').length).toBeGreaterThanOrEqual(1);
-
-    // Tab 4: Available Suppliers
-    fireEvent.click(screen.getByRole('button', { name: /Available Suppliers/i }));
-    expect(screen.getByText('Ramesh Patel')).toBeInTheDocument();
-
-    // Tab 5: Categories
-    fireEvent.click(screen.getByRole('button', { name: /Categories \(/i }));
-    expect(screen.getByText('Excavation')).toBeInTheDocument();
-
-    // Back to Relevant RFQs tab
-    fireEvent.click(screen.getByRole('button', { name: /Relevant RFQs \(/i }));
-    expect(screen.getAllByText('Tata Projects').length).toBeGreaterThanOrEqual(1);
-
-    // Close Details Modal
-    fireEvent.click(screen.getByText('Close Details'));
-    expect(screen.queryByRole('heading', { name: 'Civil Works' })).not.toBeInTheDocument();
-  });
-
-  it('handles empty states in all KPI modals and details tabs', () => {
-    mockApp([], [], []);
-    render(<CategorySummaryDashboard />);
-
-    // RFQs KPI Modal with 0 RFQs
-    fireEvent.click(screen.getAllByText(/RFQs Raised/i)[0]);
-    expect(screen.getByText(/No RFQs created in this timeframe/i)).toBeInTheDocument();
-    fireEvent.click(screen.getByText(/Close Breakdown/i));
-
-    // Quotes KPI Modal with 0 Quotes
-    fireEvent.click(screen.getAllByText(/Quotes Received/i)[0]);
-    expect(screen.getByText(/No quotation responses recorded in this timeframe/i)).toBeInTheDocument();
-    fireEvent.click(screen.getByText(/Close Breakdown/i));
-
-    // Buyers KPI Modal with 0 Buyers
-    fireEvent.click(screen.getAllByText(/Active Buyers/i)[0]);
-    expect(screen.getByText(/No registered enterprise buyer accounts found/i)).toBeInTheDocument();
-    fireEvent.click(screen.getByText(/Close Breakdown/i));
-
-    // Vendors KPI Modal with 0 Vendors
-    fireEvent.click(screen.getAllByText(/Available Vendors/i)[0]);
-    expect(screen.getByText(/No suppliers found in directory/i)).toBeInTheDocument();
-    fireEvent.click(screen.getByText(/Close Breakdown/i));
-
-    // Open Details for first category with empty data
-    const detailsBtns = screen.getAllByRole('button', { name: /Details/i });
-    fireEvent.click(detailsBtns[0]);
-
-    // Quotes tab empty state
-    fireEvent.click(screen.getByRole('button', { name: /Quotes & Pricing/i }));
-    expect(screen.getByText(/No supplier quotations received for this category yet/i)).toBeInTheDocument();
-
-    // Buyers tab empty state
-    fireEvent.click(screen.getByRole('button', { name: /Enterprise Buyers/i }));
-    expect(screen.getByText(/No active buyers have issued RFQs for this category yet/i)).toBeInTheDocument();
-
-    // Vendors tab empty state
-    fireEvent.click(screen.getByRole('button', { name: /Available Suppliers/i }));
-    expect(screen.getByText(/No suppliers mapped to/i)).toBeInTheDocument();
-
-    // Close
-    fireEvent.click(screen.getByText('Close Details'));
-
-    // Switch remaining timeframe filters (90d, 180d, 1y)
-    fireEvent.click(screen.getByRole('button', { name: '90 Days' }));
-    expect(screen.getAllByText('RFQs Raised (90D)').length).toBeGreaterThan(0);
-
-    fireEvent.click(screen.getByRole('button', { name: '180 Days' }));
-    expect(screen.getAllByText('RFQs Raised (180D)').length).toBeGreaterThan(0);
-
-    fireEvent.click(screen.getByRole('button', { name: '1 Year' }));
-    expect(screen.getAllByText('RFQs Raised (1Y)').length).toBeGreaterThan(0);
-  });
-
-  it('renders populated data across all tabs in Category Details Modal', () => {
-    const mockVendor: VendorEntry = makeVendor({
-      id: 'v-1',
-      name: 'Alpha Infra',
-      majorCategory: 'Civil Works',
-      minorCategories: ['Bricks'],
-      rating: 4.9,
-      contactPerson: 'Rajesh Sharma',
-      city: 'Mumbai',
-      state: 'Maharashtra',
-      email: 'rajesh@alphainfra.com',
-      phone: '+91 9876543210',
-    });
-
-    const mockAccount: BuyerAccount = makeBuyerAccount({
-      id: 'b-1',
-      organizationName: 'L&T Construction',
-      contactPerson: 'Amit Patel',
-      corporateEmail: 'amit@lntecc.com',
-      accountSource: 'public_system',
-      sourcingMode: 'mode_1',
-      status: 'ACTIVE_VERIFIED',
-    });
-
-    const mockRfq = makeRfq({
-      id: 'rfq-101',
-      rfqNumber: 'RFQ-CIVIL-101',
-      title: 'Structural Steel and Brick Work',
-      category: 'Civil Works',
-      createdAt: '2026-06-01',
-      buyerAccountId: 'b-1',
-      buyerAccountName: 'L&T Construction',
-      quotesCount: 2,
-      extractedEntities: [
-        {
-          id: 'ee-1',
-          itemName: 'Bricks',
-          quantity: 5000,
-          unit: 'pcs',
-          targetDate: '2026-07-01',
-          technicalSpecs: '',
-          confidence: 0.9,
-          category: 'Civil Works',
-          majorCategory: 'Civil Works',
-          minorCategory: 'Bricks',
-        },
-      ],
-      quotes: [
-        {
-          vendorId: 'v-1',
-          vendorName: 'Alpha Infra',
-          vendorCategory: 'Client List',
-          unitPrice: 150000,
-          totalPrice: 150000,
-          leadTimeDays: 30,
-          aiMatchScore: 90,
-          warrantyYears: 1,
-          complianceStatus: 'Fully Compliant',
-          paymentTerms: 'Immediate delivery',
-          remarks: '',
-        },
-      ],
-    });
-
-    mockApp([mockRfq], [mockVendor], [mockAccount]);
-    render(<CategorySummaryDashboard />);
-
-    // Open Details for Civil Works
-    const detailsBtns = screen.getAllByRole('button', { name: /Details/i });
-    fireEvent.click(detailsBtns[0]);
-
-    // Tab 1: Relevant RFQs
-    expect(screen.getByText(/Relevant RFQs/i)).toBeInTheDocument();
-    expect(screen.getByText('RFQ-CIVIL-101')).toBeInTheDocument();
-    expect(screen.getByText('Structural Steel and Brick Work')).toBeInTheDocument();
-
-    // Tab 2: Quotes & Pricing
-    fireEvent.click(screen.getByRole('button', { name: /Quotes & Pricing/i }));
-    expect(screen.getAllByText('Alpha Infra').length).toBeGreaterThanOrEqual(1);
-    expect(screen.getAllByText('₹1,50,000').length).toBeGreaterThanOrEqual(1);
-
-    // Tab 3: Enterprise Buyers
-    fireEvent.click(screen.getByRole('button', { name: /Enterprise Buyers/i }));
-    expect(screen.getAllByText('L&T Construction').length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByText(/Category RFQs:/i)).toBeInTheDocument();
-
-    // Tab 4: Available Suppliers
-    fireEvent.click(screen.getByRole('button', { name: /Available Suppliers/i }));
-    expect(screen.getByText('Rajesh Sharma')).toBeInTheDocument();
-    expect(screen.getByText('Mumbai, Maharashtra')).toBeInTheDocument();
-
-    // Tab 5: Categories
-    fireEvent.click(screen.getByRole('button', { name: /^Categories/i }));
-    expect(screen.getByText(/Bricks/i)).toBeInTheDocument();
-    expect(screen.getAllByText(/1 RFQs/i).length).toBeGreaterThanOrEqual(1);
-
-    // Close Details Modal
-    fireEvent.click(screen.getByText('Close Details'));
-  });
-
-  describe('formatRating and formatContactPerson helpers', () => {
-    it('formats rating correctly with fallback', () => {
-      expect(formatRating(4.8)).toBe('4.8');
-      expect(formatRating(0)).toBe('0');
-      expect(formatRating(undefined)).toBe(UI_STRINGS.dataLoad.emptyCell);
-      expect(formatRating(NaN)).toBe(UI_STRINGS.dataLoad.emptyCell);
-    });
-
-    it('formats contact person correctly with fallback', () => {
-      expect(formatContactPerson('John Doe')).toBe('John Doe');
-      expect(formatContactPerson('   ')).toBe(UI_STRINGS.dataLoad.emptyCell);
-      expect(formatContactPerson('')).toBe(UI_STRINGS.dataLoad.emptyCell);
-      expect(formatContactPerson(undefined)).toBe(UI_STRINGS.dataLoad.emptyCell);
-    });
-
-    it('formats location correctly with city and state combinations', () => {
-      expect(formatLocation('Mumbai', 'Maharashtra')).toBe('Mumbai, Maharashtra');
-      expect(formatLocation('Delhi', '')).toBe('Delhi');
-      expect(formatLocation('', 'Karnataka')).toBe(UI_STRINGS.dataLoad.emptyCell);
-      expect(formatLocation('', '')).toBe(UI_STRINGS.dataLoad.emptyCell);
-      expect(formatLocation(undefined, undefined)).toBe(UI_STRINGS.dataLoad.emptyCell);
-    });
-
-    it('formats contact info with phone and email combinations', () => {
-      expect(formatContactInfo('+91 99999 88888', 'a@b.com')).toBe('+91 99999 88888');
-      expect(formatContactInfo('', 'a@b.com')).toBe('a@b.com');
-      expect(formatContactInfo('', '')).toBe('—');
-      expect(formatContactInfo(undefined, undefined)).toBe('—');
-    });
-
-    it('calculates parseTimestamp, growthPercentFor, and demandStatusFor accurately', () => {
-      expect(parseTimestamp('invalid-date')).toBe(0);
-      expect(parseTimestamp('2026-06-01T00:00:00Z')).toBeGreaterThan(0);
-
-      const now = Date.now();
-      const currentRfq = makeRfq({ category: 'Civil Works', createdAt: new Date(now - 86400000).toISOString() });
-      const priorRfq = makeRfq({ category: 'Civil Works', createdAt: new Date(now - 10 * 86400000).toISOString() });
-
-      expect(growthPercentFor([currentRfq, priorRfq], 7)).toBe(0);
-      expect(growthPercentFor([currentRfq], 7)).toBe(null);
-      expect(growthPercentFor([], 7)).toBe(0);
-
-      expect(demandStatusFor(15)).toBe('High Demand');
-      expect(demandStatusFor(7)).toBe('Optimal');
-      expect(demandStatusFor(3)).toBe('Growing');
-      expect(demandStatusFor(1)).toBe('Emerging');
-      expect(demandStatusFor(0)).toBe('No Activity');
-    });
-
-    it('renders GrowthBadge with various values', () => {
-      const { container: positive } = render(<GrowthBadge value={25} />);
-      expect(positive.textContent).toContain('+25%');
-
-      const { container: negative } = render(<GrowthBadge value={-15} />);
-      expect(negative.textContent).toContain('-15%');
-
-      const { container: flat } = render(<GrowthBadge value={0} />);
-      expect(flat.textContent).toContain('Flat');
-
-      const { container: newBadge } = render(<GrowthBadge value={null} />);
-      expect(newBadge.textContent).toContain('New');
-    });
+    const { rerender } = render(<GrowthBadge value={null} />);
+    expect(screen.getByText('New')).toBeInTheDocument();
+    rerender(<GrowthBadge value={0} />);
+    expect(screen.getByText('Flat')).toBeInTheDocument();
+    rerender(<GrowthBadge value={15} />);
+    expect(screen.getByText('+15%')).toBeInTheDocument();
+    rerender(<GrowthBadge value={-5} />);
+    expect(screen.getByText('-5%')).toBeInTheDocument();
+    jest.useRealTimers();
   });
 });

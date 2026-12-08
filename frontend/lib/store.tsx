@@ -1659,6 +1659,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     } else if (r === 'category_manager' || r === 'admin') {
       const isStandaloneDbDashboard = (
         path.startsWith('/category-manager/dashboard') ||
+        path.startsWith('/category-manager/category-summary') ||
+        path.startsWith('/admin/category-summary') ||
         path.startsWith('/category-manager/all-rfqs') ||
         path.startsWith('/category-manager/internal-tasks') ||
         path.startsWith('/category-manager/login-logs') ||

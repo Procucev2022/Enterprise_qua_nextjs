@@ -273,6 +273,7 @@ describe('Admin Accounts Control Plane (/api/admin/accounts)', () => {
           to: 'dup@company.com',
           contactPhone: '+919381877777',
           tempPassword: 'InitPass@123',
+          mailboxChannel: 'notifications',
         })
       );
 
@@ -288,6 +289,7 @@ describe('Admin Accounts Control Plane (/api/admin/accounts)', () => {
           to: 'fresh@company.com',
           contactPhone: '+919876500000',
           mobileNumber: '+919876500000',
+          mailboxChannel: 'notifications',
         })
       );
     });
@@ -312,11 +314,36 @@ describe('Admin Accounts Control Plane (/api/admin/accounts)', () => {
       expect(res.body.credentialsEmailSent).toBe(false);
     });
 
-    test('mailerService.sendVendorCredentialsEmail routes through configured notification sender without hardcoding', async () => {
+    test('mailerService.sendVendorCredentialsEmail and sendBuyerCredentialsEmail route through configured notification sender without hardcoding', async () => {
       mailerService.sendVendorCredentialsEmail.mockRestore();
+      mailerService.sendBuyerCredentialsEmail.mockRestore();
       const origSmtpFrom = process.env.SMTP_FROM;
-      process.env.SMTP_FROM = 'notificationsprocucev@gmail.com';
+      const origNotifEmail = process.env.NOTIFICATIONS_EMAIL_ADDRESS;
+      process.env.SMTP_FROM = 'rfq@procucev.com';
+      process.env.NOTIFICATIONS_EMAIL_ADDRESS = 'notificationsprocucev@gmail.com';
       try {
+        const vendorMsg = mailerService.buildVendorOnboardingEmail({
+          to: 'vendor@acme.com',
+          recipientName: 'Acme Vendor',
+          buyerOrganizationName: 'Procucev Enterprise',
+          vendorCode: 'v-123',
+          tempPassword: 'Temp@123456',
+          contactPhone: '+919381877777',
+          mailboxChannel: 'notifications',
+        });
+        expect(vendorMsg.from).toBe('"Procucev Enterprise" <notificationsprocucev@gmail.com>');
+        expect(vendorMsg.replyTo).toBe('notificationsprocucev@gmail.com');
+
+        const buyerMsg = mailerService.buildBuyerCredentialsEmail({
+          to: 'buyer@acme.com',
+          recipientName: 'Acme Buyer',
+          tempPassword: 'Temp@123456',
+          contactPhone: '+919381877777',
+          mailboxChannel: 'notifications',
+        });
+        expect(buyerMsg.from).toBe('"Procucev Enterprise" <notificationsprocucev@gmail.com>');
+        expect(buyerMsg.replyTo).toBe('notificationsprocucev@gmail.com');
+
         const result = await mailerService.sendVendorCredentialsEmail({
           to: 'vendor@acme.com',
           recipientName: 'Acme Vendor',
@@ -324,11 +351,14 @@ describe('Admin Accounts Control Plane (/api/admin/accounts)', () => {
           vendorCode: 'v-123',
           tempPassword: 'Temp@123456',
           contactPhone: '+919381877777',
+          mailboxChannel: 'notifications',
         });
         expect(result).toEqual(expect.objectContaining({ sent: false }));
       } finally {
         if (origSmtpFrom === undefined) delete process.env.SMTP_FROM;
         else process.env.SMTP_FROM = origSmtpFrom;
+        if (origNotifEmail === undefined) delete process.env.NOTIFICATIONS_EMAIL_ADDRESS;
+        else process.env.NOTIFICATIONS_EMAIL_ADDRESS = origNotifEmail;
       }
     });
 

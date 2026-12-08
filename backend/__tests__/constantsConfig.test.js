@@ -1148,4 +1148,28 @@ describe('free trial credits, moved message objects and ticket constants', () =>
       pincode: '78701',
     });
   });
+
+  test('getConfiguredNotificationsMailbox resolves notifications env vars strictly in precedence order without hardcoding', () => {
+    const { getConfiguredNotificationsMailbox, ACCOUNT_CREDENTIALS_MAILBOX_CHANNEL } = require('../src/config/constants');
+    expect(ACCOUNT_CREDENTIALS_MAILBOX_CHANNEL).toBe('notifications');
+    expect(getConfiguredNotificationsMailbox({})).toBe('');
+    expect(
+      getConfiguredNotificationsMailbox({
+        OTP_GMAIL_SENDER_EMAIL: ' otp-sender@procucev.store ',
+      })
+    ).toBe('otp-sender@procucev.store');
+    expect(
+      getConfiguredNotificationsMailbox({
+        NOTIFICATIONS_GMAIL_SENDER_EMAIL: ' notifications-gmail@procucev.store ',
+        OTP_GMAIL_SENDER_EMAIL: 'otp-sender@procucev.store',
+      })
+    ).toBe('notifications-gmail@procucev.store');
+    expect(
+      getConfiguredNotificationsMailbox({
+        NOTIFICATIONS_EMAIL_ADDRESS: ' notifications@procucev.store ',
+        NOTIFICATIONS_GMAIL_SENDER_EMAIL: 'notifications-gmail@procucev.store',
+        OTP_GMAIL_SENDER_EMAIL: 'otp-sender@procucev.store',
+      })
+    ).toBe('notifications@procucev.store');
+  });
 });

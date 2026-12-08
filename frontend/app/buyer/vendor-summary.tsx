@@ -1632,26 +1632,15 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
                 {isUploaded && (
                   <button
                     type="button"
-                    disabled={!canManage}
-                    onClick={() => {
-                      if (!canManage) return;
-                      handleOpenCategoryModal(vendor);
-                    }}
-                    title={
-                      canManage
-                        ? undefined
-                        : 'Read-only: you can only update categories for vendors owned by your organization'
-                    }
+                    onClick={() => handleOpenCategoryModal(vendor)}
                     data-testid={
                       normalizedRowMinors.length > 0
                         ? `edit-category-vendor-${vendor.id}`
                         : `add-category-vendor-${vendor.id}`
                     }
-                    className={`inline-flex items-center gap-1 text-[10px] font-bold rounded-md px-1.5 py-0.5 transition-colors ${!canManage
-                      ? 'opacity-50 cursor-not-allowed bg-slate-100 dark:bg-gray-800 text-slate-400 border border-slate-200 dark:border-gray-700'
-                      : normalizedRowMinors.length === 0
-                        ? 'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 hover:bg-amber-100'
-                        : 'text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/50'
+                    className={`inline-flex items-center gap-1 text-[10px] font-bold rounded-md px-1.5 py-0.5 transition-colors ${normalizedRowMinors.length === 0
+                      ? 'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 hover:bg-amber-100'
+                      : 'text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/50'
                       }`}
                   >
                     <Tag size={10} />
