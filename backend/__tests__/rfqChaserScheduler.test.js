@@ -812,6 +812,39 @@ describe('_dispatchWhatsApp', () => {
     expect(result.success).toBe(false);
     expect(result.error).toBe('network down');
   });
+
+  test('increments whatsappStats.sent only once on confirmed sent/received response and never on unconfirmed link_only', async () => {
+    const localRfq = {
+      id: 'rfq-wa-count-1',
+      rfqNumber: 'RFQ-WA-COUNT-1',
+      title: 'Pumps',
+      sourcingMode: 'mode_2',
+      assignedVendors: [{ ...VENDOR }],
+      followUpData: {
+        totalInvited: 1,
+        vendors: [{ ...VENDOR, whatsapp: { status: 'pending' } }],
+        whatsappStats: { total: 1, sent: 0, delivered: 0, read: 0, replied: 0 },
+      },
+    };
+    const spy = jest.spyOn(whatsAppService, 'sendRFQInvitationWhatsApp');
+
+    // Unconfirmed / link_only response -> count stays 0
+    spy.mockResolvedValueOnce({ success: true, status: 'link_only' });
+    const resUnconfirmed = await scheduler._dispatchWhatsApp(localRfq, VENDOR, null, 1, { preferFallback: true, persist: false });
+    expect(resUnconfirmed.success).toBe(false);
+    expect(localRfq.followUpData.whatsappStats.sent).toBe(0);
+
+    // Confirmed sent response -> count increments to 1
+    spy.mockResolvedValueOnce({ success: true, status: 'sent', messageId: 'wa-ok-1' });
+    const resSent = await scheduler._dispatchWhatsApp(localRfq, VENDOR, null, 1, { preferFallback: true, persist: false });
+    expect(resSent.success).toBe(true);
+    expect(localRfq.followUpData.whatsappStats.sent).toBe(1);
+
+    // Duplicate dispatch for same vendor -> count stays 1 (idempotent)
+    spy.mockResolvedValueOnce({ success: true, status: 'received', messageId: 'wa-ok-2' });
+    await scheduler._dispatchWhatsApp(localRfq, VENDOR, null, 1, { preferFallback: true, persist: false });
+    expect(localRfq.followUpData.whatsappStats.sent).toBe(1);
+  });
 });
 
 // ── _dispatchSms ──────────────────────────────────────────────────────────────

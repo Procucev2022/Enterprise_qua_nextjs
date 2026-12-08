@@ -2293,7 +2293,7 @@ const V0_QUOTES_DISPATCH_WINDOW_MS = 48 * 60 * 60 * 1000;
 //  ---------    -----    -----------------------------------------
 //  SMS          5 min    Within 5 minutes of RFQ creation
 //  Call         6 h      After 6 hours — voice reminder (logic preserved, telephony deferred)
-//  WhatsApp     12 h     After another 6 hours (12h total) — WhatsApp interactive reminder
+//  WhatsApp     12 h     After 12 hours — WhatsApp interactive reminder (must be set via CHASER_WHATSAPP_DELAY_MS env var)
 //  Email        24 h     After 24 hours — formal email reminder with full RFQ details
 //
 const FIVE_MINUTES_MS = 5 * 60 * 1000;
@@ -2311,6 +2311,10 @@ function resolveChaserDelay(envVal, defaultMs) {
   return defaultMs;
 }
 
+/**
+ * RFQ chaser message delays in milliseconds.
+ * Defaults to 5m (SMS), 6h (Call), 12h (WhatsApp), 24h (Email) when env vars are unset.
+ */
 const CHASER_DELAYS = {
   SMS_MS: resolveChaserDelay(process.env.CHASER_SMS_DELAY_MS, FIVE_MINUTES_MS),
   CALL_MS: resolveChaserDelay(process.env.CHASER_CALL_DELAY_MS, SIX_HOURS_MS),

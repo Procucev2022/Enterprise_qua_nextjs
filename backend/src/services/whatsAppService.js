@@ -221,24 +221,42 @@ async function _sendViaSendmsg(formattedPhone, placeholders) {
   let bodyJson = null;
   try { bodyJson = JSON.parse(bodyText); } catch { /* plain text body */ }
 
-  // Failure indicators in the sendmsg.in WhatsApp response body:
+  // Failure / confirmation indicators in the sendmsg.in WhatsApp response body:
   //   { "status": "error" | "fail" }  or  [{ "status": "error" }]
+  // Only treat as sent when HTTP is 2xx AND the gateway explicitly confirms
+  // acceptance (positive status, provider messageId, or plain-text confirmation).
   const firstItem = Array.isArray(bodyJson) ? bodyJson[0] : bodyJson;
-  const gatewayStatus = firstItem && (firstItem.status || firstItem.Status || '');
-  const isGatewayError = typeof gatewayStatus === 'string' &&
-    /^(error|fail|failure|invalid)/i.test(gatewayStatus);
+  const gatewayStatus = firstItem && (firstItem.status ?? firstItem.Status ?? '');
+  const isGatewayError =
+    (firstItem && firstItem.success === false) ||
+    Boolean(firstItem && firstItem.error) ||
+    (typeof gatewayStatus === 'string' &&
+      /^(error|fail|failure|invalid|rejected|denied|unauthorized|blocked)/i.test(gatewayStatus));
+  const messageId = _extractSendmsgMessageId(firstItem);
+  const hasExplicitSuccessStatus =
+    (firstItem && firstItem.success === true) ||
+    (typeof gatewayStatus === 'number' && gatewayStatus === 200) ||
+    (typeof gatewayStatus === 'string' &&
+      /^(success|sent|ok|accepted|delivered|received|submitted|200)$/i.test(gatewayStatus.trim()));
+  const hasPlainTextConfirmation =
+    bodyJson === null &&
+    Boolean(
+      bodyText &&
+      /\b(success|sent|ok|delivered|received|accepted)\b/i.test(bodyText) &&
+      !/\b(error|fail|failure|invalid|rejected)\b/i.test(bodyText)
+    );
 
-  if (res.ok && !isGatewayError) {
+  if (res.ok && !isGatewayError && (Boolean(messageId) || hasExplicitSuccessStatus || hasPlainTextConfirmation)) {
     logger.info(
       `[WHATSAPP] sendmsg.in delivered to ${formattedPhone}`,
-      { response: bodyText.slice(0, 200) },
+      { response: bodyText.slice(0, 200), messageId },
       'WHATSAPP_SERVICE'
     );
-    return { success: true, messageId: _extractSendmsgMessageId(firstItem) };
+    return { success: true, messageId };
   }
 
   const errDetail = (firstItem && (firstItem.message || firstItem.error || firstItem.reason)) ||
-    `HTTP ${res.status}`;
+    (res.ok ? 'Unconfirmed gateway response' : `HTTP ${res.status}`);
   logger.warn(
     `[WHATSAPP] sendmsg.in failed for ${formattedPhone}: ${errDetail}`,
     { status: res.status, response: bodyText.slice(0, 200) },
