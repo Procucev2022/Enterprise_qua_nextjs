@@ -417,7 +417,10 @@ function _updateLiveFollowUpStats(rfqNumber, channel, vendor, fallbackRfq = null
     if (channel === 'whatsapp') {
       // A provider acceptance is counted as "sent". "delivered" needs a real delivery receipt, and none is recorded here.
       if (!fup.whatsappStats) fup.whatsappStats = { total: 0, sent: 0, delivered: 0, read: 0, replied: 0 };
-      fup.whatsappStats.sent = (fup.whatsappStats.sent || 0) + 1;
+      const prevWaStatus = vRecord?.whatsapp?.status;
+      if (!['sent', 'delivered', 'read', 'replied'].includes(prevWaStatus || '')) {
+        fup.whatsappStats.sent = (fup.whatsappStats.sent || 0) + 1;
+      }
       if (fup.whatsappStats.sent > (fup.whatsappStats.total || 0)) {
         fup.whatsappStats.total = fup.whatsappStats.sent;
       }
@@ -492,17 +495,22 @@ async function _dispatchWhatsApp(rfq, vendor, jobId, attempt = 1, followUpOption
       deliveryDate: rfq.targetDeliveryDate || rfq.deadline,
       deliveryLocation: rfq.deliveryLocation || rfq.deliveryCity,
     });
+    const isConfirmedSent = Boolean(
+      result &&
+      result.success === true &&
+      (!result.status || ['sent', 'delivered', 'received', 'accepted', 'ok'].includes(String(result.status).toLowerCase()))
+    );
     logger.info(
-      `[CHASER] WhatsApp → ${vendor.name} (${phone}) for ${rfq.rfqNumber}: ${result.success ? `ok (${result.messageId})` : `failed — ${result.error || 'unknown'}`}`,
-      { rfqNumber: rfq.rfqNumber, vendorId: vendor.id, success: result.success },
+      `[CHASER] WhatsApp → ${vendor.name} (${phone}) for ${rfq.rfqNumber}: ${isConfirmedSent ? `ok (${result.messageId})` : `failed — ${result?.error || 'unknown'}`}`,
+      { rfqNumber: rfq.rfqNumber, vendorId: vendor.id, success: isConfirmedSent },
       'RFQ_CHASER'
     );
     if (jobId) {
-      if (result.success) await _recordChaserJobFired(jobId, followUpOptions);
-      else await domainQueries.markChaserJobFailedInDB(jobId, result.error || 'gateway error', attempt).catch(_ignoreError);
+      if (isConfirmedSent) await _recordChaserJobFired(jobId, followUpOptions);
+      else await domainQueries.markChaserJobFailedInDB(jobId, result?.error || 'gateway error', attempt).catch(_ignoreError);
     }
-    if (result.success) _updateLiveFollowUpStats(rfq.rfqNumber, 'whatsapp', vendor, rfq, followUpOptions);
-    return { channel: 'whatsapp', success: result.success };
+    if (isConfirmedSent) _updateLiveFollowUpStats(rfq.rfqNumber, 'whatsapp', vendor, rfq, followUpOptions);
+    return { channel: 'whatsapp', success: isConfirmedSent };
   } catch (err) {
     logger.error(`[CHASER] WhatsApp error for ${vendor.name}: ${err.message}`, err, 'RFQ_CHASER');
     if (jobId) await domainQueries.markChaserJobFailedInDB(jobId, err.message, attempt).catch(_ignoreError);

@@ -9506,7 +9506,6 @@ class StoreService {
       }
 
       const categoryLabel = updated.category || this._rfqCategorySignals(updated)[0] || 'your categories';
-      const autoChannelTasks = [];
       const autoNotifications = [];
       try {
         for (const vendor of resolvedAdditions) {
@@ -9581,27 +9580,10 @@ class StoreService {
             );
           }
 
-          if (vendor.phone && (updated.sourcingMode === 'mode_2' || updated.sourcingMode === 'mode_3')) {
-            // Initial SMS is scheduled 5 minutes after RFQ creation by rfqChaserScheduler.scheduleRFQChasers above.
-            autoChannelTasks.push(() => ({
-              promise: whatsAppService.sendRFQInvitationWhatsApp({
-                phone: vendor.phone,
-                vendorName: vendor.name,
-                contactPerson: vendor.contactPerson,
-                rfqNumber: updated.rfqNumber,
-                rfqTitle: updated.title,
-                vendorEmail: vendor.email,
-                deliveryDate: updated.targetDeliveryDate || updated.deadline,
-                deliveryLocation: updated.deliveryLocation || updated.deliveryCity,
-              }),
-              errorMessage: 'Failed to dispatch initial WhatsApp prompt',
-              metadata: {},
-              feedDetails: { channel: 'whatsapp', vendor, rfqNumber: updated.rfqNumber, buyerAccountId: updated.buyerAccountId },
-            }));
-          }
+          // Initial SMS (5m) and WhatsApp reminder (12h) are scheduled after RFQ creation
+          // by rfqChaserScheduler.scheduleRFQChasers above — never send WhatsApp immediately.
         }
         this._persistNotifications(autoNotifications);
-        this._dispatchChannelWave(autoChannelTasks);
       } catch (dispatchError) {
         logger.error('RFQ assignments were saved but automatic vendor dispatch failed', {
           rfqId: updated.id,
