@@ -198,16 +198,26 @@ async function sendApprovalOtp(req, res) {
     await authSessionQueries.saveOtp(otpKey, code, expiresAt, email);
 
     try {
-      await mailerService.sendOtpEmail(email, code, expiresInSeconds, {
+      const mailResult = await mailerService.sendOtpEmail(email, code, expiresInSeconds, {
         purpose: 'Management Approval Verification',
         approverName: approver.name,
         approvalId: id || req.params?.id || 'pending',
       });
+      if (mailResult && mailResult.status !== 'skipped' && (mailResult.sent === false || mailResult.success === false)) {
+        const notDeliveredErr = new Error(mailResult.reason || 'Mail provider did not accept the approval OTP email.');
+        notDeliveredErr.status = mailResult.status;
+        throw notDeliveredErr;
+      }
     } catch (mailErr) {
       // This used to answer "Verification code sent" anyway, so an approver waited for a code that
       // never arrived (test environment, 2026-12-05: both OTP emails failed on revoked Gmail tokens,
       // then both approval attempts were rejected). The undelivered code is withdrawn.
-      logger.warn('Failed to deliver approval OTP email', { error: mailErr, email }, 'APPROVAL_CONTROLLER');
+      logger.warn('Failed to deliver approval OTP email', {
+        error: mailErr,
+        email,
+        code: mailErr?.code,
+        deliveryAttempts: mailErr?.deliveryAttempts,
+      }, 'APPROVAL_CONTROLLER');
       try {
         await authSessionQueries.deleteOtp(otpKey);
       } catch (deleteErr) {
