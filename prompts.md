@@ -11584,3 +11584,25 @@ Strict Code-Reuse & Architecture Constraints:
 
 Still too many errors & too many warnings, please check & fix all
 ```
+
+
+---
+
+### Prompt 529
+
+**Timestamp**: 2026-12-08T11:12:48+05:30
+
+```text
+please  check why the otp is not coming for category manager approval no mobile number is needed here only those 3 eamil the otp should come check and fic the issue and give m ethe email id also
+```
+
+
+---
+
+### Prompt 530
+
+**Timestamp**: 2026-12-08T11:36:37+05:30
+
+```text
+please create pr and pass all the coverages to fix this error and check there are working in admin portal also if there error is there and ready to merge in test-v3
+```
