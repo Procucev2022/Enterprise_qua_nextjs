@@ -351,10 +351,10 @@ describe('vendor evaluation request: suppliers on the buyer roster', () => {
       corporateEmail: BUYER.email,
     });
 
-    // 1. v-master-* whose email collides with an unowned/foreign vendor in vendors table -> returns 200 (not 404)
+    // 1. v-master-* whose email collides with an unowned/foreign vendor in vendors table (even when buyerScope lookup returns unowned public row) -> returns 200 (not 403/404)
     jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockImplementation(async (lookup, scope) => {
-      if (lookup === 'veera@example.com' && scope === 'all') {
-        return { id: 'v-platform-veera', email: 'veera@example.com', source: 'self_registered' };
+      if (lookup === 'veera@example.com' && (scope === 'all' || Array.isArray(scope))) {
+        return { id: 'v-platform-veera', email: 'veera@example.com', source: 'self_registration' };
       }
       return null;
     });
