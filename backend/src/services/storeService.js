@@ -12436,7 +12436,7 @@ class StoreService {
 
       if (lines.length > 0) {
         const header = includeAllModes
-          ? '**Sourcing Modes**\nProcucev offers four Sourcing Modes (Mode 0, 1, 2 and 3) that determine the procurement features enabled and the vendor network used for sourcing.\n\n'
+          ? 'Procucev offers four Sourcing Modes (Mode 0, 1, 2 and 3) that determine the procurement features enabled and the vendor network used for sourcing.\n\n'
           : '';
         return answered(`${header}${lines.join('\n')}`);
       }
@@ -12462,7 +12462,6 @@ class StoreService {
 
     if (/\b(agent|human|executive|helpdesk)\b|\b(connect|speak)\b.*\b(support|agent|human)\b|\bcontact\s+(a\s+)?(support|agent)\b/.test(normalized)) {
       return answered(
-        '**Agent Support**\n' +
         'You can reach our Procucev support team directly at support@procucev.com. Please include your registered email ID, Contact No., organization name, and RFQ ID (if applicable) so our team can assist you quickly.'
       );
     }
@@ -12475,7 +12474,6 @@ class StoreService {
         (role !== 'buyer' && (explicitlyAsksVendor || /\b(connect\s+plan|select|quota|download)\b/.test(normalized)));
       if (showVendorPlans) {
         return answered(
-          '**Vendor Subscription Plans**\n' +
           'Procucev offers three vendor subscription plans with different RFQ access and quotation capabilities.\n\n' +
           '• **Freemium:** Unlimited quotation submissions for buyers who have added you to their Preferred Vendor List, plus 5 RFQ downloads for Public Enquiries.\n' +
           '• **Connect Plan:** 50 RFQ downloads for 90 days.\n' +
@@ -12484,7 +12482,6 @@ class StoreService {
         );
       }
       return answered(
-        '**Buyer Subscription Plans**\n' +
         'Procucev offers four buyer plans with different procurement features and sourcing capabilities.\n\n' +
         '• **Freemium (FREE):** Unlimited RFQ creation in Mode 0 and 5 Trial RFQs in Mode 1, 2, or 3.\n' +
         '• **Silver Plan (Starting from ₹4,999 per user/month):** Manage procurement through your private, pre-approved vendor roster with working-hour, multi-channel follow-ups.\n' +
@@ -12503,7 +12500,6 @@ class StoreService {
         );
       }
       return answered(
-        '**How to Download RFQs and Submit Quotes**\n' +
         '1. Go to the **Dashboard / Bid Quotes** section in the sidebar to view all enquiries, including Public Enquiries and My Buyer Enquiries (RFQs from buyers who have added you to their vendor list).\n' +
         '2. Click the **Eye icon** to view the enquiry details. You will be redirected to the details page.\n' +
         '3. Click **Download RFQ / BOQ** (uses 1 download from your plan quota or free credits) to proceed with quotation submission.\n' +
@@ -12513,7 +12509,6 @@ class StoreService {
 
     if (/\b(create|raise|new|send|upload|ai)\b.*\brfq\b|\brfq\b.*\b(create|raise|send|workflow)\b|\bboq\b/.test(normalized)) {
       return answered(
-        '**How to Create and Send an RFQ**\n' +
         '1. Go to **AI RFQ Create** in the sidebar.\n' +
         '2. Upload a BOQ, PDF, Excel file, or email, or add line items manually.\n' +
         '3. Select your Sourcing Mode (Mode 0, 1, 2, or 3).\n' +
@@ -12533,7 +12528,6 @@ class StoreService {
 
     if (/\b(agent|human|support|contact|executive|helpdesk|email|call)\b/.test(normalized)) {
       return answered(
-        '**Agent Support**\n' +
         'You can reach our Procucev support team directly at support@procucev.com. Please include your registered email ID, Contact No., organization name, and RFQ ID (if applicable) so our team can assist you quickly.'
       );
     }
