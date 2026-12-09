@@ -82,6 +82,7 @@ describe('scheduleVendorChaser', () => {
     const previousWaitUntil = globalThis.__CF_WAIT_UNTIL__;
     const waitUntil = jest.fn();
     const persistSpy = jest.spyOn(domainQueries, 'insertChaserJobsInDB').mockResolvedValue([]);
+    const dateNowSpy = jest.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-09T04:30:00.000Z')); // 10:00 AM IST (inside 9 AM - 9 PM window)
     globalThis.__CF_ENV__ = { DB: {} };
     globalThis.__CF_WAIT_UNTIL__ = waitUntil;
 
@@ -107,6 +108,7 @@ describe('scheduleVendorChaser', () => {
     const previousWaitUntil = globalThis.__CF_WAIT_UNTIL__;
     const previousRules = process.env.OBD_CALL_RULES;
     const persistSpy = jest.spyOn(domainQueries, 'insertChaserJobsInDB').mockResolvedValue([]);
+    const dateNowSpy = jest.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-09T04:30:00.000Z')); // 10:00 AM IST (inside 9 AM - 9 PM window)
     globalThis.__CF_ENV__ = { DB: {} };
     globalThis.__CF_WAIT_UNTIL__ = jest.fn();
     const callRow = (rows) => rows.find((row) => row.channel === 'call');
@@ -144,6 +146,7 @@ describe('scheduleVendorChaser', () => {
       expect(minutesUntil(raisedRow)).toBe(2);
       expect(minutesUntil(rows.find((row) => row.id.endsWith('-call')))).toBe(360);
     } finally {
+      dateNowSpy.mockRestore();
       if (previousRules === undefined) delete process.env.OBD_CALL_RULES;
       else process.env.OBD_CALL_RULES = previousRules;
       if (previousEnv === undefined) delete globalThis.__CF_ENV__;
@@ -1820,5 +1823,19 @@ describe('isChaserDispatchEnabled (who may send reminders from the queue)', () =
     expect(scheduler.computeRFQFollowUpTimes(d.getTime()).sms).toBe('2026-12-09T12:35:00.000Z');
     expect(scheduler.computeRFQFollowUpTimes('2026-12-09 12:30:00').sms).toBe('2026-12-09T12:35:00.000Z');
     expect(scheduler.computeRFQFollowUpTimes('2026-12-09 12:30:00 UTC').sms).toBe('2026-12-09T12:35:00.000Z');
+    expect(scheduler.computeRFQFollowUpTimes('   ').sms).toBeNull();
+    expect(scheduler.computeRFQFollowUpTimes(new Date('invalid')).sms).toBeNull();
+    expect(scheduler.computeRFQFollowUpTimes(Number.NaN).sms).toBeNull();
+
+    const ist = (local) => new Date(Date.parse(`${local}:00+05:30`)).toISOString();
+    const t7am = scheduler.computeRFQFollowUpTimes(ist('2026-12-09T07:00'));
+    expect(t7am.call).toBe(ist('2026-12-09T15:00'));
+    expect(t7am.whatsapp).toBe(ist('2026-12-09T21:00'));
+    const t6pm = scheduler.computeRFQFollowUpTimes(ist('2026-12-09T18:00'));
+    expect(t6pm.call).toBe(ist('2026-12-10T12:00'));
+    expect(t6pm.whatsapp).toBe(ist('2026-12-10T18:00'));
+    const t1030pm = scheduler.computeRFQFollowUpTimes(ist('2026-12-09T22:30'));
+    expect(t1030pm.call).toBe(ist('2026-12-10T15:00'));
+    expect(t1030pm.whatsapp).toBe(ist('2026-12-10T21:00'));
   });
 });
