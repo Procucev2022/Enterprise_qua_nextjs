@@ -15,6 +15,7 @@ const domainQueries = require('../db/domainQueries');
 const emailGatewayService = require('../services/emailGatewayService');
 const emailIngestionService = require('../services/emailIngestionService');
 const mailerService = require('../services/mailerService');
+const rfqChaserScheduler = require('../services/rfqChaserScheduler');
 const eventOutboxService = require('../services/eventOutboxService');
 const vendorCategoryUpdateNotificationService = require('../services/vendorCategoryUpdateNotificationService');
 const extractionStagingService = require('../services/extractionStagingService');
@@ -744,6 +745,84 @@ function sanitizeChannelObj(channelObj) {
   return copy;
 }
 
+const UNSENT_CHANNEL_STATUSES = new Set(['', 'not_dispatched', 'pending', 'scheduled', 'queued']);
+
+function isFollowUpVendorQuoted(entry, rfq, inlineMatch = null, master = null) {
+  if (!entry || typeof entry !== 'object') return false;
+  if (entry.bidStatus === 'Submitted' || entry.bidStatus === 'Quote Submitted' || entry.overallStatus === 'Responded') {
+    return true;
+  }
+  const quotes = Array.isArray(rfq?.quotes) ? rfq.quotes : [];
+  if (quotes.length === 0) return false;
+  const candidateIds = [entry.vendorId, entry.id, inlineMatch?.vendorId, inlineMatch?.id, master?.id]
+    .filter(Boolean)
+    .map((v) => String(v).trim().toLowerCase());
+  const candidateEmails = [
+    pickVendorEmail(entry),
+    pickVendorEmail(inlineMatch),
+    pickVendorEmail(master),
+  ]
+    .filter(Boolean)
+    .map((v) => String(v).trim().toLowerCase());
+  const candidateNames = [
+    entry.vendorName,
+    entry.name,
+    entry.companyName,
+    inlineMatch?.vendorName,
+    inlineMatch?.name,
+    master?.name,
+    master?.companyName,
+  ]
+    .filter(Boolean)
+    .map((v) => String(v).trim().toLowerCase());
+
+  return quotes.some((q) => {
+    if (!q || typeof q !== 'object') return false;
+    const qId = q.vendorId ? String(q.vendorId).trim().toLowerCase() : '';
+    const qEmail = (q.vendorEmail || q.email) ? String(q.vendorEmail || q.email).trim().toLowerCase() : '';
+    const qName = (q.vendorName || q.companyName) ? String(q.vendorName || q.companyName).trim().toLowerCase() : '';
+    return (
+      (qId && candidateIds.includes(qId)) ||
+      (qEmail && candidateEmails.includes(qEmail)) ||
+      (qName && candidateNames.includes(qName))
+    );
+  });
+}
+
+function isEmailEscalationSent(vendorObj) {
+  if (!vendorObj || typeof vendorObj !== 'object') return false;
+  const e24 = vendorObj.email24h;
+  const rawEmail = vendorObj.email && typeof vendorObj.email === 'object' ? vendorObj.email : null;
+  const s24 = String(e24?.status || '').trim().toLowerCase();
+  const sRaw = String(rawEmail?.status || '').trim().toLowerCase();
+  return Boolean(
+    e24?.is24hReminderSent ||
+    ['sent', 'delivered', 'reminded_24h'].includes(s24) ||
+    ['sent', 'delivered'].includes(sRaw)
+  );
+}
+
+function applyQuotedStoppedChannels(vendorObj, isQuoted) {
+  if (!vendorObj || typeof vendorObj !== 'object') return vendorObj;
+  const bidStatus = isQuoted ? 'Quote Submitted' : 'Not Quoted';
+  if (!isQuoted) {
+    return { ...vendorObj, bidStatus };
+  }
+  const next = { ...vendorObj, bidStatus };
+  for (const ch of ['sms', 'call', 'whatsapp']) {
+    const chObj = vendorObj[ch];
+    const status = String(chObj?.status || '').trim().toLowerCase();
+    if (!chObj || UNSENT_CHANNEL_STATUSES.has(status)) {
+      next[ch] = { ...(chObj && typeof chObj === 'object' ? chObj : {}), status: 'STOPPED (QUOTED)' };
+    }
+  }
+  if (!isEmailEscalationSent(vendorObj)) {
+    const e24 = vendorObj.email24h && typeof vendorObj.email24h === 'object' ? vendorObj.email24h : {};
+    next.email24h = { ...e24, status: 'STOPPED (QUOTED)' };
+  }
+  return next;
+}
+
 /**
  * Enforces domain-gated vendor contact visibility on RFQ responses:
  * - Authorized callers (category_manager, admin, OTP-verified @procucev.com buyers)
@@ -754,17 +833,27 @@ function sanitizeChannelObj(channelObj) {
 function applyBuyerVendorContactVisibility(rfq, user, dbVendorMap = null) {
   if (!rfq || typeof rfq !== 'object') return rfq;
   const allowUnmasked = canAccessUnmaskedVendorContacts(user);
+  const inlineMap = buildRfqVendorInlineMap(rfq);
+  const scheduledTimes = rfqChaserScheduler.computeRFQFollowUpTimes(rfq.createdAt);
 
   if (allowUnmasked) {
-    const inlineMap = buildRfqVendorInlineMap(rfq);
     const enrichedAssigned = Array.isArray(rfq.assignedVendors)
       ? rfq.assignedVendors.map((av) => enrichAssignedVendorForAuthorized(av, dbVendorMap))
       : rfq.assignedVendors;
     const enrichedFollowUp = rfq.followUpData && typeof rfq.followUpData === 'object'
       ? {
           ...rfq.followUpData,
+          scheduledTimes,
           ...(Array.isArray(rfq.followUpData.vendors)
-            ? { vendors: rfq.followUpData.vendors.map((v) => enrichFollowUpVendorForAuthorized(v, dbVendorMap, inlineMap)) }
+            ? {
+                vendors: rfq.followUpData.vendors.map((v) => {
+                  const enriched = enrichFollowUpVendorForAuthorized(v, dbVendorMap, inlineMap);
+                  const inlineMatch = lookupVendorInMap(v, inlineMap);
+                  const master = resolveVendorMasterRecord(v, dbVendorMap);
+                  const isQuoted = isFollowUpVendorQuoted(enriched, rfq, inlineMatch, master);
+                  return applyQuotedStoppedChannels(enriched, isQuoted);
+                }),
+              }
             : {}),
         }
       : rfq.followUpData;
@@ -823,11 +912,14 @@ function applyBuyerVendorContactVisibility(rfq, user, dbVendorMap = null) {
   const redactedFollowUp = rfq.followUpData && typeof rfq.followUpData === 'object'
     ? {
         ...rfq.followUpData,
+        scheduledTimes,
         ...(Array.isArray(rfq.followUpData.vendors)
           ? {
               vendors: rfq.followUpData.vendors.map((v, idx) => {
                 if (!v || typeof v !== 'object') return v;
+                const inlineMatch = lookupVendorInMap(v, inlineMap);
                 const master = resolveVendorMasterRecord(v, dbVendorMap);
+                const isQuoted = isFollowUpVendorQuoted(v, rfq, inlineMatch, master);
                 const isOwn = isBuyerOwnedVendorEntry(v, rfq, master);
                 const hasChannelEmailObj = Boolean(v.email && typeof v.email === 'object');
                 const nextEmail24h = v.email24h
@@ -836,7 +928,7 @@ function applyBuyerVendorContactVisibility(rfq, user, dbVendorMap = null) {
                     ? sanitizeChannelObj(v.email)
                     : undefined;
                 const maskedName = isOwn ? (v.vendorName || v.name || '') : getMaskedLabel(v, idx);
-                return {
+                const redactedRow = {
                   ...v,
                   vendorName: maskedName,
                   ...(v.name !== undefined ? { name: maskedName } : {}),
@@ -855,6 +947,7 @@ function applyBuyerVendorContactVisibility(rfq, user, dbVendorMap = null) {
                   ...(v.sms && typeof v.sms === 'object' ? { sms: sanitizeChannelObj(v.sms) } : {}),
                   ...(nextEmail24h ? { email24h: nextEmail24h } : {}),
                 };
+                return applyQuotedStoppedChannels(redactedRow, isQuoted);
               }),
             }
           : {}),
@@ -1400,7 +1493,7 @@ async function getAllRFQs(req, res, next) {
       data = pageResult.rows.map((r) => {
         if (!Array.isArray(r?.followUpData?.vendors)) return r;
         const visibilityApplied = applyBuyerVendorContactVisibility(
-          { followUpData: r.followUpData, sourcingMode: r.sourcingMode, assignedVendors: r.assignedVendors, quotes: r.quotes },
+          { followUpData: r.followUpData, sourcingMode: r.sourcingMode, assignedVendors: r.assignedVendors, quotes: r.quotes, createdAt: r.createdAt },
           req.user || null,
           dbVendorMap
         );
