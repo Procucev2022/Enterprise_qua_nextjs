@@ -925,28 +925,6 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
       specLink.remove();
       URL.revokeObjectURL(specUrl);
 
-      const attachments = activeRfq.attachments || [];
-      const token = authClient.getToken();
-      for (const file of attachments) {
-        try {
-          const fileRes = await fetch(rfqAttachmentUrl(file.id), {
-            headers: token ? { Authorization: `Bearer ${token}` } : {},
-          });
-          if (!fileRes.ok) continue;
-          const fileBlob = await fileRes.blob();
-          const fileUrl = URL.createObjectURL(fileBlob);
-          const fileLink = document.createElement('a');
-          fileLink.href = fileUrl;
-          fileLink.download = file.fileName || `${activeRfq.rfqNumber}-attachment`;
-          document.body.appendChild(fileLink);
-          fileLink.click();
-          fileLink.remove();
-          URL.revokeObjectURL(fileUrl);
-        } catch {
-          // Ignore
-        }
-      }
-
       setLocallyDownloaded(true);
       showToast(
         'RFQ Downloaded',
