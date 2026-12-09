@@ -814,9 +814,7 @@ export default function IngestionWizard({
   // (category relevance + delivery proximity + rating) and keeps the top 10.
   // Re-runs when the mode, category, or delivery location changes.
   const procucevV3FetchSeqRef = useRef(0);
-  const shouldLoadProcucevRanked =
-    (ENABLE_MODE_3 && form.sourcingMode === 'mode_3') ||
-    (canViewVendorContacts && (form.sourcingMode === 'mode_0' || form.sourcingMode === 'mode_1' || form.sourcingMode === 'mode_2'));
+  const shouldLoadProcucevRanked = ENABLE_MODE_3 && form.sourcingMode === 'mode_3';
   const normalizedDeliveryPincode = String(form.deliveryPincode || '').replace(/\D/g, '').slice(0, 6);
   const effectivePreferredPincode = normalizedDeliveryPincode.length >= 3 ? normalizedDeliveryPincode : '';
   const [debouncedPreferredPincode, setDebouncedPreferredPincode] = useState(effectivePreferredPincode);
@@ -890,90 +888,6 @@ export default function IngestionWizard({
   };
 
   /**
-   * Renders the matched Procucev network vendor preview with full contacts for
-   * authorized @procucev.com / Category Manager / Admin sessions in Mode 0 & Mode 2.
-   */
-  function renderProcucevRankedPreviewPanel(variant: 'mode_0' | 'mode_2') {
-    const isMode0 = variant === 'mode_0';
-    const panelTestId = isMode0 ? 'procucev-mode0-panel' : 'procucev-mode2-panel';
-    const cardTestId = isMode0 ? 'procucev-mode0-vendor' : 'procucev-mode2-vendor';
-    const title = isMode0
-      ? UI_STRINGS.sourcingModeVersions.mode0ProcucevPreviewTitle
-      : UI_STRINGS.sourcingModeVersions.mode2ProcucevPreviewTitle;
-    const subtitle = isMode0
-      ? UI_STRINGS.sourcingModeVersions.mode0ProcucevPreviewSubtitle
-      : UI_STRINGS.sourcingModeVersions.mode2ProcucevPreviewSubtitle;
-    const cardBorder = isMode0
-      ? 'border-indigo-200/70 dark:border-indigo-900/50'
-      : 'border-emerald-200/70 dark:border-emerald-900/50';
-    const badgeClass = isMode0 ? 'badge-indigo' : 'badge-emerald';
-
-    return (
-      <div
-        data-testid={panelTestId}
-        className={
-          isMode0
-            ? 'mt-5 rounded-2xl border border-indigo-200 dark:border-indigo-900/60 bg-indigo-50/40 dark:bg-indigo-950/20 p-5 space-y-3 animate-fade-in shadow-xs'
-            : 'pt-3 border-t border-emerald-100 dark:border-emerald-900/40 space-y-2'
-        }
-      >
-        <div className="flex items-center justify-between gap-2">
-          <div>
-            <h4 className="text-xs font-bold text-slate-800 dark:text-gray-200 flex items-center gap-1.5">
-              <Sparkles size={13} className={isMode0 ? 'text-indigo-600 dark:text-indigo-400' : 'text-emerald-600 dark:text-emerald-400'} />
-              <span>{title}</span>
-            </h4>
-            <p className="text-[10px] text-slate-500 dark:text-gray-400">{subtitle}</p>
-          </div>
-        </div>
-        {procucevV3Loading ? (
-          <div className="p-3 text-center text-[11px] text-slate-400 dark:text-gray-500">
-            {UI_STRINGS.sourcingModeVersions.loadingProcucevVendors}
-          </div>
-        ) : procucevV3Ranked.length === 0 ? (
-          <div className="p-3 text-center rounded-xl bg-white dark:bg-gray-900/60 border border-slate-200 dark:border-gray-800 text-[11px] text-slate-500">
-            {UI_STRINGS.sourcingModeVersions.noProcucevVendorsMatched}
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5 max-h-60 overflow-y-auto pr-1">
-            {procucevV3Ranked.map((r, i) => (
-              <div
-                key={r.vendor.id || i}
-                data-testid={cardTestId}
-                className={`p-3 rounded-xl bg-white dark:bg-gray-900 border ${cardBorder} space-y-1.5 shadow-2xs`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-bold text-slate-900 dark:text-white truncate">{r.vendor.name}</span>
-                  <span className={`badge ${badgeClass} text-[8px] font-bold shrink-0`}>{`#${i + 1}`}</span>
-                </div>
-                <div className="space-y-0.5 text-[10px] text-slate-500 dark:text-gray-400">
-                  {r.vendor.email && (
-                    <div className="flex items-center gap-1 truncate">
-                      <Mail size={10} className="text-blue-500 shrink-0" />
-                      <span className="font-mono truncate">{r.vendor.email}</span>
-                    </div>
-                  )}
-                  {r.vendor.phone && (
-                    <div className="flex items-center gap-1 truncate">
-                      <Phone size={10} className="text-emerald-500 shrink-0" />
-                      <span className="font-mono">{r.vendor.phone}</span>
-                    </div>
-                  )}
-                </div>
-                <div className="flex items-center gap-2 text-[10px] text-slate-500 dark:text-gray-400">
-                  <span className="font-semibold text-emerald-600 dark:text-emerald-400">{r.overallScore}% match</span>
-                  <span aria-hidden="true">·</span>
-                  <span className="truncate">{r.locationReason}</span>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-    );
-  }
-
-  /**
    * The "All Categories" branch of the marketplace-suppliers panel: a real
    * server-searched, paginated browse of the whole vendor directory, in
    * place of the client-side category match (which has nothing to match
@@ -1011,22 +925,6 @@ export default function IngestionWizard({
                   <span className="text-xs font-bold text-slate-900 dark:text-white truncate block" title={v.name}>
                     {v.name}
                   </span>
-                  {canViewVendorContacts && (
-                    <div className="space-y-0.5 text-[10px] text-slate-500 dark:text-gray-400">
-                      {v.email && (
-                        <div className="flex items-center gap-1 truncate">
-                          <Mail size={10} className="text-blue-500 shrink-0" />
-                          <span className="font-mono truncate">{v.email}</span>
-                        </div>
-                      )}
-                      {v.phone && (
-                        <div className="flex items-center gap-1 truncate">
-                          <Phone size={10} className="text-emerald-500 shrink-0" />
-                          <span className="font-mono">{v.phone}</span>
-                        </div>
-                      )}
-                    </div>
-                  )}
                   <div className="text-[10px] text-slate-500 dark:text-gray-400 flex items-center justify-between">
                     <span className={`truncate font-semibold ${text}`}>{v.majorCategory || 'General Industrial'}</span>
                     <span className="truncate">{v.city || v.state || v.location || 'India'}</span>
@@ -2575,9 +2473,6 @@ export default function IngestionWizard({
 
           <FieldError message={formErrors.sourcingMode} />
 
-          {/* ── Mode 0: Matched Procucev Network Preview (for authorized @procucev.com / CM / Admin) ── */}
-          {form.sourcingMode === 'mode_0' && canViewVendorContacts && renderProcucevRankedPreviewPanel('mode_0')}
-
           {/* ── Mode 1: Private Approved Vendor Roster Preview ── */}
           {form.sourcingMode === 'mode_1' && (
             <div className="mt-5 rounded-2xl border border-blue-200 dark:border-blue-900/60 bg-blue-50/40 dark:bg-blue-950/20 p-5 space-y-4 animate-fade-in shadow-xs">
@@ -2944,7 +2839,6 @@ export default function IngestionWizard({
                   </div>
                 );
               })()}
-              {canViewVendorContacts && renderProcucevRankedPreviewPanel('mode_2')}
             </div>
           )}
 
@@ -3347,7 +3241,6 @@ export default function IngestionWizard({
                   </>
                 );
               })()}
-              {canViewVendorContacts && renderProcucevRankedPreviewPanel('mode_2')}
             </div>
           )}
 
