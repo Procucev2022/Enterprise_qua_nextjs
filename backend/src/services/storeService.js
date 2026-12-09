@@ -6509,6 +6509,82 @@ class StoreService {
     return { success: true, rfq: updated };
   }
 
+  _resolveQuoteLineAmount(li) {
+    if (!li || typeof li !== 'object') return null;
+    if (typeof li.totalPrice === 'number' && Number.isFinite(li.totalPrice)) return li.totalPrice;
+    const rate = typeof li.unitPrice === 'number' && Number.isFinite(li.unitPrice) ? li.unitPrice : null;
+    const qty = typeof li.quantity === 'number' && Number.isFinite(li.quantity) ? li.quantity : null;
+    if (rate === null || qty === null || qty <= 0) return null;
+    const discVal = li.discountPercent ?? li.discount;
+    const disc = typeof discVal === 'number' && Number.isFinite(discVal) ? discVal : 0;
+    const gstVal = li.gstPercent ?? li.taxRate ?? li.gstRate ?? li.taxPercent;
+    const gst = typeof gstVal === 'number' && Number.isFinite(gstVal) ? gstVal : 0;
+    const taxable = rate * qty * (1 - disc / 100);
+    return Math.round((taxable * (1 + gst / 100) + Number.EPSILON) * 100) / 100;
+  }
+
+  _findPreviousLineItem(prevLines, targetLi, totalCount) {
+    if (!Array.isArray(prevLines) || prevLines.length === 0 || !targetLi) return null;
+    if (targetLi.lineItemId) {
+      const byId = prevLines.find((p) => p && p.lineItemId === targetLi.lineItemId);
+      if (byId) return byId;
+    }
+    const targetName = String(targetLi.itemName || '').trim().toLowerCase();
+    if (targetName) {
+      const byName = prevLines.find((p) => p && String(p.itemName || '').trim().toLowerCase() === targetName);
+      if (byName) return byName;
+    }
+    if (totalCount === 1 && prevLines.length === 1) return prevLines[0];
+    return null;
+  }
+
+  applyQuoteBidPriceHistory(incomingQuote, existingQuotes) {
+    const finiteOrNull = (val) => (typeof val === 'number' && Number.isFinite(val) ? val : null);
+    const previousQuote = incomingQuote?.vendorId
+      ? existingQuotes.find((q) => q && String(q.vendorId) === String(incomingQuote.vendorId))
+      : null;
+
+    const normalizedLines = Array.isArray(incomingQuote?.lineItemQuotes)
+      ? incomingQuote.lineItemQuotes.map((li) => {
+          if (!li || typeof li !== 'object') return li;
+          const activeAmount = this._resolveQuoteLineAmount(li);
+          let initialQuotedPrice = finiteOrNull(li.initialQuotedPrice) ?? activeAmount;
+          if (previousQuote) {
+            const prevLines = Array.isArray(previousQuote.lineItemQuotes) ? previousQuote.lineItemQuotes : [];
+            const prevLi = this._findPreviousLineItem(prevLines, li, incomingQuote.lineItemQuotes.length);
+            const prevInitial = prevLi
+              ? (finiteOrNull(prevLi.initialQuotedPrice) ?? this._resolveQuoteLineAmount(prevLi))
+              : (incomingQuote.lineItemQuotes.length === 1
+                ? (finiteOrNull(previousQuote.initialQuotedPrice) ?? finiteOrNull(previousQuote.totalPrice))
+                : null);
+            if (prevInitial !== null) initialQuotedPrice = prevInitial;
+          }
+          const finalNegotiatedPrice = finiteOrNull(li.finalNegotiatedPrice) ?? activeAmount;
+          return {
+            ...li,
+            ...(initialQuotedPrice !== null ? { initialQuotedPrice } : {}),
+            ...(finalNegotiatedPrice !== null ? { finalNegotiatedPrice } : {}),
+          };
+        })
+      : undefined;
+
+    const quoteActiveTotal = finiteOrNull(incomingQuote?.totalPrice) ?? finiteOrNull(incomingQuote?.unitPrice);
+    const prevQuoteInitial = previousQuote
+      ? (finiteOrNull(previousQuote.initialQuotedPrice) ??
+        finiteOrNull(previousQuote.totalPrice) ??
+        finiteOrNull(previousQuote.unitPrice))
+      : null;
+    const quoteInitial = prevQuoteInitial ?? finiteOrNull(incomingQuote?.initialQuotedPrice) ?? quoteActiveTotal;
+    const quoteFinal = finiteOrNull(incomingQuote?.finalNegotiatedPrice) ?? quoteActiveTotal;
+
+    return {
+      ...incomingQuote,
+      ...(quoteInitial !== null ? { initialQuotedPrice: quoteInitial } : {}),
+      ...(quoteFinal !== null ? { finalNegotiatedPrice: quoteFinal } : {}),
+      ...(normalizedLines ? { lineItemQuotes: normalizedLines } : {}),
+    };
+  }
+
   addQuoteToRFQ(rfqId, quote, { persist = true, notify = true } = {}) {
     const rfq = this.getRFQById(rfqId);
     if (!rfq) return null;
@@ -6516,9 +6592,10 @@ class StoreService {
     // A resubmission from the same vendor replaces their previous quote on
     // this RFQ rather than piling up duplicates, preserving quotation integrity.
     const existingQuotes = rfq.quotes || [];
-    const quotes = quote.vendorId
-      ? [...existingQuotes.filter((q) => q.vendorId !== quote.vendorId), quote]
-      : [...existingQuotes, quote];
+    const trackedQuote = this.applyQuoteBidPriceHistory(quote, existingQuotes);
+    const quotes = trackedQuote.vendorId
+      ? [...existingQuotes.filter((q) => q.vendorId !== trackedQuote.vendorId), trackedQuote]
+      : [...existingQuotes, trackedQuote];
 
     // Update followUpData telemetry if present
     let followUpData = rfq.followUpData

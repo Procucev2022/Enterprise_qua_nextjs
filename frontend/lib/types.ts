@@ -86,6 +86,8 @@ export interface LineItemQuote {
   warrantyYears?: number;
   warranty?: number;
   remarks?: string;
+  initialQuotedPrice?: number;
+  finalNegotiatedPrice?: number;
 }
 
 export interface QuoteComparison {
@@ -122,6 +124,8 @@ export interface QuoteComparison {
   attachments?: RFQQuoteAttachment[];
   status?: string;
   awarded?: boolean;
+  initialQuotedPrice?: number;
+  finalNegotiatedPrice?: number;
   scoreBreakdown?: {
     price: { score: number; weighted: number; maxWeight: number };
     leadTime: { score: number; weighted: number; maxWeight: number };
