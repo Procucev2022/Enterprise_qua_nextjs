@@ -415,6 +415,11 @@ describe('Vendor RFQ Details download and submit quote interaction', () => {
       expect(mockUnlockRFQForVendor).toHaveBeenCalledWith('RFQ261811804439');
     });
 
+    const attachmentFetches = (global.fetch as jest.Mock).mock.calls.filter(([url]) =>
+      String(url).includes('/attachments/')
+    );
+    expect(attachmentFetches).toHaveLength(0);
+
     // Check success toast was shown
     expect(mockShowToast).toHaveBeenCalledWith(
       'RFQ Downloaded',
