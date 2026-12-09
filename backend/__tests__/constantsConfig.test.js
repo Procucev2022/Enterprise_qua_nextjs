@@ -461,7 +461,7 @@ describe('GEMINI_CONFIG getters and setters', () => {
   test('manages PRIMARY_MODEL and FALLBACK_MODELS', () => {
     const origModels = [...GEMINI_CONFIG.MODELS];
 
-    expect(GEMINI_CONFIG.PRIMARY_MODEL).toBe(origModels[0] || 'gemini-3.5-flash-lite');
+    expect(GEMINI_CONFIG.PRIMARY_MODEL).toBe(origModels[0] || 'gemini-3.8-flash');
     expect(GEMINI_CONFIG.FALLBACK_MODELS).toEqual(origModels.slice(1));
 
     GEMINI_CONFIG.PRIMARY_MODEL = 'gemini-custom';
@@ -478,7 +478,7 @@ describe('GEMINI_CONFIG getters and setters', () => {
     expect(GEMINI_CONFIG.FALLBACK_MODELS).toEqual([]);
 
     GEMINI_CONFIG.MODELS = [];
-    expect(GEMINI_CONFIG.PRIMARY_MODEL).toBe('gemini-3.5-flash-lite');
+    expect(GEMINI_CONFIG.PRIMARY_MODEL).toBe('gemini-3.8-flash');
 
     GEMINI_CONFIG.MODELS = origModels;
   });
