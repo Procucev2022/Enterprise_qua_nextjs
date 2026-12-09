@@ -914,6 +914,8 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
         }
       }
 
+      // Download only the RFQ specification HTML (matching the table's Download RFQ action);
+      // attached RFQ documents are downloaded individually via handleDownloadAttachment.
       const htmlBody = downloadData?.htmlBody || generateRfqSpecHtml(activeRfq);
       const specBlob = new Blob([htmlBody], { type: 'text/html' });
       const specUrl = URL.createObjectURL(specBlob);
