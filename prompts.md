@@ -11839,3 +11839,103 @@ Create the pr and pass all the test cases and ready to merge in test-v3
 ```text
 why data is not displaying 
 ```
+
+
+---
+
+### Prompt 537
+
+**Timestamp**: 2026-12-09T12:52:14+05:30
+
+```text
+Update **only** the outbound **RFQ Invitation Email Template** (the email directing vendors to reply to `gmtrfqprocucev@gmail.com`) so the **Email Reply Format (Copy, Fill & Send)** section uses the structured **Template A HTML Table** with **Unit Rate (₹)**, **Discount (%)**, and **GST (%)** across all RFQ line items, while keeping all other email templates, routes, and portal pages untouched.
+
+### 1. Strict Isolation & Code Reuse
+- **Modify ONLY the RFQ Invitation Email Template (and its `gmtrfq` Reply Parser):**
+  - Locate the outbound RFQ invitation email builder (`New Sourcing Enquiry` / `gmtrfqprocucev@gmail.com` reply instructions).
+  - Do **not** alter any other email templates (such as vendor invite/credentials emails, PO emails, or status notifications) or frontend UI pages.
+  - Reuse existing RFQ line-item properties (`description`, `specs` / `specification`, `quantity`, `uom`), existing email container styles, and existing line-item calculation helpers (`Rate`, `Discount %`, `GST %`, `Amount`) without duplicating code.
+
+---
+
+### 2. Outbound RFQ Invitation Email Template Updates (`Template A` Table Format)
+1. **Update `Mandatory Quotation Information Required` Bullet List:**
+   - Render these exact bullet items above the reply table:
+     - `Unit Rate (₹)*` — Mandatory: Quoted unit price (must be greater than ₹0) for each line item.
+     - `Discount (%)` — Optional: Discount percentage offered per item (enter `0` if none).
+     - `GST (%)*` — Mandatory: Applicable GST percentage per item (e.g., `5`, `12`, `18`, `28`).
+     - `Lead Time (Days)` — Expected delivery timeline from PO issuance.
+     - `Warranty (Years)` — Product warranty period.
+     - `Payment Terms` — Commercial terms (e.g., Net 30 Days, 50% Advance).
+     - `Remarks` — Any inclusions, exclusions, freight, or delivery notes.
+
+2. **Replace the Key-Value Reply Box with `Template A` HTML Table (`Email Reply Format (Copy, Fill & Send)`):**
+   - Replace the `<pre>` / text-box snippet (`Item: / Unit Price:`) with an email-client-safe HTML table dynamically rendering every line item in the RFQ (`1` to `N` items) with these exact 9 columns:
+     - `S.No` | `Item Description` | `Specs` | `Qty` | `UOM` | `Unit Rate (₹)*` | `Discount (%)` | `GST (%)*` | `Amount (₹)`
+   - Pre-fill `S.No`, `Item Description`, `Specs`, `Qty`, and `UOM` from the RFQ items, and populate editable placeholder cells `[Enter Rate]`, `[0]`, `[18]`, and `[Amount]` for each row.
+   - Directly below the line-item table inside the same reply card, render a 2-column **Commercial Terms** table with rows:
+     - `Lead Time (Days)` → `[e.g. 7 Days]`
+     - `Warranty (Years)` → `[e.g. 1 Year]`
+     - `Payment Terms` → `[e.g. Net 30 Days]`
+     - `Remarks` → `[e.g. Ex-works / Inclusive of packing]`
+   - Update the plain-text email fallback in the same template builder so text-only email clients receive a matching pipe-delimited table with `Unit Rate (₹)`, `Discount (%)`, `GST (%)`, and `Amount (₹)`.
+
+---
+
+### 3. Sync Inbound `gmtrfq` Email-to-Quote Table Parsing
+- Verify that the existing inbound `gmtrfqprocucev@gmail.com` email reply parser extracts `unitRate`, `discountPercent`, `gstPercent`, `amount`, `leadTimeDays`, `warranty`, `paymentTerms`, and `remarks` from replied HTML tables (and plain-text pipe tables).
+- When a vendor leaves `[Amount]` blank in their table reply, compute the line amount using the existing line-item formula (`qty * unitRate * (1 - discountPercent / 100) * (1 + gstPercent / 100)`), while preserving backward compatibility for legacy key-value replies.
+
+---
+
+### 4. Verification
+- Add/update unit tests for the outbound RFQ invitation email generator (covering single-item and 10-item RFQs) to assert the 9-column `Template A` table (`S.No`, `Item Description`, `Specs`, `Qty`, `UOM`, `Unit Rate (₹)*`, `Discount (%)`, `GST (%)*`, `Amount (₹)`) and Commercial Terms table render cleanly.
+- Add/update unit tests for inbound `gmtrfq` reply parsing with `Discount (%)` and `GST (%)` values, and run backend test suites (`>= 90%` per-file coverage) and lint/typecheck.
+
+
+And check my this email comes to rfqprocucev1 instead of gmtrfqprocucev@gmail.com 
+for buyer own vendors and category manager invite / add vendor the rfq must and should go the rfq deatils via gmtrfqprocucev@gmail.com in dev gmtrfq@procucev.com in prod Don't change the emails configuration and check the time if vendor reply the email to submit bid within 1 min the quotation is created and submited in portal
+```
+
+---
+
+### Prompt 538
+
+**Timestamp**: 2026-12-09T13:16:42+05:30
+
+```text
+create the pr and pass all the testcases annd ready to merge in test-v3
+```
+
+
+---
+
+### Prompt 537
+
+**Timestamp**: 2026-12-09T14:39:18+05:30
+
+```text
+run locally give me tthe port number
+```
+
+
+---
+
+### Prompt 538
+
+**Timestamp**: 2026-12-09T14:43:03+05:30
+
+```text
+please fix this login issue in local
+```
+
+
+---
+
+### Prompt 539
+
+**Timestamp**: 2026-12-09T14:50:31+05:30
+
+```text
+i run locally  but i don;t see the buyer followpage update please check and confirm
+```
