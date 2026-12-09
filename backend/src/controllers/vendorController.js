@@ -1088,8 +1088,15 @@ async function createVendor(req, res, next) {
     if (req.user.role === 'vendor' && !validateAndNormalizeVendorPanUpdate(body, res)) {
       return;
     }
-    if ((req.user.role === 'buyer' || req.user.role === 'category_manager') && !body.email) {
-      return res.status(400).json({ success: false, error: 'Vendor email is required.' });
+    if (req.user.role === 'buyer' || req.user.role === 'category_manager') {
+      const normalizedEmail = String(body.email || '').trim().toLowerCase();
+      if (!normalizedEmail) {
+        return res.status(400).json({ success: false, error: 'Vendor email is required.' });
+      }
+      if (!EMAIL_REGEX.test(normalizedEmail)) {
+        return res.status(400).json({ success: false, error: 'Enter a valid vendor email address.' });
+      }
+      body.email = normalizedEmail;
     }
     if (addedByBuyerCompany) {
       body.addedByBuyerCompany = addedByBuyerCompany;
@@ -1411,6 +1418,13 @@ async function updateVendor(req, res, next) {
     }
     if (!validateAndNormalizeVendorPanUpdate(updates, res)) return;
     if (!sanitizeVendorCategoryUpdates(updates, callerMasterFallback?.masterRec || existing, req.user.role, res)) return;
+    if (updates.email !== undefined) {
+      const normalizedEmail = String(updates.email || '').trim().toLowerCase();
+      if (!normalizedEmail || !EMAIL_REGEX.test(normalizedEmail)) {
+        return res.status(400).json({ success: false, error: 'Enter a valid vendor email address.' });
+      }
+      updates.email = normalizedEmail;
+    }
     if (callerMasterFallback) {
       const { masterRec, buyerAccount, resolvedOrgId } = callerMasterFallback;
       const masterTargetOrg = masterRec.organizationId || resolvedOrgId;

@@ -4168,6 +4168,8 @@ export const UI_STRINGS = {
       'Select a valid procurement Division. Placeholder labels such as "Vendor Master" or "Uncategorized" are not allowed.',
     invalidPhoneTitle: 'Invalid Phone Number',
     invalidPhoneError: 'Enter a valid 10-digit Indian mobile number using digits only (starting with 6–9).',
+    invalidEmailTitle: 'Invalid Email Address',
+    invalidEmailError: 'Enter a valid email address (e.g. name@company.com).',
     invalidRatingTitle: 'Invalid Rating',
     invalidRatingError: 'Rating must be between 1.0 and 5.0.',
     invalidPincodeTitle: 'Invalid Pincode',
