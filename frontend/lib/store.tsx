@@ -1680,6 +1680,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         tasks.push(loaders.ensureRFQs());
         tasks.push(loaders.ensureVendors());
         tasks.push(loaders.ensureCategoryTaxonomy());
+      } else if (path.startsWith('/category-manager/category-summary') || path.startsWith('/admin/category-summary')) {
+        tasks.push(loaders.ensureCategoryTaxonomy());
       } else if (r === 'admin' && path.startsWith('/admin/infra-control')) {
         tasks.push(loaders.ensureAdminAccounts(reload('adminAccounts')));
       } else if (!isStandaloneDbDashboard) {
