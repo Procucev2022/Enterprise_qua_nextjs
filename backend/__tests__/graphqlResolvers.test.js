@@ -73,6 +73,15 @@ describe('GraphQL Resolvers Direct Unit Tests', () => {
     const { RFQ_QUOTES_SEALED_REASON } = require('../src/config/constants');
     const publicRFQ = {
       ...seededRfq,
+      followUpData: {
+        ...seededRfq.followUpData,
+        scheduledTimes: expect.objectContaining({
+          sms: expect.any(String),
+          call: expect.any(String),
+          whatsapp: expect.any(String),
+          email: expect.any(String),
+        }),
+      },
       quotesHidden: true,
       quotesHiddenUntil: expect.any(String),
       quotesHiddenReason: RFQ_QUOTES_SEALED_REASON,

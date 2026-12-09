@@ -1305,7 +1305,7 @@ export function RFQFollowUpDeepDiveModal({ isOpen, onClose, rfq }: RFQFollowUpDe
       );
     });
     const assignedObj = matchedAssigned && typeof matchedAssigned !== 'string' ? matchedAssigned : null;
-    const rawCompanyName = vendor.companyName || assignedObj?.companyName || vendor.vendorName;
+    const rawCompanyName = String(vendor.companyName || assignedObj?.companyName || vendor.vendorName || '');
     const isAlreadyMaskedName = rawCompanyName.startsWith(UI_STRINGS.modals.followUp.confidentialVendorLabel);
     const displayVendorName =
       !canViewVendorContacts && vendorType === 'procucev'
