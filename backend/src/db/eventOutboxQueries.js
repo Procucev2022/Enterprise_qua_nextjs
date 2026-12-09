@@ -263,20 +263,23 @@ async function markEventOutboxCompleteInDB(id, leaseToken) {
   return result.rows.length > 0;
 }
 
-async function rescheduleEventOutboxInDB({ id, leaseToken, status, availableAt, lastError }) {
+async function rescheduleEventOutboxInDB({ id, leaseToken, status, availableAt, lastError, decrementAttempt = false }) {
   if (!pool.hasStorage()) return false;
+  const attemptsClause = decrementAttempt
+    ? ', attempts = CASE WHEN attempts > 0 THEN attempts - 1 ELSE 0 END'
+    : '';
   const result = await execute(
     'reschedule',
     `UPDATE event_outbox
      SET status = $3, available_at = $4, lease_token = NULL, lease_until = NULL,
-         last_error = $5, updated_at = CURRENT_TIMESTAMP
+         last_error = $5, updated_at = CURRENT_TIMESTAMP${attemptsClause}
      WHERE id = $1 AND status = 'processing' AND lease_token = $2
      RETURNING id`,
     [id, leaseToken, status, availableAt, lastError],
     {
       d1Text: `UPDATE event_outbox
        SET status = $3, available_at = $4, lease_token = NULL, lease_until = NULL,
-           last_error = $5, updated_at = CURRENT_TIMESTAMP
+           last_error = $5, updated_at = CURRENT_TIMESTAMP${attemptsClause}
        WHERE id = $1 AND status = 'processing' AND lease_token = $2
        RETURNING id`,
     }

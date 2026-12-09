@@ -809,6 +809,7 @@ describe('Category Manager Dashboard Backend Suite', () => {
 
     test('skips store hydration for dashboard routes and keeps migration 0044 partial index aligned', () => {
       expect(STORE_HYDRATION_CONFIG.SKIP_PATHS).toContain('/api/category-manager/dashboard');
+      expect(STORE_HYDRATION_CONFIG.SKIP_PATHS).toContain('/api/category-manager/category-summary');
 
       const migrationsDir = path.resolve(__dirname, '../src/db/migrations');
       const normalize = (s) => s.replace(/\s+/g, ' ').trim();
@@ -817,6 +818,375 @@ describe('Category Manager Dashboard Backend Suite', () => {
 
       expect(d1Sql).toContain(normalize(directoryKPIQueries.PAID_VENDOR_SQL_D1));
       expect(pgSql).toContain(normalize(directoryKPIQueries.PAID_VENDOR_SQL_PG));
+    });
+  });
+
+  describe('GET /api/category-manager/category-summary', () => {
+    test('rejects unauthenticated and unauthorized roles', async () => {
+      const unauth = await request(app).get('/api/category-manager/category-summary');
+      expect(unauth.status).toBe(401);
+
+      const forbidden = await request(app)
+        .get('/api/category-manager/category-summary')
+        .set('Authorization', `Bearer ${vendorToken}`);
+      expect(forbidden.status).toBe(403);
+    });
+
+    test('aggregates in-memory vendors, RFQs, quotes, buyers, and Top 10 categories with date filtering', async () => {
+      storeService.vendors = [
+        { id: 'v1', name: 'Civil Supplier', majorCategory: 'Civil Works', minorCategories: ['Bricks', 'TMT BARS'], status: 'ACTIVE' },
+        { id: 'v2', name: 'Civil Alias Supplier', majorCategory: 'civil', minorCategories: ['TMT BARS'], status: 'APPROVED' },
+        { id: 'v3', name: 'Inactive Supplier', majorCategory: 'Civil Works', minorCategories: ['Bricks'], status: 'INACTIVE' },
+      ];
+      storeService.buyerAccounts = [
+        { id: 'b1', organizationName: 'Apex Infra Ltd', corporateEmail: 'buyer@apex.com' },
+      ];
+      storeService.rfqs = [
+        {
+          id: 'r1',
+          rfqNumber: 'RFQ-101',
+          title: 'TMT Bars Order',
+          category: 'Civil Works',
+          buyerAccountId: 'b1',
+          status: 'Quotes Received',
+          createdAt: '2026-06-10T10:00:00Z',
+          extractedEntities: [{ minorCategory: 'TMT BARS' }],
+          quotes: [{ vendorName: 'Civil Supplier', unitPrice: 500, totalPrice: 50000, leadTimeDays: 5, complianceStatus: 'Compliant' }],
+        },
+        {
+          id: 'r2',
+          rfqNumber: 'RFQ-102',
+          title: 'Old Bricks Order',
+          category: 'Civil Works',
+          raisedByEmail: 'buyer@apex.com',
+          status: 'Open',
+          createdAt: '2026-01-10T10:00:00Z',
+          extractedEntities: [{ minorCategory: 'Bricks' }],
+          quotes: [],
+        },
+      ];
+
+      const res = await request(app)
+        .get('/api/category-manager/category-summary?startDate=01-06-2026&endDate=30-06-2026')
+        .set('Authorization', `Bearer ${cmToken}`);
+
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(res.body.kpi.totalRfqs).toBe(1);
+      expect(res.body.kpi.totalQuotes).toBe(1);
+      expect(res.body.kpi.responseRate).toBe(100);
+      expect(res.body.kpi.topRfqCategory.name).toBe('TMT BARS');
+      expect(res.body.topCategories[0]).toMatchObject({
+        rank: 1,
+        categoryName: 'TMT BARS',
+        division: 'Civil Works',
+        rfqsCount: 1,
+        quotesCount: 1,
+      });
+
+      // Also test prior-period growth, raisedByEmail buyer resolution, and substring division matching
+      storeService.rfqs.push({
+        id: 'r-prior',
+        rfqNumber: 'RFQ-PRIOR',
+        title: 'Prior Period Substring',
+        category: 'Civil Works - Special',
+        raisedByEmail: 'buyer@apex.com',
+        status: 'Open',
+        createdAt: '2026-05-15T10:00:00Z',
+        extractedEntities: [],
+        quotes: [],
+      });
+      storeService.rfqs.push({
+        id: 'r-curr-email',
+        rfqNumber: 'RFQ-CURR-EMAIL',
+        title: 'Current Email Buyer',
+        category: 'Unknown Division XYZ',
+        raisedByEmail: 'buyer@apex.com',
+        status: 'Open',
+        createdAt: '2026-06-15T10:00:00Z',
+        extractedEntities: [],
+        quotes: [],
+      });
+      const resWithPrior = await request(app)
+        .get('/api/category-manager/category-summary?startDate=01-06-2026&endDate=30-06-2026')
+        .set('Authorization', `Bearer ${cmToken}`);
+      expect(resWithPrior.status).toBe(200);
+      expect(typeof resWithPrior.body.kpi.rfqsGrowth).toBe('number');
+
+      const civil = res.body.divisions.find((d) => d.division === 'Civil Works');
+      expect(civil).toBeDefined();
+      expect(civil.availableVendorsCount).toBe(2);
+      expect(civil.activeBuyers).toEqual(['Apex Infra Ltd']);
+      expect(res.body.rfqRecords).toHaveLength(1);
+      expect(res.body.quoteRecords).toHaveLength(1);
+    });
+
+    test('reads DB snapshot vendor counts, minor counts, RFQs, and buyer accounts when pool.hasStorage() is true', async () => {
+      const vendorStatSnapshotQueries = require('../src/db/vendorStatSnapshotQueries');
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+      jest.spyOn(vendorStatSnapshotQueries, 'getPublicVendorCategoryCounts').mockResolvedValue({
+        'civil works': 42,
+        'civil': 8,
+        'engineering spares - electrical': 15,
+      });
+      jest.spyOn(pool, 'query').mockImplementation(async (sql) => {
+        if (String(sql).includes('vendor_categories_indexed')) {
+          return { rows: [{ cat_key: 'tmt bars', cnt: 19 }] };
+        }
+        if (String(sql).includes('FROM rfqs')) {
+          return {
+            rows: [
+              {
+                id: 'rfq-db-1',
+                rfq_number: 'RFQ-DB-1',
+                category: 'Civil Works',
+                status: 'Quotes Received',
+                created_at: new Date().toISOString(),
+                raw: JSON.stringify({
+                  title: 'DB TMT RFQ',
+                  buyerAccountName: 'DB Buyer Corp',
+                  extractedEntities: [{ minorCategory: 'TMT BARS' }],
+                  quotes: [{ vendorName: 'DB Vendor', unitPrice: 100, totalPrice: 1000 }],
+                }),
+              },
+            ],
+          };
+        }
+        if (String(sql).includes('FROM buyer_accounts')) {
+          return { rows: [{ id: 'b-db-1', organization_name: 'DB Buyer Corp', corporate_email: 'db@buyer.com', raw: '{}' }] };
+        }
+        return { rows: [] };
+      });
+
+      const res = await request(app)
+        .get('/api/category-manager/category-summary')
+        .set('Authorization', `Bearer ${cmToken}`);
+
+      expect(res.status).toBe(200);
+      const civil = res.body.divisions.find((d) => d.division === 'Civil Works');
+      expect(civil.availableVendorsCount).toBe(50);
+      const tmt = civil.minorCategories.find((m) => m.name === 'TMT BARS');
+      expect(tmt.availableVendorsCount).toBe(19);
+      expect(tmt.rfqsCount).toBe(1);
+    });
+
+    test('falls back to SQL GROUP BY when snapshot is null and handles errors with 500', async () => {
+      const vendorStatSnapshotQueries = require('../src/db/vendorStatSnapshotQueries');
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+      jest.spyOn(vendorStatSnapshotQueries, 'getPublicVendorCategoryCounts').mockResolvedValue(null);
+      jest.spyOn(pool, 'query').mockImplementation(async (sql) => {
+        if (String(sql).includes('FROM vendors')) {
+          return { rows: [{ category_key: 'civil works', cnt: 12 }] };
+        }
+        if (String(sql).includes('vendor_categories_indexed')) {
+          throw new Error('no such table: vendor_categories_indexed');
+        }
+        return { rows: [] };
+      });
+
+      const resOk = await request(app)
+        .get('/api/category-manager/category-summary')
+        .set('Authorization', `Bearer ${cmToken}`);
+      expect(resOk.status).toBe(200);
+      const civil = resOk.body.divisions.find((d) => d.division === 'Civil Works');
+      expect(civil.availableVendorsCount).toBe(12);
+
+      jest.spyOn(pool, 'query').mockRejectedValue(new Error('DB failure'));
+      const resErr = await request(app)
+        .get('/api/category-manager/category-summary')
+        .set('Authorization', `Bearer ${cmToken}`);
+      expect(resErr.status).toBe(500);
+    });
+
+    test('covers custom taxonomy, buyerAccountId/contactPerson resolution, quoteComparison/vendorQuotes, and single-bound dates', async () => {
+      const buyerProfileQueries = require('../src/db/buyerProfileQueries');
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+      jest.spyOn(buyerProfileQueries, 'findCategoryTaxonomy').mockResolvedValue([
+        { majorCategory: 'Civil Works', minorCategories: ['Bricks', 'Sand'] },
+      ]);
+      const vendorStatSnapshotQueries = require('../src/db/vendorStatSnapshotQueries');
+      jest.spyOn(vendorStatSnapshotQueries, 'getPublicVendorCategoryCounts').mockResolvedValue({
+        'civil works': 5,
+      });
+      const nowIso = new Date().toISOString();
+      jest.spyOn(pool, 'query').mockImplementation(async (sql) => {
+        if (String(sql).includes('FROM rfqs')) {
+          return {
+            rows: [
+              {
+                id: 'rfq-c1',
+                rfq_number: 'RFQ-C1',
+                category: 'Civil Works',
+                status: 'Open',
+                created_at: nowIso,
+                raw: JSON.stringify({
+                  buyerAccountId: 'b-contact-only',
+                  minorCategory: 'Bricks',
+                  quoteComparison: [{ vendorName: '', unitPrice: 10, complianceStatus: 'OK' }],
+                  bestQuoteVendor: 'Fallback Vendor',
+                  lowestQuote: 10,
+                }),
+              },
+              {
+                id: 'rfq-c2',
+                rfq_number: 'RFQ-C2',
+                category: 'Civil Works',
+                status: 'Open',
+                created_at: nowIso,
+                raw: JSON.stringify({
+                  raisedByEmail: 'unknown@none.com',
+                  vendorQuotes: [{ vendorName: 'VQ Vendor', totalPrice: 200, leadTimeDays: 3 }],
+                }),
+              },
+            ],
+          };
+        }
+        if (String(sql).includes('FROM buyer_accounts')) {
+          return {
+            rows: [
+              { id: 'b-contact-only', organization_name: '', corporate_email: 'c@b.com', raw: JSON.stringify({ contactPerson: 'Contact Buyer' }) },
+              { id: 'b-empty', organization_name: '', corporate_email: '', raw: '{}' },
+            ],
+          };
+        }
+        return { rows: [] };
+      });
+
+      const res = await request(app)
+        .get('/api/category-manager/category-summary?startDate=2020-01-01')
+        .set('Authorization', `Bearer ${cmToken}`);
+      expect(res.status).toBe(200);
+      expect(res.body.kpi.totalDivisions).toBe(1);
+      expect(res.body.quoteRecords).toHaveLength(2);
+      const civil = res.body.divisions[0];
+      expect(civil.activeBuyers).toContain('Contact Buyer');
+
+      // Test endDate-only bound, findCategoryTaxonomy rejection, and empty/fallback row fields
+      jest.spyOn(buyerProfileQueries, 'findCategoryTaxonomy').mockRejectedValueOnce(new Error('tax err'));
+      jest.spyOn(vendorStatSnapshotQueries, 'getPublicVendorCategoryCounts').mockResolvedValueOnce({
+        'civil works': 0,
+        'unmapped-xyz': 3,
+      });
+      jest.spyOn(pool, 'query').mockImplementationOnce(async () => ({
+        rows: [
+          {
+            id: '',
+            rfq_number: '',
+            category: '',
+            status: '',
+            created_at: '',
+            raw: JSON.stringify({
+              id: 'raw-id-1',
+              rfqNumber: 'RFQ-RAW-1',
+              category: 'Civil Works',
+              status: 'Closed',
+              createdAt: nowIso,
+              quotesReceivedCount: 2,
+              extractedEntities: [{}],
+            }),
+          },
+        ],
+      })).mockImplementationOnce(async () => ({
+        rows: [{ id: '', organization_name: '', corporate_email: '', raw: JSON.stringify({ id: 'b-r', organizationName: 'Raw Org', corporateEmail: 'raw@org.com' }) }],
+      }));
+      const resEndOnly = await request(app)
+        .get('/api/category-manager/category-summary?endDate=2099-12-31')
+        .set('Authorization', `Bearer ${cmToken}`);
+      expect(resEndOnly.status).toBe(200);
+
+      // Test in-memory fallback when storeService.vendorCoversCategory is absent
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(false);
+      const origCovers = storeService.vendorCoversCategory;
+      storeService.vendorCoversCategory = undefined;
+      storeService.vendors = [{ id: 'v-mem', majorCategory: 'Civil Works', status: 'ACTIVE' }];
+      storeService.rfqs = [{ id: 'r-mem', category: 'Civil Works', createdAt: 'not-a-date' }];
+      const resMem = await request(app)
+        .get('/api/category-manager/category-summary')
+        .set('Authorization', `Bearer ${cmToken}`);
+      storeService.vendorCoversCategory = origCovers;
+      expect(resMem.status).toBe(200);
+
+      // Cover null DB responses, empty store arrays, and High Demand / Optimal / Emerging tiers
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+      jest.spyOn(vendorStatSnapshotQueries, 'getPublicVendorCategoryCounts').mockResolvedValue(null);
+      jest.spyOn(pool, 'query').mockResolvedValue(null);
+      storeService.vendors = null;
+      storeService.rfqs = null;
+      storeService.buyerAccounts = null;
+      const resNulls = await request(app)
+        .get('/api/category-manager/category-summary')
+        .set('Authorization', `Bearer ${cmToken}`);
+      expect(resNulls.status).toBe(200);
+
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(false);
+      storeService.vendors = [{ id: 'v1', majorCategory: 'Civil Works', status: 'ACTIVE' }];
+      storeService.buyerAccounts = [{ id: 'b1', organizationName: 'Tier Buyer', corporateEmail: 't@b.com' }];
+      const recentIso = new Date().toISOString();
+      storeService.rfqs = Array.from({ length: 10 }, (_, idx) => ({
+        id: `r-tier-${idx}`,
+        rfqNumber: `RFQ-T-${idx}`,
+        category: 'Civil Works',
+        buyerAccountName: 'Tier Buyer',
+        createdAt: recentIso,
+        quotesCount: 1,
+      }));
+      storeService.rfqs.push(
+        ...Array.from({ length: 5 }, (_, idx) => ({
+          id: `r-opt-${idx}`,
+          rfqNumber: `RFQ-O-${idx}`,
+          category: 'IT',
+          createdAt: recentIso,
+        })),
+        { id: 'r-em', rfqNumber: 'RFQ-EM', category: 'Logistics', createdAt: recentIso }
+      );
+      const resTiers = await request(app)
+        .get('/api/category-manager/category-summary')
+        .set('Authorization', `Bearer ${cmToken}`);
+      expect(resTiers.status).toBe(200);
+      expect(resTiers.body.divisions.find((d) => d.division === 'Civil Works').demandStatus).toBe('High Demand');
+      expect(resTiers.body.divisions.find((d) => d.division === 'IT').demandStatus).toBe('Optimal');
+      expect(resTiers.body.divisions.find((d) => d.division === 'Logistics').demandStatus).toBe('Emerging');
+
+      // Cover empty/null row keys in SQL GROUP BY and vendor_categories_indexed
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+      jest.spyOn(vendorStatSnapshotQueries, 'getPublicVendorCategoryCounts').mockResolvedValueOnce(null);
+      jest.spyOn(pool, 'query').mockImplementation(async (sql) => {
+        if (String(sql).includes('FROM vendors')) {
+          return { rows: [{ category_key: '', cnt: 0 }, { category_key: 'civil', cnt: 3 }] };
+        }
+        if (String(sql).includes('vendor_categories_indexed')) {
+          return { rows: [{ cat_key: '', cnt: 0 }, { cat_key: 'bricks', cnt: 2 }] };
+        }
+        if (String(sql).includes('FROM rfqs')) {
+          return {
+            rows: [
+              {
+                id: 'r-q',
+                rfq_number: 'RFQ-Q',
+                category: 'Civil Works',
+                status: 'Open',
+                created_at: recentIso,
+                raw: JSON.stringify({ quotesReceivedCount: 3, minorCategory: 'Bricks' }),
+              },
+            ],
+          };
+        }
+        return { rows: [] };
+      });
+      const resEmptyKeys = await request(app)
+        .get('/api/category-manager/category-summary')
+        .set('Authorization', `Bearer ${cmToken}`);
+      expect(resEmptyKeys.status).toBe(200);
+
+      // Cover loadVendorStatsRow and loadDashboardRecordsFromDB snapshotTotals fast paths
+      jest.spyOn(vendorStatSnapshotQueries, 'getVendorTotals').mockResolvedValue({
+        totalVendors: 50,
+        monthly: {},
+      });
+      const metricsSnap = await controller.loadDashboardMetricsFromDB({ fromDate: null, toDate: null });
+      expect(metricsSnap.kpi.totalVendors).toBe(50);
+      const recordsSnap = await controller.loadDashboardRecordsFromDB({ type: 'total_vendors', fromDate: null, toDate: null });
+      expect(recordsSnap.exactTotal).toBe(50);
     });
   });
 });

@@ -362,6 +362,10 @@ const EVENT_OUTBOX_MAX_BATCH_SIZE = 25;
 const EVENT_OUTBOX_LEASE_MS = 5 * 60 * 1000;
 const EVENT_OUTBOX_RETRY_BASE_MS = 1000;
 const EVENT_OUTBOX_RETRY_MAX_MS = 15 * 60 * 1000;
+// When every mail provider is already cooling down (e.g., revoked OAuth token), defer email
+// outbox jobs in 15–30 minute steps without burning attempts toward dead-letter.
+const EVENT_OUTBOX_MAIL_COOLDOWN_DEFER_MIN_MS = 15 * 60 * 1000;
+const EVENT_OUTBOX_MAIL_COOLDOWN_DEFER_MAX_MS = 30 * 60 * 1000;
 const EVENT_OUTBOX_ENQUEUE_ATTEMPTS = 3;
 const EVENT_OUTBOX_ENQUEUE_RETRY_MS = 50;
 const EVENT_OUTBOX_POLL_INTERVAL_MS = 60 * 1000;
@@ -610,6 +614,8 @@ const D1_RETRY_CONFIG = Object.freeze({
   MAX_ATTEMPTS: 3,
   BACKOFF_BASE_MS: 250,
   BACKOFF_JITTER_MS: 100,
+  READ_RETRY_BACKOFF_MS: Object.freeze([80, 180, 350]),
+  READ_RETRY_JITTER_MS: 40,
 });
 // D1 Sessions API, used only when the env var is 'true' (see d1Bridge.getRequestD1Session).
 // Each request's first query goes to the primary, so a request starts from the latest data;
@@ -625,6 +631,24 @@ const STORE_HYDRATION_CONFIG = Object.freeze({
   // After a failed load, store-backed requests fail fast for this long instead of starting another load.
   FAILURE_BACKOFF_MS: 5000,
   FAILURE_RETRY_AFTER_SECONDS: 5,
+  // Explicit allowlist of route prefixes that still have any legacy storeService-backed handlers.
+  // Any unknown /api/* path (such as /api/.env or scanner 404 probes) falls outside this list and
+  // skips the 8-table cold-isolate hydrateFromDB() batch before Express returns 404.
+  HYDRATED_PREFIXES: Object.freeze([
+    '/graphql',
+    '/api/graphql',
+    '/api/rfqs',
+    '/api/vendors',
+    '/api/buyer-accounts',
+    '/api/bootstrap',
+    '/api/evaluations',
+    '/api/audit',
+    '/api/ai-feed',
+    '/api/system-config',
+    '/api/support-chat',
+    '/api/catalogue',
+    '/api/reports',
+  ]),
   SKIP_PATHS: Object.freeze([
     '/',
     '/health',
@@ -638,6 +662,7 @@ const STORE_HYDRATION_CONFIG = Object.freeze({
     '/api/buyer-accounts/kpi-stats',
     '/api/buyer-accounts/subscription-pricing',
     '/api/buyer-profile',
+    '/api/category-manager/category-summary',
     '/api/category-manager/dashboard',
     '/api/crypto',
     '/api/db',
@@ -2268,7 +2293,7 @@ const V0_QUOTES_DISPATCH_WINDOW_MS = 48 * 60 * 60 * 1000;
 //  ---------    -----    -----------------------------------------
 //  SMS          5 min    Within 5 minutes of RFQ creation
 //  Call         6 h      After 6 hours — voice reminder (logic preserved, telephony deferred)
-//  WhatsApp     12 h     After another 6 hours (12h total) — WhatsApp interactive reminder
+//  WhatsApp     12 h     After 12 hours — WhatsApp interactive reminder (must be set via CHASER_WHATSAPP_DELAY_MS env var)
 //  Email        24 h     After 24 hours — formal email reminder with full RFQ details
 //
 const FIVE_MINUTES_MS = 5 * 60 * 1000;
@@ -2286,12 +2311,35 @@ function resolveChaserDelay(envVal, defaultMs) {
   return defaultMs;
 }
 
+/**
+ * RFQ chaser message delays in milliseconds.
+ * Defaults to 5m (SMS), 6h (Call), 12h (WhatsApp), 24h (Email) when env vars are unset.
+ */
 const CHASER_DELAYS = {
   SMS_MS: resolveChaserDelay(process.env.CHASER_SMS_DELAY_MS, FIVE_MINUTES_MS),
   CALL_MS: resolveChaserDelay(process.env.CHASER_CALL_DELAY_MS, SIX_HOURS_MS),
   WHATSAPP_MS: resolveChaserDelay(process.env.CHASER_WHATSAPP_DELAY_MS, TWELVE_HOURS_MS),
   EMAIL_MS: resolveChaserDelay(process.env.CHASER_EMAIL_DELAY_MS, TWENTY_FOUR_HOURS_MS),
 };
+
+const ACCOUNT_CREDENTIALS_MAILBOX_CHANNEL = 'notifications';
+
+/**
+ * Returns the configured notifications sender mailbox from environment variables.
+ * Never hardcodes email addresses — reads NOTIFICATIONS_EMAIL_ADDRESS,
+ * NOTIFICATIONS_GMAIL_SENDER_EMAIL, or OTP_GMAIL_SENDER_EMAIL.
+ * @param {NodeJS.ProcessEnv} [env=process.env]
+ * @returns {string}
+ */
+function getConfiguredNotificationsMailbox(env = process.env) {
+  const src = env && typeof env === 'object' ? env : {};
+  return String(
+    src.NOTIFICATIONS_EMAIL_ADDRESS ||
+    src.NOTIFICATIONS_GMAIL_SENDER_EMAIL ||
+    src.OTP_GMAIL_SENDER_EMAIL ||
+    ''
+  ).trim();
+}
 
 const PRESENCE_ONLINE_THRESHOLD_MS = 10 * 60 * 1000;
 const PRESENCE_MIN_WRITE_INTERVAL_MS = 2 * 60 * 1000;
@@ -4800,6 +4848,9 @@ const ADMIN_ACCOUNT_LIMITS = {
   AUTO_FULL_RETURN_THRESHOLD: 2500,
   LARGE_DB_DEFAULT_PAGE_LIMIT: 250,
   MAX_PAGE_LIMIT: 5000,
+  COUNTS_CACHE_TTL_MS: 30000,
+  MIN_SEARCH_LENGTH: 2,
+  PHONE_EXACT_MIN_DIGITS: 7,
 };
 
 const ADMIN_ACCOUNT_MESSAGES = {
@@ -4970,9 +5021,11 @@ module.exports = {
   EMAIL_RFQ_SCENARIOS,
   GMAIL_GATEWAY_LABELS,
   VENDOR_MAILBOX_CHANNELS,
+  ACCOUNT_CREDENTIALS_MAILBOX_CHANNEL,
   VENDOR_INVITE_ORIGINS,
   VENDOR_EMAIL_GATEWAY_CONFIG,
   getConfiguredVendorMailboxes,
+  getConfiguredNotificationsMailbox,
   EMAIL_GATEWAY_MESSAGES,
   EMAIL_GATEWAY_DELIVERY_KIND,
   VENDOR_INVITE_PORTAL_REDIRECT_NOTIFICATION,
@@ -5074,6 +5127,8 @@ module.exports = {
   EVENT_OUTBOX_LEASE_MS,
   EVENT_OUTBOX_RETRY_BASE_MS,
   EVENT_OUTBOX_RETRY_MAX_MS,
+  EVENT_OUTBOX_MAIL_COOLDOWN_DEFER_MIN_MS,
+  EVENT_OUTBOX_MAIL_COOLDOWN_DEFER_MAX_MS,
   EVENT_OUTBOX_ENQUEUE_ATTEMPTS,
   EVENT_OUTBOX_ENQUEUE_RETRY_MS,
   EVENT_OUTBOX_POLL_INTERVAL_MS,

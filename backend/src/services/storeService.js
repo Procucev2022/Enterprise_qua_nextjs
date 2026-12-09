@@ -943,6 +943,15 @@ class StoreService {
     );
   }
 
+  _persistNotifications(notifications) {
+    if (!Array.isArray(notifications) || notifications.length === 0) return;
+    if (notifications.length === 1) {
+      this._persistNotification(notifications[0]);
+      return;
+    }
+    this._persistNotificationBatch(notifications);
+  }
+
   // ==========================================
   // 1. BUYER ACCOUNTS
   // ==========================================
@@ -4809,9 +4818,12 @@ class StoreService {
    * Re-sync RFQs from Neon PostgreSQL so records inserted by external processes
    * (e.g. check-email CLI, background workers) are merged into memory.
    */
-  async syncRFQsFromDB(force = false, buyerAccountId = null) {
+  async syncRFQsFromDB(force = false, buyerAccountId = null, limit = null) {
     if (!pool.hasStorage()) return this.getRFQs(buyerAccountId);
     const now = Date.now();
+    const effectiveLimit = Number.isInteger(Number(limit)) && Number(limit) > 0
+      ? Math.min(Number(limit), 500)
+      : (buyerAccountId ? 100 : 200);
     const cacheKey = buyerAccountId || '__all__';
     const lastSync = buyerAccountId ? this._lastRfqSyncMap.get(cacheKey) : this._lastRfqSyncTime;
     if (!force && lastSync && (now - lastSync < 25000)) {
@@ -4825,8 +4837,8 @@ class StoreService {
     const syncPromise = (async () => {
       try {
         const allFromDB = buyerAccountId
-          ? await domainQueries.getRFQsFromDB(buyerAccountId, 100)
-          : await domainQueries.getRFQsFromDB(null, 200);
+          ? await domainQueries.getRFQsFromDB(buyerAccountId, effectiveLimit)
+          : await domainQueries.getRFQsFromDB(null, effectiveLimit);
         if (!Array.isArray(allFromDB)) {
           throw new Error('RFQ database query returned an invalid result');
         }
@@ -5735,6 +5747,36 @@ class StoreService {
     return newRFQ;
   }
 
+  /**
+   * Hydrates uncached assigned vendors from D1 sequentially before building
+   * invitation targets so buyer-owned vendors on a cold isolate retain full
+   * ownership metadata (source, buyerId, buyerAccountId, addedByBuyerCompany).
+   */
+  async _hydrateAssignedVendorsFromDB(vendors = []) {
+    if (!pool.hasStorage() || !Array.isArray(vendors) || vendors.length === 0) return;
+    if (!Array.isArray(this.vendors)) this.vendors = [];
+    const seenIds = new Set();
+    for (const candidate of vendors) {
+      const vendorId = candidate && typeof candidate === 'object'
+        ? String(candidate.id || '').trim()
+        : String(candidate || '').trim();
+      if (!vendorId || seenIds.has(vendorId)) continue;
+      seenIds.add(vendorId);
+      if (this.getVendorById(vendorId, 'all')) continue;
+      try {
+        const fromDb = await domainQueries.getVendorByIdFromDB(vendorId);
+        if (fromDb && !this.getVendorById(vendorId, 'all')) {
+          this.vendors.push(fromDb);
+        }
+      } catch (err) {
+        logger.warn('Assigned vendor DB hydration fallback failed', {
+          vendorId,
+          error: err?.message,
+        }, 'STORE_SERVICE');
+      }
+    }
+  }
+
   async createRFQDurably(rfqData, requestingBuyerAccount = null) {
     const requestedId = rfqData && rfqData.id;
     const storageConfigured = pool.hasStorage();
@@ -5809,6 +5851,10 @@ class StoreService {
       if (storageConfigured) {
         this.rfqs = this.rfqs.filter((rfq) => rfq.id !== requestedId);
       }
+    }
+
+    if (storageConfigured && rfqData && Array.isArray(rfqData.assignedVendors) && rfqData.assignedVendors.length > 0) {
+      await this._hydrateAssignedVendorsFromDB(rfqData.assignedVendors);
     }
 
     const created = this.createRFQ(rfqData, requestingBuyerAccount, {
@@ -6120,7 +6166,7 @@ class StoreService {
       const emailKey = recipientEmail.toLowerCase();
       if (targetsByEmail.has(emailKey)) continue;
 
-      const resolvedVendor = (vendor.id ? this.getVendorById(vendor.id, 'all') : null) || vendor;
+      const resolvedVendor = resolved ? { ...vendor, ...resolved } : vendor;
       const creditInfo = this.checkVendorQuotationEligibility(resolvedVendor);
       const isBuyerUploaded = this.isBuyerUploaded(resolvedVendor);
       const cmAssigned = Boolean(isCmAssigned || cmRoleActor || vendor.isCmAssigned || resolvedVendor.isCmAssigned);
@@ -6162,6 +6208,18 @@ class StoreService {
         name: resolvedVendor.name || vendor.name,
         contactPerson: resolvedVendor.contactPerson || vendor.contactPerson,
         source: resolvedVendor.source || vendor.source,
+        ...(resolvedVendor.vendorCategory || vendor.vendorCategory
+          ? { vendorCategory: resolvedVendor.vendorCategory || vendor.vendorCategory }
+          : {}),
+        ...(resolvedVendor.buyerId || vendor.buyerId
+          ? { buyerId: resolvedVendor.buyerId || vendor.buyerId }
+          : {}),
+        ...(resolvedVendor.buyerAccountId || vendor.buyerAccountId
+          ? { buyerAccountId: resolvedVendor.buyerAccountId || vendor.buyerAccountId }
+          : {}),
+        ...(resolvedVendor.addedByBuyerCompany || vendor.addedByBuyerCompany
+          ? { addedByBuyerCompany: resolvedVendor.addedByBuyerCompany || vendor.addedByBuyerCompany }
+          : {}),
         isBuyerUploaded,
         isCmAssigned: cmAssigned,
         isCmCreated: cmCreated,
@@ -6184,6 +6242,7 @@ class StoreService {
         inviteOrigin: routing.origin,
         senderMailbox: routing.replyTo || null,
         replyToQuoteAllowed: routing.replyToQuoteAllowed,
+        isBuyerUploaded,
         isCmAssigned: cmAssigned,
         isCmCreated: cmCreated,
         freeCreditsRemaining: creditInfo.freeCreditsRemaining,
@@ -6254,6 +6313,7 @@ class StoreService {
     actorRole = null,
     isCmAssigned = false,
   } = {}) {
+    await this._hydrateAssignedVendorsFromDB(additions);
     let committedAdditions = [];
     let invitationTargets = [];
     const updatedRFQ = await this.updateRFQDurably(id, (current) => {
@@ -7598,6 +7658,8 @@ class StoreService {
       (Array.isArray(vendor.mappedBuyerIds) && vendor.mappedBuyerIds.length > 0) ||
       (Array.isArray(vendor.buyerIds) && vendor.buyerIds.length > 0)
     ) return true;
+    const vc = String(vendor.vendorCategory || '').toLowerCase().trim();
+    if (vc === 'client list' || vc === 'client_list') return true;
     const s = String(vendor.source || '').toLowerCase().trim();
     const id = String(vendor.id || '').toLowerCase().trim();
     return Boolean(
@@ -9120,6 +9182,7 @@ class StoreService {
 
     const categoryLabel = updated.category || this._rfqCategorySignals(updated)[0] || 'your categories';
     const v0ChannelTasks = [];
+    const v0Notifications = [];
 
     for (const vendor of resolvedAdditions) {
       const isBuyerUploaded = this.isBuyerUploaded(vendor);
@@ -9134,7 +9197,7 @@ class StoreService {
         meta: { category: categoryLabel, buyerAccountName: isBuyerUploaded ? (updated.buyerAccountName || null) : null },
       });
       this.notifications.unshift(notification);
-      this._persistNotification(notification);
+      v0Notifications.push(notification);
 
       if (updated.followUpData && Array.isArray(updated.followUpData.vendors)) {
         let vEntry = updated.followUpData.vendors.find((fv) => fv && (fv.id === vendor.id || fv.vendorId === vendor.id || fv.name === vendor.name));
@@ -9195,6 +9258,7 @@ class StoreService {
       }
       // Initial SMS is scheduled 5 minutes after RFQ creation by rfqChaserScheduler.scheduleRFQChasers above.
     }
+    this._persistNotifications(v0Notifications);
     this._dispatchChannelWave(v0ChannelTasks);
 
     if (updated.followUpData) {
@@ -9492,7 +9556,7 @@ class StoreService {
       }
 
       const categoryLabel = updated.category || this._rfqCategorySignals(updated)[0] || 'your categories';
-      const autoChannelTasks = [];
+      const autoNotifications = [];
       try {
         for (const vendor of resolvedAdditions) {
           const isBuyerUploaded = this.isBuyerUploaded(vendor);
@@ -9507,7 +9571,7 @@ class StoreService {
             meta: { category: categoryLabel, buyerAccountName: isBuyerUploaded ? (updated.buyerAccountName || null) : null },
           });
           this.notifications.unshift(notification);
-          this._persistNotification(notification);
+          autoNotifications.push(notification);
 
           if (updated.followUpData && Array.isArray(updated.followUpData.vendors)) {
             let vEntry = updated.followUpData.vendors.find((fv) => fv && (fv.id === vendor.id || fv.vendorId === vendor.id || fv.name === vendor.name));
@@ -9566,26 +9630,10 @@ class StoreService {
             );
           }
 
-          if (vendor.phone && (updated.sourcingMode === 'mode_2' || updated.sourcingMode === 'mode_3')) {
-            // Initial SMS is scheduled 5 minutes after RFQ creation by rfqChaserScheduler.scheduleRFQChasers above.
-            autoChannelTasks.push(() => ({
-              promise: whatsAppService.sendRFQInvitationWhatsApp({
-                phone: vendor.phone,
-                vendorName: vendor.name,
-                contactPerson: vendor.contactPerson,
-                rfqNumber: updated.rfqNumber,
-                rfqTitle: updated.title,
-                vendorEmail: vendor.email,
-                deliveryDate: updated.targetDeliveryDate || updated.deadline,
-                deliveryLocation: updated.deliveryLocation || updated.deliveryCity,
-              }),
-              errorMessage: 'Failed to dispatch initial WhatsApp prompt',
-              metadata: {},
-              feedDetails: { channel: 'whatsapp', vendor, rfqNumber: updated.rfqNumber, buyerAccountId: updated.buyerAccountId },
-            }));
-          }
+          // Initial SMS (5m) and WhatsApp reminder (12h) are scheduled after RFQ creation
+          // by rfqChaserScheduler.scheduleRFQChasers above — never send WhatsApp immediately.
         }
-        this._dispatchChannelWave(autoChannelTasks);
+        this._persistNotifications(autoNotifications);
       } catch (dispatchError) {
         logger.error('RFQ assignments were saved but automatic vendor dispatch failed', {
           rfqId: updated.id,
@@ -9923,6 +9971,7 @@ class StoreService {
 
     const newlyProvisioned = [];
     const provisioningErrors = [];
+    const manualInviteNotifications = [];
     for (const vendor of dispatchedInvites) {
       const isOverride = dispatchedOverrides.some((ov) => ov.id === vendor.id);
       this.addAuditLog({
@@ -9978,7 +10027,7 @@ class StoreService {
         meta: { category: categoryLabel, buyerAccountName: isBuyerUploaded ? (updatedRFQ.buyerAccountName || null) : null },
       });
       this.notifications.unshift(notification);
-      this._persistNotification(notification);
+      manualInviteNotifications.push(notification);
 
       // Real invite email
       if (vendorEmail && !pool.hasStorage()) {
@@ -10029,6 +10078,7 @@ class StoreService {
         );
       }
     }
+    this._persistNotifications(manualInviteNotifications);
 
     if (pool.hasStorage()) {
       this.recordRfqVendorInvites(
@@ -13276,7 +13326,7 @@ class StoreService {
    * Track an outbound RFQ vendor invitation (Message-ID + invitedAt) both in memory
    * and durably in PostgreSQL/D1, stamping the 48-hour V0 quotation dispatch due date.
    */
-  recordRfqVendorInvite(rfq, invite = {}) {
+  recordRfqVendorInvite(rfq, invite = {}, { persist = true } = {}) {
     const rfqNumber = rfq && rfq.rfqNumber ? String(rfq.rfqNumber).trim() : String(invite.rfqNumber || '').trim();
     const vendorEmail = String(invite.vendorEmail || invite.recipientEmail || invite.email || '').trim().toLowerCase();
     if (!rfqNumber || !vendorEmail) return null;
@@ -13325,7 +13375,7 @@ class StoreService {
       memRfq.quotesDispatchDueAt = dueIso;
     }
 
-    if (pool.hasStorage() && typeof domainQueries.recordRfqVendorInviteInDB === 'function') {
+    if (persist && pool.hasStorage() && typeof domainQueries.recordRfqVendorInviteInDB === 'function') {
       this._background(
         domainQueries.recordRfqVendorInviteInDB({
           rfqId: record.rfqId,
@@ -13348,22 +13398,30 @@ class StoreService {
     return record;
   }
 
-  /** Record multiple outbound vendor invites for one RFQ. */
+  /** Record multiple outbound vendor invites for one RFQ using a single batched DB write. */
   recordRfqVendorInvites(rfq, vendors = []) {
     if (!rfq || !rfq.rfqNumber || !Array.isArray(vendors)) return [];
     const results = [];
+    const dbPayloads = [];
+    let earliestDueIso = null;
     for (const item of vendors) {
       if (!item) continue;
       const vendorObj = item.vendor && typeof item.vendor === 'object' ? item.vendor : item;
       const email = resolveVendorEmail(vendorObj) || item.recipientEmail || item.vendorEmail || null;
       if (!email) continue;
+      const invitedAt = item.invitedAt || new Date().toISOString();
+      const invitedAtMs = Date.parse(invitedAt);
+      const dueIso = new Date(
+        (Number.isFinite(invitedAtMs) ? invitedAtMs : Date.now()) + V0_QUOTES_DISPATCH_WINDOW_MS
+      ).toISOString();
+      if (!earliestDueIso || dueIso < earliestDueIso) earliestDueIso = dueIso;
       const recorded = this.recordRfqVendorInvite(rfq, {
         rfqId: rfq.id,
         rfqNumber: rfq.rfqNumber,
         vendorId: item.vendorId || vendorObj.id || null,
         vendorEmail: email,
         inviteMessageId: item.inviteMessageId || null,
-        invitedAt: item.invitedAt || null,
+        invitedAt,
         ...(item.inviteChannel || vendorObj.inviteChannel ? { inviteChannel: item.inviteChannel || vendorObj.inviteChannel } : {}),
         ...(item.inviteOrigin || vendorObj.inviteOrigin ? { inviteOrigin: item.inviteOrigin || vendorObj.inviteOrigin } : {}),
         ...(item.senderMailbox ? { senderMailbox: item.senderMailbox } : {}),
@@ -13372,8 +13430,39 @@ class StoreService {
           : vendorObj.replyToQuoteAllowed !== undefined
             ? { replyToQuoteAllowed: vendorObj.replyToQuoteAllowed }
             : {}),
-      });
-      if (recorded) results.push(recorded);
+      }, { persist: false });
+      if (recorded) {
+        results.push(recorded);
+        dbPayloads.push({
+          rfqId: recorded.rfqId,
+          rfqNumber: recorded.rfqNumber,
+          vendorId: recorded.vendorId,
+          vendorEmail: recorded.vendorEmail,
+          inviteMessageId: recorded.inviteMessageId,
+          invitedAt: recorded.invitedAt,
+          quotesDispatchDueAt: dueIso,
+          ...(recorded.inviteChannel ? { inviteChannel: recorded.inviteChannel } : {}),
+          ...(recorded.inviteOrigin ? { inviteOrigin: recorded.inviteOrigin } : {}),
+          ...(recorded.senderMailbox ? { senderMailbox: recorded.senderMailbox } : {}),
+          ...(recorded.replyToQuoteAllowed !== undefined ? { replyToQuoteAllowed: recorded.replyToQuoteAllowed } : {}),
+        });
+      }
+    }
+    if (dbPayloads.length > 0 && pool.hasStorage()) {
+      if (dbPayloads.length === 1 && typeof domainQueries.recordRfqVendorInviteInDB === 'function') {
+        const single = dbPayloads[0];
+        this._background(
+          domainQueries.recordRfqVendorInviteInDB(single),
+          'Failed to persist RFQ vendor invite metadata',
+          { rfqNumber: single.rfqNumber, vendorEmail: single.vendorEmail }
+        );
+      } else if (typeof domainQueries.bulkRecordRfqVendorInvitesInDB === 'function') {
+        this._background(
+          domainQueries.bulkRecordRfqVendorInvitesInDB(dbPayloads, { quotesDispatchDueAt: earliestDueIso }),
+          'Failed to persist RFQ vendor invite batch metadata',
+          { rfqNumber: rfq.rfqNumber, count: dbPayloads.length }
+        );
+      }
     }
     return results;
   }

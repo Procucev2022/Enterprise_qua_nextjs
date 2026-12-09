@@ -582,7 +582,7 @@ describe('IngestionWizard (Direct Manual Form with Top Document Upload)', () => 
     });
   });
 
-  it('surfaces the server-supplied technical detail for a failed extraction', async () => {
+  it('shows the friendly fallback message without exposing raw debug details on failed extraction', async () => {
     renderWizard();
     uploadFile(new File(['dummy'], 'scan.pdf', { type: 'application/pdf' }));
 
@@ -590,13 +590,11 @@ describe('IngestionWizard (Direct Manual Form with Top Document Upload)', () => 
     mockExtract.mockResolvedValueOnce({ success: false, reason: 'AI_FAILED', detail });
     clickExtract();
 
-    // The friendly reason message leads the banner...
     await waitFor(() =>
       expect(screen.getByText(EXTRACTION.reasonMessages.AI_FAILED)).toBeInTheDocument()
     );
-    // ...and the raw underlying cause is available beneath it for debugging.
-    expect(screen.getByText(EXTRACTION.errorDetailLabel)).toBeInTheDocument();
-    expect(screen.getByText(detail)).toBeInTheDocument();
+    expect(screen.queryByText(EXTRACTION.errorDetailLabel)).not.toBeInTheDocument();
+    expect(screen.queryByText(detail)).not.toBeInTheDocument();
   });
 
   it('handles auto-categorization errors and empty line items', async () => {
@@ -1219,6 +1217,7 @@ describe('IngestionWizard: Mode 1 private vendor roster preview', () => {
         email: 'rajesh@apex.in',
         contactPerson: 'Rajesh Nair',
         phone: '+91 98200 11111',
+        source: 'historical_purchase_dump',
         vendorCategory: 'Client List',
       },
     ]);
@@ -1300,6 +1299,63 @@ describe('IngestionWizard: Mode 1 private vendor roster preview', () => {
         email: null,
         contactPerson: 'Apex Industrial Dynamics',
         phone: null,
+        source: 'historical_purchase_dump',
+        vendorCategory: 'Client List',
+      },
+    ]);
+  });
+
+  it('preserves buyerId, buyerAccountId, addedByBuyerCompany, and source on Mode 2 client-list assignedVendors', async () => {
+    serveBootstrap([
+      {
+        id: 'v-own-meta-1',
+        name: 'Owner Meta Suppliers',
+        email: 'sales@ownmeta.in',
+        contactPerson: 'Anil Sharma',
+        phone: '9820099999',
+        source: 'buyer_uploaded',
+        buyerId: 'buyer-acc-77',
+        buyerAccountId: 'buyer-acc-77',
+        addedByBuyerCompany: 'Buyer Titan Corp',
+        majorCategory: FIXTURE_MAJOR,
+        minorCategories: ['Abrasives'],
+      },
+    ]);
+    renderWizard();
+    chooseSourcingMode('mode_2');
+    await waitFor(() => expect(screen.getByText(/1 (Hybrid|Private) Suppliers Matched/i)).toBeInTheDocument());
+
+    fireEvent.change(screen.getByPlaceholderText(MODAL.deliveryLocationPlaceholder), {
+      target: { value: 'Navi Mumbai Plant' },
+    });
+    fireEvent.change(screen.getByPlaceholderText(MODAL.deliveryPincodePlaceholder), {
+      target: { value: '400701' },
+    });
+    const row = screen.getByPlaceholderText(MODAL.itemPlaceholder).closest('tr')!;
+    fireEvent.change(within(row).getByPlaceholderText(MODAL.itemPlaceholder), {
+      target: { value: 'Grinding Discs' },
+    });
+    const [majorSelect, minorSelect] = within(row).getAllByRole('combobox') as HTMLSelectElement[];
+    fireEvent.change(majorSelect, { target: { value: FIXTURE_MAJOR } });
+    chooseCategory(minorSelect, 'Abrasives');
+    fireEvent.change(within(row).getByPlaceholderText(MODAL.qtyPlaceholder), { target: { value: '20' } });
+    fireEvent.change(within(row).getByPlaceholderText(MODAL.unitPlaceholder), { target: { value: 'Nos' } });
+
+    completeRFQFields();
+    fireEvent.click(screen.getByRole('button', { name: /Create & Dispatch RFQ/i }));
+
+    await waitFor(() => expect(mockCreateRFQ).toHaveBeenCalled());
+    expect(mockCreateRFQ.mock.calls[0][0].assignedVendors).toEqual([
+      {
+        id: 'v-own-meta-1',
+        name: 'Owner Meta Suppliers',
+        email: 'sales@ownmeta.in',
+        contactPerson: 'Anil Sharma',
+        phone: '9820099999',
+        source: 'buyer_uploaded',
+        buyerId: 'buyer-acc-77',
+        buyerAccountId: 'buyer-acc-77',
+        addedByBuyerCompany: 'Buyer Titan Corp',
         vendorCategory: 'Client List',
       },
     ]);

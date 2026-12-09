@@ -1057,9 +1057,6 @@ export default function IngestionWizard({
   const [isCategorizing, setIsCategorizing] = useState(false);
   const [categorizingProgress, setCategorizingProgress] = useState<string | null>(null);
   const [extractionError, setExtractionError] = useState<string | null>(null);
-  // The raw underlying failure cause from the server, shown beneath the friendly
-  // message in the failure banner so a failed extraction is easy to debug.
-  const [extractionDetail, setExtractionDetail] = useState<string | null>(null);
   const [extractionSummary, setExtractionSummary] = useState<{
     model: string;
     accepted: number;
@@ -1231,7 +1228,6 @@ export default function IngestionWizard({
     // Single source document model: replaces the existing document
     setUploadedFiles([selectedFile]);
     setExtractionError(null);
-    setExtractionDetail(null);
     setExtractionSummary(null);
   };
 
@@ -1241,7 +1237,6 @@ export default function IngestionWizard({
       if (next.length === 0) {
         setExtractionSummary(null);
         setExtractionError(null);
-        setExtractionDetail(null);
       }
       return next;
     });
@@ -1254,7 +1249,6 @@ export default function IngestionWizard({
     }
     setIsExtracting(true);
     setExtractionError(null);
-    setExtractionDetail(null);
     setExtractionSummary(null);
 
     const primaryFile = uploadedFiles[0];
@@ -1331,13 +1325,11 @@ export default function IngestionWizard({
       } else {
         const msg = extractionReasonMessage(result.reason, result.error);
         setExtractionError(msg);
-        setExtractionDetail(result.detail || result.error || null);
         showToast(EXTRACTION.fallbackTitle, msg, 'warning');
       }
-    } catch (err) {
+    } catch {
       const msg = EXTRACTION.unreadableResponse;
       setExtractionError(msg);
-      setExtractionDetail(err instanceof Error ? err.message : String(err));
       showToast(EXTRACTION.fallbackTitle, msg, 'warning');
     } finally {
       setIsExtracting(false);
@@ -1352,7 +1344,6 @@ export default function IngestionWizard({
   const handleEnterManually = () => {
     setForm((prev) => (prev.lineItems.length === 0 ? addManualRFQLineItem(prev) : prev));
     setExtractionError(null);
-    setExtractionDetail(null);
     showToast(EXTRACTION.fallbackTitle, EXTRACTION.manualEntryStarted, 'info');
     lineItemsSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
@@ -1600,12 +1591,15 @@ export default function IngestionWizard({
         email?: string | null;
         contactPerson?: string | null;
         phone?: string | null;
+        source?: string | null;
+        buyerId?: string | null;
+        buyerAccountId?: string | null;
+        addedByBuyerCompany?: string | null;
         /** Classifies the entry for the RFQ details view's confidentiality gate. */
         vendorCategory?: 'Client List' | 'Procucev Network';
         /** Non-identifying fields the details view may show for a Procucev vendor. */
         majorCategory?: string | null;
         minorCategories?: string[] | null;
-        source?: string | null;
         location?: string | null;
         matchScore?: number | null;
       };
@@ -1615,6 +1609,10 @@ export default function IngestionWizard({
         email: v.email || null,
         contactPerson: v.contactPerson || v.name || null,
         phone: v.phone || (v as any).mobile || (v as any).mobileNumber || null,
+        ...(v.source ? { source: v.source } : {}),
+        ...(v.buyerId ? { buyerId: v.buyerId } : {}),
+        ...(v.buyerAccountId ? { buyerAccountId: v.buyerAccountId } : {}),
+        ...(v.addedByBuyerCompany ? { addedByBuyerCompany: v.addedByBuyerCompany } : {}),
         // Tag the entry so the confirmation modal and RFQ details view classify
         // it without needing the vendor's source: a buyer-uploaded vendor is the
         // buyer's own ('Client List'); anything else here is a Procucev vendor.
@@ -1787,7 +1785,6 @@ export default function IngestionWizard({
     setUploadedFiles([]);
     setExtractionSummary(null);
     setExtractionError(null);
-    setExtractionDetail(null);
     setSubmitAttempted(false);
     setSubmitError(null);
     setSupportingDocsError(null);
@@ -2016,14 +2013,6 @@ export default function IngestionWizard({
               <AlertCircle size={14} /> {EXTRACTION.fallbackTitle}
             </div>
             <p className="text-[11px] text-amber-900/90 dark:text-amber-200">{extractionError}</p>
-            {extractionDetail && extractionDetail !== extractionError && (
-              <div className="text-[10px] text-amber-900/85 dark:text-amber-200/90">
-                <span className="font-semibold">{EXTRACTION.errorDetailLabel}</span>
-                <pre className="mt-1 whitespace-pre-wrap break-words font-mono bg-amber-100/70 dark:bg-amber-950/50 rounded-md p-2 border border-amber-200 dark:border-amber-800/60">
-                  {extractionDetail}
-                </pre>
-              </div>
-            )}
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"

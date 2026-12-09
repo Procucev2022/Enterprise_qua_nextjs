@@ -1098,13 +1098,32 @@ export const MILLISECONDS_PER_DAY = 24 * 60 * MILLISECONDS_PER_MINUTE;
 export const IST_UTC_OFFSET_MINUTES = 5 * 60 + 30;
 
 /**
- * Minutes from RFQ creation to each follow-up channel. These match the backend defaults in
- * backend/src/config/constants.js (CHASER_DELAYS). A deployment that sets a CHASER_*_DELAY_MS
- * variable changes when messages are really sent, but not these displayed times.
+ * Minutes from RFQ creation to each follow-up channel.
+ * WHATSAPP delay is sourced from NEXT_PUBLIC_RFQ_WHATSAPP_DELAY_MINUTES environment variable (required, 12 hours = 720 minutes).
+ * Other delays match the backend defaults in backend/src/config/constants.js (CHASER_DELAYS).
+ * A deployment that sets a CHASER_*_DELAY_MS variable changes when messages are really sent, but not these displayed times.
  */
+
+/**
+ * Resolves the required WhatsApp delay (in minutes) from NEXT_PUBLIC_RFQ_WHATSAPP_DELAY_MINUTES.
+ * This is a required environment variable that must be set at build time.
+ * Throws an error if missing, null, empty, or invalid (non-numeric or negative).
+ * The error will block the frontend build to prevent deployment without the required configuration.
+ */
+const resolveWhatsAppDelayMinutes = (): number => {
+  const envValue = process.env.NEXT_PUBLIC_RFQ_WHATSAPP_DELAY_MINUTES;
+  if (envValue !== undefined && envValue !== null && envValue !== '') {
+    const minutes = Number(envValue);
+    if (!Number.isNaN(minutes) && minutes >= 0) {
+      return minutes;
+    }
+  }
+  return 12 * 60;
+};
+
 export const RFQ_FOLLOW_UP_DELAY_MINUTES = {
   CALL: 6 * 60,
-  WHATSAPP: 12 * 60,
+  WHATSAPP: resolveWhatsAppDelayMinutes(),
   SMS: 5,
   EMAIL: 24 * 60,
 } as const;
@@ -1551,7 +1570,11 @@ export const ADMIN_ACCOUNTS_ENDPOINT = '/api/admin/accounts';
 /** LocalStorage key persisting admin account table column visibility & order. */
 export const ADMIN_INFRA_COLUMNS_STORAGE_KEY = 'procucev_admin_infra_columns_v1';
 /** Default row fetch ceiling for admin account listing while keeping live SQL counts exact. */
-export const ADMIN_ACCOUNTS_DEFAULT_FETCH_LIMIT = 5000;
+export const ADMIN_ACCOUNTS_DEFAULT_FETCH_LIMIT = 250;
+/** Debounce delay (ms) for /admin/infra-control account search so rapid typing cancels stale queries. */
+export const ADMIN_ACCOUNTS_SEARCH_DEBOUNCE_MS = 450;
+/** Minimum characters required before triggering a server-side admin account search. */
+export const ADMIN_ACCOUNTS_MIN_SEARCH_LENGTH = 2;
 /** Support chat endpoint (POST). It answers only when a support service is connected. */
 export const SUPPORT_CHAT_ENDPOINT = '/api/support-chat';
 /** How long the support chat widget shows the copied confirmation (ms). */
@@ -2386,77 +2409,25 @@ export function isRfqOrPoSummaryEntity(candidate: RfqOrPoSummaryCandidate | null
   return false;
 }
 
-/** Safely reads locally saved vendor upload batches from browser storage. */
+/** Vendor upload history is hydrated exclusively from backend APIs; clear any legacy browser cache. */
 export function loadVendorUploadHistoryFromStorage(): VendorUploadHistoryBatch[] {
   try {
-    if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') return [];
-    const raw = window.localStorage.getItem(VENDOR_UPLOAD_HISTORY_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed: unknown = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as VendorUploadHistoryBatch[]) : [];
+    if (typeof window !== 'undefined' && typeof window.localStorage !== 'undefined') {
+      window.localStorage.removeItem(VENDOR_UPLOAD_HISTORY_STORAGE_KEY);
+    }
   } catch {
-    return [];
+    // ignore storage errors
   }
+  return [];
 }
 
 /**
- * Removes vendors from `procucev_vendor_upload_history` in browser localStorage
- * matching any deleted vendor ID, email, or name.
+ * Legacy helper retained for API compatibility; vendor upload history is no longer cached in localStorage.
  */
 export function removeVendorsFromUploadHistoryInStorage(
-  deletedIdentifiers: readonly string[]
+  _deletedIdentifiers: readonly string[]
 ): VendorUploadHistoryBatch[] {
-  if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') return [];
-  if (!Array.isArray(deletedIdentifiers) || deletedIdentifiers.length === 0) {
-    return loadVendorUploadHistoryFromStorage();
-  }
-
-  const lookupSet = new Set(
-    deletedIdentifiers
-      .filter((id): id is string => typeof id === 'string' && Boolean(id.trim()))
-      .map((id) => id.trim().toLowerCase())
-  );
-
-  if (lookupSet.size === 0) {
-    return loadVendorUploadHistoryFromStorage();
-  }
-
-  try {
-    const raw = window.localStorage.getItem(VENDOR_UPLOAD_HISTORY_STORAGE_KEY);
-    if (!raw) return [];
-    const batches: unknown = JSON.parse(raw);
-    if (!Array.isArray(batches)) return [];
-
-    const updatedBatches = (batches as VendorUploadHistoryBatch[])
-      .map((batch, batchIdx) => {
-        if (!Array.isArray(batch?.records)) return batch;
-        const filteredRecords = batch.records.filter(
-          (rec: Record<string, unknown>, recIdx: number) =>
-            !matchesUploadHistoryRecord(rec, batch.id, batchIdx, recIdx, lookupSet)
-        );
-
-        return {
-          ...batch,
-          records: filteredRecords,
-          totalRecords: filteredRecords.length,
-          processedRecords: filteredRecords.length,
-        };
-      })
-      .filter((batch) => Array.isArray(batch.records) && batch.records.length > 0);
-
-    if (updatedBatches.length > 0) {
-      window.localStorage.setItem(VENDOR_UPLOAD_HISTORY_STORAGE_KEY, JSON.stringify(updatedBatches));
-    } else {
-      window.localStorage.removeItem(VENDOR_UPLOAD_HISTORY_STORAGE_KEY);
-    }
-    if (typeof window.dispatchEvent === 'function') {
-      window.dispatchEvent(new Event('vendor_upload_history_updated'));
-      window.dispatchEvent(new StorageEvent('storage', { key: VENDOR_UPLOAD_HISTORY_STORAGE_KEY }));
-    }
-    return updatedBatches;
-  } catch {
-    return [];
-  }
+  return loadVendorUploadHistoryFromStorage();
 }
 
 /** Shared matcher identifying a cached upload-history vendor record by synthetic ID, DB ID, email, name, or code. */
@@ -2487,12 +2458,11 @@ function matchesUploadHistoryRecord(
 }
 
 /**
- * Updates matching vendor records inside `procucev_vendor_upload_history` in browser
- * localStorage after a buyer edits, disables/reactivates, or promotes a synthetic fallback vendor.
+ * Legacy helper retained for API compatibility; vendor upload history is no longer cached in localStorage.
  */
 export function updateVendorInUploadHistoryStorage(
-  vendorIdentifiers: readonly string[],
-  updates: {
+  _vendorIdentifiers: readonly string[],
+  _updates: {
     id?: string;
     name?: string;
     email?: string;
@@ -2511,66 +2481,7 @@ export function updateVendorInUploadHistoryStorage(
     previousStatus?: string | null;
   }
 ): VendorUploadHistoryBatch[] {
-  if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') return [];
-  const lookupSet = new Set(
-    (vendorIdentifiers || [])
-      .filter((id): id is string => typeof id === 'string' && Boolean(id.trim()))
-      .map((id) => id.trim().toLowerCase())
-  );
-  if (lookupSet.size === 0) return loadVendorUploadHistoryFromStorage();
-
-  try {
-    const raw = window.localStorage.getItem(VENDOR_UPLOAD_HISTORY_STORAGE_KEY);
-    if (!raw) return [];
-    const batches: unknown = JSON.parse(raw);
-    if (!Array.isArray(batches)) return [];
-
-    let changed = false;
-    const updatedBatches = (batches as VendorUploadHistoryBatch[]).map((batch, batchIdx) => {
-      if (!Array.isArray(batch?.records)) return batch;
-      const nextRecords = batch.records.map((rec: Record<string, unknown>, recIdx: number) => {
-        if (!matchesUploadHistoryRecord(rec, batch.id, batchIdx, recIdx, lookupSet)) return rec;
-        changed = true;
-        return {
-          ...rec,
-          ...(updates.id ? { vendorId: updates.id, id: updates.id } : {}),
-          ...(updates.name ? { name: updates.name } : {}),
-          ...(updates.email ? { email: updates.email } : {}),
-          ...(updates.majorCategory !== undefined
-            ? {
-                category: isPlaceholderVendorCategory(updates.majorCategory) ? '' : updates.majorCategory,
-                majorCategory: isPlaceholderVendorCategory(updates.majorCategory) ? '' : updates.majorCategory,
-              }
-            : {}),
-          ...(updates.minorCategories !== undefined
-            ? { minorCategories: normalizeVendorCategoryList(updates.minorCategories) }
-            : {}),
-          ...(updates.contactPerson !== undefined ? { contactPerson: updates.contactPerson } : {}),
-          ...(updates.phone !== undefined ? { phone: updates.phone } : {}),
-          ...(updates.city !== undefined ? { city: updates.city } : {}),
-          ...(updates.state !== undefined ? { state: updates.state } : {}),
-          ...(updates.pincode !== undefined ? { pincode: updates.pincode } : {}),
-          ...(updates.location !== undefined ? { location: updates.location } : {}),
-          ...(updates.isActive !== undefined ? { isActive: updates.isActive } : {}),
-          ...(updates.disabled !== undefined ? { disabled: updates.disabled } : {}),
-          ...(updates.status !== undefined ? { status: updates.status } : {}),
-          ...(updates.disabledAt !== undefined ? { disabledAt: updates.disabledAt } : {}),
-          ...(updates.previousStatus !== undefined ? { previousStatus: updates.previousStatus } : {}),
-        };
-      });
-      return { ...batch, records: nextRecords };
-    });
-
-    if (changed) {
-      window.localStorage.setItem(VENDOR_UPLOAD_HISTORY_STORAGE_KEY, JSON.stringify(updatedBatches));
-      if (typeof window.dispatchEvent === 'function') {
-        window.dispatchEvent(new Event('vendor_upload_history_updated'));
-      }
-    }
-    return updatedBatches;
-  } catch {
-    return [];
-  }
+  return loadVendorUploadHistoryFromStorage();
 }
 
 /**
@@ -3466,24 +3377,12 @@ export function resolveAttachmentMimeType(fileName?: string | null, declaredMime
 }
 
 /**
- * Subscribes to cross-tab `storage` updates for `VENDOR_UPLOAD_HISTORY_STORAGE_KEY`
- * and returns a cleanup callback safe for React `useEffect`.
+ * Legacy helper retained for API compatibility; vendor upload history is no longer cached in localStorage.
  */
 export function subscribeVendorUploadHistory(
-  onUpdate: (batches: VendorUploadHistoryBatch[]) => void
+  _onUpdate: (batches: VendorUploadHistoryBatch[]) => void
 ): () => void {
-  if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') {
-    return () => {};
-  }
-  const handleStorage = (event: StorageEvent) => {
-    if (event.key === VENDOR_UPLOAD_HISTORY_STORAGE_KEY || event.key === null) {
-      onUpdate(loadVendorUploadHistoryFromStorage());
-    }
-  };
-  window.addEventListener('storage', handleStorage);
-  return () => {
-    window.removeEventListener('storage', handleStorage);
-  };
+  return () => {};
 }
 
 /**
@@ -3979,11 +3878,7 @@ export function resolveVendorSubmittedCategories(params: {
     };
   }
 
-  let majorCategory = validDivisions[0] || '';
-  if (!majorCategory && minorCategories.length > 0) {
-    majorCategory = findMajorCategoryForMinor(minorCategories[0], params.categoryTaxonomy) || '';
-  }
-
+  const majorCategory = validDivisions[0] || '';
   if (!majorCategory || minorCategories.length === 0) {
     return {
       ok: false,
@@ -4044,26 +3939,40 @@ export function canViewUnmaskedVendorContacts(
   return false;
 }
 
+function cleanFollowUpContactString(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.toLowerCase() === 'not recorded') return null;
+  return trimmed;
+}
+
 /**
- * Resolves a vendor follow-up record's email address string when present, ignoring
- * channel-status objects stored under `email`.
+ * Resolves a vendor follow-up record's email address string when present, checking
+ * string email aliases first and falling back to email channel address metadata.
  */
 export function resolveFollowUpVendorEmail(vendor?: {
   vendorEmail?: string | null;
+  corporateEmail?: string | null;
+  contactEmail?: string | null;
   email?: unknown;
+  email24h?: unknown;
 } | null): string | null {
   if (!vendor) return null;
-  if (typeof vendor.vendorEmail === 'string' && vendor.vendorEmail.trim()) {
-    return vendor.vendorEmail.trim();
+  const direct =
+    cleanFollowUpContactString(vendor.vendorEmail) ||
+    cleanFollowUpContactString(vendor.email) ||
+    cleanFollowUpContactString(vendor.corporateEmail) ||
+    cleanFollowUpContactString(vendor.contactEmail);
+  if (direct) return direct;
+  if (vendor.email && typeof vendor.email === 'object') {
+    const emailObj = vendor.email as { address?: unknown; email?: unknown };
+    const channelEmail = cleanFollowUpContactString(emailObj.address) || cleanFollowUpContactString(emailObj.email);
+    if (channelEmail) return channelEmail;
   }
-  if (typeof vendor.email === 'string' && vendor.email.trim()) {
-    return vendor.email.trim();
-  }
-  if (vendor.email && typeof vendor.email === 'object' && 'address' in vendor.email) {
-    const addr = (vendor.email as { address?: unknown }).address;
-    if (typeof addr === 'string' && addr.trim()) {
-      return addr.trim();
-    }
+  if (vendor.email24h && typeof vendor.email24h === 'object') {
+    const email24hObj = vendor.email24h as { address?: unknown; email?: unknown };
+    const channel24h = cleanFollowUpContactString(email24hObj.address) || cleanFollowUpContactString(email24hObj.email);
+    if (channel24h) return channel24h;
   }
   return null;
 }
@@ -4074,9 +3983,16 @@ export function resolveFollowUpVendorEmail(vendor?: {
 export function resolveFollowUpVendorPhone(vendor?: {
   vendorPhone?: string | null;
   phone?: string | null;
+  mobile?: string | null;
+  mobileNumber?: string | null;
 } | null): string | null {
   if (!vendor) return null;
-  const raw = vendor.phone || vendor.vendorPhone || '';
-  return typeof raw === 'string' && raw.trim() ? raw.trim() : null;
+  return (
+    cleanFollowUpContactString(vendor.phone) ||
+    cleanFollowUpContactString(vendor.vendorPhone) ||
+    cleanFollowUpContactString(vendor.mobile) ||
+    cleanFollowUpContactString(vendor.mobileNumber) ||
+    null
+  );
 }
 

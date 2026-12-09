@@ -909,12 +909,24 @@ describe('bid form access', () => {
     await renderForm({
       vendorOpportunities: [opportunity()],
       vendorFreeCreditsRemaining: 0,
-      vendorUnlockedRfqIds: ['RFQ-100'],
+      vendorUnlockedRfqIds: [],
       currentUserSession: { ...VENDOR_SESSION, email: 'anyone@example.test' },
     });
 
     expect(within(rowFor('RFQ-100')).queryByRole('button', { name: /^Submit Quote$/ })).not.toBeInTheDocument();
     expect(within(rowFor('RFQ-100')).getByText('🔒 Premium Locked')).toBeInTheDocument();
+  });
+
+  test('allows submitting quote on an already-downloaded RFQ even when free credits are exhausted', async () => {
+    await renderForm({
+      vendorOpportunities: [opportunity()],
+      vendorFreeCreditsRemaining: 0,
+      vendorUnlockedRfqIds: ['RFQ-100'],
+      currentUserSession: { ...VENDOR_SESSION, email: 'anyone@example.test' },
+    });
+
+    expect(within(rowFor('RFQ-100')).getByRole('button', { name: /^Submit Quote$/ })).toBeEnabled();
+    expect(within(rowFor('RFQ-100')).queryByText('🔒 Premium Locked')).not.toBeInTheDocument();
   });
 });
 
@@ -1157,6 +1169,7 @@ describe('quote submission', () => {
 
       fillPrice('1500');
       expect(screen.getAllByText('3,000').length).toBeGreaterThanOrEqual(2); // row amount + total
+      fireEvent.click(screen.getByRole('switch', { name: UI_STRINGS.vendorQuotationPage.itemWiseToggleLabel }));
       fireEvent.change(screen.getByLabelText('Lead time for Centrifugal Pump'), { target: { value: '12' } });
       fireEvent.change(screen.getByLabelText('Warranty for Centrifugal Pump'), { target: { value: '2' } });
       fireEvent.change(screen.getByPlaceholderText(/e\.g\. 45 Days Net/), { target: { value: '30 Days Net' } });
@@ -1346,10 +1359,13 @@ describe('quote submission', () => {
       });
 
       fireEvent.click(within(rowFor('RFQ-100')).getByRole('button', { name: /Resubmit Bid/i }));
-      expect(await screen.findByLabelText('Warranty for Centrifugal Pump')).toHaveValue(2);
-      expect(screen.getByLabelText('Lead time for Centrifugal Pump')).toHaveValue(14);
+      expect(await screen.findByLabelText(/Lead Time \(Days\)/i)).toHaveValue(14);
+      expect(screen.getByLabelText(/Warranty \(Years\)/i)).toHaveValue(2);
       expect(screen.getByLabelText('Discount for Centrifugal Pump')).toHaveValue('7');
       expect(screen.getByLabelText('GST for Centrifugal Pump')).toHaveValue('18');
+      fireEvent.click(screen.getByRole('switch', { name: UI_STRINGS.vendorQuotationPage.itemWiseToggleLabel }));
+      expect(await screen.findByLabelText('Warranty for Centrifugal Pump')).toHaveValue(2);
+      expect(screen.getByLabelText('Lead time for Centrifugal Pump')).toHaveValue(14);
     });
 
     test('names the submitter "Vendor" in the audit entry when nobody has a name', async () => {
@@ -1414,7 +1430,7 @@ describe('quote submission', () => {
       expect(callsTo('quote')).toHaveLength(0);
     });
 
-    test('requires a valid lead time on every line item before submitting', async () => {
+    test('requires a valid lead time on every line item before submitting when Item-wise toggle is ON', async () => {
       await openMultiItemForm([
         lineItem({ id: 'li-1', description: 'Pump', quantity: 2 }),
         lineItem({ id: 'li-2', description: 'Valve', quantity: 3 }),
@@ -1422,8 +1438,28 @@ describe('quote submission', () => {
 
       fireEvent.change(screen.getByLabelText('Rate for Pump'), { target: { value: '100' } });
       fireEvent.change(screen.getByLabelText('Rate for Valve'), { target: { value: '50' } });
+      fireEvent.click(screen.getByRole('switch', { name: UI_STRINGS.vendorQuotationPage.itemWiseToggleLabel }));
       fireEvent.change(screen.getByLabelText('Lead time for Pump'), { target: { value: '10' } });
       // Leave Valve lead time blank
+      fireEvent.click(submitQuotationButton());
+
+      expect(await screen.findByText(UI_STRINGS.vendorWorkspace.leadTimeRequiredMessage)).toBeInTheDocument();
+      expect(mockShowToast).toHaveBeenCalledWith(
+        'Validation Error',
+        UI_STRINGS.vendorWorkspace.leadTimeRequiredMessage,
+        'warning'
+      );
+      expect(callsTo('quote')).toHaveLength(0);
+    });
+
+    test('requires quote-level Lead Time (Days) before submitting in default single-line mode', async () => {
+      await openMultiItemForm([
+        lineItem({ id: 'li-1', description: 'Pump', quantity: 2 }),
+        lineItem({ id: 'li-2', description: 'Valve', quantity: 3 }),
+      ]);
+
+      fireEvent.change(screen.getByLabelText('Rate for Pump'), { target: { value: '100' } });
+      fireEvent.change(screen.getByLabelText('Rate for Valve'), { target: { value: '50' } });
       fireEvent.click(submitQuotationButton());
 
       expect(await screen.findByText(UI_STRINGS.vendorWorkspace.leadTimeRequiredMessage)).toBeInTheDocument();
@@ -1466,9 +1502,10 @@ describe('quote submission', () => {
       const body = bodyOf(callsTo('quote')[0]);
       expect(body.unitPrice).toBe(0);
       expect(body.totalPrice).toBe(0);
+      expect(body.leadTimeDays).toBe(7);
       expect(body.lineItemQuotes).toEqual([
-        { lineItemId: 'li-1', itemName: 'Pump', quantity: 0, unitPrice: 10, totalPrice: 0, leadTimeDays: 7 },
-        { lineItemId: 'li-2', itemName: 'Valve', quantity: 0, unitPrice: 20, totalPrice: 0, leadTimeDays: 7 },
+        { lineItemId: 'li-1', itemName: 'Pump', quantity: 0, unitPrice: 10, totalPrice: 0 },
+        { lineItemId: 'li-2', itemName: 'Valve', quantity: 0, unitPrice: 20, totalPrice: 0 },
       ]);
     });
   });
@@ -1686,16 +1723,9 @@ describe('RFQ specification download', () => {
     fireEvent.click(await within(rowFor(rfqNumber)).findByRole('button', { name: /Download RFQ/ }));
   };
 
-  test('downloads the specification and every readable attachment, naming unnamed files after the RFQ', async () => {
+  test('downloads only the specification file once per click without downloading attached documents', async () => {
     stubFetch({
       preview: () => ({ body: { success: true, data: { htmlBody: '<p>Specification</p>' } } }),
-      rfq: () => ({
-        body: {
-          success: true,
-          data: { attachments: [{ id: 'att-1', fileName: 'drawing.pdf' }, { id: 'att-2' }, { id: 'att-3', fileName: 'gone.pdf' }] },
-        },
-      }),
-      attachment: (url) => (url.endsWith('att-3') ? { ok: false, status: 404 } : { blob: new Blob(['bytes']) }),
     });
     await renderForm({ vendorOpportunities: [opportunity()] });
 
@@ -1708,14 +1738,10 @@ describe('RFQ specification download', () => {
         'success'
       )
     );
-    expect(downloadedFileNames).toEqual(['RFQ-100-specification.html', 'drawing.pdf', 'RFQ-100-attachment']);
-    // Every temporary object URL is released once its file has been handed to the browser.
-    expect(URL.revokeObjectURL).toHaveBeenCalledTimes(3);
-    expect(callsTo('attachment').map(([url]) => url)).toEqual([
-      '/api/rfqs/attachments/att-1',
-      '/api/rfqs/attachments/att-2',
-      '/api/rfqs/attachments/att-3',
-    ]);
+    expect(downloadedFileNames).toEqual(['RFQ-100-specification.html']);
+    // Only the single specification object URL is created and released.
+    expect(URL.revokeObjectURL).toHaveBeenCalledTimes(1);
+    expect(callsTo('attachment')).toEqual([]);
     expect(mockRefreshVendorCredits).toHaveBeenCalledTimes(1);
     expect(mockRefreshFromDB).toHaveBeenCalledTimes(1);
     expect(mockAddAuditLog).toHaveBeenCalledWith(

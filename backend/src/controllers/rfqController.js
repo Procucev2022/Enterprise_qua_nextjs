@@ -11,6 +11,7 @@ const rfqSummaryService = require('../services/rfqSummaryService');
 const { logger } = require('../services/loggerService');
 const { getWaitUntil, isD1Overloaded } = require('../db/d1Bridge');
 const pool = require('../db/pool');
+const domainQueries = require('../db/domainQueries');
 const emailGatewayService = require('../services/emailGatewayService');
 const emailIngestionService = require('../services/emailIngestionService');
 const mailerService = require('../services/mailerService');
@@ -385,35 +386,250 @@ function enrichQuoteVendorContact(quote, rfq) {
   };
 }
 
-function resolveVendorMasterRecord(entry) {
-  if (!entry) return null;
+function cleanContactValue(value) {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.toLowerCase() === 'not recorded') return null;
+  return trimmed;
+}
+
+function pickVendorStringEmail(obj) {
+  if (!obj || typeof obj !== 'object') return null;
+  return (
+    cleanContactValue(typeof obj.email === 'string' ? obj.email : null) ||
+    cleanContactValue(obj.vendorEmail) ||
+    cleanContactValue(obj.corporateEmail) ||
+    cleanContactValue(obj.contactEmail) ||
+    null
+  );
+}
+
+function pickVendorChannelEmail(obj) {
+  if (!obj || typeof obj !== 'object') return null;
+  return (
+    (obj.email && typeof obj.email === 'object' ? cleanContactValue(obj.email.address || obj.email.email) : null) ||
+    (obj.email24h && typeof obj.email24h === 'object' ? cleanContactValue(obj.email24h.address || obj.email24h.email) : null) ||
+    null
+  );
+}
+
+function pickVendorEmail(obj) {
+  return pickVendorStringEmail(obj) || pickVendorChannelEmail(obj);
+}
+
+function pickVendorPhone(obj) {
+  if (!obj || typeof obj !== 'object') return null;
+  return (
+    cleanContactValue(obj.phone) ||
+    cleanContactValue(obj.vendorPhone) ||
+    cleanContactValue(obj.mobile) ||
+    cleanContactValue(obj.mobileNumber) ||
+    (obj.call && typeof obj.call === 'object' ? cleanContactValue(obj.call.phone || obj.call.mobile) : null) ||
+    (obj.whatsapp && typeof obj.whatsapp === 'object' ? cleanContactValue(obj.whatsapp.phone || obj.whatsapp.mobile) : null) ||
+    (obj.sms && typeof obj.sms === 'object' ? cleanContactValue(obj.sms.phone || obj.sms.mobile) : null) ||
+    null
+  );
+}
+
+function indexVendorIntoLookupMap(map, vendor) {
+  if (!vendor || typeof vendor !== 'object') return;
+  const keys = [
+    vendor.id,
+    vendor.vendorId,
+    vendor.email,
+    vendor.vendorEmail,
+    vendor.corporateEmail,
+    vendor.contactEmail,
+    vendor.name,
+    vendor.vendorName,
+    vendor.companyName,
+    vendor.brandName,
+  ];
+  for (const rawKey of keys) {
+    const key = cleanContactValue(String(rawKey || ''))?.toLowerCase();
+    if (!key) continue;
+    const existing = map.get(key);
+    if (!existing || (!pickVendorEmail(existing) && pickVendorEmail(vendor))) {
+      map.set(key, vendor);
+    }
+  }
+}
+
+function lookupVendorInMap(entry, vendorMap) {
+  if (!(vendorMap instanceof Map) || !entry) return null;
   if (typeof entry === 'string') {
-    const byStr = typeof storeService.getVendorById === 'function' ? storeService.getVendorById(entry, 'all') : null;
-    if (byStr) return byStr;
+    const key = cleanContactValue(entry)?.toLowerCase();
+    return key ? vendorMap.get(key) || null : null;
   }
-  const idOrEmail =
-    (typeof entry === 'object' &&
-      (entry.vendorId ||
-        entry.id ||
-        entry.vendorEmail ||
-        (typeof entry.email === 'string' ? entry.email : null))) ||
-    null;
-  if (idOrEmail && typeof storeService.getVendorById === 'function') {
-    const found = storeService.getVendorById(idOrEmail, 'all');
-    if (found) return found;
-  }
-  const targetName =
-    typeof entry === 'object'
-      ? String(entry.vendorName || entry.name || entry.companyName || '').trim().toLowerCase()
-      : String(entry).trim().toLowerCase();
-  if (targetName && Array.isArray(storeService.vendors)) {
-    return (
-      storeService.vendors.find(
-        (v) => v && String(v.name || '').trim().toLowerCase() === targetName
-      ) || null
-    );
+  if (typeof entry !== 'object') return null;
+  const candidateKeys = [
+    entry.vendorId,
+    entry.id,
+    typeof entry.email === 'string' ? entry.email : entry.email?.address,
+    entry.vendorEmail,
+    entry.corporateEmail,
+    entry.contactEmail,
+    entry.vendorName,
+    entry.name,
+    entry.companyName,
+  ];
+  for (const rawKey of candidateKeys) {
+    const key = cleanContactValue(String(rawKey || ''))?.toLowerCase();
+    if (key && vendorMap.has(key)) {
+      return vendorMap.get(key);
+    }
   }
   return null;
+}
+
+function buildRfqVendorInlineMap(rfq) {
+  const inlineMap = new Map();
+  if (!rfq || typeof rfq !== 'object') return inlineMap;
+  if (Array.isArray(rfq.assignedVendors)) {
+    for (const av of rfq.assignedVendors) {
+      if (av && typeof av === 'object') indexVendorIntoLookupMap(inlineMap, av);
+    }
+  }
+  if (Array.isArray(rfq.quotes)) {
+    for (const q of rfq.quotes) {
+      if (!q || typeof q !== 'object') continue;
+      indexVendorIntoLookupMap(inlineMap, {
+        id: q.vendorId,
+        vendorId: q.vendorId,
+        name: q.vendorName,
+        vendorName: q.vendorName,
+        email: q.vendorEmail,
+        phone: q.vendorPhone,
+      });
+    }
+  }
+  return inlineMap;
+}
+
+function resolveVendorMasterRecord(entry, dbVendorMap = null) {
+  if (!entry) return null;
+  let storeMatch = null;
+  if (typeof entry === 'string') {
+    const byStr = typeof storeService.getVendorById === 'function' ? storeService.getVendorById(entry, 'all') : null;
+    if (byStr) storeMatch = byStr;
+  }
+  if (!storeMatch && typeof entry === 'object') {
+    const idOrEmail =
+      entry.vendorId ||
+      entry.id ||
+      entry.vendorEmail ||
+      entry.corporateEmail ||
+      entry.contactEmail ||
+      (typeof entry.email === 'string' ? entry.email : entry.email?.address) ||
+      null;
+    if (idOrEmail && typeof storeService.getVendorById === 'function') {
+      const found = storeService.getVendorById(idOrEmail, 'all');
+      if (found) storeMatch = found;
+    }
+  }
+  if (!storeMatch) {
+    const targetName =
+      typeof entry === 'object'
+        ? String(entry.vendorName || entry.name || entry.companyName || '').trim().toLowerCase()
+        : String(entry).trim().toLowerCase();
+    if (targetName && Array.isArray(storeService.vendors)) {
+      storeMatch =
+        storeService.vendors.find(
+          (v) => v && String(v.name || v.companyName || '').trim().toLowerCase() === targetName
+        ) || null;
+    }
+  }
+  const dbMatch = lookupVendorInMap(entry, dbVendorMap);
+  if (storeMatch && dbMatch) {
+    return {
+      ...dbMatch,
+      ...storeMatch,
+      email: pickVendorEmail(storeMatch) || pickVendorEmail(dbMatch) || null,
+      phone: pickVendorPhone(storeMatch) || pickVendorPhone(dbMatch) || null,
+    };
+  }
+  return storeMatch || dbMatch || null;
+}
+
+async function hydrateVendorMasterMapForRfqs(rfqOrList, user) {
+  if (!canAccessUnmaskedVendorContacts(user)) return null;
+  const rfqs = Array.isArray(rfqOrList) ? rfqOrList : (rfqOrList ? [rfqOrList] : []);
+  if (rfqs.length === 0) return null;
+
+  const missingIds = new Set();
+  const pendingEntries = [];
+
+  for (const rfq of rfqs) {
+    if (!rfq || typeof rfq !== 'object') continue;
+    const inlineMap = buildRfqVendorInlineMap(rfq);
+    const entries = [
+      ...(Array.isArray(rfq.followUpData?.vendors) ? rfq.followUpData.vendors : []),
+      ...(Array.isArray(rfq.assignedVendors) ? rfq.assignedVendors : []),
+    ];
+    for (const entry of entries) {
+      if (!entry) continue;
+      const inlineMatch = lookupVendorInMap(entry, inlineMap);
+      const storeMatch = resolveVendorMasterRecord(entry, null);
+      const resolvedEmail =
+        (typeof entry === 'object' ? pickVendorStringEmail(entry) : null) ||
+        pickVendorStringEmail(inlineMatch) ||
+        pickVendorStringEmail(storeMatch);
+      const resolvedPhone =
+        (typeof entry === 'object' ? pickVendorPhone(entry) : null) ||
+        pickVendorPhone(inlineMatch) ||
+        pickVendorPhone(storeMatch);
+      if (resolvedEmail && resolvedPhone) continue;
+
+      const idCandidate =
+        typeof entry === 'string'
+          ? cleanContactValue(entry)
+          : cleanContactValue(String(entry.vendorId || entry.id || ''));
+      const nameCandidate =
+        typeof entry === 'object'
+          ? cleanContactValue(entry.vendorName || entry.name || entry.companyName)
+          : cleanContactValue(entry);
+      if (idCandidate) missingIds.add(idCandidate);
+      if (idCandidate || nameCandidate) {
+        pendingEntries.push({ entry, id: idCandidate, name: nameCandidate });
+      }
+    }
+  }
+
+  if (pendingEntries.length === 0) return null;
+
+  const dbVendorMap = new Map();
+  if (missingIds.size > 0 && typeof domainQueries.getVendorsByIdsFromDB === 'function') {
+    try {
+      const byIds = await domainQueries.getVendorsByIdsFromDB(Array.from(missingIds));
+      for (const vendor of byIds || []) {
+        indexVendorIntoLookupMap(dbVendorMap, vendor);
+      }
+    } catch (err) {
+      logger.warn('Failed to batch-hydrate follow-up vendors by ID from DB', { error: err.message }, 'RFQ_CONTROLLER');
+    }
+  }
+
+  const unresolvedNames = new Set();
+  for (const item of pendingEntries) {
+    const matched = lookupVendorInMap(item.entry, dbVendorMap);
+    const matchedHasEmail = Boolean(pickVendorEmail(matched));
+    if (!matchedHasEmail && item.name) {
+      unresolvedNames.add(item.name);
+    }
+  }
+
+  if (unresolvedNames.size > 0 && typeof domainQueries.getVendorsByNamesFromDB === 'function') {
+    try {
+      const byNames = await domainQueries.getVendorsByNamesFromDB(Array.from(unresolvedNames));
+      for (const vendor of byNames || []) {
+        indexVendorIntoLookupMap(dbVendorMap, vendor);
+      }
+    } catch (err) {
+      logger.warn('Failed to batch-hydrate follow-up vendors by name from DB', { error: err.message }, 'RFQ_CONTROLLER');
+    }
+  }
+
+  return dbVendorMap.size > 0 ? dbVendorMap : null;
 }
 
 function isBuyerOwnedVendorEntry(entry, rfq, master) {
@@ -442,55 +658,62 @@ function isBuyerOwnedVendorEntry(entry, rfq, master) {
   return false;
 }
 
-function enrichAssignedVendorForAuthorized(entry) {
-  const master = resolveVendorMasterRecord(entry);
+function enrichAssignedVendorForAuthorized(entry, dbVendorMap = null) {
+  const master = resolveVendorMasterRecord(entry, dbVendorMap);
   if (typeof entry === 'string') {
-    const resolvedName = (master && master.name) || entry;
+    const resolvedName = (master && (master.name || master.companyName)) || entry;
     return {
       id: (master && master.id) || entry,
       name: resolvedName,
       companyName: resolvedName,
-      email: (master && master.email) || null,
-      phone: (master && (master.phone || master.mobile || master.mobileNumber)) || null,
+      email: pickVendorEmail(master),
+      phone: pickVendorPhone(master),
       contactPerson: (master && master.contactPerson) || null,
     };
   }
   if (!entry || typeof entry !== 'object') return entry;
-  const resolvedName = entry.name || entry.vendorName || entry.companyName || (master && master.name) || '';
+  const resolvedName = entry.name || entry.vendorName || entry.companyName || (master && (master.name || master.companyName)) || '';
   return {
     ...entry,
     id: entry.id || entry.vendorId || (master && master.id) || undefined,
     name: resolvedName,
-    companyName: entry.companyName || (master && master.name) || resolvedName || null,
-    email: entry.email || (master && master.email) || null,
-    phone: entry.phone || entry.mobile || entry.mobileNumber || (master && (master.phone || master.mobile || master.mobileNumber)) || null,
+    companyName: entry.companyName || (master && (master.companyName || master.name)) || resolvedName || null,
+    email: pickVendorEmail(entry) || pickVendorEmail(master),
+    phone: pickVendorPhone(entry) || pickVendorPhone(master),
     contactPerson: entry.contactPerson || (master && master.contactPerson) || null,
   };
 }
 
-function enrichFollowUpVendorForAuthorized(entry) {
+function enrichFollowUpVendorForAuthorized(entry, dbVendorMap = null, rfqInlineMap = null) {
   if (!entry || typeof entry !== 'object') return entry;
-  const master = resolveVendorMasterRecord(entry);
+  const inlineMatch = lookupVendorInMap(entry, rfqInlineMap);
+  const master = resolveVendorMasterRecord(entry, dbVendorMap);
   const hasChannelEmailObj = Boolean(entry.email && typeof entry.email === 'object');
   const resolvedEmail =
-    (!hasChannelEmailObj && typeof entry.email === 'string' && entry.email) ||
-    entry.vendorEmail ||
-    (master && master.email) ||
+    pickVendorStringEmail(entry) ||
+    pickVendorStringEmail(inlineMatch) ||
+    pickVendorStringEmail(master) ||
+    pickVendorChannelEmail(entry) ||
+    pickVendorChannelEmail(inlineMatch) ||
     null;
   const resolvedPhone =
-    entry.phone ||
-    entry.vendorPhone ||
-    entry.mobile ||
-    entry.mobileNumber ||
-    (master && (master.phone || master.mobile || master.mobileNumber)) ||
+    pickVendorPhone(entry) ||
+    pickVendorPhone(inlineMatch) ||
+    pickVendorPhone(master) ||
     null;
   const resolvedName =
     entry.vendorName ||
     entry.name ||
     entry.companyName ||
-    (master && master.name) ||
+    (master && (master.name || master.companyName)) ||
+    (inlineMatch && (inlineMatch.vendorName || inlineMatch.name || inlineMatch.companyName)) ||
     '';
-  const resolvedCompany = entry.companyName || (master && master.name) || resolvedName || null;
+  const resolvedCompany =
+    entry.companyName ||
+    (master && (master.companyName || master.name)) ||
+    (inlineMatch && (inlineMatch.companyName || inlineMatch.name)) ||
+    resolvedName ||
+    null;
   return {
     ...entry,
     vendorName: resolvedName,
@@ -500,7 +723,11 @@ function enrichFollowUpVendorForAuthorized(entry) {
     ...(hasChannelEmailObj && !entry.email24h ? { email24h: entry.email } : {}),
     phone: resolvedPhone,
     vendorPhone: resolvedPhone,
-    contactPerson: entry.contactPerson || (master && master.contactPerson) || null,
+    contactPerson:
+      entry.contactPerson ||
+      (inlineMatch && inlineMatch.contactPerson) ||
+      (master && master.contactPerson) ||
+      null,
   };
 }
 
@@ -509,7 +736,11 @@ function sanitizeChannelObj(channelObj) {
   const copy = { ...channelObj };
   delete copy.address;
   delete copy.email;
+  delete copy.vendorEmail;
   delete copy.phone;
+  delete copy.vendorPhone;
+  delete copy.mobile;
+  delete copy.mobileNumber;
   return copy;
 }
 
@@ -520,19 +751,20 @@ function sanitizeChannelObj(channelObj) {
  * - Restricted callers (external-domain or unverified buyers) receive null emails/phones
  *   in followUpData.vendors and masked names for Procucev network / confidential vendors.
  */
-function applyBuyerVendorContactVisibility(rfq, user) {
+function applyBuyerVendorContactVisibility(rfq, user, dbVendorMap = null) {
   if (!rfq || typeof rfq !== 'object') return rfq;
   const allowUnmasked = canAccessUnmaskedVendorContacts(user);
 
   if (allowUnmasked) {
+    const inlineMap = buildRfqVendorInlineMap(rfq);
     const enrichedAssigned = Array.isArray(rfq.assignedVendors)
-      ? rfq.assignedVendors.map(enrichAssignedVendorForAuthorized)
+      ? rfq.assignedVendors.map((av) => enrichAssignedVendorForAuthorized(av, dbVendorMap))
       : rfq.assignedVendors;
     const enrichedFollowUp = rfq.followUpData && typeof rfq.followUpData === 'object'
       ? {
           ...rfq.followUpData,
           ...(Array.isArray(rfq.followUpData.vendors)
-            ? { vendors: rfq.followUpData.vendors.map(enrichFollowUpVendorForAuthorized) }
+            ? { vendors: rfq.followUpData.vendors.map((v) => enrichFollowUpVendorForAuthorized(v, dbVendorMap, inlineMap)) }
             : {}),
         }
       : rfq.followUpData;
@@ -565,7 +797,7 @@ function applyBuyerVendorContactVisibility(rfq, user) {
 
   const redactedAssigned = Array.isArray(rfq.assignedVendors)
     ? rfq.assignedVendors.map((av, idx) => {
-        const master = resolveVendorMasterRecord(av);
+        const master = resolveVendorMasterRecord(av, dbVendorMap);
         if (isBuyerOwnedVendorEntry(av, rfq, master)) {
           return av;
         }
@@ -595,7 +827,7 @@ function applyBuyerVendorContactVisibility(rfq, user) {
           ? {
               vendors: rfq.followUpData.vendors.map((v, idx) => {
                 if (!v || typeof v !== 'object') return v;
-                const master = resolveVendorMasterRecord(v);
+                const master = resolveVendorMasterRecord(v, dbVendorMap);
                 const isOwn = isBuyerOwnedVendorEntry(v, rfq, master);
                 const hasChannelEmailObj = Boolean(v.email && typeof v.email === 'object');
                 const nextEmail24h = v.email24h
@@ -611,11 +843,16 @@ function applyBuyerVendorContactVisibility(rfq, user) {
                   ...(v.companyName !== undefined || !isOwn ? { companyName: isOwn ? v.companyName : maskedName } : {}),
                   email: null,
                   vendorEmail: null,
+                  ...(v.corporateEmail !== undefined ? { corporateEmail: null } : {}),
+                  ...(v.contactEmail !== undefined ? { contactEmail: null } : {}),
                   phone: null,
                   vendorPhone: null,
                   mobile: null,
                   mobileNumber: null,
                   contactPerson: null,
+                  ...(v.call && typeof v.call === 'object' ? { call: sanitizeChannelObj(v.call) } : {}),
+                  ...(v.whatsapp && typeof v.whatsapp === 'object' ? { whatsapp: sanitizeChannelObj(v.whatsapp) } : {}),
+                  ...(v.sms && typeof v.sms === 'object' ? { sms: sanitizeChannelObj(v.sms) } : {}),
                   ...(nextEmail24h ? { email24h: nextEmail24h } : {}),
                 };
               }),
@@ -635,7 +872,7 @@ function applyBuyerVendorContactVisibility(rfq, user) {
  * Received quotes shall remain hidden from the buyer for 48 hours after RFQ release.
  * After 48 hours or upon RFQ closure, quotes become visible.
  */
-function applyQuotesVisibility(rfq, role, user = null) {
+function applyQuotesVisibility(rfq, role, user = null, dbVendorMap = null) {
   if (!rfq) return rfq;
   const effectiveUser = role && typeof role === 'object' ? role : user || { role };
   const effectiveRole = String(effectiveUser.role || role || '').trim().toLowerCase();
@@ -647,7 +884,7 @@ function applyQuotesVisibility(rfq, role, user = null) {
       ? rfq.quotes.map((q) => enrichQuoteVendorContact(q, rfq))
       : rfq.quotes;
     const withQuotes = Array.isArray(enrichedQuotes) ? { ...rfq, quotes: enrichedQuotes } : rfq;
-    return applyBuyerVendorContactVisibility(withQuotes, effectiveUser);
+    return applyBuyerVendorContactVisibility(withQuotes, effectiveUser, dbVendorMap);
   }
 
   const isV0 =
@@ -670,7 +907,7 @@ function applyQuotesVisibility(rfq, role, user = null) {
           assignedVendors: [],
           quotesHidden: false,
         };
-    return applyBuyerVendorContactVisibility(v0Base, effectiveUser);
+    return applyBuyerVendorContactVisibility(v0Base, effectiveUser, dbVendorMap);
   }
 
   const windowEndMs = resolveRfqBiddingWindowEndMs(rfq);
@@ -686,7 +923,7 @@ function applyQuotesVisibility(rfq, role, user = null) {
       quotesHidden: true,
       quotesHiddenUntil: new Date(unsealMs).toISOString(),
       quotesHiddenReason: RFQ_QUOTES_SEALED_REASON,
-    }, effectiveUser);
+    }, effectiveUser, dbVendorMap);
   }
 
   const enrichedQuotes = Array.isArray(rfq.quotes)
@@ -697,7 +934,19 @@ function applyQuotesVisibility(rfq, role, user = null) {
     ...rfq,
     ...(Array.isArray(enrichedQuotes) ? { quotes: enrichedQuotes } : {}),
     quotesHidden: false,
-  }, effectiveUser);
+  }, effectiveUser, dbVendorMap);
+}
+
+async function applyRfqVisibilityWithMasterContacts(rfqOrList, role, user = null) {
+  const isList = Array.isArray(rfqOrList);
+  const list = isList ? rfqOrList : (rfqOrList ? [rfqOrList] : []);
+  if (list.length === 0) return rfqOrList;
+  const effectiveUser = role && typeof role === 'object' ? role : user || { role };
+  const effectiveRole = String(effectiveUser.role || role || '').trim().toLowerCase();
+  if (effectiveRole === 'vendor') return rfqOrList;
+  const dbVendorMap = await hydrateVendorMasterMapForRfqs(list, effectiveUser);
+  const processed = list.map((rfq) => applyQuotesVisibility(rfq, role, user, dbVendorMap));
+  return isList ? processed : processed[0];
 }
 
 const STRIPPED_BUYER_FIELDS = Object.freeze({
@@ -999,18 +1248,26 @@ function pickUpdatableRfqFields(body) {
 async function getRFQs(req, res, next) {
   try {
     const scope = await resolveRfqReadScope(req);
-    if (scope.restricted && scope.role === 'buyer' && scope.buyerAccountId) {
-      await storeService.syncRFQsFromDB(true, scope.buyerAccountId);
-    } else {
-      await storeService.syncRFQsFromDB(true);
-    }
-    let rfqs = scopedRfqList(scope);
-    rfqs = rfqs.slice().sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
     const limit = (req.query && req.query.limit && Number.isInteger(Number(req.query.limit)) && Number(req.query.limit) > 0)
       ? Math.min(Number(req.query.limit), 500)
       : 200;
+    const syncLimit = (scope.restricted && scope.role === 'vendor') ? 200 : limit;
+    if (scope.restricted && scope.role === 'buyer' && scope.buyerAccountId) {
+      await storeService.syncRFQsFromDB(true, scope.buyerAccountId, limit);
+    } else {
+      await storeService.syncRFQsFromDB(true, null, syncLimit);
+    }
+    let rfqs = scopedRfqList(scope);
+    rfqs = rfqs.slice().sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
     rfqs = rfqs.slice(0, limit);
     const summaryOnly = req.query && req.query.summary === 'true';
+    if (!summaryOnly && scope.role !== 'vendor' && canAccessUnmaskedVendorContacts(req.user || scope.user)) {
+      rfqs = await applyRfqVisibilityWithMasterContacts(
+        rfqs,
+        scope.role || (req.user && req.user.role),
+        req.user || scope.user || null
+      );
+    }
     const data = summaryOnly
       ? rfqs.map((r) => ({
           id: r.id,
@@ -1076,8 +1333,9 @@ async function getAllRFQs(req, res, next) {
     });
 
     const summaryOnly = req.query && (req.query.summary === 'true' || req.query.summary === true);
-    const data = summaryOnly
-      ? pageResult.rows.map((r) => ({
+    let data;
+    if (summaryOnly) {
+      data = pageResult.rows.map((r) => ({
           id: r.id,
           rfqNumber: r.rfqNumber,
           title: r.title,
@@ -1136,8 +1394,19 @@ async function getAllRFQs(req, res, next) {
               aiMatchScore: enriched.aiMatchScore,
             };
           }),
-        }))
-      : pageResult.rows;
+        }));
+    } else {
+      const dbVendorMap = await hydrateVendorMasterMapForRfqs(pageResult.rows, req.user || null);
+      data = pageResult.rows.map((r) => {
+        if (!Array.isArray(r?.followUpData?.vendors)) return r;
+        const visibilityApplied = applyBuyerVendorContactVisibility(
+          { followUpData: r.followUpData, sourcingMode: r.sourcingMode, assignedVendors: r.assignedVendors, quotes: r.quotes },
+          req.user || null,
+          dbVendorMap
+        );
+        return { ...r, followUpData: visibilityApplied.followUpData };
+      });
+    }
 
     logger.info('Fetching all RFQs for CM console', { count: data.length, summaryOnly, page, limit, total: pageResult.total }, 'RFQ_CONTROLLER');
     res.json({
@@ -1227,7 +1496,7 @@ async function inviteVendors(req, res, next) {
     const role = req.user && req.user.role;
     res.json({
       success: true,
-      data: applyQuotesVisibility(result.updatedRFQ, role, req.user || null),
+      data: await applyRfqVisibilityWithMasterContacts(result.updatedRFQ, role, req.user || null),
       invitedCount: result.invitedCount,
       excludedCount: result.excludedCount || 0,
       excludedVendors: result.excludedVendors || [],
@@ -1492,7 +1761,9 @@ async function getRFQById(req, res, next) {
         logger.warn('Auto-assignment on RFQ view failed', { id, error: assignErr.message }, 'RFQ_CONTROLLER');
       }
     }
-    let data = applyQuotesVisibility(rfq, role, req.user || null);
+    let data = role === 'vendor'
+      ? applyQuotesVisibility(rfq, role, req.user || null)
+      : await applyRfqVisibilityWithMasterContacts(rfq, role, req.user || null);
     if (role === 'vendor') {
       const vendorRecord = (req && req._resolvedVendor) || (await resolveVendorForUser(req.user));
       data = applyVendorBuyerPrivacy(data, vendorRecord);
@@ -1889,7 +2160,7 @@ async function createRFQ(req, res, next) {
       finalRFQ.remainingFreeRFQs = remainingFreeRFQs;
     }
 
-    const responseRfq = applyQuotesVisibility(finalRFQ, req.user && req.user.role, req.user || null);
+    const responseRfq = await applyRfqVisibilityWithMasterContacts(finalRFQ, req.user && req.user.role, req.user || null);
     res.status(201).json({
       success: true,
       data: responseRfq,
@@ -2422,10 +2693,15 @@ async function downloadQuoteAttachment(req, res, next) {
       return res.status(404).json({ success: false, error: 'Document not found.' });
     }
 
-    res.setHeader('Content-Type', stored.meta.mimeType || 'application/octet-stream');
+    const fileName = stored.meta && stored.meta.fileName ? stored.meta.fileName : 'attachment';
+    const contentType = resolveAttachmentContentType(stored.meta && stored.meta.mimeType, fileName);
+    const isInline = req.query && (req.query.inline === 'true' || req.query.inline === '1');
+    const disposition = isInline ? 'inline' : 'attachment';
+
+    res.setHeader('Content-Type', contentType);
     res.setHeader('Content-Length', stored.content.length);
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Content-Disposition', `attachment; filename="${stored.meta.fileName.replace(/["\r\n]/g, '')}"`);
+    res.setHeader('Content-Disposition', `${disposition}; filename="${fileName.replace(/["\r\n]/g, '')}"`);
     return res.send(stored.content);
   } catch (err) {
     logger.error('Error reading vendor bid attachment', err, 'RFQ_CONTROLLER');
@@ -2598,7 +2874,7 @@ async function updateRFQ(req, res, next) {
       logger.warn(`RFQ not found for update: ${id}`, { id }, 'RFQ_CONTROLLER');
       return res.status(404).json({ success: false, error: `RFQ with ID ${id} not found.` });
     }
-    res.json({ success: true, data: applyQuotesVisibility(updated, role, req.user || null) });
+    res.json({ success: true, data: await applyRfqVisibilityWithMasterContacts(updated, role, req.user || null) });
   } catch (err) {
     logger.error(`Error updating RFQ ${req.params.id}`, err, 'RFQ_CONTROLLER');
     next(err);
@@ -2640,7 +2916,7 @@ async function extendRFQ(req, res, next) {
     }, 'RFQ_CONTROLLER');
 
     const role = req.user && req.user.role;
-    res.json({ success: true, data: applyQuotesVisibility(result.rfq, role, req.user || null) });
+    res.json({ success: true, data: await applyRfqVisibilityWithMasterContacts(result.rfq, role, req.user || null) });
   } catch (err) {
     logger.error(`Error extending RFQ ${req.params.id}`, err, 'RFQ_CONTROLLER');
     next(err);
@@ -2743,6 +3019,13 @@ async function addQuote(req, res, next) {
     if (!targetRfq || !(await canAccessRfq(req, targetRfq))) {
       logger.warn(`RFQ not found or out of scope for quote submission: ${id}`, { id }, 'RFQ_CONTROLLER');
       return res.status(404).json({ success: false, error: `RFQ with ID ${id} not found.` });
+    }
+    if (isRfqClosedOrExpired(targetRfq)) {
+      return res.status(400).json({
+        success: false,
+        closed: true,
+        error: 'This RFQ is closed and no longer accepts quotations.',
+      });
     }
 
     const isPublic = storeService.isPublicRfq(targetRfq);
@@ -2862,17 +3145,30 @@ async function addQuote(req, res, next) {
     }
     const updatedVendor = storeService.getVendorById(vendorRecord.id, 'all') || vendorRecord;
     const finalData = applyVendorBuyerPrivacy(updatedRFQ, vendorRecord);
+    let quoteFreeCreditsRemaining;
+    if (updatedVendor) {
+      const { reconcileCreditsSnapshotWithLedger } = require('../services/vendorCreditLedgerService');
+      const reconciled = await reconcileCreditsSnapshotWithLedger(
+        updatedVendor.id,
+        storeService.getVendorRfqCredits(updatedVendor.id, updatedVendor),
+        { pool, logger }
+      );
+      quoteFreeCreditsRemaining = reconciled?.freeCreditsRemaining ?? updatedVendor.freeQuotationCredits;
+    }
     res.json({
       success: true,
       data: finalData,
-      freeCreditsRemaining: updatedVendor ? (
-        storeService.getVendorRfqCredits(updatedVendor.id, updatedVendor)?.freeCreditsRemaining ?? updatedVendor.freeQuotationCredits
-      ) : undefined,
+      freeCreditsRemaining: quoteFreeCreditsRemaining,
     });
   } catch (err) {
     logger.error(`Error adding quote to RFQ ${req.params.id}`, err, 'RFQ_CONTROLLER');
     next(err);
   }
+}
+
+function isRfqClosedOrExpired(rfq) {
+  const status = String(rfq?.status || '').trim().toLowerCase();
+  return status === 'closed' || status === 'expired';
 }
 
 function respondToVendorUnlockFailure(res, unlockResult) {
@@ -2915,6 +3211,13 @@ async function downloadRFQ(req, res, next) {
       if (!requestingVendor) {
         return res.status(400).json({ success: false, error: 'Vendor profile not found.' });
       }
+      if (isRfqClosedOrExpired(rfq)) {
+        return res.status(400).json({
+          success: false,
+          closed: true,
+          error: 'This RFQ is closed and can no longer be downloaded.',
+        });
+      }
 
       // Counted inside unlockRFQForVendor, and only when the download is new.
 
@@ -2922,6 +3225,12 @@ async function downloadRFQ(req, res, next) {
       if (respondToVendorUnlockFailure(res, unlockResult)) return;
 
       const vendor = (await resolveVendorForUser(req.user)) || requestingVendor;
+      const { reconcileCreditsSnapshotWithLedger } = require('../services/vendorCreditLedgerService');
+      const reconciled = await reconcileCreditsSnapshotWithLedger(
+        requestingVendor.id,
+        { freeCreditsRemaining: unlockResult.freeCreditsRemaining },
+        { pool, logger }
+      );
       const emailPayload = generateStandardRFQEmail(rfq, vendor);
       return res.json({
         success: true,
@@ -2929,7 +3238,7 @@ async function downloadRFQ(req, res, next) {
         unlocked: true,
         alreadyUnlocked: !!unlockResult.alreadyUnlocked,
         creditBalance: unlockResult.creditBalance,
-        freeCreditsRemaining: unlockResult.freeCreditsRemaining,
+        freeCreditsRemaining: reconciled.freeCreditsRemaining,
       });
     }
 
@@ -2955,6 +3264,13 @@ async function generateEmailPreview(req, res, next) {
     if (req.user && req.user.role === 'vendor') {
       const requestingVendor = await resolveVendorForUser(req.user);
       if (requestingVendor) {
+        if (isRfqClosedOrExpired(rfq)) {
+          return res.status(400).json({
+            success: false,
+            closed: true,
+            error: 'This RFQ is closed and can no longer be downloaded.',
+          });
+        }
         // Counted inside unlockRFQForVendor, and only when the download is new.
         const unlockResult = await storeService.unlockRFQForVendor(requestingVendor.id, rfq.id);
         if (respondToVendorUnlockFailure(res, unlockResult)) return;
@@ -3209,8 +3525,10 @@ async function addInquiry(req, res, next) {
 async function visibleRfqForCaller(req, rfq) {
   if (!rfq) return rfq;
   const role = req.user && req.user.role;
+  if (role !== 'vendor') {
+    return applyRfqVisibilityWithMasterContacts(rfq, role, req.user || null);
+  }
   const visible = applyQuotesVisibility(rfq, role, req.user || null);
-  if (role !== 'vendor') return visible;
   const vendorRecord = (req && req._resolvedVendor) || (await resolveVendorForUser(req.user));
   return applyVendorBuyerPrivacy(visible, vendorRecord);
 }
@@ -3598,6 +3916,8 @@ module.exports = {
   applyVendorBuyerPrivacy,
   applyQuotesVisibility,
   applyBuyerVendorContactVisibility,
+  hydrateVendorMasterMapForRfqs,
+  applyRfqVisibilityWithMasterContacts,
   handleCallWebhook,
   verifyCallWebhookAuthenticity,
   verifyCallWebhookSignature,

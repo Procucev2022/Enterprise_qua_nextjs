@@ -74,5 +74,36 @@ describe('VendorSubscriptionCenter Connect to Select pricing display', () => {
     expect(screen.getByTestId('modal-base-price')).toHaveTextContent('₹7,500');
     expect(screen.getByTestId('modal-gst-amount')).toHaveTextContent('₹1,350');
     expect(screen.getByTestId('modal-price')).toHaveTextContent('₹8,850');
+    expect(mockModalSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        breakdown: expect.objectContaining({
+          basePrice: '₹7,500',
+          gstAmount: '₹1,350',
+          gstPercent: 18,
+          isUpgradeDiscount: true,
+          originalBasePrice: '₹14,999',
+          originalTotalWithGst: '₹17,699',
+          discountAmount: '₹7,499',
+          discountLabel: 'Connect Plan Upgrade Credit',
+          availableCredits: 40,
+        }),
+      })
+    );
+  });
+
+  test('auto-opens the Secure Payment modal for Select Model when ?upgrade=select is in the URL', async () => {
+    window.history.replaceState(null, '', '/vendor/vendor-subscription?upgrade=select');
+    await act(async () => {
+      render(<VendorSubscriptionCenter />);
+    });
+
+    expect(screen.getByTestId('subscription-payment-modal')).toBeInTheDocument();
+    expect(mockModalSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        isOpen: true,
+        planId: 'select',
+      })
+    );
+    expect(window.location.search).toBe('');
   });
 });

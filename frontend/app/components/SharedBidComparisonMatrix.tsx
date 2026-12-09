@@ -49,7 +49,10 @@ import {
   rankComparisonQuotes,
   resolveLineItemDiscountPercent,
   resolveLineItemGstPercent,
+  resolveLineItemLeadTimeLabel,
   resolveLineItemPricing,
+  resolveLineItemWarrantyLabel,
+  resolveQuoteLeadTimeLabel,
   resolveQuoteWarrantyLabel,
 } from '@/lib/bidComparisonExport';
 
@@ -180,6 +183,7 @@ export default function SharedBidComparisonMatrix({
   const [poModalOpen, setPoModalOpen] = useState<boolean>(false);
   const [selectedVendorForPO, setSelectedVendorForPO] = useState<QuoteComparison | null>(null);
   const [specTooltip, setSpecTooltip] = useState<{ title: string; spec: string; x: number; y: number } | null>(null);
+  const [showItemWiseWarrantyLeadTime, setShowItemWiseWarrantyLeadTime] = useState<boolean>(false);
   const attemptedStandaloneRef = useRef<string | null>(null);
   const latestRfqParamRef = useRef<string | null>(rfqParam);
   latestRfqParamRef.current = rfqParam;
@@ -315,6 +319,8 @@ export default function SharedBidComparisonMatrix({
       .join(', ') ||
     QM.untitledRfq;
 
+  const vendorColSpan = showItemWiseWarrantyLeadTime ? 6 : 4;
+
   const poMetaRfq = currentRFQ as RFQItem & { poNumber?: string; poFinalised?: boolean };
 
   const handleSelectVendorClick = (quote: QuoteComparison) => {
@@ -411,21 +417,31 @@ export default function SharedBidComparisonMatrix({
       {/* RFQ Context Header & Follow-Up Strip */}
       <div className="p-3 sm:p-3.5 rounded-xl glass-panel space-y-2.5 border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80 shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <div className="p-2 rounded-lg bg-indigo-50 dark:bg-indigo-600/20 text-indigo-600 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-500/30">
+          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+            <div className="p-2 rounded-lg bg-indigo-50 dark:bg-indigo-600/20 text-indigo-600 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-500/30 shrink-0">
               <Layers size={18} />
             </div>
-            <div>
+            <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2 flex-wrap">
                 <span className="font-extrabold text-slate-900 dark:text-white text-sm mono">{currentRFQ.rfqNumber}</span>
-                {currentRFQ.category && <span className="badge badge-blue">{currentRFQ.category}</span>}
+                {currentRFQ.category && (
+                  <span
+                    className="badge badge-blue max-w-[220px] truncate whitespace-nowrap"
+                    title={currentRFQ.category}
+                  >
+                    {currentRFQ.category}
+                  </span>
+                )}
                 {currentRFQ.chasingActive && (
                   <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/30 flex items-center gap-1">
                     <span className="live-dot" /> {QM.aiChasingActive}
                   </span>
                 )}
               </div>
-              <p className="text-slate-600 dark:text-gray-300 font-medium text-xs mt-0.5">
+              <p
+                className="text-slate-600 dark:text-gray-300 font-medium text-xs mt-0.5 truncate whitespace-nowrap"
+                title={currentRFQ.title || QM.untitledRfq}
+              >
                 {currentRFQ.title || QM.untitledRfq}
               </p>
             </div>
@@ -558,14 +574,41 @@ export default function SharedBidComparisonMatrix({
                 <Globe size={16} className="text-slate-600 dark:text-slate-300 shrink-0" />
                 <span>{QM.matrixHeading}</span>
               </h2>
-              <p className="text-[11px] text-slate-500 dark:text-gray-400 truncate mt-0.5">
+              <p
+                className="text-[11px] text-slate-500 dark:text-gray-400 truncate whitespace-nowrap mt-0.5"
+                title={formatString(QM.rfqSubtitleFormat, {
+                  rfqNumber: currentRFQ.rfqNumber,
+                  summary: rfqSummaryText,
+                })}
+              >
                 {formatString(QM.rfqSubtitleFormat, {
                   rfqNumber: currentRFQ.rfqNumber,
                   summary: rfqSummaryText,
                 })}
               </p>
             </div>
-            <div className="flex items-center gap-2 flex-wrap shrink-0">
+            <div className="flex items-center gap-3 flex-wrap shrink-0">
+              <label className="inline-flex items-center gap-2 cursor-pointer select-none text-xs font-medium text-slate-700 dark:text-gray-300">
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={showItemWiseWarrantyLeadTime}
+                  aria-label={QM.showItemWiseToggle}
+                  onClick={() => setShowItemWiseWarrantyLeadTime((prev) => !prev)}
+                  className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-emerald-500/40 ${
+                    showItemWiseWarrantyLeadTime
+                      ? 'bg-emerald-600 dark:bg-emerald-500'
+                      : 'bg-slate-300 dark:bg-gray-600'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
+                      showItemWiseWarrantyLeadTime ? 'translate-x-5' : 'translate-x-0.5'
+                    }`}
+                  />
+                </button>
+                <span>{QM.showItemWiseToggle}</span>
+              </label>
               <button
                 type="button"
                 onClick={() => downloadFullQuotesExcel(currentRFQ, quotes)}
@@ -618,14 +661,19 @@ export default function SharedBidComparisonMatrix({
                     return (
                       <th
                         key={quote.vendorId || qIdx}
-                        colSpan={4}
+                        colSpan={vendorColSpan}
                         scope="colgroup"
-                        className={`border border-slate-300 dark:border-gray-700 px-3 py-2 text-center min-w-[360px] align-middle ${
+                        className={`border border-slate-300 dark:border-gray-700 px-3 py-2 text-center ${
+                          showItemWiseWarrantyLeadTime ? 'min-w-[490px]' : 'min-w-[360px]'
+                        } align-middle ${
                           isL1 ? 'bg-emerald-50/80 dark:bg-emerald-950/35' : ''
                         }`}
                       >
                         <div className="inline-flex items-center justify-center gap-1.5 flex-wrap">
-                          <span className="font-bold text-slate-900 dark:text-white">
+                          <span
+                            className="font-bold text-slate-900 dark:text-white truncate whitespace-nowrap max-w-[220px]"
+                            title={quote.vendorName || QM.defaultVendorName}
+                          >
                             {quote.vendorName || QM.defaultVendorName}
                           </span>
                           {badgeText && (
@@ -659,16 +707,36 @@ export default function SharedBidComparisonMatrix({
                         </th>
                         <th
                           scope="col"
-                          className={`border border-slate-300 dark:border-gray-700 px-2 py-1.5 text-center min-w-[85px] ${subHeaderBg}`}
+                          className={`border border-slate-300 dark:border-gray-700 px-2 py-1.5 text-center ${
+                            showItemWiseWarrantyLeadTime ? 'min-w-[65px]' : 'min-w-[85px]'
+                          } ${subHeaderBg}`}
                         >
-                          {QM.colDiscountPercent}
+                          {showItemWiseWarrantyLeadTime ? QM.colDiscShort : QM.colDiscountPercent}
                         </th>
                         <th
                           scope="col"
-                          className={`border border-slate-300 dark:border-gray-700 px-2 py-1.5 text-center min-w-[75px] ${subHeaderBg}`}
+                          className={`border border-slate-300 dark:border-gray-700 px-2 py-1.5 text-center ${
+                            showItemWiseWarrantyLeadTime ? 'min-w-[65px]' : 'min-w-[75px]'
+                          } ${subHeaderBg}`}
                         >
                           {QM.colGstPercent}
                         </th>
+                        {showItemWiseWarrantyLeadTime && (
+                          <>
+                            <th
+                              scope="col"
+                              className={`border border-slate-300 dark:border-gray-700 px-2 py-1.5 text-center min-w-[75px] ${subHeaderBg}`}
+                            >
+                              {QM.rowWarranty}
+                            </th>
+                            <th
+                              scope="col"
+                              className={`border border-slate-300 dark:border-gray-700 px-2 py-1.5 text-center min-w-[75px] ${subHeaderBg}`}
+                            >
+                              {QM.colLeadTime}
+                            </th>
+                          </>
+                        )}
                         <th
                           scope="col"
                           className={`border border-slate-300 dark:border-gray-700 px-2.5 py-1.5 text-center min-w-[105px] ${subHeaderBg}`}
@@ -701,43 +769,35 @@ export default function SharedBidComparisonMatrix({
                         {itemIdx + 1}
                       </td>
                       <td
-                        className={`border border-slate-300 dark:border-gray-700 px-3 py-2 text-left w-[260px] min-w-[240px] max-w-[300px] ${
-                          subtitle ? 'cursor-help' : ''
-                        }`}
-                        tabIndex={subtitle ? 0 : undefined}
-                        onMouseEnter={
-                          subtitle
-                            ? (e) => setSpecTooltip({ title: itemTitle, spec: subtitle, x: e.clientX, y: e.clientY })
-                            : undefined
+                        className="border border-slate-300 dark:border-gray-700 px-3 py-2 text-left w-[260px] min-w-[240px] max-w-[300px] whitespace-nowrap cursor-help"
+                        tabIndex={0}
+                        title={subtitle ? `${itemTitle}\n${QM.specPrefix} ${subtitle}` : itemTitle}
+                        onMouseEnter={(e) =>
+                          setSpecTooltip({ title: itemTitle, spec: subtitle || '', x: e.clientX, y: e.clientY })
                         }
-                        onMouseMove={
-                          subtitle
-                            ? (e) =>
-                                setSpecTooltip({ title: itemTitle, spec: subtitle, x: e.clientX, y: e.clientY })
-                            : undefined
+                        onMouseMove={(e) =>
+                          setSpecTooltip({ title: itemTitle, spec: subtitle || '', x: e.clientX, y: e.clientY })
                         }
-                        onMouseLeave={subtitle ? () => setSpecTooltip(null) : undefined}
-                        onFocus={
-                          subtitle
-                            ? (e) => {
-                                const rect = e.currentTarget.getBoundingClientRect();
-                                setSpecTooltip({ title: itemTitle, spec: subtitle, x: rect.left, y: rect.bottom });
-                              }
-                            : undefined
-                        }
-                        onBlur={subtitle ? () => setSpecTooltip(null) : undefined}
+                        onMouseLeave={() => setSpecTooltip(null)}
+                        onFocus={(e) => {
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          setSpecTooltip({ title: itemTitle, spec: subtitle || '', x: rect.left, y: rect.bottom });
+                        }}
+                        onBlur={() => setSpecTooltip(null)}
                       >
-                        <div className="font-bold text-slate-900 dark:text-white truncate">{itemTitle}</div>
+                        <div className="font-bold text-slate-900 dark:text-white truncate whitespace-nowrap max-w-[276px]">
+                          {itemTitle}
+                        </div>
                         {singleLineSpec && (
-                          <div className="text-[11px] text-slate-500 dark:text-gray-400 mt-0.5 truncate">
+                          <div className="text-[11px] text-slate-500 dark:text-gray-400 mt-0.5 truncate whitespace-nowrap max-w-[276px]">
                             {`${QM.specPrefix} ${singleLineSpec}`}
                           </div>
                         )}
                       </td>
-                      <td className="border border-slate-300 dark:border-gray-700 px-2.5 py-2 text-center mono text-slate-800 dark:text-gray-200 font-medium">
+                      <td className="border border-slate-300 dark:border-gray-700 px-2.5 py-2 text-center mono whitespace-nowrap text-slate-800 dark:text-gray-200 font-medium">
                         {hasQty ? qtyNum : EMPTY_CELL}
                       </td>
-                      <td className="border border-slate-300 dark:border-gray-700 px-2.5 py-2 text-center text-slate-700 dark:text-gray-300 font-medium">
+                      <td className="border border-slate-300 dark:border-gray-700 px-2.5 py-2 text-center whitespace-nowrap text-slate-700 dark:text-gray-300 font-medium">
                         {item.unit || BID_COMPARISON_DEFAULT_UOM}
                       </td>
                       {rowPricings.map((pricing, qIdx) => {
@@ -776,6 +836,20 @@ export default function SharedBidComparisonMatrix({
                             >
                               {formatGstPercentLabel(gstPercent)}
                             </td>
+                            {showItemWiseWarrantyLeadTime && (
+                              <>
+                                <td
+                                  className={`border border-slate-300 dark:border-gray-700 px-2.5 py-2 text-center text-slate-700 dark:text-gray-300 ${colTint}`}
+                                >
+                                  {resolveLineItemWarrantyLabel(quotes[qIdx], pricing)}
+                                </td>
+                                <td
+                                  className={`border border-slate-300 dark:border-gray-700 px-2.5 py-2 text-center mono tabular-nums text-slate-700 dark:text-gray-300 ${colTint}`}
+                                >
+                                  {resolveLineItemLeadTimeLabel(quotes[qIdx], pricing)}
+                                </td>
+                              </>
+                            )}
                             <td
                               className={`border border-slate-300 dark:border-gray-700 px-3 py-2 text-right mono tabular-nums text-slate-800 dark:text-gray-200 ${
                                 isL1Col
@@ -805,7 +879,7 @@ export default function SharedBidComparisonMatrix({
                     return (
                       <td
                         key={quote.vendorId || qIdx}
-                        colSpan={4}
+                        colSpan={vendorColSpan}
                         className="border border-slate-300 dark:border-gray-700 px-3 py-2 text-right mono tabular-nums font-semibold text-slate-800 dark:text-gray-200"
                       >
                         {summary.basicAmount !== null ? formatIndianNumber(summary.basicAmount) : EMPTY_CELL}
@@ -827,7 +901,7 @@ export default function SharedBidComparisonMatrix({
                     return (
                       <td
                         key={quote.vendorId || qIdx}
-                        colSpan={4}
+                        colSpan={vendorColSpan}
                         className="border border-slate-300 dark:border-gray-700 px-3 py-2 text-right mono tabular-nums text-slate-800 dark:text-gray-200"
                       >
                         {summary.discountAmount !== null && summary.discountAmount > 0
@@ -851,7 +925,7 @@ export default function SharedBidComparisonMatrix({
                     return (
                       <td
                         key={quote.vendorId || qIdx}
-                        colSpan={4}
+                        colSpan={vendorColSpan}
                         className="border border-slate-300 dark:border-gray-700 px-3 py-2 text-right mono tabular-nums text-slate-800 dark:text-gray-200"
                       >
                         {summary.gstAmount !== null ? formatIndianNumber(summary.gstAmount) : EMPTY_CELL}
@@ -875,7 +949,7 @@ export default function SharedBidComparisonMatrix({
                     return (
                       <td
                         key={quote.vendorId || qIdx}
-                        colSpan={4}
+                        colSpan={vendorColSpan}
                         className={`border border-slate-300 dark:border-gray-700 px-3 py-2 text-right mono tabular-nums font-extrabold ${
                           isL1Col
                             ? 'bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-900 dark:text-emerald-200'
@@ -888,26 +962,47 @@ export default function SharedBidComparisonMatrix({
                   })}
                 </tr>
 
-                {/* 5. Warranty */}
-                <tr className="bg-white dark:bg-gray-900/80">
-                  <td className="border border-slate-300 dark:border-gray-700 px-2.5 py-2" />
-                  <td className="border border-slate-300 dark:border-gray-700 px-3 py-2 font-semibold text-slate-800 dark:text-gray-200">
-                    {QM.rowWarranty}
-                  </td>
-                  <td className="border border-slate-300 dark:border-gray-700 px-2.5 py-2" />
-                  <td className="border border-slate-300 dark:border-gray-700 px-2.5 py-2" />
-                  {quotes.map((quote, qIdx) => (
-                    <td
-                      key={quote.vendorId || qIdx}
-                      colSpan={4}
-                      className="border border-slate-300 dark:border-gray-700 px-3 py-2 text-right text-slate-800 dark:text-gray-200"
-                    >
-                      {resolveQuoteWarrantyLabel(quote)}
-                    </td>
-                  ))}
-                </tr>
+                {/* 5 & 6. Summary Warranty and Lead Time (compact view only; item-wise columns move to table body when toggled ON) */}
+                {!showItemWiseWarrantyLeadTime && (
+                  <>
+                    <tr className="bg-white dark:bg-gray-900/80">
+                      <td className="border border-slate-300 dark:border-gray-700 px-2.5 py-2" />
+                      <td className="border border-slate-300 dark:border-gray-700 px-3 py-2 font-semibold text-slate-800 dark:text-gray-200">
+                        {QM.rowWarranty}
+                      </td>
+                      <td className="border border-slate-300 dark:border-gray-700 px-2.5 py-2" />
+                      <td className="border border-slate-300 dark:border-gray-700 px-2.5 py-2" />
+                      {quotes.map((quote, qIdx) => (
+                        <td
+                          key={quote.vendorId || qIdx}
+                          colSpan={vendorColSpan}
+                          className="border border-slate-300 dark:border-gray-700 px-3 py-2 text-right text-slate-800 dark:text-gray-200"
+                        >
+                          {resolveQuoteWarrantyLabel(quote)}
+                        </td>
+                      ))}
+                    </tr>
+                    <tr className="bg-slate-50/70 dark:bg-gray-900/50">
+                      <td className="border border-slate-300 dark:border-gray-700 px-2.5 py-2" />
+                      <td className="border border-slate-300 dark:border-gray-700 px-3 py-2 font-semibold text-slate-800 dark:text-gray-200">
+                        {QM.rowLeadTime}
+                      </td>
+                      <td className="border border-slate-300 dark:border-gray-700 px-2.5 py-2" />
+                      <td className="border border-slate-300 dark:border-gray-700 px-2.5 py-2" />
+                      {quotes.map((quote, qIdx) => (
+                        <td
+                          key={quote.vendorId || qIdx}
+                          colSpan={vendorColSpan}
+                          className="border border-slate-300 dark:border-gray-700 px-3 py-2 text-right mono tabular-nums text-slate-800 dark:text-gray-200"
+                        >
+                          {resolveQuoteLeadTimeLabel(quote)}
+                        </td>
+                      ))}
+                    </tr>
+                  </>
+                )}
 
-                {/* 6. Payment Terms */}
+                {/* Payment Terms */}
                 <tr className="bg-white dark:bg-gray-900/80">
                   <td className="border border-slate-300 dark:border-gray-700 px-2.5 py-2" />
                   <td className="border border-slate-300 dark:border-gray-700 px-3 py-2 font-semibold text-slate-800 dark:text-gray-200">
@@ -918,15 +1013,20 @@ export default function SharedBidComparisonMatrix({
                   {quotes.map((quote, qIdx) => (
                     <td
                       key={quote.vendorId || qIdx}
-                      colSpan={4}
-                      className="border border-slate-300 dark:border-gray-700 px-3 py-2 text-right text-slate-800 dark:text-gray-200"
+                      colSpan={vendorColSpan}
+                      className="border border-slate-300 dark:border-gray-700 px-3 py-2 text-right whitespace-nowrap text-slate-800 dark:text-gray-200"
                     >
-                      {quote.paymentTerms || EMPTY_CELL}
+                      <div
+                        className="max-w-[220px] ml-auto truncate whitespace-nowrap"
+                        title={quote.paymentTerms || undefined}
+                      >
+                        {quote.paymentTerms || EMPTY_CELL}
+                      </div>
                     </td>
                   ))}
                 </tr>
 
-                {/* 7. Submitted */}
+                {/* Submitted */}
                 <tr className="bg-slate-100/80 dark:bg-gray-800/40">
                   <td className="border border-slate-300 dark:border-gray-700 px-2.5 py-2" />
                   <td className="border border-slate-300 dark:border-gray-700 px-3 py-2 font-semibold text-slate-800 dark:text-gray-200">
@@ -937,7 +1037,7 @@ export default function SharedBidComparisonMatrix({
                   {quotes.map((quote, qIdx) => (
                     <td
                       key={quote.vendorId || qIdx}
-                      colSpan={4}
+                      colSpan={vendorColSpan}
                       className="border border-slate-300 dark:border-gray-700 px-3 py-2 text-right mono tabular-nums text-slate-800 dark:text-gray-200"
                     >
                       {formatIndianSlashDate(quote.submittedAt) || EMPTY_CELL}
@@ -945,7 +1045,7 @@ export default function SharedBidComparisonMatrix({
                   ))}
                 </tr>
 
-                {/* 8. Remarks */}
+                {/* Remarks */}
                 <tr className="bg-white dark:bg-gray-900/80">
                   <td className="border border-slate-300 dark:border-gray-700 px-2.5 py-2" />
                   <td className="border border-slate-300 dark:border-gray-700 px-3 py-2 font-semibold text-slate-800 dark:text-gray-200 align-top">
@@ -958,10 +1058,15 @@ export default function SharedBidComparisonMatrix({
                     return (
                       <td
                         key={quote.vendorId || qIdx}
-                        colSpan={4}
-                        className="border border-slate-300 dark:border-gray-700 px-3 py-2 text-left text-slate-700 dark:text-gray-300 align-top leading-relaxed"
+                        colSpan={vendorColSpan}
+                        className="border border-slate-300 dark:border-gray-700 px-3 py-2 text-left text-slate-700 dark:text-gray-300 align-top leading-relaxed max-w-[260px]"
                       >
-                        <div>{quote.remarks || EMPTY_CELL}</div>
+                        <div
+                          className="truncate whitespace-nowrap"
+                          title={quote.remarks || undefined}
+                        >
+                          {quote.remarks || EMPTY_CELL}
+                        </div>
                         {attachments.length > 0 && (
                           <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
                             <span className="text-[10px] font-semibold text-slate-500 dark:text-gray-400">
@@ -994,7 +1099,7 @@ export default function SharedBidComparisonMatrix({
                     return (
                       <td
                         key={quote.vendorId || qIdx}
-                        colSpan={4}
+                        colSpan={vendorColSpan}
                         className="border border-slate-300 dark:border-gray-700 px-3 py-2.5 text-center"
                       >
                         {isPOFinalised ? (
@@ -1039,7 +1144,7 @@ export default function SharedBidComparisonMatrix({
         </div>
       )}
 
-      {/* Full Specification Dark-Slate Hover Tooltip Popover */}
+      {/* Full Specification & Line Item Hover Tooltip Popover */}
       {specTooltip && (
         <div
           role="tooltip"
@@ -1047,11 +1152,15 @@ export default function SharedBidComparisonMatrix({
           style={{ top: specTooltip.y + 14, left: specTooltip.x + 14 }}
           className="fixed z-50 max-w-md rounded-lg border border-slate-700 bg-slate-900 px-3.5 py-2.5 text-xs text-slate-100 shadow-xl pointer-events-none"
         >
-          <div className="font-bold text-white mb-1">{specTooltip.title}</div>
-          <div className="text-[11px] font-semibold text-slate-300 mb-0.5">{QM.fullSpecificationLabel}</div>
-          <div className="whitespace-pre-wrap break-words leading-relaxed text-slate-100">
-            {specTooltip.spec}
-          </div>
+          <div className="font-bold text-white break-words">{specTooltip.title}</div>
+          {specTooltip.spec && (
+            <>
+              <div className="text-[11px] font-semibold text-slate-300 mt-1 mb-0.5">{QM.fullSpecificationLabel}</div>
+              <div className="whitespace-pre-wrap break-words leading-relaxed text-slate-100">
+                {specTooltip.spec}
+              </div>
+            </>
+          )}
         </div>
       )}
 

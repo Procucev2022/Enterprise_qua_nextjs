@@ -1653,8 +1653,9 @@ async function sendTransactionalEmail(identifier, recipientEmail, params = {}, o
   const isVendorTarget = String(rendered.who).toLowerCase().includes('vendor') || String(rendered.who).toLowerCase().includes('supplier');
   if (isVendorTarget) {
     const isDirectByTemplate =
-      rendered.templateId === QUA_AI_EMAIL_TEMPLATES.EMAIL_11_QUOTE_SUBMITTED.id ||
-      rendered.templateId === QUA_AI_EMAIL_TEMPLATES.EMAIL_10_LOW_OR_ZERO_CREDITS.id;
+      rendered.templateId === QUA_AI_EMAIL_TEMPLATES.EMAIL_9_QUOTE_DEADLINE_REMINDER.id ||
+      rendered.templateId === QUA_AI_EMAIL_TEMPLATES.EMAIL_10_LOW_OR_ZERO_CREDITS.id ||
+      rendered.templateId === QUA_AI_EMAIL_TEMPLATES.EMAIL_11_QUOTE_SUBMITTED.id;
     const mergedContext = {
       ...params,
       ...(options && typeof options === 'object' ? options : {}),

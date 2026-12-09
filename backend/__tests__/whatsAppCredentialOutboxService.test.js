@@ -162,6 +162,21 @@ describe('WhatsApp credential email outbox dispatcher', () => {
       .rejects.toMatchObject({ code: 'WHATSAPP_CREDENTIAL_EMAIL_FAILED' });
   });
 
+  test.each(['buyer', 'vendor'])('preserves MAIL_PROVIDERS_COOLING_DOWN for %s credential emails so the outbox defers without burning attempts', async (role) => {
+    jest.spyOn(botBridgeQueries, 'findUserByUuid').mockResolvedValue(user(role));
+    const cooldownErr = Object.assign(new Error('cooling down'), {
+      code: 'MAIL_PROVIDERS_COOLING_DOWN',
+      cooldownUntil: Date.now() + 20 * 60 * 1000,
+    });
+    if (role === 'buyer') {
+      jest.spyOn(mailerService, 'sendBuyerCredentialsEmail').mockRejectedValue(cooldownErr);
+    } else {
+      jest.spyOn(mailerService, 'sendVendorIngestionEmail').mockRejectedValue(cooldownErr);
+    }
+    await expect(credentialOutboxService.dispatchWhatsAppCredentialEmail(job(role)))
+      .rejects.toBe(cooldownErr);
+  });
+
   test.each(['missing status row', 'status write failure'])('does not resend vendor credentials for a %s', async (failure) => {
     jest.spyOn(botBridgeQueries, 'findUserByUuid').mockResolvedValue(user('vendor'));
     jest.spyOn(domainQueries, 'getVendorByIdFromDB').mockResolvedValue({ id: 'vendor-1' });

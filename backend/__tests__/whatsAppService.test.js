@@ -429,6 +429,38 @@ describe('WhatsApp Service Unit Tests', () => {
       expect(res2.error).toBe('sendmsg.in: Blocked recipient');
     });
 
+    test('rejects unconfirmed HTTP 200 responses lacking status confirmation or messageId, and accepts received/sent confirmations', async () => {
+      global.fetch = jest.fn().mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        text: async () => '',
+      });
+      const resEmpty = await whatsAppService.sendRFQInvitationWhatsApp({ phone: '9876543210', rfqNumber: 'RFQ-EMPTY-200' });
+      expect(resEmpty.success).toBe(false);
+      expect(resEmpty.status).toBe(WHATSAPP_SEND_STATUS.LINK_ONLY);
+
+      whatsAppService.clearWhatsAppThrottleForPhone('9876543210');
+      global.fetch = jest.fn().mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ info: 'triggered without confirmation' }),
+      });
+      const resUnconfirmed = await whatsAppService.sendRFQInvitationWhatsApp({ phone: '9876543210', rfqNumber: 'RFQ-UNCONFIRMED' });
+      expect(resUnconfirmed.success).toBe(false);
+      expect(resUnconfirmed.status).toBe(WHATSAPP_SEND_STATUS.LINK_ONLY);
+
+      whatsAppService.clearWhatsAppThrottleForPhone('9876543210');
+      global.fetch = jest.fn().mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ status: 'received', messageId: 'wa-rx-99' }),
+      });
+      const resConfirmed = await whatsAppService.sendRFQInvitationWhatsApp({ phone: '9876543210', rfqNumber: 'RFQ-CONFIRMED' });
+      expect(resConfirmed.success).toBe(true);
+      expect(resConfirmed.status).toBe(WHATSAPP_SEND_STATUS.SENT);
+      expect(resConfirmed.messageId).toBe('wa-rx-99');
+    });
+
     test('WHATSAPP_CONFIG getters all resolve correctly', () => {
       expect(whatsAppService.WHATSAPP_CONFIG.SENDMSG_BASE_URL).toBeDefined();
       expect(whatsAppService.WHATSAPP_CONFIG.SENDMSG_TEMPLATE_URL).toBeDefined();

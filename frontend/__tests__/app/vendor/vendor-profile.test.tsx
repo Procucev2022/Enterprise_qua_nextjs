@@ -235,7 +235,7 @@ describe('VendorProfilePage Comprehensive Suite', () => {
       fireEvent.click(civilHeader); // toggles major category
     }
 
-    // Expand IT & select checkboxes freely beyond 10 without artificial cap
+    // Expand IT & attempt to select more than 10 non-buyer-mapped checkboxes -> capped at 10
     const itHeader = screen.getByText('IT');
     fireEvent.click(itHeader);
 
@@ -246,7 +246,8 @@ describe('VendorProfilePage Comprehensive Suite', () => {
       }
     });
 
-    expect(screen.getAllByRole('checkbox').every((cb) => (cb as HTMLInputElement).checked)).toBe(true);
+    expect(screen.getByText(/10 \/ 10/i)).toBeInTheDocument();
+    expect(screen.getAllByRole('checkbox').some((cb) => !(cb as HTMLInputElement).checked)).toBe(true);
 
     // Toggle off Mechanical Major (tests unselecting major category)
     const mechanicalMajorHeader = screen.getByText('Engineering Spares - Mechanical');

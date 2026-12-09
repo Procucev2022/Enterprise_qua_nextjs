@@ -284,6 +284,10 @@ const RETRYABLE_D1_ERROR_PATTERNS = [
   /rate limit/i,
   /temporarily unavailable/i,
   /resource limit/i,
+  /SQLITE_BUSY/i,
+  /database is busy/i,
+  /The database is busy/i,
+  /database is locked/i,
 ];
 
 function isRetryableD1Error(err) {
@@ -309,17 +313,28 @@ function isD1OverloadError(err, depth = 0) {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/**
- * Whether a failed D1 attempt is retried. An overload is never retried: the database has already
- * spent its budget for the current window, and each retry spends more of that budget.
- */
-function shouldRetryD1Attempt(err, attempts) {
-  return attempts < D1_RETRY_CONFIG.MAX_ATTEMPTS
-    && isRetryableD1Error(err)
-    && !isD1OverloadError(err);
+function isReadQuerySql(text) {
+  const normalized = String(text || '').trim().toLowerCase();
+  return normalized.startsWith('select ') || normalized.startsWith('with ');
 }
 
-function d1RetryBackoffMs(attempts) {
+/**
+ * Whether a failed D1 attempt is retried. Write queries never retry an overload because
+ * retries spend the same per-window budget; read (`SELECT`/`WITH`) queries may retry up to
+ * MAX_ATTEMPTS with short jittered backoff for transient busy/overload windows.
+ */
+function shouldRetryD1Attempt(err, attempts, isRead = false) {
+  if (attempts >= D1_RETRY_CONFIG.MAX_ATTEMPTS) return false;
+  if (!isRetryableD1Error(err)) return false;
+  return isRead || !isD1OverloadError(err);
+}
+
+function d1RetryBackoffMs(attempts, isRead = false) {
+  if (isRead && Array.isArray(D1_RETRY_CONFIG.READ_RETRY_BACKOFF_MS)) {
+    const idx = Math.min(Math.max(attempts - 1, 0), D1_RETRY_CONFIG.READ_RETRY_BACKOFF_MS.length - 1);
+    const base = D1_RETRY_CONFIG.READ_RETRY_BACKOFF_MS[idx];
+    return base + Math.floor(Math.random() * (D1_RETRY_CONFIG.READ_RETRY_JITTER_MS || 0));
+  }
   return D1_RETRY_CONFIG.BACKOFF_BASE_MS * attempts + Math.floor(Math.random() * D1_RETRY_CONFIG.BACKOFF_JITTER_MS);
 }
 
@@ -357,15 +372,9 @@ function resetD1OverloadState() {
   _d1OverloadUntil = 0;
 }
 
-async function queryD1(db, text, params = []) {
-  const isErrorLog = typeof text === 'string' && text.includes('system_error_logs');
+const inFlightReadsByDb = new WeakMap();
 
-  // If D1 is currently experiencing resource overload and this query is an error log write,
-  // drop it immediately without sending subrequests to D1 to avoid amplifying the overload.
-  if (isErrorLog && isD1Overloaded()) {
-    return { rows: [], rowCount: 0 };
-  }
-
+async function executeQueryD1WithRetry(db, text, params, isErrorLog, isRead) {
   const stmt = db.prepare(toD1Sql(text));
   const boundParams = expandD1Params(text, params);
   const bound = boundParams.length > 0 ? stmt.bind(...boundParams) : stmt;
@@ -384,8 +393,8 @@ async function queryD1(db, text, params = []) {
       if (isErrorLog) {
         return { rows: [], rowCount: 0 };
       }
-      if (shouldRetryD1Attempt(err, attempts)) {
-        await sleep(d1RetryBackoffMs(attempts));
+      if (shouldRetryD1Attempt(err, attempts, isRead)) {
+        await sleep(d1RetryBackoffMs(attempts, isRead));
         continue;
       }
       throw annotateD1Attempts(err, attempts);
@@ -411,6 +420,36 @@ async function queryD1(db, text, params = []) {
     rowCount: rawMeta.changes,
     ...(Object.keys(meta).length > 0 ? { meta } : {}),
   };
+}
+
+async function queryD1(db, text, params = []) {
+  const isErrorLog = typeof text === 'string' && text.includes('system_error_logs');
+
+  // If D1 is currently experiencing resource overload and this query is an error log write,
+  // drop it immediately without sending subrequests to D1 to avoid amplifying the overload.
+  if (isErrorLog && isD1Overloaded()) {
+    return { rows: [], rowCount: 0 };
+  }
+
+  const isRead = !isErrorLog && isReadQuerySql(text);
+  if (isRead && db && typeof db === 'object') {
+    let dbInFlight = inFlightReadsByDb.get(db);
+    if (!dbInFlight) {
+      dbInFlight = new Map();
+      inFlightReadsByDb.set(db, dbInFlight);
+    }
+    const dedupeKey = `${toD1Sql(text)}::${JSON.stringify(expandD1Params(text, params))}`;
+    if (dbInFlight.has(dedupeKey)) {
+      return dbInFlight.get(dedupeKey);
+    }
+    const pending = executeQueryD1WithRetry(db, text, params, isErrorLog, true).finally(() => {
+      dbInFlight.delete(dedupeKey);
+    });
+    dbInFlight.set(dedupeKey, pending);
+    return pending;
+  }
+
+  return executeQueryD1WithRetry(db, text, params, isErrorLog, false);
 }
 
 /**

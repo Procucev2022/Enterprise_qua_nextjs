@@ -15,7 +15,19 @@ const VENDOR_TYPES = Object.freeze(['buyer_uploaded', 'auto_matched_network', 'c
 // Every condition means "the vendor has not submitted a quotation yet".
 // not_downloaded / downloaded_no_quote further split on whether the vendor
 // has downloaded (unlocked) the RFQ.
-const CONDITIONS = Object.freeze(['quote_pending', 'not_downloaded', 'downloaded_no_quote']);
+//
+// rfq_raised is a separate, earlier call: it tells the vendor a new RFQ has
+// been raised for them (delayMinutes counted from when the vendor was added to
+// the RFQ). It runs alongside the reminder rules, so a vendor can get both the
+// "RFQ raised" call and, later, the "quotation not submitted" reminder.
+const CONDITIONS = Object.freeze(['quote_pending', 'not_downloaded', 'downloaded_no_quote', 'rfq_raised']);
+const RAISED_CONDITION = 'rfq_raised';
+
+// Call stages. Each stage is its own call job per vendor and RFQ.
+const STAGE_REMINDER = 'reminder';
+const STAGE_RAISED = 'raised';
+// Job ID channel suffix of the "RFQ raised" call ("chaser-<rfq>-<vendor>-call-raised").
+const RAISED_JOB_CHANNEL = 'call-raised';
 
 // RFQs in these states never get a reminder call.
 const STOPPED_RFQ_STATUSES = new Set(['closed', 'expired', 'po generated', 'cancelled', 'awarded', 'deleted']);
@@ -255,11 +267,15 @@ function hasVendorQuoted(rfq, vendor) {
   const v = mergeVendorWithRfq(rfq, vendor);
   if (v.bidStatus === 'Submitted' || v.overallStatus === 'Responded') return true;
   const quotes = Array.isArray(rfq?.quotes) ? rfq.quotes : [];
-  const ids = [vendor?.id, vendor?.vendorId, v.id, v.vendorId].filter(Boolean).map(String);
-  const email = String(v.email || '').trim().toLowerCase();
+  const ids = [vendor?.id, vendor?.vendorId, v.id, v.vendorId]
+    .filter(Boolean)
+    .map((id) => String(id).trim().toLowerCase());
+  const emails = [vendor?.email, vendor?.corporateEmail, v.email, v.corporateEmail]
+    .filter(Boolean)
+    .map((email) => String(email).trim().toLowerCase());
   return quotes.some((q) => q && (
-    (q.vendorId && ids.includes(String(q.vendorId)))
-    || (email && String(q.vendorEmail || '').trim().toLowerCase() === email)
+    (q.vendorId && ids.includes(String(q.vendorId).trim().toLowerCase()))
+    || (q.vendorEmail && emails.includes(String(q.vendorEmail).trim().toLowerCase()))
   ));
 }
 
@@ -269,24 +285,35 @@ function isRfqStopped(rfq) {
   return STOPPED_RFQ_STATUSES.has(String(rfq.status || '').trim().toLowerCase());
 }
 
+/** The stage a rule belongs to: 'raised' for rfq_raised rules, 'reminder' for the rest. */
+function ruleStage(rule) {
+  return rule && rule.when === RAISED_CONDITION ? STAGE_RAISED : STAGE_REMINDER;
+}
+
 function _conditionMatches(when, downloaded) {
-  if (when === 'quote_pending') return true;
+  if (when === 'quote_pending' || when === RAISED_CONDITION) return true;
   if (when === 'not_downloaded') return !downloaded;
   if (when === 'downloaded_no_quote') return Boolean(downloaded);
   return false;
 }
 
-/** The first enabled rule for this vendor type and download state, or null. */
-function findRule(rules, vendorType, downloaded) {
-  return (rules || []).find((r) => r.enabled && r.vendorTypes.includes(vendorType) && _conditionMatches(r.when, downloaded)) || null;
+/** The first enabled rule of this stage for this vendor type and download state, or null. */
+function findRule(rules, vendorType, downloaded, stage = STAGE_REMINDER) {
+  return (rules || []).find((r) => r.enabled
+    && ruleStage(r) === stage
+    && r.vendorTypes.includes(vendorType)
+    && _conditionMatches(r.when, downloaded)) || null;
 }
 
 /**
- * Minutes to wait before the first call for a vendor of this type: the
- * shortest delay among its enabled rules. null → no rule calls this type.
+ * Minutes to wait before the first call of this stage for a vendor of this
+ * type: the shortest delay among its enabled rules of that stage.
+ * null → no rule of that stage calls this type.
  */
-function firstCallDelayMinutes(rules, vendorType) {
-  const delays = (rules || []).filter((r) => r.enabled && r.vendorTypes.includes(vendorType)).map((r) => r.delayMinutes);
+function firstCallDelayMinutes(rules, vendorType, stage = STAGE_REMINDER) {
+  const delays = (rules || [])
+    .filter((r) => r.enabled && ruleStage(r) === stage && r.vendorTypes.includes(vendorType))
+    .map((r) => r.delayMinutes);
   return delays.length ? Math.min(...delays) : null;
 }
 
@@ -303,6 +330,7 @@ function firstCallDelayMinutes(rules, vendorType) {
  * @param {Date|null} [input.scheduledFrom] when the vendor was added (first call only)
  * @param {{start:number,end:number}|null} [input.callWindow]
  * @param {Date} [input.now]
+ * @param {string} [input.stage] 'reminder' (default) or 'raised'
  * @returns {{ action: 'call'|'skip'|'defer', reason?: string, rule?: object, fireAt?: Date }}
  */
 function decideCall(input) {
@@ -310,7 +338,7 @@ function decideCall(input) {
   if (isRfqStopped(input.rfq)) return { action: 'skip', reason: 'rfq_closed' };
   if (input.quoted) return { action: 'skip', reason: 'quote_submitted' };
 
-  const rule = findRule(input.rules, input.vendorType, input.downloaded);
+  const rule = findRule(input.rules, input.vendorType, input.downloaded, input.stage || STAGE_REMINDER);
   if (!rule) return { action: 'skip', reason: 'no_matching_rule' };
 
   const retryNumber = Number(input.retryNumber) || 0;
@@ -335,6 +363,30 @@ function retryNumberFromJobId(jobId) {
   return match ? Number(match[1]) : 0;
 }
 
+const RAISED_JOB_ID_PATTERN = new RegExp(`-${RAISED_JOB_CHANNEL}(-retry\\d+)?$`);
+
+/** Call stage encoded in a call job ID ("…-call-raised" or "…-call-raised-retry1" → 'raised'). */
+function callStageFromJobId(jobId) {
+  return RAISED_JOB_ID_PATTERN.test(String(jobId || '')) ? STAGE_RAISED : STAGE_REMINDER;
+}
+
+/**
+ * Voice file for a call placed outside the scheduler (the manual "Call" button
+ * or a batch chaser): the promptId of the reminder rule that fits the vendor's
+ * type and download state now. '' when no enabled rule with a voice file fits.
+ */
+function voiceForVendor(rules, vendorType, downloaded) {
+  const rule = findRule(rules, vendorType, downloaded, STAGE_REMINDER);
+  return rule && rule.promptId ? rule.promptId : '';
+}
+
+/** True when an enabled rule for this vendor type depends on whether the RFQ was downloaded. */
+function needsDownloadState(rules, vendorType) {
+  return (rules || []).some((r) => r.enabled
+    && r.vendorTypes.includes(vendorType)
+    && (r.when === 'not_downloaded' || r.when === 'downloaded_no_quote'));
+}
+
 /** Job ID for the next retry of a call job. */
 function nextRetryJobId(jobId) {
   const base = String(jobId || '').replace(/-retry\d+$/, '');
@@ -344,6 +396,10 @@ function nextRetryJobId(jobId) {
 module.exports = {
   VENDOR_TYPES,
   CONDITIONS,
+  RAISED_CONDITION,
+  STAGE_REMINDER,
+  STAGE_RAISED,
+  RAISED_JOB_CHANNEL,
   DEFAULT_RULES,
   DEFAULT_CALL_HOURS,
   RETRYABLE_CALL_STATUSES,
@@ -357,8 +413,12 @@ module.exports = {
   classifyVendor,
   hasVendorQuoted,
   isRfqStopped,
+  ruleStage,
   findRule,
   firstCallDelayMinutes,
+  needsDownloadState,
+  voiceForVendor,
+  callStageFromJobId,
   decideCall,
   retryNumberFromJobId,
   nextRetryJobId,

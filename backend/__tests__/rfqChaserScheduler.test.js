@@ -51,6 +51,7 @@ beforeEach(() => {
   // Use fake timers so setTimeout never actually waits
   jest.useFakeTimers();
   // Clear timer registry between tests
+  delete RFQ.followUpData;
   scheduler.pendingTimers.clear();
   scheduler.pendingComparisonTimers.forEach((handle) => clearTimeout(handle));
   scheduler.pendingComparisonTimers.clear();
@@ -128,6 +129,20 @@ describe('scheduleVendorChaser', () => {
       process.env.OBD_CALL_RULES = 'not json';
       scheduler.scheduleVendorChaser(RFQ, VENDOR);
       expect(callRow(persistSpy.mock.calls[3][0])).toBeDefined();
+      expect(persistSpy.mock.calls[3][0].some((row) => row.id.endsWith('-call-raised'))).toBe(false);
+
+      // An rfq_raised rule adds a second call job with its own ID and delay.
+      process.env.OBD_CALL_RULES = JSON.stringify([
+        { name: 'raised', vendorType: 'auto_matched_network,buyer_uploaded', when: 'rfq_raised', delayMinutes: 2, promptId: '322752' },
+        { name: 'reminder', vendorType: 'auto_matched_network,buyer_uploaded', when: 'quote_pending', delayMinutes: 360 },
+      ]);
+      scheduler.scheduleVendorChaser(RFQ, VENDOR);
+      const rows = persistSpy.mock.calls[4][0];
+      expect(rows).toHaveLength(5);
+      const raisedRow = rows.find((row) => row.id.endsWith('-call-raised'));
+      expect(raisedRow).toMatchObject({ channel: 'call' });
+      expect(minutesUntil(raisedRow)).toBe(2);
+      expect(minutesUntil(rows.find((row) => row.id.endsWith('-call')))).toBe(360);
     } finally {
       if (previousRules === undefined) delete process.env.OBD_CALL_RULES;
       else process.env.OBD_CALL_RULES = previousRules;
@@ -797,6 +812,39 @@ describe('_dispatchWhatsApp', () => {
     expect(result.success).toBe(false);
     expect(result.error).toBe('network down');
   });
+
+  test('increments whatsappStats.sent only once on confirmed sent/received response and never on unconfirmed link_only', async () => {
+    const localRfq = {
+      id: 'rfq-wa-count-1',
+      rfqNumber: 'RFQ-WA-COUNT-1',
+      title: 'Pumps',
+      sourcingMode: 'mode_2',
+      assignedVendors: [{ ...VENDOR }],
+      followUpData: {
+        totalInvited: 1,
+        vendors: [{ ...VENDOR, whatsapp: { status: 'pending' } }],
+        whatsappStats: { total: 1, sent: 0, delivered: 0, read: 0, replied: 0 },
+      },
+    };
+    const spy = jest.spyOn(whatsAppService, 'sendRFQInvitationWhatsApp');
+
+    // Unconfirmed / link_only response -> count stays 0
+    spy.mockResolvedValueOnce({ success: true, status: 'link_only' });
+    const resUnconfirmed = await scheduler._dispatchWhatsApp(localRfq, VENDOR, null, 1, { preferFallback: true, persist: false });
+    expect(resUnconfirmed.success).toBe(false);
+    expect(localRfq.followUpData.whatsappStats.sent).toBe(0);
+
+    // Confirmed sent response -> count increments to 1
+    spy.mockResolvedValueOnce({ success: true, status: 'sent', messageId: 'wa-ok-1' });
+    const resSent = await scheduler._dispatchWhatsApp(localRfq, VENDOR, null, 1, { preferFallback: true, persist: false });
+    expect(resSent.success).toBe(true);
+    expect(localRfq.followUpData.whatsappStats.sent).toBe(1);
+
+    // Duplicate dispatch for same vendor -> count stays 1 (idempotent)
+    spy.mockResolvedValueOnce({ success: true, status: 'received', messageId: 'wa-ok-2' });
+    await scheduler._dispatchWhatsApp(localRfq, VENDOR, null, 1, { preferFallback: true, persist: false });
+    expect(localRfq.followUpData.whatsappStats.sent).toBe(1);
+  });
 });
 
 // ── _dispatchSms ──────────────────────────────────────────────────────────────
@@ -940,6 +988,94 @@ describe('_dispatchReminderEmail', () => {
       VENDOR.email,
       expect.objectContaining({ freeCreditsRemaining: null, isSubscribed: false })
     );
+  });
+
+  test('routes 24h reminder via direct RFQ mailbox with From and Reply-To set to configured direct address', async () => {
+    const directSpy = jest.spyOn(mailerService, 'vendorGatewayAddress').mockReturnValue('direct-rfq@procucev-test.example');
+    const fromSpy = jest.spyOn(mailerService, 'vendorFromAddress').mockReturnValue('Procucev Direct <direct-rfq@procucev-test.example>');
+    const spy = jest.spyOn(mailerService, 'sendRfqInviteEmail').mockResolvedValue({ sent: true });
+
+    const res = await scheduler._dispatchReminderEmail(RFQ, VENDOR, {});
+    expect(res).toEqual({ channel: 'email', sent: true });
+    expect(fromSpy).toHaveBeenCalledWith({ channel: 'direct' });
+    expect(directSpy).toHaveBeenCalledWith({ channel: 'direct' });
+    expect(spy).toHaveBeenCalledWith(
+      VENDOR.email,
+      expect.objectContaining({
+        isReminder: true,
+        inviteChannel: 'direct',
+        mailboxChannel: 'direct',
+        replyToQuoteAllowed: true,
+        from: 'Procucev Direct <direct-rfq@procucev-test.example>',
+        replyTo: 'direct-rfq@procucev-test.example',
+        senderMailbox: 'direct-rfq@procucev-test.example',
+      })
+    );
+  });
+
+  test('skips 24h reminder when RFQ is closed/stopped and marks durable job fired', async () => {
+    const sendSpy = jest.spyOn(mailerService, 'sendRfqInviteEmail');
+    const firedSpy = jest.spyOn(domainQueries, 'markChaserJobFiredInDB').mockResolvedValue();
+
+    const closedRes = await scheduler._dispatchReminderEmail(
+      { ...RFQ, status: 'Closed' },
+      VENDOR,
+      {},
+      'job-closed-24h',
+      1,
+      { preferFallback: true }
+    );
+    expect(closedRes).toEqual({ channel: 'email', skipped: true, reason: 'rfq_closed' });
+    expect(sendSpy).not.toHaveBeenCalled();
+    expect(firedSpy).toHaveBeenCalledWith('job-closed-24h');
+  });
+
+  test('skips 24h reminder when vendor already submitted a quote (portal or email) on live RFQ', async () => {
+    const storeService = require('../src/services/storeService');
+    const sendSpy = jest.spyOn(mailerService, 'sendRfqInviteEmail');
+    const firedSpy = jest.spyOn(domainQueries, 'markChaserJobFiredInDB').mockResolvedValue();
+
+    jest.spyOn(storeService, 'getRFQById').mockReturnValueOnce({
+      ...RFQ,
+      status: 'Open',
+      quotes: [{ vendorId: VENDOR.id, vendorEmail: 'other@sup.in', source: 'portal' }],
+    });
+    const portalQuoted = await scheduler._dispatchReminderEmail(RFQ, VENDOR, {}, 'job-portal-quoted');
+    expect(portalQuoted).toEqual({ channel: 'email', skipped: true, reason: 'quote_submitted' });
+    expect(firedSpy).toHaveBeenCalledWith('job-portal-quoted');
+
+    jest.spyOn(storeService, 'getRFQById').mockReturnValueOnce({
+      ...RFQ,
+      status: 'Open',
+      quotes: [{ vendorId: 'email-vendor-99', vendorEmail: 'APEX@SUPPLIER.COM', source: 'email' }],
+    });
+    const emailQuoted = await scheduler._dispatchReminderEmail(RFQ, VENDOR, {}, 'job-email-quoted');
+    expect(emailQuoted).toEqual({ channel: 'email', skipped: true, reason: 'quote_submitted' });
+    expect(firedSpy).toHaveBeenCalledWith('job-email-quoted');
+    expect(sendSpy).not.toHaveBeenCalled();
+  });
+
+  test('skips 24h reminder when followUpData marks email24h.is24hReminderSent already true', async () => {
+    const sendSpy = jest.spyOn(mailerService, 'sendRfqInviteEmail');
+    const firedSpy = jest.spyOn(domainQueries, 'markChaserJobFiredInDB').mockResolvedValue();
+
+    const dedupedRes = await scheduler._dispatchReminderEmail(
+      {
+        ...RFQ,
+        status: 'Open',
+        followUpData: {
+          vendors: [{ id: VENDOR.id, email: VENDOR.email, email24h: { is24hReminderSent: true, status: 'sent' } }],
+        },
+      },
+      VENDOR,
+      {},
+      'job-already-sent',
+      1,
+      { preferFallback: true }
+    );
+    expect(dedupedRes).toEqual({ channel: 'email', skipped: true, reason: 'already_sent' });
+    expect(sendSpy).not.toHaveBeenCalled();
+    expect(firedSpy).toHaveBeenCalledWith('job-already-sent');
   });
 });
 

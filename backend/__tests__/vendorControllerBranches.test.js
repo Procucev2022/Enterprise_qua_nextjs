@@ -2177,6 +2177,107 @@ describe('Vendor Controller Dedicated Branch Boost Suite', () => {
         expect(res.json.mock.calls[0][0].rfqInvite).toBeUndefined();
       });
     });
+
+    describe('vendor 10-category selection limit (excluding buyer-mapped categories)', () => {
+      const elevenCategories = Array.from({ length: 11 }, (_, i) => `Category ${i + 1}`);
+      const tenCategories = elevenCategories.slice(0, 10);
+
+      test('rejects vendor createVendor, updateVendor, and updateCategories with >10 non-buyer-mapped categories', async () => {
+        const next = jest.fn();
+        const vendorUser = { role: 'vendor', id: 'v-cap-1', email: 'cap@vendor.com' };
+        const existingVendor = {
+          id: 'v-cap-1',
+          email: 'cap@vendor.com',
+          majorCategory: 'Electrical',
+          clientMappedCategories: ['Buyer Cat A'],
+        };
+
+        // createVendor with 11 categories as vendor -> 400
+        const resCreate = mockRes();
+        await vendorController.createVendor(
+          {
+            user: vendorUser,
+            body: {
+              name: 'Cap Vendor',
+              email: 'cap@vendor.com',
+              majorCategory: 'Electrical',
+              minorCategories: elevenCategories,
+            },
+          },
+          resCreate,
+          next
+        );
+        expect(resCreate.status).toHaveBeenCalledWith(400);
+
+        // updateVendor with 11 non-buyer categories -> 400
+        jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValue(existingVendor);
+        const resUpdate = mockRes();
+        await vendorController.updateVendor(
+          { params: { id: 'v-cap-1' }, user: vendorUser, body: { minorCategories: elevenCategories } },
+          resUpdate,
+          next
+        );
+        expect(resUpdate.status).toHaveBeenCalledWith(400);
+
+        // updateCategories with 11 non-buyer categories -> 400 (even if body spoofs clientMappedCategories)
+        const resCatFail = mockRes();
+        await vendorController.updateCategories(
+          {
+            params: { id: 'v-cap-1' },
+            user: vendorUser,
+            body: {
+              clientMappedCategories: ['Spoofed'],
+              vendorSelectedCategories: elevenCategories,
+            },
+          },
+          resCatFail,
+          next
+        );
+        expect(resCatFail.status).toHaveBeenCalledWith(400);
+
+        // updateCategories with 10 non-buyer categories + 1 buyer-mapped category -> 200
+        jest.spyOn(storeService, 'updateVendorCategoriesDurably').mockResolvedValue({
+          ...existingVendor,
+          vendorSelectedCategories: [...tenCategories, 'Buyer Cat A'],
+        });
+        const resCatPass = mockRes();
+        await vendorController.updateCategories(
+          {
+            params: { id: 'v-cap-1' },
+            user: vendorUser,
+            body: {
+              clientMappedCategories: ['Buyer Cat A'],
+              vendorSelectedCategories: [...tenCategories, 'Buyer Cat A'],
+            },
+          },
+          resCatPass,
+          next
+        );
+        expect(resCatPass.json).toHaveBeenCalledWith(expect.objectContaining({ success: true }));
+
+        // Buyer role can select >10 categories without restriction
+        const buyerUser = { role: 'buyer', id: 'buyer-cap-1', email: 'buyer@corp.com' };
+        jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValue({
+          ...existingVendor,
+          buyerEmail: buyerUser.email,
+        });
+        const resBuyerPass = mockRes();
+        await vendorController.updateCategories(
+          {
+            params: { id: 'v-cap-1' },
+            user: buyerUser,
+            body: {
+              majorCategory: 'Electrical',
+              minorCategories: elevenCategories,
+              clientMappedCategories: elevenCategories,
+            },
+          },
+          resBuyerPass,
+          next
+        );
+        expect(resBuyerPass.json).toHaveBeenCalledWith(expect.objectContaining({ success: true }));
+      });
+    });
   });
 });
 

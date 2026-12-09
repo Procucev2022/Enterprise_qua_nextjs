@@ -1,8 +1,10 @@
 import {
   fetchDashboardMetrics,
   fetchDashboardRecords,
+  fetchCategorySummary,
 } from '@/lib/categoryManagerDashboardClient';
 import { authClient } from '@/lib/authClient';
+import { logger } from '@/lib/logger';
 
 describe('categoryManagerDashboardClient Suite', () => {
   beforeEach(() => {
@@ -90,6 +92,23 @@ describe('categoryManagerDashboardClient Suite', () => {
       expect(resFallback.success).toBe(false);
       expect(resFallback.status).toBe(502);
       expect(resFallback.error).toBe('HTTP 502: Bad Gateway');
+
+      // 401 session expiration logs at WARN rather than ERROR
+      const warnSpy = jest.spyOn(logger, 'warn');
+      const errorSpy = jest.spyOn(logger, 'error');
+      global.fetch = jest.fn().mockResolvedValueOnce({
+        ok: false,
+        status: 401,
+        statusText: 'Unauthorized',
+        text: jest.fn().mockResolvedValue('Session expired'),
+      });
+      const res401 = await fetchDashboardMetrics();
+      expect(res401.success).toBe(false);
+      expect(res401.status).toBe(401);
+      expect(warnSpy).toHaveBeenCalledWith('Dashboard metrics request failed', expect.objectContaining({ status: 401 }), 'CM_DASHBOARD_CLIENT');
+      expect(errorSpy).not.toHaveBeenCalled();
+      warnSpy.mockRestore();
+      errorSpy.mockRestore();
     });
 
     test('handles network exceptions (Error and non-Error objects)', async () => {
@@ -173,6 +192,23 @@ describe('categoryManagerDashboardClient Suite', () => {
       expect(resFallback.success).toBe(false);
       expect(resFallback.status).toBe(500);
       expect(resFallback.error).toBe('HTTP 500: Internal Error');
+
+      // 401 session expiration logs at WARN rather than ERROR
+      const warnSpy = jest.spyOn(logger, 'warn');
+      const errorSpy = jest.spyOn(logger, 'error');
+      global.fetch = jest.fn().mockResolvedValueOnce({
+        ok: false,
+        status: 401,
+        statusText: 'Unauthorized',
+        text: jest.fn().mockResolvedValue('Session expired'),
+      });
+      const res401 = await fetchDashboardRecords({ type: 'total_rfqs' });
+      expect(res401.success).toBe(false);
+      expect(res401.status).toBe(401);
+      expect(warnSpy).toHaveBeenCalledWith('Dashboard records request failed', expect.objectContaining({ status: 401 }), 'CM_DASHBOARD_CLIENT');
+      expect(errorSpy).not.toHaveBeenCalled();
+      warnSpy.mockRestore();
+      errorSpy.mockRestore();
     });
 
     test('handles network exceptions for records', async () => {
@@ -185,6 +221,72 @@ describe('categoryManagerDashboardClient Suite', () => {
       const resStr = await fetchDashboardRecords({ type: 'total_rfqs' });
       expect(resStr.success).toBe(false);
       expect(resStr.error).toBe('Network error: String throw');
+    });
+  });
+
+  describe('fetchCategorySummary', () => {
+    test('fetches category summary with optional date range', async () => {
+      const mockResponse = {
+        success: true,
+        kpi: { totalDivisions: 13, totalCategories: 306, topRfqCategory: null, totalRfqs: 10, rfqsGrowth: 25, totalQuotes: 5, responseRate: 50 },
+        divisions: [],
+        allCategories: [],
+        topCategories: [],
+        rfqRecords: [],
+        quoteRecords: [],
+      };
+      global.fetch = jest.fn().mockResolvedValueOnce({
+        ok: true,
+        json: async () => mockResponse,
+      });
+
+      const res = await fetchCategorySummary({ startDate: '2026-06-01', endDate: '2026-06-30' });
+      expect(global.fetch).toHaveBeenCalledWith(
+        '/api/category-manager/category-summary?startDate=2026-06-01&endDate=2026-06-30',
+        expect.objectContaining({ headers: expect.objectContaining({ 'Content-Type': 'application/json' }) })
+      );
+      expect(res.success).toBe(true);
+      expect(res.data).toEqual(mockResponse);
+    });
+
+    test('handles HTTP errors, 401 warnings, AbortError, and network exceptions', async () => {
+      const warnSpy = jest.spyOn(logger, 'warn');
+      global.fetch = jest.fn().mockResolvedValueOnce({
+        ok: false,
+        status: 401,
+        statusText: 'Unauthorized',
+        text: jest.fn().mockResolvedValue('Unauthorized'),
+      });
+      const res401 = await fetchCategorySummary();
+      expect(res401.success).toBe(false);
+      expect(res401.status).toBe(401);
+      expect(warnSpy).toHaveBeenCalled();
+      warnSpy.mockRestore();
+
+      global.fetch = jest.fn().mockResolvedValueOnce({
+        ok: false,
+        status: 500,
+        statusText: 'Server Error',
+        text: jest.fn().mockRejectedValue(new Error('stream err')),
+      });
+      const res500 = await fetchCategorySummary();
+      expect(res500.success).toBe(false);
+      expect(res500.error).toBe('HTTP 500: Server Error');
+
+      const abortErr = new DOMException('Aborted', 'AbortError');
+      global.fetch = jest.fn().mockRejectedValueOnce(abortErr);
+      const resAbort = await fetchCategorySummary();
+      expect(resAbort).toEqual({ success: false, error: 'Aborted' });
+
+      global.fetch = jest.fn().mockRejectedValueOnce(new Error('Offline'));
+      const resNet = await fetchCategorySummary();
+      expect(resNet.success).toBe(false);
+      expect(resNet.error).toBe('Network error: Offline');
+
+      global.fetch = jest.fn().mockRejectedValueOnce('raw err');
+      const resRaw = await fetchCategorySummary();
+      expect(resRaw.success).toBe(false);
+      expect(resRaw.error).toBe('Network error: raw err');
     });
   });
 });

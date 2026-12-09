@@ -360,4 +360,59 @@ describe('durable RFQ vendor invitation intents', () => {
       }
     }
   });
+
+  test('_persistNotifications delegates 1 item to _persistNotification and >1 items to _persistNotificationBatch', () => {
+    const singleSpy = jest.spyOn(storeService, '_persistNotification').mockImplementation(() => {});
+    const batchSpy = jest.spyOn(storeService, '_persistNotificationBatch').mockImplementation(() => {});
+
+    storeService._persistNotifications([]);
+    storeService._persistNotifications(null);
+    expect(singleSpy).not.toHaveBeenCalled();
+    expect(batchSpy).not.toHaveBeenCalled();
+
+    storeService._persistNotifications([{ id: 'n-1' }]);
+    expect(singleSpy).toHaveBeenCalledTimes(1);
+    expect(batchSpy).not.toHaveBeenCalled();
+
+    storeService._persistNotifications([{ id: 'n-1' }, { id: 'n-2' }]);
+    expect(batchSpy).toHaveBeenCalledTimes(1);
+    expect(batchSpy).toHaveBeenCalledWith([{ id: 'n-1' }, { id: 'n-2' }]);
+  });
+
+  test('recordRfqVendorInvites routes single invite to recordRfqVendorInviteInDB and multiple invites to bulkRecordRfqVendorInvitesInDB', () => {
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+    const singleSpy = jest.spyOn(domainQueries, 'recordRfqVendorInviteInDB').mockResolvedValue({});
+    const bulkSpy = jest.spyOn(domainQueries, 'bulkRecordRfqVendorInvitesInDB').mockResolvedValue([]);
+    const rfq = { id: 'rfq-batch-inv', rfqNumber: 'RFQ-BATCH-INV' };
+
+    storeService.recordRfqVendorInvites(rfq, [
+      { id: 'v1', email: 'one@example.test', invitedAt: '2026-12-07T10:00:00.000Z' },
+    ]);
+    expect(singleSpy).toHaveBeenCalledTimes(1);
+    expect(bulkSpy).not.toHaveBeenCalled();
+
+    singleSpy.mockClear();
+    storeService.recordRfqVendorInvites(rfq, [
+      {
+        id: 'v1',
+        email: 'one@example.test',
+        invitedAt: '2026-12-07T11:00:00.000Z',
+        inviteChannel: 'vendor_invite',
+        inviteOrigin: 'auto_assign',
+        senderMailbox: 'vendor_invite',
+        replyToQuoteAllowed: true,
+      },
+      {
+        id: 'v2',
+        email: 'two@example.test',
+        invitedAt: '2026-12-07T09:00:00.000Z',
+      },
+    ]);
+    expect(singleSpy).not.toHaveBeenCalled();
+    expect(bulkSpy).toHaveBeenCalledTimes(1);
+    expect(bulkSpy.mock.calls[0][0]).toHaveLength(2);
+    expect(bulkSpy.mock.calls[0][1]).toEqual({
+      quotesDispatchDueAt: expect.any(String),
+    });
+  });
 });

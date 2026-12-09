@@ -1025,12 +1025,13 @@ describe('Domain queries (vendors + RFQs, Neon PostgreSQL)', () => {
       expect(res).toEqual({ rows: [], total: 0 });
     });
 
-    test('getRFQsPageFromDB executes count query and paginated slice with filters', async () => {
-      const page1Rows = Array.from({ length: 100 }, (_, i) => ({ raw: { id: `rfq-${i + 1}`, rfqNumber: `RFQ-${i + 1}` } }));
+    test('getRFQsPageFromDB executes single window-count query with filters and falls back to count only on empty deep pages', async () => {
+      const page1Rows = Array.from({ length: 100 }, (_, i) => ({
+        raw: { id: `rfq-${i + 1}`, rfqNumber: `RFQ-${i + 1}` },
+        total_count: 250,
+      }));
       pool.pool = {
-        query: jest.fn()
-          .mockResolvedValueOnce({ rows: [{ total: 250 }] })
-          .mockResolvedValueOnce({ rows: page1Rows }),
+        query: jest.fn().mockResolvedValueOnce({ rows: page1Rows }),
       };
 
       const startIso = new Date('2026-01-01T00:00:00').toISOString();
@@ -1049,25 +1050,16 @@ describe('Domain queries (vendors + RFQs, Neon PostgreSQL)', () => {
       expect(res1.total).toBe(250);
       expect(res1.rows.length).toBe(100);
       expect(res1.rows[0].id).toBe('rfq-1');
+      expect(pool.pool.query).toHaveBeenCalledTimes(1);
 
-      // Verify count query call
-      const [countSql, countParams] = pool.pool.query.mock.calls[0];
-      expect(countSql).toContain('SELECT COUNT(*)::int AS total FROM rfqs');
-      expect(countSql).toContain('status = $1');
-      expect(countSql).toContain("raw->>'buyerAccountName' = $2");
-      expect(countSql).toContain('LOWER(rfq_number) LIKE $3');
-      expect(countSql).toContain('created_at >= $4');
-      expect(countSql).toContain('created_at <= $5');
-      expect(countParams).toEqual([
-        'Quotes Pending',
-        'Buyer Co',
-        '%cable%',
-        startIso,
-        endIso,
-      ]);
-
-      // Verify data query call with LIMIT and OFFSET
-      const [dataSql, dataParams] = pool.pool.query.mock.calls[1];
+      // Verify single combined window-count + page query call
+      const [dataSql, dataParams] = pool.pool.query.mock.calls[0];
+      expect(dataSql).toContain('SELECT raw, COUNT(*) OVER()::int AS total_count FROM rfqs');
+      expect(dataSql).toContain('status = $1');
+      expect(dataSql).toContain("raw->>'buyerAccountName' = $2");
+      expect(dataSql).toContain('LOWER(rfq_number) LIKE $3');
+      expect(dataSql).toContain('created_at >= $4');
+      expect(dataSql).toContain('created_at <= $5');
       expect(dataSql).toContain('ORDER BY created_at DESC LIMIT $6 OFFSET $7');
       expect(dataParams).toEqual([
         'Quotes Pending',
@@ -1079,20 +1071,33 @@ describe('Domain queries (vendors + RFQs, Neon PostgreSQL)', () => {
         0,   // OFFSET
       ]);
 
-      // Test page 2 (OFFSET = 100)
-      const page2Rows = Array.from({ length: 100 }, (_, i) => ({ raw: { id: `rfq-${i + 101}`, rfqNumber: `RFQ-${i + 101}` } }));
+      // Test page 2 (OFFSET = 100) still runs a single query when rows are returned
+      const page2Rows = Array.from({ length: 100 }, (_, i) => ({
+        raw: { id: `rfq-${i + 101}`, rfqNumber: `RFQ-${i + 101}` },
+        total_count: 250,
+      }));
       pool.pool = {
-        query: jest.fn()
-          .mockResolvedValueOnce({ rows: [{ total: 250 }] })
-          .mockResolvedValueOnce({ rows: page2Rows }),
+        query: jest.fn().mockResolvedValueOnce({ rows: page2Rows }),
       };
 
       const res2 = await domainQueries.getRFQsPageFromDB({ page: 2, limit: 100 });
       expect(res2.total).toBe(250);
       expect(res2.rows.length).toBe(100);
       expect(res2.rows[0].id).toBe('rfq-101');
-      const [, dataParams2] = pool.pool.query.mock.calls[1];
+      expect(pool.pool.query).toHaveBeenCalledTimes(1);
+      const [, dataParams2] = pool.pool.query.mock.calls[0];
       expect(dataParams2).toEqual([100, 100]); // LIMIT 100, OFFSET 100
+
+      // Test empty page past offset > 0 falls back to a COUNT(*) query so total remains accurate
+      pool.pool = {
+        query: jest.fn()
+          .mockResolvedValueOnce({ rows: [] })
+          .mockResolvedValueOnce({ rows: [{ total: 250 }] }),
+      };
+      const res3 = await domainQueries.getRFQsPageFromDB({ page: 5, limit: 100 });
+      expect(res3).toEqual({ rows: [], total: 250 });
+      expect(pool.pool.query).toHaveBeenCalledTimes(2);
+      expect(pool.pool.query.mock.calls[1][0]).toContain('SELECT COUNT(*)::int AS total FROM rfqs');
     });
 
     test('upsertRFQInDB serializes the RFQ and returns the stored raw row', async () => {
@@ -1948,22 +1953,116 @@ describe('Domain queries (vendors + RFQs, Neon PostgreSQL)', () => {
       expect(params).toHaveLength(14);
     });
 
-    test('bulkInsertNotificationsInDB batches single-row statements on Workers D1', async () => {
+    test('bulkInsertNotificationsInDB packs multi-row statements into chunked db.batch calls on Workers D1', async () => {
       const binding = { prepare: jest.fn() };
       pool.pool = {};
       jest.spyOn(d1Bridge, 'getD1Binding').mockReturnValue(binding);
-      const batchSpy = jest.spyOn(d1Bridge, 'batchD1').mockResolvedValue([
-        { rows: [{ id: 'ntf-worker-1' }], rowCount: 1 },
-        { rows: [{ id: 'ntf-worker-2' }], rowCount: 1 },
+      const batchSpy = jest.spyOn(d1Bridge, 'batchD1').mockResolvedValueOnce([
+        { rows: Array.from({ length: 14 }, (_, i) => ({ id: `ntf-worker-${i + 1}` })), rowCount: 14 },
+        { rows: [{ id: 'ntf-worker-15' }], rowCount: 1 },
       ]);
 
-      await expect(domainQueries.bulkInsertNotificationsInDB([
-        { ...NTF, id: 'ntf-worker-1' },
-        { ...NTF, id: 'ntf-worker-2' },
-      ])).resolves.toEqual(['ntf-worker-1', 'ntf-worker-2']);
+      const notifications = Array.from({ length: 15 }, (_, i) => ({ ...NTF, id: `ntf-worker-${i + 1}` }));
+      const inserted = await domainQueries.bulkInsertNotificationsInDB(notifications);
+
+      expect(inserted).toHaveLength(15);
+      expect(inserted[0]).toBe('ntf-worker-1');
+      expect(inserted[14]).toBe('ntf-worker-15');
+      expect(batchSpy).toHaveBeenCalledTimes(1);
       const [, statements] = batchSpy.mock.calls[0];
       expect(statements).toHaveLength(2);
-      expect(statements.every((statement) => statement.params.length === 7)).toBe(true);
+      expect(statements[0].params).toHaveLength(98); // 14 * 7 <= 100 D1 bind params
+      expect(statements[1].params).toHaveLength(7);
+    });
+
+    test('bulkRecordRfqVendorInvitesInDB handles empty, deduplicated, single, Workers batchD1, and non-Workers paths', async () => {
+      pool.pool = null;
+      await expect(domainQueries.bulkRecordRfqVendorInvitesInDB([])).resolves.toEqual([]);
+
+      pool.pool = { query: jest.fn() };
+      await expect(domainQueries.bulkRecordRfqVendorInvitesInDB([null, { rfqNumber: '  ', vendorEmail: 'a@b.com' }])).resolves.toEqual([]);
+
+      // Single unique invite after deduplication delegates to recordRfqVendorInviteInDB
+      pool.pool = {
+        query: jest.fn()
+          .mockResolvedValueOnce({ rows: [{ id: 'invite:RFQ-1:v1@test.com', rfq_number: 'RFQ-1', vendor_email: 'v1@test.com' }] })
+          .mockResolvedValueOnce({ rows: [] }),
+      };
+      const singleRes = await domainQueries.bulkRecordRfqVendorInvitesInDB([
+        { rfqId: 'r-1', rfqNumber: 'RFQ-1', vendorId: 'v-1', vendorEmail: 'V1@test.com', quotesDispatchDueAt: '2026-12-09T00:00:00.000Z' },
+        { rfqId: 'r-1', rfqNumber: 'RFQ-1', vendorId: 'v-1', vendorEmail: 'v1@test.com' },
+      ]);
+      expect(singleRes).toHaveLength(1);
+      expect(singleRes[0].vendorEmail).toBe('v1@test.com');
+
+      // Workers D1 path: multiple invites + ONE UPDATE rfqs in a single batchD1 call
+      const binding = { prepare: jest.fn() };
+      jest.spyOn(d1Bridge, 'getD1Binding').mockReturnValue(binding);
+      const batchSpy = jest.spyOn(d1Bridge, 'batchD1').mockResolvedValue([]);
+      const dueIso = '2026-12-10T00:00:00.000Z';
+      const workerRes = await domainQueries.bulkRecordRfqVendorInvitesInDB(
+        [
+          {
+            rfqId: 'r-2',
+            rfqNumber: 'RFQ-2',
+            vendorId: 'v-1',
+            vendorEmail: 'v1@test.com',
+            inviteChannel: 'VENDOR_INVITE',
+            inviteOrigin: 'AUTO_ASSIGN',
+            senderMailbox: 'vendor_invite',
+            replyToQuoteAllowed: true,
+          },
+          {
+            rfqId: 'r-2',
+            rfqNumber: 'RFQ-2',
+            vendorId: 'v-2',
+            vendorEmail: 'v2@test.com',
+            replyToQuoteAllowed: false,
+          },
+          {
+            rfqId: 'r-2',
+            rfqNumber: 'RFQ-2',
+            vendorId: 'v-3',
+            vendorEmail: 'v3@test.com',
+          },
+        ],
+        { quotesDispatchDueAt: dueIso }
+      );
+      expect(workerRes).toHaveLength(3);
+      expect(batchSpy).toHaveBeenCalledTimes(1);
+      const [, batchStatements] = batchSpy.mock.calls[0];
+      // 3 invite inserts + 1 UPDATE rfqs = 4 statements total
+      expect(batchStatements).toHaveLength(4);
+      expect(batchStatements[0].params[10]).toBe(1);
+      expect(batchStatements[1].params[10]).toBe(0);
+      expect(batchStatements[2].params[10]).toBeNull();
+      expect(batchStatements[3].text).toContain('UPDATE rfqs');
+      expect(batchStatements[3].params[0]).toBe('RFQ-2');
+      expect(batchStatements[3].params[1]).toBe(dueIso);
+
+      // Workers D1 path without quotesDispatchDueAt skips UPDATE rfqs
+      batchSpy.mockClear();
+      await domainQueries.bulkRecordRfqVendorInvitesInDB([
+        { rfqNumber: 'RFQ-3', vendorEmail: 'a@test.com' },
+        { rfqNumber: 'RFQ-3', vendorEmail: 'b@test.com' },
+      ]);
+      expect(batchSpy.mock.calls[0][1]).toHaveLength(2);
+
+      // Non-Workers (PG / D1 HTTP) path: 2 invite upserts without UPDATE rfqs + 1 UPDATE rfqs
+      jest.spyOn(d1Bridge, 'getD1Binding').mockReturnValue(null);
+      const pgQuery = jest.fn().mockResolvedValue({ rows: [{ id: 'ok' }] });
+      pool.pool = { query: pgQuery };
+      const pgRes = await domainQueries.bulkRecordRfqVendorInvitesInDB(
+        [
+          { rfqNumber: 'RFQ-4', vendorEmail: 'a@test.com' },
+          { rfqNumber: 'RFQ-4', vendorEmail: 'b@test.com' },
+        ],
+        { quotesDispatchDueAt: dueIso }
+      );
+      expect(pgRes).toHaveLength(2);
+      // 2 INSERT rfq_vendor_invites + 1 UPDATE rfqs = 3 queries (instead of 4)
+      expect(pgQuery).toHaveBeenCalledTimes(3);
+      expect(pgQuery.mock.calls[2][0]).toContain('UPDATE rfqs');
     });
 
     test('bulkInsertNotificationsInDB chunks the D1 HTTP adapter under the binding limit', async () => {

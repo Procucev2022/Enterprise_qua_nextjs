@@ -6,6 +6,7 @@ const identityQueries = require('../src/db/identityQueries');
 const authSessionQueries = require('../src/db/authSessionQueries');
 const authService = require('../src/services/authService');
 const storeService = require('../src/services/storeService');
+const mailerService = require('../src/services/mailerService');
 const adminAccountsQueries = require('../src/db/adminAccountsQueries');
 const { ADMIN_ACCOUNT_MESSAGES, IDENTITY_MASTER_DATA } = require('../src/config/constants');
 const { getTestToken } = require('./testHelpers');
@@ -23,6 +24,8 @@ describe('Admin Accounts Control Plane (/api/admin/accounts)', () => {
     authSessionQueries.clearMemoryRevocations();
     isTokenRevokedSpy = jest.spyOn(authSessionQueries, 'isTokenRevoked').mockResolvedValue(false);
     jest.spyOn(storeService, 'addAuditLogDurably').mockResolvedValue({ id: 'audit-1' });
+    jest.spyOn(mailerService, 'sendBuyerCredentialsEmail').mockResolvedValue({ sent: true, provider: 'gmail' });
+    jest.spyOn(mailerService, 'sendVendorCredentialsEmail').mockResolvedValue({ sent: true, provider: 'gmail' });
   });
 
   afterEach(() => {
@@ -177,14 +180,13 @@ describe('Admin Accounts Control Plane (/api/admin/accounts)', () => {
 
     test('supports SQL search, role filter, sort column, and large-DB pagination', async () => {
       jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
-      const querySpy = jest.spyOn(pool, 'query').mockImplementation(async (sql, params) => {
+      const querySpy = jest.spyOn(pool, 'query').mockImplementation(async (sql, params, options) => {
         if (sql.includes('AS buyers_count')) {
+          expect(options).toEqual(expect.objectContaining({ useCache: true, tag: 'user' }));
           return { rows: [{ buyers_count: 1000, vendors_count: 3000, rfqs_count: 42 }] };
         }
-        if (sql.includes('SELECT COUNT(*) AS cnt')) {
-          return { rows: [{ cnt: 15 }] };
-        }
-        expect(params).toEqual(expect.arrayContaining(['%acme%']));
+        expect(sql).toContain('COUNT(*) OVER() AS total_count');
+        expect(params).toEqual(expect.arrayContaining(['acme', 'acme\uffff']));
         return {
           rows: [
             {
@@ -197,6 +199,7 @@ describe('Admin Accounts Control Plane (/api/admin/accounts)', () => {
               created_ts: '2026-11-01T00:00:00.000Z',
               is_active: 0,
               role_name: 'ClientInitiator',
+              total_count: 15,
             },
           ],
         };
@@ -227,12 +230,19 @@ describe('Admin Accounts Control Plane (/api/admin/accounts)', () => {
       expect(res.body.details).toHaveProperty('phone');
     });
 
-    test('enforces unique email and phone checks with 409 Conflict', async () => {
+    test('enforces composite (email + phone) uniqueness while allowing same email with different phone or same phone with different email', async () => {
       jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
-      jest.spyOn(pool, 'rows').mockResolvedValue([
+      const existingUsers = [
         { uuid: 'dup-1', username: 'dup@company.com', email: 'dup@company.com', phone: '+919876500000' },
-      ]);
+      ];
+      jest.spyOn(pool, 'rows').mockImplementation(async (_sql, params) => {
+        const [lookupEmail, lookupPhone] = params || [];
+        return existingUsers.filter(
+          (u) => u.username.toLowerCase() === String(lookupEmail).toLowerCase() && u.phone === lookupPhone
+        );
+      });
 
+      // Same email + same phone -> 409 Conflict (only one buyer or vendor account allowed)
       const bothRes = await request(app)
         .post('/api/admin/accounts')
         .set('Authorization', `Bearer ${adminToken}`)
@@ -240,25 +250,116 @@ describe('Admin Accounts Control Plane (/api/admin/accounts)', () => {
       expect(bothRes.status).toBe(409);
       expect(bothRes.body.error).toBe(ADMIN_ACCOUNT_MESSAGES.EMAIL_AND_PHONE_EXIST);
 
-      jest.spyOn(pool, 'rows').mockResolvedValue([
-        { uuid: 'dup-2', username: 'other@company.com', email: 'other@company.com', phone: '+919876500000' },
-      ]);
-      const phoneRes = await request(app)
-        .post('/api/admin/accounts')
-        .set('Authorization', `Bearer ${adminToken}`)
-        .send({ role: 'vendor', email: 'fresh@company.com', phone: '+919876500000' });
-      expect(phoneRes.status).toBe(409);
-      expect(phoneRes.body.error).toBe(ADMIN_ACCOUNT_MESSAGES.PHONE_ALREADY_EXISTS);
+      jest.spyOn(identityQueries, 'resolveMasterUuid').mockImplementation(async (table) => {
+        if (table === 'role') return 'role-id';
+        if (table === 'org_types') return 'orgtype-id';
+        return 'status-id';
+      });
+      jest.spyOn(d1Bridge, 'getD1Binding').mockReturnValue({ prepare: jest.fn(), batch: jest.fn() });
+      jest.spyOn(d1Bridge, 'batchD1').mockResolvedValue([]);
+      jest.spyOn(pool, 'query').mockResolvedValue({
+        rows: [{ buyers_count: 2, vendors_count: 2, rfqs_count: 5 }],
+      });
 
-      jest.spyOn(pool, 'rows').mockResolvedValue([
-        { uuid: 'dup-3', username: 'emailonly@company.com', email: 'emailonly@company.com', phone: '+919876509999' },
-      ]);
-      const emailRes = await request(app)
+      // Same email + different phone -> 201 Created (separate account + vendor credentials email)
+      const sameEmailDiffPhoneRes = await request(app)
         .post('/api/admin/accounts')
         .set('Authorization', `Bearer ${adminToken}`)
-        .send({ role: 'buyer', email: 'emailonly@company.com', phone: '+919876508888' });
-      expect(emailRes.status).toBe(409);
-      expect(emailRes.body.error).toBe(ADMIN_ACCOUNT_MESSAGES.EMAIL_ALREADY_EXISTS);
+        .send({ role: 'vendor', email: 'dup@company.com', phone: '9381877777', password: 'InitPass@123' });
+      expect(sameEmailDiffPhoneRes.status).toBe(201);
+      expect(sameEmailDiffPhoneRes.body.credentialsEmailSent).toBe(true);
+      expect(mailerService.sendVendorCredentialsEmail).toHaveBeenCalledWith(
+        expect.objectContaining({
+          to: 'dup@company.com',
+          contactPhone: '+919381877777',
+          tempPassword: 'InitPass@123',
+          mailboxChannel: 'notifications',
+        })
+      );
+
+      // Same phone + different email -> 201 Created (separate account + buyer credentials email)
+      const samePhoneDiffEmailRes = await request(app)
+        .post('/api/admin/accounts')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ role: 'buyer', email: 'fresh@company.com', phone: '+919876500000' });
+      expect(samePhoneDiffEmailRes.status).toBe(201);
+      expect(samePhoneDiffEmailRes.body.credentialsEmailSent).toBe(true);
+      expect(mailerService.sendBuyerCredentialsEmail).toHaveBeenCalledWith(
+        expect.objectContaining({
+          to: 'fresh@company.com',
+          contactPhone: '+919876500000',
+          mobileNumber: '+919876500000',
+          mailboxChannel: 'notifications',
+        })
+      );
+    });
+
+    test('dispatches credentials email gracefully when mailer fails without failing account creation', async () => {
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+      jest.spyOn(pool, 'rows').mockResolvedValue([]);
+      jest.spyOn(identityQueries, 'resolveMasterUuid').mockResolvedValue('master-id');
+      jest.spyOn(d1Bridge, 'getD1Binding').mockReturnValue({ prepare: jest.fn(), batch: jest.fn() });
+      jest.spyOn(d1Bridge, 'batchD1').mockResolvedValue([]);
+      jest.spyOn(pool, 'query').mockResolvedValue({
+        rows: [{ buyers_count: 1, vendors_count: 0, rfqs_count: 0 }],
+      });
+      mailerService.sendBuyerCredentialsEmail.mockRejectedValueOnce(new Error('SMTP down'));
+
+      const res = await request(app)
+        .post('/api/admin/accounts')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ role: 'buyer', email: 'mailfail@company.com', phone: '9876501111' });
+
+      expect(res.status).toBe(201);
+      expect(res.body.credentialsEmailSent).toBe(false);
+    });
+
+    test('mailerService.sendVendorCredentialsEmail and sendBuyerCredentialsEmail route through configured notification sender without hardcoding', async () => {
+      mailerService.sendVendorCredentialsEmail.mockRestore();
+      mailerService.sendBuyerCredentialsEmail.mockRestore();
+      const origSmtpFrom = process.env.SMTP_FROM;
+      const origNotifEmail = process.env.NOTIFICATIONS_EMAIL_ADDRESS;
+      process.env.SMTP_FROM = 'rfq@procucev.com';
+      process.env.NOTIFICATIONS_EMAIL_ADDRESS = 'notificationsprocucev@gmail.com';
+      try {
+        const vendorMsg = mailerService.buildVendorOnboardingEmail({
+          to: 'vendor@acme.com',
+          recipientName: 'Acme Vendor',
+          buyerOrganizationName: 'Procucev Enterprise',
+          vendorCode: 'v-123',
+          tempPassword: 'Temp@123456',
+          contactPhone: '+919381877777',
+          mailboxChannel: 'notifications',
+        });
+        expect(vendorMsg.from).toBe('"Procucev Enterprise" <notificationsprocucev@gmail.com>');
+        expect(vendorMsg.replyTo).toBe('notificationsprocucev@gmail.com');
+
+        const buyerMsg = mailerService.buildBuyerCredentialsEmail({
+          to: 'buyer@acme.com',
+          recipientName: 'Acme Buyer',
+          tempPassword: 'Temp@123456',
+          contactPhone: '+919381877777',
+          mailboxChannel: 'notifications',
+        });
+        expect(buyerMsg.from).toBe('"Procucev Enterprise" <notificationsprocucev@gmail.com>');
+        expect(buyerMsg.replyTo).toBe('notificationsprocucev@gmail.com');
+
+        const result = await mailerService.sendVendorCredentialsEmail({
+          to: 'vendor@acme.com',
+          recipientName: 'Acme Vendor',
+          buyerOrganizationName: 'Procucev Enterprise',
+          vendorCode: 'v-123',
+          tempPassword: 'Temp@123456',
+          contactPhone: '+919381877777',
+          mailboxChannel: 'notifications',
+        });
+        expect(result).toEqual(expect.objectContaining({ sent: false }));
+      } finally {
+        if (origSmtpFrom === undefined) delete process.env.SMTP_FROM;
+        else process.env.SMTP_FROM = origSmtpFrom;
+        if (origNotifEmail === undefined) delete process.env.NOTIFICATIONS_EMAIL_ADDRESS;
+        else process.env.NOTIFICATIONS_EMAIL_ADDRESS = origNotifEmail;
+      }
     });
 
     test('creates buyer via D1 db.batch without BEGIN TRANSACTION and records audit entry', async () => {
@@ -740,6 +841,26 @@ describe('Admin Accounts Control Plane (/api/admin/accounts)', () => {
         phoneConflict: false,
         existingUser: null,
       });
+      jest.spyOn(pool, 'hasStorage').mockReturnValueOnce(true).mockReturnValueOnce(true);
+      jest.spyOn(identityQueries, 'findUserByEmailAndPhone').mockResolvedValueOnce({
+        uuid: 'u-same-pair',
+        email: 'x@y.com',
+        mobile: '+919000000001',
+      });
+      expect(await adminAccountsQueries.checkDuplicateEmailOrPhone('x@y.com', '+919000000001')).toEqual({
+        emailConflict: true,
+        phoneConflict: true,
+        existingUser: expect.objectContaining({ uuid: 'u-same-pair' }),
+      });
+      jest.spyOn(identityQueries, 'findUserByEmail').mockResolvedValueOnce({
+        uuid: 'u-email-only',
+        email: 'x@y.com',
+      });
+      expect(await adminAccountsQueries.checkDuplicateEmailOrPhone('x@y.com', '')).toEqual({
+        emailConflict: true,
+        phoneConflict: false,
+        existingUser: expect.objectContaining({ uuid: 'u-email-only' }),
+      });
 
       expect(adminAccountsQueries.parseAddressParts('')).toEqual({ address1: '', city: '', state: '' });
       expect(adminAccountsQueries.parseAddressParts('Jaipur')).toEqual({ address1: 'Jaipur', city: 'Jaipur', state: '' });
@@ -822,6 +943,81 @@ describe('Admin Accounts Control Plane (/api/admin/accounts)', () => {
       await expect(
         realSessionQueries.isTokenRevoked('sig-new', { userId: 'u-rev-1', issuedAtMs: nowMs + 1000 })
       ).resolves.toBe(false);
+    });
+
+    test('uses indexed fast-path filters for phone digits, email, and short searches', async () => {
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+      const calls = [];
+      jest.spyOn(pool, 'query').mockImplementation(async (sql, params, options) => {
+        calls.push({ sql, params, options });
+        if (sql.includes('AS buyers_count')) {
+          return { rows: [{ buyers_count: 1000, vendors_count: 3000, rfqs_count: 10 }] };
+        }
+        return { rows: [] };
+      });
+
+      const phoneRes = await adminAccountsQueries.listAdminAccounts({ search: '9391877013' });
+      expect(phoneRes.totalMatching).toBe(0);
+      expect(calls[1].params).toEqual(['9391877013', '9391877013\uffff', 250, 0]);
+      expect(calls[1].options.d1Text).toContain('u.phone >= $1 AND u.phone < $2');
+
+      calls.length = 0;
+      await adminAccountsQueries.listAdminAccounts({ search: 'buyer@acme.com' });
+      expect(calls[1].params).toEqual(['buyer@acme.com', 'buyer@acme.com\uffff', 250, 0]);
+      expect(calls[1].options.d1Text).toContain('u.email >= $1 COLLATE NOCASE AND u.email < $2 COLLATE NOCASE');
+
+      calls.length = 0;
+      await adminAccountsQueries.listAdminAccounts({ search: 'a' });
+      expect(calls[1].params).toEqual([250, 0]);
+      expect(calls[1].options.d1Text).not.toContain('COUNT(*) OVER()');
+    });
+
+    test('D1 EXPLAIN QUERY PLAN uses user/org indexes for phone, email, and default listing', () => {
+      let DatabaseSync;
+      try {
+        ({ DatabaseSync } = require('node:sqlite'));
+      } catch {
+        return;
+      }
+      const fs = require('fs');
+      const path = require('path');
+      const migration0057 = fs.readFileSync(
+        path.resolve(__dirname, '../src/db/migrations/0057_d1_admin_accounts_access_paths.d1.sql'),
+        'utf8'
+      );
+      const db = new DatabaseSync(':memory:');
+      db.exec(`
+        CREATE TABLE role (uuid TEXT PRIMARY KEY, role_name TEXT NOT NULL);
+        CREATE TABLE organization (uuid TEXT PRIMARY KEY, organization_name TEXT, organization_phonenumber TEXT, address1 TEXT, city TEXT, state TEXT, pincode TEXT, zip_code TEXT, country TEXT);
+        CREATE TABLE "user" (uuid TEXT PRIMARY KEY, username TEXT, email TEXT, full_name TEXT, first_name TEXT, phone TEXT, organization_name TEXT, org_uuid TEXT, role_uuid TEXT, created_ts TEXT, is_active INTEGER DEFAULT 1);
+        CREATE INDEX idx_user_phone ON "user" (phone);
+        CREATE INDEX idx_user_email_nocase ON "user" (email COLLATE NOCASE);
+        CREATE INDEX idx_organization_name_nocase ON organization (organization_name COLLATE NOCASE);
+        ${migration0057}
+      `);
+      const phonePlan = db.prepare(
+        'EXPLAIN QUERY PLAN SELECT u.uuid FROM "user" u WHERE u.phone >= ? AND u.phone < ? LIMIT 250'
+      ).all('9391877013', '9391877013\uffff').map((r) => r.detail).join(' | ');
+      expect(phonePlan).toContain('idx_user_phone');
+      expect(phonePlan).not.toContain('SCAN u');
+
+      const emailPlan = db.prepare(
+        'EXPLAIN QUERY PLAN SELECT u.uuid FROM "user" u WHERE u.email >= ? COLLATE NOCASE AND u.email < ? COLLATE NOCASE LIMIT 250'
+      ).all('ops@acme.com', 'ops@acme.com\uffff').map((r) => r.detail).join(' | ');
+      expect(emailPlan).toContain('idx_user_email_nocase');
+      expect(emailPlan).not.toContain('SCAN u');
+
+      const fullNamePlan = db.prepare(
+        'EXPLAIN QUERY PLAN SELECT u.uuid FROM "user" u WHERE u.full_name >= ? COLLATE NOCASE AND u.full_name < ? COLLATE NOCASE LIMIT 250'
+      ).all('ops', 'ops\uffff').map((r) => r.detail).join(' | ');
+      expect(fullNamePlan).toContain('idx_user_full_name_nocase');
+      expect(fullNamePlan).not.toContain('SCAN u');
+
+      const listPlan = db.prepare(
+        'EXPLAIN QUERY PLAN SELECT u.uuid FROM "user" u ORDER BY u.created_ts DESC, u.uuid ASC LIMIT 250'
+      ).all().map((r) => r.detail).join(' | ');
+      expect(listPlan).toContain('idx_user_created_ts');
+      expect(listPlan).not.toContain('USE TEMP B-TREE FOR ORDER BY');
     });
   });
 });

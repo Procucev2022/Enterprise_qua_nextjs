@@ -138,7 +138,7 @@ function checkVendorOwnershipWithContext(user, vendorOrEmail, buyerContext = nul
       }
       if (!hasExplicitOwnerId) {
         const matchesBuyerEmail = vBuyerEmail && (vBuyerEmail === uEmail || vBuyerEmail === sId || scopeSet.has(vBuyerEmail));
-        const matchesCompany = vCompany && orgName && vCompany === orgName;
+        const matchesCompany = Boolean(vCompany && orgName && vCompany === orgName);
         if (matchesBuyerEmail || matchesCompany) {
           return true;
         }
@@ -158,7 +158,6 @@ function checkVendorOwnershipWithContext(user, vendorOrEmail, buyerContext = nul
         'buyer_uploaded',
         'buyer_manual',
         'buyer_excel',
-        'vendor_master_ingestion',
         'historical_purchase_dump',
         'buyer',
         'manual_buyer_upload'
@@ -1075,6 +1074,9 @@ async function createVendor(req, res, next) {
       logger.warn('Failed to create vendor: Missing name or valid category', { body }, 'VENDOR_CONTROLLER');
       return res.status(400).json({ success: false, error: VENDOR_CATEGORY_VALIDATION_MESSAGES.CATEGORY_REQUIRED });
     }
+    if (req.user.role === 'vendor' && cleanCategories.minorCategories.length > MAX_VENDOR_SELF_SELECTED_CATEGORIES) {
+      return res.status(400).json({ success: false, error: VENDOR_CATEGORY_LIMIT_MESSAGE });
+    }
     body.name = cleanVendorName;
     body.majorCategory = cleanCategories.majorCategory;
     if (cleanCategories.minorCategories.length > 0) {
@@ -1232,6 +1234,19 @@ async function createVendor(req, res, next) {
   }
 }
 
+const MAX_VENDOR_SELF_SELECTED_CATEGORIES = 10;
+const VENDOR_CATEGORY_LIMIT_MESSAGE = `Vendors can select up to ${MAX_VENDOR_SELF_SELECTED_CATEGORIES} categories (excluding buyer-mapped categories).`;
+
+function countNonBuyerMappedCategories(categories, buyerMappedCategories) {
+  const buyerSet = new Set(
+    normalizeVendorCategoryList(Array.isArray(buyerMappedCategories) ? buyerMappedCategories : [])
+      .map((c) => c.toLowerCase())
+  );
+  return normalizeVendorCategoryList(Array.isArray(categories) ? categories : [])
+    .filter((c) => !buyerSet.has(c.toLowerCase()))
+    .length;
+}
+
 function sanitizeVendorCategoryUpdates(updates, existing, userRole, res) {
   if (!updates || typeof updates !== 'object') return true;
   const hasMajorUpdate = Object.prototype.hasOwnProperty.call(updates, 'majorCategory');
@@ -1253,6 +1268,13 @@ function sanitizeVendorCategoryUpdates(updates, existing, userRole, res) {
       return false;
     }
     updates.minorCategories = cleanedMinors;
+    if (
+      userRole === 'vendor' &&
+      countNonBuyerMappedCategories(cleanedMinors, existing?.clientMappedCategories) > MAX_VENDOR_SELF_SELECTED_CATEGORIES
+    ) {
+      res.status(400).json({ success: false, error: VENDOR_CATEGORY_LIMIT_MESSAGE });
+      return false;
+    }
     if (userRole === 'buyer' && updates.clientMappedCategories === undefined) {
       updates.clientMappedCategories = [...cleanedMinors];
     }
@@ -1320,12 +1342,46 @@ async function updateVendor(req, res, next) {
       logger.warn(`Vendor not found for update: ${id}`, { id }, 'VENDOR_CONTROLLER');
       return res.status(404).json({ success: false, error: `Vendor with ID ${id} not found.` });
     }
-    if (!(await assertVendorOwnership(req, res, existing))) return;
+    const isBuyerCategoryRequest =
+      req.user?.role === 'buyer' &&
+      (req.body?.majorCategory !== undefined ||
+        req.body?.minorCategories !== undefined ||
+        req.body?.clientMappedCategories !== undefined);
+    // Any explicit buyer or tenant ownership field blocks unowned shared-vendor category edits
+    // so buyers can never overwrite records imported or owned by other tenants/admins.
+    const hasExplicitTenantOwner = Boolean(
+      existing.buyerId ||
+      existing.buyerAccountId ||
+      existing.buyerEmail ||
+      existing.addedByBuyerCompany ||
+      existing.organizationId ||
+      existing.orgId ||
+      existing.buyerOrganizationId ||
+      existing.uploadedByOrgId ||
+      existing.uploadedBy ||
+      existing.uploadedByEmail ||
+      existing.createdBy
+    );
+
+    let buyerCategoryOnlyPlatformEdit = false;
+    if (isBuyerCategoryRequest && !hasExplicitTenantOwner) {
+      const isOwner = await checkVendorOwnership(req.user, existing);
+      if (!isOwner) {
+        buyerCategoryOnlyPlatformEdit = true;
+      }
+    }
+    if (!buyerCategoryOnlyPlatformEdit && !(await assertVendorOwnership(req, res, existing))) return;
     // A vendor editing their own record only gets the self-service field set. A buyer's edit drops the locked
     // statutory identifiers. An admin keeps full field access.
     let updates = { ...(req.body || {}) };
     if (req.user.role === 'vendor') {
       updates = pickVendorSelfEditFields(req.body);
+    } else if (buyerCategoryOnlyPlatformEdit) {
+      // Buyer editing unowned vendor: only extract category fields, ignore everything else
+      updates = {};
+      if (req.body.majorCategory !== undefined) updates.majorCategory = req.body.majorCategory;
+      if (req.body.minorCategories !== undefined) updates.minorCategories = req.body.minorCategories;
+      if (req.body.clientMappedCategories !== undefined) updates.clientMappedCategories = req.body.clientMappedCategories;
     } else if (req.user.role === 'buyer') {
       const { kept, dropped } = splitBuyerLockedFields(req.body);
       updates = kept;
@@ -1936,7 +1992,15 @@ async function reviseRating(req, res, next) {
     const scopedArg = buyerScope && buyerScope.length > 0 ? buyerScope : buyerId;
     let result = await storeService.reviseVendorRatingDurably(id, ratingData, scopedArg);
     if (!result && req.user.role === 'buyer') {
-      result = await storeService.reviseVendorRatingDurably(id, ratingData, 'all');
+      const candidateAll =
+        storeService.getVendorById(id, 'all') ||
+        (typeof storeService.getVendorByIdWithDBFallback === 'function'
+          ? await storeService.getVendorByIdWithDBFallback(id, 'all')
+          : null);
+      if (candidateAll) {
+        if (!(await assertVendorOwnership(req, res, candidateAll))) return;
+        result = await storeService.reviseVendorRatingDurably(id, ratingData, 'all');
+      }
     }
     if (!result && req.user.role === 'buyer') {
       const resolved = await resolveFallbackVendorRecord({
@@ -2097,12 +2161,36 @@ async function resolveFallbackVendorRecord({
 
   if (sanitizedVendorEmail) {
     vendor = await storeService.getVendorByIdWithDBFallback(sanitizedVendorEmail, buyerScope, { fresh: true });
-    if (vendor) return { vendor, missingEmail: false, missingCategory: false, promoted: false };
+    if (vendor && (allowForeign || checkForeignOwnership(vendor) || !id.startsWith(SYNTHETIC_MASTER_PREFIX))) {
+      return { vendor, missingEmail: false, missingCategory: false, promoted: false };
+    }
     // Trigger cross-buyer DB sync without exposing foreign buyer record in buyerScope
     const foreignCheck = await storeService.getVendorByIdWithDBFallback(sanitizedVendorEmail, 'all', { fresh: true });
     if (foreignCheck) {
       if (allowForeign || checkForeignOwnership(foreignCheck)) return { vendor: foreignCheck, missingEmail: false, missingCategory: false, promoted: false };
-      return { vendor: null, missingEmail: false, missingCategory: false, promoted: false };
+      let hasMasterRecord = Boolean(preloadedMasterRecord);
+      if (!hasMasterRecord && id.startsWith(SYNTHETIC_MASTER_PREFIX) && typeof vendorIngestionQueries.findVendorMasterRecord === 'function') {
+        const rawMasterId = id.slice(SYNTHETIC_MASTER_PREFIX.length);
+        const candidateOrgIds = Array.from(new Set(buyerScope.filter(Boolean)));
+        for (const orgCandidate of candidateOrgIds) {
+          const found = await vendorIngestionQueries.findVendorMasterRecord(rawMasterId, orgCandidate).catch(() => null);
+          if (found) {
+            preloadedMasterRecord = found;
+            hasMasterRecord = true;
+            break;
+          }
+        }
+        if (!hasMasterRecord && typeof vendorIngestionQueries.findVendorMasterRecordById === 'function') {
+          const foundById = await vendorIngestionQueries.findVendorMasterRecordById(rawMasterId).catch(() => null);
+          if (foundById) {
+            preloadedMasterRecord = foundById;
+            hasMasterRecord = true;
+          }
+        }
+      }
+      if (!hasMasterRecord) {
+        return { vendor: null, missingEmail: false, missingCategory: false, promoted: false };
+      }
     }
   }
 
@@ -2147,10 +2235,41 @@ async function resolveFallbackVendorRecord({
       if (requireEmail && !candidateEmail) return { vendor: null, missingEmail: true, missingCategory: false, promoted: false };
       if (candidateEmail) {
         vendor = await storeService.getVendorByIdWithDBFallback(candidateEmail, buyerScope, { fresh: true });
-        if (vendor) return { vendor, missingEmail: false, missingCategory: false, promoted: false };
+        if (vendor && (allowForeign || checkForeignOwnership(vendor))) {
+          return { vendor, missingEmail: false, missingCategory: false, promoted: false };
+        }
         const foreignMasterMatch = await storeService.getVendorByIdWithDBFallback(candidateEmail, 'all', { fresh: true });
         if (foreignMasterMatch) {
           if (allowForeign || checkForeignOwnership(foreignMasterMatch)) return { vendor: foreignMasterMatch, missingEmail: false, missingCategory: false, promoted: false };
+          const hasExplicitForeignOwner = Boolean(
+            foreignMasterMatch.buyerId || foreignMasterMatch.buyerAccountId || foreignMasterMatch.buyerEmail
+          );
+          const masterBelongsToCallerOrg = Boolean(
+            masterRec.organizationId &&
+              (masterRec.organizationId === resolvedOrgId || buyerScope.includes(masterRec.organizationId))
+          );
+          if (user?.role === 'buyer' && updates && typeof updates === 'object' && (!hasExplicitForeignOwner || masterBelongsToCallerOrg)) {
+            const masterTargetOrg = resolvedOrgId || masterRec.organizationId;
+            if (masterRec.id && masterTargetOrg && typeof vendorIngestionQueries.updateVendorMasterRecordActiveStatus === 'function') {
+              await vendorIngestionQueries
+                .updateVendorMasterRecordActiveStatus(masterRec.id, masterTargetOrg, updates)
+                .catch(() => null);
+            }
+            const fallbackVendor = buildBuyerMasterStatusFallbackVendor({
+              masterRec,
+              isActive: typeof updates.isActive === 'boolean' ? updates.isActive : true,
+              user,
+              buyerAccount,
+              buyerCompany,
+              metadataHint: bodyData,
+            });
+            return {
+              vendor: { ...fallbackVendor, ...updates },
+              missingEmail: false,
+              missingCategory: false,
+              promoted: true,
+            };
+          }
           return { vendor: null, missingEmail: false, missingCategory: false, promoted: false };
         }
       }
@@ -2743,6 +2862,17 @@ async function updateCategories(req, res, next) {
     // fell through to a 403, so a buyer could never save category taxonomy
     // for a vendor they themselves uploaded.
     if (!(await assertVendorOwnership(req, res, existing))) return;
+    if (req.user?.role === 'vendor') {
+      const effectiveSelfSelected = Array.isArray(vendorSelectedCategories)
+        ? vendorSelectedCategories
+        : cleanMinors || [];
+      if (
+        countNonBuyerMappedCategories(effectiveSelfSelected, existing.clientMappedCategories) >
+        MAX_VENDOR_SELF_SELECTED_CATEGORIES
+      ) {
+        return res.status(400).json({ success: false, error: VENDOR_CATEGORY_LIMIT_MESSAGE });
+      }
+    }
     if (isBuyerActor && (majorCategory !== undefined || cleanMinors !== undefined || cleanClientMapped !== undefined)) {
       const effectiveMajor = majorCategory !== undefined ? majorCategory : existing.majorCategory;
       const effectiveMinors = cleanMinors !== undefined ? cleanMinors : cleanClientMapped !== undefined ? cleanClientMapped : existing.minorCategories;
@@ -3122,21 +3252,12 @@ async function getVendorRfqCredits(req, res, next) {
       });
     }
 
-    const creditsInfo = storeService.getVendorRfqCredits(vendor.id, vendor);
-    if (pool.hasStorage() && typeof domainQueries.getVendorCreditTransactionsFromDB === 'function') {
-      try {
-        const ledgerRows = await domainQueries.getVendorCreditTransactionsFromDB(vendor.id, 1000);
-        if (Array.isArray(ledgerRows) && ledgerRows.length > 0) {
-          const { reconcileVendorCreditLedger } = require('../services/vendorCreditLedgerService');
-          const ledger = reconcileVendorCreditLedger(ledgerRows);
-          creditsInfo.freeCreditsAllocated = ledger.totalCreditsAllocated;
-          creditsInfo.freeCreditsUsed = ledger.totalCreditsConsumed;
-          creditsInfo.freeCreditsRemaining = ledger.availableCredits;
-        }
-      } catch (ledgerErr) {
-        logger.warn('Failed to reconcile header credits from ledger; using vendor snapshot', { vendorId: vendor.id, error: ledgerErr.message }, 'VENDOR_CONTROLLER');
-      }
-    }
+    const { reconcileCreditsSnapshotWithLedger } = require('../services/vendorCreditLedgerService');
+    const creditsInfo = await reconcileCreditsSnapshotWithLedger(
+      vendor.id,
+      storeService.getVendorRfqCredits(vendor.id, vendor),
+      { domainQueries, pool, logger }
+    );
     res.json({
       success: true,
       data: creditsInfo,

@@ -947,6 +947,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           logger.log('WARN', 'RFQ list not loaded because the session ended', { reason: result.reason }, 'RFQ_STORE');
           authClient.setSession(null, null);
           setCurrentUserSession(null);
+          setIsLoggedIn(false);
           setRfqs([]);
           setVendorOpportunities([]);
           setSessionCache('rfqs', []);
@@ -1189,6 +1190,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setAdminAccountsError(null);
     try {
       const result = await fetchAdminAccounts(params);
+      if (result.aborted) {
+        return;
+      }
       if (!result.success) {
         setAdminAccountsError(result.error || UI_STRINGS.infraControl.accountsLoadFailed);
         return;
@@ -1342,7 +1346,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           status: res.status,
           statusText: res.statusText,
         };
-        if (res.status === 404 || res.status === 409) {
+        if (res.status === 401) {
+          logger.log('WARN', 'Active buyer account lookup skipped because the session expired', metadata, 'BUYER_ACCOUNT');
+          authClient.setSession(null, null);
+          setCurrentUserSession(null);
+          setIsLoggedIn(false);
+        } else if (res.status === 404 || res.status === 409) {
           logger.log('WARN', 'Active buyer account is not linked to this session', metadata, 'BUYER_ACCOUNT');
         } else {
           logApiResponseFailure('Active buyer account lookup failed', res, 'BUYER_ACCOUNT', {
@@ -1628,6 +1637,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     } else if (r === 'vendor') {
       if (path.startsWith('/vendor/rfq-details')) {
         // Detail view fetches the single RFQ via /api/rfqs/:id; avoid forcing full-list refetches.
+        if (reload('vendorCredits')) tasks.push(loaders.refreshVendorCredits());
         tasks.push(loaders.ensureRFQs());
         tasks.push(loaders.ensureCategoryTaxonomy());
       } else if (
@@ -1650,6 +1660,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     } else if (r === 'category_manager' || r === 'admin') {
       const isStandaloneDbDashboard = (
         path.startsWith('/category-manager/dashboard') ||
+        path.startsWith('/category-manager/category-summary') ||
+        path.startsWith('/admin/category-summary') ||
         path.startsWith('/category-manager/all-rfqs') ||
         path.startsWith('/category-manager/internal-tasks') ||
         path.startsWith('/category-manager/login-logs') ||
@@ -1669,9 +1681,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         tasks.push(loaders.ensureVendors());
         tasks.push(loaders.ensureCategoryTaxonomy());
       } else if (r === 'admin' && path.startsWith('/admin/infra-control')) {
-        tasks.push(loaders.ensureRFQs(true));
-        tasks.push(loaders.ensureAdminAccounts(true));
-        tasks.push(loaders.refreshFromDB());
+        tasks.push(loaders.ensureAdminAccounts(reload('adminAccounts')));
       } else if (!isStandaloneDbDashboard) {
         // Vendors, evaluations, buyer accounts and audit logs all come from one shared
         // /api/bootstrap read. A separate refreshFromDB() here sent that read a second time.

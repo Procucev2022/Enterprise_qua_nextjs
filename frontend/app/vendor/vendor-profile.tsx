@@ -54,7 +54,8 @@ export default function VendorProfilePage() {
   // The category master has not loaded yet, so an empty list is not yet "no categories available".
   const isTaxonomyLoading = Boolean(isLoadingCategoryTaxonomy) && categoryTaxonomy.length === 0;
 
-  // Unlimited categories supported per vendor profile.
+  // Vendors can select up to 10 categories in their profile, excluding buyer-mapped categories.
+  const MAX_VENDOR_SELF_SELECTED_CATEGORIES = 10;
 
   // Loads the category master once. The store function is recreated on every render, so
   // listing it as a dependency would refetch on each render while the request fails.
@@ -286,12 +287,37 @@ export default function VendorProfilePage() {
   const isPanValid = (pan: string) => Boolean(usablePan(pan));
   // No longer need local isGstValid - using imported comprehensive validation
 
-  // Toggle Minor Category (unlimited selections)
+  const clientCats: string[] = loadedClientCats;
+  const flatSelectedCategories = Object.values(selectedMinor).flat();
+  const clientLower = clientCats.map((c: string) => c.toLowerCase().trim());
+  const vendorLower = flatSelectedCategories.map((c) => c.toLowerCase().trim());
+
+  const commonCategories = flatSelectedCategories.filter((v) => clientLower.includes(v.toLowerCase().trim()));
+  const vendorOnlyCategories = flatSelectedCategories.filter((v) => !clientLower.includes(v.toLowerCase().trim()));
+  const clientOnlyCategories = clientCats.filter((c: string) => !vendorLower.includes(c.toLowerCase().trim()));
+  const isAligned = clientCats.length > 0 && commonCategories.length === clientCats.length && flatSelectedCategories.length === clientCats.length;
+  const isSelfSelectedLimitReached = vendorOnlyCategories.length >= MAX_VENDOR_SELF_SELECTED_CATEGORIES;
+
+  const canAddVendorCategory = (categoryName: string) => {
+    const isBuyerMapped = clientLower.includes(categoryName.toLowerCase().trim());
+    if (!isBuyerMapped && vendorOnlyCategories.length >= MAX_VENDOR_SELF_SELECTED_CATEGORIES) {
+      showToast(
+        'Category Limit Reached',
+        `You can select up to ${MAX_VENDOR_SELF_SELECTED_CATEGORIES} categories (excluding buyer-mapped categories).`,
+        'warning'
+      );
+      return false;
+    }
+    return true;
+  };
+
+  // Toggle Minor Category (max 10 self-selected, excluding buyer-mapped categories)
   const toggleMinorCategory = (majorName: string, minorName: string) => {
     const currentList = selectedMinor[majorName] || [];
     const isCurrentlyChecked = currentList.includes(minorName);
 
     if (!isCurrentlyChecked) {
+      if (!canAddVendorCategory(minorName)) return;
       setSelectedMajor((majors) => (majors.includes(majorName) ? majors : [...majors, majorName]));
       setSelectedMinor((prev) => ({
         ...prev,
@@ -386,6 +412,8 @@ export default function VendorProfilePage() {
         return;
       }
 
+      if (!canAddVendorCategory(matchedMinor)) return;
+
       setSelectedMajor((majors) => (majors.includes(matchedMajor) ? majors : [...majors, matchedMajor]));
       setSelectedMinor((prev) => ({
         ...prev,
@@ -410,6 +438,8 @@ export default function VendorProfilePage() {
       setCustomCategoryInput('');
       return;
     }
+
+    if (!canAddVendorCategory(trimmed)) return;
 
     setSelectedMajor((majors) => (majors.includes(otherGroup) ? majors : [...majors, otherGroup]));
     setSelectedMinor((prev) => ({
@@ -503,16 +533,6 @@ export default function VendorProfilePage() {
 
   // Buyer-mapped categories come only from this vendor's own backend record. The shared store
   // copy is not scoped to a vendor, so it is never substituted here.
-  const clientCats: string[] = loadedClientCats;
-  const flatSelectedCategories = Object.values(selectedMinor).flat();
-  const clientLower = clientCats.map((c: string) => c.toLowerCase().trim());
-  const vendorLower = flatSelectedCategories.map((c) => c.toLowerCase().trim());
-
-  const commonCategories = flatSelectedCategories.filter((v) => clientLower.includes(v.toLowerCase().trim()));
-  const vendorOnlyCategories = flatSelectedCategories.filter((v) => !clientLower.includes(v.toLowerCase().trim()));
-  const clientOnlyCategories = clientCats.filter((c: string) => !vendorLower.includes(c.toLowerCase().trim()));
-  const isAligned = clientCats.length > 0 && commonCategories.length === clientCats.length && flatSelectedCategories.length === clientCats.length;
-
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!companyName.trim() || !panNumber.trim() || !gstNumber.trim()) {
@@ -533,6 +553,14 @@ export default function VendorProfilePage() {
     }
     if (flatSelectedCategories.length === 0) {
       showToast('Validation Error', 'Select at least one manufacturing / supply category.', 'warning');
+      return;
+    }
+    if (vendorOnlyCategories.length > MAX_VENDOR_SELF_SELECTED_CATEGORIES) {
+      showToast(
+        'Category Limit Exceeded',
+        `You can select up to ${MAX_VENDOR_SELF_SELECTED_CATEGORIES} categories (excluding buyer-mapped categories). Currently ${vendorOnlyCategories.length} self-selected.`,
+        'warning'
+      );
       return;
     }
     if (pincode.trim() && pincodeError) {
@@ -995,7 +1023,17 @@ export default function VendorProfilePage() {
               </p>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className={`text-xs font-mono font-bold px-3 py-1 rounded-full border ${
+                vendorOnlyCategories.length > MAX_VENDOR_SELF_SELECTED_CATEGORIES
+                  ? 'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border-rose-200'
+                  : 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border-indigo-200'
+              }`}>
+                <LoadingValue loading={isLoadingProfile} label={UI_STRINGS.loadingStates.messages.profile}>
+                  {vendorOnlyCategories.length} / {MAX_VENDOR_SELF_SELECTED_CATEGORIES}
+                </LoadingValue>{' '}
+                Self-Selected (excl. Buyer)
+              </span>
               <span className="text-xs font-mono font-bold px-3 py-1 rounded-full border bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-200">
                 <LoadingValue loading={isLoadingProfile} label={UI_STRINGS.loadingStates.messages.profile}>
                   {totalSelectedMinorCount}
@@ -1418,14 +1456,18 @@ export default function VendorProfilePage() {
                       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
                         {cat.minorCategories.map((minor) => {
                           const isMinorChecked = selectedMinorsInCat.includes(minor);
-                          const isClientMapped = clientCats.includes(minor);
+                          const isClientMapped = clientLower.includes(minor.toLowerCase().trim());
+                          const isLimitBlocked = !isMinorChecked && !isClientMapped && isSelfSelectedLimitReached;
                           return (
                             <label
                               key={minor}
-                              className={`p-2 rounded-xl border text-[11px] font-medium flex items-center gap-2 cursor-pointer transition-colors ${
+                              title={isLimitBlocked ? `Maximum ${MAX_VENDOR_SELF_SELECTED_CATEGORIES} self-selected categories reached (excluding buyer-mapped)` : undefined}
+                              className={`p-2 rounded-xl border text-[11px] font-medium flex items-center gap-2 transition-colors ${
                                 isMinorChecked
-                                  ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
-                                  : 'bg-slate-50 dark:bg-gray-950 text-slate-700 dark:text-gray-300 border-slate-200 dark:border-gray-800 hover:border-slate-300 dark:hover:border-gray-700'
+                                  ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs cursor-pointer'
+                                  : isLimitBlocked
+                                    ? 'bg-slate-100 dark:bg-gray-900 text-slate-400 dark:text-gray-600 border-slate-200 dark:border-gray-800 opacity-60 cursor-not-allowed'
+                                    : 'bg-slate-50 dark:bg-gray-950 text-slate-700 dark:text-gray-300 border-slate-200 dark:border-gray-800 hover:border-slate-300 dark:hover:border-gray-700 cursor-pointer'
                               }`}
                             >
                               <input

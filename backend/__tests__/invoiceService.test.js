@@ -22,14 +22,14 @@ describe('invoiceService', () => {
       expect(formatReceiptStatus(link)).toBe('Cancelled');
     });
 
-    it('should return "Expired" for expired status', () => {
+    it('should return "Failed" for expired status', () => {
       const link = { status: 'expired' };
-      expect(formatReceiptStatus(link)).toBe('Expired');
+      expect(formatReceiptStatus(link)).toBe('Failed');
     });
 
-    it('should return "failed" for failed status', () => {
+    it('should return "Failed" for failed status', () => {
       const link = { status: 'failed' };
-      expect(formatReceiptStatus(link)).toBe('failed');
+      expect(formatReceiptStatus(link)).toBe('Failed');
     });
 
     it('should return "Unpaid / Pending" for pending status', () => {
@@ -63,7 +63,7 @@ describe('invoiceService', () => {
     it('should handle case-insensitive status strings', () => {
       expect(formatReceiptStatus({ status: 'PAID' })).toBe('Paid');
       expect(formatReceiptStatus({ status: 'CANCELLED' })).toBe('Cancelled');
-      expect(formatReceiptStatus({ status: 'EXPIRED' })).toBe('Expired');
+      expect(formatReceiptStatus({ status: 'EXPIRED' })).toBe('Failed');
     });
 
     it('should return status string for unrecognized status', () => {
@@ -109,10 +109,10 @@ describe('invoiceService', () => {
       expect(formatReceiptStatus({ status: 'pending' })).toBe('Unpaid / Pending');
       expect(formatReceiptStatus({ status: 'cancelled' })).toBe('Cancelled');
       expect(formatReceiptStatus({ status: 'canceled' })).toBe('Cancelled');
-      expect(formatReceiptStatus({ status: 'expired' })).toBe('Expired');
+      expect(formatReceiptStatus({ status: 'expired' })).toBe('Failed');
       expect(formatReceiptStatus({ status: 'paid' })).toBe('Paid');
       expect(formatReceiptStatus({ status: 'active', activated: true })).toBe('Paid & Activated');
-      expect(formatReceiptStatus({ status: 'failed' })).toBe('failed');
+      expect(formatReceiptStatus({ status: 'failed' })).toBe('Failed');
 
       const pdf = generatePureReceiptPdf({
         link: { id: 'pl-active-1', planId: 'connect', amount: 8848.82, status: 'active', activated: false },
@@ -312,10 +312,10 @@ describe('invoiceService', () => {
       expect(formatReceiptStatus({ status: 'pending' })).toBe('Unpaid / Pending');
       expect(formatReceiptStatus({ status: 'cancelled' })).toBe('Cancelled');
       expect(formatReceiptStatus({ status: 'canceled' })).toBe('Cancelled');
-      expect(formatReceiptStatus({ status: 'expired' })).toBe('Expired');
+      expect(formatReceiptStatus({ status: 'expired' })).toBe('Failed');
       expect(formatReceiptStatus({ status: 'paid' })).toBe('Paid');
       expect(formatReceiptStatus({ status: 'active', activated: true })).toBe('Paid & Activated');
-      expect(formatReceiptStatus({ status: 'failed' })).toBe('failed');
+      expect(formatReceiptStatus({ status: 'failed' })).toBe('Failed');
 
       const pdf = generatePureReceiptPdf({
         link: { id: 'pl-active-1', planId: 'connect', amount: 8848.82, status: 'active', activated: false },

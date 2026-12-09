@@ -260,17 +260,13 @@ async function getLiveAdminCounts() {
   }
   const result = await pool.query(
     `SELECT
-       (SELECT COUNT(*)
-          FROM "user" u
-          JOIN role r ON r.uuid = u.role_uuid
-         WHERE lower(r.role_name) IN (${BUYER_ROLE_SQL_LIST})) AS buyers_count,
-       (SELECT COUNT(*)
-          FROM "user" u
-          JOIN role r ON r.uuid = u.role_uuid
-         WHERE lower(r.role_name) IN (${VENDOR_ROLE_SQL_LIST})) AS vendors_count,
-       (SELECT COUNT(*) FROM rfqs) AS rfqs_count`,
+       COALESCE(SUM(CASE WHEN lower(r.role_name) IN (${BUYER_ROLE_SQL_LIST}) THEN 1 ELSE 0 END), 0) AS buyers_count,
+       COALESCE(SUM(CASE WHEN lower(r.role_name) IN (${VENDOR_ROLE_SQL_LIST}) THEN 1 ELSE 0 END), 0) AS vendors_count,
+       (SELECT COUNT(*) FROM rfqs) AS rfqs_count
+       FROM "user" u
+       JOIN role r ON r.uuid = u.role_uuid`,
     [],
-    { d1: true }
+    { d1: true, useCache: true, tag: 'user', ttlMs: ADMIN_ACCOUNT_LIMITS.COUNTS_CACHE_TTL_MS }
   );
   const row = result.rows[0] || {};
   const buyersCount = Number(row.buyers_count || 0);
@@ -281,6 +277,40 @@ async function getLiveAdminCounts() {
     vendorsCount,
     allAccountsCount: buyersCount + vendorsCount,
     rfqsCount,
+  };
+}
+
+function buildAdminAccountSearchFilter(cleanSearch, params) {
+  if (!cleanSearch || cleanSearch.length < ADMIN_ACCOUNT_LIMITS.MIN_SEARCH_LENGTH) {
+    return { hasFilter: false, pgClause: '', d1Clause: '' };
+  }
+  const digitsOnly = cleanSearch.replace(/\D/g, '');
+  if (
+    digitsOnly.length >= ADMIN_ACCOUNT_LIMITS.PHONE_EXACT_MIN_DIGITS &&
+    /^[+\d\s()-]+$/.test(cleanSearch)
+  ) {
+    const startIdx = params.length + 1;
+    const endIdx = params.length + 2;
+    params.push(digitsOnly, `${digitsOnly}\uffff`);
+    const phoneClause = `(u.phone >= $${startIdx} AND u.phone < $${endIdx})`;
+    return { hasFilter: true, pgClause: phoneClause, d1Clause: phoneClause };
+  }
+
+  const startIdx = params.length + 1;
+  const endIdx = params.length + 2;
+  params.push(cleanSearch, `${cleanSearch}\uffff`);
+  if (cleanSearch.includes('@')) {
+    return {
+      hasFilter: true,
+      pgClause: `((lower(u.email) >= $${startIdx} AND lower(u.email) < $${endIdx}) OR (lower(u.username) >= $${startIdx} AND lower(u.username) < $${endIdx}))`,
+      d1Clause: `((u.email >= $${startIdx} COLLATE NOCASE AND u.email < $${endIdx} COLLATE NOCASE) OR (u.username >= $${startIdx} COLLATE NOCASE AND u.username < $${endIdx} COLLATE NOCASE))`,
+    };
+  }
+
+  return {
+    hasFilter: true,
+    pgClause: `((lower(u.email) >= $${startIdx} AND lower(u.email) < $${endIdx}) OR (lower(u.full_name) >= $${startIdx} AND lower(u.full_name) < $${endIdx}) OR (lower(o.organization_name) >= $${startIdx} AND lower(o.organization_name) < $${endIdx}))`,
+    d1Clause: `((u.email >= $${startIdx} COLLATE NOCASE AND u.email < $${endIdx} COLLATE NOCASE) OR (u.full_name >= $${startIdx} COLLATE NOCASE AND u.full_name < $${endIdx} COLLATE NOCASE) OR (o.organization_name >= $${startIdx} COLLATE NOCASE AND o.organization_name < $${endIdx} COLLATE NOCASE))`,
   };
 }
 
@@ -302,43 +332,23 @@ async function listAdminAccounts({
 
   const cleanSearch = String(search || '').trim().toLowerCase();
   const params = [];
-  const whereClauses = [`lower(r.role_name) IN (${roleSqlList})`];
-  if (cleanSearch) {
-    params.push(`%${cleanSearch}%`);
-    whereClauses.push(
-      `(lower(coalesce(u.organization_name, o.organization_name, '')) LIKE $1
-        OR lower(coalesce(u.full_name, u.first_name, '')) LIKE $1
-        OR lower(coalesce(u.email, u.username, '')) LIKE $1
-        OR lower(coalesce(u.phone, o.organization_phonenumber, '')) LIKE $1
-        OR lower(coalesce(o.address1, '') || ' ' || coalesce(o.city, '') || ' ' || coalesce(o.state, '')) LIKE $1)`
-    );
-  }
-  const whereSql = whereClauses.join(' AND ');
+  const searchFilter = buildAdminAccountSearchFilter(cleanSearch, params);
+  const roleClause = `lower(r.role_name) IN (${roleSqlList})`;
+  const pgWhereSql = searchFilter.hasFilter ? `${roleClause} AND ${searchFilter.pgClause}` : roleClause;
+  const d1WhereSql = searchFilter.hasFilter ? `${roleClause} AND ${searchFilter.d1Clause}` : roleClause;
 
-  let totalMatching;
-  if (!cleanSearch) {
-    if (role === 'buyer') totalMatching = counts.buyersCount;
-    else if (role === 'vendor') totalMatching = counts.vendorsCount;
-    else totalMatching = counts.allAccountsCount;
-  } else {
-    const countRes = await pool.query(
-      `SELECT COUNT(*) AS cnt
-         FROM "user" u
-         JOIN role r ON r.uuid = u.role_uuid
-         LEFT JOIN organization o ON o.uuid = u.org_uuid
-        WHERE ${whereSql}`,
-      params,
-      { d1: true }
-    );
-    totalMatching = Number(countRes.rows[0]?.cnt || 0);
-  }
+  let unfilteredTotal = counts.allAccountsCount;
+  if (role === 'buyer') unfilteredTotal = counts.buyersCount;
+  else if (role === 'vendor') unfilteredTotal = counts.vendorsCount;
 
   const numericLimit = Number(limit);
   let effectiveLimit;
   if (Number.isInteger(numericLimit) && numericLimit > 0) {
     effectiveLimit = Math.min(numericLimit, ADMIN_ACCOUNT_LIMITS.MAX_PAGE_LIMIT);
-  } else if (totalMatching <= ADMIN_ACCOUNT_LIMITS.AUTO_FULL_RETURN_THRESHOLD) {
-    effectiveLimit = Math.max(totalMatching, 1);
+  } else if (searchFilter.hasFilter) {
+    effectiveLimit = ADMIN_ACCOUNT_LIMITS.LARGE_DB_DEFAULT_PAGE_LIMIT;
+  } else if (unfilteredTotal <= ADMIN_ACCOUNT_LIMITS.AUTO_FULL_RETURN_THRESHOLD) {
+    effectiveLimit = Math.max(unfilteredTotal, 1);
   } else {
     effectiveLimit = ADMIN_ACCOUNT_LIMITS.LARGE_DB_DEFAULT_PAGE_LIMIT;
   }
@@ -351,14 +361,24 @@ async function listAdminAccounts({
   const offsetIdx = params.length + 2;
   const queryParams = [...params, effectiveLimit, safeOffset];
 
-  const rowsRes = await pool.query(
-    `${USER_ACCOUNT_SELECT}
-      WHERE ${whereSql}
+  const selectWithWindowCount = searchFilter.hasFilter
+    ? USER_ACCOUNT_SELECT.replace('FROM "user" u', ', COUNT(*) OVER() AS total_count\n    FROM "user" u')
+    : USER_ACCOUNT_SELECT;
+
+  const pgSql = `${selectWithWindowCount}
+      WHERE ${pgWhereSql}
       ORDER BY ${sortExpr} ${dir}, u.uuid ASC
-      LIMIT $${limitIdx} OFFSET $${offsetIdx}`,
-    queryParams,
-    { d1: true }
-  );
+      LIMIT $${limitIdx} OFFSET $${offsetIdx}`;
+  const d1Sql = `${selectWithWindowCount}
+      WHERE ${d1WhereSql}
+      ORDER BY ${sortExpr} ${dir}, u.uuid ASC
+      LIMIT $${limitIdx} OFFSET $${offsetIdx}`;
+
+  const rowsRes = await pool.query(pgSql, queryParams, { d1: true, d1Text: d1Sql });
+
+  const totalMatching = searchFilter.hasFilter
+    ? (rowsRes.rows.length > 0 ? Number(rowsRes.rows[0].total_count ?? rowsRes.rows.length) : 0)
+    : unfilteredTotal;
 
   const accounts = rowsRes.rows.map(mapAccountRow).filter(Boolean);
   return {
@@ -379,45 +399,30 @@ async function findAccountById(accountId) {
   return mapAccountRow(rows[0]);
 }
 
+/**
+ * Checks composite `(email, phone)` uniqueness against `idx_user_email_phone_unique`
+ * (`0046_user_email_phone_composite_unique`).
+ * - Same email + different phone -> returns no conflict (separate account allowed).
+ * - Same phone + different email -> returns no conflict (separate account allowed).
+ * - Same email + same phone      -> returns `{ emailConflict: true, phoneConflict: true }` (409).
+ * Falls back to `findUserByEmail` only when `normalizedPhone` is empty.
+ */
 async function checkDuplicateEmailOrPhone(email, normalizedPhone) {
   if (!pool.hasStorage()) {
     return { emailConflict: false, phoneConflict: false, existingUser: null };
   }
   const cleanEmail = String(email).trim().toLowerCase();
-  const cleanPhone = String(normalizedPhone).trim();
-  const rows = cleanPhone
-    ? await pool.rows(
-        `SELECT uuid, username, email, phone
-           FROM "user"
-          WHERE lower(username) = lower($1)
-             OR lower(coalesce(email, '')) = lower($1)
-             OR phone = $2
-          LIMIT 10`,
-        [cleanEmail, cleanPhone],
-        { d1: true }
-      )
-    : await pool.rows(
-        `SELECT uuid, username, email, phone
-           FROM "user"
-          WHERE lower(username) = lower($1)
-             OR lower(coalesce(email, '')) = lower($1)
-          LIMIT 10`,
-        [cleanEmail],
-        { d1: true }
-      );
-
-  let emailConflict = false;
-  let phoneConflict = false;
-  for (const row of rows) {
-    const rowEmail = String(row.email || row.username || '').trim().toLowerCase();
-    if (rowEmail === cleanEmail) emailConflict = true;
-    if (cleanPhone && String(row.phone || '').trim() === cleanPhone) phoneConflict = true;
+  const cleanPhone = String(normalizedPhone || '').trim();
+  const existingUser = cleanPhone
+    ? await identityQueries.findUserByEmailAndPhone(cleanEmail, cleanPhone)
+    : await identityQueries.findUserByEmail(cleanEmail);
+  if (!existingUser) {
+    return { emailConflict: false, phoneConflict: false, existingUser: null };
   }
-
   return {
-    emailConflict,
-    phoneConflict,
-    existingUser: rows[0] || null,
+    emailConflict: true,
+    phoneConflict: Boolean(cleanPhone),
+    existingUser,
   };
 }
 
@@ -468,12 +473,12 @@ function buildRoleProfileStatements({ targetRole, accountId, email, buyerProfile
   if (targetRole === 'vendor') {
     return [
       {
-        text: 'DELETE FROM buyer_accounts WHERE id = $1 OR lower(corporate_email) = lower($2)',
-        params: [accountId, email],
+        text: 'DELETE FROM buyer_accounts WHERE id = $1',
+        params: [accountId],
       },
       {
-        text: 'DELETE FROM vendors WHERE id = $1 OR lower(email) = lower($2)',
-        params: [accountId, email],
+        text: 'DELETE FROM vendors WHERE id = $1',
+        params: [accountId],
       },
       {
         text: `INSERT INTO vendors (id, email, major_category, status, source, created_at, updated_at, raw)
@@ -493,12 +498,12 @@ function buildRoleProfileStatements({ targetRole, accountId, email, buyerProfile
 
   return [
     {
-      text: 'DELETE FROM vendors WHERE id = $1 OR lower(email) = lower($2)',
-      params: [accountId, email],
+      text: 'DELETE FROM vendors WHERE id = $1',
+      params: [accountId],
     },
     {
-      text: 'DELETE FROM buyer_accounts WHERE id = $1 OR lower(corporate_email) = lower($2)',
-      params: [accountId, email],
+      text: 'DELETE FROM buyer_accounts WHERE id = $1',
+      params: [accountId],
     },
     {
       text: `INSERT INTO buyer_accounts (id, corporate_email, status, is_active, created_at, updated_at, raw)
@@ -656,6 +661,7 @@ async function createAdminAccount({ role, email, phone, companyName, name, addre
     account: createdAccount,
     buyerProfile,
     vendorProfile,
+    temporaryPassword: resolvedPassword,
   };
 }
 
@@ -781,12 +787,12 @@ async function deleteAdminAccount({ account }) {
   const revokedAtMs = Date.now();
   const statements = [
     {
-      text: 'DELETE FROM buyer_accounts WHERE id = $1 OR lower(corporate_email) = lower($2)',
-      params: [account.id, account.email],
+      text: 'DELETE FROM buyer_accounts WHERE id = $1',
+      params: [account.id],
     },
     {
-      text: 'DELETE FROM vendors WHERE id = $1 OR lower(email) = lower($2)',
-      params: [account.id, account.email],
+      text: 'DELETE FROM vendors WHERE id = $1',
+      params: [account.id],
     },
     {
       text: 'DELETE FROM "user" WHERE uuid = $1',

@@ -12,12 +12,14 @@ const {
   VENDOR_INVITE_PORTAL_REDIRECT_NOTIFICATION,
   VENDOR_CM_ONBOARDING_NOTIFICATION,
   VENDOR_MAILBOX_CHANNELS,
+  ACCOUNT_CREDENTIALS_MAILBOX_CHANNEL,
   VENDOR_INVITE_ORIGINS,
   VENDOR_FREE_CREDITS_LIMIT,
   EMAIL_REGEX,
   isRfqConcluded,
   resolveRfqBiddingWindowEndMs,
   formatMessage,
+  getConfiguredNotificationsMailbox,
 } = require('../config/constants');
 const {
   buildEmail1_RfqCreatedAccountAutoCreated,
@@ -176,6 +178,23 @@ function fromAddress() {
   // No default sender. A personal mailbox must never be used when SMTP_FROM / SMTP_USER are unset.
   const user = getEnv('SMTP_FROM') || getEnv('SMTP_USER') || '';
   if (!user) return '';
+  if (user.includes('<') && user.includes('>')) {
+    return user;
+  }
+  return `"Procucev Enterprise" <${user}>`;
+}
+
+function notificationsAddress() {
+  return getConfiguredNotificationsMailbox({
+    NOTIFICATIONS_EMAIL_ADDRESS: getEnv('NOTIFICATIONS_EMAIL_ADDRESS'),
+    NOTIFICATIONS_GMAIL_SENDER_EMAIL: getEnv('NOTIFICATIONS_GMAIL_SENDER_EMAIL'),
+    OTP_GMAIL_SENDER_EMAIL: getEnv('OTP_GMAIL_SENDER_EMAIL'),
+  });
+}
+
+function notificationsFromAddress() {
+  const user = notificationsAddress();
+  if (!user) return fromAddress();
   if (user.includes('<') && user.includes('>')) {
     return user;
   }
@@ -689,6 +708,7 @@ const DELIVERY_CHANNEL = {
   BUYER: 'buyer',
   VENDOR: 'vendor',
   QUOTE_ALERT: 'quoteAlert',
+  NOTIFICATIONS: ACCOUNT_CREDENTIALS_MAILBOX_CHANNEL,
 };
 
 // RFC 3834: marks a notice as an automatic reply, so auto-responders (and our
@@ -719,6 +739,9 @@ function getGmailClientId(identityId = null) {
   if (identityId === 'vendorDirect' || identityId === 'vendor') {
     return getEnv('VENDOR_DIRECT_RFQ_GMAIL_CLIENT_ID') || getEnv('VENDOR_GMAIL_CLIENT_ID') || getEnv('GMAIL_CLIENT_ID');
   }
+  if (identityId === 'notifications') {
+    return getEnv('NOTIFICATIONS_GMAIL_CLIENT_ID') || getEnv('GMAIL_CLIENT_ID');
+  }
   return getEnv('GMAIL_CLIENT_ID') || getEnv('VENDOR_GMAIL_CLIENT_ID');
 }
 
@@ -729,6 +752,9 @@ function getGmailClientSecret(identityId = null) {
   if (identityId === 'vendorDirect' || identityId === 'vendor') {
     return getEnv('VENDOR_DIRECT_RFQ_GMAIL_CLIENT_SECRET') || getEnv('VENDOR_GMAIL_CLIENT_SECRET') || getEnv('GMAIL_CLIENT_SECRET');
   }
+  if (identityId === 'notifications') {
+    return getEnv('NOTIFICATIONS_GMAIL_CLIENT_SECRET') || getEnv('GMAIL_CLIENT_SECRET');
+  }
   return getEnv('GMAIL_CLIENT_SECRET') || getEnv('VENDOR_GMAIL_CLIENT_SECRET');
 }
 
@@ -737,6 +763,13 @@ function gmailIdentities() {
   const baseClientSecret = getGmailClientSecret();
   const identities = [
     { id: 'otp', refreshToken: getEnv('OTP_GMAIL_REFRESH_TOKEN'), sender: getEnv('OTP_GMAIL_SENDER_EMAIL') },
+    {
+      id: 'notifications',
+      refreshToken: getEnv('NOTIFICATIONS_GMAIL_REFRESH_TOKEN') || getEnv('OTP_GMAIL_REFRESH_TOKEN'),
+      sender: notificationsAddress(),
+      clientId: getGmailClientId('notifications'),
+      clientSecret: getGmailClientSecret('notifications'),
+    },
     { id: 'buyer', refreshToken: getEnv('GMAIL_REFRESH_TOKEN'), sender: getEnv('GMAIL_SENDER_EMAIL') },
     {
       id: 'vendorDirect',
@@ -925,6 +958,8 @@ function gmailRouteFor(channel, critical, vendorChannel = null) {
     }
   } else if (channel === DELIVERY_CHANNEL.QUOTE_ALERT) {
     order.push('quoteAlert', 'buyer');
+  } else if (channel === DELIVERY_CHANNEL.NOTIFICATIONS) {
+    order.push('notifications', 'otp', 'buyer');
   } else {
     order.push('buyer');
   }
@@ -1083,10 +1118,14 @@ async function routeDelivery(message, label, { channel = DELIVERY_CHANNEL.BUYER,
 
   const attempts = [];
   let lastError;
+  let earliestCooldownUntil = null;
   try {
     for (const step of steps) {
       const cooldown = mailTransport.getCooldown(step.key);
       if (cooldown) {
+        if (Number.isFinite(cooldown.until) && (earliestCooldownUntil === null || cooldown.until < earliestCooldownUntil)) {
+          earliestCooldownUntil = cooldown.until;
+        }
         attempts.push({ provider: step.label, skipped: `cooling down until ${new Date(cooldown.until).toISOString()}` });
         continue;
       }
@@ -1112,11 +1151,19 @@ async function routeDelivery(message, label, { channel = DELIVERY_CHANNEL.BUYER,
       }
     }
 
+    const allSkippedOnCooldown = !lastError;
     const failure =
       lastError ||
-      Object.assign(new Error(`Every mail provider is cooling down — ${label} not sent`), { code: 'MAIL_PROVIDERS_COOLING_DOWN' });
+      Object.assign(new Error(`Every mail provider is cooling down — ${label} not sent`), {
+        code: 'MAIL_PROVIDERS_COOLING_DOWN',
+        ...(earliestCooldownUntil !== null ? { cooldownUntil: earliestCooldownUntil } : {}),
+      });
     failure.deliveryAttempts = attempts;
-    logger.error(`All mail providers failed for ${label} to ${message.to}`, { attempts, channel }, 'MAILER_SERVICE');
+    if (allSkippedOnCooldown) {
+      logger.warn(`Mail delivery deferred (all providers cooling down) for ${label} to ${message.to}`, { attempts, channel }, 'MAILER_SERVICE');
+    } else {
+      logger.error(`All mail providers failed for ${label} to ${message.to}`, { attempts, channel }, 'MAILER_SERVICE');
+    }
     throw failure;
   } finally {
     await mailTransport.flushPendingCooldownWrites();
@@ -1126,7 +1173,10 @@ async function routeDelivery(message, label, { channel = DELIVERY_CHANNEL.BUYER,
 
 /** Buyer/system channel (OTP, buyer notifications, gateway replies to buyers). */
 async function deliver(message, label, options = {}) {
-  return routeDelivery(message, label, { channel: DELIVERY_CHANNEL.BUYER, critical: Boolean(options.critical) });
+  return routeDelivery(message, label, {
+    channel: options.channel || DELIVERY_CHANNEL.BUYER,
+    critical: Boolean(options.critical),
+  });
 }
 
 /** Snapshot of what can send mail right now, for the gateway status panel. */
@@ -1291,10 +1341,14 @@ function isBuyerUploadedVendor(vendor, context = {}, rfq = {}) {
   if (v && typeof v.isProcucevVendor === 'boolean') {
     return !v.isProcucevVendor;
   }
-  if (!v && !ctx.vendorSource && !ctx.source) {
+  if (!v && !ctx.vendorSource && !ctx.source && !ctx.vendorCategory) {
     return false;
   }
   if (v && (v.addedByBuyerCompany || v.buyerAccountId || v.buyerId)) {
+    return true;
+  }
+  const categoryLabel = String((v && v.vendorCategory) || ctx.vendorCategory || '').toLowerCase().trim();
+  if (categoryLabel === 'client list' || categoryLabel === 'client_list') {
     return true;
   }
   const rawSource = (v && v.source) || ctx.vendorSource || ctx.source || '';
@@ -1406,8 +1460,8 @@ function buildRfqInviteEmail(to, context = {}) {
       ? `Item: ${items[0].itemName || items[0].name || MAILER_NOT_SPECIFIED}\nUnit Price: ₹[Enter Unit Price]\nLead Time: [e.g. 7] Days\nWarranty: [e.g. 1] Year(s)\nPayment Terms: [e.g. Net 30 Days]\nRemarks: [e.g. Inclusions / Delivery terms]`
       : `Unit Price: ₹[Enter Unit Price]\nTotal Price: ₹[Enter Total Price]\nLead Time: [e.g. 7] Days\nWarranty: [e.g. 1] Year(s)\nPayment Terms: [e.g. Net 30 Days]\nRemarks: [e.g. Inclusions / Delivery terms]`;
 
-  const gatewayEmail = routing.replyTo || vendorGatewayAddress({ channel: routing.channel });
-  const fromEmailAddr = routing.from || vendorFromAddress({ channel: routing.channel });
+  const gatewayEmail = context.replyTo || routing.replyTo || vendorGatewayAddress({ channel: routing.channel });
+  const fromEmailAddr = context.from || routing.from || vendorFromAddress({ channel: routing.channel });
   const buyerNormalized = (buyerEmail || (rfq && (rfq.buyerEmail || rfq.raisedByEmail)) || '').toLowerCase().trim();
   let inviteCc = undefined;
   if (cc) {
@@ -1950,6 +2004,19 @@ function buildLineItemsBreakdownHtml(rfq = {}, quote = {}) {
   return '';
 }
 
+function buildQuoteAttachmentsHtml(quote) {
+  if (!quote || !Array.isArray(quote.attachments) || quote.attachments.length === 0) {
+    return '';
+  }
+  return quote.attachments
+    .map((att) => {
+      const name = escapeHtml((att && (att.fileName || att.name)) || MAILER_NOT_SPECIFIED);
+      const sizeStr = formatAttachmentSize(att && (att.size ?? att.sizeBytes));
+      return `<span style="display: inline-block; background: #e0f2fe; color: #0369a1; padding: 3px 8px; border-radius: 4px; font-size: 12px; font-weight: 600; margin: 2px 4px 2px 0;">📎 ${name}${sizeStr ? ` (${sizeStr})` : ''}</span>`;
+    })
+    .join(' ');
+}
+
 function buildQuoteReceivedEmail(to, { rfq = {}, quote = {}, recipientName }) {
   const isEmailSource = rfq.source === 'email' || rfq.source === 'email_gateway' || rfq.source === 'inbound_email';
   const isV0 =
@@ -1971,16 +2038,7 @@ function buildQuoteReceivedEmail(to, { rfq = {}, quote = {}, recipientName }) {
   const matrixUrl = `${frontendUrl}/buyer/quote-matrix?rfq=${encodeURIComponent(rfq.rfqNumber || rfq.id || '')}`;
   const rfqDetailsUrl = `${frontendUrl}/buyer/rfq-details?rfq=${encodeURIComponent(rfq.rfqNumber || rfq.id || '')}`;
 
-  let attachmentsHtml = '';
-  if (Array.isArray(quote.attachments) && quote.attachments.length > 0) {
-    attachmentsHtml = quote.attachments
-      .map((att) => {
-        const name = escapeHtml(att.fileName || att.name || MAILER_NOT_SPECIFIED);
-        const sizeStr = formatAttachmentSize(att.size);
-        return `<span style="display: inline-block; background: #e0f2fe; color: #0369a1; padding: 3px 8px; border-radius: 4px; font-size: 12px; font-weight: 600; margin: 2px 4px 2px 0;">📎 ${name}${sizeStr ? ` (${sizeStr})` : ''}</span>`;
-      })
-      .join(' ');
-  }
+  const attachmentsHtml = buildQuoteAttachmentsHtml(quote);
 
   if (isSealed) {
     const unsealDateStr = windowEndMs > 0
@@ -2088,6 +2146,7 @@ function buildRfqFinalComparisonEmail(toOrParams, maybeContext) {
   const sortedQuotes = quotesList.slice().sort((a, b) => (Number(a.unitPrice) || Number(a.totalPrice) || 0) - (Number(b.unitPrice) || Number(b.totalPrice) || 0));
   const quotesRows = sortedQuotes.map((q, idx) => {
     const isLowest = idx === 0 && sortedQuotes.length > 1;
+    const attachmentsHtml = buildQuoteAttachmentsHtml(q);
     return `
       <tr style="border-bottom: 1px solid #e2e8f0; ${isLowest ? 'background: #f0fdf4;' : ''}">
         <td style="padding: 10px; font-size: 13px; font-weight: 600; color: #0f172a;">
@@ -2099,6 +2158,7 @@ function buildRfqFinalComparisonEmail(toOrParams, maybeContext) {
         <td style="padding: 10px; font-size: 13px; color: #334155;">${q.warrantyYears != null ? `${q.warrantyYears} yr(s)` : '-'}</td>
         <td style="padding: 10px; font-size: 13px; color: #334155;">${q.aiMatchScore != null ? `${q.aiMatchScore}%` : '-'}</td>
         <td style="padding: 10px; font-size: 12px; color: #475569;">${q.complianceStatus || MAILER_NOT_SPECIFIED}</td>
+        <td style="padding: 10px; font-size: 12px; color: #475569;">${attachmentsHtml || '-'}</td>
       </tr>
     `;
   }).join('');
@@ -2130,6 +2190,7 @@ function buildRfqFinalComparisonEmail(toOrParams, maybeContext) {
             <th style="padding: 10px; border-bottom: 2px solid #cbd5e1;">Warranty</th>
             <th style="padding: 10px; border-bottom: 2px solid #cbd5e1;">AI Match</th>
             <th style="padding: 10px; border-bottom: 2px solid #cbd5e1;">Compliance</th>
+            <th style="padding: 10px; border-bottom: 2px solid #cbd5e1;">Bid Documents</th>
           </tr>
         </thead>
         <tbody>
@@ -2670,6 +2731,22 @@ function buildVendorSelfMappingEmail({ to, recipientName, buyerOrganizationName,
 }
 
 /** Template C — a plain onboarding notice, with no category claim either way. */
+function resolveOnboardingMailboxHeaders({ isCmCreated = false, mailboxChannel = null, useNotificationsMailbox = false } = {}) {
+  const isNotificationsMailbox = !isCmCreated && (
+    mailboxChannel === DELIVERY_CHANNEL.NOTIFICATIONS || Boolean(useNotificationsMailbox)
+  );
+  const resolvedChannel = !isNotificationsMailbox
+    ? (mailboxChannel || (isCmCreated ? VENDOR_MAILBOX_CHANNELS.DIRECT : null))
+    : null;
+  const from = isNotificationsMailbox
+    ? notificationsFromAddress()
+    : (resolvedChannel ? (vendorFromAddress({ channel: resolvedChannel }) || fromAddress()) : fromAddress());
+  const replyTo = isNotificationsMailbox
+    ? (notificationsAddress() || undefined)
+    : (resolvedChannel ? (vendorGatewayAddress({ channel: resolvedChannel }) || undefined) : undefined);
+  return { from, replyTo };
+}
+
 function buildVendorOnboardingEmail({
   to,
   recipientName,
@@ -2679,6 +2756,7 @@ function buildVendorOnboardingEmail({
   contactPhone,
   isCmCreated = false,
   mailboxChannel = null,
+  useNotificationsMailbox = false,
 }) {
   if (isCmCreated) {
     const channel = mailboxChannel || VENDOR_MAILBOX_CHANNELS.DIRECT;
@@ -2764,12 +2842,11 @@ function buildVendorOnboardingEmail({
     </div>
   `;
 
-  const resolvedFrom = mailboxChannel
-    ? (vendorFromAddress({ channel: mailboxChannel }) || fromAddress())
-    : fromAddress();
-  const resolvedReplyTo = mailboxChannel
-    ? (vendorGatewayAddress({ channel: mailboxChannel }) || undefined)
-    : undefined;
+  const { from: resolvedFrom, replyTo: resolvedReplyTo } = resolveOnboardingMailboxHeaders({
+    isCmCreated,
+    mailboxChannel,
+    useNotificationsMailbox,
+  });
   return {
     from: resolvedFrom,
     to,
@@ -2780,7 +2857,7 @@ function buildVendorOnboardingEmail({
 }
 
 /** Credential-free invitation for a vendor identity created during bulk import. */
-function buildVendorBulkImportInvitationEmail({ to, recipientName, buyerOrganizationName, vendorCode, isCmCreated = false, mailboxChannel = null }) {
+function buildVendorBulkImportInvitationEmail({ to, recipientName, buyerOrganizationName, vendorCode, isCmCreated = false, mailboxChannel = null, useNotificationsMailbox = false }) {
   const buyer = escapeHtml(buyerOrganizationName || 'Procucev Enterprise');
   const signInUrl = escapeHtml(vendorSignInUrl());
   const safeName = recipientName ? escapeHtml(recipientName) : '';
@@ -2796,9 +2873,11 @@ function buildVendorBulkImportInvitationEmail({ to, recipientName, buyerOrganiza
     <p style="font-size: 13px; color: #64748b;">Never share your verification code with anyone. If you did not expect this invitation, contact support@procucev.ai.</p>
   `;
 
-  const resolvedChannel = mailboxChannel || (isCmCreated ? VENDOR_MAILBOX_CHANNELS.DIRECT : null);
-  const sender = resolvedChannel ? (vendorFromAddress({ channel: resolvedChannel }) || fromAddress()) : fromAddress();
-  const replyTo = resolvedChannel ? (vendorGatewayAddress({ channel: resolvedChannel }) || undefined) : undefined;
+  const { from: sender, replyTo } = resolveOnboardingMailboxHeaders({
+    isCmCreated,
+    mailboxChannel,
+    useNotificationsMailbox,
+  });
   return {
     from: sender,
     to,
@@ -2813,7 +2892,15 @@ function buildVendorBulkImportInvitationEmail({ to, recipientName, buyerOrganiza
  * (the WhatsApp agent bot). The supplier counterpart is buildVendorOnboardingEmail;
  * web buyers choose their own password, so nothing else sends a buyer one.
  */
-function buildBuyerCredentialsEmail({ to, recipientName, tempPassword, contactPhone, mobileNumber }) {
+function buildBuyerCredentialsEmail({
+  to,
+  recipientName,
+  tempPassword,
+  contactPhone,
+  mobileNumber,
+  mailboxChannel = null,
+  useNotificationsMailbox = false,
+}) {
   const signInUrl = escapeHtml(buyerPortalUrl());
   const PLACEHOLDER_MOBILE = '9999999999';
   const rawPhone = mobileNumber || contactPhone || MAILER_NOT_SPECIFIED;
@@ -2839,16 +2926,40 @@ function buildBuyerCredentialsEmail({ to, recipientName, tempPassword, contactPh
     </p>
     ${isPlaceholderPhone ? `<p style="font-size: 13px; color: #92400e; background: #fff7ed; border-left: 4px solid #f97316; padding: 12px; margin-top: 8px;"><strong>Mobile Update Required:</strong> Your registered mobile is currently a system placeholder (<strong>${PLACEHOLDER_MOBILE}</strong>). Please update it in your profile after login — your real number is needed for OTP verification and SMS quote alerts.</p>` : ''}
   `;
+  const isNotificationsMailbox =
+    mailboxChannel === DELIVERY_CHANNEL.NOTIFICATIONS || Boolean(useNotificationsMailbox);
+  const resolvedReplyTo = isNotificationsMailbox ? (notificationsAddress() || undefined) : undefined;
   return {
-    from: fromAddress(),
+    from: isNotificationsMailbox ? notificationsFromAddress() : fromAddress(),
+    ...(resolvedReplyTo ? { replyTo: resolvedReplyTo } : {}),
     to,
     subject: 'Welcome to Procucev - Your Account Credentials',
     html: wrapEmail('PROCUCEV ENTERPRISE', 'Buyer Account Login Credentials', inner),
   };
 }
 
+function resolveCredentialDeliveryOptions(params) {
+  const p = params || {};
+  const useNotifications = !p.isCmCreated && (
+    p.mailboxChannel === DELIVERY_CHANNEL.NOTIFICATIONS || Boolean(p.useNotificationsMailbox)
+  );
+  return useNotifications ? { channel: DELIVERY_CHANNEL.NOTIFICATIONS } : {};
+}
+
 async function sendBuyerCredentialsEmail(params) {
-  return deliver(buildBuyerCredentialsEmail(params), 'Buyer credentials email');
+  return deliver(
+    buildBuyerCredentialsEmail(params),
+    'Buyer credentials email',
+    resolveCredentialDeliveryOptions(params)
+  );
+}
+
+async function sendVendorCredentialsEmail(params) {
+  return deliver(
+    buildVendorOnboardingEmail(params),
+    'Vendor credentials email',
+    resolveCredentialDeliveryOptions(params)
+  );
 }
 
 /**
@@ -3449,6 +3560,7 @@ module.exports = {
   buildVendorBulkImportInvitationEmail,
   buildBuyerCredentialsEmail,
   sendBuyerCredentialsEmail,
+  sendVendorCredentialsEmail,
   buildBuyerOnboardingWithRfqEmail,
   sendBuyerOnboardingWithRfqEmail,
   buildBuyerProfileCompletionReminderEmail,
@@ -3494,6 +3606,7 @@ module.exports = {
   deliver,
   getDeliveryHealth,
   DELIVERY_CHANNEL,
+  notificationsAddress,
   getPublicFrontendUrl,
   getLogoUrl,
   getEnterpriseInquiryRecipient,
