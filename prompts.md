@@ -11834,4 +11834,8 @@ fix this issue in whenever the catgeory manager enter the email if the account i
 5. Run `vendorEmailSearchIndex.test.js` and `npm run qc:fast` to confirm all tests and checks pass with zero schema changes.
 
 Create the pr and pass all the test cases and ready to merge in test-v3
+**Timestamp**: 2026-12-09T12:00:27+05:30
+
+```text
+why data is not displaying 
 ```
