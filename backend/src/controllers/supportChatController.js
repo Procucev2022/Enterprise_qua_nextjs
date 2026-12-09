@@ -3,8 +3,6 @@ const { logger } = require('../services/loggerService');
 const {
   SUPPORT_CHAT_MESSAGES,
   SUPPORT_CHAT_STATUS,
-  VENDOR_FREE_CREDITS_LIMIT,
-  VENDOR_PLAN_RFQ_QUOTA,
 } = require('../config/constants');
 
 function handleVendorSupportChat(prompt) {
@@ -23,38 +21,38 @@ function handleVendorSupportChat(prompt) {
     return answered(
       'Hello! Welcome to Procucev Vendor Support. I can help you with:\n' +
       '• Downloading RFQs and submitting quotes\n' +
-      '• Vendor subscription plans (Connect / Select) & RFQ quotas\n' +
+      '• Vendor subscription plans (Freemium / Connect / Select) & RFQ quotas\n' +
       '• Contacting our support team'
     );
   }
 
   if (/\b(agent|human|executive|helpdesk|support|contact|email|call)\b/.test(normalized)) {
     return answered(
-      'You can reach our Procucev support team directly at info@procucev.com. Please include your registered email, organization name, and RFQ number (if applicable) so our team can assist you quickly.'
+      'You can reach our Procucev support team directly at support@procucev.com. Please include your registered email, Contact number, organization name, and RFQ ID (if applicable) so our team can assist you quickly.'
     );
   }
 
-  if (/\b(subscription|plan|plans|pricing|credit|credits|quota|quotas|free\s*trial|select|upgrade)\b|\bconnect\s+plan\b/.test(normalized)) {
+  if (/\b(subscription|subscriptions|plan|plans|pricing|credit|credits|quota|quotas|free\s*trial|freemium|select|upgrade)\b|\bconnect\s+plan\b/.test(normalized)) {
     return answered(
-      `Vendor Subscription Plans & RFQ Quotas:\n` +
-      `• Free Trial: Includes ${VENDOR_FREE_CREDITS_LIMIT} free quotation credits.\n` +
-      `• Connect Plan: ${VENDOR_PLAN_RFQ_QUOTA.connect} RFQ downloads per 3-month period.\n` +
-      `• Select Plan: ${VENDOR_PLAN_RFQ_QUOTA.select} RFQ downloads per 3-month period.\n` +
-      `You can manage your plan from Vendor Subscription in the sidebar.`
+      'Procucev offers three vendor subscription plans with different RFQ access and quotation capabilities.\n' +
+      'Freemium: Unlimited quotation submissions for buyers who have added you to their Preferred Vendor List, plus 5 RFQ downloads for Public Enquiries.\n' +
+      'Connect Plan: 50 RFQ downloads for 90 days.\n' +
+      'Select Plan: 100 RFQ downloads for 90 days + Catalogue Creation.\n\n' +
+      'For more details, visit https://qua.procucev.com/vendor/vendor-subscription'
     );
   }
 
-  if (/\b(download|quote|quotes|quotation|bid|bidding|opportunity)\b/.test(normalized)) {
+  if (/\b(download|quote|quotes|quotation|bid|bidding|opportunity|enquiry|enquiries)\b/.test(normalized)) {
     return answered(
-      'How vendors download RFQs and submit quotes:\n' +
-      '1. Open Opportunity Feed from the Vendor Portal to see matched RFQs.\n' +
-      '2. Click Download RFQ / BOQ (uses 1 download from your plan quota or free credits).\n' +
-      '3. Submit line-item pricing and terms via the Quotation Form or the 1-click bid link sent by email/WhatsApp/SMS.'
+      'Go to the Dashboard / Bid Quotes section in the sidebar to view all enquiries, including Public Enquiries and My Buyer Enquiries (RFQs from buyers who have added you to their vendor list).\n' +
+      'Click the Eye icon to view the enquiry details. You will be redirected to the details page.\n' +
+      'Click Download RFQ / BOQ (uses 1 download from your plan quota or free credits) to proceed with quotation submission.\n' +
+      'Submit your quotation with line-item pricing and terms through the Quotation pop up (accessible on clicking Submit quote Button) or the 1-click bid link sent via email, WhatsApp, or SMS.'
     );
   }
 
   return answered(
-    'I can help with downloading RFQs and submitting quotes, vendor subscription plans (Connect / Select) & RFQ quotas, or connecting you with support (info@procucev.com). Try asking about one of those topics!'
+    'I can help with downloading RFQs and submitting quotes, vendor subscription plans (Freemium, Connect, Select) & RFQ quotas, or connecting you with support (support@procucev.com). Try asking about one of those topics!'
   );
 }
 
