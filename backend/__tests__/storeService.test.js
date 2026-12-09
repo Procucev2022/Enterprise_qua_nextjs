@@ -5038,7 +5038,7 @@ describe('Honest store state (no invented counts, ratings, outcomes or health ro
       isEscalated: false,
       ticketId: null,
     });
-    expect(reply.reply).toContain('info@procucev.com');
+    expect(reply.reply).toContain('support@procucev.com');
     expect(storeService.getAuditLogs().length).toBe(auditBefore);
   });
 
