@@ -158,7 +158,6 @@ function checkVendorOwnershipWithContext(user, vendorOrEmail, buyerContext = nul
         'buyer_uploaded',
         'buyer_manual',
         'buyer_excel',
-        'vendor_master_ingestion',
         'historical_purchase_dump',
         'buyer',
         'manual_buyer_upload'
@@ -1348,11 +1347,24 @@ async function updateVendor(req, res, next) {
       (req.body?.majorCategory !== undefined ||
         req.body?.minorCategories !== undefined ||
         req.body?.clientMappedCategories !== undefined);
-    const hasExplicitForeignOwner = Boolean(
-      existing.buyerId || existing.buyerAccountId || existing.buyerEmail
+    // Any explicit buyer or tenant ownership field blocks unowned shared-vendor category edits
+    // so buyers can never overwrite records imported or owned by other tenants/admins.
+    const hasExplicitTenantOwner = Boolean(
+      existing.buyerId ||
+      existing.buyerAccountId ||
+      existing.buyerEmail ||
+      existing.addedByBuyerCompany ||
+      existing.organizationId ||
+      existing.orgId ||
+      existing.buyerOrganizationId ||
+      existing.uploadedByOrgId ||
+      existing.uploadedBy ||
+      existing.uploadedByEmail ||
+      existing.createdBy
     );
+
     let buyerCategoryOnlyPlatformEdit = false;
-    if (isBuyerCategoryRequest && !hasExplicitForeignOwner) {
+    if (isBuyerCategoryRequest && !hasExplicitTenantOwner) {
       const isOwner = await checkVendorOwnership(req.user, existing);
       if (!isOwner) {
         buyerCategoryOnlyPlatformEdit = true;
@@ -1365,6 +1377,7 @@ async function updateVendor(req, res, next) {
     if (req.user.role === 'vendor') {
       updates = pickVendorSelfEditFields(req.body);
     } else if (buyerCategoryOnlyPlatformEdit) {
+      // Buyer editing unowned vendor: only extract category fields, ignore everything else
       updates = {};
       if (req.body.majorCategory !== undefined) updates.majorCategory = req.body.majorCategory;
       if (req.body.minorCategories !== undefined) updates.minorCategories = req.body.minorCategories;
