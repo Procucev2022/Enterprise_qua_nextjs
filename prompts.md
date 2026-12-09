@@ -12142,12 +12142,34 @@ i run locally  but i don;t see the buyer followpage update please check and conf
 
 ---
 
-### Prompt 543
+### Prompt 540
 
-**Timestamp**: 2026-12-09T17:27:19+05:30
+**Timestamp**: 2026-12-09T16:09:11+05:30
 
 ```text
-yes don't create the new tables reuse the existing ones only
+give me the description and feilds of vendor submit bid in portal and what are the feilds are there in quote comparsion matrix execl sheet for catgeory manager and buyer
+```
+
+
+---
+
+### Prompt 541
+
+**Timestamp**: 2026-12-09T16:20:44+05:30
+
+```text
+Update only the backend initial-vs-resubmitted bid price persistence and the Quote Comparison Matrix Excel Export (downloadFullQuotesExcel / buildBidComparisonWorksheet in bidComparisonExport.ts) used by both the Category Manager Portal and Buyer Portal. Do NOT alter any portal UI (quotation-form.tsx or SharedBidComparisonMatrix.tsx) or the Vendor Portal's 2 conditional Excel templates (downloadVendorQuotationExcel).
+```
+
+
+---
+
+### Prompt 542
+
+**Timestamp**: 2026-12-09T16:51:20+05:30
+
+```text
+create the pr and pass all the covergaes gemini pr check ai review and ready to merge in test-v3
 ```
 
 

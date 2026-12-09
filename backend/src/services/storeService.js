@@ -6509,6 +6509,75 @@ class StoreService {
     return { success: true, rfq: updated };
   }
 
+  _resolveQuoteLineAmount(li) {
+    if (!li) return null;
+    if (Number.isFinite(li.totalPrice)) return li.totalPrice;
+    const rate = Number.isFinite(li.unitPrice) ? li.unitPrice : null;
+    const qty = Number.isFinite(li.quantity) ? li.quantity : null;
+    if (rate === null || qty === null || qty <= 0) return null;
+    const discVal = li.discountPercent ?? li.discount;
+    const disc = Number.isFinite(discVal) ? discVal : 0;
+    const gstVal = li.gstPercent ?? li.taxRate ?? li.gstRate ?? li.taxPercent;
+    const gst = Number.isFinite(gstVal) ? gstVal : 0;
+    return Math.round((rate * qty * (1 - disc / 100) * (1 + gst / 100) + Number.EPSILON) * 100) / 100;
+  }
+
+  _findPreviousLineItem(prevLines, targetLi, totalCount) {
+    if (!prevLines?.length || !targetLi) return null;
+    const targetName = String(targetLi.itemName || '').trim().toLowerCase();
+    return (
+      prevLines.find(
+        (p) =>
+          p &&
+          ((targetLi.lineItemId && p.lineItemId === targetLi.lineItemId) ||
+            (targetName && String(p.itemName || '').trim().toLowerCase() === targetName))
+      ) || (totalCount === 1 && prevLines.length === 1 ? prevLines[0] : null)
+    );
+  }
+
+  applyQuoteBidPriceHistory(incomingQuote, existingQuotes) {
+    const numOrNull = (val) => (Number.isFinite(val) ? val : null);
+    const previousQuote = incomingQuote?.vendorId
+      ? existingQuotes.find((q) => q && String(q.vendorId) === String(incomingQuote.vendorId))
+      : null;
+    const prevLines = Array.isArray(previousQuote?.lineItemQuotes) ? previousQuote.lineItemQuotes : [];
+
+    const normalizedLines = Array.isArray(incomingQuote?.lineItemQuotes)
+      ? incomingQuote.lineItemQuotes.map((li) => {
+          const activeAmount = this._resolveQuoteLineAmount(li);
+          const prevLi = this._findPreviousLineItem(prevLines, li, incomingQuote.lineItemQuotes.length);
+          const prevInitial = prevLi
+            ? numOrNull(prevLi.initialQuotedPrice) ?? this._resolveQuoteLineAmount(prevLi)
+            : previousQuote && incomingQuote.lineItemQuotes.length === 1
+              ? numOrNull(previousQuote.initialQuotedPrice) ?? numOrNull(previousQuote.totalPrice)
+              : null;
+          const initialQuotedPrice = prevInitial ?? numOrNull(li?.initialQuotedPrice) ?? activeAmount;
+          const finalNegotiatedPrice = numOrNull(li?.finalNegotiatedPrice) ?? activeAmount;
+          return {
+            ...li,
+            ...(initialQuotedPrice !== null ? { initialQuotedPrice } : {}),
+            ...(finalNegotiatedPrice !== null ? { finalNegotiatedPrice } : {}),
+          };
+        })
+      : undefined;
+
+    const quoteActiveTotal = numOrNull(incomingQuote?.totalPrice) ?? numOrNull(incomingQuote?.unitPrice);
+    const prevQuoteInitial = previousQuote
+      ? numOrNull(previousQuote.initialQuotedPrice) ??
+        numOrNull(previousQuote.totalPrice) ??
+        numOrNull(previousQuote.unitPrice)
+      : null;
+    const quoteInitial = prevQuoteInitial ?? numOrNull(incomingQuote?.initialQuotedPrice) ?? quoteActiveTotal;
+    const quoteFinal = numOrNull(incomingQuote?.finalNegotiatedPrice) ?? quoteActiveTotal;
+
+    return {
+      ...incomingQuote,
+      ...(quoteInitial !== null ? { initialQuotedPrice: quoteInitial } : {}),
+      ...(quoteFinal !== null ? { finalNegotiatedPrice: quoteFinal } : {}),
+      ...(normalizedLines ? { lineItemQuotes: normalizedLines } : {}),
+    };
+  }
+
   addQuoteToRFQ(rfqId, quote, { persist = true, notify = true } = {}) {
     const rfq = this.getRFQById(rfqId);
     if (!rfq) return null;
@@ -6516,9 +6585,10 @@ class StoreService {
     // A resubmission from the same vendor replaces their previous quote on
     // this RFQ rather than piling up duplicates, preserving quotation integrity.
     const existingQuotes = rfq.quotes || [];
-    const quotes = quote.vendorId
-      ? [...existingQuotes.filter((q) => q.vendorId !== quote.vendorId), quote]
-      : [...existingQuotes, quote];
+    const trackedQuote = this.applyQuoteBidPriceHistory(quote, existingQuotes);
+    const quotes = trackedQuote.vendorId
+      ? [...existingQuotes.filter((q) => q.vendorId !== trackedQuote.vendorId), trackedQuote]
+      : [...existingQuotes, trackedQuote];
 
     // Update followUpData telemetry if present
     let followUpData = rfq.followUpData
@@ -12436,7 +12506,7 @@ class StoreService {
 
       if (lines.length > 0) {
         const header = includeAllModes
-          ? '**Sourcing Modes**\nProcucev offers four Sourcing Modes (Mode 0, 1, 2 and 3) that determine the procurement features enabled and the vendor network used for sourcing.\n\n'
+          ? 'Procucev offers four Sourcing Modes (Mode 0, 1, 2 and 3) that determine the procurement features enabled and the vendor network used for sourcing.\n\n'
           : '';
         return answered(`${header}${lines.join('\n')}`);
       }
@@ -12462,7 +12532,6 @@ class StoreService {
 
     if (/\b(agent|human|executive|helpdesk)\b|\b(connect|speak)\b.*\b(support|agent|human)\b|\bcontact\s+(a\s+)?(support|agent)\b/.test(normalized)) {
       return answered(
-        '**Agent Support**\n' +
         'You can reach our Procucev support team directly at support@procucev.com. Please include your registered email ID, Contact No., organization name, and RFQ ID (if applicable) so our team can assist you quickly.'
       );
     }
@@ -12475,7 +12544,6 @@ class StoreService {
         (role !== 'buyer' && (explicitlyAsksVendor || /\b(connect\s+plan|select|quota|download)\b/.test(normalized)));
       if (showVendorPlans) {
         return answered(
-          '**Vendor Subscription Plans**\n' +
           'Procucev offers three vendor subscription plans with different RFQ access and quotation capabilities.\n\n' +
           '• **Freemium:** Unlimited quotation submissions for buyers who have added you to their Preferred Vendor List, plus 5 RFQ downloads for Public Enquiries.\n' +
           '• **Connect Plan:** 50 RFQ downloads for 90 days.\n' +
@@ -12484,7 +12552,6 @@ class StoreService {
         );
       }
       return answered(
-        '**Buyer Subscription Plans**\n' +
         'Procucev offers four buyer plans with different procurement features and sourcing capabilities.\n\n' +
         '• **Freemium (FREE):** Unlimited RFQ creation in Mode 0 and 5 Trial RFQs in Mode 1, 2, or 3.\n' +
         '• **Silver Plan (Starting from ₹4,999 per user/month):** Manage procurement through your private, pre-approved vendor roster with working-hour, multi-channel follow-ups.\n' +
@@ -12503,7 +12570,6 @@ class StoreService {
         );
       }
       return answered(
-        '**How to Download RFQs and Submit Quotes**\n' +
         '1. Go to the **Dashboard / Bid Quotes** section in the sidebar to view all enquiries, including Public Enquiries and My Buyer Enquiries (RFQs from buyers who have added you to their vendor list).\n' +
         '2. Click the **Eye icon** to view the enquiry details. You will be redirected to the details page.\n' +
         '3. Click **Download RFQ / BOQ** (uses 1 download from your plan quota or free credits) to proceed with quotation submission.\n' +
@@ -12513,7 +12579,6 @@ class StoreService {
 
     if (/\b(create|raise|new|send|upload|ai)\b.*\brfq\b|\brfq\b.*\b(create|raise|send|workflow)\b|\bboq\b/.test(normalized)) {
       return answered(
-        '**How to Create and Send an RFQ**\n' +
         '1. Go to **AI RFQ Create** in the sidebar.\n' +
         '2. Upload a BOQ, PDF, Excel file, or email, or add line items manually.\n' +
         '3. Select your Sourcing Mode (Mode 0, 1, 2, or 3).\n' +
@@ -12533,7 +12598,6 @@ class StoreService {
 
     if (/\b(agent|human|support|contact|executive|helpdesk|email|call)\b/.test(normalized)) {
       return answered(
-        '**Agent Support**\n' +
         'You can reach our Procucev support team directly at support@procucev.com. Please include your registered email ID, Contact No., organization name, and RFQ ID (if applicable) so our team can assist you quickly.'
       );
     }
