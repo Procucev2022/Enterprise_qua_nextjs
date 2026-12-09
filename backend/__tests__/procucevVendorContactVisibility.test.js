@@ -79,7 +79,7 @@ describe('Domain-Restricted Vendor Contact Visibility (@procucev.com)', () => {
     const MOBILE = '9876543210';
 
     beforeEach(() => {
-      dbPool.pool = { query: jest.fn() };
+      dbPool.pool = { query: jest.fn().mockResolvedValue({ rows: [] }) };
       jest.spyOn(storeService, 'addAuditLog').mockImplementation(() => {});
       jest.spyOn(storeService, 'addBuyerAccountDurably').mockResolvedValue({ id: 'ba-proc-1' });
     });
@@ -976,6 +976,321 @@ describe('Domain-Restricted Vendor Contact Visibility (@procucev.com)', () => {
       expect(m1ExtOut.assignedVendors[0].name).toBe('M1 Implicit Buyer Vendor');
       expect(m1ExtOut.followUpData.vendors[0].vendorName).toBe('M1 Implicit Buyer Vendor');
       expect(m1ExtOut.followUpData.vendors[0].email).toBeNull();
+    });
+  });
+
+  describe('D1 cold-isolate follow-up vendor contact hydration and external-buyer isolation', () => {
+    let DatabaseSync;
+    try {
+      ({ DatabaseSync } = require('node:sqlite'));
+    } catch {
+      DatabaseSync = null;
+    }
+
+    test('domainQueries.getVendorsByNamesFromDB searches idx_vendors_name_nocase without scanning vendors and handles fallbacks', async () => {
+      // No storage configured -> returns []
+      dbPool.pool = null;
+      expect(await domainQueries.getVendorsByNamesFromDB(['Excel Engineers'])).toEqual([]);
+      expect(await domainQueries.getVendorsByNamesFromDB([])).toEqual([]);
+
+      // Postgres/mock query path handles row.email & row.id backfill when raw JSON omits them
+      dbPool.pool = {
+        query: jest.fn().mockResolvedValue({
+          rows: [{ id: 'v-pg-1', email: 'pg@exceleng.in', raw: JSON.stringify({ name: 'Excel Engineers', phone: '9849040874' }) }],
+        }),
+      };
+      const pgRows = await domainQueries.getVendorsByNamesFromDB(['Excel Engineers', 'excel engineers', '']);
+      expect(pgRows).toHaveLength(1);
+      expect(pgRows[0]).toMatchObject({ id: 'v-pg-1', email: 'pg@exceleng.in', name: 'Excel Engineers' });
+
+      if (!DatabaseSync) return;
+
+      const prevPool = dbPool.pool;
+      const prevEnv = globalThis.__CF_ENV__;
+      const db = new DatabaseSync(':memory:');
+      const plans = [];
+      try {
+        db.exec(`
+          CREATE TABLE vendors (
+            id TEXT PRIMARY KEY,
+            email TEXT UNIQUE,
+            major_category TEXT,
+            status TEXT,
+            source TEXT,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            raw TEXT NOT NULL
+          );
+          CREATE INDEX idx_vendors_name_nocase ON vendors (json_extract(raw, '$.name') COLLATE NOCASE);
+        `);
+        const insert = db.prepare('INSERT INTO vendors (id, email, raw) VALUES (?, ?, ?)');
+        insert.run(
+          'v-excel-1',
+          'sales@excelengineers.in',
+          JSON.stringify({
+            id: 'v-excel-1',
+            name: 'Excel Engineers',
+            corporateEmail: 'sales@excelengineers.in',
+            phone: '9849040874',
+            source: 'procucev_network',
+          })
+        );
+        for (let i = 0; i < 60; i += 1) {
+          insert.run(`v-noise-${i}`, `n${i}@noise.in`, JSON.stringify({ id: `v-noise-${i}`, name: `Noise Supplier ${i}` }));
+        }
+        globalThis.__CF_ENV__ = {
+          DB: {
+            prepare(sql) {
+              const run = (args) => {
+                plans.push({
+                  sql,
+                  plan: db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...args).map((row) => row.detail),
+                });
+                return { results: db.prepare(sql).all(...args), success: true, meta: {} };
+              };
+              return {
+                bind: (...args) => ({ all: async () => run(args) }),
+                all: async () => run([]),
+              };
+            },
+          },
+        };
+        dbPool.pool = null;
+
+        const d1Rows = await domainQueries.getVendorsByNamesFromDB(['excel engineers', 'EXCEL ENGINEERS']);
+        expect(d1Rows).toHaveLength(1);
+        expect(d1Rows[0]).toMatchObject({
+          id: 'v-excel-1',
+          name: 'Excel Engineers',
+          email: 'sales@excelengineers.in',
+          phone: '9849040874',
+        });
+
+        const stepDetails = plans.flatMap((entry) => entry.plan);
+        expect(stepDetails.some((d) => /SEARCH vendors USING INDEX idx_vendors_name_nocase/.test(d))).toBe(true);
+        expect(stepDetails.some((d) => /SCAN vendors/.test(d))).toBe(false);
+      } finally {
+        dbPool.pool = prevPool;
+        globalThis.__CF_ENV__ = prevEnv;
+        db.close();
+      }
+    });
+
+    test('cold isolate getRFQById, getRFQs, and getAllRFQs hydrate missing emails by ID and name only for @procucev.com buyers & CMs, and strip all contacts for external buyers', async () => {
+      // Simulate cold Worker isolate with empty storeService.vendors
+      storeService.vendors.splice(0, storeService.vendors.length);
+
+      const dbByIdVendor = {
+        id: 'v-proc-id-only',
+        name: 'V Wood Furniture & Interiors',
+        email: 'vwoodindustries@gmail.com',
+        phone: '6385735999',
+        source: 'buyer_uploaded',
+      };
+      const dbByNameVendor = {
+        id: 'v-excel-master',
+        name: 'Excel Engineers',
+        corporateEmail: 'sales@excelengineers.in',
+        phone: '9849040874',
+        source: 'procucev_network',
+      };
+
+      const idSpy = jest.spyOn(domainQueries, 'getVendorsByIdsFromDB').mockImplementation(async (ids) => {
+        return ids.includes('v-proc-id-only') ? [dbByIdVendor] : [];
+      });
+      const nameSpy = jest.spyOn(domainQueries, 'getVendorsByNamesFromDB').mockImplementation(async (names) => {
+        return names.some((n) => n.toLowerCase() === 'excel engineers') ? [dbByNameVendor] : [];
+      });
+
+      const sampleRfq = {
+        id: 'rfq-cold-1',
+        rfqNumber: 'RFQ260912693236',
+        title: 'Supply Furnitures',
+        sourcingMode: 'mode_2',
+        buyerAccountId: 'buyer-acc-1',
+        createdAt: new Date().toISOString(),
+        assignedVendors: [
+          { id: 'v-proc-id-only', name: 'V Wood Furniture & Interiors', vendorCategory: 'Client List', isBuyerUploaded: true },
+          { id: 'stale-synthetic-id', name: 'Excel Engineers', vendorCategory: 'Procucev Network' },
+          { id: 'v-inline-only', name: 'Inline Cross Match', email: 'inline@match.in', phone: '9111122222' },
+        ],
+        followUpData: {
+          rfqNumber: 'RFQ260912693236',
+          totalInvited: 3,
+          vendors: [
+            {
+              vendorId: 'stale-synthetic-id',
+              vendorName: 'Excel Engineers',
+              phone: '9849040874',
+              email: null,
+              vendorCategory: 'Procucev Network',
+              call: { status: 'not_dispatched', lastAttempt: '' },
+              whatsapp: { status: 'queued', lastAttempt: '' },
+              sms: { status: 'pending', lastAttempt: '' },
+            },
+            {
+              vendorId: 'v-proc-id-only',
+              vendorName: 'V Wood Furniture & Interiors',
+              corporateEmail: null,
+              email: null,
+              phone: '6385735999',
+              vendorCategory: 'Client List',
+              isBuyerUploaded: true,
+              call: { status: 'not_dispatched', phone: '6385735999', lastAttempt: '' },
+              whatsapp: { status: 'queued', lastAttempt: '' },
+              sms: { status: 'pending', lastAttempt: '' },
+            },
+            {
+              vendorId: 'v-inline-only',
+              vendorName: 'Inline Cross Match',
+              email: null,
+              phone: null,
+              vendorCategory: 'Client List',
+              isBuyerUploaded: true,
+              call: { status: 'not_dispatched', lastAttempt: '' },
+              whatsapp: { status: 'queued', lastAttempt: '' },
+              sms: { status: 'pending', lastAttempt: '' },
+            },
+          ],
+        },
+        quotes: [],
+      };
+
+      jest.spyOn(storeService, 'getRFQByIdAsync').mockResolvedValue(sampleRfq);
+      jest.spyOn(storeService, 'getRFQs').mockReturnValue([sampleRfq]);
+      jest.spyOn(storeService, 'syncRFQsFromDB').mockResolvedValue([]);
+      jest.spyOn(storeService, 'ensureBuyerAccountForUser').mockResolvedValue({
+        id: 'buyer-acc-1',
+        corporateEmail: 'buyer@procucev.com',
+      });
+
+      // 1. Verified @procucev.com buyer receives hydrated email & phone across ID, name, and inline cross-match
+      const procRes = mockRes();
+      await rfqController.getRFQById(
+        {
+          params: { id: 'rfq-cold-1' },
+          user: { role: 'buyer', email: 'buyer@procucev.com', emailVerified: true, buyerAccountId: 'buyer-acc-1' },
+        },
+        procRes,
+        jest.fn()
+      );
+      const procData = procRes.json.mock.calls[0][0].data;
+      const excelRow = procData.followUpData.vendors.find((v) => v.vendorName === 'Excel Engineers');
+      expect(excelRow).toMatchObject({
+        vendorEmail: 'sales@excelengineers.in',
+        email: 'sales@excelengineers.in',
+        phone: '9849040874',
+        vendorPhone: '9849040874',
+      });
+      const vwoodRow = procData.followUpData.vendors.find((v) => v.vendorId === 'v-proc-id-only');
+      expect(vwoodRow).toMatchObject({
+        vendorEmail: 'vwoodindustries@gmail.com',
+        email: 'vwoodindustries@gmail.com',
+        phone: '6385735999',
+      });
+      const inlineRow = procData.followUpData.vendors.find((v) => v.vendorId === 'v-inline-only');
+      expect(inlineRow).toMatchObject({
+        vendorEmail: 'inline@match.in',
+        phone: '9111122222',
+      });
+      expect(idSpy).toHaveBeenCalled();
+      expect(nameSpy).toHaveBeenCalledWith(['Excel Engineers']);
+
+      // 2. External @gmail.com buyer gets ZERO emails/phones across ALL followUpData.vendors & triggers 0 DB lookups
+      idSpy.mockClear();
+      nameSpy.mockClear();
+      jest.spyOn(storeService, 'ensureBuyerAccountForUser').mockResolvedValue({
+        id: 'buyer-acc-1',
+        corporateEmail: 'ext@gmail.com',
+      });
+
+      const extRes = mockRes();
+      await rfqController.getRFQById(
+        {
+          params: { id: 'rfq-cold-1' },
+          user: { role: 'buyer', email: 'ext@gmail.com', emailVerified: true, buyerAccountId: 'buyer-acc-1' },
+        },
+        extRes,
+        jest.fn()
+      );
+      const extData = extRes.json.mock.calls[0][0].data;
+      for (const row of extData.followUpData.vendors) {
+        expect(row.email).toBeNull();
+        expect(row.vendorEmail).toBeNull();
+        expect(row.phone).toBeNull();
+        expect(row.vendorPhone).toBeNull();
+        expect(row.mobile).toBeNull();
+        expect(row.mobileNumber).toBeNull();
+        expect(row.contactPerson).toBeNull();
+        expect(row.call?.phone).toBeUndefined();
+      }
+      expect(idSpy).not.toHaveBeenCalled();
+      expect(nameSpy).not.toHaveBeenCalled();
+
+      // 3. getRFQs and getAllRFQs also hydrate for CM / @procucev.com buyer and survive DB errors gracefully
+      idSpy.mockRejectedValueOnce(new Error('D1 ID lookup timeout'));
+      nameSpy.mockRejectedValueOnce(new Error('D1 name lookup timeout'));
+      const listRes = mockRes();
+      await rfqController.getRFQs(
+        {
+          query: {},
+          user: { role: 'category_manager', email: 'cm@procucev.com' },
+        },
+        listRes,
+        jest.fn()
+      );
+      expect(listRes.json.mock.calls[0][0].success).toBe(true);
+
+      jest.spyOn(domainQueries, 'getRFQsPageFromDB').mockResolvedValue({
+        rows: [sampleRfq],
+        total: 1,
+        page: 1,
+        limit: 100,
+        totalPages: 1,
+      });
+      const allRes = mockRes();
+      await rfqController.getAllRFQs(
+        {
+          query: {},
+          user: { role: 'category_manager', email: 'cm@procucev.com' },
+        },
+        allRes,
+        jest.fn()
+      );
+      expect(allRes.json.mock.calls[0][0].data[0].followUpData.vendors[0].vendorEmail).toBe('sales@excelengineers.in');
+
+      // 4. Partial storeMatch merged with dbMatch, string assignedVendor resolved via dbVendorMap, quote inline fallback, and empty/vendor guards
+      storeService.addVendor({
+        id: 'v-proc-id-only',
+        name: 'V Wood Furniture & Interiors',
+        email: '',
+        phone: '6385735999',
+      });
+      const richColdRfq = {
+        ...sampleRfq,
+        assignedVendors: [...sampleRfq.assignedVendors, 'Excel Engineers'],
+        quotes: [
+          null,
+          { vendorId: 'v-quote-inline', vendorName: 'Quote Match Vendor', vendorEmail: 'quote@match.in', vendorPhone: '9555511111' },
+        ],
+        followUpData: {
+          ...sampleRfq.followUpData,
+          vendors: [
+            ...sampleRfq.followUpData.vendors,
+            { vendorId: 'v-quote-inline', vendorName: 'Quote Match Vendor', email: null, phone: null },
+          ],
+        },
+      };
+      const hydrated = await rfqController.applyRfqVisibilityWithMasterContacts(
+        { ...richColdRfq, status: 'Closed' },
+        'buyer',
+        { role: 'buyer', email: 'buyer@procucev.com', emailVerified: true }
+      );
+      expect(hydrated.followUpData.vendors.find((v) => v.vendorId === 'v-proc-id-only').vendorEmail).toBe('vwoodindustries@gmail.com');
+      expect(hydrated.followUpData.vendors.find((v) => v.vendorId === 'v-quote-inline').vendorEmail).toBe('quote@match.in');
+      expect(hydrated.assignedVendors[3]).toMatchObject({ companyName: 'Excel Engineers', email: 'sales@excelengineers.in' });
+      expect(await rfqController.applyRfqVisibilityWithMasterContacts([], 'buyer', { role: 'buyer' })).toEqual([]);
+      expect(await rfqController.applyRfqVisibilityWithMasterContacts(sampleRfq, 'vendor', { role: 'vendor' })).toEqual(sampleRfq);
     });
   });
 });

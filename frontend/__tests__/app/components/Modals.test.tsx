@@ -3241,5 +3241,102 @@ describe('Modals.tsx', () => {
       fireEvent.click(screen.getByRole('button', { name: /All Records Table/i }));
       expect(screen.getByText('Procucev Verified Vendor #9')).toBeInTheDocument();
     });
+
+    it('gates Follow-Up Hub All Records search and DeepDive assignedVendors aliases cleanly between @procucev.com and external buyers', () => {
+      const aliasRfq: RFQItem = {
+        ...modeTestRfq,
+        id: 'rfq-alias-1',
+        rfqNumber: 'RFQ-ALIAS-1',
+        assignedVendors: [
+          {
+            id: 'v-alias-proc',
+            name: 'Excel Engineers',
+            vendorCategory: 'Procucev Network',
+            corporateEmail: 'excel@engineers.in',
+            mobileNumber: '9849040874',
+          } as any,
+        ],
+        followUpData: {
+          ...modeTestRfq.followUpData!,
+          vendors: [
+            {
+              vendorId: 'v-alias-proc',
+              vendorName: 'Excel Engineers',
+              contactPerson: 'M. Verma',
+              phone: '',
+              email: 'Not recorded',
+              attemptsCount: 1,
+              call: { status: 'not_dispatched', lastAttempt: '' },
+              whatsapp: { status: 'pending', lastAttempt: '' },
+              sms: { status: 'sent', lastAttempt: '' },
+              emailSent: false,
+              overallStatus: 'Pending',
+              bidStatus: 'Pending',
+              lastInteraction: '',
+            },
+            {
+              vendorId: 'v-own-1',
+              vendorName: 'Buyer Listed Co',
+              contactPerson: 'R. Mehta',
+              phone: '9911223344',
+              email: 'owner@buyerlisted.com',
+              attemptsCount: 1,
+              call: { status: 'not_dispatched', lastAttempt: '' },
+              whatsapp: { status: 'pending', lastAttempt: '' },
+              sms: { status: 'sent', lastAttempt: '' },
+              emailSent: false,
+              overallStatus: 'Pending',
+              bidStatus: 'Pending',
+              lastInteraction: '',
+            },
+          ],
+        },
+      };
+
+      // 1. @procucev.com buyer sees corporateEmail & mobileNumber hydrated from assignedVendors and never sees fake 'Not recorded'
+      (storeModule.useApp as jest.Mock).mockReturnValue({
+        currentRole: 'buyer',
+        currentUserSession: { role: 'buyer', email: 'buyer@procucev.com', emailVerified: true },
+        rfqs: [aliasRfq],
+        setSelectedRFQForDeepDive: jest.fn(),
+        triggerChannelChaser: jest.fn(),
+        triggerBatchChannelChaser: jest.fn(),
+        showToast: jest.fn(),
+      });
+      const { unmount: unmountProc } = render(
+        <RFQFollowUpDeepDiveModal isOpen={true} onClose={jest.fn()} rfq={aliasRfq} />
+      );
+      expect(screen.getByTestId('followup-vendor-contacts-v-alias-proc')).toHaveTextContent('excel@engineers.in');
+      expect(screen.getByTestId('followup-vendor-contacts-v-alias-proc')).toHaveTextContent('9849040874');
+      unmountProc();
+
+      // 2. External @gmail.com buyer cannot search by hidden phone/email in All Records Table and sees zero emails/phones
+      (storeModule.useApp as jest.Mock).mockReturnValue({
+        currentRole: 'buyer',
+        currentUserSession: { role: 'buyer', email: 'external@gmail.com', emailVerified: true },
+        rfqs: [aliasRfq],
+        setSelectedRFQForDeepDive: jest.fn(),
+        triggerChannelChaser: jest.fn(),
+        triggerBatchChannelChaser: jest.fn(),
+        showToast: jest.fn(),
+      });
+      render(
+        <LiveOutreachModal
+          isOpen={true}
+          onClose={jest.fn()}
+          rfqs={[aliasRfq]}
+          onOpenDeepDive={jest.fn()}
+        />
+      );
+      fireEvent.click(screen.getByRole('button', { name: /All Records Table/i }));
+      expect(screen.queryByText('excel@engineers.in')).not.toBeInTheDocument();
+      expect(screen.queryByText('9849040874')).not.toBeInTheDocument();
+      expect(screen.queryByText('owner@buyerlisted.com')).not.toBeInTheDocument();
+      expect(screen.queryByText('9911223344')).not.toBeInTheDocument();
+
+      const searchInput = screen.getByPlaceholderText(/Search across all RFQs by number/i);
+      fireEvent.change(searchInput, { target: { value: '9911223344' } });
+      expect(screen.queryByText('Buyer Listed Co')).not.toBeInTheDocument();
+    });
   });
 });
