@@ -68,7 +68,7 @@ function getAllVendorsRequestPageSize(searchText: string): number {
   const tokens = parseSearchTokens(searchText);
   const tokenCount = tokens.length;
   if (tokenCount <= 1) return ALL_VENDORS_PAGE_SIZE;
-  const perTokenFactor = tokens.some((token) => !token.includes('@')) ? 10 : 5;
+  const perTokenFactor = tokens.some((token) => token.includes('@')) ? 5 : 10;
   return Math.min(
     VENDOR_DIRECTORY_QUERY_SCHEMA.pageSize.max,
     Math.max(ALL_VENDORS_PAGE_SIZE, tokenCount * perTokenFactor)
