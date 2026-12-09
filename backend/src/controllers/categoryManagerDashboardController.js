@@ -1167,7 +1167,7 @@ async function loadCategorySummaryFromDB({ startDate, endDate } = {}) {
   if (pool.hasStorage()) {
     const [rfqRes, buyerRes] = await executeQueries([
       () => pool.query('SELECT id, rfq_number, category, status, created_at, raw FROM rfqs ORDER BY created_at DESC', [], { d1: true, useCache: true, tag: 'rfqs', ttlMs: 15000 }),
-      () => pool.query('SELECT id, organization_name, corporate_email, raw FROM buyer_accounts', [], { d1: true, useCache: true, tag: 'buyer_accounts', ttlMs: 30000 }),
+      () => pool.query('SELECT id, corporate_email, raw FROM buyer_accounts', [], { d1: true, useCache: true, tag: 'buyer_accounts', ttlMs: 30000 }),
     ]);
     rfqs = (rfqRes?.rows || []).map((row) => {
       const raw = parseSafeJson(row.raw);
@@ -1185,7 +1185,7 @@ async function loadCategorySummaryFromDB({ startDate, endDate } = {}) {
       return {
         ...raw,
         id: row.id || raw.id,
-        organizationName: row.organization_name || raw.organizationName,
+        organizationName: raw.organizationName || '',
         corporateEmail: row.corporate_email || raw.corporateEmail,
       };
     });

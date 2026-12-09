@@ -1188,5 +1188,33 @@ describe('Category Manager Dashboard Backend Suite', () => {
       const recordsSnap = await controller.loadDashboardRecordsFromDB({ type: 'total_vendors', fromDate: null, toDate: null });
       expect(recordsSnap.exactTotal).toBe(50);
     });
+
+    test('loadCategorySummaryFromDB executes cleanly against real D1 SQLite schema', async () => {
+      const { createD1SqliteDatabase, installD1Binding } = require('./fixtures/d1SqliteDatabase');
+      const db = createD1SqliteDatabase();
+      installD1Binding(db);
+      try {
+        const nowIso = new Date().toISOString();
+        db.prepare('INSERT INTO buyer_accounts (id, corporate_email, status, is_active, created_at, updated_at, raw) VALUES (?, ?, ?, 1, ?, ?, ?)').run(
+          'ba-d1-1', 'buyer@d1.test', 'ACTIVE', nowIso, nowIso, JSON.stringify({ id: 'ba-d1-1', organizationName: 'D1 Real Buyer' })
+        );
+        db.prepare('INSERT INTO rfqs (id, rfq_number, category, status, created_at, updated_at, raw) VALUES (?, ?, ?, ?, ?, ?, ?)').run(
+          'rfq-d1-1', 'RFQ-D1-1', 'Civil Works', 'Open', nowIso, nowIso, JSON.stringify({ id: 'rfq-d1-1', rfqNumber: 'RFQ-D1-1', buyerAccountId: 'ba-d1-1', extractedEntities: [{ minorCategory: 'TMT BARS' }] })
+        );
+        db.prepare('INSERT INTO vendors (id, email, major_category, status, created_at, updated_at, raw) VALUES (?, ?, ?, ?, ?, ?, ?)').run(
+          'v-d1-1', 'v@d1.test', 'Civil Works', 'ACTIVE', nowIso, nowIso, JSON.stringify({ id: 'v-d1-1', name: 'D1 Vendor' })
+        );
+
+        const summary = await controller.loadCategorySummaryFromDB({});
+        expect(summary.kpi.totalDivisions).toBeGreaterThan(0);
+        expect(summary.kpi.totalRfqs).toBe(1);
+        const civil = summary.divisions.find((d) => d.division === 'Civil Works');
+        expect(civil.availableVendorsCount).toBe(1);
+        expect(civil.activeBuyers).toEqual(['D1 Real Buyer']);
+      } finally {
+        installD1Binding(null);
+        db.close();
+      }
+    });
   });
 });
