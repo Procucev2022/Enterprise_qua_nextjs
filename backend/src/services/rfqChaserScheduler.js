@@ -34,6 +34,7 @@
 
 const {
   CHASER_DELAYS,
+  FOLLOW_UP_BUSINESS_HOURS,
   RFQ_COMPARISON_NOTIFICATION_DELAY_MS,
   RFQ_COMPARISON_STALE_CLAIM_MS,
   RFQ_COMPARISON_QUEUE_MAX_LIMIT,
@@ -478,6 +479,31 @@ function _updateLiveFollowUpStats(rfqNumber, channel, vendor, fallbackRfq = null
 
 async function _dispatchWhatsApp(rfq, vendor, jobId, attempt = 1, followUpOptions = {}) {
   if (process.env.NODE_ENV === 'test') return { channel: 'whatsapp', skipped: true };
+  const storeService = require('./storeService');
+  const liveRfq = (!followUpOptions.preferFallback && (rfq?.id || rfq?.rfqNumber) && typeof storeService.getRFQById === 'function'
+    ? storeService.getRFQById(rfq.id || rfq.rfqNumber)
+    : null) || rfq;
+
+  if (obdCallRules.isRfqStopped(liveRfq)) {
+    logger.info(
+      `[CHASER] WhatsApp skipped for ${vendor.name} on ${liveRfq?.rfqNumber || 'unknown'} — RFQ is ${liveRfq?.status || 'closed'}`,
+      { rfqNumber: liveRfq?.rfqNumber || null, vendorId: vendor.id || null },
+      'RFQ_CHASER'
+    );
+    await _recordChaserJobFired(jobId, followUpOptions);
+    return { channel: 'whatsapp', skipped: true, reason: 'rfq_closed' };
+  }
+
+  if (obdCallRules.hasVendorQuoted(liveRfq, vendor)) {
+    logger.info(
+      `[CHASER] WhatsApp skipped for ${vendor.name} on ${liveRfq.rfqNumber} — vendor already submitted a quote`,
+      { rfqNumber: liveRfq.rfqNumber, vendorId: vendor.id || null },
+      'RFQ_CHASER'
+    );
+    await _recordChaserJobFired(jobId, followUpOptions);
+    return { channel: 'whatsapp', skipped: true, reason: 'quote_submitted' };
+  }
+
   const phone = vendor.phone || vendor.mobile || vendor.mobileNumber;
   if (!phone) {
     logger.debug(`[CHASER] WhatsApp skipped for ${vendor.name} — no phone`, {}, 'RFQ_CHASER');
@@ -1086,8 +1112,95 @@ function _chaserJobId(rfqNumber, vendorIdOrKey, channel) {
   return `chaser-${rfqNumber}-${safeVendorKey}-${channel}`;
 }
 
+const MS_PER_MINUTE = 60 * 1000;
+const MS_PER_DAY = 24 * 60 * MS_PER_MINUTE;
+const IST_OFFSET_MS = FOLLOW_UP_BUSINESS_HOURS.IST_UTC_OFFSET_MINUTES * MS_PER_MINUTE;
+const BUSINESS_OPEN_MS = FOLLOW_UP_BUSINESS_HOURS.OPEN_MINUTE_OF_DAY * MS_PER_MINUTE;
+const BUSINESS_CLOSE_MS = FOLLOW_UP_BUSINESS_HOURS.CLOSE_MINUTE_OF_DAY * MS_PER_MINUTE;
+const BUSINESS_WINDOW_MS = BUSINESS_CLOSE_MS - BUSINESS_OPEN_MS;
+
+function _istDayStart(istMs) {
+  return Math.floor(istMs / MS_PER_DAY) * MS_PER_DAY;
+}
+
+function _businessWindowStart(istMs) {
+  const dayStart = _istDayStart(istMs);
+  if (istMs < dayStart + BUSINESS_OPEN_MS) return dayStart + BUSINESS_OPEN_MS;
+  if (istMs >= dayStart + BUSINESS_CLOSE_MS) return dayStart + MS_PER_DAY + BUSINESS_OPEN_MS;
+  return istMs;
+}
+
+/**
+ * Adds `minutes` counted strictly within the 09:00 AM - 09:00 PM IST window.
+ * Time outside 09:00-21:00 IST pauses and resumes at 09:00 AM IST the next day.
+ */
+function addIstBusinessMinutes(startMs, minutes) {
+  let cursor = _businessWindowStart(startMs + IST_OFFSET_MS);
+  let remaining = Math.max(0, Number(minutes) || 0) * MS_PER_MINUTE;
+  let available = _istDayStart(cursor) + BUSINESS_CLOSE_MS - cursor;
+  while (remaining > available) {
+    remaining -= available;
+    cursor = _istDayStart(cursor) + MS_PER_DAY + BUSINESS_OPEN_MS;
+    available = BUSINESS_WINDOW_MS;
+  }
+  return cursor + remaining - IST_OFFSET_MS;
+}
+
+/**
+ * Parses an RFQ creation timestamp into epoch ms, or null if invalid.
+ */
+function _parseRfqCreatedMs(value) {
+  if (value === null || value === undefined || value === '') return null;
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value.getTime();
+  const trimmed = String(value).trim();
+  if (!trimmed) return null;
+  let normalized = trimmed;
+  if (/(\s+|_)UTC$/i.test(normalized)) {
+    normalized = `${normalized.replace(/(\s+|_)UTC$/i, '').trim().replace(' ', 'T')}Z`;
+  } else if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}(:\d{2})?$/.test(normalized)) {
+    normalized = `${normalized.replace(' ', 'T')}Z`;
+  }
+  const parsed = Date.parse(normalized);
+  return Number.isNaN(parsed) ? null : parsed;
+}
+
+/**
+ * Computes the 4-step IST follow-up schedule from RFQ `createdAt`:
+ * - SMS: +5 min (24x7)
+ * - Call: +6 hrs (09:00 AM - 09:00 PM IST only)
+ * - WhatsApp: +12 hrs (09:00 AM - 09:00 PM IST only)
+ * - Email: +24 hrs (24x7)
+ */
+function computeRFQFollowUpTimes(createdAt) {
+  const createdMs = _parseRfqCreatedMs(createdAt);
+  if (createdMs === null) {
+    return { sms: null, call: null, whatsapp: null, email: null };
+  }
+  return {
+    sms: new Date(createdMs + 5 * MS_PER_MINUTE).toISOString(),
+    call: new Date(addIstBusinessMinutes(createdMs, 6 * 60)).toISOString(),
+    whatsapp: new Date(addIstBusinessMinutes(createdMs, 12 * 60)).toISOString(),
+    email: new Date(createdMs + 24 * 60 * MS_PER_MINUTE).toISOString(),
+  };
+}
+
+/**
+ * For production-scale delays (>= 1h) on Call/WhatsApp, projects the delay through
+ * the 09:00 AM - 09:00 PM IST window so D1 `fire_at` matches the UI schedule.
+ */
+function computeBusinessWindowDelayMs(startMs, delayMs) {
+  const safeDelay = Math.max(0, Number(delayMs) || 0);
+  if (safeDelay < 60 * MS_PER_MINUTE) return safeDelay;
+  return Math.max(0, addIstBusinessMinutes(startMs, safeDelay / MS_PER_MINUTE) - startMs);
+}
+
 /** One chaser job row, ready for domainQueries.insertChaserJobInDB or insertChaserJobsInDB. */
 function _buildChaserJobRecord(jobId, rfq, vendor, channel, delayMs) {
+  const nowMs = Date.now();
+  const effectiveDelayMs = (channel === 'call' || channel === 'whatsapp')
+    ? computeBusinessWindowDelayMs(nowMs, delayMs)
+    : Math.max(0, Number(delayMs) || 0);
   return {
     id: jobId,
     rfqNumber: rfq.rfqNumber,
@@ -1099,7 +1212,7 @@ function _buildChaserJobRecord(jobId, rfq, vendor, channel, delayMs) {
     vendorContactPerson: vendor.contactPerson || null,
     rfqTitle: rfq.title || null,
     channel,
-    fireAt: new Date(Date.now() + delayMs).toISOString(),
+    fireAt: new Date(nowMs + effectiveDelayMs).toISOString(),
   };
 }
 
@@ -1622,6 +1735,8 @@ async function recoverChasersOnBoot() {
 
 module.exports = {
   isChaserDispatchEnabled,
+  addIstBusinessMinutes,
+  computeRFQFollowUpTimes,
   scheduleVendorChaser,
   scheduleRFQChasers,
   clearScheduledChasers,

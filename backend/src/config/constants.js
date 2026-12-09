@@ -2322,6 +2322,16 @@ const CHASER_DELAYS = {
   EMAIL_MS: resolveChaserDelay(process.env.CHASER_EMAIL_DELAY_MS, TWENTY_FOUR_HOURS_MS),
 };
 
+/**
+ * IST (Asia/Kolkata, UTC+05:30) business window for AI Voice Call (+6h) and WhatsApp (+12h) follow-ups.
+ * Counts only minutes inside 09:00 AM - 09:00 PM IST.
+ */
+const FOLLOW_UP_BUSINESS_HOURS = {
+  IST_UTC_OFFSET_MINUTES: 5 * 60 + 30,
+  OPEN_MINUTE_OF_DAY: 9 * 60,
+  CLOSE_MINUTE_OF_DAY: 21 * 60,
+};
+
 const ACCOUNT_CREDENTIALS_MAILBOX_CHANNEL = 'notifications';
 
 /**
@@ -4957,6 +4967,8 @@ module.exports = {
   TIME_HORIZON_TYPES,
   CATEGORY_REVIEW_ACTIONS,
   DISPATCH_TEMPLATES,
+  CHASER_DELAYS,
+  FOLLOW_UP_BUSINESS_HOURS,
   RFQ_SUMMARY_CONFIG,
   BUYER_ACCOUNT_RESOLUTION,
   SOURCING_MODES,

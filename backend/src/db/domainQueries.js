@@ -1177,17 +1177,17 @@ function appendUniqueVendors(collected, seenKeys, rows, maxCount) {
 }
 
 /**
- * Appends a D1-indexed case-insensitive email predicate that searches both the
- * indexed `email` column (`idx_vendors_email_nocase`) and JSON `corporateEmail`
- * (`idx_vendors_corp_email_nocase`) via a `UNION ALL` rowid subquery so lookups
- * avoid scanning all vendor rows.
+ * Appends a D1-indexed case-insensitive email predicate that searches the
+ * indexed `email` column (`idx_vendors_email_nocase`), JSON `corporateEmail`
+ * (`idx_vendors_corp_email_nocase`), and JSON `email` (for `email IS NULL`
+ * rows) via a `UNION ALL` rowid subquery so lookups avoid full-table scans.
  */
 function appendD1EmailCondition(rawTerm, paramIdx, targetConditions, d1ParamOverrides, d1ExtraParams) {
   const term = String(rawTerm || '').trim();
   if (!term || term.startsWith('@')) {
     d1ParamOverrides.set(paramIdx, `%${term}%`);
     targetConditions.push(
-      `(email COLLATE NOCASE LIKE $${paramIdx} OR json_extract(raw, '$.corporateEmail') COLLATE NOCASE LIKE $${paramIdx})`
+      `(email COLLATE NOCASE LIKE $${paramIdx} OR json_extract(raw, '$.email') COLLATE NOCASE LIKE $${paramIdx} OR json_extract(raw, '$.corporateEmail') COLLATE NOCASE LIKE $${paramIdx})`
     );
     return;
   }
@@ -1197,7 +1197,7 @@ function appendD1EmailCondition(rawTerm, paramIdx, targetConditions, d1ParamOver
   d1ExtraParams.push(upperBound);
   const upperPlaceholder = `__D1_EXTRA_${extraIdx}__`;
   targetConditions.push(
-    `(rowid IN (SELECT rowid FROM vendors WHERE email COLLATE NOCASE >= $${paramIdx} AND email COLLATE NOCASE < ${upperPlaceholder} UNION ALL SELECT rowid FROM vendors WHERE json_extract(raw, '$.corporateEmail') COLLATE NOCASE >= $${paramIdx} AND json_extract(raw, '$.corporateEmail') COLLATE NOCASE < ${upperPlaceholder}))`
+    `(rowid IN (SELECT rowid FROM vendors WHERE email COLLATE NOCASE >= $${paramIdx} AND email COLLATE NOCASE < ${upperPlaceholder} UNION ALL SELECT rowid FROM vendors WHERE json_extract(raw, '$.corporateEmail') COLLATE NOCASE >= $${paramIdx} AND json_extract(raw, '$.corporateEmail') COLLATE NOCASE < ${upperPlaceholder} UNION ALL SELECT rowid FROM vendors WHERE email IS NULL AND LOWER(TRIM(json_extract(raw, '$.email'))) = LOWER(TRIM($${paramIdx}))))`
   );
 }
 
