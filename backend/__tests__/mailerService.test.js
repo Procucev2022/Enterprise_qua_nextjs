@@ -798,6 +798,19 @@ describe('mailerService', () => {
 
       expect(tenItemMessage.html).toContain('replying directly to this email');
       expect(tenItemMessage.html).toContain('Email Reply Format (Copy, Fill & Send)');
+      expect(tenItemMessage.html).toContain('S.No');
+      expect(tenItemMessage.html).toContain('Item Description');
+      expect(tenItemMessage.html).toContain('Specs');
+      expect(tenItemMessage.html).toContain('Qty');
+      expect(tenItemMessage.html).toContain('UOM');
+      expect(tenItemMessage.html).toContain('Unit Rate (₹)*');
+      expect(tenItemMessage.html).toContain('Discount (%)');
+      expect(tenItemMessage.html).toContain('GST (%)*');
+      expect(tenItemMessage.html).toContain('Amount (₹)');
+      expect(tenItemMessage.html).toContain('Commercial Terms');
+      expect(tenItemMessage.html).toContain('Industrial part 10');
+      expect(tenItemMessage.text).toContain('S.No | Item Description | Specs | Qty | UOM | Unit Rate (₹)* | Discount (%) | GST (%)* | Amount (₹)');
+      expect(tenItemMessage.text).toContain('10 | Industrial part 10 | - | 1 | pcs | [Enter Rate] | [0] | [18] | [Amount]');
       expect(elevenItemMessage.html).toContain('Email bids are not accepted for RFQs with more than 10 items');
       expect(elevenItemMessage.html).toContain('download the RFQ Excel file');
       expect(elevenItemMessage.html).toContain('upload the completed workbook and supporting documents');
@@ -805,27 +818,45 @@ describe('mailerService', () => {
       expect(elevenItemMessage.html).toContain('Open Portal to Download Excel & Submit Bid');
     });
 
-    test('supports fallback to items and single-item quotation reply format', () => {
+    test('supports fallback to items and single-item Template A quotation reply format', () => {
       const rfqSingle = {
         rfqNumber: 'RFQ-2026-00101',
         title: 'Heavy Machinery Part',
         category: 'Machinery',
-        items: [{ itemName: 'CNC Milling Bit', quantity: 1, unit: 'unit' }],
+        items: [{ itemName: 'CNC Milling Bit', specs: '10mm Carbide', quantity: 5, uom: 'Nos' }],
       };
       const msg = mailerService.buildRfqInviteEmail('vendor@example.com', { rfq: rfqSingle });
       expect(msg.html).toContain('CNC Milling Bit');
-      expect(msg.html).toContain('Item: CNC Milling Bit');
-      expect(msg.html).toContain('Unit Price: ₹[Enter Unit Price]');
+      expect(msg.html).toContain('10mm Carbide');
+      expect(msg.html).toContain('Unit Rate (₹)*');
+      expect(msg.html).toContain('Discount (%)');
+      expect(msg.html).toContain('GST (%)*');
+      expect(msg.html).toContain('Amount (₹)');
+      expect(msg.html).toContain('[Enter Rate]');
+      expect(msg.html).toContain('[0]');
+      expect(msg.html).toContain('[18]');
+      expect(msg.html).toContain('[Amount]');
+      expect(msg.html).toContain('Commercial Terms');
+      expect(msg.html).toContain('[e.g. 7 Days]');
+      expect(msg.html).toContain('[e.g. 1 Year]');
+      expect(msg.html).toContain('[e.g. Net 30 Days]');
+      expect(msg.html).toContain('[e.g. Ex-works / Inclusive of packing]');
+      expect(msg.text).toContain('1 | CNC Milling Bit | 10mm Carbide | 5 | Nos | [Enter Rate] | [0] | [18] | [Amount]');
+      expect(msg.text).toContain('Lead Time (Days) | [e.g. 7 Days]');
     });
 
-    test('supports empty items and defaults to gateway reply format', () => {
+    test('supports empty items and defaults to Template A gateway reply format', () => {
       const rfqEmpty = {
         rfqNumber: 'RFQ-2026-00102',
         title: 'General Enquiry',
       };
       const msg = mailerService.buildRfqInviteEmail('vendor@example.com', { rfq: rfqEmpty });
-      expect(msg.html).toContain('Unit Price: ₹[Enter Unit Price]');
-      expect(msg.html).toContain('Total Price: ₹[Enter Total Price]');
+      expect(msg.html).toContain('General Enquiry');
+      expect(msg.html).toContain('Unit Rate (₹)*');
+      expect(msg.html).toContain('[Enter Rate]');
+      expect(msg.html).toContain('[Amount]');
+      expect(msg.html).toContain('Commercial Terms');
+      expect(msg.text).toContain('1 | General Enquiry | - | Not specified | - | [Enter Rate] | [0] | [18] | [Amount]');
     });
 
     test('emailGatewayAddress returns default when unset or custom when set', () => {
