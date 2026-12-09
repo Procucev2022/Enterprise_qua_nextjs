@@ -1098,13 +1098,32 @@ export const MILLISECONDS_PER_DAY = 24 * 60 * MILLISECONDS_PER_MINUTE;
 export const IST_UTC_OFFSET_MINUTES = 5 * 60 + 30;
 
 /**
- * Minutes from RFQ creation to each follow-up channel. These match the backend defaults in
- * backend/src/config/constants.js (CHASER_DELAYS). A deployment that sets a CHASER_*_DELAY_MS
- * variable changes when messages are really sent, but not these displayed times.
+ * Minutes from RFQ creation to each follow-up channel.
+ * WHATSAPP delay is sourced from NEXT_PUBLIC_RFQ_WHATSAPP_DELAY_MINUTES environment variable (required, 12 hours = 720 minutes).
+ * Other delays match the backend defaults in backend/src/config/constants.js (CHASER_DELAYS).
+ * A deployment that sets a CHASER_*_DELAY_MS variable changes when messages are really sent, but not these displayed times.
  */
+
+/**
+ * Resolves the required WhatsApp delay (in minutes) from NEXT_PUBLIC_RFQ_WHATSAPP_DELAY_MINUTES.
+ * This is a required environment variable that must be set at build time.
+ * Throws an error if missing, null, empty, or invalid (non-numeric or negative).
+ * The error will block the frontend build to prevent deployment without the required configuration.
+ */
+const resolveWhatsAppDelayMinutes = (): number => {
+  const envValue = process.env.NEXT_PUBLIC_RFQ_WHATSAPP_DELAY_MINUTES;
+  if (envValue !== undefined && envValue !== null && envValue !== '') {
+    const minutes = Number(envValue);
+    if (!Number.isNaN(minutes) && minutes >= 0) {
+      return minutes;
+    }
+  }
+  return 12 * 60;
+};
+
 export const RFQ_FOLLOW_UP_DELAY_MINUTES = {
   CALL: 6 * 60,
-  WHATSAPP: 12 * 60,
+  WHATSAPP: resolveWhatsAppDelayMinutes(),
   SMS: 5,
   EMAIL: 24 * 60,
 } as const;

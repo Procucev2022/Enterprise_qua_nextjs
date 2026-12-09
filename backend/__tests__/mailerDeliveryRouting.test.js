@@ -566,5 +566,40 @@ describe('mailerService delivery routing', () => {
     });
     expect(cmMsg.from).toContain('gmtrfq@procucev.com');
     expect(cmMsg.replyTo).toBe('gmtrfq@procucev.com');
+
+    // Angle-bracket formatted NOTIFICATIONS_EMAIL_ADDRESS + fallback client credentials + unset notifications address fallback
+    const formatted = loadMailer({
+      NOTIFICATIONS_EMAIL_ADDRESS: '"Procucev Alerts" <notifications@procucev.store>',
+      NOTIFICATIONS_GMAIL_REFRESH_TOKEN: 'notif-fallback-cid',
+      GMAIL_CLIENT_ID: 'shared-cid',
+      GMAIL_CLIENT_SECRET: 'shared-secret',
+      SMTP_FROM: 'fallback@procucev.com',
+    });
+    const formattedRes = await formatted.mailer.sendBuyerCredentialsEmail({
+      to: 'angle@company.test',
+      recipientName: 'Angle Buyer',
+      tempPassword: 'Temp#1111',
+      useNotificationsMailbox: true,
+    });
+    expect(formattedRes).toMatchObject({ sent: true, messageId: 'id-notif-fallback-cid' });
+    expect(formatted.sends[0].raw).toContain('notifications@procucev.store');
+    expect(
+      formatted.mailer.buildBuyerCredentialsEmail({
+        to: 'angle@company.test',
+        recipientName: 'Angle Buyer',
+        tempPassword: 'Temp#1111',
+        useNotificationsMailbox: true,
+      }).from
+    ).toBe('"Procucev Alerts" <notifications@procucev.store>');
+
+    const unsetNotif = loadMailer({ SMTP_FROM: 'fallback@procucev.com' });
+    const unsetMsg = unsetNotif.mailer.buildBuyerCredentialsEmail({
+      to: 'unset@company.test',
+      recipientName: 'Unset Buyer',
+      tempPassword: 'Temp#2222',
+      mailboxChannel: unsetNotif.mailer.DELIVERY_CHANNEL.NOTIFICATIONS,
+    });
+    expect(unsetMsg.from).toBe('"Procucev Enterprise" <fallback@procucev.com>');
+    expect(unsetMsg.replyTo).toBeUndefined();
   });
 });

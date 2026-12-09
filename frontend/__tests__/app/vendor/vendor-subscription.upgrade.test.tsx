@@ -90,4 +90,20 @@ describe('VendorSubscriptionCenter Connect to Select pricing display', () => {
       })
     );
   });
+
+  test('auto-opens the Secure Payment modal for Select Model when ?upgrade=select is in the URL', async () => {
+    window.history.replaceState(null, '', '/vendor/vendor-subscription?upgrade=select');
+    await act(async () => {
+      render(<VendorSubscriptionCenter />);
+    });
+
+    expect(screen.getByTestId('subscription-payment-modal')).toBeInTheDocument();
+    expect(mockModalSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        isOpen: true,
+        planId: 'select',
+      })
+    );
+    expect(window.location.search).toBe('');
+  });
 });

@@ -147,6 +147,97 @@ describe('Batch Chaser & Purchase Order API', () => {
     expect(res.body.error).toBe('RFQ with ID invalid-rfq-id not found.');
   });
 
+  test('_sendWithFeedOutcome records direct channel stats only when outcome succeeds', async () => {
+    const rfq = storeService.rfqs.find((r) => r.id === chaserRfqId);
+    const vendor = rfq.assignedVendors[0];
+    await storeService._sendWithFeedOutcome(
+      Promise.resolve({ success: true, status: 'sent', messageId: 'wa-feed-1' }),
+      'wa fail',
+      {},
+      { channel: 'whatsapp', vendor, rfqNumber: rfq.rfqNumber, buyerAccountId: rfq.buyerAccountId }
+    );
+    await storeService._sendWithFeedOutcome(
+      Promise.resolve({ success: true, status: 'sent', messageId: 'sms-feed-1' }),
+      'sms fail',
+      {},
+      { channel: 'sms', vendor, rfqNumber: rfq.rfqNumber, buyerAccountId: rfq.buyerAccountId }
+    );
+    await storeService._sendWithFeedOutcome(
+      Promise.resolve({ success: false, status: 'link_only', error: 'unconfirmed' }),
+      'wa unconfirmed',
+      {},
+      { channel: 'whatsapp', vendor, rfqNumber: rfq.rfqNumber, buyerAccountId: rfq.buyerAccountId }
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    expect(rfq.followUpData.whatsappStats.sent).toBeGreaterThanOrEqual(1);
+    expect(rfq.followUpData.smsStats.sent).toBeGreaterThanOrEqual(1);
+
+    // Cover early returns, idempotent stats, and non-empty _dispatchChannelWave
+    storeService._recordDirectChannelSentOnRfq('nonexistent-rfq', 'whatsapp', vendor, { messageId: 'x' });
+    // Second send for same vendor hits already-sent prevStatus branch
+    storeService._recordDirectChannelSentOnRfq(rfq.rfqNumber, 'whatsapp', vendor, { messageId: 'wa-dup-1' });
+    // Missing followUpStats branch
+    const origStats = rfq.followUpData.whatsappStats;
+    delete rfq.followUpData.whatsappStats;
+    storeService._recordDirectChannelSentOnRfq(rfq.rfqNumber, 'whatsapp', vendor, { messageId: 'wa-nostats-1' });
+    rfq.followUpData.whatsappStats = origStats;
+    // Missing followUpData branch
+    const origFollowUp = rfq.followUpData;
+    delete rfq.followUpData;
+    storeService._recordDirectChannelSentOnRfq(rfq.rfqNumber, 'whatsapp', vendor, { messageId: 'wa-nofup-1' });
+    rfq.followUpData = origFollowUp;
+
+    await storeService._dispatchChannelWave(null);
+    await storeService._dispatchChannelWave([]);
+    await storeService._dispatchChannelWave([
+      () => ({
+        promise: Promise.resolve({ success: true, status: 'sent', messageId: 'wave-sms-1' }),
+        errorMessage: 'wave err',
+        metadata: {},
+        feedDetails: { channel: 'sms', vendor, rfqNumber: rfq.rfqNumber, buyerAccountId: rfq.buyerAccountId },
+      }),
+      () => ({
+        promise: Promise.reject(new Error('wave rejected')),
+        errorMessage: 'wave reject err',
+        metadata: {},
+        feedDetails: { channel: 'custom_ch', vendor: null, rfqNumber: null, buyerAccountId: null },
+      }),
+    ]);
+    // Also cover _recordDirectChannelSentOnRfq by rfq.id with missing smsStats
+    const origSmsStats = rfq.followUpData.smsStats;
+    delete rfq.followUpData.smsStats;
+    storeService._recordDirectChannelSentOnRfq(rfq.id, 'sms', vendor, { messageId: 'sms-id-lookup' });
+    rfq.followUpData.smsStats = origSmsStats;
+
+    // Cover _recordChannelFeedItem contactPerson fallback & missing messageId/error branches
+    storeService._recordChannelFeedItem(
+      { channel: 'whatsapp', vendor: { contactPerson: 'Ravi' }, rfqNumber: '' },
+      { success: true, status: 'sent', messageId: null, error: null }
+    );
+    storeService._recordChannelFeedItem(
+      { channel: 'whatsapp', vendor: { name: 'Alpha' }, rfqNumber: rfq.rfqNumber, buyerAccountId: 'ba-1' },
+      { success: false, status: 'failed', messageId: 'm-1', error: 'timeout' }
+    );
+    await storeService._sendWithFeedOutcome(
+      Promise.resolve({ success: true, status: 'sent' }),
+      'email ok',
+      {},
+      { channel: 'email', vendor, rfqNumber: rfq.rfqNumber }
+    );
+    await storeService._sendWithFeedOutcome(
+      Promise.resolve({ success: true, status: 'sent' }),
+      'no rfq ok',
+      {},
+      { channel: 'sms', vendor, rfqNumber: null }
+    );
+    await storeService._sendWithFeedOutcome(
+      Promise.resolve({ success: true, status: 'sent' }),
+      'no vendor ok',
+      {},
+      { channel: 'sms', vendor: null, rfqNumber: rfq.rfqNumber }
+    );
+  });
+
   describe('POST /api/rfqs/:id/batch-chaser status contract', () => {
     const chase = (rfqId, body) => request(app)
       .post(`/api/rfqs/${rfqId}/batch-chaser`)

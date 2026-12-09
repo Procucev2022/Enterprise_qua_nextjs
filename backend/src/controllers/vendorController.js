@@ -3240,21 +3240,12 @@ async function getVendorRfqCredits(req, res, next) {
       });
     }
 
-    const creditsInfo = storeService.getVendorRfqCredits(vendor.id, vendor);
-    if (pool.hasStorage() && typeof domainQueries.getVendorCreditTransactionsFromDB === 'function') {
-      try {
-        const ledgerRows = await domainQueries.getVendorCreditTransactionsFromDB(vendor.id, 1000);
-        if (Array.isArray(ledgerRows) && ledgerRows.length > 0) {
-          const { reconcileVendorCreditLedger } = require('../services/vendorCreditLedgerService');
-          const ledger = reconcileVendorCreditLedger(ledgerRows);
-          creditsInfo.freeCreditsAllocated = ledger.totalCreditsAllocated;
-          creditsInfo.freeCreditsUsed = ledger.totalCreditsConsumed;
-          creditsInfo.freeCreditsRemaining = ledger.availableCredits;
-        }
-      } catch (ledgerErr) {
-        logger.warn('Failed to reconcile header credits from ledger; using vendor snapshot', { vendorId: vendor.id, error: ledgerErr.message }, 'VENDOR_CONTROLLER');
-      }
-    }
+    const { reconcileCreditsSnapshotWithLedger } = require('../services/vendorCreditLedgerService');
+    const creditsInfo = await reconcileCreditsSnapshotWithLedger(
+      vendor.id,
+      storeService.getVendorRfqCredits(vendor.id, vendor),
+      { domainQueries, pool, logger }
+    );
     res.json({
       success: true,
       data: creditsInfo,
