@@ -1347,16 +1347,28 @@ async function updateVendor(req, res, next) {
       (req.body?.majorCategory !== undefined ||
         req.body?.minorCategories !== undefined ||
         req.body?.clientMappedCategories !== undefined);
-    // A vendor is explicitly owned by a buyer if it has explicit buyer ID fields OR buyer company name
-    const hasExplicitForeignOwner = Boolean(
-      existing.buyerId || existing.buyerAccountId || existing.buyerEmail || existing.addedByBuyerCompany
+    // Any explicit buyer or tenant ownership field blocks unowned shared-vendor category edits
+    // so buyers can never overwrite records imported or owned by other tenants/admins.
+    const hasExplicitTenantOwner = Boolean(
+      existing.buyerId ||
+      existing.buyerAccountId ||
+      existing.buyerEmail ||
+      existing.addedByBuyerCompany ||
+      existing.organizationId ||
+      existing.orgId ||
+      existing.buyerOrganizationId ||
+      existing.uploadedByOrgId ||
+      existing.uploadedBy ||
+      existing.uploadedByEmail ||
+      existing.createdBy
     );
-    
+
     let buyerCategoryOnlyPlatformEdit = false;
-    // Special case: buyer trying to update categories on an unowned vendor
-    // The buyer can send other fields but they will be ignored
-    if (req.user?.role === 'buyer' && isBuyerCategoryRequest && !hasExplicitForeignOwner) {
-      buyerCategoryOnlyPlatformEdit = true;
+    if (isBuyerCategoryRequest && !hasExplicitTenantOwner) {
+      const isOwner = await checkVendorOwnership(req.user, existing);
+      if (!isOwner) {
+        buyerCategoryOnlyPlatformEdit = true;
+      }
     }
     if (!buyerCategoryOnlyPlatformEdit && !(await assertVendorOwnership(req, res, existing))) return;
     // A vendor editing their own record only gets the self-service field set. A buyer's edit drops the locked

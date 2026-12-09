@@ -145,6 +145,29 @@ describe('Vendor Category Dual-Stream Reconciliation API', () => {
     // Name should NOT be updated (stays as original)
     expect(res.body.data.name).toBe('Veera Solutions Pvt LTD');
   });
+
+  test('PUT /api/vendors/:id denies buyer from updating categories on tenant-owned vendor_master_ingestion vendor (403)', async () => {
+    const storeService = require('../src/services/storeService');
+    const foreignTenantVendor = storeService.addVendor({
+      name: 'Foreign Tenant Master Vendor',
+      email: 'foreign-master@example.com',
+      source: 'vendor_master_ingestion',
+      organizationId: 'org-other-tenant-999',
+      majorCategory: 'IT',
+      minorCategories: ['Networking'],
+    });
+
+    const res = await request(app)
+      .put(`/api/vendors/${foreignTenantVendor.id}`)
+      .set(buyerAuthHeader())
+      .send({
+        majorCategory: 'Mechanical',
+        minorCategories: ['Valves'],
+      });
+
+    expect(res.statusCode).toBe(403);
+    expect(res.body.success).toBe(false);
+  });
 });
 
 
