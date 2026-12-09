@@ -240,17 +240,49 @@ class R2S3Client:
         self.access_key = access_key
         self.secret_key = secret_key
 
-    def _signed_get(self, canonical_uri: str, params: dict[str, str] | None = None) -> bytes:
+    @staticmethod
+    def _build_canonical_querystring(
+        params: dict[str, str | list[str] | tuple[str, ...]] | list[tuple[str, str]] | None,
+    ) -> str:
+        """Build an AWS SigV4 canonical query string.
+
+        Parameters are flattened (supporting duplicate/multi-value keys),
+        RFC 3986 URI-encoded, and sorted by encoded name then encoded value.
+        """
+        if not params:
+            return ""
+        raw_pairs: list[tuple[str, str]] = []
+        if isinstance(params, dict):
+            for k, v in params.items():
+                if isinstance(v, (list, tuple)):
+                    for item in v:
+                        raw_pairs.append((str(k), str(item)))
+                else:
+                    raw_pairs.append((str(k), str(v)))
+        else:
+            for k, v in params:
+                raw_pairs.append((str(k), str(v)))
+
+        encoded_pairs = sorted(
+            (
+                urllib.parse.quote(k, safe="-_.~"),
+                urllib.parse.quote(v, safe="-_.~"),
+            )
+            for k, v in raw_pairs
+        )
+        return "&".join(f"{ek}={ev}" for ek, ev in encoded_pairs)
+
+    def _signed_get(
+        self,
+        canonical_uri: str,
+        params: dict[str, str | list[str] | tuple[str, ...]] | list[tuple[str, str]] | None = None,
+    ) -> bytes:
         now = dt.datetime.now(dt.timezone.utc)
         amz_date = now.strftime("%Y%m%dT%H%M%SZ")
         date_stamp = now.strftime("%Y%m%d")
         region, service = "auto", "s3"
 
-        query_items = sorted((params or {}).items())
-        canonical_qs = "&".join(
-            f"{urllib.parse.quote(k, safe='~')}={urllib.parse.quote(v, safe='~')}"
-            for k, v in query_items
-        )
+        canonical_qs = self._build_canonical_querystring(params)
         payload_hash = hashlib.sha256(b"").hexdigest()
         canonical_headers = (
             f"host:{self.host}\n"
@@ -362,8 +394,8 @@ def target_local_name(key: str) -> str:
 def resolve_dates(args: argparse.Namespace) -> list[dt.date]:
     if args.dates:
         return sorted(set(args.dates))
-    if args.date_from or args.date_to:
-        if not (args.date_from and args.date_to):
+    if args.date_from is not None or args.date_to is not None:
+        if args.date_from is None or args.date_to is None:
             raise SystemExit("Error: --from and --to must be provided together.")
         if args.date_from > args.date_to:
             raise SystemExit("Error: --from date must be on or before --to date.")
@@ -487,7 +519,7 @@ def download_date(
     return downloaded + skipped, failed, merged_path
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Download Cloudflare R2 production logs for any number of dates."
     )
@@ -508,13 +540,13 @@ def parse_args() -> argparse.Namespace:
         "--from",
         dest="date_from",
         type=normalize_date,
-        help="Start date (inclusive) for a date range, e.g. 2026-12-01",
+        help="Start date (inclusive) for a date range, e.g. 2026-12-01 (requires --to).",
     )
     parser.add_argument(
         "--to",
         dest="date_to",
         type=normalize_date,
-        help="End date (inclusive) for a date range, e.g. 2026-12-05",
+        help="End date (inclusive) for a date range, e.g. 2026-12-05 (requires --from).",
     )
     parser.add_argument(
         "--list",
@@ -553,7 +585,20 @@ def parse_args() -> argparse.Namespace:
         default=os.environ.get("R2_LOGS_BUCKET", DEFAULT_BUCKET),
         help=f"R2 bucket name (default: {DEFAULT_BUCKET}).",
     )
-    return parser.parse_args()
+    args = parser.parse_args(argv)
+
+    has_from = args.date_from is not None
+    has_to = args.date_to is not None
+    if has_from != has_to:
+        parser.error("--from and --to must be provided together.")
+    if (has_from or has_to) and (args.days is not None or args.dates is not None):
+        parser.error("--from/--to cannot be combined with --days or --dates.")
+    if has_from and has_to and args.date_from > args.date_to:
+        parser.error("--from date must be on or before --to date.")
+    if args.days is not None and args.days < 1:
+        parser.error("--days must be at least 1.")
+
+    return args
 
 
 def main() -> int:
