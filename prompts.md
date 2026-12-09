@@ -12149,3 +12149,14 @@ i run locally  but i don;t see the buyer followpage update please check and conf
 ```text
 yes don't create the new tables reuse the existing ones only
 ```
+
+
+---
+
+### Prompt 547
+
+**Timestamp**: 2026-12-09T18:34:02+05:30
+
+```text
+the code is deployed in test-v3 but not display the vendor  this is the 5th time pleas esolve this issue and not come again in future
+```

@@ -1338,14 +1338,14 @@ class StoreService {
       logger.warn('Could not read identity record for vendor profile', { email, error: err.message }, 'STORE_SERVICE');
     }
 
-    const contactName = (identity && identity.name) || user.name || '';
+    const contactName = user.name || (identity && identity.name) || '';
     try {
       const created = await this.addVendorDurably(
         {
-          name: (identity && identity.orgName) || user.orgName || contactName || email,
+          name: user.orgName || (identity && identity.orgName) || contactName || email,
           contactPerson: contactName,
           email,
-          phone: (identity && identity.mobile) || '',
+          phone: user.mobile || (identity && identity.mobile) || '',
           source: 'migrated_identity',
           onboardingEmailStatus: 'account_exists',
           status: 'PENDING EVALUATION',
