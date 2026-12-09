@@ -2291,6 +2291,268 @@ function quotationExtractionFailure(status, error) {
 }
 
 /**
+ * Computes line-item amount using standard commercial formula:
+ * qty * unitRate * (1 - discountPercent / 100) * (1 + gstPercent / 100).
+ *
+ * @param {number|string} quantity
+ * @param {number|string} unitRate
+ * @param {number|string} [discountPercent=0]
+ * @param {number|string} [gstPercent=0]
+ * @returns {number|null}
+ */
+function computeLineItemAmount(quantity, unitRate, discountPercent = 0, gstPercent = 0) {
+  const qty = Number(quantity);
+  const rate = Number(unitRate);
+  if (!Number.isFinite(qty) || qty <= 0 || !Number.isFinite(rate) || rate <= 0) return null;
+  const discRaw = Number(discountPercent);
+  const disc = Number.isFinite(discRaw) ? Math.max(0, Math.min(100, discRaw)) : 0;
+  const gstRaw = Number(gstPercent);
+  const gst = Number.isFinite(gstRaw) ? Math.max(0, gstRaw) : 0;
+  const raw = qty * rate * (1 - disc / 100) * (1 + gst / 100);
+  return Math.round(raw * 100) / 100;
+}
+
+function parseTableNumericCell(rawCell) {
+  if (rawCell === null || rawCell === undefined) return null;
+  const text = String(rawCell).trim();
+  if (!text || /^\[.*\]$/.test(text)) {
+    const inner = text.replace(/^\[|\]$/g, '').trim();
+    if (!/^\d+(?:\.\d+)?$/.test(inner)) return null;
+    return Number(inner);
+  }
+  const cleaned = text.replace(/[₹,\s%]/g, '').replace(/^(?:INR|Rs\.?)\s*/i, '');
+  if (!cleaned || !/^-?\d+(?:\.\d+)?$/.test(cleaned)) return null;
+  const parsed = Number(cleaned);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function isPlaceholderCell(rawCell) {
+  const text = String(rawCell || '').trim();
+  if (!text) return true;
+  return /^\[(?:e\.g\.|enter|amount).*\]$/i.test(text);
+}
+
+function extractHtmlTableRows(html) {
+  if (!html || !/<tr\b/i.test(html)) return [];
+  const rows = [];
+  const rowRegex = /<tr\b[^>]*>([\s\S]*?)(?=<\/tr>|<tr\b|<\/table>|$)/gi;
+  const cellRegex = /<t[dh]\b[^>]*>([\s\S]*?)(?=<\/t[dh]>|<t[dh]\b|<\/tr>|<tr\b|<\/table>|$)/gi;
+  let rowMatch;
+  while ((rowMatch = rowRegex.exec(html)) !== null) {
+    const cells = [];
+    let cellMatch;
+    while ((cellMatch = cellRegex.exec(rowMatch[1])) !== null) {
+      const cleanCell = cleanEmailText(cellMatch[1].replace(/<[^>]+>/g, ' '))
+        .replace(/\s+/g, ' ')
+        .trim();
+      cells.push(cleanCell);
+    }
+    if (cells.some((c) => c.length > 0)) {
+      rows.push(cells);
+    }
+  }
+  return rows;
+}
+
+function normalizeHeaderLabel(label) {
+  return String(label || '')
+    .toLowerCase()
+    .replace(/[*₹()%]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Deterministically parses Template A quotation replies (HTML tables or plain-text pipe tables)
+ * extracting unitRate, discountPercent, gstPercent, amount, and Commercial Terms.
+ * Returns null if the email does not contain a valid priced Template A table so legacy
+ * key-value replies fall through to Gemini AI extraction.
+ *
+ * @param {object} input
+ * @param {Array} rfqItems
+ * @returns {object|null}
+ */
+function parseTemplateATableReply(input = {}, rfqItems = []) {
+  const html = String(input.bodyHtml || input.htmlBody || input.html || '');
+  const text = cleanEmailText(input.bodyText || input.text || '');
+
+  const htmlRows = extractHtmlTableRows(html);
+  const pipeRows = text
+    .split(/\r?\n/)
+    .filter((line) => line.includes('|'))
+    .map((line) => line.split('|').map((cell) => cell.trim()));
+
+  const candidateRowSets = htmlRows.length > 0 ? [htmlRows, pipeRows] : [pipeRows];
+  let matchedHeader = null;
+  let matchedRows = null;
+
+  for (const rowSet of candidateRowSets) {
+    const headerIdx = rowSet.findIndex((cells) => {
+      const normalized = cells.map(normalizeHeaderLabel);
+      const hasRate = normalized.some((h) => h.includes('unit rate') || h.includes('unit price') || h === 'rate');
+      const hasDiscountOrGst = normalized.some((h) => h.includes('discount') || h.includes('gst'));
+      const hasAmount = normalized.some((h) => h.includes('amount'));
+      return hasRate && (hasDiscountOrGst || hasAmount);
+    });
+    if (headerIdx !== -1) {
+      matchedHeader = rowSet[headerIdx].map(normalizeHeaderLabel);
+      matchedRows = rowSet.slice(headerIdx + 1);
+      break;
+    }
+  }
+
+  if (!matchedHeader || !matchedRows || matchedRows.length === 0) {
+    return null;
+  }
+
+  const colIndex = (pred) => matchedHeader.findIndex(pred);
+  const sNoIdx = colIndex((h) => h.includes('s.no') || h === 'sno' || h === 'sl no');
+  const descIdx = colIndex((h) => h.includes('item description') || h.includes('description') || h === 'item');
+  const specsIdx = colIndex((h) => h.includes('spec'));
+  const qtyIdx = colIndex((h) => h === 'qty' || h.includes('quantity'));
+  const uomIdx = colIndex((h) => h === 'uom' || h === 'unit');
+  const rateIdx = colIndex((h) => h.includes('unit rate') || h.includes('unit price') || h === 'rate');
+  const discountIdx = colIndex((h) => h.includes('discount'));
+  const gstIdx = colIndex((h) => h.includes('gst'));
+  const amountIdx = colIndex((h) => h.includes('amount'));
+
+  if (rateIdx === -1) return null;
+
+  const lineItemQuotes = [];
+  let commercialTermRowsStart = matchedRows.length;
+
+  for (let i = 0; i < matchedRows.length; i += 1) {
+    const cells = matchedRows[i];
+    const firstNorm = normalizeHeaderLabel(cells[0]);
+    if (firstNorm === 'commercial terms' || firstNorm.startsWith('lead time') || firstNorm.startsWith('warranty') || firstNorm.startsWith('payment terms') || firstNorm.startsWith('remarks')) {
+      commercialTermRowsStart = i;
+      break;
+    }
+    if (cells.length < matchedHeader.length && cells.length <= 2) {
+      commercialTermRowsStart = i;
+      break;
+    }
+    const unitRate = parseTableNumericCell(cells[rateIdx]);
+    if (unitRate === null || unitRate <= 0) continue;
+
+    const rowIdx = lineItemQuotes.length;
+    const rfqItem = Array.isArray(rfqItems) ? rfqItems[rowIdx] : null;
+    const rawQty = qtyIdx !== -1 ? parseTableNumericCell(cells[qtyIdx]) : null;
+    const quantity = rawQty ?? optionalNumber(rfqItem?.quantity) ?? 1;
+    const discountPercent = discountIdx !== -1 ? (parseTableNumericCell(cells[discountIdx]) ?? 0) : 0;
+    const gstPercent = gstIdx !== -1 ? (parseTableNumericCell(cells[gstIdx]) ?? 0) : 0;
+    const explicitAmount = amountIdx !== -1 ? parseTableNumericCell(cells[amountIdx]) : null;
+    const amount = explicitAmount !== null
+      ? explicitAmount
+      : computeLineItemAmount(quantity, unitRate, discountPercent, gstPercent);
+
+    const itemName = (descIdx !== -1 && cells[descIdx]) || rfqItem?.itemName || rfqItem?.description || null;
+    const specs = (specsIdx !== -1 && cells[specsIdx] && cells[specsIdx] !== '-')
+      ? cells[specsIdx]
+      : (rfqItem?.technicalSpecs || rfqItem?.specification || null);
+    const uom = (uomIdx !== -1 && cells[uomIdx] && cells[uomIdx] !== '-')
+      ? cells[uomIdx]
+      : (rfqItem?.unit || rfqItem?.uom || null);
+
+    lineItemQuotes.push({
+      ...(sNoIdx !== -1 && cells[sNoIdx] ? { sNo: parseTableNumericCell(cells[sNoIdx]) ?? rowIdx + 1 } : {}),
+      itemName,
+      ...(specs ? { specs } : {}),
+      quantity,
+      ...(uom ? { uom } : {}),
+      unitPrice: unitRate,
+      unitRate,
+      discountPercent,
+      gstPercent,
+      amount,
+      totalPrice: amount,
+      tax: Math.round((quantity * unitRate * (1 - discountPercent / 100) * (gstPercent / 100)) * 100) / 100,
+      deliveryDate: null,
+    });
+  }
+
+  if (lineItemQuotes.length === 0) {
+    return null;
+  }
+
+  // Extract Commercial Terms from remaining table rows and plain text lines
+  let leadTimeDays = null;
+  let warranty = null;
+  let warrantyYears = null;
+  let paymentTerms = null;
+  let remarks = '';
+
+  const applyCommercialTerm = (label, rawVal) => {
+    if (!label || isPlaceholderCell(rawVal)) return;
+    const val = String(rawVal || '').trim();
+    if (!val) return;
+    const norm = normalizeHeaderLabel(label);
+    if (norm.includes('lead time')) {
+      const m = val.match(/\d+(?:\.\d+)?/);
+      if (m) leadTimeDays = Math.round(Number(m[0]));
+    } else if (norm.includes('warranty')) {
+      warranty = val;
+      const m = val.match(/\d+(?:\.\d+)?/);
+      if (m) warrantyYears = Number(m[0]);
+    } else if (norm.includes('payment terms')) {
+      paymentTerms = val;
+    } else if (norm.includes('remarks')) {
+      remarks = val;
+    }
+  };
+
+  const remainingTableRows = matchedRows.slice(commercialTermRowsStart);
+  for (const cells of remainingTableRows) {
+    if (cells.length >= 2) {
+      applyCommercialTerm(cells[0], cells.slice(1).join(' | '));
+    }
+  }
+  for (const rowSet of candidateRowSets) {
+    for (const cells of rowSet) {
+      if (cells.length >= 2) {
+        applyCommercialTerm(cells[0], cells[1]);
+      }
+    }
+  }
+  for (const line of text.split(/\r?\n/)) {
+    const kvMatch = line.match(/^\s*(Lead Time(?:\s*\(Days\))?|Warranty(?:\s*\(Years\))?|Payment Terms|Remarks)\s*[:|]\s*(.+)$/i);
+    if (kvMatch) {
+      applyCommercialTerm(kvMatch[1], kvMatch[2]);
+    }
+  }
+
+  const totalPrice = Math.round(
+    lineItemQuotes.reduce((acc, item) => acc + (Number(item.amount) || 0), 0) * 100
+  ) / 100;
+  const totalTaxes = Math.round(
+    lineItemQuotes.reduce((acc, item) => acc + (Number(item.tax) || 0), 0) * 100
+  ) / 100;
+  const first = lineItemQuotes[0];
+
+  return {
+    success: true,
+    unitPrice: first.unitRate,
+    unitRate: first.unitRate,
+    totalPrice,
+    amount: totalPrice,
+    discountPercent: first.discountPercent,
+    gstPercent: first.gstPercent,
+    leadTimeDays,
+    warrantyYears,
+    warranty,
+    paymentTerms,
+    complianceStatus: null,
+    remarks,
+    taxes: totalTaxes,
+    deliveryCharges: null,
+    deliveryDate: null,
+    quotationValidity: null,
+    lineItemQuotes,
+    extractionMethod: 'template_a_table',
+  };
+}
+
+/**
  * Extract structured vendor quotation details from email content for an RFQ.
  *
  * @param {object} input
@@ -2304,6 +2566,11 @@ function quotationExtractionFailure(status, error) {
 async function extractQuotationFromEmail(input = {}, rfqContext = {}) {
   const text = input.bodyText || input.text || '';
   const rfqItems = rfqContext.extractedEntities || rfqContext.lineItems || [];
+
+  const templateATableResult = parseTemplateATableReply(input, rfqItems);
+  if (templateATableResult) {
+    return templateATableResult;
+  }
 
   if (!isConfigured()) {
     logger.warn('Quotation extraction not run: GEMINI_API_KEY is not set', {}, 'GEMINI');
@@ -2377,6 +2644,8 @@ Extract and return ONLY a JSON object with this EXACT structure:
       "itemName": "String (matched RFQ line item name)",
       "quantity": Number (quoted quantity),
       "unitPrice": Number (unit rate quoted for this specific item),
+      "discountPercent": Number (discount percentage offered for this item, or null if not stated),
+      "gstPercent": Number (applicable GST percentage for this item, or null if not stated),
       "totalPrice": Number (line total quoted for this specific item),
       "tax": Number (tax amount for this line item if stated, else null),
       "deliveryDate": "String in YYYY-MM-DD or null"
@@ -2420,12 +2689,16 @@ Do NOT include markdown fences, prose or explanation outside the JSON object.`;
       ? data.lineItemQuotes.map((lq, idx) => {
           const lqQuantity = optionalNumber(lq.quantity) ?? optionalNumber(rfqItems[idx]?.quantity);
           const lqUnit = normalizeAmount(lq.unitPrice) ?? unitPrice;
+          const lqDiscount = optionalNumber(lq.discountPercent);
+          const lqGst = optionalNumber(lq.gstPercent);
           const lqTotal = normalizeAmount(lq.totalPrice)
-            ?? (lqUnit !== null && lqQuantity !== null ? lqUnit * lqQuantity : null);
+            ?? computeLineItemAmount(lqQuantity, lqUnit, lqDiscount ?? 0, lqGst ?? 0);
           return {
             itemName: lq.itemName || rfqItems[idx]?.itemName || null,
             quantity: lqQuantity,
             unitPrice: lqUnit,
+            ...(lqDiscount !== null ? { discountPercent: lqDiscount } : {}),
+            ...(lqGst !== null ? { gstPercent: lqGst } : {}),
             totalPrice: lqTotal,
             tax: normalizeAmount(lq.tax),
             deliveryDate: lq.deliveryDate || null,
@@ -2503,6 +2776,8 @@ module.exports = {
   buildRequestBody,
   extractLineItems,
   extractQuotationFromEmail,
+  parseTemplateATableReply,
+  computeLineItemAmount,
   extractSpreadsheetLineItems,
   parseValidQuantity,
   matchHeaderField,

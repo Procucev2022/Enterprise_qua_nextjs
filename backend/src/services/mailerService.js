@@ -1454,11 +1454,96 @@ function buildRfqInviteEmail(to, context = {}) {
 
   const budgetFormatted = rfq.budget != null && rfq.budget !== '' ? `₹${Number(rfq.budget).toLocaleString('en-IN')}` : null;
 
-  const replyFormatGuide = items.length > 1
-    ? items.map((it, idx) => `${idx + 1}. ${it.itemName || it.name || `Item ${idx + 1}`}: Unit Price ₹[Enter Price] (Qty: ${itemQuantityText(it)})`).join('\n') + '\n\nLead Time: [e.g. 7] Days\nWarranty: [e.g. 1] Year(s)\nPayment Terms: [e.g. Net 30 Days]\nRemarks: [e.g. Inclusions / Delivery terms]'
-    : items.length === 1
-      ? `Item: ${items[0].itemName || items[0].name || MAILER_NOT_SPECIFIED}\nUnit Price: ₹[Enter Unit Price]\nLead Time: [e.g. 7] Days\nWarranty: [e.g. 1] Year(s)\nPayment Terms: [e.g. Net 30 Days]\nRemarks: [e.g. Inclusions / Delivery terms]`
-      : `Unit Price: ₹[Enter Unit Price]\nTotal Price: ₹[Enter Total Price]\nLead Time: [e.g. 7] Days\nWarranty: [e.g. 1] Year(s)\nPayment Terms: [e.g. Net 30 Days]\nRemarks: [e.g. Inclusions / Delivery terms]`;
+  const replyItems = items.length > 0
+    ? items.slice(0, 10).map((it, idx) => {
+        const desc = String(it.itemName || it.name || it.item_name || it.description || MAILER_NOT_SPECIFIED);
+        const hasNamedItem = Boolean(it.itemName || it.name || it.item_name);
+        const specs = String(
+          it.technicalSpecs || it.specifications || it.specs || it.specification || (hasNamedItem ? it.description : '') || '-'
+        );
+        const qty = it.quantity != null && it.quantity !== '' ? String(it.quantity) : MAILER_NOT_SPECIFIED;
+        const uom = String(it.unit || it.uom || '-');
+        return { sNo: idx + 1, desc, specs, qty, uom };
+      })
+    : [{ sNo: 1, desc: String(rfq.title || MAILER_NOT_SPECIFIED), specs: '-', qty: MAILER_NOT_SPECIFIED, uom: '-' }];
+
+  const replyTableRowsHtml = replyItems
+    .map(
+      (rowItem) =>
+        `<tr>
+          <td style="padding: 6px 8px; border: 1px solid #cbd5e1; text-align: center; color: #334155;">${rowItem.sNo}</td>
+          <td style="padding: 6px 8px; border: 1px solid #cbd5e1; font-weight: 600; color: #0f172a;">${escapeHtml(rowItem.desc)}</td>
+          <td style="padding: 6px 8px; border: 1px solid #cbd5e1; color: #475569;">${escapeHtml(rowItem.specs)}</td>
+          <td style="padding: 6px 8px; border: 1px solid #cbd5e1; text-align: center; color: #1e293b;">${escapeHtml(rowItem.qty)}</td>
+          <td style="padding: 6px 8px; border: 1px solid #cbd5e1; text-align: center; color: #475569;">${escapeHtml(rowItem.uom)}</td>
+          <td style="padding: 6px 8px; border: 1px solid #cbd5e1; text-align: right; color: #0284c7; background: #f8fafc;">[Enter Rate]</td>
+          <td style="padding: 6px 8px; border: 1px solid #cbd5e1; text-align: center; color: #0284c7; background: #f8fafc;">[0]</td>
+          <td style="padding: 6px 8px; border: 1px solid #cbd5e1; text-align: center; color: #0284c7; background: #f8fafc;">[18]</td>
+          <td style="padding: 6px 8px; border: 1px solid #cbd5e1; text-align: right; color: #0284c7; background: #f8fafc;">[Amount]</td>
+        </tr>`
+    )
+    .join('');
+
+  const commercialTermsRows = [
+    ['Lead Time (Days)', '[e.g. 7 Days]'],
+    ['Warranty (Years)', '[e.g. 1 Year]'],
+    ['Payment Terms', '[e.g. Net 30 Days]'],
+    ['Remarks', '[e.g. Ex-works / Inclusive of packing]'],
+  ];
+
+  const commercialTermsHtml = `
+    <table style="width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 12px; background: #ffffff;">
+      <thead>
+        <tr style="background: #f1f5f9; text-align: left;">
+          <th colspan="2" style="padding: 6px 8px; border: 1px solid #cbd5e1; color: #1e293b; font-weight: 700;">Commercial Terms</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${commercialTermsRows
+          .map(
+            ([label, placeholder]) =>
+              `<tr>
+                <td style="padding: 6px 8px; border: 1px solid #cbd5e1; font-weight: 600; width: 35%; color: #334155;">${label}</td>
+                <td style="padding: 6px 8px; border: 1px solid #cbd5e1; color: #0284c7; background: #f8fafc;">${placeholder}</td>
+              </tr>`
+          )
+          .join('')}
+      </tbody>
+    </table>`;
+
+  const replyFormatHtml = `
+    <div style="background: #ffffff; border: 1px solid #cbd5e1; border-radius: 6px; padding: 12px; overflow-x: auto;">
+      <table style="width: 100%; border-collapse: collapse; font-size: 12px; background: #ffffff;">
+        <thead>
+          <tr style="background: #f1f5f9; text-align: left;">
+            <th style="padding: 6px 8px; border: 1px solid #cbd5e1; text-align: center; color: #334155;">S.No</th>
+            <th style="padding: 6px 8px; border: 1px solid #cbd5e1; color: #334155;">Item Description</th>
+            <th style="padding: 6px 8px; border: 1px solid #cbd5e1; color: #334155;">Specs</th>
+            <th style="padding: 6px 8px; border: 1px solid #cbd5e1; text-align: center; color: #334155;">Qty</th>
+            <th style="padding: 6px 8px; border: 1px solid #cbd5e1; text-align: center; color: #334155;">UOM</th>
+            <th style="padding: 6px 8px; border: 1px solid #cbd5e1; text-align: right; color: #334155;">Unit Rate (₹)*</th>
+            <th style="padding: 6px 8px; border: 1px solid #cbd5e1; text-align: center; color: #334155;">Discount (%)</th>
+            <th style="padding: 6px 8px; border: 1px solid #cbd5e1; text-align: center; color: #334155;">GST (%)*</th>
+            <th style="padding: 6px 8px; border: 1px solid #cbd5e1; text-align: right; color: #334155;">Amount (₹)</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${replyTableRowsHtml}
+        </tbody>
+      </table>
+      ${commercialTermsHtml}
+    </div>`;
+
+  const replyPipeTableText = [
+    'S.No | Item Description | Specs | Qty | UOM | Unit Rate (₹)* | Discount (%) | GST (%)* | Amount (₹)',
+    ...replyItems.map(
+      (rowItem) =>
+        `${rowItem.sNo} | ${rowItem.desc} | ${rowItem.specs} | ${rowItem.qty} | ${rowItem.uom} | [Enter Rate] | [0] | [18] | [Amount]`
+    ),
+    '',
+    'Commercial Terms',
+    ...commercialTermsRows.map(([label, placeholder]) => `${label} | ${placeholder}`),
+  ].join('\n');
 
   const gatewayEmail = context.replyTo || routing.replyTo || vendorGatewayAddress({ channel: routing.channel });
   const fromEmailAddr = context.from || routing.from || vendorFromAddress({ channel: routing.channel });
@@ -1494,18 +1579,20 @@ function buildRfqInviteEmail(to, context = {}) {
 
       <p style="margin: 12px 0 6px 0; font-size: 13px; font-weight: 700; color: #1e293b;">Mandatory Quotation Information Required:</p>
       <ul style="margin: 0 0 12px 0; padding-left: 20px; font-size: 13px; color: #334155; line-height: 1.6;">
-        <li><strong>Unit Price (₹)*</strong> — <span style="color: #b91c1c; font-weight: bold;">Mandatory</span>: Quoted unit rate (must be greater than ₹0) for each line item.</li>
+        <li><strong>Unit Rate (₹)*</strong> — <span style="color: #b91c1c; font-weight: bold;">Mandatory</span>: Quoted unit price (must be greater than ₹0) for each line item.</li>
+        <li><strong>Discount (%)</strong> — Optional: Discount percentage offered per item (enter <code>0</code> if none).</li>
+        <li><strong>GST (%)*</strong> — <span style="color: #b91c1c; font-weight: bold;">Mandatory</span>: Applicable GST percentage per item (e.g., <code>5</code>, <code>12</code>, <code>18</code>, <code>28</code>).</li>
         <li><strong>Lead Time (Days)</strong> — Expected delivery timeline from PO issuance.</li>
         <li><strong>Warranty (Years)</strong> — Product warranty period.</li>
-        <li><strong>Payment Terms</strong> — Commercial terms (e.g., Net 30, Advance).</li>
-        <li><strong>Remarks</strong> — Any inclusions, exclusions, or terms.</li>
+        <li><strong>Payment Terms</strong> — Commercial terms (e.g., Net 30 Days, 50% Advance).</li>
+        <li><strong>Remarks</strong> — Any inclusions, exclusions, freight, or delivery notes.</li>
       </ul>
 
       ${
         requiresPortal
           ? '<p style="margin: 8px 0 0 0; font-size: 12px; color: #475569;"><em>Make sure every RFQ line item is priced in the downloaded workbook. Include supporting documents with your portal submission.</em></p>'
           : `<p style="margin: 14px 0 6px 0; font-size: 13px; font-weight: 700; color: #1e293b;">Email Reply Format (Copy, Fill & Send):</p>
-             <div style="background: #ffffff; border: 1px solid #cbd5e1; border-radius: 6px; padding: 12px; font-family: monospace; font-size: 12px; color: #1e293b; white-space: pre-wrap; line-height: 1.4;">${replyFormatGuide}</div>
+             ${replyFormatHtml}
              <p style="margin: 8px 0 0 0; font-size: 11px; color: #64748b;"><em>Our automated AI Email Gateway will parse your reply and immediately reflect your bid in Enterprise QUA Vendor Comparison.</em></p>
              ${items.length > 1 ? '<p style="margin: 8px 0 0 0; font-size: 12px; color: #475569;"><em>For multi-item RFQs, please quote unit price per item in your reply.</em></p>' : ''}`
       }
@@ -1574,6 +1661,46 @@ function buildRfqInviteEmail(to, context = {}) {
     ? buildRfqInviteMessageId(rfq.rfqNumber, resolvedVendorId)
     : undefined);
 
+  const plainTextLines = [
+    'Greetings from Procucev!',
+    '',
+    `RFQ Number: ${rfq.rfqNumber || MAILER_NOT_SPECIFIED}`,
+    `Requirement: ${rfq.title || MAILER_NOT_SPECIFIED}`,
+    ...(category ? [`Category: ${category}`] : []),
+    ...(rfq.targetDeliveryDate || rfq.deadline ? [`Target delivery: ${rfq.targetDeliveryDate || rfq.deadline}`] : []),
+    ...(rfq.deliveryLocation ? [`Delivery location: ${rfq.deliveryPincode ? `${rfq.deliveryLocation} (${rfq.deliveryPincode})` : rfq.deliveryLocation}`] : []),
+    ...(budgetFormatted ? [`Budget: ${budgetFormatted}`] : []),
+    '',
+    ...(isInviteOnlyTemplate
+      ? [
+          'Portal Submission Required (Do Not Reply to This Email):',
+          `Submit your bid via the Procucev Vendor Portal: ${directRfqPortalUrl}`,
+        ]
+      : requiresPortal
+        ? [
+            `This RFQ has ${items.length} line items. Email bids are not accepted for RFQs with more than 10 items.`,
+            `Submit your bid via the Procucev Quotation Portal: ${quotationFormUrl}`,
+          ]
+        : [
+            `Reply directly to ${gatewayEmail} (keep #${rfq.rfqNumber || ''} in the subject line) or submit online at ${quotationFormUrl}.`,
+            '',
+            'Mandatory Quotation Information Required:',
+            '- Unit Rate (₹)* — Mandatory: Quoted unit price (must be greater than ₹0) for each line item.',
+            '- Discount (%) — Optional: Discount percentage offered per item (enter 0 if none).',
+            '- GST (%)* — Mandatory: Applicable GST percentage per item (e.g., 5, 12, 18, 28).',
+            '- Lead Time (Days) — Expected delivery timeline from PO issuance.',
+            '- Warranty (Years) — Product warranty period.',
+            '- Payment Terms — Commercial terms (e.g., Net 30 Days, 50% Advance).',
+            '- Remarks — Any inclusions, exclusions, freight, or delivery notes.',
+            '',
+            'Email Reply Format (Copy, Fill & Send):',
+            replyPipeTableText,
+          ]),
+    '',
+    'Best Regards,',
+    'Team Procucev',
+  ];
+
   return {
     from: fromEmailAddr,
     to,
@@ -1581,6 +1708,7 @@ function buildRfqInviteEmail(to, context = {}) {
     cc: inviteCc,
     ...(messageId ? { messageId } : {}),
     subject,
+    text: plainTextLines.join('\n'),
     html: wrapEmail('PROCUCEV ENTERPRISE', isReminder ? 'RFQ Reminder' : 'New Sourcing Enquiry', inner),
   };
 }
