@@ -432,17 +432,11 @@ describe('ModalsBooster — branch boost suite for Modals.tsx', () => {
       expect(screen.getAllByText('Assigned Vendor').length).toBeGreaterThanOrEqual(1);
       expect(screen.getAllByText('Procucev Network Partner').length).toBeGreaterThanOrEqual(1);
 
-      // Check Calls tab with failed filtering
-      const callsTab = screen.getByText(/Calls \(/i);
-      fireEvent.click(callsTab);
-
-      // Check WhatsApp tab with failed filtering
-      const waTab = screen.getByText(/WhatsApp \(/i);
-      fireEvent.click(waTab);
-
-      // Check SMS tab with failed filtering
-      const smsTab = screen.getByText(/SMS \(/i);
-      fireEvent.click(smsTab);
+      // Check SMS 5m, AI Call 6h, WhatsApp 12h, and 24h Reminder tabs
+      fireEvent.click(screen.getByText(/SMS 5m \(/i));
+      fireEvent.click(screen.getByText(/AI Call 6h \(/i));
+      fireEvent.click(screen.getByText(/WhatsApp 12h \(/i));
+      fireEvent.click(screen.getByText(/24h Reminder \(/i));
     });
 
     it('ignores the server next-chaser value and shows follow-up times from the RFQ creation time', () => {
@@ -470,10 +464,167 @@ describe('ModalsBooster — branch boost suite for Modals.tsx', () => {
       );
 
       expect(screen.queryByText('Tomorrow at 09:00 AM')).not.toBeInTheDocument();
-      // 07:10 UTC is 12:40 IST, so the AI call is due at 10:40 the next day.
+      // 07:10 UTC is 12:40 IST, so +6h in 9 AM - 9 PM IST completes same day at 18:40 (06:40 pm IST).
       expect(screen.getByTestId('next-follow-up-call')).toHaveTextContent(
-        `${UI_STRINGS.modals.followUp.nextFollowUpLabel} 12 Nov 2026, 10:40 am IST`
+        `${UI_STRINGS.modals.followUp.nextFollowUpLabel} 11 Nov 2026, 06:40 pm IST`
       );
+    });
+
+    it('covers all Excel table status pill variants, external search, and action buttons', () => {
+      (storeModule.useApp as jest.Mock).mockReturnValue({
+        approvePO: mockApprovePO,
+        triggerChannelChaser: mockTriggerChannelChaser,
+        showToast: mockShowToast,
+        currentRole: 'buyer',
+        currentUserSession: { role: 'buyer', email: 'ext@external.com', emailVerified: true },
+      });
+
+      const variantRfq: RFQItem = {
+        id: 'rfq-variants',
+        rfqNumber: 'RFQ-VAR-1',
+        title: 'Variant Sheet',
+        sourcingMode: 'mode_2',
+        createdAt: '2026-12-09T01:30:00.000Z',
+        followUpData: {
+          rfqNumber: 'RFQ-VAR-1',
+          totalInvited: 3,
+          respondedCount: 1,
+          autoChasingEnabled: true,
+          callStats: { total: 3, connected: 1, avgDuration: '20s' },
+          whatsappStats: { total: 3, sent: 2, delivered: 1, read: 1, replied: 0 },
+          smsStats: { total: 3, sent: 2, delivered: 1, clicked: 0 },
+          emailStats: { total: 3, sent24h: 1, opened: 0 },
+          vendors: [
+            {
+              vendorId: 'v-1',
+              vendorName: 'Alpha Buyer Co',
+              isBuyerUploaded: true,
+              bidStatus: 'Quote Submitted',
+              overallStatus: 'Responded',
+              sms: { status: 'STOPPED (QUOTED)', lastAttempt: '' },
+              call: { status: 'connected', lastAttempt: '1h ago' },
+              whatsapp: { status: 'sent', lastAttempt: '1h ago' },
+              email24h: { status: 'STOPPED (QUOTED)', is24hReminderSent: false },
+            } as any,
+            {
+              vendorId: 'v-2',
+              vendorName: 'Beta Supplier',
+              isBuyerUploaded: true,
+              bidStatus: 'Not Quoted',
+              overallStatus: 'Pending',
+              sms: { status: 'sent', lastAttempt: '1h ago' },
+              call: { status: 'not_dispatched', lastAttempt: '' },
+              whatsapp: { status: 'read', lastAttempt: '1h ago' },
+              email24h: { status: 'reminded_24h', is24hReminderSent: true },
+            } as any,
+          ],
+        },
+        assignedVendors: [
+          { id: 'v-1', name: 'Alpha Buyer Co' } as any,
+          { id: 'v-2', name: 'Beta Supplier' } as any,
+        ],
+      } as any;
+
+      render(<RFQFollowUpDeepDiveModal isOpen={true} onClose={mockOnClose} rfq={variantRfq} />);
+
+      expect(screen.getByText('CONNECTED')).toBeInTheDocument();
+      expect(screen.getByText('READ')).toBeInTheDocument();
+      expect(screen.getByText('REMINDER SENT')).toBeInTheDocument();
+      expect(screen.getAllByText('SENT').length).toBeGreaterThanOrEqual(2);
+      expect(screen.getAllByText('STOPPED (QUOTED)').length).toBeGreaterThanOrEqual(2);
+
+      // Click WhatsApp & SMS buttons in Actions column
+      fireEvent.click(screen.getAllByRole('button', { name: /^WhatsApp$/i })[0]);
+      expect(screen.getByText(/Dispatch AI Follow-Up/i)).toBeInTheDocument();
+      fireEvent.click(screen.getByText('Cancel'));
+
+      fireEvent.click(screen.getAllByRole('button', { name: /^SMS$/i })[0]);
+      expect(screen.getByText(/Dispatch AI Follow-Up/i)).toBeInTheDocument();
+      fireEvent.click(screen.getByText('Cancel'));
+
+      // External buyer search by vendor name
+      const searchBox = screen.getByPlaceholderText(UI_STRINGS.modals.followUp.searchPlaceholderBuyer);
+      fireEvent.change(searchBox, { target: { value: 'Beta' } });
+      expect(screen.getByText('Beta Supplier')).toBeInTheDocument();
+      expect(screen.queryByText('Alpha Buyer Co')).not.toBeInTheDocument();
+
+      // Switch to 24h Reminder tab when search returns empty
+      fireEvent.change(searchBox, { target: { value: 'NonExistentVendorXYZ' } });
+      expect(screen.getByText('No vendors found for this channel filter.')).toBeInTheDocument();
+
+      // Clear search and test 24h Reminder tab filtering + long RFQ title switcher
+      fireEvent.change(searchBox, { target: { value: '' } });
+      fireEvent.click(screen.getByText(/24h Reminder \(/i));
+      expect(screen.getByText('Beta Supplier')).toBeInTheDocument();
+      expect(screen.queryByText('Alpha Buyer Co')).not.toBeInTheDocument();
+    });
+
+    it('covers missing channel objects, email/name quote matching, and empty contact export fallback', () => {
+      (storeModule.useApp as jest.Mock).mockReturnValue({
+        approvePO: mockApprovePO,
+        triggerChannelChaser: mockTriggerChannelChaser,
+        showToast: mockShowToast,
+        currentRole: 'admin',
+        currentUserSession: { role: 'admin', email: 'admin@procucev.com', emailVerified: true },
+      });
+
+      const originalCreateObjectURL = URL.createObjectURL;
+      const originalRevokeObjectURL = URL.revokeObjectURL;
+      URL.createObjectURL = jest.fn(() => 'blob:mock-empty-export');
+      URL.revokeObjectURL = jest.fn();
+
+      try {
+        const minimalRfq: RFQItem = {
+          id: 'rfq-min-1',
+          rfqNumber: '',
+          title: 'Minimal RFQ',
+          sourcingMode: 'mode_2',
+          createdAt: '2026-12-09T01:30:00.000Z',
+          quotes: [
+            { vendorEmail: 'match@email.in' } as any,
+            { vendorName: 'Name Match Vendor' } as any,
+          ],
+          followUpData: {
+            rfqNumber: '',
+            totalInvited: 2,
+            respondedCount: 2,
+            autoChasingEnabled: true,
+            vendors: [
+              {
+                vendorId: '',
+                vendorName: 'Email Match Vendor',
+                vendorEmail: 'match@email.in',
+                phone: '',
+                bidStatus: 'Pending',
+                overallStatus: 'Pending',
+                call: { status: undefined as any, lastAttempt: '' },
+                whatsapp: { status: undefined as any, lastAttempt: '' },
+                sms: { status: undefined as any, lastAttempt: '' },
+              } as any,
+              {
+                vendorId: 'v-name-match',
+                vendorName: 'Name Match Vendor',
+                email: null as any,
+                phone: '',
+                bidStatus: 'Pending',
+                overallStatus: 'Pending',
+                call: undefined as any,
+                whatsapp: undefined as any,
+                sms: undefined as any,
+              } as any,
+            ],
+          },
+        } as any;
+
+        render(<RFQFollowUpDeepDiveModal isOpen={true} onClose={mockOnClose} rfq={minimalRfq} />);
+        expect(screen.getAllByText('Quote Submitted')).toHaveLength(2);
+        expect(screen.getAllByText('STOPPED (QUOTED)').length).toBeGreaterThanOrEqual(6);
+        fireEvent.click(screen.getByTestId('followup-export-sheet-btn'));
+        expect(URL.createObjectURL).toHaveBeenCalled();
+      } finally {
+        URL.createObjectURL = originalCreateObjectURL;
+        URL.revokeObjectURL = originalRevokeObjectURL;
+      }
     });
   });
 

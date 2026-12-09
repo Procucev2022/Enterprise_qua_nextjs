@@ -76,9 +76,25 @@ function toIsoInstant(ms: number): string {
 
 /**
  * The next follow-up time for each channel, counted from the RFQ creation time.
+ * Prefers server-computed `scheduledTimes` when available so UI and scheduler stay 100% synchronized.
  * Each value is null when `createdAt` cannot be read.
  */
-export function computeRFQFollowUpTimes(createdAt?: string | null): RFQNextFollowUpTimes {
+export function computeRFQFollowUpTimes(
+  createdAt?: string | null,
+  serverScheduledTimes?: Partial<RFQNextFollowUpTimes> | null
+): RFQNextFollowUpTimes {
+  if (
+    serverScheduledTimes &&
+    (serverScheduledTimes.sms || serverScheduledTimes.call || serverScheduledTimes.whatsapp || serverScheduledTimes.email)
+  ) {
+    const createdMs = parseRfqTimestamp(createdAt);
+    return {
+      call: serverScheduledTimes.call ?? (createdMs !== null ? toIsoInstant(addBusinessMinutes(createdMs, RFQ_FOLLOW_UP_DELAY_MINUTES.CALL)) : null),
+      whatsapp: serverScheduledTimes.whatsapp ?? (createdMs !== null ? toIsoInstant(addBusinessMinutes(createdMs, RFQ_FOLLOW_UP_DELAY_MINUTES.WHATSAPP)) : null),
+      sms: serverScheduledTimes.sms ?? (createdMs !== null ? toIsoInstant(createdMs + RFQ_FOLLOW_UP_DELAY_MINUTES.SMS * MILLISECONDS_PER_MINUTE) : null),
+      email: serverScheduledTimes.email ?? (createdMs !== null ? toIsoInstant(createdMs + RFQ_FOLLOW_UP_DELAY_MINUTES.EMAIL * MILLISECONDS_PER_MINUTE) : null),
+    };
+  }
   const createdMs = parseRfqTimestamp(createdAt);
   if (createdMs === null) return { call: null, whatsapp: null, sms: null, email: null };
   return {
@@ -87,6 +103,17 @@ export function computeRFQFollowUpTimes(createdAt?: string | null): RFQNextFollo
     sms: toIsoInstant(createdMs + RFQ_FOLLOW_UP_DELAY_MINUTES.SMS * MILLISECONDS_PER_MINUTE),
     email: toIsoInstant(createdMs + RFQ_FOLLOW_UP_DELAY_MINUTES.EMAIL * MILLISECONDS_PER_MINUTE),
   };
+}
+
+export function isFollowUpVendorQuoted(
+  vendor?: Pick<VendorFollowUpRecord, 'bidStatus' | 'overallStatus'> | null
+): boolean {
+  if (!vendor) return false;
+  return (
+    vendor.bidStatus === 'Submitted' ||
+    vendor.bidStatus === 'Quote Submitted' ||
+    vendor.overallStatus === 'Responded'
+  );
 }
 
 const NOT_DISPATCHED_CHANNEL = { status: 'not_dispatched' as const, lastAttempt: '' };
@@ -162,7 +189,7 @@ export function normalizeFollowUpVendors(
 
   return rawVendors.map((v, idx) => {
     const bidStatus = v.bidStatus || 'Pending';
-    const overallStatus = v.overallStatus || (bidStatus === 'Submitted' ? 'Responded' : 'Pending');
+    const overallStatus = v.overallStatus || (isFollowUpVendorQuoted({ bidStatus, overallStatus: 'Pending' }) ? 'Responded' : 'Pending');
     const resolvedName = v.vendorName || v.name || notRecordedLabel;
     const resolvedId = v.vendorId || v.id || `v-${idx + 1}`;
     const fallbackEmailChannel =
@@ -233,7 +260,7 @@ export function computeRFQFollowUpMetrics(
 
   const quotesCount = Math.max(Array.isArray(rfq.quotes) ? rfq.quotes.length : 0, rfq.quotesCount || 0);
   const vendorResponded = vendors.filter(
-    (v) => v?.bidStatus === 'Submitted' || v?.overallStatus === 'Responded'
+    (v) => isFollowUpVendorQuoted(v)
   ).length;
 
   const totalVendors = Math.max(

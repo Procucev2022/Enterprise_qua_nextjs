@@ -85,6 +85,10 @@ export default function SupportChatWidget() {
     if (isOpen) inputRef.current?.focus();
   }, [isOpen]);
 
+  useEffect(() => {
+    setMessages([]);
+  }, [currentRole]);
+
   const createMessage = (sender: SupportChatMessage['sender'], text: string): SupportChatMessage => {
     messageCounter.current += 1;
     return { id: `msg-${messageCounter.current}`, sender, text, timestamp: currentTime() };
