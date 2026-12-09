@@ -2069,7 +2069,7 @@ describe('IngestionWizard: Mode 3 Top Procucev Network Vendors (360° ranking)',
     }
   });
 
-  it('shows Procucev matched vendor contacts in Mode 0, Mode 1, and Mode 2 only for verified @procucev.com buyers', async () => {
+  it('hides Procucev matched vendor preview and contacts in Mode 0, Mode 1, and Mode 2 even for verified @procucev.com buyers', async () => {
     serveProcucevNetwork([NEAR]);
     const sessionSpy = jest.spyOn(authClient, 'getSessionUser').mockReturnValue({
       id: 'usr-proc-2',
@@ -2088,19 +2088,25 @@ describe('IngestionWizard: Mode 3 Top Procucev Network Vendors (360° ranking)',
 
       // Mode 0
       chooseSourcingMode('mode_0');
-      expect(await screen.findByText('sales@nearbypumps.in')).toBeInTheDocument();
-      expect(screen.getByText('+91 90000 11111')).toBeInTheDocument();
+      expect(screen.queryByTestId('procucev-mode0-panel')).not.toBeInTheDocument();
+      expect(screen.queryByText('Nearby Pumps Pvt Ltd')).not.toBeInTheDocument();
+      expect(screen.queryByText('sales@nearbypumps.in')).not.toBeInTheDocument();
+      expect(screen.queryByText('+91 90000 11111')).not.toBeInTheDocument();
 
       // Mode 1
       chooseSourcingMode('mode_1');
-      expect(await screen.findByText('sales@nearbypumps.in')).toBeInTheDocument();
+      expect(screen.queryByTestId('procucev-mode2-panel')).not.toBeInTheDocument();
+      expect(screen.queryByText('Nearby Pumps Pvt Ltd')).not.toBeInTheDocument();
+      expect(screen.queryByText('sales@nearbypumps.in')).not.toBeInTheDocument();
 
       // Mode 2
       chooseSourcingMode('mode_2');
-      expect(await screen.findByText('sales@nearbypumps.in')).toBeInTheDocument();
+      expect(screen.queryByTestId('procucev-mode2-panel')).not.toBeInTheDocument();
+      expect(screen.queryByText('Nearby Pumps Pvt Ltd')).not.toBeInTheDocument();
+      expect(screen.queryByText('sales@nearbypumps.in')).not.toBeInTheDocument();
       unmount();
 
-      // External buyer must NOT see Procucev preview contacts in Mode 0 / Mode 1 / Mode 2
+      // External buyer must also NOT see Procucev preview or contacts in Mode 0 / Mode 1 / Mode 2
       sessionSpy.mockReturnValue({
         id: 'usr-ext-2',
         email: 'buyer@externalcorp.com',
