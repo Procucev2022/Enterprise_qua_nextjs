@@ -1292,5 +1292,92 @@ describe('Domain-Restricted Vendor Contact Visibility (@procucev.com)', () => {
       expect(await rfqController.applyRfqVisibilityWithMasterContacts([], 'buyer', { role: 'buyer' })).toEqual([]);
       expect(await rfqController.applyRfqVisibilityWithMasterContacts(sampleRfq, 'vendor', { role: 'vendor' })).toEqual(sampleRfq);
     });
+
+    test('computes 9 AM - 9 PM IST follow-up schedule and marks quoted vendors STOPPED (QUOTED)', () => {
+      const rfqChaserScheduler = require('../src/services/rfqChaserScheduler');
+      const ist = (local) => new Date(Date.parse(`${local}:00+05:30`)).toISOString();
+
+      // 1. Created 7:00 AM IST (before 9 AM)
+      const t7am = rfqChaserScheduler.computeRFQFollowUpTimes(ist('2026-12-09T07:00'));
+      expect(t7am.sms).toBe(ist('2026-12-09T07:05'));
+      expect(t7am.call).toBe(ist('2026-12-09T15:00'));
+      expect(t7am.whatsapp).toBe(ist('2026-12-09T21:00'));
+      expect(t7am.email).toBe(ist('2026-12-10T07:00'));
+
+      // 2. Created 6:00 PM IST (crosses 9 PM)
+      const t6pm = rfqChaserScheduler.computeRFQFollowUpTimes(ist('2026-12-09T18:00'));
+      expect(t6pm.sms).toBe(ist('2026-12-09T18:05'));
+      expect(t6pm.call).toBe(ist('2026-12-10T12:00'));
+      expect(t6pm.whatsapp).toBe(ist('2026-12-10T18:00'));
+      expect(t6pm.email).toBe(ist('2026-12-10T18:00'));
+
+      // 3. Created 10:30 PM IST (after 9 PM)
+      const t1030pm = rfqChaserScheduler.computeRFQFollowUpTimes(ist('2026-12-09T22:30'));
+      expect(t1030pm.sms).toBe(ist('2026-12-09T22:35'));
+      expect(t1030pm.call).toBe(ist('2026-12-10T15:00'));
+      expect(t1030pm.whatsapp).toBe(ist('2026-12-10T21:00'));
+      expect(t1030pm.email).toBe(ist('2026-12-10T22:30'));
+
+      // 4. Bid status linkage & STOPPED (QUOTED) for unsent channels
+      const rfqWithQuote = {
+        id: 'rfq-quoted-vis',
+        rfqNumber: 'RFQ-Q-VIS-1',
+        createdAt: ist('2026-12-09T18:00'),
+        sourcingMode: 'mode_2',
+        status: 'Closed',
+        quotes: [
+          { vendorId: 'v-quoted-1', vendorName: 'Quoted Co', vendorEmail: 'q@co.in', unitPrice: 100 },
+        ],
+        followUpData: {
+          vendors: [
+            {
+              vendorId: 'v-quoted-1',
+              vendorName: 'Quoted Co',
+              email: 'q@co.in',
+              phone: '9811100001',
+              sms: { status: 'sent', lastAttempt: '2026-12-09T12:35:00Z' },
+              call: { status: 'not_dispatched', lastAttempt: '' },
+              whatsapp: { status: 'pending', lastAttempt: '' },
+              email24h: { status: 'pending', is24hReminderSent: false },
+            },
+            {
+              vendorId: 'v-open-2',
+              vendorName: 'Open Co',
+              email: 'open@co.in',
+              phone: '9811100002',
+              sms: { status: 'sent', lastAttempt: '2026-12-09T12:35:00Z' },
+              call: { status: 'not_dispatched', lastAttempt: '' },
+              whatsapp: { status: 'not_dispatched', lastAttempt: '' },
+            },
+          ],
+        },
+      };
+
+      const procucevOut = rfqController.applyQuotesVisibility(rfqWithQuote, 'buyer', {
+        role: 'buyer',
+        email: 'ops@procucev.com',
+        emailVerified: true,
+      });
+      expect(procucevOut.followUpData.scheduledTimes).toEqual(t6pm);
+      const qVendor = procucevOut.followUpData.vendors.find((v) => v.vendorId === 'v-quoted-1');
+      expect(qVendor.bidStatus).toBe('Quote Submitted');
+      expect(qVendor.sms.status).toBe('sent');
+      expect(qVendor.call.status).toBe('STOPPED (QUOTED)');
+      expect(qVendor.whatsapp.status).toBe('STOPPED (QUOTED)');
+      expect(qVendor.email24h.status).toBe('STOPPED (QUOTED)');
+
+      const nqVendor = procucevOut.followUpData.vendors.find((v) => v.vendorId === 'v-open-2');
+      expect(nqVendor.bidStatus).toBe('Not Quoted');
+
+      const externalOut = rfqController.applyQuotesVisibility(rfqWithQuote, 'buyer', {
+        role: 'buyer',
+        email: 'buyer@gmail.com',
+        emailVerified: true,
+      });
+      expect(externalOut.followUpData.vendors[0].email).toBeNull();
+      expect(externalOut.followUpData.vendors[0].phone).toBeNull();
+      expect(externalOut.followUpData.vendors[0].bidStatus).toBe('Quote Submitted');
+      expect(externalOut.followUpData.vendors[0].call.status).toBe('STOPPED (QUOTED)');
+    });
   });
 });

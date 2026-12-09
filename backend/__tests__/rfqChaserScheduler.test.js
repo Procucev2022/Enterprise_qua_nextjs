@@ -1779,4 +1779,46 @@ describe('isChaserDispatchEnabled (who may send reminders from the queue)', () =
     await scheduler._dispatchPersistedChaserOrFallback(Promise.resolve(false), fallback);
     expect(fallback).toHaveBeenCalledTimes(1);
   });
+
+  test('_dispatchWhatsApp skips when RFQ is closed or vendor already submitted a quote', async () => {
+    const prevNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'development';
+    try {
+      const closedRes = await scheduler._dispatchWhatsApp(
+        { id: 'rfq-closed-wa', rfqNumber: 'RFQ-WA-CLOSED', status: 'Closed' },
+        { id: 'v-1', name: 'Vendor 1', phone: '9876543210' },
+        'job-wa-closed',
+        1,
+        { preferFallback: true, firedJobIds: [] }
+      );
+      expect(closedRes).toEqual({ channel: 'whatsapp', skipped: true, reason: 'rfq_closed' });
+
+      const quotedRes = await scheduler._dispatchWhatsApp(
+        {
+          id: 'rfq-quoted-wa',
+          rfqNumber: 'RFQ-WA-QUOTED',
+          status: 'Quotes Pending',
+          quotes: [{ vendorId: 'v-1', vendorName: 'Vendor 1' }],
+        },
+        { id: 'v-1', name: 'Vendor 1', phone: '9876543210' },
+        'job-wa-quoted',
+        1,
+        { preferFallback: true, firedJobIds: [] }
+      );
+      expect(quotedRes).toEqual({ channel: 'whatsapp', skipped: true, reason: 'quote_submitted' });
+    } finally {
+      process.env.NODE_ENV = prevNodeEnv;
+    }
+  });
+
+  test('computeRFQFollowUpTimes parses epoch, Date, MySQL DATETIME, UTC suffix, and null/invalid', () => {
+    expect(scheduler.computeRFQFollowUpTimes(null)).toEqual({ sms: null, call: null, whatsapp: null, email: null });
+    expect(scheduler.computeRFQFollowUpTimes('')).toEqual({ sms: null, call: null, whatsapp: null, email: null });
+    expect(scheduler.computeRFQFollowUpTimes('invalid-date')).toEqual({ sms: null, call: null, whatsapp: null, email: null });
+    const d = new Date('2026-12-09T12:30:00.000Z');
+    expect(scheduler.computeRFQFollowUpTimes(d).sms).toBe('2026-12-09T12:35:00.000Z');
+    expect(scheduler.computeRFQFollowUpTimes(d.getTime()).sms).toBe('2026-12-09T12:35:00.000Z');
+    expect(scheduler.computeRFQFollowUpTimes('2026-12-09 12:30:00').sms).toBe('2026-12-09T12:35:00.000Z');
+    expect(scheduler.computeRFQFollowUpTimes('2026-12-09 12:30:00 UTC').sms).toBe('2026-12-09T12:35:00.000Z');
+  });
 });
