@@ -265,7 +265,7 @@ function classifyVendor(rfq, vendor) {
 /** True when the vendor has a quotation on the RFQ. */
 function hasVendorQuoted(rfq, vendor) {
   const v = mergeVendorWithRfq(rfq, vendor);
-  if (v.bidStatus === 'Submitted' || v.overallStatus === 'Responded') return true;
+  if (v.bidStatus === 'Submitted' || v.bidStatus === 'Quote Submitted' || v.overallStatus === 'Responded') return true;
   const quotes = Array.isArray(rfq?.quotes) ? rfq.quotes : [];
   const ids = [vendor?.id, vendor?.vendorId, v.id, v.vendorId]
     .filter(Boolean)

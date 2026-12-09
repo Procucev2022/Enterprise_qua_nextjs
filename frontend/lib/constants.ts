@@ -1129,12 +1129,12 @@ export const RFQ_FOLLOW_UP_DELAY_MINUTES = {
 } as const;
 
 /**
- * The IST business window, in minutes after midnight. AI calls and WhatsApp follow-ups count only
- * the time inside this window.
+ * The IST business window, in minutes after midnight (9:00 AM to 9:00 PM IST).
+ * AI calls and WhatsApp follow-ups count only the time inside this window.
  */
 export const FOLLOW_UP_BUSINESS_HOURS = {
-  OPEN_MINUTE_OF_DAY: 10 * 60,
-  CLOSE_MINUTE_OF_DAY: 18 * 60,
+  OPEN_MINUTE_OF_DAY: 9 * 60,
+  CLOSE_MINUTE_OF_DAY: 21 * 60,
 } as const;
 
 /**

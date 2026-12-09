@@ -895,6 +895,74 @@ describe('InviteVendorsModal — All Vendors tab', () => {
       });
     });
 
+    test('All Vendors tab: pasting 20 vendor company names searches server with max pageSize, auto-selects all 20, and invites all 20', async () => {
+      const twentyCompanies = Array.from({ length: 20 }, (_, i) =>
+        candidate({
+          id: `v-company-20-${i + 1}`,
+          name: `Apex Industrial Solutions ${i + 1} Pvt Ltd`,
+          email: `sales${i + 1}@apex-ind-${i + 1}.com`,
+          majorCategory: 'Packaging',
+        })
+      );
+      const pastedNamesText = twentyCompanies.map((v) => v.name).join('\r\n');
+
+      mockFetchCandidates.mockResolvedValue({ success: true, candidates: [] });
+      mockFetchAllVendors
+        .mockResolvedValueOnce({
+          success: true,
+          candidates: [candidate({ id: 'v-initial', name: 'Initial Vendor', email: 'init@example.com' })],
+          pagination: { page: 1, pageSize: 50, total: 633911, totalPages: 12679 },
+        })
+        .mockResolvedValueOnce({
+          success: true,
+          candidates: twentyCompanies,
+          pagination: { page: 1, pageSize: 200, total: 20, totalPages: 1 },
+        });
+      mockInvite.mockResolvedValue({ success: true, rfq: RFQ, invitedCount: 20 });
+
+      render(<InviteVendorsModal isOpen={true} rfq={RFQ} onClose={jest.fn()} />);
+
+      await waitFor(() => expect(mockFetchCandidates).toHaveBeenCalledTimes(1));
+      fireEvent.click(screen.getByTestId('invite-tab-all'));
+      await waitFor(() => expect(mockFetchAllVendors).toHaveBeenCalledTimes(1));
+
+      const searchInput = screen.getByTestId('invite-vendors-search');
+      fireEvent.paste(searchInput, {
+        clipboardData: {
+          getData: () => pastedNamesText,
+        },
+      });
+
+      await waitFor(() => {
+        expect(mockFetchAllVendors).toHaveBeenCalledWith(
+          expect.objectContaining({
+            page: 1,
+            pageSize: 200,
+            search: twentyCompanies.map((v) => v.name).join(', '),
+          })
+        );
+      });
+
+      await waitFor(() => {
+        expect(screen.getByTestId('invite-paste-summary')).toHaveTextContent(
+          formatString(S.pasteSummaryAllMatched, { matched: 20 })
+        );
+      });
+
+      const selectedBar = screen.getByTestId('selected-vendors-bar');
+      expect(within(selectedBar).getByText(`✓ ${twentyCompanies[0].name}`)).toBeInTheDocument();
+      expect(within(selectedBar).getByText(`✓ ${twentyCompanies[19].name}`)).toBeInTheDocument();
+      expect(screen.getByTestId('selected-vendor-count')).toHaveTextContent('20/20');
+
+      fireEvent.click(screen.getByTestId('invite-selected-vendors-btn'));
+      await waitFor(() => {
+        expect(mockInvite).toHaveBeenCalledWith(
+          RFQ.id,
+          twentyCompanies.map((v) => v.id)
+        );
+      });
+    });
+
     test('All Vendors tab: pasting 20 emails with missing records reports matched & not found after server search, and clears summary on search failure', async () => {
       const eighteenVendors = Array.from({ length: 18 }, (_, i) =>
         candidate({
