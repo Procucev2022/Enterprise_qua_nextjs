@@ -293,5 +293,46 @@ describe('Protected Vendor Directory Routes (/api/vendors/public*)', () => {
       expect(res.body.success).toBe(false);
       expect(res.body.error).toBe('Enter a valid vendor email address.');
     });
+
+    test('rejects invalid or empty email and accepts valid email when updating a vendor', async () => {
+      const storeService = require('../src/services/storeService');
+      const adminToken = getTestToken('admin');
+      jest.spyOn(storeService, 'getVendorByIdWithDBFallback').mockResolvedValue({
+        id: 'v-email-upd-1',
+        name: 'Email Update Vendor',
+        email: 'old@example.com',
+        majorCategory: 'Mechanical',
+        minorCategories: ['Valves'],
+      });
+      const updateSpy = jest.spyOn(storeService, 'updateVendorDurably').mockResolvedValue({
+        id: 'v-email-upd-1',
+        name: 'Email Update Vendor',
+        email: 'valid.new@example.com',
+      });
+
+      const invalidRes = await request(app)
+        .put('/api/vendors/v-email-upd-1')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ email: 'chandan solutions' });
+      expect(invalidRes.status).toBe(400);
+      expect(invalidRes.body.error).toBe('Enter a valid vendor email address.');
+
+      const emptyRes = await request(app)
+        .put('/api/vendors/v-email-upd-1')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ email: '' });
+      expect(emptyRes.status).toBe(400);
+      expect(emptyRes.body.error).toBe('Enter a valid vendor email address.');
+
+      const validRes = await request(app)
+        .put('/api/vendors/v-email-upd-1')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ email: '  Valid.New@Example.com  ' });
+      expect(validRes.status).toBe(200);
+      expect(updateSpy).toHaveBeenCalledWith(
+        'v-email-upd-1',
+        expect.objectContaining({ email: 'valid.new@example.com' })
+      );
+    });
   });
 });
