@@ -11796,6 +11796,7 @@ how much time it is running 1 background task please raise the pr as fast as pos
 pr test cases is fail and gemini pr check alsoo fail please pass all the coverages and checks
 ```
 
+```
 
 ---
 
@@ -11976,4 +11977,40 @@ for buyer own vendors and category manager invite / add vendor the rfq must and 
 
 ```text
 create the pr and pass all the testcases annd ready to merge in test-v3
+**Timestamp**: 2026-12-09T10:22:04+05:30
+
+```text
+The vendor details are not showing in catgory mmanager invite the vendor but the vendor is there in vendor console and vendor directory it is working in prod but not fetching the vendor details in dev please check the issue
+```
+
+
+---
+
+### Prompt 537
+
+**Timestamp**: 2026-12-09T10:35:17+05:30
+
+```text
+fix this issue in whenever the catgeory manager enter the email if the account is there it as to display in invite vendor  page
+```
+
+
+---
+
+### Prompt 538
+
+**Timestamp**: 2026-12-09T11:02:38+05:30
+
+```text
+1. Revert and delete the new `0058` migration files and revert `backend/package.json`, `migrate.test.js`, `check-db-schema-parity.cjs`, and `check-db-schema-parity.test.cjs` — do NOT create any new schema or migration.
+2. In `backend/src/db/domainQueries.js` (`appendD1EmailCondition`), reuse the existing D1 email condition pattern by adding `OR LOWER(TRIM(json_extract(raw, '$.email'))) = LOWER(TRIM(?))` alongside `vendors.email` and `$.corporateEmail` to match PostgreSQL parity.
+3. Also reuse the existing vendor write helper so `vendors.email` is always populated from `raw.email` / `raw.corporateEmail` on save without duplicating persistence logic.
+4. Update only `backend/__tests__/vendorEmailSearchIndex.test.js` to verify `@` email searches return vendors stored in `raw.email` when `vendors.email` is null.
+5. Run `vendorEmailSearchIndex.test.js` and `npm run qc:fast` to confirm all tests and checks pass with zero schema changes.
+
+Create the pr and pass all the test cases and ready to merge in test-v3
+**Timestamp**: 2026-12-09T12:00:27+05:30
+
+```text
+why data is not displaying 
 ```
