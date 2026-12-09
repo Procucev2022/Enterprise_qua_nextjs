@@ -12171,3 +12171,14 @@ Update only the backend initial-vs-resubmitted bid price persistence and the Quo
 ```text
 create the pr and pass all the covergaes gemini pr check ai review and ready to merge in test-v3
 ```
+
+
+---
+
+### Prompt 547
+
+**Timestamp**: 2026-12-09T18:34:02+05:30
+
+```text
+the code is deployed in test-v3 but not display the vendor  this is the 5th time pleas esolve this issue and not come again in future
+```

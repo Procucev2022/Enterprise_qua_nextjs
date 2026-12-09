@@ -677,6 +677,86 @@ function applyCategoryFiltersInMemory(vendors, { minors, majors, publicOnly }) {
   return vendors.filter((v) => majors.some((major) => matchesMajorInMemory(v, major)));
 }
 
+/**
+ * When an unfiltered page-1 `@` email/prefix search misses a vendor in `vendors`
+ * because the vendor only has an active `user` (`role = 'vendor'`) account so far,
+ * auto-provisions its `vendors` profile via `ensureVendorProfileForUser` and merges it.
+ */
+async function ensureMissingVendorAccountsForEmailSearch({
+  search,
+  email,
+  rows,
+  total,
+  pageNumber,
+  pageSize,
+  hasNarrowingFilters,
+}) {
+  if (
+    pageNumber !== 1 ||
+    hasNarrowingFilters ||
+    typeof identityQueries.findVendorUsersByEmailSearch !== 'function' ||
+    typeof storeService.ensureVendorProfileForUser !== 'function'
+  ) {
+    return { rows, total };
+  }
+  const emailTokens = [
+    ...(search ? parseSearchTokens(search) : []),
+    ...(email ? [email] : []),
+  ]
+    .map((t) => String(t || '').trim().toLowerCase())
+    .filter((t) => t.includes('@'));
+  if (emailTokens.length === 0) return { rows, total };
+
+  const existingRows = Array.isArray(rows) ? rows : [];
+  const rowMatchesToken = (row, token) => {
+    const rEmail = String(row?.email || '').trim().toLowerCase();
+    const rCorp = String(row?.corporateEmail || '').trim().toLowerCase();
+    if (token.startsWith('@')) {
+      return rEmail.includes(token) || rCorp.includes(token);
+    }
+    return rEmail.startsWith(token) || rCorp.startsWith(token);
+  };
+  const missingTokens = emailTokens.filter(
+    (token) => !existingRows.some((row) => rowMatchesToken(row, token))
+  );
+  if (missingTokens.length === 0) return { rows: existingRows, total };
+
+  const seenIds = new Set(existingRows.map((r) => r?.id).filter(Boolean));
+  const seenEmails = new Set(
+    existingRows
+      .flatMap((r) => [r?.email, r?.corporateEmail])
+      .map((e) => String(e || '').trim().toLowerCase())
+      .filter(Boolean)
+  );
+  const provisioned = [];
+
+  for (const token of missingTokens) {
+    try {
+      const matchedUsers = await identityQueries.findVendorUsersByEmailSearch(token, pageSize);
+      for (const vendorUser of matchedUsers) {
+        const cleanEmail = String(vendorUser?.email || '').trim().toLowerCase();
+        if (!cleanEmail || seenEmails.has(cleanEmail)) continue;
+        const created = await storeService.ensureVendorProfileForUser(vendorUser);
+        if (created && !seenIds.has(created.id)) {
+          seenIds.add(created.id);
+          seenEmails.add(cleanEmail);
+          provisioned.push(created);
+        }
+      }
+    } catch (err) {
+      logger.warn('Failed to auto-provision vendor identity during email search', {
+        error: err,
+        tokenLength: token.length,
+      }, 'VENDOR_CONTROLLER');
+    }
+  }
+
+  if (provisioned.length === 0) return { rows: existingRows, total };
+  const mergedRows = [...existingRows, ...provisioned].slice(0, pageSize);
+  const mergedTotal = Math.max(Number(total) || 0, mergedRows.length);
+  return { rows: mergedRows, total: mergedTotal };
+}
+
 async function getVendors(req, res, next) {
   try {
     const rawQuery = (req && req.query) || {};
@@ -770,11 +850,14 @@ async function getVendors(req, res, next) {
           });
         }
         const effectiveCategory = majors.length === 1 ? majors[0] : '';
-        const { rows, total } = await domainQueries.getVendorsPageFromDB({
+        const scopedBuyerId = !publicOnly && buyerId && buyerId !== 'all' ? buyerId : '';
+        const trimmedSearch = search ? String(search).trim() : '';
+        const trimmedEmail = email ? String(email).trim() : '';
+        const { rows: initialRows, total: initialTotal } = await domainQueries.getVendorsPageFromDB({
           limit: pageSize,
           offset: (pageNumber - 1) * pageSize,
-          search: search ? String(search).trim() : '',
-          email: email ? String(email).trim() : '',
+          search: trimmedSearch,
+          email: trimmedEmail,
           category: effectiveCategory,
           ...(minors.length > 0 ? { minorTerms: storeService.minorSearchTerms(minors) } : {}),
           ...(state ? { state: String(state).trim() } : {}),
@@ -784,7 +867,20 @@ async function getVendors(req, res, next) {
           ...(activeOnly ? { activeOnly: true } : {}),
           ...(subscriptionOnly ? { subscriptionOnly: true } : {}),
           ...(buyerUploadedOnly ? { buyerUploadedOnly: true } : {}),
-          scopedBuyerId: !publicOnly && buyerId && buyerId !== 'all' ? buyerId : '',
+          scopedBuyerId,
+        });
+        const hasNarrowingFilters = Boolean(
+          effectiveCategory || minors.length > 0 || state || city || pincode ||
+          publicOnly || subscriptionOnly || buyerUploadedOnly || scopedBuyerId
+        );
+        const { rows, total } = await ensureMissingVendorAccountsForEmailSearch({
+          search: trimmedSearch,
+          email: trimmedEmail,
+          rows: initialRows,
+          total: initialTotal,
+          pageNumber,
+          pageSize,
+          hasNarrowingFilters,
         });
         const filteredRows = (publicOnly || activeOnly) ? rows.filter((v) => !isVendorInactive(v)) : rows;
         return res.json({
