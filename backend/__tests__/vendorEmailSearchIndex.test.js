@@ -85,6 +85,21 @@ function setupSqliteVendorDb() {
       majorCategory: 'Engineering Spares - Electrical',
     })
   );
+  insert.run(
+    'v-raw-email-only',
+    null,
+    'Professional Services',
+    'verified',
+    'self_registration',
+    '2026-11-16T05:00:00Z',
+    '2026-11-16T05:00:00Z',
+    JSON.stringify({
+      id: 'v-raw-email-only',
+      name: 'Raw Email Only Vendor',
+      email: 'Raw.Only@procucev.com',
+      majorCategory: 'Professional Services',
+    })
+  );
   for (let i = 0; i < 400; i += 1) {
     const email = `noise${i}@supplier-${i}.example.net`;
     insert.run(
@@ -162,6 +177,15 @@ describeWithSqlite('D1 indexed vendor email search in getVendorsPageFromDB', () 
         expect(details.some((d) => d === 'SCAN vendors')).toBe(false);
       }
 
+      // Vendor whose top-level email column is NULL but raw.email is set must be found by exact email search
+      const rawEmailExact = await domainQueries.getVendorsPageFromDB({
+        limit: 50,
+        offset: 0,
+        search: 'raw.only@procucev.com',
+      });
+      expect(rawEmailExact.total).toBe(1);
+      expect(rawEmailExact.rows.map((r) => r.id)).toEqual(['v-raw-email-only']);
+
       // Partial @ prefix must match 'veerababu.v@...' and NOT leak into 'veerababu_other@...'
       const atBoundary = await domainQueries.getVendorsPageFromDB({
         limit: 50,
@@ -207,14 +231,14 @@ describeWithSqlite('D1 indexed vendor email search in getVendorsPageFromDB', () 
       expect(multiEmail.total).toBe(2);
       expect(multiEmail.rows.map((r) => r.id)).toEqual(['v-veera', 'v-corp-only']);
 
-      // Domain-only leading '@' search matches both email and corporateEmail
+      // Domain-only leading '@' search matches email, raw.email, and corporateEmail
       const domainOnly = await domainQueries.getVendorsPageFromDB({
         limit: 50,
         offset: 0,
         search: '@procucev.com',
       });
-      expect(domainOnly.total).toBe(3);
-      expect(domainOnly.rows.map((r) => r.id)).toEqual(['v-veera', 'v-corp-only', 'v-underscore']);
+      expect(domainOnly.total).toBe(4);
+      expect(domainOnly.rows.map((r) => r.id)).toEqual(['v-veera', 'v-corp-only', 'v-underscore', 'v-raw-email-only']);
     } finally {
       db.close();
     }
