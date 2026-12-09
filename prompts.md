@@ -12138,3 +12138,14 @@ please fix this login issue in local
 ```text
 i run locally  but i don;t see the buyer followpage update please check and confirm
 ```
+
+
+---
+
+### Prompt 543
+
+**Timestamp**: 2026-12-09T17:27:19+05:30
+
+```text
+yes don't create the new tables reuse the existing ones only
+```
