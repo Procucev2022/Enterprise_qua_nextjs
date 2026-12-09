@@ -3939,26 +3939,40 @@ export function canViewUnmaskedVendorContacts(
   return false;
 }
 
+function cleanFollowUpContactString(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.toLowerCase() === 'not recorded') return null;
+  return trimmed;
+}
+
 /**
- * Resolves a vendor follow-up record's email address string when present, ignoring
- * channel-status objects stored under `email`.
+ * Resolves a vendor follow-up record's email address string when present, checking
+ * string email aliases first and falling back to email channel address metadata.
  */
 export function resolveFollowUpVendorEmail(vendor?: {
   vendorEmail?: string | null;
+  corporateEmail?: string | null;
+  contactEmail?: string | null;
   email?: unknown;
+  email24h?: unknown;
 } | null): string | null {
   if (!vendor) return null;
-  if (typeof vendor.vendorEmail === 'string' && vendor.vendorEmail.trim()) {
-    return vendor.vendorEmail.trim();
+  const direct =
+    cleanFollowUpContactString(vendor.vendorEmail) ||
+    cleanFollowUpContactString(vendor.email) ||
+    cleanFollowUpContactString(vendor.corporateEmail) ||
+    cleanFollowUpContactString(vendor.contactEmail);
+  if (direct) return direct;
+  if (vendor.email && typeof vendor.email === 'object') {
+    const emailObj = vendor.email as { address?: unknown; email?: unknown };
+    const channelEmail = cleanFollowUpContactString(emailObj.address) || cleanFollowUpContactString(emailObj.email);
+    if (channelEmail) return channelEmail;
   }
-  if (typeof vendor.email === 'string' && vendor.email.trim()) {
-    return vendor.email.trim();
-  }
-  if (vendor.email && typeof vendor.email === 'object' && 'address' in vendor.email) {
-    const addr = (vendor.email as { address?: unknown }).address;
-    if (typeof addr === 'string' && addr.trim()) {
-      return addr.trim();
-    }
+  if (vendor.email24h && typeof vendor.email24h === 'object') {
+    const email24hObj = vendor.email24h as { address?: unknown; email?: unknown };
+    const channel24h = cleanFollowUpContactString(email24hObj.address) || cleanFollowUpContactString(email24hObj.email);
+    if (channel24h) return channel24h;
   }
   return null;
 }
@@ -3969,9 +3983,16 @@ export function resolveFollowUpVendorEmail(vendor?: {
 export function resolveFollowUpVendorPhone(vendor?: {
   vendorPhone?: string | null;
   phone?: string | null;
+  mobile?: string | null;
+  mobileNumber?: string | null;
 } | null): string | null {
   if (!vendor) return null;
-  const raw = vendor.phone || vendor.vendorPhone || '';
-  return typeof raw === 'string' && raw.trim() ? raw.trim() : null;
+  return (
+    cleanFollowUpContactString(vendor.phone) ||
+    cleanFollowUpContactString(vendor.vendorPhone) ||
+    cleanFollowUpContactString(vendor.mobile) ||
+    cleanFollowUpContactString(vendor.mobileNumber) ||
+    null
+  );
 }
 

@@ -1586,14 +1586,21 @@ describe('Indian address location extraction helpers', () => {
       expect(resolveFollowUpVendorEmail(null)).toBeNull();
       expect(resolveFollowUpVendorEmail({ vendorEmail: '  primary@v.com ' })).toBe('primary@v.com');
       expect(resolveFollowUpVendorEmail({ email: ' direct@v.com ' })).toBe('direct@v.com');
+      expect(resolveFollowUpVendorEmail({ email: 'Not recorded', corporateEmail: ' corp@v.com ' })).toBe('corp@v.com');
+      expect(resolveFollowUpVendorEmail({ contactEmail: ' contact@v.com ' })).toBe('contact@v.com');
       expect(resolveFollowUpVendorEmail({ email: { address: ' obj@v.com ', status: 'sent' } })).toBe('obj@v.com');
-      expect(resolveFollowUpVendorEmail({ email: { address: '   ' } })).toBeNull();
-      expect(resolveFollowUpVendorEmail({ email: { status: 'sent' } })).toBeNull();
+      expect(resolveFollowUpVendorEmail({ email: { email: ' alt-obj@v.com ' } })).toBe('alt-obj@v.com');
+      expect(resolveFollowUpVendorEmail({ email: { address: '   ' }, email24h: { address: ' 24h@v.com ' } })).toBe('24h@v.com');
+      expect(resolveFollowUpVendorEmail({ email: null, email24h: { email: ' 24h-alt@v.com ' } })).toBe('24h-alt@v.com');
+      expect(resolveFollowUpVendorEmail({ email: { status: 'sent' }, email24h: { address: 'Not recorded' } })).toBeNull();
+      expect(resolveFollowUpVendorEmail({ email: 123 as any, email24h: 'not-object' })).toBeNull();
 
       expect(resolveFollowUpVendorPhone(null)).toBeNull();
       expect(resolveFollowUpVendorPhone({ phone: ' +91 98200 11223 ' })).toBe('+91 98200 11223');
       expect(resolveFollowUpVendorPhone({ vendorPhone: ' +91 98111 22334 ' })).toBe('+91 98111 22334');
-      expect(resolveFollowUpVendorPhone({ phone: '   ', vendorPhone: '' })).toBeNull();
+      expect(resolveFollowUpVendorPhone({ mobile: ' 9800011111 ' })).toBe('9800011111');
+      expect(resolveFollowUpVendorPhone({ mobileNumber: ' 9800022222 ' })).toBe('9800022222');
+      expect(resolveFollowUpVendorPhone({ phone: 'Not recorded', vendorPhone: '   ' })).toBeNull();
     });
   });
 });

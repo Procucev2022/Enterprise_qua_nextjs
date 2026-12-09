@@ -812,7 +812,7 @@ export function MultiChannelChaserModal({
 }: MultiChannelChaserModalProps) {
   const { triggerChannelChaser } = useApp();
   const [selectedChannel, setSelectedChannel] = useState<'call' | 'whatsapp' | 'sms'>(initialChannel);
-  const [phone, setPhone] = useState(vendorPhone || '');
+  const [phone, setPhone] = useState(hidePhone ? '' : vendorPhone || '');
   const [template, setTemplate] = useState('urgent_reminder');
   const [customMsg, setCustomMsg] = useState(() => buildUrgentReminderMessage(vendorName, rfqNumber));
   const [callScript, setCallScript] = useState(() => buildCallScript(rfqNumber));
@@ -824,12 +824,12 @@ export function MultiChannelChaserModal({
   // Sync phone and message content whenever the modal re-opens for a different vendor
   useEffect(() => {
     if (isOpen) {
-      setPhone(vendorPhone || '');
+      setPhone(hidePhone ? '' : vendorPhone || '');
       setCustomMsg(buildUrgentReminderMessage(vendorName, rfqNumber));
       setCallScript(buildCallScript(rfqNumber));
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, vendorName, vendorPhone, rfqNumber]);
+  }, [isOpen, vendorName, vendorPhone, rfqNumber, hidePhone]);
 
   if (!isOpen) return null;
 
@@ -1447,10 +1447,10 @@ export function RFQFollowUpDeepDiveModal({ isOpen, onClose, rfq }: RFQFollowUpDe
                       : `${UI_STRINGS.modals.followUp.confidentialVendorLabel} #${vendorIdx + 1}`)
                   : rawCompanyName;
               const resolvedVendorEmail = canViewVendorContacts
-                ? resolveFollowUpVendorEmail(vendor) || assignedObj?.email || null
+                ? resolveFollowUpVendorEmail(vendor) || resolveFollowUpVendorEmail(assignedObj) || null
                 : null;
               const resolvedVendorPhone = canViewVendorContacts
-                ? resolveFollowUpVendorPhone(vendor) || assignedObj?.phone || null
+                ? resolveFollowUpVendorPhone(vendor) || resolveFollowUpVendorPhone(assignedObj) || null
                 : null;
 
               return (
@@ -3388,13 +3388,15 @@ export function LiveOutreachModal({
 
         if (searchTerm) {
           const term = searchTerm.trim().toLowerCase();
+          const recordPhone = canViewVendorContacts ? (resolveFollowUpVendorPhone(rec.vendor) || '') : '';
+          const recordEmail = canViewVendorContacts ? (resolveFollowUpVendorEmail(rec.vendor) || '') : '';
           const target = [
             rec.rfq.rfqNumber,
             rec.rfq.title,
             rec.vendor.vendorName,
-            rec.vendor.contactPerson,
-            rec.vendor.phone,
-            typeof rec.vendor.email === 'string' ? rec.vendor.email : (rec.vendor.email as any)?.address,
+            canViewVendorContacts ? rec.vendor.contactPerson : '',
+            recordPhone,
+            recordEmail,
             rec.callStatus,
             rec.whatsappStatus,
             rec.smsStatus,
@@ -3423,7 +3425,7 @@ export function LiveOutreachModal({
         const outB = (b.rfq.followUpData?.whatsappStats?.total || 0) + (b.rfq.followUpData?.smsStats?.total || 0) + (b.rfq.followUpData?.callStats?.total || 0);
         return outB - outA;
       });
-  }, [flattenedRecords, selectedRfqFilter, channelFilter, statusFilter, searchTerm, sortField]);
+  }, [flattenedRecords, selectedRfqFilter, channelFilter, statusFilter, searchTerm, sortField, canViewVendorContacts]);
 
   if (!isOpen) return null;
 
