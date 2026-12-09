@@ -634,6 +634,29 @@ describe('Controllers Error & Edge-Case Coverage', () => {
       initialQuotedPrice: 85110.42,
       finalNegotiatedPrice: 80000,
     });
+
+    // Also verify name-matched resubmission and single-item quote-level fallback
+    const byNameRfq = storeService.createRFQ({
+      title: 'By-name fallback RFQ',
+      category: 'Mechanical',
+      targetDeliveryDate: A_FUTURE_DATE,
+    });
+    storeService.addQuoteToRFQ(byNameRfq.id, {
+      vendorId: 'v-fallback',
+      unitPrice: 500,
+      totalPrice: 1000,
+      lineItemQuotes: [{ itemName: 'Gear Box', quantity: 2, unitPrice: 500 }],
+    });
+    const resubByName = storeService.addQuoteToRFQ(byNameRfq.id, {
+      vendorId: 'v-fallback',
+      unitPrice: 450,
+      totalPrice: 900,
+      lineItemQuotes: [{ itemName: ' gear box ', quantity: 2, unitPrice: 450, totalPrice: 900 }],
+    });
+    expect(resubByName.quotes[0].lineItemQuotes[0]).toMatchObject({
+      initialQuotedPrice: 1000,
+      finalNegotiatedPrice: 900,
+    });
   });
 
   test('addQuote stores subtotal, discount, tax, and GST fields when supplied', async () => {

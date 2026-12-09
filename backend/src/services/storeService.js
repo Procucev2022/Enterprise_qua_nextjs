@@ -6510,56 +6510,49 @@ class StoreService {
   }
 
   _resolveQuoteLineAmount(li) {
-    if (!li || typeof li !== 'object') return null;
-    if (typeof li.totalPrice === 'number' && Number.isFinite(li.totalPrice)) return li.totalPrice;
-    const rate = typeof li.unitPrice === 'number' && Number.isFinite(li.unitPrice) ? li.unitPrice : null;
-    const qty = typeof li.quantity === 'number' && Number.isFinite(li.quantity) ? li.quantity : null;
+    if (!li) return null;
+    if (Number.isFinite(li.totalPrice)) return li.totalPrice;
+    const rate = Number.isFinite(li.unitPrice) ? li.unitPrice : null;
+    const qty = Number.isFinite(li.quantity) ? li.quantity : null;
     if (rate === null || qty === null || qty <= 0) return null;
     const discVal = li.discountPercent ?? li.discount;
-    const disc = typeof discVal === 'number' && Number.isFinite(discVal) ? discVal : 0;
+    const disc = Number.isFinite(discVal) ? discVal : 0;
     const gstVal = li.gstPercent ?? li.taxRate ?? li.gstRate ?? li.taxPercent;
-    const gst = typeof gstVal === 'number' && Number.isFinite(gstVal) ? gstVal : 0;
-    const taxable = rate * qty * (1 - disc / 100);
-    return Math.round((taxable * (1 + gst / 100) + Number.EPSILON) * 100) / 100;
+    const gst = Number.isFinite(gstVal) ? gstVal : 0;
+    return Math.round((rate * qty * (1 - disc / 100) * (1 + gst / 100) + Number.EPSILON) * 100) / 100;
   }
 
   _findPreviousLineItem(prevLines, targetLi, totalCount) {
-    if (!Array.isArray(prevLines) || prevLines.length === 0 || !targetLi) return null;
-    if (targetLi.lineItemId) {
-      const byId = prevLines.find((p) => p && p.lineItemId === targetLi.lineItemId);
-      if (byId) return byId;
-    }
+    if (!prevLines?.length || !targetLi) return null;
     const targetName = String(targetLi.itemName || '').trim().toLowerCase();
-    if (targetName) {
-      const byName = prevLines.find((p) => p && String(p.itemName || '').trim().toLowerCase() === targetName);
-      if (byName) return byName;
-    }
-    if (totalCount === 1 && prevLines.length === 1) return prevLines[0];
-    return null;
+    return (
+      prevLines.find(
+        (p) =>
+          p &&
+          ((targetLi.lineItemId && p.lineItemId === targetLi.lineItemId) ||
+            (targetName && String(p.itemName || '').trim().toLowerCase() === targetName))
+      ) || (totalCount === 1 && prevLines.length === 1 ? prevLines[0] : null)
+    );
   }
 
   applyQuoteBidPriceHistory(incomingQuote, existingQuotes) {
-    const finiteOrNull = (val) => (typeof val === 'number' && Number.isFinite(val) ? val : null);
+    const numOrNull = (val) => (Number.isFinite(val) ? val : null);
     const previousQuote = incomingQuote?.vendorId
       ? existingQuotes.find((q) => q && String(q.vendorId) === String(incomingQuote.vendorId))
       : null;
+    const prevLines = Array.isArray(previousQuote?.lineItemQuotes) ? previousQuote.lineItemQuotes : [];
 
     const normalizedLines = Array.isArray(incomingQuote?.lineItemQuotes)
       ? incomingQuote.lineItemQuotes.map((li) => {
-          if (!li || typeof li !== 'object') return li;
           const activeAmount = this._resolveQuoteLineAmount(li);
-          let initialQuotedPrice = finiteOrNull(li.initialQuotedPrice) ?? activeAmount;
-          if (previousQuote) {
-            const prevLines = Array.isArray(previousQuote.lineItemQuotes) ? previousQuote.lineItemQuotes : [];
-            const prevLi = this._findPreviousLineItem(prevLines, li, incomingQuote.lineItemQuotes.length);
-            const prevInitial = prevLi
-              ? (finiteOrNull(prevLi.initialQuotedPrice) ?? this._resolveQuoteLineAmount(prevLi))
-              : (incomingQuote.lineItemQuotes.length === 1
-                ? (finiteOrNull(previousQuote.initialQuotedPrice) ?? finiteOrNull(previousQuote.totalPrice))
-                : null);
-            if (prevInitial !== null) initialQuotedPrice = prevInitial;
-          }
-          const finalNegotiatedPrice = finiteOrNull(li.finalNegotiatedPrice) ?? activeAmount;
+          const prevLi = this._findPreviousLineItem(prevLines, li, incomingQuote.lineItemQuotes.length);
+          const prevInitial = prevLi
+            ? numOrNull(prevLi.initialQuotedPrice) ?? this._resolveQuoteLineAmount(prevLi)
+            : previousQuote && incomingQuote.lineItemQuotes.length === 1
+              ? numOrNull(previousQuote.initialQuotedPrice) ?? numOrNull(previousQuote.totalPrice)
+              : null;
+          const initialQuotedPrice = prevInitial ?? numOrNull(li?.initialQuotedPrice) ?? activeAmount;
+          const finalNegotiatedPrice = numOrNull(li?.finalNegotiatedPrice) ?? activeAmount;
           return {
             ...li,
             ...(initialQuotedPrice !== null ? { initialQuotedPrice } : {}),
@@ -6568,14 +6561,14 @@ class StoreService {
         })
       : undefined;
 
-    const quoteActiveTotal = finiteOrNull(incomingQuote?.totalPrice) ?? finiteOrNull(incomingQuote?.unitPrice);
+    const quoteActiveTotal = numOrNull(incomingQuote?.totalPrice) ?? numOrNull(incomingQuote?.unitPrice);
     const prevQuoteInitial = previousQuote
-      ? (finiteOrNull(previousQuote.initialQuotedPrice) ??
-        finiteOrNull(previousQuote.totalPrice) ??
-        finiteOrNull(previousQuote.unitPrice))
+      ? numOrNull(previousQuote.initialQuotedPrice) ??
+        numOrNull(previousQuote.totalPrice) ??
+        numOrNull(previousQuote.unitPrice)
       : null;
-    const quoteInitial = prevQuoteInitial ?? finiteOrNull(incomingQuote?.initialQuotedPrice) ?? quoteActiveTotal;
-    const quoteFinal = finiteOrNull(incomingQuote?.finalNegotiatedPrice) ?? quoteActiveTotal;
+    const quoteInitial = prevQuoteInitial ?? numOrNull(incomingQuote?.initialQuotedPrice) ?? quoteActiveTotal;
+    const quoteFinal = numOrNull(incomingQuote?.finalNegotiatedPrice) ?? quoteActiveTotal;
 
     return {
       ...incomingQuote,
