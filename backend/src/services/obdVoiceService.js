@@ -758,13 +758,21 @@ async function dispatchVendorCalls(items, { source, promptId, dtmf } = {}) {
 async function dispatchVendorCallsGrouped(items, { source, dtmf } = {}) {
   const list = Array.isArray(items) ? items : [];
   const groups = new Map();
+  const results = list.map(() => null);
   for (let index = 0; index < list.length; index += 1) {
-    const item = list[index];
-    const voice = item.promptId !== undefined ? String(item.promptId || '') : await _voiceForVendor(item.rfq, item.vendor || {});
+    const item = list[index] || {};
+    let voice;
+    try {
+      voice = item.promptId !== undefined ? String(item.promptId || '') : await _voiceForVendor(item.rfq, item.vendor || {});
+    } catch (err) {
+      // One vendor whose rule cannot be resolved fails on its own; the rest are still called.
+      logger.error(`[OBD_SERVICE] Could not choose a voice file for a vendor: ${err.message}`, err, 'OBD_SERVICE');
+      results[index] = failedCallResult(err.message || 'Could not choose a voice file');
+      continue;
+    }
     if (!groups.has(voice)) groups.set(voice, []);
     groups.get(voice).push(index);
   }
-  const results = list.map(() => null);
   const max = OBD_CONFIG.MAX_CONTACTS_PER_CAMPAIGN;
   for (const [voice, indexes] of groups) {
     for (let start = 0; start < indexes.length; start += max) {
@@ -774,12 +782,35 @@ async function dispatchVendorCallsGrouped(items, { source, dtmf } = {}) {
         chunkResults = await dispatchVendorCalls(chunk.map((i) => list[i]), { source, dtmf, promptId: voice });
       } catch (err) {
         logger.error(`[OBD_SERVICE] Grouped call campaign failed: ${err.message}`, err, 'OBD_SERVICE');
-        chunkResults = chunk.map(() => ({ success: false, status: 'failed', error: err.message, tracked: false }));
+        chunkResults = chunk.map(() => failedCallResult(err.message));
       }
-      chunk.forEach((i, k) => { results[i] = chunkResults[k]; });
+      // A malformed or short result from one campaign must not lose the results
+      // of campaigns already placed, so every slot gets an object.
+      const normalized = normalizeCallResults(chunkResults, chunk.length);
+      chunk.forEach((i, k) => { results[i] = normalized[k]; });
     }
   }
-  return results;
+  return results.map((r) => r || failedCallResult('No result returned for this call'));
+}
+
+/** A call outcome for a vendor that was not called. */
+function failedCallResult(error) {
+  return { success: false, status: 'failed', error: error || 'Call failed', tracked: false };
+}
+
+/**
+ * Exactly `count` call outcomes, one per vendor in order, whatever the gateway
+ * layer returned: a non-array, a short array or a non-object entry becomes a
+ * failed outcome instead of an error part-way through recording.
+ */
+function normalizeCallResults(raw, count, fallbackError = 'No result returned for this call') {
+  const list = Array.isArray(raw) ? raw : [];
+  const out = [];
+  for (let i = 0; i < count; i += 1) {
+    const entry = list[i];
+    out.push(entry && typeof entry === 'object' ? entry : failedCallResult(fallbackError));
+  }
+  return out;
 }
 
 /**
@@ -911,6 +942,7 @@ module.exports = {
   icsCampaignIdOf,
   dispatchVendorCalls,
   dispatchVendorCallsGrouped,
+  normalizeCallResults,
   normalizeCallStatus,
   summarizeCallStats,
   recordCallAttempt,

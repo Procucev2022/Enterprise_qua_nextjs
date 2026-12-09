@@ -3399,17 +3399,20 @@ async function dispatchBatchCalls(rfq, result) {
   if (callRows.length === 0) return;
   const vendors = callRows.map((row) => findVendorOnRfq(rfq, { vendorId: row.vendorId, vendorName: row.vendorName })
     || { id: row.vendorId, name: row.vendorName });
-  let callResults;
+  let rawResults;
   try {
-    callResults = await obdVoiceService.dispatchVendorCallsGrouped(vendors.map((vendor) => ({ rfq, vendor })), { source: 'batch' });
+    rawResults = await obdVoiceService.dispatchVendorCallsGrouped(vendors.map((vendor) => ({ rfq, vendor })), { source: 'batch' });
   } catch (callErr) {
     logger.error('[RFQ_CONTROLLER] Error sending voice reminders in batch chaser', callErr, 'RFQ_CONTROLLER');
-    callResults = vendors.map(() => ({ success: false, status: 'failed', error: callErr.message || 'Call failed' }));
+    rawResults = vendors.map(() => ({ success: false, status: 'failed', error: callErr.message || 'Call failed' }));
   }
+  // One outcome object per row, whatever came back, so the loop below cannot
+  // throw after calls were placed and leave them unrecorded on the RFQ.
+  const callResults = obdVoiceService.normalizeCallResults(rawResults, callRows.length, 'Call failed');
   for (let i = 0; i < callRows.length; i += 1) {
     const row = callRows[i];
     const vendor = vendors[i];
-    const callRes = callResults[i] || { success: false, status: 'failed', error: 'Call failed' };
+    const callRes = callResults[i];
     if (callRes.success) {
       row.status = CHASER_OUTCOME_STATUS.SENT;
       row.success = true;
@@ -3427,7 +3430,19 @@ async function dispatchBatchCalls(rfq, result) {
   if (attempts.length === 0) return;
   try {
     await storeService.applyRfqCallUpdate(rfq.id || rfq.rfqNumber, (stored) => {
-      attempts.forEach(({ vendor, callRes }) => obdVoiceService.recordCallAttempt(stored, vendor, callRes));
+      // Each attempt is recorded on its own, so one bad record cannot drop the
+      // campaign IDs of the others (callbacks match on them).
+      attempts.forEach(({ vendor, callRes }) => {
+        try {
+          obdVoiceService.recordCallAttempt(stored, vendor, callRes);
+        } catch (recordErr) {
+          logger.error(
+            '[RFQ_CONTROLLER] Could not record one batch voice call on the RFQ',
+            recordErr,
+            'RFQ_CONTROLLER'
+          );
+        }
+      });
     });
   } catch (persistErr) {
     logger.error('[RFQ_CONTROLLER] Batch voice calls placed but not recorded on the RFQ', persistErr, 'RFQ_CONTROLLER');

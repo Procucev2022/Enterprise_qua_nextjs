@@ -936,8 +936,20 @@ async function _placePreparedCalls(prepared) {
     } catch (err) {
       callResults = chunk.map(() => ({ thrown: err }));
     }
+    // One outcome per vendor whatever came back, and each finished on its own, so a
+    // malformed result or one failing record cannot skip the calls already placed.
+    const outcomes = obdVoiceService.normalizeCallResults(callResults, chunk.length, 'no result');
     for (let k = 0; k < chunk.length; k += 1) {
-      results[chunk[k]] = await _finishCall(prepared[chunk[k]], callResults[k] || { success: false, status: 'failed', error: 'no result' });
+      try {
+        results[chunk[k]] = await _finishCall(prepared[chunk[k]], outcomes[k]);
+      } catch (finishErr) {
+        logger.error(
+          `[CHASER] Could not record the call to ${prepared[chunk[k]].vendor.name} on ${prepared[chunk[k]].rfq.rfqNumber}: ${finishErr.message}`,
+          finishErr,
+          'RFQ_CHASER'
+        );
+        results[chunk[k]] = { channel: 'call', success: false, error: finishErr.message };
+      }
     }
   }
   return results;

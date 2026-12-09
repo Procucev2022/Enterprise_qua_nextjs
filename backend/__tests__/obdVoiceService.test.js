@@ -793,6 +793,33 @@ describe('OBD Voice Calling Service (obdVoiceService)', () => {
       expect(await obdVoiceService.dispatchVendorCallsGrouped()).toEqual([]);
     });
 
+    test('dispatchVendorCallsGrouped fails only the vendor whose voice file cannot be chosen', async () => {
+      configureGateway({ OBD_DEFAULT_PROMPT_ID: '' });
+      routeFetch({ outdial: () => jsonResponse({ campaignId: 'V-1' }) });
+      const broken = { vendor: { id: 'v-bad', phone: '9100000091' } };
+      Object.defineProperty(broken, 'rfq', { get() { throw new Error('rule lookup failed'); } });
+      const results = await obdVoiceService.dispatchVendorCallsGrouped([
+        broken,
+        { rfq: rfqA, vendor: { id: 'v-ok', phone: '9100000092' }, promptId: '322751' },
+      ]);
+      expect(results[0]).toMatchObject({ success: false, status: 'failed', error: 'rule lookup failed' });
+      expect(results[1]).toMatchObject({ success: true, campaignId: 'V-1' });
+    });
+
+    test('normalizeCallResults always returns one outcome object per vendor', () => {
+      const ok = { success: true, campaignId: 'C-1' };
+      expect(obdVoiceService.normalizeCallResults([ok], 3)).toEqual([
+        ok,
+        { success: false, status: 'failed', error: 'No result returned for this call', tracked: false },
+        { success: false, status: 'failed', error: 'No result returned for this call', tracked: false },
+      ]);
+      expect(obdVoiceService.normalizeCallResults({ not: 'an array' }, 1, 'Call failed')).toEqual([
+        { success: false, status: 'failed', error: 'Call failed', tracked: false },
+      ]);
+      expect(obdVoiceService.normalizeCallResults([null, 'x'], 2).every((r) => r.success === false)).toBe(true);
+      expect(obdVoiceService.normalizeCallResults(undefined, 0)).toEqual([]);
+    });
+
     test('callRowId and icsCampaignIdOf', () => {
       expect(obdVoiceService.callRowId('C1', '+91 91000 00001')).toBe('C1:9100000001');
       expect(obdVoiceService.icsCampaignIdOf('C1:9100000001')).toBe('C1');
@@ -1196,6 +1223,38 @@ describe('OBD Voice Calling Service (obdVoiceService)', () => {
       expect(res.json.mock.calls[0][0].results.every((r) => r.status === 'failed' && r.error === 'Call failed')).toBe(true);
     });
 
+    test('a malformed result from the gateway layer fails the rows instead of throwing', async () => {
+      storeService.rfqs = [batchRfq()];
+      jest.spyOn(obdVoiceService, 'dispatchVendorCallsGrouped').mockResolvedValue({ unexpected: true });
+      const res = mockRes();
+      const next = jest.fn();
+      await rfqController.triggerBatchChaser({ user: admin, params: { id: 'rfq-batch-1' }, body: { channels: ['call'] } }, res, next);
+      expect(next).not.toHaveBeenCalled();
+      expect(res.status).toHaveBeenCalledWith(503);
+      expect(res.json.mock.calls[0][0].results.every((r) => r.status === 'failed' && r.error === 'Call failed')).toBe(true);
+    });
+
+    test('one call record that throws does not drop the campaign IDs of the others', async () => {
+      storeService.rfqs = [batchRfq()];
+      jest.spyOn(storeService, 'getVendorById').mockReturnValue(null);
+      jest.spyOn(obdVoiceService, 'dispatchVendorCallsGrouped').mockImplementation(async (items) => items.map(({ vendor }) => ({
+        success: true, status: 'sent', campaignId: `CB-${vendor.id}`,
+      })));
+      const realRecord = obdVoiceService.recordCallAttempt;
+      jest.spyOn(obdVoiceService, 'recordCallAttempt').mockImplementation((stored, vendor, callRes) => {
+        if (vendor.id === 'v-b1') throw new Error('bad record');
+        return realRecord(stored, vendor, callRes);
+      });
+      const res = mockRes();
+      await rfqController.triggerBatchChaser({ user: admin, params: { id: 'rfq-batch-1' }, body: { channels: ['call'] } }, res, jest.fn());
+      expect(res.json.mock.calls[0][0].sentCount).toBe(3);
+      const stored = storeService.rfqs.find((r) => r.id === 'rfq-batch-1');
+      const calls = Object.fromEntries(stored.followUpData.vendors.map((v) => [v.vendorId, v.call]));
+      expect(calls['v-b1']).toBeUndefined();
+      expect(calls['v-b2']).toMatchObject({ status: 'queued', campaignId: 'CB-v-b2' });
+      expect(calls['v-b3']).toMatchObject({ status: 'queued', campaignId: 'CB-v-b3' });
+    });
+
     test('leaves call rows as not configured when the gateway is not configured', async () => {
       storeService.rfqs = [batchRfq()];
       delete process.env.OBD_USERNAME;
@@ -1302,6 +1361,57 @@ describe('OBD Voice Calling Service (obdVoiceService)', () => {
       await rfqChaserScheduler._dispatchCall(rfq, vendor, null);
     });
 
+    describe('database reads and writes that fail before the call', () => {
+      const obdCallRules = require('../src/services/obdCallRules');
+
+      test('an unreadable download state is treated as not downloaded and the call still goes out', async () => {
+        configureGateway();
+        jest.spyOn(domainQueries, 'hasVendorUnlockedRfqInDB').mockRejectedValue(new Error('d1 down'));
+        jest.spyOn(obdVoiceService, 'getCallsToPhoneSince').mockResolvedValue([]);
+        const dispatch = jest.spyOn(obdVoiceService, 'dispatchVendorCall').mockResolvedValue({ success: true, status: 'sent', campaignId: 'DL-1' });
+        jest.spyOn(storeService, 'applyRfqCallUpdate').mockResolvedValue(null);
+        const result = await rfqChaserScheduler._dispatchCall(rfq, vendor, 'job-dl');
+        expect(domainQueries.hasVendorUnlockedRfqInDB).toHaveBeenCalled();
+        expect(dispatch).toHaveBeenCalled();
+        expect(result).toMatchObject({ success: true, campaignId: 'DL-1' });
+      });
+
+      test('an unreadable last call status on a retry is treated as unknown', async () => {
+        configureGateway();
+        const latest = jest.spyOn(obdVoiceService, 'getLatestCallStatus').mockRejectedValue(new Error('d1 down'));
+        jest.spyOn(obdVoiceService, 'getCallsToPhoneSince').mockResolvedValue([]);
+        jest.spyOn(obdVoiceService, 'dispatchVendorCall').mockResolvedValue({ success: true, status: 'sent', campaignId: 'R-1' });
+        jest.spyOn(storeService, 'applyRfqCallUpdate').mockResolvedValue(null);
+        await expect(rfqChaserScheduler._dispatchCall(rfq, vendor, obdCallRules.nextRetryJobId('job-r'))).resolves.toBeDefined();
+        expect(latest).toHaveBeenCalledWith('RFQ-S', 'v-s');
+      });
+
+      test('a deferred call whose job cannot be moved is closed as not rescheduled', async () => {
+        configureGateway();
+        jest.spyOn(obdCallRules, 'decideCall').mockReturnValue({ action: 'defer', reason: 'outside_hours', fireAt: new Date(Date.now() + 3600000) });
+        jest.spyOn(domainQueries, 'rescheduleChaserJobInDB').mockRejectedValue(new Error('d1 down'));
+        const dispatch = jest.spyOn(obdVoiceService, 'dispatchVendorCall');
+        expect(await rfqChaserScheduler._dispatchCall(rfq, vendor, 'job-def')).toMatchObject({
+          skipped: true,
+          reason: 'outside_hours_not_rescheduled',
+        });
+        expect(dispatch).not.toHaveBeenCalled();
+      });
+
+      test('when today\'s calls cannot be read and the job cannot be moved, nothing is called', async () => {
+        configureGateway();
+        jest.spyOn(domainQueries, 'hasVendorUnlockedRfqInDB').mockResolvedValue(false);
+        jest.spyOn(obdVoiceService, 'getCallsToPhoneSince').mockRejectedValue(new Error('d1 down'));
+        jest.spyOn(domainQueries, 'rescheduleChaserJobInDB').mockRejectedValue(new Error('d1 down'));
+        const dispatch = jest.spyOn(obdVoiceService, 'dispatchVendorCall');
+        expect(await rfqChaserScheduler._dispatchCall(rfq, vendor, 'job-daily')).toMatchObject({
+          skipped: true,
+          reason: 'daily_calls_unreadable_not_rescheduled',
+        });
+        expect(dispatch).not.toHaveBeenCalled();
+      });
+    });
+
     test('marks the job failed when dispatch throws', async () => {
       configureGateway();
       jest.spyOn(obdVoiceService, 'dispatchVendorCall').mockRejectedValue(new Error('boom'));
@@ -1372,6 +1482,25 @@ describe('OBD Voice Calling Service (obdVoiceService)', () => {
           expect(domainQueries.markChaserJobFailedInDB).toHaveBeenCalledWith('chaser-RFQ-S-v-c-call', 'busy', 1);
           expect(domainQueries.upsertRFQInDB).toHaveBeenCalledTimes(1);
           expect(cronRfq.followUpData.vendors.map((v) => v.vendorId).sort()).toEqual(['v-a', 'v-b', 'v-c', 'v-cm']);
+        } finally {
+          delete process.env.CHASER_DISPATCH_ENABLED;
+        }
+      });
+
+      test('a short result from a grouped campaign keeps the placed call and fails only the missing one', async () => {
+        process.env.CHASER_DISPATCH_ENABLED = 'true';
+        jest.spyOn(domainQueries, 'claimDueChaserJobsFromDB').mockResolvedValue(['v-a', 'v-b'].map((id, i) => ({
+          id: `chaser-RFQ-S-${id}-call`, rfq_number: 'RFQ-S', vendor_id: id, vendor_name: id,
+          vendor_phone: `910000031${i}`, channel: 'call', attempts: 1, created_at: longAgo,
+        })));
+        jest.spyOn(domainQueries, 'getRFQByNumberFromDB').mockResolvedValue({ ...rfq });
+        jest.spyOn(domainQueries, 'upsertRFQInDB').mockResolvedValue(undefined);
+        jest.spyOn(domainQueries, 'markChaserJobsFiredInDB').mockResolvedValue(undefined);
+        // The gateway layer answers for the first vendor only.
+        jest.spyOn(obdVoiceService, 'dispatchVendorCalls').mockResolvedValue([{ success: true, status: 'sent', campaignId: 'S-1' }]);
+        try {
+          expect(await rfqChaserScheduler.dispatchDueChaserJobs()).toEqual({ claimed: 2, sent: 1, failed: 1, skipped: 0 });
+          expect(domainQueries.markChaserJobFailedInDB).toHaveBeenCalledWith('chaser-RFQ-S-v-b-call', 'no result', 1);
         } finally {
           delete process.env.CHASER_DISPATCH_ENABLED;
         }
