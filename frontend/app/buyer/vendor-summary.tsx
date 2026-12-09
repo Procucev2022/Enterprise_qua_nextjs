@@ -77,6 +77,7 @@ import {
 } from 'lucide-react';
 import {
   usablePan,
+  EMAIL_PATTERN,
   EXACT_10_DIGIT_MOBILE_PATTERN,
   sanitize10DigitMobile,
 } from '@/lib/validationSchemas';
@@ -302,6 +303,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
   const [formPhone, setFormPhone] = useState('');
   const [formValidationError, setFormValidationError] = useState<string | null>(null);
   const [phoneFieldError, setPhoneFieldError] = useState<string | null>(null);
+  const [emailFieldError, setEmailFieldError] = useState<string | null>(null);
   const [formLocation, setFormLocation] = useState('');
   const [formCity, setFormCity] = useState('');
   const [formState, setFormState] = useState('');
@@ -418,6 +420,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
   const clearVendorModalErrors = () => {
     setFormValidationError(null);
     setPhoneFieldError(null);
+    setEmailFieldError(null);
   };
 
   const reportVendorModalError = (title: string, message: string) => {
@@ -443,6 +446,27 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
       return null;
     }
     setPhoneFieldError(null);
+    return normalized;
+  };
+
+  const handleVendorEmailChange = (rawValue: string) => {
+    setFormEmail(rawValue);
+    setFormValidationError(null);
+    const trimmed = rawValue.trim();
+    setEmailFieldError(trimmed && !EMAIL_PATTERN.test(trimmed) ? UI_STRINGS.addVendorModal.invalidEmailError : null);
+  };
+
+  const validateVendorEmailOnSubmit = (): string | null => {
+    const normalized = formEmail.trim().toLowerCase();
+    if (!EMAIL_PATTERN.test(normalized)) {
+      setEmailFieldError(UI_STRINGS.addVendorModal.invalidEmailError);
+      reportVendorModalError(
+        UI_STRINGS.addVendorModal.invalidEmailTitle,
+        UI_STRINGS.addVendorModal.invalidEmailError
+      );
+      return null;
+    }
+    setEmailFieldError(null);
     return normalized;
   };
 
@@ -810,6 +834,9 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
       if (!formPhone.trim()) {
         setPhoneFieldError(UI_STRINGS.addVendorModal.invalidPhoneError);
       }
+      if (!formEmail.trim()) {
+        setEmailFieldError(UI_STRINGS.addVendorModal.invalidEmailError);
+      }
       reportVendorModalError(
         UI_STRINGS.addVendorModal.validationErrorTitle,
         UI_STRINGS.addVendorModal.editRequiredFieldsError
@@ -819,6 +846,9 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
 
     const normalizedPhone = validateVendorPhoneOnSubmit();
     if (!normalizedPhone) return;
+
+    const normalizedEmail = validateVendorEmailOnSubmit();
+    if (!normalizedEmail) return;
 
     if (formRating !== null && (formRating < 1 || formRating > 5)) {
       reportVendorModalError(
@@ -843,7 +873,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
       minorCategories: resolvedCategories.minorCategories,
       contactPerson: formContactPerson.trim(),
       contactDesignation: formContactDesignation.trim(),
-      email: formEmail.trim().toLowerCase(),
+      email: normalizedEmail,
       phone: normalizedPhone,
       location: formLocation.trim() || `${formCity}, ${formState}`,
       city: formCity.trim(),
@@ -2508,16 +2538,28 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="block font-semibold text-slate-700 dark:text-gray-300 mb-1">
+                    <label htmlFor="edit-vendor-email" className="block font-semibold text-slate-700 dark:text-gray-300 mb-1">
                       Official Email Address <span className="text-rose-500">*</span>
                     </label>
                     <input
+                      id="edit-vendor-email"
                       type="email"
                       required
                       value={formEmail}
-                      onChange={(e) => setFormEmail(e.target.value)}
-                      className="w-full text-xs p-2 rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-900"
+                      onChange={(e) => handleVendorEmailChange(e.target.value)}
+                      aria-invalid={Boolean(emailFieldError)}
+                      aria-describedby={emailFieldError ? 'edit-vendor-email-error' : undefined}
+                      className={`w-full text-xs p-2 rounded-lg border bg-white dark:bg-gray-900 ${
+                        emailFieldError
+                          ? 'border-rose-400 dark:border-rose-600 focus:outline-none focus:ring-2 focus:ring-rose-500/30'
+                          : 'border-slate-200 dark:border-gray-700'
+                      }`}
                     />
+                    {emailFieldError && (
+                      <p id="edit-vendor-email-error" className="mt-1 text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                        {emailFieldError}
+                      </p>
+                    )}
                   </div>
                   {renderVendorPhoneField('edit-vendor-phone', UI_STRINGS.addVendorModal.editPhoneLabel)}
                 </div>

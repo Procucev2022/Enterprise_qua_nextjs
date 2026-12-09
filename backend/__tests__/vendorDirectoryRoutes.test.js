@@ -275,4 +275,23 @@ describe('Protected Vendor Directory Routes (/api/vendors/public*)', () => {
       expect(res.status).toBe(404);
     });
   });
+
+  describe('Route: POST /api/vendors email validation', () => {
+    test('rejects invalid email format when category_manager adds a vendor', async () => {
+      const cmToken = getTestToken('category_manager');
+      const res = await request(app)
+        .post('/api/vendors')
+        .set('Authorization', `Bearer ${cmToken}`)
+        .send({
+          name: 'Test Vendor',
+          email: 'chandan solutions',
+          majorCategory: 'Mechanical',
+          minorCategories: ['Valves'],
+        });
+
+      expect(res.status).toBe(400);
+      expect(res.body.success).toBe(false);
+      expect(res.body.error).toBe('Enter a valid vendor email address.');
+    });
+  });
 });
