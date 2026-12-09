@@ -10,8 +10,6 @@ const {
   SUPPORT_CHAT_STATUS,
   SUPPORT_CHAT_MESSAGES,
   RFQ_MODES,
-  SOURCING_MODES,
-  BUYER_SUBSCRIPTION_PLANS,
   formatMessage,
   RFQ_DEFAULTS,
   resolveBuyerSourcingMode,
@@ -12414,26 +12412,33 @@ class StoreService {
 
     if (asksAboutModes) {
       const explicitNumbers = [...new Set(normalized.match(/\b[0-3]\b/g) || [])];
-      const includeAllCore =
+      const includeAllModes =
         explicitNumbers.length !== 1 ||
         /\bsourcing\s+modes?\b/.test(normalized) ||
         /\bdifference\b|\bcompare\b|\bvs\b/.test(normalized);
 
-      const targetIds = includeAllCore
-        ? [
-            ...(explicitNumbers.includes('0') ? [RFQ_MODES.MODE_0] : []),
-            RFQ_MODES.MODE_1,
-            RFQ_MODES.MODE_2,
-            RFQ_MODES.MODE_3,
-          ]
+      const modeDescriptions = {
+        [RFQ_MODES.MODE_0]:
+          "Mode 0 – Procucev Network Vendors (Freemium): Submit your requirements, receive quotations from Procucev's vetted vendors directly via email.",
+        [RFQ_MODES.MODE_1]:
+          'Mode 1 – Buyer Added Vendor Management (Silver Plan): Manage procurement through your private, pre-approved vendor roster with working-hour, multi-channel follow-ups. RFQs are circulated strictly to your existing and approved vendors.',
+        [RFQ_MODES.MODE_2]:
+          "Mode 2 – Buyer Added Vendor Management + Procucev Vendor Discovery (Gold Plan): Hybrid Sourcing from your buyer-approved vendors and Procucev's vetted vendor network, with working-hour, multi-channel follow-ups. RFQs are circulated to your existing vendors and Procucev Vendors too.",
+        [RFQ_MODES.MODE_3]:
+          'Mode 3 – Autonomous AI + 360° Qualification (Diamond Plan): AI automates the entire procurement process from RFQ submission to vendor sourcing, follow-ups, and quotation evaluation, delivering the final quotation comparison report to the buyer.',
+      };
+
+      const targetIds = includeAllModes
+        ? [RFQ_MODES.MODE_0, RFQ_MODES.MODE_1, RFQ_MODES.MODE_2, RFQ_MODES.MODE_3]
         : [RFQ_MODES[`MODE_${explicitNumbers[0]}`]].filter(Boolean);
 
-      const lines = SOURCING_MODES
-        .filter((def) => targetIds.includes(def.id))
-        .map((def) => `• ${def.name}: ${def.description}`);
+      const lines = targetIds.map((id) => modeDescriptions[id]).filter(Boolean);
 
       if (lines.length > 0) {
-        return answered(`Here is how Procucev sourcing modes work:\n\n${lines.join('\n\n')}`);
+        const header = includeAllModes
+          ? 'Procucev offers four Sourcing Modes (Mode 0, 1, 2 and 3) that determine the procurement features enabled and the vendor network used for sourcing.\n'
+          : '';
+        return answered(`${header}${lines.join('\n')}`);
       }
     }
 
@@ -12442,8 +12447,7 @@ class StoreService {
         return answered(
           'Hello! Welcome to Procucev Vendor Support. I can help you with:\n' +
           '• Downloading RFQs and submitting quotes\n' +
-          '• Vendor subscription plans (Connect / Select) & RFQ quotas\n' +
-          '• Sourcing Modes (Mode 1, Mode 2, Mode 3)\n' +
+          '• Vendor subscription plans (Freemium / Connect / Select) & RFQ quotas\n' +
           '• Contacting our support team'
         );
       }
@@ -12451,38 +12455,39 @@ class StoreService {
         'Hello! Welcome to Procucev Support. I can help you with:\n' +
         '• Sourcing Modes (Mode 0, Mode 1, Mode 2, Mode 3)\n' +
         '• Creating & sending RFQs (AI RFQ Create / Manual RFQ)\n' +
-        '• Buyer subscription plans & free RFQ credits\n' +
-        '• Vendor Directory, Evaluation Summary & Purchase Orders'
+        '• Buyer Subscription Plans (Freemium, Silver, Gold, Diamond)\n' +
+        '• Contacting our support team'
       );
     }
 
-    if (/\b(agent|human|executive|helpdesk)\b|\b(connect|speak)\b.*\b(support|agent|human)\b|\bcontact\s+support\b/.test(normalized)) {
+    if (/\b(agent|human|executive|helpdesk)\b|\b(connect|speak)\b.*\b(support|agent|human)\b|\bcontact\s+(a\s+)?(support|agent)\b/.test(normalized)) {
       return answered(
-        'You can reach our Procucev support team directly at info@procucev.com. Please include your registered email, organization name, and RFQ number (if applicable) so our team can assist you quickly.'
+        'You can reach our Procucev support team directly at support@procucev.com. Please include your registered email ID, Contact No., organization name, and RFQ ID (if applicable) so our team can assist you quickly.'
       );
     }
 
-    if (/\b(subscription|plan|plans|pricing|credit|credits|quota|quotas|free\s*trial|select|upgrade)\b|\bconnect\s+plan\b/.test(normalized)) {
-      const explicitlyAsksVendor = /\bvendor\s+(subscription|plan|plans|quota|quotas|pricing)\b/.test(normalized);
-      const explicitlyAsksBuyer = /\bbuyer\s+(subscription|plan|plans|credit|credits|pricing)\b/.test(normalized);
+    if (/\b(subscription|subscriptions|plan|plans|pricing|credit|credits|quota|quotas|free\s*trial|freemium|silver|gold|diamond|select|upgrade)\b|\bconnect\s+plan\b/.test(normalized)) {
+      const explicitlyAsksVendor = /\bvendor\s+(subscription|subscriptions|plan|plans|quota|quotas|pricing)\b/.test(normalized);
+      const explicitlyAsksBuyer = /\bbuyer\s+(subscription|subscriptions|plan|plans|credit|credits|pricing)\b/.test(normalized);
       const showVendorPlans =
-        explicitlyAsksVendor ||
         (role === 'vendor' && !explicitlyAsksBuyer) ||
-        (role !== 'buyer' && /\b(connect\s+plan|select|quota|download)\b/.test(normalized));
+        (role !== 'buyer' && (explicitlyAsksVendor || /\b(connect\s+plan|select|quota|download)\b/.test(normalized)));
       if (showVendorPlans) {
         return answered(
-          `Vendor Subscription Plans & RFQ Quotas:\n` +
-          `• Free Trial: Includes ${VENDOR_FREE_CREDITS_LIMIT} free quotation credits.\n` +
-          `• Connect Plan: ${VENDOR_PLAN_RFQ_QUOTA.connect} RFQ downloads per 3-month period.\n` +
-          `• Select Plan: ${VENDOR_PLAN_RFQ_QUOTA.select} RFQ downloads per 3-month period.\n` +
-          `You can manage your plan from Vendor Subscription in the sidebar.`
+          'Procucev offers three vendor subscription plans with different RFQ access and quotation capabilities.\n' +
+          'Freemium: Unlimited quotation submissions for buyers who have added you to their Preferred Vendor List, plus 5 RFQ downloads for Public Enquiries.\n' +
+          'Connect Plan: 50 RFQ downloads for 90 days.\n' +
+          'Select Plan: 100 RFQ downloads for 90 days + Catalogue Creation.\n\n' +
+          'For more details, visit https://qua.procucev.com/vendor/vendor-subscription'
         );
       }
-      const planLines = BUYER_SUBSCRIPTION_PLANS.map(
-        (p) => `• ${p.name} (${p.price} ${p.billing}): ${p.description}`
-      );
       return answered(
-        `Buyer Subscription Plans (${BUYER_FREE_TRIAL_RFQ_CREDITS} free V1/V2/V3 credits + unlimited V0 on Free Trial):\n\n${planLines.join('\n\n')}`
+        'Procucev offers four buyer plans with different procurement features and sourcing capabilities.\n' +
+        'Freemium (FREE): Unlimited RFQ creation in Mode 0 and 5 Trial RFQs in Mode 1, 2, or 3.\n' +
+        'Silver Plan (Starting from ₹4,999 per user/month): Manage procurement through your private, pre-approved vendor roster with working-hour, multi-channel follow-ups.\n' +
+        "Gold Plan (Starting from ₹7,499 per user/month): Includes all Silver Plan features (Mode 1) plus hybrid sourcing and Procucev's vetted vendor network (Mode 2).\n" +
+        'Diamond Plan (Starting from ₹9,999 per user/month): Includes all Silver (Mode 1) and Gold (Mode 2) features, plus autonomous AI procurement and governance (Mode 3).\n' +
+        'For more details, visit https://qua.procucev.com/buyer/subscription-center'
       );
     }
 
@@ -12495,20 +12500,20 @@ class StoreService {
         );
       }
       return answered(
-        'How vendors download RFQs and submit quotes:\n' +
-        '1. Open Opportunity Feed from the Vendor Portal to see matched RFQs.\n' +
-        '2. Click Download RFQ / BOQ (uses 1 download from your plan quota or free credits).\n' +
-        '3. Submit line-item pricing and terms via the Quotation Form or the 1-click bid link sent by email/WhatsApp/SMS.'
+        'Go to the Dashboard / Bid Quotes section in the sidebar to view all enquiries, including Public Enquiries and My Buyer Enquiries (RFQs from buyers who have added you to their vendor list).\n' +
+        'Click the Eye icon to view the enquiry details. You will be redirected to the details page.\n' +
+        'Click Download RFQ / BOQ (uses 1 download from your plan quota or free credits) to proceed with quotation submission.\n' +
+        'Submit your quotation with line-item pricing and terms through the Quotation pop up (accessible on clicking Submit quote Button) or the 1-click bid link sent via email, WhatsApp, or SMS.'
       );
     }
 
     if (/\b(create|raise|new|send|upload|ai)\b.*\brfq\b|\brfq\b.*\b(create|raise|send|workflow)\b|\bboq\b/.test(normalized)) {
       return answered(
-        'How to create and send an RFQ:\n' +
-        '1. Go to AI RFQ Create in the sidebar.\n' +
-        '2. Upload a BOQ/PDF/Excel/email or add line items manually.\n' +
-        '3. Choose your Sourcing Mode (Mode 0, Mode 1, Mode 2, or Mode 3) and target delivery date.\n' +
-        '4. Submit the RFQ — matched vendors receive an email invite immediately and an SMS follow-up after 5 minutes.'
+        'Go to AI RFQ Create in the sidebar.\n' +
+        'Upload a BOQ, PDF, Excel file, or email, or add line items manually.\n' +
+        'Select your Sourcing Mode (Mode 0, 1, 2, or 3).\n' +
+        'Submit the RFQ. Matched vendors receive an email invitation immediately.\n' +
+        'Automated follow-ups continue for the next 24 working hours through SMS, AI Calls, WhatsApp notifications and reminder emails until quotations are received (Available for Mode 1, 2 and 3).'
       );
     }
 
@@ -12523,12 +12528,12 @@ class StoreService {
 
     if (/\b(agent|human|support|contact|executive|helpdesk|email|call)\b/.test(normalized)) {
       return answered(
-        'You can reach our Procucev support team directly at info@procucev.com. Please include your registered email, organization name, and RFQ number (if applicable) so our team can assist you quickly.'
+        'You can reach our Procucev support team directly at support@procucev.com. Please include your registered email ID, Contact No., organization name, and RFQ ID (if applicable) so our team can assist you quickly.'
       );
     }
 
     return answered(
-      'I can help with Procucev Sourcing Modes (Mode 0–3), creating RFQs, subscription plans & credits, vendor directory/evaluation, quotes & POs, or connecting you with support (info@procucev.com). Try asking about one of those topics!'
+      'I can help with Procucev Sourcing Modes (Mode 0–3), creating RFQs, subscription plans, vendor directory/evaluation, quotes & POs, or connecting you with support (support@procucev.com). Try asking about one of those topics!'
     );
   }
 
