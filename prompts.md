@@ -11802,6 +11802,181 @@ pr test cases is fail and gemini pr check alsoo fail please pass all the coverag
 
 ### Prompt 536
 
+**Timestamp**: 2026-12-09T12:05:48+05:30
+
+```text
+Redesign the Vendor Follow-Up Details modal (`RFQFollowUpDeepDiveModal` in `Modals.tsx`) into an Excel-style spreadsheet table and align the follow-up scheduler and backend responses with the rules below.
+
+### Strict Reuse & Do-Not-Touch Rules
+1. **Reuse Existing API Keys & Integrations:** Do NOT modify, replace, or duplicate any existing API keys, environment variables, SMS/WhatsApp/AI Voice/Email provider SDKs, webhooks, or dispatch services. Link directly to the existing backend follow-up, quote, and chaser APIs.
+2. **Do Not Touch Auth or Vendor Portals:** Do NOT modify login/signup/OTP pages, `authService.js`, `authController.js`, JWT logic, or `@procucev.com` vendor accounts.
+3. **Zero Regressions:** Keep the existing RFQ switcher dropdown, `Call` / `WhatsApp` / `SMS` modal triggers (`MultiChannelChaserModal`), quote-tracking logic, and `category_manager` / `admin` access fully intact.
+
+---
+
+### 1. Follow-Up Cadence & 9:00 AM – 9:00 PM IST Scheduling Logic (Backend + UI Display)
+Reuse the existing RFQ `createdAt` timestamp and link to the existing backend scheduler/controller (`rfqController.js` and follow-up scheduler service) to compute timestamps in **IST (`Asia/Kolkata`, UTC+05:30)**:
+
+1. **Step 1 — SMS Alert (`+5 min`, 24×7 clock):**
+   - Trigger time = `createdAt + 5 minutes` (runs 24×7 regardless of time of day).
+2. **Step 2 — AI Voice Call (`+6 hrs`, 9:00 AM – 9:00 PM IST window only):**
+   - Counts **only** hours inside `09:00 AM – 09:00 PM IST`.
+   - If RFQ is created **before 9:00 AM IST**, the 6-hour clock starts at **9:00 AM IST** that same day.
+   - If RFQ is created **at or after 9:00 PM IST**, the 6-hour clock starts at **9:00 AM IST** the next day.
+   - If the 6-hour duration crosses **9:00 PM IST**, pause the clock at 9:00 PM and resume at **9:00 AM IST** the next day until 6 total window hours elapse (e.g., created at 6:00 PM → runs 12:00 PM next day).
+   - Executes only if the vendor has **not** submitted a quote (`bidStatus !== 'Quote Submitted'`).
+3. **Step 3 — WhatsApp Bot (`+12 hrs`, 9:00 AM – 9:00 PM IST window only):**
+   - Uses the exact same rolling `09:00 AM – 09:00 PM IST` business-hours helper for `12` window hours (e.g., created at 6:00 PM → runs 6:00 PM next day).
+   - Executes only if the vendor has **not** submitted a quote.
+4. **Step 4 — 24h Email Escalation (`+24 hrs`, 24×7 clock):**
+   - Trigger time = `createdAt + 24 hours` (runs 24×7).
+   - Executes only if the vendor has **not** submitted a quote.
+
+Expose these computed timestamps and per-vendor channel states from the existing follow-up backend payload so the UI and backend scheduler stay 100% synchronized.
+
+---
+
+### 2. Backend Visibility, Email Hydration & Bid Status (`rfqController.js`)
+Reuse a single domain permission helper:
+`const isProcucevBuyer = req.user?.role === 'buyer' && typeof req.user?.email === 'string' && req.user.email.trim().toLowerCase().endsWith('@procucev.com');`
+`const canViewVendorContacts = req.user?.role === 'category_manager' || req.user?.role === 'admin' || isProcucevBuyer;`
+
+- **When `canViewVendorContacts` is `true` (`@procucev.com` buyer, `category_manager`, `admin`):**
+  - Hydrate missing `email` and `phone` fields in `followUpData.vendors` from the existing vendor master / buyer vendor table so valid emails appear instead of `"Not recorded"`.
+- **When `canViewVendorContacts` is `false` (all non-`@procucev.com` buyers):**
+  - Strictly strip `email: null` and `phone: null` server-side from every vendor record in `followUpData.vendors` before returning JSON, so external buyers cannot access vendor emails or phone numbers in the UI or browser DevTools.
+- **Bid Status Linkage:**
+  - Link each vendor row to existing quote records for the RFQ and return `bidStatus`: `'Quote Submitted'` if a quote exists for that vendor on this RFQ, otherwise `'Not Quoted'`.
+  - When `bidStatus === 'Quote Submitted'`, mark remaining unsent follow-up steps as `'STOPPED (QUOTED)'` and skip dispatching further chasers to that vendor.
+
+---
+
+### 3. Excel-Style Follow-Up UI (`Modals.tsx` — `RFQFollowUpDeepDiveModal`)
+Replace the stacked vendor cards with a clean, full-width Excel-style spreadsheet table (`border-collapse`, light-gray vertical & horizontal cell gridlines, sticky header, alternating row shading) linked to the existing modal state and API responses.
+
+#### A. Modal Header & 4 KPI Summary Cards (Left-to-Right Chronological Order)
+- Keep the existing RFQ code badge, title (`Vendor Follow-Up Details`), `MULTI-CHANNEL` badge, RFQ switcher dropdown, and add `Created: <DD MMM YYYY, hh:mm am/pm IST>` in the subtitle.
+- Show `Procucev Internal View` badge and `Export Sheet` (CSV/Excel download) button **only** when `canViewVendorContacts` is `true`. Completely hide both for normal buyers.
+- Reorder the 4 pastel KPI cards into chronological sequence with clean, concise helper text (do **NOT** include breakdown text like `(3h today + 3h tomorrow)` or `(3h today + 9h tomorrow)`):
+  1. **Blue Card:** `1. SMS ALERT (AFTER 5 MIN)` — `<sent> / <total> Sent` | `Carrier priority sales alerts` | `Next follow-up:` (or `Sent at:`) `<DD MMM YYYY, hh:mm am/pm IST>` | `24x7 • RFQ created + 5 min`
+  2. **Pink Card:** `2. AI VOICE CALL (AFTER 6 HRS)` — `<connected> / <total> Connected` | `Autonomous intent & transcription` | `Next follow-up:` (or `Triggered:`) `<DD MMM YYYY, hh:mm am/pm IST>` | `Counted in 9:00 AM to 9:00 PM IST only.`
+  3. **Green Card:** `3. WHATSAPP BOT (AFTER 12 HRS)` — `<sent> / <total> Sent` (or `Bids Submitted`) | `1-click bid submission & receipts` | `Next follow-up:` (or `Triggered:`) `<DD MMM YYYY, hh:mm am/pm IST>` | `Counted in 9:00 AM to 9:00 PM IST only.`
+  4. **Orange Card:** `4. 24H EMAIL ESCALATION` — `<sent> / <total> Escalations Sent` | `Automated BOQ re-attachment` | `Next follow-up:` (or `Triggered:`) `<DD MMM YYYY, hh:mm am/pm IST>` | `24x7 • RFQ created + 24 hrs`
+
+#### B. Filter Tabs & Search Bar
+- Filter tabs: `All Channels (<total>)`, `SMS 5m (<count>)`, `AI Call 6h (<count>)`, `WhatsApp 12h (<count>)`, `24h Reminder (<count>)`.
+- Search placeholder: `"Filter by vendor, email, or phone..."` when `canViewVendorContacts` is `true`, and `"Filter by vendor name..."` when `false`.
+
+#### C. Spreadsheet Columns & Strict Layout Rules
+- **For `@procucev.com` Buyers / Internal Roles (`canViewVendorContacts === true`) — 11 Columns:**
+  `#` | `Vendor / Company Name` | `Source` | `Email` *(soft blue header)* | `Phone Number` *(soft blue header)* | `Bid Status` | `SMS (5 min)` | `AI Call (6 hr)` | `WhatsApp (12 hr)` | `24h Reminder` | `Actions`
+- **For Normal Buyers (`canViewVendorContacts === false`) — 9 Columns:**
+  `#` | `Vendor / Company Name` | `Source` | `Bid Status` | `SMS (5 min)` | `AI Call (6 hr)` | `WhatsApp (12 hr)` | `24h Reminder` | `Actions`
+  - **Layout Spacing Requirement:** Keep the `Source` column tight around the `Procucev Vendors` / `Buyer Vendors` pill (`w-fit` / fixed compact width) so **`Source` and `Bid Status` sit directly side by side with zero blank gap** between them. Allocate extra horizontal width cleanly to `Vendor / Company Name` so the 9-column table fills 100% width with balanced Excel proportions.
+- **Row Status Pill Rules:**
+  - **Bid Status:** Amber pill `Not Quoted` or green pill `Quote Submitted`.
+  - **Before Sent (Scheduled state — do NOT display countdown timers inside table pills; use existing badge labels):**
+    - `SMS (5 min)`: yellow pill `PENDING`
+    - `AI Call (6 hr)`: gray pill `NOT DISPATCHED`
+    - `WhatsApp (12 hr)`: purple pill `QUEUED`
+    - `24h Reminder`: pink pill `PENDING 24H`
+  - **After Sent (Dispatched state — live from backend logs):**
+    - `SMS (5 min)`: `SENT` / `DELIVERED`
+    - `AI Call (6 hr)`: `CONNECTED` / `NO ANSWER` / `STOPPED (QUOTED)`
+    - `WhatsApp (12 hr)`: `SENT` / `DELIVERED` / `READ` / `STOPPED (QUOTED)`
+    - `24h Reminder`: `REMINDER SENT` / `STOPPED (QUOTED)`
+- **Actions Column:**
+  - Reuse the existing compact `Call`, `WhatsApp`, and `SMS` buttons wired to the existing `MultiChannelChaserModal` handler, passing `hidePhone={!canViewVendorContacts}` (and hiding vendor email inside the chaser modal when `canViewVendorContacts` is `false`).
+- Also apply the same `canViewVendorContacts` gate in `FollowUpHubModal` so no vendor email or phone leaks to non-`@procucev.com` buyers anywhere in Follow-Up views.
+
+---
+
+### Verification Checklist
+1. **Timings Check:** Test RFQs created at 7:00 AM (before 9 AM), 6:00 PM (crosses 9 PM), and 10:30 PM (after 9 PM) — verify SMS is always `+5 min`, 24h Email is always `+24 hrs`, and AI Call (`+6h`) / WhatsApp (`+12h`) roll strictly within `9:00 AM – 9:00 PM IST`. Confirm no `(3h today + 3h tomorrow)` text appears in the UI.
+2. **`@procucev.com` Buyer:** Sees the 11-column Excel sheet with hydrated `Email`, `Phone Number`, `Export Sheet`, live `Bid Status`, and working `Call`/`WhatsApp`/`SMS` actions.
+3. **Normal Buyer (e.g., `@gmail.com`):** Sees the 9-column Excel sheet with `Source` and `Bid Status` tightly side by side, zero empty gap, no `Email`/`Phone Number` columns, no `Export Sheet` button, and `email`/`phone` stripped to `null` in the network JSON response.
+4. **Existing Functionality:** Confirm existing API keys, automated chaser triggers, quote submission auto-stop (`STOPPED (QUOTED)`), login pages, and vendor portal flows work with zero regressions.
+
+create the pr and pass all the coverages and ready to merge in test-v3 and run locally after impleted
+```
+
+
+---
+
+### Prompt 539
+
+**Timestamp**: 2026-12-09T12:43:32+05:30
+
+```text
+currectly copy paste 20 vendor email id is taking but 20 vendor company name also
+```
+
+
+---
+
+### Prompt 540
+
+**Timestamp**: 2026-12-09T12:52:14+05:30
+
+```text
+Update **only** the outbound **RFQ Invitation Email Template** (the email directing vendors to reply to `gmtrfqprocucev@gmail.com`) so the **Email Reply Format (Copy, Fill & Send)** section uses the structured **Template A HTML Table** with **Unit Rate (₹)**, **Discount (%)**, and **GST (%)** across all RFQ line items, while keeping all other email templates, routes, and portal pages untouched.
+
+### 1. Strict Isolation & Code Reuse
+- **Modify ONLY the RFQ Invitation Email Template (and its `gmtrfq` Reply Parser):**
+  - Locate the outbound RFQ invitation email builder (`New Sourcing Enquiry` / `gmtrfqprocucev@gmail.com` reply instructions).
+  - Do **not** alter any other email templates (such as vendor invite/credentials emails, PO emails, or status notifications) or frontend UI pages.
+  - Reuse existing RFQ line-item properties (`description`, `specs` / `specification`, `quantity`, `uom`), existing email container styles, and existing line-item calculation helpers (`Rate`, `Discount %`, `GST %`, `Amount`) without duplicating code.
+
+---
+
+### 2. Outbound RFQ Invitation Email Template Updates (`Template A` Table Format)
+1. **Update `Mandatory Quotation Information Required` Bullet List:**
+   - Render these exact bullet items above the reply table:
+     - `Unit Rate (₹)*` — Mandatory: Quoted unit price (must be greater than ₹0) for each line item.
+     - `Discount (%)` — Optional: Discount percentage offered per item (enter `0` if none).
+     - `GST (%)*` — Mandatory: Applicable GST percentage per item (e.g., `5`, `12`, `18`, `28`).
+     - `Lead Time (Days)` — Expected delivery timeline from PO issuance.
+     - `Warranty (Years)` — Product warranty period.
+     - `Payment Terms` — Commercial terms (e.g., Net 30 Days, 50% Advance).
+     - `Remarks` — Any inclusions, exclusions, freight, or delivery notes.
+
+2. **Replace the Key-Value Reply Box with `Template A` HTML Table (`Email Reply Format (Copy, Fill & Send)`):**
+   - Replace the `<pre>` / text-box snippet (`Item: / Unit Price:`) with an email-client-safe HTML table dynamically rendering every line item in the RFQ (`1` to `N` items) with these exact 9 columns:
+     - `S.No` | `Item Description` | `Specs` | `Qty` | `UOM` | `Unit Rate (₹)*` | `Discount (%)` | `GST (%)*` | `Amount (₹)`
+   - Pre-fill `S.No`, `Item Description`, `Specs`, `Qty`, and `UOM` from the RFQ items, and populate editable placeholder cells `[Enter Rate]`, `[0]`, `[18]`, and `[Amount]` for each row.
+   - Directly below the line-item table inside the same reply card, render a 2-column **Commercial Terms** table with rows:
+     - `Lead Time (Days)` → `[e.g. 7 Days]`
+     - `Warranty (Years)` → `[e.g. 1 Year]`
+     - `Payment Terms` → `[e.g. Net 30 Days]`
+     - `Remarks` → `[e.g. Ex-works / Inclusive of packing]`
+   - Update the plain-text email fallback in the same template builder so text-only email clients receive a matching pipe-delimited table with `Unit Rate (₹)`, `Discount (%)`, `GST (%)`, and `Amount (₹)`.
+
+---
+
+### 3. Sync Inbound `gmtrfq` Email-to-Quote Table Parsing
+- Verify that the existing inbound `gmtrfqprocucev@gmail.com` email reply parser extracts `unitRate`, `discountPercent`, `gstPercent`, `amount`, `leadTimeDays`, `warranty`, `paymentTerms`, and `remarks` from replied HTML tables (and plain-text pipe tables).
+- When a vendor leaves `[Amount]` blank in their table reply, compute the line amount using the existing line-item formula (`qty * unitRate * (1 - discountPercent / 100) * (1 + gstPercent / 100)`), while preserving backward compatibility for legacy key-value replies.
+
+---
+
+### 4. Verification
+- Add/update unit tests for the outbound RFQ invitation email generator (covering single-item and 10-item RFQs) to assert the 9-column `Template A` table (`S.No`, `Item Description`, `Specs`, `Qty`, `UOM`, `Unit Rate (₹)*`, `Discount (%)`, `GST (%)*`, `Amount (₹)`) and Commercial Terms table render cleanly.
+- Add/update unit tests for inbound `gmtrfq` reply parsing with `Discount (%)` and `GST (%)` values, and run backend test suites (`>= 90%` per-file coverage) and lint/typecheck.
+
+
+And check my this email comes to rfqprocucev1 instead of gmtrfqprocucev@gmail.com 
+for buyer own vendors and category manager invite / add vendor the rfq must and should go the rfq deatils via gmtrfqprocucev@gmail.com in dev gmtrfq@procucev.com in prod Don't change the emails configuration and check the time if vendor reply the email to submit bid within 1 min the quotation is created and submited in portal
+```
+
+
+---
+
+### Prompt 541
+
+**Timestamp**: 2026-12-09T13:16:42+05:30
+
+```text
+create the pr and pass all the testcases annd ready to merge in test-v3
 **Timestamp**: 2026-12-09T10:22:04+05:30
 
 ```text
@@ -11843,6 +12018,12 @@ why data is not displaying
 
 ---
 
+### Prompt 540
+
+**Timestamp**: 2026-12-09T14:55:22+05:30
+
+```text
+pass all the coverages and ready to merge in test-v3
 ### Prompt 539
 
 **Timestamp**: 2026-12-09T12:43:32+05:30
