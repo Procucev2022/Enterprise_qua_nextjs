@@ -58,6 +58,114 @@ function currentTime(): string {
   return new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
 
+const INLINE_TOKEN_REGEX = /(\*\*[^*]+\*\*|https?:\/\/[^\s)]+|[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/g;
+
+function renderInlineTokens(text: string, isUser: boolean): React.ReactNode[] {
+  const linkClass = isUser
+    ? 'underline text-white hover:text-indigo-100 break-all'
+    : 'text-indigo-600 dark:text-indigo-400 underline hover:text-indigo-700 dark:hover:text-indigo-300 break-all';
+  const boldClass = isUser
+    ? 'font-bold text-white'
+    : 'font-semibold text-slate-900 dark:text-white';
+
+  return text.split(INLINE_TOKEN_REGEX).map((part, index) => {
+    if (!part) return null;
+    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+      return (
+        <strong key={index} className={boldClass}>
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    if (/^https?:\/\//.test(part)) {
+      const cleaned = part.replace(/[.,;!?]+$/, '');
+      const trailing = part.slice(cleaned.length);
+      return (
+        <React.Fragment key={index}>
+          <a href={cleaned} target="_blank" rel="noopener noreferrer" className={linkClass}>
+            {cleaned}
+          </a>
+          {trailing}
+        </React.Fragment>
+      );
+    }
+    if (/^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test(part)) {
+      return (
+        <a key={index} href={`mailto:${part}`} className={linkClass}>
+          {part}
+        </a>
+      );
+    }
+    return <React.Fragment key={index}>{part}</React.Fragment>;
+  });
+}
+
+function renderFormattedMessage(text: string, isUser: boolean): React.ReactNode {
+  const lines = text.split('\n');
+  return (
+    <div className="space-y-1.5 text-[11.5px] leading-relaxed tracking-tight">
+      {lines.map((rawLine, index) => {
+        const line = rawLine.trim();
+        if (!line) {
+          return <div key={index} className="h-0.5" aria-hidden="true" />;
+        }
+
+        const titleMatch = line.match(/^\*\*([^*]+)\*\*$/);
+        if (titleMatch) {
+          return (
+            <div
+              key={index}
+              className={`font-bold text-[12px] leading-snug ${
+                isUser ? 'text-white' : 'text-slate-900 dark:text-white'
+              }`}
+            >
+              {titleMatch[1]}
+            </div>
+          );
+        }
+
+        const bulletMatch = line.match(/^[•-]\s+(.*)$/);
+        if (bulletMatch) {
+          return (
+            <div key={index} className="flex items-start gap-1.5 pl-0.5">
+              <span
+                className={`font-bold shrink-0 ${
+                  isUser ? 'text-indigo-200' : 'text-indigo-600 dark:text-indigo-400'
+                }`}
+              >
+                •
+              </span>
+              <span className="min-w-0 flex-1">{renderInlineTokens(bulletMatch[1], isUser)}</span>
+            </div>
+          );
+        }
+
+        const numberedMatch = line.match(/^(\d+\.)\s+(.*)$/);
+        if (numberedMatch) {
+          return (
+            <div key={index} className="flex items-start gap-1.5 pl-0.5">
+              <span
+                className={`font-semibold shrink-0 ${
+                  isUser ? 'text-indigo-200' : 'text-indigo-600 dark:text-indigo-400'
+                }`}
+              >
+                {numberedMatch[1]}
+              </span>
+              <span className="min-w-0 flex-1">{renderInlineTokens(numberedMatch[2], isUser)}</span>
+            </div>
+          );
+        }
+
+        return (
+          <p key={index} className="leading-relaxed">
+            {renderInlineTokens(line, isUser)}
+          </p>
+        );
+      })}
+    </div>
+  );
+}
+
 /**
  * Chat with the support chat endpoint. The widget never writes a reply, a ticket
  * or an escalation itself: every answer shown is the server's `reply`, and every
@@ -272,9 +380,7 @@ export default function SupportChatWidget() {
                           : 'bg-white dark:bg-gray-900 text-slate-800 dark:text-gray-100 border border-slate-200/80 dark:border-gray-800 rounded-bl-xs'
                     }`}
                   >
-                    <p className="whitespace-pre-line leading-relaxed text-[11.5px] tracking-tight">
-                      {m.text}
-                    </p>
+                    {renderFormattedMessage(m.text, isUser)}
 
                     <div className="flex items-center justify-between gap-3 pt-0.5">
                       <span

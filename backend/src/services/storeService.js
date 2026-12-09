@@ -12419,13 +12419,13 @@ class StoreService {
 
       const modeDescriptions = {
         [RFQ_MODES.MODE_0]:
-          "Mode 0 – Procucev Network Vendors (Freemium): Submit your requirements, receive quotations from Procucev's vetted vendors directly via email.",
+          "• **Mode 0 – Procucev Network Vendors (Freemium):** Submit your requirements, receive quotations from Procucev's vetted vendors directly via email.",
         [RFQ_MODES.MODE_1]:
-          'Mode 1 – Buyer Added Vendor Management (Silver Plan): Manage procurement through your private, pre-approved vendor roster with working-hour, multi-channel follow-ups. RFQs are circulated strictly to your existing and approved vendors.',
+          '• **Mode 1 – Buyer Added Vendor Management (Silver Plan):** Manage procurement through your private, pre-approved vendor roster with working-hour, multi-channel follow-ups. RFQs are circulated strictly to your existing and approved vendors.',
         [RFQ_MODES.MODE_2]:
-          "Mode 2 – Buyer Added Vendor Management + Procucev Vendor Discovery (Gold Plan): Hybrid Sourcing from your buyer-approved vendors and Procucev's vetted vendor network, with working-hour, multi-channel follow-ups. RFQs are circulated to your existing vendors and Procucev Vendors too.",
+          "• **Mode 2 – Buyer Added Vendor Management + Procucev Vendor Discovery (Gold Plan):** Hybrid Sourcing from your buyer-approved vendors and Procucev's vetted vendor network, with working-hour, multi-channel follow-ups. RFQs are circulated to your existing vendors and Procucev Vendors too.",
         [RFQ_MODES.MODE_3]:
-          'Mode 3 – Autonomous AI + 360° Qualification (Diamond Plan): AI automates the entire procurement process from RFQ submission to vendor sourcing, follow-ups, and quotation evaluation, delivering the final quotation comparison report to the buyer.',
+          '• **Mode 3 – Autonomous AI + 360° Qualification (Diamond Plan):** AI automates the entire procurement process from RFQ submission to vendor sourcing, follow-ups, and quotation evaluation, delivering the final quotation comparison report to the buyer.',
       };
 
       const targetIds = includeAllModes
@@ -12436,7 +12436,7 @@ class StoreService {
 
       if (lines.length > 0) {
         const header = includeAllModes
-          ? 'Procucev offers four Sourcing Modes (Mode 0, 1, 2 and 3) that determine the procurement features enabled and the vendor network used for sourcing.\n'
+          ? '**Sourcing Modes**\nProcucev offers four Sourcing Modes (Mode 0, 1, 2 and 3) that determine the procurement features enabled and the vendor network used for sourcing.\n\n'
           : '';
         return answered(`${header}${lines.join('\n')}`);
       }
@@ -12462,6 +12462,7 @@ class StoreService {
 
     if (/\b(agent|human|executive|helpdesk)\b|\b(connect|speak)\b.*\b(support|agent|human)\b|\bcontact\s+(a\s+)?(support|agent)\b/.test(normalized)) {
       return answered(
+        '**Agent Support**\n' +
         'You can reach our Procucev support team directly at support@procucev.com. Please include your registered email ID, Contact No., organization name, and RFQ ID (if applicable) so our team can assist you quickly.'
       );
     }
@@ -12474,19 +12475,21 @@ class StoreService {
         (role !== 'buyer' && (explicitlyAsksVendor || /\b(connect\s+plan|select|quota|download)\b/.test(normalized)));
       if (showVendorPlans) {
         return answered(
-          'Procucev offers three vendor subscription plans with different RFQ access and quotation capabilities.\n' +
-          'Freemium: Unlimited quotation submissions for buyers who have added you to their Preferred Vendor List, plus 5 RFQ downloads for Public Enquiries.\n' +
-          'Connect Plan: 50 RFQ downloads for 90 days.\n' +
-          'Select Plan: 100 RFQ downloads for 90 days + Catalogue Creation.\n\n' +
+          '**Vendor Subscription Plans**\n' +
+          'Procucev offers three vendor subscription plans with different RFQ access and quotation capabilities.\n\n' +
+          '• **Freemium:** Unlimited quotation submissions for buyers who have added you to their Preferred Vendor List, plus 5 RFQ downloads for Public Enquiries.\n' +
+          '• **Connect Plan:** 50 RFQ downloads for 90 days.\n' +
+          '• **Select Plan:** 100 RFQ downloads for 90 days + Catalogue Creation.\n\n' +
           'For more details, visit https://qua.procucev.com/vendor/vendor-subscription'
         );
       }
       return answered(
-        'Procucev offers four buyer plans with different procurement features and sourcing capabilities.\n' +
-        'Freemium (FREE): Unlimited RFQ creation in Mode 0 and 5 Trial RFQs in Mode 1, 2, or 3.\n' +
-        'Silver Plan (Starting from ₹4,999 per user/month): Manage procurement through your private, pre-approved vendor roster with working-hour, multi-channel follow-ups.\n' +
-        "Gold Plan (Starting from ₹7,499 per user/month): Includes all Silver Plan features (Mode 1) plus hybrid sourcing and Procucev's vetted vendor network (Mode 2).\n" +
-        'Diamond Plan (Starting from ₹9,999 per user/month): Includes all Silver (Mode 1) and Gold (Mode 2) features, plus autonomous AI procurement and governance (Mode 3).\n' +
+        '**Buyer Subscription Plans**\n' +
+        'Procucev offers four buyer plans with different procurement features and sourcing capabilities.\n\n' +
+        '• **Freemium (FREE):** Unlimited RFQ creation in Mode 0 and 5 Trial RFQs in Mode 1, 2, or 3.\n' +
+        '• **Silver Plan (Starting from ₹4,999 per user/month):** Manage procurement through your private, pre-approved vendor roster with working-hour, multi-channel follow-ups.\n' +
+        "• **Gold Plan (Starting from ₹7,499 per user/month):** Includes all Silver Plan features (Mode 1) plus hybrid sourcing and Procucev's vetted vendor network (Mode 2).\n" +
+        '• **Diamond Plan (Starting from ₹9,999 per user/month):** Includes all Silver (Mode 1) and Gold (Mode 2) features, plus autonomous AI procurement and governance (Mode 3).\n\n' +
         'For more details, visit https://qua.procucev.com/buyer/subscription-center'
       );
     }
@@ -12494,40 +12497,43 @@ class StoreService {
     if (/\b(download|quote|quotes|quotation|bid|bidding|opportunity)\b/.test(normalized) && !/\bcreate\s+rfq\b|\braise\s+rfq\b|\bmatrix\b/.test(normalized)) {
       if (role === 'buyer') {
         return answered(
-          'To review supplier quotes and issue a Purchase Order:\n' +
-          '• Open Dashboard or RFQ Summary and select your RFQ to view incoming vendor quotes.\n' +
-          '• Use the Quote Matrix to compare line-item prices and generate a 1-click Purchase Order (PO).'
+          '**Reviewing Quotes & Purchase Orders**\n' +
+          '• Open **Dashboard** or **RFQ Summary** and select your RFQ to view incoming vendor quotes.\n' +
+          '• Use the **Quote Matrix** to compare line-item prices and generate a 1-click Purchase Order (PO).'
         );
       }
       return answered(
-        'Go to the Dashboard / Bid Quotes section in the sidebar to view all enquiries, including Public Enquiries and My Buyer Enquiries (RFQs from buyers who have added you to their vendor list).\n' +
-        'Click the Eye icon to view the enquiry details. You will be redirected to the details page.\n' +
-        'Click Download RFQ / BOQ (uses 1 download from your plan quota or free credits) to proceed with quotation submission.\n' +
-        'Submit your quotation with line-item pricing and terms through the Quotation pop up (accessible on clicking Submit quote Button) or the 1-click bid link sent via email, WhatsApp, or SMS.'
+        '**How to Download RFQs and Submit Quotes**\n' +
+        '1. Go to the **Dashboard / Bid Quotes** section in the sidebar to view all enquiries, including Public Enquiries and My Buyer Enquiries (RFQs from buyers who have added you to their vendor list).\n' +
+        '2. Click the **Eye icon** to view the enquiry details. You will be redirected to the details page.\n' +
+        '3. Click **Download RFQ / BOQ** (uses 1 download from your plan quota or free credits) to proceed with quotation submission.\n' +
+        '4. Submit your quotation with line-item pricing and terms through the **Quotation pop up** (accessible on clicking Submit quote Button) or the 1-click bid link sent via email, WhatsApp, or SMS.'
       );
     }
 
     if (/\b(create|raise|new|send|upload|ai)\b.*\brfq\b|\brfq\b.*\b(create|raise|send|workflow)\b|\bboq\b/.test(normalized)) {
       return answered(
-        'Go to AI RFQ Create in the sidebar.\n' +
-        'Upload a BOQ, PDF, Excel file, or email, or add line items manually.\n' +
-        'Select your Sourcing Mode (Mode 0, 1, 2, or 3).\n' +
-        'Submit the RFQ. Matched vendors receive an email invitation immediately.\n' +
-        'Automated follow-ups continue for the next 24 working hours through SMS, AI Calls, WhatsApp notifications and reminder emails until quotations are received (Available for Mode 1, 2 and 3).'
+        '**How to Create and Send an RFQ**\n' +
+        '1. Go to **AI RFQ Create** in the sidebar.\n' +
+        '2. Upload a BOQ, PDF, Excel file, or email, or add line items manually.\n' +
+        '3. Select your Sourcing Mode (Mode 0, 1, 2, or 3).\n' +
+        '4. Submit the RFQ. Matched vendors receive an email invitation immediately.\n' +
+        '5. Automated follow-ups continue for the next 24 working hours through SMS, AI Calls, WhatsApp notifications and reminder emails until quotations are received (Available for Mode 1, 2 and 3).'
       );
     }
 
     if (/\b(vendor|supplier|directory|evaluation|scorecard|po|purchase\s+order)\b/.test(normalized) && !/\bagent|human|executive\b/.test(normalized)) {
       return answered(
-        'Buyer Vendor & PO Management:\n' +
-        '• Vendor Directory: Add individual suppliers (+ Add Vendor) or upload your Vendor Master & PO Dump.\n' +
-        '• Evaluation Summary: Review 6-pillar supplier scorecards for your active uploaded suppliers.\n' +
-        '• Quote Matrix & PO: Compare vendor quotes side-by-side and generate Purchase Orders.'
+        '**Buyer Vendor & PO Management**\n' +
+        '• **Vendor Directory:** Add individual suppliers (+ Add Vendor) or upload your Vendor Master & PO Dump.\n' +
+        '• **Evaluation Summary:** Review 6-pillar supplier scorecards for your active uploaded suppliers.\n' +
+        '• **Quote Matrix & PO:** Compare vendor quotes side-by-side and generate Purchase Orders.'
       );
     }
 
     if (/\b(agent|human|support|contact|executive|helpdesk|email|call)\b/.test(normalized)) {
       return answered(
+        '**Agent Support**\n' +
         'You can reach our Procucev support team directly at support@procucev.com. Please include your registered email ID, Contact No., organization name, and RFQ ID (if applicable) so our team can assist you quickly.'
       );
     }
