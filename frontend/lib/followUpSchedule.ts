@@ -130,8 +130,18 @@ export function normalizeFollowUpVendors(
           const name = isStr ? av : av.name || notRecordedLabel;
           const id = isStr ? `v-${idx + 1}` : av.id || `v-${idx + 1}`;
           const contact = isStr ? '' : av.contactPerson || '';
-          const phone = isStr ? '' : av.phone || '';
-          const email = isStr ? undefined : av.email || undefined;
+          const avRecord = av as {
+            phone?: string;
+            mobile?: string;
+            mobileNumber?: string;
+            email?: string;
+            corporateEmail?: string;
+            contactEmail?: string;
+          };
+          const phone = isStr ? '' : avRecord.phone || avRecord.mobile || avRecord.mobileNumber || '';
+          const email = isStr
+            ? undefined
+            : avRecord.email || avRecord.corporateEmail || avRecord.contactEmail || undefined;
           const companyName = isStr ? av : av.companyName || av.name || notRecordedLabel;
           return {
             vendorId: id,
@@ -157,13 +167,23 @@ export function normalizeFollowUpVendors(
     const resolvedId = v.vendorId || v.id || `v-${idx + 1}`;
     const fallbackEmailChannel =
       !v.email24h && v.email && typeof v.email === 'object' ? v.email : v.email24h;
+    const vRecord = v as VendorFollowUpRecord & {
+      corporateEmail?: string;
+      contactEmail?: string;
+      mobile?: string;
+      mobileNumber?: string;
+    };
     const resolvedEmail =
       typeof v.vendorEmail === 'string' && v.vendorEmail
         ? v.vendorEmail
         : typeof v.email === 'string' && v.email
           ? v.email
-          : null;
-    const resolvedPhone = v.phone || v.vendorPhone || '';
+          : typeof vRecord.corporateEmail === 'string' && vRecord.corporateEmail
+            ? vRecord.corporateEmail
+            : typeof vRecord.contactEmail === 'string' && vRecord.contactEmail
+              ? vRecord.contactEmail
+              : null;
+    const resolvedPhone = v.phone || v.vendorPhone || vRecord.mobile || vRecord.mobileNumber || '';
     return {
       ...v,
       vendorId: resolvedId,

@@ -2477,6 +2477,48 @@ async function getVendorsByIdsFromDB(ids) {
   return rows;
 }
 
+/**
+ * Batch lookup vendors by exact case-insensitive name using the `idx_vendors_name_nocase`
+ * D1 expression index (no full table scan), returning parsed vendor records.
+ */
+async function getVendorsByNamesFromDB(names) {
+  const deduped = new Map();
+  for (const name of Array.isArray(names) ? names : []) {
+    const trimmed = String(name || '').trim();
+    const key = trimmed.toLowerCase();
+    if (key && !deduped.has(key)) {
+      deduped.set(key, trimmed);
+    }
+  }
+  const uniqueNames = Array.from(deduped.values());
+  if (!pool.hasStorage() || uniqueNames.length === 0) return [];
+  const chunkSize = PINCODE_LOOKUP_CONFIG.MAX_UNION_PARAMS_D1;
+  const rows = [];
+  for (let offset = 0; offset < uniqueNames.length; offset += chunkSize) {
+    const chunk = uniqueNames.slice(offset, offset + chunkSize);
+    const placeholders = chunk.map((_, idx) => `$${idx + 1}`).join(', ');
+    const pgParams = chunk.map((n) => n.toLowerCase());
+    const result = await pool.query(
+      `SELECT id, email, raw FROM vendors WHERE lower(raw->>'name') IN (${placeholders})`,
+      pgParams,
+      {
+        d1: true,
+        d1Text: `SELECT id, email, raw FROM vendors WHERE json_extract(raw, '$.name') COLLATE NOCASE IN (${placeholders})`,
+        d1Params: chunk,
+      }
+    );
+    for (const row of result.rows || []) {
+      const parsed = parseVendorRaw(row.raw);
+      if (parsed) {
+        if (!parsed.id && row.id) parsed.id = row.id;
+        if (!parsed.email && row.email) parsed.email = row.email;
+        rows.push(parsed);
+      }
+    }
+  }
+  return rows;
+}
+
 async function deleteVendorsInDB(ids) {
   const uniqueIds = Array.from(new Set((Array.isArray(ids) ? ids : []).map((v) => String(v || '').trim()).filter(Boolean)));
   if (!pool.hasStorage() || uniqueIds.length === 0) return 0;
@@ -5385,6 +5427,7 @@ module.exports = {
   upsertVendorInDB,
   deleteVendorInDB,
   getVendorsByIdsFromDB,
+  getVendorsByNamesFromDB,
   deleteVendorsInDB,
   bulkInsertVendorsInDB,
   getRFQsFromDB,
