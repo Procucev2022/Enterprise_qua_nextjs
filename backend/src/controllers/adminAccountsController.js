@@ -8,9 +8,14 @@
 const pool = require('../db/pool');
 const adminAccountsQueries = require('../db/adminAccountsQueries');
 const storeService = require('../services/storeService');
+const mailerService = require('../services/mailerService');
 const { logger } = require('../services/loggerService');
 const { VALIDATION_SCHEMAS, validatePayload } = require('../config/validationSchemas');
-const { ADMIN_ACCOUNT_MESSAGES, PERSISTENCE_MESSAGES } = require('../config/constants');
+const {
+  ADMIN_ACCOUNT_MESSAGES,
+  PERSISTENCE_MESSAGES,
+  ACCOUNT_CREDENTIALS_MAILBOX_CHANNEL,
+} = require('../config/constants');
 
 function buildClientIp(req) {
   return req.headers['x-forwarded-for'] || req.headers['cf-connecting-ip'] || 'unknown';
@@ -37,13 +42,11 @@ async function recordAdminAudit(req, action) {
   });
 }
 
-function syncMemoryCollection(key, removeId, emailField, matchEmail, prependItem) {
+function syncMemoryCollection(key, removeId, _emailField, _matchEmail, prependItem) {
   const list = storeService[key];
   if (!Array.isArray(list)) return 0;
   const prevLen = list.length;
-  const filtered = list.filter(
-    (entry) => entry.id !== removeId && entry[emailField].toLowerCase() !== matchEmail
-  );
+  const filtered = list.filter((entry) => entry.id !== removeId);
   if (prependItem) filtered.unshift(prependItem);
   storeService[key] = filtered;
   return filtered.length - prevLen;
@@ -174,6 +177,36 @@ async function createAccount(req, res, next) {
       vendorProfile: created.vendorProfile,
     });
 
+    let credentialsEmailSent = false;
+    try {
+      const delivery = created.account.role === 'vendor'
+        ? await mailerService.sendVendorCredentialsEmail({
+            to: created.account.email,
+            recipientName: created.account.name,
+            buyerOrganizationName: created.account.companyName || 'Procucev Enterprise',
+            vendorCode: created.account.id,
+            tempPassword: created.temporaryPassword,
+            contactPhone: created.account.phone,
+            mailboxChannel: ACCOUNT_CREDENTIALS_MAILBOX_CHANNEL,
+          })
+        : await mailerService.sendBuyerCredentialsEmail({
+            to: created.account.email,
+            recipientName: created.account.name,
+            tempPassword: created.temporaryPassword,
+            contactPhone: created.account.phone,
+            mobileNumber: created.account.phone,
+            mailboxChannel: ACCOUNT_CREDENTIALS_MAILBOX_CHANNEL,
+          });
+      credentialsEmailSent = Boolean(delivery?.sent);
+    } catch (mailErr) {
+      logger.warn('Admin account created but credentials email dispatch failed', {
+        accountId: created.account.id,
+        role: created.account.role,
+        email: created.account.email,
+        error: mailErr?.message || String(mailErr),
+      }, 'ADMIN_ACCOUNTS_CONTROLLER');
+    }
+
     await recordAdminAudit(
       req,
       `Created ${created.account.role.toUpperCase()} account for ${created.account.email} (${created.account.phone})`
@@ -185,6 +218,7 @@ async function createAccount(req, res, next) {
       accountId: created.account.id,
       role: created.account.role,
       email: created.account.email,
+      credentialsEmailSent,
       actorEmail,
     }, 'ADMIN_ACCOUNTS_CONTROLLER');
 
@@ -194,6 +228,7 @@ async function createAccount(req, res, next) {
       account: created.account,
       buyerProfile: created.buyerProfile,
       vendorProfile: created.vendorProfile,
+      credentialsEmailSent,
       counts,
     });
   } catch (err) {

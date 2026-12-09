@@ -1606,6 +1606,7 @@ module.exports = {
   findUserByEmail,
   findExistingUsernames,
   findUserByEmailAndPhone,
+  findExistingUserForAccount,
   findUserByUuid,
   listUsers,
   resolveMasterUuid,

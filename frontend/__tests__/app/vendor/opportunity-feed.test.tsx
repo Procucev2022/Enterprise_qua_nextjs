@@ -475,7 +475,7 @@ function selects() {
   };
 }
 
-const searchBoxes = () => screen.getAllByPlaceholderText(/Specs, location, keywords/i);
+const searchBoxes = () => screen.getAllByPlaceholderText(/Search category or RFQ number/i);
 const directCatalogueToggle = () =>
   screen.getByTitle(/Click to filter only RFQs matching items in your vendor catalogue/i);
 const netCatalogueToggle = () =>
@@ -685,7 +685,7 @@ describe('OpportunityFeed: direct invitation filters', () => {
     expect(screen.getByText('3 Targeted RFQs')).toBeInTheDocument();
   });
 
-  test('searches titles, RFQ numbers, locations, categories and line items', async () => {
+  test('searches titles, RFQ numbers, and categories (excluding location and specs)', async () => {
     await renderFeed();
     const box = searchBoxes()[0];
 
@@ -695,15 +695,15 @@ describe('OpportunityFeed: direct invitation filters', () => {
     fireEvent.change(box, { target: { value: 'RFQ-2026-00902' } });
     expect(screen.getByText(DIRECT_STEEL.title as string)).toBeInTheDocument();
 
-    fireEvent.change(box, { target: { value: 'chennai' } });
-    expect(screen.getByText(DIRECT_HVAC_QUOTED.title as string)).toBeInTheDocument();
-
     fireEvent.change(box, { target: { value: 'building' } });
     expect(screen.getByText('1 Targeted RFQs')).toBeInTheDocument();
 
-    // Matched on a line item rather than on anything printed on the card.
+    // Location and line-item spec search are excluded from the search bar.
+    fireEvent.change(box, { target: { value: 'chennai' } });
+    expect(screen.getByText(/No matching targeted RFQ invitations found/i)).toBeInTheDocument();
+
     fireEvent.change(box, { target: { value: 'ss316' } });
-    expect(screen.getByText(DIRECT_OWN.title as string)).toBeInTheDocument();
+    expect(screen.getByText(/No matching targeted RFQ invitations found/i)).toBeInTheDocument();
 
     fireEvent.change(box, { target: { value: 'nothing-matches-this' } });
     expect(screen.getByText(/No matching targeted RFQ invitations found/i)).toBeInTheDocument();
@@ -788,7 +788,7 @@ describe('OpportunityFeed: open network filters', () => {
     expect(screen.getByText(NETWORK_STEEL.title as string)).toBeInTheDocument();
   });
 
-  test('searches the marketplace across every indexed field', async () => {
+  test('searches the marketplace across RFQ number, category, and title (excluding location and specs)', async () => {
     await renderFeed();
     const box = searchBoxes()[1];
 
@@ -798,14 +798,14 @@ describe('OpportunityFeed: open network filters', () => {
     fireEvent.change(box, { target: { value: 'RFQ-2026-00904' } });
     expect(screen.getByText(NETWORK_STEEL.title as string)).toBeInTheDocument();
 
-    fireEvent.change(box, { target: { value: 'mumbai' } });
-    expect(screen.getByText(NETWORK_HVAC_QUOTED.title as string)).toBeInTheDocument();
-
     fireEvent.change(box, { target: { value: 'mechanical' } });
     expect(screen.getByText(NETWORK_OWN.title as string)).toBeInTheDocument();
 
+    fireEvent.change(box, { target: { value: 'mumbai' } });
+    expect(screen.getByText(/No matching open network opportunities found/i)).toBeInTheDocument();
+
     fireEvent.change(box, { target: { value: 'flanged' } });
-    expect(screen.getByText(NETWORK_OWN.title as string)).toBeInTheDocument();
+    expect(screen.getByText(/No matching open network opportunities found/i)).toBeInTheDocument();
 
     fireEvent.change(box, { target: { value: 'nothing-matches-this' } });
     expect(screen.getByText(/No matching open network opportunities found/i)).toBeInTheDocument();
@@ -2177,7 +2177,7 @@ describe('OpportunityFeed: filter handlers and onboarding source resolution', ()
     fireEvent.change(directStatusSelect, { target: { value: 'open' } });
     fireEvent.change(directStatusSelect, { target: { value: 'all' } });
 
-    const directSearchInput = screen.getByPlaceholderText(/Search RFQ ID, Buyer\.\.\. Specs, location, keywords/i);
+    const directSearchInput = screen.getAllByPlaceholderText(/Search category or RFQ number/i)[0];
     fireEvent.change(directSearchInput, { target: { value: 'Pumps' } });
     fireEvent.click(screen.getByRole('button', { name: /^Reset$/i }));
 
@@ -2202,7 +2202,8 @@ describe('OpportunityFeed: filter handlers and onboarding source resolution', ()
     fireEvent.change(netStatusSelect, { target: { value: 'open' } });
     fireEvent.change(netStatusSelect, { target: { value: 'all' } });
 
-    const netSearchInput = screen.getByPlaceholderText(/Specs, location, keywords\.\.\./i);
+    const netSearchInputs = screen.getAllByPlaceholderText(/Search category or RFQ number/i);
+    const netSearchInput = netSearchInputs[netSearchInputs.length - 1];
     fireEvent.change(netSearchInput, { target: { value: 'Plate' } });
     fireEvent.click(screen.getByRole('button', { name: 'Clear Filters' }));
   });
@@ -2486,8 +2487,8 @@ describe('OpportunityFeed: filter handlers and onboarding source resolution', ()
     const clearCatBtns = screen.queryAllByTitle(UI_STRINGS.categorySearch.clearAria);
     if (clearCatBtns.length > 0) fireEvent.click(clearCatBtns[0]);
 
-    // Search RFQ / Specs input (supports RFQ Number as well as specs/location/keywords)
-    const searchSpecsInput = screen.getByPlaceholderText(/Specs, location, keywords/i);
+    // Combined Category & RFQ Number search input (supports RFQ Number and Category, no spec/location)
+    const searchSpecsInput = screen.getByPlaceholderText(/Search category or RFQ number/i);
     fireEvent.change(searchSpecsInput, { target: { value: 'RFQ-ALL-1' } });
     expect(screen.getAllByText('RFQ-ALL-1').length).toBeGreaterThan(0);
     fireEvent.change(searchSpecsInput, { target: { value: '' } });

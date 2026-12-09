@@ -69,3 +69,7 @@ process.env.SMS_GATEWAY_RFQ_PASS = 'test-sms-rfq-pass';
 process.env.WHATSAPP_USERNAME = 'test-wa-user';
 process.env.WHATSAPP_PASSWORD = 'test-wa-pass';
 process.env.WHATSAPP_FROM_NUMBER = '917090170801';
+
+// Chaser delays (milliseconds). CHASER_WHATSAPP_DELAY_MS is REQUIRED and has no hardcoded fallback.
+// 12 hours = 12 * 60 * 60 * 1000 = 43200000 milliseconds
+process.env.CHASER_WHATSAPP_DELAY_MS = '43200000';

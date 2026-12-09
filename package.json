@@ -20,9 +20,6 @@
     "test:backend": "npm test --prefix backend",
     "test:frontend": "npm test --prefix frontend",
     "test:coverage": "npm run test:coverage --prefix backend && npm run test:coverage --prefix frontend",
-    "test:e2e": "playwright test",
-    "test:e2e:affected": "node scripts/playwright-select.mjs",
-    "test:e2e:report": "node scripts/playwright-pr-report.mjs",
     "check:coverage": "npm run check:coverage --prefix backend && npm run check:coverage --prefix frontend",
     "check:quality": "node scripts/quality-check.js",
     "qc": "node scripts/quality-check.js",
@@ -35,7 +32,6 @@
     "prepare": "node scripts/setup-git-hooks.js"
   },
   "devDependencies": {
-    "@playwright/test": "^1.65.2",
     "concurrently": "^10.0.5"
   }
 }

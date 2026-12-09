@@ -108,7 +108,11 @@ async function loadBuyerMasterFallbackVendors({ user, resolvedBuyerAccount, buye
       const mapping = mappingByRecordId.get(rec.id);
       const isRejectedMapping =
         mapping?.status === 'SELF_MAP_REQUIRED' || mapping?.reviewAction === 'REJECTED';
+      const hasExplicitMasterCategory = Boolean(
+        rec.majorCategory && !isPlaceholderVendorCategory(rec.majorCategory)
+      );
       const rawMajorCandidates = [
+        hasExplicitMasterCategory ? rec.majorCategory : null,
         mapping?.buyerMajorCategory,
         !isRejectedMapping ? mapping?.aiSuggestion?.majorCategory : null,
         rec.majorCategory,
@@ -116,7 +120,9 @@ async function loadBuyerMasterFallbackVendors({ user, resolvedBuyerAccount, buye
       const resolvedMajor =
         rawMajorCandidates.find((candidate) => typeof candidate === 'string' && !isPlaceholderVendorCategory(candidate)) || '';
       const rawMinors =
-        Array.isArray(mapping?.buyerMinorCategories) && mapping.buyerMinorCategories.length > 0
+        Array.isArray(rec.minorCategories) && rec.minorCategories.length > 0
+          ? rec.minorCategories
+          : Array.isArray(mapping?.buyerMinorCategories) && mapping.buyerMinorCategories.length > 0
           ? mapping.buyerMinorCategories
           : !isRejectedMapping && Array.isArray(mapping?.aiSuggestion?.minorCategories) && mapping.aiSuggestion.minorCategories.length > 0
             ? mapping.aiSuggestion.minorCategories

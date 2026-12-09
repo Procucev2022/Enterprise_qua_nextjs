@@ -130,6 +130,33 @@ describe('Support Chat & AI Assistant API', () => {
     }
   });
 
+  test('POST /api/support-chat does not expose buyer sourcing modes or buyer workflows to vendor role', async () => {
+    for (const prompt of [
+      'What is the difference between Mode 1, 2, and 3?',
+      'Explain buyer subscription plans and credits',
+      'How do I create and send an RFQ?',
+      'How does vendor directory and evaluation work?',
+      'How can I contact a support agent?',
+    ]) {
+      const res = await request(app).post('/api/support-chat').set(authHeader('vendor')).send({
+        prompt,
+        userRole: 'vendor',
+      });
+      expect(res.statusCode).toBe(200);
+      expect(res.body.reply).not.toContain('Mode 1: Client Roster');
+      expect(res.body.reply).not.toContain('Buyer Subscription Plans');
+      expect(res.body.reply).not.toContain('Buyer Vendor & PO Management');
+      expect(res.body.reply).not.toContain('AI RFQ Create');
+    }
+
+    const buyerFallback = await request(app).post('/api/support-chat').set(authHeader('buyer')).send({
+      prompt: 'Something completely unrelated to procurement',
+      userRole: 'buyer',
+    });
+    expect(buyerFallback.statusCode).toBe(200);
+    expect(buyerFallback.body.reply).toContain('Sourcing Modes');
+  });
+
   test('POST /api/support-chat requires authentication', async () => {
     const res = await request(app).post('/api/support-chat').send({ prompt: 'hi' });
     expect(res.statusCode).toBe(401);

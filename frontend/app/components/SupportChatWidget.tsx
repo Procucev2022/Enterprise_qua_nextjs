@@ -38,7 +38,6 @@ const QUICK_PROMPTS_BY_ROLE: Record<UserRole, Array<{ label: string; prompt: str
   vendor: [
     { label: UI_STRINGS.supportChat.quickRfqDownloadLabel, prompt: UI_STRINGS.supportChat.quickRfqDownloadPrompt },
     { label: UI_STRINGS.supportChat.quickSubscriptionsLabel, prompt: UI_STRINGS.supportChat.quickSubscriptionsPrompt },
-    { label: UI_STRINGS.supportChat.quickSourcingModesLabel, prompt: UI_STRINGS.supportChat.quickSourcingModesPrompt },
     { label: UI_STRINGS.supportChat.quickAgentLabel, prompt: UI_STRINGS.supportChat.quickAgentPrompt },
   ],
   category_manager: [

@@ -662,6 +662,7 @@ const STORE_HYDRATION_CONFIG = Object.freeze({
     '/api/buyer-accounts/kpi-stats',
     '/api/buyer-accounts/subscription-pricing',
     '/api/buyer-profile',
+    '/api/category-manager/category-summary',
     '/api/category-manager/dashboard',
     '/api/crypto',
     '/api/db',
@@ -2292,7 +2293,7 @@ const V0_QUOTES_DISPATCH_WINDOW_MS = 48 * 60 * 60 * 1000;
 //  ---------    -----    -----------------------------------------
 //  SMS          5 min    Within 5 minutes of RFQ creation
 //  Call         6 h      After 6 hours — voice reminder (logic preserved, telephony deferred)
-//  WhatsApp     12 h     After another 6 hours (12h total) — WhatsApp interactive reminder
+//  WhatsApp     12 h     After 12 hours — WhatsApp interactive reminder (must be set via CHASER_WHATSAPP_DELAY_MS env var)
 //  Email        24 h     After 24 hours — formal email reminder with full RFQ details
 //
 const FIVE_MINUTES_MS = 5 * 60 * 1000;
@@ -2310,12 +2311,35 @@ function resolveChaserDelay(envVal, defaultMs) {
   return defaultMs;
 }
 
+/**
+ * RFQ chaser message delays in milliseconds.
+ * Defaults to 5m (SMS), 6h (Call), 12h (WhatsApp), 24h (Email) when env vars are unset.
+ */
 const CHASER_DELAYS = {
   SMS_MS: resolveChaserDelay(process.env.CHASER_SMS_DELAY_MS, FIVE_MINUTES_MS),
   CALL_MS: resolveChaserDelay(process.env.CHASER_CALL_DELAY_MS, SIX_HOURS_MS),
   WHATSAPP_MS: resolveChaserDelay(process.env.CHASER_WHATSAPP_DELAY_MS, TWELVE_HOURS_MS),
   EMAIL_MS: resolveChaserDelay(process.env.CHASER_EMAIL_DELAY_MS, TWENTY_FOUR_HOURS_MS),
 };
+
+const ACCOUNT_CREDENTIALS_MAILBOX_CHANNEL = 'notifications';
+
+/**
+ * Returns the configured notifications sender mailbox from environment variables.
+ * Never hardcodes email addresses — reads NOTIFICATIONS_EMAIL_ADDRESS,
+ * NOTIFICATIONS_GMAIL_SENDER_EMAIL, or OTP_GMAIL_SENDER_EMAIL.
+ * @param {NodeJS.ProcessEnv} [env=process.env]
+ * @returns {string}
+ */
+function getConfiguredNotificationsMailbox(env = process.env) {
+  const src = env && typeof env === 'object' ? env : {};
+  return String(
+    src.NOTIFICATIONS_EMAIL_ADDRESS ||
+    src.NOTIFICATIONS_GMAIL_SENDER_EMAIL ||
+    src.OTP_GMAIL_SENDER_EMAIL ||
+    ''
+  ).trim();
+}
 
 const PRESENCE_ONLINE_THRESHOLD_MS = 10 * 60 * 1000;
 const PRESENCE_MIN_WRITE_INTERVAL_MS = 2 * 60 * 1000;
@@ -4997,9 +5021,11 @@ module.exports = {
   EMAIL_RFQ_SCENARIOS,
   GMAIL_GATEWAY_LABELS,
   VENDOR_MAILBOX_CHANNELS,
+  ACCOUNT_CREDENTIALS_MAILBOX_CHANNEL,
   VENDOR_INVITE_ORIGINS,
   VENDOR_EMAIL_GATEWAY_CONFIG,
   getConfiguredVendorMailboxes,
+  getConfiguredNotificationsMailbox,
   EMAIL_GATEWAY_MESSAGES,
   EMAIL_GATEWAY_DELIVERY_KIND,
   VENDOR_INVITE_PORTAL_REDIRECT_NOTIFICATION,
