@@ -18,6 +18,10 @@ const D1_MIGRATION_SQL = fs.readFileSync(
   path.join(MIGRATIONS_DIR, '0039_vendor_email_search_indexes.d1.sql'),
   'utf8'
 );
+const D1_RAW_EMAIL_MIGRATION_SQL = fs.readFileSync(
+  path.join(MIGRATIONS_DIR, '0058_vendor_raw_email_nocase_index.d1.sql'),
+  'utf8'
+);
 
 function setupSqliteVendorDb() {
   const db = new DatabaseSync(':memory:');
@@ -34,6 +38,7 @@ function setupSqliteVendorDb() {
     );
     CREATE INDEX idx_vendors_created_at ON vendors (created_at DESC);
     ${D1_MIGRATION_SQL}
+    ${D1_RAW_EMAIL_MIGRATION_SQL}
   `);
 
   const insert = db.prepare(
@@ -173,11 +178,12 @@ describeWithSqlite('D1 indexed vendor email search in getVendorsPageFromDB', () 
       for (const entry of exactPlans) {
         const details = entry.plan.map((p) => p.detail);
         expect(details.some((d) => d.includes('idx_vendors_email_nocase'))).toBe(true);
+        expect(details.some((d) => d.includes('idx_vendors_raw_email_nocase'))).toBe(true);
         expect(details.some((d) => d.includes('idx_vendors_corp_email_nocase'))).toBe(true);
         expect(details.some((d) => d === 'SCAN vendors')).toBe(false);
       }
 
-      // Vendor whose top-level email column is NULL but raw.email is set must be found by exact email search
+      // Vendor whose top-level email column is NULL but raw.email is set must be found by exact and prefix email search
       const rawEmailExact = await domainQueries.getVendorsPageFromDB({
         limit: 50,
         offset: 0,
@@ -185,6 +191,14 @@ describeWithSqlite('D1 indexed vendor email search in getVendorsPageFromDB', () 
       });
       expect(rawEmailExact.total).toBe(1);
       expect(rawEmailExact.rows.map((r) => r.id)).toEqual(['v-raw-email-only']);
+
+      const rawEmailPrefix = await domainQueries.getVendorsPageFromDB({
+        limit: 50,
+        offset: 0,
+        search: 'raw.only@pro',
+      });
+      expect(rawEmailPrefix.total).toBe(1);
+      expect(rawEmailPrefix.rows.map((r) => r.id)).toEqual(['v-raw-email-only']);
 
       // Partial @ prefix must match 'veerababu.v@...' and NOT leak into 'veerababu_other@...'
       const atBoundary = await domainQueries.getVendorsPageFromDB({

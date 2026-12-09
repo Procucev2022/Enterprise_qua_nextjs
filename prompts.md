@@ -11957,3 +11957,14 @@ please fix this login issue in local
 ```text
 i run locally  but i don;t see the buyer followpage update please check and confirm
 ```
+
+
+---
+
+### Prompt 541
+
+**Timestamp**: 2026-12-09T16:33:02+05:30
+
+```text
+Again after merge also the vendor  account not showing in invite vendor page only @procucev.com vendor account please check exact issue and why it is happening again
+```

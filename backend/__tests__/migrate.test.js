@@ -395,6 +395,7 @@ describe('PostgreSQL migration runner', () => {
         '0055_vendor_search_text',
         '0056_d1_pass2_index_and_query_optimization',
         '0057_d1_admin_accounts_access_paths',
+        '0058_vendor_raw_email_nocase_index',
       ]);
     } finally {
       fs.rmSync(directory, { recursive: true, force: true });
