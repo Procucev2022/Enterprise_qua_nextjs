@@ -21,147 +21,7 @@
 const { RFQ_CATEGORY_CLASSIFICATION, RFQ_INGESTION_CONFIG, DEFAULT_CATEGORY_TAXONOMY } = require('../config/constants');
 const buyerProfileQueries = require('../db/buyerProfileQueries');
 const { logger } = require('./loggerService');
-
-const CANONICAL_UNITS_MAP = {
-  nos: 'Nos',
-  no: 'Nos',
-  number: 'Nos',
-  numbers: 'Nos',
-  pcs: 'Pcs',
-  pc: 'Pcs',
-  piece: 'Pcs',
-  pieces: 'Pcs',
-  units: 'Units',
-  unit: 'Units',
-  ea: 'EA',
-  each: 'EA',
-  // Paper is bought by the ream (500 sheets).
-  ream: 'Ream',
-  reams: 'Ream',
-  mtr: 'Mtr',
-  mtrs: 'Mtr',
-  meter: 'Mtr',
-  meters: 'Mtr',
-  m: 'Mtr',
-  rmt: 'Rmt',
-  rmtr: 'Rmt',
-  kg: 'Kg',
-  kgs: 'Kg',
-  kilogram: 'Kg',
-  kilograms: 'Kg',
-  gm: 'Gms',
-  gms: 'Gms',
-  gram: 'Gms',
-  grams: 'Gms',
-  ton: 'Ton',
-  tons: 'Ton',
-  mt: 'MT',
-  metricton: 'MT',
-  metrictons: 'MT',
-  ltr: 'Ltr',
-  ltrs: 'Ltr',
-  liter: 'Ltr',
-  liters: 'Ltr',
-  litres: 'Ltr',
-  l: 'Ltr',
-  set: 'Set',
-  sets: 'Set',
-  bag: 'Bags',
-  bags: 'Bags',
-  box: 'Boxes',
-  boxes: 'Boxes',
-  carton: 'Cartons',
-  cartons: 'Cartons',
-  ctn: 'Cartons',
-  ctns: 'Cartons',
-  roll: 'Rolls',
-  rolls: 'Rolls',
-  pkt: 'Pkts',
-  pkts: 'Pkts',
-  packet: 'Pkts',
-  packets: 'Pkts',
-  pack: 'Pkts',
-  packs: 'Pkts',
-  pair: 'Pairs',
-  pairs: 'Pairs',
-  pr: 'Pairs',
-  sqft: 'Sq.Ft',
-  'sq.ft': 'Sq.Ft',
-  'sq-ft': 'Sq.Ft',
-  sqm: 'Sq.M',
-  'sq.m': 'Sq.M',
-  'sq-m': 'Sq.M',
-  squaremeter: 'Sq.M',
-  squaremeters: 'Sq.M',
-  squarefoot: 'Sq.Ft',
-  squarefeet: 'Sq.Ft',
-  cum: 'Cu.M',
-  'cu.m': 'Cu.M',
-  cubicmeter: 'Cu.M',
-  cubicmeters: 'Cu.M',
-  lot: 'Lot',
-  lots: 'Lot',
-  ls: 'Lumpsum',
-  lumpsum: 'Lumpsum',
-  drum: 'Drums',
-  drums: 'Drums',
-  can: 'Cans',
-  cans: 'Cans',
-  barrel: 'Barrels',
-  barrels: 'Barrels',
-  sheet: 'Sheets',
-  sheets: 'Sheets',
-  coil: 'Coils',
-  coils: 'Coils',
-  bundle: 'Bundles',
-  bundles: 'Bundles',
-  dz: 'Dozens',
-  dozen: 'Dozens',
-  dozens: 'Dozens',
-  hours: 'Hours',
-  hr: 'Hours',
-  hrs: 'Hours',
-  days: 'Days',
-  months: 'Months',
-};
-
-const DIMENSION_EXCLUSIONS = new Set([
-  'inch', 'inches', 'in', 'mm', 'cm', 'gauge', 'thk', 'thick', 'od', 'id', 'dia', 'diameter',
-  'volt', 'volts', 'v', 'kv', 'amp', 'amps', 'a', 'hz', 'rpm', 'hp', 'kw', 'w', 'watt', 'watts', 'bar', 'psi'
-]);
-
-function normalizeUnit(candidate) {
-  if (candidate === null || candidate === undefined) return null;
-  const str = String(candidate).trim();
-  if (!str) return null;
-  const cleaned = str.replace(/^[\(\[\{"']+|[\)\]\}"']+$/g, '').replace(/\.+$/, '').trim();
-  if (!cleaned) return null;
-  const key = cleaned.toLowerCase().replace(/[^a-z0-9.]/g, '');
-  if (DIMENSION_EXCLUSIONS.has(key)) return null;
-  if (CANONICAL_UNITS_MAP[key]) {
-    return CANONICAL_UNITS_MAP[key];
-  }
-  if (/^[a-zA-Z0-9./\-]{1,15}$/.test(cleaned) && !/^\d+$/.test(cleaned)) {
-    return cleaned;
-  }
-  return null;
-}
-
-function extractUnitFromText(raw) {
-  if (raw === null || raw === undefined) return null;
-  const str = String(raw).trim();
-  if (!str) return null;
-  const regex = /(?:^|[^\w./])\d+(?:\.\d+)?\s*[-/(]?\s*([a-zA-Z./]{1,15})(?:[^\w./]|$)/g;
-  let m;
-  while ((m = regex.exec(str)) !== null) {
-    if (m[1]) {
-      const candidate = m[1].replace(/[.)]+$/, '').trim();
-      const normalized = normalizeUnit(candidate);
-      if (normalized) return normalized;
-    }
-  }
-  return null;
-}
+const { normalizeUnit, extractUnitFromText } = require('./unitNormalization');
 
 const {
   CONFIDENCE,
@@ -182,10 +42,22 @@ const {
   TITLE_SUFFIX_MULTIPLE,
 } = RFQ_INGESTION_CONFIG;
 
-// Keywords are matched longest-first so a specific phrase wins over a substring
-// of it, e.g. 'circuit breaker' must beat the bare 'breaker'-style entries.
+// Keywords are matched longest-first and pre-compiled once at module load
+// so ingesting a 200-item BOQ never triggers ~300k dynamic RegExp compilations.
 const KEYWORDS_BY_LENGTH = Object.keys(DOMAIN_KEYWORD_MAP).sort((a, b) => b.length - a.length);
 const MATERIAL_ONLY_KEYWORD_SET = new Set((MATERIAL_ONLY_KEYWORDS || []).map((k) => k.toLowerCase()));
+const COMPILED_DOMAIN_KEYWORDS = KEYWORDS_BY_LENGTH.map((keyword) => {
+  const escaped = keyword.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return {
+    keyword,
+    isMaterialOnly: MATERIAL_ONLY_KEYWORD_SET.has(keyword.toLowerCase()),
+    regex: new RegExp(
+      `(?:^|[\\s,./\\-_();:\\[\\]{}+*&|!@#$%^~=])${escaped}(?:s|es)?(?:$|[\\s,./\\-_();:\\[\\]{}+*&|!@#$%^~=])`,
+      'i'
+    ),
+    mapping: DOMAIN_KEYWORD_MAP[keyword],
+  };
+});
 
 // ==============================================================================
 // SHARED TAXONOMY INDEX
@@ -416,15 +288,13 @@ function isGenericCategory(value) {
 function matchByKeyword(text, options = {}) {
   if (!text) return null;
   const haystack = String(text).toLowerCase();
-  const hit = KEYWORDS_BY_LENGTH.find((keyword) => {
-    if (options.excludeMaterials && MATERIAL_ONLY_KEYWORD_SET.has(keyword.toLowerCase())) {
+  const hit = COMPILED_DOMAIN_KEYWORDS.find((entry) => {
+    if (options.excludeMaterials && entry.isMaterialOnly) {
       return false;
     }
-    const escaped = keyword.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const regex = new RegExp(`(?:^|[\\s,./\\-_();:\\[\\]{}+*&|!@#$%^~=])${escaped}(?:s|es)?(?:$|[\\s,./\\-_();:\\[\\]{}+*&|!@#$%^~=])`, 'i');
-    return regex.test(haystack);
+    return entry.regex.test(haystack);
   });
-  return hit ? { ...DOMAIN_KEYWORD_MAP[hit], keyword: hit } : null;
+  return hit ? { ...hit.mapping, keyword: hit.keyword } : null;
 }
 
 /**
@@ -932,12 +802,38 @@ Reply with JSON only:
 {"items":[{"index":1,"majorCategory":"...","minorCategory":"...","confidence":0.9}]}`;
 }
 
-/** Default model call: the shared Gemini chain. Required lazily — geminiService requires this module. */
+const AI_CLASSIFICATION_RESPONSE_SCHEMA = Object.freeze({
+  type: 'OBJECT',
+  properties: {
+    items: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          index: { type: 'INTEGER' },
+          majorCategory: { type: 'STRING', nullable: true },
+          minorCategory: { type: 'STRING', nullable: true },
+          confidence: { type: 'NUMBER', nullable: true },
+        },
+        required: ['index', 'majorCategory', 'minorCategory'],
+      },
+    },
+  },
+  required: ['items'],
+});
+
+/** Default model call: fast Flash-Lite tier with strict schema and cached system prompt. */
 async function defaultAiClassifier(prompt) {
   const gemini = require('./geminiService');
   if (typeof gemini.isConfigured === 'function' && !gemini.isConfigured()) return null;
+  const splitIdx = typeof prompt === 'string' ? prompt.indexOf('\nITEMS\n') : -1;
+  const systemInstruction = splitIdx > 0 ? prompt.slice(0, splitIdx).trim() : undefined;
+  const userPrompt = splitIdx > 0 ? prompt.slice(splitIdx + 1).trim() : prompt;
   const result = await gemini.generateJson({
-    prompt,
+    prompt: userPrompt,
+    ...(systemInstruction ? { systemInstruction } : {}),
+    responseSchema: AI_CLASSIFICATION_RESPONSE_SCHEMA,
+    tier: 'fast',
     label: 'rfq line item classification',
     budgetMs: AI_CLASSIFICATION.TIMEOUT_MS,
   });

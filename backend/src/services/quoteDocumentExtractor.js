@@ -394,8 +394,11 @@ function parseXlsxWorksheetXml(xml, sharedStrings) {
       }
 
       if (val !== '') {
-        cellsByCol.set(colIdx, val);
-        if (colIdx > maxCol) maxCol = colIdx;
+        const cleanVal = String(val).replace(/\r\n|\r|\n/g, ' ; ').replace(/\s+/g, ' ').replace(/\|/g, '/').trim();
+        if (cleanVal !== '') {
+          cellsByCol.set(colIdx, cleanVal);
+          if (colIdx > maxCol) maxCol = colIdx;
+        }
       }
     }
 
@@ -680,7 +683,7 @@ function parseBiff8Workbook(stream) {
     const rowsMap = new Map();
     const putCell = (r, c, value) => {
       if (value === null || value === undefined) return;
-      const str = String(value).trim();
+      const str = String(value).replace(/\r\n|\r|\n/g, ' ; ').replace(/\s+/g, ' ').replace(/\|/g, '/').trim();
       if (!str) return;
       if (!rowsMap.has(r)) rowsMap.set(r, new Map());
       rowsMap.get(r).set(c, str);

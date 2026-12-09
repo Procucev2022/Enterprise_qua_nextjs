@@ -11839,3 +11839,88 @@ Create the pr and pass all the test cases and ready to merge in test-v3
 ```text
 why data is not displaying 
 ```
+
+
+---
+
+### Prompt 529
+
+**Timestamp**: 2026-12-09T15:30:54+05:30
+
+```text
+ANy other LLM we can switch gemini 3.5 flash lite looks slow to us
+```
+
+
+---
+
+### Prompt 530
+
+**Timestamp**: 2026-12-09T15:33:32+05:30
+
+```text
+/plan What is the current thinking level?
+```
+
+
+---
+
+### Prompt 531
+
+**Timestamp**: 2026-12-09T15:39:10+05:30
+
+```text
+Proceed with option 3, stay on gemini  & enhance this feature
+```
+
+
+---
+
+### Prompt 532
+
+**Timestamp**: 2026-12-09T16:15:26+05:30
+
+```text
+Can you please check logs, AI extraction failed
+```
+
+
+---
+
+### Prompt 533
+
+**Timestamp**: 2026-12-09T16:35:10+05:30
+
+```text
+Didn't worked. 
+Can you please check logs, AI extraction was supposed to generate approx. 500 line items, but generated only 1 RFQ line item.
+```
+
+
+---
+
+### Prompt 534
+
+**Timestamp**: 2026-12-09T18:31:40+05:30
+
+```text
+Can you please check once with every Gemini model, if this extraction is working fine with every gemini model
+```
+
+
+---
+
+### Prompt 535
+
+**Timestamp**: 2026-12-09T18:47:22+05:30
+
+```text
+The model order should be 
+ 'gemini-3.5-flash-lite',
+    'gemini-3.1-flash-lite',
+''gemini 4 hydrogen,
+  'gemini-3.8-flash',
+    'gemini-3.7-flash'
+    'gemini-3.6-flash',
+    'gemini-3.5-flash',
+```

@@ -1571,12 +1571,23 @@ const GEMINI_CONFIG = {
       : (process.env.NODE_ENV === 'test' ? 0 : 60000)
   ),
   BASE_URL: process.env.GEMINI_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta/models',
-  // Ordered models attempted in sequence: gemini-3.5-flash-lite down to reasoning fallback models.
-  // Extraction automatically advances through the backup models upon error or 503 overload.
-  // Code-owned model chain to prevent runtime environment discrepancies or accidental configuration drift.
+  // Ordered models for document / multimodal extraction: fast Flash-Lite models first,
+  // stepping up through Gemini 4 Hydrogen and Gemini 3.8..3.5 Flash on overload/quota.
   MODELS: [
     'gemini-3.5-flash-lite',
     'gemini-3.1-flash-lite',
+    'gemini-4-hydrogen',
+    'gemini-3.8-flash',
+    'gemini-3.7-flash',
+    'gemini-3.6-flash',
+    'gemini-3.5-flash',
+  ],
+  // Fast lightweight chain for low-output structured tasks (Excel/PDF column-schema mapping,
+  // cover-sheet metadata extraction, and unmatched category classification).
+  FAST_MODELS: [
+    'gemini-3.5-flash-lite',
+    'gemini-3.1-flash-lite',
+    'gemini-4-hydrogen',
     'gemini-3.8-flash',
     'gemini-3.7-flash',
     'gemini-3.6-flash',
@@ -1597,11 +1608,21 @@ const GEMINI_CONFIG = {
     const list = Array.isArray(arr) ? arr : (typeof arr === 'string' ? arr.split(',').map((m) => m.trim()) : []);
     this.MODELS = Array.from(new Set([this.PRIMARY_MODEL, ...list].filter(Boolean)));
   },
-  // Kept as a mutable compatibility field for tests and old callers, but zero
-  // means there is no per-model timeout. Production uses only TOTAL_BUDGET_MS.
+  // Per-model timeout prevents a stalled upstream socket from hanging a synchronous
+  // upload while giving large 200-500 item PDFs ample time to stream output tokens.
   REQUEST_TIMEOUT_MS: Number(process.env.GEMINI_REQUEST_TIMEOUT_MS || 0),
-  PER_MODEL_TIMEOUT_MS: Number(process.env.GEMINI_PER_MODEL_TIMEOUT_MS || 0),
+  PER_MODEL_TIMEOUT_MS: Number(
+    process.env.GEMINI_PER_MODEL_TIMEOUT_MS !== undefined
+      ? process.env.GEMINI_PER_MODEL_TIMEOUT_MS
+      : 90000
+  ),
+  FAST_TASK_TIMEOUT_MS: Number(process.env.GEMINI_FAST_TASK_TIMEOUT_MS || 15000),
   TOTAL_BUDGET_MS: GEMINI_TOTAL_BUDGET_MS,
+  EXTRACTION_BUDGET_MS: Number(process.env.GEMINI_EXTRACTION_BUDGET_MS || 180000),
+  // Explicit thinkingLevel for Gemini 3.x models:
+  // - Flash-Lite models support MINIMAL; full Gemini 3.x Flash models require LOW or higher.
+  THINKING_LEVEL: process.env.GEMINI_THINKING_LEVEL || 'MINIMAL',
+  FLASH_THINKING_LEVEL: process.env.GEMINI_FLASH_THINKING_LEVEL || 'LOW',
   MIN_ATTEMPT_MS: 0,
   MAX_DOCUMENT_BYTES: GEMINI_MAX_DOCUMENT_BYTES,
   MAX_DOCUMENT_TEXT_CHARS: GEMINI_MAX_DOCUMENT_TEXT_CHARS,
@@ -1611,12 +1632,54 @@ const GEMINI_CONFIG = {
   MAX_CONSECUTIVE_REJECTIONS: 2,
   // Maximum number of API keys attempted per individual model before advancing
   // to the next fallback model in the chain (prevents long key-retry loops on rate limits).
-  MAX_KEY_ATTEMPTS_PER_MODEL: Number(process.env.GEMINI_MAX_KEY_ATTEMPTS_PER_MODEL || 3),
+  MAX_KEY_ATTEMPTS_PER_MODEL: Number(process.env.GEMINI_MAX_KEY_ATTEMPTS_PER_MODEL || 2),
   // Automatic model recovery interval: resets active model index back to primary model (0)
   // daily or after the cooldown period so refreshed daily quotas can be utilized.
   MODEL_RESET_TTL_MS: Number(process.env.GEMINI_MODEL_RESET_TTL_MS || 24 * 60 * 60 * 1000),
   TEMPERATURE: 0,
 };
+
+// ==============================================================================
+// HYBRID SPREADSHEET EXTRACTION CONFIGURATION
+// ==============================================================================
+// Deterministic-first Excel/CSV/TSV parser configuration shared across portal
+// uploads and pipe-delimited tabular text. High-confidence tables extract 100%
+// of rows locally in < 20ms and only ask Gemini Flash-Lite for tiny cover
+// metadata or (when column headers are unfamiliar) a 20-row schema map.
+const SPREADSHEET_EXTRACTION_CONFIG = Object.freeze({
+  CONFIDENCE_THRESHOLD: 0.85,
+  AI_SAMPLE_ROWS: 20,
+  METADATA_SAMPLE_ITEMS: 12,
+  MAX_METADATA_HEADER_ROWS: 18,
+  MAX_TABLES_PER_SHEET: 20,
+  MAX_SHEETS: 30,
+  MAX_ROWS_PER_SHEET: 5000,
+  MAX_COLS_PER_ROW: 60,
+  CHUNK_TEXT_THRESHOLD_CHARS: 6000,
+  CHUNK_TEXT_MAX_CHARS: 6000,
+  CHUNK_TEXT_MAX_LINES: 50,
+  CHUNK_CONCURRENCY: 4,
+  PDF_PAGES_PER_BATCH: Number(process.env.GEMINI_PDF_PAGES_PER_BATCH || 4),
+  PDF_BATCH_CONCURRENCY: Number(process.env.GEMINI_PDF_BATCH_CONCURRENCY || 4),
+  PDF_MAX_BATCHES: Number(process.env.GEMINI_PDF_MAX_BATCHES || 20),
+  PDF_BATCH_MODEL_TIMEOUT_MS: Number(process.env.GEMINI_PDF_BATCH_TIMEOUT_MS || 45000),
+  NON_ITEM_ROW_PATTERNS: Object.freeze([
+    /^(?:grand\s*)?total(?:\s*(?:amount|value|cost|price|qty|quantity|inr|rs|usd))?[\s:.-]*$/i,
+    /^sub[\s-]*total(?:\s*(?:amount|value|cost|price))?[\s:.-]*$/i,
+    /^(?:net|gross)\s*(?:total|amount|payable|value)[\s:.-]*$/i,
+    /^(?:gst|igst|cgst|sgst|vat|tax|taxes|duties)\b/i,
+    /^(?:freight|transport(?:ation)?|delivery|shipping|packing|forwarding|p\s*&\s*f|insurance|installation|commissioning|handling|loading|unloading)\s*(?:charges?|cost|extra|fee|@)?[\s:.-]*$/i,
+    /^(?:discount|less\s*discount|round(?:ing)?\s*off|other\s*charges?)[\s:.-]*$/i,
+    /^(?:terms?\s*(?:&|and)?\s*conditions?|payment\s*terms?|general\s*notes?|notes?|remarks?|important\s*note|disclaimer|validity|warranty|delivery\s*schedule|commercial\s*terms?)[\s:.-]*$/i,
+  ]),
+  GENERIC_SHEET_NAMES: Object.freeze(new Set([
+    'sheet1', 'sheet2', 'sheet3', 'sheet4', 'sheet5',
+    'boq', 'bom', 'rfq', 'items', 'itemlist', 'lineitems', 'main', 'data', 'list',
+    'requisition', 'requirement', 'requirements', 'enquiry', 'inquiry', 'indent',
+    'annexure', 'annexure1', 'annexure2', 'appendix', 'schedule', 'template', 'summary',
+    'quotation', 'quote', 'final', 'revised', 'master', 'details', 'input', 'sheet', 'pdf',
+  ])),
+});
 
 // ==============================================================================
 // RFQ DOCUMENT ATTACHMENTS
@@ -5012,6 +5075,7 @@ module.exports = {
   QUOTE_DOCUMENT_EXTRACTOR_CONFIG,
   resolveAttachmentContentType,
   GEMINI_CONFIG,
+  SPREADSHEET_EXTRACTION_CONFIG,
   GEMINI_INLINE_MIME_TYPES,
   EXTRACTION_REASON_MESSAGES,
   EMAIL_INGESTION_CONFIG,

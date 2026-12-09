@@ -12,7 +12,11 @@
 // ==============================================================================
 
 import * as XLSX from 'xlsx';
-import type { RFQExtractionRequest } from './types';
+import type {
+  RFQExtractionRequest,
+  StructuredSpreadsheetPayload,
+  StructuredSpreadsheetSheet,
+} from './types';
 import { stageDocumentForExtraction } from './rfqClient';
 
 /**
@@ -38,6 +42,168 @@ export function isWordDocument(name: string): boolean {
   return /\.(docx|doc)$/i.test(name);
 }
 
+const MAX_STRUCTURED_SHEETS = 30;
+const MAX_STRUCTURED_ROWS_PER_SHEET = 5000;
+const MAX_STRUCTURED_COLS_PER_ROW = 60;
+
+/**
+ * Format a single spreadsheet cell cleanly:
+ * - Date instances become ISO YYYY-MM-DD (shifted +12h to avoid UTC-offset day drift)
+ * - Embedded Alt+Enter newlines are collapsed to " ; " so one Excel row never shatters across lines
+ * - Optional pipe escaping prevents literal "|" in specs from shifting columns in pipe-delimited text
+ */
+function formatSpreadsheetCell(cell: unknown, escapePipes = false): string {
+  if (cell instanceof Date && !isNaN(cell.getTime())) {
+    const midday = new Date(cell.getTime() + 12 * 3600 * 1000);
+    return midday.toISOString().slice(0, 10);
+  }
+  const normalized = String(cell ?? '')
+    .replace(/\r\n|\r|\n/g, ' ; ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return escapePipes ? normalized.replace(/\|/g, '/') : normalized;
+}
+
+/**
+ * Resolve merged cells on a worksheet while distinguishing wide horizontal
+ * section banners (kept in first cell only, recorded in bannerRows) from
+ * vertical row-spans and narrow header/cell merges (propagated across empty cells).
+ */
+function applySmartMerges(sheet: XLSX.WorkSheet): Set<number> {
+  const bannerSourceRows = new Set<number>();
+  const merges = sheet['!merges'];
+  if (!merges || merges.length === 0) return bannerSourceRows;
+
+  const ref = sheet['!ref'];
+  const decodedRange = ref ? XLSX.utils.decode_range(ref) : null;
+  const sheetColSpan = decodedRange ? decodedRange.e.c - decodedRange.s.c + 1 : 0;
+
+  for (const merge of merges) {
+    const startAddr = XLSX.utils.encode_cell({ r: merge.s.r, c: merge.s.c });
+    const val = sheet[startAddr];
+    if (!val) continue;
+
+    const colSpan = merge.e.c - merge.s.c + 1;
+    const isSingleRowWideBanner =
+      merge.s.r === merge.e.r &&
+      colSpan >= 4 &&
+      sheetColSpan >= 4 &&
+      colSpan >= Math.ceil(sheetColSpan * 0.5);
+
+    if (isSingleRowWideBanner) {
+      bannerSourceRows.add(merge.s.r);
+      continue;
+    }
+
+    for (let r = merge.s.r; r <= merge.e.r; r++) {
+      for (let c = merge.s.c; c <= merge.e.c; c++) {
+        if (r !== merge.s.r || c !== merge.s.c) {
+          const cellAddr = XLSX.utils.encode_cell({ r, c });
+          if (!sheet[cellAddr]) {
+            sheet[cellAddr] = { ...val };
+          }
+        }
+      }
+    }
+  }
+
+  return bannerSourceRows;
+}
+
+/**
+ * Parse an Excel/CSV/TSV ArrayBuffer into a lossless 2D structured workbook
+ * payload. Skips hidden sheets, hidden rows, and hidden columns, preserves
+ * embedded newlines cleanly inside cells, and identifies wide section banners.
+ */
+export function parseWorkbookStructured(data: ArrayBuffer): StructuredSpreadsheetPayload {
+  const workbook = XLSX.read(new Uint8Array(data), {
+    type: 'array',
+    cellDates: true,
+    cellStyles: true,
+  });
+  const sheetMetaList = workbook.Workbook?.Sheets || [];
+  const allSheetNames = workbook.SheetNames;
+  const visibleEntries = allSheetNames
+    .map((name, idx) => ({ name, hidden: Boolean(sheetMetaList[idx]?.Hidden) }))
+    .filter((entry) => !entry.hidden);
+
+  // If every single sheet is marked hidden, fall back to reading all sheets so we never drop everything.
+  const targetNames =
+    visibleEntries.length > 0 ? visibleEntries.map((e) => e.name) : allSheetNames;
+  const skippedHiddenSheets = Math.max(0, allSheetNames.length - targetNames.length);
+
+  const sheets: StructuredSpreadsheetSheet[] = [];
+
+  for (const sheetName of targetNames.slice(0, MAX_STRUCTURED_SHEETS)) {
+    const sheet = workbook.Sheets[sheetName];
+    const bannerSourceRows = applySmartMerges(sheet);
+    const hiddenRows = sheet['!rows'] || [];
+    const hiddenCols = sheet['!cols'] || [];
+    const rangeStartRow = sheet['!ref'] ? XLSX.utils.decode_range(sheet['!ref']).s.r : 0;
+
+    const rawRows: unknown[][] = XLSX.utils.sheet_to_json(sheet, {
+      header: 1,
+      blankrows: true,
+      defval: '',
+    });
+
+    const cleanedRows: string[][] = [];
+    const bannerRows: number[] = [];
+
+    for (let i = 0; i < rawRows.length && cleanedRows.length < MAX_STRUCTURED_ROWS_PER_SHEET; i++) {
+      const sourceRowIdx = rangeStartRow + i;
+      if (hiddenRows[sourceRowIdx]?.hidden) continue;
+
+      const rawRow = rawRows[i];
+      const formatted: string[] = [];
+      let lastNonEmptyCol = -1;
+
+      const colLimit = Math.min(rawRow.length, MAX_STRUCTURED_COLS_PER_ROW);
+      for (let c = 0; c < colLimit; c++) {
+        if (hiddenCols[c]?.hidden) continue;
+        const val = formatSpreadsheetCell(rawRow[c], false);
+        formatted.push(val);
+        if (val !== '') {
+          lastNonEmptyCol = formatted.length - 1;
+        }
+      }
+
+      if (lastNonEmptyCol === -1) continue;
+
+      const trimmedRow = formatted.slice(0, lastNonEmptyCol + 1);
+      if (bannerSourceRows.has(sourceRowIdx)) {
+        bannerRows.push(cleanedRows.length);
+      }
+      cleanedRows.push(trimmedRow);
+    }
+
+    sheets.push({
+      name: sheetName,
+      rows: cleanedRows,
+      ...(bannerRows.length > 0 ? { bannerRows } : {}),
+      totalRows: cleanedRows.length,
+    });
+  }
+
+  return {
+    sheets,
+    ...(skippedHiddenSheets > 0 ? { skippedHiddenSheets } : {}),
+  };
+}
+
+/** Serialize a structured spreadsheet payload into backward-compatible pipe-delimited text. */
+export function serializeStructuredSpreadsheet(payload: StructuredSpreadsheetPayload): string {
+  return payload.sheets
+    .map((sheet) => {
+      const body = sheet.rows
+        .map((row) => row.map((cell) => cell.replace(/\|/g, '/')).join(' | '))
+        .filter((line) => line.replace(/\|/g, '').trim() !== '')
+        .join('\n');
+      return `SHEET: ${sheet.name}\n${body}`;
+    })
+    .join('\n\n');
+}
+
 /**
  * Turn a workbook into the " | "-delimited text layout the extraction prompt
  * describes, preserving row structure so quantities stay aligned with the item
@@ -47,40 +213,16 @@ export function flattenWorkbook(data: ArrayBuffer): string {
   const workbook = XLSX.read(new Uint8Array(data), { type: 'array', cellDates: true });
   return workbook.SheetNames.map((sheetName) => {
     const sheet = workbook.Sheets[sheetName];
-    if (sheet && sheet['!merges']) {
-      for (const merge of sheet['!merges']) {
-        const startAddr = XLSX.utils.encode_cell({ r: merge.s.r, c: merge.s.c });
-        const val = sheet[startAddr];
-        if (val) {
-          for (let r = merge.s.r; r <= merge.e.r; r++) {
-            for (let c = merge.s.c; c <= merge.e.c; c++) {
-              if (r !== merge.s.r || c !== merge.s.c) {
-                const cellAddr = XLSX.utils.encode_cell({ r, c });
-                if (!sheet[cellAddr]) {
-                  sheet[cellAddr] = { ...val };
-                }
-              }
-            }
-          }
-        }
-      }
+    if (sheet) {
+      applySmartMerges(sheet);
     }
     const rows: unknown[][] = XLSX.utils.sheet_to_json(sheet, {
       header: 1,
       blankrows: false,
       defval: '',
     });
-    const formatCell = (cell: unknown): string => {
-      if (cell instanceof Date && !isNaN(cell.getTime())) {
-        // Adjust by +12 hours so local timezone boundary jitter (e.g. 18:29:59Z in UTC+5:30)
-        // never shifts the date to the previous day.
-        const midday = new Date(cell.getTime() + 12 * 3600 * 1000);
-        return midday.toISOString().slice(0, 10);
-      }
-      return String(cell ?? '').trim();
-    };
     const body = rows
-      .map((row) => row.map(formatCell).join(' | '))
+      .map((row) => row.map((cell) => formatSpreadsheetCell(cell, true)).join(' | '))
       .filter((line) => line.replace(/\|/g, '').trim() !== '')
       .join('\n');
     return `SHEET: ${sheetName}\n${body}`;
@@ -360,7 +502,13 @@ async function resolveBinaryPayload(
 /** Build the extraction request for whichever document the buyer supplied. */
 export async function buildExtractionRequest(file: File): Promise<RFQExtractionRequest> {
   if (isSpreadsheet(file.name)) {
-    return { fileName: file.name, documentText: flattenWorkbook(await readAsArrayBuffer(file)) };
+    const buffer = await readAsArrayBuffer(file);
+    const spreadsheetData = parseWorkbookStructured(buffer);
+    return {
+      fileName: file.name,
+      spreadsheetData,
+      documentText: serializeStructuredSpreadsheet(spreadsheetData),
+    };
   }
   if (isTextFile(file.name)) {
     return { fileName: file.name, documentText: await readAsText(file) };
@@ -388,18 +536,13 @@ export async function buildExtractionRequest(file: File): Promise<RFQExtractionR
     return { fileName: file.name, ...payload };
   }
   if (/\.pdf$/i.test(file.name)) {
-    let pdfText = '';
-    try {
-      pdfText = await extractPdfText(await readAsArrayBuffer(file));
-    } catch {
-      // fallback to staged inline data below
-    }
+    // Gemini reads native PDFs multimodally with exact table grids; avoid sending
+    // garbled regex-extracted PDF stream text alongside staged binary PDFs.
     const mimeType = file.type || 'application/pdf';
     const payload = await resolveBinaryPayload(file, mimeType);
     return {
       fileName: file.name,
       ...payload,
-      ...(pdfText && pdfText.length >= 15 ? { documentText: pdfText } : {}),
     };
   }
   // Browsers leave type empty for some uploads; PDF is the common default here.

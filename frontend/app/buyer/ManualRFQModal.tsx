@@ -603,37 +603,69 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
     let derivedBudget: number | null = null;
     let derivedDate = '';
 
-    for (const file of files) {
-      if (file.size > RFQ_DOCUMENT_LIMITS.MAX_FILE_SIZE_BYTES) {
-        failures.push(`${file.name}: File exceeds the 15 MB limit`);
-        continue;
-      }
-      let request;
-      try {
-        // eslint-disable-next-line no-await-in-loop -- each document is reported
-        // against itself, so they are read one at a time.
-        request = await buildExtractionRequest(file);
-      } catch (err: any) {
-        failures.push(`${file.name}: ${err?.message || 'Document upload failed.'}`);
-        continue;
-      }
-      // eslint-disable-next-line no-await-in-loop
-      const result = await extractLineItemsFromDocument(request);
+    // Bounded concurrency (2 files at once) cuts multi-file wait time in half
+    // while keeping deterministic file ordering and per-file failure reporting.
+    const perFileResults: Array<{
+      items?: ManualRFQLineItem[];
+      title?: string;
+      budget?: number | null;
+      date?: string;
+      failure?: string;
+    }> = new Array(files.length);
 
-      if (!result.success || !result.data) {
-        failures.push(`${file.name}: ${extractionReasonMessage(result.reason, result.error)}`);
+    let nextIndex = 0;
+    const workerCount = Math.min(2, files.length);
+    const workers = Array.from({ length: workerCount }, async () => {
+      while (nextIndex < files.length) {
+        const currentIdx = nextIndex;
+        nextIndex += 1;
+        const file = files[currentIdx];
+
+        if (file.size > RFQ_DOCUMENT_LIMITS.MAX_FILE_SIZE_BYTES) {
+          perFileResults[currentIdx] = { failure: `${file.name}: File exceeds the 15 MB limit` };
+          continue;
+        }
+        let request;
+        try {
+          request = await buildExtractionRequest(file);
+        } catch (err: unknown) {
+          const message = err instanceof Error ? err.message : 'Document upload failed.';
+          perFileResults[currentIdx] = { failure: `${file.name}: ${message}` };
+          continue;
+        }
+        const result = await extractLineItemsFromDocument(request);
+
+        if (!result.success || !result.data) {
+          perFileResults[currentIdx] = {
+            failure: `${file.name}: ${extractionReasonMessage(result.reason, result.error)}`,
+          };
+          continue;
+        }
+
+        const itemEntities = result.data.extractedEntities.map(fromExtractedEntity);
+        const rawDate =
+          result.data.targetDeliveryDate || itemEntities.find((e) => e.targetDate)?.targetDate || '';
+        perFileResults[currentIdx] = {
+          items: itemEntities,
+          title: result.data.title || '',
+          budget: result.data.estimatedBudget ?? null,
+          date: isPastDateString(rawDate) ? '' : rawDate,
+        };
+      }
+    });
+
+    await Promise.all(workers);
+
+    for (const outcome of perFileResults) {
+      if (!outcome) continue;
+      if (outcome.failure) {
+        failures.push(outcome.failure);
         continue;
       }
-      if (!derivedTitle && result.data.title) derivedTitle = result.data.title;
-      if (derivedBudget === null && result.data.estimatedBudget) {
-        derivedBudget = result.data.estimatedBudget;
-      }
-      const itemEntities = result.data.extractedEntities.map(fromExtractedEntity);
-      if (!derivedDate) {
-        const rawDate = result.data.targetDeliveryDate || itemEntities.find((e) => e.targetDate)?.targetDate || '';
-        derivedDate = isPastDateString(rawDate) ? '' : rawDate;
-      }
-      extracted.push(...itemEntities);
+      if (!derivedTitle && outcome.title) derivedTitle = outcome.title;
+      if (derivedBudget === null && outcome.budget) derivedBudget = outcome.budget;
+      if (!derivedDate && outcome.date) derivedDate = outcome.date;
+      if (outcome.items) extracted.push(...outcome.items);
     }
 
     setIsExtracting(false);
