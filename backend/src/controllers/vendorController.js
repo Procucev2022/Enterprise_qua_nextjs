@@ -1370,7 +1370,24 @@ async function updateVendor(req, res, next) {
         buyerCategoryOnlyPlatformEdit = true;
       }
     }
-    if (!buyerCategoryOnlyPlatformEdit && !(await assertVendorOwnership(req, res, existing))) return;
+    let callerMasterFallback = null;
+    if (!buyerCategoryOnlyPlatformEdit) {
+      const hasOwnership = await checkVendorOwnership(req.user, existing);
+      if (!hasOwnership && req.user?.role === 'buyer' && id.startsWith(SYNTHETIC_MASTER_PREFIX)) {
+        const buyerAccount = await resolveBuyerAccountForUser(req.user);
+        const resolvedOrgId = await resolveBuyerOrgIdForScope(req.user, buyerAccount);
+        const buyerScope = buyerScopeIdsFor(req.user, buyerAccount, resolvedOrgId);
+        const rawMasterId = id.slice(SYNTHETIC_MASTER_PREFIX.length);
+        for (const orgCandidate of Array.from(new Set(buyerScope.filter(Boolean)))) {
+          const masterRec = await vendorIngestionQueries.findVendorMasterRecord(rawMasterId, orgCandidate).catch(() => null);
+          if (masterRec) {
+            callerMasterFallback = { masterRec, buyerAccount, resolvedOrgId };
+            break;
+          }
+        }
+      }
+      if (!hasOwnership && !callerMasterFallback && !(await assertVendorOwnership(req, res, existing))) return;
+    }
     // A vendor editing their own record only gets the self-service field set. A buyer's edit drops the locked
     // statutory identifiers. An admin keeps full field access.
     let updates = { ...(req.body || {}) };
@@ -1393,7 +1410,21 @@ async function updateVendor(req, res, next) {
       Object.assign(updates, storeService.buildVendorActiveStatusUpdates(existing, updates.isActive, req.user.email));
     }
     if (!validateAndNormalizeVendorPanUpdate(updates, res)) return;
-    if (!sanitizeVendorCategoryUpdates(updates, existing, req.user.role, res)) return;
+    if (!sanitizeVendorCategoryUpdates(updates, callerMasterFallback?.masterRec || existing, req.user.role, res)) return;
+    if (callerMasterFallback) {
+      const { masterRec, buyerAccount, resolvedOrgId } = callerMasterFallback;
+      const masterTargetOrg = masterRec.organizationId || resolvedOrgId;
+      await vendorIngestionQueries.updateVendorMasterRecordActiveStatus(masterRec.id, masterTargetOrg, updates).catch(() => null);
+      const fallbackVendor = buildBuyerMasterStatusFallbackVendor({
+        masterRec,
+        isActive: typeof updates.isActive === 'boolean' ? updates.isActive : true,
+        user: req.user,
+        buyerAccount,
+        buyerCompany: buyerAccount?.organizationName || req.user.orgName || 'Buyer',
+        metadataHint: req.body || {},
+      });
+      return res.json({ success: true, data: withoutTemporaryPassword({ ...fallbackVendor, ...updates }) });
+    }
     logger.info(`Updating vendor ${id}`, { id, updatedFields: Object.keys(updates || {}) }, 'VENDOR_CONTROLLER');
     const updated = await storeService.updateVendorDurably(existing.id, updates);
     res.json({ success: true, data: withoutTemporaryPassword(updated) });

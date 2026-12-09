@@ -168,6 +168,56 @@ describe('Vendor Category Dual-Stream Reconciliation API', () => {
     expect(res.statusCode).toBe(403);
     expect(res.body.success).toBe(false);
   });
+
+  test('PUT /api/vendors/v-master-* updates caller org master record even when a foreign vendors row shares the master id', async () => {
+    const storeService = require('../src/services/storeService');
+    const vendorIngestionQueries = require('../src/db/vendorIngestionQueries');
+    const foreignMasterVendor = storeService.addVendor({
+      name: 'Veera Solutions Pvt LTD',
+      email: 'veerababu.v@procucev.com',
+      masterRecordId: 'vmr-c9323ff8-d457-4cb1-bd3a-ea8bad931c87',
+      buyerId: 'ba-other-buyer-999',
+      source: 'vendor_master_ingestion',
+    });
+
+    const findSpy = jest.spyOn(vendorIngestionQueries, 'findVendorMasterRecord').mockResolvedValue({
+      id: 'vmr-c9323ff8-d457-4cb1-bd3a-ea8bad931c87',
+      organizationId: 'org-test',
+      companyName: 'Veera Solutions Pvt LTD',
+      email: 'veerababu.v@procucev.com',
+      source: 'vendor_master_ingestion',
+    });
+    const updateMasterSpy = jest.spyOn(vendorIngestionQueries, 'updateVendorMasterRecordActiveStatus').mockResolvedValue({
+      id: 'vmr-c9323ff8-d457-4cb1-bd3a-ea8bad931c87',
+      organizationId: 'org-test',
+      majorCategory: 'IT',
+      minorCategories: ['Laptop'],
+    });
+
+    try {
+      const res = await request(app)
+        .put(`/api/vendors/v-master-${foreignMasterVendor.masterRecordId}`)
+        .set(buyerAuthHeader())
+        .send({
+          majorCategory: 'IT',
+          minorCategories: ['Laptop'],
+          vendorEmail: 'veerababu.v@procucev.com',
+        });
+
+      expect(res.statusCode).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(res.body.data.majorCategory).toBe('IT');
+      expect(res.body.data.minorCategories).toContain('Laptop');
+      expect(updateMasterSpy).toHaveBeenCalledWith(
+        'vmr-c9323ff8-d457-4cb1-bd3a-ea8bad931c87',
+        'org-test',
+        expect.objectContaining({ majorCategory: 'IT', minorCategories: ['Laptop'] })
+      );
+    } finally {
+      findSpy.mockRestore();
+      updateMasterSpy.mockRestore();
+    }
+  });
 });
 
 
