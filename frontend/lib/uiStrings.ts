@@ -787,6 +787,8 @@ export const UI_STRINGS = {
       colGstPercent: 'GST %',
       colLeadTime: 'Lead Time',
       colAmount: 'Amount (₹)',
+      colInitialQuotedPrice: 'Initial Quoted Price (₹)',
+      colFinalNegotiatedPrice: 'Final Negotiated Price (₹)',
       specPrefix: 'Spec:',
       fullSpecificationLabel: 'Full Specification:',
       defaultVendorName: 'Vendor',

@@ -509,7 +509,10 @@ describe('Controllers Error & Edge-Case Coverage', () => {
     // Grant this vendor access the same way a CM invite does, so addQuote's
     // canAccessRfq/vendorCoversRFQ gate doesn't 404 an otherwise-unrelated vendor.
     storeService.updateRFQ(seededRfq.id, {
-      assignedVendors: [{ id: vendorProfile.id, email: vendorUser.email, name: vendorProfile.name }],
+      assignedVendors: [
+        { id: vendorProfile.id, email: vendorUser.email, name: vendorProfile.name },
+        { id: 'v-other', email: 'other-neg@test.com', name: 'Other Vendor' },
+      ],
     });
 
     const res = mockRes();
@@ -536,9 +539,124 @@ describe('Controllers Error & Edge-Case Coverage', () => {
     const storedRFQ = res.json.mock.calls[0][0].data;
     expect(storedRFQ.quotes).toHaveLength(1);
     expect(storedRFQ.quotes[0].lineItemQuotes).toEqual([
-      { lineItemId: 'li-1', itemName: 'Item A', quantity: 2, unitPrice: 200, totalPrice: 400 },
-      { lineItemId: 'li-2', itemName: 'Item B', quantity: 5, unitPrice: 100, totalPrice: 500 },
+      {
+        lineItemId: 'li-1',
+        itemName: 'Item A',
+        quantity: 2,
+        unitPrice: 200,
+        totalPrice: 400,
+        initialQuotedPrice: 400,
+        finalNegotiatedPrice: 400,
+      },
+      {
+        lineItemId: 'li-2',
+        itemName: 'Item B',
+        quantity: 5,
+        unitPrice: 100,
+        totalPrice: 500,
+        initialQuotedPrice: 500,
+        finalNegotiatedPrice: 500,
+      },
     ]);
+  });
+
+  test('addQuote tracks initialQuotedPrice on first submission and locks it on vendor resubmission while updating finalNegotiatedPrice', async () => {
+    const next = jest.fn();
+    const vendorUser = { role: 'vendor', email: 'neg-vendor@test.com' };
+    const vendorProfile = storeService.addVendor({
+      name: 'Negotiation Vendor Co',
+      email: vendorUser.email,
+      majorCategory: 'Mechanical',
+    });
+    const seededRfq = storeService.createRFQ({
+      title: 'Negotiation Tracking RFQ',
+      category: 'Mechanical',
+      targetDeliveryDate: A_FUTURE_DATE,
+    });
+    storeService.updateRFQ(seededRfq.id, {
+      assignedVendors: [
+        { id: vendorProfile.id, email: vendorUser.email, name: vendorProfile.name },
+        { id: 'v-other', email: 'other-neg@test.com', name: 'Other Vendor' },
+      ],
+    });
+
+    const firstRes = mockRes();
+    await rfqController.addQuote(
+      {
+        params: { id: seededRfq.id },
+        body: {
+          unitPrice: 8500,
+          totalPrice: 85110.42,
+          leadTimeDays: 10,
+          warrantyYears: 2,
+          lineItemQuotes: [
+            { lineItemId: 'li-1', itemName: 'Air Curtain', quantity: 10, unitPrice: 8500, discountPercent: 0.05, gstPercent: 0.18 },
+          ],
+        },
+        user: vendorUser,
+      },
+      firstRes,
+      next
+    );
+
+    const firstQuote = firstRes.json.mock.calls[0][0].data.quotes[0];
+    expect(firstQuote.initialQuotedPrice).toBe(85110.42);
+    expect(firstQuote.finalNegotiatedPrice).toBe(85110.42);
+    expect(firstQuote.lineItemQuotes[0].initialQuotedPrice).toBe(85110.42);
+    expect(firstQuote.lineItemQuotes[0].finalNegotiatedPrice).toBe(85110.42);
+
+    const resubRes = mockRes();
+    await rfqController.addQuote(
+      {
+        params: { id: seededRfq.id },
+        body: {
+          unitPrice: 8000,
+          totalPrice: 80000,
+          leadTimeDays: 10,
+          warrantyYears: 2,
+          lineItemQuotes: [
+            { lineItemId: 'li-1', itemName: 'Air Curtain', quantity: 10, unitPrice: 8000, totalPrice: 80000 },
+          ],
+        },
+        user: vendorUser,
+      },
+      resubRes,
+      next
+    );
+
+    const resubQuotes = resubRes.json.mock.calls[0][0].data.quotes;
+    expect(resubQuotes).toHaveLength(1);
+    expect(resubQuotes[0].initialQuotedPrice).toBe(85110.42);
+    expect(resubQuotes[0].finalNegotiatedPrice).toBe(80000);
+    expect(resubQuotes[0].lineItemQuotes[0]).toMatchObject({
+      lineItemId: 'li-1',
+      totalPrice: 80000,
+      initialQuotedPrice: 85110.42,
+      finalNegotiatedPrice: 80000,
+    });
+
+    // Also verify name-matched resubmission and single-item quote-level fallback
+    const byNameRfq = storeService.createRFQ({
+      title: 'By-name fallback RFQ',
+      category: 'Mechanical',
+      targetDeliveryDate: A_FUTURE_DATE,
+    });
+    storeService.addQuoteToRFQ(byNameRfq.id, {
+      vendorId: 'v-fallback',
+      unitPrice: 500,
+      totalPrice: 1000,
+      lineItemQuotes: [{ itemName: 'Gear Box', quantity: 2, unitPrice: 500 }],
+    });
+    const resubByName = storeService.addQuoteToRFQ(byNameRfq.id, {
+      vendorId: 'v-fallback',
+      unitPrice: 450,
+      totalPrice: 900,
+      lineItemQuotes: [{ itemName: ' gear box ', quantity: 2, unitPrice: 450, totalPrice: 900 }],
+    });
+    expect(resubByName.quotes[0].lineItemQuotes[0]).toMatchObject({
+      initialQuotedPrice: 1000,
+      finalNegotiatedPrice: 900,
+    });
   });
 
   test('addQuote stores subtotal, discount, tax, and GST fields when supplied', async () => {
@@ -556,7 +674,10 @@ describe('Controllers Error & Edge-Case Coverage', () => {
       targetDeliveryDate: A_FUTURE_DATE,
     });
     storeService.updateRFQ(seededRfq.id, {
-      assignedVendors: [{ id: vendorProfile.id, email: vendorUser.email, name: vendorProfile.name }],
+      assignedVendors: [
+        { id: vendorProfile.id, email: vendorUser.email, name: vendorProfile.name },
+        { id: 'v-other', email: 'other-neg@test.com', name: 'Other Vendor' },
+      ],
     });
 
     const res = mockRes();
@@ -605,7 +726,10 @@ describe('Controllers Error & Edge-Case Coverage', () => {
       targetDeliveryDate: A_FUTURE_DATE,
     });
     storeService.updateRFQ(seededRfq.id, {
-      assignedVendors: [{ id: vendorProfile.id, email: vendorUser.email, name: vendorProfile.name }],
+      assignedVendors: [
+        { id: vendorProfile.id, email: vendorUser.email, name: vendorProfile.name },
+        { id: 'v-other', email: 'other-neg@test.com', name: 'Other Vendor' },
+      ],
     });
 
     const res = mockRes();
@@ -635,7 +759,10 @@ describe('Controllers Error & Edge-Case Coverage', () => {
       status: 'Published',
     });
     storeService.updateRFQ(seededRfq.id, {
-      assignedVendors: [{ id: vendorProfile.id, email: vendorUser.email, name: vendorProfile.name }],
+      assignedVendors: [
+        { id: vendorProfile.id, email: vendorUser.email, name: vendorProfile.name },
+        { id: 'v-other', email: 'other-neg@test.com', name: 'Other Vendor' },
+      ],
     });
 
     const res = mockRes();
