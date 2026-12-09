@@ -1673,7 +1673,7 @@ export default function InviteVendorsModal({ isOpen, rfq, onClose, onInvited }: 
       {/* Add New Vendor Modal (Sub-modal for V0 and V2) */}
       {showAddVendorModal && (
         <div
-          onClick={createBackdropClickHandler(setShowAddVendorModal, false, creatingVendor)}
+          onClick={(e) => e.stopPropagation()}
           className="fixed inset-0 z-60 flex items-center justify-center p-4 bg-slate-900/70 backdrop-blur-sm"
           role="dialog"
           aria-modal="true"
@@ -1700,6 +1700,7 @@ export default function InviteVendorsModal({ isOpen, rfq, onClose, onInvited }: 
               </div>
               <button
                 type="button"
+                aria-label={S.closeAria}
                 onClick={() => setShowAddVendorModal(false)}
                 disabled={creatingVendor}
                 className="p-1 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-white"

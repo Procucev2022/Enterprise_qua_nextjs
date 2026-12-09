@@ -254,7 +254,7 @@ describe('Vendor Screens Comprehensive Suite', () => {
       expect(screen.queryByText(/Apex Supplies Ltd\./i)).not.toBeInTheDocument();
 
       // Test search inputs
-      const searchInputs = screen.getAllByPlaceholderText(/Specs, location, keywords\.\.\./i);
+      const searchInputs = screen.getAllByPlaceholderText(/Search category or RFQ number/i);
       if (searchInputs.length > 0) {
         fireEvent.change(searchInputs[0], { target: { value: 'Pumps' } });
         fireEvent.change(searchInputs[0], { target: { value: '' } });

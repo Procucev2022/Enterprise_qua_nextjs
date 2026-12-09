@@ -1366,37 +1366,23 @@ describe('Category Manager Screens Suite', () => {
   });
 
   describe('CategorySummaryDashboard Screen', () => {
-    test('renders category governance table with timeframe switches, search, and expansion', async () => {
+    test('renders category governance table with 5 KPI buttons, search, and details', async () => {
       renderWithProvider(<CategorySummaryDashboard />);
 
-      expect(screen.getByText(/Active Categories/i)).toBeInTheDocument();
-      await waitFor(() => expect(screen.getAllByText(/13 Divisions/i)[0]).toBeInTheDocument());
-
-      // Timeframe switches
-      const sevenDaysBtn = screen.getByRole('button', { name: /7 Days/i });
-      fireEvent.click(sevenDaysBtn);
-
-      const thirtyDaysBtn = screen.getByRole('button', { name: /30 Days/i });
-      fireEvent.click(thirtyDaysBtn);
-
-      const ninetyDaysBtn = screen.getByRole('button', { name: /90 Days/i });
-      fireEvent.click(ninetyDaysBtn);
-
-      const oneEightyDaysBtn = screen.getByRole('button', { name: /180 Days/i });
-      fireEvent.click(oneEightyDaysBtn);
-
-      const oneYearBtn = screen.getByRole('button', { name: /1 Year/i });
-      fireEvent.click(oneYearBtn);
+      expect(screen.getByText(/TOTAL DIVISION/i)).toBeInTheDocument();
+      expect(screen.getByText(/TOTAL CATEGORIES/i)).toBeInTheDocument();
+      await waitFor(() => expect(screen.getAllByText(/Civil Works/i)[0]).toBeInTheDocument());
 
       // Search filter
-      const searchInput = screen.getByPlaceholderText(/Search category, buyer, or vendor/i);
+      const searchInput = screen.getByPlaceholderText(/Search division, category, buyer, or vendor/i);
       fireEvent.change(searchInput, { target: { value: 'Civil' } });
       expect(screen.getAllByText(/Civil Works/i)[0]).toBeInTheDocument();
 
-      // Expand category row
+      // Open division details modal
       const detailsBtns = screen.getAllByRole('button', { name: /Details/i });
       if (detailsBtns.length > 0) {
         fireEvent.click(detailsBtns[0]);
+        fireEvent.keyDown(window, { key: 'Escape' });
       }
 
       // Clear search

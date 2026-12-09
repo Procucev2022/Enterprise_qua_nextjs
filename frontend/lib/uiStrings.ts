@@ -1911,7 +1911,7 @@ export const UI_STRINGS = {
     // Network / backend reachability. These replace the previous behaviour of
     // silently fabricating a valid session when the API could not be reached.
     networkUnreachable:
-      'Cannot reach the Procucev API, so your credentials could not be verified. Check that the backend is running on the configured port and that you are online, then try again.',
+      'Internet connection error. Please check your connection, try switching Wi-Fi networks or mobile data, and retry.',
     requestCancelled: 'Request superseded by a newer search.',
     serverErrorFallback:
       'The server rejected the request but did not explain why. Please retry, and contact support if it persists.',
@@ -4558,6 +4558,58 @@ export const UI_STRINGS = {
     requiredFieldsError: 'Please fill in all required fields (Name, Contact Person, Email, Phone, Division).',
     invalidEmailError: 'Please enter a valid email address.',
     invalidPhoneError: 'Enter a valid 10-digit Indian mobile number using digits only (starting with 6–9).',
+  },
+  categorySummary: {
+    kpi: {
+      totalDivision: 'TOTAL DIVISION',
+      activeDivisions: 'Active Divisions',
+      totalCategories: 'TOTAL CATEGORIES',
+      acrossAllSegments: 'Across all segments',
+      topRfqCategory: 'TOP RFQ CATEGORY',
+      rfqRaised: 'RFQ RAISED',
+      quoteSubmitted: 'QUOTE SUBMITTED',
+      responseRate: 'Response rate',
+    },
+    toolbar: {
+      searchPlaceholder: 'Search division, category, buyer, or vendor...',
+      startDateLabel: 'Start Date',
+      endDateLabel: 'End Date',
+      datePlaceholder: 'dd-mm-yyyy',
+      refreshLabel: 'Refresh category summary',
+      columnSettingsLabel: 'Column Settings',
+    },
+    columns: {
+      division: 'DIVISION / CATEGORY',
+      categories: 'CATEGORIES',
+      rfqs: 'RFQS RAISED',
+      quotes: 'QUOTES SUBMITTED',
+      trend: 'TREND & GROWTH',
+      buyers: 'ACTIVE BUYERS',
+      vendors: 'AVAILABLE VENDORS',
+      actions: 'ACTIONS',
+    },
+    modals: {
+      divisionsTitle: 'All Divisions',
+      divisionsSubtitle: 'Live division metrics across categories, RFQs, quotes, buyers, and vendors',
+      categoriesTitle: 'All Categories',
+      categoriesSubtitle: 'All sub-categories across divisions with live RFQ, quote, and vendor counts',
+      topCategoriesTitle: 'Top 10 RFQ Categories',
+      topCategoriesSubtitle: 'Ranked by total RFQs raised across all categories',
+      rfqsTitle: 'RFQs Raised',
+      rfqsSubtitle: 'All raised RFQs matching the active filter state',
+      quotesTitle: 'Quotes Submitted',
+      quotesSubtitle: 'All submitted supplier quotes matching the active filter state',
+      columnSettingsTitle: 'Categories & Trends Columns',
+      close: 'Close',
+      closeBreakdown: 'Close Breakdown',
+      closeDetails: 'Close Details',
+    },
+    table: {
+      details: 'Details',
+      activeEnterpriseBuyers: 'Active Enterprise Buyers',
+      noBuyers: '0 Buyers',
+      noMatches: 'No divisions or categories match this search.',
+    },
   },
 
 };

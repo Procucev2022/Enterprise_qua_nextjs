@@ -164,8 +164,40 @@ function formatCreditHistoryEntries(ledger, rfqNumberMap = new Map()) {
   });
 }
 
+/**
+ * Reconcile a vendor credit snapshot object against `vendor_credit_transactions`
+ * when database storage is active. Falls back to the provided snapshot on error
+ * or when no ledger rows exist yet.
+ */
+async function reconcileCreditsSnapshotWithLedger(vendorId, creditsInfo, deps = {}) {
+  const info = creditsInfo ? { ...creditsInfo } : {};
+  const pool = deps.pool || require('../db/pool');
+  const domainQueries = deps.domainQueries || require('../db/domainQueries');
+  const logger = deps.logger || require('./loggerService').logger;
+  if (!vendorId || !pool.hasStorage() || typeof domainQueries.getVendorCreditTransactionsFromDB !== 'function') {
+    return info;
+  }
+  try {
+    const ledgerRows = await domainQueries.getVendorCreditTransactionsFromDB(vendorId, 1000);
+    if (Array.isArray(ledgerRows) && ledgerRows.length > 0) {
+      const ledger = reconcileVendorCreditLedger(ledgerRows);
+      info.freeCreditsAllocated = ledger.totalCreditsAllocated;
+      info.freeCreditsUsed = ledger.totalCreditsConsumed;
+      info.freeCreditsRemaining = ledger.availableCredits;
+    }
+  } catch (ledgerErr) {
+    logger.warn(
+      'Failed to reconcile vendor credits from ledger; using vendor snapshot',
+      { vendorId, error: ledgerErr?.message },
+      'VENDOR_CREDIT_LEDGER'
+    );
+  }
+  return info;
+}
+
 module.exports = {
   reconcileVendorCreditLedger,
+  reconcileCreditsSnapshotWithLedger,
   formatCreditHistoryEntries,
   classifyTransaction,
   formatTransactionDescription,

@@ -1074,6 +1074,7 @@ describe('IngestionWizard coverage: submit validation and dispatch payloads', ()
         email: null,
         contactPerson: null,
         phone: null,
+        source: 'buyer_uploaded',
         vendorCategory: 'Client List',
       },
       {
@@ -1082,6 +1083,7 @@ describe('IngestionWizard coverage: submit validation and dispatch payloads', ()
         email: null,
         contactPerson: 'Network Fabricators',
         phone: null,
+        source: 'procucev_network',
         vendorCategory: 'Procucev Network',
       },
     ]);
@@ -1183,6 +1185,7 @@ describe('IngestionWizard coverage: Mode 3 Procucev ranking', () => {
         email: 'dup@roster.test',
         contactPerson: 'R. Dup',
         phone: '+91 90000 00001',
+        source: 'buyer_uploaded',
         vendorCategory: 'Client List',
       },
     ]);
@@ -1794,6 +1797,7 @@ describe('IngestionWizard coverage: Category Mismatch selection for internal ven
           email: 'chandan@roster.test',
           contactPerson: 'Chandan',
           phone: '+919999999901',
+          source: 'buyer_uploaded',
           vendorCategory: 'Client List',
         },
       ]);
@@ -1852,6 +1856,7 @@ describe('IngestionWizard coverage: Category Mismatch selection for internal ven
         email: 'mismatch@internal.test',
         contactPerson: 'Internal Mismatch Co',
         phone: null,
+        source: 'buyer_uploaded',
         vendorCategory: 'Client List',
       },
     ]);
@@ -1894,6 +1899,7 @@ describe('IngestionWizard coverage: Category Mismatch selection for internal ven
         email: 'int@mis.test',
         contactPerson: 'Internal Only Mismatch',
         phone: null,
+        source: 'buyer_uploaded',
         vendorCategory: 'Client List',
       },
     ]);

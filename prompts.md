@@ -11584,3 +11584,225 @@ Strict Code-Reuse & Architecture Constraints:
 
 Still too many errors & too many warnings, please check & fix all
 ```
+
+
+---
+
+### Prompt 529
+
+**Timestamp**: 2026-12-08T11:12:48+05:30
+
+```text
+please  check why the otp is not coming for category manager approval no mobile number is needed here only those 3 eamil the otp should come check and fic the issue and give m ethe email id also
+```
+
+
+---
+
+### Prompt 530
+
+**Timestamp**: 2026-12-08T11:36:37+05:30
+
+```text
+please create pr and pass all the coverages to fix this error and check there are working in admin portal also if there error is there and ready to merge in test-v3
+```
+
+
+---
+
+### Prompt 533
+
+**Timestamp**: 2026-12-08T16:39:49+05:30
+
+```text
+create the pr and pass all the coverages and ready to merge in test-v3
+```
+
+
+---
+
+### Prompt 534
+
+**Timestamp**: 2026-12-08T16:42:21+05:30
+
+```text
+continue
+### Prompt 528
+
+**Timestamp**: 2026-12-08T13:25:09+05:30
+
+```text
+Disable outside-click (backdrop) closing **exclusively** for the **Category Manager Portal → Add New Vendor** (`Register vendor on Procucev and dispatch credentials`) modal so it only closes via its explicit close action (the top-right **`X`** button, **`Cancel`**, or after successful **`Create & Select Vendor`** submission), without affecting any other modal or breaking existing functionality.
+
+### 1. Scope & Strict Isolation (Category Manager `Add New Vendor` Modal Only)
+- **Target Modal ONLY:** Locate the **Add New Vendor** (`Register vendor on Procucev and dispatch credentials`) popup modal used in the **Category Manager Portal** (when inviting/adding a new vendor).
+- **Disable Outside / Backdrop Click Dismissal:**
+  - Remove or disable the backdrop overlay click handler (`onClick` / `onMouseDown` outside the modal dialog container, and `onInteractOutside` / `onEscapeKeyDown` if using a dialog primitive) **for this specific modal only**.
+  - Clicking anywhere on the dimmed background outside the modal card must be a complete no-op so accidental outside clicks never discard entered vendor details.
+- **Explicit Close via `X` Button (and Existing Form Flow):**
+  - Keep the top-right **`X`** icon button wired to close the modal immediately when clicked.
+  - Keep the existing **`Cancel`** button and post-submission auto-close after **`Create & Select Vendor`** succeeds working identically to before so the existing workflow is unbroken.
+- **DO NOT Change Any Other Modal:**
+  - If this modal uses a shared `<Modal>` or `<Dialog>` wrapper component, add an optional prop (e.g., `closeOnOutsideClick?: boolean`, defaulting to `true`) and set `closeOnOutsideClick={false}` **only** on the Category Manager **Add New Vendor** modal.
+  - Leave all other popups and modals across the Category Manager Portal (KPI detail popups, vendor/RFQ modals, etc.) and all other portals completely untouched so they continue closing on outside click as before.
+
+---
+
+### 2. Preserve All Existing Functionality & Flow
+- Do **NOT** alter any form fields, validation, API calls, or state behavior inside **Add New Vendor**:
+  - `COMPANY / VENDOR NAME *`, `CONTACT PERSON *`, `CONTACT NUMBER *`, `EMAIL ADDRESS (CREDENTIALS WILL BE SENT HERE) *`
+  - `DIVISION *` tag selector and `CATEGORY` 3-character search + `Add Tag`
+  - `PINCODE` auto-fill for `STATE` and `CITY`
+  - Credential dispatch email and **`Create & Select Vendor`** selection callback
+
+---
+
+### 3. Verification
+- **Category Manager → Add New Vendor Modal:**
+  - Open the **Add New Vendor** popup, click outside on the dark backdrop overlay multiple times, and confirm the modal stays open with all entered data preserved.
+  - Click the top-right **`X`** button and confirm the modal closes cleanly.
+  - Complete a vendor creation via **`Create & Select Vendor`** and confirm credentials dispatch and vendor selection still work as expected.
+- **Other Category Manager Popups:**
+  - Open another Category Manager popup (e.g., KPI card detail modal or vendor directory modal) and verify clicking outside still closes it normally.
+- Add/update Jest unit tests covering outside-click prevention vs. `X` button close (`>= 90%` per-file coverage), and run `tsc --noEmit`, `next lint`, Jest suites, and `next build`.
+```
+
+
+---
+
+### Prompt 529
+
+**Timestamp**: 2026-12-08T13:30:58+05:30
+
+```text
+create the pr and pass all the coverages and ready to merge in test-v3
+```
+
+---
+
+### Prompt 531
+
+**Timestamp**: 2026-12-08T14:37:06+05:30
+
+```text
+check why when buyer create the rfq in mode1 ,mode2 and add their own vendor the rfq deatils goes to gmtrfqprocucev@gmail in dev and gmtrfq@procucev.com in production but it is goes through invitations only it is goes to procucev vendor not for buyer vendors?
+```
+
+
+---
+
+### Prompt 532
+
+**Timestamp**: 2026-12-08T15:01:29+05:30
+
+```text
+# Task: Fix Buyer Own-Vendor Routing (Modes 1, 2, 3) & Route Admin-Created Account Credentials via Notifications Mailbox
+
+## Strict Constraints
+1. **Do NOT Break Existing Working Flows:** The Category Manager side (CM vendor add/invite via `gmtrfq...` and CM new vendor credentials via `gmtrfq...`) is working as expected. Do NOT modify or break Category Manager routing or templates.
+2. **No Hardcoded Emails:** All email addresses must be resolved from environment variables / `wrangler.jsonc` / `backend/src/config/constants.js`.
+3. **Reuse Existing Code:** Reuse `domainQueries.getVendorByIdFromDB`, `VENDOR_MAILBOX_CHANNELS`, `resolveVendorInviteRouting`, and existing transactional email helpers.
+
+---
+
+## Expected Routing Matrix (Source of Truth)
+
+| Flow / Actor | Target | Channel / Mailbox (Env-Configured) | Reply-to-Quote |
+| :--- | :--- | :--- | :--- |
+| **Buyer creates RFQ (Mode 1, 2, 3)** | Buyer's own vendor (`buyer_uploaded` / `Client List`) | `direct` (`gmtrfqprocucev@gmail.com` dev / `gmtrfq@procucev.com` prod) | **Yes** |
+| **Buyer creates RFQ (Mode 0, 2, 3)** | Procucev Network vendor (`auto_matched_network`) | `invite` (`invitationsprocucev@gmail.com` dev / `invitations@procucev.com` prod) | **No** |
+| **Category Manager adds/invites vendor** | Any vendor | `direct` (`gmtrfq...`) — **Keep as-is** | **Yes** |
+| **Category Manager creates new vendor** | New vendor credentials | `direct` (`gmtrfq...`) — **Keep as-is** | N/A |
+| **Admin creates Buyer or Vendor account** | New Buyer / Vendor login credentials | Notifications mailbox (`notificationsprocucev@gmail.com` dev / `notifications@procucev.store` prod) | N/A |
+
+---
+
+## Change 1: Fix Buyer Own-Vendor Routing Bug (Mode 1, Mode 2, Mode 3)
+
+Fix the Cloudflare Workers cross-isolate bug where buyer-owned vendors lose their `buyer_uploaded` classification during `POST /api/rfqs` and wrongly fall into the `invite` (`invitations...`) channel:
+
+1. **DB Fallback in `_buildRFQVendorInviteTargets` (`storeService.js`):**
+   * During `createRFQ`, when `this.getVendorById(vendor.id, 'all')` misses in-memory `this.vendors` (because `getHydrationSnapshotFromDB` uses `publicOnly: true`), fall back to `await domainQueries.getVendorByIdFromDB(vendor.id)` — reusing the exact same pattern already used in `inviteVendorsToRFQ`.
+   * Ensure this runs before `resolveVendorInviteRouting` and before queueing into `event_outbox` so `inviteChannel` resolves to `'direct'` (`gmtrfq...`) and `isBuyerUploaded` stays `true` (showing the buyer's company name in `buildRfqInviteEmail`).
+
+2. **Classifier Alignment (`storeService.js` & `mailerService.js`):**
+   * Update `storeService.isBuyerUploaded` and `mailerService.isBuyerUploadedVendor` to also recognize `vendorCategory === 'Client List'` as a buyer-uploaded vendor.
+
+3. **Preserve Ownership Metadata on Frontend (`ingestion-wizard.tsx`):**
+   * In `toAssignedVendorEntry`, stop stripping `source`, `buyerId`, `buyerAccountId`, and `addedByBuyerCompany` when mapping selected vendors for `POST /api/rfqs`.
+
+4. **Keep Procucev Network Vendors on `invite`:**
+   * Verify that in Mode 0, Mode 2, and Mode 3, auto-matched Procucev Network vendors still route strictly to `invite` (`invitations...`) with `replyToQuoteAllowed: false`.
+
+---
+
+## Change 2: Admin-Created Buyer & Vendor Credentials → Notifications Mailbox
+
+1. **Environment Config (`wrangler.jsonc`, `.env.example`, `constants.js`):**
+   * Ensure the notifications mailbox env var (reuse existing notifications sender var if present, or add e.g. `NOTIFICATIONS_EMAIL_ADDRESS`) maps to:
+     * **Dev (`env.test` / dev):** `notificationsprocucev@gmail.com`
+     * **Prod:** `notifications@procucev.store`
+
+2. **Admin Account Creation Dispatch:**
+   * Locate the Admin endpoints/services that create new **Buyer** accounts or new **Vendor** accounts and dispatch their login credentials.
+   * Route those Admin-triggered credential emails to send from the configured **Notifications mailbox** (`From` and `Reply-To`), instead of `gmtrfq...` or `invitations...`.
+   * **Important:** Only apply this to **Admin-created** accounts. Do NOT change Category Manager new-vendor credential dispatch (must remain `gmtrfq...`).
+
+---
+
+## Verification Checklist
+1. **Mode 1, 2, 3 (Buyer's own vendor):** Creating an RFQ on a cold Worker isolate sends the invite from `gmtrfq...`, includes the buyer's company name, and replying creates a quote.
+2. **Mode 0, 2, 3 (Procucev Network vendor):** Sends from `invitations...` and replying does NOT create a quote.
+3. **Category Manager:** Adding/inviting vendors and sending new vendor credentials still goes via `gmtrfq...` with zero regressions.
+4. **Admin:** Creating a new Buyer or Vendor account sends login credentials from `notificationsprocucev@gmail.com` (dev) / `notifications@procucev.store` (prod) via env config.
+```
+
+
+---
+
+### Prompt 533
+
+**Timestamp**: 2026-12-08T15:45:13+05:30
+
+```text
+create the pr and pass all the coverages and ready to merge in test-v3
+```
+
+
+---
+
+### Prompt 534
+
+**Timestamp**: 2026-12-08T16:40:47+05:30
+
+```text
+continue it is still running from 6 hr skip the step and commit the changes and pass the coverges
+```
+
+
+---
+
+### Prompt 535
+
+**Timestamp**: 2026-12-08T17:53:52+05:30
+
+```text
+how much time it is running 1 background task please raise the pr as fast as possible
+### Prompt 535
+
+**Timestamp**: 2026-12-08T17:50:17+05:30
+
+```text
+pr test cases is fail and gemini pr check alsoo fail please pass all the coverages and checks
+```
+
+
+---
+
+### Prompt 536
+
+**Timestamp**: 2026-12-09T12:00:27+05:30
+
+```text
+why data is not displaying 
+```

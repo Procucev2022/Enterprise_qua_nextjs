@@ -5747,6 +5747,36 @@ class StoreService {
     return newRFQ;
   }
 
+  /**
+   * Hydrates uncached assigned vendors from D1 sequentially before building
+   * invitation targets so buyer-owned vendors on a cold isolate retain full
+   * ownership metadata (source, buyerId, buyerAccountId, addedByBuyerCompany).
+   */
+  async _hydrateAssignedVendorsFromDB(vendors = []) {
+    if (!pool.hasStorage() || !Array.isArray(vendors) || vendors.length === 0) return;
+    if (!Array.isArray(this.vendors)) this.vendors = [];
+    const seenIds = new Set();
+    for (const candidate of vendors) {
+      const vendorId = candidate && typeof candidate === 'object'
+        ? String(candidate.id || '').trim()
+        : String(candidate || '').trim();
+      if (!vendorId || seenIds.has(vendorId)) continue;
+      seenIds.add(vendorId);
+      if (this.getVendorById(vendorId, 'all')) continue;
+      try {
+        const fromDb = await domainQueries.getVendorByIdFromDB(vendorId);
+        if (fromDb && !this.getVendorById(vendorId, 'all')) {
+          this.vendors.push(fromDb);
+        }
+      } catch (err) {
+        logger.warn('Assigned vendor DB hydration fallback failed', {
+          vendorId,
+          error: err?.message,
+        }, 'STORE_SERVICE');
+      }
+    }
+  }
+
   async createRFQDurably(rfqData, requestingBuyerAccount = null) {
     const requestedId = rfqData && rfqData.id;
     const storageConfigured = pool.hasStorage();
@@ -5821,6 +5851,10 @@ class StoreService {
       if (storageConfigured) {
         this.rfqs = this.rfqs.filter((rfq) => rfq.id !== requestedId);
       }
+    }
+
+    if (storageConfigured && rfqData && Array.isArray(rfqData.assignedVendors) && rfqData.assignedVendors.length > 0) {
+      await this._hydrateAssignedVendorsFromDB(rfqData.assignedVendors);
     }
 
     const created = this.createRFQ(rfqData, requestingBuyerAccount, {
@@ -6132,7 +6166,7 @@ class StoreService {
       const emailKey = recipientEmail.toLowerCase();
       if (targetsByEmail.has(emailKey)) continue;
 
-      const resolvedVendor = (vendor.id ? this.getVendorById(vendor.id, 'all') : null) || vendor;
+      const resolvedVendor = resolved ? { ...vendor, ...resolved } : vendor;
       const creditInfo = this.checkVendorQuotationEligibility(resolvedVendor);
       const isBuyerUploaded = this.isBuyerUploaded(resolvedVendor);
       const cmAssigned = Boolean(isCmAssigned || cmRoleActor || vendor.isCmAssigned || resolvedVendor.isCmAssigned);
@@ -6174,6 +6208,18 @@ class StoreService {
         name: resolvedVendor.name || vendor.name,
         contactPerson: resolvedVendor.contactPerson || vendor.contactPerson,
         source: resolvedVendor.source || vendor.source,
+        ...(resolvedVendor.vendorCategory || vendor.vendorCategory
+          ? { vendorCategory: resolvedVendor.vendorCategory || vendor.vendorCategory }
+          : {}),
+        ...(resolvedVendor.buyerId || vendor.buyerId
+          ? { buyerId: resolvedVendor.buyerId || vendor.buyerId }
+          : {}),
+        ...(resolvedVendor.buyerAccountId || vendor.buyerAccountId
+          ? { buyerAccountId: resolvedVendor.buyerAccountId || vendor.buyerAccountId }
+          : {}),
+        ...(resolvedVendor.addedByBuyerCompany || vendor.addedByBuyerCompany
+          ? { addedByBuyerCompany: resolvedVendor.addedByBuyerCompany || vendor.addedByBuyerCompany }
+          : {}),
         isBuyerUploaded,
         isCmAssigned: cmAssigned,
         isCmCreated: cmCreated,
@@ -6196,6 +6242,7 @@ class StoreService {
         inviteOrigin: routing.origin,
         senderMailbox: routing.replyTo || null,
         replyToQuoteAllowed: routing.replyToQuoteAllowed,
+        isBuyerUploaded,
         isCmAssigned: cmAssigned,
         isCmCreated: cmCreated,
         freeCreditsRemaining: creditInfo.freeCreditsRemaining,
@@ -6266,6 +6313,7 @@ class StoreService {
     actorRole = null,
     isCmAssigned = false,
   } = {}) {
+    await this._hydrateAssignedVendorsFromDB(additions);
     let committedAdditions = [];
     let invitationTargets = [];
     const updatedRFQ = await this.updateRFQDurably(id, (current) => {
@@ -7610,6 +7658,8 @@ class StoreService {
       (Array.isArray(vendor.mappedBuyerIds) && vendor.mappedBuyerIds.length > 0) ||
       (Array.isArray(vendor.buyerIds) && vendor.buyerIds.length > 0)
     ) return true;
+    const vc = String(vendor.vendorCategory || '').toLowerCase().trim();
+    if (vc === 'client list' || vc === 'client_list') return true;
     const s = String(vendor.source || '').toLowerCase().trim();
     const id = String(vendor.id || '').toLowerCase().trim();
     return Boolean(
@@ -9506,7 +9556,6 @@ class StoreService {
       }
 
       const categoryLabel = updated.category || this._rfqCategorySignals(updated)[0] || 'your categories';
-      const autoChannelTasks = [];
       const autoNotifications = [];
       try {
         for (const vendor of resolvedAdditions) {
@@ -9581,27 +9630,10 @@ class StoreService {
             );
           }
 
-          if (vendor.phone && (updated.sourcingMode === 'mode_2' || updated.sourcingMode === 'mode_3')) {
-            // Initial SMS is scheduled 5 minutes after RFQ creation by rfqChaserScheduler.scheduleRFQChasers above.
-            autoChannelTasks.push(() => ({
-              promise: whatsAppService.sendRFQInvitationWhatsApp({
-                phone: vendor.phone,
-                vendorName: vendor.name,
-                contactPerson: vendor.contactPerson,
-                rfqNumber: updated.rfqNumber,
-                rfqTitle: updated.title,
-                vendorEmail: vendor.email,
-                deliveryDate: updated.targetDeliveryDate || updated.deadline,
-                deliveryLocation: updated.deliveryLocation || updated.deliveryCity,
-              }),
-              errorMessage: 'Failed to dispatch initial WhatsApp prompt',
-              metadata: {},
-              feedDetails: { channel: 'whatsapp', vendor, rfqNumber: updated.rfqNumber, buyerAccountId: updated.buyerAccountId },
-            }));
-          }
+          // Initial SMS (5m) and WhatsApp reminder (12h) are scheduled after RFQ creation
+          // by rfqChaserScheduler.scheduleRFQChasers above — never send WhatsApp immediately.
         }
         this._persistNotifications(autoNotifications);
-        this._dispatchChannelWave(autoChannelTasks);
       } catch (dispatchError) {
         logger.error('RFQ assignments were saved but automatic vendor dispatch failed', {
           rfqId: updated.id,

@@ -91,8 +91,3 @@ backend/scripts/local_identity_seed.sql
 
 # Google OAuth client credentials (used by backend/scripts/get-gmail-refresh-token.js)
 client_secret*.json
-
-# Playwright E2E Reports & Artifacts
-playwright-report/
-test-results/
-playwright-summary.md

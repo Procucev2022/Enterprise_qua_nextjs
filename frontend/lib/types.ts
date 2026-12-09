@@ -4445,3 +4445,89 @@ export interface SyncingIndicatorProps {
   /** `data-testid` for the badge. Defaults to `LOADING_INDICATOR_TEST_IDS.syncing`. */
   testId?: string;
 }
+
+
+export interface CategorySummaryMinorCategory {
+  name: string;
+  rfqsCount: number;
+  quotesCount: number;
+  availableVendorsCount: number;
+}
+
+export type CategoryDemandStatus = 'High Demand' | 'Optimal' | 'Growing' | 'Emerging' | 'No Activity';
+
+export interface CategorySummaryDivision {
+  division: string;
+  categoriesCount: number;
+  rfqsCount: number;
+  quotesCount: number;
+  growthPercentage: number | null;
+  demandStatus: CategoryDemandStatus;
+  activeBuyers: string[];
+  availableVendorsCount: number;
+  minorCategories: CategorySummaryMinorCategory[];
+}
+
+export interface CategorySummaryAllCategory {
+  categoryName: string;
+  division: string;
+  rfqsCount: number;
+  quotesCount: number;
+  activeBuyersCount: number;
+  availableVendorsCount: number;
+}
+
+export interface CategorySummaryTopCategory extends CategorySummaryAllCategory {
+  rank: number;
+}
+
+export interface CategorySummaryRfqRecord {
+  id: string;
+  rfqNumber: string;
+  title: string;
+  category: string;
+  division: string;
+  buyerAccountName: string;
+  status: string;
+  quotesCount: number;
+  createdAt: string;
+}
+
+export interface CategorySummaryQuoteRecord {
+  rfqId: string;
+  rfqNumber: string;
+  category: string;
+  division: string;
+  vendorName: string;
+  vendorId?: string;
+  unitPrice: number | null;
+  totalPrice: number | null;
+  leadTimeDays: number | null;
+  complianceStatus: string;
+  createdAt: string;
+}
+
+export interface CategorySummaryKPI {
+  totalDivisions: number;
+  totalCategories: number;
+  topRfqCategory: {
+    name: string;
+    division: string;
+    rfqsCount: number;
+    quotesCount: number;
+  } | null;
+  totalRfqs: number;
+  rfqsGrowth: number | null;
+  totalQuotes: number;
+  responseRate: number;
+}
+
+export interface CategorySummaryResponse {
+  success: boolean;
+  kpi: CategorySummaryKPI;
+  divisions: CategorySummaryDivision[];
+  allCategories: CategorySummaryAllCategory[];
+  topCategories: CategorySummaryTopCategory[];
+  rfqRecords: CategorySummaryRfqRecord[];
+  quoteRecords: CategorySummaryQuoteRecord[];
+}
