@@ -212,6 +212,65 @@ function nextAllowedCallTime(date, window, offsetMinutes = getTimezoneOffsetMinu
   return new Date(nextLocalStart - offsetMinutes * 60000);
 }
 
+// Daily limit per vendor phone, across all RFQs: the first automatic call,
+// then one more only if that call was not picked up; other calls wait for the
+// next day. Set with
+// OBD_MAX_CALLS_PER_VENDOR_PER_DAY (default 2, at least 1).
+const DEFAULT_MAX_CALLS_PER_VENDOR_PER_DAY = 2;
+// A call whose result has not come back yet blocks the next call to the same
+// phone: the next one waits this long, and is dropped once the earlier call is
+// older than RESULT_WAIT_LIMIT_MINUTES without a result.
+const RESULT_WAIT_MINUTES = 30;
+const RESULT_WAIT_LIMIT_MINUTES = 120;
+// Stored states of a call whose final result has not come back yet
+// ("initiated" is what ICS reports while the call is still going on).
+const PENDING_CALL_STATUSES = new Set(['queued', 'sent', 'initiated']);
+
+function getMaxCallsPerVendorPerDay() {
+  const parsed = Number.parseInt(readEnv('OBD_MAX_CALLS_PER_VENDOR_PER_DAY'), 10);
+  return Number.isFinite(parsed) && parsed >= 1 ? Math.min(parsed, 10) : DEFAULT_MAX_CALLS_PER_VENDOR_PER_DAY;
+}
+
+/** Start of the local (IST by default) calendar day that `date` falls in. */
+function startOfCallDay(date, offsetMinutes = getTimezoneOffsetMinutes()) {
+  const local = new Date(date.getTime() + offsetMinutes * 60000);
+  const localMidnight = Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate());
+  return new Date(localMidnight - offsetMinutes * 60000);
+}
+
+/**
+ * Whether one more automatic call may go to a vendor's phone today, given the
+ * calls already placed to that phone since the start of the day (any RFQ).
+ * One call per day; a second only when the previous call was not picked up.
+ * A call that may not go today is moved to the start of the next day, where
+ * the rules are checked again (a vendor who has quoted by then is not called).
+ *
+ * @param {{ status?: string, created_at?: string }[]} callsToday
+ * @param {object} [options] { now: Date, maxPerDay: number }
+ * @returns {{ action: 'call' } | { action: 'defer', reason: string, fireAt: Date }}
+ */
+function decideDailyVendorCall(callsToday, { now = new Date(), maxPerDay = getMaxCallsPerVendorPerDay() } = {}) {
+  const tomorrow = (reason) => ({ action: 'defer', reason, fireAt: new Date(startOfCallDay(now).getTime() + 86400000) });
+  const calls = (Array.isArray(callsToday) ? callsToday : [])
+    .filter(Boolean)
+    .slice()
+    .sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
+  if (calls.length === 0) return { action: 'call' };
+  const statuses = calls.map((c) => String(c.status || '').toLowerCase());
+  if (statuses.includes('answered')) return tomorrow('vendor_answered_today');
+  if (calls.length >= maxPerDay) return tomorrow('vendor_daily_call_limit');
+  const latest = statuses[0];
+  if (PENDING_CALL_STATUSES.has(latest)) {
+    const placedAt = Date.parse(calls[0].created_at || '');
+    if (Number.isFinite(placedAt) && now.getTime() - placedAt < RESULT_WAIT_LIMIT_MINUTES * 60000) {
+      return { action: 'defer', reason: 'waiting_for_previous_call_result', fireAt: new Date(now.getTime() + RESULT_WAIT_MINUTES * 60000) };
+    }
+    return tomorrow('previous_call_result_unknown');
+  }
+  if (RETRYABLE_CALL_STATUSES.has(latest)) return { action: 'call' };
+  return tomorrow(`previous_call_${latest || 'unknown'}`);
+}
+
 function _matchVendor(entry, vendor) {
   if (!entry || !vendor) return false;
   const ids = [vendor.id, vendor.vendorId].filter(Boolean).map(String);
@@ -409,6 +468,10 @@ module.exports = {
   parseCallHours,
   getCallHours,
   nextAllowedCallTime,
+  DEFAULT_MAX_CALLS_PER_VENDOR_PER_DAY,
+  getMaxCallsPerVendorPerDay,
+  startOfCallDay,
+  decideDailyVendorCall,
   mergeVendorWithRfq,
   classifyVendor,
   hasVendorQuoted,

@@ -4676,14 +4676,16 @@ async function markChaserJobFailedInDB(id, errorMessage, attempts = 1) {
 
 /**
  * Put a claimed chaser job back in the queue for a later time without counting
- * it as a failure (used when a call is due outside calling hours).
+ * it as a failure (a call outside calling hours, over the vendor's daily limit,
+ * or refused by the gateway's hourly limit). Its attempt count starts again, so
+ * a job that is moved many times is not dropped after its first real failure.
  * @returns {Promise<boolean>} true when the job was moved
  */
 async function rescheduleChaserJobInDB(id, fireAtIso) {
   if (!pool.hasStorage() || !id) return false;
   const result = await pool.query(
     `UPDATE chaser_queue
-        SET status = 'queued', fire_at = $2, fired_at = NULL, updated_at = CURRENT_TIMESTAMP
+        SET status = 'queued', fire_at = $2, fired_at = NULL, attempts = 0, updated_at = CURRENT_TIMESTAMP
       WHERE id = $1 AND status IN ${CHASER_CLAIMED_STATUSES_SQL}
       RETURNING id`,
     [id, fireAtIso],
