@@ -65,11 +65,13 @@ function resolveAllVendorsErrorMessage(
 }
 
 function getAllVendorsRequestPageSize(searchText: string): number {
-  const tokenCount = parseSearchTokens(searchText).length;
+  const tokens = parseSearchTokens(searchText);
+  const tokenCount = tokens.length;
   if (tokenCount <= 1) return ALL_VENDORS_PAGE_SIZE;
+  const perTokenFactor = tokens.some((token) => !token.includes('@')) ? 10 : 5;
   return Math.min(
     VENDOR_DIRECTORY_QUERY_SCHEMA.pageSize.max,
-    Math.max(ALL_VENDORS_PAGE_SIZE, tokenCount * 5)
+    Math.max(ALL_VENDORS_PAGE_SIZE, tokenCount * perTokenFactor)
   );
 }
 
