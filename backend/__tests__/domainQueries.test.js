@@ -2674,6 +2674,7 @@ describe('Domain queries (vendors + RFQs, Neon PostgreSQL)', () => {
       await expect(domainQueries.rescheduleChaserJobInDB('job-1', '2026-12-04T03:30:00.000Z')).resolves.toBe(true);
       expect(pool.pool.query).toHaveBeenCalledWith(expect.stringContaining("status IN ('processing', 'dispatching')"), ['job-1', '2026-12-04T03:30:00.000Z']);
       expect(pool.pool.query.mock.calls[0][0]).toContain("SET status = 'queued'");
+      expect(pool.pool.query.mock.calls[0][0]).toContain('attempts = 0');
 
       pool.pool.query.mockResolvedValue({ rows: [] });
       await expect(domainQueries.rescheduleChaserJobInDB('job-1', 'x')).resolves.toBe(false);
