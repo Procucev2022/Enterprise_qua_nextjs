@@ -17,7 +17,7 @@ const {
   isProcucevCorporateEmail,
   canAccessUnmaskedVendorContacts,
 } = require('../config/constants');
-const { derivePanFromGstin } = require('../config/validationSchemas');
+const { derivePanFromGstin, normalize10DigitMobileInput } = require('../config/validationSchemas');
 const vendorDirectorySessionQueries = require('../db/vendorDirectorySessionQueries');
 const pool = require('../db/pool');
 const identityQueries = require('../db/identityQueries');
@@ -509,7 +509,7 @@ async function authenticateWithPassword(email, password, ipAddress, mobile) {
   }
 
   const normalizedEmail = email.trim().toLowerCase();
-  const submittedMobile = String(mobile).trim();
+  const submittedMobile = normalize10DigitMobileInput(String(mobile));
 
   // Stage 1 — identity. Reported as a wrong pair rather than blamed on the
   // password, so a visitor who mistyped their mobile number is told exactly that
@@ -893,7 +893,7 @@ async function requestOtp(email, mobile, roleHint, ipAddress, isRegistration = f
   }
 
   const normalizedEmail = email.trim().toLowerCase();
-  const submittedMobile = String(mobile).trim();
+  const submittedMobile = normalize10DigitMobileInput(String(mobile));
 
   let user = null;
   if (isRegistration) {
@@ -1088,9 +1088,10 @@ async function verifyOtp(email, code, ipAddress, mobile) {
 
   const normalizedEmail = email.trim().toLowerCase();
   const submittedMobile = String(mobile).trim();
+  const normalizedMobile = normalize10DigitMobileInput(submittedMobile);
   const otpKey = buildOtpKey(normalizedEmail, submittedMobile);
 
-  const user = await loadIdentityUser(normalizedEmail, submittedMobile);
+  const user = await loadIdentityUser(normalizedEmail, normalizedMobile);
   let storedOtp = await authSessionQueries.findOtp(otpKey);
   if (!storedOtp) {
     // Fallback: Check channel-specific email key if registration/dual OTP was dispatched
@@ -1098,7 +1099,7 @@ async function verifyOtp(email, code, ipAddress, mobile) {
   }
   if (!storedOtp) {
     // Fallback: Check clean national digits in case phone formatting varied
-    const cleanDigits = submittedMobile.replace(/\D/g, '');
+    const cleanDigits = normalizedMobile || submittedMobile.replace(/\D/g, '');
     if (cleanDigits && cleanDigits !== submittedMobile) {
       storedOtp = await authSessionQueries.findOtp(buildOtpKey(normalizedEmail, cleanDigits));
     }

@@ -1608,7 +1608,7 @@ ${QUA_AI_EMAIL_SUPPORT.COMPANY_NAME}`;
         </tr>
         <tr>
           <td style="padding: 8px 0; color: #64748b; font-weight: 600;">Temporary Password</td>
-          <td style="padding: 8px 0; color: #0f172a; font-weight: 700;"><code style="display: inline-block; user-select: all; -webkit-user-select: all; background-color: #e2e8f0; padding: 3px 8px; border-radius: 4px; font-family: monospace; font-weight: 700;">${escapeHtml(safeTempPassword)}</code></td>
+          <td style="padding: 8px 0; color: #0f172a; font-weight: 700;"><span style="display: inline-block; background-color: #e2e8f0; padding: 3px 8px; border-radius: 4px;"><code style="user-select: all; -webkit-user-select: all; font-family: monospace; font-weight: 700;">${escapeHtml(safeTempPassword)}</code></span></td>
         </tr>
         <tr>
           <td style="padding: 8px 0; color: #64748b; font-weight: 600;">Login URL</td>

@@ -23,6 +23,7 @@ const {
   DUMMY_PAN_MESSAGE,
   VALIDATION_SCHEMAS,
   validatePayload,
+  normalize10DigitMobileInput,
   isDummyPan,
   usablePan,
   clearDummyPanFields,
@@ -1193,6 +1194,20 @@ async function createVendor(req, res, next) {
         return res.status(400).json({ success: false, error: 'Enter a valid vendor email address.' });
       }
       body.email = normalizedEmail;
+    } else if (typeof body.email === 'string' && body.email.trim()) {
+      body.email = body.email.trim().toLowerCase();
+    }
+    if (typeof body.password === 'string') {
+      body.password = body.password.trim();
+    }
+    if (typeof body.tempPassword === 'string') {
+      body.tempPassword = body.tempPassword.trim();
+    }
+    if (typeof body.phone === 'string' && body.phone.trim()) {
+      body.phone = normalize10DigitMobileInput(body.phone);
+    }
+    if (typeof body.contactPhone === 'string' && body.contactPhone.trim()) {
+      body.contactPhone = normalize10DigitMobileInput(body.contactPhone);
     }
     if (addedByBuyerCompany) {
       body.addedByBuyerCompany = addedByBuyerCompany;
@@ -1229,9 +1244,14 @@ async function createVendor(req, res, next) {
       }
     }
     const phone = body.contactPhone || body.phone;
+    const normalizedPhoneKey = phone ? normalize10DigitMobileInput(String(phone)) : '';
     if (!existingVendorRecord && phone && Array.isArray(storeService.vendors)) {
       const existingByPhone = storeService.vendors.find(
-        (v) => (v.contactPhone && v.contactPhone === phone) || (v.phone && v.phone === phone)
+        (v) =>
+          (v.contactPhone &&
+            (v.contactPhone === phone || normalize10DigitMobileInput(String(v.contactPhone)) === normalizedPhoneKey)) ||
+          (v.phone &&
+            (v.phone === phone || normalize10DigitMobileInput(String(v.phone)) === normalizedPhoneKey))
       );
       if (existingByPhone) {
         if (!rfqContext.rfq) {
