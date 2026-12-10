@@ -93,6 +93,41 @@ describe('Email-to-RFQ Delivery Date & Address Resolution', () => {
         Date.UTC(2026, 11, 11, 23, 59, 59, 999) - (5 * 60 + 30) * 60 * 1000
       );
     });
+
+    test('formats omitted deadline in IST when clampedClosingMs is between 00:00 and 05:29 IST (previous UTC day)', async () => {
+      // 2026-12-10 01:00 IST is 2026-12-09 19:30 UTC; adding RFQ_AUTO_CLOSE_AFTER_MS (48h) lands at 01:00 IST on 2026-12-12 (19:30 UTC on 2026-12-11)
+      jest.useFakeTimers().setSystemTime(new Date('2026-12-09T19:30:00.000Z'));
+      const rfq = await storeService.createRFQ(
+        {
+          title: 'Early-morning IST RFQ',
+          createdAt: '2026-12-09 19:30 UTC',
+          targetDeliveryDate: '2026-12-20',
+          extractedEntities: [{ itemName: 'Valve', quantity: 5, unit: 'Nos' }],
+        },
+        buyerAccount()
+      );
+
+      const expectedIstDeadline = rfqIngestionService.getIstDateString(new Date(rfq.closingDeadline), 0);
+      expect(rfq.closingDeadline.slice(0, 10)).not.toBe(expectedIstDeadline);
+      expect(rfq.deadline).toBe(expectedIstDeadline);
+      expect(rfq.deadline).not.toBe(rfq.targetDeliveryDate);
+    });
+
+    test('clamps explicit deadline to targetDeliveryDate when deadline exceeds targetDeliveryDate', async () => {
+      jest.useFakeTimers().setSystemTime(new Date('2026-12-10T11:45:00+05:30'));
+      const rfq = await storeService.createRFQ(
+        {
+          title: 'Explicit Deadline Clamp RFQ',
+          deadline: '2026-12-25',
+          targetDeliveryDate: '2026-12-18',
+          extractedEntities: [{ itemName: 'Flange', quantity: 4, unit: 'Nos' }],
+        },
+        buyerAccount()
+      );
+
+      expect(rfq.targetDeliveryDate).toBe('2026-12-18');
+      expect(rfq.deadline).toBe('2026-12-18');
+    });
   });
 
   describe('2. PincodeService 5-Step Address Resolution & Caching', () => {
