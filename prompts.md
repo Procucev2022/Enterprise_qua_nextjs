@@ -11924,3 +11924,25 @@ The model order should be
     'gemini-3.6-flash',
     'gemini-3.5-flash',
 ```
+
+
+---
+
+### Prompt 536
+
+**Timestamp**: 2026-12-09T21:30:27+05:30
+
+```text
+Can we specify gemini model order in env?
+```
+
+
+---
+
+### Prompt 538
+
+**Timestamp**: 2026-12-10T06:25:41+05:30
+
+```text
+Thinking method should be highest for RFQ via email, as we have sufficient time & this is backend operation, we want best accuracy
+```

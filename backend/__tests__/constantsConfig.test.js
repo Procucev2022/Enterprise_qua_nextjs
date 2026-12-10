@@ -480,7 +480,84 @@ describe('GEMINI_CONFIG getters and setters', () => {
     GEMINI_CONFIG.MODELS = [];
     expect(GEMINI_CONFIG.PRIMARY_MODEL).toBe('gemini-3.5-flash-lite');
 
-    GEMINI_CONFIG.MODELS = origModels;
+    GEMINI_CONFIG.MODELS = null;
+    expect(GEMINI_CONFIG.MODELS).toEqual(origModels);
+  });
+
+  test('resolves GEMINI_UI_MODELS, GEMINI_MODELS, GEMINI_EMAIL_MODELS, and GEMINI_FAST_MODELS from process.env and __CF_ENV__', () => {
+    const savedUi = process.env.GEMINI_UI_MODELS;
+    const savedLegacy = process.env.GEMINI_MODELS;
+    const savedEmail = process.env.GEMINI_EMAIL_MODELS;
+    const savedFast = process.env.GEMINI_FAST_MODELS;
+    const savedCfEnv = globalThis.__CF_ENV__;
+
+    try {
+      GEMINI_CONFIG.MODELS = null;
+      GEMINI_CONFIG.EMAIL_MODELS = null;
+      GEMINI_CONFIG.FAST_MODELS = null;
+      delete process.env.GEMINI_UI_MODELS;
+      delete process.env.GEMINI_MODELS;
+      delete process.env.GEMINI_EMAIL_MODELS;
+      delete process.env.GEMINI_FAST_MODELS;
+      delete globalThis.__CF_ENV__;
+
+      // Code defaults: UI starts with flash-lite; email starts with gemini-4-hydrogen
+      expect(GEMINI_CONFIG.UI_MODELS[0]).toBe('gemini-3.5-flash-lite');
+      expect(GEMINI_CONFIG.EMAIL_MODELS[0]).toBe('gemini-4-hydrogen');
+      expect(GEMINI_CONFIG.FAST_MODELS).toEqual(GEMINI_CONFIG.MODELS);
+
+      // Blank env values fall back safely to defaults
+      process.env.GEMINI_MODELS = '   ';
+      process.env.GEMINI_EMAIL_MODELS = '';
+      expect(GEMINI_CONFIG.MODELS[0]).toBe('gemini-3.5-flash-lite');
+      expect(GEMINI_CONFIG.EMAIL_MODELS[0]).toBe('gemini-4-hydrogen');
+
+      // Legacy GEMINI_MODELS overrides UI models when GEMINI_UI_MODELS is unset
+      process.env.GEMINI_MODELS = 'gemini-3.6-flash, gemini-3.5-flash, gemini-3.6-flash';
+      expect(GEMINI_CONFIG.MODELS).toEqual(['gemini-3.6-flash', 'gemini-3.5-flash']);
+
+      // GEMINI_UI_MODELS takes precedence over GEMINI_MODELS; GEMINI_EMAIL_MODELS & GEMINI_FAST_MODELS independent
+      process.env.GEMINI_UI_MODELS = 'gemini-3.5-flash-lite, gemini-4-hydrogen';
+      process.env.GEMINI_EMAIL_MODELS = 'gemini-4-hydrogen, gemini-3.8-flash';
+      process.env.GEMINI_FAST_MODELS = 'gemini-3.1-flash-lite';
+      expect(GEMINI_CONFIG.MODELS).toEqual(['gemini-3.5-flash-lite', 'gemini-4-hydrogen']);
+      expect(GEMINI_CONFIG.EMAIL_MODELS).toEqual(['gemini-4-hydrogen', 'gemini-3.8-flash']);
+      expect(GEMINI_CONFIG.FAST_MODELS).toEqual(['gemini-3.1-flash-lite']);
+
+      // Cloudflare Worker globalThis.__CF_ENV__ fallback when process.env is unset
+      delete process.env.GEMINI_UI_MODELS;
+      delete process.env.GEMINI_MODELS;
+      delete process.env.GEMINI_EMAIL_MODELS;
+      delete process.env.GEMINI_FAST_MODELS;
+      globalThis.__CF_ENV__ = {
+        GEMINI_UI_MODELS: 'cf-ui-1, cf-ui-2',
+        GEMINI_EMAIL_MODELS: 'cf-email-1, cf-email-2',
+      };
+      expect(GEMINI_CONFIG.MODELS).toEqual(['cf-ui-1', 'cf-ui-2']);
+      expect(GEMINI_CONFIG.EMAIL_MODELS).toEqual(['cf-email-1', 'cf-email-2']);
+
+      // UI_MODELS alias setter + EMAIL_MODELS / FAST_MODELS direct setters
+      GEMINI_CONFIG.UI_MODELS = 'override-ui-1, override-ui-2';
+      GEMINI_CONFIG.EMAIL_MODELS = ['override-email-1'];
+      GEMINI_CONFIG.FAST_MODELS = ['override-fast-1'];
+      expect(GEMINI_CONFIG.MODELS).toEqual(['override-ui-1', 'override-ui-2']);
+      expect(GEMINI_CONFIG.EMAIL_MODELS).toEqual(['override-email-1']);
+      expect(GEMINI_CONFIG.FAST_MODELS).toEqual(['override-fast-1']);
+    } finally {
+      GEMINI_CONFIG.MODELS = null;
+      GEMINI_CONFIG.EMAIL_MODELS = null;
+      GEMINI_CONFIG.FAST_MODELS = null;
+      if (savedUi === undefined) delete process.env.GEMINI_UI_MODELS;
+      else process.env.GEMINI_UI_MODELS = savedUi;
+      if (savedLegacy === undefined) delete process.env.GEMINI_MODELS;
+      else process.env.GEMINI_MODELS = savedLegacy;
+      if (savedEmail === undefined) delete process.env.GEMINI_EMAIL_MODELS;
+      else process.env.GEMINI_EMAIL_MODELS = savedEmail;
+      if (savedFast === undefined) delete process.env.GEMINI_FAST_MODELS;
+      else process.env.GEMINI_FAST_MODELS = savedFast;
+      if (savedCfEnv === undefined) delete globalThis.__CF_ENV__;
+      else globalThis.__CF_ENV__ = savedCfEnv;
+    }
   });
 });
 

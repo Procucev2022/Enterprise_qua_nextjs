@@ -248,10 +248,14 @@ function resolveApiKeys() {
 
 /**
  * Models to attempt in order, deduplicated.
- * - `tier === 'fast'`: lightweight Flash-Lite chain for Excel schema-mapping, metadata, and classification.
- * - `tier === 'extraction'` (default): full Gemini 3.8 Flash primary chain for multimodal & complex documents.
+ * - `tier === 'email'`: accuracy-first chain for background email RFQ & vendor quote extraction (`GEMINI_EMAIL_MODELS`).
+ * - `tier === 'fast'`: lightweight chain for UI metadata/schema-mapping/classification (`GEMINI_FAST_MODELS`).
+ * - `tier === 'ui'` / `'extraction'` (default): lowest-latency UI chain (`GEMINI_UI_MODELS` / `GEMINI_MODELS`).
  */
 function resolveModelChain(tier = 'extraction') {
+  if (tier === 'email' && Array.isArray(GEMINI_CONFIG.EMAIL_MODELS) && GEMINI_CONFIG.EMAIL_MODELS.length > 0) {
+    return Array.from(new Set(GEMINI_CONFIG.EMAIL_MODELS.filter(Boolean)));
+  }
   if (tier === 'fast' && Array.isArray(GEMINI_CONFIG.FAST_MODELS) && GEMINI_CONFIG.FAST_MODELS.length > 0) {
     return Array.from(new Set(GEMINI_CONFIG.FAST_MODELS.filter(Boolean)));
   }
@@ -263,14 +267,23 @@ function resolveModelChain(tier = 'extraction') {
 
 /**
  * Resolve model-appropriate thinkingConfig for Gemini REST requests.
- * - Gemini 3.x/4.x `-lite` models support `MINIMAL` (lowest latency).
- * - Full Gemini 3.x Flash and Gemini 4.x models (`gemini-4-hydrogen`, `gemini-3.8-flash`..`3.5-flash`)
- *   reject `MINIMAL` with HTTP 400 and require `LOW` (or higher).
- * - Legacy Gemini 2.5 models use `thinkingBudget: 0`.
+ * - Background email extraction (`tier === 'email'`): uses highest thinking (`HIGH` for
+ *   Gemini 3.x/4.x, dynamic max `-1` for Gemini 2.5) for maximum accuracy.
+ * - UI / fast extraction: uses lowest supported latency (`MINIMAL` for `-lite`, `LOW` for
+ *   full Gemini 3.x/4.x, `0` for Gemini 2.5).
  */
-function resolveThinkingConfig(model) {
+function resolveThinkingConfig(model, tier = 'extraction') {
   const name = String(model || '').toLowerCase();
   const isModernFamily = name.startsWith('gemini-3') || name.startsWith('gemini-4');
+  if (tier === 'email') {
+    if (isModernFamily) {
+      return { thinkingLevel: GEMINI_CONFIG.EMAIL_THINKING_LEVEL || 'HIGH' };
+    }
+    if (name.startsWith('gemini-2.5')) {
+      return { thinkingBudget: -1 };
+    }
+    return null;
+  }
   if (isModernFamily && name.includes('-lite')) {
     return { thinkingLevel: GEMINI_CONFIG.THINKING_LEVEL || 'MINIMAL' };
   }
@@ -822,6 +835,34 @@ let roundRobinKeyIndex = 0;
 const modelKeyIndices = new Map();
 const keyCooldowns = new Map();
 let activeModelIndex = 0;
+let activeEmailModelIndex = 0;
+
+function getTierModelIndex(tier) {
+  if (tier === 'email') return activeEmailModelIndex;
+  if (tier === 'fast') return 0;
+  return activeModelIndex;
+}
+
+function setTierModelIndex(tier, modelIdx, recordFailover = false) {
+  if (tier === 'fast') return;
+  if (tier === 'email') {
+    if (recordFailover || modelIdx !== activeEmailModelIndex) {
+      lastFailoverTimestamp = modelIdx > 0 ? Date.now() : 0;
+    }
+    activeEmailModelIndex = modelIdx;
+    return;
+  }
+  if (recordFailover || modelIdx !== activeModelIndex) {
+    lastFailoverTimestamp = modelIdx > 0 ? Date.now() : 0;
+  }
+  activeModelIndex = modelIdx;
+}
+
+function resolveTierPerModelTimeout(tier) {
+  if (tier === 'fast') return Number(GEMINI_CONFIG.FAST_TASK_TIMEOUT_MS) || 0;
+  if (tier === 'email') return Number(GEMINI_CONFIG.EMAIL_PER_MODEL_TIMEOUT_MS) || 0;
+  return Number(GEMINI_CONFIG.PER_MODEL_TIMEOUT_MS) || 0;
+}
 function getQuotaDate(at = new Date()) {
   const dateParts = new Intl.DateTimeFormat('en-US', {
     timeZone: 'America/Los_Angeles',
@@ -855,14 +896,15 @@ function checkDailyModelReset() {
   const isTtlExpired = lastFailoverTimestamp > 0 && now - lastFailoverTimestamp >= ttlMs;
 
   const hasRotatedModelKey = [...modelKeyIndices.values()].some((index) => index !== 0);
-  if ((isNewDay || isTtlExpired) && (activeModelIndex !== 0 || activeKeyIndex !== 0 || roundRobinKeyIndex !== 0 || hasRotatedModelKey)) {
+  if ((isNewDay || isTtlExpired) && (activeModelIndex !== 0 || activeEmailModelIndex !== 0 || activeKeyIndex !== 0 || roundRobinKeyIndex !== 0 || hasRotatedModelKey)) {
     const chain = resolveModelChain();
     logger.info(
       `Gemini daily quota reset: restoring active model index from ${activeModelIndex} to 0 (${chain[0]}) and active key index to 0.`,
-      { previousModelIndex: activeModelIndex, date: today, reason: isNewDay ? 'new_day' : 'ttl_expired' },
+      { previousModelIndex: activeModelIndex, previousEmailModelIndex: activeEmailModelIndex, date: today, reason: isNewDay ? 'new_day' : 'ttl_expired' },
       'GEMINI'
     );
     activeModelIndex = 0;
+    activeEmailModelIndex = 0;
     activeKeyIndex = 0;
     roundRobinKeyIndex = 0;
     modelKeyIndices.clear();
@@ -940,6 +982,7 @@ function setActiveModelIndex(idx) {
 
 function resetActiveModelIndex() {
   activeModelIndex = 0;
+  activeEmailModelIndex = 0;
   activeKeyIndex = 0;
   roundRobinKeyIndex = 0;
   modelKeyIndices.clear();
@@ -1052,7 +1095,8 @@ async function callModel(
   requestBody,
   timeoutMs = GEMINI_CONFIG.REQUEST_TIMEOUT_MS,
   deadline = null,
-  preferredKeyIndex = null
+  preferredKeyIndex = null,
+  tier = 'extraction'
 ) {
   const url = `${GEMINI_CONFIG.BASE_URL}/${model}:generateContent`;
   const keys = resolveApiKeys();
@@ -1153,7 +1197,7 @@ async function callModel(
     try {
       const modelPayload = { ...requestBody };
       if (modelPayload.generationConfig) {
-        const thinkingConfig = resolveThinkingConfig(model);
+        const thinkingConfig = resolveThinkingConfig(model, tier);
         modelPayload.generationConfig = {
           ...modelPayload.generationConfig,
           ...(thinkingConfig ? { thinkingConfig } : {}),
@@ -1531,14 +1575,17 @@ async function tryHybridSpreadsheetExtraction({
   preParsed,
   deterministicMethod = 'deterministic_spreadsheet',
   schemaMappedMethod = 'ai_schema_mapped_spreadsheet',
+  metadataTier = 'fast',
 }) {
   const hasStructuredPayload = Boolean(
     spreadsheetData && Array.isArray(spreadsheetData.sheets) && spreadsheetData.sheets.length > 0
   );
   const det = preParsed;
-  const fastTimeoutBase = GEMINI_CONFIG.FAST_TASK_TIMEOUT_MS || 12000;
+  const fastTimeoutBase = metadataTier === 'email'
+    ? (GEMINI_CONFIG.EMAIL_PER_MODEL_TIMEOUT_MS || 180000)
+    : (GEMINI_CONFIG.FAST_TASK_TIMEOUT_MS || 12000);
   const remainingBudgetMs = deadline !== null ? Math.max(1000, deadline - Date.now()) : undefined;
-  const fastTimeout = remainingBudgetMs ? Math.min(fastTimeoutBase, remainingBudgetMs) : fastTimeoutBase;
+  const metaTimeout = remainingBudgetMs ? Math.min(fastTimeoutBase, remainingBudgetMs) : fastTimeoutBase;
   const catBlock = categoryPromptBlock();
 
   // Case A: High-confidence deterministic extraction (>= 0.85) — 0 LLM row-transcription calls!
@@ -1562,10 +1609,10 @@ async function tryHybridSpreadsheetExtraction({
       prompt: metaPrompt,
       systemInstruction: catBlock ? `You classify procurement RFQs strictly using the CATEGORY LIST.${catBlock}` : undefined,
       responseSchema: spreadsheetExtractionService.SPREADSHEET_METADATA_RESPONSE_SCHEMA,
-      tier: 'fast',
+      tier: metadataTier,
       label: 'spreadsheet-metadata',
       budgetMs: remainingBudgetMs,
-      perModelTimeoutMs: fastTimeout,
+      perModelTimeoutMs: metaTimeout,
     });
 
     const isAiOk = aiMetaRes.status === EXTRACTION_STATUS.SUCCESS;
@@ -1593,10 +1640,10 @@ async function tryHybridSpreadsheetExtraction({
       prompt: schemaPrompt,
       systemInstruction: catBlock ? `You map spreadsheet BOQ columns and classify RFQs strictly using the CATEGORY LIST.${catBlock}` : undefined,
       responseSchema: spreadsheetExtractionService.SPREADSHEET_SCHEMA_MAP_RESPONSE_SCHEMA,
-      tier: 'fast',
+      tier: metadataTier,
       label: 'spreadsheet-schema-map',
       budgetMs: remainingBudgetMs,
-      perModelTimeoutMs: fastTimeout,
+      perModelTimeoutMs: metaTimeout,
     });
 
     if (schemaRes.status === EXTRACTION_STATUS.SUCCESS && schemaRes.data) {
@@ -1663,12 +1710,12 @@ async function runExtractionBatchPool(
   let nextIdx = 0;
   const workerCount = Math.min(Math.max(1, concurrency || 1), requestSpecs.length);
   const chain = resolveModelChain(tier);
-  const configuredTimeout = Number(GEMINI_CONFIG.PER_MODEL_TIMEOUT_MS) || 0;
+  const configuredTimeout = resolveTierPerModelTimeout(tier);
   const perModelTimeout =
     Number.isFinite(Number(perModelTimeoutMs)) && Number(perModelTimeoutMs) > 0
       ? (configuredTimeout > 0 ? Math.min(configuredTimeout, Number(perModelTimeoutMs)) : Number(perModelTimeoutMs))
       : configuredTimeout;
-  let poolModelIndex = tier === 'extraction' ? activeModelIndex % chain.length : 0;
+  let poolModelIndex = getTierModelIndex(tier) % chain.length;
 
   const executeOne = async (spec) => {
     const startIdx = poolModelIndex % chain.length;
@@ -1679,20 +1726,16 @@ async function runExtractionBatchPool(
       const modelIdx = (startIdx + a) % chain.length;
       const model = chain[modelIdx];
       try {
-        const parsed = await callModel(model, spec.body, perModelTimeout, deadline, getNextRoundRobinKeyIndex());
+        const parsed = await callModel(model, spec.body, perModelTimeout, deadline, getNextRoundRobinKeyIndex(), tier);
         poolModelIndex = modelIdx;
-        if (tier === 'extraction' && modelIdx !== activeModelIndex) {
-          lastFailoverTimestamp = modelIdx > 0 ? Date.now() : 0;
-          activeModelIndex = modelIdx;
-        }
+        setTierModelIndex(tier, modelIdx);
         return { parsed, items: toRawLineItems(parsed), model };
       } catch (err) {
         const errMsg = err?.message || String(err);
         if (/503|overloaded|unavailable|429|quota|resource_exhausted/i.test(errMsg) && poolModelIndex === modelIdx) {
           poolModelIndex = (modelIdx + 1) % chain.length;
-          if (tier === 'extraction' && activeModelIndex === modelIdx) {
-            lastFailoverTimestamp = Date.now();
-            activeModelIndex = poolModelIndex;
+          if (getTierModelIndex(tier) === modelIdx) {
+            setTierModelIndex(tier, poolModelIndex, true);
           }
         }
         logger.warn(
@@ -1736,7 +1779,21 @@ async function runExtractionBatchPool(
  * @param {string} [input.fileName]
  */
 async function extractLineItems(input = {}) {
-  const { documentText, spreadsheetData, inlineData, mimeType, fileName, additionalInlineParts = [] } = input;
+  const {
+    documentText,
+    spreadsheetData,
+    inlineData,
+    mimeType,
+    fileName,
+    additionalInlineParts = [],
+    tier = 'ui',
+  } = input;
+  const isEmailTier = tier === 'email';
+  const extractionTier = isEmailTier ? 'email' : 'extraction';
+  const metadataTier = isEmailTier ? 'email' : 'fast';
+  const batchTimeoutMs = isEmailTier
+    ? GEMINI_CONFIG.EMAIL_PER_MODEL_TIMEOUT_MS
+    : SPREADSHEET_EXTRACTION_CONFIG.PDF_BATCH_MODEL_TIMEOUT_MS;
   const startedAt = Date.now();
   checkDailyModelReset();
 
@@ -1801,9 +1858,10 @@ async function extractLineItems(input = {}) {
 
   const isBudgetDisabled = GEMINI_CONFIG.DISABLE_TIMEOUT || process.env.GEMINI_DISABLE_TIMEOUT === 'true';
   const configuredTotalBudget = GEMINI_CONFIG.TOTAL_BUDGET_MS !== undefined ? GEMINI_CONFIG.TOTAL_BUDGET_MS : 900000;
+  const tierBudget = isEmailTier ? GEMINI_CONFIG.EMAIL_EXTRACTION_BUDGET_MS : GEMINI_CONFIG.EXTRACTION_BUDGET_MS;
   const extractionCap =
-    Number.isFinite(GEMINI_CONFIG.EXTRACTION_BUDGET_MS) && GEMINI_CONFIG.EXTRACTION_BUDGET_MS > 0
-      ? Math.min(configuredTotalBudget, GEMINI_CONFIG.EXTRACTION_BUDGET_MS)
+    Number.isFinite(tierBudget) && tierBudget > 0
+      ? Math.min(configuredTotalBudget, tierBudget)
       : configuredTotalBudget;
   const deadline = isBudgetDisabled ? null : Date.now() + extractionCap;
 
@@ -1849,6 +1907,7 @@ async function extractLineItems(input = {}) {
         startedAt,
         deadline,
         preParsed: det,
+        metadataTier,
       });
       if (hybridResult) {
         return hybridResult;
@@ -1899,6 +1958,7 @@ async function extractLineItems(input = {}) {
           preParsed: det,
           deterministicMethod: 'deterministic_pdf_table',
           schemaMappedMethod: 'ai_schema_mapped_pdf',
+          metadataTier,
         });
         if (hybridPdfResult) {
           return hybridPdfResult;
@@ -1926,8 +1986,8 @@ async function extractLineItems(input = {}) {
             concurrency: SPREADSHEET_EXTRACTION_CONFIG.CHUNK_CONCURRENCY,
             deadline,
             label: 'Digital PDF text chunk',
-            tier: 'fast',
-            perModelTimeoutMs: SPREADSHEET_EXTRACTION_CONFIG.PDF_BATCH_MODEL_TIMEOUT_MS,
+            tier: metadataTier,
+            perModelTimeoutMs: batchTimeoutMs,
           });
           const mergedItems = succeeded.flatMap((c) => c.items);
           if (mergedItems.length > 0) {
@@ -1961,7 +2021,8 @@ async function extractLineItems(input = {}) {
         concurrency: SPREADSHEET_EXTRACTION_CONFIG.PDF_BATCH_CONCURRENCY,
         deadline,
         label: 'PDF batch',
-        perModelTimeoutMs: SPREADSHEET_EXTRACTION_CONFIG.PDF_BATCH_MODEL_TIMEOUT_MS,
+        tier: extractionTier,
+        perModelTimeoutMs: batchTimeoutMs,
       });
 
       const mergedItems = succeeded.flatMap((b) => b.items);
@@ -2030,6 +2091,7 @@ async function extractLineItems(input = {}) {
         concurrency: SPREADSHEET_EXTRACTION_CONFIG.CHUNK_CONCURRENCY,
         deadline,
         label: 'Text chunk',
+        tier: extractionTier,
       });
 
       const mergedItems = succeeded.flatMap((c) => c.items);
@@ -2061,14 +2123,15 @@ async function extractLineItems(input = {}) {
   };
 
   const failures = [];
-  const chain = resolveModelChain('extraction');
-  const startModelIndex = activeModelIndex % chain.length;
+  const chain = resolveModelChain(extractionTier);
+  const startModelIndex = getTierModelIndex(extractionTier) % chain.length;
   const requestKeyIndex = getNextRoundRobinKeyIndex();
-  const perModelTimeout = Number(GEMINI_CONFIG.PER_MODEL_TIMEOUT_MS) || 0;
+  const perModelTimeout = resolveTierPerModelTimeout(extractionTier);
 
   logger.info(
-    `[GEMINI] Starting model fallback chain execution (active model: ${chain[startModelIndex]}, round-robin key index: ${requestKeyIndex + 1}/${keys.length})`,
+    `[GEMINI] Starting model fallback chain execution (tier: ${extractionTier}, active model: ${chain[startModelIndex]}, round-robin key index: ${requestKeyIndex + 1}/${keys.length})`,
     {
+      tier: extractionTier,
       modelsInChain: chain,
       startModelIndex,
       startingModel: chain[startModelIndex],
@@ -2107,7 +2170,7 @@ async function extractLineItems(input = {}) {
     );
 
     try {
-      const parsed = await callModel(model, requestBody, perModelTimeout, deadline, requestKeyIndex);
+      const parsed = await callModel(model, requestBody, perModelTimeout, deadline, requestKeyIndex, extractionTier);
       const lineItems = toRawLineItems(parsed);
 
       if (lineItems.length === 0) {
@@ -2130,10 +2193,7 @@ async function extractLineItems(input = {}) {
         'GEMINI'
       );
 
-      if (modelIdx !== activeModelIndex) {
-        lastFailoverTimestamp = modelIdx > 0 ? Date.now() : 0;
-      }
-      activeModelIndex = modelIdx;
+      setTierModelIndex(extractionTier, modelIdx);
 
       return finalizeExtractionResponse(parsed, lineItems, {
         model,
@@ -2186,13 +2246,13 @@ async function extractLineItems(input = {}) {
   if (
     failures.some((f) => /503|429|overloaded|unavailable|quota|resource_exhausted|rate.?limit|user location is not supported|failed_precondition/i.test(f)) &&
     chain.length > 1 &&
-    activeModelIndex === startModelIndex
+    getTierModelIndex(extractionTier) === startModelIndex
   ) {
-    activeModelIndex = (startModelIndex + 1) % chain.length;
-    lastFailoverTimestamp = Date.now();
+    const nextIdx = (startModelIndex + 1) % chain.length;
+    setTierModelIndex(extractionTier, nextIdx, true);
     logger.info(
-      `Primary model encountered 503 overload, 429 rate limit, or location restriction. Setting next active model to index ${activeModelIndex} (${chain[activeModelIndex]}) for subsequent requests.`,
-      { nextActiveModel: chain[activeModelIndex], activeModelIndex },
+      `Primary model encountered 503 overload, 429 rate limit, or location restriction. Setting next active model to index ${nextIdx} (${chain[nextIdx]}) for subsequent requests.`,
+      { tier: extractionTier, nextActiveModel: chain[nextIdx], activeModelIndex: nextIdx },
       'GEMINI'
     );
   }
@@ -2312,14 +2372,12 @@ async function generateJson(input = {}) {
 
   const isFastTier = tier === 'fast';
   const chain = resolveModelChain(tier);
-  const startModelIndex = isFastTier ? 0 : activeModelIndex % chain.length;
+  const startModelIndex = getTierModelIndex(tier) % chain.length;
   const requestKeyIndex = getNextRoundRobinKeyIndex();
   const effectivePerModelTimeout =
     Number.isFinite(Number(perModelTimeoutMs)) && Number(perModelTimeoutMs) > 0
       ? Number(perModelTimeoutMs)
-      : isFastTier
-        ? Number(GEMINI_CONFIG.FAST_TASK_TIMEOUT_MS) || 0
-        : Number(GEMINI_CONFIG.PER_MODEL_TIMEOUT_MS) || 0;
+      : resolveTierPerModelTimeout(tier);
 
   logger.info(
     `[GEMINI] Starting generateJson model fallback chain for "${label}" (active model: ${chain[startModelIndex]}, key index: ${requestKeyIndex + 1}/${keys.length})`,
@@ -2362,14 +2420,9 @@ async function generateJson(input = {}) {
     );
 
     try {
-      const parsed = await callModel(model, requestBody, effectivePerModelTimeout, deadline, requestKeyIndex);
+      const parsed = await callModel(model, requestBody, effectivePerModelTimeout, deadline, requestKeyIndex, tier);
       logger.info(`Gemini ${model} completed ${label}`, { model, label }, 'GEMINI');
-      if (!isFastTier) {
-        if (modelIdx !== activeModelIndex) {
-          lastFailoverTimestamp = modelIdx > 0 ? Date.now() : 0;
-        }
-        activeModelIndex = modelIdx;
-      }
+      setTierModelIndex(tier, modelIdx);
       return { status: EXTRACTION_STATUS.SUCCESS, data: parsed, model, error: null };
     } catch (err) {
       failures.push(`${model}: ${err.message}`);
@@ -2418,10 +2471,9 @@ async function generateJson(input = {}) {
     !isFastTier &&
     failures.some((f) => /503|429|overloaded|unavailable|quota|resource_exhausted|rate.?limit|user location is not supported|failed_precondition/i.test(f)) &&
     chain.length > 1 &&
-    activeModelIndex === startModelIndex
+    getTierModelIndex(tier) === startModelIndex
   ) {
-    activeModelIndex = (startModelIndex + 1) % chain.length;
-    lastFailoverTimestamp = Date.now();
+    setTierModelIndex(tier, (startModelIndex + 1) % chain.length, true);
   }
 
   const failureStatus = resolveExtractionFailureStatus(failures);
@@ -2590,7 +2642,7 @@ Do NOT include markdown fences, prose or explanation outside the JSON object.`;
     }, 'GEMINI');
   }
 
-  const result = await generateJson({ prompt, inlineParts, label: 'vendor-quote-extraction' });
+  const result = await generateJson({ prompt, inlineParts, label: 'vendor-quote-extraction', tier: 'email' });
 
   if (result.status === EXTRACTION_STATUS.SUCCESS && result.data && typeof result.data === 'object') {
     const data = result.data;

@@ -1547,12 +1547,55 @@ const DEFAULT_CATEGORY_TAXONOMY = require('./categoryTaxonomyMaster.json');
 // environment only and never leave the server. Supports a comma-separated list
 // of multiple keys in GEMINI_API_KEY with round-robin sequential rotation per request
 // to expand rate limits on free tier accounts.
-// Gemini extraction policy is intentionally code-owned rather than environment
-// configurable: one operation may run for up to fifteen minutes, with fixed input
-// limits that protect memory and provider payload size.
+// Model chains are configurable via environment variables (both Node.js process.env
+// and Cloudflare Worker bindings via globalThis.__CF_ENV__) with safe code defaults:
+// - UI dashboard ("AI RFQ extract"): GEMINI_UI_MODELS (fallback GEMINI_MODELS) — fastest first.
+// - Background email ingestion & vendor quotes: GEMINI_EMAIL_MODELS — best accuracy first.
 const GEMINI_TOTAL_BUDGET_MS = Number(process.env.GEMINI_TOTAL_BUDGET_MS || 15 * 60 * 1000);
 const GEMINI_MAX_DOCUMENT_BYTES = 25 * 1024 * 1024;
 const GEMINI_MAX_DOCUMENT_TEXT_CHARS = 300000;
+
+const DEFAULT_UI_GEMINI_MODELS = Object.freeze([
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
+  'gemini-4-hydrogen',
+  'gemini-3.8-flash',
+  'gemini-3.7-flash',
+  'gemini-3.6-flash',
+  'gemini-3.5-flash',
+]);
+
+const DEFAULT_EMAIL_GEMINI_MODELS = Object.freeze([
+  'gemini-4-hydrogen',
+  'gemini-3.8-flash',
+  'gemini-3.7-flash',
+  'gemini-3.6-flash',
+  'gemini-3.5-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
+]);
+
+function readGeminiEnv(key) {
+  const procVal = typeof process !== 'undefined' && process.env ? process.env[key] : undefined;
+  if (procVal !== undefined && String(procVal).trim() !== '') {
+    return String(procVal);
+  }
+  const cfVal = typeof globalThis !== 'undefined' && globalThis.__CF_ENV__ ? globalThis.__CF_ENV__[key] : undefined;
+  if (cfVal !== undefined && String(cfVal).trim() !== '') {
+    return String(cfVal);
+  }
+  return '';
+}
+
+function parseGeminiModelList(raw) {
+  if (!raw) return [];
+  const list = Array.isArray(raw) ? raw : String(raw).split(',');
+  return Array.from(new Set(list.map((m) => String(m || '').trim()).filter(Boolean)));
+}
+
+let geminiModelsOverride = null;
+let geminiEmailModelsOverride = null;
+let geminiFastModelsOverride = null;
 
 const GEMINI_CONFIG = {
   API_KEYS: (typeof process !== 'undefined' && process.env && process.env.GEMINI_API_KEYS) ||
@@ -1571,30 +1614,44 @@ const GEMINI_CONFIG = {
       : (process.env.NODE_ENV === 'test' ? 0 : 60000)
   ),
   BASE_URL: process.env.GEMINI_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta/models',
-  // Ordered models for document / multimodal extraction: fast Flash-Lite models first,
-  // stepping up through Gemini 4 Hydrogen and Gemini 3.8..3.5 Flash on overload/quota.
-  MODELS: [
-    'gemini-3.5-flash-lite',
-    'gemini-3.1-flash-lite',
-    'gemini-4-hydrogen',
-    'gemini-3.8-flash',
-    'gemini-3.7-flash',
-    'gemini-3.6-flash',
-    'gemini-3.5-flash',
-  ],
-  // Fast lightweight chain for low-output structured tasks (Excel/PDF column-schema mapping,
-  // cover-sheet metadata extraction, and unmatched category classification).
-  FAST_MODELS: [
-    'gemini-3.5-flash-lite',
-    'gemini-3.1-flash-lite',
-    'gemini-4-hydrogen',
-    'gemini-3.8-flash',
-    'gemini-3.7-flash',
-    'gemini-3.6-flash',
-    'gemini-3.5-flash',
-  ],
+  // Ordered models for UI dashboard extraction ("AI RFQ extract"): fastest Flash-Lite first.
+  // Configurable via GEMINI_UI_MODELS (or legacy GEMINI_MODELS) in .env / Cloudflare Worker vars.
+  get MODELS() {
+    if (geminiModelsOverride !== null) return geminiModelsOverride;
+    const fromEnv = parseGeminiModelList(readGeminiEnv('GEMINI_UI_MODELS') || readGeminiEnv('GEMINI_MODELS'));
+    return fromEnv.length > 0 ? fromEnv : [...DEFAULT_UI_GEMINI_MODELS];
+  },
+  set MODELS(val) {
+    geminiModelsOverride = val === null || val === undefined ? null : parseGeminiModelList(val);
+  },
+  get UI_MODELS() {
+    return this.MODELS;
+  },
+  set UI_MODELS(val) {
+    this.MODELS = val;
+  },
+  // Ordered models for background email RFQ & vendor quote extraction: highest accuracy first.
+  // Configurable via GEMINI_EMAIL_MODELS in .env / Cloudflare Worker vars.
+  get EMAIL_MODELS() {
+    if (geminiEmailModelsOverride !== null) return geminiEmailModelsOverride;
+    const fromEnv = parseGeminiModelList(readGeminiEnv('GEMINI_EMAIL_MODELS'));
+    return fromEnv.length > 0 ? fromEnv : [...DEFAULT_EMAIL_GEMINI_MODELS];
+  },
+  set EMAIL_MODELS(val) {
+    geminiEmailModelsOverride = val === null || val === undefined ? null : parseGeminiModelList(val);
+  },
+  // Fast lightweight chain for UI low-output structured tasks (schema-mapping, metadata, classification).
+  // Configurable via GEMINI_FAST_MODELS; defaults to the active UI MODELS chain when unset.
+  get FAST_MODELS() {
+    if (geminiFastModelsOverride !== null) return geminiFastModelsOverride;
+    const fromEnv = parseGeminiModelList(readGeminiEnv('GEMINI_FAST_MODELS'));
+    return fromEnv.length > 0 ? fromEnv : [...this.MODELS];
+  },
+  set FAST_MODELS(val) {
+    geminiFastModelsOverride = val === null || val === undefined ? null : parseGeminiModelList(val);
+  },
   get PRIMARY_MODEL() {
-    return this.MODELS[0] || 'gemini-3.5-flash-lite';
+    return this.MODELS[0] || DEFAULT_UI_GEMINI_MODELS[0];
   },
   set PRIMARY_MODEL(val) {
     if (val) {
@@ -1616,13 +1673,21 @@ const GEMINI_CONFIG = {
       ? process.env.GEMINI_PER_MODEL_TIMEOUT_MS
       : 90000
   ),
+  EMAIL_PER_MODEL_TIMEOUT_MS: Number(
+    process.env.GEMINI_EMAIL_PER_MODEL_TIMEOUT_MS !== undefined
+      ? process.env.GEMINI_EMAIL_PER_MODEL_TIMEOUT_MS
+      : 180000
+  ),
   FAST_TASK_TIMEOUT_MS: Number(process.env.GEMINI_FAST_TASK_TIMEOUT_MS || 15000),
   TOTAL_BUDGET_MS: GEMINI_TOTAL_BUDGET_MS,
   EXTRACTION_BUDGET_MS: Number(process.env.GEMINI_EXTRACTION_BUDGET_MS || 180000),
-  // Explicit thinkingLevel for Gemini 3.x models:
-  // - Flash-Lite models support MINIMAL; full Gemini 3.x Flash models require LOW or higher.
-  THINKING_LEVEL: process.env.GEMINI_THINKING_LEVEL || 'MINIMAL',
-  FLASH_THINKING_LEVEL: process.env.GEMINI_FLASH_THINKING_LEVEL || 'LOW',
+  EMAIL_EXTRACTION_BUDGET_MS: Number(process.env.GEMINI_EMAIL_EXTRACTION_BUDGET_MS || GEMINI_TOTAL_BUDGET_MS),
+  // Explicit thinkingLevel for Gemini 3.x / 4.x models:
+  // - UI Flash-Lite uses MINIMAL; UI full Flash/Gemini 4 uses LOW (fastest interactive response).
+  // - Background email RFQ & quote extraction uses HIGH (highest reasoning accuracy).
+  THINKING_LEVEL: readGeminiEnv('GEMINI_THINKING_LEVEL') || 'MINIMAL',
+  FLASH_THINKING_LEVEL: readGeminiEnv('GEMINI_FLASH_THINKING_LEVEL') || 'LOW',
+  EMAIL_THINKING_LEVEL: readGeminiEnv('GEMINI_EMAIL_THINKING_LEVEL') || 'HIGH',
   MIN_ATTEMPT_MS: 0,
   MAX_DOCUMENT_BYTES: GEMINI_MAX_DOCUMENT_BYTES,
   MAX_DOCUMENT_TEXT_CHARS: GEMINI_MAX_DOCUMENT_TEXT_CHARS,

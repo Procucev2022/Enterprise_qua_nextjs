@@ -382,13 +382,20 @@ describe('spreadsheetExtractionService — deterministic & hybrid AI schema-mapp
   });
 
   describe('Gemini 3 thinkingConfig, 400 fallback retry, and chunked large unstructured text', () => {
-    test('resolveThinkingConfig uses LOW for full Gemini 3/4 models, MINIMAL for Flash-Lite, thinkingBudget 0 for Gemini 2.5, and null for custom', () => {
+    test('resolveThinkingConfig uses MINIMAL/LOW for UI, HIGH/-1 for email tier, thinkingBudget 0 for Gemini 2.5 UI, and null for custom', () => {
       expect(gemini.resolveThinkingConfig('gemini-4-hydrogen')).toEqual({ thinkingLevel: 'LOW' });
       expect(gemini.resolveThinkingConfig('gemini-3.8-flash')).toEqual({ thinkingLevel: 'LOW' });
       expect(gemini.resolveThinkingConfig('gemini-3.5-flash-lite')).toEqual({ thinkingLevel: 'MINIMAL' });
       expect(gemini.resolveThinkingConfig('gemini-3.1-flash-lite')).toEqual({ thinkingLevel: 'MINIMAL' });
       expect(gemini.resolveThinkingConfig('gemini-2.5-flash')).toEqual({ thinkingBudget: 0 });
       expect(gemini.resolveThinkingConfig('custom-model')).toBeNull();
+
+      // Email tier always uses highest thinking for maximum accuracy
+      expect(gemini.resolveThinkingConfig('gemini-4-hydrogen', 'email')).toEqual({ thinkingLevel: 'HIGH' });
+      expect(gemini.resolveThinkingConfig('gemini-3.8-flash', 'email')).toEqual({ thinkingLevel: 'HIGH' });
+      expect(gemini.resolveThinkingConfig('gemini-3.5-flash-lite', 'email')).toEqual({ thinkingLevel: 'HIGH' });
+      expect(gemini.resolveThinkingConfig('gemini-2.5-flash', 'email')).toEqual({ thinkingBudget: -1 });
+      expect(gemini.resolveThinkingConfig('custom-model', 'email')).toBeNull();
     });
 
     test('callModel retries once cleanly on space-separated "Thinking level ... not supported" 400 while preserving response_schema, and strips response_schema on schema 400', async () => {
@@ -566,6 +573,117 @@ describe('spreadsheetExtractionService — deterministic & hybrid AI schema-mapp
       expect(draft.draft.extractedEntities[0].majorCategory).toBe('IT');
       expect(classifierBody.system_instruction.parts[0].text).toContain('CATEGORY LIST');
       expect(classifierBody.generationConfig.response_schema).toBeDefined();
+    });
+
+    test('separates UI (fastest-first) and email (accuracy-first) model chains with isolated failover state', async () => {
+      const savedEmailModels = [...GEMINI_CONFIG.EMAIL_MODELS];
+      try {
+        GEMINI_CONFIG.MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-4-hydrogen'];
+        GEMINI_CONFIG.EMAIL_MODELS = ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.7-flash'];
+        gemini.resetActiveModelIndex();
+
+        expect(gemini.resolveModelChain('extraction')).toEqual([
+          'gemini-3.5-flash-lite',
+          'gemini-3.1-flash-lite',
+          'gemini-4-hydrogen',
+        ]);
+        expect(gemini.resolveModelChain('email')).toEqual([
+          'gemini-4-hydrogen',
+          'gemini-3.8-flash',
+          'gemini-3.7-flash',
+        ]);
+
+        // UI call hits fastest model first (gemini-3.5-flash-lite) with MINIMAL thinking
+        const calledRequests = [];
+        global.fetch = jest.fn(async (url, opts) => {
+          calledRequests.push({ url: String(url), body: JSON.parse(opts.body) });
+          if (String(url).includes('gemini-4-hydrogen')) {
+            return {
+              ok: false,
+              status: 503,
+              statusText: 'Service Unavailable',
+              text: async () => 'overloaded',
+            };
+          }
+          return geminiReply({ items: [['Industrial Valve', 5, 'Nos', 'SS316']] });
+        });
+
+        const uiRes = await gemini.extractLineItems({ documentText: '5 Nos Industrial Valve', fileName: 'ui.txt' });
+        expect(uiRes.status).toBe(gemini.EXTRACTION_STATUS.SUCCESS);
+        expect(uiRes.model).toBe('gemini-3.5-flash-lite');
+        expect(calledRequests[0].body.generationConfig.thinkingConfig).toEqual({ thinkingLevel: 'MINIMAL' });
+
+        // Email call starts at gemini-4-hydrogen with HIGH thinking -> fails over to gemini-3.8-flash (also HIGH)
+        // without disturbing UI activeModelIndex (still 0!)
+        calledRequests.length = 0;
+        const emailRes = await gemini.extractLineItems({
+          documentText: '5 Nos Industrial Valve',
+          fileName: 'email.txt',
+          tier: 'email',
+        });
+        expect(emailRes.status).toBe(gemini.EXTRACTION_STATUS.SUCCESS);
+        expect(emailRes.model).toBe('gemini-3.8-flash');
+        expect(calledRequests[0].url).toContain('gemini-4-hydrogen');
+        expect(calledRequests[0].body.generationConfig.thinkingConfig).toEqual({ thinkingLevel: 'HIGH' });
+        expect(calledRequests[1].url).toContain('gemini-3.8-flash');
+        expect(calledRequests[1].body.generationConfig.thinkingConfig).toEqual({ thinkingLevel: 'HIGH' });
+        expect(gemini.getActiveModelIndex()).toBe(0);
+
+        // Next email call starts directly at gemini-3.8-flash (email failover preserved independently)
+        calledRequests.length = 0;
+        const emailRes2 = await gemini.extractLineItems({
+          documentText: '5 Nos Industrial Valve',
+          fileName: 'email2.txt',
+          tier: 'email',
+        });
+        expect(emailRes2.model).toBe('gemini-3.8-flash');
+        expect(calledRequests[0].url).toContain('gemini-3.8-flash');
+        expect(calledRequests[0].body.generationConfig.thinkingConfig).toEqual({ thinkingLevel: 'HIGH' });
+
+        // Email hybrid spreadsheet metadata call + vendor quote email extraction use EMAIL_MODELS with HIGH thinking
+        calledRequests.length = 0;
+        const emailCsv = 'Item Description | Qty | Unit\nGate Valve | 10 | Nos';
+        const hybridEmailRes = await gemini.extractLineItems({
+          documentText: emailCsv,
+          fileName: 'email_boq.csv',
+          tier: 'email',
+        });
+        expect(hybridEmailRes.status).toBe(gemini.EXTRACTION_STATUS.SUCCESS);
+        expect(calledRequests[0].url).toContain('gemini-3.8-flash');
+        expect(calledRequests[0].body.generationConfig.thinkingConfig).toEqual({ thinkingLevel: 'HIGH' });
+
+        // Direct generateJson with tier='email' also uses EMAIL_MODELS and HIGH thinking
+        calledRequests.length = 0;
+        const emailJsonRes = await gemini.generateJson({
+          prompt: 'Extract vendor quote',
+          tier: 'email',
+          label: 'vendor-quote-email-test',
+        });
+        expect(emailJsonRes.status).toBe(gemini.EXTRACTION_STATUS.SUCCESS);
+        expect(calledRequests[0].url).toContain('gemini-3.8-flash');
+        expect(calledRequests[0].body.generationConfig.thinkingConfig).toEqual({ thinkingLevel: 'HIGH' });
+
+        // All-503 on email tier advances email failover without changing UI activeModelIndex
+        global.fetch = jest.fn(async () => ({
+          ok: false,
+          status: 503,
+          statusText: 'Service Unavailable',
+          text: async () => 'overloaded',
+        }));
+        const emailAllFail = await gemini.extractLineItems({
+          documentText: '5 Nos Valve',
+          fileName: 'email_fail.txt',
+          tier: 'email',
+        });
+        expect(emailAllFail.status).toBe(gemini.EXTRACTION_STATUS.AI_FAILED);
+        expect(gemini.getActiveModelIndex()).toBe(0);
+
+        // Empty EMAIL_MODELS falls back to MODELS cleanly
+        GEMINI_CONFIG.EMAIL_MODELS = [];
+        expect(gemini.resolveModelChain('email')).toEqual(gemini.resolveModelChain('extraction'));
+      } finally {
+        GEMINI_CONFIG.EMAIL_MODELS = savedEmailModels;
+      }
     });
 
     test('covers hybrid metadata propagation (city/state/pincode), DISABLE_TIMEOUT, empty taxonomy, and timeout=0 branches', async () => {
