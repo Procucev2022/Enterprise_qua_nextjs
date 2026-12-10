@@ -3,6 +3,7 @@ import {
   computeRFQFollowUpMetrics,
   computeRFQFollowUpTimes,
   getRfqVendorBreakdown,
+  isFollowUpVendorQuoted,
   normalizeFollowUpVendors,
   resolveOutreachTotalInvited,
 } from '@/lib/followUpSchedule';
@@ -19,75 +20,78 @@ describe('computeRFQFollowUpTimes', () => {
     expect(times.email).toBe(istInstant('2026-11-12T19:30'));
   });
 
-  it('counts the AI call and WhatsApp inside business hours when the RFQ is created inside them', () => {
+  it('counts the AI call and WhatsApp inside 9 AM - 9 PM IST when the RFQ is created inside them', () => {
     const times = computeRFQFollowUpTimes(istInstant('2026-11-11T12:40'));
-    // 5h20m remain before 18:00, so the 6-hour call needs 40 more minutes on the next day.
-    expect(times.call).toBe(istInstant('2026-11-12T10:40'));
-    // 5h20m remain on the 11th, so 6h40m of the 12-hour WhatsApp countdown falls on the 12th.
-    expect(times.whatsapp).toBe(istInstant('2026-11-12T16:40'));
+    // 8h20m remain before 21:00, so the 6-hour call finishes same day at 18:40 IST.
+    expect(times.call).toBe(istInstant('2026-11-11T18:40'));
+    // 8h20m remain on the 11th, so 3h40m of the 12-hour WhatsApp countdown falls on the 12th from 09:00 -> 12:40 IST.
+    expect(times.whatsapp).toBe(istInstant('2026-11-12T12:40'));
   });
 
-  it('starts the countdown at 10:00 the same day when the RFQ is created before 10:00', () => {
-    const times = computeRFQFollowUpTimes(istInstant('2026-11-11T09:15'));
-    expect(times.call).toBe(istInstant('2026-11-11T16:00'));
-    // The 12-hour WhatsApp countdown uses all 8 business hours on the 11th, then 4 hours on the 12th.
-    expect(times.whatsapp).toBe(istInstant('2026-11-12T14:00'));
-    expect(times.sms).toBe(istInstant('2026-11-11T09:20'));
-    expect(times.email).toBe(istInstant('2026-11-12T09:15'));
+  it('starts the countdown at 09:00 the same day when the RFQ is created at 07:00 IST (before 9 AM)', () => {
+    const times = computeRFQFollowUpTimes(istInstant('2026-11-11T07:00'));
+    expect(times.sms).toBe(istInstant('2026-11-11T07:05'));
+    expect(times.call).toBe(istInstant('2026-11-11T15:00'));
+    expect(times.whatsapp).toBe(istInstant('2026-11-11T21:00'));
+    expect(times.email).toBe(istInstant('2026-11-12T07:00'));
   });
 
-  it('starts the countdown at 10:00 the same day when the RFQ is created exactly at 10:00', () => {
-    const times = computeRFQFollowUpTimes(istInstant('2026-11-11T10:00'));
-    expect(times.call).toBe(istInstant('2026-11-11T16:00'));
-    expect(times.whatsapp).toBe(istInstant('2026-11-12T14:00'));
+  it('starts the countdown at 09:00 the same day when the RFQ is created exactly at 09:00 IST', () => {
+    const times = computeRFQFollowUpTimes(istInstant('2026-11-11T09:00'));
+    expect(times.call).toBe(istInstant('2026-11-11T15:00'));
+    expect(times.whatsapp).toBe(istInstant('2026-11-11T21:00'));
   });
 
-  it('carries the countdown into the next day when the window closes first', () => {
-    const times = computeRFQFollowUpTimes(istInstant('2026-11-11T14:00'));
-    // 4 hours fit before 18:00, so the 6-hour call has 2 hours left: 12:00 on the next day.
-    expect(times.call).toBe(istInstant('2026-11-12T12:00'));
-    // 4 hours fit before 18:00 and 8 hours remain, which is exactly one full window: 18:00 on the next day.
-    expect(times.whatsapp).toBe(istInstant('2026-11-12T18:00'));
-  });
-
-  it('starts the countdown at 10:00 the next day when the RFQ is created after 18:00', () => {
-    const times = computeRFQFollowUpTimes(istInstant('2026-11-11T19:30'));
-    expect(times.call).toBe(istInstant('2026-11-12T16:00'));
-    expect(times.whatsapp).toBe(istInstant('2026-11-13T14:00'));
-  });
-
-  it('treats exactly 18:00 as after the window closes', () => {
+  it('carries the countdown into the next day when created at 18:00 IST (crosses 9 PM)', () => {
     const times = computeRFQFollowUpTimes(istInstant('2026-11-11T18:00'));
-    expect(times.call).toBe(istInstant('2026-11-12T16:00'));
-    expect(times.whatsapp).toBe(istInstant('2026-11-13T14:00'));
+    // 3 hours fit before 21:00, so the 6-hour call has 3 hours left: 12:00 PM next day.
+    expect(times.sms).toBe(istInstant('2026-11-11T18:05'));
+    expect(times.call).toBe(istInstant('2026-11-12T12:00'));
+    // 3 hours fit before 21:00 and 9 hours remain from 09:00 next day: 18:00 (6:00 PM) next day.
+    expect(times.whatsapp).toBe(istInstant('2026-11-12T18:00'));
+    expect(times.email).toBe(istInstant('2026-11-12T18:00'));
   });
 
-  it('keeps counting across several days when little of the window is left', () => {
+  it('starts the countdown at 09:00 the next day when the RFQ is created at 22:30 IST (after 9 PM)', () => {
+    const times = computeRFQFollowUpTimes(istInstant('2026-11-11T22:30'));
+    expect(times.sms).toBe(istInstant('2026-11-11T22:35'));
+    expect(times.call).toBe(istInstant('2026-11-12T15:00'));
+    expect(times.whatsapp).toBe(istInstant('2026-11-12T21:00'));
+    expect(times.email).toBe(istInstant('2026-11-12T22:30'));
+  });
+
+  it('treats exactly 21:00 IST as after the window closes', () => {
+    const times = computeRFQFollowUpTimes(istInstant('2026-11-11T21:00'));
+    expect(times.call).toBe(istInstant('2026-11-12T15:00'));
+    expect(times.whatsapp).toBe(istInstant('2026-11-12T21:00'));
+  });
+
+  it('keeps counting across days when little of the window is left', () => {
     // One minute of business time remains on the 11th, so the 6-hour call needs 359 more minutes on the 12th.
-    const times = computeRFQFollowUpTimes(istInstant('2026-11-11T17:59'));
-    expect(times.call).toBe(istInstant('2026-11-12T15:59'));
-    // The 12-hour WhatsApp countdown needs 719 more minutes: 480 on the 12th, then 239 on the 13th.
-    expect(times.whatsapp).toBe(istInstant('2026-11-13T13:59'));
+    const times = computeRFQFollowUpTimes(istInstant('2026-11-11T20:59'));
+    expect(times.call).toBe(istInstant('2026-11-12T14:59'));
+    // The 12-hour WhatsApp countdown needs 719 more minutes from 09:00 on the 12th -> 20:59 on the 12th.
+    expect(times.whatsapp).toBe(istInstant('2026-11-12T20:59'));
   });
 
   it('counts Saturday and Sunday as business days, since the window applies every day', () => {
     // 14 Nov 2026 is a Saturday and 15 Nov 2026 is a Sunday.
     const times = computeRFQFollowUpTimes(istInstant('2026-11-14T11:00'));
     expect(times.call).toBe(istInstant('2026-11-14T17:00'));
-    // 7 hours fit on the 14th. The remaining 5 hours fall on the 15th, from 10:00 to 15:00.
-    expect(times.whatsapp).toBe(istInstant('2026-11-15T15:00'));
+    // 10 hours fit on the 14th (11:00 to 21:00). The remaining 2 hours fall on the 15th, from 09:00 to 11:00.
+    expect(times.whatsapp).toBe(istInstant('2026-11-15T11:00'));
   });
 
   it('reads a zone-less MySQL timestamp as UTC', () => {
     // 07:10 UTC is 12:40 IST, the same moment as the creation time in the first business-hours case.
-    expect(computeRFQFollowUpTimes('2026-11-11 07:10:00').call).toBe(istInstant('2026-11-12T10:40'));
+    expect(computeRFQFollowUpTimes('2026-11-11 07:10:00').call).toBe(istInstant('2026-11-11T18:40'));
   });
 
   it('reads a date-only creation date as midnight UTC, which is 05:30 IST', () => {
     const times = computeRFQFollowUpTimes('2026-08-29');
-    // 05:30 IST is before the window opens, so the countdown starts at 10:00 that day.
-    expect(times.call).toBe(istInstant('2026-08-29T16:00'));
-    expect(times.whatsapp).toBe(istInstant('2026-08-30T14:00'));
+    // 05:30 IST is before the window opens, so the countdown starts at 09:00 that day.
+    expect(times.call).toBe(istInstant('2026-08-29T15:00'));
+    expect(times.whatsapp).toBe(istInstant('2026-08-29T21:00'));
     expect(times.sms).toBe(istInstant('2026-08-29T05:35'));
     expect(times.email).toBe(istInstant('2026-08-30T05:30'));
   });
@@ -103,12 +107,12 @@ describe('addBusinessMinutes', () => {
     expect(addBusinessMinutes(start, 0)).toBe(start);
   });
 
-  it('moves a zero-minute start before the window up to 10:00 that day', () => {
-    expect(addBusinessMinutes(Date.parse('2026-11-11T08:00:00+05:30'), 0)).toBe(Date.parse('2026-11-11T10:00:00+05:30'));
+  it('moves a zero-minute start before the window up to 09:00 that day', () => {
+    expect(addBusinessMinutes(Date.parse('2026-11-11T08:00:00+05:30'), 0)).toBe(Date.parse('2026-11-11T09:00:00+05:30'));
   });
 
-  it('moves a zero-minute start after the window up to 10:00 the next day', () => {
-    expect(addBusinessMinutes(Date.parse('2026-11-11T18:30:00+05:30'), 0)).toBe(Date.parse('2026-11-12T10:00:00+05:30'));
+  it('moves a zero-minute start after the window up to 09:00 the next day', () => {
+    expect(addBusinessMinutes(Date.parse('2026-11-11T21:30:00+05:30'), 0)).toBe(Date.parse('2026-11-12T09:00:00+05:30'));
   });
 });
 
@@ -610,5 +614,28 @@ describe('getRfqVendorBreakdown & resolveOutreachTotalInvited', () => {
       { ...metrics, totalVendors: 2, totalInvited: 2 }
     );
     expect(clamped).toEqual({ totalInvited: 2, buyerVendors: 2, procucevVendors: 0 });
+  });
+
+  it('prefers serverScheduledTimes in computeRFQFollowUpTimes and falls back per-channel when partial', () => {
+    const serverFull = {
+      sms: '2026-12-09T01:35:00.000Z',
+      call: '2026-12-09T09:30:00.000Z',
+      whatsapp: '2026-12-09T15:30:00.000Z',
+      email: '2026-12-10T01:30:00.000Z',
+    };
+    expect(computeRFQFollowUpTimes('2026-12-09T01:30:00.000Z', serverFull)).toEqual(serverFull);
+    const partial = computeRFQFollowUpTimes('2026-12-09T01:30:00.000Z', { sms: '2026-12-09T01:35:00.000Z' });
+    expect(partial.sms).toBe('2026-12-09T01:35:00.000Z');
+    expect(partial.call).toBe(istInstant('2026-12-09T15:00'));
+    const partialNoCreated = computeRFQFollowUpTimes(null, { sms: '2026-12-09T01:35:00.000Z' });
+    expect(partialNoCreated).toEqual({ sms: '2026-12-09T01:35:00.000Z', call: null, whatsapp: null, email: null });
+  });
+
+  it('identifies quoted vendors across Submitted, Quote Submitted, Responded, and null', () => {
+    expect(isFollowUpVendorQuoted(null)).toBe(false);
+    expect(isFollowUpVendorQuoted({ bidStatus: 'Submitted', overallStatus: 'Pending' })).toBe(true);
+    expect(isFollowUpVendorQuoted({ bidStatus: 'Quote Submitted', overallStatus: 'Pending' })).toBe(true);
+    expect(isFollowUpVendorQuoted({ bidStatus: 'Not Quoted', overallStatus: 'Responded' })).toBe(true);
+    expect(isFollowUpVendorQuoted({ bidStatus: 'Not Quoted', overallStatus: 'Pending' })).toBe(false);
   });
 });

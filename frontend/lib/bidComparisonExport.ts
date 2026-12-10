@@ -1,4 +1,5 @@
 import * as XLSX from 'xlsx';
+import XLSXStyle from 'xlsx-js-style';
 import type {
   BidComparisonLineItemPricing,
   BidComparisonQuoteSummary,
@@ -39,6 +40,15 @@ type LineItemWithTaxFields = LineItemQuote & {
 const EMPTY_CELL = UI_STRINGS.dataLoad.emptyCell;
 const QM = UI_STRINGS.screens.quoteMatrix;
 const DESCRIPTION_COL_CHAR_WIDTH = 48;
+const VENDOR_BLOCK_COL_COUNT = 8;
+
+const RANK_HEADER_FILL_RGB: Record<number, string> = {
+  1: 'DCFCE7', // L1: soft pastel green
+  2: 'DBEAFE', // L2: soft pastel blue
+  3: 'FEF3C7', // L3: soft pastel amber
+};
+const RANK_DEFAULT_FILL_RGB = 'F1F5F9'; // L4+: neutral light gray
+const VENDOR_DIVIDER_BORDER = { style: 'medium', color: { rgb: '1E293B' } } as const;
 
 function parsePositiveFiniteNumber(value: unknown): number | null {
   const parsed = parseOptionalFiniteNumber(value);
@@ -450,6 +460,54 @@ export function resolveQuoteLeadTimeLabel(
   return emptyFallback;
 }
 
+/** Resolves a line item's locked initial quoted price, falling back to active line amount for legacy/single-submission bids. */
+export function resolveLineItemInitialQuotedPrice(
+  quote: QuoteComparison,
+  pricing: BidComparisonLineItemPricing
+): number | null {
+  if (!hasPositiveLinePricing(pricing)) {
+    return null;
+  }
+  const matched = pricing.matched as LineItemWithTaxFields | undefined;
+  const lineInitial = matched ? parseOptionalFiniteNumber(matched.initialQuotedPrice) : null;
+  if (lineInitial !== null) {
+    return roundToTwoDecimals(lineInitial);
+  }
+  if (!matched) {
+    const quoteInitial = parseOptionalFiniteNumber(quote.initialQuotedPrice);
+    if (quoteInitial !== null && (quote.lineItemQuotes || []).length === 0) {
+      return roundToTwoDecimals(quoteInitial);
+    }
+  }
+  return pricing.amount !== null ? roundToTwoDecimals(pricing.amount) : null;
+}
+
+/** Resolves a line item's latest negotiated price, falling back to initial/active amount when not resubmitted. */
+export function resolveLineItemFinalNegotiatedPrice(
+  quote: QuoteComparison,
+  pricing: BidComparisonLineItemPricing,
+  initialFallback?: number | null
+): number | null {
+  if (!hasPositiveLinePricing(pricing)) {
+    return null;
+  }
+  const matched = pricing.matched as LineItemWithTaxFields | undefined;
+  const lineFinal = matched ? parseOptionalFiniteNumber(matched.finalNegotiatedPrice) : null;
+  if (lineFinal !== null) {
+    return roundToTwoDecimals(lineFinal);
+  }
+  if (!matched) {
+    const quoteFinal = parseOptionalFiniteNumber(quote.finalNegotiatedPrice);
+    if (quoteFinal !== null && (quote.lineItemQuotes || []).length === 0) {
+      return roundToTwoDecimals(quoteFinal);
+    }
+  }
+  if (typeof initialFallback === 'number' && Number.isFinite(initialFallback)) {
+    return roundToTwoDecimals(initialFallback);
+  }
+  return pricing.amount !== null ? roundToTwoDecimals(pricing.amount) : null;
+}
+
 /**
  * Computes Basic Amount (subtotal before discount), Discount Amount, GST Amount,
  * and Total Amount for one supplier quote without double-counting GST.
@@ -653,11 +711,12 @@ function estimateWrappedRowHeight(cellText: string, colWidthChars: number = DESC
 
 /**
  * Builds a styled 2D bid comparison worksheet matching the Full Quotes Excel layout:
- * - Header Row 1: S.No, Item / Vendor Description, Qty, UOM, merged vendor names (colSpan=6) with rank badges
- * - Header Row 2: Rate (₹), Discount (%), GST %, Warranty, Lead Time, Amount (₹) under each vendor
+ * - Header Row 1: S.No, Item / Vendor Description, Qty, UOM, merged vendor names (colSpan=8) with L1/L2/L3/L4+ header fill
+ * - Header Row 2: Rate (₹), Discount (%), GST %, Warranty, Lead Time, Amount (₹), Initial Quoted Price (₹), Final Negotiated Price (₹)
  * - Line item rows: Full untruncated Item Description & multi-line Spec, with wrapText and auto-calculated row heights
  * - Bottom summary & commercial rows (NO Best Price row, NO blank rows):
- *   Basic Amount, Discount Amount, GST Amount, Total Amount, Payment Terms, Submitted, Remarks.
+ *   Basic Amount, Discount Amount, GST Amount, Total Amount, Payment Terms, Submitted, Remarks
+ * - Continuous medium vertical borders separating each 8-column vendor block from Row 1 to the last row.
  */
 export function buildBidComparisonWorksheet(rfq: RFQItem, quotes: QuoteComparison[]): XLSX.WorkSheet {
   const safeQuotes = quotes || [];
@@ -680,22 +739,24 @@ export function buildBidComparisonWorksheet(rfq: RFQItem, quotes: QuoteCompariso
   ];
 
   safeQuotes.forEach((quote, qIdx) => {
-    const startCol = 4 + qIdx * 6;
+    const startCol = 4 + qIdx * VENDOR_BLOCK_COL_COUNT;
     const rankInfo = rankMap.get(quote.vendorId || `idx-${qIdx}`);
     const vendorName = quote.vendorName || EMPTY_CELL;
     const headerTitle = quote.vendorName && rankInfo ? `${vendorName} (${rankInfo.badgeText})` : vendorName;
-    headerRow1.push(headerTitle, '', '', '', '', '');
+    headerRow1.push(headerTitle, '', '', '', '', '', '', '');
     headerRow2.push(
       QM.colRate,
       QM.colDiscountPercent,
       QM.colGstPercent,
       QM.rowWarranty,
       QM.colLeadTime,
-      QM.colAmount
+      QM.colAmount,
+      QM.colInitialQuotedPrice,
+      QM.colFinalNegotiatedPrice
     );
     merges.push({
       s: { r: 0, c: startCol },
-      e: { r: 0, c: startCol + 5 },
+      e: { r: 0, c: startCol + VENDOR_BLOCK_COL_COUNT - 1 },
     });
   });
 
@@ -733,13 +794,17 @@ export function buildBidComparisonWorksheet(rfq: RFQItem, quotes: QuoteCompariso
       const gstPercent = resolveLineItemGstPercent(quote, pricing, quoteSummaries[qIdx]);
       const warrantyLabel = resolveLineItemWarrantyLabel(quote, pricing, '');
       const leadTimeLabel = resolveLineItemLeadTimeLabel(quote, pricing, '');
+      const initialQuotedPrice = resolveLineItemInitialQuotedPrice(quote, pricing);
+      const finalNegotiatedPrice = resolveLineItemFinalNegotiatedPrice(quote, pricing, initialQuotedPrice);
       row.push(
         pricing.rate !== null ? pricing.rate : '',
         formatDiscountPercentLabel(discountPercent, ''),
         formatGstPercentLabel(gstPercent, ''),
         warrantyLabel,
         leadTimeLabel,
-        pricing.amount !== null ? pricing.amount : ''
+        pricing.amount !== null ? pricing.amount : '',
+        initialQuotedPrice !== null ? initialQuotedPrice : '',
+        finalNegotiatedPrice !== null ? finalNegotiatedPrice : ''
       );
     });
 
@@ -757,10 +822,10 @@ export function buildBidComparisonWorksheet(rfq: RFQItem, quotes: QuoteCompariso
     const discountVal = summary.discountAmount !== null && summary.discountAmount > 0 ? summary.discountAmount : '';
     const gstVal = summary.gstAmount !== null ? summary.gstAmount : '';
     const totalVal = summary.totalAmount !== null ? summary.totalAmount : '';
-    basicRow.push('', '', '', '', '', basicVal);
-    discountRow.push('', '', '', '', '', discountVal);
-    gstRow.push('', '', '', '', '', gstVal);
-    totalRow.push('', '', '', '', '', totalVal);
+    basicRow.push('', '', '', '', '', basicVal, '', '');
+    discountRow.push('', '', '', '', '', discountVal, '', '');
+    gstRow.push('', '', '', '', '', gstVal, '', '');
+    totalRow.push('', '', '', '', '', totalVal, '', '');
   });
   aoa.push(basicRow, discountRow, gstRow, totalRow);
 
@@ -768,11 +833,11 @@ export function buildBidComparisonWorksheet(rfq: RFQItem, quotes: QuoteCompariso
     const row: (string | number)[] = ['', label, '', ''];
     const rowIdx = aoa.length;
     safeQuotes.forEach((quote, qIdx) => {
-      const startCol = 4 + qIdx * 6;
-      row.push(getValue(quote), '', '', '', '', '');
+      const startCol = 4 + qIdx * VENDOR_BLOCK_COL_COUNT;
+      row.push(getValue(quote), '', '', '', '', '', '', '');
       merges.push({
         s: { r: rowIdx, c: startCol },
-        e: { r: rowIdx, c: startCol + 5 },
+        e: { r: rowIdx, c: startCol + VENDOR_BLOCK_COL_COUNT - 1 },
       });
     });
     aoa.push(row);
@@ -799,11 +864,77 @@ export function buildBidComparisonWorksheet(rfq: RFQItem, quotes: QuoteCompariso
     cols.push({ wch: 14 });
     cols.push({ wch: 14 });
     cols.push({ wch: Math.max(16, Math.ceil(nameLen / 3)) });
+    cols.push({ wch: 20 });
+    cols.push({ wch: 22 });
   });
   worksheet['!cols'] = cols;
 
+  const ensureCell = (r: number, c: number): (XLSX.CellObject & { s?: Record<string, unknown> }) | null => {
+    const ref = XLSX.utils.encode_cell?.({ r, c });
+    if (!ref) return null;
+    if (!worksheet[ref]) {
+      worksheet[ref] = { t: 's', v: String(aoa[r]?.[c] ?? '') };
+    }
+    return worksheet[ref] as XLSX.CellObject & { s?: Record<string, unknown> };
+  };
+
+  // Apply Row 1 L1/L2/L3/L4+ header fills (top-row-only) and Row 2 header alignment
+  safeQuotes.forEach((quote, qIdx) => {
+    const startCol = 4 + qIdx * VENDOR_BLOCK_COL_COUNT;
+    const rankInfo = rankMap.get(quote.vendorId || `idx-${qIdx}`);
+    const rank = rankInfo?.rank ?? qIdx + 1;
+    const fillRgb = RANK_HEADER_FILL_RGB[rank] || RANK_DEFAULT_FILL_RGB;
+
+    for (let offset = 0; offset < VENDOR_BLOCK_COL_COUNT; offset++) {
+      const topCell = ensureCell(0, startCol + offset);
+      if (topCell) {
+        topCell.s = {
+          ...(topCell.s || {}),
+          fill: { patternType: 'solid', fgColor: { rgb: fillRgb } },
+          font: { bold: true, color: { rgb: '0F172A' } },
+          alignment: { horizontal: 'center', vertical: 'center' },
+        };
+      }
+      const subCell = ensureCell(1, startCol + offset);
+      if (subCell) {
+        subCell.s = {
+          ...(subCell.s || {}),
+          font: { bold: true, color: { rgb: '0F172A' } },
+          alignment: { wrapText: true, horizontal: 'center', vertical: 'center' },
+        };
+      }
+    }
+  });
+
+  // Apply continuous medium vertical divider borders separating every 8-column vendor block
+  const lastVendorEndCol = safeQuotes.length > 0 ? 4 + safeQuotes.length * VENDOR_BLOCK_COL_COUNT - 1 : -1;
+  for (let rIdx = 0; rIdx < aoa.length; rIdx++) {
+    safeQuotes.forEach((_, qIdx) => {
+      const startCol = 4 + qIdx * VENDOR_BLOCK_COL_COUNT;
+      const leftCell = ensureCell(rIdx, startCol);
+      if (leftCell) {
+        const prevBorder = (leftCell.s?.border as Record<string, unknown> | undefined) || {};
+        leftCell.s = {
+          ...(leftCell.s || {}),
+          border: { ...prevBorder, left: VENDOR_DIVIDER_BORDER },
+        };
+      }
+    });
+    if (lastVendorEndCol >= 4) {
+      const rightCell = ensureCell(rIdx, lastVendorEndCol);
+      if (rightCell) {
+        const prevBorder = (rightCell.s?.border as Record<string, unknown> | undefined) || {};
+        rightCell.s = {
+          ...(rightCell.s || {}),
+          border: { ...prevBorder, right: VENDOR_DIVIDER_BORDER },
+        };
+      }
+    }
+  }
+
   const rowHeights: { hpt: number }[] = aoa.map((row, rIdx) => {
-    if (rIdx < 2) return { hpt: 22 };
+    if (rIdx === 0) return { hpt: 24 };
+    if (rIdx === 1) return { hpt: 30 };
     const descCellRef = XLSX.utils.encode_cell?.({ r: rIdx, c: 1 });
     if (descCellRef && worksheet[descCellRef]) {
       const cell = worksheet[descCellRef] as XLSX.CellObject & { s?: Record<string, unknown> };
@@ -823,7 +954,7 @@ function downloadComparisonWorkbook(rfq: RFQItem, quotes: QuoteComparison[], fil
   const worksheet = buildBidComparisonWorksheet(rfq, quotes);
   const sheetName = 'Sheet1';
   const workbook: XLSX.WorkBook = { Sheets: { [sheetName]: worksheet }, SheetNames: [sheetName] };
-  const buffer = XLSX.write(workbook, { bookType: 'xlsx', type: 'array' });
+  const buffer = XLSXStyle.write(workbook, { bookType: 'xlsx', type: 'array' });
   const blob = new Blob([buffer], { type: 'application/octet-stream' });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');

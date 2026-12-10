@@ -86,6 +86,8 @@ export interface LineItemQuote {
   warrantyYears?: number;
   warranty?: number;
   remarks?: string;
+  initialQuotedPrice?: number;
+  finalNegotiatedPrice?: number;
 }
 
 export interface QuoteComparison {
@@ -122,6 +124,8 @@ export interface QuoteComparison {
   attachments?: RFQQuoteAttachment[];
   status?: string;
   awarded?: boolean;
+  initialQuotedPrice?: number;
+  finalNegotiatedPrice?: number;
   scoreBreakdown?: {
     price: { score: number; weighted: number; maxWeight: number };
     leadTime: { score: number; weighted: number; maxWeight: number };
@@ -140,7 +144,7 @@ export interface RFQQuoteAttachment {
 export type FollowUpChannel = 'call' | 'whatsapp' | 'sms';
 
 export interface VendorChannelCall {
-  status: 'completed' | 'connected' | 'in_progress' | 'voicemail' | 'failed' | 'scheduled' | 'not_dispatched';
+  status: 'completed' | 'connected' | 'in_progress' | 'voicemail' | 'no_answer' | 'busy' | 'ringing' | 'failed' | 'scheduled' | 'not_dispatched' | 'STOPPED (QUOTED)';
   lastAttempt: string;
   duration?: string;
   summary?: string;
@@ -149,20 +153,20 @@ export interface VendorChannelCall {
 }
 
 export interface VendorChannelWhatsApp {
-  status: 'read' | 'delivered' | 'replied' | 'pending' | 'failed' | 'not_dispatched';
+  status: 'sent' | 'read' | 'delivered' | 'replied' | 'pending' | 'failed' | 'not_dispatched' | 'STOPPED (QUOTED)';
   lastAttempt: string;
   messagePreview?: string;
   linkClicked?: boolean;
 }
 
 export interface VendorChannelSMS {
-  status: 'delivered' | 'sent' | 'clicked' | 'failed' | 'pending' | 'not_dispatched';
+  status: 'delivered' | 'sent' | 'clicked' | 'failed' | 'pending' | 'not_dispatched' | 'STOPPED (QUOTED)';
   lastAttempt: string;
   deliveryReport?: string;
 }
 
 export interface VendorChannelEmail {
-  status: 'sent' | 'delivered' | 'opened' | 'pending' | 'reminded_24h';
+  status: 'sent' | 'delivered' | 'opened' | 'pending' | 'reminded_24h' | 'STOPPED (QUOTED)';
   lastAttempt: string;
   is24hReminderSent: boolean;
   subject?: string;
@@ -195,7 +199,7 @@ export interface VendorFollowUpRecord {
   lastInteraction: string;
   /** Undefined when the server holds no outreach record for the vendor. It is never a substitute zero. */
   attemptsCount?: number;
-  bidStatus: 'Submitted' | 'In Progress' | 'Pending' | 'Declined';
+  bidStatus: 'Submitted' | 'Quote Submitted' | 'Not Quoted' | 'In Progress' | 'Pending' | 'Declined';
 }
 
 export interface RFQFollowUpBreakdown {
@@ -227,6 +231,7 @@ export interface RFQFollowUpBreakdown {
     opened: number;
   };
   vendors: VendorFollowUpRecord[];
+  scheduledTimes?: RFQNextFollowUpTimes;
   nextScheduledChaser?: string;
   autoChasingEnabled: boolean;
 }
