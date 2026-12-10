@@ -5128,7 +5128,11 @@ class StoreService {
     }
 
     const resolvedTargetDeliveryDate = rfqIngestionService.ensureFutureDeliveryDate(
-      rfqData.targetDeliveryDate || rfqData.targetDate,
+      rfqData.targetDeliveryDate || rfqData.targetDate || rfqData.deadline,
+      5
+    );
+    const resolvedDeadline = rfqIngestionService.ensureFutureDeliveryDate(
+      rfqData.deadline || rfqData.targetDeliveryDate || rfqData.targetDate,
       5
     );
 
@@ -5145,14 +5149,6 @@ class StoreService {
       ? targetEndMs
       : rawClosingMs;
     const closingDeadline = new Date(clampedClosingMs).toISOString();
-
-    let resolvedDeadline;
-    if (rfqData.deadline) {
-      const normalizedDeadline = rfqIngestionService.ensureFutureDeliveryDate(rfqData.deadline, 5);
-      resolvedDeadline = normalizedDeadline > targetDateStr ? targetDateStr : normalizedDeadline;
-    } else {
-      resolvedDeadline = rfqIngestionService.getIstDateString(new Date(clampedClosingMs), 0);
-    }
 
     const newRFQ = {
       id,
