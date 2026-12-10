@@ -5127,18 +5127,14 @@ class StoreService {
       resolvedLocation = [resolvedCity, resolvedState, resolvedPincode].filter(Boolean).join(', ');
     }
 
-    const resolveFutureDateField = (primary, secondary) => {
-      const chosen = primary || secondary;
-      if (!chosen) return rfqIngestionService.ensureFutureDeliveryDate(null, 5);
-      if (/^\d{4}-\d{2}-\d{2}$/.test(String(chosen).trim())) {
-        return rfqIngestionService.ensureFutureDeliveryDate(chosen, 5);
-      }
-      return new Date(chosen) >= new Date()
-        ? chosen
-        : rfqIngestionService.ensureFutureDeliveryDate(chosen, 5);
-    };
-    const resolvedDeadline = resolveFutureDateField(rfqData.deadline, rfqData.targetDeliveryDate);
-    const resolvedTargetDeliveryDate = resolveFutureDateField(rfqData.targetDeliveryDate, rfqData.deadline);
+    const resolvedDeadline = rfqIngestionService.ensureFutureDeliveryDate(
+      rfqData.deadline || rfqData.targetDeliveryDate,
+      5
+    );
+    const resolvedTargetDeliveryDate = rfqIngestionService.ensureFutureDeliveryDate(
+      rfqData.targetDeliveryDate || rfqData.deadline,
+      5
+    );
 
     // Closing is creation time plus RFQ_AUTO_CLOSE_AFTER_MS, clamped so it does not exceed targetDeliveryDate.
     const rawClosingMs = (parseStoredRfqTime(createdAt) ?? Date.now()) + RFQ_AUTO_CLOSE_AFTER_MS;
