@@ -1460,7 +1460,7 @@ describe('InviteVendorsModal — All Vendors tab', () => {
       expect(mockOnClose).not.toHaveBeenCalled();
       expect(companyInput.value).toBe('Preserved Vendor Co');
       expect(contactInput.value).toBe('Rohan Mehta');
-      expect(phoneInput.value).toBe('+91 98765 11111');
+      expect(phoneInput.value).toBe('9876511111');
       expect(emailInput.value).toBe('rohan@preserved.test');
 
       // Explicit close via top-right X button closes Add New Vendor cleanly without closing parent InviteVendorsModal
@@ -1471,6 +1471,59 @@ describe('InviteVendorsModal — All Vendors tab', () => {
       // Parent InviteVendorsModal still closes on outside backdrop click
       fireEvent.click(screen.getByTestId('invite-vendors-modal'));
       expect(mockOnClose).toHaveBeenCalledTimes(1);
+    });
+
+    test('caps Contact Number at 10 digits on type/paste, strips hyphens/non-digits, and trims Email/text fields on paste and blur', () => {
+      render(<InviteVendorsModal isOpen={true} rfq={RFQ} onClose={mockOnClose} onInvited={mockOnInvited} />);
+      fireEvent.click(screen.getByTestId('add-new-vendor-button'));
+      const modal = screen.getByTestId('add-vendor-modal');
+
+      const companyInput = within(modal).getByPlaceholderText(S.companyNamePlaceholder) as HTMLInputElement;
+      const contactInput = within(modal).getByPlaceholderText(S.contactPersonPlaceholder) as HTMLInputElement;
+      const phoneInput = within(modal).getByPlaceholderText(S.contactNumberPlaceholder) as HTMLInputElement;
+      const emailInput = within(modal).getByPlaceholderText(S.emailPlaceholder) as HTMLInputElement;
+
+      // Typing/pasting >10 digits with hyphens caps at 10 digits and flags invalid leading digit
+      fireEvent.change(phoneInput, { target: { value: '47658697089-80986767899878' } });
+      expect(phoneInput.value).toBe('4765869708');
+      expect(within(modal).getByText(UI_STRINGS.vendorFormValidation.invalidPhoneError)).toBeInTheDocument();
+
+      // Pasting mobile with leading/trailing spaces preserves all 10 digits
+      fireEvent.change(phoneInput, { target: { value: '' } });
+      fireEvent.paste(phoneInput, {
+        clipboardData: { getData: () => '  9381877098  ' },
+      });
+      expect(phoneInput.value).toBe('9381877098');
+      expect(within(modal).queryByText(UI_STRINGS.vendorFormValidation.invalidPhoneError)).not.toBeInTheDocument();
+
+      // Non-digits only are blocked
+      fireEvent.change(phoneInput, { target: { value: 'abc' } });
+      expect(phoneInput.value).toBe('');
+
+      // Trims Email, Company Name, and Contact Person on paste and blur
+      fireEvent.paste(emailInput, { clipboardData: { getData: () => '  vendor@example.com  ' } });
+      expect(emailInput.value).toBe('vendor@example.com');
+      fireEvent.change(emailInput, { target: { value: '  spaced@example.com  ' } });
+      fireEvent.blur(emailInput);
+      expect(emailInput.value).toBe('spaced@example.com');
+
+      fireEvent.paste(companyInput, { clipboardData: { getData: () => '  Acme Co  ' } });
+      expect(companyInput.value).toBe('Acme Co');
+      fireEvent.change(companyInput, { target: { value: '  Acme Two  ' } });
+      fireEvent.blur(companyInput);
+      expect(companyInput.value).toBe('Acme Two');
+
+      fireEvent.paste(contactInput, { clipboardData: { getData: () => '  Arun Kumar  ' } });
+      expect(contactInput.value).toBe('Arun Kumar');
+
+      const stateInput = within(modal).getByPlaceholderText(S.statePlaceholder) as HTMLInputElement;
+      const cityInput = within(modal).getByPlaceholderText(S.cityPlaceholder) as HTMLInputElement;
+      fireEvent.change(stateInput, { target: { value: '  Karnataka  ' } });
+      fireEvent.blur(stateInput);
+      expect(stateInput.value).toBe('Karnataka');
+      fireEvent.change(cityInput, { target: { value: '  Bengaluru  ' } });
+      fireEvent.blur(cityInput);
+      expect(cityInput.value).toBe('Bengaluru');
     });
   });
 });

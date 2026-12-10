@@ -10,6 +10,9 @@ import {
   INDIAN_MOBILE_PATTERN,
   EXACT_10_DIGIT_MOBILE_PATTERN,
   sanitize10DigitMobile,
+  mergePastedInputText,
+  applyTrimmedPaste,
+  applyMobilePaste,
   validateIndianMobileInput,
   PINCODE_PATTERN,
   INDIAN_PINCODE_PATTERN,
@@ -989,5 +992,58 @@ describe('validateGstin & isGstValid', () => {
     expect(validateGstin('36AADCU8346F1A3')).toEqual({ isValid: false, error: 'Invalid GSTIN format: 14th character must be Z' });
     expect(validateGstin('36AADCU8346F1Z!')).toEqual({ isValid: false, error: 'Please enter a valid GSTIN' });
     expect(isGstValid('36AADCU8346F1Z!')).toBe(false);
+  });
+
+  test('mergePastedInputText, applyTrimmedPaste, and applyMobilePaste handle selection and non-string clipboard safely', () => {
+    expect(mergePastedInputText('abc', 1, 2, 'XYZ')).toBe('aXYZc');
+    expect(mergePastedInputText('abc', null, undefined, 'XYZ')).toBe('abcXYZ');
+
+    const onTrimmed = jest.fn();
+    const preventA = jest.fn();
+    applyTrimmedPaste(
+      {
+        preventDefault: preventA,
+        clipboardData: null,
+        currentTarget: { value: '', selectionStart: 0, selectionEnd: 0 },
+      },
+      onTrimmed
+    );
+    expect(preventA).not.toHaveBeenCalled();
+    expect(onTrimmed).not.toHaveBeenCalled();
+
+    applyTrimmedPaste(
+      {
+        preventDefault: preventA,
+        clipboardData: { getData: () => '  hello@test.com  ' },
+        currentTarget: { value: '', selectionStart: 0, selectionEnd: 0 },
+      },
+      onTrimmed
+    );
+    expect(preventA).toHaveBeenCalledTimes(1);
+    expect(onTrimmed).toHaveBeenCalledWith('hello@test.com');
+
+    const onMobile = jest.fn();
+    const preventB = jest.fn();
+    applyMobilePaste(
+      {
+        preventDefault: preventB,
+        clipboardData: undefined,
+        currentTarget: { value: '', selectionStart: 0, selectionEnd: 0 },
+      },
+      onMobile
+    );
+    expect(preventB).not.toHaveBeenCalled();
+    expect(onMobile).not.toHaveBeenCalled();
+
+    applyMobilePaste(
+      {
+        preventDefault: preventB,
+        clipboardData: { getData: () => '  +91 93818-77098  ' },
+        currentTarget: { value: '', selectionStart: 0, selectionEnd: 0 },
+      },
+      onMobile
+    );
+    expect(preventB).toHaveBeenCalledTimes(1);
+    expect(onMobile).toHaveBeenCalledWith('9381877098');
   });
 });

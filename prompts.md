@@ -12122,4 +12122,31 @@ Implement the following targeted fix for Mode 2 (`mode_2` — Hybrid Sourcing) o
 
 ```text
 create the pr and pass all the coverages gemini pr check and ai review and ready to merge in test-v3
+## 2026-12-10T11:17:06+05:30
+
+```markdown
+Fix these three connected vendor-credential issues by reusing existing input/validation helpers across the codebase. Keep the prompt's scope strict—do NOT break or alter any existing vendor creation, RFQ, or login flows.
+
+### 1. Category Manager — "Add New Vendor" Modal (`CONTACT NUMBER` & `EMAIL`)
+- **Reuse existing 10-digit mobile input handler:** Find the existing 10-digit Indian mobile sanitization/input logic already used elsewhere in the app (e.g., Login / Buyer Add Vendor) and apply it to the **Contact Number** field in the Category Manager `Add New Vendor` modal.
+- Block non-digits and cap input at **10 digits** on both `onChange` and `onPaste` (do not allow typing/pasting >10 characters or hyphens like `47658697089-80986767899878`)[cite: 3].
+- `.trim()` leading/trailing whitespace on **Email Address** (and other text fields) on paste, blur, and submit before saving/sending credentials.
+
+### 2. Login Page (`/login`) & Backend Whitespace Sanitization
+- **Email & Password:** `.trim()` leading/trailing spaces on `onPaste`, `onBlur`, and inside the submit/auth handler.
+- **Mobile Number:** Strip spaces and non-digits (`replace(/\D/g, '')`) **before** applying `maxLength={10}` / `.slice(0, 10)` on paste and change so a leading space never pushes out the 10th digit.
+- **Backend guard:** Normalize `email` (`trim().toLowerCase()`), `mobile` (digits-only 10-digit string), and `.trim()` passwords during vendor creation and login verification.
+
+### 3. Vendor Credential Email Template (Clean Copy-Paste)
+- Remove leading/trailing spaces and line breaks inside the HTML tags rendering **Login Email**, **Temporary Password**, and **Mobile Number**.
+- Keep padding on outer containers and apply `user-select: all; -webkit-user-select: all;` directly on the credential text elements so copying never captures surrounding spaces.
+
+### 4. Verification
+- Verify that: (a) Category Manager `Add New Vendor` strictly caps Contact Number at 10 digits on type/paste, (b) copying credentials from the email into `/login` succeeds with all 10 mobile digits intact, and (c) existing vendor creation, invite, and login flows pass with zero regressions.
+```
+
+## 2026-12-10T11:50:59+05:30
+
+```markdown
+create the pr and pass  all the coverages and gemini pr and ai review and ready to merge in test-v3
 ```
