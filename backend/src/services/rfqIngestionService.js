@@ -449,17 +449,17 @@ function classifyLineItem(item, payloadCategory, payloadMinorCategory) {
 /**
  * Returns YYYY-MM-DD in Asia/Kolkata (IST) for `date` + `offsetDays` calendar days.
  */
-function getIstDateString(date = new Date(), offsetDays = 0) {
+function getIstDateString(date, offsetDays) {
   const parts = {};
   for (const p of new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Asia/Kolkata',
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
-  }).formatToParts(date)) {
+  }).formatToParts(date || new Date())) {
     parts[p.type] = p.value;
   }
-  const utcMidnight = new Date(Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day) + offsetDays));
+  const utcMidnight = new Date(Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day) + (offsetDays || 0)));
   return utcMidnight.toISOString().slice(0, 10);
 }
 

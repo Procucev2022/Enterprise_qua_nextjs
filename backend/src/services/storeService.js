@@ -5127,10 +5127,6 @@ class StoreService {
       resolvedLocation = [resolvedCity, resolvedState, resolvedPincode].filter(Boolean).join(', ');
     }
 
-    const resolvedDeadline = rfqIngestionService.ensureFutureDeliveryDate(
-      rfqData.deadline || rfqData.targetDeliveryDate,
-      5
-    );
     const resolvedTargetDeliveryDate = rfqIngestionService.ensureFutureDeliveryDate(
       rfqData.targetDeliveryDate || rfqData.deadline,
       5
@@ -5149,6 +5145,10 @@ class StoreService {
       ? targetEndMs
       : rawClosingMs;
     const closingDeadline = new Date(clampedClosingMs).toISOString();
+
+    const resolvedDeadline = rfqData.deadline
+      ? rfqIngestionService.ensureFutureDeliveryDate(rfqData.deadline, 5)
+      : closingDeadline.slice(0, 10);
 
     const newRFQ = {
       id,

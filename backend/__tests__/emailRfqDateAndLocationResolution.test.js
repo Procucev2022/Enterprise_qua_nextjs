@@ -55,11 +55,15 @@ describe('Email-to-RFQ Delivery Date & Address Resolution', () => {
     test('keeps future date, defaults past date (2026-08-20 on 2026-12-10) and missing date to +5 days', () => {
       jest.useFakeTimers().setSystemTime(new Date('2026-12-10T11:45:00+05:30'));
 
+      expect(rfqIngestionService.getIstDateString()).toBe('2026-12-10');
       expect(rfqIngestionService.getIstDateString(new Date(), 0)).toBe('2026-12-10');
+      expect(rfqIngestionService.defaultTargetDate()).toBe('2026-12-15');
       expect(rfqIngestionService.defaultTargetDate(5)).toBe('2026-12-15');
       expect(rfqIngestionService.ensureFutureDeliveryDate('2027-01-20', 5)).toBe('2027-01-20');
       expect(rfqIngestionService.ensureFutureDeliveryDate('2026-12-10', 5)).toBe('2026-12-10');
       expect(rfqIngestionService.ensureFutureDeliveryDate('2026-08-20', 5)).toBe('2026-12-15');
+      expect(rfqIngestionService.ensureFutureDeliveryDate('47000', 5)).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+      expect(rfqIngestionService.ensureFutureDeliveryDate('35000', 5)).toBe('2026-12-15');
       expect(rfqIngestionService.ensureFutureDeliveryDate(null, 5)).toBe('2026-12-15');
       expect(rfqIngestionService.ensureFutureDeliveryDate('unparseable', 5)).toBe('2026-12-15');
     });
