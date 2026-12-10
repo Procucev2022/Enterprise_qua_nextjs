@@ -58,18 +58,34 @@ jobs:
           cache: npm
           cache-dependency-path: backend/package-lock.json
 
+      - name: Cache Backend node_modules
+        id: cache-backend-nm
+        uses: actions/cache@v4
+        with:
+          path: backend/node_modules
+          key: backend-nm-${{ runner.os }}-${{ hashFiles('backend/package-lock.json') }}
+
+      - name: Cache Backend Jest Transform Cache
+        uses: actions/cache@v4
+        with:
+          path: backend/.jest-cache
+          key: backend-jest-${{ runner.os }}-${{ hashFiles('backend/package-lock.json') }}-${{ github.sha }}
+          restore-keys: |
+            backend-jest-${{ runner.os }}-${{ hashFiles('backend/package-lock.json') }}-
+
       - name: Install Dependencies
         id: install
+        if: steps.cache-backend-nm.outputs.cache-hit != 'true'
         run: npm ci --prefix backend --legacy-peer-deps
 
       - name: Verify PostgreSQL / D1 Schema Parity
         id: schema-parity
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && (steps.cache-backend-nm.outputs.cache-hit == 'true' || steps.install.outcome == 'success') }}
         run: node scripts/check-db-schema-parity.cjs
 
       - name: Test Schema Parity Checker
         id: schema-parity-tests
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && (steps.cache-backend-nm.outputs.cache-hit == 'true' || steps.install.outcome == 'success') }}
         run: node --test scripts/check-db-schema-parity.test.cjs
 
       - name: Run Backend Unit Tests & 90% Per-File Coverage Gate
@@ -84,12 +100,12 @@ jobs:
 
       - name: Verify Backend Source Inventory & Per-File Coverage
         id: coverage
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && (steps.cache-backend-nm.outputs.cache-hit == 'true' || steps.install.outcome == 'success') }}
         run: npm run check:coverage --prefix backend
 
       - name: Verify Database Migrations Against Disposable PostgreSQL
         id: migrations
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && (steps.cache-backend-nm.outputs.cache-hit == 'true' || steps.install.outcome == 'success') }}
         run: npm run db:migrate --prefix backend
         env:
           DATABASE_URL: postgresql://postgres@localhost:5432/procucev_ci
@@ -125,8 +141,32 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
+      - name: Cache Frontend node_modules
+        id: cache-frontend-nm
+        uses: actions/cache@v4
+        with:
+          path: frontend/node_modules
+          key: frontend-nm-${{ runner.os }}-${{ hashFiles('frontend/package-lock.json') }}
+
+      - name: Cache Next.js Build Cache
+        uses: actions/cache@v4
+        with:
+          path: frontend/.next/cache
+          key: frontend-next-${{ runner.os }}-${{ hashFiles('frontend/package-lock.json') }}-${{ github.sha }}
+          restore-keys: |
+            frontend-next-${{ runner.os }}-${{ hashFiles('frontend/package-lock.json') }}-
+
+      - name: Cache Frontend Jest Transform Cache
+        uses: actions/cache@v4
+        with:
+          path: frontend/.jest-cache
+          key: frontend-jest-${{ runner.os }}-${{ hashFiles('frontend/package-lock.json') }}-${{ github.sha }}
+          restore-keys: |
+            frontend-jest-${{ runner.os }}-${{ hashFiles('frontend/package-lock.json') }}-
+
       - name: Install Dependencies
         id: install
+        if: steps.cache-frontend-nm.outputs.cache-hit != 'true'
         run: npm ci --prefix frontend --legacy-peer-deps
 
       - name: Next.js Production Build
@@ -135,22 +175,22 @@ jobs:
 
       - name: Run Frontend Unit Tests & 90% Per-File Coverage Gate
         id: tests
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && (steps.cache-frontend-nm.outputs.cache-hit == 'true' || steps.install.outcome == 'success') }}
         run: npm run test:coverage --prefix frontend
 
       - name: Verify Frontend Source Inventory & Per-File Coverage
         id: coverage
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && (steps.cache-frontend-nm.outputs.cache-hit == 'true' || steps.install.outcome == 'success') }}
         run: npm run check:coverage --prefix frontend
 
       - name: TypeScript Typecheck
         id: typecheck
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && (steps.cache-frontend-nm.outputs.cache-hit == 'true' || steps.install.outcome == 'success') }}
         run: npm run typecheck --prefix frontend
 
       - name: ESLint Static Analysis
         id: lint
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && (steps.cache-frontend-nm.outputs.cache-hit == 'true' || steps.install.outcome == 'success') }}
         run: npm run lint --prefix frontend
 
       - name: Upload Frontend Coverage & Test Results
@@ -188,11 +228,6 @@ jobs:
         with:
           node-version: 22
           package-manager-cache: false
-          cache: npm
-          cache-dependency-path: backend/package-lock.json
-
-      - name: Install Coverage Parser
-        run: npm ci --prefix backend --legacy-peer-deps
 
       - name: Download Backend Coverage
         uses: actions/download-artifact@v7

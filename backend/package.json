@@ -9,7 +9,7 @@
     "test": "node --experimental-vm-modules node_modules/jest/bin/jest.js --maxWorkers=50%",
     "test:changed": "node --experimental-vm-modules node_modules/jest/bin/jest.js --onlyChanged --passWithNoTests",
     "test:watch": "node --experimental-vm-modules node_modules/jest/bin/jest.js --watch",
-    "test:coverage": "node --max-old-space-size=4096 --experimental-vm-modules node_modules/jest/bin/jest.js --coverage --maxWorkers=2 --workerIdleMemoryLimit=512MB --json --outputFile=coverage/test-results.json && node scripts/verify-coverage.js",
+    "test:coverage": "node --max-old-space-size=4096 --experimental-vm-modules node_modules/jest/bin/jest.js --coverage --maxWorkers=100% --workerIdleMemoryLimit=512MB --cacheDirectory=.jest-cache --json --outputFile=coverage/test-results.json && node scripts/verify-coverage.js",
     "check:coverage": "node scripts/verify-coverage.js",
     "db:migrate": "node src/db/migrate.js",
     "db:migrate:report-counts": "node src/db/migrate.js --report-row-counts",
