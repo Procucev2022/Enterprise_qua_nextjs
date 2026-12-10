@@ -136,6 +136,7 @@ describe('vendor RFQ responses carry no other vendor data', () => {
 
   test('a vendor cannot post a question on an RFQ it may not open, nor reply to one', async () => {
     storeService.rfqs = [buildRfq({
+      sourcingMode: 'mode_1',
       assignedVendors: [{ id: COMPETITOR.id, email: COMPETITOR.email }],
       followUpData: { vendors: [{ ...COMPETITOR }] },
       category: 'Office Furniture',

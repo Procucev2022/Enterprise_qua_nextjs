@@ -223,9 +223,10 @@ function canVendorViewRfq(vendor, rfq) {
   const isV2 = mode === 'mode_2' || mode === 'v2' || mode === 'version_2';
   const isV3 = mode === 'mode_3' || mode === 'v3' || mode === 'version_3';
 
-  // Mode 0 RFQs are public enquiries: visible to all vendors in public enquiries,
+  // Mode 0, Mode 2, and Mode 3 RFQs are open-network enquiries: visible to every vendor,
   // even if the RFQ category does not match their registered categories.
-  if (isV0) {
+  // Mode 1 remains strictly visible only to the buyer's own uploaded / invited vendors.
+  if (isV0 || isV2 || isV3) {
     return true;
   }
 
@@ -237,20 +238,12 @@ function canVendorViewRfq(vendor, rfq) {
   // For RFQs with an explicit assigned vendors list, only invited vendors may view it in private modes
   const hasExplicitAssigned = Array.isArray(rfq.assignedVendors) && rfq.assignedVendors.length > 0;
   if (hasExplicitAssigned) {
-    if (isV2 || isV3) {
-      if (storeService._vendorCoversRFQCategories(vendor, rfq)) return true;
-    }
     return false;
   }
 
   // Buyer-specific vendor access rule fallback when no explicit assignedVendors list exists:
   if (storeService.isVendorMappedToRfqBuyer(vendor, rfq)) {
     return true;
-  }
-
-  // RFQ details visible across network modes (V2, V3) for category-matched vendors
-  if (isV2 || isV3) {
-    if (storeService._vendorCoversRFQCategories(vendor, rfq)) return true;
   }
 
   return false;
