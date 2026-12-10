@@ -12241,3 +12241,32 @@ no mode 0 , mode 2 , mode 3 rfq should visible to every vendor only mode1 is vis
 ```text
 same pr implement the rfq details should visible to all vendors in mode0,2,3 
 ```
+
+---
+
+### Prompt 555
+
+**Timestamp**: 2026-12-10T15:53:56+05:30
+
+```text
+Update the Buyer Portal sidebar navigation labels and item order by reusing the existing UI string constants (`uiStrings.ts`) and sidebar navigation configuration. Do NOT change any routes (`href`), icons, permissions, active-state matching, mobile drawer behavior, or page functionality, and do not duplicate components.
+
+### 1. Sidebar Section Headings & Item Changes (Buyer Portal Only)
+- **Section 1 Heading:** Rename `Sourcing Operations` → `RFQ Management` (displays as `RFQ MANAGEMENT`).
+- **Section 1 Items (keep existing routes and icons):**
+  1. `Dashboard`
+  2. `Create RFQ(AI)` (renamed from `AI RFQ Create`)
+  3. `RFQ Summary`
+- **Section 2 Heading:** Rename `Evaluation & Vendors` → `Vendor Management` (displays as `VENDOR MANAGEMENT`).
+- **Section 2 Items (reorder existing items; keep routes and icons unchanged):**
+  1. `Vendor Directory` (1st)
+  2. `Evaluation Summary` (2nd)
+- **Section 3 (`ACCOUNT & DATA`):** Keep `Sourcing Subscriptions` and `Buyer Profile` unchanged.
+
+### 2. Reuse Existing Code & Update References
+- Update the labels in `uiStrings.ts` (and any shared Buyer navigation config array) so all Buyer sidebar, breadcrumb, or mobile menu references stay in sync from a single source of truth.
+- Verify that clicking every sidebar item navigates to its exact existing route and highlights the active item properly.
+- Update any existing unit/UI tests that assert the old sidebar labels (`Sourcing Operations`, `AI RFQ Create`, `Evaluation & Vendors`) or item order, and run the frontend test suite, lint, and typecheck to confirm zero regressions.
+
+Create the pr and pass all the coverages and ready to merge in test-v3
+```

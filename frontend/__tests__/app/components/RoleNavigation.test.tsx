@@ -60,7 +60,7 @@ describe('RoleNavigation Sidebar Dashboard', () => {
     expect(rail.className).not.toContain('lg:top-[88px]');
 
     // Section headers are interactive toggle buttons, expanded by default
-    const sourcingSection = screen.getByRole('button', { name: /Toggle Sourcing Operations section/i });
+    const sourcingSection = screen.getByRole('button', { name: /Toggle RFQ Management section/i });
     expect(sourcingSection).toHaveAttribute('aria-expanded', 'true');
     expect(screen.getByText(NAV.groups.buyerSourcing)).toBeInTheDocument();
     expect(screen.getByText(NAV.groups.buyerEvaluation)).toBeInTheDocument();
@@ -235,4 +235,44 @@ describe('RoleNavigation Sidebar Dashboard', () => {
       expect(screen.getByRole('button', { name: NAV.signOut })).toBeInTheDocument();
     }
   );
+
+  it('renders Buyer Portal sections, labels, order, and routes accurately', () => {
+    mockStore({ currentRole: 'buyer' });
+    render(<RoleNavigation onLogout={mockOnLogout} />);
+
+    const rfqSectionBtn = screen.getByRole('button', { name: /Toggle RFQ Management section/i });
+    const rfqLinks = Array.from((rfqSectionBtn.parentElement as HTMLElement).querySelectorAll('a'));
+    expect(rfqLinks.map((a) => a.textContent?.trim())).toEqual([
+      'Dashboard',
+      'Create RFQ(AI)',
+      'RFQ Summary',
+    ]);
+    expect(rfqLinks.map((a) => a.getAttribute('href'))).toEqual([
+      '/buyer/dashboard',
+      '/buyer/ingestion-wizard',
+      '/buyer/rfq-summary',
+    ]);
+
+    const vendorSectionBtn = screen.getByRole('button', { name: /Toggle Vendor Management section/i });
+    const vendorLinks = Array.from((vendorSectionBtn.parentElement as HTMLElement).querySelectorAll('a'));
+    expect(vendorLinks.map((a) => a.textContent?.trim())).toEqual([
+      'Vendor Directory',
+      'Evaluation Summary',
+    ]);
+    expect(vendorLinks.map((a) => a.getAttribute('href'))).toEqual([
+      '/buyer/vendor-summary',
+      '/buyer/vendor-evaluation-summary',
+    ]);
+
+    const accountSectionBtn = screen.getByRole('button', { name: /Toggle Account & Data section/i });
+    const accountLinks = Array.from((accountSectionBtn.parentElement as HTMLElement).querySelectorAll('a'));
+    expect(accountLinks.map((a) => a.textContent?.trim())).toEqual([
+      'Sourcing Subscriptions',
+      'Buyer Profile',
+    ]);
+    expect(accountLinks.map((a) => a.getAttribute('href'))).toEqual([
+      '/buyer/subscription-center',
+      '/buyer/profile',
+    ]);
+  });
 });
