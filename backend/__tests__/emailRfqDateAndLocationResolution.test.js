@@ -86,7 +86,7 @@ describe('Email-to-RFQ Delivery Date & Address Resolution', () => {
 
       expect(rfq.targetDeliveryDate).toBe('2026-12-11');
       expect(new Date(rfq.closingDeadline).getTime()).toBeLessThanOrEqual(
-        Date.parse('2026-12-11T23:59:59.999+05:30')
+        Date.UTC(2026, 11, 11, 23, 59, 59, 999) - (5 * 60 + 30) * 60 * 1000
       );
     });
   });
