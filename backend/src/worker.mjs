@@ -194,7 +194,7 @@ async function scheduled(controller, workerEnv, ctx) {
         ? [() => rfqChaserScheduler.dispatchDueV0BuyerQuotationJobs()]
         : []),
       () => storeService.closeExpiredRFQsDurably(),
-      () => emailGatewayService.pollBothInboxesOnce(undefined, undefined, { ensureHydrated: hydrate }),
+      () => emailGatewayService.pollBothInboxesOnce(),
     ]);
     return;
   }

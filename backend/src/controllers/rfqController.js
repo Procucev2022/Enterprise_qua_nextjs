@@ -1338,13 +1338,44 @@ function pickUpdatableRfqFields(body) {
  * unauthenticated route. That is what put one buyer's RFQs on another
  * buyer's dashboard.
  */
+function stripHeavyRfqListFields(rfq) {
+  if (!rfq || typeof rfq !== 'object') return rfq;
+  const stripAttachmentContent = (att) => {
+    if (!att || typeof att !== 'object') return att;
+    const { content, data, dataUrl, base64, raw, ...rest } = att;
+    return rest;
+  };
+  const {
+    raw: _raw,
+    extractedText: _extractedText,
+    documentText: _documentText,
+    rawBodyText: _rawBodyText,
+    bodyHtml: _bodyHtml,
+    ...rest
+  } = rfq;
+  if (Array.isArray(rest.attachments)) {
+    rest.attachments = rest.attachments.map(stripAttachmentContent);
+  }
+  if (Array.isArray(rest.quotes)) {
+    rest.quotes = rest.quotes.map((q) => {
+      if (!q || typeof q !== 'object') return q;
+      const { raw: _qRaw, extractedText: _qExt, rawBodyText: _qBody, ...qRest } = q;
+      if (Array.isArray(qRest.attachments)) {
+        qRest.attachments = qRest.attachments.map(stripAttachmentContent);
+      }
+      return qRest;
+    });
+  }
+  return rest;
+}
+
 async function getRFQs(req, res, next) {
   try {
     const scope = await resolveRfqReadScope(req);
     const limit = (req.query && req.query.limit && Number.isInteger(Number(req.query.limit)) && Number(req.query.limit) > 0)
-      ? Math.min(Number(req.query.limit), 500)
-      : 200;
-    const syncLimit = (scope.restricted && scope.role === 'vendor') ? 200 : limit;
+      ? Math.min(Number(req.query.limit), 100)
+      : 50;
+    const syncLimit = limit;
     if (scope.restricted && scope.role === 'buyer' && scope.buyerAccountId) {
       await storeService.syncRFQsFromDB(true, scope.buyerAccountId, limit);
     } else {
@@ -1378,7 +1409,7 @@ async function getRFQs(req, res, next) {
           buyerAccountId: r.buyerAccountId,
           buyerAccountName: r.buyerAccountName,
         }))
-      : rfqs;
+      : rfqs.map(stripHeavyRfqListFields);
     logger.info('Fetching RFQs list', { role: scope.role, restricted: scope.restricted, count: data.length, summaryOnly }, 'RFQ_CONTROLLER');
     if (typeof res.setHeader === 'function') {
       res.setHeader('Cache-Control', 'private, no-cache, no-store, must-revalidate');
@@ -1407,8 +1438,8 @@ async function getAllRFQs(req, res, next) {
     // records on every console load without changing the response.
     const page = Math.max(1, parseInt(req.query?.page, 10) || 1);
     const limit = (req.query && req.query.limit && Number.isInteger(Number(req.query.limit)) && Number(req.query.limit) > 0)
-      ? Math.min(Number(req.query.limit), 500)
-      : 100;
+      ? Math.min(Number(req.query.limit), 100)
+      : 50;
     const search = typeof req.query?.search === 'string' ? req.query.search : '';
     const status = typeof req.query?.status === 'string' ? req.query.status : '';
     const buyer = typeof req.query?.buyer === 'string' ? req.query.buyer : '';
@@ -1491,13 +1522,13 @@ async function getAllRFQs(req, res, next) {
     } else {
       const dbVendorMap = await hydrateVendorMasterMapForRfqs(pageResult.rows, req.user || null);
       data = pageResult.rows.map((r) => {
-        if (!Array.isArray(r?.followUpData?.vendors)) return r;
+        if (!Array.isArray(r?.followUpData?.vendors)) return stripHeavyRfqListFields(r);
         const visibilityApplied = applyBuyerVendorContactVisibility(
           { followUpData: r.followUpData, sourcingMode: r.sourcingMode, assignedVendors: r.assignedVendors, quotes: r.quotes, createdAt: r.createdAt },
           req.user || null,
           dbVendorMap
         );
-        return { ...r, followUpData: visibilityApplied.followUpData };
+        return stripHeavyRfqListFields({ ...r, followUpData: visibilityApplied.followUpData });
       });
     }
 

@@ -1074,7 +1074,7 @@ describe('Automatic Unregistered Buyer Onboarding and Email-Based RFQ Creation',
 
     test('covers resolveConnectionState, resolveVendorConfig, and isConfigured branches', () => {
       const cfg = emailGatewayService.resolveVendorConfig({
-        VENDOR_EMAIL_GATEWAY_ENABLED: 'false',
+        VENDOR_DIRECT_RFQ_GATEWAY_ENABLED: 'false',
         VENDOR_EMAIL_GATEWAY_POLL_MS: '5000',
         VENDOR_EMAIL_GATEWAY_MAX_PER_POLL: '2',
         VENDOR_EMAIL_GATEWAY_ALLOWED_SENDERS: 'a@b.com, c@d.com',
