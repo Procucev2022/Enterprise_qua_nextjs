@@ -447,19 +447,34 @@ function classifyLineItem(item, payloadCategory, payloadMinorCategory) {
 }
 
 /**
- * ISO date (yyyy-mm-dd) a fixed number of days from now, used when an ingested
- * row carries no target date of its own.
+ * Returns YYYY-MM-DD in Asia/Kolkata (IST) for `date` + `offsetDays` calendar days.
  */
-function defaultTargetDate(offsetDays = DELIVERY_DATE_OFFSET_DAYS) {
-  const due = new Date();
-  due.setDate(due.getDate() + offsetDays);
-  return due.toISOString().slice(0, 10);
+function getIstDateString(date = new Date(), offsetDays = 0) {
+  const istParts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(date);
+  const year = Number(istParts.find((p) => p.type === 'year')?.value);
+  const month = Number(istParts.find((p) => p.type === 'month')?.value);
+  const day = Number(istParts.find((p) => p.type === 'day')?.value);
+  const utcMidnight = new Date(Date.UTC(year, month - 1, day + offsetDays));
+  return utcMidnight.toISOString().slice(0, 10);
 }
 
 /**
- * Ensures an extracted or stated delivery date is in the future.
- * If missing, invalid, or in the past, returns current date + offsetDays (default 5).
- * Preserves explicitly provided future dates (>= today).
+ * ISO date (yyyy-mm-dd) in IST a fixed number of days from now, used when an ingested
+ * row carries no target date of its own.
+ */
+function defaultTargetDate(offsetDays = DELIVERY_DATE_OFFSET_DAYS) {
+  return getIstDateString(new Date(), offsetDays);
+}
+
+/**
+ * Ensures an extracted or stated delivery date is today or in the future (IST / Asia/Kolkata).
+ * If missing, invalid, or in the past, returns current IST date + offsetDays (default 5).
+ * Preserves explicitly provided future dates (>= today in IST).
  */
 function ensureFutureDeliveryDate(dateInput, offsetDays = DELIVERY_DATE_OFFSET_DAYS) {
   const fallback = defaultTargetDate(offsetDays);
@@ -467,8 +482,9 @@ function ensureFutureDeliveryDate(dateInput, offsetDays = DELIVERY_DATE_OFFSET_D
   const str = String(dateInput).trim();
   if (!str) return fallback;
 
+  const todayStr = getIstDateString(new Date(), 0);
+
   if (/^\d{4}-\d{2}-\d{2}$/.test(str)) {
-    const todayStr = new Date().toISOString().slice(0, 10);
     if (str < todayStr) return fallback;
     const [y, m, d] = str.split('-').map(Number);
     const dateObj = new Date(Date.UTC(y, m - 1, d));
@@ -477,8 +493,6 @@ function ensureFutureDeliveryDate(dateInput, offsetDays = DELIVERY_DATE_OFFSET_D
     }
     return str;
   }
-
-  const todayStr = new Date().toISOString().slice(0, 10);
 
   // Handle Excel Julian serial numbers (e.g. 46351 for 2026-11-25)
   if (/^\d{5}(?:\.\d+)?$/.test(str)) {
@@ -510,7 +524,7 @@ function ensureFutureDeliveryDate(dateInput, offsetDays = DELIVERY_DATE_OFFSET_D
 
   // Infer missing year when V8 defaults year-less string (e.g. "28 November") to 2001
   if (parsed.getFullYear() === 2001 && !str.includes('2001')) {
-    const currentYear = new Date().getFullYear();
+    const currentYear = Number(todayStr.slice(0, 4));
     parsed.setFullYear(currentYear);
     const tempIso = `${currentYear}-${String(parsed.getMonth() + 1).padStart(2, '0')}-${String(parsed.getDate()).padStart(2, '0')}`;
     if (tempIso < todayStr) {
@@ -1169,6 +1183,7 @@ module.exports = {
   matchByKeyword,
   classifyLineItem,
   defaultMinorForMajor,
+  getIstDateString,
   defaultTargetDate,
   ensureFutureDeliveryDate,
   normalizeQuantity,
