@@ -896,6 +896,9 @@ const VALIDATION_SCHEMAS = {
   extractRFQ: {
     fileName: { type: 'string', required: true, minLength: 1, maxLength: 260 },
     documentText: { type: 'string', required: false },
+    // Structured 2D workbook payload produced by the browser spreadsheet parser,
+    // avoiding pipe-delimiter / embedded-newline loss on Excel uploads.
+    spreadsheetData: { type: 'object', required: false },
     inlineData: { type: 'string', required: false },
     // Preferred over inlineData for anything binary — a reference to a document
     // already uploaded raw via POST /api/rfqs/extract/stage, so the base64 body

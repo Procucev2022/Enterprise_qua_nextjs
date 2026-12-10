@@ -87,6 +87,7 @@ const {
   IDENTITY_ROLE_MAP,
   IDENTITY_MASTER_DATA,
   IDENTITY_PHONE_CONFIG,
+  exclusiveNocasePrefixUpperBound,
 } = require('../config/constants');
 
 /**
@@ -217,6 +218,41 @@ async function findUserByEmail(email) {
     }
   );
   return mapRowToUser(result[0]);
+}
+
+/**
+ * Look up active vendor-role identity accounts matching an email or `@` prefix
+ * using `idx_user_username_nocase` so Invite Vendors can auto-provision and
+ * surface vendor accounts that exist in `user` before their `vendors` row is created.
+ */
+async function findVendorUsersByEmailSearch(rawTerm, limit = 10) {
+  if (!pool.hasStorage()) return [];
+  const term = String(rawTerm || '').trim();
+  if (!term || !term.includes('@')) return [];
+  const safeLimit = Math.min(50, Math.max(1, Number(limit) || 10));
+  const isSuffixOnly = term.startsWith('@');
+  const pgPattern = isSuffixOnly ? `%${term}%` : `${term}%`;
+  const d1Text = isSuffixOnly
+    ? `${USER_SELECT} where u.is_active = 1 and u.username COLLATE NOCASE LIKE $1 order by u.created_ts desc limit $2`
+    : `${USER_SELECT} where u.is_active = 1 and u.username COLLATE NOCASE >= $1 and u.username COLLATE NOCASE < $2 order by u.created_ts desc limit $3`;
+  const d1Params = isSuffixOnly
+    ? [`%${term}%`, safeLimit]
+    : [term, exclusiveNocasePrefixUpperBound(term), safeLimit];
+  const rows = await pool.rows(
+    `${USER_SELECT} where u.is_active = true and lower(u.username) like lower($1) order by u.created_ts desc limit $2`,
+    [pgPattern, safeLimit],
+    {
+      d1: true,
+      d1Text,
+      d1Params,
+      useCache: true,
+      tag: 'user',
+      ttlMs: 60000,
+    }
+  );
+  return rows
+    .map(mapRowToUser)
+    .filter((u) => u && u.role === 'vendor' && u.isActive);
 }
 
 /**
@@ -1604,6 +1640,7 @@ module.exports = {
   flag,
   mapRowToUser,
   findUserByEmail,
+  findVendorUsersByEmailSearch,
   findExistingUsernames,
   findUserByEmailAndPhone,
   findExistingUserForAccount,
