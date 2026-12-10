@@ -3115,6 +3115,7 @@ async function processVendorQuoteMessage(message, targetRfq, vendorRecord) {
     extraction = await geminiService.extractQuotationFromEmail(
       {
         bodyText: message.bodyText || message.textBody || message.text,
+        bodyHtml: message.bodyHtml || message.htmlBody || message.html,
         subject: message.subject,
         fromAddress: message.fromAddress,
         attachments: message.attachments || [],
@@ -3393,6 +3394,9 @@ async function processVendorQuoteMessage(message, targetRfq, vendorRecord) {
     // Not scored at ingestion. The UI derives its own score when this is null.
     aiMatchScore: null,
     warrantyYears: extraction.warrantyYears ?? null,
+    ...(extraction.warranty ? { warranty: extraction.warranty } : {}),
+    ...(extraction.discountPercent != null ? { discountPercent: extraction.discountPercent } : {}),
+    ...(extraction.gstPercent != null ? { gstPercent: extraction.gstPercent } : {}),
     complianceStatus: extraction.complianceStatus || null,
     paymentTerms: extraction.paymentTerms || '',
     remarks: extraction.remarks || 'Email quotation submitted',

@@ -12,6 +12,7 @@ import {
   resolveVendorSubmittedCategories,
 } from '@/lib/constants';
 import {
+  EMAIL_PATTERN,
   EXACT_10_DIGIT_MOBILE_PATTERN,
   sanitize10DigitMobile,
   validateGstin,
@@ -53,6 +54,7 @@ export default function AddVendorButton({
   const [formPhone, setFormPhone] = useState('');
   const [formValidationError, setFormValidationError] = useState<string | null>(null);
   const [phoneFieldError, setPhoneFieldError] = useState<string | null>(null);
+  const [emailFieldError, setEmailFieldError] = useState<string | null>(null);
   const [formCity, setFormCity] = useState('');
   const [formState, setFormState] = useState('');
   const [formGst, setFormGst] = useState('');
@@ -92,6 +94,7 @@ export default function AddVendorButton({
   const clearModalErrors = () => {
     setFormValidationError(null);
     setPhoneFieldError(null);
+    setEmailFieldError(null);
     setFormGstError(null);
   };
 
@@ -144,6 +147,27 @@ export default function AddVendorButton({
     return normalized;
   };
 
+  const handleVendorEmailChange = (rawValue: string) => {
+    setFormEmail(rawValue);
+    setFormValidationError(null);
+    const trimmed = rawValue.trim();
+    setEmailFieldError(trimmed && !EMAIL_PATTERN.test(trimmed) ? UI_STRINGS.addVendorModal.invalidEmailError : null);
+  };
+
+  const validateVendorEmailOnSubmit = (): string | null => {
+    const normalized = formEmail.trim().toLowerCase();
+    if (!EMAIL_PATTERN.test(normalized)) {
+      setEmailFieldError(UI_STRINGS.addVendorModal.invalidEmailError);
+      reportModalError(
+        UI_STRINGS.addVendorModal.invalidEmailTitle,
+        UI_STRINGS.addVendorModal.invalidEmailError
+      );
+      return null;
+    }
+    setEmailFieldError(null);
+    return normalized;
+  };
+
   const handleAddMinorCategoryTag = (tag: string) => {
     const trimmed = tag.trim();
     if (!trimmed) {
@@ -190,6 +214,9 @@ export default function AddVendorButton({
       if (!formPhone.trim()) {
         setPhoneFieldError(UI_STRINGS.addVendorModal.invalidPhoneError);
       }
+      if (!formEmail.trim()) {
+        setEmailFieldError(UI_STRINGS.addVendorModal.invalidEmailError);
+      }
       reportModalError(
         UI_STRINGS.addVendorModal.validationErrorTitle,
         UI_STRINGS.addVendorModal.requiredFieldsError
@@ -199,6 +226,9 @@ export default function AddVendorButton({
 
     const normalizedPhone = validateVendorPhoneOnSubmit();
     if (!normalizedPhone) return;
+
+    const normalizedEmail = validateVendorEmailOnSubmit();
+    if (!normalizedEmail) return;
 
     if (formRating < 1 || formRating > 5) {
       reportModalError(
@@ -401,9 +431,20 @@ export default function AddVendorButton({
                   required
                   placeholder={UI_STRINGS.addVendorModal.emailPlaceholder}
                   value={formEmail}
-                  onChange={(e) => setFormEmail(e.target.value)}
-                  className="w-full text-xs p-2 rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-900"
+                  onChange={(e) => handleVendorEmailChange(e.target.value)}
+                  aria-invalid={Boolean(emailFieldError)}
+                  aria-describedby={emailFieldError ? 'add-vendor-email-error' : undefined}
+                  className={`w-full text-xs p-2 rounded-lg border bg-white dark:bg-gray-900 ${
+                    emailFieldError
+                      ? 'border-rose-400 dark:border-rose-600 focus:outline-none focus:ring-2 focus:ring-rose-500/30'
+                      : 'border-slate-200 dark:border-gray-700'
+                  }`}
                 />
+                {emailFieldError && (
+                  <p id="add-vendor-email-error" className="mt-1 text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                    {emailFieldError}
+                  </p>
+                )}
               </div>
 
               <VendorDivisionCategorySelector
