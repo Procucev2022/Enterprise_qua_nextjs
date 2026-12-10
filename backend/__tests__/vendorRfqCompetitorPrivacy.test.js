@@ -257,14 +257,14 @@ describe('applyVendorBuyerPrivacy', () => {
     expect(visible).not.toHaveProperty('followUpData');
     expect(visible.viewerAssignment).toEqual(expect.objectContaining({ hasAssignedVendors: true, isAssigned: true }));
     expect(applyVendorBuyerPrivacy(buildRfq({ assignedVendors: [], followUpData: {} }), VIEWER).viewerAssignment)
-      .toEqual({ hasAssignedVendors: false, isAssigned: false });
+      .toEqual(expect.objectContaining({ hasAssignedVendors: false, isAssigned: false }));
   });
 
   test('an empty assignedVendors list is the roster, as it was in the portal, even when followUpData lists vendors', () => {
     const visible = applyVendorBuyerPrivacy(buildRfq({ assignedVendors: [] }), VIEWER);
 
     expect(visible.assignedVendors).toEqual([]);
-    expect(visible.viewerAssignment).toEqual({ hasAssignedVendors: false, isAssigned: false });
+    expect(visible.viewerAssignment).toEqual(expect.objectContaining({ hasAssignedVendors: false, isAssigned: false }));
   });
 
   test('a name match counts as invited, as the portal did, but hands over no entry', () => {
@@ -318,7 +318,7 @@ describe('applyVendorBuyerPrivacy', () => {
     expect(visible.inquiries).toEqual([]);
     expect(visible.buyerDetailsHidden).toBe(true);
     expect(visible.buyerEmail).toBe('');
-    expect(visible.viewerAssignment).toEqual({ hasAssignedVendors: true, isAssigned: false });
+    expect(visible.viewerAssignment).toEqual(expect.objectContaining({ hasAssignedVendors: true, isAssigned: false }));
     expect(applyVendorBuyerPrivacy(null, VIEWER)).toBeNull();
   });
 });

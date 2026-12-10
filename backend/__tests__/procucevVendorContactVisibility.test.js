@@ -1335,6 +1335,7 @@ describe('Domain-Restricted Vendor Contact Visibility (@procucev.com)', () => {
               vendorName: 'Quoted Co',
               email: 'q@co.in',
               phone: '9811100001',
+              source: 'buyer_uploaded',
               sms: { status: 'sent', lastAttempt: '2026-12-09T12:35:00Z' },
               call: { status: 'not_dispatched', lastAttempt: '' },
               whatsapp: { status: 'pending', lastAttempt: '' },
