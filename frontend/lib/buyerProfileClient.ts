@@ -1,5 +1,5 @@
 import { authClient } from './authClient';
-import { BUYER_PROFILE_ENDPOINTS } from './constants';
+import { BUYER_PROFILE_ENDPOINTS, CATEGORY_TAXONOMY_CACHE_TTL_MS } from './constants';
 import { logger } from './logger';
 import { UI_STRINGS, formatString } from './uiStrings';
 import { isAbortOrPageUnloadError } from './errorUtils';
@@ -248,50 +248,97 @@ export async function saveBuyerProfile(
  * A failure therefore yields an empty list plus a reason for the caller to
  * surface, rather than a plausible-looking tree assembled offline.
  */
+let cachedCategoryTaxonomy: { result: CategoryTaxonomyResult; expiresAt: number } | null = null;
+const inFlightCategoryTaxonomyRequests = new Map<string, Promise<CategoryTaxonomyResult>>();
+
+export function clearCategoryTaxonomyCache(): void {
+  cachedCategoryTaxonomy = null;
+  inFlightCategoryTaxonomyRequests.clear();
+}
+
 export async function fetchCategoryTaxonomy(
   query?: string,
-  options?: { signal?: AbortSignal }
+  options?: { signal?: AbortSignal; useCache?: boolean }
 ): Promise<CategoryTaxonomyResult> {
-  let res: Response;
-  const endpoint = query && query.trim()
-    ? `${BUYER_PROFILE_ENDPOINTS.CATEGORIES}?q=${encodeURIComponent(query.trim())}`
+  const trimmedQuery = query ? query.trim() : '';
+  const isUnfiltered = !trimmedQuery;
+  const cacheEnabled = process.env.NODE_ENV !== 'test' || options?.useCache === true;
+
+  if (isUnfiltered && cacheEnabled && cachedCategoryTaxonomy && Date.now() < cachedCategoryTaxonomy.expiresAt) {
+    return cachedCategoryTaxonomy.result;
+  }
+
+  const endpoint = trimmedQuery
+    ? `${BUYER_PROFILE_ENDPOINTS.CATEGORIES}?q=${encodeURIComponent(trimmedQuery)}`
     : BUYER_PROFILE_ENDPOINTS.CATEGORIES;
-  try {
-    res = await fetch(endpoint, {
-      headers: authHeaders(),
-      ...(options?.signal ? { signal: options.signal } : {}),
-    });
-  } catch (err) {
-    if (isAbortOrPageUnloadError(err, options?.signal)) {
+
+  // Dedupe concurrent requests without an AbortSignal (aborted callers stay isolated).
+  if (!options?.signal) {
+    const existing = inFlightCategoryTaxonomyRequests.get(endpoint);
+    if (existing) return existing;
+  }
+
+  const requestPromise = (async (): Promise<CategoryTaxonomyResult> => {
+    let res: Response;
+    try {
+      res = await fetch(endpoint, {
+        headers: authHeaders(),
+        ...(options?.signal ? { signal: options.signal } : {}),
+      });
+    } catch (err) {
+      if (isAbortOrPageUnloadError(err, options?.signal)) {
+        return { success: false, data: [], error: UI_STRINGS.buyerProfile.loadUnreachable };
+      }
+      logger.error('Category taxonomy load failed: API unreachable', {}, 'BUYER_PROFILE');
       return { success: false, data: [], error: UI_STRINGS.buyerProfile.loadUnreachable };
     }
-    logger.error('Category taxonomy load failed: API unreachable', {}, 'BUYER_PROFILE');
-    return { success: false, data: [], error: UI_STRINGS.buyerProfile.loadUnreachable };
-  }
 
-  const body = await readEnvelope(res);
+    const body = await readEnvelope(res);
 
-  if (!res.ok || !body?.success || !Array.isArray(body.data)) {
-    const { error } = describeFailure(res, body);
-    const logFn = res.status === 401 ? logger.warn.bind(logger) : logger.error.bind(logger);
-    logFn('Category taxonomy load rejected', { status: res.status, error }, 'BUYER_PROFILE');
-    return {
-      success: false,
-      data: [],
-      error:
-        res.status === 401 || res.status === 403
-          ? error
-          : formatString(UI_STRINGS.buyerProfile.loadRejected, { reason: error }),
+    if (!res.ok || !body?.success || !Array.isArray(body.data)) {
+      const { error } = describeFailure(res, body);
+      const logFn = res.status === 401 ? logger.warn.bind(logger) : logger.error.bind(logger);
+      logFn('Category taxonomy load rejected', { status: res.status, error }, 'BUYER_PROFILE');
+      return {
+        success: false,
+        data: [],
+        error:
+          res.status === 401 || res.status === 403
+            ? error
+            : formatString(UI_STRINGS.buyerProfile.loadRejected, { reason: error }),
+      };
+    }
+
+    logger.info('Category taxonomy loaded', { majorCount: body.data.length }, 'BUYER_PROFILE');
+    const successResult: CategoryTaxonomyResult = {
+      success: true,
+      data: body.data as MajorMinorCategory[],
+      minorCategories: Array.isArray((body as { minorCategories?: unknown }).minorCategories)
+        ? (body as { minorCategories: string[] }).minorCategories
+        : undefined,
+      totalMinors: typeof (body as { totalMinors?: unknown }).totalMinors === 'number'
+        ? (body as { totalMinors: number }).totalMinors
+        : undefined,
     };
+    if (isUnfiltered && cacheEnabled) {
+      cachedCategoryTaxonomy = {
+        result: successResult,
+        expiresAt: Date.now() + CATEGORY_TAXONOMY_CACHE_TTL_MS,
+      };
+    }
+    return successResult;
+  })();
+
+  if (!options?.signal) {
+    inFlightCategoryTaxonomyRequests.set(endpoint, requestPromise);
+    try {
+      return await requestPromise;
+    } finally {
+      inFlightCategoryTaxonomyRequests.delete(endpoint);
+    }
   }
 
-  logger.info('Category taxonomy loaded', { majorCount: body.data.length }, 'BUYER_PROFILE');
-  return {
-    success: true,
-    data: body.data as MajorMinorCategory[],
-    minorCategories: Array.isArray((body as any).minorCategories) ? (body as any).minorCategories : undefined,
-    totalMinors: typeof (body as any).totalMinors === 'number' ? (body as any).totalMinors : undefined,
-  };
+  return requestPromise;
 }
 
 /**

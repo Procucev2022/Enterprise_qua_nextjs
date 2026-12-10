@@ -10,8 +10,6 @@ const {
   SUPPORT_CHAT_STATUS,
   SUPPORT_CHAT_MESSAGES,
   RFQ_MODES,
-  SOURCING_MODES,
-  BUYER_SUBSCRIPTION_PLANS,
   formatMessage,
   RFQ_DEFAULTS,
   resolveBuyerSourcingMode,
@@ -66,6 +64,7 @@ const {
   VENDOR_INVITE_ORIGINS,
   VENDOR_CM_ONBOARDING_NOTIFICATION,
   isVendorInactive,
+  STORE_HYDRATION_READ_LIMITS,
 } = require('../config/constants');
 const { validatePayload, VALIDATION_SCHEMAS } = require('../config/validationSchemas');
 const crypto = require('crypto');
@@ -129,12 +128,6 @@ function rfqClosingMs(rfq) {
   const created = parseStoredRfqTime(rfq && rfq.createdAt);
   return created === null ? null : created + RFQ_AUTO_CLOSE_AFTER_MS;
 }
-
-// Bound on the vendors table read at boot hydration (see hydrateFromDB) —
-// same cap the bootstrap payload already applies (MAX_BOOTSTRAP_VENDORS
-// below), reused here rather than invented separately: this.vendors is one
-// shared in-memory cache used by both paths, so they should stay consistent.
-const MAX_HYDRATION_VENDORS = 500;
 
 const MINOR_TO_MAJOR_MAP = new Map();
 // Every major that lists a minor, not only the first one. Panels sits under two majors in the taxonomy.
@@ -464,28 +457,29 @@ class StoreService {
     }
 
     try {
-      // Bounded, not domainQueries.getVendorsFromDB() (a full unbounded
-      // table read) — this runs on every Worker cold start, and D1's
-      // free-tier daily row-read cap was exhausted twice by exactly this:
-      // Cloudflare's edge fan-out spins up many isolates under load /
-      // during a deploy, each one re-reading the entire vendors table
-      // once at boot. this.vendors is already documented elsewhere
-      // (getVendorByIdWithDBFallback) as "a capped, bootstrap-time
-      // subset" that individual DB fallbacks paper over — hydration
-      // should actually honor that instead of loading everything.
+      // Every read is bounded (STORE_HYDRATION_READ_LIMITS), not a full table read: this runs on
+      // every Worker cold start, and D1's free-tier daily row-read cap was exhausted twice when
+      // each new isolate re-read the entire vendors table. this.vendors is "a capped,
+      // bootstrap-time subset" that individual DB fallbacks paper over.
       //
-      // Queries are sequenced rather than run via Promise.all so Cloudflare D1
-      // is not flooded with 9 parallel table scans within the same millisecond,
-      // which previously triggered D1_ERROR: D1 DB is overloaded within a 10s window.
-      const vendorPage = await domainQueries.getVendorsPageFromDB({ limit: MAX_HYDRATION_VENDORS, offset: 0, skipCount: true, publicOnly: true });
-      const rfqs = await domainQueries.getRFQsFromDB(null, 100);
-      const evaluations = await domainQueries.getEvaluationsFromDB(100);
-      const vendorCatalogue = await domainQueries.getVendorCatalogueFromDB(100);
-      const buyerAccountsResult = await domainQueries.getBuyerAccountsFromDB(500);
-      const aiFeed = await domainQueries.getAIFeedFromDB(100);
-      const auditLogs = await domainQueries.getAuditLogsFromDB(100);
-      const notifications = await domainQueries.getNotificationsFromDB(null, 100);
-      const paymentLinks = await domainQueries.getPaymentLinksFromDB(100);
+      // On Workers the reads go to D1 as one batch: one round trip, run one statement after
+      // another inside D1, so the database is neither flooded with parallel scans nor kept waiting
+      // through eight sequential round trips. Elsewhere they run one at a time, as before.
+      const snapshot = typeof domainQueries.getHydrationSnapshotFromDB === 'function'
+        ? await domainQueries.getHydrationSnapshotFromDB(STORE_HYDRATION_READ_LIMITS)
+        : null;
+      const {
+        vendorPage,
+        rfqs,
+        evaluations,
+        vendorCatalogue,
+        buyerAccounts: buyerAccountsResult,
+        aiFeed,
+        notifications,
+        paymentLinks,
+      } = snapshot || await this._readHydrationCollectionsInTurn(STORE_HYDRATION_READ_LIMITS);
+      // audit_logs was dropped (migration 0029); this read returns [] without a query.
+      const auditLogs = await domainQueries.getAuditLogsFromDB(STORE_HYDRATION_READ_LIMITS.AUDIT_LOGS);
 
       this.vendors = vendorPage.rows;
       this.vendorsTotal = vendorPage.total || vendorPage.rows.length;
@@ -519,8 +513,10 @@ class StoreService {
       await this.refreshInfrastructureHealth().catch((err) =>
         logger.warn('Infrastructure health probe failed after hydration', { error: err.message }, 'STORE_SERVICE')
       );
+      // The store loads from D1 on Workers and from PostgreSQL elsewhere; the line used to name
+      // PostgreSQL on every Worker hydration.
       logger.info(
-        'Domain records loaded from PostgreSQL',
+        'Domain records loaded from the database',
         {
           vendors: vendorPage.rows.length,
           vendorsTotal: vendorPage.total,
@@ -549,6 +545,23 @@ class StoreService {
       });
       return { hydrated: false, source: 'unavailable', error: err.message };
     }
+  }
+
+  /**
+   * The hydration reads one at a time, for storage without a Workers D1 binding (the D1 HTTP
+   * client, PostgreSQL). Sequenced rather than run via Promise.all so the database is not flooded
+   * with parallel reads in the same instant.
+   */
+  async _readHydrationCollectionsInTurn(limits) {
+    const vendorPage = await domainQueries.getVendorsPageFromDB({ limit: limits.VENDORS, offset: 0, skipCount: true, publicOnly: true });
+    const rfqs = await domainQueries.getRFQsFromDB(null, limits.RFQS);
+    const evaluations = await domainQueries.getEvaluationsFromDB(limits.EVALUATIONS);
+    const vendorCatalogue = await domainQueries.getVendorCatalogueFromDB(limits.CATALOGUE);
+    const buyerAccounts = await domainQueries.getBuyerAccountsFromDB(limits.BUYER_ACCOUNTS);
+    const aiFeed = await domainQueries.getAIFeedFromDB(limits.AI_FEED);
+    const notifications = await domainQueries.getNotificationsFromDB(null, limits.NOTIFICATIONS);
+    const paymentLinks = await domainQueries.getPaymentLinksFromDB(limits.PAYMENT_LINKS);
+    return { vendorPage, rfqs, evaluations, vendorCatalogue, buyerAccounts, aiFeed, notifications, paymentLinks };
   }
 
   // Fire-and-forget write-through helpers — never awaited by callers, mirroring
@@ -926,6 +939,15 @@ class StoreService {
       }),
       'Failed to persist notification batch or schedule its retry'
     );
+  }
+
+  _persistNotifications(notifications) {
+    if (!Array.isArray(notifications) || notifications.length === 0) return;
+    if (notifications.length === 1) {
+      this._persistNotification(notifications[0]);
+      return;
+    }
+    this._persistNotificationBatch(notifications);
   }
 
   // ==========================================
@@ -1316,14 +1338,14 @@ class StoreService {
       logger.warn('Could not read identity record for vendor profile', { email, error: err.message }, 'STORE_SERVICE');
     }
 
-    const contactName = (identity && identity.name) || user.name || '';
+    const contactName = user.name || (identity && identity.name) || '';
     try {
       const created = await this.addVendorDurably(
         {
-          name: (identity && identity.orgName) || user.orgName || contactName || email,
+          name: user.orgName || (identity && identity.orgName) || contactName || email,
           contactPerson: contactName,
           email,
-          phone: (identity && identity.mobile) || '',
+          phone: user.mobile || (identity && identity.mobile) || '',
           source: 'migrated_identity',
           onboardingEmailStatus: 'account_exists',
           status: 'PENDING EVALUATION',
@@ -3005,7 +3027,7 @@ class StoreService {
    *  - vendor.mappedBuyerIds / vendor.buyerIds includes rfq.buyerAccountId
    *  - or the resolved buyerAccount for the RFQ matches the vendor's buyer fields.
    */
-  isVendorMappedToRfqBuyer(vendor, rfq) {
+  isVendorMappedToRfqBuyer(vendor, rfq, { ignoreInvitations = false } = {}) {
     if (!vendor || !rfq) return false;
 
     const rfqBuyerId = rfq.buyerAccountId ? String(rfq.buyerAccountId).trim().toLowerCase() : null;
@@ -3081,7 +3103,7 @@ class StoreService {
     }
 
     // Direct invitation match: buyer specifically assigned or invited this vendor to this private RFQ
-    if (Array.isArray(rfq.assignedVendors)) {
+    if (!ignoreInvitations && Array.isArray(rfq.assignedVendors)) {
       const isAssigned = rfq.assignedVendors.some((av) => {
         if (!av) return false;
         const avId = av.id ? String(av.id).trim().toLowerCase() : null;
@@ -3092,7 +3114,7 @@ class StoreService {
       if (isAssigned) return true;
     }
 
-    if (rfq.followUpData && Array.isArray(rfq.followUpData.vendors)) {
+    if (!ignoreInvitations && rfq.followUpData && Array.isArray(rfq.followUpData.vendors)) {
       const isInvited = rfq.followUpData.vendors.some((fv) => {
         if (!fv) return false;
         const fvId = (fv.id || fv.vendorId) ? String(fv.id || fv.vendorId).trim().toLowerCase() : null;
@@ -3138,6 +3160,19 @@ class StoreService {
    * Once free credits are exhausted, an active paid subscription ('connect' or 'select')
    * is strictly required.
    */
+  effectiveVendorPlanQuota(vendor, basePlanQuota) {
+    return basePlanQuota !== undefined
+      ? basePlanQuota + Math.max(0, Number(vendor.bonusRfqCredits) || 0)
+      : undefined;
+  }
+
+  _isBuyerMappedForRfq(vendor, rfq) {
+    if (!vendor || !rfq) return false;
+    const mode = String(rfq.sourcingMode || '').trim().toLowerCase();
+    const isMode2 = mode === 'mode_2' || mode === 'v2' || mode === 'version_2';
+    return this.isVendorMappedToRfqBuyer(vendor, rfq, { ignoreInvitations: isMode2 });
+  }
+
   checkVendorQuotationEligibility(vendorOrId, rfq = null) {
     const vendor = typeof vendorOrId === 'string' ? this.getVendorById(vendorOrId, 'all') : vendorOrId;
     if (!vendor) {
@@ -3152,10 +3187,10 @@ class StoreService {
     }
 
     const hasUnlimitedQuotes = hasUnlimitedQuoteAccess(vendor);
-    const isBuyerMapped = Boolean(rfq && this.isVendorMappedToRfqBuyer(vendor, rfq));
+    const isBuyerMapped = Boolean(rfq && this._isBuyerMappedForRfq(vendor, rfq));
 
     const plan = String(vendor.subscriptionPlan || 'premium').toLowerCase();
-    const planQuota = hasUnlimitedQuotes ? undefined : VENDOR_PLAN_RFQ_QUOTA[plan];
+    const planQuota = this.effectiveVendorPlanQuota(vendor, hasUnlimitedQuotes ? undefined : VENDOR_PLAN_RFQ_QUOTA[plan]);
     const isGenericSubscribed = Boolean(
       vendor.isSubscribed === true ||
       vendor.subscriptionStatus === 'active' ||
@@ -3244,7 +3279,7 @@ class StoreService {
     // less the downloads used. Their free-tier field stays 0 (subscribers are
     // never charged against it), and showing it made every subscriber read
     // "0 credits" while the Subscription page showed the real balance.
-    const planQuota = hasUnlimitedDownloads ? undefined : VENDOR_PLAN_RFQ_QUOTA[vendor.subscriptionPlan];
+    const planQuota = this.effectiveVendorPlanQuota(vendor, hasUnlimitedDownloads ? undefined : VENDOR_PLAN_RFQ_QUOTA[vendor.subscriptionPlan]);
     if (planQuota !== undefined) {
       const planUsed = Math.max(0, Number(vendor.rfqDownloadsUsed) || 0);
       return {
@@ -3286,8 +3321,9 @@ class StoreService {
     const rfq = this.getRFQById(rfqIdOrNumber);
 
     // Direct buyer-mapped vendors always have access without lock on private (non-public) RFQs
+    // On Mode 2 (Hybrid), ignore invitation lists so procucev_network vendors still require download/unlock.
     const isPublic = this.isPublicRfq(rfq);
-    if (rfq && !isPublic && this.isVendorMappedToRfqBuyer(vendor, rfq)) {
+    if (rfq && !isPublic && this._isBuyerMappedForRfq(vendor, rfq)) {
       return true;
     }
 
@@ -3399,7 +3435,7 @@ class StoreService {
 
     // Check if vendor has permission to access the RFQ
     const isPublicRfq = this.isPublicRfq(rfq);
-    const isBuyerMapped = this.isVendorMappedToRfqBuyer(vendor, rfq);
+    const isBuyerMapped = this._isBuyerMappedForRfq(vendor, rfq);
     const isDirect = !isPublicRfq && isBuyerMapped;
     const unlockedList = Array.isArray(vendor.unlockedRfqIds) ? [...vendor.unlockedRfqIds] : [];
     const normRfqId = String(rfq.id);
@@ -3523,6 +3559,18 @@ class StoreService {
         creditCharged: 0,
         source: isBuyerMapped ? 'buyer_mapped' : (hasUnlimitedDownloads ? 'unlimited_entitlement' : 'subscription'),
       });
+
+      if (!isBuyerMapped && !hasUnlimitedDownloads && VENDOR_PLAN_RFQ_QUOTA[vendor.subscriptionPlan] !== undefined) {
+        await domainQueries.recordCreditTransactionInDB({
+          id: `tx-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          vendorId: vendor.id,
+          rfqId: rfq.id,
+          transactionType: 'RFQ_UNLOCK',
+          amount: -1,
+          balanceAfter,
+          idempotencyKey: `tx-${vendor.id}-${rfq.id}`,
+        });
+      }
 
       this.addAuditLog({
         userEmail: vendor.email || SYSTEM_ACTOR_EMAIL,
@@ -3658,7 +3706,7 @@ class StoreService {
     );
 
     const plan = String(vendor.subscriptionPlan || 'premium').toLowerCase();
-    const planQuota = eligibility.hasUnlimitedQuotes ? undefined : VENDOR_PLAN_RFQ_QUOTA[plan];
+    const planQuota = this.effectiveVendorPlanQuota(vendor, eligibility.hasUnlimitedQuotes ? undefined : VENDOR_PLAN_RFQ_QUOTA[plan]);
     const shouldDeductCredit = planQuota !== undefined
       ? (!alreadyQuoted && !alreadyUnlocked && !isBuyerMapped && !eligibility.hasUnlimitedQuotes)
       : (!alreadyQuoted && !isBuyerMapped && !eligibility.hasUnlimitedQuotes);
@@ -4108,8 +4156,44 @@ class StoreService {
     const vendor = this.getVendorById(link.vendorId);
     if (!vendor) return null;
 
-    this.updateVendor(vendor.id, { subscriptionPlan: link.planId, rfqDownloadsUsed: 0 });
+    const prevPlan = String(vendor.subscriptionPlan || '').toLowerCase();
+    const prevBaseQuota = VENDOR_PLAN_RFQ_QUOTA[prevPlan];
+    const isConnectToSelectUpgrade = prevPlan === 'connect' && link.planId === 'select';
+    const prevBonus = Math.max(0, Number(vendor.bonusRfqCredits) || 0);
+    const prevUsed = Math.max(0, Number(vendor.rfqDownloadsUsed) || 0);
+
+    let nextUsed = 0;
+    let nextBonus = 0;
+    let carryover = 0;
+    if (isConnectToSelectUpgrade) {
+      nextUsed = Math.min(prevUsed, prevBaseQuota + prevBonus);
+      nextBonus = prevBonus;
+      carryover = Math.max(0, prevBaseQuota + prevBonus - nextUsed);
+    } else {
+      carryover = prevBaseQuota !== undefined
+        ? Math.max(0, prevBaseQuota + prevBonus - prevUsed)
+        : 0;
+      nextUsed = 0;
+      nextBonus = carryover;
+    }
+
+    this.updateVendor(vendor.id, { subscriptionPlan: link.planId, rfqDownloadsUsed: nextUsed, bonusRfqCredits: nextBonus });
     const updatedLink = this.updatePaymentLinkRecord(link.id, { activated: true });
+
+    const newBaseQuota = VENDOR_PLAN_RFQ_QUOTA[link.planId];
+    if (newBaseQuota) {
+      const txType = prevBaseQuota !== undefined ? 'SUBSCRIPTION_UPGRADE' : 'SUBSCRIPTION_PURCHASE';
+      const creditDelta = isConnectToSelectUpgrade ? Math.max(0, newBaseQuota - prevBaseQuota) : newBaseQuota;
+      domainQueries.recordCreditTransactionInDB({
+        id: `vtx-sub-${link.id}`,
+        vendorId: vendor.id,
+        rfqId: null,
+        transactionType: txType,
+        amount: creditDelta,
+        balanceAfter: creditDelta + carryover,
+        idempotencyKey: `sub-activate-${link.id}`,
+      }).catch(() => {});
+    }
 
     this.addAuditLog({
       userEmail: SYSTEM_ACTOR_EMAIL,
@@ -4740,9 +4824,12 @@ class StoreService {
    * Re-sync RFQs from Neon PostgreSQL so records inserted by external processes
    * (e.g. check-email CLI, background workers) are merged into memory.
    */
-  async syncRFQsFromDB(force = false, buyerAccountId = null) {
+  async syncRFQsFromDB(force = false, buyerAccountId = null, limit = null) {
     if (!pool.hasStorage()) return this.getRFQs(buyerAccountId);
     const now = Date.now();
+    const effectiveLimit = Number.isInteger(Number(limit)) && Number(limit) > 0
+      ? Math.min(Number(limit), 100)
+      : 50;
     const cacheKey = buyerAccountId || '__all__';
     const lastSync = buyerAccountId ? this._lastRfqSyncMap.get(cacheKey) : this._lastRfqSyncTime;
     if (!force && lastSync && (now - lastSync < 25000)) {
@@ -4756,8 +4843,8 @@ class StoreService {
     const syncPromise = (async () => {
       try {
         const allFromDB = buyerAccountId
-          ? await domainQueries.getRFQsFromDB(buyerAccountId, 100)
-          : await domainQueries.getRFQsFromDB(null, 200);
+          ? await domainQueries.getRFQsFromDB(buyerAccountId, effectiveLimit)
+          : await domainQueries.getRFQsFromDB(null, effectiveLimit);
         if (!Array.isArray(allFromDB)) {
           throw new Error('RFQ database query returned an invalid result');
         }
@@ -4799,7 +4886,7 @@ class StoreService {
 
   async getRFQsPage({
     page = 1,
-    limit = 100,
+    limit = 50,
     search = '',
     status = '',
     buyer = '',
@@ -4807,7 +4894,7 @@ class StoreService {
     endDate = '',
   } = {}) {
     const parsedPage = Math.max(1, parseInt(page, 10) || 1);
-    const parsedLimit = Math.max(1, Math.min(parseInt(limit, 10) || 100, 500));
+    const parsedLimit = Math.max(1, Math.min(parseInt(limit, 10) || 50, 100));
 
     if (pool.hasStorage()) {
       const { rows, total } = await domainQueries.getRFQsPageFromDB({
@@ -4856,13 +4943,34 @@ class StoreService {
         if (endMs && createdMs > endMs) return false;
       }
       if (!q) return true;
+      const safeLower = (val) => String(val ?? '').toLowerCase();
+      const nestedItems = Array.isArray(r.items) ? r.items : [];
       return (
-        (r.rfqNumber || '').toLowerCase().includes(q) ||
-        (r.title || '').toLowerCase().includes(q) ||
-        (r.category || '').toLowerCase().includes(q) ||
-        (r.buyerAccountName || '').toLowerCase().includes(q) ||
-        (r.quotes || []).some((qt) => (qt.vendorName || '').toLowerCase().includes(q)) ||
-        (r.assignedVendors || []).some((av) => (av.name || av.vendorName || '').toLowerCase().includes(q))
+        safeLower(r.rfqNumber).includes(q) ||
+        safeLower(r.id).includes(q) ||
+        safeLower(r.title).includes(q) ||
+        safeLower(r.category).includes(q) ||
+        safeLower(r.division).includes(q) ||
+        safeLower(r.buyer).includes(q) ||
+        safeLower(r.buyerName).includes(q) ||
+        safeLower(r.buyerAccountName).includes(q) ||
+        safeLower(r.status).includes(q) ||
+        nestedItems.some((item) => (
+          typeof item === 'string'
+            ? safeLower(item).includes(q)
+            : Boolean(item && (
+              safeLower(item.itemName).includes(q) ||
+              safeLower(item.name).includes(q) ||
+              safeLower(item.description).includes(q) ||
+              safeLower(item.category).includes(q)
+            ))
+        )) ||
+        (Array.isArray(r.quotes) ? r.quotes : []).some((qt) => qt && safeLower(qt.vendorName).includes(q)) ||
+        (Array.isArray(r.assignedVendors) ? r.assignedVendors : []).some((av) => (
+          typeof av === 'string'
+            ? safeLower(av).includes(q)
+            : Boolean(av && (safeLower(av.name).includes(q) || safeLower(av.vendorName).includes(q)))
+        ))
       );
     });
 
@@ -4996,31 +5104,51 @@ class StoreService {
       (resolvedBuyer ? resolvedBuyer.corporateEmail : (rfqData.raisedByEmail || rfqData.sourceEmail || null));
 
     const createdAt = rfqData.createdAt || new Date().toISOString().replace('T', ' ').substring(0, 16) + ' UTC';
-    // Closing is creation time plus RFQ_AUTO_CLOSE_AFTER_MS. It is stored here so the buyer screen, the
-    // closure sweep and the one-time extension read the same value. Neither the deadline nor the target
-    // delivery date in the request sets it, because the closure sweep has never used either one.
-    const closingDeadline = new Date(
-      (parseStoredRfqTime(createdAt) ?? Date.now()) + RFQ_AUTO_CLOSE_AFTER_MS
-    ).toISOString();
-
-    const resolvedCity = rfqData.deliveryCity || (resolvedBuyer ? (resolvedBuyer.city || resolvedBuyer.deliveryCity || '') : '');
-    const resolvedState = rfqData.deliveryState || (resolvedBuyer ? (resolvedBuyer.state || resolvedBuyer.deliveryState || '') : '');
-    const resolvedPincode = rfqData.deliveryPincode || (resolvedBuyer ? (resolvedBuyer.pincode || resolvedBuyer.zipCode || resolvedBuyer.deliveryPincode || '') : '');
-    let resolvedLocation = rfqData.deliveryLocation || (resolvedBuyer ? (resolvedBuyer.location || resolvedBuyer.deliveryLocation || resolvedBuyer.primaryPlantLocation || resolvedBuyer.street || resolvedBuyer.address1 || '') : '');
+    const hasExplicitLocation = Boolean(
+      rfqData.hasExplicitLocation ||
+      rfqData.deliveryCity ||
+      rfqData.deliveryState ||
+      rfqData.deliveryPincode ||
+      rfqData.deliveryLocation
+    );
+    const resolvedCity = hasExplicitLocation
+      ? (rfqData.deliveryCity || '')
+      : (resolvedBuyer ? (resolvedBuyer.city || resolvedBuyer.deliveryCity || '') : '');
+    const resolvedState = hasExplicitLocation
+      ? (rfqData.deliveryState || '')
+      : (resolvedBuyer ? (resolvedBuyer.state || resolvedBuyer.deliveryState || '') : '');
+    const resolvedPincode = hasExplicitLocation
+      ? (rfqData.deliveryPincode || '')
+      : (resolvedBuyer ? (resolvedBuyer.pincode || resolvedBuyer.zipCode || resolvedBuyer.deliveryPincode || '') : '');
+    let resolvedLocation = hasExplicitLocation
+      ? (rfqData.deliveryLocation || [resolvedCity, resolvedState, resolvedPincode].filter(Boolean).join(', '))
+      : (resolvedBuyer ? (resolvedBuyer.location || resolvedBuyer.deliveryLocation || resolvedBuyer.primaryPlantLocation || resolvedBuyer.street || resolvedBuyer.address1 || '') : '');
     if (!resolvedLocation && (resolvedCity || resolvedState || resolvedPincode)) {
       resolvedLocation = [resolvedCity, resolvedState, resolvedPincode].filter(Boolean).join(', ');
     }
 
-    const resolvedDeadline = rfqData.deadline
-      ? (new Date(rfqData.deadline) >= new Date() ? rfqData.deadline : rfqIngestionService.ensureFutureDeliveryDate(rfqData.deadline, 5))
-      : (rfqData.targetDeliveryDate
-        ? (new Date(rfqData.targetDeliveryDate) >= new Date() ? rfqData.targetDeliveryDate : rfqIngestionService.ensureFutureDeliveryDate(rfqData.targetDeliveryDate, 5))
-        : rfqIngestionService.ensureFutureDeliveryDate(null, 5));
-    const resolvedTargetDeliveryDate = rfqData.targetDeliveryDate
-      ? (new Date(rfqData.targetDeliveryDate) >= new Date() ? rfqData.targetDeliveryDate : rfqIngestionService.ensureFutureDeliveryDate(rfqData.targetDeliveryDate, 5))
-      : (rfqData.deadline
-        ? (new Date(rfqData.deadline) >= new Date() ? rfqData.deadline : rfqIngestionService.ensureFutureDeliveryDate(rfqData.deadline, 5))
-        : rfqIngestionService.ensureFutureDeliveryDate(null, 5));
+    const resolvedTargetDeliveryDate = rfqIngestionService.ensureFutureDeliveryDate(
+      rfqData.targetDeliveryDate || rfqData.targetDate || rfqData.deadline,
+      5
+    );
+    const resolvedDeadline = rfqIngestionService.ensureFutureDeliveryDate(
+      rfqData.deadline || rfqData.targetDeliveryDate || rfqData.targetDate,
+      5
+    );
+
+    // Closing is creation time plus RFQ_AUTO_CLOSE_AFTER_MS, clamped so it does not exceed targetDeliveryDate.
+    const rawClosingMs = (parseStoredRfqTime(createdAt) ?? Date.now()) + RFQ_AUTO_CLOSE_AFTER_MS;
+    const targetDateStr = String(resolvedTargetDeliveryDate || '').trim().slice(0, 10);
+    let targetEndMs = NaN;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(targetDateStr)) {
+      const [ty, tm, td] = targetDateStr.split('-').map(Number);
+      // 23:59:59.999 IST (UTC+05:30) converted explicitly to UTC milliseconds
+      targetEndMs = Date.UTC(ty, tm - 1, td, 23, 59, 59, 999) - (5 * 60 + 30) * 60 * 1000;
+    }
+    const clampedClosingMs = Number.isFinite(targetEndMs) && rawClosingMs > targetEndMs
+      ? targetEndMs
+      : rawClosingMs;
+    const closingDeadline = new Date(clampedClosingMs).toISOString();
 
     const newRFQ = {
       id,
@@ -5645,6 +5773,36 @@ class StoreService {
     return newRFQ;
   }
 
+  /**
+   * Hydrates uncached assigned vendors from D1 sequentially before building
+   * invitation targets so buyer-owned vendors on a cold isolate retain full
+   * ownership metadata (source, buyerId, buyerAccountId, addedByBuyerCompany).
+   */
+  async _hydrateAssignedVendorsFromDB(vendors = []) {
+    if (!pool.hasStorage() || !Array.isArray(vendors) || vendors.length === 0) return;
+    if (!Array.isArray(this.vendors)) this.vendors = [];
+    const seenIds = new Set();
+    for (const candidate of vendors) {
+      const vendorId = candidate && typeof candidate === 'object'
+        ? String(candidate.id || '').trim()
+        : String(candidate || '').trim();
+      if (!vendorId || seenIds.has(vendorId)) continue;
+      seenIds.add(vendorId);
+      if (this.getVendorById(vendorId, 'all')) continue;
+      try {
+        const fromDb = await domainQueries.getVendorByIdFromDB(vendorId);
+        if (fromDb && !this.getVendorById(vendorId, 'all')) {
+          this.vendors.push(fromDb);
+        }
+      } catch (err) {
+        logger.warn('Assigned vendor DB hydration fallback failed', {
+          vendorId,
+          error: err?.message,
+        }, 'STORE_SERVICE');
+      }
+    }
+  }
+
   async createRFQDurably(rfqData, requestingBuyerAccount = null) {
     const requestedId = rfqData && rfqData.id;
     const storageConfigured = pool.hasStorage();
@@ -5719,6 +5877,10 @@ class StoreService {
       if (storageConfigured) {
         this.rfqs = this.rfqs.filter((rfq) => rfq.id !== requestedId);
       }
+    }
+
+    if (storageConfigured && rfqData && Array.isArray(rfqData.assignedVendors) && rfqData.assignedVendors.length > 0) {
+      await this._hydrateAssignedVendorsFromDB(rfqData.assignedVendors);
     }
 
     const created = this.createRFQ(rfqData, requestingBuyerAccount, {
@@ -6030,7 +6192,7 @@ class StoreService {
       const emailKey = recipientEmail.toLowerCase();
       if (targetsByEmail.has(emailKey)) continue;
 
-      const resolvedVendor = (vendor.id ? this.getVendorById(vendor.id, 'all') : null) || vendor;
+      const resolvedVendor = resolved ? { ...vendor, ...resolved } : vendor;
       const creditInfo = this.checkVendorQuotationEligibility(resolvedVendor);
       const isBuyerUploaded = this.isBuyerUploaded(resolvedVendor);
       const cmAssigned = Boolean(isCmAssigned || cmRoleActor || vendor.isCmAssigned || resolvedVendor.isCmAssigned);
@@ -6072,6 +6234,18 @@ class StoreService {
         name: resolvedVendor.name || vendor.name,
         contactPerson: resolvedVendor.contactPerson || vendor.contactPerson,
         source: resolvedVendor.source || vendor.source,
+        ...(resolvedVendor.vendorCategory || vendor.vendorCategory
+          ? { vendorCategory: resolvedVendor.vendorCategory || vendor.vendorCategory }
+          : {}),
+        ...(resolvedVendor.buyerId || vendor.buyerId
+          ? { buyerId: resolvedVendor.buyerId || vendor.buyerId }
+          : {}),
+        ...(resolvedVendor.buyerAccountId || vendor.buyerAccountId
+          ? { buyerAccountId: resolvedVendor.buyerAccountId || vendor.buyerAccountId }
+          : {}),
+        ...(resolvedVendor.addedByBuyerCompany || vendor.addedByBuyerCompany
+          ? { addedByBuyerCompany: resolvedVendor.addedByBuyerCompany || vendor.addedByBuyerCompany }
+          : {}),
         isBuyerUploaded,
         isCmAssigned: cmAssigned,
         isCmCreated: cmCreated,
@@ -6094,6 +6268,7 @@ class StoreService {
         inviteOrigin: routing.origin,
         senderMailbox: routing.replyTo || null,
         replyToQuoteAllowed: routing.replyToQuoteAllowed,
+        isBuyerUploaded,
         isCmAssigned: cmAssigned,
         isCmCreated: cmCreated,
         freeCreditsRemaining: creditInfo.freeCreditsRemaining,
@@ -6164,6 +6339,7 @@ class StoreService {
     actorRole = null,
     isCmAssigned = false,
   } = {}) {
+    await this._hydrateAssignedVendorsFromDB(additions);
     let committedAdditions = [];
     let invitationTargets = [];
     const updatedRFQ = await this.updateRFQDurably(id, (current) => {
@@ -6361,6 +6537,75 @@ class StoreService {
     return { success: true, rfq: updated };
   }
 
+  _resolveQuoteLineAmount(li) {
+    if (!li) return null;
+    if (Number.isFinite(li.totalPrice)) return li.totalPrice;
+    const rate = Number.isFinite(li.unitPrice) ? li.unitPrice : null;
+    const qty = Number.isFinite(li.quantity) ? li.quantity : null;
+    if (rate === null || qty === null || qty <= 0) return null;
+    const discVal = li.discountPercent ?? li.discount;
+    const disc = Number.isFinite(discVal) ? discVal : 0;
+    const gstVal = li.gstPercent ?? li.taxRate ?? li.gstRate ?? li.taxPercent;
+    const gst = Number.isFinite(gstVal) ? gstVal : 0;
+    return Math.round((rate * qty * (1 - disc / 100) * (1 + gst / 100) + Number.EPSILON) * 100) / 100;
+  }
+
+  _findPreviousLineItem(prevLines, targetLi, totalCount) {
+    if (!prevLines?.length || !targetLi) return null;
+    const targetName = String(targetLi.itemName || '').trim().toLowerCase();
+    return (
+      prevLines.find(
+        (p) =>
+          p &&
+          ((targetLi.lineItemId && p.lineItemId === targetLi.lineItemId) ||
+            (targetName && String(p.itemName || '').trim().toLowerCase() === targetName))
+      ) || (totalCount === 1 && prevLines.length === 1 ? prevLines[0] : null)
+    );
+  }
+
+  applyQuoteBidPriceHistory(incomingQuote, existingQuotes) {
+    const numOrNull = (val) => (Number.isFinite(val) ? val : null);
+    const previousQuote = incomingQuote?.vendorId
+      ? existingQuotes.find((q) => q && String(q.vendorId) === String(incomingQuote.vendorId))
+      : null;
+    const prevLines = Array.isArray(previousQuote?.lineItemQuotes) ? previousQuote.lineItemQuotes : [];
+
+    const normalizedLines = Array.isArray(incomingQuote?.lineItemQuotes)
+      ? incomingQuote.lineItemQuotes.map((li) => {
+          const activeAmount = this._resolveQuoteLineAmount(li);
+          const prevLi = this._findPreviousLineItem(prevLines, li, incomingQuote.lineItemQuotes.length);
+          const prevInitial = prevLi
+            ? numOrNull(prevLi.initialQuotedPrice) ?? this._resolveQuoteLineAmount(prevLi)
+            : previousQuote && incomingQuote.lineItemQuotes.length === 1
+              ? numOrNull(previousQuote.initialQuotedPrice) ?? numOrNull(previousQuote.totalPrice)
+              : null;
+          const initialQuotedPrice = prevInitial ?? numOrNull(li?.initialQuotedPrice) ?? activeAmount;
+          const finalNegotiatedPrice = numOrNull(li?.finalNegotiatedPrice) ?? activeAmount;
+          return {
+            ...li,
+            ...(initialQuotedPrice !== null ? { initialQuotedPrice } : {}),
+            ...(finalNegotiatedPrice !== null ? { finalNegotiatedPrice } : {}),
+          };
+        })
+      : undefined;
+
+    const quoteActiveTotal = numOrNull(incomingQuote?.totalPrice) ?? numOrNull(incomingQuote?.unitPrice);
+    const prevQuoteInitial = previousQuote
+      ? numOrNull(previousQuote.initialQuotedPrice) ??
+        numOrNull(previousQuote.totalPrice) ??
+        numOrNull(previousQuote.unitPrice)
+      : null;
+    const quoteInitial = prevQuoteInitial ?? numOrNull(incomingQuote?.initialQuotedPrice) ?? quoteActiveTotal;
+    const quoteFinal = numOrNull(incomingQuote?.finalNegotiatedPrice) ?? quoteActiveTotal;
+
+    return {
+      ...incomingQuote,
+      ...(quoteInitial !== null ? { initialQuotedPrice: quoteInitial } : {}),
+      ...(quoteFinal !== null ? { finalNegotiatedPrice: quoteFinal } : {}),
+      ...(normalizedLines ? { lineItemQuotes: normalizedLines } : {}),
+    };
+  }
+
   addQuoteToRFQ(rfqId, quote, { persist = true, notify = true } = {}) {
     const rfq = this.getRFQById(rfqId);
     if (!rfq) return null;
@@ -6368,9 +6613,10 @@ class StoreService {
     // A resubmission from the same vendor replaces their previous quote on
     // this RFQ rather than piling up duplicates, preserving quotation integrity.
     const existingQuotes = rfq.quotes || [];
-    const quotes = quote.vendorId
-      ? [...existingQuotes.filter((q) => q.vendorId !== quote.vendorId), quote]
-      : [...existingQuotes, quote];
+    const trackedQuote = this.applyQuoteBidPriceHistory(quote, existingQuotes);
+    const quotes = trackedQuote.vendorId
+      ? [...existingQuotes.filter((q) => q.vendorId !== trackedQuote.vendorId), trackedQuote]
+      : [...existingQuotes, trackedQuote];
 
     // Update followUpData telemetry if present
     let followUpData = rfq.followUpData
@@ -7026,12 +7272,15 @@ class StoreService {
       timestamp,
     };
 
-    // Check if there is an existing thread for this vendor
+    // The vendor's existing thread, by vendor id or email. The name decides only for a message that
+    // carries neither: two suppliers can share a name, and a vendor naming a competitor would
+    // otherwise post into the competitor's thread and receive it back.
+    const hasVendorIdentity = Boolean(vendorId || vendorEmail);
     const existingIndex = existingInquiries.findIndex(
       (inq) =>
         (vendorId && inq.vendorId === vendorId) ||
         (vendorEmail && inq.vendorEmail && inq.vendorEmail.toLowerCase() === vendorEmail.toLowerCase()) ||
-        (inq.vendorName && inq.vendorName.toLowerCase() === vendorName.toLowerCase())
+        (!hasVendorIdentity && inq.vendorName && inq.vendorName.toLowerCase() === vendorName.toLowerCase())
     );
 
     let updatedInquiry;
@@ -7505,6 +7754,8 @@ class StoreService {
       (Array.isArray(vendor.mappedBuyerIds) && vendor.mappedBuyerIds.length > 0) ||
       (Array.isArray(vendor.buyerIds) && vendor.buyerIds.length > 0)
     ) return true;
+    const vc = String(vendor.vendorCategory || '').toLowerCase().trim();
+    if (vc === 'client list' || vc === 'client_list') return true;
     const s = String(vendor.source || '').toLowerCase().trim();
     const id = String(vendor.id || '').toLowerCase().trim();
     return Boolean(
@@ -9027,6 +9278,7 @@ class StoreService {
 
     const categoryLabel = updated.category || this._rfqCategorySignals(updated)[0] || 'your categories';
     const v0ChannelTasks = [];
+    const v0Notifications = [];
 
     for (const vendor of resolvedAdditions) {
       const isBuyerUploaded = this.isBuyerUploaded(vendor);
@@ -9041,7 +9293,7 @@ class StoreService {
         meta: { category: categoryLabel, buyerAccountName: isBuyerUploaded ? (updated.buyerAccountName || null) : null },
       });
       this.notifications.unshift(notification);
-      this._persistNotification(notification);
+      v0Notifications.push(notification);
 
       if (updated.followUpData && Array.isArray(updated.followUpData.vendors)) {
         let vEntry = updated.followUpData.vendors.find((fv) => fv && (fv.id === vendor.id || fv.vendorId === vendor.id || fv.name === vendor.name));
@@ -9102,6 +9354,7 @@ class StoreService {
       }
       // Initial SMS is scheduled 5 minutes after RFQ creation by rfqChaserScheduler.scheduleRFQChasers above.
     }
+    this._persistNotifications(v0Notifications);
     this._dispatchChannelWave(v0ChannelTasks);
 
     if (updated.followUpData) {
@@ -9399,7 +9652,7 @@ class StoreService {
       }
 
       const categoryLabel = updated.category || this._rfqCategorySignals(updated)[0] || 'your categories';
-      const autoChannelTasks = [];
+      const autoNotifications = [];
       try {
         for (const vendor of resolvedAdditions) {
           const isBuyerUploaded = this.isBuyerUploaded(vendor);
@@ -9414,7 +9667,7 @@ class StoreService {
             meta: { category: categoryLabel, buyerAccountName: isBuyerUploaded ? (updated.buyerAccountName || null) : null },
           });
           this.notifications.unshift(notification);
-          this._persistNotification(notification);
+          autoNotifications.push(notification);
 
           if (updated.followUpData && Array.isArray(updated.followUpData.vendors)) {
             let vEntry = updated.followUpData.vendors.find((fv) => fv && (fv.id === vendor.id || fv.vendorId === vendor.id || fv.name === vendor.name));
@@ -9473,26 +9726,10 @@ class StoreService {
             );
           }
 
-          if (vendor.phone && (updated.sourcingMode === 'mode_2' || updated.sourcingMode === 'mode_3')) {
-            // Initial SMS is scheduled 5 minutes after RFQ creation by rfqChaserScheduler.scheduleRFQChasers above.
-            autoChannelTasks.push(() => ({
-              promise: whatsAppService.sendRFQInvitationWhatsApp({
-                phone: vendor.phone,
-                vendorName: vendor.name,
-                contactPerson: vendor.contactPerson,
-                rfqNumber: updated.rfqNumber,
-                rfqTitle: updated.title,
-                vendorEmail: vendor.email,
-                deliveryDate: updated.targetDeliveryDate || updated.deadline,
-                deliveryLocation: updated.deliveryLocation || updated.deliveryCity,
-              }),
-              errorMessage: 'Failed to dispatch initial WhatsApp prompt',
-              metadata: {},
-              feedDetails: { channel: 'whatsapp', vendor, rfqNumber: updated.rfqNumber, buyerAccountId: updated.buyerAccountId },
-            }));
-          }
+          // Initial SMS (5m) and WhatsApp reminder (12h) are scheduled after RFQ creation
+          // by rfqChaserScheduler.scheduleRFQChasers above — never send WhatsApp immediately.
         }
-        this._dispatchChannelWave(autoChannelTasks);
+        this._persistNotifications(autoNotifications);
       } catch (dispatchError) {
         logger.error('RFQ assignments were saved but automatic vendor dispatch failed', {
           rfqId: updated.id,
@@ -9830,6 +10067,7 @@ class StoreService {
 
     const newlyProvisioned = [];
     const provisioningErrors = [];
+    const manualInviteNotifications = [];
     for (const vendor of dispatchedInvites) {
       const isOverride = dispatchedOverrides.some((ov) => ov.id === vendor.id);
       this.addAuditLog({
@@ -9885,7 +10123,7 @@ class StoreService {
         meta: { category: categoryLabel, buyerAccountName: isBuyerUploaded ? (updatedRFQ.buyerAccountName || null) : null },
       });
       this.notifications.unshift(notification);
-      this._persistNotification(notification);
+      manualInviteNotifications.push(notification);
 
       // Real invite email
       if (vendorEmail && !pool.hasStorage()) {
@@ -9936,6 +10174,7 @@ class StoreService {
         );
       }
     }
+    this._persistNotifications(manualInviteNotifications);
 
     if (pool.hasStorage()) {
       this.recordRfqVendorInvites(
@@ -12271,26 +12510,33 @@ class StoreService {
 
     if (asksAboutModes) {
       const explicitNumbers = [...new Set(normalized.match(/\b[0-3]\b/g) || [])];
-      const includeAllCore =
+      const includeAllModes =
         explicitNumbers.length !== 1 ||
         /\bsourcing\s+modes?\b/.test(normalized) ||
         /\bdifference\b|\bcompare\b|\bvs\b/.test(normalized);
 
-      const targetIds = includeAllCore
-        ? [
-            ...(explicitNumbers.includes('0') ? [RFQ_MODES.MODE_0] : []),
-            RFQ_MODES.MODE_1,
-            RFQ_MODES.MODE_2,
-            RFQ_MODES.MODE_3,
-          ]
+      const modeDescriptions = {
+        [RFQ_MODES.MODE_0]:
+          "• **Mode 0 – Procucev Network Vendors (Freemium):** Submit your requirements, receive quotations from Procucev's vetted vendors directly via email.",
+        [RFQ_MODES.MODE_1]:
+          '• **Mode 1 – Buyer Added Vendor Management (Silver Plan):** Manage procurement through your private, pre-approved vendor roster with working-hour, multi-channel follow-ups. RFQs are circulated strictly to your existing and approved vendors.',
+        [RFQ_MODES.MODE_2]:
+          "• **Mode 2 – Buyer Added Vendor Management + Procucev Vendor Discovery (Gold Plan):** Hybrid Sourcing from your buyer-approved vendors and Procucev's vetted vendor network, with working-hour, multi-channel follow-ups. RFQs are circulated to your existing vendors and Procucev Vendors too.",
+        [RFQ_MODES.MODE_3]:
+          '• **Mode 3 – Autonomous AI + 360° Qualification (Diamond Plan):** AI automates the entire procurement process from RFQ submission to vendor sourcing, follow-ups, and quotation evaluation, delivering the final quotation comparison report to the buyer.',
+      };
+
+      const targetIds = includeAllModes
+        ? [RFQ_MODES.MODE_0, RFQ_MODES.MODE_1, RFQ_MODES.MODE_2, RFQ_MODES.MODE_3]
         : [RFQ_MODES[`MODE_${explicitNumbers[0]}`]].filter(Boolean);
 
-      const lines = SOURCING_MODES
-        .filter((def) => targetIds.includes(def.id))
-        .map((def) => `• ${def.name}: ${def.description}`);
+      const lines = targetIds.map((id) => modeDescriptions[id]).filter(Boolean);
 
       if (lines.length > 0) {
-        return answered(`Here is how Procucev sourcing modes work:\n\n${lines.join('\n\n')}`);
+        const header = includeAllModes
+          ? 'Procucev offers four Sourcing Modes (Mode 0, 1, 2 and 3) that determine the procurement features enabled and the vendor network used for sourcing.\n\n'
+          : '';
+        return answered(`${header}${lines.join('\n')}`);
       }
     }
 
@@ -12299,8 +12545,7 @@ class StoreService {
         return answered(
           'Hello! Welcome to Procucev Vendor Support. I can help you with:\n' +
           '• Downloading RFQs and submitting quotes\n' +
-          '• Vendor subscription plans (Connect / Select) & RFQ quotas\n' +
-          '• Sourcing Modes (Mode 1, Mode 2, Mode 3)\n' +
+          '• Vendor subscription plans (Freemium / Connect / Select) & RFQ quotas\n' +
           '• Contacting our support team'
         );
       }
@@ -12308,84 +12553,85 @@ class StoreService {
         'Hello! Welcome to Procucev Support. I can help you with:\n' +
         '• Sourcing Modes (Mode 0, Mode 1, Mode 2, Mode 3)\n' +
         '• Creating & sending RFQs (AI RFQ Create / Manual RFQ)\n' +
-        '• Buyer subscription plans & free RFQ credits\n' +
-        '• Vendor Directory, Evaluation Summary & Purchase Orders'
+        '• Buyer Subscription Plans (Freemium, Silver, Gold, Diamond)\n' +
+        '• Contacting our support team'
       );
     }
 
-    if (/\b(agent|human|executive|helpdesk)\b|\b(connect|speak)\b.*\b(support|agent|human)\b|\bcontact\s+support\b/.test(normalized)) {
+    if (/\b(agent|human|executive|helpdesk)\b|\b(connect|speak)\b.*\b(support|agent|human)\b|\bcontact\s+(a\s+)?(support|agent)\b/.test(normalized)) {
       return answered(
-        'You can reach our Procucev support team directly at info@procucev.com. Please include your registered email, organization name, and RFQ number (if applicable) so our team can assist you quickly.'
+        'You can reach our Procucev support team directly at support@procucev.com. Please include your registered email ID, Contact No., organization name, and RFQ ID (if applicable) so our team can assist you quickly.'
       );
     }
 
-    if (/\b(subscription|plan|plans|pricing|credit|credits|quota|quotas|free\s*trial|select|upgrade)\b|\bconnect\s+plan\b/.test(normalized)) {
-      const explicitlyAsksVendor = /\bvendor\s+(subscription|plan|plans|quota|quotas|pricing)\b/.test(normalized);
-      const explicitlyAsksBuyer = /\bbuyer\s+(subscription|plan|plans|credit|credits|pricing)\b/.test(normalized);
+    if (/\b(subscription|subscriptions|plan|plans|pricing|credit|credits|quota|quotas|free\s*trial|freemium|silver|gold|diamond|select|upgrade)\b|\bconnect\s+plan\b/.test(normalized)) {
+      const explicitlyAsksVendor = /\bvendor\s+(subscription|subscriptions|plan|plans|quota|quotas|pricing)\b/.test(normalized);
+      const explicitlyAsksBuyer = /\bbuyer\s+(subscription|subscriptions|plan|plans|credit|credits|pricing)\b/.test(normalized);
       const showVendorPlans =
-        explicitlyAsksVendor ||
         (role === 'vendor' && !explicitlyAsksBuyer) ||
-        (role !== 'buyer' && /\b(connect\s+plan|select|quota|download)\b/.test(normalized));
+        (role !== 'buyer' && (explicitlyAsksVendor || /\b(connect\s+plan|select|quota|download)\b/.test(normalized)));
       if (showVendorPlans) {
         return answered(
-          `Vendor Subscription Plans & RFQ Quotas:\n` +
-          `• Free Trial: Includes ${VENDOR_FREE_CREDITS_LIMIT} free quotation credits.\n` +
-          `• Connect Plan: ${VENDOR_PLAN_RFQ_QUOTA.connect} RFQ downloads per 3-month period.\n` +
-          `• Select Plan: ${VENDOR_PLAN_RFQ_QUOTA.select} RFQ downloads per 3-month period.\n` +
-          `You can manage your plan from Vendor Subscription in the sidebar.`
+          'Procucev offers three vendor subscription plans with different RFQ access and quotation capabilities.\n\n' +
+          '• **Freemium:** Unlimited quotation submissions for buyers who have added you to their Preferred Vendor List, plus 5 RFQ downloads for Public Enquiries.\n' +
+          '• **Connect Plan:** 50 RFQ downloads for 90 days.\n' +
+          '• **Select Plan:** 100 RFQ downloads for 90 days + Catalogue Creation.\n\n' +
+          'For more details, visit https://qua.procucev.com/vendor/vendor-subscription'
         );
       }
-      const planLines = BUYER_SUBSCRIPTION_PLANS.map(
-        (p) => `• ${p.name} (${p.price} ${p.billing}): ${p.description}`
-      );
       return answered(
-        `Buyer Subscription Plans (${BUYER_FREE_TRIAL_RFQ_CREDITS} free V1/V2/V3 credits + unlimited V0 on Free Trial):\n\n${planLines.join('\n\n')}`
+        'Procucev offers four buyer plans with different procurement features and sourcing capabilities.\n\n' +
+        '• **Freemium (FREE):** Unlimited RFQ creation in Mode 0 and 5 Trial RFQs in Mode 1, 2, or 3.\n' +
+        '• **Silver Plan (Starting from ₹4,999 per user/month):** Manage procurement through your private, pre-approved vendor roster with working-hour, multi-channel follow-ups.\n' +
+        "• **Gold Plan (Starting from ₹7,499 per user/month):** Includes all Silver Plan features (Mode 1) plus hybrid sourcing and Procucev's vetted vendor network (Mode 2).\n" +
+        '• **Diamond Plan (Starting from ₹9,999 per user/month):** Includes all Silver (Mode 1) and Gold (Mode 2) features, plus autonomous AI procurement and governance (Mode 3).\n\n' +
+        'For more details, visit https://qua.procucev.com/buyer/subscription-center'
       );
     }
 
     if (/\b(download|quote|quotes|quotation|bid|bidding|opportunity)\b/.test(normalized) && !/\bcreate\s+rfq\b|\braise\s+rfq\b|\bmatrix\b/.test(normalized)) {
       if (role === 'buyer') {
         return answered(
-          'To review supplier quotes and issue a Purchase Order:\n' +
-          '• Open Dashboard or RFQ Summary and select your RFQ to view incoming vendor quotes.\n' +
-          '• Use the Quote Matrix to compare line-item prices and generate a 1-click Purchase Order (PO).'
+          '**Reviewing Quotes & Purchase Orders**\n' +
+          '• Open **Dashboard** or **RFQ Summary** and select your RFQ to view incoming vendor quotes.\n' +
+          '• Use the **Quote Matrix** to compare line-item prices and generate a 1-click Purchase Order (PO).'
         );
       }
       return answered(
-        'How vendors download RFQs and submit quotes:\n' +
-        '1. Open Opportunity Feed from the Vendor Portal to see matched RFQs.\n' +
-        '2. Click Download RFQ / BOQ (uses 1 download from your plan quota or free credits).\n' +
-        '3. Submit line-item pricing and terms via the Quotation Form or the 1-click bid link sent by email/WhatsApp/SMS.'
+        '1. Go to the **Dashboard / Bid Quotes** section in the sidebar to view all enquiries, including Public Enquiries and My Buyer Enquiries (RFQs from buyers who have added you to their vendor list).\n' +
+        '2. Click the **Eye icon** to view the enquiry details. You will be redirected to the details page.\n' +
+        '3. Click **Download RFQ / BOQ** (uses 1 download from your plan quota or free credits) to proceed with quotation submission.\n' +
+        '4. Submit your quotation with line-item pricing and terms through the **Quotation pop up** (accessible on clicking Submit quote Button) or the 1-click bid link sent via email, WhatsApp, or SMS.'
       );
     }
 
     if (/\b(create|raise|new|send|upload|ai)\b.*\brfq\b|\brfq\b.*\b(create|raise|send|workflow)\b|\bboq\b/.test(normalized)) {
       return answered(
-        'How to create and send an RFQ:\n' +
-        '1. Go to AI RFQ Create in the sidebar.\n' +
-        '2. Upload a BOQ/PDF/Excel/email or add line items manually.\n' +
-        '3. Choose your Sourcing Mode (Mode 0, Mode 1, Mode 2, or Mode 3) and target delivery date.\n' +
-        '4. Submit the RFQ — matched vendors receive an email invite immediately and an SMS follow-up after 5 minutes.'
+        '1. Go to **AI RFQ Create** in the sidebar.\n' +
+        '2. Upload a BOQ, PDF, Excel file, or email, or add line items manually.\n' +
+        '3. Select your Sourcing Mode (Mode 0, 1, 2, or 3).\n' +
+        '4. Submit the RFQ. Matched vendors receive an email invitation immediately.\n' +
+        '5. Automated follow-ups continue for the next 24 working hours through SMS, AI Calls, WhatsApp notifications and reminder emails until quotations are received (Available for Mode 1, 2 and 3).'
       );
     }
 
     if (/\b(vendor|supplier|directory|evaluation|scorecard|po|purchase\s+order)\b/.test(normalized) && !/\bagent|human|executive\b/.test(normalized)) {
       return answered(
-        'Buyer Vendor & PO Management:\n' +
-        '• Vendor Directory: Add individual suppliers (+ Add Vendor) or upload your Vendor Master & PO Dump.\n' +
-        '• Evaluation Summary: Review 6-pillar supplier scorecards for your active uploaded suppliers.\n' +
-        '• Quote Matrix & PO: Compare vendor quotes side-by-side and generate Purchase Orders.'
+        '**Buyer Vendor & PO Management**\n' +
+        '• **Vendor Directory:** Add individual suppliers (+ Add Vendor) or upload your Vendor Master & PO Dump.\n' +
+        '• **Evaluation Summary:** Review 6-pillar supplier scorecards for your active uploaded suppliers.\n' +
+        '• **Quote Matrix & PO:** Compare vendor quotes side-by-side and generate Purchase Orders.'
       );
     }
 
     if (/\b(agent|human|support|contact|executive|helpdesk|email|call)\b/.test(normalized)) {
       return answered(
-        'You can reach our Procucev support team directly at info@procucev.com. Please include your registered email, organization name, and RFQ number (if applicable) so our team can assist you quickly.'
+        'You can reach our Procucev support team directly at support@procucev.com. Please include your registered email ID, Contact No., organization name, and RFQ ID (if applicable) so our team can assist you quickly.'
       );
     }
 
     return answered(
-      'I can help with Procucev Sourcing Modes (Mode 0–3), creating RFQs, subscription plans & credits, vendor directory/evaluation, quotes & POs, or connecting you with support (info@procucev.com). Try asking about one of those topics!'
+      'I can help with Procucev Sourcing Modes (Mode 0–3), creating RFQs, subscription plans, vendor directory/evaluation, quotes & POs, or connecting you with support (support@procucev.com). Try asking about one of those topics!'
     );
   }
 
@@ -12987,10 +13233,23 @@ class StoreService {
       }
     };
 
+    // A signed-in vendor's screens read only their own record from this list (plan, download
+    // count, vendor id). Loading the 500-row public directory page for them read 500 vendor
+    // rows on every vendor navigation for records the vendor portal never shows. The fresh read
+    // is one indexed row and reflects a plan change made moments ago in another isolate.
+    const sessionVendorOnly = options.sessionVendorOnly === true && Boolean(sessionEmail) && pool.hasStorage();
+
     // Always read bounded vendor pages from configured storage rather than returning
     // stale boot-time isolate memory (`this.vendors`), so all browsers/isolates see
     // consistent live vendor data.
-    if (!scopedBuyerId && pool.hasStorage()) {
+    if (sessionVendorOnly) {
+      const own = await readBootstrapVendors(
+        'session-vendor-only-by-email',
+        () => domainQueries.getVendorByEmailFromDB(String(sessionEmail).toLowerCase(), { fresh: true })
+      );
+      vendors = own ? [own] : [];
+      vendorsTotal = vendors.length;
+    } else if (!scopedBuyerId && pool.hasStorage()) {
       const page = await readBootstrapVendors(
         'public-vendor-page',
         () => domainQueries.getVendorsPageFromDB({ limit: MAX_BOOTSTRAP_VENDORS, offset: 0, publicOnly: true, skipCount: true })
@@ -13076,12 +13335,30 @@ class StoreService {
     let scopedCatalogue = [];
     if (sessionEmail) {
       const email = String(sessionEmail).toLowerCase();
-      const ownVendor = (this.vendors || []).find((v) => (v.email || '').toLowerCase() === email);
+      const ownVendor =
+        (Array.isArray(vendors) ? vendors : []).find((v) => (v.email || '').toLowerCase() === email) ||
+        (this.vendors || []).find((v) => (v.email || '').toLowerCase() === email);
       if (ownVendor) {
-        scopedCatalogue = (this.vendorCatalogue || []).filter((p) => p.vendorId === ownVendor.id);
+        if (pool.hasStorage() && !this.isHydratedFromDB && typeof domainQueries.getVendorCatalogueByVendorFromDB === 'function') {
+          try {
+            scopedCatalogue = (await domainQueries.getVendorCatalogueByVendorFromDB(ownVendor.id, 100)) || [];
+          } catch {
+            scopedCatalogue = (this.vendorCatalogue || []).filter((p) => p.vendorId === ownVendor.id);
+          }
+        } else {
+          scopedCatalogue = (this.vendorCatalogue || []).filter((p) => p.vendorId === ownVendor.id);
+        }
       }
     } else if (!scopedBuyerId) {
-      scopedCatalogue = (this.vendorCatalogue || []).slice(0, 50);
+      if (pool.hasStorage() && !this.isHydratedFromDB && typeof domainQueries.getVendorCatalogueFromDB === 'function') {
+        try {
+          scopedCatalogue = (await domainQueries.getVendorCatalogueFromDB(50)) || [];
+        } catch {
+          scopedCatalogue = (this.vendorCatalogue || []).slice(0, 50);
+        }
+      } else {
+        scopedCatalogue = (this.vendorCatalogue || []).slice(0, 50);
+      }
     }
 
     let buyerAccounts = this.buyerAccounts;
@@ -13152,7 +13429,7 @@ class StoreService {
    * Track an outbound RFQ vendor invitation (Message-ID + invitedAt) both in memory
    * and durably in PostgreSQL/D1, stamping the 48-hour V0 quotation dispatch due date.
    */
-  recordRfqVendorInvite(rfq, invite = {}) {
+  recordRfqVendorInvite(rfq, invite = {}, { persist = true } = {}) {
     const rfqNumber = rfq && rfq.rfqNumber ? String(rfq.rfqNumber).trim() : String(invite.rfqNumber || '').trim();
     const vendorEmail = String(invite.vendorEmail || invite.recipientEmail || invite.email || '').trim().toLowerCase();
     if (!rfqNumber || !vendorEmail) return null;
@@ -13201,7 +13478,7 @@ class StoreService {
       memRfq.quotesDispatchDueAt = dueIso;
     }
 
-    if (pool.hasStorage() && typeof domainQueries.recordRfqVendorInviteInDB === 'function') {
+    if (persist && pool.hasStorage() && typeof domainQueries.recordRfqVendorInviteInDB === 'function') {
       this._background(
         domainQueries.recordRfqVendorInviteInDB({
           rfqId: record.rfqId,
@@ -13224,22 +13501,30 @@ class StoreService {
     return record;
   }
 
-  /** Record multiple outbound vendor invites for one RFQ. */
+  /** Record multiple outbound vendor invites for one RFQ using a single batched DB write. */
   recordRfqVendorInvites(rfq, vendors = []) {
     if (!rfq || !rfq.rfqNumber || !Array.isArray(vendors)) return [];
     const results = [];
+    const dbPayloads = [];
+    let earliestDueIso = null;
     for (const item of vendors) {
       if (!item) continue;
       const vendorObj = item.vendor && typeof item.vendor === 'object' ? item.vendor : item;
       const email = resolveVendorEmail(vendorObj) || item.recipientEmail || item.vendorEmail || null;
       if (!email) continue;
+      const invitedAt = item.invitedAt || new Date().toISOString();
+      const invitedAtMs = Date.parse(invitedAt);
+      const dueIso = new Date(
+        (Number.isFinite(invitedAtMs) ? invitedAtMs : Date.now()) + V0_QUOTES_DISPATCH_WINDOW_MS
+      ).toISOString();
+      if (!earliestDueIso || dueIso < earliestDueIso) earliestDueIso = dueIso;
       const recorded = this.recordRfqVendorInvite(rfq, {
         rfqId: rfq.id,
         rfqNumber: rfq.rfqNumber,
         vendorId: item.vendorId || vendorObj.id || null,
         vendorEmail: email,
         inviteMessageId: item.inviteMessageId || null,
-        invitedAt: item.invitedAt || null,
+        invitedAt,
         ...(item.inviteChannel || vendorObj.inviteChannel ? { inviteChannel: item.inviteChannel || vendorObj.inviteChannel } : {}),
         ...(item.inviteOrigin || vendorObj.inviteOrigin ? { inviteOrigin: item.inviteOrigin || vendorObj.inviteOrigin } : {}),
         ...(item.senderMailbox ? { senderMailbox: item.senderMailbox } : {}),
@@ -13248,8 +13533,39 @@ class StoreService {
           : vendorObj.replyToQuoteAllowed !== undefined
             ? { replyToQuoteAllowed: vendorObj.replyToQuoteAllowed }
             : {}),
-      });
-      if (recorded) results.push(recorded);
+      }, { persist: false });
+      if (recorded) {
+        results.push(recorded);
+        dbPayloads.push({
+          rfqId: recorded.rfqId,
+          rfqNumber: recorded.rfqNumber,
+          vendorId: recorded.vendorId,
+          vendorEmail: recorded.vendorEmail,
+          inviteMessageId: recorded.inviteMessageId,
+          invitedAt: recorded.invitedAt,
+          quotesDispatchDueAt: dueIso,
+          ...(recorded.inviteChannel ? { inviteChannel: recorded.inviteChannel } : {}),
+          ...(recorded.inviteOrigin ? { inviteOrigin: recorded.inviteOrigin } : {}),
+          ...(recorded.senderMailbox ? { senderMailbox: recorded.senderMailbox } : {}),
+          ...(recorded.replyToQuoteAllowed !== undefined ? { replyToQuoteAllowed: recorded.replyToQuoteAllowed } : {}),
+        });
+      }
+    }
+    if (dbPayloads.length > 0 && pool.hasStorage()) {
+      if (dbPayloads.length === 1 && typeof domainQueries.recordRfqVendorInviteInDB === 'function') {
+        const single = dbPayloads[0];
+        this._background(
+          domainQueries.recordRfqVendorInviteInDB(single),
+          'Failed to persist RFQ vendor invite metadata',
+          { rfqNumber: single.rfqNumber, vendorEmail: single.vendorEmail }
+        );
+      } else if (typeof domainQueries.bulkRecordRfqVendorInvitesInDB === 'function') {
+        this._background(
+          domainQueries.bulkRecordRfqVendorInvitesInDB(dbPayloads, { quotesDispatchDueAt: earliestDueIso }),
+          'Failed to persist RFQ vendor invite batch metadata',
+          { rfqNumber: rfq.rfqNumber, count: dbPayloads.length }
+        );
+      }
     }
     return results;
   }

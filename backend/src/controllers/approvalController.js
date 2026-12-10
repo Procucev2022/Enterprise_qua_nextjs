@@ -198,13 +198,40 @@ async function sendApprovalOtp(req, res) {
     await authSessionQueries.saveOtp(otpKey, code, expiresAt, email);
 
     try {
-      await mailerService.sendOtpEmail(email, code, expiresInSeconds, {
+      const mailResult = await mailerService.sendOtpEmail(email, code, expiresInSeconds, {
         purpose: 'Management Approval Verification',
         approverName: approver.name,
         approvalId: id || req.params?.id || 'pending',
       });
+      if (mailResult && mailResult.status !== 'skipped' && (mailResult.sent === false || mailResult.success === false)) {
+        const notDeliveredErr = new Error(mailResult.reason || 'Mail provider did not accept the approval OTP email.');
+        notDeliveredErr.status = mailResult.status;
+        throw notDeliveredErr;
+      }
     } catch (mailErr) {
-      logger.warn('Failed to deliver approval OTP email', { error: mailErr, email }, 'APPROVAL_CONTROLLER');
+      // This used to answer "Verification code sent" anyway, so an approver waited for a code that
+      // never arrived (test environment, 2026-12-05: both OTP emails failed on revoked Gmail tokens,
+      // then both approval attempts were rejected). The undelivered code is withdrawn.
+      logger.warn('Failed to deliver approval OTP email', {
+        error: mailErr,
+        email,
+        code: mailErr?.code,
+        deliveryAttempts: mailErr?.deliveryAttempts,
+      }, 'APPROVAL_CONTROLLER');
+      try {
+        await authSessionQueries.deleteOtp(otpKey);
+      } catch (deleteErr) {
+        logger.warn('Could not withdraw an undelivered approval OTP; it expires on its own', {
+          error: deleteErr,
+          expiresAt: new Date(expiresAt).toISOString(),
+        }, 'APPROVAL_CONTROLLER');
+      }
+      return res.status(503).json({
+        success: false,
+        code: 'APPROVAL_OTP_NOT_DELIVERED',
+        error: APPROVAL_MESSAGES.OTP_NOT_DELIVERED.replace('{email}', email),
+        retryable: true,
+      });
     }
 
     logger.info('Approval OTP issued', { approver: approver.name, email, actor: actor.email }, 'APPROVAL_CONTROLLER');

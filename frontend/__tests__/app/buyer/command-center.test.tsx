@@ -912,7 +912,7 @@ describe('app/buyer/command-center.tsx', () => {
       activeBuyerAccount: null,
       setInitialSetupModalOpen: mockSetInitialSetupModalOpen,
       initialSetupCompleted: true,
-      isLoadingRFQs: true, // line 259: 'Syncing...'
+      isLoadingRFQs: true, // first RFQ fetch in flight: spinners instead of zeros
     });
 
     const { rerender } = render(
@@ -923,7 +923,7 @@ describe('app/buyer/command-center.tsx', () => {
         onNavigateToDirectory={mockNavigateToDirectory}
       />
     );
-    expect(screen.getByText('Syncing...')).toBeInTheDocument();
+    expect(screen.getAllByRole('img', { name: UI_STRINGS.loadingStates.value }).length).toBeGreaterThan(0);
 
     // 2. Loading complete with 0 RFQs covers No Active RFQs
     (useApp as jest.Mock).mockReturnValue({

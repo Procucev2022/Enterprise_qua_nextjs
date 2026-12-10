@@ -30,21 +30,23 @@ describe('Gemini category list in the extraction prompt', () => {
   const ingestion = require('../src/services/rfqIngestionService');
   const { CATEGORY_TAXONOMY_FIXTURE: taxonomy } = require('./fixtures/categoryTaxonomy');
 
-  test('lists only taxonomy names and asks the model to copy the category exactly', () => {
+  test('lists only taxonomy names in system_instruction and asks the model to copy the category exactly', () => {
     ingestion.primeTaxonomyIndex(taxonomy);
     const body = gemini.buildRequestBody({ documentText: 'Category: Civil Works' });
-    const prompt = body.contents[0].parts[0].text;
+    const prompt = body.system_instruction.parts[0].text;
     expect(prompt).toContain('Major categories:');
     expect(prompt).toContain('Civil Works');
     expect(prompt).toContain('Cement Bulkers');
     expect(prompt).toContain('copied exactly from the CATEGORY LIST');
     expect(prompt).toContain('"minorCategory" extraction is MANDATORY');
+    expect(body.generationConfig.response_mime_type).toBe('application/json');
+    expect(body.generationConfig.response_schema).toBeUndefined();
   });
 
   test('omits the category block when the master holds no names', () => {
     ingestion.resetTaxonomyIndex();
     const body = gemini.buildRequestBody({ documentText: 'x' });
-    expect(body.contents[0].parts[0].text).not.toContain('Major categories:');
+    expect(body.system_instruction.parts[0].text).not.toContain('Major categories:');
     ingestion.primeTaxonomyIndex(taxonomy);
   });
 });
@@ -294,14 +296,17 @@ describe('Gemini document extraction service', () => {
   });
 
   describe('buildRequestBody', () => {
-    test('sends document text and pins temperature to zero for determinism', () => {
+    test('sends document text and explicit multi-page directive in contents with compact JSON mode', () => {
       const body = gemini.buildRequestBody({ documentText: 'Pump | 12 | Units', fileName: 'boq.xlsx' });
       expect(body.generationConfig.temperature).toBe(0);
       expect(body.generationConfig.response_mime_type).toBe('application/json');
-      const text = body.contents[0].parts.map((p) => p.text || '').join('\n');
-      expect(text).toContain('DO NOT default a missing quantity to 1');
-      expect(text).toContain('boq.xlsx');
-      expect(text).toContain('Pump | 12 | Units');
+      expect(body.generationConfig.response_schema).toBeUndefined();
+      const systemText = body.system_instruction.parts[0].text;
+      const userText = body.contents[0].parts.map((p) => p.text || '').join('\n');
+      expect(systemText).toContain('DO NOT default a missing quantity to 1');
+      expect(userText).toContain('boq.xlsx');
+      expect(userText).toContain('Extract EVERY SINGLE procurement line item');
+      expect(userText).toContain('Pump | 12 | Units');
     });
 
     // A BOQ that prices everything in one description column left the technical
@@ -310,7 +315,7 @@ describe('Gemini document extraction service', () => {
     // which is why it is paired with a no-invent and no-drop rule.
     test('instructs the model to split a combined description without inventing or dropping text', () => {
       const body = gemini.buildRequestBody({ documentText: 'x' });
-      const text = body.contents[0].parts.map((p) => p.text || '').join('\n');
+      const text = body.system_instruction.parts[0].text;
 
       expect(text).toContain('DESCRIPTION vs SPECIFICATION');
       expect(text).toContain('Never add a specification that is not stated');
@@ -1822,6 +1827,146 @@ describe('geminiService.generateJson', () => {
         unitPrice: null,
         totalPrice: null,
       });
+    });
+
+    test('parses Template A HTML table reply with Discount (%) and GST (%) and computes blank Amount (₹)', async () => {
+      GEMINI_CONFIG.API_KEY = '';
+      const htmlReply = `
+        <table>
+          <tr>
+            <th>S.No</th><th>Item Description</th><th>Specs</th><th>Qty</th><th>UOM</th>
+            <th>Unit Rate (₹)*</th><th>Discount (%)</th><th>GST (%)*</th><th>Amount (₹)</th>
+          </tr>
+          <tr>
+            <td>1</td><td>Centrifugal Pump 150 m3/hr</td><td>SS316</td><td>4</td><td>Nos</td>
+            <td>10000</td><td>10</td><td>18</td><td>[Amount]</td>
+          </tr>
+          <tr>
+            <td>2</td><td>Gate Valve 100mm</td><td>PN16</td><td>10</td><td>Nos</td>
+            <td>2000</td><td>0</td><td>12</td><td></td>
+          </tr>
+        </table>
+        <table>
+          <tr><th colspan="2">Commercial Terms</th></tr>
+          <tr><td>Lead Time (Days)</td><td>5 Days</td></tr>
+          <tr><td>Warranty (Years)</td><td>2 Years</td></tr>
+          <tr><td>Payment Terms</td><td>Net 30 Days</td></tr>
+          <tr><td>Remarks</td><td>Ex-works Pune</td></tr>
+        </table>
+      `;
+      const result = await gemini.extractQuotationFromEmail({ bodyHtml: htmlReply, bodyText: '' }, sampleRfq);
+      expect(result.success).toBe(true);
+      expect(result.extractionMethod).toBe('template_a_table');
+      expect(result.unitRate).toBe(10000);
+      expect(result.discountPercent).toBe(10);
+      expect(result.gstPercent).toBe(18);
+      expect(result.leadTimeDays).toBe(5);
+      expect(result.warranty).toBe('2 Years');
+      expect(result.warrantyYears).toBe(2);
+      expect(result.paymentTerms).toBe('Net 30 Days');
+      expect(result.remarks).toBe('Ex-works Pune');
+      expect(result.lineItemQuotes[0]).toMatchObject({
+        unitRate: 10000,
+        discountPercent: 10,
+        gstPercent: 18,
+        amount: 42480,
+      });
+      expect(result.lineItemQuotes[1]).toMatchObject({
+        unitRate: 2000,
+        discountPercent: 0,
+        gstPercent: 12,
+        amount: 22400,
+      });
+      expect(result.totalPrice).toBe(64880);
+      expect(result.amount).toBe(64880);
+    });
+
+    test('parses Template A plain-text pipe-delimited reply and honors explicit Amount (₹)', async () => {
+      GEMINI_CONFIG.API_KEY = '';
+      const pipeReply = [
+        'S.No | Item Description | Specs | Qty | UOM | Unit Rate (₹)* | Discount (%) | GST (%)* | Amount (₹)',
+        '1 | Centrifugal Pump 150 m3/hr | SS316 | 4 | Nos | ₹12,000 | 5% | 18% | 53808',
+        '',
+        'Commercial Terms',
+        'Lead Time (Days) | 7 Days',
+        'Warranty (Years) | 1 Year',
+        'Payment Terms | 50% Advance',
+        'Remarks | Inclusive of packing',
+      ].join('\n');
+      const result = await gemini.extractQuotationFromEmail({ bodyText: pipeReply }, sampleRfq);
+      expect(result.success).toBe(true);
+      expect(result.extractionMethod).toBe('template_a_table');
+      expect(result.unitRate).toBe(12000);
+      expect(result.discountPercent).toBe(5);
+      expect(result.gstPercent).toBe(18);
+      expect(result.amount).toBe(53808);
+      expect(result.leadTimeDays).toBe(7);
+      expect(result.warrantyYears).toBe(1);
+      expect(result.paymentTerms).toBe('50% Advance');
+      expect(result.remarks).toBe('Inclusive of packing');
+    });
+
+    test('handles Template A unpriced rows, bracketed defaults, placeholder commercial terms, and computeLineItemAmount edge cases', async () => {
+      expect(gemini.computeLineItemAmount(0, 100)).toBeNull();
+      expect(gemini.computeLineItemAmount(2, -10)).toBeNull();
+      expect(gemini.computeLineItemAmount(2, 100, 'invalid', 'bad')).toBe(200);
+
+      GEMINI_CONFIG.API_KEY = '';
+      const unpricedTable = [
+        'S.No | Item Description | Specs | Qty | UOM | Unit Rate (₹)* | Discount (%) | GST (%)* | Amount (₹)',
+        '1 | Centrifugal Pump 150 m3/hr | - | 4 | Nos | [Enter Rate] | [0] | [18] | [Amount]',
+      ].join('\n');
+      const unpricedResult = await gemini.extractQuotationFromEmail({ bodyText: unpricedTable }, sampleRfq);
+      expect(unpricedResult.success).toBe(false);
+
+      const bracketedTable = [
+        'S.No | Item Description | Specs | Qty | UOM | Unit Rate (₹)* | Discount (%) | GST (%)* | Amount (₹)',
+        'X | | - | | - | [500] | [0] | [18] | [Amount]',
+        'Commercial Terms | ',
+        'Lead Time (Days) | [e.g. 7 Days]',
+        'Warranty (Years) | [e.g. 1 Year]',
+        'Payment Terms | [e.g. Net 30 Days]',
+        'Remarks | [e.g. Ex-works / Inclusive of packing]',
+      ].join('\n');
+      const bracketedResult = await gemini.extractQuotationFromEmail({ bodyText: bracketedTable }, sampleRfq);
+      expect(bracketedResult.success).toBe(true);
+      expect(bracketedResult.unitRate).toBe(500);
+      expect(bracketedResult.discountPercent).toBe(0);
+      expect(bracketedResult.gstPercent).toBe(18);
+      // Falls back to sampleRfq[0].quantity (4): 4 * 500 * 1.18 = 2360
+      expect(bracketedResult.amount).toBe(2360);
+      expect(bracketedResult.leadTimeDays).toBeNull();
+      expect(bracketedResult.warrantyYears).toBeNull();
+      expect(bracketedResult.paymentTerms).toBeNull();
+      expect(bracketedResult.remarks).toBe('');
+
+      // Also cover Gemini AI lineItemQuotes with discountPercent + gstPercent and null totalPrice
+      GEMINI_CONFIG.API_KEY = 'test-key';
+      global.fetch = jest.fn(async () =>
+        geminiReply(JSON.stringify({
+          unitPrice: 1000,
+          lineItemQuotes: [{ itemName: 'Pump', quantity: 2, unitPrice: 1000, discountPercent: 10, gstPercent: 18 }],
+        }))
+      );
+      const aiDiscountResult = await gemini.extractQuotationFromEmail({ bodyText: 'Rate 1000, 10% disc, 18% GST' }, sampleRfq);
+      expect(aiDiscountResult.success).toBe(true);
+      expect(aiDiscountResult.lineItemQuotes[0]).toMatchObject({
+        discountPercent: 10,
+        gstPercent: 18,
+        totalPrice: 2124,
+      });
+
+      expect(gemini.computeLineItemAmount(1, 100)).toBe(100);
+      expect(gemini.parseTemplateATableReply()).toBeNull();
+      const shortRowAndNoDiscountCol = [
+        'Item | Qty | Unit Rate | Amount',
+        'Widget | 3 | 200 | ',
+        'Note',
+        'Lead Time | 4 Days',
+      ].join('\n');
+      const shortRes = gemini.parseTemplateATableReply({ bodyText: shortRowAndNoDiscountCol }, []);
+      expect(shortRes.amount).toBe(600);
+      expect(shortRes.leadTimeDays).toBe(4);
     });
 
     test('takes the unit price from the stated total only when the RFQ has items to divide by', async () => {

@@ -8,6 +8,7 @@ import { UI_STRINGS, extractionReasonMessage } from '@/lib/uiStrings';
 import { resolveBuyerSourcingMode, rfqVersionLabel } from '@/lib/constants';
 import { logger } from '@/lib/logger';
 import type { RFQItem } from '@/lib/types';
+import { LoadingValue } from '@/app/components/LoadingIndicators';
 import {
   Mail,
   RefreshCw,
@@ -21,7 +22,10 @@ interface EmailGatewayPanelProps {
 }
 
 export default function EmailGatewayPanel({ onRFQCreated }: EmailGatewayPanelProps) {
-  const { showToast, activeBuyerAccount, adoptCreatedRFQ } = useApp();
+  const { showToast, activeBuyerAccount, adoptCreatedRFQ, isLoadingActiveBuyerAccount } = useApp();
+  // The sender and the target version come from the buyer account. Until its first load has finished, the
+  // version is not known and the sender field stays locked, so neither shows a default as if it were real.
+  const isAccountLoading = Boolean(isLoadingActiveBuyerAccount);
 
   // Sender starts as the buyer's corporate email on the active account, or blank when there is none.
   const [emailSender, setEmailSender] = useState<string>(activeBuyerAccount?.corporateEmail ?? '');
@@ -142,7 +146,9 @@ export default function EmailGatewayPanel({ onRFQCreated }: EmailGatewayPanelPro
             data-testid="assigned-version-badge"
             className="px-2 py-0.5 rounded text-[11px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/50 dark:text-indigo-300 dark:border-indigo-800"
           >
-            {rfqVersionLabel(resolveBuyerSourcingMode(activeBuyerAccount))}
+            <LoadingValue loading={isAccountLoading} size={11} label={UI_STRINGS.loadingStates.messages.buyerAccount}>
+              {rfqVersionLabel(resolveBuyerSourcingMode(activeBuyerAccount))}
+            </LoadingValue>
           </span>
         </div>
       </div>
@@ -162,7 +168,8 @@ export default function EmailGatewayPanel({ onRFQCreated }: EmailGatewayPanelPro
               type="text"
               value={emailSender}
               onChange={(e) => setEmailSender(e.target.value)}
-              placeholder="name@company.com"
+              disabled={isAccountLoading}
+              placeholder={isAccountLoading ? UI_STRINGS.loadingStates.messages.buyerAccount : 'name@company.com'}
               className="w-full text-xs font-mono px-3 py-2 rounded-lg border border-slate-200 dark:border-gray-800 bg-slate-50 dark:bg-gray-950 focus:outline-none focus:ring-1 focus:ring-indigo-500"
             />
           </div>

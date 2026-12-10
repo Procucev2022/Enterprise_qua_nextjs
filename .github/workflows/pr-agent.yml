@@ -15,6 +15,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
+      issues: write
 
     steps:
       - name: Checkout Repository
@@ -25,17 +26,60 @@ jobs:
       - name: Gemini Review
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          GITHUB_TOKEN: ${{ secrets.COPILOT_REVIEW_TOKEN }}
+          GEMINI_API_KEYS: ${{ secrets.GEMINI_API_KEYS }}
+          GEMINI_API_KEY_1: ${{ secrets.GEMINI_API_KEY_1 }}
+          GEMINI_API_KEY_2: ${{ secrets.GEMINI_API_KEY_2 }}
+          GEMINI_API_KEY_3: ${{ secrets.GEMINI_API_KEY_3 }}
+          GEMINI_API_KEY_4: ${{ secrets.GEMINI_API_KEY_4 }}
+          GEMINI_API_KEY_5: ${{ secrets.GEMINI_API_KEY_5 }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_TITLE: ${{ github.event.pull_request.title }}
           PR_BODY: ${{ github.event.pull_request.body }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
           REPO: ${{ github.repository }}
         run: |
-          if [ -z "$GEMINI_API_KEY" ]; then
-            echo "::error::GEMINI_API_KEY secret is not set or empty!"
+          # Collect all configured Gemini API keys (comma/newline-separated in
+          # GEMINI_API_KEY / GEMINI_API_KEYS, plus optional GEMINI_API_KEY_1..5).
+          API_KEYS=()
+          SEEN_KEYS=""
+          add_keys_from_var() {
+            local raw="$1"
+            [ -z "$raw" ] && return 0
+            local normalized
+            normalized=$(printf '%s' "$raw" | tr ',\r' '\n\n')
+            while IFS= read -r token; do
+              # Trim whitespace and any accidental surrounding single/double quotes
+              token="${token#"${token%%[![:space:]]*}"}"
+              token="${token%"${token##*[![:space:]]}"}"
+              token="${token#\"}"
+              token="${token%\"}"
+              token="${token#\'}"
+              token="${token%\'}"
+              token="${token#"${token%%[![:space:]]*}"}"
+              token="${token%"${token##*[![:space:]]}"}"
+              [ -z "$token" ] && continue
+              case "$SEEN_KEYS" in
+                *"|${token}|"*) continue ;;
+              esac
+              SEEN_KEYS="${SEEN_KEYS}|${token}|"
+              API_KEYS+=("$token")
+            done <<< "$normalized"
+          }
+
+          add_keys_from_var "${GEMINI_API_KEY:-}"
+          add_keys_from_var "${GEMINI_API_KEYS:-}"
+          add_keys_from_var "${GEMINI_API_KEY_1:-}"
+          add_keys_from_var "${GEMINI_API_KEY_2:-}"
+          add_keys_from_var "${GEMINI_API_KEY_3:-}"
+          add_keys_from_var "${GEMINI_API_KEY_4:-}"
+          add_keys_from_var "${GEMINI_API_KEY_5:-}"
+
+          if [ "${#API_KEYS[@]}" -eq 0 ]; then
+            echo "::error::No Gemini API keys configured! Set GEMINI_API_KEY (single or comma-separated), GEMINI_API_KEYS, or GEMINI_API_KEY_1..5."
             exit 1
           fi
+          echo "Loaded ${#API_KEYS[@]} Gemini API key(s)."
 
           # ---------- 1. Diff with line numbers ----------
           git diff -U4 "origin/${BASE_REF}...HEAD" -- . \
@@ -163,24 +207,38 @@ jobs:
           REVIEW_JSON=""
           LAST_STATUS=""; LAST_RESPONSE=""
 
-          for MODEL in "${CANDIDATE_MODELS[@]}"; do
-            echo "Attempting review with model: ${MODEL} (diff size: ${SIZE} bytes)..."
-            rm -f gemini_response.json
-            HTTP_STATUS=$(curl -s --connect-timeout 15 --max-time 120 -o gemini_response.json -w "%{http_code}" -X POST \
-              "https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent" \
-              -H "x-goog-api-key: ${GEMINI_API_KEY}" \
-              -H "Content-Type: application/json" \
-              -d @payload.json || echo "TIMEOUT")
-            LAST_STATUS="$HTTP_STATUS"
-            LAST_RESPONSE=$(cat gemini_response.json 2>/dev/null || true)
-            echo "=== ${MODEL}: HTTP ${HTTP_STATUS} ==="
+          KEY_IDX=0
+          for ACTIVE_KEY in "${API_KEYS[@]}"; do
+            KEY_IDX=$((KEY_IDX + 1))
+            for MODEL in "${CANDIDATE_MODELS[@]}"; do
+              echo "Attempting review with key #${KEY_IDX}/${#API_KEYS[@]}, model: ${MODEL} (diff size: ${SIZE} bytes)..."
+              rm -f gemini_response.json
+              HTTP_STATUS=$(curl -s --connect-timeout 15 --max-time 120 -o gemini_response.json -w "%{http_code}" -X POST \
+                "https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent" \
+                -H "x-goog-api-key: ${ACTIVE_KEY}" \
+                -H "Content-Type: application/json" \
+                -d @payload.json || echo "TIMEOUT")
+              LAST_STATUS="$HTTP_STATUS"
+              LAST_RESPONSE=$(cat gemini_response.json 2>/dev/null || true)
 
-            if [ "$HTTP_STATUS" = "200" ]; then
-              TEXT=$(jq -r '.candidates[0].content.parts[0].text // empty' gemini_response.json 2>/dev/null)
-              if [ -n "$TEXT" ] && echo "$TEXT" | jq -e '.summary' >/dev/null 2>&1; then
-                REVIEW_JSON="$TEXT"; break
+              if [ "$HTTP_STATUS" = "200" ]; then
+                echo "=== [key #${KEY_IDX}] ${MODEL}: HTTP 200 ==="
+                TEXT=$(jq -r '.candidates[0].content.parts[0].text // empty' gemini_response.json 2>/dev/null)
+                if [ -n "$TEXT" ] && echo "$TEXT" | jq -e '.summary' >/dev/null 2>&1; then
+                  REVIEW_JSON="$TEXT"
+                  break 2
+                fi
+                echo "=== [key #${KEY_IDX}] ${MODEL}: HTTP 200 but invalid/empty JSON summary ==="
+              else
+                ERR_MSG=$(jq -r '.error.message // empty' gemini_response.json 2>/dev/null || true)
+                echo "=== [key #${KEY_IDX}] ${MODEL}: HTTP ${HTTP_STATUS}${ERR_MSG:+ — ${ERR_MSG}} ==="
+                # Auth/permission failures apply to every model for this key; skip straight to the next key.
+                if [ "$HTTP_STATUS" = "401" ] || [ "$HTTP_STATUS" = "403" ]; then
+                  echo "Key #${KEY_IDX} failed authentication/authorization (HTTP ${HTTP_STATUS}); trying next key..."
+                  break
+                fi
               fi
-            fi
+            done
           done
 
           # ---------- 4. Failure path ----------
@@ -188,7 +246,7 @@ jobs:
             ERR=$(echo "$LAST_RESPONSE" | jq -r '.error.message // empty' 2>/dev/null)
             MSG=$(printf "### ⚠️ Gemini review failed (HTTP %s)\n\n%s" "$LAST_STATUS" "${ERR:-No valid response received.}")
             jq -n --arg body "$MSG" '{body: $body}' | \
-              curl -s -X POST -H "Authorization: token $GITHUB_TOKEN" \
+              curl -s -X POST -H "Authorization: Bearer $GITHUB_TOKEN" \
                 -H "Accept: application/vnd.github.v3+json" \
                 "https://api.github.com/repos/${REPO}/issues/${PR_NUMBER}/comments" -d @- >/dev/null
             # Change to "exit 1" if a failed review should also block the PR
@@ -224,7 +282,7 @@ jobs:
           echo "$REVIEW_JSON" | jq -f review.jq > review.json
 
           HTTP=$(curl -s -o review_result.json -w "%{http_code}" -X POST \
-            -H "Authorization: token $GITHUB_TOKEN" \
+            -H "Authorization: Bearer $GITHUB_TOKEN" \
             -H "Accept: application/vnd.github.v3+json" \
             "https://api.github.com/repos/${REPO}/pulls/${PR_NUMBER}/reviews" -d @review.json)
 
@@ -233,7 +291,7 @@ jobs:
             echo "::warning::Inline review failed (HTTP $HTTP): $(cat review_result.json)"
             echo "$REVIEW_JSON" | jq '{body: ("## 🤖 AI Code Review\n\n**Risk:** " + .risk_level + "\n\n" + .summary + "\n\n" +
                 ([.findings[] | "### " + .severity + " · `" + .file + ":" + (.line|tostring) + "` — " + .title + "\n" + .explanation] | join("\n\n")))}' | \
-              curl -s -X POST -H "Authorization: token $GITHUB_TOKEN" \
+              curl -s -X POST -H "Authorization: Bearer $GITHUB_TOKEN" \
                 -H "Accept: application/vnd.github.v3+json" \
                 "https://api.github.com/repos/${REPO}/issues/${PR_NUMBER}/comments" -d @- >/dev/null
           fi

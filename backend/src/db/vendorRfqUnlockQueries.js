@@ -46,7 +46,10 @@ function vendorCreditState(vendor) {
   const safeCurrentCredits = Number.isFinite(currentCredits) ? Math.max(0, currentCredits) : 0;
   const allocated = Number(vendor.freeCreditsAllocated !== undefined ? vendor.freeCreditsAllocated : VENDOR_FREE_CREDITS_LIMIT);
   const downloadsUsed = Math.max(0, Number(vendor.rfqDownloadsUsed) || 0);
-  const planQuota = unlimited ? undefined : VENDOR_PLAN_RFQ_QUOTA[plan];
+  const basePlanQuota = unlimited ? undefined : VENDOR_PLAN_RFQ_QUOTA[plan];
+  const planQuota = basePlanQuota !== undefined
+    ? basePlanQuota + Math.max(0, Number(vendor.bonusRfqCredits) || 0)
+    : undefined;
   const remaining = unlimited
     ? 999999
     : (planQuota !== undefined ? Math.max(0, planQuota - downloadsUsed) : safeCurrentCredits);
@@ -55,6 +58,7 @@ function vendorCreditState(vendor) {
     unlimited,
     subscribed,
     shouldCharge: !subscribed,
+    planQuota,
     source: unlimited ? 'unlimited_entitlement' : (subscribed ? 'subscription' : 'free_credit'),
     currentCredits: safeCurrentCredits,
     allocated: Number.isFinite(allocated) ? Math.max(0, allocated) : VENDOR_FREE_CREDITS_LIMIT,
@@ -68,7 +72,7 @@ function includesRfq(vendor, rfqId, rfqNumber) {
   return ids.includes(String(rfqId).toLowerCase()) || (rfqNumber && ids.includes(String(rfqNumber).toLowerCase()));
 }
 
-function buildUpdatedVendor(vendor, { rfqId, rfqNumber, creditCharged }) {
+function buildUpdatedVendor(vendor, { rfqId, rfqNumber, creditCharged, effectiveBalance = null }) {
   const state = vendorCreditState(vendor);
   const unlockedRfqIds = Array.isArray(vendor.unlockedRfqIds) ? [...vendor.unlockedRfqIds] : [];
   if (!unlockedRfqIds.some((id) => String(id).toLowerCase() === String(rfqId).toLowerCase())) unlockedRfqIds.push(String(rfqId));
@@ -81,10 +85,11 @@ function buildUpdatedVendor(vendor, { rfqId, rfqNumber, creditCharged }) {
     rfqDownloadsUsed: downloadsUsed,
   };
   if (creditCharged) {
-    const nextBalance = Math.max(0, state.currentCredits - 1);
+    const baseBalance = effectiveBalance !== null ? effectiveBalance : state.currentCredits;
+    const nextBalance = Math.max(0, baseBalance - 1);
     updatedVendor.freeQuotationCredits = nextBalance;
     updatedVendor.freeRfqDownloadCredits = nextBalance;
-    updatedVendor.freeCreditsUsed = Math.max(0, Number(vendor.freeCreditsUsed) || (state.allocated - state.currentCredits)) + 1;
+    updatedVendor.freeCreditsUsed = Math.max(0, Number(vendor.freeCreditsUsed) || (state.allocated - baseBalance)) + 1;
   }
   return { vendor: updatedVendor, state: vendorCreditState(updatedVendor) };
 }
@@ -118,9 +123,16 @@ async function unlockVendorRfqInPostgres(options) {
   } = options;
 
   return pool.withTransaction(async (client) => {
-    const vendorResult = await client.query('SELECT raw FROM vendors WHERE id = $1 FOR UPDATE', [vendorId]);
+    const vendorResult = await client.query(
+      `SELECT raw,
+         (SELECT COUNT(*) FROM vendor_credit_transactions WHERE vendor_id = $1) AS ledger_count,
+         (SELECT COALESCE(SUM(amount), 0) FROM vendor_credit_transactions WHERE vendor_id = $1) AS ledger_balance
+       FROM vendors WHERE id = $1 FOR UPDATE`,
+      [vendorId]
+    );
     if (!vendorResult.rows?.[0]) return null;
-    const vendor = parseVendorRaw(vendorResult.rows[0].raw);
+    const vendorRow = vendorResult.rows[0];
+    const vendor = parseVendorRaw(vendorRow.raw);
 
     const unlockResult = await client.query(
       'SELECT * FROM rfq_unlocks WHERE vendor_id = $1 AND rfq_id = $2 LIMIT 1',
@@ -142,10 +154,25 @@ async function unlockVendorRfqInPostgres(options) {
     }
 
     const state = vendorCreditState(vendor);
-    if (state.shouldCharge && state.currentCredits <= 0) return exhaustedResult(vendor);
+    let effectiveCurrentCredits = state.currentCredits;
+    let ledgerBalance = null;
+    if (state.shouldCharge) {
+      if (Number(vendorRow.ledger_count || 0) > 0) {
+        ledgerBalance = Math.max(0, Number(vendorRow.ledger_balance) || 0);
+        effectiveCurrentCredits = ledgerBalance;
+      }
+      if (effectiveCurrentCredits <= 0) {
+        return { ...exhaustedResult(vendor), freeCreditsRemaining: 0 };
+      }
+    }
 
     const creditCharged = state.shouldCharge ? 1 : 0;
-    const { vendor: updatedVendor } = buildUpdatedVendor(vendor, { rfqId, rfqNumber, creditCharged });
+    const { vendor: updatedVendor } = buildUpdatedVendor(vendor, {
+      rfqId,
+      rfqNumber,
+      creditCharged,
+      effectiveBalance: ledgerBalance,
+    });
     const savedVendorResult = await client.query(
       'UPDATE vendors SET raw = $2::jsonb, updated_at = now() WHERE id = $1 RETURNING raw',
       [vendorId, JSON.stringify(updatedVendor)]
@@ -167,13 +194,16 @@ async function unlockVendorRfqInPostgres(options) {
     }
 
     let transaction = null;
-    if (creditCharged) {
+    const persistedState = vendorCreditState(persistedVendor);
+    const shouldRecordLedger = Boolean(creditCharged || (!persistedState.unlimited && persistedState.planQuota !== undefined));
+    if (shouldRecordLedger) {
+      const ledgerBalanceAfter = persistedState.remaining;
       const ledgerResult = await client.query(
         `INSERT INTO vendor_credit_transactions (id, vendor_id, rfq_id, transaction_type, amount, balance_after, idempotency_key, created_at)
          VALUES ($1, $2, $3, 'RFQ_UNLOCK', -1, $4, $5, now())
          ON CONFLICT (idempotency_key) DO NOTHING
          RETURNING *`,
-        [transactionId, vendorId, rfqId, persistedVendor.freeQuotationCredits, idempotencyKey]
+        [transactionId, vendorId, rfqId, ledgerBalanceAfter, idempotencyKey]
       );
       if (!ledgerResult.rows?.[0]) {
         throw new Error('Vendor credit ledger was not recorded after the balance update.');
@@ -207,8 +237,22 @@ const D1_BALANCE = `MAX(0, COALESCE(
   CAST(json_extract(raw, '$.freeRfqDownloadCredits') AS INTEGER),
   ${VENDOR_FREE_CREDITS_LIMIT}
 ))`;
+const D1_EFFECTIVE_BALANCE = `(CASE
+  WHEN EXISTS (SELECT 1 FROM vendor_credit_transactions WHERE vendor_id = $1)
+    THEN MAX(0, COALESCE((SELECT SUM(amount) FROM vendor_credit_transactions WHERE vendor_id = $1), 0))
+  ELSE ${D1_BALANCE}
+END)`;
 const D1_CHARGE = `(CASE WHEN ${D1_SUBSCRIBED} THEN 0 ELSE 1 END)`;
 const D1_SOURCE = `(CASE WHEN ${D1_UNLIMITED} THEN 'unlimited_entitlement' WHEN ${D1_SUBSCRIBED} THEN 'subscription' ELSE 'free_credit' END)`;
+const D1_HAS_PLAN_QUOTA = `(lower(COALESCE(json_extract(raw, '$.subscriptionPlan'), '')) IN ('connect', 'select') AND NOT ${D1_UNLIMITED})`;
+const D1_SHOULD_LOG_LEDGER = `(${D1_SOURCE} = 'free_credit' OR ${D1_HAS_PLAN_QUOTA})`;
+const D1_LEDGER_BALANCE_AFTER = `(CASE
+  WHEN lower(COALESCE(json_extract(raw, '$.subscriptionPlan'), '')) = 'select'
+    THEN MAX(0, ${VENDOR_PLAN_RFQ_QUOTA.select} + COALESCE(CAST(json_extract(raw, '$.bonusRfqCredits') AS INTEGER), 0) - COALESCE(CAST(json_extract(raw, '$.rfqDownloadsUsed') AS INTEGER), 0))
+  WHEN lower(COALESCE(json_extract(raw, '$.subscriptionPlan'), '')) = 'connect'
+    THEN MAX(0, ${VENDOR_PLAN_RFQ_QUOTA.connect} + COALESCE(CAST(json_extract(raw, '$.bonusRfqCredits') AS INTEGER), 0) - COALESCE(CAST(json_extract(raw, '$.rfqDownloadsUsed') AS INTEGER), 0))
+  ELSE CAST(json_extract(raw, '$.freeQuotationCredits') AS INTEGER)
+END)`;
 
 function makeD1UnlockStatements(options) {
   const { vendorId, rfqId, rfqNumber, unlockId, transactionId, idempotencyKey } = options;
@@ -222,10 +266,10 @@ function makeD1UnlockStatements(options) {
       {
         text: `UPDATE vendors SET raw = json_set(
             raw,
-            '$.freeQuotationCredits', CASE WHEN ${D1_CHARGE} = 1 THEN ${D1_BALANCE} - 1 ELSE ${D1_BALANCE} END,
-            '$.freeRfqDownloadCredits', CASE WHEN ${D1_CHARGE} = 1 THEN ${D1_BALANCE} - 1 ELSE ${D1_BALANCE} END,
+            '$.freeQuotationCredits', CASE WHEN ${D1_CHARGE} = 1 THEN ${D1_EFFECTIVE_BALANCE} - 1 ELSE ${D1_EFFECTIVE_BALANCE} END,
+            '$.freeRfqDownloadCredits', CASE WHEN ${D1_CHARGE} = 1 THEN ${D1_EFFECTIVE_BALANCE} - 1 ELSE ${D1_EFFECTIVE_BALANCE} END,
             '$.freeCreditsUsed', CASE WHEN ${D1_CHARGE} = 1 THEN
-              COALESCE(CAST(json_extract(raw, '$.freeCreditsUsed') AS INTEGER), MAX(0, ${VENDOR_FREE_CREDITS_LIMIT} - ${D1_BALANCE})) + 1
+              COALESCE(CAST(json_extract(raw, '$.freeCreditsUsed') AS INTEGER), MAX(0, ${VENDOR_FREE_CREDITS_LIMIT} - ${D1_EFFECTIVE_BALANCE})) + 1
               ELSE COALESCE(CAST(json_extract(raw, '$.freeCreditsUsed') AS INTEGER), 0) END,
             '$.rfqDownloadsUsed', COALESCE(CAST(json_extract(raw, '$.rfqDownloadsUsed') AS INTEGER), 0) + 1,
             '$.unlockedRfqIds', json(CASE
@@ -252,7 +296,7 @@ function makeD1UnlockStatements(options) {
               WHERE lower(CAST(unlocked.value AS TEXT)) = lower($2)
                  OR ($3 IS NOT NULL AND lower(CAST(unlocked.value AS TEXT)) = lower($3))
             )
-            AND (${D1_CHARGE} = 0 OR ${D1_BALANCE} > 0)
+            AND (${D1_CHARGE} = 0 OR ${D1_EFFECTIVE_BALANCE} > 0)
           RETURNING raw`, params,
       },
       {
@@ -266,9 +310,9 @@ function makeD1UnlockStatements(options) {
       },
       {
         text: `INSERT INTO vendor_credit_transactions (id, vendor_id, rfq_id, transaction_type, amount, balance_after, idempotency_key, created_at)
-          SELECT $5, $1, $2, 'RFQ_UNLOCK', -1, CAST(json_extract(raw, '$.freeQuotationCredits') AS INTEGER), $6, CURRENT_TIMESTAMP
+          SELECT $5, $1, $2, 'RFQ_UNLOCK', -1, ${D1_LEDGER_BALANCE_AFTER}, $6, CURRENT_TIMESTAMP
           FROM vendors
-          WHERE id = $1 AND changes() > 0 AND ${D1_SOURCE} = 'free_credit'
+          WHERE id = $1 AND changes() > 0 AND ${D1_SHOULD_LOG_LEDGER}
           ON CONFLICT (idempotency_key) DO NOTHING
           RETURNING *`, params,
       },
@@ -318,7 +362,9 @@ async function unlockVendorRfqInD1(options, binding) {
   const vendor = parseVendorRaw(finalVendorRow?.raw || updatedRow.raw);
   const ledger = results[8]?.rows?.[0] || results[5]?.rows?.[0] || null;
   const creditCharged = Number(unlock.credit_charged) || 0;
-  if (creditCharged && !ledger) throw new Error('D1 vendor credit ledger was not recorded after the balance update.');
+  const finalState = vendorCreditState(vendor);
+  const shouldHaveLedger = Boolean(creditCharged || (!finalState.unlimited && finalState.planQuota !== undefined));
+  if (shouldHaveLedger && !ledger) throw new Error('D1 vendor credit ledger was not recorded after the balance update.');
   return makeResult({ vendor, unlock, transaction: ledger, creditCharged });
 }
 

@@ -26,6 +26,7 @@ const emailIngestionService = require('./emailIngestionService');
 const crypto = require('crypto');
 const geminiService = require('./geminiService');
 const rfqIngestionService = require('./rfqIngestionService');
+const pincodeService = require('./pincodeService');
 const storeService = require('./storeService');
 const rfqAttachmentService = require('./rfqAttachmentService');
 const quoteAttachmentService = require('./quoteAttachmentService');
@@ -38,6 +39,7 @@ const emailGatewayQueries = require('../db/emailGatewayQueries');
 const buyerProfileQueries = require('../db/buyerProfileQueries');
 const identityQueries = require('../db/identityQueries');
 const pool = require('../db/pool');
+const d1Bridge = require('../db/d1Bridge');
 const { logger } = require('./loggerService');
 const {
   EMAIL_GATEWAY_CONFIG,
@@ -168,6 +170,14 @@ const vendorInviteRuntime = {
   consideredThisRun: 0,
   ingestedThisRun: 0,
 };
+
+/**
+ * Provider key -> the cooldown end (ms) this isolate already warned about. The cron polls every
+ * minute, so a warning per skipped poll wrote three lines a minute for the same revoked tokens (180
+ * of the 208 warnings in an hour of test environment logs, 2026-12-05). A mailbox now warns once
+ * per cooldown; the per-minute poll summary still lists every skipped mailbox.
+ */
+const warnedPollCooldowns = new Map();
 
 const labelIdCache = new Map();
 
@@ -319,25 +329,17 @@ function resolveVendorConfig(env = process.env) {
     enabled: String(
       env.VENDOR_DIRECT_RFQ_GATEWAY_ENABLED !== undefined
         ? env.VENDOR_DIRECT_RFQ_GATEWAY_ENABLED
-        : (env.VENDOR_EMAIL_GATEWAY_ENABLED !== undefined
-          ? env.VENDOR_EMAIL_GATEWAY_ENABLED
-          : env.EMAIL_GATEWAY_ENABLED || 'true')
+        : (env.EMAIL_GATEWAY_ENABLED || 'true')
     ).toLowerCase() === 'true',
     // IMAP support was removed — see resolveConfig()'s comment. The vendor
     // mailbox is read exclusively via the vendor Gmail REST API identity
-    // (VENDOR_DIRECT_RFQ_GMAIL_* / VENDOR_GMAIL_* in mailerService).
+    // (VENDOR_DIRECT_RFQ_GMAIL_REFRESH_TOKEN in mailerService).
     user: (
       env.VENDOR_DIRECT_RFQ_GATEWAY_USER ||
-      env.VENDOR_EMAIL_GATEWAY_USER ||
       env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS ||
       ''
     ).trim(),
-    address: (
-      env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS ||
-      env.VENDOR_EMAIL_GATEWAY_ADDRESS ||
-      env.VENDOR_EMAIL_GATEWAY_USER ||
-      ''
-    ).trim(),
+    address: (env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS || '').trim(),
     mailbox: (env.VENDOR_DIRECT_RFQ_GATEWAY_MAILBOX || env.VENDOR_EMAIL_GATEWAY_MAILBOX || 'INBOX').trim(),
     pollIntervalMs: Math.max(
       Number(
@@ -403,21 +405,14 @@ function resolveVendorInviteConfig(env = process.env) {
     enabled: String(
       env.VENDOR_INVITE_GATEWAY_ENABLED !== undefined
         ? env.VENDOR_INVITE_GATEWAY_ENABLED
-        : (env.VENDOR_EMAIL_GATEWAY_ENABLED !== undefined
-          ? env.VENDOR_EMAIL_GATEWAY_ENABLED
-          : env.EMAIL_GATEWAY_ENABLED || 'true')
+        : (env.EMAIL_GATEWAY_ENABLED || 'true')
     ).toLowerCase() === 'true',
     user: (
       env.VENDOR_INVITE_GATEWAY_USER ||
       env.VENDOR_INVITE_EMAIL_ADDRESS ||
-      env.VENDOR_INVITE_GMAIL_SENDER_EMAIL ||
       ''
     ).trim(),
-    address: (
-      env.VENDOR_INVITE_EMAIL_ADDRESS ||
-      env.VENDOR_INVITE_GMAIL_SENDER_EMAIL ||
-      ''
-    ).trim(),
+    address: (env.VENDOR_INVITE_EMAIL_ADDRESS || '').trim(),
     mailbox: (env.VENDOR_INVITE_GATEWAY_MAILBOX || env.VENDOR_EMAIL_GATEWAY_MAILBOX || 'INBOX').trim(),
     pollIntervalMs: Math.max(
       Number(
@@ -607,13 +602,9 @@ function isStrictBuyerRfqMailbox(message, config = {}) {
     ...NON_BUYER_MAILBOX_BLOCKLIST.map(normalizeSingleMailbox),
     normalizeSingleMailbox(STRICT_VENDOR_INVITATION_MAILBOX),
     normalizeSingleMailbox(process.env.VENDOR_INVITE_EMAIL_ADDRESS),
-    normalizeSingleMailbox(process.env.VENDOR_INVITE_GMAIL_SENDER_EMAIL),
     normalizeSingleMailbox(process.env.VENDOR_INVITE_GATEWAY_USER),
     normalizeSingleMailbox(process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS),
-    normalizeSingleMailbox(process.env.VENDOR_DIRECT_RFQ_GMAIL_SENDER_EMAIL),
     normalizeSingleMailbox(process.env.VENDOR_DIRECT_RFQ_GATEWAY_USER),
-    normalizeSingleMailbox(process.env.VENDOR_EMAIL_GATEWAY_ADDRESS),
-    normalizeSingleMailbox(process.env.VENDOR_EMAIL_GATEWAY_USER),
   ].filter(Boolean));
   blockedMailboxes.delete(allowedBuyerMailbox);
 
@@ -636,16 +627,10 @@ function isGatewayOrSystemEmail(email, config = {}) {
     process.env.SMTP_FROM,
     process.env.GMAIL_SENDER_EMAIL,
     process.env.VENDOR_INVITE_EMAIL_ADDRESS,
-    process.env.VENDOR_INVITE_GMAIL_SENDER_EMAIL,
     process.env.VENDOR_INVITE_GATEWAY_USER,
     process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS,
-    process.env.VENDOR_DIRECT_RFQ_GMAIL_SENDER_EMAIL,
     process.env.VENDOR_DIRECT_RFQ_GATEWAY_USER,
-    process.env.VENDOR_EMAIL_GATEWAY_USER,
-    process.env.VENDOR_EMAIL_GATEWAY_ADDRESS,
-    process.env.VENDOR_SMTP_USER,
     process.env.VENDOR_SMTP_FROM,
-    process.env.VENDOR_GMAIL_SENDER_EMAIL,
     process.env.QUOTE_ALERT_GMAIL_SENDER_EMAIL,
   ]
     .filter(Boolean)
@@ -1122,9 +1107,9 @@ async function resolveSenderAuthorisation(fromAddress, config = resolveConfig(),
   const isOnboardingPending = Boolean(
     buyerAccount &&
     (buyerAccount.status === 'PENDING_ONBOARDING' ||
-     buyerAccount.onboardingRequired === true ||
-     buyerAccount.tempPasswordRequired === true ||
-     buyerAccount.isAutoRegistered === true)
+      buyerAccount.onboardingRequired === true ||
+      buyerAccount.tempPasswordRequired === true ||
+      buyerAccount.isAutoRegistered === true)
   );
 
   let tempPassword = null;
@@ -1286,9 +1271,9 @@ async function getOrCreateBuyerAccount(email, { isStrictBuyerMailbox = false } =
     const isPending = Boolean(
       account &&
       (account.status === 'PENDING_ONBOARDING' ||
-       account.onboardingRequired === true ||
-       account.tempPasswordRequired === true ||
-       account.isAutoRegistered === true)
+        account.onboardingRequired === true ||
+        account.tempPasswordRequired === true ||
+        account.isAutoRegistered === true)
     );
     let tempPassword = null;
     if (isPending) {
@@ -1581,14 +1566,13 @@ async function resolveBuyerRegisteredLocation(buyerAccount) {
  * @param {Object} buyerLocation Registered buyer location ({ city, state, pincode })
  * @returns {Array<{ groupKey: string, targetDate: string, deliveryCity: string, deliveryState: string, deliveryPincode: string, deliveryLocation: string, items: Array<Object> }>}
  */
-function processLineItemsAndGroups(lineItems, extraction = {}, buyerLocation = {}) {
+async function processLineItemsAndGroups(lineItems, extraction = {}, buyerLocation = {}) {
   const items = Array.isArray(lineItems) ? lineItems : [];
-  const defaultDate = rfqIngestionService.defaultTargetDate(5);
 
   const groupsMap = new Map();
 
-  items.forEach((item) => {
-    // 1. Delivery Date: Explicit on item -> Explicit on document -> Default (today + 5 days)
+  for (const item of items) {
+    // 1. Delivery Date: Explicit on item -> Explicit on document -> Default (today IST + 5 days)
     const rawTargetDate =
       item.targetDate ||
       item.deliveryDate ||
@@ -1598,34 +1582,27 @@ function processLineItemsAndGroups(lineItems, extraction = {}, buyerLocation = {
 
     const targetDate = rfqIngestionService.ensureFutureDeliveryDate(rawTargetDate, 5);
 
-    // 2. Location Handling:
+    // 2. Location Handling (5-step priority via pincodeService):
     const explicitCity = String(item.deliveryCity || item.delivery_city || extraction.deliveryCity || '').trim();
     const explicitState = String(item.deliveryState || item.delivery_state || extraction.deliveryState || '').trim();
-    const explicitPincode = String(item.deliveryPincode || item.delivery_pincode || extraction.deliveryPincode || '').trim();
+    const explicitPincode = String(item.deliveryPincode || item.delivery_pincode || extraction.deliveryPincode || '').replace(/\s+/g, '').trim();
     const explicitLocation = String(item.deliveryLocation || item.delivery_location || extraction.deliveryLocation || '').trim();
 
-    let deliveryCity = explicitCity;
-    let deliveryState = explicitState;
-    let deliveryPincode = explicitPincode;
-    let deliveryLocation = explicitLocation;
+    const resolved = await pincodeService.resolveEmailDeliveryLocation(
+      {
+        city: explicitCity,
+        state: explicitState,
+        pincode: explicitPincode,
+        location: explicitLocation,
+      },
+      buyerLocation
+    );
 
-    const hasExplicitLocation = Boolean(explicitCity || explicitState || explicitPincode || explicitLocation);
-
-    if (!hasExplicitLocation) {
-      // Entirely missing: apply registered buyer's default delivery location
-      deliveryCity = buyerLocation.city || '';
-      deliveryState = buyerLocation.state || '';
-      deliveryPincode = buyerLocation.pincode || '';
-      deliveryLocation = buyerLocation.location || [deliveryCity, deliveryState, deliveryPincode].filter(Boolean).join(', ');
-    } else {
-      // Partial location handling: preserve explicit fields without replacing them with buyer defaults
-      if (!deliveryCity && deliveryLocation) {
-        deliveryCity = deliveryLocation;
-      }
-      if (!deliveryLocation) {
-        deliveryLocation = buyerLocation.location || [deliveryCity, deliveryState, deliveryPincode].filter(Boolean).join(', ');
-      }
-    }
+    const deliveryCity = String(resolved.city || '').trim();
+    const deliveryState = String(resolved.state || '').trim();
+    const deliveryPincode = String(resolved.pincode || '').replace(/\s+/g, '').trim();
+    const deliveryLocation = String(resolved.location || '').trim();
+    const hasExplicitLocation = Boolean(resolved.hasExplicitLocation);
 
     const processedItem = {
       ...item,
@@ -1652,12 +1629,13 @@ function processLineItemsAndGroups(lineItems, extraction = {}, buyerLocation = {
         deliveryState,
         deliveryPincode,
         deliveryLocation,
+        hasExplicitLocation,
         items: [],
       });
     }
 
     groupsMap.get(groupKey).items.push(processedItem);
-  });
+  }
 
   return Array.from(groupsMap.values());
 }
@@ -1710,6 +1688,9 @@ function extractRfqCandidatesFromText(text) {
       candidates.push(standardMatch[0].toUpperCase());
     }
     const stripped = trimmed.replace(/-(?:dispatch|reply|notification|mailer|inbound|gateway|update)$/i, '');
+    if (/^rfq-\d+$/i.test(stripped)) {
+      candidates.push(stripped.toLowerCase());
+    }
     candidates.push(stripped.toUpperCase());
     candidates.push(trimmed.toUpperCase());
   }
@@ -1868,16 +1849,10 @@ function isOutgoingSystemMessage(message, config = {}) {
     process.env.SMTP_FROM,
     process.env.GMAIL_SENDER_EMAIL,
     process.env.VENDOR_INVITE_EMAIL_ADDRESS,
-    process.env.VENDOR_INVITE_GMAIL_SENDER_EMAIL,
     process.env.VENDOR_INVITE_GATEWAY_USER,
     process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS,
-    process.env.VENDOR_DIRECT_RFQ_GMAIL_SENDER_EMAIL,
     process.env.VENDOR_DIRECT_RFQ_GATEWAY_USER,
-    process.env.VENDOR_EMAIL_GATEWAY_USER,
-    process.env.VENDOR_EMAIL_GATEWAY_ADDRESS,
-    process.env.VENDOR_SMTP_USER,
     process.env.VENDOR_SMTP_FROM,
-    process.env.VENDOR_GMAIL_SENDER_EMAIL,
     process.env.QUOTE_ALERT_GMAIL_SENDER_EMAIL,
   ]
     .map(normalizeAddress)
@@ -2901,14 +2876,9 @@ async function resolveVendorFromEmail(fromAddress, targetRfq = null) {
   // Only configured gateway addresses are excluded. No personal mailbox is assumed when they are unset.
   const excludedAddresses = [
     process.env.VENDOR_INVITE_EMAIL_ADDRESS,
-    process.env.VENDOR_INVITE_GMAIL_SENDER_EMAIL,
     process.env.VENDOR_INVITE_GATEWAY_USER,
     process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS,
-    process.env.VENDOR_DIRECT_RFQ_GMAIL_SENDER_EMAIL,
     process.env.VENDOR_DIRECT_RFQ_GATEWAY_USER,
-    process.env.VENDOR_EMAIL_GATEWAY_ADDRESS,
-    process.env.VENDOR_EMAIL_GATEWAY_USER,
-    process.env.VENDOR_GMAIL_SENDER_EMAIL,
     process.env.EMAIL_GATEWAY_ADDRESS,
     process.env.EMAIL_GATEWAY_USER,
     process.env.GMAIL_SENDER_EMAIL,
@@ -2939,8 +2909,8 @@ async function resolveVendorFromEmail(fromAddress, targetRfq = null) {
   const found = pool.hasStorage()
     ? await domainQueries.getVendorByEmailFromDB(email)
     : (await storeService.getVendors()).find(
-        (v) => (v.email && v.email.toLowerCase() === email) || (v.corporateEmail && v.corporateEmail.toLowerCase() === email)
-      );
+      (v) => (v.email && v.email.toLowerCase() === email) || (v.corporateEmail && v.corporateEmail.toLowerCase() === email)
+    );
   if (found) return found;
 
   if (targetRfq) {
@@ -3106,6 +3076,7 @@ async function processVendorQuoteMessage(message, targetRfq, vendorRecord) {
     extraction = await geminiService.extractQuotationFromEmail(
       {
         bodyText: message.bodyText || message.textBody || message.text,
+        bodyHtml: message.bodyHtml || message.htmlBody || message.html,
         subject: message.subject,
         fromAddress: message.fromAddress,
         attachments: message.attachments || [],
@@ -3369,9 +3340,9 @@ async function processVendorQuoteMessage(message, targetRfq, vendorRecord) {
   const savedQuoteAttachments =
     Array.isArray(message.attachments) && message.attachments.length > 0 && typeof quoteAttachmentService.saveQuoteAttachment === 'function'
       ? await storeEmailAttachments(message, {
-          saveFn: (input) => quoteAttachmentService.saveQuoteAttachment(input, { rfqId: targetRfq.id, vendorId: vendorRecord.id }),
-          contextLabel: 'quote',
-        })
+        saveFn: (input) => quoteAttachmentService.saveQuoteAttachment(input, { rfqId: targetRfq.id, vendorId: vendorRecord.id }),
+        contextLabel: 'quote',
+      })
       : [];
 
   const quote = {
@@ -3384,6 +3355,9 @@ async function processVendorQuoteMessage(message, targetRfq, vendorRecord) {
     // Not scored at ingestion. The UI derives its own score when this is null.
     aiMatchScore: null,
     warrantyYears: extraction.warrantyYears ?? null,
+    ...(extraction.warranty ? { warranty: extraction.warranty } : {}),
+    ...(extraction.discountPercent != null ? { discountPercent: extraction.discountPercent } : {}),
+    ...(extraction.gstPercent != null ? { gstPercent: extraction.gstPercent } : {}),
     complianceStatus: extraction.complianceStatus || null,
     paymentTerms: extraction.paymentTerms || '',
     remarks: extraction.remarks || 'Email quotation submitted',
@@ -3606,9 +3580,7 @@ function isInviteOnlyMailboxMessage(message, config = {}) {
   const configuredInviteMailbox = normalizeSingleMailbox(process.env.VENDOR_INVITE_EMAIL_ADDRESS);
   if (!configuredInviteMailbox) return false;
   const configuredDirectMailbox = normalizeSingleMailbox(
-    process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS ||
-    process.env.VENDOR_EMAIL_GATEWAY_ADDRESS ||
-    process.env.VENDOR_EMAIL_GATEWAY_USER
+    process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS
   );
   const recipients = collectRecipientAddresses(message);
   return (
@@ -3986,7 +3958,7 @@ async function processMessage(rawSource, config = resolveConfig()) {
   let extraction;
   try {
     extraction = await withTimeout(
-      geminiService.extractLineItems(prepared.extractionInput),
+      geminiService.extractLineItems({ ...prepared.extractionInput, tier: 'email' }),
       extractionTimeoutMs,
       'Gemini line-item extraction'
     );
@@ -4009,7 +3981,7 @@ async function processMessage(rawSource, config = resolveConfig()) {
   }
 
   const buyerLocation = await emailGateway.resolveBuyerRegisteredLocation(authorisation.buyerAccount);
-  const groups = emailGateway.processLineItemsAndGroups(extraction.lineItems, extraction, buyerLocation);
+  const groups = await emailGateway.processLineItemsAndGroups(extraction.lineItems, extraction, buyerLocation);
 
   if (groups.length === 0) {
     await notifyRfqNotCreated(message, 'NO_LINE_ITEMS', notifyContext);
@@ -4129,37 +4101,40 @@ async function processMessage(rawSource, config = resolveConfig()) {
     totalNeedsReview += classification.needsReview;
 
     const rfqData = {
-        // The message-group ledger may fail after the RFQ write commits. A
-        // stable ID lets a retry find and reuse that record instead of raising
-        // a second RFQ for the same Message-ID group.
-        id: groupKey
-          ? `rfq-email-${crypto.createHash('sha256').update(groupKey).digest('hex').slice(0, 32)}`
-          : undefined,
-        title: draft.title,
-        category: draft.category,
-        sourcingMode,
-        // The gateway records the same active quote state used by the configured
-        // buyer sourcing plan; the create workflow handles routing after save.
-        status: EMAIL_GATEWAY_CONFIG.INGESTED_STATUS,
-        source: 'email_gateway',
-        sourceEmail: effectiveBuyerEmail,
-        buyerEmail: attribution.primaryBuyerAccount?.corporateEmail || effectiveBuyerEmail,
-        sourceFileName: draft.title || message.subject || EMAIL_GATEWAY_CONFIG.SYNTHETIC_FILE_NAME,
-        raisedByEmail: effectiveBuyerEmail,
-        ...(attribution.isTrustedForwarder ? { forwardedByEmail: attribution.forwardedByEmail || message.fromAddress } : {}),
-        budget: draft.estimatedBudget ?? null,
-        targetDeliveryDate: draft.targetDeliveryDate || group.targetDate || rfqIngestionService.defaultTargetDate(5),
-        extractedEntities: draft.extractedEntities,
-        deliveryLocation: draft.deliveryLocation || group.deliveryLocation || buyerLocation.location || [buyerLocation.city, buyerLocation.state, buyerLocation.pincode].filter(Boolean).join(', '),
-        deliveryCity: draft.deliveryCity || group.deliveryCity || buyerLocation.city || '',
-        deliveryState: draft.deliveryState || group.deliveryState || buyerLocation.state || '',
-        deliveryPincode: draft.deliveryPincode || group.deliveryPincode || buyerLocation.pincode || '',
-        attachments: await emailAttachments(),
-        sharedBuyerAccountIds: attribution.sharedBuyerAccountIds || [],
-        sharedBuyerEmails: attribution.sharedBuyerEmails || [],
-        isSharedRfq: Boolean(attribution.isSharedRfq),
-        emailRfqScenario: attribution.scenario || null,
-      };
+      // The message-group ledger may fail after the RFQ write commits. A
+      // stable ID lets a retry find and reuse that record instead of raising
+      // a second RFQ for the same Message-ID group.
+      id: groupKey
+        ? `rfq-email-${crypto.createHash('sha256').update(groupKey).digest('hex').slice(0, 32)}`
+        : undefined,
+      title: draft.title,
+      category: draft.category,
+      sourcingMode,
+      // The gateway records the same active quote state used by the configured
+      // buyer sourcing plan; the create workflow handles routing after save.
+      status: EMAIL_GATEWAY_CONFIG.INGESTED_STATUS,
+      source: 'email_gateway',
+      sourceEmail: effectiveBuyerEmail,
+      buyerEmail: attribution.primaryBuyerAccount?.corporateEmail || effectiveBuyerEmail,
+      sourceFileName: draft.title || message.subject || EMAIL_GATEWAY_CONFIG.SYNTHETIC_FILE_NAME,
+      raisedByEmail: effectiveBuyerEmail,
+      ...(attribution.isTrustedForwarder ? { forwardedByEmail: attribution.forwardedByEmail || message.fromAddress } : {}),
+      budget: draft.estimatedBudget ?? null,
+      targetDeliveryDate: draft.targetDeliveryDate || group.targetDate || rfqIngestionService.defaultTargetDate(5),
+      extractedEntities: draft.extractedEntities,
+      hasExplicitLocation: Boolean(group.hasExplicitLocation),
+      deliveryLocation: group.hasExplicitLocation
+        ? (draft.deliveryLocation || group.deliveryLocation || [group.deliveryCity, group.deliveryState, group.deliveryPincode].filter(Boolean).join(', '))
+        : (draft.deliveryLocation || group.deliveryLocation || buyerLocation.location || [buyerLocation.city, buyerLocation.state, buyerLocation.pincode].filter(Boolean).join(', ')),
+      deliveryCity: group.hasExplicitLocation ? (draft.deliveryCity || group.deliveryCity || '') : (draft.deliveryCity || group.deliveryCity || buyerLocation.city || ''),
+      deliveryState: group.hasExplicitLocation ? (draft.deliveryState || group.deliveryState || '') : (draft.deliveryState || group.deliveryState || buyerLocation.state || ''),
+      deliveryPincode: group.hasExplicitLocation ? (draft.deliveryPincode || group.deliveryPincode || '') : (draft.deliveryPincode || group.deliveryPincode || buyerLocation.pincode || ''),
+      attachments: await emailAttachments(),
+      sharedBuyerAccountIds: attribution.sharedBuyerAccountIds || [],
+      sharedBuyerEmails: attribution.sharedBuyerEmails || [],
+      isSharedRfq: Boolean(attribution.isSharedRfq),
+      emailRfqScenario: attribution.scenario || null,
+    };
 
     let created;
     try {
@@ -4408,7 +4383,7 @@ async function pollViaGmailApi(config = resolveConfig(), options = {}) {
     typeof mailerService.getGmailProviderKey === 'function'
       ? mailerService.getGmailProviderKey(
         config.isVendorMailbox
-          ? (config.mailboxChannel === VENDOR_MAILBOX_CHANNELS.INVITE ? 'vendor_invite' : 'vendor')
+          ? (config.mailboxChannel === VENDOR_MAILBOX_CHANNELS.INVITE ? 'vendor_invite' : 'vendorDirect')
           : 'buyer'
       )
       : null
@@ -4418,18 +4393,28 @@ async function pollViaGmailApi(config = resolveConfig(), options = {}) {
     const cooldown = typeof mailTransport.getCooldown === 'function' ? mailTransport.getCooldown(providerKey) : null;
     if (cooldown) {
       state.lastError = cooldown.reason;
-      logger.warn('Email gateway poll skipped: Gmail credentials are cooling down', {
-        providerKey,
-        isVendorMailbox: !!config.isVendorMailbox,
-        until: new Date(cooldown.until).toISOString(),
-        reason: cooldown.reason,
-      }, 'EMAIL_GATEWAY');
+      if (warnedPollCooldowns.get(providerKey) !== cooldown.until) {
+        warnedPollCooldowns.set(providerKey, cooldown.until);
+        const alreadyPersisted = typeof mailTransport.isPersistedCooldown === 'function'
+          && mailTransport.isPersistedCooldown(providerKey, cooldown.until);
+        const logFn = alreadyPersisted ? logger.info : logger.warn;
+        logFn.call(logger, 'Email gateway poll skipped: Gmail credentials are cooling down', {
+          providerKey,
+          isVendorMailbox: !!config.isVendorMailbox,
+          until: new Date(cooldown.until).toISOString(),
+          reason: cooldown.reason,
+          ...(alreadyPersisted ? { persisted: true } : {}),
+        }, 'EMAIL_GATEWAY');
+      }
       return {
         skipped: true,
         status: 'cooling_down',
         reason: cooldown.reason,
+        until: new Date(cooldown.until).toISOString(),
       };
     }
+    // The cooldown ended, so the next one is reported again.
+    warnedPollCooldowns.delete(providerKey);
   }
 
   const { google } = require('googleapis');
@@ -4681,8 +4666,8 @@ async function pollViaGmailApi(config = resolveConfig(), options = {}) {
               result.rfqs && result.rfqs.length > 1
                 ? result.rfqs.map((r) => r.rfqNumber).join(', ')
                 : result.rfq
-                ? result.rfq.rfqNumber
-                : null,
+                  ? result.rfq.rfqNumber
+                  : null,
           });
 
           const isSuccess =
@@ -4717,6 +4702,9 @@ async function pollViaGmailApi(config = resolveConfig(), options = {}) {
               INGESTION_OUTCOME.RFQ_CREDITS_EXHAUSTED,
               INGESTION_OUTCOME.PORTAL_SUBMISSION_REQUIRED,
               INGESTION_OUTCOME.QUOTE_VALIDATION_FAILED,
+              // Mail not addressed to the buyer RFQ mailbox (newsletters, CC/BCC copies) is skipped by
+              // design. It was logged as an error: 32 of them in four days of production logs.
+              INGESTION_OUTCOME.SKIPPED_NON_BUYER_MAILBOX,
             ].includes(result.status);
             const isAutomatedRejection = Boolean(
               expectedOutcome && (result.message?.automatedReason || isSystemOrAutomatedSender(result.message?.fromAddress))
@@ -4768,7 +4756,7 @@ async function pollViaGmailApi(config = resolveConfig(), options = {}) {
               fromAddress: err.fromAddress || null,
               subject: err.subject || null,
             })
-            .catch(() => {});
+            .catch(() => { });
           recordRecentError(state, {
             messageId: dedupeKey,
             status: INGESTION_OUTCOME.FAILED,
@@ -5022,21 +5010,39 @@ async function pollBothInboxesOnce(buyerConfig = resolveConfig(), vendorConfig =
     emailGateway.isConfigured(vendorInviteConfig)
   );
 
-  const tasks = [
-    pollOptions ? emailGateway.pollOnce(buyerConfig, pollOptions) : emailGateway.pollOnce(buyerConfig),
-    pollOptions
+  const taskRunners = [
+    () => (pollOptions ? emailGateway.pollOnce(buyerConfig, pollOptions) : emailGateway.pollOnce(buyerConfig)),
+    () => (pollOptions
       ? emailGateway.pollVendorViaGmailApi(vendorConfig, pollOptions)
-      : emailGateway.pollVendorViaGmailApi(vendorConfig),
+      : emailGateway.pollVendorViaGmailApi(vendorConfig)),
   ];
   if (shouldPollInviteMailbox) {
-    tasks.push(
-      pollOptions
+    taskRunners.push(
+      () => (pollOptions
         ? emailGateway.pollVendorInviteViaGmailApi(vendorInviteConfig, pollOptions)
-        : emailGateway.pollVendorInviteViaGmailApi(vendorInviteConfig)
+        : emailGateway.pollVendorInviteViaGmailApi(vendorInviteConfig))
     );
   }
 
-  const settled = await Promise.allSettled(tasks);
+  // On Cloudflare D1, run each mailbox poll in turn so their retry-claim and ledger queries
+  // do not burst concurrently into the same 10-second overload window.
+  let settled;
+  const isD1Active = Boolean(
+    typeof d1Bridge.getD1Binding === 'function' && d1Bridge.getD1Binding()
+    || typeof d1Bridge.getD1HttpClient === 'function' && d1Bridge.getD1HttpClient()
+  );
+  if (isD1Active) {
+    settled = [];
+    for (const runTask of taskRunners) {
+      try {
+        settled.push({ status: 'fulfilled', value: await runTask() });
+      } catch (reason) {
+        settled.push({ status: 'rejected', reason });
+      }
+    }
+  } else {
+    settled = await Promise.allSettled(taskRunners.map((runTask) => runTask()));
+  }
   const buyerSettled = settled[0];
   const vendorSettled = settled[1];
   const vendorInviteSettled = shouldPollInviteMailbox ? settled[2] : null;
@@ -5075,8 +5081,16 @@ async function pollBothInboxesOnce(buyerConfig = resolveConfig(), vendorConfig =
     totalIngested: (buyer.ingested || 0) + (vendor.ingested || 0) + (vendorInvite?.ingested || 0),
   };
 
+  // "0 ingested of 0 considered" alone read as an empty inbox when every mailbox had been skipped
+  // (for example while its Gmail token is revoked), so the summary names the skipped mailboxes.
+  const skippedMailboxes = [['buyer', buyer], ['vendor', vendor], ['vendorInvite', vendorInvite]]
+    .filter(([, mailbox]) => mailbox && mailbox.skipped)
+    .map(([name, mailbox]) => `${name}:${mailbox.status || 'skipped'}`);
+  const skippedSuffix = skippedMailboxes.length > 0
+    ? `; ${skippedMailboxes.length} skipped (${skippedMailboxes.join(', ')})`
+    : '';
   logger.info(
-    `Dual-inbox poll completed: ${result.totalIngested} ingested of ${result.totalConsidered} considered across mailboxes`,
+    `Dual-inbox poll completed: ${result.totalIngested} ingested of ${result.totalConsidered} considered across mailboxes${skippedSuffix}`,
     {
       buyerIngested: buyer.ingested || 0,
       vendorIngested: vendor.ingested || 0,
@@ -5084,6 +5098,7 @@ async function pollBothInboxesOnce(buyerConfig = resolveConfig(), vendorConfig =
       buyerConsidered: buyer.considered || 0,
       vendorConsidered: vendor.considered || 0,
       vendorInviteConsidered: vendorInvite?.considered || 0,
+      ...(skippedMailboxes.length > 0 ? { skippedMailboxes } : {}),
     },
     'EMAIL_GATEWAY'
   );
@@ -5277,6 +5292,10 @@ const emailGateway = {
   resetAutoReplyMemory: () => {
     recentAutoReplies.clear();
     emailGatewayQueries.clearMemoryPendingAcknowledgements();
+  },
+  /** Forget which mailbox cooldowns were already reported, so the next skip warns again. */
+  resetPollCooldownWarnings: () => {
+    warnedPollCooldowns.clear();
   },
   pollOnce,
   pollViaGmailApi,

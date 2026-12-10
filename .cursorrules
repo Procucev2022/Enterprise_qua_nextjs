@@ -14,13 +14,15 @@
 - Store persistent logs in `backend/logs/` (`app.log`, `error.log`, `audit.log`) with auto-purging and searchability.
 - Apply detailed structured logging across all backend and frontend layers.
 
-5. Database Optimization & Query Efficiency Standard
-- Audit database queries for optimal execution paths, avoiding full table scans and redundant roundtrips.
-- Implement intelligent query caching with TTL and automatic write-through invalidation to minimize cloud database compute hours.
-- Tune connection pool lifecycle to reclaim idle connections and minimize compute usage.
+5. Database Optimization & Query Efficiency Standard (Cloudflare D1)
+- The production database is Cloudflare D1 (SQLite); AGENTS.md section 7 is the source of truth.
+- D1 bills rows scanned and rows written (each index adds a written row), and runs one query at a time per database. Verify new or changed hot-path SQL with `EXPLAIN QUERY PLAN` in a `node:sqlite` test (`SEARCH ... USING INDEX`, never `SCAN` on large tables); expression and partial indexes must match the query expression and `WHERE` clause exactly.
+- Keep statements per request low (`d1Queries` / `d1RowsRead` / `d1RowsWritten` in the `HTTP_REQUEST` log), avoid N+1 loops and `Promise.all` D1 bursts (use `IN (...)` <= 100 params or `batchD1()`), pass `skipCount: true` when `total` is unused, read whole-table vendor aggregates/filters from `vendor_stat_snapshots`, never execute writes/backfills on `GET` paths, list direct-DB routes in `STORE_HYDRATION_CONFIG`, cache read-mostly data with short TTLs (<= 60 s), and drop strictly redundant indexes after verifying plans.
+- Frontend loaders share in-flight requests through `dedupeRequest`, route-scope `ensureRouteData` for every role, reuse route data for `ROUTE_DATA_FRESH_MS` unless a collection-mutating write has settled since (exempt non-mutating non-GET endpoints in `API_MUTATION_TRACKING_EXEMPT_PATHS`), debounce server-backed search inputs (>= 350 ms with `AbortController`), gate fetches during first-login onboarding, and poll through `startVisibleInterval` with tab-resume cooldown.
 
 6. GraphQL Integration & Streamlined Fetching
-- Provide a unified `/graphql` endpoint for fine-grained field selection and batched data retrieval across enterprise entities.
+- Provide a unified `/graphql` endpoint for fine-grained field selection and batched data retrieval across enterprise entities (AGENTS.md section 8).
+- Resolvers push filters and pagination into SQL and apply the same scoping as the REST controllers.
 
 7. Tech Stack LTS/Stable Version Upgrade & Dependency Maintenance Protocol
 - Regularly audit, upgrade, and maintain all core tech stack components, runtime environments, framework dependencies, and libraries to latest LTS/stable releases.

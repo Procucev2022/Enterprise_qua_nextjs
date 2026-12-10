@@ -240,7 +240,80 @@ export interface SubscriptionPricingResponse {
   seller: Record<string, Record<string, SubscriptionPricingPlanData>>;
 }
 
+const PRICING_CACHE_KEY = 'subscriptionPricing_v1';
+const PRICING_CACHE_TTL = 86400000; // 24 hours in milliseconds
+
+/** Retrieves cached pricing from localStorage if still valid, or null if expired/missing. */
+function getCachedPricing(): SubscriptionPricingResponse | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const cached = window.localStorage?.getItem(PRICING_CACHE_KEY);
+    if (!cached) return null;
+    const { data, timestamp } = JSON.parse(cached) as { data?: SubscriptionPricingResponse; timestamp?: number };
+    if (!data || !timestamp) return null;
+    // Check if cache is still valid (not older than 24 hours)
+    if (Date.now() - timestamp > PRICING_CACHE_TTL) {
+      window.localStorage?.removeItem(PRICING_CACHE_KEY);
+      return null;
+    }
+    return data;
+  } catch (error: unknown) {
+    logger.warn('Failed to parse cached subscription pricing', 
+      { errorMessage: error instanceof Error ? error.message : 'Unknown error' },
+      SUBSCRIPTION_PAYMENT_LOG_CATEGORY
+    );
+    return null;
+  }
+}
+
+/** Caches pricing data to localStorage with a timestamp for TTL enforcement. */
+function cachePricing(pricing: SubscriptionPricingResponse): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage?.setItem(PRICING_CACHE_KEY, JSON.stringify({ data: pricing, timestamp: Date.now() }));
+  } catch (error: unknown) {
+    logger.warn('Failed to cache subscription pricing',
+      { errorMessage: error instanceof Error ? error.message : 'Unknown error' },
+      SUBSCRIPTION_PAYMENT_LOG_CATEGORY
+    );
+  }
+}
+
+let inFlightPricingPromise: Promise<SubscriptionPricingResponse | null> | null = null;
+
+/**
+ * Fetch subscription pricing from the API, using cached data if available.
+ * Returns cached pricing instantly if available, or fetches fresh from the API.
+ * Deduplicates concurrent in-flight requests on cold cache.
+ */
 export async function fetchSubscriptionPricing(): Promise<SubscriptionPricingResponse | null> {
+  // Return cached pricing immediately if available (instant render on page load)
+  const cached = getCachedPricing();
+  if (cached) {
+    return cached;
+  }
+
+  if (inFlightPricingPromise) {
+    return inFlightPricingPromise;
+  }
+
+  // No cache; fetch fresh pricing and cache it
+  inFlightPricingPromise = fetchSubscriptionPricingFresh()
+    .then((fresh) => {
+      if (fresh) {
+        cachePricing(fresh);
+      }
+      return fresh;
+    })
+    .finally(() => {
+      inFlightPricingPromise = null;
+    });
+
+  return inFlightPricingPromise;
+}
+
+/** Internal function to fetch fresh pricing from the API without caching logic. */
+async function fetchSubscriptionPricingFresh(): Promise<SubscriptionPricingResponse | null> {
   try {
     const res = await fetch('/api/subscriptions/pricing');
     let body: { success?: boolean; data?: unknown } | null;

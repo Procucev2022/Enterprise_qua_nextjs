@@ -646,7 +646,7 @@ describe('VendorProfilePage extended coverage (mocked store)', () => {
       expect(customCategoryInput()).toHaveValue('');
     });
 
-    it('allows adding an existing catalog category even when ten or more categories are selected', async () => {
+    it('blocks adding an existing non-buyer catalog category once 10 self-selected categories are selected', async () => {
       useAppState({ categoryTaxonomy: ELECTRICAL_ONLY });
       installVendorApi({
         loadProfile: reply({ success: true, data: { ...VENDOR_RECORD, vendorSelectedCategories: TEN_CUSTOM_CATEGORIES } }),
@@ -657,29 +657,47 @@ describe('VendorProfilePage extended coverage (mocked store)', () => {
       addCustomCategory('Motors');
 
       expect(showToast).toHaveBeenCalledWith(
-        'Category Selected',
-        `Found and automatically selected "Motors" under "${ELECTRICAL}".`,
-        'success'
+        'Category Limit Reached',
+        'You can select up to 10 categories (excluding buyer-mapped categories).',
+        'warning'
       );
-      expect(screen.getByRole('button', { name: `${REMOVE_CHIP}: Motors` })).toBeInTheDocument();
-      expect(screen.getByText('11 Categories Selected')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: `${REMOVE_CHIP}: Motors` })).not.toBeInTheDocument();
+      expect(screen.getByText('10 Categories Selected')).toBeInTheDocument();
     });
 
-    it('allows adding a brand-new custom category even when ten or more categories are selected', async () => {
+    it('blocks adding a brand-new custom category once 10 self-selected categories are selected, but allows buyer-mapped categories', async () => {
       useAppState({ categoryTaxonomy: ELECTRICAL_ONLY });
       installVendorApi({
-        loadProfile: reply({ success: true, data: { ...VENDOR_RECORD, vendorSelectedCategories: TEN_CUSTOM_CATEGORIES } }),
+        loadProfile: reply({
+          success: true,
+          data: {
+            ...VENDOR_RECORD,
+            clientMappedCategories: ['Motors'],
+            vendorSelectedCategories: TEN_CUSTOM_CATEGORIES,
+          },
+        }),
       });
       await renderPage();
 
       addCustomCategory('Zyx Widgets');
 
       expect(showToast).toHaveBeenCalledWith(
-        'Added to Other',
-        '"Zyx Widgets" has been added under Other and selected for your profile.',
+        'Category Limit Reached',
+        'You can select up to 10 categories (excluding buyer-mapped categories).',
+        'warning'
+      );
+      expect(screen.queryByRole('button', { name: `${REMOVE_CHIP}: Zyx Widgets` })).not.toBeInTheDocument();
+      expect(screen.getByText('10 Categories Selected')).toBeInTheDocument();
+
+      // Buyer-mapped categories are excluded from the 10-category vendor limit.
+      addCustomCategory('Motors');
+
+      expect(showToast).toHaveBeenCalledWith(
+        'Category Selected',
+        `Found and automatically selected "Motors" under "${ELECTRICAL}".`,
         'success'
       );
-      expect(screen.getByRole('button', { name: `${REMOVE_CHIP}: Zyx Widgets` })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: `${REMOVE_CHIP}: Motors` })).toBeInTheDocument();
       expect(screen.getByText('11 Categories Selected')).toBeInTheDocument();
     });
   });

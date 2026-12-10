@@ -41,6 +41,12 @@ const OBD_CONFIG = {
   get LOCATION() { return getEnv('OBD_LOCATION', ''); },
   get CLIS() { return getEnv('OBD_CLIS', ''); },
   get RETRIES() { return Math.max(0, getIntEnv('OBD_RETRIES', 0)); },
+  // Most numbers put in one campaign. ICS limits campaigns per hour, so due
+  // calls that share a voice file go out together, up to this many per campaign.
+  get MAX_CONTACTS_PER_CAMPAIGN() { return Math.min(1000, Math.max(1, getIntEnv('OBD_MAX_CONTACTS_PER_CAMPAIGN', 100))); },
+  // Most campaigns the automatic calls may create in any 60 minutes. ICS refuses
+  // new campaigns after about 50 an hour; the margin leaves room for manual calls.
+  get MAX_CAMPAIGNS_PER_HOUR() { return Math.min(1000, Math.max(1, getIntEnv('OBD_MAX_CAMPAIGNS_PER_HOUR', 40))); },
   get RETRY_INTERVAL() { return Math.max(0, getIntEnv('OBD_RETRY_INTERVAL', 0)); },
   // ICS reads scheduleTime as Indian time. Workers run in UTC, so the offset is explicit.
   get TIMEZONE_OFFSET_MINUTES() { return getIntEnv('OBD_TIMEZONE_OFFSET_MINUTES', 330); },
@@ -77,7 +83,8 @@ const _memoryCampaigns = new Map();
  */
 function getConfigProblem() {
   if (!OBD_CONFIG.USERNAME || !OBD_CONFIG.PASSWORD) return 'OBD_USERNAME and OBD_PASSWORD are not set';
-  if (!OBD_CONFIG.DEFAULT_PROMPT_ID) return 'OBD_DEFAULT_PROMPT_ID is not set';
+  // No default voice file is required: each call uses the voice file of its
+  // OBD_CALL_RULES rule. OBD_DEFAULT_PROMPT_ID is only an optional fallback.
   // ICS rejects an empty location ("Parameter Incorrect : location"). An empty
   // `clis` is accepted: ICS assigns the caller number itself.
   if (!OBD_CONFIG.LOCATION) return 'OBD_LOCATION is not set';
@@ -255,77 +262,130 @@ function cleanPhoneNumber(phone) {
   return String(phone || '').replace(/\D/g, '').slice(-10);
 }
 
+// ICS answers "Campaign Hourly Limit Reached. Please try after sometime!!" when
+// the account has created too many campaigns in the current hour.
+const HOURLY_LIMIT_PATTERN = /hourly\s*limit/i;
+
+/** True when a gateway error means the account's campaign-per-hour limit was reached. */
+function isHourlyLimitError(message) {
+  return HOURLY_LIMIT_PATTERN.test(String(message || ''));
+}
+
 /**
- * Dispatch an automated voice call to a vendor for an RFQ reminder.
+ * Checks each contact of a campaign: a valid 10-digit number, not called in the
+ * last 30 seconds, and not already in this campaign.
+ * @returns {{ accepted: object[], checks: object[] }} checks[i] is { ok } or { ok: false, status, error }
+ */
+function _checkContacts(contacts) {
+  const seen = new Set();
+  const accepted = [];
+  const checks = contacts.map((contact) => {
+    const cleanPhone = cleanPhoneNumber(contact && contact.phone);
+    if (cleanPhone.length !== 10) {
+      return { ok: false, status: 'skipped', error: 'Invalid 10-digit Indian phone number' };
+    }
+    const lastSent = _recentDispatches.get(cleanPhone) || 0;
+    if (Date.now() - lastSent < THROTTLE_WINDOW_MS) {
+      return { ok: false, status: 'throttled', error: 'Voice call to this number was initiated within the last 30 seconds' };
+    }
+    if (seen.has(cleanPhone)) {
+      return { ok: false, status: 'skipped', error: 'This number is already called in the same campaign' };
+    }
+    seen.add(cleanPhone);
+    accepted.push({ ...contact, phone: cleanPhone });
+    return { ok: true, phone: cleanPhone };
+  });
+  return { accepted, checks };
+}
+
+/**
+ * Creates ONE OBD campaign that calls one or more numbers with the same voice file.
  * Action 2 (inline contact list); template 0/1 for recorded prompts, 7/8 for TTS.
+ * ICS limits how many campaigns an account may create per hour, so calls that
+ * share a voice file should share a campaign.
+ *
+ * Pass either `phone` (one call) or `contacts` (several calls in one campaign).
  *
  * @param {object} params
- * @param {string} params.phone - Vendor mobile number (10 digits)
- * @param {string} [params.vendorName] - Vendor name
- * @param {string} [params.rfqNumber] - RFQ Number
+ * @param {string} [params.phone] - Vendor mobile number (10 digits), for a single call
+ * @param {string} [params.vendorName] - Vendor name (single call)
+ * @param {string} [params.rfqNumber] - RFQ Number (single call)
+ * @param {{phone: string, vendorName?: string, rfqNumber?: string}[]} [params.contacts] - Several numbers in one campaign
+ * @param {string} [params.campaignLabel] - Short label for the campaign name
  * @param {string} [params.promptId] - Pre-approved voice prompt ID
  * @param {string} [params.dtmf] - DTMF expected input (e.g., '1' for Template 8)
  * @param {string} [params.language] - Language ('en-IN' or 'hi-IN')
  * @param {string} [params.gender] - Voice gender ('FEMALE' or 'MALE')
- * @returns {Promise<{ success: boolean, status: string, campaignId?: string, error?: string, message?: string }>}
+ * @returns {Promise<{ success: boolean, status: string, campaignId?: string, error?: string, message?: string, contactResults: object[] }>}
+ *   status is 'rate_limited' when ICS refused the campaign because of its hourly limit.
+ *   contactResults[i] tells, per contact, whether it was put in the campaign.
  */
 async function sendRfqVoiceReminder(params = {}) {
+  const single = !Array.isArray(params.contacts);
+  const contacts = single
+    ? [{ phone: params.phone, vendorName: params.vendorName, rfqNumber: params.rfqNumber }]
+    : params.contacts;
+
   if (process.env.NODE_ENV === 'test' && !process.env.OBD_TEST_LIVE) {
-    return { success: true, status: 'sent', campaignId: 'obd-test-camp-id' };
+    return {
+      success: true,
+      status: 'sent',
+      campaignId: 'obd-test-camp-id',
+      contactResults: contacts.map((c) => ({ ok: true, phone: cleanPhoneNumber(c && c.phone) })),
+    };
   }
 
   const configProblem = getConfigProblem();
   if (configProblem) {
+    const error = `OBD gateway is not configured: ${configProblem}`;
     return {
       success: false,
       status: 'not_configured',
-      error: `OBD gateway is not configured: ${configProblem}`,
+      error,
+      contactResults: contacts.map(() => ({ ok: false, status: 'not_configured', error })),
     };
   }
 
-  const cleanPhone = cleanPhoneNumber(params.phone);
-  if (cleanPhone.length !== 10) {
-    return {
-      success: false,
-      status: 'skipped',
-      error: 'Invalid 10-digit Indian phone number',
-    };
+  const { accepted, checks: contactResults } = _checkContacts(contacts);
+  if (accepted.length === 0) {
+    const first = contactResults[0] || { status: 'skipped', error: 'No number to call' };
+    return { success: false, status: first.status, error: first.error, contactResults };
   }
+  const cleanPhone = accepted.length === 1 ? accepted[0].phone : `${accepted.length} numbers`;
 
-  const lastSent = _recentDispatches.get(cleanPhone) || 0;
-  if (Date.now() - lastSent < THROTTLE_WINDOW_MS) {
-    return {
-      success: false,
-      status: 'throttled',
-      error: 'Voice call to this number was initiated within the last 30 seconds',
-    };
-  }
+  // Every contact that was going into the campaign shares a campaign-level failure.
+  const failAll = (status, error) => ({
+    success: false,
+    status,
+    error,
+    contactResults: contactResults.map((c) => (c.ok ? { ok: false, phone: c.phone, status, error } : c)),
+  });
 
   try {
     await getAuthToken();
     const userId = getUserId();
     if (!userId) {
-      return { success: false, status: 'not_configured', error: 'OBD user ID is unknown (set OBD_USER_ID)' };
+      return failAll('not_configured', 'OBD user ID is unknown (set OBD_USER_ID)');
     }
 
     if (OBD_CONFIG.BALANCE_CHECK_ENABLED) {
       const balance = await checkBalance();
       if (balance.ok && balance.balance !== null && balance.balance <= OBD_CONFIG.MIN_BALANCE) {
         logger.warn(`[OBD_SERVICE] Call not placed: account balance ${balance.balance} is at or below ${OBD_CONFIG.MIN_BALANCE}`, {}, 'OBD_SERVICE');
-        return {
-          success: false,
-          status: 'insufficient_balance',
-          error: `OBD account balance (${balance.balance}) is too low to place calls`,
-        };
+        return failAll('insufficient_balance', `OBD account balance (${balance.balance}) is too low to place calls`);
       }
       if (!balance.ok) {
         logger.warn(`[OBD_SERVICE] Balance check unavailable, placing the call anyway: ${balance.error}`, {}, 'OBD_SERVICE');
       }
     }
 
-    const safeVendor = String(params.vendorName || 'Partner').replace(/[^a-zA-Z0-9 ]/g, '').slice(0, 30);
-    const safeRfq = String(params.rfqNumber || 'RFQ').replace(/[^a-zA-Z0-9-]/g, '').slice(0, 30);
-    const promptId = String(params.promptId || OBD_CONFIG.DEFAULT_PROMPT_ID);
+    const safeVendorOf = (c) => String(c.vendorName || 'Partner').replace(/[^a-zA-Z0-9 ]/g, '').slice(0, 30);
+    const safeRfqOf = (c) => String(c.rfqNumber || 'RFQ').replace(/[^a-zA-Z0-9-]/g, '').slice(0, 30);
+    const safeRfq = String(params.campaignLabel || safeRfqOf(accepted[0])).replace(/[^a-zA-Z0-9-]/g, '').slice(0, 30) || 'RFQ';
+    const promptId = String(params.promptId || OBD_CONFIG.DEFAULT_PROMPT_ID || '').trim();
+    if (!promptId) {
+      return failAll('skipped', 'No voice file for this call: set "promptId" on the matching rule in OBD_CALL_RULES');
+    }
     const isDtmf = Boolean(params.dtmf);
     const useTts = Boolean(params.useTts || (getEnv('OBD_USE_TTS') === 'true'));
     const templateId = useTts ? (isDtmf ? '8' : '7') : (isDtmf ? '1' : '0');
@@ -333,9 +393,10 @@ async function sendRfqVoiceReminder(params = {}) {
     const gender = String(params.gender || OBD_CONFIG.DEFAULT_GENDER).toUpperCase();
     const webhookId = OBD_CONFIG.WEBHOOK_ID;
 
+    // One line per number: ICS calls every number in the list with this campaign's voice file.
     const contactList = useTts
-      ? `mobile_number,tts_1,tts_2\n${cleanPhone},${safeVendor},${safeRfq}`
-      : `mobile_number\n${cleanPhone}`;
+      ? `mobile_number,tts_1,tts_2\n${accepted.map((c) => `${c.phone},${safeVendorOf(c)},${safeRfqOf(c)}`).join('\n')}`
+      : `mobile_number\n${accepted.map((c) => c.phone).join('\n')}`;
 
     const ttsRows = useTts
       ? JSON.stringify({
@@ -399,10 +460,11 @@ async function sendRfqVoiceReminder(params = {}) {
     const data = await res.json().catch(() => null);
 
     if (res.ok && data && data.campaignId) {
-      _recentDispatches.set(cleanPhone, Date.now());
+      const sentAt = Date.now();
+      accepted.forEach((c) => _recentDispatches.set(c.phone, sentAt));
       logger.info(
-        `[OBD_SERVICE] Voice call queued for ${cleanPhone} (RFQ: ${safeRfq}, Campaign: ${data.campaignId})`,
-        { rfqNumber: safeRfq, campaignId: data.campaignId, phone: cleanPhone },
+        `[OBD_SERVICE] Voice call queued for ${cleanPhone} (RFQ: ${safeRfq}, Campaign: ${data.campaignId}, voice ${promptId})`,
+        { rfqNumber: safeRfq, campaignId: data.campaignId, phone: cleanPhone, contacts: accepted.length, promptId },
         'OBD_SERVICE'
       );
       return {
@@ -410,23 +472,17 @@ async function sendRfqVoiceReminder(params = {}) {
         status: 'sent',
         campaignId: String(data.campaignId),
         message: data.message || 'Campaign Created Successfully',
+        contactResults,
       };
     }
 
     const errorMsg = (data && data.message) || `HTTP ${res.status}`;
-    logger.warn(`[OBD_SERVICE] Outdial rejected: ${errorMsg}`, { rfqNumber: safeRfq, phone: cleanPhone }, 'OBD_SERVICE');
-    return {
-      success: false,
-      status: 'failed',
-      error: errorMsg,
-    };
+    const status = isHourlyLimitError(errorMsg) ? 'rate_limited' : 'failed';
+    logger.warn(`[OBD_SERVICE] Outdial rejected (${status}): ${errorMsg}`, { rfqNumber: safeRfq, phone: cleanPhone }, 'OBD_SERVICE');
+    return failAll(status, errorMsg);
   } catch (error) {
     logger.error(`[OBD_SERVICE] Outdial failed for ${cleanPhone}: ${error.message}`, error, 'OBD_SERVICE');
-    return {
-      success: false,
-      status: 'failed',
-      error: error.message,
-    };
+    return failAll('failed', error.message);
   }
 }
 
@@ -437,7 +493,9 @@ async function sendRfqVoiceReminder(params = {}) {
 function normalizeCallStatus(rawStatus, duration) {
   const status = String(rawStatus || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
   if (['answered', 'answer', 'connected', 'success', 'successful'].includes(status)) return 'answered';
-  if (['no_answer', 'noanswer', 'not_answered', 'unanswered', 'no_response'].includes(status)) return 'no_answer';
+  // ICS reports a call that rang out without being picked up as answer_status "RINGING"
+  // (seen on campaign 1392368, duration 0), so "ringing" means not answered.
+  if (['no_answer', 'noanswer', 'not_answered', 'unanswered', 'no_response', 'ringing', 'ring', 'cancel', 'cancelled'].includes(status)) return 'no_answer';
   if (['busy', 'user_busy'].includes(status)) return 'busy';
   if (['failed', 'failure', 'congestion', 'rejected', 'not_reachable', 'unreachable'].includes(status)) return 'failed';
   if (!status || status === 'completed') return Number(duration) > 0 ? 'answered' : 'completed';
@@ -566,68 +624,238 @@ function recordCallOutcome(rfq, outcome = {}) {
  * @param {string} [args.dtmf]
  * @returns {Promise<object>} sendRfqVoiceReminder result plus `tracked`
  */
-async function dispatchVendorCall({ rfq, vendor, source, dtmf } = {}) {
+/**
+ * Voice file for a call that does not name one (manual "Call" button, batch
+ * chaser): the reminder rule in OBD_CALL_RULES that fits this vendor now.
+ * '' when the rules are broken or no rule with a voice file fits.
+ */
+async function _voiceForVendor(rfq, vendor) {
+  const obdCallRules = require('./obdCallRules');
+  const { rules, error } = obdCallRules.getRules();
+  if (error) return '';
+  const vendorType = obdCallRules.classifyVendor(rfq, vendor);
+  let downloaded = false;
+  const vendorId = vendor && (vendor.id || vendor.vendorId);
+  if (vendorId && obdCallRules.needsDownloadState(rules, vendorType)) {
+    const domainQueries = require('../db/domainQueries');
+    downloaded = await domainQueries.hasVendorUnlockedRfqInDB(vendorId, [rfq.id, rfq.rfqNumber]).catch(() => false);
+  }
+  return obdCallRules.voiceForVendor(rules, vendorType, downloaded);
+}
+
+/**
+ * Key of one call in the call log. One ICS campaign can call several numbers,
+ * so each call is stored as "<ICS campaign ID>:<phone>". Rows written before
+ * campaigns held several numbers use the bare campaign ID.
+ */
+function callRowId(campaignId, phone) {
+  return `${campaignId}:${cleanPhoneNumber(phone)}`;
+}
+
+/** The ICS campaign ID inside a call-log key ("1406366:9876543210" → "1406366"). */
+function icsCampaignIdOf(rowId) {
+  return String(rowId || '').split(':')[0];
+}
+
+async function _storeCall(record) {
+  const rowId = callRowId(record.campaignId, record.phone);
+  try {
+    const obdCallQueries = require('../db/obdCallQueries');
+    const stored = await obdCallQueries.insertCallCampaign({ ...record, campaignId: rowId });
+    if (stored) return true;
+    _memoryCampaigns.set(rowId, {
+      campaign_id: rowId,
+      rfq_id: record.rfqId,
+      rfq_number: record.rfqNumber,
+      vendor_id: record.vendorId,
+      vendor_name: record.vendorName,
+      phone: record.phone,
+      status: 'queued',
+      created_at: new Date().toISOString(),
+    });
+    return true;
+  } catch (err) {
+    logger.error(
+      `[OBD_SERVICE] Call placed but it could not be stored; its result will not be matched (campaign ${record.campaignId}, phone ${record.phone})`,
+      err,
+      'OBD_SERVICE'
+    );
+    return false;
+  }
+}
+
+/**
+ * Calls several vendors in ONE ICS campaign, all with the same voice file, and
+ * stores each call so the gateway's per-number results can be matched.
+ * ICS limits how many campaigns may be created per hour, so the scheduler
+ * groups the calls that are due together.
+ *
+ * @param {{ rfq: object, vendor: object }[]} items
+ * @param {object} [options]
+ * @param {string} [options.source] 'manual' | 'batch' | 'scheduler'
+ * @param {string} [options.promptId] voice file for every call (falls back to OBD_DEFAULT_PROMPT_ID)
+ * @param {string} [options.dtmf]
+ * @returns {Promise<object[]>} one result per item, in order: sendRfqVoiceReminder's fields plus `tracked`
+ */
+async function dispatchVendorCalls(items, { source, promptId, dtmf } = {}) {
+  const list = Array.isArray(items) ? items : [];
+  const results = list.map(() => null);
+  const contacts = [];
+  list.forEach((item, index) => {
+    const vendor = (item && item.vendor) || {};
+    const phone = cleanPhoneNumber(vendor.phone || vendor.mobile || vendor.mobileNumber);
+    if (!phone || !item.rfq) {
+      results[index] = { success: false, status: 'skipped', error: 'No phone number on record for this vendor', tracked: false };
+      return;
+    }
+    contacts.push({ index, phone, vendorName: vendor.name || vendor.vendorName, rfqNumber: item.rfq.rfqNumber });
+  });
+  if (contacts.length === 0) return results;
+
+  const rfqNumbers = [...new Set(contacts.map((c) => list[c.index].rfq.rfqNumber).filter(Boolean))];
+  const sent = await sendRfqVoiceReminder({
+    contacts,
+    campaignLabel: rfqNumbers.length === 1 ? rfqNumbers[0] : 'RFQ-REMINDERS',
+    dtmf,
+    ...(promptId ? { promptId } : {}),
+  });
+
+  for (let i = 0; i < contacts.length; i += 1) {
+    const { index, phone } = contacts[i];
+    const check = (sent.contactResults && sent.contactResults[i]) || {};
+    if (!sent.success || !sent.campaignId || !check.ok) {
+      const status = check.ok === false && check.status ? check.status : sent.status;
+      const error = check.ok === false && check.error ? check.error : sent.error;
+      results[index] = { success: false, status, error, tracked: false };
+      continue;
+    }
+    const { rfq, vendor } = list[index];
+    const tracked = await _storeCall({
+      campaignId: sent.campaignId,
+      rfqId: rfq.id || rfq.rfqNumber,
+      rfqNumber: rfq.rfqNumber,
+      vendorId: vendor.id || vendor.vendorId || null,
+      vendorName: vendor.name || vendor.vendorName || null,
+      phone,
+      buyerAccountId: rfq.buyerAccountId || null,
+      source: source || 'manual',
+    });
+    results[index] = { success: true, status: 'sent', campaignId: sent.campaignId, message: sent.message, tracked };
+  }
+  return results;
+}
+
+/**
+ * Calls several vendors with as few ICS campaigns as possible: the vendors are
+ * grouped by the voice file their OBD_CALL_RULES rule gives (or `promptId` when
+ * given per item), and each group goes out as one campaign of at most
+ * OBD_MAX_CONTACTS_PER_CAMPAIGN numbers.
+ *
+ * @param {{ rfq: object, vendor: object, promptId?: string }[]} items
+ * @param {object} [options] { source, dtmf }
+ * @returns {Promise<object[]>} one result per item, in order
+ */
+async function dispatchVendorCallsGrouped(items, { source, dtmf } = {}) {
+  const list = Array.isArray(items) ? items : [];
+  const groups = new Map();
+  const results = list.map(() => null);
+  for (let index = 0; index < list.length; index += 1) {
+    const item = list[index] || {};
+    let voice;
+    try {
+      voice = item.promptId !== undefined ? String(item.promptId || '') : await _voiceForVendor(item.rfq, item.vendor || {});
+    } catch (err) {
+      // One vendor whose rule cannot be resolved fails on its own; the rest are still called.
+      logger.error(`[OBD_SERVICE] Could not choose a voice file for a vendor: ${err.message}`, err, 'OBD_SERVICE');
+      results[index] = failedCallResult(err.message || 'Could not choose a voice file');
+      continue;
+    }
+    if (!groups.has(voice)) groups.set(voice, []);
+    groups.get(voice).push(index);
+  }
+  const max = OBD_CONFIG.MAX_CONTACTS_PER_CAMPAIGN;
+  for (const [voice, indexes] of groups) {
+    for (let start = 0; start < indexes.length; start += max) {
+      const chunk = indexes.slice(start, start + max);
+      let chunkResults;
+      try {
+        chunkResults = await dispatchVendorCalls(chunk.map((i) => list[i]), { source, dtmf, promptId: voice });
+      } catch (err) {
+        logger.error(`[OBD_SERVICE] Grouped call campaign failed: ${err.message}`, err, 'OBD_SERVICE');
+        chunkResults = chunk.map(() => failedCallResult(err.message));
+      }
+      // A malformed or short result from one campaign must not lose the results
+      // of campaigns already placed, so every slot gets an object.
+      const normalized = normalizeCallResults(chunkResults, chunk.length);
+      chunk.forEach((i, k) => { results[i] = normalized[k]; });
+    }
+  }
+  return results.map((r) => r || failedCallResult('No result returned for this call'));
+}
+
+/** A call outcome for a vendor that was not called. */
+function failedCallResult(error) {
+  return { success: false, status: 'failed', error: error || 'Call failed', tracked: false };
+}
+
+/**
+ * Exactly `count` call outcomes, one per vendor in order, whatever the gateway
+ * layer returned: a non-array, a short array or a non-object entry becomes a
+ * failed outcome instead of an error part-way through recording.
+ */
+function normalizeCallResults(raw, count, fallbackError = 'No result returned for this call') {
+  const list = Array.isArray(raw) ? raw : [];
+  const out = [];
+  for (let i = 0; i < count; i += 1) {
+    const entry = list[i];
+    out.push(entry && typeof entry === 'object' ? entry : failedCallResult(fallbackError));
+  }
+  return out;
+}
+
+/**
+ * Places a reminder call to one vendor of an RFQ (its own campaign) and stores
+ * which RFQ and vendor it belongs to. The phone number always comes from the
+ * vendor record, never from a caller. Without `promptId`, the voice file is the
+ * one of the OBD_CALL_RULES rule that fits the vendor.
+ */
+async function dispatchVendorCall({ rfq, vendor, source, dtmf, promptId } = {}) {
   const phone = cleanPhoneNumber(vendor?.phone || vendor?.mobile || vendor?.mobileNumber);
   if (!phone) {
     return { success: false, status: 'skipped', error: 'No phone number on record for this vendor', tracked: false };
   }
-  const result = await sendRfqVoiceReminder({
-    phone,
-    vendorName: vendor.name || vendor.vendorName,
-    rfqNumber: rfq.rfqNumber,
-    rfqTitle: rfq.title,
-    dtmf,
-  });
-  if (!result.success || !result.campaignId) return { ...result, tracked: false };
-
-  const record = {
-    campaignId: result.campaignId,
-    rfqId: rfq.id || rfq.rfqNumber,
-    rfqNumber: rfq.rfqNumber,
-    vendorId: vendor.id || vendor.vendorId || null,
-    vendorName: vendor.name || vendor.vendorName || null,
-    phone,
-    buyerAccountId: rfq.buyerAccountId || null,
-    source: source || 'manual',
-  };
-  let tracked = false;
-  try {
-    const obdCallQueries = require('../db/obdCallQueries');
-    tracked = await obdCallQueries.insertCallCampaign(record);
-    if (!tracked) {
-      _memoryCampaigns.set(String(result.campaignId), {
-        campaign_id: record.campaignId,
-        rfq_id: record.rfqId,
-        rfq_number: record.rfqNumber,
-        vendor_id: record.vendorId,
-        vendor_name: record.vendorName,
-        phone,
-        status: 'queued',
-        created_at: new Date().toISOString(),
-      });
-      tracked = true;
-    }
-  } catch (err) {
-    logger.error(
-      `[OBD_SERVICE] Call placed but its campaign could not be stored; its result will not be matched (campaign ${result.campaignId})`,
-      err,
-      'OBD_SERVICE'
-    );
-  }
-  return { ...result, tracked };
+  // The scheduler always passes its rule's file (possibly ''); other callers pass none.
+  const voice = promptId !== undefined ? promptId : await _voiceForVendor(rfq, vendor);
+  const [result] = await dispatchVendorCalls([{ rfq, vendor }], { source, dtmf, promptId: voice });
+  return result;
 }
 
 /**
- * Finds the stored campaign a gateway callback refers to. With only a phone
- * number, it matches when exactly one call to that number in the last two
- * days is still waiting for a result; otherwise it returns null.
+ * Finds the stored call a gateway callback refers to: by campaign ID and phone
+ * (one campaign may call several numbers), then by campaign ID alone when that
+ * campaign called a single number. With only a phone number, it matches when
+ * exactly one call to that number in the last two days is still waiting for a
+ * result; otherwise it returns null.
  * @returns {Promise<{ campaign: object|null, reason?: string }>}
  */
 async function findCallCampaign({ campaignId, phone }) {
   const obdCallQueries = require('../db/obdCallQueries');
   if (campaignId) {
-    const row = await obdCallQueries.getCallCampaign(campaignId) || _memoryCampaigns.get(String(campaignId)) || null;
-    return row ? { campaign: row } : { campaign: null, reason: 'unknown_campaign' };
+    const cid = icsCampaignIdOf(campaignId);
+    const cleanCallPhone = cleanPhoneNumber(phone);
+    if (cleanCallPhone) {
+      const rowId = callRowId(cid, cleanCallPhone);
+      const row = await obdCallQueries.getCallCampaign(rowId) || _memoryCampaigns.get(rowId) || null;
+      if (row) return { campaign: row };
+    }
+    const legacy = await obdCallQueries.getCallCampaign(cid) || _memoryCampaigns.get(cid) || null;
+    if (legacy) return { campaign: legacy };
+    let rows = await obdCallQueries.getCallsForCampaign(cid);
+    if (rows.length === 0) {
+      rows = Array.from(_memoryCampaigns.values()).filter((row) => icsCampaignIdOf(row.campaign_id) === cid);
+    }
+    if (rows.length === 1) return { campaign: rows[0] };
+    return { campaign: null, reason: rows.length === 0 ? 'unknown_campaign' : 'ambiguous_campaign' };
   }
   const cleanPhone = cleanPhoneNumber(phone);
   if (!cleanPhone) return { campaign: null, reason: 'no_identifier' };
@@ -639,6 +867,52 @@ async function findCallCampaign({ campaignId, phone }) {
   }
   if (rows.length === 1) return { campaign: rows[0] };
   return { campaign: null, reason: rows.length === 0 ? 'unknown_phone' : 'ambiguous_phone' };
+}
+
+/**
+ * Result of the newest call placed to one vendor on one RFQ ("queued" until
+ * the gateway reports back), or null when no call is on record.
+ */
+async function getLatestCallStatus(rfqNumber, vendorId) {
+  if (!rfqNumber || !vendorId) return null;
+  const obdCallQueries = require('../db/obdCallQueries');
+  const row = await obdCallQueries.getLatestCallCampaignForVendor(rfqNumber, vendorId);
+  if (row) return row.status || null;
+  const memoryRows = Array.from(_memoryCampaigns.values())
+    .filter((r) => String(r.rfq_number) === String(rfqNumber) && String(r.vendor_id) === String(vendorId))
+    .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
+  return memoryRows[0] ? memoryRows[0].status || null : null;
+}
+
+/** Every call placed to a phone since a time, for any RFQ (stored calls, or in-memory ones without storage). */
+async function getCallsToPhoneSince(phone, sinceIso) {
+  const cleanCallPhone = cleanPhoneNumber(phone);
+  if (!cleanCallPhone || !sinceIso) return [];
+  const obdCallQueries = require('../db/obdCallQueries');
+  const rows = await obdCallQueries.getCallsForPhoneSince(cleanCallPhone, sinceIso);
+  if (rows.length > 0) return rows;
+  return Array.from(_memoryCampaigns.values())
+    .filter((r) => r.phone === cleanCallPhone && String(r.created_at) >= sinceIso);
+}
+
+/**
+ * The ICS campaigns created since a time (manual, batch and automatic calls):
+ * how many, and when the oldest of them was created.
+ * @returns {Promise<{ count: number, oldestAt: Date|null }>}
+ */
+async function getCampaignsCreatedSince(sinceIso) {
+  const obdCallQueries = require('../db/obdCallQueries');
+  const rows = (await obdCallQueries.getCallsCreatedSince(sinceIso))
+    .concat(Array.from(_memoryCampaigns.values()).filter((r) => String(r.created_at) >= sinceIso));
+  const firstSeen = new Map();
+  rows.forEach((r) => {
+    const id = icsCampaignIdOf(r.campaign_id);
+    const at = Date.parse(r.created_at);
+    if (!id || !Number.isFinite(at)) return;
+    if (!firstSeen.has(id) || at < firstSeen.get(id)) firstSeen.set(id, at);
+  });
+  const times = Array.from(firstSeen.values());
+  return { count: times.length, oldestAt: times.length ? new Date(Math.min(...times)) : null };
 }
 
 /** Marks a stored campaign complete with its result. */
@@ -663,11 +937,20 @@ module.exports = {
   checkBalance,
   formatScheduleTime,
   sendRfqVoiceReminder,
+  isHourlyLimitError,
+  callRowId,
+  icsCampaignIdOf,
+  dispatchVendorCalls,
+  dispatchVendorCallsGrouped,
+  normalizeCallResults,
   normalizeCallStatus,
   summarizeCallStats,
   recordCallAttempt,
   recordCallOutcome,
   dispatchVendorCall,
+  getLatestCallStatus,
+  getCallsToPhoneSince,
+  getCampaignsCreatedSince,
   findCallCampaign,
   completeCallCampaign,
   cleanPhoneNumber,

@@ -11558,6 +11558,715 @@ Strict Code-Reuse & Architecture Constraints:
 
 1. Backend Changes (Request Login OTP Endpoint):
 - In the Request Login OTP handler, look up the user/buyer record by normalized `email` FIRST before checking whether `(email, mobile)` matches or dispatching an OTP.
-- If an account exists for that email and is still pending onboarding/verification—determined by reusing `isBuyerProfileUpdateRequired(buyer)` or checking `verificationStatus === 'PENDING_ONBOARDING' || onboardingRequired === true || tempPasswordRequired === true || phone === PLACEHOLDER_MOBILE_NUMBER || !phoneVerified`:
-  - Abort OTP generation immediately (do not send an OTP and do not fall through to the generic `"Invalid email or mobile number"` error).
 ... [truncated for diff preview]
+
+
+---
+
+### Prompt 527
+
+**Timestamp**: 2026-12-03T12:27:19+05:30
+
+```text
+... [truncated for diff preview]
+
+
+---
+
+... [truncated for diff preview]
+
+---
+### Prompt 528
+**Timestamp**: 2026-12-07T23:59:19+05:30
+```text
+@[c:\Users\procu\Desktop\Code\work\Enterprise_qua_nextjs\logs-2026-12-07T18_26_29.249Z.csv] @[c:\Users\procu\Desktop\Code\work\Enterprise_qua_nextjs\logs-2026-12-07T18_27_34.205Z.csv] 
+
+
+Still too many errors & too many warnings, please check & fix all
+```
+
+
+---
+
+### Prompt 529
+
+**Timestamp**: 2026-12-08T11:12:48+05:30
+
+```text
+please  check why the otp is not coming for category manager approval no mobile number is needed here only those 3 eamil the otp should come check and fic the issue and give m ethe email id also
+```
+
+
+---
+
+### Prompt 530
+
+**Timestamp**: 2026-12-08T11:36:37+05:30
+
+```text
+please create pr and pass all the coverages to fix this error and check there are working in admin portal also if there error is there and ready to merge in test-v3
+```
+
+
+---
+
+### Prompt 533
+
+**Timestamp**: 2026-12-08T16:39:49+05:30
+
+```text
+create the pr and pass all the coverages and ready to merge in test-v3
+```
+
+
+---
+
+### Prompt 534
+
+**Timestamp**: 2026-12-08T16:42:21+05:30
+
+```text
+continue
+### Prompt 528
+
+**Timestamp**: 2026-12-08T13:25:09+05:30
+
+```text
+Disable outside-click (backdrop) closing **exclusively** for the **Category Manager Portal → Add New Vendor** (`Register vendor on Procucev and dispatch credentials`) modal so it only closes via its explicit close action (the top-right **`X`** button, **`Cancel`**, or after successful **`Create & Select Vendor`** submission), without affecting any other modal or breaking existing functionality.
+
+### 1. Scope & Strict Isolation (Category Manager `Add New Vendor` Modal Only)
+- **Target Modal ONLY:** Locate the **Add New Vendor** (`Register vendor on Procucev and dispatch credentials`) popup modal used in the **Category Manager Portal** (when inviting/adding a new vendor).
+- **Disable Outside / Backdrop Click Dismissal:**
+  - Remove or disable the backdrop overlay click handler (`onClick` / `onMouseDown` outside the modal dialog container, and `onInteractOutside` / `onEscapeKeyDown` if using a dialog primitive) **for this specific modal only**.
+  - Clicking anywhere on the dimmed background outside the modal card must be a complete no-op so accidental outside clicks never discard entered vendor details.
+- **Explicit Close via `X` Button (and Existing Form Flow):**
+  - Keep the top-right **`X`** icon button wired to close the modal immediately when clicked.
+  - Keep the existing **`Cancel`** button and post-submission auto-close after **`Create & Select Vendor`** succeeds working identically to before so the existing workflow is unbroken.
+- **DO NOT Change Any Other Modal:**
+  - If this modal uses a shared `<Modal>` or `<Dialog>` wrapper component, add an optional prop (e.g., `closeOnOutsideClick?: boolean`, defaulting to `true`) and set `closeOnOutsideClick={false}` **only** on the Category Manager **Add New Vendor** modal.
+  - Leave all other popups and modals across the Category Manager Portal (KPI detail popups, vendor/RFQ modals, etc.) and all other portals completely untouched so they continue closing on outside click as before.
+
+---
+
+### 2. Preserve All Existing Functionality & Flow
+- Do **NOT** alter any form fields, validation, API calls, or state behavior inside **Add New Vendor**:
+  - `COMPANY / VENDOR NAME *`, `CONTACT PERSON *`, `CONTACT NUMBER *`, `EMAIL ADDRESS (CREDENTIALS WILL BE SENT HERE) *`
+  - `DIVISION *` tag selector and `CATEGORY` 3-character search + `Add Tag`
+  - `PINCODE` auto-fill for `STATE` and `CITY`
+  - Credential dispatch email and **`Create & Select Vendor`** selection callback
+
+---
+
+### 3. Verification
+- **Category Manager → Add New Vendor Modal:**
+  - Open the **Add New Vendor** popup, click outside on the dark backdrop overlay multiple times, and confirm the modal stays open with all entered data preserved.
+  - Click the top-right **`X`** button and confirm the modal closes cleanly.
+  - Complete a vendor creation via **`Create & Select Vendor`** and confirm credentials dispatch and vendor selection still work as expected.
+- **Other Category Manager Popups:**
+  - Open another Category Manager popup (e.g., KPI card detail modal or vendor directory modal) and verify clicking outside still closes it normally.
+- Add/update Jest unit tests covering outside-click prevention vs. `X` button close (`>= 90%` per-file coverage), and run `tsc --noEmit`, `next lint`, Jest suites, and `next build`.
+```
+
+
+---
+
+### Prompt 529
+
+**Timestamp**: 2026-12-08T13:30:58+05:30
+
+```text
+create the pr and pass all the coverages and ready to merge in test-v3
+```
+
+---
+
+### Prompt 531
+
+**Timestamp**: 2026-12-08T14:37:06+05:30
+
+```text
+check why when buyer create the rfq in mode1 ,mode2 and add their own vendor the rfq deatils goes to gmtrfqprocucev@gmail in dev and gmtrfq@procucev.com in production but it is goes through invitations only it is goes to procucev vendor not for buyer vendors?
+```
+
+
+---
+
+### Prompt 532
+
+**Timestamp**: 2026-12-08T15:01:29+05:30
+
+```text
+# Task: Fix Buyer Own-Vendor Routing (Modes 1, 2, 3) & Route Admin-Created Account Credentials via Notifications Mailbox
+
+## Strict Constraints
+1. **Do NOT Break Existing Working Flows:** The Category Manager side (CM vendor add/invite via `gmtrfq...` and CM new vendor credentials via `gmtrfq...`) is working as expected. Do NOT modify or break Category Manager routing or templates.
+2. **No Hardcoded Emails:** All email addresses must be resolved from environment variables / `wrangler.jsonc` / `backend/src/config/constants.js`.
+3. **Reuse Existing Code:** Reuse `domainQueries.getVendorByIdFromDB`, `VENDOR_MAILBOX_CHANNELS`, `resolveVendorInviteRouting`, and existing transactional email helpers.
+
+---
+
+## Expected Routing Matrix (Source of Truth)
+
+| Flow / Actor | Target | Channel / Mailbox (Env-Configured) | Reply-to-Quote |
+| :--- | :--- | :--- | :--- |
+| **Buyer creates RFQ (Mode 1, 2, 3)** | Buyer's own vendor (`buyer_uploaded` / `Client List`) | `direct` (`gmtrfqprocucev@gmail.com` dev / `gmtrfq@procucev.com` prod) | **Yes** |
+| **Buyer creates RFQ (Mode 0, 2, 3)** | Procucev Network vendor (`auto_matched_network`) | `invite` (`invitationsprocucev@gmail.com` dev / `invitations@procucev.com` prod) | **No** |
+| **Category Manager adds/invites vendor** | Any vendor | `direct` (`gmtrfq...`) — **Keep as-is** | **Yes** |
+| **Category Manager creates new vendor** | New vendor credentials | `direct` (`gmtrfq...`) — **Keep as-is** | N/A |
+| **Admin creates Buyer or Vendor account** | New Buyer / Vendor login credentials | Notifications mailbox (`notificationsprocucev@gmail.com` dev / `notifications@procucev.store` prod) | N/A |
+
+---
+
+## Change 1: Fix Buyer Own-Vendor Routing Bug (Mode 1, Mode 2, Mode 3)
+
+Fix the Cloudflare Workers cross-isolate bug where buyer-owned vendors lose their `buyer_uploaded` classification during `POST /api/rfqs` and wrongly fall into the `invite` (`invitations...`) channel:
+
+1. **DB Fallback in `_buildRFQVendorInviteTargets` (`storeService.js`):**
+   * During `createRFQ`, when `this.getVendorById(vendor.id, 'all')` misses in-memory `this.vendors` (because `getHydrationSnapshotFromDB` uses `publicOnly: true`), fall back to `await domainQueries.getVendorByIdFromDB(vendor.id)` — reusing the exact same pattern already used in `inviteVendorsToRFQ`.
+   * Ensure this runs before `resolveVendorInviteRouting` and before queueing into `event_outbox` so `inviteChannel` resolves to `'direct'` (`gmtrfq...`) and `isBuyerUploaded` stays `true` (showing the buyer's company name in `buildRfqInviteEmail`).
+
+2. **Classifier Alignment (`storeService.js` & `mailerService.js`):**
+   * Update `storeService.isBuyerUploaded` and `mailerService.isBuyerUploadedVendor` to also recognize `vendorCategory === 'Client List'` as a buyer-uploaded vendor.
+
+3. **Preserve Ownership Metadata on Frontend (`ingestion-wizard.tsx`):**
+   * In `toAssignedVendorEntry`, stop stripping `source`, `buyerId`, `buyerAccountId`, and `addedByBuyerCompany` when mapping selected vendors for `POST /api/rfqs`.
+
+4. **Keep Procucev Network Vendors on `invite`:**
+   * Verify that in Mode 0, Mode 2, and Mode 3, auto-matched Procucev Network vendors still route strictly to `invite` (`invitations...`) with `replyToQuoteAllowed: false`.
+
+---
+
+## Change 2: Admin-Created Buyer & Vendor Credentials → Notifications Mailbox
+
+1. **Environment Config (`wrangler.jsonc`, `.env.example`, `constants.js`):**
+   * Ensure the notifications mailbox env var (reuse existing notifications sender var if present, or add e.g. `NOTIFICATIONS_EMAIL_ADDRESS`) maps to:
+     * **Dev (`env.test` / dev):** `notificationsprocucev@gmail.com`
+     * **Prod:** `notifications@procucev.store`
+
+2. **Admin Account Creation Dispatch:**
+   * Locate the Admin endpoints/services that create new **Buyer** accounts or new **Vendor** accounts and dispatch their login credentials.
+   * Route those Admin-triggered credential emails to send from the configured **Notifications mailbox** (`From` and `Reply-To`), instead of `gmtrfq...` or `invitations...`.
+   * **Important:** Only apply this to **Admin-created** accounts. Do NOT change Category Manager new-vendor credential dispatch (must remain `gmtrfq...`).
+
+---
+
+## Verification Checklist
+1. **Mode 1, 2, 3 (Buyer's own vendor):** Creating an RFQ on a cold Worker isolate sends the invite from `gmtrfq...`, includes the buyer's company name, and replying creates a quote.
+2. **Mode 0, 2, 3 (Procucev Network vendor):** Sends from `invitations...` and replying does NOT create a quote.
+3. **Category Manager:** Adding/inviting vendors and sending new vendor credentials still goes via `gmtrfq...` with zero regressions.
+4. **Admin:** Creating a new Buyer or Vendor account sends login credentials from `notificationsprocucev@gmail.com` (dev) / `notifications@procucev.store` (prod) via env config.
+```
+
+
+---
+
+### Prompt 533
+
+**Timestamp**: 2026-12-08T15:45:13+05:30
+
+```text
+create the pr and pass all the coverages and ready to merge in test-v3
+```
+
+
+---
+
+### Prompt 534
+
+**Timestamp**: 2026-12-08T16:40:47+05:30
+
+```text
+continue it is still running from 6 hr skip the step and commit the changes and pass the coverges
+```
+
+
+---
+
+### Prompt 535
+
+**Timestamp**: 2026-12-08T17:53:52+05:30
+
+```text
+how much time it is running 1 background task please raise the pr as fast as possible
+### Prompt 535
+
+**Timestamp**: 2026-12-08T17:50:17+05:30
+
+```text
+pr test cases is fail and gemini pr check alsoo fail please pass all the coverages and checks
+```
+
+```
+
+---
+
+### Prompt 536
+
+**Timestamp**: 2026-12-09T10:22:04+05:30
+
+```text
+The vendor details are not showing in catgory mmanager invite the vendor but the vendor is there in vendor console and vendor directory it is working in prod but not fetching the vendor details in dev please check the issue
+```
+
+
+---
+
+### Prompt 537
+
+**Timestamp**: 2026-12-09T10:35:17+05:30
+
+```text
+fix this issue in whenever the catgeory manager enter the email if the account is there it as to display in invite vendor  page
+```
+
+
+---
+
+### Prompt 538
+
+**Timestamp**: 2026-12-09T11:02:38+05:30
+
+```text
+1. Revert and delete the new `0058` migration files and revert `backend/package.json`, `migrate.test.js`, `check-db-schema-parity.cjs`, and `check-db-schema-parity.test.cjs` — do NOT create any new schema or migration.
+2. In `backend/src/db/domainQueries.js` (`appendD1EmailCondition`), reuse the existing D1 email condition pattern by adding `OR LOWER(TRIM(json_extract(raw, '$.email'))) = LOWER(TRIM(?))` alongside `vendors.email` and `$.corporateEmail` to match PostgreSQL parity.
+3. Also reuse the existing vendor write helper so `vendors.email` is always populated from `raw.email` / `raw.corporateEmail` on save without duplicating persistence logic.
+4. Update only `backend/__tests__/vendorEmailSearchIndex.test.js` to verify `@` email searches return vendors stored in `raw.email` when `vendors.email` is null.
+5. Run `vendorEmailSearchIndex.test.js` and `npm run qc:fast` to confirm all tests and checks pass with zero schema changes.
+
+Create the pr and pass all the test cases and ready to merge in test-v3
+**Timestamp**: 2026-12-09T12:00:27+05:30
+
+```text
+why data is not displaying 
+```
+
+
+---
+
+### Prompt 529
+
+**Timestamp**: 2026-12-09T15:30:54+05:30
+
+```text
+ANy other LLM we can switch gemini 3.5 flash lite looks slow to us
+```
+
+
+---
+
+### Prompt 530
+
+**Timestamp**: 2026-12-09T15:33:32+05:30
+
+```text
+/plan What is the current thinking level?
+
+**Timestamp**: 2026-12-09T15:30:54+05:30
+
+```text
+ANy other LLM we can switch gemini 3.5 flash lite looks slow to us
+```
+
+
+---
+
+### Prompt 531
+
+**Timestamp**: 2026-12-09T15:39:10+05:30
+
+```text
+Proceed with option 3, stay on gemini  & enhance this feature
+```
+
+
+---
+
+### Prompt 532
+
+**Timestamp**: 2026-12-09T16:15:26+05:30
+
+```text
+Can you please check logs, AI extraction failed
+```
+
+
+---
+
+### Prompt 533
+
+**Timestamp**: 2026-12-09T16:35:10+05:30
+
+```text
+Didn't worked. 
+Can you please check logs, AI extraction was supposed to generate approx. 500 line items, but generated only 1 RFQ line item.
+```
+
+
+---
+
+### Prompt 534
+
+**Timestamp**: 2026-12-09T18:31:40+05:30
+
+```text
+Can you please check once with every Gemini model, if this extraction is working fine with every gemini model
+```
+
+
+---
+
+### Prompt 535
+
+**Timestamp**: 2026-12-09T18:47:22+05:30
+
+```text
+The model order should be 
+ 'gemini-3.5-flash-lite',
+    'gemini-3.1-flash-lite',
+''gemini 4 hydrogen,
+  'gemini-3.8-flash',
+    'gemini-3.7-flash'
+    'gemini-3.6-flash',
+    'gemini-3.5-flash',
+```
+
+
+---
+
+### Prompt 536
+
+**Timestamp**: 2026-12-09T21:30:27+05:30
+
+```text
+Can we specify gemini model order in env?
+```
+
+
+---
+
+### Prompt 538
+
+**Timestamp**: 2026-12-10T06:25:41+05:30
+
+```text
+Thinking method should be highest for RFQ via email, as we have sufficient time & this is backend operation, we want best accuracy
+```
+
+
+---
+
+### Prompt 539
+
+**Timestamp**: 2026-12-10T08:52:29+05:30
+
+```text
+Can we add time as well, in how many seconds, this extraction suceeded to minotr the time?
+### Prompt 530
+
+**Timestamp**: 2026-12-09T15:33:32+05:30
+
+```text
+/plan What is the current thinking level?
+```
+
+
+---
+
+### Prompt 531
+
+**Timestamp**: 2026-12-09T15:39:10+05:30
+
+```text
+Proceed with option 3, stay on gemini  & enhance this feature
+```
+
+
+---
+
+### Prompt 532
+
+**Timestamp**: 2026-12-09T16:15:26+05:30
+
+```text
+Can you please check logs, AI extraction failed
+```
+
+
+---
+
+### Prompt 533
+
+**Timestamp**: 2026-12-09T16:35:10+05:30
+
+```text
+Didn't worked. 
+Can you please check logs, AI extraction was supposed to generate approx. 500 line items, but generated only 1 RFQ line item.
+```
+
+
+---
+
+### Prompt 534
+
+**Timestamp**: 2026-12-09T18:31:40+05:30
+
+```text
+Can you please check once with every Gemini model, if this extraction is working fine with every gemini model
+```
+
+
+---
+
+### Prompt 535
+
+**Timestamp**: 2026-12-09T18:47:22+05:30
+
+```text
+The model order should be 
+ 'gemini-3.5-flash-lite',
+    'gemini-3.1-flash-lite',
+''gemini 4 hydrogen,
+  'gemini-3.8-flash',
+    'gemini-3.7-flash'
+    'gemini-3.6-flash',
+    'gemini-3.5-flash',
+```
+
+
+---
+
+### Prompt 536
+
+**Timestamp**: 2026-12-09T21:30:27+05:30
+
+```text
+Can we specify gemini model order in env?
+```
+
+
+---
+
+### Prompt 538
+
+**Timestamp**: 2026-12-10T06:25:41+05:30
+
+```text
+Thinking method should be highest for RFQ via email, as we have sufficient time & this is backend operation, we want best accuracy
+```
+
+---
+
+### Prompt 548
+
+**Timestamp**: 2026-12-10T10:20:08+05:30
+
+```text
+, beherachandan38@gmail.com is in procucev databse, i also confirmed the same checking in vendor directory added by buyer, but when i raised RFQ in mode 2, that RFQ is showing as client exclusive and it is by default open for quotation submission
+check what is the issue here?
+```
+
+---
+
+### Prompt 549
+
+**Timestamp**: 2026-12-10T10:43:07+05:30
+
+```text
+tell me the all mode and invite vendor description also
+```
+
+---
+
+### Prompt 550
+
+**Timestamp**: 2026-12-10T10:49:44+05:30
+
+```text
+Implement the following targeted fix for Mode 2 (`mode_2` — Hybrid Sourcing) only. Do NOT change any behavior, UI, or logic for `mode_0`, `mode_1`, or `mode_3`, and do NOT break any existing functionality. Reuse existing helpers, components, serializers, and validation middleware instead of duplicating code.
+
+### 1. Strict Scope Guardrails
+- Keep `mode_0`, `mode_1`, and `mode_3` completely untouched.
+- Reuse existing code paths across `storeService.js`, `rfqController.js`, `store.tsx`, `opportunity-feed.tsx`, `uiStrings.ts`, and existing quote/download validation helpers.
+
+### 2. Mode 2 — Buyer Side (Hide Procucev Vendor Details & Restrict Selection to Buyer's Own Vendors)
+- **Vendor Selection (RFQ Creation & `+ Add Vendor`):** When `mode === 'mode_2'`, only display and allow the buyer to select from their own internal/empanelled Vendor Directory (`buyer_uploaded` / buyer-owned vendors). Do NOT list, search, or expose Procucev network database vendors to the buyer.
+- **Buyer RFQ Details & API Serialization:** In `rfqController.js` and buyer-facing RFQ detail views for `mode_2`, filter/omit `procucev_network` vendor details from the buyer's assigned/invited vendor list so the buyer never sees Procucev network vendor identities or contact details (only show the buyer's own selected vendors).
+- **Backend Assignment Tagging (`storeService.js`):** Preserve `source: 'buyer_uploaded'` for buyer-selected vendors and `source: 'procucev_network'` for auto-matched Procucev network vendors in `assignedVendors`.
+
+### 3. Mode 2 — Vendor Side (Open Network + Mandatory RFQ Download Before Quotation Submission)
+- **Explicit Assignment Provenance (`rfqController.js` & `store.tsx`):**
+  - In `stripCompetitorDataForVendor`, include the viewing vendor's assignment provenance in `viewerAssignment` (e.g., `source` / `isDirectClient`), distinguishing buyer-directory vendors (`buyer_uploaded`) from Procucev network vendors (`procucev_network`).
+  - Update `buildOpportunityFromRFQ` in `store.tsx` so `mode_2` does not blindly default `procucev_network` vendors to `direct_invitation`.
+- **Feed Classification & Download Gate (`opportunity-feed.tsx`):**
+  - In `isOwnBuyerRfq(opp)`, do NOT allow `checkCategoryAndPincodeMatch(opp)` to short-circuit and return `true` for `procucev_network` vendors on `mode_2` (keep category/pincode matching strictly for rendering the `Primary Category Match` badge).
+  - For any `procucev_network` vendor on a `mode_2` RFQ (not in the buyer's Vendor Directory):
+    - Classify as **Open Network** (`isDirect = false`, `isDirectClient = false`), NOT **Client Exclusive**.
+    - Enforce the existing credit/subscription check and **mandatory RFQ download gate** (`requiresDownload = true`, `isDownloaded` based on actual download state, NOT `isDirectClient`).
+    - Keep the **Submit Quote** button locked/disabled until the vendor has downloaded the RFQ; enable quotation submission only after download is completed.
+  - Keep buyer-owned vendors (`buyer_uploaded`) on `mode_2` as **Client Exclusive** (`isDirectClient = true`) with their existing immediate quote submission flow.
+
+### 4. Backend Quote Submission Guard & Regression Tests
+- **Backend Enforcement:** On the quote submission endpoint/service, verify that for `mode_2` RFQs, any vendor with `source === 'procucev_network'` (or not mapped to that buyer) must have completed the RFQ download/unlock requirement before a quotation can be created—preventing UI bypasses.
+- **Automated Tests (`opportunity-feed.test.tsx` & backend tests):** Add regression test cases verifying:
+  1. On `mode_2`, a `procucev_network` vendor sees **Open Network** (never **Client Exclusive**), cannot submit a quote before downloading the RFQ, and can submit only after downloading.
+  2. On `mode_2`, a buyer's own directory vendor (`buyer_uploaded`) still sees **Client Exclusive** and can quote without a download gate.
+  3. On `mode_2`, buyer-facing views/selectors do not expose `procucev_network` vendor details and only allow selecting the buyer's own vendors.
+  4. `mode_0`, `mode_1`, and `mode_3` existing tests and behaviors pass with zero regressions.
+```
+
+---
+
+### Prompt 551
+
+**Timestamp**: 2026-12-10T11:22:27+05:30
+
+```text
+create the pr and pass all the coverages gemini pr check and ai review and ready to merge in test-v3
+```
+
+---
+
+### Prompt 552
+
+**Timestamp**: 2026-12-10T11:25:18+05:30
+
+```text
+Tell me the each and every point for create rfq via email all scenario if date and location given , if inn case date not given if in case location not given if in case only state given not pincode and city
+```
+
+---
+
+### Prompt 553
+
+**Timestamp**: 2026-12-10T11:44:59+05:30
+
+```text
+Update the Email-to-RFQ delivery date and delivery address resolution logic in `emailGatewayService.js`, `rfqIngestionService.js`, and `storeService.js`. Reuse the existing pincode validation API, API keys, caching, and date helpers already in the codebase—do not duplicate API clients or break existing portal `.eml` extraction (`allowEmptyDeliveryDate: true`), RFQ grouping, or vendor auto-assignment flows.
+
+### 1. Delivery Date Resolution (`emailGatewayService.js` & `rfqIngestionService.js`)
+- **Rule:**
+  - If a valid delivery date is extracted (item-level or document-level) and is **today or in the future** (`>= today` in `Asia/Kolkata` / IST), keep that exact `YYYY-MM-DD` date.
+  - If **no delivery date** is given, OR the extracted date is **in the past** (e.g., `Aug-20-2026` when current date is `Dec-10-2026`), OR the date string is unparseable, automatically set `targetDate` / `targetDeliveryDate` to **current date + 5 days** (e.g., `2026-12-15` using `ensureFutureDeliveryDate(rawTargetDate, 5)`).
+- **Timezone & Deadline Consistency:**
+  - Normalize "today" in `ensureFutureDeliveryDate` to `Asia/Kolkata` so late-night/early-morning IST emails do not misclassify today's date as past due to UTC offsets.
+  - Ensure `closingDeadline` does not exceed `targetDeliveryDate` (clamp `closingDeadline` to `targetDeliveryDate` if `createdAt + RFQ_AUTO_CLOSE_AFTER_MS` is later).
+  - Keep portal `.eml` upload (`POST /api/rfqs/extract` with `allowEmptyDeliveryDate: true`) unchanged.
+
+### 2. Delivery Address Resolution Priority (Reuse Existing Pincode Validation API)
+First locate and reuse the existing pincode validation/lookup utility and API keys already present in the repository. Apply this exact 5-step resolution order per line item/group **before** building the RFQ grouping key and RFQ draft:
+
+1. **Full Location Provided (`pincode` + `city` + `state` all present):**
+   - Keep the extracted `deliveryPincode`, `deliveryCity`, and `deliveryState` (normalized via existing formatting helpers).
+2. **Only Pincode Provided (`deliveryPincode` present, `city` and/or `state` missing):**
+   - Call the existing pincode validation/lookup service with `deliveryPincode` to fetch and populate the corresponding `deliveryCity` and `deliveryState`.
+3. **Only City Provided (`deliveryCity` present, `pincode` and `state` missing):**
+   - Use the existing location/pincode lookup service (or city/post-office search endpoint on the same API) to resolve and populate the matching `deliveryPincode` and `deliveryState` for that city.
+4. **Only State Provided (`deliveryState` present, `pincode` and `city` missing):**
+   - Resolve the first/primary `deliveryPincode` and corresponding `deliveryCity` for that state (via the existing pincode/location service or a canonical state-capital/first-pincode mapping validated through the existing pincode service) so `deliveryState`, `deliveryCity`, and `deliveryPincode` all match the requested state.
+5. **No Location Provided (`pincode`, `city`, `state`, and `location` are all empty):**
+   - **Only in this case**, fall back to the buyer's registered DB address (`buyerLocation.pincode`, `buyerLocation.city`, `buyerLocation.state`, `buyerLocation.location`).
+
+### 3. Remove Partial-Location DB Overwrites at Persistence (`emailGatewayService.js` & `storeService.js`)
+- In `processLineItemsAndGroups`, set `hasExplicitLocation = true` whenever any of `pincode`, `city`, `state`, or `location` was extracted from the email.
+- When `hasExplicitLocation` is `true`:
+  - Format `deliveryLocation` from the resolved `[deliveryCity, deliveryState, deliveryPincode].filter(Boolean).join(', ')` (or explicit street address if extracted) instead of overriding it with `buyerLocation.location`.
+  - Remove the unconditional `|| buyerLocation.city`, `|| buyerLocation.pincode`, and `|| buyerLocation.state` fallbacks in `emailGatewayService.js` (RFQ payload creation) and `storeService.js` (`createRFQ`) when `hasExplicitLocation` is `true`, so a partial location (e.g., Maharashtra) can never mix with the buyer's DB city/pincode (e.g., Bengaluru / 560037).
+- Normalize `deliveryPincode` (strip spaces), `deliveryCity` (trimmed), and `deliveryState` before computing the RFQ grouping key (`targetDate|city|state|pincode`) so formatting differences do not split items into duplicate RFQs.
+
+### 4. Verification & Unit Tests
+Add/update tests covering all scenarios:
+1. Future date given → exact date kept; past date (e.g., `2026-08-20` on `2026-12-10`) or missing date → defaults to `2026-12-15` (`current date + 5 days`).
+2. Only `pincode` given → `city` and `state` auto-populated from the existing pincode API (not buyer DB).
+3. Only `city` given → `pincode` and `state` extracted/populated for that city (not buyer DB).
+4. Only `state` given → first `pincode` and `city` populated for that state (not buyer DB).
+5. All location fields empty → `pincode`, `city`, and `state` populated from buyer's registered DB address.
+
+in create rfq via email and create the pr and pass all the coverages and ready to merge in test-v3
+```
+## 2026-12-10T11:17:06+05:30
+
+```markdown
+Fix these three connected vendor-credential issues by reusing existing input/validation helpers across the codebase. Keep the prompt's scope strict—do NOT break or alter any existing vendor creation, RFQ, or login flows.
+
+### 1. Category Manager — "Add New Vendor" Modal (`CONTACT NUMBER` & `EMAIL`)
+- **Reuse existing 10-digit mobile input handler:** Find the existing 10-digit Indian mobile sanitization/input logic already used elsewhere in the app (e.g., Login / Buyer Add Vendor) and apply it to the **Contact Number** field in the Category Manager `Add New Vendor` modal.
+- Block non-digits and cap input at **10 digits** on both `onChange` and `onPaste` (do not allow typing/pasting >10 characters or hyphens like `47658697089-80986767899878`)[cite: 3].
+- `.trim()` leading/trailing whitespace on **Email Address** (and other text fields) on paste, blur, and submit before saving/sending credentials.
+
+### 2. Login Page (`/login`) & Backend Whitespace Sanitization
+- **Email & Password:** `.trim()` leading/trailing spaces on `onPaste`, `onBlur`, and inside the submit/auth handler.
+- **Mobile Number:** Strip spaces and non-digits (`replace(/\D/g, '')`) **before** applying `maxLength={10}` / `.slice(0, 10)` on paste and change so a leading space never pushes out the 10th digit.
+- **Backend guard:** Normalize `email` (`trim().toLowerCase()`), `mobile` (digits-only 10-digit string), and `.trim()` passwords during vendor creation and login verification.
+
+### 3. Vendor Credential Email Template (Clean Copy-Paste)
+- Remove leading/trailing spaces and line breaks inside the HTML tags rendering **Login Email**, **Temporary Password**, and **Mobile Number**.
+- Keep padding on outer containers and apply `user-select: all; -webkit-user-select: all;` directly on the credential text elements so copying never captures surrounding spaces.
+
+### 4. Verification
+- Verify that: (a) Category Manager `Add New Vendor` strictly caps Contact Number at 10 digits on type/paste, (b) copying credentials from the email into `/login` succeeds with all 10 mobile digits intact, and (c) existing vendor creation, invite, and login flows pass with zero regressions.
+```
+
+## 2026-12-10T11:50:59+05:30
+
+```markdown
+create the pr and pass  all the coverages and gemini pr and ai review and ready to merge in test-v3
+```
+
+---
+
+### Prompt 552
+
+**Timestamp**: 2026-12-10T14:51:04+05:30
+
+```text
+Tell i create the rfq in mode2 is this rfq visible to all vendors or not? procucev vendor + Buyer uploaded vendors ?
+```
+
+---
+
+### Prompt 553
+
+**Timestamp**: 2026-12-10T14:54:29+05:30
+
+```text
+no mode 0 , mode 2 , mode 3 rfq should visible to every vendor only mode1 is visible to own buyer uploaded vendor 
+```
+
+---
+
+### Prompt 554
+
+**Timestamp**: 2026-12-10T14:58:02+05:30
+
+```text
+same pr implement the rfq details should visible to all vendors in mode0,2,3 
+```
+
+---
+
+### Prompt 555
+
+**Timestamp**: 2026-12-10T15:53:56+05:30
+
+```text
+Update the Buyer Portal sidebar navigation labels and item order by reusing the existing UI string constants (`uiStrings.ts`) and sidebar navigation configuration. Do NOT change any routes (`href`), icons, permissions, active-state matching, mobile drawer behavior, or page functionality, and do not duplicate components.
+
+### 1. Sidebar Section Headings & Item Changes (Buyer Portal Only)
+- **Section 1 Heading:** Rename `Sourcing Operations` → `RFQ Management` (displays as `RFQ MANAGEMENT`).
+- **Section 1 Items (keep existing routes and icons):**
+  1. `Dashboard`
+  2. `Create RFQ(AI)` (renamed from `AI RFQ Create`)
+  3. `RFQ Summary`
+- **Section 2 Heading:** Rename `Evaluation & Vendors` → `Vendor Management` (displays as `VENDOR MANAGEMENT`).
+- **Section 2 Items (reorder existing items; keep routes and icons unchanged):**
+  1. `Vendor Directory` (1st)
+  2. `Evaluation Summary` (2nd)
+- **Section 3 (`ACCOUNT & DATA`):** Keep `Sourcing Subscriptions` and `Buyer Profile` unchanged.
+
+### 2. Reuse Existing Code & Update References
+- Update the labels in `uiStrings.ts` (and any shared Buyer navigation config array) so all Buyer sidebar, breadcrumb, or mobile menu references stay in sync from a single source of truth.
+- Verify that clicking every sidebar item navigates to its exact existing route and highlights the active item properly.
+- Update any existing unit/UI tests that assert the old sidebar labels (`Sourcing Operations`, `AI RFQ Create`, `Evaluation & Vendors`) or item order, and run the frontend test suite, lint, and typecheck to confirm zero regressions.
+
+Create the pr and pass all the coverages and ready to merge in test-v3
+```

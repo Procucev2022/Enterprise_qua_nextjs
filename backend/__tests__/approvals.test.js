@@ -692,13 +692,72 @@ describe('Approvals API & Controller', () => {
       };
       const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
 
+      const deleteOtpSpy = jest.spyOn(authSessionQueries, 'deleteOtp').mockResolvedValueOnce(true);
+
       await approvalController.sendApprovalOtp(req, res);
 
-      expect(res.json).toHaveBeenCalledWith(
-        expect.objectContaining({
-          success: true,
-          email: 'mnrao@procucev.com',
-        })
+      // An undelivered code is withdrawn and reported, not announced as sent.
+      expect(res.status).toHaveBeenCalledWith(503);
+      expect(res.json).toHaveBeenCalledWith({
+        success: false,
+        code: 'APPROVAL_OTP_NOT_DELIVERED',
+        error: APPROVAL_MESSAGES.OTP_NOT_DELIVERED.replace('{email}', 'mnrao@procucev.com'),
+        retryable: true,
+      });
+      expect(deleteOtpSpy).toHaveBeenCalledWith(expect.stringContaining('approval'));
+    });
+
+    it('sendApprovalOtp withdraws OTP and returns 503 when mail provider is not configured', async () => {
+      const authSessionQueries = require('../src/db/authSessionQueries');
+      const mailerService = require('../src/services/mailerService');
+      jest.spyOn(authSessionQueries, 'saveOtp').mockResolvedValueOnce(true);
+      jest.spyOn(mailerService, 'sendOtpEmail').mockResolvedValueOnce({
+        sent: false,
+        success: false,
+        status: 'not_configured',
+        reason: 'SMTP not configured',
+      });
+      const deleteOtpSpy = jest.spyOn(authSessionQueries, 'deleteOtp').mockResolvedValueOnce(true);
+
+      const req = {
+        body: { approverName: 'Sudheer Sir' },
+        user: { uuid: 'u-1', fullName: 'CM', email: 'cm@procucev.com', role: 'category_manager' },
+      };
+      const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+
+      await approvalController.sendApprovalOtp(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(503);
+      expect(res.json).toHaveBeenCalledWith({
+        success: false,
+        code: 'APPROVAL_OTP_NOT_DELIVERED',
+        error: APPROVAL_MESSAGES.OTP_NOT_DELIVERED.replace('{email}', 'sudheer.kangala@procucev.com'),
+        retryable: true,
+      });
+      expect(deleteOtpSpy).toHaveBeenCalledWith(expect.stringContaining('approval_otp:sudheer_sir'));
+    });
+
+    it('sendApprovalOtp still reports an undelivered code when withdrawing it fails', async () => {
+      const authSessionQueries = require('../src/db/authSessionQueries');
+      const mailerService = require('../src/services/mailerService');
+      jest.spyOn(authSessionQueries, 'saveOtp').mockResolvedValueOnce(true);
+      jest.spyOn(mailerService, 'sendOtpEmail').mockRejectedValueOnce(new Error('Every mail provider is cooling down'));
+      jest.spyOn(authSessionQueries, 'deleteOtp').mockRejectedValueOnce(new Error('D1 DB is overloaded'));
+      const warn = jest.spyOn(logger, 'warn');
+      const req = {
+        body: { approverName: 'Rao Sir' },
+        user: { uuid: 'u-1', fullName: 'CM', email: 'cm@procucev.com', role: 'category_manager' },
+      };
+      const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+
+      await approvalController.sendApprovalOtp(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(503);
+      expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ success: false, code: 'APPROVAL_OTP_NOT_DELIVERED' }));
+      expect(warn).toHaveBeenCalledWith(
+        'Could not withdraw an undelivered approval OTP; it expires on its own',
+        expect.objectContaining({ expiresAt: expect.any(String) }),
+        'APPROVAL_CONTROLLER'
       );
     });
 

@@ -1,4 +1,4 @@
-import { authClient } from '@/lib/authClient';
+import { authClient, isJwtExpired } from '@/lib/authClient';
 import { UI_STRINGS } from '@/lib/uiStrings';
 
 describe('Frontend AuthClient Service - Comprehensive 100% Coverage', () => {
@@ -753,6 +753,55 @@ describe('AuthClient.changePassword', () => {
       expect(capturedAuth).toBe('Bearer tok');
       expect(capturedEmail).toBe('custom@test.com');
       expect(authClient.getToken()).toBeNull();
+    });
+
+    test('isJwtExpired detects expired JWTs and purges them in constructor and getToken', () => {
+      const makeJwt = (payload: Record<string, unknown>) => {
+        const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+        const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
+        return `${header}.${body}.sig`;
+      };
+
+      const expiredJwt = makeJwt({ sub: 'u1', exp: Math.floor(Date.now() / 1000) - 60 });
+      const validJwt = makeJwt({ sub: 'u1', exp: Math.floor(Date.now() / 1000) + 3600 });
+      const noExpJwt = makeJwt({ sub: 'u1' });
+
+      expect(isJwtExpired(null)).toBe(false);
+      expect(isJwtExpired('opaque-test-token')).toBe(false);
+      expect(isJwtExpired('a.%%%invalid%%%.c')).toBe(false);
+      expect(isJwtExpired(noExpJwt)).toBe(false);
+      expect(isJwtExpired(validJwt)).toBe(false);
+      expect(isJwtExpired(expiredJwt)).toBe(true);
+
+      // Buffer fallback when atob is unavailable (SSR / Node without global atob)
+      const originalAtob = globalThis.atob;
+      try {
+        (globalThis as { atob?: unknown }).atob = undefined;
+        expect(isJwtExpired(expiredJwt)).toBe(true);
+        expect(isJwtExpired(validJwt)).toBe(false);
+      } finally {
+        globalThis.atob = originalAtob;
+      }
+
+      // getToken() purges expired JWT and clears stored session
+      authClient.setSession(
+        { id: 'u1', email: 'expired@test.com', name: 'Expired', role: 'buyer', orgId: 'o1', orgName: 'O' },
+        expiredJwt
+      );
+      expect(authClient.getToken()).toBeNull();
+      expect(authClient.getSessionUser()).toBeNull();
+      expect(localStorage.getItem('procucev_auth_token')).toBeNull();
+
+      // Fresh AuthClient instance constructed with an expired token in localStorage purges it synchronously
+      localStorage.setItem('procucev_auth_token', expiredJwt);
+      localStorage.setItem('procucev_user_session', JSON.stringify({ id: 'u1', email: 'expired@test.com', role: 'buyer' }));
+      jest.isolateModules(() => {
+        const { authClient: freshClient } = require('@/lib/authClient');
+        expect(freshClient.getToken()).toBeNull();
+        expect(freshClient.getSessionUser()).toBeNull();
+      });
+      expect(localStorage.getItem('procucev_auth_token')).toBeNull();
+      expect(localStorage.getItem('procucev_user_session')).toBeNull();
     });
   });
 });

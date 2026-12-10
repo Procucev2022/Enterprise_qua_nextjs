@@ -19,9 +19,13 @@ const {
   EVENT_OUTBOX_LEASE_MS,
   EVENT_OUTBOX_RETRY_BASE_MS,
   EVENT_OUTBOX_RETRY_MAX_MS,
+  EVENT_OUTBOX_MAIL_COOLDOWN_DEFER_MIN_MS,
+  EVENT_OUTBOX_MAIL_COOLDOWN_DEFER_MAX_MS,
   EVENT_OUTBOX_ENQUEUE_ATTEMPTS,
   EVENT_OUTBOX_ENQUEUE_RETRY_MS,
   EVENT_OUTBOX_RETENTION_DAYS,
+  EVENT_OUTBOX_PURGE_BATCH_SIZE,
+  EVENT_OUTBOX_PURGE_MAX_BATCHES_PER_RUN,
   EVENT_OUTBOX_NOTIFICATION_BATCH_SIZE,
   EMAIL_REGEX,
   DAILY_RFQ_REPORT_CONFIG,
@@ -50,6 +54,14 @@ function getSafeErrorLabel(error) {
 
 function getRetryDelayMs(attempts) {
   return Math.min(EVENT_OUTBOX_RETRY_BASE_MS * (2 ** Math.max(attempts - 1, 0)), EVENT_OUTBOX_RETRY_MAX_MS);
+}
+
+function getMailCooldownDeferMs(cooldownUntil, nowMs = Date.now()) {
+  const remaining = Number.isFinite(cooldownUntil) ? cooldownUntil - nowMs : EVENT_OUTBOX_MAIL_COOLDOWN_DEFER_MIN_MS;
+  return Math.min(
+    Math.max(remaining, EVENT_OUTBOX_MAIL_COOLDOWN_DEFER_MIN_MS),
+    EVENT_OUTBOX_MAIL_COOLDOWN_DEFER_MAX_MS
+  );
 }
 
 function delay(milliseconds) {
@@ -332,7 +344,8 @@ async function dispatchEvent(job, options = {}) {
             { vendorChannel: mailboxChannel }
           )
           : await mailerService.sendVendorIngestionEmail(emailPayload, 'onboarding');
-      } catch {
+      } catch (err) {
+        if (err?.code === 'MAIL_PROVIDERS_COOLING_DOWN') throw err;
         const error = new Error('Vendor onboarding email provider request failed.');
         error.code = 'VENDOR_ONBOARDING_EMAIL_FAILED';
         throw error;
@@ -400,7 +413,8 @@ async function dispatchEvent(job, options = {}) {
       let delivery;
       try {
         delivery = await mailerService.sendVendorIngestionEmail(emailPayload, 'bulk-import-invitation');
-      } catch {
+      } catch (err) {
+        if (err?.code === 'MAIL_PROVIDERS_COOLING_DOWN') throw err;
         const error = new Error('Bulk-import invitation email provider request failed.');
         error.code = 'VENDOR_BULK_IMPORT_INVITATION_FAILED';
         throw error;
@@ -476,7 +490,8 @@ async function dispatchEvent(job, options = {}) {
       let delivery;
       try {
         delivery = await mailerService.sendVendorIngestionEmail(emailPayload, 'onboarding');
-      } catch {
+      } catch (err) {
+        if (err?.code === 'MAIL_PROVIDERS_COOLING_DOWN') throw err;
         const error = new Error('Historical vendor onboarding email provider request failed.');
         error.code = 'HISTORICAL_VENDOR_ONBOARDING_EMAIL_FAILED';
         throw error;
@@ -1295,6 +1310,8 @@ async function dispatchDueEventOutboxBatch(limit = EVENT_OUTBOX_MAX_BATCH_SIZE, 
   let retried = 0;
   let dead = 0;
   let authUnavailable = false;
+  let mailCooldownDeferred = 0;
+  let mailCooldownNextAttemptAt = null;
   const completedIds = [];
   for (const job of jobs) {
     try {
@@ -1312,13 +1329,17 @@ async function dispatchDueEventOutboxBatch(limit = EVENT_OUTBOX_MAX_BATCH_SIZE, 
       completedIds.push(job.id);
     } catch (error) {
       const permanentFailure = error?.code === 'INVALID_EVENT_OUTBOX_TYPE' || error?.code === 'INVALID_PERSISTED_RECORD';
+      const isMailCooldown = error?.code === 'MAIL_PROVIDERS_COOLING_DOWN';
       const isAuthFailure =
-        error?.code === 'MAIL_PROVIDERS_COOLING_DOWN' ||
+        isMailCooldown ||
         error?.code === 'AUTH_REVOKED' ||
         (Array.isArray(error?.deliveryAttempts) && error.deliveryAttempts.some((attempt) => attempt && attempt.kind === 'AUTH_REVOKED'));
       if (isAuthFailure) authUnavailable = true;
-      const isDead = permanentFailure || job.attempts >= EVENT_OUTBOX_MAX_ATTEMPTS;
-      const availableAt = new Date(Date.now() + getRetryDelayMs(job.attempts)).toISOString();
+      const isDead = !isMailCooldown && (permanentFailure || job.attempts >= EVENT_OUTBOX_MAX_ATTEMPTS);
+      const retryDelayMs = isMailCooldown
+        ? getMailCooldownDeferMs(error?.cooldownUntil)
+        : getRetryDelayMs(job.attempts);
+      const availableAt = new Date(Date.now() + retryDelayMs).toISOString();
       if (
         isDead
         && job.event_type === EVENT_OUTBOX_TYPES.COMMUNICATION_DELIVERY
@@ -1404,6 +1425,7 @@ async function dispatchDueEventOutboxBatch(limit = EVENT_OUTBOX_MAX_BATCH_SIZE, 
           status: isDead ? 'dead' : 'pending',
           availableAt,
           lastError: getSafeErrorLabel(error),
+          ...(isMailCooldown ? { decrementAttempt: true } : {}),
         });
       } catch (stateError) {
         logger.error('Failed to persist event-outbox retry state', {
@@ -1413,7 +1435,10 @@ async function dispatchDueEventOutboxBatch(limit = EVENT_OUTBOX_MAX_BATCH_SIZE, 
           attempt: job.attempts,
         }, 'EVENT_OUTBOX');
       }
-      if (isDead && error?.code === 'INVALID_PERSISTED_RECORD') {
+      if (isMailCooldown) {
+        mailCooldownDeferred += 1;
+        mailCooldownNextAttemptAt = availableAt;
+      } else if (isDead && error?.code === 'INVALID_PERSISTED_RECORD') {
         logger.warn('Background event moved to the event-outbox dead-letter state due to missing or invalid persisted record', {
           errorMessage: error.message,
           errorCode: error.code,
@@ -1436,6 +1461,13 @@ async function dispatchDueEventOutboxBatch(limit = EVENT_OUTBOX_MAX_BATCH_SIZE, 
     }
   }
 
+  if (mailCooldownDeferred > 0) {
+    logger.warn('Deferred email outbox jobs while all mail providers are cooling down', {
+      deferredCount: mailCooldownDeferred,
+      nextAttemptAt: mailCooldownNextAttemptAt,
+    }, 'EVENT_OUTBOX');
+  }
+
   if (jobs.length > 0) {
     logger.info('Background event-outbox dispatch completed', {
       claimed: jobs.length,
@@ -1451,13 +1483,33 @@ async function dispatchDueEventOutboxBatch(limit = EVENT_OUTBOX_MAX_BATCH_SIZE, 
   return summary;
 }
 
-async function purgeExpiredEventOutboxRows() {
+/**
+ * Deletes outbox rows past the retention period. The daily cron runs this once, so it repeats full
+ * batches (EVENT_OUTBOX_PURGE_BATCH_SIZE rows each, one statement per batch) until a batch comes back
+ * short or EVENT_OUTBOX_PURGE_MAX_BATCHES_PER_RUN is reached; anything left goes on the next day.
+ */
+async function purgeExpiredEventOutboxRows({ maxBatches = EVENT_OUTBOX_PURGE_MAX_BATCHES_PER_RUN } = {}) {
   if (!pool.hasStorage()) return 0;
   const retentionMs = EVENT_OUTBOX_RETENTION_DAYS * 24 * 60 * 60 * 1000;
   const cutoff = new Date(Date.now() - retentionMs).toISOString();
-  const removed = await eventOutboxQueries.purgeEventOutboxInDB(cutoff, cutoff);
+  let removed = 0;
+  let batches = 0;
+  let lastBatchFull = false;
+  while (batches < maxBatches) {
+    const batchRemoved = await eventOutboxQueries.purgeEventOutboxInDB(cutoff, cutoff);
+    batches += 1;
+    removed += batchRemoved;
+    lastBatchFull = batchRemoved >= EVENT_OUTBOX_PURGE_BATCH_SIZE;
+    if (!lastBatchFull) break;
+  }
   if (removed > 0) {
-    logger.info('Expired event-outbox rows purged', { removed, retentionDays: EVENT_OUTBOX_RETENTION_DAYS }, 'EVENT_OUTBOX');
+    logger.info('Expired event-outbox rows purged', { removed, batches, retentionDays: EVENT_OUTBOX_RETENTION_DAYS }, 'EVENT_OUTBOX');
+  }
+  if (lastBatchFull) {
+    logger.warn('Event-outbox purge stopped at its batch limit; the remaining expired rows are purged on the next run', {
+      removed,
+      batches,
+    }, 'EVENT_OUTBOX');
   }
   return removed;
 }

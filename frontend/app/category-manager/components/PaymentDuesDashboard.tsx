@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { useDebouncedValue } from '@/lib/useDebouncedValue';
 import {
   CreditCard,
   Building2,
@@ -31,8 +32,9 @@ import {
   ChevronLeft,
   ChevronRight,
 } from 'lucide-react';
-import { USER_PREFERENCE_KEYS } from '@/lib/constants';
+import { LOADING_INDICATOR_SIZES, USER_PREFERENCE_KEYS } from '@/lib/constants';
 import { getUserPreference, saveUserPreference } from '@/lib/userPreferencesClient';
+import { LoadingState, LoadingValue } from '@/app/components/LoadingIndicators';
 import {
   fetchPaymentDues,
   fetchPaymentDuesSummary,
@@ -264,6 +266,8 @@ export default function PaymentDuesDashboard({ onSummaryChange }: PaymentDuesDas
   const [historyList, setHistoryList] = useState<PaymentDuesCommunication[]>([]);
   // Set when the communication history could not be loaded. The modal shows it instead of "no history".
   const [historyError, setHistoryError] = useState<string | null>(null);
+  // True while the history for the account the modal was opened for is being fetched.
+  const [isLoadingHistory, setIsLoadingHistory] = useState<boolean>(false);
   const [isSubmittingAction, setIsSubmittingAction] = useState<boolean>(false);
   const [summaryModalState, setSummaryModalState] = useState<{
     isOpen: boolean;
@@ -325,13 +329,15 @@ export default function PaymentDuesDashboard({ onSummaryChange }: PaymentDuesDas
     void saveUserPreference(PAYMENT_DUES_COL_PREF_KEY, newCols);
   }, []);
 
+  const debouncedSearch = useDebouncedValue(search);
+
   // Fetch low-credit accounts
   const loadData = useCallback(async () => {
     setIsLoading(true);
     setLoadError(null);
     try {
       const filters: PaymentDuesFilterParams = {
-        search,
+        search: debouncedSearch,
         accountType: accountTypeFilter,
         credits: creditsFilter,
         acknowledgementStatus: statusFilter,
@@ -365,7 +371,7 @@ export default function PaymentDuesDashboard({ onSummaryChange }: PaymentDuesDas
     } finally {
       setIsLoading(false);
     }
-  }, [search, accountTypeFilter, creditsFilter, statusFilter, sortBy, sortOrder, page, pageSize, showToast, onSummaryChange]);
+  }, [debouncedSearch, accountTypeFilter, creditsFilter, statusFilter, sortBy, sortOrder, page, pageSize, showToast, onSummaryChange]);
 
   useEffect(() => {
     loadData();
@@ -490,6 +496,7 @@ export default function PaymentDuesDashboard({ onSummaryChange }: PaymentDuesDas
     setActiveActionAccount(account);
     setIsHistoryModalOpen(true);
     setHistoryError(null);
+    setIsLoadingHistory(true);
     try {
       const result = await fetchPaymentDuesHistory(account.accountId);
       setHistoryList(result.history);
@@ -499,6 +506,8 @@ export default function PaymentDuesDashboard({ onSummaryChange }: PaymentDuesDas
       setHistoryError(
         formatString(UI_STRINGS.dataLoad.networkFailed, { resource: UI_STRINGS.dataLoad.resources.paymentDuesHistory })
       );
+    } finally {
+      setIsLoadingHistory(false);
     }
   };
 
@@ -973,6 +982,10 @@ export default function PaymentDuesDashboard({ onSummaryChange }: PaymentDuesDas
 
   const totalPages = Math.ceil(totalAccounts / pageSize) || 1;
 
+  // The KPI figures show a spinner until the first summary arrives and a dash if the load failed.
+  // A refresh keeps the figures already on screen.
+  const isSummaryFirstLoad = isLoading && !summary;
+
   return (
     <div className="w-full space-y-4 animate-in fade-in duration-200">
       {/* Toast alert */}
@@ -1008,7 +1021,9 @@ export default function PaymentDuesDashboard({ onSummaryChange }: PaymentDuesDas
           </div>
           <div className="mt-1 flex items-baseline justify-between gap-1 w-full">
             <span className="text-base sm:text-lg font-bold text-slate-900 dark:text-white leading-none">
-              {summary?.totalLowCreditAccounts ?? EMPTY_VALUE}
+              <LoadingValue loading={isSummaryFirstLoad} size={LOADING_INDICATOR_SIZES.compact}>
+                {summary?.totalLowCreditAccounts ?? EMPTY_VALUE}
+              </LoadingValue>
             </span>
             <span className="text-[10px] text-slate-400 dark:text-slate-500 whitespace-nowrap">
               ≤ 2 credits
@@ -1032,7 +1047,9 @@ export default function PaymentDuesDashboard({ onSummaryChange }: PaymentDuesDas
           </div>
           <div className="mt-1 flex items-baseline justify-between gap-1 w-full">
             <span className="text-base sm:text-lg font-bold text-sky-700 dark:text-sky-300 leading-none">
-              {summary?.totalBuyers ?? EMPTY_VALUE}
+              <LoadingValue loading={isSummaryFirstLoad} size={LOADING_INDICATOR_SIZES.compact}>
+                {summary?.totalBuyers ?? EMPTY_VALUE}
+              </LoadingValue>
             </span>
             <span className="text-[10px] text-slate-400 dark:text-slate-500 whitespace-nowrap">
               Top-up needed
@@ -1056,7 +1073,9 @@ export default function PaymentDuesDashboard({ onSummaryChange }: PaymentDuesDas
           </div>
           <div className="mt-1 flex items-baseline justify-between gap-1 w-full">
             <span className="text-base sm:text-lg font-bold text-purple-700 dark:text-purple-300 leading-none">
-              {summary?.totalSellers ?? EMPTY_VALUE}
+              <LoadingValue loading={isSummaryFirstLoad} size={LOADING_INDICATOR_SIZES.compact}>
+                {summary?.totalSellers ?? EMPTY_VALUE}
+              </LoadingValue>
             </span>
             <span className="text-[10px] text-slate-400 dark:text-slate-500 whitespace-nowrap">
               Quote credits
@@ -1080,7 +1099,9 @@ export default function PaymentDuesDashboard({ onSummaryChange }: PaymentDuesDas
           </div>
           <div className="mt-1 flex items-baseline justify-between gap-1 w-full">
             <span className="text-base sm:text-lg font-bold text-rose-600 dark:text-rose-400 leading-none">
-              {summary?.zeroCredits ?? EMPTY_VALUE}
+              <LoadingValue loading={isSummaryFirstLoad} size={LOADING_INDICATOR_SIZES.compact}>
+                {summary?.zeroCredits ?? EMPTY_VALUE}
+              </LoadingValue>
             </span>
             <span className="text-[10px] text-rose-500 dark:text-rose-400 whitespace-nowrap">
               Exhausted
@@ -1104,7 +1125,9 @@ export default function PaymentDuesDashboard({ onSummaryChange }: PaymentDuesDas
           </div>
           <div className="mt-1 flex items-baseline justify-between gap-1 w-full">
             <span className="text-base sm:text-lg font-bold text-amber-600 dark:text-amber-400 leading-none">
-              {summary?.oneToTwoCredits ?? EMPTY_VALUE}
+              <LoadingValue loading={isSummaryFirstLoad} size={LOADING_INDICATOR_SIZES.compact}>
+                {summary?.oneToTwoCredits ?? EMPTY_VALUE}
+              </LoadingValue>
             </span>
             <span className="text-[10px] text-amber-600 dark:text-amber-400 whitespace-nowrap">
               Low balance
@@ -1128,7 +1151,9 @@ export default function PaymentDuesDashboard({ onSummaryChange }: PaymentDuesDas
           </div>
           <div className="mt-1 flex items-baseline justify-between gap-1 w-full">
             <span className="text-base sm:text-lg font-bold text-orange-600 dark:text-orange-400 leading-none">
-              {summary?.acknowledgementPending ?? EMPTY_VALUE}
+              <LoadingValue loading={isSummaryFirstLoad} size={LOADING_INDICATOR_SIZES.compact}>
+                {summary?.acknowledgementPending ?? EMPTY_VALUE}
+              </LoadingValue>
             </span>
             <span className="text-[10px] text-slate-400 dark:text-slate-500 whitespace-nowrap">
               Awaiting client
@@ -1983,7 +2008,13 @@ export default function PaymentDuesDashboard({ onSummaryChange }: PaymentDuesDas
             </div>
 
             <div className="p-5 overflow-y-auto space-y-3.5 flex-1">
-              {historyError ? (
+              {isLoadingHistory ? (
+                <LoadingState
+                  message={formatString(UI_STRINGS.loadingStates.fetchingResource, {
+                    resource: UI_STRINGS.dataLoad.resources.paymentDuesHistory,
+                  })}
+                />
+              ) : historyError ? (
                 <div role="alert" className="text-center py-12 text-rose-700 dark:text-rose-300 text-xs font-medium">
                   {historyError}
                 </div>

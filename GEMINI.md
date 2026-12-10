@@ -35,14 +35,18 @@
 
 ---
 
-## 4. Database Optimization & Query Efficiency Standard
-- **Query Auditing**: Continuously audit database queries to ensure indexing, prevent full table scans, and log slow queries with execution timings.
-- **Compute Hours & Resource Minimization**: Utilize intelligent query caching (TTL/LRU) to eliminate redundant compute load and tune connection pooling to promptly reclaim idle connections.
+## 4. Database Optimization & Query Efficiency Standard (Cloudflare D1)
+- The production database is Cloudflare D1 (SQLite). Follow AGENTS.md section 7 in full; it is the source of truth.
+- D1 bills rows scanned and rows written (each index adds a written row), and runs one query at a time per database. Verify every new or changed hot-path statement with `EXPLAIN QUERY PLAN` in a `node:sqlite` test (`SEARCH ... USING INDEX`, never `SCAN` on large tables). Expression and partial indexes must match the query expression and `WHERE` terms exactly (`lower(col)`, `COLLATE NOCASE`, `json_extract(raw, '$.field')`), use `UNION` on `rowid` when combining multiple indexed branches, and table-qualify all columns in `JOIN`ed `WHERE` clauses (`t.description`) with explicit D1 SQL (`json_extract(...)`, `LOWER(...) LIKE LOWER(...)`).
+- Keep statements per request low (check `d1Queries` / `d1RowsRead` / `d1RowsWritten` in the `HTTP_REQUEST` log), avoid N+1 loops and `Promise.all`/`Promise.allSettled` D1 bursts (use `IN (...)` <= 100 params, `batchD1()`, or sequential execution on D1), combine list + count via `COUNT(*) OVER()`, avoid self-joins on static tables, pass `skipCount: true` when `total` is unused, read whole-table vendor aggregates/filters from `vendor_stat_snapshots`, never run writes/backfills on `GET` paths, list all direct-DB routes (`/api/bootstrap`, `/api/rfqs`, `/api/rfqs/all`, `/api/rfqs/call-webhook`, etc.) in `STORE_HYDRATION_CONFIG`, cache read-mostly `SELECT` data with short TTLs (<= 60 s) with proper invalidation (never `useCache: true` on writes/DELETEs; quote-aware table detection and explicit invalidation after `batchD1()`), and keep per-minute cron statements index-driven and cheap when idle (daily housekeeping in `30 0 * * *`).
+- Frontend loaders share in-flight requests through `dedupeRequest`, route-scope `ensureRouteData` for every role, reuse route data for `ROUTE_DATA_FRESH_MS` unless a collection-mutating write has settled since (exempt UI/read-only non-GET paths in `API_MUTATION_TRACKING_EXEMPT_PATHS`), debounce server-backed search inputs (>= 350 ms with `AbortController`), gate fetches during mandatory first-login onboarding, and poll through `startVisibleInterval` with tab-resume cooldown so hidden tabs and tab switches never storm D1.
+- Schema changes are numbered `.d1.sql` + `.pg.sql` migration pairs, registered in `scripts/check-db-schema-parity.cjs` when they serve a hot path; drop strictly redundant indexes covered by longer indexes after verifying plans with `EXPLAIN QUERY PLAN`.
 
 ---
 
 ## 5. GraphQL Integration & Streamlined Fetching
-- Provide a robust `/graphql` interface to enable fine-grained field selection, batched fetching, and prevent over-fetching across all enterprise domains.
+- Provide a `/graphql` interface for fine-grained field selection and batched fetching across all enterprise domains. Follow AGENTS.md section 8.
+- Resolvers push filters and pagination into SQL, apply the same scoping as the REST controllers, and resolve identity lookups once per request. Move resolvers that answer from in-memory store data to scoped D1 reads before frontend screens adopt them.
 
 ---
 

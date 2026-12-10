@@ -442,4 +442,50 @@ describe('GET /api/vendors/:id/payment-links and invoice download', () => {
 
     expect(res.statusCode).toBe(500);
   });
+
+  test('charges only the price difference when upgrading from connect to select', async () => {
+    storeService.updateVendor(vendor.id, { subscriptionPlan: 'connect' });
+    zohoPaymentService.createPaymentLink.mockResolvedValueOnce({
+      zohoPaymentLinkId: 'zoho-upgrade-diff',
+      paymentUrl: 'https://payments.zoho.in/upgrade-diff',
+      status: 'active',
+      rawResponse: {},
+    });
+
+    const res = await request(app)
+      .post(`/api/vendors/${vendor.id}/payment-link`)
+      .set(authHeader('vendor'))
+      .send({ plan: 'select', billingDuration: '12_months' });
+
+    expect(res.statusCode).toBe(200);
+    const callArg = zohoPaymentService.createPaymentLink.mock.calls[0][0];
+    expect(callArg.planLabel).toContain('(Upgrade from Connect)');
+    expect(callArg.amountInr).toBeLessThan(
+      require('../src/config/constants').computeZohoPlanAmount('select', '12_months')
+    );
+  });
+
+  test('carries over remaining Connect credits when activating Select upgrade', () => {
+    storeService.updateVendor(vendor.id, {
+      subscriptionPlan: 'connect',
+      rfqDownloadsUsed: 1,
+      bonusRfqCredits: 0,
+    });
+    const link = storeService.createPaymentLinkRecord({
+      id: 'pl-upgrade-carryover',
+      zohoPaymentLinkId: 'zoho-upgrade-carryover',
+      vendorId: vendor.id,
+      payerType: 'vendor',
+      planId: 'select',
+      amount: 100,
+      paymentUrl: 'https://payments.zoho.in/carryover',
+      status: 'PAID',
+    });
+
+    const activated = storeService.activateVendorSubscriptionFromPayment(link.id);
+    expect(activated.activated).toBe(true);
+    const credits = storeService.getVendorRfqCredits(vendor.id);
+    expect(credits.subscriptionPlan).toBe('select');
+    expect(credits.freeCreditsRemaining).toBe(99);
+  });
 });

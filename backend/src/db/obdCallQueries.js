@@ -1,7 +1,9 @@
 const pool = require('./pool');
 const { logger } = require('../services/loggerService');
 
-// One row per OBD (outbound voice) campaign placed for one vendor on one RFQ.
+// One row per OBD (outbound voice) call placed for one vendor on one RFQ.
+// One ICS campaign can call several vendors; each call's row key is then
+// "<ICS campaign ID>:<phone>" (older rows use the bare campaign ID).
 // The ICS gateway reports call results by campaign, so this table is what ties
 // a result back to the RFQ and vendor it belongs to. Without it the webhook
 // would have to guess from the phone number across every customer's RFQs.
@@ -44,6 +46,7 @@ const D1_CREATE_TABLE_SQL = `CREATE TABLE IF NOT EXISTS obd_call_campaigns (
 )`;
 
 const INDEX_SQL = 'CREATE INDEX IF NOT EXISTS idx_obd_call_campaigns_phone_created ON obd_call_campaigns (phone, created_at)';
+const RFQ_VENDOR_INDEX_SQL = 'CREATE INDEX IF NOT EXISTS idx_obd_call_campaigns_rfq_vendor_created ON obd_call_campaigns (rfq_number, vendor_id, created_at DESC)';
 
 const SELECT_COLUMNS = `campaign_id, rfq_id, rfq_number, vendor_id, vendor_name, phone, buyer_account_id,
   source, status, duration, dtmf, created_at, updated_at, completed_at`;
@@ -56,6 +59,7 @@ function isMissingTableError(err) {
 async function ensureTable() {
   await pool.query(PG_CREATE_TABLE_SQL, [], { d1: true, d1Text: D1_CREATE_TABLE_SQL });
   await pool.query(INDEX_SQL, [], { d1: true });
+  await pool.query(RFQ_VENDOR_INDEX_SQL, [], { d1: true });
 }
 
 async function runWithTableRetry(fn) {
@@ -108,6 +112,22 @@ async function getCallCampaign(campaignId) {
 }
 
 /**
+ * Every call stored for one ICS campaign. A campaign can call several numbers;
+ * each call is stored as "<campaign ID>:<phone>".
+ */
+async function getCallsForCampaign(campaignId) {
+  if (!pool.hasStorage() || !campaignId) return [];
+  const result = await runWithTableRetry(() => pool.query(
+    `SELECT ${SELECT_COLUMNS} FROM obd_call_campaigns
+      WHERE campaign_id = $1 OR campaign_id LIKE $2
+      LIMIT 500`,
+    [String(campaignId), `${String(campaignId)}:%`],
+    { d1: true }
+  ));
+  return result?.rows || [];
+}
+
+/**
  * The campaigns still waiting for a result on one phone number, newest first.
  * Used only when the gateway's callback carries a phone number but no
  * campaign ID; the caller decides whether the match is unambiguous.
@@ -122,6 +142,45 @@ async function getOpenCallCampaignsForPhone(phone, sinceIso) {
     { d1: true }
   ));
   return result?.rows || [];
+}
+
+/** Keys and times of every call placed since a time (to count ICS campaigns), oldest first. */
+async function getCallsCreatedSince(sinceIso) {
+  if (!pool.hasStorage() || !sinceIso) return [];
+  const result = await runWithTableRetry(() => pool.query(
+    `SELECT campaign_id, created_at FROM obd_call_campaigns
+      WHERE created_at >= $1
+      ORDER BY created_at ASC LIMIT 5000`,
+    [sinceIso],
+    { d1: true }
+  ));
+  return result?.rows || [];
+}
+
+/** Every call placed to one phone number since a time (any RFQ, any result), newest first. */
+async function getCallsForPhoneSince(phone, sinceIso) {
+  if (!pool.hasStorage() || !phone || !sinceIso) return [];
+  const result = await runWithTableRetry(() => pool.query(
+    `SELECT ${SELECT_COLUMNS} FROM obd_call_campaigns
+      WHERE phone = $1 AND created_at >= $2
+      ORDER BY created_at DESC LIMIT 20`,
+    [String(phone), sinceIso],
+    { d1: true }
+  ));
+  return result?.rows || [];
+}
+
+/** The newest campaign placed for one vendor on one RFQ, or null. */
+async function getLatestCallCampaignForVendor(rfqNumber, vendorId) {
+  if (!pool.hasStorage() || !rfqNumber || !vendorId) return null;
+  const result = await runWithTableRetry(() => pool.query(
+    `SELECT ${SELECT_COLUMNS} FROM obd_call_campaigns
+      WHERE rfq_number = $1 AND vendor_id = $2
+      ORDER BY created_at DESC LIMIT 1`,
+    [String(rfqNumber), String(vendorId)],
+    { d1: true }
+  ));
+  return result?.rows?.[0] || null;
 }
 
 async function completeCallCampaign(campaignId, { status, duration, dtmf } = {}) {
@@ -146,7 +205,11 @@ async function completeCallCampaign(campaignId, { status, duration, dtmf } = {})
 module.exports = {
   insertCallCampaign,
   getCallCampaign,
+  getCallsForCampaign,
   getOpenCallCampaignsForPhone,
+  getCallsForPhoneSince,
+  getCallsCreatedSince,
+  getLatestCallCampaignForVendor,
   completeCallCampaign,
   ensureTable,
   isMissingTableError,

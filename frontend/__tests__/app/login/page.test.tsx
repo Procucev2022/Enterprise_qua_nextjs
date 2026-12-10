@@ -713,6 +713,37 @@ describe('LoginPage', () => {
 
       expect(screen.getByRole('button', { name: /Request Login OTP/i })).toBeInTheDocument();
     });
+
+    it('shows the SMS fallback banner on Step 2 when email fails and SMS succeeds', async () => {
+      (authClient.requestOtp as jest.Mock).mockResolvedValue({
+        success: true,
+        message: 'Verification OTP sent to your mobile +91 9876543210. The email could not be delivered right now.',
+        delivery: { email: 'failed', sms: 'sent' },
+      });
+
+      render(<LoginPage />);
+      switchToOtp();
+      fillOtpIdentity('buyer@procucev.com');
+      fireEvent.click(screen.getByRole('button', { name: /Request Login OTP/i }));
+
+      await waitFor(() => {
+        expect(
+          screen.getByText(/Verification OTP sent to your mobile \+91 9876543210 because email could not be delivered right now\./i)
+        ).toBeInTheDocument();
+      });
+      expect(screen.queryByText(/has been emailed to/i)).not.toBeInTheDocument();
+
+      // Clicking Resend OTP updates banner back to email when email succeeds
+      (authClient.requestOtp as jest.Mock).mockResolvedValueOnce({
+        success: true,
+        message: 'Verification OTP dispatched',
+        delivery: { email: 'sent', sms: 'sent' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: /Resend OTP/i }));
+      await waitFor(() => {
+        expect(screen.getByText(/has been emailed to/i)).toBeInTheDocument();
+      });
+    });
   });
 
   describe('registration', () => {
@@ -1433,6 +1464,137 @@ describe('LoginPage', () => {
       expect((screen.getByLabelText(/Registered Email ID/i) as HTMLInputElement).value).toBe(
         'another.buyer@company.com'
       );
+    });
+
+    it('trims leading and trailing spaces from pasted credentials before password sign-in', async () => {
+      (authClient.loginWithPassword as jest.Mock).mockResolvedValue({
+        success: true,
+        user: {
+          id: 'v-1',
+          email: 'vendor@supplier.com',
+          role: 'vendor',
+          name: 'Supplier Contact',
+          passwordChangeRequired: true,
+        },
+      });
+
+      render(<LoginPage />);
+
+      fireEvent.change(screen.getByLabelText(/Registered Email ID/i), {
+        target: { value: '  vendor@supplier.com  ' },
+      });
+      fireEvent.change(screen.getByLabelText(/Registered Mobile Number/i), {
+        target: { value: ' 9876543210 ' },
+      });
+      fireEvent.change(screen.getByPlaceholderText(AUTH.fieldPlaceholders.password), {
+        target: { value: '  TempPass#123  ' },
+      });
+
+      fireEvent.submit(screen.getByPlaceholderText(AUTH.fieldPlaceholders.password).closest('form') as HTMLFormElement);
+
+      await waitFor(() => {
+        expect(authClient.loginWithPassword).toHaveBeenCalledWith(
+          'vendor@supplier.com',
+          'TempPass#123',
+          '9876543210'
+        );
+      });
+    });
+
+    it('rejects a whitespace-only password on sign-in', async () => {
+      render(<LoginPage />);
+
+      fireEvent.change(screen.getByLabelText(/Registered Email ID/i), {
+        target: { value: 'vendor@supplier.com' },
+      });
+      fireEvent.change(screen.getByLabelText(/Registered Mobile Number/i), {
+        target: { value: '9876543210' },
+      });
+      fireEvent.change(screen.getByPlaceholderText(AUTH.fieldPlaceholders.password), {
+        target: { value: '   ' },
+      });
+
+      fireEvent.submit(screen.getByPlaceholderText(AUTH.fieldPlaceholders.password).closest('form') as HTMLFormElement);
+
+      await waitFor(() => {
+        expect(showToast).toHaveBeenCalledWith(
+          AUTH.missingFieldsTitle,
+          AUTH.loginFieldsRequired,
+          'warning'
+        );
+      });
+      expect(authClient.loginWithPassword).not.toHaveBeenCalled();
+    });
+
+    it('trims email/password on paste and blur and preserves all 10 mobile digits when pasting with leading spaces', async () => {
+      (authClient.loginWithPassword as jest.Mock).mockResolvedValue({
+        success: true,
+        user: { id: 'v1', email: 'setose4673@knyda.com', role: 'vendor' },
+      });
+
+      render(<LoginPage />);
+
+      const emailInput = screen.getByLabelText(/Registered Email ID/i) as HTMLInputElement;
+      const mobileInput = screen.getByLabelText(/Registered Mobile Number/i) as HTMLInputElement;
+      const passwordInput = screen.getByPlaceholderText(AUTH.fieldPlaceholders.password) as HTMLInputElement;
+
+      fireEvent.paste(emailInput, { clipboardData: { getData: () => '  setose4673@knyda.com  ' } });
+      expect(emailInput.value).toBe('setose4673@knyda.com');
+
+      fireEvent.paste(mobileInput, { clipboardData: { getData: () => ' 9381877098 ' } });
+      expect(mobileInput.value).toBe('9381877098');
+
+      fireEvent.paste(passwordInput, { clipboardData: { getData: () => '  udjHr#7a!v75  ' } });
+      expect(passwordInput.value).toBe('udjHr#7a!v75');
+
+      fireEvent.change(emailInput, { target: { value: '  setose4673@knyda.com  ' } });
+      fireEvent.blur(emailInput);
+      expect(emailInput.value).toBe('setose4673@knyda.com');
+
+      fireEvent.change(passwordInput, { target: { value: '  udjHr#7a!v75  ' } });
+      fireEvent.blur(passwordInput);
+      expect(passwordInput.value).toBe('udjHr#7a!v75');
+
+      fireEvent.submit(passwordInput.closest('form') as HTMLFormElement);
+
+      await waitFor(() => {
+        expect(authClient.loginWithPassword).toHaveBeenCalledWith(
+          'setose4673@knyda.com',
+          'udjHr#7a!v75',
+          '9381877098'
+        );
+      });
+
+      // Also verify OTP tab & Create Account tab paste/blur trimming and mobile 10-digit preservation
+      fireEvent.click(screen.getByRole('button', { name: 'Email OTP' }));
+      const otpEmail = screen.getByLabelText(/Registered Email ID/i) as HTMLInputElement;
+      const otpMobile = screen.getByLabelText(/Registered Mobile Number/i) as HTMLInputElement;
+      fireEvent.change(otpEmail, { target: { value: '' } });
+      fireEvent.paste(otpEmail, { clipboardData: { getData: () => '  otp@knyda.com  ' } });
+      expect(otpEmail.value).toBe('otp@knyda.com');
+      fireEvent.change(otpEmail, { target: { value: '  otp2@knyda.com  ' } });
+      fireEvent.blur(otpEmail);
+      expect(otpEmail.value).toBe('otp2@knyda.com');
+      fireEvent.change(otpMobile, { target: { value: '' } });
+      fireEvent.paste(otpMobile, { clipboardData: { getData: () => ' 9381877098 ' } });
+      expect(otpMobile.value).toBe('9381877098');
+
+      fireEvent.click(screen.getByRole('button', { name: /Create Account/i }));
+      const regEmail = screen.getByPlaceholderText(AUTH.fieldPlaceholders.corporateEmail) as HTMLInputElement;
+      const regMobile = screen.getByPlaceholderText(AUTH.fieldPlaceholders.mobileNumber) as HTMLInputElement;
+      const regPass = screen.getByLabelText(/^Password$/i) as HTMLInputElement;
+      fireEvent.paste(regEmail, { clipboardData: { getData: () => '  reg@knyda.com  ' } });
+      expect(regEmail.value).toBe('reg@knyda.com');
+      fireEvent.change(regEmail, { target: { value: '  reg2@knyda.com  ' } });
+      fireEvent.blur(regEmail);
+      expect(regEmail.value).toBe('reg2@knyda.com');
+      fireEvent.paste(regMobile, { clipboardData: { getData: () => ' 9381877098 ' } });
+      expect(regMobile.value).toBe('9381877098');
+      fireEvent.paste(regPass, { clipboardData: { getData: () => '  StrongPass123!  ' } });
+      expect(regPass.value).toBe('StrongPass123!');
+      fireEvent.change(regPass, { target: { value: '  StrongPass456!  ' } });
+      fireEvent.blur(regPass);
+      expect(regPass.value).toBe('StrongPass456!');
     });
   });
 });

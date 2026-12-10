@@ -356,7 +356,7 @@ describe('WhatsApp agent-bot bridge', () => {
         expect((await request(app).get('/api/bot/vendor-plans').set(BOT)).status).toBe(200);
         expect((await request(app).get('/api/bot').set(BOT)).status).toBe(404);
         expect(hydrate).not.toHaveBeenCalled();
-        await request(app).get('/api/rfqs');
+        await request(app).get('/api/audit');
         expect(hydrate).toHaveBeenCalledTimes(1);
       } finally {
         storeService.isHydratedFromDB = wasHydrated;

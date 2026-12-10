@@ -243,21 +243,24 @@ async function requireVendorDirectorySession(req, res, next) {
     });
   }
 
-  try {
-    await vendorDirectorySessionQueries.updateSessionActivity(session.id);
-  } catch (actErr) {
-    if (actErr.code === 'PERSISTENCE_UNAVAILABLE') {
-      logger.error('Vendor Directory activity update could not be persisted', {
-        error: actErr,
-        sessionId: session.id,
-      }, 'AUTH_MIDDLEWARE');
-      return res.status(503).json({
-        success: false,
-        retryable: true,
-        error: AUTH_MESSAGES.VENDOR_DIRECTORY_SESSION_STORAGE_UNAVAILABLE,
-      });
+  const activityThrottleSeconds = Number(VENDOR_DIRECTORY_AUTH_CONFIG.ACTIVITY_WRITE_THROTTLE_SECONDS) || 60;
+  if (elapsedSeconds >= activityThrottleSeconds) {
+    try {
+      await vendorDirectorySessionQueries.updateSessionActivity(session.id);
+    } catch (actErr) {
+      if (actErr.code === 'PERSISTENCE_UNAVAILABLE') {
+        logger.error('Vendor Directory activity update could not be persisted', {
+          error: actErr,
+          sessionId: session.id,
+        }, 'AUTH_MIDDLEWARE');
+        return res.status(503).json({
+          success: false,
+          retryable: true,
+          error: AUTH_MESSAGES.VENDOR_DIRECTORY_SESSION_STORAGE_UNAVAILABLE,
+        });
+      }
+      logger.warn('Failed to update directory session activity', { error: actErr, sessionId: session.id }, 'AUTH_MIDDLEWARE');
     }
-    logger.warn('Failed to update directory session activity', { error: actErr, sessionId: session.id }, 'AUTH_MIDDLEWARE');
   }
 
   req.directorySession = session;

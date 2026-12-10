@@ -895,6 +895,74 @@ describe('InviteVendorsModal — All Vendors tab', () => {
       });
     });
 
+    test('All Vendors tab: pasting 20 vendor company names searches server with max pageSize, auto-selects all 20, and invites all 20', async () => {
+      const twentyCompanies = Array.from({ length: 20 }, (_, i) =>
+        candidate({
+          id: `v-company-20-${i + 1}`,
+          name: `Apex Industrial Solutions ${i + 1} Pvt Ltd`,
+          email: `sales${i + 1}@apex-ind-${i + 1}.com`,
+          majorCategory: 'Packaging',
+        })
+      );
+      const pastedNamesText = twentyCompanies.map((v) => v.name).join('\r\n');
+
+      mockFetchCandidates.mockResolvedValue({ success: true, candidates: [] });
+      mockFetchAllVendors
+        .mockResolvedValueOnce({
+          success: true,
+          candidates: [candidate({ id: 'v-initial', name: 'Initial Vendor', email: 'init@example.com' })],
+          pagination: { page: 1, pageSize: 50, total: 633911, totalPages: 12679 },
+        })
+        .mockResolvedValueOnce({
+          success: true,
+          candidates: twentyCompanies,
+          pagination: { page: 1, pageSize: 200, total: 20, totalPages: 1 },
+        });
+      mockInvite.mockResolvedValue({ success: true, rfq: RFQ, invitedCount: 20 });
+
+      render(<InviteVendorsModal isOpen={true} rfq={RFQ} onClose={jest.fn()} />);
+
+      await waitFor(() => expect(mockFetchCandidates).toHaveBeenCalledTimes(1));
+      fireEvent.click(screen.getByTestId('invite-tab-all'));
+      await waitFor(() => expect(mockFetchAllVendors).toHaveBeenCalledTimes(1));
+
+      const searchInput = screen.getByTestId('invite-vendors-search');
+      fireEvent.paste(searchInput, {
+        clipboardData: {
+          getData: () => pastedNamesText,
+        },
+      });
+
+      await waitFor(() => {
+        expect(mockFetchAllVendors).toHaveBeenCalledWith(
+          expect.objectContaining({
+            page: 1,
+            pageSize: 200,
+            search: twentyCompanies.map((v) => v.name).join(', '),
+          })
+        );
+      });
+
+      await waitFor(() => {
+        expect(screen.getByTestId('invite-paste-summary')).toHaveTextContent(
+          formatString(S.pasteSummaryAllMatched, { matched: 20 })
+        );
+      });
+
+      const selectedBar = screen.getByTestId('selected-vendors-bar');
+      expect(within(selectedBar).getByText(`✓ ${twentyCompanies[0].name}`)).toBeInTheDocument();
+      expect(within(selectedBar).getByText(`✓ ${twentyCompanies[19].name}`)).toBeInTheDocument();
+      expect(screen.getByTestId('selected-vendor-count')).toHaveTextContent('20/20');
+
+      fireEvent.click(screen.getByTestId('invite-selected-vendors-btn'));
+      await waitFor(() => {
+        expect(mockInvite).toHaveBeenCalledWith(
+          RFQ.id,
+          twentyCompanies.map((v) => v.id)
+        );
+      });
+    });
+
     test('All Vendors tab: pasting 20 emails with missing records reports matched & not found after server search, and clears summary on search failure', async () => {
       const eighteenVendors = Array.from({ length: 18 }, (_, i) =>
         candidate({
@@ -1361,6 +1429,101 @@ describe('InviteVendorsModal — All Vendors tab', () => {
           }),
         })
       );
+    });
+
+    test('does not close Add New Vendor modal on outside backdrop clicks, preserves form data, and closes only via X/Cancel while parent modal still closes on backdrop click', async () => {
+      render(<InviteVendorsModal isOpen={true} rfq={RFQ} onClose={mockOnClose} onInvited={mockOnInvited} />);
+      await waitFor(() => expect(screen.getByText(S.noCandidates)).toBeInTheDocument());
+
+      // Open Add New Vendor modal
+      fireEvent.click(screen.getByTestId('add-new-vendor-button'));
+      const addVendorBackdrop = screen.getByTestId('add-vendor-modal');
+
+      // Populate form fields
+      const companyInput = within(addVendorBackdrop).getByPlaceholderText(S.companyNamePlaceholder) as HTMLInputElement;
+      const contactInput = within(addVendorBackdrop).getByPlaceholderText(S.contactPersonPlaceholder) as HTMLInputElement;
+      const phoneInput = within(addVendorBackdrop).getByPlaceholderText(S.contactNumberPlaceholder) as HTMLInputElement;
+      const emailInput = within(addVendorBackdrop).getByPlaceholderText(S.emailPlaceholder) as HTMLInputElement;
+
+      fireEvent.change(companyInput, { target: { value: 'Preserved Vendor Co' } });
+      fireEvent.change(contactInput, { target: { value: 'Rohan Mehta' } });
+      fireEvent.change(phoneInput, { target: { value: '+91 98765 11111' } });
+      fireEvent.change(emailInput, { target: { value: 'rohan@preserved.test' } });
+
+      // Click outside on the Add New Vendor dark backdrop multiple times
+      fireEvent.mouseDown(addVendorBackdrop);
+      fireEvent.click(addVendorBackdrop);
+      fireEvent.click(addVendorBackdrop);
+
+      // Modal stays open and all entered data is preserved; parent modal also stays open
+      expect(screen.getByTestId('add-vendor-modal')).toBeInTheDocument();
+      expect(mockOnClose).not.toHaveBeenCalled();
+      expect(companyInput.value).toBe('Preserved Vendor Co');
+      expect(contactInput.value).toBe('Rohan Mehta');
+      expect(phoneInput.value).toBe('9876511111');
+      expect(emailInput.value).toBe('rohan@preserved.test');
+
+      // Explicit close via top-right X button closes Add New Vendor cleanly without closing parent InviteVendorsModal
+      fireEvent.click(within(addVendorBackdrop).getByRole('button', { name: S.closeAria }));
+      expect(screen.queryByTestId('add-vendor-modal')).not.toBeInTheDocument();
+      expect(mockOnClose).not.toHaveBeenCalled();
+
+      // Parent InviteVendorsModal still closes on outside backdrop click
+      fireEvent.click(screen.getByTestId('invite-vendors-modal'));
+      expect(mockOnClose).toHaveBeenCalledTimes(1);
+    });
+
+    test('caps Contact Number at 10 digits on type/paste, strips hyphens/non-digits, and trims Email/text fields on paste and blur', () => {
+      render(<InviteVendorsModal isOpen={true} rfq={RFQ} onClose={mockOnClose} onInvited={mockOnInvited} />);
+      fireEvent.click(screen.getByTestId('add-new-vendor-button'));
+      const modal = screen.getByTestId('add-vendor-modal');
+
+      const companyInput = within(modal).getByPlaceholderText(S.companyNamePlaceholder) as HTMLInputElement;
+      const contactInput = within(modal).getByPlaceholderText(S.contactPersonPlaceholder) as HTMLInputElement;
+      const phoneInput = within(modal).getByPlaceholderText(S.contactNumberPlaceholder) as HTMLInputElement;
+      const emailInput = within(modal).getByPlaceholderText(S.emailPlaceholder) as HTMLInputElement;
+
+      // Typing/pasting >10 digits with hyphens caps at 10 digits and flags invalid leading digit
+      fireEvent.change(phoneInput, { target: { value: '47658697089-80986767899878' } });
+      expect(phoneInput.value).toBe('4765869708');
+      expect(within(modal).getByText(UI_STRINGS.vendorFormValidation.invalidPhoneError)).toBeInTheDocument();
+
+      // Pasting mobile with leading/trailing spaces preserves all 10 digits
+      fireEvent.change(phoneInput, { target: { value: '' } });
+      fireEvent.paste(phoneInput, {
+        clipboardData: { getData: () => '  9381877098  ' },
+      });
+      expect(phoneInput.value).toBe('9381877098');
+      expect(within(modal).queryByText(UI_STRINGS.vendorFormValidation.invalidPhoneError)).not.toBeInTheDocument();
+
+      // Non-digits only are blocked
+      fireEvent.change(phoneInput, { target: { value: 'abc' } });
+      expect(phoneInput.value).toBe('');
+
+      // Trims Email, Company Name, and Contact Person on paste and blur
+      fireEvent.paste(emailInput, { clipboardData: { getData: () => '  vendor@example.com  ' } });
+      expect(emailInput.value).toBe('vendor@example.com');
+      fireEvent.change(emailInput, { target: { value: '  spaced@example.com  ' } });
+      fireEvent.blur(emailInput);
+      expect(emailInput.value).toBe('spaced@example.com');
+
+      fireEvent.paste(companyInput, { clipboardData: { getData: () => '  Acme Co  ' } });
+      expect(companyInput.value).toBe('Acme Co');
+      fireEvent.change(companyInput, { target: { value: '  Acme Two  ' } });
+      fireEvent.blur(companyInput);
+      expect(companyInput.value).toBe('Acme Two');
+
+      fireEvent.paste(contactInput, { clipboardData: { getData: () => '  Arun Kumar  ' } });
+      expect(contactInput.value).toBe('Arun Kumar');
+
+      const stateInput = within(modal).getByPlaceholderText(S.statePlaceholder) as HTMLInputElement;
+      const cityInput = within(modal).getByPlaceholderText(S.cityPlaceholder) as HTMLInputElement;
+      fireEvent.change(stateInput, { target: { value: '  Karnataka  ' } });
+      fireEvent.blur(stateInput);
+      expect(stateInput.value).toBe('Karnataka');
+      fireEvent.change(cityInput, { target: { value: '  Bengaluru  ' } });
+      fireEvent.blur(cityInput);
+      expect(cityInput.value).toBe('Bengaluru');
     });
   });
 });

@@ -39,6 +39,9 @@ beforeEach(() => {
     saved[key] = process.env[key];
     delete process.env[key];
   }
+  // Set default CHASER_WHATSAPP_DELAY_MS as it is required and has no hardcoded fallback
+  // 12 hours = 12 * 60 * 60 * 1000 = 43200000 milliseconds
+  process.env.CHASER_WHATSAPP_DELAY_MS = '43200000';
 });
 afterEach(() => {
   for (const key of [...ZOHO_ENV, ...CHASER_ENV]) {
@@ -254,14 +257,26 @@ describe('CHASER_DELAYS', () => {
     Object.assign(process.env, {
       CHASER_SMS_DELAY_MS: '',
       CHASER_CALL_DELAY_MS: '-5',
-      CHASER_WHATSAPP_DELAY_MS: 'soon',
+      CHASER_WHATSAPP_DELAY_MS: '43200000',
+      CHASER_EMAIL_DELAY_MS: '',
     });
     const { CHASER_DELAYS } = loadConstants();
     expect(CHASER_DELAYS).toMatchObject({
       SMS_MS: 5 * 60 * 1000,
       CALL_MS: 6 * 60 * 60 * 1000,
-      WHATSAPP_MS: 12 * 60 * 60 * 1000,
+      WHATSAPP_MS: 43200000,
+      EMAIL_MS: 24 * 60 * 60 * 1000,
     });
+  });
+
+  test('falls back to 12h default when CHASER_WHATSAPP_DELAY_MS is invalid or missing', () => {
+    Object.assign(process.env, {
+      CHASER_WHATSAPP_DELAY_MS: 'soon',
+    });
+    expect(loadConstants().CHASER_DELAYS.WHATSAPP_MS).toBe(12 * 60 * 60 * 1000);
+
+    delete process.env.CHASER_WHATSAPP_DELAY_MS;
+    expect(loadConstants().CHASER_DELAYS.WHATSAPP_MS).toBe(12 * 60 * 60 * 1000);
   });
 });
 
@@ -465,7 +480,84 @@ describe('GEMINI_CONFIG getters and setters', () => {
     GEMINI_CONFIG.MODELS = [];
     expect(GEMINI_CONFIG.PRIMARY_MODEL).toBe('gemini-3.5-flash-lite');
 
-    GEMINI_CONFIG.MODELS = origModels;
+    GEMINI_CONFIG.MODELS = null;
+    expect(GEMINI_CONFIG.MODELS).toEqual(origModels);
+  });
+
+  test('resolves GEMINI_UI_MODELS, GEMINI_MODELS, GEMINI_EMAIL_MODELS, and GEMINI_FAST_MODELS from process.env and __CF_ENV__', () => {
+    const savedUi = process.env.GEMINI_UI_MODELS;
+    const savedLegacy = process.env.GEMINI_MODELS;
+    const savedEmail = process.env.GEMINI_EMAIL_MODELS;
+    const savedFast = process.env.GEMINI_FAST_MODELS;
+    const savedCfEnv = globalThis.__CF_ENV__;
+
+    try {
+      GEMINI_CONFIG.MODELS = null;
+      GEMINI_CONFIG.EMAIL_MODELS = null;
+      GEMINI_CONFIG.FAST_MODELS = null;
+      delete process.env.GEMINI_UI_MODELS;
+      delete process.env.GEMINI_MODELS;
+      delete process.env.GEMINI_EMAIL_MODELS;
+      delete process.env.GEMINI_FAST_MODELS;
+      delete globalThis.__CF_ENV__;
+
+      // Code defaults: UI starts with flash-lite; email starts with gemini-4-hydrogen
+      expect(GEMINI_CONFIG.UI_MODELS[0]).toBe('gemini-3.5-flash-lite');
+      expect(GEMINI_CONFIG.EMAIL_MODELS[0]).toBe('gemini-4-hydrogen');
+      expect(GEMINI_CONFIG.FAST_MODELS).toEqual(GEMINI_CONFIG.MODELS);
+
+      // Blank env values fall back safely to defaults
+      process.env.GEMINI_MODELS = '   ';
+      process.env.GEMINI_EMAIL_MODELS = '';
+      expect(GEMINI_CONFIG.MODELS[0]).toBe('gemini-3.5-flash-lite');
+      expect(GEMINI_CONFIG.EMAIL_MODELS[0]).toBe('gemini-4-hydrogen');
+
+      // Legacy GEMINI_MODELS overrides UI models when GEMINI_UI_MODELS is unset
+      process.env.GEMINI_MODELS = 'gemini-3.6-flash, gemini-3.5-flash, gemini-3.6-flash';
+      expect(GEMINI_CONFIG.MODELS).toEqual(['gemini-3.6-flash', 'gemini-3.5-flash']);
+
+      // GEMINI_UI_MODELS takes precedence over GEMINI_MODELS; GEMINI_EMAIL_MODELS & GEMINI_FAST_MODELS independent
+      process.env.GEMINI_UI_MODELS = 'gemini-3.5-flash-lite, gemini-4-hydrogen';
+      process.env.GEMINI_EMAIL_MODELS = 'gemini-4-hydrogen, gemini-3.8-flash';
+      process.env.GEMINI_FAST_MODELS = 'gemini-3.1-flash-lite';
+      expect(GEMINI_CONFIG.MODELS).toEqual(['gemini-3.5-flash-lite', 'gemini-4-hydrogen']);
+      expect(GEMINI_CONFIG.EMAIL_MODELS).toEqual(['gemini-4-hydrogen', 'gemini-3.8-flash']);
+      expect(GEMINI_CONFIG.FAST_MODELS).toEqual(['gemini-3.1-flash-lite']);
+
+      // Cloudflare Worker globalThis.__CF_ENV__ fallback when process.env is unset
+      delete process.env.GEMINI_UI_MODELS;
+      delete process.env.GEMINI_MODELS;
+      delete process.env.GEMINI_EMAIL_MODELS;
+      delete process.env.GEMINI_FAST_MODELS;
+      globalThis.__CF_ENV__ = {
+        GEMINI_UI_MODELS: 'cf-ui-1, cf-ui-2',
+        GEMINI_EMAIL_MODELS: 'cf-email-1, cf-email-2',
+      };
+      expect(GEMINI_CONFIG.MODELS).toEqual(['cf-ui-1', 'cf-ui-2']);
+      expect(GEMINI_CONFIG.EMAIL_MODELS).toEqual(['cf-email-1', 'cf-email-2']);
+
+      // UI_MODELS alias setter + EMAIL_MODELS / FAST_MODELS direct setters
+      GEMINI_CONFIG.UI_MODELS = 'override-ui-1, override-ui-2';
+      GEMINI_CONFIG.EMAIL_MODELS = ['override-email-1'];
+      GEMINI_CONFIG.FAST_MODELS = ['override-fast-1'];
+      expect(GEMINI_CONFIG.MODELS).toEqual(['override-ui-1', 'override-ui-2']);
+      expect(GEMINI_CONFIG.EMAIL_MODELS).toEqual(['override-email-1']);
+      expect(GEMINI_CONFIG.FAST_MODELS).toEqual(['override-fast-1']);
+    } finally {
+      GEMINI_CONFIG.MODELS = null;
+      GEMINI_CONFIG.EMAIL_MODELS = null;
+      GEMINI_CONFIG.FAST_MODELS = null;
+      if (savedUi === undefined) delete process.env.GEMINI_UI_MODELS;
+      else process.env.GEMINI_UI_MODELS = savedUi;
+      if (savedLegacy === undefined) delete process.env.GEMINI_MODELS;
+      else process.env.GEMINI_MODELS = savedLegacy;
+      if (savedEmail === undefined) delete process.env.GEMINI_EMAIL_MODELS;
+      else process.env.GEMINI_EMAIL_MODELS = savedEmail;
+      if (savedFast === undefined) delete process.env.GEMINI_FAST_MODELS;
+      else process.env.GEMINI_FAST_MODELS = savedFast;
+      if (savedCfEnv === undefined) delete globalThis.__CF_ENV__;
+      else globalThis.__CF_ENV__ = savedCfEnv;
+    }
   });
 });
 
@@ -846,7 +938,7 @@ describe('config/constants.js environment-only configuration', () => {
       CREDIT_APPROVER_EMAIL: 'credit@corp.test',
       DAILY_RFQ_REPORT_EMAILS: 'ops@corp.test, lead@corp.test',
       EMAIL_GATEWAY_ADDRESS: 'buyer-intake@corp.test',
-      VENDOR_EMAIL_GATEWAY_ADDRESS: 'vendor-intake@corp.test',
+      VENDOR_DIRECT_RFQ_EMAIL_ADDRESS: 'vendor-intake@corp.test',
     });
     expect(constants.APPROVER_CONFIG.map((approver) => approver.email)).toEqual(['director@corp.test', 'management@corp.test', 'manager@corp.test']);
     expect(constants.CREDIT_APPROVAL_APPROVERS).toEqual(['Srinu Sir', 'Rao Sir', 'Sudheer Sir']);
@@ -959,7 +1051,6 @@ describe('free trial credits, moved message objects and ticket constants', () =>
     expect(rawWrangler).toContain('quateam@procucev.com');
     expect(rawWrangler).toContain('sudheer.kangala@procucev.com');
     expect(rawWrangler).not.toContain('anshul.goel@procucev.com');
-    expect(rawWrangler).not.toContain('gmtrfq@procucev.com');
     expect(constantsSource).toContain('EXCLUDED_DAILY_REPORT_RECIPIENTS');
 
     expect(wrangler.triggers?.crons).toContain('* * * * *');
@@ -973,6 +1064,13 @@ describe('free trial credits, moved message objects and ticket constants', () =>
     expect(prodVars.GMAIL_SENDER_EMAIL).toBe('rfq@procucev.com');
     expect(prodVars.EMAIL_GATEWAY_AUTO_REGISTER).toBe('true');
     expect(prodVars.EMAIL_GATEWAY_TRUSTED_FORWARDERS).toBe('invitations@procucev.com,invitations@procucev.store');
+    expect(prodVars.DAILY_RFQ_REPORT_EMAILS).not.toContain('gmtrfq@procucev.com');
+    expect(prodVars.VENDOR_INVITE_GATEWAY_ENABLED).toBe('true');
+    expect(prodVars.VENDOR_DIRECT_RFQ_GATEWAY_ENABLED).toBe('true');
+    expect(prodVars.VENDOR_INVITE_EMAIL_ADDRESS).toBe('invitations@procucev.com');
+    expect(prodVars.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS).toBe('gmtrfq@procucev.com');
+    expect(prodVars.VENDOR_EMAIL_GATEWAY_ENABLED).toBeUndefined();
+    expect(prodVars.VENDOR_SMTP_USER).toBeUndefined();
 
     const productionVars = wrangler.env?.production?.vars || {};
     expect(productionVars.EMAIL_GATEWAY_ENABLED).toBe('true');
@@ -994,17 +1092,17 @@ describe('free trial credits, moved message objects and ticket constants', () =>
     expect(testVars.OTP_GMAIL_SENDER_EMAIL).toBe('notificationsprocucev@gmail.com');
     expect(testVars.SMTP_USER).toBe('notificationsprocucev@gmail.com');
     expect(testVars.SMTP_FROM).toBe('notificationsprocucev@gmail.com');
-    expect(testVars.VENDOR_EMAIL_GATEWAY_ENABLED).toBe('true');
     expect(testVars.VENDOR_INVITE_GATEWAY_ENABLED).toBe('true');
     expect(testVars.VENDOR_DIRECT_RFQ_GATEWAY_ENABLED).toBe('true');
     expect(testVars.VENDOR_INVITE_EMAIL_ADDRESS).toBe('invitationsprocucev@gmail.com');
-    expect(testVars.VENDOR_INVITE_GMAIL_SENDER_EMAIL).toBe('invitationsprocucev@gmail.com');
     expect(testVars.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS).toBe('gmtrfqprocucev@gmail.com');
-    expect(testVars.VENDOR_DIRECT_RFQ_GMAIL_SENDER_EMAIL).toBe('gmtrfqprocucev@gmail.com');
-    expect(testVars.VENDOR_EMAIL_GATEWAY_USER).toBe('gmtrfqprocucev@gmail.com');
-    expect(testVars.VENDOR_EMAIL_GATEWAY_ADDRESS).toBe('gmtrfqprocucev@gmail.com');
-    expect(testVars.VENDOR_GMAIL_SENDER_EMAIL).toBe('gmtrfqprocucev@gmail.com');
-    expect(testVars.VENDOR_SMTP_USER).toBe('gmtrfqprocucev@gmail.com');
+    expect(testVars.VENDOR_EMAIL_GATEWAY_ENABLED).toBeUndefined();
+    expect(testVars.VENDOR_INVITE_GMAIL_SENDER_EMAIL).toBeUndefined();
+    expect(testVars.VENDOR_DIRECT_RFQ_GMAIL_SENDER_EMAIL).toBeUndefined();
+    expect(testVars.VENDOR_EMAIL_GATEWAY_USER).toBeUndefined();
+    expect(testVars.VENDOR_EMAIL_GATEWAY_ADDRESS).toBeUndefined();
+    expect(testVars.VENDOR_GMAIL_SENDER_EMAIL).toBeUndefined();
+    expect(testVars.VENDOR_SMTP_USER).toBeUndefined();
   });
 
   test('QUOTE_FAILURE_ALERT and VENDOR_QUOTE_SUPPORT_CC exclude quateam@procucev.com and default to gmtrfq, anshul, veerababu', () => {
@@ -1126,5 +1224,29 @@ describe('free trial credits, moved message objects and ticket constants', () =>
       state: 'Texas',
       pincode: '78701',
     });
+  });
+
+  test('getConfiguredNotificationsMailbox resolves notifications env vars strictly in precedence order without hardcoding', () => {
+    const { getConfiguredNotificationsMailbox, ACCOUNT_CREDENTIALS_MAILBOX_CHANNEL } = require('../src/config/constants');
+    expect(ACCOUNT_CREDENTIALS_MAILBOX_CHANNEL).toBe('notifications');
+    expect(getConfiguredNotificationsMailbox({})).toBe('');
+    expect(
+      getConfiguredNotificationsMailbox({
+        OTP_GMAIL_SENDER_EMAIL: ' otp-sender@procucev.store ',
+      })
+    ).toBe('otp-sender@procucev.store');
+    expect(
+      getConfiguredNotificationsMailbox({
+        NOTIFICATIONS_GMAIL_SENDER_EMAIL: ' notifications-gmail@procucev.store ',
+        OTP_GMAIL_SENDER_EMAIL: 'otp-sender@procucev.store',
+      })
+    ).toBe('notifications-gmail@procucev.store');
+    expect(
+      getConfiguredNotificationsMailbox({
+        NOTIFICATIONS_EMAIL_ADDRESS: ' notifications@procucev.store ',
+        NOTIFICATIONS_GMAIL_SENDER_EMAIL: 'notifications-gmail@procucev.store',
+        OTP_GMAIL_SENDER_EMAIL: 'otp-sender@procucev.store',
+      })
+    ).toBe('notifications@procucev.store');
   });
 });

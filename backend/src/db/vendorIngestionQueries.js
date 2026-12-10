@@ -545,6 +545,10 @@ function mapRowToVendorMaster(row) {
     pincode: loc.pincode,
     gstin: text(row.gstin) || text(rawMeta.gstin) || text(rawMeta.gstNumber) || text(rawMeta.gst) || null,
     rating: numeric(row.rating),
+    ...(text(rawMeta.majorCategory) ? { majorCategory: text(rawMeta.majorCategory) } : {}),
+    ...(Array.isArray(rawMeta.minorCategories) ? { minorCategories: rawMeta.minorCategories } : {}),
+    ...(Array.isArray(rawMeta.clientMappedCategories) ? { clientMappedCategories: rawMeta.clientMappedCategories } : {}),
+    ...(Array.isArray(rawMeta.itemsSupplied) ? { itemsSupplied: rawMeta.itemsSupplied } : {}),
     ...(rawMeta.isActive === false || rawMeta.disabled === true || String(rawMeta.status || '').trim().toUpperCase() === 'INACTIVE'
       ? {
           isActive: false,

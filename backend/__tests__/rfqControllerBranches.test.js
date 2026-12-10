@@ -131,6 +131,28 @@ describe('rfqController Comprehensive Branch Coverage', () => {
 
       storeService.getRFQsPage.mockRestore();
     });
+
+    test('getAllRFQs serves the page from storage without re-syncing the in-memory RFQ list', async () => {
+      const syncSpy = jest.spyOn(storeService, 'syncRFQsFromDB');
+      const pageSpy = jest.spyOn(storeService, 'getRFQsPage').mockResolvedValue({
+        rows: [{ id: 'rfq-page-only', rfqNumber: 'RFQ-PAGE-ONLY' }],
+        total: 1,
+        page: 1,
+        limit: 100,
+        totalPages: 1,
+      });
+      const res = mockRes();
+      const next = jest.fn();
+
+      await rfqController.getAllRFQs({ user: { role: 'category_manager' }, query: {} }, res, next);
+
+      expect(next).not.toHaveBeenCalled();
+      expect(res.data.data).toEqual([{ id: 'rfq-page-only', rfqNumber: 'RFQ-PAGE-ONLY' }]);
+      expect(pageSpy).toHaveBeenCalledTimes(1);
+      expect(syncSpy).not.toHaveBeenCalled();
+      syncSpy.mockRestore();
+      pageSpy.mockRestore();
+    });
   });
 
   describe('getVendorCandidates, inviteVendors, and validateVendorCategories', () => {
@@ -985,6 +1007,29 @@ describe('rfqController Comprehensive Branch Coverage', () => {
         next
       );
       expect(resDlOk.headers['Content-Type']).toBe('application/pdf');
+      expect(resDlOk.headers['Content-Disposition']).toBe('attachment; filename="quote.pdf"');
+
+      // downloadQuoteAttachment inline view mode (?inline=true) + unsealed vs 48h sealed buyer check
+      const resInlineOk = mockRes();
+      await rfqController.downloadQuoteAttachment(
+        { user: { role: 'vendor', id: 'v-att-1', email: 'v@test.com' }, params: { id: 'rfq-att-1', attachmentId: 'att-found' }, query: { inline: 'true' } },
+        resInlineOk,
+        next
+      );
+      expect(resInlineOk.headers['Content-Type']).toBe('application/pdf');
+      expect(resInlineOk.headers['Content-Disposition']).toBe('inline; filename="quote.pdf"');
+
+      rfq.buyerAccountId = 'ba-1';
+      jest.spyOn(storeService, 'ensureBuyerAccountForUser').mockResolvedValue({ id: 'ba-1' });
+      const resBuyerSealed = mockRes();
+      await rfqController.downloadQuoteAttachment(
+        { user: { role: 'buyer', buyerAccountId: 'ba-1', email: 'b@test.com' }, params: { id: 'rfq-att-1', attachmentId: 'att-found' }, query: { inline: '1' } },
+        resBuyerSealed,
+        next
+      );
+      expect(resBuyerSealed.statusCode).toBe(403);
+
+      storeService.ensureBuyerAccountForUser.mockRestore();
 
       storeService.getRFQByIdAsync.mockRestore();
       storeService.getVendorById.mockRestore();
@@ -1308,6 +1353,61 @@ describe('rfqController Comprehensive Branch Coverage', () => {
       storeService.updateVendor.mockRestore();
       storeService.unlockRFQForVendor.mockRestore();
     });
+
+    test('rejects downloadRFQ, generateEmailPreview, and addQuote for Closed and Expired RFQs without deducting credits', async () => {
+      const next = jest.fn();
+      const unlockSpy = jest.spyOn(storeService, 'unlockRFQForVendor').mockResolvedValue({ success: true });
+      const quoteSpy = jest.spyOn(storeService, 'submitVendorQuoteDurably').mockResolvedValue({ success: true });
+      jest.spyOn(storeService, 'getVendorById').mockReturnValue({ id: 'v-closed-1', email: 'v@closed.com' });
+      jest.spyOn(storeService, 'vendorCoversRFQ').mockReturnValue(true);
+
+      for (const status of ['Closed', 'Expired']) {
+        const closedRfq = { id: `rfq-${status.toLowerCase()}`, rfqNumber: `RFQ-${status}`, status };
+        jest.spyOn(storeService, 'getRFQByIdAsync').mockResolvedValue(closedRfq);
+        jest.spyOn(storeService, 'getRFQById').mockReturnValue(closedRfq);
+
+        const resDl = mockRes();
+        await rfqController.downloadRFQ(
+          { user: { role: 'vendor', id: 'v-closed-1', email: 'v@closed.com' }, params: { id: closedRfq.id } },
+          resDl,
+          next
+        );
+        expect(resDl.statusCode).toBe(400);
+        expect(resDl.data).toMatchObject({ success: false, closed: true });
+
+        const resPreview = mockRes();
+        await rfqController.generateEmailPreview(
+          { user: { role: 'vendor', id: 'v-closed-1', email: 'v@closed.com' }, params: { id: closedRfq.id }, query: {} },
+          resPreview,
+          next
+        );
+        expect(resPreview.statusCode).toBe(400);
+        expect(resPreview.data).toMatchObject({ success: false, closed: true });
+
+        const resQuote = mockRes();
+        await rfqController.addQuote(
+          {
+            user: { role: 'vendor', id: 'v-closed-1', email: 'v@closed.com' },
+            params: { id: closedRfq.id },
+            body: { unitPrice: 1000, totalPrice: 1000, leadTimeDays: 5 },
+          },
+          resQuote,
+          next
+        );
+        expect(resQuote.statusCode).toBe(400);
+        expect(resQuote.data).toMatchObject({ success: false, closed: true });
+      }
+
+      expect(unlockSpy).not.toHaveBeenCalled();
+      expect(quoteSpy).not.toHaveBeenCalled();
+
+      storeService.getRFQByIdAsync.mockRestore();
+      storeService.getRFQById.mockRestore();
+      storeService.getVendorById.mockRestore();
+      storeService.vendorCoversRFQ.mockRestore();
+      unlockSpy.mockRestore();
+      quoteSpy.mockRestore();
+    });
   });
 
   describe('addInquiry and replyInquiry comprehensive suite', () => {
@@ -1325,8 +1425,8 @@ describe('rfqController Comprehensive Branch Coverage', () => {
       await rfqController.addInquiry({ params: { id: 'rfq-1' }, body: { message: 'Question' } }, res404, next);
       expect(res404.statusCode).toBe(404);
 
-      // Fallback to rfqNumber when id is not found
-      const rfqFallback = { id: 'rfq-1', rfqNumber: 'RFQ-001', title: 'Pumps RFQ' };
+      // Fallback to rfqNumber when id is not found. A public (Mode 0) RFQ, so the vendor may open it.
+      const rfqFallback = { id: 'rfq-1', rfqNumber: 'RFQ-001', title: 'Pumps RFQ', sourcingMode: 'mode_0' };
       storeService.getRFQByIdAsync.mockImplementation(async (targetId) => targetId === 'RFQ-001' ? rfqFallback : null);
       jest.spyOn(storeService, 'addInquiryToRFQ').mockReturnValue({
         inquiry: { id: 'inq-fb', message: 'Question' },
@@ -1334,7 +1434,12 @@ describe('rfqController Comprehensive Branch Coverage', () => {
       });
       const resFb = mockRes();
       await rfqController.addInquiry(
-        { params: { id: 'opp-unknown' }, body: { message: 'Question', rfqNumber: 'RFQ-001' }, user: { role: 'vendor', id: 'v-1' } },
+        {
+          params: { id: 'opp-unknown' },
+          body: { message: 'Question', rfqNumber: 'RFQ-001' },
+          user: { role: 'vendor', id: 'v-1' },
+          _resolvedVendor: { id: 'v-1', email: 'v-1@test.com' },
+        },
         resFb,
         next
       );
@@ -1342,7 +1447,7 @@ describe('rfqController Comprehensive Branch Coverage', () => {
       storeService.addInquiryToRFQ.mockRestore();
 
       // addInquiryToRFQ returns null
-      const rfq = { id: 'rfq-1', rfqNumber: 'RFQ-001', title: 'Pumps RFQ' };
+      const rfq = { id: 'rfq-1', rfqNumber: 'RFQ-001', title: 'Pumps RFQ', sourcingMode: 'mode_0' };
       storeService.getRFQByIdAsync.mockResolvedValue(rfq);
       jest.spyOn(storeService, 'addInquiryToRFQ').mockReturnValue(null);
       const resNull = mockRes();
@@ -1361,6 +1466,7 @@ describe('rfqController Comprehensive Branch Coverage', () => {
           params: { id: 'rfq-1' },
           body: { message: 'Question', vendorEmail: 'v@test.com', vendorName: 'Vendor Name' },
           user: { role: 'vendor', id: 'v-1', email: 'v@test.com' },
+          _resolvedVendor: { id: 'v-1', email: 'v@test.com' },
         },
         resOk,
         next
@@ -1380,7 +1486,7 @@ describe('rfqController Comprehensive Branch Coverage', () => {
     });
 
     test('addInquiry tracks Worker email delivery and logs provider refusal', async () => {
-      const rfq = { id: 'rfq-inq-refused', rfqNumber: 'RFQ-INQ-REFUSED', title: 'Pumps RFQ' };
+      const rfq = { id: 'rfq-inq-refused', rfqNumber: 'RFQ-INQ-REFUSED', title: 'Pumps RFQ', sourcingMode: 'mode_0' };
       jest.spyOn(storeService, 'getRFQByIdAsync').mockResolvedValue(rfq);
       jest.spyOn(storeService, 'addInquiryToRFQ').mockReturnValue({
         inquiry: { id: 'inq-refused', message: 'Question' },
@@ -1400,6 +1506,7 @@ describe('rfqController Comprehensive Branch Coverage', () => {
             params: { id: rfq.id },
             body: { message: 'Question', vendorEmail: 'vendor@example.com' },
             user: { role: 'vendor', id: 'vendor-inq', email: 'vendor@example.com' },
+            _resolvedVendor: { id: 'vendor-inq', email: 'vendor@example.com' },
           },
           response,
           jest.fn()
@@ -1426,7 +1533,7 @@ describe('rfqController Comprehensive Branch Coverage', () => {
     });
 
     test('addInquiry dispatches a durable acknowledgement without sending a second direct email', async () => {
-      const rfq = { id: 'rfq-inq-durable', rfqNumber: 'RFQ-INQ-DURABLE', title: 'Pumps RFQ' };
+      const rfq = { id: 'rfq-inq-durable', rfqNumber: 'RFQ-INQ-DURABLE', title: 'Pumps RFQ', sourcingMode: 'mode_0' };
       jest.spyOn(storeService, 'getRFQByIdAsync').mockResolvedValue(rfq);
       const addInquirySpy = jest.spyOn(storeService, 'addInquiryToRFQ').mockReturnValue({
         inquiry: { id: 'inq-durable', message: 'Question' },
@@ -1447,6 +1554,7 @@ describe('rfqController Comprehensive Branch Coverage', () => {
             params: { id: rfq.id },
             body: { message: 'Question', vendorEmail: 'vendor@example.com' },
             user: { role: 'vendor', id: 'vendor-inq', email: 'vendor@example.com' },
+            _resolvedVendor: { id: 'vendor-inq', email: 'vendor@example.com' },
           },
           response,
           jest.fn()
@@ -1467,7 +1575,7 @@ describe('rfqController Comprehensive Branch Coverage', () => {
     });
 
     test('does not resend the acknowledgement when the inquiry message is a duplicate', async () => {
-      const rfq = { id: 'rfq-inq-duplicate', rfqNumber: 'RFQ-INQ-DUPLICATE', title: 'Pumps RFQ' };
+      const rfq = { id: 'rfq-inq-duplicate', rfqNumber: 'RFQ-INQ-DUPLICATE', title: 'Pumps RFQ', sourcingMode: 'mode_0' };
       jest.spyOn(storeService, 'getRFQByIdAsync').mockResolvedValue(rfq);
       jest.spyOn(storeService, 'addInquiryToRFQ').mockReturnValue({
         inquiry: { id: 'inq-duplicate', message: 'Question' },
@@ -1483,6 +1591,7 @@ describe('rfqController Comprehensive Branch Coverage', () => {
           params: { id: rfq.id },
           body: { message: 'Question', vendorEmail: 'vendor@example.com' },
           user: { role: 'vendor', id: 'vendor-inq', email: 'vendor@example.com' },
+          _resolvedVendor: { id: 'vendor-inq', email: 'vendor@example.com' },
         },
         response,
         jest.fn()
@@ -2371,7 +2480,7 @@ describe('rfqController Comprehensive Branch Coverage', () => {
       const resOldQuote = mockRes();
       await rfqController.getRFQById(reqV0Sig, resOldQuote, next);
       expect(resOldQuote.statusCode).toBe(200);
-      expect(resOldQuote.data.data.buyerDetailsHidden).toBe(false);
+      expect(resOldQuote.data.data.buyerDetailsHidden).toBe(true);
 
       // Line 346: getRFQs with summary = 'true'
       jest.spyOn(storeService, 'syncRFQsFromDB').mockResolvedValue(undefined);
@@ -2516,7 +2625,7 @@ describe('rfqController Comprehensive Branch Coverage', () => {
       expect(resPoOk.data.poNumber).toBe('PO-2026-001');
 
       // Line 1939: addInquiry with rejected sendVendorIssueAcknowledgementEmail
-      storeService.getRFQByIdAsync.mockResolvedValue({ id: 'rfq-inq-ack', rfqNumber: 'RFQ-INQ-001', title: 'Inq RFQ' });
+      storeService.getRFQByIdAsync.mockResolvedValue({ id: 'rfq-inq-ack', rfqNumber: 'RFQ-INQ-001', title: 'Inq RFQ', buyerAccountId: 'ba-inq' });
       jest.spyOn(storeService, 'addInquiryToRFQ').mockReturnValue({
         inquiry: { id: 'inq-ack-1', message: 'Help' },
         updatedRfq: { id: 'rfq-inq-ack' },
@@ -2528,6 +2637,7 @@ describe('rfqController Comprehensive Branch Coverage', () => {
           params: { id: 'rfq-inq-ack' },
           body: { message: 'Inquiry message', vendorEmail: 'v@inq.com' },
           user: { role: 'buyer', email: 'b@inq.com' },
+          _resolvedRfqScope: { role: 'buyer', restricted: true, buyerAccountId: 'ba-inq', user: { role: 'buyer', email: 'b@inq.com' } },
         },
         resInqAck,
         next
@@ -2693,9 +2803,21 @@ describe('rfqController Comprehensive Branch Coverage', () => {
           listRes,
           next
         );
-        expect(syncSpy).toHaveBeenCalledWith(true, 'buyer-sync-1');
+        expect(syncSpy).toHaveBeenCalledWith(true, 'buyer-sync-1', 50);
         expect(listRes.setHeader).toHaveBeenCalledWith('Cache-Control', 'private, no-cache, no-store, must-revalidate');
         expect(listRes.data.data[0].status).toBe('Closed');
+
+        syncSpy.mockClear();
+        const cappedRes = { ...mockRes(), setHeader: jest.fn() };
+        await rfqController.getRFQs(
+          {
+            query: { limit: '25' },
+            user: { role: 'buyer', buyerAccountId: 'buyer-sync-1', email: 'buyer@sync.test' },
+          },
+          cappedRes,
+          next
+        );
+        expect(syncSpy).toHaveBeenCalledWith(true, 'buyer-sync-1', 25);
       } finally {
         getByIdSpy.mockRestore();
         getByIdAsyncSpy.mockRestore();

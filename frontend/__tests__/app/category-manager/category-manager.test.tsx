@@ -573,8 +573,9 @@ describe('Category Manager Screens Suite', () => {
       const vendorsCard = screen.getByText('Avg Vendors / RFQ').closest('button') as HTMLButtonElement;
       const responseCard = screen.getByText('Vendor Response Rate').closest('button') as HTMLButtonElement;
 
-      // The fixtures record no follow-up attempts, so the response rate is a dash rather than a percentage.
-      expect(within(responseCard).getByText(UI_STRINGS.dataLoad.emptyCell)).toBeInTheDocument();
+      // The fixtures record no follow-up attempts, so once the RFQs load (a spinner stands in until then)
+      // the response rate is a dash rather than a percentage.
+      expect(await within(responseCard).findByText(UI_STRINGS.dataLoad.emptyCell)).toBeInTheDocument();
 
       // The fixture RFQ has no assignedVendors, so the per-RFQ average is a real 0.0 once the RFQ loads.
       await waitFor(() => expect(within(vendorsCard).getByText('0.0')).toBeInTheDocument());
@@ -1365,37 +1366,23 @@ describe('Category Manager Screens Suite', () => {
   });
 
   describe('CategorySummaryDashboard Screen', () => {
-    test('renders category governance table with timeframe switches, search, and expansion', async () => {
+    test('renders category governance table with 5 KPI buttons, search, and details', async () => {
       renderWithProvider(<CategorySummaryDashboard />);
 
-      expect(screen.getByText(/Active Categories/i)).toBeInTheDocument();
-      await waitFor(() => expect(screen.getAllByText(/13 Divisions/i)[0]).toBeInTheDocument());
-
-      // Timeframe switches
-      const sevenDaysBtn = screen.getByRole('button', { name: /7 Days/i });
-      fireEvent.click(sevenDaysBtn);
-
-      const thirtyDaysBtn = screen.getByRole('button', { name: /30 Days/i });
-      fireEvent.click(thirtyDaysBtn);
-
-      const ninetyDaysBtn = screen.getByRole('button', { name: /90 Days/i });
-      fireEvent.click(ninetyDaysBtn);
-
-      const oneEightyDaysBtn = screen.getByRole('button', { name: /180 Days/i });
-      fireEvent.click(oneEightyDaysBtn);
-
-      const oneYearBtn = screen.getByRole('button', { name: /1 Year/i });
-      fireEvent.click(oneYearBtn);
+      expect(screen.getByText(/TOTAL DIVISION/i)).toBeInTheDocument();
+      expect(screen.getByText(/TOTAL CATEGORIES/i)).toBeInTheDocument();
+      await waitFor(() => expect(screen.getAllByText(/Civil Works/i)[0]).toBeInTheDocument());
 
       // Search filter
-      const searchInput = screen.getByPlaceholderText(/Search category, buyer, or vendor/i);
+      const searchInput = screen.getByPlaceholderText(/Search division, category, buyer, or vendor/i);
       fireEvent.change(searchInput, { target: { value: 'Civil' } });
       expect(screen.getAllByText(/Civil Works/i)[0]).toBeInTheDocument();
 
-      // Expand category row
+      // Open division details modal
       const detailsBtns = screen.getAllByRole('button', { name: /Details/i });
       if (detailsBtns.length > 0) {
         fireEvent.click(detailsBtns[0]);
+        fireEvent.keyDown(window, { key: 'Escape' });
       }
 
       // Clear search

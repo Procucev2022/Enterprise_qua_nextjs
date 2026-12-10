@@ -4,11 +4,13 @@ const { sanitizePublicVendor } = require('./vendorController');
 const { isRetryableD1Error } = require('../db/d1Bridge');
 const { buyerScopeIdsFor } = require('../services/buyerVendorScope');
 const vendorIngestionQueries = require('../db/vendorIngestionQueries');
+const vendorUploadHistoryQueries = require('../db/vendorUploadHistoryQueries');
 const buyerProfileQueries = require('../db/buyerProfileQueries');
 const {
   resolveVendorLocationFields,
   isPlaceholderVendorCategory,
   normalizeVendorCategoryList,
+  canAccessUnmaskedVendorContacts,
 } = require('../config/constants');
 const categoryTaxonomyMaster = require('../config/categoryTaxonomyMaster.json');
 
@@ -39,16 +41,18 @@ async function loadBuyerMasterFallbackVendors({ user, resolvedBuyerAccount, buye
     if (!orgId) return [];
 
     const session = await vendorIngestionQueries.findLatestSession(orgId);
-    if (session && (session.status === 'DRAFT' || session.status === 'VENDOR_MASTER_STORED')) {
-      return [];
-    }
+    const isUnconfirmedSession = Boolean(
+      session && (session.status === 'DRAFT' || session.status === 'VENDOR_MASTER_STORED')
+    );
     const orgRecords =
       typeof vendorIngestionQueries.findOrganizationVendorMasterRecords === 'function'
         ? await vendorIngestionQueries.findOrganizationVendorMasterRecords(orgId, 500)
         : [];
-    let masterRecords = Array.isArray(orgRecords) && orgRecords.length > 0 ? orgRecords : [];
+    let masterRecords = Array.isArray(orgRecords) && orgRecords.length > 0
+      ? orgRecords.filter((rec) => !isUnconfirmedSession || !session?.id || rec?.sessionId !== session.id)
+      : [];
     if (masterRecords.length === 0) {
-      if (!session || !session.id) return [];
+      if (isUnconfirmedSession || !session || !session.id) return [];
       masterRecords = await vendorIngestionQueries.findVendorMasterRecords(session.id, orgId, 500);
     }
     if (!Array.isArray(masterRecords) || masterRecords.length === 0) return [];
@@ -104,7 +108,11 @@ async function loadBuyerMasterFallbackVendors({ user, resolvedBuyerAccount, buye
       const mapping = mappingByRecordId.get(rec.id);
       const isRejectedMapping =
         mapping?.status === 'SELF_MAP_REQUIRED' || mapping?.reviewAction === 'REJECTED';
+      const hasExplicitMasterCategory = Boolean(
+        rec.majorCategory && !isPlaceholderVendorCategory(rec.majorCategory)
+      );
       const rawMajorCandidates = [
+        hasExplicitMasterCategory ? rec.majorCategory : null,
         mapping?.buyerMajorCategory,
         !isRejectedMapping ? mapping?.aiSuggestion?.majorCategory : null,
         rec.majorCategory,
@@ -112,7 +120,9 @@ async function loadBuyerMasterFallbackVendors({ user, resolvedBuyerAccount, buye
       const resolvedMajor =
         rawMajorCandidates.find((candidate) => typeof candidate === 'string' && !isPlaceholderVendorCategory(candidate)) || '';
       const rawMinors =
-        Array.isArray(mapping?.buyerMinorCategories) && mapping.buyerMinorCategories.length > 0
+        Array.isArray(rec.minorCategories) && rec.minorCategories.length > 0
+          ? rec.minorCategories
+          : Array.isArray(mapping?.buyerMinorCategories) && mapping.buyerMinorCategories.length > 0
           ? mapping.buyerMinorCategories
           : !isRejectedMapping && Array.isArray(mapping?.aiSuggestion?.minorCategories) && mapping.aiSuggestion.minorCategories.length > 0
             ? mapping.aiSuggestion.minorCategories
@@ -244,6 +254,8 @@ async function getBootstrap(req, res, next) {
     try {
       data = await storeService.getBootstrapData(scopedBuyerArg, bootstrapSessionEmail, {
         includeManagementCollections: isManagementUser,
+        // The vendor portal only reads the signed-in vendor's own record from this payload.
+        sessionVendorOnly: Boolean(user && user.role === 'vendor'),
       });
     } catch (error) {
       if (!isRetryableD1Error(error)) throw error;
@@ -301,7 +313,114 @@ async function getBootstrap(req, res, next) {
     ]
       .filter(Boolean)
       .map((value) => String(value).toLowerCase());
-    const buyerOwnedVendors = rawVendors.filter((vendor) => {
+    const buyerOrgNames = [
+      resolvedBuyerAccount?.organizationName,
+      user?.orgName,
+      user?.organizationName,
+    ]
+      .filter(Boolean)
+      .map((value) => String(value).trim().toLowerCase());
+
+    const ownHistoryEmailSet = new Set();
+    const otherBuyerHistoryEmailSet = new Set();
+    const historyFallbackVendors = [];
+    if (isBuyer) {
+      const historyOwnerKeys = Array.from(new Set([
+        buyerId,
+        resolvedBuyerAccount?.id,
+        user.orgId,
+        user.organizationId,
+        user.sub,
+        user.id,
+      ].filter(Boolean).map((v) => String(v).trim())));
+      const historyBuyerIds = Array.from(new Set([
+        buyerId,
+        resolvedBuyerAccount?.id,
+        user.orgId,
+        user.organizationId,
+      ].filter(Boolean).map((v) => String(v).trim())));
+
+      let ownHistoryEntries = [];
+      let recentUploadEmailEntries = [];
+      try {
+        // Other buyers' batches are needed only for their owner keys and record emails, so they
+        // are read as short email lists rather than as up to 100 full vendor records each.
+        [ownHistoryEntries, recentUploadEmailEntries] = await Promise.all([
+          vendorUploadHistoryQueries.listUploadHistory({ ownerKeys: historyOwnerKeys, buyerIds: historyBuyerIds, limit: 100 }),
+          vendorUploadHistoryQueries.listRecentUploadRecordEmails(200),
+        ]);
+      } catch {
+        ownHistoryEntries = [];
+        recentUploadEmailEntries = [];
+      }
+
+      const existingKeys = new Set();
+      for (const v of rawVendors) {
+        const em = String(v.email || '').trim().toLowerCase();
+        const vid = String(v.id || '').trim().toLowerCase();
+        if (em) existingKeys.add(`email:${em}`);
+        if (vid) existingKeys.add(`id:${vid}`);
+      }
+
+      const orgCompanyName = resolvedBuyerAccount?.organizationName || user.orgName || null;
+      for (const entry of ownHistoryEntries) {
+        if (entry.status === 'FAILED' || entry.status === 'CANCELLED') continue;
+        for (const rec of entry.records || []) {
+          const em = String(rec.email || '').trim().toLowerCase();
+          if (em) ownHistoryEmailSet.add(em);
+          const recId = String(rec.id || '').trim();
+          const alreadyExists = (em && existingKeys.has(`email:${em}`)) || (recId && existingKeys.has(`id:${recId.toLowerCase()}`));
+          if (alreadyExists || (!rec.name && !em)) continue;
+          if (em) existingKeys.add(`email:${em}`);
+          historyFallbackVendors.push({
+            ...rec,
+            id: recId || `v-hist-${entry.id}-${historyFallbackVendors.length + 1}`,
+            name: rec.name || em,
+            minorCategories: Array.isArray(rec.minorCategories) ? rec.minorCategories : [],
+            clientMappedCategories: Array.isArray(rec.minorCategories) ? rec.minorCategories : [],
+            vendorSelectedCategories: [],
+            evaluated: false,
+            hasRecord: true,
+            isExistingInDatabase: true,
+            status: 'NOT EVALUATED',
+            source: 'buyer_excel',
+            isBuyerUploaded: true,
+            buyerId,
+            buyerAccountId: buyerId,
+            buyerEmail: user.email,
+            addedByBuyerCompany: orgCompanyName,
+          });
+        }
+      }
+
+      const ownScopeSet = new Set([...buyerIdentityValues, ...historyOwnerKeys.map((v) => v.toLowerCase())]);
+      for (const entry of recentUploadEmailEntries) {
+        if (entry.role !== 'buyer') continue;
+        if (ownScopeSet.has(entry.ownerKey) || ownScopeSet.has(entry.buyerId)) continue;
+        for (const em of entry.emails) {
+          if (!ownHistoryEmailSet.has(em)) {
+            otherBuyerHistoryEmailSet.add(em);
+          }
+        }
+      }
+    }
+
+    const effectiveRawVendors = [...rawVendors, ...historyFallbackVendors];
+
+    const belongsToOtherBuyerOrg = (vendor) => {
+      const addedByCompany = vendor?.addedByBuyerCompany
+        ? String(vendor.addedByBuyerCompany).trim().toLowerCase()
+        : '';
+      if (addedByCompany && buyerOrgNames.length > 0 && !buyerOrgNames.includes(addedByCompany)) {
+        return true;
+      }
+      const em = String(vendor?.email || '').trim().toLowerCase();
+      return Boolean(em && otherBuyerHistoryEmailSet.has(em) && !ownHistoryEmailSet.has(em));
+    };
+    const buyerOwnedVendors = effectiveRawVendors.filter((vendor) => {
+      if (belongsToOtherBuyerOrg(vendor)) {
+        return false;
+      }
       const explicitOwnerIds = [vendor.buyerId, vendor.buyerAccountId]
         .filter(Boolean)
         .map((value) => String(value).toLowerCase());
@@ -341,7 +460,8 @@ async function getBootstrap(req, res, next) {
         })
       : [];
 
-    const vendors = rawVendors.map((vendor) => {
+    const canUnmaskPublic = isManagementUser || canAccessUnmaskedVendorContacts(user);
+    const vendors = effectiveRawVendors.map((vendor) => {
       const isOwnVendor = sessionEmail && String(vendor.email || '').toLowerCase() === sessionEmail;
       const vendorOwnerValues = [
         vendor.buyerId,
@@ -359,12 +479,16 @@ async function getBootstrap(req, res, next) {
       const matchesExplicitOwner = explicitVendorOwnerIds.some((value) => buyerIdentityValues.includes(value));
       const isBuyerOwnedVendor =
         isBuyer &&
+        !belongsToOtherBuyerOrg(vendor) &&
         (explicitVendorOwnerIds.length > 0
           ? matchesExplicitOwner
           : (vendorOwnerValues.some((value) => buyerFallbackIdentityValues.includes(value)) ||
             (vendor.source && ['buyer_uploaded', 'vendor_master_ingestion', 'buyer_manual'].includes(vendor.source)) ||
             vendor.isBuyerEmpanelled === true));
-      return isManagementUser || isOwnVendor || isBuyerOwnedVendor ? vendor : sanitizePublicVendor(vendor);
+      if (isBuyer && !isOwnVendor && belongsToOtherBuyerOrg(vendor)) {
+        return null;
+      }
+      return canUnmaskPublic || isOwnVendor || isBuyerOwnedVendor ? vendor : sanitizePublicVendor(vendor);
     }).filter(Boolean);
 
     const scopedData = {
@@ -372,8 +496,8 @@ async function getBootstrap(req, res, next) {
       buyerAccounts: isManagementUser ? data.buyerAccounts : (isBuyer && resolvedBuyerAccount ? [resolvedBuyerAccount] : []),
       activeBuyerAccount: isManagementUser ? data.activeBuyerAccount : (isBuyer ? resolvedBuyerAccount : null),
       vendors,
-      ...(fallbackMasterVendors.length > 0
-        ? { vendorsTotal: (data.vendorsTotal || existingVendors.length) + fallbackMasterVendors.length }
+      ...(fallbackMasterVendors.length > 0 || historyFallbackVendors.length > 0
+        ? { vendorsTotal: (data.vendorsTotal || existingVendors.length) + fallbackMasterVendors.length + historyFallbackVendors.length }
         : {}),
       evaluations: isManagementUser ? evaluations : (isBuyer ? buyerEvaluations : vendorEvaluations),
       auditLogs: isManagementUser ? data.auditLogs : [],

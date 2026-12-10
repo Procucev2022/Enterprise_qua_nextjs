@@ -6,6 +6,7 @@ import {
   fetchBuyerPaymentHistory,
   fetchBuyerProfile,
   fetchBuyerProfileCompletion,
+  clearCategoryTaxonomyCache,
   fetchCategoryTaxonomy,
   fetchDispatchTemplates,
   flattenCategorySelection,
@@ -371,6 +372,33 @@ describe('buyerProfileClient', () => {
       const res = await fetchCategoryTaxonomy();
       expect(res.success).toBe(false);
       expect(res.data).toEqual([]);
+    });
+
+    test('deduplicates concurrent requests and caches unfiltered taxonomy when useCache is enabled', async () => {
+      clearCategoryTaxonomyCache();
+      const fetchMock = jest.fn().mockResolvedValue(
+        jsonResponse({ success: true, data: taxonomy, minorCategories: ['Piling', 'Laptop'], totalMinors: 2 })
+      );
+      global.fetch = fetchMock;
+      const categoryCalls = () =>
+        fetchMock.mock.calls.filter(([url]) => String(url).includes(BUYER_PROFILE_ENDPOINTS.CATEGORIES)).length;
+
+      const [first, second] = await Promise.all([
+        fetchCategoryTaxonomy(undefined, { useCache: true }),
+        fetchCategoryTaxonomy(undefined, { useCache: true }),
+      ]);
+      expect(first.success).toBe(true);
+      expect(second).toEqual(first);
+      expect(categoryCalls()).toBe(1);
+
+      const third = await fetchCategoryTaxonomy(undefined, { useCache: true });
+      expect(third).toEqual(first);
+      expect(categoryCalls()).toBe(1);
+
+      clearCategoryTaxonomyCache();
+      await fetchCategoryTaxonomy(undefined, { useCache: true });
+      expect(categoryCalls()).toBe(2);
+      clearCategoryTaxonomyCache();
     });
   });
 

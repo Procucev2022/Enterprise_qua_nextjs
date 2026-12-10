@@ -1,6 +1,7 @@
 'use client';
 
-import React, { useId, useState } from 'react';
+import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { searchCategoryOptions } from '@/lib/categorySearch';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
@@ -39,11 +40,18 @@ export default function CategorySearchInput({
   dropdownClassName,
 }: CategorySearchInputProps) {
   const listId = useId();
+  const anchorRef = useRef<HTMLDivElement>(null);
+  const dropdownRef = useRef<HTMLDivElement>(null);
   // Until the user types, the field shows the chosen category and the list shows every category.
   const [typing, setTyping] = useState(false);
   const [typed, setTyped] = useState('');
   const [open, setOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
+  const [menuPosition, setMenuPosition] = useState<{ bottom: number; left: number; width: number }>({
+    bottom: 0,
+    left: 0,
+    width: 260,
+  });
 
   const query = typing ? typed.trim() : '';
   const meetsMinChars = minChars === 0 || query.length >= minChars;
@@ -55,6 +63,45 @@ export default function CategorySearchInput({
   const hasList = expanded && meetsMinChars && shown.length > 0;
   const highlighted = Math.min(activeIndex, Math.max(shown.length - 1, 0));
   const text = typing ? typed : value;
+
+  const updateMenuPosition = useCallback(() => {
+    if (!anchorRef.current || typeof window === 'undefined') return;
+    const rect = anchorRef.current.getBoundingClientRect();
+    setMenuPosition({
+      bottom: window.innerHeight - rect.top + 6,
+      left: rect.left,
+      width: Math.max(rect.width, 260),
+    });
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!expanded) return;
+    updateMenuPosition();
+  }, [expanded, updateMenuPosition]);
+
+  useEffect(() => {
+    if (!expanded) return;
+    const handleOutsideMouseDown = (event: MouseEvent) => {
+      const target = event.target as Node | null;
+      if (
+        target &&
+        !anchorRef.current?.contains(target) &&
+        !dropdownRef.current?.contains(target)
+      ) {
+        setOpen(false);
+        setTyping(false);
+        setTyped('');
+      }
+    };
+    window.addEventListener('scroll', updateMenuPosition, true);
+    window.addEventListener('resize', updateMenuPosition);
+    document.addEventListener('mousedown', handleOutsideMouseDown);
+    return () => {
+      window.removeEventListener('scroll', updateMenuPosition, true);
+      window.removeEventListener('resize', updateMenuPosition);
+      document.removeEventListener('mousedown', handleOutsideMouseDown);
+    };
+  }, [expanded, updateMenuPosition]);
 
   const choose = (category: string) => {
     onChange(category);
@@ -109,9 +156,66 @@ export default function CategorySearchInput({
     }
   };
 
+  const dropdownMenu =
+    expanded && typeof document !== 'undefined'
+      ? createPortal(
+          <div
+            ref={dropdownRef}
+            style={{
+              position: 'fixed',
+              bottom: menuPosition.bottom,
+              left: menuPosition.left,
+              width: menuPosition.width,
+              zIndex: 9999,
+            }}
+            className={`rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 shadow-lg overflow-hidden ${
+              dropdownClassName || ''
+            }`}
+          >
+            {!meetsMinChars ? (
+              <p className="px-2.5 py-2 text-xs text-slate-500 dark:text-gray-400">
+                {formatString(UI_STRINGS.categorySearch.minCharsHint, { minChars })}
+              </p>
+            ) : shown.length > 0 ? (
+              <>
+                <p className="px-2.5 pt-1.5 pb-1 text-[10px] font-bold uppercase tracking-wide text-slate-500 dark:text-gray-400">
+                  {describeMatches(shown.length, total, searching)}
+                </p>
+                <div id={listId} role="listbox" aria-label={label} className="max-h-60 overflow-y-auto pb-1">
+                  {shown.map((option, index) => (
+                    <div
+                      key={option}
+                      id={optionId(listId, index)}
+                      role="option"
+                      aria-selected={index === highlighted}
+                      onMouseDown={(event) => {
+                        // Keeps focus in the field, so the list does not close before the choice is recorded.
+                        event.preventDefault();
+                        choose(option);
+                      }}
+                      onMouseEnter={() => setActiveIndex(index)}
+                      className={`px-2.5 py-1.5 text-xs cursor-pointer ${
+                        index === highlighted
+                          ? 'bg-indigo-50 text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-200'
+                          : 'text-slate-700 dark:text-gray-200'
+                      }`}
+                    >
+                      {option}
+                    </div>
+                  ))}
+                </div>
+              </>
+            ) : (
+              <p className="px-2.5 py-2 text-xs text-slate-500 dark:text-gray-400">{UI_STRINGS.categorySearch.noMatches}</p>
+            )}
+          </div>,
+          document.body
+        )
+      : null;
+
   return (
     <div className={`relative ${className}`}>
-      <div className="relative">
+      <div ref={anchorRef} className="relative">
         <input
           type="text"
           role="combobox"
@@ -147,51 +251,7 @@ export default function CategorySearchInput({
           </button>
         )}
       </div>
-
-      {expanded && (
-        <div
-          className={`absolute left-0 top-full z-50 mt-1 w-full min-w-[14rem] rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 shadow-lg overflow-hidden ${
-            dropdownClassName || ''
-          }`}
-        >
-          {!meetsMinChars ? (
-            <p className="px-2.5 py-2 text-xs text-slate-500 dark:text-gray-400">
-              {formatString(UI_STRINGS.categorySearch.minCharsHint, { minChars })}
-            </p>
-          ) : shown.length > 0 ? (
-            <>
-              <p className="px-2.5 pt-1.5 pb-1 text-[10px] font-bold uppercase tracking-wide text-slate-500 dark:text-gray-400">
-                {describeMatches(shown.length, total, searching)}
-              </p>
-              <div id={listId} role="listbox" aria-label={label} className="max-h-60 overflow-y-auto pb-1">
-                {shown.map((option, index) => (
-                  <div
-                    key={option}
-                    id={optionId(listId, index)}
-                    role="option"
-                    aria-selected={index === highlighted}
-                    onMouseDown={(event) => {
-                      // Keeps focus in the field, so the list does not close before the choice is recorded.
-                      event.preventDefault();
-                      choose(option);
-                    }}
-                    onMouseEnter={() => setActiveIndex(index)}
-                    className={`px-2.5 py-1.5 text-xs cursor-pointer ${
-                      index === highlighted
-                        ? 'bg-indigo-50 text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-200'
-                        : 'text-slate-700 dark:text-gray-200'
-                    }`}
-                  >
-                    {option}
-                  </div>
-                ))}
-              </div>
-            </>
-          ) : (
-            <p className="px-2.5 py-2 text-xs text-slate-500 dark:text-gray-400">{UI_STRINGS.categorySearch.noMatches}</p>
-          )}
-        </div>
-      )}
+      {dropdownMenu}
     </div>
   );
 }

@@ -15,6 +15,29 @@ function escapePdfText(str) {
     .split(')').join('\\)');
 }
 
+function formatReceiptStatus(link) {
+  if (link?.activated) return 'Paid & Activated';
+  const rawStatus = String(link?.status || '').trim().toLowerCase();
+  if (rawStatus === 'canceled' || rawStatus === 'cancelled') return 'Cancelled';
+  if (rawStatus === 'expired' || rawStatus === 'failed') return 'Failed';
+  if (rawStatus === 'paid') return 'Paid';
+  if (!rawStatus || rawStatus === 'active' || rawStatus === 'created' || rawStatus === 'pending') {
+    return 'Unpaid / Pending';
+  }
+  return String(link.status);
+}
+
+function buildReceiptRows({ link, planLabel }) {
+  return [
+    ['Payment ID', link?.id || '—'],
+    ['Zoho Payment Reference', link?.zohoPaymentLinkId || '—'],
+    ['Plan', planLabel || link?.planId || '—'],
+    ['Amount Paid', `Rs. ${Number(link?.amount || 0).toFixed(2)}`],
+    ['Status', formatReceiptStatus(link)],
+    ['Date', link?.updatedAt ? new Date(link.updatedAt).toLocaleString('en-IN') : '—'],
+  ];
+}
+
 function generatePureReceiptPdf({ link = {}, payerName, payerEmail, planLabel }) {
   const content = [];
   content.push('BT');
@@ -26,14 +49,7 @@ function generatePureReceiptPdf({ link = {}, payerName, payerEmail, planLabel })
     content.push('0 -13 Td', `(${escapePdfText(payerEmail)}) Tj`);
   }
   content.push('0 -25 Td');
-  const rows = [
-    ['Payment ID', link?.id || '—'],
-    ['Zoho Payment Reference', link?.zohoPaymentLinkId || '—'],
-    ['Plan', planLabel || link?.planId || '—'],
-    ['Amount Paid', `Rs. ${Number(link?.amount || 0).toFixed(2)}`],
-    ['Status', link?.status || '—'],
-    ['Date', link?.updatedAt ? new Date(link.updatedAt).toLocaleString('en-IN') : '—'],
-  ];
+  const rows = buildReceiptRows({ link, planLabel });
   for (const [label, val] of rows) {
     content.push(
       '/F2 10 Tf',
@@ -116,14 +132,7 @@ function generateReceiptPdf({ link, payerName, payerEmail, planLabel }) {
         if (payerEmail) doc.text(payerEmail);
         doc.moveDown(1);
 
-        const rows = [
-          ['Payment ID', link?.id || '—'],
-          ['Zoho Payment Reference', link?.zohoPaymentLinkId || '—'],
-          ['Plan', planLabel || link?.planId || '—'],
-          ['Amount Paid', `Rs. ${Number(link?.amount || 0).toFixed(2)}`],
-          ['Status', link?.status || '—'],
-          ['Date', link?.updatedAt ? new Date(link.updatedAt).toLocaleString('en-IN') : '—'],
-        ];
+        const rows = buildReceiptRows({ link, planLabel });
 
         const labelX = 50;
         const valueX = 220;
@@ -154,4 +163,4 @@ function generateReceiptPdf({ link, payerName, payerEmail, planLabel }) {
   return Promise.resolve(generatePureReceiptPdf({ link, payerName, payerEmail, planLabel }));
 }
 
-module.exports = { generateReceiptPdf, generatePureReceiptPdf };
+module.exports = { generateReceiptPdf, generatePureReceiptPdf, formatReceiptStatus };

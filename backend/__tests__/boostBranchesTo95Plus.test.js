@@ -1678,11 +1678,11 @@ describe('Full Branch & Function Benchmark Boost (>90%)', () => {
     );
     expect(smsFail.success).toBe(false);
 
-    // _dispatchReminderEmail failure
+    // _dispatchReminderEmail failure (on a vendor whose 24h reminder has not yet been sent)
     jest.spyOn(mailerService, 'sendRfqInviteEmail').mockResolvedValue({ sent: false, reason: 'SMTP rejected' });
     const emailFail = await scheduler._dispatchReminderEmail(
       { rfqNumber: 'RFQ-FUP-BOOST' },
-      { id: 'v-101', name: 'Vendor 101', email: 'v101@test.com' },
+      { id: 'v-102', name: 'Vendor 102', email: 'v102@test.com' },
       {},
       'job-mail-1'
     );
@@ -1692,7 +1692,7 @@ describe('Full Branch & Function Benchmark Boost (>90%)', () => {
     mailerService.sendRfqInviteEmail.mockResolvedValueOnce({ sent: true });
     const emailOk = await scheduler._dispatchReminderEmail(
       { rfqNumber: 'RFQ-FUP-BOOST' },
-      { id: 'v-101', name: 'Vendor 101', email: 'v101@test.com' },
+      { id: 'v-102', name: 'Vendor 102', email: 'v102@test.com' },
       {},
       'job-mail-2'
     );
@@ -1973,42 +1973,48 @@ describe('Full Branch & Function Benchmark Boost (>90%)', () => {
 
     // 6. applyVendorBuyerPrivacy branches
     expect(rfqController.applyVendorBuyerPrivacy(null, null)).toBeNull();
-    expect(rfqController.applyVendorBuyerPrivacy({ id: 'r1' }, null)).toEqual({ id: 'r1' });
+    // Without a resolved vendor record nothing on the RFQ is the viewer's (fail closed).
+    expect(rfqController.applyVendorBuyerPrivacy({ id: 'r1' }, null)).toEqual(expect.objectContaining({
+      id: 'r1',
+      quotes: [],
+      buyerDetailsHidden: true,
+      viewerAssignment: { hasAssignedVendors: false, isAssigned: false },
+    }));
     expect(rfqController.applyVendorBuyerPrivacy(null, { id: 'v1' })).toBeNull();
-    // Vendor with no quotes on RFQ
+    // Vendor with no quotes on RFQ -> buyer details hidden
     const noQuotesRes = rfqController.applyVendorBuyerPrivacy({ id: 'r-no-quotes', quotes: [] }, { id: 'v-none' });
-    expect(noQuotesRes.buyerDetailsHidden).toBe(false);
-    // Vendor matching by id
+    expect(noQuotesRes.buyerDetailsHidden).toBe(true);
+    // Vendor matching by id (within 50h -> visible)
     const resIdMatch = rfqController.applyVendorBuyerPrivacy(
       { id: 'r-quoted', quotes: [null, { vendorId: 'v-match-id', submittedAt: new Date().toISOString() }] },
       { id: 'v-match-id' }
     );
-    expect(resIdMatch.buyerDetailsHidden).toBe(true);
-    // Vendor matching by email
+    expect(resIdMatch.buyerDetailsHidden).toBe(false);
+    // Vendor matching by email (within 50h -> visible)
     const resEmailMatch = rfqController.applyVendorBuyerPrivacy(
       { id: 'r-quoted', quotes: [{ vendorEmail: 'match@v.com', createdAt: new Date().toISOString() }] },
       { email: 'match@v.com' }
     );
-    expect(resEmailMatch.buyerDetailsHidden).toBe(true);
-    // Vendor matching by qvId === vEmail
+    expect(resEmailMatch.buyerDetailsHidden).toBe(false);
+    // Vendor matching by qvId === vEmail (within 50h -> visible)
     const resIdEmailMatch = rfqController.applyVendorBuyerPrivacy(
       { id: 'r-quoted', quotes: [{ vendorId: 'match2@v.com', timestamp: new Date().toISOString() }] },
       { email: 'match2@v.com' }
     );
-    expect(resIdEmailMatch.buyerDetailsHidden).toBe(true);
-    // Vendor matching by name
+    expect(resIdEmailMatch.buyerDetailsHidden).toBe(false);
+    // Vendor matching by name (within 50h -> visible)
     const resNameMatch = rfqController.applyVendorBuyerPrivacy(
       { id: 'r-quoted', quotes: [{ vendorName: 'MatchVendorCorp', submittedAt: new Date().toISOString() }] },
       { name: 'MatchVendorCorp' }
     );
-    expect(resNameMatch.buyerDetailsHidden).toBe(true);
-    // Vendor quote older than 48h
+    expect(resNameMatch.buyerDetailsHidden).toBe(false);
+    // Vendor quote >= 50h old -> re-hidden
     const resOldMatch = rfqController.applyVendorBuyerPrivacy(
       { id: 'r-quoted', quotes: [{ vendorId: 'v-old', submittedAt: new Date(Date.now() - 50 * 3600 * 1000).toISOString() }] },
       { id: 'v-old' }
     );
-    expect(resOldMatch.buyerDetailsHidden).toBe(false);
-    // Vendor quote with no timestamp
+    expect(resOldMatch.buyerDetailsHidden).toBe(true);
+    // Vendor quote with no timestamp -> visible
     const resNoTs = rfqController.applyVendorBuyerPrivacy(
       { id: 'r-quoted', quotes: [{ vendorId: 'v-nots' }] },
       { id: 'v-nots' }

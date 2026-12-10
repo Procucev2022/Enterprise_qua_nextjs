@@ -4253,6 +4253,70 @@ describe('demo RFQ seeding', () => {
         expect(ownSpy).toHaveBeenCalledWith(['org-uuid-1', 'buyer-acc-2580'], expect.any(Number), 'buyer@example.com');
         expect(result.vendors.some((v) => v.id === 'v-dump-1')).toBe(true);
       });
+
+      test('a vendor session reads only its own record with a fresh single-row lookup, never the public page', async () => {
+        const pageSpy = jest.spyOn(domainQueries, 'getVendorsPageFromDB');
+        const buyerVendorsSpy = jest.spyOn(domainQueries, 'getVendorsByBuyerFromDB');
+        const ownLookupSpy = jest
+          .spyOn(domainQueries, 'getVendorByEmailFromDB')
+          .mockResolvedValue({ id: 'v-own', email: 'me@example.com', subscriptionPlan: 'seller_v2' });
+
+        const result = await storeService.getBootstrapData('buyer-id-from-query', 'Me@Example.com', {
+          includeManagementCollections: false,
+          sessionVendorOnly: true,
+        });
+
+        expect(ownLookupSpy).toHaveBeenCalledWith('me@example.com', { fresh: true });
+        expect(pageSpy).not.toHaveBeenCalled();
+        expect(buyerVendorsSpy).not.toHaveBeenCalled();
+        expect(result.vendors).toEqual([{ id: 'v-own', email: 'me@example.com', subscriptionPlan: 'seller_v2' }]);
+        expect(result.vendorsTotal).toBe(1);
+      });
+
+      test('a vendor session without a vendor record gets an empty list', async () => {
+        const pageSpy = jest.spyOn(domainQueries, 'getVendorsPageFromDB');
+        jest.spyOn(domainQueries, 'getVendorByEmailFromDB').mockResolvedValue(null);
+
+        const result = await storeService.getBootstrapData(null, 'unregistered@example.com', { sessionVendorOnly: true });
+
+        expect(pageSpy).not.toHaveBeenCalled();
+        expect(result.vendors).toEqual([]);
+        expect(result.vendorsTotal).toBe(0);
+      });
+
+      test('the vendor-only option needs a session email and otherwise keeps the public page', async () => {
+        const pageSpy = jest
+          .spyOn(domainQueries, 'getVendorsPageFromDB')
+          .mockResolvedValue({ rows: [{ id: 'v-public', email: 'public@example.com' }], total: 1 });
+        const ownLookupSpy = jest.spyOn(domainQueries, 'getVendorByEmailFromDB');
+
+        const result = await storeService.getBootstrapData(null, null, { sessionVendorOnly: true });
+
+        expect(pageSpy).toHaveBeenCalledWith(expect.objectContaining({ publicOnly: true }));
+        expect(ownLookupSpy).not.toHaveBeenCalled();
+        expect(result.vendors).toEqual([{ id: 'v-public', email: 'public@example.com' }]);
+      });
+
+      test('a failed vendor-only lookup is reported and rethrown', async () => {
+        const failure = new Error('vendor lookup failed');
+        jest.spyOn(domainQueries, 'getVendorByEmailFromDB').mockRejectedValue(failure);
+
+        await expect(
+          storeService.getBootstrapData(null, 'me@example.com', { sessionVendorOnly: true })
+        ).rejects.toBe(failure);
+      });
+    });
+
+    test('without configured storage the vendor-only option falls back to the in-memory list', async () => {
+      const originalPool = domainPool.pool;
+      domainPool.pool = null;
+      try {
+        const own = storeService.addVendor({ name: 'Memory Vendor', email: 'memory-vendor@example.com', majorCategory: 'Cables' });
+        const result = await storeService.getBootstrapData(null, own.email, { sessionVendorOnly: true });
+        expect(result.vendors.some((v) => v.email === own.email)).toBe(true);
+      } finally {
+        domainPool.pool = originalPool;
+      }
     });
   });
 
@@ -4974,7 +5038,7 @@ describe('Honest store state (no invented counts, ratings, outcomes or health ro
       isEscalated: false,
       ticketId: null,
     });
-    expect(reply.reply).toContain('info@procucev.com');
+    expect(reply.reply).toContain('support@procucev.com');
     expect(storeService.getAuditLogs().length).toBe(auditBefore);
   });
 

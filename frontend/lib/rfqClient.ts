@@ -43,25 +43,39 @@ function logRfqTransportFailure(operation: string, error: unknown): void {
   }, 'RFQ_CLIENT');
 }
 
-export async function downloadQuoteAttachment(
+export async function fetchQuoteAttachmentBlob(
   rfqIdOrNumber: string,
-  attachment: RFQQuoteAttachment
-): Promise<{ success: boolean; url?: string; error?: string }> {
+  attachment: RFQQuoteAttachment,
+  options?: { inline?: boolean }
+): Promise<{ success: boolean; blob?: Blob; contentType?: string | null; error?: string }> {
   const token = authClient.getToken();
+  const inlineSuffix = options?.inline ? '?inline=true' : '';
   try {
     const response = await fetch(
-      `/api/rfqs/${encodeURIComponent(rfqIdOrNumber)}/quote-attachments/${encodeURIComponent(attachment.id)}`,
+      `/api/rfqs/${encodeURIComponent(rfqIdOrNumber)}/quote-attachments/${encodeURIComponent(attachment.id)}${inlineSuffix}`,
       { headers: token ? { Authorization: `Bearer ${token}` } : {} }
     );
     if (!response.ok) {
       const body = await response.json().catch(() => ({}));
       return { success: false, error: body.error || 'The bid document could not be downloaded.' };
     }
-    return { success: true, url: URL.createObjectURL(await response.blob()) };
+    const contentType = typeof response.headers?.get === 'function' ? response.headers.get('content-type') : null;
+    return { success: true, blob: await response.blob(), contentType };
   } catch (error: unknown) {
     logRfqTransportFailure('Quote attachment download request failed', error);
     return { success: false, error: UI_STRINGS.auth.networkUnreachable };
   }
+}
+
+export async function downloadQuoteAttachment(
+  rfqIdOrNumber: string,
+  attachment: RFQQuoteAttachment
+): Promise<{ success: boolean; url?: string; error?: string }> {
+  const result = await fetchQuoteAttachmentBlob(rfqIdOrNumber, attachment);
+  if (!result.success || !result.blob) {
+    return { success: false, error: result.error || 'The bid document could not be downloaded.' };
+  }
+  return { success: true, url: URL.createObjectURL(result.blob) };
 }
 
 /**
@@ -603,6 +617,7 @@ export async function fetchAllRFQs(
     buyer?: string;
     startDate?: string;
     endDate?: string;
+    signal?: AbortSignal;
   } = {}
 ): Promise<RFQListResult> {
   const token = authClient.getToken();
@@ -621,6 +636,7 @@ export async function fetchAllRFQs(
   try {
     res = await fetch(`/api/rfqs/all${queryStr}`, {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
+      signal: options.signal,
     });
   } catch {
     return { success: false, reason: 'NETWORK', error: UI_STRINGS.auth.networkUnreachable };
@@ -781,6 +797,7 @@ export async function fetchAllVendors(
   const cleanPreferredPincode = String(preferredPincode || '').replace(/\s+/g, '');
   if (/^\d{3,6}$/.test(cleanPreferredPincode)) params.set('preferredPincode', cleanPreferredPincode);
   if (options.subscription || options.subscriptionOnly) params.set('subscription', 'true');
+  if (options.buyerUploadedOnly) params.set('buyerUploadedOnly', 'true');
 
   let res: Response;
   try {

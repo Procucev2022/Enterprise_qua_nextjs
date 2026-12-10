@@ -1,6 +1,7 @@
 const authService = require('../services/authService');
 const { logger } = require('../services/loggerService');
-const { VALIDATION_SCHEMAS, validatePayload, AUTH_MESSAGES } = require('../config/constants');
+const { VALIDATION_SCHEMAS, validatePayload, AUTH_MESSAGES, isProcucevCorporateEmail } = require('../config/constants');
+const { normalize10DigitMobileInput } = require('../config/validationSchemas');
 const { extractToken } = require('../middleware/auth');
 const vendorPresenceService = require('../services/vendorPresenceService');
 const vendorDirectorySessionQueries = require('../db/vendorDirectorySessionQueries');
@@ -56,7 +57,11 @@ async function recordSuccessfulLogin(user, ipAddress, authenticationMethod) {
 
 async function login(req, res, next) {
   try {
-    const { email, password, code, mobile } = req.body || {};
+    const rawBody = req.body || {};
+    const email = typeof rawBody.email === 'string' ? rawBody.email.trim().toLowerCase() : rawBody.email;
+    const password = typeof rawBody.password === 'string' ? rawBody.password.trim() : rawBody.password;
+    const code = typeof rawBody.code === 'string' ? rawBody.code.trim() : rawBody.code;
+    const mobile = normalize10DigitMobileInput(rawBody.mobile);
     const ipAddress = getClientIp(req);
 
     const { isValid, errors } = validatePayload(VALIDATION_SCHEMAS.login, { email, password, code, mobile });
@@ -93,13 +98,24 @@ async function login(req, res, next) {
       'AUTH_CONTROLLER'
     );
     if (respondIfAuthStorageUnavailable(res, err)) return;
+    if (err?.code === 'EMAIL_OTP_VERIFICATION_REQUIRED' || err?.requiresVerification === true) {
+      return res.status(err.statusCode || 403).json({
+        success: false,
+        code: err.code || 'EMAIL_OTP_VERIFICATION_REQUIRED',
+        requiresVerification: true,
+        error: err.message || AUTH_MESSAGES.PROCUCEV_EMAIL_VERIFICATION_REQUIRED,
+      });
+    }
     return res.status(401).json({ success: false, error: err.message || AUTH_MESSAGES.AUTH_FAILED_FALLBACK });
   }
 }
 
 async function requestOtp(req, res, next) {
   try {
-    const { email, mobile, roleHint, isRegistration } = req.body || {};
+    const rawBody = req.body || {};
+    const email = typeof rawBody.email === 'string' ? rawBody.email.trim().toLowerCase() : rawBody.email;
+    const mobile = normalize10DigitMobileInput(rawBody.mobile);
+    const { roleHint, isRegistration } = rawBody;
     const ipAddress = getClientIp(req);
 
     const { isValid, errors } = validatePayload(VALIDATION_SCHEMAS.requestOtp, { email, mobile, roleHint, isRegistration });
@@ -131,7 +147,10 @@ async function requestOtp(req, res, next) {
 
 async function verifyOtp(req, res, next) {
   try {
-    const { email, code, mobile } = req.body || {};
+    const rawBody = req.body || {};
+    const email = typeof rawBody.email === 'string' ? rawBody.email.trim().toLowerCase() : rawBody.email;
+    const code = typeof rawBody.code === 'string' ? rawBody.code.trim() : rawBody.code;
+    const mobile = normalize10DigitMobileInput(rawBody.mobile);
     const ipAddress = getClientIp(req);
 
     const { isValid, errors } = validatePayload(VALIDATION_SCHEMAS.verifyOtp, { email, code, mobile });
@@ -268,10 +287,39 @@ async function getSession(req, res, next) {
       try {
         const freshUser = await identityQueries.findUserByUuid(subjectId);
         if (freshUser) {
+          const refreshedEmail = freshUser.email || sessionUser.email;
+          const isProcucevUser = isProcucevCorporateEmail(refreshedEmail);
+          let resolvedEmailVerified;
+          if (isProcucevUser) {
+            if (
+              authService.hasExplicitUnverifiedStatus({
+                email: refreshedEmail,
+                verificationStatus: freshUser.verificationStatus,
+              })
+            ) {
+              resolvedEmailVerified = false;
+            } else if (
+              authService.isProcucevEmailVerified({
+                ...sessionUser,
+                ...freshUser,
+                email: refreshedEmail,
+                verificationStatus: freshUser.verificationStatus ?? sessionUser.verificationStatus,
+              })
+            ) {
+              resolvedEmailVerified = true;
+            } else if (typeof sessionUser.emailVerified === 'boolean') {
+              resolvedEmailVerified = sessionUser.emailVerified;
+            }
+          } else if (typeof sessionUser.emailVerified === 'boolean' || freshUser.verificationStatus) {
+            resolvedEmailVerified =
+              String(freshUser.verificationStatus || '').toUpperCase() === 'EMAIL_VERIFIED' ||
+              sessionUser.emailVerified === true;
+          }
+
           sessionUser = {
             ...sessionUser,
             id: freshUser.id || sessionUser.id || subjectId,
-            email: freshUser.email || sessionUser.email,
+            email: refreshedEmail,
             name: freshUser.name || sessionUser.name,
             role: freshUser.role || sessionUser.role,
             orgId: freshUser.orgId ?? sessionUser.orgId,
@@ -279,6 +327,8 @@ async function getSession(req, res, next) {
             mobile: freshUser.mobile || sessionUser.mobile,
             passwordChangeRequired: freshUser.resetPasswordRequired === true,
             vendorMasterUploaded: freshUser.vendorMasterUploaded === true || sessionUser.vendorMasterUploaded === true,
+            ...(freshUser.verificationStatus ? { verificationStatus: freshUser.verificationStatus } : {}),
+            ...(typeof resolvedEmailVerified === 'boolean' ? { emailVerified: resolvedEmailVerified } : {}),
           };
         }
       } catch (refreshErr) {

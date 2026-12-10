@@ -1,10 +1,23 @@
 'use client';
 
-import React, { useMemo, useState, useEffect } from 'react';
+import React, { useMemo, useState, useEffect, useCallback, useRef } from 'react';
+import Link from 'next/link';
+import { usePathname } from 'next/navigation';
 import { useApp } from '@/lib/store';
-import { RFQItem, VendorEntry, BuyerAccount } from '@/lib/types';
+import {
+  RFQItem,
+  BuyerAccount,
+  CategorySummaryResponse,
+  CategorySummaryDivision,
+  CategorySummaryAllCategory,
+  CategorySummaryTopCategory,
+  CategorySummaryRfqRecord,
+  CategorySummaryQuoteRecord,
+  CategoryDemandStatus,
+} from '@/lib/types';
 import { UI_STRINGS } from '@/lib/uiStrings';
-import { normalizeVendorRating } from '@/lib/constants';
+import { LOADING_INDICATOR_SIZES, normalizeVendorRating } from '@/lib/constants';
+import { fetchCategorySummary } from '@/lib/categoryManagerDashboardClient';
 import {
   Layers,
   Search,
@@ -12,46 +25,46 @@ import {
   ChevronRight,
   ArrowUpRight,
   ArrowDownRight,
-  BarChart3,
   X,
   FileText,
   Users,
   Building,
-  CheckCircle2,
-  ExternalLink,
   Tag,
   TrendingUp,
-  Clock,
-  ShieldCheck,
   Package,
+  RefreshCw,
+  Settings,
+  Calendar,
+  ArrowUpDown,
+  ArrowUp,
+  ArrowDown,
+  ExternalLink,
 } from 'lucide-react';
 import CompanyHoverTooltip from '@/app/components/CompanyHoverTooltip';
+import { LoadingTableRow, LoadingValue } from '@/app/components/LoadingIndicators';
+import ColumnSettingsPopup, { type ColumnDef } from '@/app/category-manager/components/ColumnSettingsPopup';
 
-// Shown wherever a value is missing from the record. Never a substitute value.
 const EMPTY_VALUE = UI_STRINGS.dataLoad.emptyCell;
+const LOADING = UI_STRINGS.loadingStates;
+const STRINGS = UI_STRINGS.categorySummary;
+const KPI_SPINNER_SIZE = LOADING_INDICATOR_SIZES.compact;
+const BADGE_SPINNER_SIZE = LOADING_INDICATOR_SIZES.syncing;
+const COLUMN_STORAGE_KEY = 'category_summary_columns_v1';
 
-type TimeframeOption = '7d' | '30d' | '90d' | '180d' | '1y';
+type SortColumnKey = 'division' | 'categories' | 'rfqs' | 'quotes' | 'trend' | 'buyers' | 'vendors' | 'actions';
+type SortDirection = 'asc' | 'desc';
+type KpiModalType = 'divisions' | 'categories' | 'topCategories' | 'rfqs' | 'quotes' | null;
 
-const TIMEFRAME_DAYS: Record<TimeframeOption, number> = { '7d': 7, '30d': 30, '90d': 90, '180d': 180, '1y': 365 };
-const TIMEFRAME_LABELS: Record<TimeframeOption, string> = {
-  '7d': 'Last 7 Days',
-  '30d': 'Last 30 Days',
-  '90d': 'Last 90 Days (Quarterly)',
-  '180d': 'Last 180 Days (Half Yearly)',
-  '1y': 'Last 1 Year (Annual)',
-};
-
-interface CategoryMetric {
-  majorCategory: string;
-  minorCount: number;
-  rfqsCount: Record<TimeframeOption, number>;
-  quotesReceived: Record<TimeframeOption, number>;
-  activeBuyers: string[];
-  availableVendorsCount: number;
-  featuredVendors: string[];
-  growthPercentage: Record<TimeframeOption, number | null>;
-  demandStatus: 'High Demand' | 'Optimal' | 'Growing' | 'Emerging' | 'No Activity';
-}
+const DEFAULT_COLUMNS: ColumnDef[] = [
+  { key: 'division', label: STRINGS.columns.division, visible: true, required: true },
+  { key: 'categories', label: STRINGS.columns.categories, visible: true },
+  { key: 'rfqs', label: STRINGS.columns.rfqs, visible: true },
+  { key: 'quotes', label: STRINGS.columns.quotes, visible: true },
+  { key: 'trend', label: STRINGS.columns.trend, visible: true },
+  { key: 'buyers', label: STRINGS.columns.buyers, visible: true },
+  { key: 'vendors', label: STRINGS.columns.vendors, visible: true },
+  { key: 'actions', label: STRINGS.columns.actions, visible: true, required: true },
+];
 
 export function parseTimestamp(value: string): number {
   const t = new Date(value).getTime();
@@ -65,8 +78,6 @@ export function doesCategoryMatch(rfqCategory?: string, majorCategory?: string):
   return cleanRfq === cleanTarget || cleanRfq.includes(cleanTarget) || cleanTarget.includes(cleanRfq);
 }
 
-// RFQs created in the real-time window [now - offsetDays - days, now - offsetDays),
-// optionally scoped to one major category.
 export function rfqsInWindow(rfqs: RFQItem[], days: number, offsetDays: number, majorCategory?: string): RFQItem[] {
   const now = Date.now();
   const end = now - offsetDays * 86400000;
@@ -78,10 +89,6 @@ export function rfqsInWindow(rfqs: RFQItem[], days: number, offsetDays: number, 
   });
 }
 
-// Compares the current window against the equal-length window immediately
-// before it. Returns null when there's no prior-period baseline to compare
-// against (a 0-to-N jump isn't a meaningful percentage) rather than
-// fabricating a number.
 export function growthPercentFor(rfqs: RFQItem[], days: number, majorCategory?: string): number | null {
   const current = rfqsInWindow(rfqs, days, 0, majorCategory).length;
   const prior = rfqsInWindow(rfqs, days, days, majorCategory).length;
@@ -89,7 +96,7 @@ export function growthPercentFor(rfqs: RFQItem[], days: number, majorCategory?: 
   return Math.round(((current - prior) / prior) * 1000) / 10;
 }
 
-export function demandStatusFor(rfqsIn30d: number): CategoryMetric['demandStatus'] {
+export function demandStatusFor(rfqsIn30d: number): CategoryDemandStatus {
   if (rfqsIn30d === 0) return 'No Activity';
   if (rfqsIn30d >= 10) return 'High Demand';
   if (rfqsIn30d >= 5) return 'Optimal';
@@ -125,24 +132,21 @@ export interface ExtractedQuoteItem {
   };
 }
 
-// Quote rows come only from the quotes an RFQ record holds. A quote count with no rows adds no rows,
-// and a missing field stays null so the table shows a dash.
 export function extractQuotesFromRfqs(rfqList: RFQItem[]): ExtractedQuoteItem[] {
   const list: ExtractedQuoteItem[] = [];
-
   rfqList.forEach((r) => {
-    const qList = (r.quotes || (r as any).quoteComparison || []) as any[];
+    const qList = (r.quotes || (r as unknown as { quoteComparison?: unknown[] }).quoteComparison || []) as unknown as Array<Record<string, unknown>>;
     if (Array.isArray(qList) && qList.length > 0) {
       qList.forEach((q) => {
         list.push({
           rfq: r,
           quote: {
-            vendorName: q.vendorName || (r as any).bestQuoteVendor || '',
-            unitPrice: q.unitPrice ?? (r as any).lowestQuote ?? null,
-            totalPrice: q.totalPrice ?? q.unitPrice ?? (r as any).lowestQuote ?? null,
-            leadTimeDays: q.leadTimeDays ?? null,
-            complianceStatus: q.complianceStatus ?? '',
-            vendorId: q.vendorId,
+            vendorName: String(q.vendorName || (r as unknown as { bestQuoteVendor?: string }).bestQuoteVendor || ''),
+            unitPrice: (q.unitPrice as number | null | undefined) ?? (r as unknown as { lowestQuote?: number | null }).lowestQuote ?? null,
+            totalPrice: (q.totalPrice as number | null | undefined) ?? (q.unitPrice as number | null | undefined) ?? (r as unknown as { lowestQuote?: number | null }).lowestQuote ?? null,
+            leadTimeDays: (q.leadTimeDays as number | null | undefined) ?? null,
+            complianceStatus: String(q.complianceStatus ?? ''),
+            vendorId: q.vendorId ? String(q.vendorId) : undefined,
           },
         });
       });
@@ -151,7 +155,6 @@ export function extractQuotesFromRfqs(rfqList: RFQItem[]): ExtractedQuoteItem[] 
   return list;
 }
 
-// A rupee amount from the record, or a dash when the record does not hold one.
 export function formatAmountOrDash(amount: number | null | undefined): string {
   return typeof amount === 'number' && Number.isFinite(amount) ? `₹${amount.toLocaleString('en-IN')}` : EMPTY_VALUE;
 }
@@ -182,35 +185,183 @@ export function formatContactPerson(contactPerson?: string): string {
   return contactPerson && contactPerson.trim() ? contactPerson.trim() : EMPTY_VALUE;
 }
 
+function formatBuyerPillLabel(count: number): string {
+  return count === 1 ? '1 Buyer' : `${count} Buyers`;
+}
+
+function demandBadgeClass(status: CategoryDemandStatus): string {
+  if (status === 'High Demand') {
+    return 'bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-300 border border-rose-200 dark:border-rose-800';
+  }
+  if (status === 'Optimal') {
+    return 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800';
+  }
+  if (status === 'No Activity') {
+    return 'bg-slate-100 dark:bg-gray-800 text-slate-500 dark:text-gray-400 border border-slate-200 dark:border-gray-700';
+  }
+  return 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800';
+}
+
+function loadSavedColumns(): ColumnDef[] {
+  if (typeof window === 'undefined') return DEFAULT_COLUMNS;
+  try {
+    const raw = window.localStorage.getItem(COLUMN_STORAGE_KEY);
+    if (!raw) return DEFAULT_COLUMNS;
+    const parsed = JSON.parse(raw) as Array<{ key: string; visible: boolean }>;
+    if (!Array.isArray(parsed) || parsed.length === 0) return DEFAULT_COLUMNS;
+    const byKey = new Map(DEFAULT_COLUMNS.map((c) => [c.key, c]));
+    const ordered: ColumnDef[] = [];
+    for (const item of parsed) {
+      const def = byKey.get(item.key);
+      if (def) {
+        ordered.push({ ...def, visible: def.required ? true : Boolean(item.visible) });
+        byKey.delete(item.key);
+      }
+    }
+    for (const remaining of Array.from(byKey.values())) {
+      ordered.push(remaining);
+    }
+    return ordered;
+  } catch {
+    return DEFAULT_COLUMNS;
+  }
+}
+
+interface ModalOverlayProps {
+  onClose: () => void;
+  title: React.ReactNode;
+  subtitle?: string;
+  icon?: React.ReactNode;
+  closeLabel?: string;
+  maxWidthClass?: string;
+  children: React.ReactNode;
+}
+
+function ModalOverlay({
+  onClose,
+  title,
+  subtitle,
+  icon,
+  closeLabel = STRINGS.modals.close,
+  maxWidthClass = 'max-w-4xl',
+  children,
+}: ModalOverlayProps) {
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-fade-in"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className={`glass-panel bg-white dark:bg-gray-900 rounded-2xl border border-slate-200 dark:border-gray-800 w-full ${maxWidthClass} max-h-[88vh] flex flex-col shadow-2xl overflow-hidden`}
+      >
+        <div className="p-5 border-b border-slate-200 dark:border-gray-800 flex items-center justify-between bg-slate-50/50 dark:bg-gray-950/50">
+          <div className="flex items-center gap-2.5">
+            {icon}
+            <div>
+              <h3 className="text-base font-extrabold text-slate-900 dark:text-white">{title}</h3>
+              {subtitle && <p className="text-xs text-slate-500 dark:text-gray-400 mt-0.5">{subtitle}</p>}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={closeLabel}
+            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-gray-800 transition-colors cursor-pointer"
+          >
+            <X size={18} />
+          </button>
+        </div>
+        <div className="p-5 overflow-y-auto space-y-4">{children}</div>
+        <div className="p-4 border-t border-slate-200 dark:border-gray-800 flex justify-end bg-slate-50/50 dark:bg-gray-950/50">
+          <button
+            type="button"
+            onClick={onClose}
+            className="btn btn-secondary btn-sm text-xs font-semibold cursor-pointer"
+          >
+            {closeLabel}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function CategorySummaryDashboard() {
+  const pathname = usePathname();
+  const basePath = pathname?.startsWith('/admin') ? '/admin' : '/category-manager';
+
   const {
     rfqs,
     buyerVendors,
-    buyerAccounts,
-    addAuditLog,
-    showToast,
     categoryTaxonomy,
     categoryTaxonomyError,
+    addAuditLog,
+    showToast,
+    isLoadingRFQs,
+    isLoadingVendors,
+    isLoadingCategoryTaxonomy,
   } = useApp();
 
   const taxonomy = useMemo(() => categoryTaxonomy || [], [categoryTaxonomy]);
 
-  const [timeframe, setTimeframe] = useState<TimeframeOption>('30d');
   const [searchTerm, setSearchTerm] = useState('');
+  const [startDate, setStartDate] = useState('');
+  const [endDate, setEndDate] = useState('');
   const [expandedMajor, setExpandedMajor] = useState<Record<string, boolean>>({});
+  const [hoveredBuyerDivision, setHoveredBuyerDivision] = useState<string | null>(null);
 
-  // Modal States
-  const [selectedKpiModal, setSelectedKpiModal] = useState<'categories' | 'rfqs' | 'quotes' | 'buyers' | 'vendors' | null>(null);
-  const [selectedCategoryDetails, setSelectedCategoryDetails] = useState<CategoryMetric | null>(null);
+  const [sortColumn, setSortColumn] = useState<SortColumnKey | null>(null);
+  const [sortDirection, setSortDirection] = useState<SortDirection>('desc');
+
+  const [columns, setColumns] = useState<ColumnDef[]>(() => loadSavedColumns());
+  const [showColumnSettings, setShowColumnSettings] = useState(false);
+
+  const [selectedKpiModal, setSelectedKpiModal] = useState<KpiModalType>(null);
+  const [selectedDivisionDetails, setSelectedDivisionDetails] = useState<CategorySummaryDivision | null>(null);
   const [categoryDetailTab, setCategoryDetailTab] = useState<'rfqs' | 'quotes' | 'buyers' | 'vendors' | 'minors'>('rfqs');
 
-  // Close modals on Escape key
+  const [apiData, setApiData] = useState<CategorySummaryResponse | null>(null);
+  const [isLoadingApi, setIsLoadingApi] = useState(false);
+  const [refreshNonce, setRefreshNonce] = useState(0);
+  const abortRef = useRef<AbortController | null>(null);
+
+  const loadSummary = useCallback(async (start: string, end: string) => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setIsLoadingApi(true);
+    try {
+      const result = await fetchCategorySummary({
+        startDate: start || undefined,
+        endDate: end || undefined,
+        signal: controller.signal,
+      });
+      if (result.success && result.data && Array.isArray(result.data.divisions)) {
+        setApiData(result.data);
+      }
+    } finally {
+      if (abortRef.current === controller) {
+        setIsLoadingApi(false);
+      }
+    }
+  }, []);
+
   useEffect(() => {
-    if (!selectedKpiModal && !selectedCategoryDetails) return;
+    void loadSummary(startDate, endDate);
+    return () => abortRef.current?.abort();
+  }, [loadSummary, startDate, endDate, refreshNonce]);
+
+  useEffect(() => {
+    if (!selectedKpiModal && !selectedDivisionDetails) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (selectedCategoryDetails) {
-          setSelectedCategoryDetails(null);
+        if (selectedDivisionDetails) {
+          setSelectedDivisionDetails(null);
         } else if (selectedKpiModal) {
           setSelectedKpiModal(null);
         }
@@ -218,462 +369,627 @@ export default function CategorySummaryDashboard() {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [selectedKpiModal, selectedCategoryDetails]);
+  }, [selectedKpiModal, selectedDivisionDetails]);
 
-  // Filtered RFQs for selected timeframe
-  const rfqsInSelectedTimeframe = useMemo(() => {
-    return rfqsInWindow(rfqs, TIMEFRAME_DAYS[timeframe], 0);
-  }, [rfqs, timeframe]);
+  const fallbackData: CategorySummaryResponse = useMemo(() => {
+    const startMs = startDate ? new Date(`${startDate}T00:00:00`).getTime() : null;
+    const endMs = endDate ? new Date(`${endDate}T23:59:59.999`).getTime() : null;
+    const filteredRfqs = rfqs.filter((r) => {
+      if (!startMs && !endMs) return true;
+      const t = parseTimestamp(r.createdAt);
+      if (startMs && t < startMs) return false;
+      if (endMs && t > endMs) return false;
+      return true;
+    });
 
-  // Quotes in selected timeframe
-  const quotesInSelectedTimeframe = useMemo(() => {
-    return extractQuotesFromRfqs(rfqsInSelectedTimeframe);
-  }, [rfqsInSelectedTimeframe]);
-
-  const categoryMetrics: CategoryMetric[] = useMemo(() => {
-    return taxonomy.map((cat) => {
-      const majorCategory = cat.majorCategory;
-      const rfqsCount = {} as Record<TimeframeOption, number>;
-      const quotesReceived = {} as Record<TimeframeOption, number>;
-      const growthPercentage = {} as Record<TimeframeOption, number | null>;
-
-      (Object.keys(TIMEFRAME_DAYS) as TimeframeOption[]).forEach((tf) => {
-        const inWindow = rfqsInWindow(rfqs, TIMEFRAME_DAYS[tf], 0, majorCategory);
-        rfqsCount[tf] = inWindow.length;
-        quotesReceived[tf] = inWindow.reduce((sum, r) => {
-          const qCount = (r.quotes && r.quotes.length > 0) ? r.quotes.length : (r.quotesCount || 0);
-          return sum + qCount;
-        }, 0);
-        growthPercentage[tf] = growthPercentFor(rfqs, TIMEFRAME_DAYS[tf], majorCategory);
+    const divisions: CategorySummaryDivision[] = taxonomy.map((cat) => {
+      const divRfqs = filteredRfqs.filter((r) => doesCategoryMatch(r.category, cat.majorCategory));
+      const quotesCount = divRfqs.reduce((sum, r) => sum + ((r.quotes && r.quotes.length > 0) ? r.quotes.length : (r.quotesCount || 0)), 0);
+      const activeBuyers = Array.from(new Set(divRfqs.map((r) => r.buyerAccountName).filter(Boolean) as string[]));
+      const divVendors = buyerVendors.filter((v) => doesCategoryMatch(v.majorCategory, cat.majorCategory));
+      const minorCategories = cat.minorCategories.map((minor) => {
+        const mRfqs = divRfqs.filter((r) => r.extractedEntities?.some((e) => e.minorCategory?.toLowerCase() === minor.toLowerCase()));
+        const mQuotes = mRfqs.reduce((s, r) => s + ((r.quotes && r.quotes.length > 0) ? r.quotes.length : (r.quotesCount || 0)), 0);
+        const mVendors = buyerVendors.filter((v) =>
+          v.minorCategories?.some((vm) => vm.toLowerCase() === minor.toLowerCase()) ||
+          v.vendorSelectedCategories?.some((vm) => vm.toLowerCase() === minor.toLowerCase())
+        ).length;
+        return { name: minor, rfqsCount: mRfqs.length, quotesCount: mQuotes, availableVendorsCount: mVendors };
       });
-
-      const activeBuyers = Array.from(
-        new Set(
-          rfqs
-            .filter((r) => doesCategoryMatch(r.category, majorCategory) && r.buyerAccountName)
-            .map((r) => r.buyerAccountName as string)
-        )
-      );
-
-      const vendorsInCategory = buyerVendors.filter(
-        (v) => doesCategoryMatch(v.majorCategory, majorCategory)
-      );
-      const featuredVendors = [...vendorsInCategory]
-        .sort((a, b) => (b.rating || 0) - (a.rating || 0))
-        .slice(0, 4)
-        .map((v) => v.name);
-
+      const growth30 = growthPercentFor(rfqs, 30, cat.majorCategory);
+      const rfqs30 = rfqsInWindow(rfqs, 30, 0, cat.majorCategory).length;
       return {
-        majorCategory,
-        minorCount: cat.minorCategories.length,
-        rfqsCount,
-        quotesReceived,
+        division: cat.majorCategory,
+        categoriesCount: cat.minorCategories.length,
+        rfqsCount: divRfqs.length,
+        quotesCount,
+        growthPercentage: growth30,
+        demandStatus: demandStatusFor(rfqs30),
         activeBuyers,
-        availableVendorsCount: vendorsInCategory.length,
-        featuredVendors,
-        growthPercentage,
-        demandStatus: demandStatusFor(rfqsCount['30d']),
+        availableVendorsCount: divVendors.length,
+        minorCategories,
       };
     });
-  }, [rfqs, buyerVendors, taxonomy]);
 
-  const minorCategoryCountsFor = (majorCategory: string): Record<string, number> => {
-    const counts: Record<string, number> = {};
-    rfqs
-      .filter((r) => (r.category || '').trim().toLowerCase() === majorCategory.trim().toLowerCase())
-      .forEach((r) => {
-        const seenMinors = new Set(r.extractedEntities.map((e) => e.minorCategory).filter(Boolean));
-        seenMinors.forEach((m) => {
-          counts[m] = (counts[m] || 0) + 1;
-        });
-      });
-    return counts;
+    const allCategories: CategorySummaryAllCategory[] = divisions.flatMap((d) =>
+      d.minorCategories.map((m) => ({
+        categoryName: m.name,
+        division: d.division,
+        rfqsCount: m.rfqsCount,
+        quotesCount: m.quotesCount,
+        activeBuyersCount: d.activeBuyers.length,
+        availableVendorsCount: m.availableVendorsCount,
+      }))
+    );
+
+    const topCategories: CategorySummaryTopCategory[] = [...allCategories]
+      .sort((a, b) => b.rfqsCount - a.rfqsCount || b.quotesCount - a.quotesCount || a.categoryName.localeCompare(b.categoryName))
+      .slice(0, 10)
+      .map((item, idx) => ({ rank: idx + 1, ...item }));
+
+    const rfqRecords: CategorySummaryRfqRecord[] = filteredRfqs.map((r) => ({
+      id: r.id,
+      rfqNumber: r.rfqNumber,
+      title: r.title,
+      category: r.category,
+      division: r.category,
+      buyerAccountName: r.buyerAccountName || '',
+      status: r.status,
+      quotesCount: (r.quotes && r.quotes.length > 0) ? r.quotes.length : (r.quotesCount || 0),
+      createdAt: r.createdAt,
+    }));
+
+    const quoteRecords: CategorySummaryQuoteRecord[] = extractQuotesFromRfqs(filteredRfqs).map((item) => ({
+      rfqId: item.rfq.id,
+      rfqNumber: item.rfq.rfqNumber,
+      category: item.rfq.category,
+      division: item.rfq.category,
+      vendorName: item.quote.vendorName,
+      vendorId: item.quote.vendorId,
+      unitPrice: item.quote.unitPrice,
+      totalPrice: item.quote.totalPrice,
+      leadTimeDays: item.quote.leadTimeDays,
+      complianceStatus: item.quote.complianceStatus,
+      createdAt: item.rfq.createdAt,
+    }));
+
+    const totalQuotes = rfqRecords.reduce((s, r) => s + r.quotesCount, 0);
+    const totalRfqs = filteredRfqs.length;
+    const top = topCategories[0] || null;
+    return {
+      success: true,
+      kpi: {
+        totalDivisions: divisions.length,
+        totalCategories: allCategories.length,
+        topRfqCategory: top ? { name: top.categoryName, division: top.division, rfqsCount: top.rfqsCount, quotesCount: top.quotesCount } : null,
+        totalRfqs,
+        rfqsGrowth: growthPercentFor(rfqs, 30),
+        totalQuotes,
+        responseRate: totalRfqs > 0 ? Math.round((totalQuotes / totalRfqs) * 1000) / 10 : 0,
+      },
+      divisions,
+      allCategories,
+      topCategories,
+      rfqRecords,
+      quoteRecords,
+    };
+  }, [rfqs, buyerVendors, taxonomy, startDate, endDate]);
+
+  const summary = apiData || fallbackData;
+  const isInitialLoading = isLoadingApi && !apiData && taxonomy.length === 0;
+  const rfqsLoading = (isLoadingApi && !apiData) || (isLoadingRFQs && rfqs.length === 0);
+  const vendorsLoading = (isLoadingApi && !apiData) || (isLoadingVendors && buyerVendors.length === 0);
+  const taxonomyLoading = (isLoadingApi && !apiData) || (isLoadingCategoryTaxonomy && taxonomy.length === 0);
+
+  const visibleColumns = useMemo(() => columns.filter((c) => c.visible), [columns]);
+
+  const handleSort = useCallback((col: SortColumnKey) => {
+    setSortColumn((prev) => {
+      if (prev === col) {
+        setSortDirection((d) => (d === 'asc' ? 'desc' : 'asc'));
+        return col;
+      }
+      setSortDirection(col === 'division' || col === 'actions' ? 'asc' : 'desc');
+      return col;
+    });
+  }, []);
+
+  const handleSaveColumns = useCallback((nextCols: ColumnDef[]) => {
+    setColumns(nextCols);
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.setItem(COLUMN_STORAGE_KEY, JSON.stringify(nextCols.map((c) => ({ key: c.key, visible: c.visible }))));
+      } catch {
+        // ignore storage quota errors
+      }
+    }
+    showToast('Column Settings', 'Table column layout updated.', 'info');
+  }, [showToast]);
+
+  const handleResetColumns = useCallback(() => {
+    setColumns(DEFAULT_COLUMNS);
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.removeItem(COLUMN_STORAGE_KEY);
+      } catch {
+        // ignore
+      }
+    }
+    showToast('Column Settings', 'Table columns reset to default.', 'info');
+  }, [showToast]);
+
+  const handleRefresh = useCallback(() => {
+    setRefreshNonce((n) => n + 1);
+    addAuditLog('Refreshed Categories & Trends analytics');
+  }, [addAuditLog]);
+
+  const filteredDivisions = useMemo(() => {
+    const term = searchTerm.trim().toLowerCase();
+    const list = summary.divisions.filter((d) => {
+      if (!term) return true;
+      if (d.division.toLowerCase().includes(term)) return true;
+      if (d.minorCategories.some((m) => m.name.toLowerCase().includes(term))) return true;
+      if (d.activeBuyers.some((b) => b.toLowerCase().includes(term))) return true;
+      if (buyerVendors.some((v) => doesCategoryMatch(v.majorCategory, d.division) && v.name.toLowerCase().includes(term))) return true;
+      return false;
+    });
+
+    if (!sortColumn) return list;
+    const dir = sortDirection === 'asc' ? 1 : -1;
+    return [...list].sort((a, b) => {
+      switch (sortColumn) {
+        case 'division':
+          return dir * a.division.localeCompare(b.division);
+        case 'categories':
+          return dir * (a.categoriesCount - b.categoriesCount);
+        case 'rfqs':
+          return dir * (a.rfqsCount - b.rfqsCount);
+        case 'quotes':
+          return dir * (a.quotesCount - b.quotesCount);
+        case 'trend':
+          return dir * ((a.growthPercentage ?? -9999) - (b.growthPercentage ?? -9999));
+        case 'buyers':
+          return dir * (a.activeBuyers.length - b.activeBuyers.length);
+        case 'vendors':
+          return dir * (a.availableVendorsCount - b.availableVendorsCount);
+        case 'actions':
+          return dir * a.demandStatus.localeCompare(b.demandStatus);
+        default:
+          return 0;
+      }
+    });
+  }, [summary.divisions, searchTerm, sortColumn, sortDirection, buyerVendors]);
+
+  const filteredRfqRecords = useMemo(() => {
+    const term = searchTerm.trim().toLowerCase();
+    if (!term) return summary.rfqRecords;
+    return summary.rfqRecords.filter((r) =>
+      r.rfqNumber.toLowerCase().includes(term) ||
+      r.title.toLowerCase().includes(term) ||
+      r.category.toLowerCase().includes(term) ||
+      r.division.toLowerCase().includes(term) ||
+      r.buyerAccountName.toLowerCase().includes(term)
+    );
+  }, [summary.rfqRecords, searchTerm]);
+
+  const filteredQuoteRecords = useMemo(() => {
+    const term = searchTerm.trim().toLowerCase();
+    if (!term) return summary.quoteRecords;
+    return summary.quoteRecords.filter((q) =>
+      q.rfqNumber.toLowerCase().includes(term) ||
+      q.vendorName.toLowerCase().includes(term) ||
+      q.category.toLowerCase().includes(term) ||
+      q.division.toLowerCase().includes(term)
+    );
+  }, [summary.quoteRecords, searchTerm]);
+
+  const selectedDivisionLive = useMemo(() => {
+    if (!selectedDivisionDetails) return null;
+    return summary.divisions.find((d) => d.division === selectedDivisionDetails.division) || selectedDivisionDetails;
+  }, [summary.divisions, selectedDivisionDetails]);
+
+  const divisionDetailRfqs = useMemo(() => {
+    if (!selectedDivisionLive) return [];
+    return summary.rfqRecords.filter((r) => doesCategoryMatch(r.division || r.category, selectedDivisionLive.division));
+  }, [summary.rfqRecords, selectedDivisionLive]);
+
+  const divisionDetailQuotes = useMemo(() => {
+    if (!selectedDivisionLive) return [];
+    return summary.quoteRecords.filter((q) => doesCategoryMatch(q.division || q.category, selectedDivisionLive.division));
+  }, [summary.quoteRecords, selectedDivisionLive]);
+
+  const divisionDetailVendors = useMemo(() => {
+    if (!selectedDivisionLive) return [];
+    return buyerVendors.filter((v) => doesCategoryMatch(v.majorCategory, selectedDivisionLive.division));
+  }, [buyerVendors, selectedDivisionLive]);
+
+  const renderSortIcon = (colKey: SortColumnKey) => {
+    if (sortColumn !== colKey) return <ArrowUpDown size={11} className="text-slate-400 opacity-70" />;
+    return sortDirection === 'asc'
+      ? <ArrowUp size={11} className="text-indigo-600 dark:text-indigo-400" />
+      : <ArrowDown size={11} className="text-indigo-600 dark:text-indigo-400" />;
   };
 
-  // Calculate totals for chosen timeframe
-  const totalRfqsInTimeframe = rfqsInSelectedTimeframe.length;
-  const totalQuotesReceivedInTimeframe = quotesInSelectedTimeframe.length;
-  const totalAvailableVendors = buyerVendors.length;
-  const overallGrowth = growthPercentFor(rfqs, TIMEFRAME_DAYS[timeframe]);
-
-  const buyersWithAnyRfq = buyerAccounts.filter((a) => rfqs.some((r) => doesBuyerMatchRfq(a, r))).length;
-  const activeBuyerPercent = buyerAccounts.length > 0 ? Math.round((buyersWithAnyRfq / buyerAccounts.length) * 100) : 0;
-
-  // Averages only the suppliers that have a numeric rating. A supplier without one is left out, not counted as zero.
-  const ratedVendors = buyerVendors.filter((v) => typeof v.rating === 'number' && Number.isFinite(v.rating));
-  const avgVendorRating =
-    ratedVendors.length > 0
-      ? (ratedVendors.reduce((sum, v) => sum + v.rating, 0) / ratedVendors.length).toFixed(1)
-      : EMPTY_VALUE;
-
-  const totalMinorCategories = taxonomy.reduce((sum, c) => sum + c.minorCategories.length, 0);
-
-  // Filter Categories
-  const filteredMetrics = categoryMetrics.filter((c) => {
-    if (!searchTerm.trim()) return true;
-    const term = searchTerm.toLowerCase();
-    const matchesMajor = c.majorCategory.toLowerCase().includes(term);
-    const catDetail = taxonomy.find((cd) => cd.majorCategory === c.majorCategory);
-    const matchesMinor = catDetail?.minorCategories.some((m) => m.toLowerCase().includes(term));
-    const matchesBuyer = c.activeBuyers.some((b) => b.toLowerCase().includes(term));
-    const matchesVendor = c.featuredVendors.some((v) => v.toLowerCase().includes(term));
-    return matchesMajor || matchesMinor || matchesBuyer || matchesVendor;
-  });
-
-  // RFQs & Quotes for Category Details Modal
-  const categoryRfqs = useMemo(() => {
-    if (!selectedCategoryDetails) return [];
-    return rfqs.filter((r) => r.category === selectedCategoryDetails.majorCategory);
-  }, [rfqs, selectedCategoryDetails]);
-
-  const categoryQuotes = useMemo(() => {
-    if (!selectedCategoryDetails) return [];
-    return extractQuotesFromRfqs(categoryRfqs);
-  }, [categoryRfqs, selectedCategoryDetails]);
-
-  const categoryVendors = useMemo(() => {
-    if (!selectedCategoryDetails) return [];
-    return buyerVendors.filter((v) => v.majorCategory === selectedCategoryDetails.majorCategory);
-  }, [buyerVendors, selectedCategoryDetails]);
-
-  const categoryDetailObj = useMemo(() => {
-    if (!selectedCategoryDetails) return null;
-    return taxonomy.find((c) => c.majorCategory === selectedCategoryDetails.majorCategory);
-  }, [taxonomy, selectedCategoryDetails]);
+  const renderCell = (colKey: string, item: CategorySummaryDivision, isExpanded: boolean) => {
+    switch (colKey) {
+      case 'division':
+        return (
+          <td key={colKey} className="px-3 py-2.5 border-r border-slate-100 dark:border-gray-800/80 font-semibold text-slate-900 dark:text-white">
+            <div className="flex items-center gap-2">
+              <span className="p-0.5 rounded text-slate-400">
+                {isExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+              </span>
+              <div className="min-w-0">
+                <div className="font-bold text-slate-900 dark:text-white text-xs truncate">{item.division}</div>
+                <div className="flex items-center gap-1.5 mt-0.5">
+                  <span className="text-[10px] text-slate-400 dark:text-gray-500 font-mono">
+                    {item.categoriesCount} Categories
+                  </span>
+                  <span className={`px-1.5 py-0.2 rounded text-[9px] font-extrabold ${demandBadgeClass(item.demandStatus)}`}>
+                    {item.demandStatus}
+                  </span>
+                </div>
+              </div>
+            </div>
+          </td>
+        );
+      case 'categories':
+        return (
+          <td key={colKey} className="px-3 py-2.5 border-r border-slate-100 dark:border-gray-800/80 text-center font-mono font-bold text-slate-700 dark:text-gray-300">
+            {item.categoriesCount}
+          </td>
+        );
+      case 'rfqs':
+        return (
+          <td key={colKey} className="px-3 py-2.5 border-r border-slate-100 dark:border-gray-800/80 text-center font-extrabold text-slate-900 dark:text-white mono text-xs">
+            <LoadingValue loading={rfqsLoading}>{item.rfqsCount}</LoadingValue> RFQs
+          </td>
+        );
+      case 'quotes':
+        return (
+          <td key={colKey} className="px-3 py-2.5 border-r border-slate-100 dark:border-gray-800/80 text-center">
+            <span className="font-extrabold text-sky-600 dark:text-cyan-400 mono text-xs">
+              <LoadingValue loading={rfqsLoading}>{item.quotesCount}</LoadingValue> Quotes
+            </span>
+            <span className="block text-[10px] text-slate-400 dark:text-gray-500 font-mono">
+              {(item.quotesCount / (item.rfqsCount || 1)).toFixed(1)} / RFQ
+            </span>
+          </td>
+        );
+      case 'trend':
+        return (
+          <td key={colKey} className="px-3 py-2.5 border-r border-slate-100 dark:border-gray-800/80 text-center">
+            <LoadingValue loading={rfqsLoading} size={BADGE_SPINNER_SIZE}>
+              <GrowthBadge value={item.growthPercentage} />
+            </LoadingValue>
+          </td>
+        );
+      case 'buyers':
+        return (
+          <td
+            key={colKey}
+            className="px-3 py-2.5 border-r border-slate-100 dark:border-gray-800/80 text-center relative"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div
+              className="inline-block relative"
+              onMouseEnter={() => {
+                if (item.activeBuyers.length > 0) setHoveredBuyerDivision(item.division);
+              }}
+              onMouseLeave={() => {
+                setHoveredBuyerDivision((prev) => (prev === item.division ? null : prev));
+              }}
+            >
+              <span
+                className={`inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-bold cursor-default ${
+                  item.activeBuyers.length > 0
+                    ? 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800'
+                    : 'bg-slate-100 dark:bg-gray-800 text-slate-500 dark:text-gray-400 border border-slate-200 dark:border-gray-700'
+                }`}
+              >
+                {formatBuyerPillLabel(item.activeBuyers.length)}
+              </span>
+              {hoveredBuyerDivision === item.division && item.activeBuyers.length > 0 && (
+                <div
+                  role="tooltip"
+                  className="absolute left-1/2 -translate-x-1/2 top-full mt-1.5 z-40 w-64 rounded-xl bg-white dark:bg-gray-900 border border-slate-200 dark:border-gray-700 shadow-xl p-3 text-left"
+                >
+                  <div className="text-[11px] font-extrabold text-slate-900 dark:text-white mb-1.5">
+                    {STRINGS.table.activeEnterpriseBuyers} ({item.activeBuyers.length})
+                  </div>
+                  <ul className="space-y-1 max-h-48 overflow-y-auto text-[11px] text-slate-700 dark:text-gray-300">
+                    {item.activeBuyers.map((buyer) => (
+                      <li key={buyer} className="truncate">• {buyer}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </div>
+          </td>
+        );
+      case 'vendors':
+        return (
+          <td key={colKey} className="px-3 py-2.5 border-r border-slate-100 dark:border-gray-800/80 text-center font-extrabold text-emerald-600 dark:text-emerald-400 mono text-xs">
+            <LoadingValue loading={vendorsLoading}>{item.availableVendorsCount}</LoadingValue> Vendors
+          </td>
+        );
+      case 'actions':
+        return (
+          <td key={colKey} className="px-3 py-2.5 text-right" onClick={(e) => e.stopPropagation()}>
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedDivisionDetails(item);
+                setCategoryDetailTab('rfqs');
+                addAuditLog(`Inspected category summary details for ${item.division}`);
+              }}
+              className="btn btn-secondary btn-sm text-[10px] font-semibold cursor-pointer hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-indigo-950 dark:hover:text-indigo-300"
+            >
+              {STRINGS.table.details}
+            </button>
+          </td>
+        );
+      default:
+        return null;
+    }
+  };
 
   return (
-    <div className="space-y-6 animate-fade-in pb-10">
-      {/* Timeframe Filter Bar */}
-      <div className="flex items-center justify-end pb-1">
-        <div className="flex items-center gap-1.5 bg-slate-100 dark:bg-gray-900 p-1.5 rounded-2xl border border-slate-200 dark:border-gray-800 shadow-xs">
-          {(['7d', '30d', '90d', '180d', '1y'] as TimeframeOption[]).map((tf) => (
-            <button
-              key={tf}
-              onClick={() => setTimeframe(tf)}
-              className={`px-3 py-1.5 rounded-xl text-xs font-extrabold transition-all ${
-                timeframe === tf
-                  ? 'bg-indigo-600 text-white shadow-md shadow-indigo-600/30'
-                  : 'text-slate-600 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white hover:bg-white dark:hover:bg-gray-800'
-              }`}
-            >
-              {tf === '7d' ? '7 Days' : tf === '30d' ? '30 Days' : tf === '90d' ? '90 Days' : tf === '180d' ? '180 Days' : '1 Year'}
-            </button>
-          ))}
-        </div>
-      </div>
+    <div className="space-y-5 animate-fade-in pb-10">
+      {/* Top 5 Clickable KPI Buttons */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+        <button
+          type="button"
+          onClick={() => {
+            setSelectedKpiModal('divisions');
+            addAuditLog('Opened Total Division KPI breakdown');
+          }}
+          className="text-left glass-panel p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80 shadow-xs flex flex-col justify-between hover:border-indigo-500/50 hover:shadow-md transition-all cursor-pointer group"
+        >
+          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-gray-500 group-hover:text-indigo-600 dark:group-hover:text-indigo-400">
+            {STRINGS.kpi.totalDivision}
+          </span>
+          <div className="mt-2">
+            <div className="text-2xl font-black text-slate-900 dark:text-white mono">
+              <LoadingValue loading={taxonomyLoading} size={KPI_SPINNER_SIZE}>{summary.kpi.totalDivisions}</LoadingValue>
+            </div>
+            <div className="text-[11px] text-slate-500 dark:text-gray-400 mt-0.5">{STRINGS.kpi.activeDivisions}</div>
+          </div>
+        </button>
 
-      {/* Top Analytics Summary Strip - Interactive KPI Cards */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-5 gap-3">
-        {/* KPI 1: Active Categories */}
         <button
           type="button"
           onClick={() => {
             setSelectedKpiModal('categories');
-            addAuditLog('Category Manager opened Active Categories KPI breakdown');
+            addAuditLog('Opened Total Categories KPI breakdown');
           }}
-          className="text-left glass-panel p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80 shadow-xs flex flex-col justify-between hover:border-indigo-500/50 hover:shadow-md transition-all cursor-pointer group"
+          className="text-left glass-panel p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80 shadow-xs flex flex-col justify-between hover:border-indigo-500/50 hover:shadow-md transition-all cursor-pointer group"
         >
-          <div className="flex items-center justify-between">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-gray-500 group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition-colors">
-              Active Categories
-            </span>
-            <span className="text-[9px] px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 font-semibold opacity-0 group-hover:opacity-100 transition-opacity">
-              View
-            </span>
-          </div>
-          <div className="flex items-baseline justify-between mt-1">
-            <span className="text-xl font-black text-slate-900 dark:text-white mono">{taxonomy.length} Divisions</span>
-            <span className="text-[10px] text-indigo-600 dark:text-indigo-400 font-bold">{totalMinorCategories} Categories</span>
+          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-gray-500 group-hover:text-indigo-600 dark:group-hover:text-indigo-400">
+            {STRINGS.kpi.totalCategories}
+          </span>
+          <div className="mt-2">
+            <div className="text-2xl font-black text-slate-900 dark:text-white mono">
+              <LoadingValue loading={taxonomyLoading} size={KPI_SPINNER_SIZE}>{summary.kpi.totalCategories}</LoadingValue>
+            </div>
+            <div className="text-[11px] text-slate-500 dark:text-gray-400 mt-0.5">{STRINGS.kpi.acrossAllSegments}</div>
           </div>
         </button>
 
-        {/* KPI 2: RFQs Raised */}
+        <button
+          type="button"
+          onClick={() => {
+            setSelectedKpiModal('topCategories');
+            addAuditLog('Opened Top 10 RFQ Categories KPI breakdown');
+          }}
+          className="text-left glass-panel p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80 shadow-xs flex flex-col justify-between hover:border-sky-500/50 hover:shadow-md transition-all cursor-pointer group"
+        >
+          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-gray-500 group-hover:text-sky-600 dark:group-hover:text-cyan-400">
+            {STRINGS.kpi.topRfqCategory}
+          </span>
+          <div className="mt-2">
+            <div className="text-base font-black text-slate-900 dark:text-white uppercase truncate" title={summary.kpi.topRfqCategory?.name || EMPTY_VALUE}>
+              <LoadingValue loading={rfqsLoading} size={KPI_SPINNER_SIZE}>
+                {summary.kpi.topRfqCategory?.name || EMPTY_VALUE}
+              </LoadingValue>
+            </div>
+            <div className="mt-1">
+              <span className="inline-block px-2 py-0.5 rounded-md bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-cyan-300 border border-sky-200 dark:border-sky-800 text-[10px] font-bold mono">
+                {summary.kpi.topRfqCategory?.rfqsCount ?? 0} RFQs
+              </span>
+            </div>
+          </div>
+        </button>
+
         <button
           type="button"
           onClick={() => {
             setSelectedKpiModal('rfqs');
-            addAuditLog(`Category Manager opened RFQs Raised KPI breakdown for ${timeframe.toUpperCase()}`);
+            addAuditLog('Opened RFQ Raised KPI breakdown');
           }}
-          className="text-left glass-panel p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80 shadow-xs flex flex-col justify-between hover:border-indigo-500/50 hover:shadow-md transition-all cursor-pointer group"
+          className="text-left glass-panel p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80 shadow-xs flex flex-col justify-between hover:border-indigo-500/50 hover:shadow-md transition-all cursor-pointer group"
         >
-          <div className="flex items-center justify-between">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-gray-500 group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition-colors">
-              RFQs Raised ({timeframe.toUpperCase()})
-            </span>
-            <span className="text-[9px] px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 font-semibold opacity-0 group-hover:opacity-100 transition-opacity">
-              View
-            </span>
-          </div>
-          <div className="flex items-baseline justify-between mt-1">
-            <span className="text-xl font-black text-slate-900 dark:text-white mono">{totalRfqsInTimeframe} RFQs</span>
-            <GrowthBadge value={overallGrowth} />
+          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-gray-500 group-hover:text-indigo-600 dark:group-hover:text-indigo-400">
+            {STRINGS.kpi.rfqRaised}
+          </span>
+          <div className="mt-2">
+            <div className="text-2xl font-black text-slate-900 dark:text-white mono">
+              <LoadingValue loading={rfqsLoading} size={KPI_SPINNER_SIZE}>{summary.kpi.totalRfqs}</LoadingValue>
+            </div>
+            <div className="mt-0.5">
+              <LoadingValue loading={rfqsLoading} size={BADGE_SPINNER_SIZE}>
+                <GrowthBadge value={summary.kpi.rfqsGrowth} />
+              </LoadingValue>
+            </div>
           </div>
         </button>
 
-        {/* KPI 3: Quotes Received */}
         <button
           type="button"
           onClick={() => {
             setSelectedKpiModal('quotes');
-            addAuditLog(`Category Manager opened Quotes Received KPI breakdown for ${timeframe.toUpperCase()}`);
+            addAuditLog('Opened Quote Submitted KPI breakdown');
           }}
-          className="text-left glass-panel p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80 shadow-xs flex flex-col justify-between hover:border-sky-500/50 hover:shadow-md transition-all cursor-pointer group"
+          className="text-left glass-panel p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80 shadow-xs flex flex-col justify-between col-span-2 sm:col-span-1 hover:border-emerald-500/50 hover:shadow-md transition-all cursor-pointer group"
         >
-          <div className="flex items-center justify-between">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-gray-500 group-hover:text-sky-600 dark:group-hover:text-cyan-400 transition-colors">
-              Quotes Received
-            </span>
-            <span className="text-[9px] px-1.5 py-0.5 rounded bg-sky-50 dark:bg-sky-950/60 text-sky-600 dark:text-cyan-400 font-semibold opacity-0 group-hover:opacity-100 transition-opacity">
-              View
-            </span>
-          </div>
-          <div className="flex items-baseline justify-between mt-1">
-            <span className="text-xl font-black text-sky-600 dark:text-cyan-400 mono">{totalQuotesReceivedInTimeframe} Quotes</span>
-            <span className="text-[10px] text-sky-600 dark:text-cyan-400 font-bold">
-              {totalRfqsInTimeframe > 0 ? (totalQuotesReceivedInTimeframe / totalRfqsInTimeframe).toFixed(1) : '0.0'} / RFQ
-            </span>
-          </div>
-        </button>
-
-        {/* KPI 4: Active Buyers */}
-        <button
-          type="button"
-          onClick={() => {
-            setSelectedKpiModal('buyers');
-            addAuditLog('Category Manager opened Active Buyers KPI breakdown');
-          }}
-          className="text-left glass-panel p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80 shadow-xs flex flex-col justify-between hover:border-purple-500/50 hover:shadow-md transition-all cursor-pointer group"
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-gray-500 group-hover:text-purple-600 dark:group-hover:text-purple-400 transition-colors">
-              Active Buyers
-            </span>
-            <span className="text-[9px] px-1.5 py-0.5 rounded bg-purple-50 dark:bg-purple-950/60 text-purple-600 dark:text-purple-400 font-semibold opacity-0 group-hover:opacity-100 transition-opacity">
-              View
-            </span>
-          </div>
-          <div className="flex items-baseline justify-between mt-1">
-            <span className="text-xl font-black text-purple-600 dark:text-purple-400 mono">{buyerAccounts.length} Buyers</span>
-            <span className="text-[10px] text-purple-600 dark:text-purple-300 font-bold">{activeBuyerPercent}% Active</span>
-          </div>
-        </button>
-
-        {/* KPI 5: Available Vendors */}
-        <button
-          type="button"
-          onClick={() => {
-            setSelectedKpiModal('vendors');
-            addAuditLog('Category Manager opened Available Vendors KPI breakdown');
-          }}
-          className="text-left glass-panel p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80 shadow-xs flex flex-col justify-between col-span-2 sm:col-span-1 hover:border-emerald-500/50 hover:shadow-md transition-all cursor-pointer group"
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-gray-500 group-hover:text-emerald-600 dark:group-hover:text-emerald-400 transition-colors">
-              Available Vendors
-            </span>
-            <span className="text-[9px] px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 font-semibold opacity-0 group-hover:opacity-100 transition-opacity">
-              View
-            </span>
-          </div>
-          <div className="flex items-baseline justify-between mt-1">
-            <span className="text-xl font-black text-emerald-600 dark:text-emerald-400 mono">{totalAvailableVendors} Suppliers</span>
-            <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-bold">★ {avgVendorRating} Avg</span>
+          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-gray-500 group-hover:text-emerald-600 dark:group-hover:text-emerald-400">
+            {STRINGS.kpi.quoteSubmitted}
+          </span>
+          <div className="mt-2">
+            <div className="text-2xl font-black text-slate-900 dark:text-white mono">
+              <LoadingValue loading={rfqsLoading} size={KPI_SPINNER_SIZE}>{summary.kpi.totalQuotes}</LoadingValue>
+            </div>
+            <div className="text-[11px] text-slate-500 dark:text-gray-400 mt-0.5">
+              {STRINGS.kpi.responseRate} {summary.kpi.responseRate}%
+            </div>
           </div>
         </button>
       </div>
 
-      {/* Category Demand vs Supply Density Table Container */}
-      <div className="glass-panel p-5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80 shadow-xs space-y-4">
-        {/* Table Header & Search */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 dark:border-gray-800 pb-3">
-          <div>
-            <h2 className="text-sm font-extrabold text-slate-900 dark:text-white uppercase tracking-wider flex items-center gap-2">
-              <BarChart3 className="text-indigo-600 dark:text-indigo-400" size={18} /> Category Demand-Supply &amp; Trend Breakdown
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-gray-400 mt-0.5">
-              Showing trends for <strong className="text-indigo-600 dark:text-indigo-300">{TIMEFRAME_LABELS[timeframe]}</strong> across all active buyer organizations and available vendor capacity.
-            </p>
-          </div>
-
-          {/* Search Filter */}
-          <div className="relative w-full sm:w-72">
-            <Search size={15} className="absolute left-3 top-2.5 text-slate-400" />
+      {/* Unified Single-Row Toolbar + Excel-Style Table */}
+      <div className="glass-panel p-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80 shadow-xs space-y-4">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="relative flex-1 min-w-[240px]">
+            <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
             <input
               type="text"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder="Search category, buyer, or vendor..."
-              className="w-full pl-9 pr-3 py-1.5 rounded-xl border border-slate-200 dark:border-gray-800 text-xs font-medium bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white"
+              placeholder={STRINGS.toolbar.searchPlaceholder}
+              aria-label={STRINGS.toolbar.searchPlaceholder}
+              className="w-full h-10 pl-9 pr-3 rounded-xl border border-slate-200 dark:border-gray-800 text-xs font-medium bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white focus:outline-none focus:border-indigo-500"
             />
           </div>
+
+          <label className="flex items-center gap-2 h-10 px-3 rounded-xl border border-slate-200 dark:border-gray-800 bg-slate-50 dark:bg-gray-950 text-xs">
+            <Calendar size={14} className="text-slate-400 shrink-0" />
+            <span className="text-[10px] font-bold text-slate-500 whitespace-nowrap">{STRINGS.toolbar.startDateLabel}</span>
+            <input
+              type="date"
+              aria-label={STRINGS.toolbar.startDateLabel}
+              value={startDate}
+              onChange={(e) => setStartDate(e.target.value)}
+              className="bg-transparent text-xs font-medium text-slate-900 dark:text-white focus:outline-none"
+            />
+          </label>
+
+          <label className="flex items-center gap-2 h-10 px-3 rounded-xl border border-slate-200 dark:border-gray-800 bg-slate-50 dark:bg-gray-950 text-xs">
+            <Calendar size={14} className="text-slate-400 shrink-0" />
+            <span className="text-[10px] font-bold text-slate-500 whitespace-nowrap">{STRINGS.toolbar.endDateLabel}</span>
+            <input
+              type="date"
+              aria-label={STRINGS.toolbar.endDateLabel}
+              value={endDate}
+              onChange={(e) => setEndDate(e.target.value)}
+              className="bg-transparent text-xs font-medium text-slate-900 dark:text-white focus:outline-none"
+            />
+          </label>
+
+          <button
+            type="button"
+            onClick={handleRefresh}
+            aria-label={STRINGS.toolbar.refreshLabel}
+            title={STRINGS.toolbar.refreshLabel}
+            className="h-10 w-10 rounded-xl border border-slate-200 dark:border-gray-800 bg-slate-50 dark:bg-gray-950 text-slate-600 dark:text-gray-300 hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-indigo-950/60 flex items-center justify-center transition-colors cursor-pointer"
+          >
+            <RefreshCw size={15} className={isLoadingApi ? 'animate-spin' : ''} />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowColumnSettings(true)}
+            aria-label={STRINGS.toolbar.columnSettingsLabel}
+            title={STRINGS.toolbar.columnSettingsLabel}
+            className="h-10 w-10 rounded-xl border border-slate-200 dark:border-gray-800 bg-slate-50 dark:bg-gray-950 text-slate-600 dark:text-gray-300 hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-indigo-950/60 flex items-center justify-center transition-colors cursor-pointer"
+          >
+            <Settings size={15} />
+          </button>
         </div>
 
-        {/* Detailed Breakdown Matrix Table */}
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
+        {/* Excel-Style Sortable Table */}
+        <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-gray-800">
+          <table className="w-full text-left text-xs border-collapse">
             <thead>
               <tr className="border-b border-slate-200 dark:border-gray-800 bg-slate-50 dark:bg-gray-950 text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-gray-400">
-                <th className="p-3">Category Name &amp; Scope</th>
-                <th className="p-3 text-center">RFQs Raised ({timeframe.toUpperCase()})</th>
-                <th className="p-3 text-center">Quotes Received</th>
-                <th className="p-3 text-center">Trend &amp; Growth</th>
-                <th className="p-3">Active Enterprise Buyers</th>
-                <th className="p-3 text-center">Available Vendors</th>
-                <th className="p-3 text-right">Actions</th>
+                {visibleColumns.map((col, idx) => {
+                  const colKey = col.key as SortColumnKey;
+                  const alignClass =
+                    colKey === 'division'
+                      ? 'text-left'
+                      : colKey === 'actions'
+                      ? 'text-right'
+                      : 'text-center';
+                  return (
+                    <th
+                      key={col.key}
+                      className={`px-3 py-2.5 ${idx < visibleColumns.length - 1 ? 'border-r border-slate-200 dark:border-gray-800' : ''} ${alignClass}`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => handleSort(colKey)}
+                        className={`inline-flex items-center gap-1 font-bold uppercase tracking-wider hover:text-indigo-600 dark:hover:text-indigo-400 cursor-pointer ${
+                          colKey === 'actions' ? 'ml-auto' : ''
+                        }`}
+                      >
+                        <span>{col.label}</span>
+                        {renderSortIcon(colKey)}
+                      </button>
+                    </th>
+                  );
+                })}
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-gray-800/80">
-              {filteredMetrics.length === 0 && (
-                <tr>
-                  <td colSpan={7} className="p-6 text-center text-slate-400 dark:text-gray-500">
-                    {taxonomy.length === 0
-                      ? categoryTaxonomyError || UI_STRINGS.buyerProfile.taxonomyEmpty
-                      : 'No categories match this search.'}
-                  </td>
-                </tr>
-              )}
-              {filteredMetrics.map((item) => {
-                const catDetail = taxonomy.find((cd) => cd.majorCategory === item.majorCategory);
-                const isExpanded = expandedMajor[item.majorCategory] || false;
-                const rfqsInTf = item.rfqsCount[timeframe];
-                const quotesInTf = item.quotesReceived[timeframe];
-                const growthInTf = item.growthPercentage[timeframe];
-                const minorCounts = isExpanded ? minorCategoryCountsFor(item.majorCategory) : {};
+            <tbody className="divide-y divide-slate-200 dark:divide-gray-800">
+              {filteredDivisions.length === 0 &&
+                (isInitialLoading || (taxonomyLoading && summary.divisions.length === 0) ? (
+                  <LoadingTableRow colSpan={visibleColumns.length} message={LOADING.messages.categories} />
+                ) : (
+                  <tr>
+                    <td colSpan={visibleColumns.length} className="p-6 text-center text-slate-400 dark:text-gray-500">
+                      {summary.divisions.length === 0
+                        ? categoryTaxonomyError || UI_STRINGS.buyerProfile.taxonomyEmpty
+                        : STRINGS.table.noMatches}
+                    </td>
+                  </tr>
+                ))}
 
+              {filteredDivisions.map((item) => {
+                const isExpanded = expandedMajor[item.division] || false;
                 return (
-                  <React.Fragment key={item.majorCategory}>
-                    <tr className="hover:bg-slate-50/80 dark:hover:bg-gray-900/60 transition-colors">
-                      {/* Major Category */}
-                      <td className="p-3 font-semibold text-slate-900 dark:text-white">
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            aria-label={`${isExpanded ? 'Collapse' : 'Expand'} ${item.majorCategory} categories`}
-                            onClick={() =>
-                              setExpandedMajor((prev) => ({ ...prev, [item.majorCategory]: !prev[item.majorCategory] }))
-                            }
-                            className="p-1 rounded text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-300 cursor-pointer"
-                          >
-                            {isExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                          </button>
-                          <div>
-                            <span className="font-bold text-slate-900 dark:text-white text-xs">
-                              {item.majorCategory}
-                            </span>
-                            <div className="flex items-center gap-2 mt-0.5">
-                              <span className="text-[10px] text-slate-400 dark:text-gray-500 font-mono">
-                                {item.minorCount} Categories
-                              </span>
-                              <span
-                                className={`px-1.5 py-0.2 rounded text-[9px] font-extrabold ${
-                                  item.demandStatus === 'High Demand'
-                                    ? 'bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-300 border border-rose-200 dark:border-rose-800'
-                                    : item.demandStatus === 'Optimal'
-                                    ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800'
-                                    : item.demandStatus === 'No Activity'
-                                    ? 'bg-slate-100 dark:bg-gray-800 text-slate-500 dark:text-gray-400 border border-slate-200 dark:border-gray-700'
-                                    : 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800'
-                                }`}
-                              >
-                                {item.demandStatus}
-                              </span>
-                            </div>
-                          </div>
-                        </div>
-                      </td>
-
-                      {/* RFQs Raised */}
-                      <td className="p-3 text-center font-extrabold text-slate-900 dark:text-white mono text-sm">
-                        {rfqsInTf} RFQs
-                      </td>
-
-                      {/* Quotes Received */}
-                      <td className="p-3 text-center">
-                        <span className="font-extrabold text-sky-600 dark:text-cyan-400 mono text-sm">
-                          {quotesInTf} Quotes
-                        </span>
-                        <span className="block text-[10px] text-slate-400 dark:text-gray-500 font-mono">
-                          {(quotesInTf / (rfqsInTf || 1)).toFixed(1)} / RFQ
-                        </span>
-                      </td>
-
-                      {/* Trend & Growth */}
-                      <td className="p-3 text-center">
-                        <GrowthBadge value={growthInTf} />
-                        <span className="block text-[9px] text-slate-400 dark:text-gray-500">
-                          vs previous {timeframe}
-                        </span>
-                      </td>
-
-                      {/* Active Buyers */}
-                      <td className="p-3">
-                        <div className="flex flex-wrap gap-1 max-w-[220px]">
-                          {item.activeBuyers.length === 0 && (
-                            <span className="text-[10px] text-slate-400 dark:text-gray-500 italic">No buyer activity yet</span>
-                          )}
-                          {item.activeBuyers.map((b, bIdx) => (
-                            <span
-                              key={bIdx}
-                              className="px-2 py-0.5 rounded text-[10px] font-semibold bg-slate-100 dark:bg-gray-800 text-slate-700 dark:text-gray-300 border border-slate-200 dark:border-gray-700"
-                            >
-                              <CompanyHoverTooltip name={b} type="buyer" />
-                            </span>
-                          ))}
-                        </div>
-                      </td>
-
-                      {/* Available Vendors */}
-                      <td className="p-3 text-center">
-                        <span className="font-extrabold text-emerald-600 dark:text-emerald-400 mono text-sm">
-                          {item.availableVendorsCount} Vendors
-                        </span>
-                        <div className="flex flex-wrap items-center justify-center gap-1 mt-1">
-                          {item.featuredVendors.slice(0, 2).map((v, vIdx) => (
-                            <CompanyHoverTooltip key={vIdx} name={v} type="vendor" className="text-[10px] text-slate-500 dark:text-gray-400" />
-                          ))}
-                        </div>
-                      </td>
-
-                      {/* Action */}
-                      <td className="p-3 text-right">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSelectedCategoryDetails(item);
-                            setCategoryDetailTab('rfqs');
-                            addAuditLog(`Category Manager inspected deep analytics for ${item.majorCategory}`);
-                            showToast('Category Telemetry', `Inspecting scope analytics for ${item.majorCategory}`, 'info');
-                          }}
-                          className="btn btn-secondary btn-sm text-[10px] font-semibold cursor-pointer hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-indigo-950 dark:hover:text-indigo-300"
-                        >
-                          Details
-                        </button>
-                      </td>
+                  <React.Fragment key={item.division}>
+                    <tr
+                      onClick={() =>
+                        setExpandedMajor((prev) => ({ ...prev, [item.division]: !prev[item.division] }))
+                      }
+                      className="hover:bg-slate-50/90 dark:hover:bg-gray-900/60 transition-colors cursor-pointer"
+                    >
+                      {visibleColumns.map((col) => renderCell(col.key, item, isExpanded))}
                     </tr>
 
-                    {/* Expanded Minor Categories Drawer */}
-                    {isExpanded && catDetail && (
+                    {isExpanded && (
                       <tr className="bg-indigo-50/20 dark:bg-indigo-950/20 border-b border-indigo-100 dark:border-indigo-900/30">
-                        <td colSpan={7} className="p-4 space-y-2">
+                        <td colSpan={visibleColumns.length} className="p-4 space-y-2.5">
                           <div className="flex items-center justify-between">
                             <span className="text-[10px] font-extrabold uppercase tracking-wider text-indigo-700 dark:text-indigo-300">
-                              Categories in {item.majorCategory} ({catDetail.minorCategories.length})
-                            </span>
-                            <span className="text-[10px] text-slate-500 dark:text-gray-400">
-                              RFQ counts reflect all-time activity, not the selected timeframe
+                              Categories in {item.division} ({item.minorCategories.length})
                             </span>
                           </div>
-
-                          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-1.5">
-                            {catDetail.minorCategories.map((minor, mIdx) => (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2">
+                            {item.minorCategories.map((minor) => (
                               <div
-                                key={mIdx}
-                                className="p-1.5 rounded-lg bg-white dark:bg-gray-900 border border-slate-200 dark:border-gray-800 text-[10px] font-medium text-slate-700 dark:text-gray-300 flex items-center justify-between"
+                                key={minor.name}
+                                className="p-2 rounded-lg bg-white dark:bg-gray-900 border border-slate-200 dark:border-gray-800 text-[11px] flex items-center justify-between gap-2"
                               >
-                                <span className="truncate" title={minor}>{minor}</span>
-                                <span className="text-[9px] font-bold text-indigo-600 dark:text-indigo-400 mono">
-                                  {minorCounts[minor] || 0} RFQs
+                                <span className="font-semibold text-slate-800 dark:text-gray-200 truncate" title={minor.name}>
+                                  {minor.name}
                                 </span>
+                                <div className="flex items-center gap-1.5 shrink-0 font-mono text-[10px]">
+                                  <span className="font-bold text-indigo-600 dark:text-indigo-400">{minor.rfqsCount} RFQs</span>
+                                  <span className="text-slate-300">·</span>
+                                  <span className="font-bold text-sky-600 dark:text-cyan-400">{minor.quotesCount} Quotes</span>
+                                  <span className="text-slate-300">·</span>
+                                  <span className="font-bold text-emerald-600 dark:text-emerald-400">{minor.availableVendorsCount} Vendors</span>
+                                </div>
                               </div>
                             ))}
                           </div>
@@ -688,525 +1004,454 @@ export default function CategorySummaryDashboard() {
         </div>
       </div>
 
-      {/* ────────────────────────────────────────────────────────────────────────── */}
-      {/* KPI MODAL: Interactive Drilldowns for the 5 Top KPI Cards               */}
-      {/* ────────────────────────────────────────────────────────────────────────── */}
-      {selectedKpiModal && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setSelectedKpiModal(null);
-          }}
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-fade-in"
+      {/* Column Settings Modal (Reused Drag-and-Drop Popup) */}
+      <ColumnSettingsPopup
+        isOpen={showColumnSettings}
+        onClose={() => setShowColumnSettings(false)}
+        columns={columns}
+        onSave={handleSaveColumns}
+        onReset={handleResetColumns}
+        title={STRINGS.modals.columnSettingsTitle}
+      />
+
+      {/* Top 5 KPI Popups (Outside-click + Escape auto-close) */}
+      {selectedKpiModal === 'divisions' && (
+        <ModalOverlay
+          onClose={() => setSelectedKpiModal(null)}
+          icon={<Layers className="text-indigo-600 dark:text-indigo-400" size={20} />}
+          title={`${STRINGS.modals.divisionsTitle} (${summary.kpi.totalDivisions})`}
+          subtitle={STRINGS.modals.divisionsSubtitle}
+          closeLabel={STRINGS.modals.close}
         >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="glass-panel bg-white dark:bg-gray-900 rounded-2xl border border-slate-200 dark:border-gray-800 w-full max-w-4xl max-h-[88vh] flex flex-col shadow-2xl overflow-hidden"
-          >
-            {/* Modal Header */}
-            <div className="p-5 border-b border-slate-200 dark:border-gray-800 flex items-center justify-between bg-slate-50/50 dark:bg-gray-950/50">
-              <div className="flex items-center gap-2.5">
-                {selectedKpiModal === 'categories' && <Layers className="text-indigo-600 dark:text-indigo-400" size={20} />}
-                {selectedKpiModal === 'rfqs' && <FileText className="text-indigo-600 dark:text-indigo-400" size={20} />}
-                {selectedKpiModal === 'quotes' && <Tag className="text-sky-600 dark:text-cyan-400" size={20} />}
-                {selectedKpiModal === 'buyers' && <Users className="text-purple-600 dark:text-purple-400" size={20} />}
-                {selectedKpiModal === 'vendors' && <Building className="text-emerald-600 dark:text-emerald-400" size={20} />}
-                <div>
-                  <h3 className="text-base font-extrabold text-slate-900 dark:text-white">
-                    {selectedKpiModal === 'categories' && `Active Categories Breakdown (${taxonomy.length} Divisions, ${totalMinorCategories} Categories)`}
-                    {selectedKpiModal === 'rfqs' && `RFQs Raised Breakdown — ${TIMEFRAME_LABELS[timeframe]} (${totalRfqsInTimeframe} RFQs)`}
-                    {selectedKpiModal === 'quotes' && `Quotes Received Breakdown — ${TIMEFRAME_LABELS[timeframe]} (${totalQuotesReceivedInTimeframe} Quotes)`}
-                    {selectedKpiModal === 'buyers' && `Active Enterprise Buyers (${buyerAccounts.length} Registered, ${activeBuyerPercent}% Active)`}
-                    {selectedKpiModal === 'vendors' && `Available Supplier Network (${totalAvailableVendors} Suppliers, ★ ${avgVendorRating} Avg)`}
-                  </h3>
-                  <p className="text-xs text-slate-500 dark:text-gray-400 mt-0.5">
-                    Live telemetry sourced directly from enterprise identity and RFQ execution records.
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setSelectedKpiModal(null)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-gray-800 transition-colors cursor-pointer"
-              >
-                <X size={18} />
-              </button>
-            </div>
-
-            {/* Modal Body */}
-            <div className="p-5 overflow-y-auto space-y-4">
-              {/* Category KPI List */}
-              {selectedKpiModal === 'categories' && (
-                <div className="space-y-3">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
-                    {taxonomy.map((cat, idx) => {
-                      const metric = categoryMetrics.find((m) => m.majorCategory === cat.majorCategory);
-                      return (
-                        <div
-                          key={idx}
-                          className="p-3 rounded-xl border border-slate-200 dark:border-gray-800 bg-slate-50/50 dark:bg-gray-950/50 flex flex-col justify-between"
-                        >
-                          <div>
-                            <div className="flex items-center justify-between">
-                              <span className="font-extrabold text-xs text-slate-900 dark:text-white">{cat.majorCategory}</span>
-                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 font-bold">
-                                {cat.minorCategories.length} Minors
-                              </span>
-                            </div>
-                            <div className="mt-2 text-[11px] text-slate-500 dark:text-gray-400 flex items-center justify-between">
-                              <span>30D RFQs: <strong className="text-slate-900 dark:text-white">{metric?.rfqsCount['30d'] || 0}</strong></span>
-                              <span>Suppliers: <strong className="text-emerald-600 dark:text-emerald-400">{metric?.availableVendorsCount || 0}</strong></span>
-                            </div>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setSelectedKpiModal(null);
-                              if (metric) setSelectedCategoryDetails(metric);
-                            }}
-                            className="mt-3 text-[10px] font-bold text-indigo-600 dark:text-indigo-400 hover:underline flex items-center gap-1 cursor-pointer"
-                          >
-                            Explore Scope &amp; Details <ChevronRight size={12} />
-                          </button>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
-              {/* RFQs KPI List */}
-              {selectedKpiModal === 'rfqs' && (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead>
-                      <tr className="border-b border-slate-200 dark:border-gray-800 text-[10px] font-bold uppercase text-slate-500">
-                        <th className="p-2.5">RFQ Number</th>
-                        <th className="p-2.5">Title &amp; Category</th>
-                        <th className="p-2.5">Buyer</th>
-                        <th className="p-2.5 text-center">Status</th>
-                        <th className="p-2.5 text-center">Quotes</th>
-                        <th className="p-2.5 text-right">Created</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 dark:divide-gray-800">
-                      {rfqsInSelectedTimeframe.length === 0 ? (
-                        <tr>
-                          <td colSpan={6} className="p-6 text-center text-slate-400">No RFQs created in this timeframe.</td>
-                        </tr>
-                      ) : (
-                        rfqsInSelectedTimeframe.map((rfq) => (
-                          <tr key={rfq.rfqNumber} className="hover:bg-slate-50/50 dark:hover:bg-gray-950/50">
-                            <td className="p-2.5 font-mono font-bold text-indigo-600 dark:text-indigo-400">{rfq.rfqNumber}</td>
-                            <td className="p-2.5">
-                              <span className="font-semibold text-slate-900 dark:text-white block truncate max-w-[200px]">{rfq.title}</span>
-                              <span className="text-[10px] text-slate-400">{rfq.category}</span>
-                            </td>
-                            <td className="p-2.5 font-medium">{rfq.buyerAccountName || EMPTY_VALUE}</td>
-                            <td className="p-2.5 text-center">
-                              <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-300">
-                                {rfq.status}
-                              </span>
-                            </td>
-                            <td className="p-2.5 text-center font-mono font-bold text-sky-600">{rfq.quotesCount ?? EMPTY_VALUE}</td>
-                            <td className="p-2.5 text-right text-slate-400 font-mono text-[11px]">{new Date(rfq.createdAt).toLocaleDateString()}</td>
-                          </tr>
-                        ))
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-
-              {/* Quotes KPI List */}
-              {selectedKpiModal === 'quotes' && (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead>
-                      <tr className="border-b border-slate-200 dark:border-gray-800 text-[10px] font-bold uppercase text-slate-500">
-                        <th className="p-2.5">RFQ Number</th>
-                        <th className="p-2.5">Supplier Name</th>
-                        <th className="p-2.5 text-right">Unit Price</th>
-                        <th className="p-2.5 text-right">Total Price</th>
-                        <th className="p-2.5 text-center">Lead Time</th>
-                        <th className="p-2.5 text-center">Compliance</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 dark:divide-gray-800">
-                      {quotesInSelectedTimeframe.length === 0 ? (
-                        <tr>
-                          <td colSpan={6} className="p-6 text-center text-slate-400">No quotation responses recorded in this timeframe.</td>
-                        </tr>
-                      ) : (
-                        quotesInSelectedTimeframe.map((item, qIdx) => (
-                          <tr key={qIdx} className="hover:bg-slate-50/50 dark:hover:bg-gray-950/50">
-                            <td className="p-2.5 font-mono font-bold text-indigo-600 dark:text-indigo-400">{item.rfq.rfqNumber}</td>
-                            <td className="p-2.5 font-semibold text-slate-900 dark:text-white">{item.quote.vendorName || EMPTY_VALUE}</td>
-                            <td className="p-2.5 text-right font-mono text-slate-700 dark:text-gray-300">{formatAmountOrDash(item.quote.unitPrice)}</td>
-                            <td className="p-2.5 text-right font-mono font-bold text-emerald-600 dark:text-emerald-400">{formatAmountOrDash(item.quote.totalPrice)}</td>
-                            <td className="p-2.5 text-center font-mono">{item.quote.leadTimeDays != null ? `${item.quote.leadTimeDays} Days` : EMPTY_VALUE}</td>
-                            <td className="p-2.5 text-center">
-                              <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600">
-                                {item.quote.complianceStatus || EMPTY_VALUE}
-                              </span>
-                            </td>
-                          </tr>
-                        ))
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-
-              {/* Buyers KPI List */}
-              {selectedKpiModal === 'buyers' && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
-                  {buyerAccounts.length === 0 ? (
-                    <div className="col-span-3 p-6 text-center text-slate-400">No registered enterprise buyer accounts found.</div>
-                  ) : (
-                    buyerAccounts.map((account) => {
-                      const buyerDisplayName = account.contactPerson || account.organizationName || (account as any).name || EMPTY_VALUE;
-                      const buyerOrg = account.organizationName || (account as any).department || EMPTY_VALUE;
-                      const buyerEmail = account.corporateEmail || (account as any).email || '—';
-                      const buyerRfqs = rfqs.filter((r) => doesBuyerMatchRfq(account, r));
-                      return (
-                        <div key={account.id} className="p-3.5 rounded-xl border border-slate-200 dark:border-gray-800 bg-slate-50/50 dark:bg-gray-950/50 space-y-2">
-                          <div className="flex items-center justify-between">
-                            <span className="font-extrabold text-xs text-slate-900 dark:text-white">{buyerDisplayName}</span>
-                            <span className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${buyerRfqs.length > 0 ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600' : 'bg-slate-100 text-slate-500'}`}>
-                              {buyerRfqs.length > 0 ? 'Active' : 'Dormant'}
-                            </span>
-                          </div>
-                          <div className="text-[11px] text-slate-500 dark:text-gray-400 space-y-1">
-                            <div>Email: <strong className="text-slate-800 dark:text-slate-200 font-mono">{buyerEmail}</strong></div>
-                            <div>Organization: <strong className="text-slate-800 dark:text-slate-200">{buyerOrg}</strong></div>
-                            <div>RFQs Raised: <strong className="text-indigo-600 dark:text-indigo-400 font-mono">{buyerRfqs.length}</strong></div>
-                          </div>
-                        </div>
-                      );
-                    })
-                  )}
-                </div>
-              )}
-
-              {/* Vendors KPI List */}
-              {selectedKpiModal === 'vendors' && (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead>
-                      <tr className="border-b border-slate-200 dark:border-gray-800 text-[10px] font-bold uppercase text-slate-500">
-                        <th className="p-2.5">Supplier Name</th>
-                        <th className="p-2.5">Division</th>
-                        <th className="p-2.5 text-center">Score</th>
-                        <th className="p-2.5">Location</th>
-                        <th className="p-2.5">Contact</th>
-                        <th className="p-2.5 text-center">Status</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 dark:divide-gray-800">
-                      {buyerVendors.length === 0 ? (
-                        <tr>
-                          <td colSpan={6} className="p-6 text-center text-slate-400">No suppliers found in directory.</td>
-                        </tr>
-                      ) : (
-                        buyerVendors.map((vendor) => (
-                          <tr key={vendor.id} className="hover:bg-slate-50/50 dark:hover:bg-gray-950/50">
-                            <td className="p-2.5 font-bold text-slate-900 dark:text-white">{vendor.name}</td>
-                            <td className="p-2.5">
-                              <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600">
-                                {vendor.majorCategory}
-                              </span>
-                            </td>
-                            <td className="p-2.5 text-center font-mono font-bold text-emerald-600">★ {formatRating(vendor.rating)}</td>
-                            <td className="p-2.5 text-slate-600 dark:text-gray-400">{formatLocation(vendor.city, vendor.state)}</td>
-                            <td className="p-2.5 text-slate-500 text-[11px] font-mono">{formatContactInfo(vendor.phone, vendor.email)}</td>
-                            <td className="p-2.5 text-center">
-                              <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600">
-                                Verified
-                              </span>
-                            </td>
-                          </tr>
-                        ))
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
-
-            {/* Modal Footer */}
-            <div className="p-4 border-t border-slate-200 dark:border-gray-800 flex justify-end bg-slate-50/50 dark:bg-gray-950/50">
-              <button
-                type="button"
-                onClick={() => setSelectedKpiModal(null)}
-                className="btn btn-secondary btn-sm text-xs font-semibold cursor-pointer"
-              >
-                Close Breakdown
-              </button>
-            </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 dark:border-gray-800 text-[10px] font-bold uppercase text-slate-500">
+                  <th className="p-2.5">Division Name</th>
+                  <th className="p-2.5 text-center">Categories Count</th>
+                  <th className="p-2.5 text-center">RFQs Raised</th>
+                  <th className="p-2.5 text-center">Quotes Submitted</th>
+                  <th className="p-2.5 text-center">Active Buyers</th>
+                  <th className="p-2.5 text-center">Available Vendors</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-gray-800">
+                {summary.divisions.map((div) => (
+                  <tr key={div.division} className="hover:bg-slate-50/50 dark:hover:bg-gray-950/50">
+                    <td className="p-2.5 font-bold text-slate-900 dark:text-white">{div.division}</td>
+                    <td className="p-2.5 text-center font-mono">{div.categoriesCount}</td>
+                    <td className="p-2.5 text-center font-mono font-bold text-indigo-600 dark:text-indigo-400">{div.rfqsCount} RFQs</td>
+                    <td className="p-2.5 text-center font-mono font-bold text-sky-600 dark:text-cyan-400">{div.quotesCount} Quotes</td>
+                    <td className="p-2.5 text-center font-mono">{formatBuyerPillLabel(div.activeBuyers.length)}</td>
+                    <td className="p-2.5 text-center font-mono font-bold text-emerald-600 dark:text-emerald-400">{div.availableVendorsCount} Vendors</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
-        </div>
+        </ModalOverlay>
       )}
 
-      {/* ────────────────────────────────────────────────────────────────────────── */}
-      {/* CATEGORY DETAILS MODAL: Full breakdown for individual category row         */}
-      {/* ────────────────────────────────────────────────────────────────────────── */}
-      {selectedCategoryDetails && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setSelectedCategoryDetails(null);
-          }}
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-fade-in"
+      {selectedKpiModal === 'categories' && (
+        <ModalOverlay
+          onClose={() => setSelectedKpiModal(null)}
+          icon={<Layers className="text-indigo-600 dark:text-indigo-400" size={20} />}
+          title={`${STRINGS.modals.categoriesTitle} (${summary.kpi.totalCategories})`}
+          subtitle={STRINGS.modals.categoriesSubtitle}
+          closeLabel={STRINGS.modals.close}
         >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="glass-panel bg-white dark:bg-gray-900 rounded-2xl border border-slate-200 dark:border-gray-800 w-full max-w-5xl max-h-[90vh] flex flex-col shadow-2xl overflow-hidden"
-          >
-            {/* Header */}
-            <div className="p-5 border-b border-slate-200 dark:border-gray-800 flex items-center justify-between bg-slate-50/50 dark:bg-gray-950/50">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 flex items-center justify-center font-black">
-                  <Package size={22} />
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 dark:border-gray-800 text-[10px] font-bold uppercase text-slate-500">
+                  <th className="p-2.5">Category Name</th>
+                  <th className="p-2.5">Parent Division</th>
+                  <th className="p-2.5 text-center">RFQs Raised</th>
+                  <th className="p-2.5 text-center">Quotes Submitted</th>
+                  <th className="p-2.5 text-center">Available Vendors</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-gray-800">
+                {summary.allCategories.map((cat) => (
+                  <tr key={`${cat.division}-${cat.categoryName}`} className="hover:bg-slate-50/50 dark:hover:bg-gray-950/50">
+                    <td className="p-2.5 font-bold text-slate-900 dark:text-white">{cat.categoryName}</td>
+                    <td className="p-2.5 text-slate-600 dark:text-gray-300">{cat.division}</td>
+                    <td className="p-2.5 text-center font-mono font-bold text-indigo-600 dark:text-indigo-400">{cat.rfqsCount} RFQs</td>
+                    <td className="p-2.5 text-center font-mono font-bold text-sky-600 dark:text-cyan-400">{cat.quotesCount} Quotes</td>
+                    <td className="p-2.5 text-center font-mono font-bold text-emerald-600 dark:text-emerald-400">{cat.availableVendorsCount} Vendors</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </ModalOverlay>
+      )}
+
+      {selectedKpiModal === 'topCategories' && (
+        <ModalOverlay
+          onClose={() => setSelectedKpiModal(null)}
+          icon={<TrendingUp className="text-sky-600 dark:text-cyan-400" size={20} />}
+          title={STRINGS.modals.topCategoriesTitle}
+          subtitle={STRINGS.modals.topCategoriesSubtitle}
+          closeLabel={STRINGS.modals.close}
+        >
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 dark:border-gray-800 text-[10px] font-bold uppercase text-slate-500">
+                  <th className="p-2.5 text-center">Rank</th>
+                  <th className="p-2.5">Category Name</th>
+                  <th className="p-2.5">Division</th>
+                  <th className="p-2.5 text-center">RFQs Raised</th>
+                  <th className="p-2.5 text-center">Quotes Submitted</th>
+                  <th className="p-2.5 text-center">Active Buyers</th>
+                  <th className="p-2.5 text-center">Available Vendors</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-gray-800">
+                {summary.topCategories.map((cat) => (
+                  <tr key={`${cat.rank}-${cat.categoryName}`} className="hover:bg-slate-50/50 dark:hover:bg-gray-950/50">
+                    <td className="p-2.5 text-center font-mono font-black text-slate-700 dark:text-gray-200">{cat.rank}</td>
+                    <td className="p-2.5 font-bold text-slate-900 dark:text-white">{cat.categoryName}</td>
+                    <td className="p-2.5 text-slate-600 dark:text-gray-300">{cat.division}</td>
+                    <td className="p-2.5 text-center font-mono font-bold text-indigo-600 dark:text-indigo-400">{cat.rfqsCount} RFQs</td>
+                    <td className="p-2.5 text-center font-mono font-bold text-sky-600 dark:text-cyan-400">{cat.quotesCount} Quotes</td>
+                    <td className="p-2.5 text-center font-mono">{formatBuyerPillLabel(cat.activeBuyersCount)}</td>
+                    <td className="p-2.5 text-center font-mono font-bold text-emerald-600 dark:text-emerald-400">{cat.availableVendorsCount} Vendors</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </ModalOverlay>
+      )}
+
+      {selectedKpiModal === 'rfqs' && (
+        <ModalOverlay
+          onClose={() => setSelectedKpiModal(null)}
+          icon={<FileText className="text-indigo-600 dark:text-indigo-400" size={20} />}
+          title={`${STRINGS.modals.rfqsTitle} (${filteredRfqRecords.length})`}
+          subtitle={STRINGS.modals.rfqsSubtitle}
+          closeLabel={STRINGS.modals.closeBreakdown}
+        >
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 dark:border-gray-800 text-[10px] font-bold uppercase text-slate-500">
+                  <th className="p-2.5">RFQ Number</th>
+                  <th className="p-2.5">Title &amp; Category</th>
+                  <th className="p-2.5">Buyer</th>
+                  <th className="p-2.5 text-center">Status</th>
+                  <th className="p-2.5 text-center">Quotes</th>
+                  <th className="p-2.5 text-right">Created</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-gray-800">
+                {filteredRfqRecords.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="p-6 text-center text-slate-400">No RFQs match the active filters.</td>
+                  </tr>
+                ) : (
+                  filteredRfqRecords.map((rfq) => (
+                    <tr key={rfq.id || rfq.rfqNumber} className="hover:bg-slate-50/50 dark:hover:bg-gray-950/50">
+                      <td className="p-2.5 font-mono font-bold">
+                        <Link
+                          href={`${basePath}/rfq-details?rfq=${encodeURIComponent(rfq.rfqNumber)}`}
+                          className="text-indigo-600 dark:text-indigo-400 hover:underline inline-flex items-center gap-1"
+                        >
+                          {rfq.rfqNumber} <ExternalLink size={11} />
+                        </Link>
+                      </td>
+                      <td className="p-2.5">
+                        <span className="font-semibold text-slate-900 dark:text-white block truncate max-w-[220px]">{rfq.title}</span>
+                        <span className="text-[10px] text-slate-400">{rfq.category}</span>
+                      </td>
+                      <td className="p-2.5 font-medium">{rfq.buyerAccountName || EMPTY_VALUE}</td>
+                      <td className="p-2.5 text-center">
+                        <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-300">
+                          {rfq.status}
+                        </span>
+                      </td>
+                      <td className="p-2.5 text-center font-mono font-bold text-sky-600">{rfq.quotesCount}</td>
+                      <td className="p-2.5 text-right text-slate-400 font-mono text-[11px]">
+                        {rfq.createdAt ? new Date(rfq.createdAt).toLocaleDateString() : EMPTY_VALUE}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </ModalOverlay>
+      )}
+
+      {selectedKpiModal === 'quotes' && (
+        <ModalOverlay
+          onClose={() => setSelectedKpiModal(null)}
+          icon={<Tag className="text-sky-600 dark:text-cyan-400" size={20} />}
+          title={`${STRINGS.modals.quotesTitle} (${filteredQuoteRecords.length})`}
+          subtitle={STRINGS.modals.quotesSubtitle}
+          closeLabel={STRINGS.modals.closeBreakdown}
+        >
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 dark:border-gray-800 text-[10px] font-bold uppercase text-slate-500">
+                  <th className="p-2.5">RFQ Number</th>
+                  <th className="p-2.5">Supplier Name</th>
+                  <th className="p-2.5 text-right">Unit Price</th>
+                  <th className="p-2.5 text-right">Total Price</th>
+                  <th className="p-2.5 text-center">Lead Time</th>
+                  <th className="p-2.5 text-center">Compliance</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-gray-800">
+                {filteredQuoteRecords.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="p-6 text-center text-slate-400">No submitted quotes match the active filters.</td>
+                  </tr>
+                ) : (
+                  filteredQuoteRecords.map((item, qIdx) => (
+                    <tr key={`${item.rfqNumber}-${qIdx}`} className="hover:bg-slate-50/50 dark:hover:bg-gray-950/50">
+                      <td className="p-2.5 font-mono font-bold">
+                        <Link
+                          href={`${basePath}/rfq-details?rfq=${encodeURIComponent(item.rfqNumber)}`}
+                          className="text-indigo-600 dark:text-indigo-400 hover:underline inline-flex items-center gap-1"
+                        >
+                          {item.rfqNumber} <ExternalLink size={11} />
+                        </Link>
+                      </td>
+                      <td className="p-2.5 font-semibold text-slate-900 dark:text-white">{item.vendorName || EMPTY_VALUE}</td>
+                      <td className="p-2.5 text-right font-mono text-slate-700 dark:text-gray-300">{formatAmountOrDash(item.unitPrice)}</td>
+                      <td className="p-2.5 text-right font-mono font-bold text-emerald-600 dark:text-emerald-400">{formatAmountOrDash(item.totalPrice)}</td>
+                      <td className="p-2.5 text-center font-mono">{item.leadTimeDays != null ? `${item.leadTimeDays} Days` : EMPTY_VALUE}</td>
+                      <td className="p-2.5 text-center">
+                        <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600">
+                          {item.complianceStatus || EMPTY_VALUE}
+                        </span>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </ModalOverlay>
+      )}
+
+      {/* Division Details Modal (Outside-click + Escape auto-close) */}
+      {selectedDivisionLive && (
+        <ModalOverlay
+          onClose={() => setSelectedDivisionDetails(null)}
+          maxWidthClass="max-w-5xl"
+          icon={
+            <div className="w-10 h-10 rounded-xl bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 flex items-center justify-center font-black">
+              <Package size={22} />
+            </div>
+          }
+          title={selectedDivisionLive.division}
+          subtitle={`${selectedDivisionLive.categoriesCount} Categories · ${selectedDivisionLive.demandStatus}`}
+          closeLabel={STRINGS.modals.closeDetails}
+        >
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+            <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-gray-950 border border-slate-200 dark:border-gray-800">
+              <span className="text-[10px] font-bold text-slate-400 uppercase">RFQs in Scope</span>
+              <p className="text-base font-black text-slate-900 dark:text-white mono mt-0.5">{selectedDivisionLive.rfqsCount}</p>
+            </div>
+            <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-gray-950 border border-slate-200 dark:border-gray-800">
+              <span className="text-[10px] font-bold text-slate-400 uppercase">Quotes Received</span>
+              <p className="text-base font-black text-sky-600 dark:text-cyan-400 mono mt-0.5">{selectedDivisionLive.quotesCount}</p>
+            </div>
+            <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-gray-950 border border-slate-200 dark:border-gray-800">
+              <span className="text-[10px] font-bold text-slate-400 uppercase">Active Buyers</span>
+              <p className="text-base font-black text-purple-600 dark:text-purple-400 mono mt-0.5">{selectedDivisionLive.activeBuyers.length}</p>
+            </div>
+            <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-gray-950 border border-slate-200 dark:border-gray-800">
+              <span className="text-[10px] font-bold text-slate-400 uppercase">Available Vendors</span>
+              <p className="text-base font-black text-emerald-600 dark:text-emerald-400 mono mt-0.5">{selectedDivisionLive.availableVendorsCount}</p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap border-b border-slate-200 dark:border-gray-800 gap-4 text-xs font-extrabold">
+            <button
+              type="button"
+              onClick={() => setCategoryDetailTab('rfqs')}
+              className={`py-2.5 border-b-2 transition-all cursor-pointer flex items-center gap-1.5 ${
+                categoryDetailTab === 'rfqs' ? 'border-indigo-600 text-indigo-600 dark:text-indigo-400' : 'border-transparent text-slate-500 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <FileText size={14} /> Relevant RFQs ({divisionDetailRfqs.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setCategoryDetailTab('quotes')}
+              className={`py-2.5 border-b-2 transition-all cursor-pointer flex items-center gap-1.5 ${
+                categoryDetailTab === 'quotes' ? 'border-indigo-600 text-indigo-600 dark:text-indigo-400' : 'border-transparent text-slate-500 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <Tag size={14} /> Quotes &amp; Pricing ({divisionDetailQuotes.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setCategoryDetailTab('buyers')}
+              className={`py-2.5 border-b-2 transition-all cursor-pointer flex items-center gap-1.5 ${
+                categoryDetailTab === 'buyers' ? 'border-indigo-600 text-indigo-600 dark:text-indigo-400' : 'border-transparent text-slate-500 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <Users size={14} /> Enterprise Buyers ({selectedDivisionLive.activeBuyers.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setCategoryDetailTab('vendors')}
+              className={`py-2.5 border-b-2 transition-all cursor-pointer flex items-center gap-1.5 ${
+                categoryDetailTab === 'vendors' ? 'border-indigo-600 text-indigo-600 dark:text-indigo-400' : 'border-transparent text-slate-500 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <Building size={14} /> Available Suppliers ({selectedDivisionLive.availableVendorsCount})
+            </button>
+            <button
+              type="button"
+              onClick={() => setCategoryDetailTab('minors')}
+              className={`py-2.5 border-b-2 transition-all cursor-pointer flex items-center gap-1.5 ${
+                categoryDetailTab === 'minors' ? 'border-indigo-600 text-indigo-600 dark:text-indigo-400' : 'border-transparent text-slate-500 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <Layers size={14} /> Categories ({selectedDivisionLive.minorCategories.length})
+            </button>
+          </div>
+
+          {categoryDetailTab === 'rfqs' && (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-gray-800 text-[10px] font-bold uppercase text-slate-500">
+                    <th className="p-2.5">RFQ Number</th>
+                    <th className="p-2.5">Title &amp; Specification</th>
+                    <th className="p-2.5">Buyer Account</th>
+                    <th className="p-2.5 text-center">Status</th>
+                    <th className="p-2.5 text-center">Quotes</th>
+                    <th className="p-2.5 text-right">Created Date</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-gray-800">
+                  {divisionDetailRfqs.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="p-6 text-center text-slate-400">
+                        No RFQs raised under {selectedDivisionLive.division} yet.
+                      </td>
+                    </tr>
+                  ) : (
+                    divisionDetailRfqs.map((rfq) => (
+                      <tr key={rfq.id || rfq.rfqNumber} className="hover:bg-slate-50/50 dark:hover:bg-gray-950/50">
+                        <td className="p-2.5 font-mono font-bold">
+                          <Link
+                            href={`${basePath}/rfq-details?rfq=${encodeURIComponent(rfq.rfqNumber)}`}
+                            className="text-indigo-600 dark:text-indigo-400 hover:underline inline-flex items-center gap-1"
+                          >
+                            {rfq.rfqNumber} <ExternalLink size={11} />
+                          </Link>
+                        </td>
+                        <td className="p-2.5 font-semibold text-slate-900 dark:text-white">{rfq.title}</td>
+                        <td className="p-2.5 font-medium">{rfq.buyerAccountName || EMPTY_VALUE}</td>
+                        <td className="p-2.5 text-center">
+                          <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600">
+                            {rfq.status}
+                          </span>
+                        </td>
+                        <td className="p-2.5 text-center font-mono font-bold text-sky-600">{rfq.quotesCount}</td>
+                        <td className="p-2.5 text-right font-mono text-slate-400 text-[11px]">
+                          {rfq.createdAt ? new Date(rfq.createdAt).toLocaleDateString() : EMPTY_VALUE}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {categoryDetailTab === 'quotes' && (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-gray-800 text-[10px] font-bold uppercase text-slate-500">
+                    <th className="p-2.5">RFQ Number</th>
+                    <th className="p-2.5">Vendor Name</th>
+                    <th className="p-2.5 text-right">Unit Price</th>
+                    <th className="p-2.5 text-right">Total Price</th>
+                    <th className="p-2.5 text-center">Lead Time</th>
+                    <th className="p-2.5 text-center">Compliance</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-gray-800">
+                  {divisionDetailQuotes.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="p-6 text-center text-slate-400">
+                        No supplier quotations received for this division yet.
+                      </td>
+                    </tr>
+                  ) : (
+                    divisionDetailQuotes.map((item, idx) => (
+                      <tr key={`${item.rfqNumber}-${idx}`} className="hover:bg-slate-50/50 dark:hover:bg-gray-950/50">
+                        <td className="p-2.5 font-mono font-bold">
+                          <Link
+                            href={`${basePath}/rfq-details?rfq=${encodeURIComponent(item.rfqNumber)}`}
+                            className="text-indigo-600 dark:text-indigo-400 hover:underline inline-flex items-center gap-1"
+                          >
+                            {item.rfqNumber} <ExternalLink size={11} />
+                          </Link>
+                        </td>
+                        <td className="p-2.5 font-semibold text-slate-900 dark:text-white">{item.vendorName || EMPTY_VALUE}</td>
+                        <td className="p-2.5 text-right font-mono text-slate-700 dark:text-gray-300">{formatAmountOrDash(item.unitPrice)}</td>
+                        <td className="p-2.5 text-right font-mono font-bold text-emerald-600 dark:text-emerald-400">{formatAmountOrDash(item.totalPrice)}</td>
+                        <td className="p-2.5 text-center font-mono">{item.leadTimeDays != null ? `${item.leadTimeDays} Days` : EMPTY_VALUE}</td>
+                        <td className="p-2.5 text-center">
+                          <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600">
+                            {item.complianceStatus || EMPTY_VALUE}
+                          </span>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {categoryDetailTab === 'buyers' && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
+              {selectedDivisionLive.activeBuyers.length === 0 ? (
+                <div className="col-span-3 p-6 text-center text-slate-400">
+                  No active buyers have issued RFQs for this division yet.
                 </div>
-                <div>
-                  <div className="flex items-center gap-2">
-                    <h3 className="text-lg font-black text-slate-900 dark:text-white">
-                      {selectedCategoryDetails.majorCategory}
-                    </h3>
-                    <span
-                      className={`px-2 py-0.5 rounded text-[10px] font-extrabold ${
-                        selectedCategoryDetails.demandStatus === 'High Demand'
-                          ? 'bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-300 border border-rose-200 dark:border-rose-800'
-                          : selectedCategoryDetails.demandStatus === 'Optimal'
-                          ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800'
-                          : 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800'
-                      }`}
-                    >
-                      {selectedCategoryDetails.demandStatus}
+              ) : (
+                selectedDivisionLive.activeBuyers.map((buyerName) => (
+                  <div key={buyerName} className="p-3.5 rounded-xl border border-slate-200 dark:border-gray-800 bg-slate-50/50 dark:bg-gray-950/50 flex items-center justify-between">
+                    <CompanyHoverTooltip name={buyerName} type="buyer" className="font-extrabold text-xs text-slate-900 dark:text-white" />
+                    <span className="px-2 py-0.5 rounded text-[9px] font-bold bg-purple-50 dark:bg-purple-950/60 text-purple-600">
+                      Active Buyer
                     </span>
                   </div>
-                  <p className="text-xs text-slate-500 dark:text-gray-400 mt-0.5">
-                    {selectedCategoryDetails.minorCount} Categories · Telemetry scoped to active buyer demand and vendor network.
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setSelectedCategoryDetails(null)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-gray-800 transition-colors cursor-pointer"
-              >
-                <X size={18} />
-              </button>
-            </div>
-
-            {/* Quick Metrics Bar */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 p-4 bg-slate-100/50 dark:bg-gray-950/50 border-b border-slate-200 dark:border-gray-800">
-              <div className="p-2.5 rounded-xl bg-white dark:bg-gray-900 border border-slate-200 dark:border-gray-800">
-                <span className="text-[10px] font-bold text-slate-400 uppercase">RFQs in Scope</span>
-                <p className="text-base font-black text-slate-900 dark:text-white mono mt-0.5">
-                  {selectedCategoryDetails.rfqsCount[timeframe]} <span className="text-[10px] font-semibold text-slate-400">({timeframe})</span>
-                </p>
-              </div>
-              <div className="p-2.5 rounded-xl bg-white dark:bg-gray-900 border border-slate-200 dark:border-gray-800">
-                <span className="text-[10px] font-bold text-slate-400 uppercase">Quotes Received</span>
-                <p className="text-base font-black text-sky-600 dark:text-cyan-400 mono mt-0.5">
-                  {selectedCategoryDetails.quotesReceived[timeframe]} <span className="text-[10px] font-semibold text-slate-400">bids</span>
-                </p>
-              </div>
-              <div className="p-2.5 rounded-xl bg-white dark:bg-gray-900 border border-slate-200 dark:border-gray-800">
-                <span className="text-[10px] font-bold text-slate-400 uppercase">Active Buyers</span>
-                <p className="text-base font-black text-purple-600 dark:text-purple-400 mono mt-0.5">
-                  {selectedCategoryDetails.activeBuyers.length} <span className="text-[10px] font-semibold text-slate-400">corporates</span>
-                </p>
-              </div>
-              <div className="p-2.5 rounded-xl bg-white dark:bg-gray-900 border border-slate-200 dark:border-gray-800">
-                <span className="text-[10px] font-bold text-slate-400 uppercase">Available Suppliers</span>
-                <p className="text-base font-black text-emerald-600 dark:text-emerald-400 mono mt-0.5">
-                  {selectedCategoryDetails.availableVendorsCount} <span className="text-[10px] font-semibold text-slate-400">verified</span>
-                </p>
-              </div>
-            </div>
-
-            {/* Navigation Tabs */}
-            <div className="flex border-b border-slate-200 dark:border-gray-800 px-5 gap-4 text-xs font-extrabold bg-slate-50/50 dark:bg-gray-950/30">
-              <button
-                type="button"
-                onClick={() => setCategoryDetailTab('rfqs')}
-                className={`py-3 border-b-2 transition-all cursor-pointer flex items-center gap-1.5 ${
-                  categoryDetailTab === 'rfqs'
-                    ? 'border-indigo-600 text-indigo-600 dark:text-indigo-400'
-                    : 'border-transparent text-slate-500 hover:text-slate-900 dark:hover:text-white'
-                }`}
-              >
-                <FileText size={14} /> Relevant RFQs ({categoryRfqs.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setCategoryDetailTab('quotes')}
-                className={`py-3 border-b-2 transition-all cursor-pointer flex items-center gap-1.5 ${
-                  categoryDetailTab === 'quotes'
-                    ? 'border-indigo-600 text-indigo-600 dark:text-indigo-400'
-                    : 'border-transparent text-slate-500 hover:text-slate-900 dark:hover:text-white'
-                }`}
-              >
-                <Tag size={14} /> Quotes &amp; Pricing ({categoryQuotes.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setCategoryDetailTab('buyers')}
-                className={`py-3 border-b-2 transition-all cursor-pointer flex items-center gap-1.5 ${
-                  categoryDetailTab === 'buyers'
-                    ? 'border-indigo-600 text-indigo-600 dark:text-indigo-400'
-                    : 'border-transparent text-slate-500 hover:text-slate-900 dark:hover:text-white'
-                }`}
-              >
-                <Users size={14} /> Enterprise Buyers ({selectedCategoryDetails.activeBuyers.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setCategoryDetailTab('vendors')}
-                className={`py-3 border-b-2 transition-all cursor-pointer flex items-center gap-1.5 ${
-                  categoryDetailTab === 'vendors'
-                    ? 'border-indigo-600 text-indigo-600 dark:text-indigo-400'
-                    : 'border-transparent text-slate-500 hover:text-slate-900 dark:hover:text-white'
-                }`}
-              >
-                <Building size={14} /> Available Suppliers ({categoryVendors.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setCategoryDetailTab('minors')}
-                className={`py-3 border-b-2 transition-all cursor-pointer flex items-center gap-1.5 ${
-                  categoryDetailTab === 'minors'
-                    ? 'border-indigo-600 text-indigo-600 dark:text-indigo-400'
-                    : 'border-transparent text-slate-500 hover:text-slate-900 dark:hover:text-white'
-                }`}
-              >
-                <Layers size={14} /> Categories ({categoryDetailObj?.minorCategories.length || 0})
-              </button>
-            </div>
-
-            {/* Content Body */}
-            <div className="p-5 overflow-y-auto space-y-4">
-              {/* Tab 1: Relevant RFQs */}
-              {categoryDetailTab === 'rfqs' && (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead>
-                      <tr className="border-b border-slate-200 dark:border-gray-800 text-[10px] font-bold uppercase text-slate-500">
-                        <th className="p-2.5">RFQ Number</th>
-                        <th className="p-2.5">Title &amp; Specification</th>
-                        <th className="p-2.5">Buyer Account</th>
-                        <th className="p-2.5 text-center">Status</th>
-                        <th className="p-2.5 text-center">Quotes Count</th>
-                        <th className="p-2.5 text-right">Created Date</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 dark:divide-gray-800">
-                      {categoryRfqs.length === 0 ? (
-                        <tr>
-                          <td colSpan={6} className="p-6 text-center text-slate-400">
-                            No RFQs raised under {selectedCategoryDetails.majorCategory} yet.
-                          </td>
-                        </tr>
-                      ) : (
-                        categoryRfqs.map((rfq) => (
-                          <tr key={rfq.rfqNumber} className="hover:bg-slate-50/50 dark:hover:bg-gray-950/50">
-                            <td className="p-2.5 font-mono font-bold text-indigo-600 dark:text-indigo-400">{rfq.rfqNumber}</td>
-                            <td className="p-2.5 font-semibold text-slate-900 dark:text-white">{rfq.title}</td>
-                            <td className="p-2.5 font-medium">{rfq.buyerAccountName || EMPTY_VALUE}</td>
-                            <td className="p-2.5 text-center">
-                              <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600">
-                                {rfq.status}
-                              </span>
-                            </td>
-                            <td className="p-2.5 text-center font-mono font-bold text-sky-600">{rfq.quotesCount ?? EMPTY_VALUE}</td>
-                            <td className="p-2.5 text-right font-mono text-slate-400 text-[11px]">
-                              {new Date(rfq.createdAt).toLocaleDateString()}
-                            </td>
-                          </tr>
-                        ))
-                      )}
-                    </tbody>
-                  </table>
-                </div>
+                ))
               )}
+            </div>
+          )}
 
-              {/* Tab 2: Quotes & Pricing */}
-              {categoryDetailTab === 'quotes' && (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead>
-                      <tr className="border-b border-slate-200 dark:border-gray-800 text-[10px] font-bold uppercase text-slate-500">
-                        <th className="p-2.5">RFQ Number</th>
-                        <th className="p-2.5">Vendor Name</th>
-                        <th className="p-2.5 text-right">Unit Price</th>
-                        <th className="p-2.5 text-right">Total Price</th>
-                        <th className="p-2.5 text-center">Lead Time</th>
-                        <th className="p-2.5 text-center">Compliance</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 dark:divide-gray-800">
-                      {categoryQuotes.length === 0 ? (
-                        <tr>
-                          <td colSpan={6} className="p-6 text-center text-slate-400">
-                            No supplier quotations received for this category yet.
-                          </td>
-                        </tr>
-                      ) : (
-                        categoryQuotes.map((item, idx) => (
-                          <tr key={idx} className="hover:bg-slate-50/50 dark:hover:bg-gray-950/50">
-                            <td className="p-2.5 font-mono font-bold text-indigo-600 dark:text-indigo-400">{item.rfq.rfqNumber}</td>
-                            <td className="p-2.5 font-semibold text-slate-900 dark:text-white">{item.quote.vendorName || EMPTY_VALUE}</td>
-                            <td className="p-2.5 text-right font-mono text-slate-700 dark:text-gray-300">{formatAmountOrDash(item.quote.unitPrice)}</td>
-                            <td className="p-2.5 text-right font-mono font-bold text-emerald-600 dark:text-emerald-400">{formatAmountOrDash(item.quote.totalPrice)}</td>
-                            <td className="p-2.5 text-center font-mono">{item.quote.leadTimeDays != null ? `${item.quote.leadTimeDays} Days` : EMPTY_VALUE}</td>
-                            <td className="p-2.5 text-center">
-                              <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600">
-                                {item.quote.complianceStatus || EMPTY_VALUE}
-                              </span>
-                            </td>
-                          </tr>
-                        ))
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-
-              {/* Tab 3: Enterprise Buyers */}
-              {categoryDetailTab === 'buyers' && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
-                  {selectedCategoryDetails.activeBuyers.length === 0 ? (
-                    <div className="col-span-3 p-6 text-center text-slate-400">
-                      No active buyers have issued RFQs for this category yet.
-                    </div>
-                  ) : (
-                    selectedCategoryDetails.activeBuyers.map((buyerName, idx) => {
-                      const matchingRfqs = categoryRfqs.filter((r) => r.buyerAccountName === buyerName);
-                      return (
-                        <div key={idx} className="p-3.5 rounded-xl border border-slate-200 dark:border-gray-800 bg-slate-50/50 dark:bg-gray-950/50 space-y-2">
-                          <div className="flex items-center justify-between">
-                            <span className="font-extrabold text-xs text-slate-900 dark:text-white">{buyerName}</span>
-                            <span className="px-2 py-0.5 rounded text-[9px] font-bold bg-purple-50 dark:bg-purple-950/60 text-purple-600">
-                              Active Buyer
-                            </span>
-                          </div>
-                          <div className="text-[11px] text-slate-500 dark:text-gray-400">
-                            <div>Category RFQs: <strong className="text-indigo-600 dark:text-indigo-400 font-mono">{matchingRfqs.length}</strong></div>
-                          </div>
-                        </div>
-                      );
-                    })
-                  )}
-                </div>
-              )}
-
-              {/* Tab 4: Available Suppliers */}
-              {categoryDetailTab === 'vendors' && (
+          {categoryDetailTab === 'vendors' && (
+            <div className="space-y-3">
+              <div className="flex items-center justify-between text-xs">
+                <span className="text-slate-600 dark:text-gray-300">
+                  Total available vendors in <strong className="text-slate-900 dark:text-white">{selectedDivisionLive.division}</strong>:{' '}
+                  <strong className="text-emerald-600 dark:text-emerald-400 mono">{selectedDivisionLive.availableVendorsCount}</strong>
+                </span>
+                <Link
+                  href={`${basePath}/sellers-directory`}
+                  className="text-indigo-600 dark:text-indigo-400 font-bold hover:underline inline-flex items-center gap-1"
+                >
+                  Open Vendor Directory <ExternalLink size={12} />
+                </Link>
+              </div>
+              {divisionDetailVendors.length > 0 && (
                 <div className="overflow-x-auto">
                   <table className="w-full text-left text-xs">
                     <thead>
@@ -1219,63 +1464,41 @@ export default function CategorySummaryDashboard() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-gray-800">
-                      {categoryVendors.length === 0 ? (
-                        <tr>
-                          <td colSpan={5} className="p-6 text-center text-slate-400">
-                            No suppliers mapped to {selectedCategoryDetails.majorCategory} yet.
-                          </td>
+                      {divisionDetailVendors.map((vendor) => (
+                        <tr key={vendor.id} className="hover:bg-slate-50/50 dark:hover:bg-gray-950/50">
+                          <td className="p-2.5 font-bold text-slate-900 dark:text-white">{vendor.name}</td>
+                          <td className="p-2.5 text-center font-mono font-bold text-emerald-600">★ {formatRating(vendor.rating)}</td>
+                          <td className="p-2.5 text-slate-700 dark:text-gray-300">{formatContactPerson(vendor.contactPerson)}</td>
+                          <td className="p-2.5 font-mono text-[11px] text-slate-500">{formatContactInfo(vendor.phone, vendor.email)}</td>
+                          <td className="p-2.5 text-slate-600 dark:text-gray-400">{formatLocation(vendor.city, vendor.state)}</td>
                         </tr>
-                      ) : (
-                        categoryVendors.map((vendor) => (
-                          <tr key={vendor.id} className="hover:bg-slate-50/50 dark:hover:bg-gray-950/50">
-                            <td className="p-2.5 font-bold text-slate-900 dark:text-white">{vendor.name}</td>
-                            <td className="p-2.5 text-center font-mono font-bold text-emerald-600">★ {formatRating(vendor.rating)}</td>
-                            <td className="p-2.5 text-slate-700 dark:text-gray-300">{formatContactPerson(vendor.contactPerson)}</td>
-                            <td className="p-2.5 font-mono text-[11px] text-slate-500">{formatContactInfo(vendor.phone, vendor.email)}</td>
-                            <td className="p-2.5 text-slate-600 dark:text-gray-400">{formatLocation(vendor.city, vendor.state)}</td>
-                          </tr>
-                        ))
-                      )}
+                      ))}
                     </tbody>
                   </table>
                 </div>
               )}
+            </div>
+          )}
 
-              {/* Tab 5: Minor Categories Breakdown */}
-              {categoryDetailTab === 'minors' && (
-                <div className="space-y-3">
-                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
-                    {(categoryDetailObj?.minorCategories || []).map((minor, mIdx) => {
-                      const minorCounts = minorCategoryCountsFor(selectedCategoryDetails.majorCategory);
-                      return (
-                        <div
-                          key={mIdx}
-                          className="p-2.5 rounded-xl border border-slate-200 dark:border-gray-800 bg-white dark:bg-gray-900 flex items-center justify-between"
-                        >
-                          <span className="text-xs font-semibold text-slate-900 dark:text-white truncate" title={minor}>{minor}</span>
-                          <span className="text-[10px] font-bold text-indigo-600 dark:text-indigo-400 mono ml-2 shrink-0">
-                            {minorCounts[minor] || 0} RFQs
-                          </span>
-                        </div>
-                      );
-                    })}
+          {categoryDetailTab === 'minors' && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">
+              {selectedDivisionLive.minorCategories.map((minor) => (
+                <div
+                  key={minor.name}
+                  className="p-2.5 rounded-xl border border-slate-200 dark:border-gray-800 bg-white dark:bg-gray-900 flex items-center justify-between gap-2"
+                >
+                  <span className="text-xs font-semibold text-slate-900 dark:text-white truncate" title={minor.name}>
+                    {minor.name}
+                  </span>
+                  <div className="flex items-center gap-1.5 text-[10px] font-bold mono shrink-0">
+                    <span className="text-indigo-600 dark:text-indigo-400">{minor.rfqsCount} RFQs</span>
+                    <span className="text-emerald-600 dark:text-emerald-400">{minor.availableVendorsCount} Vendors</span>
                   </div>
                 </div>
-              )}
+              ))}
             </div>
-
-            {/* Modal Footer */}
-            <div className="p-4 border-t border-slate-200 dark:border-gray-800 flex justify-end bg-slate-50/50 dark:bg-gray-950/50">
-              <button
-                type="button"
-                onClick={() => setSelectedCategoryDetails(null)}
-                className="btn btn-secondary btn-sm text-xs font-semibold cursor-pointer"
-              >
-                Close Details
-              </button>
-            </div>
-          </div>
-        </div>
+          )}
+        </ModalOverlay>
       )}
     </div>
   );

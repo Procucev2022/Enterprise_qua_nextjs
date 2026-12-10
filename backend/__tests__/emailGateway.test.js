@@ -315,7 +315,7 @@ describe('emailGatewayService.processMessage', () => {
   test.each([
     'SMTP_FROM',
     'VENDOR_SMTP_FROM',
-    'VENDOR_GMAIL_SENDER_EMAIL',
+    'VENDOR_DIRECT_RFQ_EMAIL_ADDRESS',
     'QUOTE_ALERT_GMAIL_SENDER_EMAIL',
   ])('ignores a message from the platform sender configured by %s', async (senderEnv) => {
     const senderAddress = 'platform-mailer@example.com';
@@ -776,7 +776,7 @@ describe('emailGatewayService.pollViaGmailApi', () => {
     const gmailSpy = jest.spyOn(googleapis.google, 'gmail');
 
     const result = await emailGatewayService.pollVendorViaGmailApi(
-      emailGatewayService.resolveVendorConfig({ ...FULL_ENV, VENDOR_EMAIL_GATEWAY_ENABLED: 'false' })
+      emailGatewayService.resolveVendorConfig({ ...FULL_ENV, VENDOR_DIRECT_RFQ_GATEWAY_ENABLED: 'false' })
     );
 
     expect(result.skipped).toBe(true);
@@ -847,6 +847,87 @@ describe('emailGatewayService.pollViaGmailApi', () => {
     expect(api.users.labels.list).not.toHaveBeenCalled();
     expect(api.users.messages.list).not.toHaveBeenCalled();
     mailTransport.resetCooldowns();
+  });
+
+  test('pollViaGmailApi warns once per cooldown instead of on every skipped poll', async () => {
+    const mailTransport = require('../src/services/mailTransport');
+    emailGatewayService.resetPollCooldownWarnings();
+    jest.spyOn(mailTransport, 'loadPersistedCooldowns').mockResolvedValue(true);
+    if (typeof mailerService.getGmailOAuthClient !== 'function') mailerService.getGmailOAuthClient = () => ({});
+    if (typeof mailerService.getGmailProviderKey !== 'function') mailerService.getGmailProviderKey = () => '';
+    jest.spyOn(mailerService, 'getGmailOAuthClient').mockReturnValue({});
+    jest.spyOn(mailerService, 'getGmailProviderKey').mockReturnValue('gmail:buyer:warnonce');
+    const until = Date.now() + 60 * 60 * 1000;
+    const getCooldown = jest.spyOn(mailTransport, 'getCooldown')
+      .mockReturnValue({ until, reason: 'credentials rejected: invalid_grant' });
+    const warn = jest.spyOn(logger, 'warn').mockImplementation(() => {});
+    const skipWarnings = () => warn.mock.calls.filter(([message]) => message === 'Email gateway poll skipped: Gmail credentials are cooling down');
+    const config = emailGatewayService.resolveConfig(FULL_ENV);
+
+    for (let minute = 0; minute < 3; minute += 1) {
+      await expect(emailGatewayService.pollViaGmailApi(config)).resolves.toEqual({
+        skipped: true,
+        status: 'cooling_down',
+        reason: 'credentials rejected: invalid_grant',
+        until: new Date(until).toISOString(),
+      });
+    }
+    expect(skipWarnings()).toHaveLength(1);
+    expect(skipWarnings()[0][1]).toEqual(expect.objectContaining({ providerKey: 'gmail:buyer:warnonce', until: new Date(until).toISOString() }));
+
+    // A new cooldown (the replaced token failed again) is reported.
+    getCooldown.mockReturnValue({ until: until + 1000, reason: 'credentials rejected: invalid_grant' });
+    await emailGatewayService.pollViaGmailApi(config);
+    expect(skipWarnings()).toHaveLength(2);
+
+    // Once the cooldown ends, the next one is reported even if it ends at the same time.
+    jest.spyOn(googleapis.google, 'gmail').mockReturnValue({
+      users: { labels: { list: jest.fn().mockRejectedValue(new Error('network down')), create: jest.fn() }, messages: { list: jest.fn() } },
+    });
+    getCooldown.mockReturnValue(null);
+    await emailGatewayService.pollViaGmailApi(config);
+    getCooldown.mockReturnValue({ until: until + 1000, reason: 'credentials rejected: invalid_grant' });
+    await emailGatewayService.pollViaGmailApi(config);
+    expect(skipWarnings()).toHaveLength(3);
+
+    // An already-persisted cooldown loaded by a fresh cold-started isolate logs once at INFO
+    // instead of repeating WARN alerts across every isolate recycle.
+    emailGatewayService.resetPollCooldownWarnings();
+    const info = jest.spyOn(logger, 'info').mockImplementation(() => {});
+    const isPersistedSpy = jest.spyOn(mailTransport, 'isPersistedCooldown').mockReturnValue(true);
+    await emailGatewayService.pollViaGmailApi(config);
+    await emailGatewayService.pollViaGmailApi(config);
+    expect(skipWarnings()).toHaveLength(3);
+    const persistedInfos = info.mock.calls.filter(([message]) => message === 'Email gateway poll skipped: Gmail credentials are cooling down');
+    expect(persistedInfos).toHaveLength(1);
+    expect(persistedInfos[0][1]).toEqual(expect.objectContaining({
+      providerKey: 'gmail:buyer:warnonce',
+      persisted: true,
+    }));
+    isPersistedSpy.mockRestore();
+    emailGatewayService.resetPollCooldownWarnings();
+  });
+
+  test('pollBothInboxesOnce names the skipped mailboxes in its summary', async () => {
+    const info = jest.spyOn(logger, 'info').mockImplementation(() => {});
+    jest.spyOn(emailGatewayService, 'pollOnce').mockResolvedValueOnce({ skipped: true, status: 'cooling_down', reason: 'revoked' });
+    jest.spyOn(emailGatewayService, 'pollVendorViaGmailApi').mockResolvedValueOnce({ skipped: true, reason: 'disabled' });
+
+    await emailGatewayService.pollBothInboxesOnce();
+
+    expect(info).toHaveBeenCalledWith(
+      'Dual-inbox poll completed: 0 ingested of 0 considered across mailboxes; 2 skipped (buyer:cooling_down, vendor:skipped)',
+      expect.objectContaining({ skippedMailboxes: ['buyer:cooling_down', 'vendor:skipped'] }),
+      'EMAIL_GATEWAY'
+    );
+
+    info.mockClear();
+    jest.spyOn(emailGatewayService, 'pollOnce').mockResolvedValueOnce({ skipped: false, considered: 1, ingested: 1 });
+    jest.spyOn(emailGatewayService, 'pollVendorViaGmailApi').mockResolvedValueOnce({ skipped: false, considered: 0, ingested: 0 });
+    await emailGatewayService.pollBothInboxesOnce();
+    const [message, meta] = info.mock.calls.find(([text]) => text.startsWith('Dual-inbox poll completed'));
+    expect(message).toBe('Dual-inbox poll completed: 1 ingested of 1 considered across mailboxes');
+    expect(meta).not.toHaveProperty('skippedMailboxes');
   });
 });
 
@@ -1316,20 +1397,21 @@ describe('emailGatewayService.resolveBuyerRegisteredLocation', () => {
 describe('emailGatewayService.processLineItemsAndGroups', () => {
   const buyerLoc = { city: 'Bangalore', state: 'Karnataka', pincode: '560001' };
 
-  test('preserves partial location and does NOT replace Pune with Bangalore', () => {
+  test('preserves partial location and does NOT replace Pune with Bangalore', async () => {
     const rawItems = [{ itemName: 'Laptop', deliveryCity: 'Pune' }];
-    const groups = emailGatewayService.processLineItemsAndGroups(rawItems, {}, buyerLoc);
+    const groups = await emailGatewayService.processLineItemsAndGroups(rawItems, {}, buyerLoc);
 
     expect(groups).toHaveLength(1);
     expect(groups[0].deliveryCity).toBe('Pune');
-    expect(groups[0].deliveryState).toBe('');
-    expect(groups[0].deliveryPincode).toBe('');
+    expect(groups[0].deliveryState).toBe('Maharashtra');
     expect(groups[0].deliveryCity).not.toBe('Bangalore');
+    expect(groups[0].deliveryState).not.toBe('Karnataka');
+    expect(groups[0].deliveryPincode).not.toBe('560001');
   });
 
-  test('applies registered buyer location when item has no location at all', () => {
+  test('applies registered buyer location when item has no location at all', async () => {
     const rawItems = [{ itemName: 'Monitor' }];
-    const groups = emailGatewayService.processLineItemsAndGroups(rawItems, {}, buyerLoc);
+    const groups = await emailGatewayService.processLineItemsAndGroups(rawItems, {}, buyerLoc);
 
     expect(groups).toHaveLength(1);
     expect(groups[0].deliveryCity).toBe('Bangalore');
@@ -1337,44 +1419,44 @@ describe('emailGatewayService.processLineItemsAndGroups', () => {
     expect(groups[0].deliveryPincode).toBe('560001');
   });
 
-  test('groups items with same date and location into a single group', () => {
+  test('groups items with same date and location into a single group', async () => {
     const rawItems = [
       { itemName: 'Item 1', targetDate: '2026-10-01', deliveryCity: 'Bangalore' },
       { itemName: 'Item 2', targetDate: '2026-10-01', deliveryCity: 'Bangalore' },
     ];
-    const groups = emailGatewayService.processLineItemsAndGroups(rawItems, {}, buyerLoc);
+    const groups = await emailGatewayService.processLineItemsAndGroups(rawItems, {}, buyerLoc);
 
     expect(groups).toHaveLength(1);
     expect(groups[0].items).toHaveLength(2);
   });
 
-  test('splits items with different delivery dates into separate groups', () => {
+  test('splits items with different delivery dates into separate groups', async () => {
     const rawItems = [
       { itemName: 'Item 1', targetDate: '2028-10-01', deliveryCity: 'Bangalore' },
       { itemName: 'Item 2', targetDate: '2028-10-05', deliveryCity: 'Bangalore' },
     ];
-    const groups = emailGatewayService.processLineItemsAndGroups(rawItems, {}, buyerLoc);
+    const groups = await emailGatewayService.processLineItemsAndGroups(rawItems, {}, buyerLoc);
 
     expect(groups).toHaveLength(2);
     expect(groups[0].targetDate).toBe('2028-10-01');
     expect(groups[1].targetDate).toBe('2028-10-05');
   });
 
-  test('splits items with different delivery locations into separate groups', () => {
+  test('splits items with different delivery locations into separate groups', async () => {
     const rawItems = [
       { itemName: 'Item 1', targetDate: '2026-10-01', deliveryCity: 'Bangalore' },
       { itemName: 'Item 2', targetDate: '2026-10-01', deliveryCity: 'Hyderabad' },
     ];
-    const groups = emailGatewayService.processLineItemsAndGroups(rawItems, {}, buyerLoc);
+    const groups = await emailGatewayService.processLineItemsAndGroups(rawItems, {}, buyerLoc);
 
     expect(groups).toHaveLength(2);
     expect(groups[0].deliveryCity).toBe('Bangalore');
     expect(groups[1].deliveryCity).toBe('Hyderabad');
   });
 
-  test('uses deliveryLocation as deliveryCity when deliveryCity is not provided', () => {
+  test('uses deliveryLocation as deliveryCity when deliveryCity is not provided', async () => {
     const rawItems = [{ itemName: 'Laptop', deliveryLocation: 'Pune' }];
-    const groups = emailGatewayService.processLineItemsAndGroups(rawItems, {}, buyerLoc);
+    const groups = await emailGatewayService.processLineItemsAndGroups(rawItems, {}, buyerLoc);
     expect(groups[0].deliveryCity).toBe('Pune');
   });
 });
@@ -2019,9 +2101,9 @@ describe('Email-to-RFQ Flow: Required Edge Cases (Tests 1 - 12)', () => {
 
       // Configured buyer and vendor gateway accounts are platform identities and never resolve as vendors
       const savedBuyerGatewayEnv = process.env.EMAIL_GATEWAY_ADDRESS;
-      const savedVendorGatewayEnv = process.env.VENDOR_EMAIL_GATEWAY_ADDRESS;
+      const savedVendorGatewayEnv = process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS;
       process.env.EMAIL_GATEWAY_ADDRESS = 'gateway-buyer@platform.test';
-      process.env.VENDOR_EMAIL_GATEWAY_ADDRESS = 'gateway-vendor@platform.test';
+      process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS = 'gateway-vendor@platform.test';
       const foundGateway = await emailGatewayService.resolveVendorFromEmail('gateway-vendor@platform.test', rfqWithAssigned);
       expect(foundGateway).toBeNull();
 
@@ -2033,8 +2115,8 @@ describe('Email-to-RFQ Flow: Required Edge Cases (Tests 1 - 12)', () => {
       expect(rfqProcucevNotVendor).toBeNull();
       if (savedBuyerGatewayEnv === undefined) delete process.env.EMAIL_GATEWAY_ADDRESS;
       else process.env.EMAIL_GATEWAY_ADDRESS = savedBuyerGatewayEnv;
-      if (savedVendorGatewayEnv === undefined) delete process.env.VENDOR_EMAIL_GATEWAY_ADDRESS;
-      else process.env.VENDOR_EMAIL_GATEWAY_ADDRESS = savedVendorGatewayEnv;
+      if (savedVendorGatewayEnv === undefined) delete process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS;
+      else process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS = savedVendorGatewayEnv;
 
       const nullCheck = await emailGatewayService.resolveVendorFromEmail(null);
       expect(nullCheck).toBeNull();
@@ -2714,9 +2796,10 @@ Price INR 5000
   // ==============================================================================
   describe('Dedicated Vendor Email Gateway (srinu20252026@gmail.com)', () => {
     const VENDOR_ENV = {
-      VENDOR_EMAIL_GATEWAY_ENABLED: 'true',
+      VENDOR_DIRECT_RFQ_GATEWAY_ENABLED: 'true',
       VENDOR_EMAIL_GATEWAY_HOST: 'imap.gmail.com',
-      VENDOR_EMAIL_GATEWAY_USER: 'srinu20252026@gmail.com',
+      VENDOR_DIRECT_RFQ_EMAIL_ADDRESS: 'srinu20252026@gmail.com',
+      VENDOR_DIRECT_RFQ_GATEWAY_USER: 'srinu20252026@gmail.com',
       VENDOR_EMAIL_GATEWAY_PASSWORD: 'test-vendor-gateway-password',
     };
 
@@ -2753,7 +2836,7 @@ Price INR 5000
       expect(def.isVendorMailbox).toBe(true);
 
       const custom = emailGatewayService.resolveVendorConfig({
-        VENDOR_EMAIL_GATEWAY_ENABLED: 'false',
+        VENDOR_DIRECT_RFQ_GATEWAY_ENABLED: 'false',
         VENDOR_EMAIL_GATEWAY_POLL_MS: '60000',
         VENDOR_EMAIL_GATEWAY_MAX_PER_POLL: '25',
       });
@@ -2922,13 +3005,13 @@ Hello team, sending catalog.
 
     test('getStatus surfaces vendor gateway status', async () => {
       const saved = { ...process.env };
-      delete process.env.VENDOR_EMAIL_GATEWAY_ADDRESS;
+      delete process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS;
       Object.assign(process.env, VENDOR_ENV);
       try {
         const status = await emailGatewayService.getStatus();
         expect(status.vendorGateway).toBeDefined();
-        expect(status.vendorGateway.gatewayAddress).toBe(VENDOR_ENV.VENDOR_EMAIL_GATEWAY_USER);
-        expect(status.vendorGateway.mailboxUser).toBe(VENDOR_ENV.VENDOR_EMAIL_GATEWAY_USER);
+        expect(status.vendorGateway.gatewayAddress).toBe(VENDOR_ENV.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS);
+        expect(status.vendorGateway.mailboxUser).toBe(VENDOR_ENV.VENDOR_DIRECT_RFQ_GATEWAY_USER);
       } finally {
         process.env = saved;
       }
@@ -2936,8 +3019,8 @@ Hello team, sending catalog.
 
     test('getStatus reports no vendor gateway address when the gateway is not configured', async () => {
       const saved = { ...process.env };
-      delete process.env.VENDOR_EMAIL_GATEWAY_ADDRESS;
-      delete process.env.VENDOR_EMAIL_GATEWAY_USER;
+      delete process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS;
+      delete process.env.VENDOR_DIRECT_RFQ_GATEWAY_USER;
       try {
         const status = await emailGatewayService.getStatus();
         expect(status.vendorGateway.gatewayAddress).toBeNull();
@@ -3098,12 +3181,12 @@ Hello team, sending catalog.
       expect(directVendor.id).toBe('v-direct');
 
       // A configured vendor gateway account is a platform identity and never resolves as a vendor
-      const savedVendorGwEnv = process.env.VENDOR_EMAIL_GATEWAY_ADDRESS;
-      process.env.VENDOR_EMAIL_GATEWAY_ADDRESS = 'gateway-vendor@platform.test';
+      const savedVendorGwEnv = process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS;
+      process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS = 'gateway-vendor@platform.test';
       const matchedVendorGw = await emailGatewayService.resolveVendorFromEmail('gateway-vendor@platform.test', rfqDirect);
       expect(matchedVendorGw).toBeNull();
-      if (savedVendorGwEnv === undefined) delete process.env.VENDOR_EMAIL_GATEWAY_ADDRESS;
-      else process.env.VENDOR_EMAIL_GATEWAY_ADDRESS = savedVendorGwEnv;
+      if (savedVendorGwEnv === undefined) delete process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS;
+      else process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS = savedVendorGwEnv;
 
       // Direct vendor matched by getVendorById
       jest.spyOn(storeService, 'getVendorById').mockReturnValueOnce({ id: 'v-direct-id', name: 'ID Vendor' });
@@ -3120,7 +3203,7 @@ Hello team, sending catalog.
       expect(domainVendor.id).toBe('v-custom-corp');
 
       // Edge case: processLineItemsAndGroups with default arguments
-      const processedDefaults = emailGatewayService.processLineItemsAndGroups();
+      const processedDefaults = await emailGatewayService.processLineItemsAndGroups();
       expect(Array.isArray(processedDefaults)).toBe(true);
     });
 
@@ -3182,7 +3265,8 @@ Hello team, sending catalog.
       const buyerConf = emailGatewayService.resolveConfig(FULL_ENV);
       const vendorConf = emailGatewayService.resolveVendorConfig({
         ...FULL_ENV,
-        VENDOR_EMAIL_GATEWAY_USER: 'vendor-watch@gmail.com',
+        VENDOR_DIRECT_RFQ_EMAIL_ADDRESS: 'vendor-watch@gmail.com',
+        VENDOR_DIRECT_RFQ_GATEWAY_USER: 'vendor-watch@gmail.com',
       });
       const resDual = emailGatewayService.startPolling(buyerConf, vendorConf);
       expect(resDual.started).toBe(true);
@@ -3209,7 +3293,8 @@ Hello team, sending catalog.
 
       const vendorConf = emailGatewayService.resolveVendorConfig({
         ...FULL_ENV,
-        VENDOR_EMAIL_GATEWAY_USER: 'vendor-timer@gmail.com',
+        VENDOR_DIRECT_RFQ_EMAIL_ADDRESS: 'vendor-timer@gmail.com',
+        VENDOR_DIRECT_RFQ_GATEWAY_USER: 'vendor-timer@gmail.com',
         VENDOR_EMAIL_GATEWAY_POLL_MS: '5000',
       });
 
@@ -4128,6 +4213,199 @@ describe('Vendor Quotation Email Submission & Sourcing Mode CC Verification', ()
     expect(ackSpy).toHaveBeenCalledTimes(1);
     const ackPayload = ackSpy.mock.calls[0][1];
     expect(ackPayload.cc).toBeUndefined();
+  });
+
+  test('pollVendorViaGmailApi checks mail_provider_cooldowns under vendorDirect providerKey', async () => {
+    const mailTransport = require('../src/services/mailTransport');
+    const getKeySpy = jest.spyOn(mailerService, 'getGmailProviderKey').mockReturnValue('gmail:vendorDirect:test');
+    jest.spyOn(mailerService, 'getVendorGmailOAuthClient').mockReturnValue({});
+    jest.spyOn(mailTransport, 'loadPersistedCooldowns').mockResolvedValue();
+    jest.spyOn(mailTransport, 'getCooldown').mockReturnValue({
+      until: Date.now() + 60000,
+      reason: 'credentials rejected: invalid_grant',
+    });
+
+    const result = await emailGatewayService.pollVendorViaGmailApi(
+      emailGatewayService.resolveVendorConfig({
+        VENDOR_DIRECT_RFQ_GATEWAY_ENABLED: 'true',
+        VENDOR_DIRECT_RFQ_EMAIL_ADDRESS: 'gmtrfq@test.com',
+      })
+    );
+
+    expect(getKeySpy).toHaveBeenCalledWith('vendorDirect');
+    expect(result).toMatchObject({ skipped: true, status: 'cooling_down' });
+  });
+
+  test('subjectless vendor reply to direct mailbox with RFQ ID in body creates quote and sends Email 11 ACK', async () => {
+    const directAddr = 'gmtrfq@test.com';
+    const savedDirect = process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS;
+    process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS = directAddr;
+    try {
+      const rfq = {
+        id: 'rfq-1796879051706',
+        rfqNumber: 'RFQ261012159657',
+        title: 'Injection Mould',
+        status: 'Quotes Pending',
+        sourcingMode: 'mode_1',
+        buyerEmail: 'buyer@corp.test',
+        items: [{ description: 'Mould', quantity: 10 }],
+        assignedVendors: [{ id: 'v-sub-1', name: 'Apex Moulds', email: 'sales@apexmoulds.test' }],
+        quotes: [],
+      };
+      jest.spyOn(storeService, 'getBuyerAccountByEmail').mockResolvedValue(null);
+      jest.spyOn(storeService, 'getVendorById').mockReturnValue({ id: 'v-sub-1', name: 'Apex Moulds', email: 'sales@apexmoulds.test' });
+      jest.spyOn(storeService, 'getRFQByIdAsync').mockImplementation(async (id) => (
+        id === 'rfq-1796879051706' || id === 'RFQ261012159657' ? rfq : undefined
+      ));
+      jest.spyOn(storeService, 'checkVendorQuotationEligibility').mockReturnValue({ eligible: true });
+      jest.spyOn(geminiService, 'extractQuotationFromEmail').mockResolvedValue({
+        success: true,
+        unitPrice: 1500,
+        totalPrice: 15000,
+        leadTimeDays: 7,
+      });
+      jest.spyOn(storeService, 'submitVendorQuoteDurably').mockResolvedValue({
+        rfq,
+        quote: { id: 'q-sub-1', vendorId: 'v-sub-1', unitPrice: 1500, totalPrice: 15000 },
+      });
+      const ackSpy = jest.spyOn(mailerService, 'sendQuoteAcknowledgementEmail').mockResolvedValue({ sent: true });
+      jest.spyOn(mailerService, 'sendQuoteReceivedEmail').mockResolvedValue({ sent: true });
+
+      const rawMime = [
+        'From: sales@apexmoulds.test',
+        `To: ${directAddr}`,
+        'Subject: ',
+        'Message-ID: <subjectless-body@apexmoulds.test>',
+        '',
+        'Quotation for rfq-1796879051706: Unit price INR 1500, Total INR 15000, lead time 7 days.',
+      ].join('\r\n');
+
+      const outcome = await emailGatewayService.processMessage(
+        Buffer.from(rawMime, 'utf8'),
+        emailGatewayService.resolveVendorConfig({
+          VENDOR_DIRECT_RFQ_GATEWAY_ENABLED: 'true',
+          VENDOR_DIRECT_RFQ_EMAIL_ADDRESS: directAddr,
+        })
+      );
+
+      expect(outcome.status).toBe(INGESTION_OUTCOME.QUOTE_INGESTED);
+      expect(ackSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      if (savedDirect === undefined) delete process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS;
+      else process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS = savedDirect;
+    }
+  });
+
+  test('subjectless vendor reply with RFQ ID only inside attachment creates quote and sends Email 11 ACK', async () => {
+    const directAddr = 'gmtrfq@test.com';
+    const savedDirect = process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS;
+    process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS = directAddr;
+    try {
+      const rfq = {
+        id: 'rfq-attach-1',
+        rfqNumber: 'RFQ261012999888',
+        title: 'CNC Spares',
+        status: 'Quotes Pending',
+        sourcingMode: 'mode_2',
+        buyerEmail: 'buyer@corp.test',
+        items: [{ description: 'Shaft', quantity: 5 }],
+        assignedVendors: [{ id: 'v-att-1', name: 'CNC Works', email: 'quotes@cncworks.test' }],
+        quotes: [],
+      };
+      const emailIngestionService = require('../src/services/emailIngestionService');
+      const quoteDocumentExtractor = require('../src/services/quoteDocumentExtractor');
+      jest.spyOn(emailIngestionService, 'prepareEmailForExtraction').mockResolvedValue({
+        status: 'READY',
+        message: {
+          messageId: '<subjectless-att@cncworks.test>',
+          subject: '',
+          fromAddress: 'quotes@cncworks.test',
+          toAddresses: [directAddr],
+          bodyText: 'Please find attached quotation.',
+          attachments: [{ fileName: 'offer.pdf', contentType: 'application/pdf', role: 'inline', content: Buffer.from('pdf') }],
+        },
+        extractionInput: { documentText: 'Please find attached quotation.' },
+      });
+      jest.spyOn(quoteDocumentExtractor, 'extractVendorQuoteAttachments').mockReturnValue({
+        extractedText: 'Reference: RFQ261012999888 Unit Price INR 2000',
+        attachments: [],
+      });
+      jest.spyOn(storeService, 'getBuyerAccountByEmail').mockResolvedValue(null);
+      jest.spyOn(storeService, 'getVendorById').mockReturnValue({ id: 'v-att-1', name: 'CNC Works', email: 'quotes@cncworks.test' });
+      jest.spyOn(storeService, 'getRFQByIdAsync').mockResolvedValue(rfq);
+      jest.spyOn(storeService, 'checkVendorQuotationEligibility').mockReturnValue({ eligible: true });
+      jest.spyOn(geminiService, 'extractQuotationFromEmail').mockResolvedValue({
+        success: true,
+        unitPrice: 2000,
+        totalPrice: 10000,
+        leadTimeDays: 5,
+      });
+      jest.spyOn(storeService, 'submitVendorQuoteDurably').mockResolvedValue({
+        rfq,
+        quote: { id: 'q-att-1', vendorId: 'v-att-1', unitPrice: 2000, totalPrice: 10000 },
+      });
+      const ackSpy = jest.spyOn(mailerService, 'sendQuoteAcknowledgementEmail').mockResolvedValue({ sent: true });
+      jest.spyOn(mailerService, 'sendQuoteReceivedEmail').mockResolvedValue({ sent: true });
+
+      const outcome = await emailGatewayService.processMessage(
+        Buffer.from('raw', 'utf8'),
+        emailGatewayService.resolveVendorConfig({
+          VENDOR_DIRECT_RFQ_GATEWAY_ENABLED: 'true',
+          VENDOR_DIRECT_RFQ_EMAIL_ADDRESS: directAddr,
+        })
+      );
+
+      expect(outcome.status).toBe(INGESTION_OUTCOME.QUOTE_INGESTED);
+      expect(ackSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      if (savedDirect === undefined) delete process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS;
+      else process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS = savedDirect;
+    }
+  });
+
+  test('subjectless reply to invite mailbox redirects to portal without creating a quote', async () => {
+    const inviteAddr = 'invitations@test.com';
+    const savedInvite = process.env.VENDOR_INVITE_EMAIL_ADDRESS;
+    process.env.VENDOR_INVITE_EMAIL_ADDRESS = inviteAddr;
+    try {
+      const rfq = {
+        id: 'rfq-inv-1',
+        rfqNumber: 'RFQ261012777666',
+        title: 'Valves',
+        status: 'Quotes Pending',
+        sourcingMode: 'mode_0',
+        assignedVendors: [{ id: 'v-inv-1', name: 'Valve Corp', email: 'sales@valvecorp.test' }],
+      };
+      jest.spyOn(storeService, 'getBuyerAccountByEmail').mockResolvedValue(null);
+      jest.spyOn(storeService, 'getVendorById').mockReturnValue({ id: 'v-inv-1', name: 'Valve Corp', email: 'sales@valvecorp.test' });
+      jest.spyOn(storeService, 'getRFQByIdAsync').mockResolvedValue(rfq);
+      const submitSpy = jest.spyOn(storeService, 'submitVendorQuoteDurably');
+      const redirectSpy = jest.spyOn(mailerService, 'sendVendorInvitePortalRedirectEmail').mockResolvedValue({ sent: true });
+
+      const rawMime = [
+        'From: sales@valvecorp.test',
+        `To: ${inviteAddr}`,
+        'Subject: ',
+        'Message-ID: <subjectless-invite@valvecorp.test>',
+        '',
+        'Quote for RFQ261012777666: INR 500 per unit.',
+      ].join('\r\n');
+
+      const outcome = await emailGatewayService.processMessage(
+        Buffer.from(rawMime, 'utf8'),
+        emailGatewayService.resolveVendorInviteConfig({
+          VENDOR_INVITE_GATEWAY_ENABLED: 'true',
+          VENDOR_INVITE_EMAIL_ADDRESS: inviteAddr,
+        })
+      );
+
+      expect(outcome.status).toBe(INGESTION_OUTCOME.PORTAL_SUBMISSION_REQUIRED);
+      expect(submitSpy).not.toHaveBeenCalled();
+      expect(redirectSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      if (savedInvite === undefined) delete process.env.VENDOR_INVITE_EMAIL_ADDRESS;
+      else process.env.VENDOR_INVITE_EMAIL_ADDRESS = savedInvite;
+    }
   });
 });
 

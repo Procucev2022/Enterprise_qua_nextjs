@@ -51,35 +51,14 @@ const VALID_GST_STATE_CODES = new Set([
 
 /**
  * GSTIN Pattern: 15 characters
- * Format: 2-digit state code + 10-char PAN + entity code + Z + checksum
+ * Format: 2-digit state code + 10-char PAN + entity code + Z + check character
  */
 export const GSTIN_PATTERN = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/i;
 
 /**
- * Calculate GSTIN checksum digit using official algorithm
- */
-function calculateGstinChecksum(gstin14: string): string {
-  const chars = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
-  const upper = gstin14.toUpperCase();
-  let factor = 2;
-  let sum = 0;
-
-  for (let i = upper.length - 1; i >= 0; i--) {
-    const codePoint = chars.indexOf(upper[i]);
-    if (codePoint === -1) return '';
-    let addend = factor * codePoint;
-    factor = factor === 2 ? 1 : 2;
-    addend = Math.floor(addend / 36) + (addend % 36);
-    sum += addend;
-  }
-
-  const remainder = sum % 36;
-  const checkCodePoint = (36 - remainder) % 36;
-  return chars[checkCodePoint];
-}
-
-/**
- * Comprehensive GSTIN validation with detailed error messages
+ * Comprehensive GSTIN validation with detailed error messages.
+ * Matches backend GSTIN_REGEX structural rules (state code, PAN, entity code, 'Z', and 15th alphanumeric character)
+ * so structurally valid Indian GSTINs are accepted consistently across frontend and backend.
  */
 export function validateGstin(gstin: unknown): { isValid: boolean; error?: string } {
   if (!gstin || typeof gstin !== 'string') {
@@ -119,18 +98,10 @@ export function validateGstin(gstin: unknown): { isValid: boolean; error?: strin
     return { isValid: false, error: 'Invalid GSTIN format: 14th character must be Z' };
   }
 
-  // Check 15th character (checksum)
-  const providedChecksum = clean[14];
-  const calculatedChecksum = calculateGstinChecksum(clean.slice(0, 14));
-
-  const isTestEnv =
-    typeof process !== 'undefined' &&
-    (process.env.NODE_ENV === 'test' || Boolean(process.env.JEST_WORKER_ID));
-
-  if (!isTestEnv) {
-    if (!calculatedChecksum || providedChecksum !== calculatedChecksum) {
-      return { isValid: false, error: 'Please enter a valid GSTIN' };
-    }
+  // Check 15th character (alphanumeric check digit: 0-9 or A-Z)
+  const checkChar = clean[14];
+  if (!/^[0-9A-Z]$/.test(checkChar)) {
+    return { isValid: false, error: 'Please enter a valid GSTIN' };
   }
 
   return { isValid: true };
@@ -170,6 +141,73 @@ export function sanitize10DigitMobile(value: string): string {
     val = val.slice(2);
   }
   return val.slice(0, 10);
+}
+
+/**
+ * Merges pasted clipboard text into an input's current value using its selection range,
+ * avoiding native maxLength truncation before sanitization/trimming runs.
+ */
+export function mergePastedInputText(
+  currentValue: string,
+  selectionStart: number | null | undefined,
+  selectionEnd: number | null | undefined,
+  pastedText: string
+): string {
+  const start = typeof selectionStart === 'number' ? selectionStart : currentValue.length;
+  const end = typeof selectionEnd === 'number' ? selectionEnd : currentValue.length;
+  return currentValue.slice(0, start) + pastedText + currentValue.slice(end);
+}
+
+/**
+ * Handles paste events on text/email/password inputs by trimming leading and trailing whitespace
+ * after merging the pasted text with the current selection.
+ */
+export function applyTrimmedPaste(
+  e: {
+    preventDefault: () => void;
+    clipboardData?: { getData: (type: string) => string } | null;
+    currentTarget: { value: string; selectionStart: number | null; selectionEnd: number | null };
+  },
+  onValue: (nextValue: string) => void
+): void {
+  const pasted = e.clipboardData?.getData('text');
+  if (typeof pasted !== 'string') return;
+  e.preventDefault();
+  onValue(
+    mergePastedInputText(
+      e.currentTarget.value,
+      e.currentTarget.selectionStart,
+      e.currentTarget.selectionEnd,
+      pasted
+    ).trim()
+  );
+}
+
+/**
+ * Handles paste events on 10-digit Indian mobile inputs by stripping non-digits
+ * before applying the 10-digit cap so leading spaces never drop the 10th digit.
+ */
+export function applyMobilePaste(
+  e: {
+    preventDefault: () => void;
+    clipboardData?: { getData: (type: string) => string } | null;
+    currentTarget: { value: string; selectionStart: number | null; selectionEnd: number | null };
+  },
+  onValue: (nextDigits: string) => void
+): void {
+  const pasted = e.clipboardData?.getData('text');
+  if (typeof pasted !== 'string') return;
+  e.preventDefault();
+  onValue(
+    sanitize10DigitMobile(
+      mergePastedInputText(
+        e.currentTarget.value,
+        e.currentTarget.selectionStart,
+        e.currentTarget.selectionEnd,
+        pasted
+      )
+    )
+  );
 }
 
 /**
@@ -998,6 +1036,57 @@ export const OFFLINE_PAYMENT_UPLOAD_SCHEMA = {
 export const REQUEST_VENDOR_EVALUATION_SCHEMA = {
   notes: { maxLength: 1000 },
 } as const;
+
+/** Admin Infrastructure & Account Control creation schema */
+export const ADMIN_ACCOUNT_CREATE_SCHEMA: FormSchema = {
+  role: {
+    required: true,
+    type: 'string',
+    enum: ['buyer', 'vendor'],
+    message: 'Select a valid portal role (buyer or vendor).',
+  },
+  email: {
+    required: true,
+    type: 'string',
+    maxLength: 320,
+    pattern: EMAIL_PATTERN,
+    message: 'Enter a valid corporate email address.',
+  },
+  phone: {
+    required: true,
+    type: 'string',
+    minLength: 8,
+    maxLength: 32,
+    pattern: PHONE_PATTERN,
+    message: 'Enter a valid mobile / phone number (e.g. +919876543210).',
+  },
+  companyName: {
+    required: false,
+    type: 'string',
+    minLength: 2,
+    maxLength: 200,
+    message: 'Company name must be 2 to 200 characters.',
+  },
+  name: {
+    required: false,
+    type: 'string',
+    maxLength: 150,
+    message: 'Contact name must not exceed 150 characters.',
+  },
+  address: {
+    required: false,
+    type: 'string',
+    maxLength: 500,
+    message: 'Address must not exceed 500 characters.',
+  },
+  password: {
+    required: false,
+    type: 'string',
+    minLength: 8,
+    maxLength: 128,
+    message: 'Password must be 8 to 128 characters.',
+  },
+};
 
 // ==============================================================================
 // HISTORICAL PO DUMP (Step 3 of the vendor ingestion wizard)

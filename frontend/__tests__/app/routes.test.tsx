@@ -33,7 +33,11 @@ function stub(testId: string, callbackNames: string[] = [], callbackArg?: unknow
   return {
     __esModule: true,
     default: (props: Record<string, unknown>) => (
-      <div data-testid={testId}>
+      <div
+        data-testid={testId}
+        data-portal={typeof props.portal === 'string' ? props.portal : undefined}
+        data-back-href={typeof props.backHref === 'string' ? props.backHref : undefined}
+      >
         {callbackNames.map((name) => (
           <React.Fragment key={name}>
             <button key={name} type="button" onClick={() => (props[name] as (arg?: unknown) => void)?.(callbackArg)}>
@@ -121,7 +125,22 @@ jest.mock('@/app/buyer/quote-matrix', () => stub('quote-matrix', ['onBackToDashb
 jest.mock('@/app/components/SharedBidComparisonMatrix', () =>
   stub('shared-bid-comparison-matrix', ['onBackToDashboard'])
 );
-jest.mock('@/app/buyer/vendor-evaluation-summary', () => stub('evaluation-summary', ['onBack']));
+jest.mock('@/app/buyer/vendor-evaluation-summary', () => ({
+  __esModule: true,
+  default: (props: Record<string, unknown>) => (
+    <div
+      data-testid="evaluation-summary"
+      data-portal-mode={String(props.portalMode ?? 'buyer')}
+      data-has-onback={String(typeof props.onBack === 'function')}
+    >
+      {typeof props.onBack === 'function' && (
+        <button type="button" onClick={props.onBack as () => void}>
+          evaluation-summary:onBack
+        </button>
+      )}
+    </div>
+  ),
+}));
 jest.mock('@/app/buyer/vendor-summary', () =>
   stub('vendor-summary', ['onViewEvaluation', 'onNavigateToWizard'])
 );
@@ -202,6 +221,7 @@ const VendorBillingHistoryPage = require('@/app/vendor/billing-history/page').de
 
 const AdminInfraControlPage = require('@/app/admin/infra-control/page').default;
 const AdminAuditLogPage = require('@/app/admin/audit-log/page').default;
+const AdminQuoteMatrixPage = require('@/app/admin/quote-matrix/page').default;
 
 const RFQ = { id: 'rfq-1', rfqNumber: 'RFQ-1' } as RFQItem;
 const OPPORTUNITY = { id: 'opp-1', rfqNumber: 'RFQ-1' } as VendorOpportunity;
@@ -303,6 +323,7 @@ describe('Role screen routes', () => {
       try {
         Object.defineProperty(window.history, 'length', { value: 2, configurable: true, writable: true });
         const { rerender } = render(<BuyerQuoteMatrixPage />);
+        expect(screen.getByTestId('shared-bid-comparison-matrix')).toHaveAttribute('data-portal', 'buyer');
         clickCallback('shared-bid-comparison-matrix:onBackToDashboard');
         expect(mockBack).toHaveBeenCalled();
 
@@ -536,10 +557,11 @@ describe('Role screen routes', () => {
       expect(mockPush).toHaveBeenCalledWith('/category-manager/vendor-evaluation-summary');
     });
 
-    it('evaluation summary returns to the kanban board', () => {
+    it('evaluation summary renders in management mode without a back button', () => {
       render(<CmEvaluationSummaryPage />);
-      clickCallback('evaluation-summary:onBack');
-      expect(mockPush).toHaveBeenCalledWith('/category-manager/kanban-board');
+      const el = screen.getByTestId('evaluation-summary');
+      expect(el).toHaveAttribute('data-portal-mode', 'management');
+      expect(el).toHaveAttribute('data-has-onback', 'false');
     });
 
     it('vendor console opens the matrix', () => {
@@ -556,6 +578,11 @@ describe('Role screen routes', () => {
     it('quote matrix returns to the previous route / All RFQs console', () => {
       Object.defineProperty(window.history, 'length', { value: 2, configurable: true, writable: true });
       render(<CmQuoteMatrixPage />);
+      expect(screen.getByTestId('shared-bid-comparison-matrix')).toHaveAttribute('data-portal', 'category_manager');
+      expect(screen.getByTestId('shared-bid-comparison-matrix')).toHaveAttribute(
+        'data-back-href',
+        '/category-manager/all-rfqs'
+      );
       clickCallback('shared-bid-comparison-matrix:onBackToDashboard');
       expect(mockBack).toHaveBeenCalled();
 
@@ -803,6 +830,14 @@ describe('Role screen routes', () => {
       render(<AdminAuditLogPage />);
       clickCallback('audit-log:onBackToInfra');
       expect(mockPush).toHaveBeenCalledWith('/admin/infra-control');
+    });
+
+    it('quote matrix mounts SharedBidComparisonMatrix identically with /admin basePath', () => {
+      const { unmount } = render(<AdminQuoteMatrixPage />);
+      const sharedMatrix = screen.getByTestId('shared-bid-comparison-matrix');
+      expect(sharedMatrix).toHaveAttribute('data-portal', 'category_manager');
+      expect(sharedMatrix).toHaveAttribute('data-back-href', '/admin/all-rfqs');
+      unmount();
     });
   });
 

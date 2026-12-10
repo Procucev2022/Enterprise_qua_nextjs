@@ -886,17 +886,13 @@ describe('Indian address location extraction helpers', () => {
       { id: 'ba-123', organizationId: 'org-abc' }
     )).toBe(true);
 
-    localStorage.removeItem(VENDOR_UPLOAD_HISTORY_STORAGE_KEY);
-    expect(loadVendorUploadHistoryFromStorage()).toEqual([]);
-    localStorage.setItem(VENDOR_UPLOAD_HISTORY_STORAGE_KEY, '{bad-json');
-    expect(loadVendorUploadHistoryFromStorage()).toEqual([]);
-    localStorage.setItem(VENDOR_UPLOAD_HISTORY_STORAGE_KEY, JSON.stringify({ notArray: true }));
-    expect(loadVendorUploadHistoryFromStorage()).toEqual([]);
     localStorage.setItem(
       VENDOR_UPLOAD_HISTORY_STORAGE_KEY,
       JSON.stringify([{ id: 'b-1', records: [{ vendorName: 'Uploaded Co', email: 'up@co.test' }] }])
     );
-    expect(loadVendorUploadHistoryFromStorage()).toHaveLength(1);
+    // Vendor upload history is no longer read from localStorage; calling loader clears the legacy key and returns [].
+    expect(loadVendorUploadHistoryFromStorage()).toEqual([]);
+    expect(localStorage.getItem(VENDOR_UPLOAD_HISTORY_STORAGE_KEY)).toBeNull();
 
     const existing = [
       {
@@ -962,7 +958,7 @@ describe('Indian address location extraction helpers', () => {
     });
   });
 
-  it('subscribes to cross-tab storage events for vendor upload history and handles unavailable window guards', () => {
+  it('does not subscribe to or read vendor upload history from localStorage', () => {
     const {
       VENDOR_UPLOAD_HISTORY_STORAGE_KEY,
       subscribeVendorUploadHistory,
@@ -978,30 +974,10 @@ describe('Indian address location extraction helpers', () => {
       updates.push(batches);
     });
 
-    window.dispatchEvent(new StorageEvent('storage', { key: 'unrelated-key' }));
+    window.dispatchEvent(new StorageEvent('storage', { key: VENDOR_UPLOAD_HISTORY_STORAGE_KEY }));
     expect(updates).toHaveLength(0);
-
-    window.dispatchEvent(new StorageEvent('storage', { key: VENDOR_UPLOAD_HISTORY_STORAGE_KEY }));
-    expect(updates).toHaveLength(1);
-
-    window.dispatchEvent(new StorageEvent('storage', { key: null }));
-    expect(updates).toHaveLength(2);
-
     unsubscribe();
-    window.dispatchEvent(new StorageEvent('storage', { key: VENDOR_UPLOAD_HISTORY_STORAGE_KEY }));
-    expect(updates).toHaveLength(2);
-
-    const addSpy = jest.spyOn(window, 'addEventListener');
-    const origAdd = window.addEventListener;
-    try {
-      Object.defineProperty(window, 'addEventListener', { configurable: true, value: undefined });
-      const noop = subscribeVendorUploadHistory(() => {});
-      expect(() => noop()).not.toThrow();
-    } finally {
-      Object.defineProperty(window, 'addEventListener', { configurable: true, value: origAdd });
-      addSpy.mockRestore();
-      localStorage.removeItem(VENDOR_UPLOAD_HISTORY_STORAGE_KEY);
-    }
+    localStorage.removeItem(VENDOR_UPLOAD_HISTORY_STORAGE_KEY);
   });
 
   it('removes deleted vendors from local storage upload batches and dispatches update event', () => {
@@ -1032,34 +1008,10 @@ describe('Indian address location extraction helpers', () => {
       ])
     );
 
-    // Call with empty / null identifiers
-    expect(removeVendorsFromUploadHistoryInStorage([] as any)).toHaveLength(2);
-    expect(removeVendorsFromUploadHistoryInStorage(['   '])).toHaveLength(2);
-
-    let eventFired = false;
-    const listener = () => { eventFired = true; };
-    window.addEventListener('vendor_upload_history_updated', listener);
-
-    const updated = removeVendorsFromUploadHistoryInStorage([
-      'v-del-1',
-      'delete-me@test.com',
-      'Delete By Name',
-      'v-del-4',
-    ]);
-
-    window.removeEventListener('vendor_upload_history_updated', listener);
-
-    expect(eventFired).toBe(true);
-    expect(updated).toHaveLength(1);
-    expect(updated[0].records).toHaveLength(1);
-    expect(updated[0].records[0]).toMatchObject({ id: 'v-keep-1', vendorName: 'Keep Vendor' });
-
-    // Verify localStorage reflects the filtered batches
-    const stored = loadVendorUploadHistoryFromStorage();
-    expect(stored).toHaveLength(1);
-    expect(stored[0].records).toHaveLength(1);
-
-    localStorage.removeItem(VENDOR_UPLOAD_HISTORY_STORAGE_KEY);
+    // Legacy localStorage upload history is cleared and never read/written
+    expect(removeVendorsFromUploadHistoryInStorage([])).toEqual([]);
+    expect(removeVendorsFromUploadHistoryInStorage(['v-del-1'])).toEqual([]);
+    expect(localStorage.getItem(VENDOR_UPLOAD_HISTORY_STORAGE_KEY)).toBeNull();
   });
 
   it('normalizes vendor categories, strips placeholders, and updates stored upload history batches', () => {
@@ -1117,22 +1069,8 @@ describe('Indian address location extraction helpers', () => {
       ])
     );
 
-    updateVendorInUploadHistoryStorage(['v-master-1', 'gov@co.test'], {
-      id: 'v-promoted-1',
-      majorCategory: 'IT Infrastructure',
-      minorCategories: ['Laptops', 'Vendor Master'],
-    });
-
-    const updated = loadVendorUploadHistoryFromStorage();
-    expect(updated[0].records[0]).toMatchObject({
-      id: 'v-promoted-1',
-      category: 'IT Infrastructure',
-      majorCategory: 'IT Infrastructure',
-      minorCategories: ['Laptops'],
-    });
-    expect(updated[0].records[1]).toMatchObject({ id: 'v-other', category: 'Electrical' });
-
-    localStorage.removeItem(VENDOR_UPLOAD_HISTORY_STORAGE_KEY);
+    expect(updateVendorInUploadHistoryStorage(['v-master-1'], { id: 'v-promoted-1' })).toEqual([]);
+    expect(localStorage.getItem(VENDOR_UPLOAD_HISTORY_STORAGE_KEY)).toBeNull();
   });
 
   it('tracks active/inactive vendor states via isVendorInactive, isVendorActive, setVendorsActiveStateInStorage, and reconciliation', () => {
@@ -1158,23 +1096,33 @@ describe('Indian address location extraction helpers', () => {
     );
 
     setVendorsActiveStateInStorage(['inactive@master.test'], false);
-    let stored = loadVendorUploadHistoryFromStorage();
-    expect(stored[0].records).toHaveLength(2);
-    expect((stored[0].records ?? [])[0]).toMatchObject({ isActive: false, disabled: true, status: 'INACTIVE' });
-    expect((stored[0].records ?? [])[1].isActive).toBeUndefined();
+    expect(loadVendorUploadHistoryFromStorage()).toEqual([]);
+    expect(localStorage.getItem(VENDOR_UPLOAD_HISTORY_STORAGE_KEY)).toBeNull();
 
-    const reconciled = reconcileBuyerVendorsWithUploadHistory([], stored, {
-      id: 'buyer-1',
-      organizationName: 'Acme Buyer',
-    } as unknown as BuyerAccount);
-    expect(isVendorInactive(reconciled[0])).toBe(true);
-    expect(isVendorActive(reconciled[1])).toBe(true);
+    // Requires Division * when submitting vendor categories even if a minor category tag is present
+    const { resolveVendorSubmittedCategories } = require('@/lib/constants');
+    const missingDivision = resolveVendorSubmittedCategories({
+      minorInput: '',
+      minorCategories: ['Laptop'],
+      majorCategory: '',
+      majorCategories: [],
+      categoryTaxonomy: [{ majorCategory: 'IT & Electronics', minorCategories: ['Laptop'] }],
+    });
+    expect(missingDivision.ok).toBe(false);
 
-    setVendorsActiveStateInStorage(['inactive@master.test'], true);
-    stored = loadVendorUploadHistoryFromStorage();
-    expect((stored[0].records ?? [])[0]).toMatchObject({ isActive: true, disabled: false, status: 'REGISTERED / NOT EVALUATED' });
-
-    localStorage.removeItem(VENDOR_UPLOAD_HISTORY_STORAGE_KEY);
+    const validSubmission = resolveVendorSubmittedCategories({
+      minorInput: '',
+      minorCategories: ['Laptop'],
+      majorCategory: 'IT & Electronics',
+      majorCategories: ['IT & Electronics'],
+      categoryTaxonomy: [{ majorCategory: 'IT & Electronics', minorCategories: ['Laptop'] }],
+    });
+    expect(validSubmission).toEqual({
+      ok: true,
+      majorCategory: 'IT & Electronics',
+      minorCategories: ['Laptop'],
+      majorCategories: ['IT & Electronics'],
+    });
   });
 
   it('scopes upload history reconciliation to matching buyer identity and excludes other buyers batches', () => {
@@ -1576,16 +1524,83 @@ describe('Indian address location extraction helpers', () => {
     });
   });
 
-  describe('normalizeSourcingMode', () => {
+  describe('normalizeSourcingMode and isDirectVendorAddSupportedRfqMode', () => {
     it('normalizes canonical and version aliases and returns null for empty or unknown values', () => {
-      const { normalizeSourcingMode } = require('@/lib/constants');
+      const { normalizeSourcingMode, isDirectVendorAddSupportedRfqMode } = require('@/lib/constants');
       expect(normalizeSourcingMode(null)).toBeNull();
       expect(normalizeSourcingMode('')).toBeNull();
+      expect(normalizeSourcingMode('0')).toBe('mode_0');
+      expect(normalizeSourcingMode('1')).toBe('mode_1');
+      expect(normalizeSourcingMode('2')).toBe('mode_2');
+      expect(normalizeSourcingMode('3')).toBe('mode_3');
       expect(normalizeSourcingMode('mode_0')).toBe('mode_0');
       expect(normalizeSourcingMode('version_1')).toBe('mode_1');
       expect(normalizeSourcingMode('V2')).toBe('mode_2');
       expect(normalizeSourcingMode('mode 3')).toBe('mode_3');
       expect(normalizeSourcingMode('unknown_mode')).toBeNull();
+
+      expect(isDirectVendorAddSupportedRfqMode(null)).toBe(false);
+      expect(isDirectVendorAddSupportedRfqMode('')).toBe(false);
+      expect(isDirectVendorAddSupportedRfqMode('mode_0')).toBe(false);
+      expect(isDirectVendorAddSupportedRfqMode('0')).toBe(false);
+      expect(isDirectVendorAddSupportedRfqMode(0)).toBe(false);
+      expect(isDirectVendorAddSupportedRfqMode('mode_1')).toBe(true);
+      expect(isDirectVendorAddSupportedRfqMode('mode_2')).toBe(true);
+      expect(isDirectVendorAddSupportedRfqMode('mode_3')).toBe(true);
+      expect(isDirectVendorAddSupportedRfqMode(2)).toBe(true);
+    });
+
+    it('enforces @procucev.com corporate email domain and resolves follow-up vendor contacts safely', () => {
+      const {
+        PROCUCEV_CORPORATE_EMAIL_DOMAIN,
+        MASKED_CONFIDENTIAL_VENDOR_PREFIX,
+        isProcucevCorporateEmail,
+        canViewUnmaskedVendorContacts,
+        resolveFollowUpVendorEmail,
+        resolveFollowUpVendorPhone,
+      } = require('@/lib/constants');
+
+      expect(PROCUCEV_CORPORATE_EMAIL_DOMAIN).toBe('@procucev.com');
+      expect(MASKED_CONFIDENTIAL_VENDOR_PREFIX).toBe('Procucev Verified Vendor #');
+
+      expect(isProcucevCorporateEmail('buyer@procucev.com')).toBe(true);
+      expect(isProcucevCorporateEmail('  BUYER@PROCUCEV.COM ')).toBe(true);
+      expect(isProcucevCorporateEmail('buyer@gmail.com')).toBe(false);
+      expect(isProcucevCorporateEmail(null)).toBe(false);
+      expect(isProcucevCorporateEmail(undefined)).toBe(false);
+
+      expect(canViewUnmaskedVendorContacts(null, 'vendor')).toBe(false);
+      expect(canViewUnmaskedVendorContacts({ role: 'vendor', email: 'v@procucev.com' })).toBe(false);
+      expect(canViewUnmaskedVendorContacts(null, 'category_manager')).toBe(true);
+      expect(canViewUnmaskedVendorContacts({ role: 'admin' })).toBe(true);
+      expect(canViewUnmaskedVendorContacts({ role: 'buyer', email: 'b@procucev.com', emailVerified: true })).toBe(true);
+      expect(canViewUnmaskedVendorContacts({ role: 'buyer', email: 'b@procucev.com', emailVerified: false })).toBe(false);
+      expect(canViewUnmaskedVendorContacts({ role: 'buyer', email: 'b@procucev.com', verificationStatus: 'PENDING_ONBOARDING' })).toBe(false);
+      expect(canViewUnmaskedVendorContacts({ role: 'buyer', email: 'b@procucev.com', verificationStatus: 'PENDING_EMAIL_VERIFICATION' })).toBe(false);
+      expect(canViewUnmaskedVendorContacts({ role: 'buyer', email: 'b@procucev.com', verificationStatus: 'UNVERIFIED' })).toBe(false);
+      expect(canViewUnmaskedVendorContacts({ role: 'buyer', email: 'b@procucev.com', verificationStatus: 'REJECTED' })).toBe(false);
+      expect(canViewUnmaskedVendorContacts({ role: 'buyer', email: 'b@procucev.com', verificationStatus: 'VERIFIED' })).toBe(true);
+      expect(canViewUnmaskedVendorContacts({ role: 'buyer', email: 'b@external.com', emailVerified: true })).toBe(false);
+      expect(canViewUnmaskedVendorContacts(undefined, undefined)).toBe(false);
+
+      expect(resolveFollowUpVendorEmail(null)).toBeNull();
+      expect(resolveFollowUpVendorEmail({ vendorEmail: '  primary@v.com ' })).toBe('primary@v.com');
+      expect(resolveFollowUpVendorEmail({ email: ' direct@v.com ' })).toBe('direct@v.com');
+      expect(resolveFollowUpVendorEmail({ email: 'Not recorded', corporateEmail: ' corp@v.com ' })).toBe('corp@v.com');
+      expect(resolveFollowUpVendorEmail({ contactEmail: ' contact@v.com ' })).toBe('contact@v.com');
+      expect(resolveFollowUpVendorEmail({ email: { address: ' obj@v.com ', status: 'sent' } })).toBe('obj@v.com');
+      expect(resolveFollowUpVendorEmail({ email: { email: ' alt-obj@v.com ' } })).toBe('alt-obj@v.com');
+      expect(resolveFollowUpVendorEmail({ email: { address: '   ' }, email24h: { address: ' 24h@v.com ' } })).toBe('24h@v.com');
+      expect(resolveFollowUpVendorEmail({ email: null, email24h: { email: ' 24h-alt@v.com ' } })).toBe('24h-alt@v.com');
+      expect(resolveFollowUpVendorEmail({ email: { status: 'sent' }, email24h: { address: 'Not recorded' } })).toBeNull();
+      expect(resolveFollowUpVendorEmail({ email: 123 as any, email24h: 'not-object' })).toBeNull();
+
+      expect(resolveFollowUpVendorPhone(null)).toBeNull();
+      expect(resolveFollowUpVendorPhone({ phone: ' +91 98200 11223 ' })).toBe('+91 98200 11223');
+      expect(resolveFollowUpVendorPhone({ vendorPhone: ' +91 98111 22334 ' })).toBe('+91 98111 22334');
+      expect(resolveFollowUpVendorPhone({ mobile: ' 9800011111 ' })).toBe('9800011111');
+      expect(resolveFollowUpVendorPhone({ mobileNumber: ' 9800022222 ' })).toBe('9800022222');
+      expect(resolveFollowUpVendorPhone({ phone: 'Not recorded', vendorPhone: '   ' })).toBeNull();
     });
   });
 });

@@ -10,6 +10,7 @@ import "@testing-library/jest-dom";
 import QuotationForm from "@/app/vendor/quotation-form";
 import { AppProvider, useApp } from "@/lib/store";
 import { authClient } from "@/lib/authClient";
+import { UI_STRINGS } from "@/lib/uiStrings";
 import * as XLSX from "xlsx";
 
 const mockRouterPush = jest.fn();
@@ -728,9 +729,14 @@ describe("QuotationForm Comprehensive Suite", () => {
     const itemPriceInputs = screen.getAllByLabelText(/Rate for/i);
     expect(itemPriceInputs).toHaveLength(2);
 
+    const itemWiseSwitch = screen.getByRole("switch", { name: UI_STRINGS.vendorQuotationPage.itemWiseToggleLabel });
+    expect(itemWiseSwitch).toHaveAttribute("aria-checked", "false");
+    expect(screen.getByLabelText(/Lead Time \(Days\)/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/Warranty \(Years\)/i)).toBeInTheDocument();
+
     const worksheet = XLSX.utils.json_to_sheet([
-      { "Item ID": "li-1", Item: "Centrifugal Pump 15HP", "Rate (INR)": 1000 },
-      { "Item ID": "li-2", Item: "Mounting Base Plate", "Rate (INR)": 200 },
+      { "Item ID": "li-1", Item: "Centrifugal Pump 15HP", "Rate (INR)": 1000, "Warranty (Years)": 2, "Lead Time (Days)": 7 },
+      { "Item ID": "li-2", Item: "Mounting Base Plate", "Rate (INR)": 200, "Warranty (Years)": 1, "Lead Time (Days)": 10 },
     ]);
     const workbook = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(workbook, worksheet, "Priced RFQ");
@@ -743,7 +749,12 @@ describe("QuotationForm Comprehensive Suite", () => {
     expect(excelInput).not.toBeNull();
     fireEvent.change(excelInput!, { target: { files: [pricedFile] } });
     await waitFor(() => expect(itemPriceInputs[0]).toHaveValue(1000));
+    expect(itemWiseSwitch).toHaveAttribute("aria-checked", "true");
     expect(itemPriceInputs[1]).toHaveValue(200);
+    expect(screen.getByLabelText("Warranty for Centrifugal Pump 15HP")).toHaveValue(2);
+    expect(screen.getByLabelText("Lead time for Centrifugal Pump 15HP")).toHaveValue(7);
+    expect(screen.getByLabelText("Warranty for Mounting Base Plate")).toHaveValue(1);
+    expect(screen.getByLabelText("Lead time for Mounting Base Plate")).toHaveValue(10);
 
     fireEvent.change(itemPriceInputs[0], { target: { value: "1000" } });
     fireEvent.change(itemPriceInputs[1], { target: { value: "200" } });
@@ -753,6 +764,9 @@ describe("QuotationForm Comprehensive Suite", () => {
     expect(screen.getByText("800")).toBeInTheDocument(); // 200 * qty 4
     expect(screen.getByText("2,800")).toBeInTheDocument(); // Total
 
+    // Standalone bottom Warranty/Lead Time inputs are removed for line-item RFQs
+    expect(screen.queryByText(/^Warranty \(Years\)$/i)).not.toBeInTheDocument();
+
     // Export as Excel — downloads the line items exactly as currently entered.
     const createObjectURLSpy = jest.fn(() => "blob:mock-quotation");
     const revokeObjectURLSpy = jest.fn();
@@ -761,8 +775,6 @@ describe("QuotationForm Comprehensive Suite", () => {
     fireEvent.click(screen.getByText(/Export as Excel/i));
     expect(createObjectURLSpy).toHaveBeenCalled();
 
-    // Lead time is a required quote term, so the multi-item bid states one before it is submitted.
-    fireEvent.change(screen.getByPlaceholderText("e.g. 14"), { target: { value: "7" } });
     const submitQuotationBtn = screen.getByRole("button", { name: /Submit Quotation/i });
     await act(async () => {
       fireEvent.click(submitQuotationBtn);
@@ -774,10 +786,66 @@ describe("QuotationForm Comprehensive Suite", () => {
     expect(quoteCall).toBeDefined();
     const body = JSON.parse(quoteCall![1].body);
     expect(body.lineItemQuotes).toEqual([
-      { lineItemId: "li-1", itemName: "Centrifugal Pump 15HP", quantity: 2, unitPrice: 1000, totalPrice: 2000 },
-      { lineItemId: "li-2", itemName: "Mounting Base Plate", quantity: 4, unitPrice: 200, totalPrice: 800 },
+      { lineItemId: "li-1", itemName: "Centrifugal Pump 15HP", quantity: 2, unitPrice: 1000, totalPrice: 2000, leadTimeDays: 7, warrantyYears: 2, warranty: 2 },
+      { lineItemId: "li-2", itemName: "Mounting Base Plate", quantity: 4, unitPrice: 200, totalPrice: 800, leadTimeDays: 10, warrantyYears: 1, warranty: 1 },
     ]);
+    expect(body.leadTimeDays).toBe(10);
+    expect(body.warrantyYears).toBe(2);
     expect(body.totalPrice).toBe(2800); // 2000 + 800
+  });
+
+  test("keeps Item-wise toggle OFF cleanly when uploading a 7-column priced Excel without Warranty or Lead Time", async () => {
+    const multiItemRfq = {
+      ...DEFAULT_RFQ,
+      id: "rfq-7col-001",
+      rfqNumber: "RFQ-2026-7COL01",
+      title: "Standard Pumps & Plates",
+      extractedEntities: [
+        { id: "li-1", itemName: "Centrifugal Pump 15HP", quantity: 2, unit: "Nos", targetDate: "", technicalSpecs: "", confidence: 1, category: "Mechanical", minorCategory: "Pumps" },
+        { id: "li-2", itemName: "Mounting Base Plate", quantity: 4, unit: "Nos", targetDate: "", technicalSpecs: "", confidence: 1, category: "Mechanical", minorCategory: "Plates" },
+      ],
+    };
+    (global.fetch as jest.Mock).mockImplementation((url: string, options: any = {}) => {
+      const method = options.method || "GET";
+      if (/\/api\/rfqs(\?|$)/.test(url) && method === "GET") {
+        return Promise.resolve({ ok: true, json: async () => ({ success: true, data: [multiItemRfq] }) });
+      }
+      return defaultMockFetchImpl(url, options);
+    });
+
+    renderWithProvider(
+      <QuotationFormCustomWrapper onBack={jest.fn()} withSession customSubscription="select" />,
+    );
+
+    const submitBtns = await waitFor(() => {
+      const btns = screen.getAllByRole("button", { name: /Submit Quote$/i });
+      expect(btns.length).toBeGreaterThan(0);
+      return btns;
+    });
+    fireEvent.click(submitBtns[0]);
+
+    const itemWiseSwitch = screen.getByRole("switch", { name: UI_STRINGS.vendorQuotationPage.itemWiseToggleLabel });
+    fireEvent.click(itemWiseSwitch);
+    expect(itemWiseSwitch).toHaveAttribute("aria-checked", "true");
+
+    const worksheet7Col = XLSX.utils.json_to_sheet([
+      { Item: "Centrifugal Pump 15HP", Quantity: 2, UOM: "Nos", "Rate (INR)": 900, "Discount (%)": 0, "GST (%)": 18 },
+      { Item: "Mounting Base Plate", Quantity: 4, UOM: "Nos", "Rate (INR)": 150, "Discount (%)": 0, "GST (%)": 18 },
+    ]);
+    const workbook7Col = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook7Col, worksheet7Col, "Priced RFQ");
+    const bytes7Col = XLSX.write(workbook7Col, { bookType: "xlsx", type: "array" });
+    const file7Col = new File([bytes7Col], "priced-7col.xlsx", {
+      type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    });
+    const uploadButton = screen.getByRole("button", { name: /Upload Priced Excel/i });
+    const excelInput = uploadButton.parentElement?.querySelector('input[type="file"]');
+    fireEvent.change(excelInput!, { target: { files: [file7Col] } });
+
+    await waitFor(() => expect(screen.getByLabelText("Rate for Centrifugal Pump 15HP")).toHaveValue(900));
+    expect(itemWiseSwitch).toHaveAttribute("aria-checked", "false");
+    expect(screen.getByLabelText(/Lead Time \(Days\)/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/Warranty \(Years\)/i)).toBeInTheDocument();
   });
 
   test("reuses the line-item pricing details UI for a single line item RFQ", async () => {
@@ -812,12 +880,16 @@ describe("QuotationForm Comprehensive Suite", () => {
     expect(screen.getByText(/Line Item Pricing \(1 item\)/i)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Upload Priced Excel/i })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Export as Excel/i })).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: UI_STRINGS.vendorQuotationPage.itemWiseToggleLabel })).toHaveAttribute("aria-checked", "false");
 
     const rateInput = screen.getByLabelText(/Rate for Business Laptops/i);
     fireEvent.change(rateInput, { target: { value: "50000" } });
     expect(screen.getAllByText("5,00,000").length).toBeGreaterThanOrEqual(2);
 
-    fireEvent.change(screen.getByPlaceholderText("e.g. 14"), { target: { value: "7" } });
+    // Default Single-Line Mode collects Lead Time (Days) and Warranty (Years) below the 7-column table
+    expect(screen.queryByLabelText("Lead time for Business Laptops")).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/Lead Time \(Days\)/i), { target: { value: "7" } });
+    fireEvent.change(screen.getByLabelText(/Warranty \(Years\)/i), { target: { value: "2" } });
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: /Submit Quotation/i }));
     });
@@ -830,6 +902,8 @@ describe("QuotationForm Comprehensive Suite", () => {
     expect(body.lineItemQuotes).toEqual([
       { lineItemId: "li-single-1", itemName: "Business Laptops", quantity: 10, unitPrice: 50000, totalPrice: 500000 },
     ]);
+    expect(body.leadTimeDays).toBe(7);
+    expect(body.warrantyYears).toBe(2);
     expect(body.unitPrice).toBe(50000);
     expect(body.totalPrice).toBe(500000);
   });
@@ -956,31 +1030,9 @@ describe("QuotationForm Comprehensive Suite", () => {
     ).toBeInTheDocument();
   });
 
-  test("downloading an RFQ also downloads its real attachments, skipping any that fail to fetch", async () => {
+  test("downloading an RFQ downloads only the specification file once per click without downloading attached documents", async () => {
     const onBack = jest.fn();
-    const rfqSpecific = jest.fn((url: string, options: any = {}) => {
-      if (/\/api\/rfqs\/RFQ-2026-00421$/.test(url)) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({
-            success: true,
-            data: {
-              attachments: [
-                { id: "att-1", fileName: "boq.pdf" },
-                { id: "att-2", fileName: "specs.xlsx" },
-              ],
-            },
-          }),
-        });
-      }
-      if (/\/api\/rfqs\/attachments\/att-1$/.test(url)) {
-        return Promise.resolve({ ok: true, blob: async () => new Blob(["pdf"]) });
-      }
-      if (/\/api\/rfqs\/attachments\/att-2$/.test(url)) {
-        return Promise.resolve({ ok: false });
-      }
-      return defaultMockFetchImpl(url, options);
-    });
+    const rfqSpecific = jest.fn((url: string, options: any = {}) => defaultMockFetchImpl(url, options));
     (global.fetch as jest.Mock).mockImplementation(rfqSpecific);
 
     renderWithProvider(
@@ -998,74 +1050,13 @@ describe("QuotationForm Comprehensive Suite", () => {
 
     await waitFor(() =>
       expect(rfqSpecific).toHaveBeenCalledWith(
-        expect.stringContaining("/api/rfqs/attachments/att-1"),
+        expect.stringContaining("/email-preview"),
         expect.anything(),
       ),
     );
-    expect(rfqSpecific).toHaveBeenCalledWith(
-      expect.stringContaining("/api/rfqs/attachments/att-2"),
+    expect(rfqSpecific).not.toHaveBeenCalledWith(
+      expect.stringContaining("/api/rfqs/attachments/"),
       expect.anything(),
-    );
-  });
-
-  test("downloads nothing extra when the RFQ lookup responds but with no success flag", async () => {
-    const onBack = jest.fn();
-    (global.fetch as jest.Mock).mockImplementation((url: string, options: any = {}) => {
-      if (/\/api\/rfqs\/RFQ-2026-00421$/.test(url)) {
-        return Promise.resolve({ ok: true, json: async () => ({ success: false }) });
-      }
-      return defaultMockFetchImpl(url, options);
-    });
-
-    renderWithProvider(
-      <QuotationFormCustomWrapper onBack={onBack} withSession customSubscription="select" />,
-    );
-
-    const downloadBtns = await waitFor(() => {
-      const btns = screen.getAllByRole("button", { name: /Download RFQ/i });
-      expect(btns.length).toBeGreaterThan(0);
-      return btns;
-    });
-    await act(async () => {
-      fireEvent.click(downloadBtns[0]);
-    });
-
-    await waitFor(() =>
-      expect(
-        screen.getByText(/Active sourcing enquiries/i),
-      ).toBeInTheDocument(),
-    );
-  });
-
-  test("gracefully continues past a failed attachment-listing fetch after the specification already downloaded", async () => {
-    const onBack = jest.fn();
-    (global.fetch as jest.Mock).mockImplementation((url: string, options: any = {}) => {
-      if (/\/api\/rfqs\/RFQ-2026-00421$/.test(url)) {
-        return Promise.reject(new Error("network down"));
-      }
-      return defaultMockFetchImpl(url, options);
-    });
-
-    renderWithProvider(
-      <QuotationFormCustomWrapper onBack={onBack} withSession customSubscription="select" />,
-    );
-
-    const downloadBtns = await waitFor(() => {
-      const btns = screen.getAllByRole("button", { name: /Download RFQ/i });
-      expect(btns.length).toBeGreaterThan(0);
-      return btns;
-    });
-    await act(async () => {
-      fireEvent.click(downloadBtns[0]);
-    });
-
-    // The RFQ text info already downloaded before the attachment-listing
-    // fetch rejected; the screen stays intact rather than crashing or
-    // surfacing a blocking error over an already-successful download.
-    await waitFor(() =>
-      expect(
-        screen.getByText(/Active sourcing enquiries/i),
-      ).toBeInTheDocument(),
     );
   });
 
@@ -1789,7 +1780,10 @@ describe("QuotationForm Comprehensive Suite", () => {
     expect(screen.getByText("-20%")).toBeInTheDocument();
     expect(screen.getByText("+18% GST")).toBeInTheDocument();
 
-    fireEvent.change(screen.getByPlaceholderText("e.g. 14"), { target: { value: "5" } });
+    // Enable Item-wise Warranty & Lead Time toggle so per-row Warranty & Lead Time inputs appear
+    fireEvent.click(screen.getByRole("switch", { name: UI_STRINGS.vendorQuotationPage.itemWiseToggleLabel }));
+    fireEvent.change(screen.getByLabelText("Warranty for Precision Gear"), { target: { value: "2" } });
+    fireEvent.change(screen.getByLabelText("Lead time for Precision Gear"), { target: { value: "5" } });
 
     const submitQuotationBtn = screen.getByRole("button", { name: /Submit Quotation/i });
     await act(async () => {
@@ -1813,6 +1807,9 @@ describe("QuotationForm Comprehensive Suite", () => {
       quantity: 1,
       unitPrice: 100,
       totalPrice: 94.4,
+      leadTimeDays: 5,
+      warrantyYears: 2,
+      warranty: 2,
       discountPercent: 20,
       discountAmount: 20,
       taxableAmount: 80,
@@ -1858,5 +1855,34 @@ describe("QuotationForm Comprehensive Suite", () => {
     expect(screen.getByText("₹80")).toBeInTheDocument();
     expect(screen.getByText("+₹14.4")).toBeInTheDocument();
     expect(screen.getByText("₹94.4")).toBeInTheDocument();
+  });
+
+  test("disables Download button and prevents download for Closed RFQs", async () => {
+    const closedRfq = { ...DEFAULT_RFQ, status: "Closed" };
+    (global.fetch as jest.Mock).mockImplementation((url: string, options: any = {}) => {
+      const method = options.method || "GET";
+      if (/\/api\/rfqs(\?|$)/.test(url) && method === "GET") {
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({ success: true, data: [closedRfq] }),
+        });
+      }
+      return defaultMockFetchImpl(url, options);
+    });
+
+    renderWithProvider(
+      <QuotationFormCustomWrapper onBack={jest.fn()} withSession customSubscription="select" />,
+    );
+
+    const downloadBtn = await waitFor(() =>
+      screen.getByTitle("Closed RFQs cannot be downloaded"),
+    );
+    expect(downloadBtn).toBeDisabled();
+    fireEvent.click(downloadBtn);
+    expect(
+      (global.fetch as jest.Mock).mock.calls.some(([u]) =>
+        typeof u === "string" && /\/(download|email-preview)/.test(u),
+      ),
+    ).toBe(false);
   });
 });

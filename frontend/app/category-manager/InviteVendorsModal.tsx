@@ -42,7 +42,13 @@ import {
   parseSearchTokens,
 } from '@/lib/constants';
 import { usePincodeAutoFill } from '@/lib/usePincodeAutoFill';
-import { VENDOR_DIRECTORY_QUERY_SCHEMA, validateIndianMobileInput } from '@/lib/validationSchemas';
+import {
+  VENDOR_DIRECTORY_QUERY_SCHEMA,
+  applyMobilePaste,
+  applyTrimmedPaste,
+  sanitize10DigitMobile,
+  validateIndianMobileInput,
+} from '@/lib/validationSchemas';
 import PincodeAutoFillField from '@/app/components/PincodeAutoFillField';
 import VendorDivisionCategorySelector from '@/app/components/VendorDivisionCategorySelector';
 import type { MajorMinorCategory, RFQItem, RFQVendorCandidate, VendorPageMeta } from '@/lib/types';
@@ -65,11 +71,13 @@ function resolveAllVendorsErrorMessage(
 }
 
 function getAllVendorsRequestPageSize(searchText: string): number {
-  const tokenCount = parseSearchTokens(searchText).length;
+  const tokens = parseSearchTokens(searchText);
+  const tokenCount = tokens.length;
   if (tokenCount <= 1) return ALL_VENDORS_PAGE_SIZE;
+  const perTokenFactor = tokens.some((token) => token.includes('@')) ? 5 : 10;
   return Math.min(
     VENDOR_DIRECTORY_QUERY_SCHEMA.pageSize.max,
-    Math.max(ALL_VENDORS_PAGE_SIZE, tokenCount * 5)
+    Math.max(ALL_VENDORS_PAGE_SIZE, tokenCount * perTokenFactor)
   );
 }
 
@@ -963,6 +971,16 @@ export default function InviteVendorsModal({ isOpen, rfq, onClose, onInvited }: 
     setNewVendorMinorCategories((prev) => prev.filter((c) => c !== category));
   };
 
+  const handleNewVendorPhoneInput = (rawValue: string) => {
+    const sanitized = sanitize10DigitMobile(rawValue);
+    setNewVendorPhone(sanitized);
+    if ((sanitized && !validateIndianMobileInput(sanitized).isValid) || (!sanitized && rawValue.trim())) {
+      setNewVendorPhoneError(UI_STRINGS.vendorFormValidation.invalidPhoneError);
+    } else {
+      setNewVendorPhoneError(null);
+    }
+  };
+
   const handleCreateVendorSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setAddVendorError(null);
@@ -1673,7 +1691,7 @@ export default function InviteVendorsModal({ isOpen, rfq, onClose, onInvited }: 
       {/* Add New Vendor Modal (Sub-modal for V0 and V2) */}
       {showAddVendorModal && (
         <div
-          onClick={createBackdropClickHandler(setShowAddVendorModal, false, creatingVendor)}
+          onClick={(e) => e.stopPropagation()}
           className="fixed inset-0 z-60 flex items-center justify-center p-4 bg-slate-900/70 backdrop-blur-sm"
           role="dialog"
           aria-modal="true"
@@ -1700,6 +1718,7 @@ export default function InviteVendorsModal({ isOpen, rfq, onClose, onInvited }: 
               </div>
               <button
                 type="button"
+                aria-label={S.closeAria}
                 onClick={() => setShowAddVendorModal(false)}
                 disabled={creatingVendor}
                 className="p-1 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-white"
@@ -1725,6 +1744,8 @@ export default function InviteVendorsModal({ isOpen, rfq, onClose, onInvited }: 
                   required
                   value={newVendorName}
                   onChange={(e) => setNewVendorName(e.target.value)}
+                  onBlur={() => setNewVendorName((prev) => prev.trim())}
+                  onPaste={(e) => applyTrimmedPaste(e, setNewVendorName)}
                   placeholder={UI_STRINGS.inviteVendors.companyNamePlaceholder}
                   className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-gray-800 bg-white dark:bg-gray-950 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
                 />
@@ -1740,6 +1761,8 @@ export default function InviteVendorsModal({ isOpen, rfq, onClose, onInvited }: 
                     required
                     value={newVendorContactPerson}
                     onChange={(e) => setNewVendorContactPerson(e.target.value)}
+                    onBlur={() => setNewVendorContactPerson((prev) => prev.trim())}
+                    onPaste={(e) => applyTrimmedPaste(e, setNewVendorContactPerson)}
                     placeholder={UI_STRINGS.inviteVendors.contactPersonPlaceholder}
                     className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-gray-800 bg-white dark:bg-gray-950 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
                   />
@@ -1750,17 +1773,12 @@ export default function InviteVendorsModal({ isOpen, rfq, onClose, onInvited }: 
                   </label>
                   <input
                     type="tel"
+                    inputMode="numeric"
+                    maxLength={10}
                     required
                     value={newVendorPhone}
-                    onChange={(e) => {
-                      const nextPhone = e.target.value;
-                      setNewVendorPhone(nextPhone);
-                      if (nextPhone.trim() && !validateIndianMobileInput(nextPhone).isValid) {
-                        setNewVendorPhoneError(UI_STRINGS.vendorFormValidation.invalidPhoneError);
-                      } else {
-                        setNewVendorPhoneError(null);
-                      }
-                    }}
+                    onChange={(e) => handleNewVendorPhoneInput(e.target.value)}
+                    onPaste={(e) => applyMobilePaste(e, handleNewVendorPhoneInput)}
                     placeholder={UI_STRINGS.inviteVendors.contactNumberPlaceholder}
                     className={`w-full px-3 py-2 rounded-xl border bg-white dark:bg-gray-950 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-indigo-500 ${
                       newVendorPhoneError ? 'border-rose-400 dark:border-rose-700' : 'border-slate-200 dark:border-gray-800'
@@ -1781,6 +1799,8 @@ export default function InviteVendorsModal({ isOpen, rfq, onClose, onInvited }: 
                   required
                   value={newVendorEmail}
                   onChange={(e) => setNewVendorEmail(e.target.value)}
+                  onBlur={() => setNewVendorEmail((prev) => prev.trim())}
+                  onPaste={(e) => applyTrimmedPaste(e, setNewVendorEmail)}
                   placeholder={UI_STRINGS.inviteVendors.emailPlaceholder}
                   className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-gray-800 bg-white dark:bg-gray-950 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
                 />
@@ -1834,6 +1854,7 @@ export default function InviteVendorsModal({ isOpen, rfq, onClose, onInvited }: 
                     type="text"
                     value={newVendorState}
                     onChange={(e) => setNewVendorState(e.target.value)}
+                    onBlur={() => setNewVendorState((prev) => prev.trim())}
                     placeholder={UI_STRINGS.inviteVendors.statePlaceholder}
                     className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-gray-800 bg-white dark:bg-gray-950 text-xs text-slate-900 dark:text-white"
                   />
@@ -1844,6 +1865,7 @@ export default function InviteVendorsModal({ isOpen, rfq, onClose, onInvited }: 
                     type="text"
                     value={newVendorCity}
                     onChange={(e) => setNewVendorCity(e.target.value)}
+                    onBlur={() => setNewVendorCity((prev) => prev.trim())}
                     placeholder={UI_STRINGS.inviteVendors.cityPlaceholder}
                     className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-gray-800 bg-white dark:bg-gray-950 text-xs text-slate-900 dark:text-white"
                   />

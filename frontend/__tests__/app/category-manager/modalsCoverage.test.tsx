@@ -227,7 +227,8 @@ describe('BuyerDetailsModal', () => {
     await waitFor(() => {
       expect(screen.getByText('Unknown Buyer')).toBeInTheDocument();
     });
-    expect(screen.getByText(UI_STRINGS.buyerProfile.unverifiedBuyer)).toBeInTheDocument();
+    // The verification badge waits for the profile request, which may still supply a GSTIN.
+    expect(await screen.findByText(UI_STRINGS.buyerProfile.unverifiedBuyer)).toBeInTheDocument();
     expect(await screen.findByRole('alert')).toHaveTextContent(UI_STRINGS.buyerProfile.detailsLoadError);
   });
 

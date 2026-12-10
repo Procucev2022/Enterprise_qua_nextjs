@@ -5,6 +5,11 @@ import ItemCatalogue from '@/app/vendor/item-catalogue';
 import { AppProvider, useApp } from '@/lib/store';
 import { authClient } from '@/lib/authClient';
 
+const mockRouterPush = jest.fn();
+jest.mock('next/navigation', () => ({
+  useRouter: () => ({ push: mockRouterPush, replace: jest.fn(), back: jest.fn() }),
+}));
+
 function SubscribedWrapper({ children, plan = 'select' }: { children: React.ReactNode; plan?: any }) {
   const { vendorSubscription, setVendorSubscription } = useApp();
   React.useEffect(() => {
@@ -874,5 +879,17 @@ describe('ItemCatalogue Comprehensive Suite', () => {
 
     // Upgrade CTA banner must be visible
     expect(screen.getByText(/Select Model Plan Required \(₹14,999 \/ yr\)/i)).toBeInTheDocument();
+  });
+
+  test('redirects to subscription plans page with upgrade=select when clicking Upgrade to Select Model', async () => {
+    mockRouterPush.mockClear();
+    renderWithProvider(<ItemCatalogue />, 'premium');
+
+    const upgradeBtn = await screen.findByRole('button', { name: /Upgrade to Select Model \(₹14,999\)/i });
+    await act(async () => {
+      fireEvent.click(upgradeBtn);
+    });
+
+    expect(mockRouterPush).toHaveBeenCalledWith('/vendor/vendor-subscription?upgrade=select');
   });
 });

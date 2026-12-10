@@ -10,8 +10,10 @@ const pool = require('../db/pool');
 const d1Bridge = require('../db/d1Bridge');
 const domainQueries = require('../db/domainQueries');
 const directoryKPIQueries = require('../db/directoryKPIQueries');
+const vendorStatSnapshotQueries = require('../db/vendorStatSnapshotQueries');
+const buyerProfileQueries = require('../db/buyerProfileQueries');
 const loginLogsQueries = require('../db/loginLogsQueries');
-const { D1_OVERLOAD_CONFIG } = require('../config/constants');
+const { D1_OVERLOAD_CONFIG, DEFAULT_CATEGORY_TAXONOMY, MAJOR_CATEGORY_ALIASES } = require('../config/constants');
 const { validatePayload, VALIDATION_SCHEMAS } = require('../config/validationSchemas');
 const { logger } = require('../services/loggerService');
 
@@ -102,15 +104,24 @@ function resolveDateBounds(preset, startDateStr, endDateStr) {
   let fromDate = null;
   let toDate = null;
 
+  const parseFlexibleDate = (rawStr) => {
+    const s = String(rawStr || '').trim();
+    const ddmmyyyy = s.match(/^(\d{2})-(\d{2})-(\d{4})$/);
+    if (ddmmyyyy) {
+      return new Date(Number(ddmmyyyy[3]), Number(ddmmyyyy[2]) - 1, Number(ddmmyyyy[1]));
+    }
+    return new Date(s);
+  };
+
   if (hasStart) {
-    const parsedStart = new Date(startDateStr);
+    const parsedStart = parseFlexibleDate(startDateStr);
     if (!isNaN(parsedStart.getTime())) {
       fromDate = new Date(parsedStart.getFullYear(), parsedStart.getMonth(), parsedStart.getDate(), 0, 0, 0, 0);
     }
   }
 
   if (hasEnd) {
-    const parsedEnd = new Date(endDateStr);
+    const parsedEnd = parseFlexibleDate(endDateStr);
     if (!isNaN(parsedEnd.getTime())) {
       toDate = new Date(parsedEnd.getFullYear(), parsedEnd.getMonth(), parsedEnd.getDate(), 23, 59, 59, 999);
     }
@@ -266,13 +277,29 @@ function buildLast6MonthsMeta(now = new Date()) {
 }
 
 /**
+ * The all-time vendor total and the vendors created in each of the six chart months, as one row
+ * { total_vendors, m0..m5 }. On D1 it comes from the daily vendor snapshot plus the vendors created
+ * since its cutoff; the full COUNT over every vendor (634k rows per dashboard load) runs only when
+ * no usable snapshot exists.
+ */
+async function loadVendorStatsRow(monthsMeta, liveQuery) {
+  const totals = await vendorStatSnapshotQueries.getVendorTotals();
+  if (!totals) return liveQuery();
+  const row = { total_vendors: totals.totalVendors };
+  monthsMeta.forEach((m, i) => {
+    row[`m${i}`] = Number(totals.monthly[m.ym]) || 0;
+  });
+  return { rows: [row] };
+}
+
+/**
  * Fetches internal Category Manager Portal logins (scoped strictly to category_manager role/staff).
  */
 async function loadCmPortalLogins(fromDate, toDate) {
   try {
     const logsResult = await loginLogsQueries.listLoginLogs({
       userType: 'category_manager',
-      syncDb: true,
+      syncDb: false,
       limit: 1000,
     });
     const allCmLogs = logsResult && Array.isArray(logsResult.logs)
@@ -319,15 +346,21 @@ async function loadDashboardMetricsFromDB({ fromDate, toDate }) {
       CAST(COUNT(CASE WHEN ${directoryKPIQueries.PAID_BUYER_SQL_D1} THEN 1 END) AS INTEGER) AS buyer_subscriptions
     FROM buyer_accounts ${buyerFilter.d1Where}`;
 
+  const hasDateBounds = Boolean(fromDate || toDate);
+
   const rfqMonthlyPg = `
     SELECT to_char(date_trunc('month', ${RFQ_COL_PG}), 'YYYY-MM') AS ym,
       COUNT(*)::int AS rfqs,
-      COALESCE(SUM(${QUOTE_LEN_PG}), 0)::int AS quotes
+      COALESCE(SUM(${QUOTE_LEN_PG}), 0)::int AS quotes,
+      COUNT(CASE WHEN ${OPEN_CLAUSE_PG} THEN 1 END)::int AS open_rfqs,
+      COUNT(CASE WHEN ${OPEN_CLAUSE_PG} AND ${QUOTE_LEN_PG} = 0 THEN 1 END)::int AS rfqs_without_quotes
     FROM rfqs GROUP BY ym ORDER BY ym ASC`;
   const rfqMonthlyD1 = `
     SELECT strftime('%Y-%m', datetime(${RFQ_COL_D1})) AS ym,
       CAST(COUNT(*) AS INTEGER) AS rfqs,
-      CAST(COALESCE(SUM(${QUOTE_LEN_D1}), 0) AS INTEGER) AS quotes
+      CAST(COALESCE(SUM(${QUOTE_LEN_D1}), 0) AS INTEGER) AS quotes,
+      CAST(COUNT(CASE WHEN ${OPEN_CLAUSE_D1} THEN 1 END) AS INTEGER) AS open_rfqs,
+      CAST(COUNT(CASE WHEN ${OPEN_CLAUSE_D1} AND ${QUOTE_LEN_D1} = 0 THEN 1 END) AS INTEGER) AS rfqs_without_quotes
     FROM rfqs GROUP BY ym ORDER BY ym ASC`;
 
   const buyerMonthlyPg = `
@@ -379,6 +412,8 @@ async function loadDashboardMetricsFromDB({ fromDate, toDate }) {
   const paidVendorsPg = `SELECT id, created_at, raw FROM vendors WHERE ${directoryKPIQueries.PAID_VENDOR_SQL_PG}`;
   const paidVendorsD1 = `SELECT id, created_at, raw FROM vendors WHERE ${directoryKPIQueries.PAID_VENDOR_SQL_D1}`;
 
+  // For the default all-time view (no date bounds), rfqMonthly and buyerMonthly already aggregate
+  // every row across all months, so skip the duplicate whole-table rfqKpi and buyerKpi scans.
   const [
     rfqKpiRes,
     buyerKpiRes,
@@ -389,13 +424,17 @@ async function loadDashboardMetricsFromDB({ fromDate, toDate }) {
     vendorBoundedRes,
     cmLogins,
   ] = await executeQueries([
-    () => pool.query(rfqKpiPg, rfqFilter.params, { d1: true, d1Text: rfqKpiD1, d1Params: rfqFilter.d1Params, useCache: true, tag: 'rfqs', ttlMs: 15000 }),
-    () => pool.query(buyerKpiPg, buyerFilter.params, { d1: true, d1Text: buyerKpiD1, d1Params: buyerFilter.d1Params, useCache: true, tag: 'buyer_accounts', ttlMs: 15000 }),
+    () => (hasDateBounds
+      ? pool.query(rfqKpiPg, rfqFilter.params, { d1: true, d1Text: rfqKpiD1, d1Params: rfqFilter.d1Params, useCache: true, tag: 'rfqs', ttlMs: 15000 })
+      : Promise.resolve(null)),
+    () => (hasDateBounds
+      ? pool.query(buyerKpiPg, buyerFilter.params, { d1: true, d1Text: buyerKpiD1, d1Params: buyerFilter.d1Params, useCache: true, tag: 'buyer_accounts', ttlMs: 15000 })
+      : Promise.resolve(null)),
     () => pool.query(rfqMonthlyPg, [], { d1: true, d1Text: rfqMonthlyD1, useCache: true, tag: 'rfqs', ttlMs: 30000 }),
     () => pool.query(buyerMonthlyPg, [], { d1: true, d1Text: buyerMonthlyD1, useCache: true, tag: 'buyer_accounts', ttlMs: 30000 }),
-    () => pool.query(vendorStatsPg, vendorStatsPgParams, { d1: true, d1Text: vendorStatsD1, d1Params: vendorStatsD1Params, useCache: true, tag: 'vendors', ttlMs: 30000 }),
+    () => loadVendorStatsRow(monthsMeta, () => pool.query(vendorStatsPg, vendorStatsPgParams, { d1: true, d1Text: vendorStatsD1, d1Params: vendorStatsD1Params, useCache: true, tag: 'vendors', ttlMs: 30000 })),
     () => pool.query(paidVendorsPg, [], { d1: true, d1Text: paidVendorsD1, useCache: true, tag: 'vendors', ttlMs: 30000 }),
-    () => ((fromDate || toDate)
+    () => (hasDateBounds
       ? pool.query(
           `SELECT COUNT(*)::int AS total_vendors FROM vendors ${vendorFilter.pgWhere}`,
           vendorFilter.params,
@@ -412,8 +451,27 @@ async function loadDashboardMetricsFromDB({ fromDate, toDate }) {
     () => loadCmPortalLogins(fromDate, toDate),
   ]);
 
-  const rfqRow = rfqKpiRes?.rows?.[0] || {};
-  const buyerRow = buyerKpiRes?.rows?.[0] || {};
+  const rfqMonthlyRows = rfqMonthlyRes?.rows || [];
+  const buyerMonthlyRows = buyerMonthlyRes?.rows || [];
+  const rfqRow = rfqKpiRes
+    ? (rfqKpiRes.rows?.[0] || {})
+    : rfqMonthlyRows.reduce(
+        (acc, row) => ({
+          total_rfqs: acc.total_rfqs + Number(row.rfqs || 0),
+          open_rfqs: acc.open_rfqs + Number(row.open_rfqs || 0),
+          rfqs_without_quotes: acc.rfqs_without_quotes + Number(row.rfqs_without_quotes || 0),
+        }),
+        { total_rfqs: 0, open_rfqs: 0, rfqs_without_quotes: 0 }
+      );
+  const buyerRow = buyerKpiRes
+    ? (buyerKpiRes.rows?.[0] || {})
+    : buyerMonthlyRows.reduce(
+        (acc, row) => ({
+          total_buyers: acc.total_buyers + Number(row.cnt || 0),
+          buyer_subscriptions: acc.buyer_subscriptions + Number(row.subs || 0),
+        }),
+        { total_buyers: 0, buyer_subscriptions: 0 }
+      );
   const vendorStatsRow = vendorStatsRes?.rows?.[0] || {};
   const allTimeVendorTotal = Number(vendorStatsRow.total_vendors || 0);
   const totalVendorsCount = vendorBoundedRes
@@ -573,6 +631,21 @@ async function loadDashboardRecordsFromDB({ type, fromDate, toDate, search }) {
     }
     const pgWhere = pgConds.length ? `WHERE ${pgConds.join(' AND ')}` : '';
     const d1Where = d1Conds.length ? `WHERE ${d1Conds.join(' AND ')}` : '';
+
+    // Reuse the daily vendor stat snapshot when unfiltered so opening the KPI drilldown does
+    // not run a 630k-row COUNT(*) scan on D1.
+    const snapshotTotals = !pgWhere ? await vendorStatSnapshotQueries.getVendorTotals() : null;
+    if (snapshotTotals) {
+      const dataRes = await pool.query(
+        `SELECT id, email, major_category, status, created_at, raw FROM vendors ORDER BY created_at DESC LIMIT ${MAX_VENDOR_POPUP_RECORDS}`,
+        [],
+        { d1: true, d1Text: `SELECT id, email, major_category, status, created_at, raw FROM vendors ORDER BY created_at DESC LIMIT ${MAX_VENDOR_POPUP_RECORDS}` }
+      );
+      return {
+        rows: (dataRes?.rows || []).map(normalizeDbRow),
+        exactTotal: Number(snapshotTotals.totalVendors || 0),
+      };
+    }
 
     const [countRes, dataRes] = await executeQueries([
       () => pool.query(
@@ -934,6 +1007,429 @@ async function getRecords(req, res) {
   }
 }
 
+function foldCategoryText(value) {
+  return String(value || '').trim().toLowerCase().replace(/[–—]/g, '-');
+}
+
+function computeDemandStatus(rfqCount) {
+  if (rfqCount === 0) return 'No Activity';
+  if (rfqCount >= 10) return 'High Demand';
+  if (rfqCount >= 5) return 'Optimal';
+  if (rfqCount >= 2) return 'Growing';
+  return 'Emerging';
+}
+
+function computeGrowthPct(currentCount, priorCount) {
+  if (priorCount === 0) return currentCount > 0 ? null : 0;
+  return Math.round(((currentCount - priorCount) / priorCount) * 1000) / 10;
+}
+
+function buildCanonicalDivisionResolver(taxonomy) {
+  const canonicalByFolded = new Map();
+  for (const group of taxonomy) {
+    const major = String(group.majorCategory || '').trim();
+    if (!major) continue;
+    canonicalByFolded.set(foldCategoryText(major), major);
+  }
+  for (const [alias, target] of Object.entries(MAJOR_CATEGORY_ALIASES || {})) {
+    const resolvedTarget = canonicalByFolded.get(foldCategoryText(target)) || String(target || '').trim();
+    if (resolvedTarget) {
+      canonicalByFolded.set(foldCategoryText(alias), resolvedTarget);
+    }
+  }
+  return (rawCategory) => {
+    const folded = foldCategoryText(rawCategory);
+    if (!folded) return null;
+    if (canonicalByFolded.has(folded)) return canonicalByFolded.get(folded);
+    for (const [key, canonical] of canonicalByFolded.entries()) {
+      if (folded.includes(key) || key.includes(folded)) {
+        return canonical;
+      }
+    }
+    return null;
+  };
+}
+
+/**
+ * Loads division and sub-category vendor counts using the Vendor Directory snapshot/DB
+ * aggregation first, falling back to in-memory storeService vendors in test/memory mode.
+ */
+async function loadVendorCategoryCounts(taxonomy, resolveDivision) {
+  const divisionVendorCounts = new Map();
+  const minorVendorCounts = new Map();
+  for (const g of taxonomy) {
+    divisionVendorCounts.set(g.majorCategory, 0);
+  }
+
+  let usedDbCounts = false;
+  if (pool.hasStorage()) {
+    try {
+      let countsByKey = await vendorStatSnapshotQueries.getPublicVendorCategoryCounts({ activeOnly: true });
+      if (!countsByKey) {
+        const sqlPg = `SELECT lower(TRIM(major_category)) AS category_key, COUNT(*)::int AS cnt
+          FROM vendors
+          WHERE major_category IS NOT NULL AND TRIM(major_category) != ''
+            AND (status IS NULL OR upper(status) != 'INACTIVE')
+          GROUP BY 1`;
+        const sqlD1 = `SELECT lower(TRIM(major_category)) AS category_key, CAST(COUNT(*) AS INTEGER) AS cnt
+          FROM vendors
+          WHERE major_category IS NOT NULL AND TRIM(major_category) != ''
+            AND (status IS NULL OR upper(status) != 'INACTIVE')
+          GROUP BY category_key`;
+        const res = await pool.query(sqlPg, [], { d1: true, d1Text: sqlD1, useCache: true, tag: 'vendors', ttlMs: 30000 });
+        countsByKey = {};
+        for (const row of res?.rows || []) {
+          if (row.category_key) countsByKey[String(row.category_key).trim().toLowerCase()] = Number(row.cnt || 0);
+        }
+      }
+
+      for (const [rawKey, cnt] of Object.entries(countsByKey || {})) {
+        const count = Number(cnt || 0);
+        if (count <= 0) continue;
+        const canonical = resolveDivision(rawKey);
+        if (canonical) {
+          usedDbCounts = true;
+          divisionVendorCounts.set(canonical, (divisionVendorCounts.get(canonical) || 0) + count);
+        }
+      }
+
+      try {
+        const minorSqlPg = `SELECT lower(TRIM(category_name)) AS cat_key, COUNT(DISTINCT vendor_id)::int AS cnt
+          FROM vendor_categories_indexed
+          GROUP BY 1`;
+        const minorSqlD1 = `SELECT lower(TRIM(category_name)) AS cat_key, CAST(COUNT(DISTINCT vendor_id) AS INTEGER) AS cnt
+          FROM vendor_categories_indexed
+          GROUP BY cat_key`;
+        const minorRes = await pool.query(minorSqlPg, [], { d1: true, d1Text: minorSqlD1, useCache: true, tag: 'vendors', ttlMs: 30000 });
+        for (const row of minorRes?.rows || []) {
+          const key = foldCategoryText(row.cat_key);
+          if (key) minorVendorCounts.set(key, Number(row.cnt || 0));
+        }
+      } catch {
+        // vendor_categories_indexed may not exist in minimal test schemas
+      }
+    } catch (err) {
+      logger.warn('Failed to load DB vendor category counts; falling back if in-memory available', { error: err }, LOG_CATEGORY);
+    }
+  }
+
+  const memoryVendors = Array.isArray(storeService.vendors) ? storeService.vendors : [];
+  if ((!pool.hasStorage() || !usedDbCounts) && memoryVendors.length > 0) {
+    const activeVendors = memoryVendors.filter((v) => String(v?.status || '').toUpperCase() !== 'INACTIVE');
+    for (const group of taxonomy) {
+      const divCount = activeVendors.filter((v) =>
+        typeof storeService.vendorCoversCategory === 'function'
+          ? storeService.vendorCoversCategory(v, group.majorCategory)
+          : foldCategoryText(v.majorCategory) === foldCategoryText(group.majorCategory)
+      ).length;
+      if (divCount > (divisionVendorCounts.get(group.majorCategory) || 0)) {
+        divisionVendorCounts.set(group.majorCategory, divCount);
+      }
+      for (const minor of group.minorCategories || []) {
+        const minorKey = foldCategoryText(minor);
+        if (!minorVendorCounts.has(minorKey)) {
+          const mCount = activeVendors.filter((v) =>
+            typeof storeService.vendorCoversCategory === 'function'
+              ? storeService.vendorCoversCategory(v, minor)
+              : false
+          ).length;
+          minorVendorCounts.set(minorKey, mCount);
+        }
+      }
+    }
+  }
+
+  return { divisionVendorCounts, minorVendorCounts };
+}
+
+/**
+ * Computes Categories & Trends metrics, division/sub-category counts, Top 10 RFQ categories,
+ * and drill-down RFQ/quote records from the database (or storeService in memory mode).
+ */
+async function loadCategorySummaryFromDB({ startDate, endDate } = {}) {
+  const { fromDate, toDate } = resolveDateBounds('', startDate, endDate);
+
+  let taxonomy = DEFAULT_CATEGORY_TAXONOMY;
+  if (pool.hasStorage() && typeof buyerProfileQueries.findCategoryTaxonomy === 'function') {
+    try {
+      const dbTax = await buyerProfileQueries.findCategoryTaxonomy();
+      if (Array.isArray(dbTax) && dbTax.length > 0) taxonomy = dbTax;
+    } catch {
+      taxonomy = DEFAULT_CATEGORY_TAXONOMY;
+    }
+  }
+
+  const resolveDivision = buildCanonicalDivisionResolver(taxonomy);
+  const { divisionVendorCounts, minorVendorCounts } = await loadVendorCategoryCounts(taxonomy, resolveDivision);
+
+  let rfqs = [];
+  let buyerAccounts = [];
+  if (pool.hasStorage()) {
+    const [rfqRes, buyerRes] = await executeQueries([
+      () => pool.query('SELECT id, rfq_number, category, status, created_at, raw FROM rfqs ORDER BY created_at DESC', [], { d1: true, useCache: true, tag: 'rfqs', ttlMs: 15000 }),
+      () => pool.query('SELECT id, corporate_email, raw FROM buyer_accounts', [], { d1: true, useCache: true, tag: 'buyer_accounts', ttlMs: 30000 }),
+    ]);
+    rfqs = (rfqRes?.rows || []).map((row) => {
+      const raw = parseSafeJson(row.raw);
+      return {
+        ...raw,
+        id: row.id || raw.id,
+        rfqNumber: row.rfq_number || raw.rfqNumber,
+        category: row.category || raw.category,
+        status: row.status || raw.status,
+        createdAt: row.created_at || raw.createdAt,
+      };
+    });
+    buyerAccounts = (buyerRes?.rows || []).map((row) => {
+      const raw = parseSafeJson(row.raw);
+      return {
+        ...raw,
+        id: row.id || raw.id,
+        organizationName: raw.organizationName || '',
+        corporateEmail: row.corporate_email || raw.corporateEmail,
+      };
+    });
+  } else {
+    rfqs = Array.isArray(storeService.rfqs) ? storeService.rfqs : [];
+    buyerAccounts = Array.isArray(storeService.buyerAccounts) ? storeService.buyerAccounts : [];
+  }
+
+  const buyerNameById = new Map();
+  const buyerNameByEmail = new Map();
+  for (const b of buyerAccounts) {
+    const org = String(b.organizationName || b.contactPerson || '').trim();
+    if (!org) continue;
+    if (b.id) buyerNameById.set(String(b.id).toLowerCase(), org);
+    if (b.corporateEmail) buyerNameByEmail.set(String(b.corporateEmail).toLowerCase(), org);
+  }
+  const resolveBuyerName = (rfq) => {
+    if (rfq.buyerAccountName && String(rfq.buyerAccountName).trim()) return String(rfq.buyerAccountName).trim();
+    if (rfq.buyerAccountId && buyerNameById.has(String(rfq.buyerAccountId).toLowerCase())) {
+      return buyerNameById.get(String(rfq.buyerAccountId).toLowerCase());
+    }
+    if (rfq.raisedByEmail && buyerNameByEmail.has(String(rfq.raisedByEmail).toLowerCase())) {
+      return buyerNameByEmail.get(String(rfq.raisedByEmail).toLowerCase());
+    }
+    return '';
+  };
+
+  const hasDateBounds = Boolean(fromDate || toDate);
+  const filteredRfqs = hasDateBounds
+    ? rfqs.filter((r) => isWithinBounds(getItemDate(r), fromDate, toDate))
+    : rfqs;
+
+  const nowMs = Date.now();
+  let currentWindowStart = nowMs - 30 * DAY_MS;
+  let currentWindowEnd = nowMs;
+  let priorWindowStart = nowMs - 60 * DAY_MS;
+  let priorWindowEnd = nowMs - 30 * DAY_MS;
+  if (fromDate || toDate) {
+    const endMs = toDate ? toDate.getTime() : nowMs;
+    const startMs = fromDate ? fromDate.getTime() : endMs - 30 * DAY_MS;
+    const spanMs = Math.max(DAY_MS, endMs - startMs);
+    currentWindowStart = startMs;
+    currentWindowEnd = endMs;
+    priorWindowStart = startMs - spanMs;
+    priorWindowEnd = startMs - 1;
+  }
+
+  const isInRange = (item, startMs, endMs) => {
+    const d = getItemDate(item);
+    if (!d) return false;
+    const t = d.getTime();
+    return t >= startMs && t <= endMs;
+  };
+
+  const divCurrGrowthCount = new Map();
+  const divPriorGrowthCount = new Map();
+  let totalCurrGrowthCount = 0;
+  let totalPriorGrowthCount = 0;
+
+  for (const r of rfqs) {
+    const div = resolveDivision(r.category || r.procurementCategory);
+    if (isInRange(r, currentWindowStart, currentWindowEnd)) {
+      totalCurrGrowthCount += 1;
+      if (div) divCurrGrowthCount.set(div, (divCurrGrowthCount.get(div) || 0) + 1);
+    } else if (isInRange(r, priorWindowStart, priorWindowEnd)) {
+      totalPriorGrowthCount += 1;
+      if (div) divPriorGrowthCount.set(div, (divPriorGrowthCount.get(div) || 0) + 1);
+    }
+  }
+
+  const divStats = new Map();
+  const minorStats = new Map();
+  for (const group of taxonomy) {
+    divStats.set(group.majorCategory, {
+      rfqsCount: 0,
+      quotesCount: 0,
+      buyers: new Set(),
+    });
+    for (const minor of group.minorCategories || []) {
+      const mKey = `${group.majorCategory}::${foldCategoryText(minor)}`;
+      minorStats.set(mKey, {
+        categoryName: minor,
+        division: group.majorCategory,
+        rfqsCount: 0,
+        quotesCount: 0,
+        buyers: new Set(),
+        availableVendorsCount: minorVendorCounts.get(foldCategoryText(minor)) || 0,
+      });
+    }
+  }
+
+  const rfqRecords = [];
+  const quoteRecords = [];
+  let totalQuotes = 0;
+
+  for (const r of filteredRfqs) {
+    const div = resolveDivision(r.category || r.procurementCategory);
+    const buyerName = resolveBuyerName(r);
+    const qArr = Array.isArray(r.quotes) ? r.quotes : (Array.isArray(r.quoteComparison) ? r.quoteComparison : (Array.isArray(r.vendorQuotes) ? r.vendorQuotes : []));
+    const qCount = qArr.length > 0 ? qArr.length : getQuoteCount(r);
+    totalQuotes += qCount;
+
+    if (div && divStats.has(div)) {
+      const ds = divStats.get(div);
+      ds.rfqsCount += 1;
+      ds.quotesCount += qCount;
+      if (buyerName) ds.buyers.add(buyerName);
+
+      const seenMinors = new Set();
+      if (Array.isArray(r.extractedEntities)) {
+        for (const ent of r.extractedEntities) {
+          if (ent?.minorCategory) seenMinors.add(foldCategoryText(ent.minorCategory));
+        }
+      }
+      if (r.minorCategory) seenMinors.add(foldCategoryText(r.minorCategory));
+      for (const mFolded of seenMinors) {
+        const mKey = `${div}::${mFolded}`;
+        const ms = minorStats.get(mKey);
+        if (ms) {
+          ms.rfqsCount += 1;
+          ms.quotesCount += qCount;
+          if (buyerName) ms.buyers.add(buyerName);
+        }
+      }
+    }
+
+    rfqRecords.push({
+      id: r.id || r.rfqNumber,
+      rfqNumber: r.rfqNumber || '',
+      title: r.title || 'Untitled RFQ',
+      category: r.category || div || '',
+      division: div || r.category || '',
+      buyerAccountName: buyerName,
+      status: r.status || 'Open',
+      quotesCount: qCount,
+      createdAt: r.createdAt || '',
+    });
+
+    for (const q of qArr) {
+      quoteRecords.push({
+        rfqId: r.id || r.rfqNumber,
+        rfqNumber: r.rfqNumber || '',
+        category: r.category || div || '',
+        division: div || r.category || '',
+        vendorName: q.vendorName || r.bestQuoteVendor || '',
+        vendorId: q.vendorId || '',
+        unitPrice: q.unitPrice ?? r.lowestQuote ?? null,
+        totalPrice: q.totalPrice ?? q.unitPrice ?? r.lowestQuote ?? null,
+        leadTimeDays: q.leadTimeDays ?? null,
+        complianceStatus: q.complianceStatus || '',
+        createdAt: r.createdAt || '',
+      });
+    }
+  }
+
+  const divisions = taxonomy.map((group) => {
+    const ds = divStats.get(group.majorCategory) || { rfqsCount: 0, quotesCount: 0, buyers: new Set() };
+    const minorCategories = (group.minorCategories || []).map((minor) => {
+      const ms = minorStats.get(`${group.majorCategory}::${foldCategoryText(minor)}`);
+      return {
+        name: minor,
+        rfqsCount: ms ? ms.rfqsCount : 0,
+        quotesCount: ms ? ms.quotesCount : 0,
+        availableVendorsCount: ms ? ms.availableVendorsCount : 0,
+      };
+    });
+    const currG = divCurrGrowthCount.get(group.majorCategory) || 0;
+    const priorG = divPriorGrowthCount.get(group.majorCategory) || 0;
+    return {
+      division: group.majorCategory,
+      categoriesCount: minorCategories.length,
+      rfqsCount: ds.rfqsCount,
+      quotesCount: ds.quotesCount,
+      growthPercentage: computeGrowthPct(currG, priorG),
+      demandStatus: computeDemandStatus(currG),
+      activeBuyers: Array.from(ds.buyers),
+      availableVendorsCount: divisionVendorCounts.get(group.majorCategory) || 0,
+      minorCategories,
+    };
+  });
+
+  const allCategories = Array.from(minorStats.values()).map((ms) => ({
+    categoryName: ms.categoryName,
+    division: ms.division,
+    rfqsCount: ms.rfqsCount,
+    quotesCount: ms.quotesCount,
+    activeBuyersCount: ms.buyers.size,
+    availableVendorsCount: ms.availableVendorsCount,
+  }));
+
+  const topCategories = [...allCategories]
+    .sort((a, b) =>
+      b.rfqsCount - a.rfqsCount ||
+      b.quotesCount - a.quotesCount ||
+      b.availableVendorsCount - a.availableVendorsCount ||
+      a.categoryName.localeCompare(b.categoryName)
+    )
+    .slice(0, 10)
+    .map((item, idx) => ({ rank: idx + 1, ...item }));
+
+  const totalDivisions = divisions.length;
+  const totalCategories = allCategories.length;
+  const totalRfqs = filteredRfqs.length;
+  const responseRate = totalRfqs > 0 ? Math.round((totalQuotes / totalRfqs) * 1000) / 10 : 0;
+  const topRfq = topCategories[0] || null;
+
+  return {
+    kpi: {
+      totalDivisions,
+      totalCategories,
+      topRfqCategory: topRfq
+        ? {
+            name: topRfq.categoryName,
+            division: topRfq.division,
+            rfqsCount: topRfq.rfqsCount,
+            quotesCount: topRfq.quotesCount,
+          }
+        : null,
+      totalRfqs,
+      rfqsGrowth: computeGrowthPct(totalCurrGrowthCount, totalPriorGrowthCount),
+      totalQuotes,
+      responseRate,
+    },
+    divisions,
+    allCategories,
+    topCategories,
+    rfqRecords,
+    quoteRecords,
+  };
+}
+
+/**
+ * GET /api/category-manager/category-summary
+ */
+async function getCategorySummary(req, res) {
+  try {
+    const { startDate = '', endDate = '' } = req.query || {};
+    const data = await loadCategorySummaryFromDB({ startDate, endDate });
+    return res.json({ success: true, ...data });
+  } catch (err) {
+    return sendDashboardError(res, 'category-summary', err, 'Failed to load category summary metrics');
+  }
+}
+
 module.exports = {
   resolveDateBounds,
   isWithinBounds,
@@ -945,6 +1441,8 @@ module.exports = {
   loadCollections,
   loadDashboardMetricsFromDB,
   loadDashboardRecordsFromDB,
+  loadCategorySummaryFromDB,
   getMetrics,
   getRecords,
+  getCategorySummary,
 };

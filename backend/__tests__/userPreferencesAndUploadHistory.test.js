@@ -298,6 +298,96 @@ describe('vendorUploadHistoryQueries', () => {
       vendorUploadHistoryQueries.deleteUploadHistory({ id: 'up-10', ownerKeys: ['org-1'] })
     ).rejects.toThrow('db timeout');
   });
+
+  test('stores each batch with its distinct lower-cased record emails', async () => {
+    pool.query.mockResolvedValueOnce({ rows: [] });
+
+    await vendorUploadHistoryQueries.upsertUploadHistory({
+      ownerKey: 'org-1',
+      fileName: 'emails.xlsx',
+      records: [
+        { email: ' Alpha@Supplier.com ' },
+        { email: 'alpha@supplier.com' },
+        { email: 'beta@supplier.com' },
+        { name: 'no email' },
+        { email: 42 },
+        null,
+        'not-a-record',
+      ],
+    });
+
+    const [sql, params, options] = pool.query.mock.calls[0];
+    expect(sql).toContain('record_emails = EXCLUDED.record_emails');
+    expect(options.d1Text).toContain('record_emails = excluded.record_emails');
+    expect(params).toHaveLength(15);
+    expect(JSON.parse(params[14])).toEqual(['alpha@supplier.com', 'beta@supplier.com']);
+  });
+
+  test('saves the batch without record_emails while migration 0050 has not reached the database', async () => {
+    pool.query
+      .mockRejectedValueOnce(new Error('D1_ERROR: table vendor_upload_history has no column named record_emails'))
+      .mockResolvedValueOnce({ rows: [{ id: 'up-legacy', file_name: 'legacy.xlsx', records_json: '[]' }] });
+
+    const saved = await vendorUploadHistoryQueries.upsertUploadHistory({ ownerKey: 'org-1', fileName: 'legacy.xlsx' });
+
+    expect(saved.id).toBe('up-legacy');
+    const [legacySql, legacyParams, legacyOptions] = pool.query.mock.calls[1];
+    expect(legacySql).not.toContain('record_emails');
+    expect(legacyOptions.d1Text).not.toContain('record_emails');
+    expect(legacyParams).toHaveLength(14);
+
+    pool.query.mockRejectedValueOnce(new Error('db timeout'));
+    await expect(
+      vendorUploadHistoryQueries.upsertUploadHistory({ ownerKey: 'org-1', fileName: 'broken.xlsx' })
+    ).rejects.toThrow('db timeout');
+  });
+
+  test('lists recent upload emails per batch, deriving them for batches saved before migration 0050', async () => {
+    pool.hasStorage.mockReturnValue(false);
+    await expect(vendorUploadHistoryQueries.listRecentUploadRecordEmails()).resolves.toEqual([]);
+    pool.hasStorage.mockReturnValue(true);
+
+    pool.query.mockResolvedValueOnce({
+      rows: [
+        { owner_key: ' ORG-2 ', buyer_id: 'Buyer-2', role: 'buyer', record_emails: '["one@x.com"]' },
+        { owner_key: 'org-3', buyer_id: null, role: null, record_emails: ['two@x.com'] },
+        { owner_key: 'org-4', buyer_id: null, role: 'buyer', record_emails: null, records_json: JSON.stringify([{ email: 'Three@X.com' }]) },
+        { owner_key: 'org-5', buyer_id: null, role: 'buyer', record_emails: '{not json' },
+        { owner_key: 'org-6', buyer_id: null, role: 'buyer', record_emails: '{"a":1}' },
+      ],
+    });
+
+    const entries = await vendorUploadHistoryQueries.listRecentUploadRecordEmails(500);
+
+    expect(entries).toEqual([
+      { ownerKey: 'org-2', buyerId: 'buyer-2', role: 'buyer', emails: ['one@x.com'] },
+      { ownerKey: 'org-3', buyerId: '', role: 'buyer', emails: ['two@x.com'] },
+      { ownerKey: 'org-4', buyerId: '', role: 'buyer', emails: ['three@x.com'] },
+      { ownerKey: 'org-5', buyerId: '', role: 'buyer', emails: [] },
+      { ownerKey: 'org-6', buyerId: '', role: 'buyer', emails: [] },
+    ]);
+    const [sql, params] = pool.query.mock.calls[0];
+    expect(sql).toContain('record_emails');
+    expect(params).toEqual([500]);
+  });
+
+  test('reads whole batches while the record_emails column does not exist yet', async () => {
+    pool.query
+      .mockRejectedValueOnce(new Error('column "record_emails" does not exist'))
+      .mockResolvedValueOnce({ rows: [{ owner_key: 'org-7', buyer_id: 'b-7', role: 'buyer', records_json: [{ email: 'four@x.com' }] }] });
+
+    const entries = await vendorUploadHistoryQueries.listRecentUploadRecordEmails();
+
+    expect(entries).toEqual([{ ownerKey: 'org-7', buyerId: 'b-7', role: 'buyer', emails: ['four@x.com'] }]);
+    expect(pool.query.mock.calls[1][0]).not.toContain('record_emails');
+    expect(pool.query.mock.calls[1][1]).toEqual([200]);
+
+    pool.query.mockResolvedValueOnce({});
+    await expect(vendorUploadHistoryQueries.listRecentUploadRecordEmails(0)).resolves.toEqual([]);
+
+    pool.query.mockRejectedValueOnce(new Error('db timeout'));
+    await expect(vendorUploadHistoryQueries.listRecentUploadRecordEmails()).rejects.toThrow('db timeout');
+  });
 });
 
 describe('userPreferences & vendorUploadHistory routes/controllers', () => {

@@ -7,9 +7,10 @@ import { fetchAllVendors } from '@/lib/rfqClient';
 import { withVendorFetchSignal } from '@/lib/vendorFetchSignal';
 import { fetchCategoryTaxonomy } from '@/lib/buyerProfileClient';
 import { getMajorCategories, getMinorCategories } from '@/lib/categoryTaxonomy';
-import { formatCurrency } from '@/lib/constants';
+import { LOADING_INDICATOR_SIZES, formatCurrency } from '@/lib/constants';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import { exportReportToCsv } from '@/lib/reportsClient';
+import { LoadingState, LoadingValue, SyncingIndicator } from '@/app/components/LoadingIndicators';
 import ColumnSettingsPopup, { type ColumnDef } from './components/ColumnSettingsPopup';
 import {
   Building2,
@@ -105,6 +106,11 @@ const SOURCE_NOT_RECORDED: VendorSourceClassification = {
 
 // Shown wherever a value is not recorded on the vendor record or its quotes.
 const EMPTY_VALUE = UI_STRINGS.dataLoad.emptyCell;
+
+const LOADING = UI_STRINGS.loadingStates;
+// Spinner size for the 9-11px stream counters and bid badge. Table cells and the 12px
+// telemetry figures use the default size.
+const BADGE_SPINNER_SIZE = LOADING_INDICATOR_SIZES.syncing;
 
 /**
  * Classifies a vendor into Section 1 (Category Manager uploaded / Procucev Network)
@@ -220,13 +226,15 @@ export const isBuyerOrSelfOnboardedVendor = (v: Parameters<typeof classifyVendor
 // list is not limited to the bootstrap payload. Aggregate metrics cover only
 // the pages loaded so far, as in InviteVendorsModal.tsx.
 const VENDOR_CARDS_PAGE_SIZE = 20;
-const SEARCH_DEBOUNCE_MS = 350;
+const SEARCH_DEBOUNCE_MS = 450;
 // Indian pincodes are 6 digits; 3+ digits already narrows to a postal region (e.g. 560 = Bengaluru).
 const PINCODE_MIN_DIGITS = 3;
 const PINCODE_MAX_DIGITS = 6;
 
 export default function VendorConsole({ onNavigateToMatrix, onNavigateToEvaluation }: VendorConsoleProps) {
-  const { rfqs, categoryTaxonomy } = useApp();
+  const { rfqs, categoryTaxonomy, isLoadingRFQs, isLoadingCategoryTaxonomy } = useApp();
+  // Bid counts, compliance and awarded spend are worked out from the RFQs, so they wait for them.
+  const rfqsLoading = isLoadingRFQs;
   const [fetchedVendors, setFetchedVendors] = useState<RFQVendorCandidate[]>([]);
   const [vendorsPagination, setVendorsPagination] = useState<VendorPageMeta | null>(null);
   const [vendorsLoading, setVendorsLoading] = useState(true);
@@ -238,6 +246,8 @@ export default function VendorConsole({ onNavigateToMatrix, onNavigateToEvaluati
   const [categoryOptions, setCategoryOptions] = useState<string[]>(() => getMajorCategories());
   const [minorFilter, setMinorFilter] = useState('');
   const [taxonomyGroups, setTaxonomyGroups] = useState<MajorMinorCategory[]>([]);
+  // The category taxonomy is requested on mount, so the first paint treats it as loading.
+  const [taxonomyLoading, setTaxonomyLoading] = useState(true);
   // Pincode prefix filter: digits only, applied once it has 3–6 digits.
   const [pincodeInput, setPincodeInput] = useState('');
   const [debouncedPincode, setDebouncedPincode] = useState('');
@@ -278,7 +288,8 @@ export default function VendorConsole({ onNavigateToMatrix, onNavigateToEvaluati
       })
       .catch(() => {
         // Fall back gracefully to standard major categories
-      });
+      })
+      .finally(() => setTaxonomyLoading(false));
   }, []);
 
   const effectiveCategoryOptions = useMemo(() => {
@@ -318,6 +329,9 @@ export default function VendorConsole({ onNavigateToMatrix, onNavigateToEvaluati
     if (set.size === 0) getMinorCategories(categoryFilter).forEach((m) => m && set.add(m.trim()));
     return Array.from(set).sort((a, b) => a.localeCompare(b));
   }, [categoryFilter, taxonomyGroups, categoryTaxonomy]);
+  // While a taxonomy is still loading, an empty category list for the chosen division is not yet a
+  // real "No categories".
+  const minorCategoriesLoading = taxonomyLoading || (isLoadingCategoryTaxonomy && !categoryTaxonomy?.length);
 
   const pincodeDigits = pincodeInput.replace(/\D/g, '');
   const pincodeIsPartial = pincodeDigits.length > 0 && pincodeDigits.length < PINCODE_MIN_DIGITS;
@@ -490,6 +504,10 @@ export default function VendorConsole({ onNavigateToMatrix, onNavigateToEvaluati
     return matchCompany && matchContact;
   });
   const pagedVendors = filteredByDropdownVendors;
+  // A vendor request is in flight with no rows on screen, so the counters and the empty state are not
+  // real yet. A re-fetch with rows on screen (refresh, search or filter change) keeps them visible.
+  const vendorListLoading = vendorsLoading && pagedVendors.length === 0;
+  const vendorListSyncing = vendorsLoading && pagedVendors.length > 0;
 
   // Separate vendors into the two distinct functional sections
   const cmProcucevVendors = useMemo(() => {
@@ -731,7 +749,9 @@ export default function VendorConsole({ onNavigateToMatrix, onNavigateToEvaluati
             <Globe size={13} />
             <span>All Suppliers</span>
             <span className="ml-0.5 px-1.5 py-0.2 rounded-full text-[10px] bg-white/20 dark:bg-black/20 font-mono">
-              {filteredByDropdownVendors.length}
+              <LoadingValue loading={vendorListLoading} size={BADGE_SPINNER_SIZE}>
+                {filteredByDropdownVendors.length}
+              </LoadingValue>
             </span>
           </button>
 
@@ -747,7 +767,9 @@ export default function VendorConsole({ onNavigateToMatrix, onNavigateToEvaluati
             <ShieldCheck size={13} />
             <span>1. CM Uploaded & Procucev</span>
             <span className="ml-0.5 px-1.5 py-0.2 rounded-full text-[10px] bg-emerald-200/50 dark:bg-emerald-800/50 font-mono">
-              {cmProcucevVendors.length}
+              <LoadingValue loading={vendorListLoading} size={BADGE_SPINNER_SIZE}>
+                {cmProcucevVendors.length}
+              </LoadingValue>
             </span>
           </button>
 
@@ -763,15 +785,19 @@ export default function VendorConsole({ onNavigateToMatrix, onNavigateToEvaluati
             <UserCheck size={13} />
             <span>2. Self-Onboard & Buyer Added</span>
             <span className="ml-0.5 px-1.5 py-0.2 rounded-full text-[10px] bg-sky-200/50 dark:bg-sky-800/50 font-mono">
-              {selfBuyerVendors.length}
+              <LoadingValue loading={vendorListLoading} size={BADGE_SPINNER_SIZE}>
+                {selfBuyerVendors.length}
+              </LoadingValue>
             </span>
           </button>
         </div>
 
         <div className="text-xs text-slate-500 dark:text-gray-400 font-medium shrink-0">
-          Showing {pagedVendors.length}
-          {vendorsPagination ? ` of ${vendorsPagination.total.toLocaleString()}` : ''} total suppliers ·{' '}
-          {cmProcucevVendors.length} Procucev/CM · {selfBuyerVendors.length} Self/Buyer
+          <LoadingValue loading={vendorListLoading}>
+            Showing {pagedVendors.length}
+            {vendorsPagination ? ` of ${vendorsPagination.total.toLocaleString()}` : ''} total suppliers ·{' '}
+            {cmProcucevVendors.length} Procucev/CM · {selfBuyerVendors.length} Self/Buyer
+          </LoadingValue>
         </div>
       </div>
 
@@ -825,7 +851,9 @@ export default function VendorConsole({ onNavigateToMatrix, onNavigateToEvaluati
               {!categoryFilter
                 ? 'Select division first'
                 : minorCategoryOptions.length === 0
-                ? 'No categories'
+                ? minorCategoriesLoading
+                  ? LOADING.messages.categories
+                  : 'No categories'
                 : 'All categories'}
             </option>
             {minorCategoryOptions.map((m) => (
@@ -859,6 +887,8 @@ export default function VendorConsole({ onNavigateToMatrix, onNavigateToEvaluati
 
         {/* Right Actions Toolbar */}
         <div className="flex items-center gap-1.5 shrink-0">
+          <SyncingIndicator active={vendorListSyncing} className="shrink-0" />
+
           {/* Export Button */}
           <button
             type="button"
@@ -924,9 +954,7 @@ export default function VendorConsole({ onNavigateToMatrix, onNavigateToEvaluati
       {/* ═══════════════════════════════════════════════════════════════ */}
       {/* VENDOR TABLE / STATUS STATES */}
       {/* ═══════════════════════════════════════════════════════════════ */}
-      {vendorsLoading && (
-        <p className="text-[11px] text-slate-400 dark:text-gray-500 py-8 text-center">Loading vendors…</p>
-      )}
+      {vendorListLoading && <LoadingState message={LOADING.messages.vendors} />}
 
       {!vendorsLoading && vendorsError && (
         <p className="text-[11px] text-rose-500 py-8 text-center">{vendorsError}</p>
@@ -942,7 +970,8 @@ export default function VendorConsole({ onNavigateToMatrix, onNavigateToEvaluati
         </div>
       )}
 
-      {!vendorsLoading && !vendorsError && pagedVendors.length > 0 && (
+      {/* Rows stay on screen while a refresh, search or filter change re-fetches them. */}
+      {!vendorsError && pagedVendors.length > 0 && (
         <div className="space-y-4">
           <div className="overflow-x-auto w-full rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900 shadow-xs">
             <table className="w-full min-w-max text-xs table-fixed">
@@ -1154,22 +1183,24 @@ export default function VendorConsole({ onNavigateToMatrix, onNavigateToEvaluati
 
                       {isColVisible('totalBids') && (
                         <td className="px-3 py-1.5 whitespace-nowrap text-xs font-semibold text-slate-700 dark:text-gray-200">
-                          {v.rfqsList.length}
+                          <LoadingValue loading={rfqsLoading}>{v.rfqsList.length}</LoadingValue>
                         </td>
                       )}
 
                       {isColVisible('compliance') && (
                         <td className="px-3 py-1.5 whitespace-nowrap text-xs text-slate-700 dark:text-gray-300">
                           <span className="truncate block">
-                            {v.complianceRate !== null ? `${v.complianceRate}%` : v.leadTimeDays !== null ? `${v.leadTimeDays} days` : EMPTY_VALUE}
-                            {v.leadTimeDays !== null && <span className="sr-only">, {v.leadTimeDays} days</span>}
+                            <LoadingValue loading={rfqsLoading}>
+                              {v.complianceRate !== null ? `${v.complianceRate}%` : v.leadTimeDays !== null ? `${v.leadTimeDays} days` : EMPTY_VALUE}
+                              {v.leadTimeDays !== null && <span className="sr-only">, {v.leadTimeDays} days</span>}
+                            </LoadingValue>
                           </span>
                         </td>
                       )}
 
                       {isColVisible('awardedSpend') && (
                         <td className="px-3 py-1.5 whitespace-nowrap text-xs font-bold text-emerald-600 dark:text-emerald-400 font-mono">
-                          {formatCurrency(v.awardedSpend)}
+                          <LoadingValue loading={rfqsLoading}>{formatCurrency(v.awardedSpend)}</LoadingValue>
                         </td>
                       )}
 
@@ -1247,7 +1278,10 @@ export default function VendorConsole({ onNavigateToMatrix, onNavigateToEvaluati
                       {selectedVendor.classification.label}
                     </span>
                     <span className="text-[10px] mono text-emerald-700 dark:text-emerald-400 font-bold bg-emerald-50 dark:bg-emerald-950 px-2 py-0.5 rounded border border-emerald-200/30">
-                      {selectedVendor.rfqsList.length} total bids submitted
+                      <LoadingValue loading={rfqsLoading} size={BADGE_SPINNER_SIZE}>
+                        {selectedVendor.rfqsList.length}
+                      </LoadingValue>{' '}
+                      total bids submitted
                     </span>
                   </div>
                   <h3 id="vendor-modal-title" className="text-sm sm:text-base font-black text-slate-900 dark:text-white flex items-center gap-2 truncate">
@@ -1284,15 +1318,25 @@ export default function VendorConsole({ onNavigateToMatrix, onNavigateToEvaluati
                 </div>
                 <div>
                   <div className="text-[9px] text-slate-400 font-bold uppercase tracking-wider">Awarded Spend</div>
-                  <div className="font-black text-emerald-600 dark:text-emerald-400 text-xs mt-0.5 mono">{formatCurrency(selectedVendor.awardedSpend)}</div>
+                  <div className="font-black text-emerald-600 dark:text-emerald-400 text-xs mt-0.5 mono">
+                    <LoadingValue loading={rfqsLoading}>{formatCurrency(selectedVendor.awardedSpend)}</LoadingValue>
+                  </div>
                 </div>
                 <div>
                   <div className="text-[9px] text-slate-400 font-bold uppercase tracking-wider">Quote Compliance</div>
-                  <div className="font-black text-slate-900 dark:text-white text-xs mt-0.5 mono">{selectedVendor.complianceRate === null ? '—' : `${selectedVendor.complianceRate}%`}</div>
+                  <div className="font-black text-slate-900 dark:text-white text-xs mt-0.5 mono">
+                    <LoadingValue loading={rfqsLoading}>
+                      {selectedVendor.complianceRate === null ? '—' : `${selectedVendor.complianceRate}%`}
+                    </LoadingValue>
+                  </div>
                 </div>
                 <div>
                   <div className="text-[9px] text-slate-400 font-bold uppercase tracking-wider">Avg Lead Time</div>
-                  <div className="font-black text-slate-900 dark:text-white text-xs mt-0.5 mono">{selectedVendor.leadTimeDays === null ? 'No quotes yet' : `${selectedVendor.leadTimeDays} days`}</div>
+                  <div className="font-black text-slate-900 dark:text-white text-xs mt-0.5 mono">
+                    <LoadingValue loading={rfqsLoading}>
+                      {selectedVendor.leadTimeDays === null ? 'No quotes yet' : `${selectedVendor.leadTimeDays} days`}
+                    </LoadingValue>
+                  </div>
                 </div>
               </div>
 
@@ -1329,7 +1373,10 @@ export default function VendorConsole({ onNavigateToMatrix, onNavigateToEvaluati
                   <span className="text-[10px] text-slate-400">Click row to expand line-item pricing</span>
                 </div>
 
-                {selectedVendor.rfqsList.length === 0 ? (
+                {rfqsLoading ? (
+                  // No RFQ has loaded yet, so "no bids for this vendor" would not be true yet.
+                  <LoadingState message={LOADING.messages.quotes} />
+                ) : selectedVendor.rfqsList.length === 0 ? (
                   <div className="text-center py-10 text-xs text-slate-400 dark:text-gray-500 rounded-xl border border-dashed border-slate-200 dark:border-gray-800">
                     No active bids or quotes found in category database for this vendor.
                   </div>

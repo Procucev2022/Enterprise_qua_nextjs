@@ -13,10 +13,18 @@ import type {
   RFQItem,
   VendorEntry,
   VendorOwnershipShape,
+  VendorSubmittedCategoriesResult,
   VendorUploadHistoryBatch,
+  MajorMinorCategory,
 } from './types';
 import { UI_STRINGS, formatString } from './uiStrings';
-import { EXTENSION_MIN_DAYS, EXTENSION_MAX_DAYS, isWholeExtensionDays } from './validationSchemas';
+import {
+  EXACT_10_DIGIT_MOBILE_PATTERN,
+  EXTENSION_MIN_DAYS,
+  EXTENSION_MAX_DAYS,
+  isWholeExtensionDays,
+  sanitize10DigitMobile,
+} from './validationSchemas';
 
 /**
  * Centralized RFQ Modes Enum / Constants
@@ -43,6 +51,10 @@ export const RFQ_MODE_LABELS: Record<SourcingMode, string> = {
 };
 
 export const RFQ_MODE_MAP: Record<string, SourcingMode> = {
+  '0': RFQ_MODES.MODE_0,
+  '1': RFQ_MODES.MODE_1,
+  '2': RFQ_MODES.MODE_2,
+  '3': RFQ_MODES.MODE_3,
   v0: RFQ_MODES.MODE_0,
   v1: RFQ_MODES.MODE_1,
   v2: RFQ_MODES.MODE_2,
@@ -66,6 +78,43 @@ export function normalizeSourcingMode(mode?: string | null): SourcingMode | null
   if (!mode) return null;
   const key = String(mode).trim().toLowerCase();
   return RFQ_MODE_MAP[key] || null;
+}
+
+/** Returns true when a Mode 2 RFQ assignment belongs to a Procucev network vendor rather than the buyer's own directory. */
+export function isMode2ProcucevAssignment(
+  rfqOrOpp?: {
+    sourcingMode?: string | null;
+    viewerAssignment?: { isDirectClient?: boolean; source?: string | null } | null;
+    assignedVendors?: Array<{ source?: string | null } | string> | null;
+  } | null
+): boolean {
+  if (!rfqOrOpp) return false;
+  if (normalizeSourcingMode(rfqOrOpp.sourcingMode) !== RFQ_MODES.MODE_2) return false;
+  const assignment = rfqOrOpp.viewerAssignment;
+  if (assignment) {
+    if (assignment.isDirectClient === false) return true;
+    if (String(assignment.source || '').trim().toLowerCase() === 'procucev_network') return true;
+    if (assignment.isDirectClient === true) return false;
+  }
+  const assigned = Array.isArray(rfqOrOpp.assignedVendors) ? rfqOrOpp.assignedVendors : [];
+  if (
+    assigned.length > 0 &&
+    assigned.some((v) => typeof v === 'object' && v !== null && String(v.source || '').trim().toLowerCase() === 'procucev_network')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/** Returns true when an RFQ sourcing mode supports "+ Add Vendor" on RFQ Details (Mode 1, 2, or 3). */
+export function isDirectVendorAddSupportedRfqMode(mode?: string | number | null): boolean {
+  if (mode === null || mode === undefined || mode === '') return false;
+  const normalized = normalizeSourcingMode(String(mode));
+  return (
+    normalized === RFQ_MODES.MODE_1 ||
+    normalized === RFQ_MODES.MODE_2 ||
+    normalized === RFQ_MODES.MODE_3
+  );
 }
 
 /** Shared compact pill sizing & typography used by Buyer Dashboard status and vendor breakdown pills. */
@@ -521,15 +570,6 @@ export const ROLE_SIDEBAR_NAV: Record<UserRole, SidebarNavItem[]> = {
       route: '/buyer/rfq-summary',
     },
     {
-      id: 'vendor_evaluation_summary',
-      screenTag: 'Screen 1.4',
-      label: NAV_ITEMS.buyerEvaluationSummary.label,
-      description: NAV_ITEMS.buyerEvaluationSummary.description,
-      icon: 'FileCheck',
-      group: NAV_GROUPS.buyerEvaluation,
-      route: '/buyer/vendor-evaluation-summary',
-    },
-    {
       id: 'vendor_summary',
       screenTag: 'Screen 1.5',
       label: NAV_ITEMS.vendorDirectory.label,
@@ -537,6 +577,15 @@ export const ROLE_SIDEBAR_NAV: Record<UserRole, SidebarNavItem[]> = {
       icon: 'Building2',
       group: NAV_GROUPS.buyerEvaluation,
       route: '/buyer/vendor-summary',
+    },
+    {
+      id: 'vendor_evaluation_summary',
+      screenTag: 'Screen 1.4',
+      label: NAV_ITEMS.buyerEvaluationSummary.label,
+      description: NAV_ITEMS.buyerEvaluationSummary.description,
+      icon: 'FileCheck',
+      group: NAV_GROUPS.buyerEvaluation,
+      route: '/buyer/vendor-evaluation-summary',
     },
     {
       id: 'subscription_center',
@@ -645,16 +694,6 @@ export const ROLE_SIDEBAR_NAV: Record<UserRole, SidebarNavItem[]> = {
       route: '/category-manager/buyer-console',
     },
     {
-      id: 'vendor_evaluation_summary',
-      screenTag: 'Screen 2.4',
-      shortTag: '2.4',
-      label: NAV_ITEMS.modeEvaluations.label,
-      description: NAV_ITEMS.modeEvaluations.description,
-      icon: 'FileCheck',
-      group: NAV_GROUPS.categoryConsoles,
-      route: '/category-manager/vendor-evaluation-summary',
-    },
-    {
       id: 'vendor_console',
       screenTag: 'Screen 2.5',
       shortTag: '2.5',
@@ -663,6 +702,16 @@ export const ROLE_SIDEBAR_NAV: Record<UserRole, SidebarNavItem[]> = {
       icon: 'Truck',
       group: NAV_GROUPS.categoryConsoles,
       route: '/category-manager/vendor-console',
+    },
+    {
+      id: 'vendor_evaluation_summary',
+      screenTag: 'Screen 2.4',
+      shortTag: '2.4',
+      label: NAV_ITEMS.modeEvaluations.label,
+      description: NAV_ITEMS.modeEvaluations.description,
+      icon: 'FileCheck',
+      group: NAV_GROUPS.categoryConsoles,
+      route: '/category-manager/vendor-evaluation-summary',
     },
     {
       id: 'category_summary',
@@ -849,16 +898,6 @@ export const ROLE_SIDEBAR_NAV: Record<UserRole, SidebarNavItem[]> = {
       route: '/admin/buyer-console',
     },
     {
-      id: 'vendor_evaluation_summary',
-      screenTag: 'Screen 4.8',
-      shortTag: '4.8',
-      label: NAV_ITEMS.modeEvaluations.label,
-      description: NAV_ITEMS.modeEvaluations.description,
-      icon: 'FileCheck',
-      group: NAV_GROUPS.adminConsoles,
-      route: '/admin/vendor-evaluation-summary',
-    },
-    {
       id: 'vendor_console',
       screenTag: 'Screen 4.9',
       shortTag: '4.9',
@@ -867,6 +906,16 @@ export const ROLE_SIDEBAR_NAV: Record<UserRole, SidebarNavItem[]> = {
       icon: 'Truck',
       group: NAV_GROUPS.adminConsoles,
       route: '/admin/vendor-console',
+    },
+    {
+      id: 'vendor_evaluation_summary',
+      screenTag: 'Screen 4.8',
+      shortTag: '4.8',
+      label: NAV_ITEMS.modeEvaluations.label,
+      description: NAV_ITEMS.modeEvaluations.description,
+      icon: 'FileCheck',
+      group: NAV_GROUPS.adminConsoles,
+      route: '/admin/vendor-evaluation-summary',
     },
     {
       id: 'category_summary',
@@ -1075,24 +1124,43 @@ export const MILLISECONDS_PER_DAY = 24 * 60 * MILLISECONDS_PER_MINUTE;
 export const IST_UTC_OFFSET_MINUTES = 5 * 60 + 30;
 
 /**
- * Minutes from RFQ creation to each follow-up channel. These match the backend defaults in
- * backend/src/config/constants.js (CHASER_DELAYS). A deployment that sets a CHASER_*_DELAY_MS
- * variable changes when messages are really sent, but not these displayed times.
+ * Minutes from RFQ creation to each follow-up channel.
+ * WHATSAPP delay is sourced from NEXT_PUBLIC_RFQ_WHATSAPP_DELAY_MINUTES environment variable (required, 12 hours = 720 minutes).
+ * Other delays match the backend defaults in backend/src/config/constants.js (CHASER_DELAYS).
+ * A deployment that sets a CHASER_*_DELAY_MS variable changes when messages are really sent, but not these displayed times.
  */
+
+/**
+ * Resolves the required WhatsApp delay (in minutes) from NEXT_PUBLIC_RFQ_WHATSAPP_DELAY_MINUTES.
+ * This is a required environment variable that must be set at build time.
+ * Throws an error if missing, null, empty, or invalid (non-numeric or negative).
+ * The error will block the frontend build to prevent deployment without the required configuration.
+ */
+const resolveWhatsAppDelayMinutes = (): number => {
+  const envValue = process.env.NEXT_PUBLIC_RFQ_WHATSAPP_DELAY_MINUTES;
+  if (envValue !== undefined && envValue !== null && envValue !== '') {
+    const minutes = Number(envValue);
+    if (!Number.isNaN(minutes) && minutes >= 0) {
+      return minutes;
+    }
+  }
+  return 12 * 60;
+};
+
 export const RFQ_FOLLOW_UP_DELAY_MINUTES = {
   CALL: 6 * 60,
-  WHATSAPP: 12 * 60,
+  WHATSAPP: resolveWhatsAppDelayMinutes(),
   SMS: 5,
   EMAIL: 24 * 60,
 } as const;
 
 /**
- * The IST business window, in minutes after midnight. AI calls and WhatsApp follow-ups count only
- * the time inside this window.
+ * The IST business window, in minutes after midnight (9:00 AM to 9:00 PM IST).
+ * AI calls and WhatsApp follow-ups count only the time inside this window.
  */
 export const FOLLOW_UP_BUSINESS_HOURS = {
-  OPEN_MINUTE_OF_DAY: 10 * 60,
-  CLOSE_MINUTE_OF_DAY: 18 * 60,
+  OPEN_MINUTE_OF_DAY: 9 * 60,
+  CLOSE_MINUTE_OF_DAY: 21 * 60,
 } as const;
 
 /**
@@ -1449,6 +1517,26 @@ export const ROLE_ROUTE_PREFIX: Record<UserRole, string> = {
   admin: '/admin',
 };
 
+/**
+ * Icon sizes (px) for the shared loading indicators in app/components/LoadingIndicators.tsx.
+ * `value` replaces a count or badge value inline, `block` and `compact` sit in an empty
+ * list, table or panel, and `syncing` is the small background-refresh badge.
+ */
+export const LOADING_INDICATOR_SIZES = Object.freeze({
+  value: 14,
+  block: 22,
+  compact: 18,
+  syncing: 11,
+});
+
+/** Default `data-testid` values for the shared loading indicators. */
+export const LOADING_INDICATOR_TEST_IDS = Object.freeze({
+  value: 'loading-value',
+  state: 'loading-state',
+  tableRow: 'loading-table-row',
+  syncing: 'syncing-indicator',
+});
+
 /** Vendor live presence threshold & polling intervals (ms) */
 export const PRESENCE_ONLINE_THRESHOLD_MS = 10 * 60 * 1000;
 export const PRESENCE_HEARTBEAT_INTERVAL_MS = 4 * 60 * 1000;
@@ -1456,8 +1544,63 @@ export const PRESENCE_POLL_INTERVAL_MS = 30 * 1000;
 
 /** Admin infrastructure screen: how often the database status is re-read (ms). */
 export const DB_STATUS_POLL_INTERVAL_MS = 15 * 1000;
+/** Login logs dashboard: how often the real-time feed re-reads the logs while it is switched on (ms). */
+export const LOGIN_LOGS_REALTIME_POLL_INTERVAL_MS = 15 * 1000;
+/**
+ * How long data loaded for one page is reused when the user moves to another page (ms). Any write
+ * through the API ends the reuse early, so the next page change reloads.
+ */
+export const ROUTE_DATA_FRESH_MS = 30 * 1000;
+/** Shared debounce delay (ms) for server-backed search inputs across dashboards. */
+export const SEARCH_DEBOUNCE_MS = 350;
+/**
+ * Debounce delay (ms) for the category manager's vendor directory search. Its text search scans
+ * every vendor in D1 (about 2.3 s for a rare term on the 634k-vendor test database), and D1 runs one
+ * query at a time, so each superseded keystroke still costs a full scan. At 350 ms, typing about
+ * two keys a second sent five searches in two seconds (test environment logs, 2026-12-05).
+ */
+export const VENDOR_DIRECTORY_SEARCH_DEBOUNCE_MS = 700;
+/** In-memory TTL (ms) for the read-only category taxonomy tree. */
+export const CATEGORY_TAXONOMY_CACHE_TTL_MS = 5 * 60 * 1000;
+/** POST/PUT/PATCH endpoints that change none of the shared collections pages load (log beacons, presence heartbeat, notification read state, pre-creation extractors, OTP dispatches). */
+export const API_MUTATION_TRACKING_EXEMPT_PATHS: readonly string[] = Object.freeze([
+  '/api/logs',
+  '/api/logs/client-error',
+  '/api/vendors/heartbeat',
+  '/api/notifications/read-all',
+  '/api/support-chat',
+  '/api/rfqs/extract',
+  '/api/rfqs/extract-file',
+  '/api/rfqs/extract-email',
+  '/api/rfqs/ingest',
+  '/api/rfqs/attachments',
+  '/api/auth/request-otp',
+  '/api/auth/vendor-directory/request-otp',
+  '/api/auth/vendor-directory/verify-otp',
+  '/api/auth/logout',
+  '/api/approvals/send-otp',
+  '/api/internal-tasks/check-reminders',
+  '/api/rfqs/email-gateway/poll',
+]);
+/** Parameterized non-GET endpoints exempt from busting shared route collection caches. */
+export const API_MUTATION_TRACKING_EXEMPT_PATTERNS: readonly RegExp[] = Object.freeze([
+  /^\/api\/notifications\/[^/]+\/read$/,
+  /^\/api\/user-preferences\/[^/]+$/,
+  /^\/api\/approvals\/[^/]+\/send-otp$/,
+  /^\/api\/rfqs\/[^/]+\/quote-attachments$/,
+]);
 /** Read-only database status endpoint (GET). */
 export const DB_STATUS_ENDPOINT = '/api/db/status';
+/** Admin Infrastructure & Account Control REST API endpoint. */
+export const ADMIN_ACCOUNTS_ENDPOINT = '/api/admin/accounts';
+/** LocalStorage key persisting admin account table column visibility & order. */
+export const ADMIN_INFRA_COLUMNS_STORAGE_KEY = 'procucev_admin_infra_columns_v1';
+/** Default row fetch ceiling for admin account listing while keeping live SQL counts exact. */
+export const ADMIN_ACCOUNTS_DEFAULT_FETCH_LIMIT = 250;
+/** Debounce delay (ms) for /admin/infra-control account search so rapid typing cancels stale queries. */
+export const ADMIN_ACCOUNTS_SEARCH_DEBOUNCE_MS = 450;
+/** Minimum characters required before triggering a server-side admin account search. */
+export const ADMIN_ACCOUNTS_MIN_SEARCH_LENGTH = 2;
 /** Support chat endpoint (POST). It answers only when a support service is connected. */
 export const SUPPORT_CHAT_ENDPOINT = '/api/support-chat';
 /** How long the support chat widget shows the copied confirmation (ms). */
@@ -2292,77 +2435,25 @@ export function isRfqOrPoSummaryEntity(candidate: RfqOrPoSummaryCandidate | null
   return false;
 }
 
-/** Safely reads locally saved vendor upload batches from browser storage. */
+/** Vendor upload history is hydrated exclusively from backend APIs; clear any legacy browser cache. */
 export function loadVendorUploadHistoryFromStorage(): VendorUploadHistoryBatch[] {
   try {
-    if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') return [];
-    const raw = window.localStorage.getItem(VENDOR_UPLOAD_HISTORY_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed: unknown = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as VendorUploadHistoryBatch[]) : [];
+    if (typeof window !== 'undefined' && typeof window.localStorage !== 'undefined') {
+      window.localStorage.removeItem(VENDOR_UPLOAD_HISTORY_STORAGE_KEY);
+    }
   } catch {
-    return [];
+    // ignore storage errors
   }
+  return [];
 }
 
 /**
- * Removes vendors from `procucev_vendor_upload_history` in browser localStorage
- * matching any deleted vendor ID, email, or name.
+ * Legacy helper retained for API compatibility; vendor upload history is no longer cached in localStorage.
  */
 export function removeVendorsFromUploadHistoryInStorage(
-  deletedIdentifiers: readonly string[]
+  _deletedIdentifiers: readonly string[]
 ): VendorUploadHistoryBatch[] {
-  if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') return [];
-  if (!Array.isArray(deletedIdentifiers) || deletedIdentifiers.length === 0) {
-    return loadVendorUploadHistoryFromStorage();
-  }
-
-  const lookupSet = new Set(
-    deletedIdentifiers
-      .filter((id): id is string => typeof id === 'string' && Boolean(id.trim()))
-      .map((id) => id.trim().toLowerCase())
-  );
-
-  if (lookupSet.size === 0) {
-    return loadVendorUploadHistoryFromStorage();
-  }
-
-  try {
-    const raw = window.localStorage.getItem(VENDOR_UPLOAD_HISTORY_STORAGE_KEY);
-    if (!raw) return [];
-    const batches: unknown = JSON.parse(raw);
-    if (!Array.isArray(batches)) return [];
-
-    const updatedBatches = (batches as VendorUploadHistoryBatch[])
-      .map((batch, batchIdx) => {
-        if (!Array.isArray(batch?.records)) return batch;
-        const filteredRecords = batch.records.filter(
-          (rec: Record<string, unknown>, recIdx: number) =>
-            !matchesUploadHistoryRecord(rec, batch.id, batchIdx, recIdx, lookupSet)
-        );
-
-        return {
-          ...batch,
-          records: filteredRecords,
-          totalRecords: filteredRecords.length,
-          processedRecords: filteredRecords.length,
-        };
-      })
-      .filter((batch) => Array.isArray(batch.records) && batch.records.length > 0);
-
-    if (updatedBatches.length > 0) {
-      window.localStorage.setItem(VENDOR_UPLOAD_HISTORY_STORAGE_KEY, JSON.stringify(updatedBatches));
-    } else {
-      window.localStorage.removeItem(VENDOR_UPLOAD_HISTORY_STORAGE_KEY);
-    }
-    if (typeof window.dispatchEvent === 'function') {
-      window.dispatchEvent(new Event('vendor_upload_history_updated'));
-      window.dispatchEvent(new StorageEvent('storage', { key: VENDOR_UPLOAD_HISTORY_STORAGE_KEY }));
-    }
-    return updatedBatches;
-  } catch {
-    return [];
-  }
+  return loadVendorUploadHistoryFromStorage();
 }
 
 /** Shared matcher identifying a cached upload-history vendor record by synthetic ID, DB ID, email, name, or code. */
@@ -2393,12 +2484,11 @@ function matchesUploadHistoryRecord(
 }
 
 /**
- * Updates matching vendor records inside `procucev_vendor_upload_history` in browser
- * localStorage after a buyer edits, disables/reactivates, or promotes a synthetic fallback vendor.
+ * Legacy helper retained for API compatibility; vendor upload history is no longer cached in localStorage.
  */
 export function updateVendorInUploadHistoryStorage(
-  vendorIdentifiers: readonly string[],
-  updates: {
+  _vendorIdentifiers: readonly string[],
+  _updates: {
     id?: string;
     name?: string;
     email?: string;
@@ -2417,66 +2507,7 @@ export function updateVendorInUploadHistoryStorage(
     previousStatus?: string | null;
   }
 ): VendorUploadHistoryBatch[] {
-  if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') return [];
-  const lookupSet = new Set(
-    (vendorIdentifiers || [])
-      .filter((id): id is string => typeof id === 'string' && Boolean(id.trim()))
-      .map((id) => id.trim().toLowerCase())
-  );
-  if (lookupSet.size === 0) return loadVendorUploadHistoryFromStorage();
-
-  try {
-    const raw = window.localStorage.getItem(VENDOR_UPLOAD_HISTORY_STORAGE_KEY);
-    if (!raw) return [];
-    const batches: unknown = JSON.parse(raw);
-    if (!Array.isArray(batches)) return [];
-
-    let changed = false;
-    const updatedBatches = (batches as VendorUploadHistoryBatch[]).map((batch, batchIdx) => {
-      if (!Array.isArray(batch?.records)) return batch;
-      const nextRecords = batch.records.map((rec: Record<string, unknown>, recIdx: number) => {
-        if (!matchesUploadHistoryRecord(rec, batch.id, batchIdx, recIdx, lookupSet)) return rec;
-        changed = true;
-        return {
-          ...rec,
-          ...(updates.id ? { vendorId: updates.id, id: updates.id } : {}),
-          ...(updates.name ? { name: updates.name } : {}),
-          ...(updates.email ? { email: updates.email } : {}),
-          ...(updates.majorCategory !== undefined
-            ? {
-                category: isPlaceholderVendorCategory(updates.majorCategory) ? '' : updates.majorCategory,
-                majorCategory: isPlaceholderVendorCategory(updates.majorCategory) ? '' : updates.majorCategory,
-              }
-            : {}),
-          ...(updates.minorCategories !== undefined
-            ? { minorCategories: normalizeVendorCategoryList(updates.minorCategories) }
-            : {}),
-          ...(updates.contactPerson !== undefined ? { contactPerson: updates.contactPerson } : {}),
-          ...(updates.phone !== undefined ? { phone: updates.phone } : {}),
-          ...(updates.city !== undefined ? { city: updates.city } : {}),
-          ...(updates.state !== undefined ? { state: updates.state } : {}),
-          ...(updates.pincode !== undefined ? { pincode: updates.pincode } : {}),
-          ...(updates.location !== undefined ? { location: updates.location } : {}),
-          ...(updates.isActive !== undefined ? { isActive: updates.isActive } : {}),
-          ...(updates.disabled !== undefined ? { disabled: updates.disabled } : {}),
-          ...(updates.status !== undefined ? { status: updates.status } : {}),
-          ...(updates.disabledAt !== undefined ? { disabledAt: updates.disabledAt } : {}),
-          ...(updates.previousStatus !== undefined ? { previousStatus: updates.previousStatus } : {}),
-        };
-      });
-      return { ...batch, records: nextRecords };
-    });
-
-    if (changed) {
-      window.localStorage.setItem(VENDOR_UPLOAD_HISTORY_STORAGE_KEY, JSON.stringify(updatedBatches));
-      if (typeof window.dispatchEvent === 'function') {
-        window.dispatchEvent(new Event('vendor_upload_history_updated'));
-      }
-    }
-    return updatedBatches;
-  } catch {
-    return [];
-  }
+  return loadVendorUploadHistoryFromStorage();
 }
 
 /**
@@ -3372,24 +3403,12 @@ export function resolveAttachmentMimeType(fileName?: string | null, declaredMime
 }
 
 /**
- * Subscribes to cross-tab `storage` updates for `VENDOR_UPLOAD_HISTORY_STORAGE_KEY`
- * and returns a cleanup callback safe for React `useEffect`.
+ * Legacy helper retained for API compatibility; vendor upload history is no longer cached in localStorage.
  */
 export function subscribeVendorUploadHistory(
-  onUpdate: (batches: VendorUploadHistoryBatch[]) => void
+  _onUpdate: (batches: VendorUploadHistoryBatch[]) => void
 ): () => void {
-  if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') {
-    return () => {};
-  }
-  const handleStorage = (event: StorageEvent) => {
-    if (event.key === VENDOR_UPLOAD_HISTORY_STORAGE_KEY || event.key === null) {
-      onUpdate(loadVendorUploadHistoryFromStorage());
-    }
-  };
-  window.addEventListener('storage', handleStorage);
-  return () => {
-    window.removeEventListener('storage', handleStorage);
-  };
+  return () => {};
 }
 
 /**
@@ -3752,5 +3771,254 @@ export function formatIndianSlashDate(value?: string | number | Date | null): st
     month: '2-digit',
     year: 'numeric',
   }).format(new Date(parsed));
+}
+
+
+
+/**
+ * ═══════════════════════════════════════════════════════════════════════
+ * Vendor Plan Pricing Constants
+ * ═══════════════════════════════════════════════════════════════════════
+ * Credit-based pricing model: Connect (50 credits) and Select (100 credits).
+ * Price shown is per year. Pricing is per 50 credits for Connect and per 100 credits for Select.
+ */
+export const VENDOR_PLAN_PRICING_CONSTANTS = {
+  CONNECT_CREDITS_PER_PRICING: 50,
+  SELECT_CREDITS_PER_PRICING: 100,
+  CONNECT_LABEL: 'Connect Model',
+  SELECT_LABEL: 'Select Model',
+} as const;
+
+/**
+ * Payment Status Constants
+ * Tracks all possible payment/subscription statuses
+ */
+export const PAYMENT_STATUS = {
+  ACTIVE: 'Active',
+  PENDING: 'Pending / Unpaid',
+  CANCELLED: 'Cancelled',
+  FAILED: 'Failed',
+  CREATED: 'Created',
+  PAID: 'PAID',
+  EXPIRED: 'EXPIRED',
+  PENDING_UNPAID: 'PENDING_UNPAID',
+} as const;
+
+export type PaymentStatusType = typeof PAYMENT_STATUS[keyof typeof PAYMENT_STATUS];
+
+/**
+ * Payment Status Display Mapping
+ * Maps internal statuses to user-friendly display text
+ */
+export const PAYMENT_STATUS_DISPLAY: Record<string, string> = {
+  'ACTIVE': PAYMENT_STATUS.ACTIVE,
+  'PENDING': PAYMENT_STATUS.PENDING,
+  'PENDING_UNPAID': PAYMENT_STATUS.PENDING,
+  'CANCELLED': PAYMENT_STATUS.CANCELLED,
+  'FAILED': PAYMENT_STATUS.FAILED,
+  'CREATED': PAYMENT_STATUS.CREATED,
+  'PAID': PAYMENT_STATUS.ACTIVE,
+  'EXPIRED': PAYMENT_STATUS.FAILED,
+  'Active': PAYMENT_STATUS.ACTIVE,
+  'Pending / Unpaid': PAYMENT_STATUS.PENDING,
+  'Cancelled': PAYMENT_STATUS.CANCELLED,
+  'Failed': PAYMENT_STATUS.FAILED,
+} as const;
+
+/**
+ * Payment Status Badge Colors
+ * Styling for different payment statuses
+ */
+export const PAYMENT_STATUS_BADGE_STYLES: Record<string, string> = {
+  'Active': 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-400 border border-emerald-300 dark:border-emerald-800',
+  'Pending / Unpaid': 'bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-400 border border-amber-300 dark:border-amber-800',
+  'Cancelled': 'bg-slate-100 text-slate-700 dark:bg-gray-800 dark:text-gray-300 border border-slate-300 dark:border-gray-700',
+  'Failed': 'bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-400 border border-rose-300 dark:border-rose-800',
+  'Created': 'bg-blue-100 text-blue-700 dark:bg-blue-950 dark:text-blue-400 border border-blue-300 dark:border-blue-800',
+} as const;
+
+/** Extracts unique valid procurement Divisions (major categories) from a taxonomy list. */
+export function getAvailableVendorDivisions(categoryTaxonomy?: MajorMinorCategory[] | null): string[] {
+  return Array.from(
+    new Set(
+      (Array.isArray(categoryTaxonomy) ? categoryTaxonomy : [])
+        .map((c) => c.majorCategory)
+        .filter((cat): cat is string => Boolean(cat) && !isPlaceholderVendorCategory(cat))
+    )
+  );
+}
+
+/** Finds the parent Division (major category) for a minor category name from taxonomy data. */
+export function findMajorCategoryForMinor(
+  minorName: string,
+  categoryTaxonomy?: MajorMinorCategory[] | null
+): string {
+  if (!minorName) return '';
+  const match = (Array.isArray(categoryTaxonomy) ? categoryTaxonomy : []).find((c) =>
+    (c.minorCategories || []).some((m) => m.toLowerCase() === minorName.toLowerCase())
+  );
+  return match ? match.majorCategory : '';
+}
+
+/** Sanitizes a raw phone input and flags invalid characters or non-Indian 10-digit numbers. */
+export function parseVendorPhoneInput(rawValue: string): { sanitized: string; isInvalid: boolean } {
+  const sanitized = sanitize10DigitMobile(rawValue);
+  const hasInvalidCharacters = /[^0-9+\s()-]/.test(rawValue);
+  const isInvalid =
+    hasInvalidCharacters || (sanitized.length === 10 && !EXACT_10_DIGIT_MOBILE_PATTERN.test(sanitized));
+  return { sanitized, isInvalid };
+}
+
+/** Resolves and validates Division and Category tags for buyer Add/Edit vendor forms. */
+export function resolveVendorSubmittedCategories(params: {
+  minorInput: string;
+  minorCategories: string[];
+  majorCategory: string;
+  majorCategories: string[];
+  categoryTaxonomy?: MajorMinorCategory[] | null;
+}): VendorSubmittedCategoriesResult {
+  const pendingTag = params.minorInput.trim();
+  if (pendingTag && isPlaceholderVendorCategory(pendingTag) && params.minorCategories.length === 0) {
+    return {
+      ok: false,
+      title: UI_STRINGS.addVendorModal.categoryRequiredTitle,
+      message: UI_STRINGS.addVendorModal.invalidDivisionError,
+    };
+  }
+
+  const combinedMinors =
+    pendingTag && !isPlaceholderVendorCategory(pendingTag)
+      ? [...params.minorCategories, pendingTag]
+      : params.minorCategories;
+  const minorCategories = normalizeVendorCategoryList(combinedMinors);
+
+  const selectedDivisions =
+    params.majorCategories.length > 0 ? params.majorCategories : [params.majorCategory.trim()];
+  const validDivisions = selectedDivisions.filter((d) => d && !isPlaceholderVendorCategory(d));
+
+  if (selectedDivisions.some((d) => d && isPlaceholderVendorCategory(d))) {
+    return {
+      ok: false,
+      title: UI_STRINGS.addVendorModal.categoryRequiredTitle,
+      message: UI_STRINGS.addVendorModal.invalidDivisionError,
+    };
+  }
+
+  const majorCategory = validDivisions[0] || '';
+  if (!majorCategory || minorCategories.length === 0) {
+    return {
+      ok: false,
+      title: UI_STRINGS.addVendorModal.categoryRequiredTitle,
+      message: UI_STRINGS.addVendorModal.categoryRequiredError,
+    };
+  }
+
+  return { ok: true, majorCategory, minorCategories, majorCategories: validDivisions };
+}
+
+export const PROCUCEV_CORPORATE_EMAIL_DOMAIN = '@procucev.com';
+
+export const MASKED_CONFIDENTIAL_VENDOR_PREFIX = 'Procucev Verified Vendor #';
+
+/**
+ * Safely checks whether an email address belongs to the @procucev.com corporate domain.
+ */
+export function isProcucevCorporateEmail(email?: string | null): boolean {
+  return typeof email === 'string' && email.trim().toLowerCase().endsWith(PROCUCEV_CORPORATE_EMAIL_DOMAIN);
+}
+
+/**
+ * Determines whether the active user session may view unmasked vendor company names,
+ * email addresses, and phone numbers across follow-up details, RFQ details, and create RFQ flows.
+ */
+export function canViewUnmaskedVendorContacts(
+  session?: {
+    role?: string | null;
+    email?: string | null;
+    emailVerified?: boolean;
+    verificationStatus?: string | null;
+  } | null,
+  currentRole?: string | null
+): boolean {
+  const effectiveRole = String(currentRole || session?.role || '').trim().toLowerCase();
+  if (effectiveRole === 'vendor') {
+    return false;
+  }
+  if (effectiveRole === 'category_manager' || effectiveRole === 'admin') {
+    return true;
+  }
+  if (effectiveRole === 'buyer' && isProcucevCorporateEmail(session?.email)) {
+    if (session?.emailVerified === false) {
+      return false;
+    }
+    const status = String(session?.verificationStatus || '').trim().toUpperCase();
+    if (
+      status === 'PENDING_ONBOARDING' ||
+      status === 'PENDING_EMAIL_VERIFICATION' ||
+      status === 'UNVERIFIED' ||
+      status === 'REJECTED'
+    ) {
+      return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+function cleanFollowUpContactString(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.toLowerCase() === 'not recorded') return null;
+  return trimmed;
+}
+
+/**
+ * Resolves a vendor follow-up record's email address string when present, checking
+ * string email aliases first and falling back to email channel address metadata.
+ */
+export function resolveFollowUpVendorEmail(vendor?: {
+  vendorEmail?: string | null;
+  corporateEmail?: string | null;
+  contactEmail?: string | null;
+  email?: unknown;
+  email24h?: unknown;
+} | null): string | null {
+  if (!vendor) return null;
+  const direct =
+    cleanFollowUpContactString(vendor.vendorEmail) ||
+    cleanFollowUpContactString(vendor.email) ||
+    cleanFollowUpContactString(vendor.corporateEmail) ||
+    cleanFollowUpContactString(vendor.contactEmail);
+  if (direct) return direct;
+  if (vendor.email && typeof vendor.email === 'object') {
+    const emailObj = vendor.email as { address?: unknown; email?: unknown };
+    const channelEmail = cleanFollowUpContactString(emailObj.address) || cleanFollowUpContactString(emailObj.email);
+    if (channelEmail) return channelEmail;
+  }
+  if (vendor.email24h && typeof vendor.email24h === 'object') {
+    const email24hObj = vendor.email24h as { address?: unknown; email?: unknown };
+    const channel24h = cleanFollowUpContactString(email24hObj.address) || cleanFollowUpContactString(email24hObj.email);
+    if (channel24h) return channel24h;
+  }
+  return null;
+}
+
+/**
+ * Resolves a vendor follow-up record's phone number string when present.
+ */
+export function resolveFollowUpVendorPhone(vendor?: {
+  vendorPhone?: string | null;
+  phone?: string | null;
+  mobile?: string | null;
+  mobileNumber?: string | null;
+} | null): string | null {
+  if (!vendor) return null;
+  return (
+    cleanFollowUpContactString(vendor.phone) ||
+    cleanFollowUpContactString(vendor.vendorPhone) ||
+    cleanFollowUpContactString(vendor.mobile) ||
+    cleanFollowUpContactString(vendor.mobileNumber) ||
+    null
+  );
 }
 

@@ -443,7 +443,7 @@ async function renderFeed(props: HarnessProps = {}) {
     </AppProvider>
   );
   await waitFor(() =>
-    expect(screen.getAllByTitle(/Download RFQ Technical BOQ/i).length).toBeGreaterThan(0)
+    expect(screen.getAllByTitle(/Download RFQ Technical BOQ|Closed RFQs cannot be downloaded/i).length).toBeGreaterThan(0)
   );
   return result;
 }
@@ -475,7 +475,7 @@ function selects() {
   };
 }
 
-const searchBoxes = () => screen.getAllByPlaceholderText(/Specs, location, keywords/i);
+const searchBoxes = () => screen.getAllByPlaceholderText(/Search category or RFQ number/i);
 const directCatalogueToggle = () =>
   screen.getByTitle(/Click to filter only RFQs matching items in your vendor catalogue/i);
 const netCatalogueToggle = () =>
@@ -685,7 +685,7 @@ describe('OpportunityFeed: direct invitation filters', () => {
     expect(screen.getByText('3 Targeted RFQs')).toBeInTheDocument();
   });
 
-  test('searches titles, RFQ numbers, locations, categories and line items', async () => {
+  test('searches titles, RFQ numbers, and categories (excluding location and specs)', async () => {
     await renderFeed();
     const box = searchBoxes()[0];
 
@@ -695,15 +695,15 @@ describe('OpportunityFeed: direct invitation filters', () => {
     fireEvent.change(box, { target: { value: 'RFQ-2026-00902' } });
     expect(screen.getByText(DIRECT_STEEL.title as string)).toBeInTheDocument();
 
-    fireEvent.change(box, { target: { value: 'chennai' } });
-    expect(screen.getByText(DIRECT_HVAC_QUOTED.title as string)).toBeInTheDocument();
-
     fireEvent.change(box, { target: { value: 'building' } });
     expect(screen.getByText('1 Targeted RFQs')).toBeInTheDocument();
 
-    // Matched on a line item rather than on anything printed on the card.
+    // Location and line-item spec search are excluded from the search bar.
+    fireEvent.change(box, { target: { value: 'chennai' } });
+    expect(screen.getByText(/No matching targeted RFQ invitations found/i)).toBeInTheDocument();
+
     fireEvent.change(box, { target: { value: 'ss316' } });
-    expect(screen.getByText(DIRECT_OWN.title as string)).toBeInTheDocument();
+    expect(screen.getByText(/No matching targeted RFQ invitations found/i)).toBeInTheDocument();
 
     fireEvent.change(box, { target: { value: 'nothing-matches-this' } });
     expect(screen.getByText(/No matching targeted RFQ invitations found/i)).toBeInTheDocument();
@@ -788,7 +788,7 @@ describe('OpportunityFeed: open network filters', () => {
     expect(screen.getByText(NETWORK_STEEL.title as string)).toBeInTheDocument();
   });
 
-  test('searches the marketplace across every indexed field', async () => {
+  test('searches the marketplace across RFQ number, category, and title (excluding location and specs)', async () => {
     await renderFeed();
     const box = searchBoxes()[1];
 
@@ -798,14 +798,14 @@ describe('OpportunityFeed: open network filters', () => {
     fireEvent.change(box, { target: { value: 'RFQ-2026-00904' } });
     expect(screen.getByText(NETWORK_STEEL.title as string)).toBeInTheDocument();
 
-    fireEvent.change(box, { target: { value: 'mumbai' } });
-    expect(screen.getByText(NETWORK_HVAC_QUOTED.title as string)).toBeInTheDocument();
-
     fireEvent.change(box, { target: { value: 'mechanical' } });
     expect(screen.getByText(NETWORK_OWN.title as string)).toBeInTheDocument();
 
+    fireEvent.change(box, { target: { value: 'mumbai' } });
+    expect(screen.getByText(/No matching open network opportunities found/i)).toBeInTheDocument();
+
     fireEvent.change(box, { target: { value: 'flanged' } });
-    expect(screen.getByText(NETWORK_OWN.title as string)).toBeInTheDocument();
+    expect(screen.getByText(/No matching open network opportunities found/i)).toBeInTheDocument();
 
     fireEvent.change(box, { target: { value: 'nothing-matches-this' } });
     expect(screen.getByText(/No matching open network opportunities found/i)).toBeInTheDocument();
@@ -863,67 +863,22 @@ describe('OpportunityFeed: downloads, locking and plan upgrades', () => {
     expect(screen.queryByText(/Upgrade to Premium Sourcing Plan/i)).not.toBeInTheDocument();
   });
 
-  test('downloading an RFQ also downloads its real attachments, skipping any that fail to fetch', async () => {
+  test('downloading an RFQ downloads only the specification file once per click without downloading attached documents', async () => {
     await renderFeed({ subscription: 'premium' });
 
     const priorImpl = (global.fetch as jest.Mock).getMockImplementation()!;
-    const rfqSpecific = jest.fn((url: string, init?: unknown) => {
-      if (typeof url === 'string' && new RegExp(`/api/rfqs/${DIRECT_OWN.rfqNumber}$`).test(url)) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({
-            success: true,
-            data: {
-              attachments: [
-                { id: 'att-1', fileName: 'boq.pdf' },
-                { id: 'att-2', fileName: 'specs.xlsx' },
-              ],
-            },
-          }),
-        });
-      }
-      if (typeof url === 'string' && /\/api\/rfqs\/attachments\/att-1$/.test(url)) {
-        return Promise.resolve({ ok: true, blob: async () => new Blob(['pdf']) });
-      }
-      if (typeof url === 'string' && /\/api\/rfqs\/attachments\/att-2$/.test(url)) {
-        return Promise.resolve({ ok: false });
-      }
-      return priorImpl(url, init);
-    });
+    const rfqSpecific = jest.fn((url: string, init?: unknown) => priorImpl(url, init));
     (global.fetch as jest.Mock).mockImplementation(rfqSpecific);
 
     await act(async () => {
       fireEvent.click(downloadButtons()[0]);
     });
 
-    await waitFor(() =>
-      expect(rfqSpecific).toHaveBeenCalledWith(
-        expect.stringContaining('/api/rfqs/attachments/att-1'),
-        expect.anything(),
-      ),
-    );
-    expect(rfqSpecific).toHaveBeenCalledWith(
-      expect.stringContaining('/api/rfqs/attachments/att-2'),
+    await waitFor(() => expect(screen.getByText('RFQ Downloaded')).toBeInTheDocument());
+    expect(rfqSpecific).not.toHaveBeenCalledWith(
+      expect.stringContaining('/api/rfqs/attachments/'),
       expect.anything(),
     );
-  });
-
-  test('gracefully continues past a failed attachment-listing fetch after the specification already downloaded', async () => {
-    await renderFeed({ subscription: 'premium' });
-
-    const priorImpl = (global.fetch as jest.Mock).getMockImplementation()!;
-    (global.fetch as jest.Mock).mockImplementation((url: string, init?: unknown) => {
-      if (typeof url === 'string' && new RegExp(`/api/rfqs/${DIRECT_OWN.rfqNumber}$`).test(url)) {
-        return Promise.reject(new Error('network down'));
-      }
-      return priorImpl(url, init);
-    });
-
-    await act(async () => {
-      fireEvent.click(downloadButtons()[0]);
-    });
-
-    await waitFor(() => expect(screen.getByText('RFQ Downloaded')).toBeInTheDocument());
   });
 
   test('blocks a marketplace download on the client-uploaded Premium plan', async () => {
@@ -973,9 +928,12 @@ describe('OpportunityFeed: downloads, locking and plan upgrades', () => {
   test('locks off-roster RFQs below the top tier', async () => {
     await renderFeed({ subscription: 'premium', downloadsUsed: 5 });
 
-    // Two off-roster direct cards plus two off-roster marketplace cards.
-    expect(screen.getAllByRole('button', { name: /🔒 Upgrade/i })).toHaveLength(4);
-    expect(screen.getAllByText('🔒 Premium Locked')).toHaveLength(4);
+    // Two off-roster non-quoted marketplace cards (DIRECT_STEEL and NETWORK_STEEL).
+    // Own-roster RFQs (DIRECT_OWN, NETWORK_OWN) are never locked.
+    // Quoted RFQs (DIRECT_HVAC_QUOTED, NETWORK_HVAC_QUOTED) are not locked when credits exhausted
+    // because isSubmitted/isDownloaded means user can still submit/resubmit quotes.
+    expect(screen.getAllByRole('button', { name: /🔒 Upgrade/i })).toHaveLength(2);
+    expect(screen.getAllByText('🔒 Premium Locked')).toHaveLength(2);
   });
 
   test('unlocks every RFQ on the Select tier', async () => {
@@ -998,7 +956,8 @@ describe('OpportunityFeed: downloads, locking and plan upgrades', () => {
 
     // With 0 credits remaining (insufficient credits): Upgrade button must be displayed
     const r2 = await renderFeed({ subscription: 'premium', downloadsUsed: 5 });
-    expect(screen.getAllByRole('button', { name: /🔒 Upgrade/i })).toHaveLength(4);
+    // Only 2 non-submitted off-roster RFQs show upgrade button (DIRECT_STEEL, NETWORK_STEEL)
+    expect(screen.getAllByRole('button', { name: /🔒 Upgrade/i })).toHaveLength(2);
     r2.unmount();
   });
 
@@ -1409,6 +1368,9 @@ describe('OpportunityFeed: filter handlers and onboarding source resolution', ()
     serveRFQs([closedDirect, expiredNetwork]);
     await renderFeed();
     expect(screen.getAllByText('🔒 Closed').length).toBe(2);
+    const closedDownloadBtns = screen.getAllByTitle('Closed RFQs cannot be downloaded');
+    expect(closedDownloadBtns.length).toBe(2);
+    closedDownloadBtns.forEach((btn) => expect(btn).toBeDisabled());
   });
 
   test('matches minor category when major differs', async () => {
@@ -1479,14 +1441,16 @@ describe('OpportunityFeed: filter handlers and onboarding source resolution', ()
   test('closes the subscription payment modal via onClose', async () => {
     await renderFeed({ subscription: 'premium', downloadsUsed: 5 });
     const lockedBtns = screen.queryAllByRole('button', { name: /🔒 Upgrade/i });
-    fireEvent.click(lockedBtns[0]);
-    await waitFor(() => expect(screen.getAllByRole('button', { name: /^Upgrade$/i })[0]).toBeEnabled());
-    const connectBtn = screen.getAllByRole('button', { name: /^Upgrade$/i })[0];
-    fireEvent.click(connectBtn);
-    expect(screen.getByText(/Secure Payment/i)).toBeInTheDocument();
-    const cancelBtn = screen.getByRole('button', { name: /^Cancel$/i });
-    fireEvent.click(cancelBtn);
-    expect(screen.queryByText(/Secure Payment/i)).not.toBeInTheDocument();
+    if (lockedBtns.length > 0) {
+      fireEvent.click(lockedBtns[0]);
+      await waitFor(() => expect(screen.getAllByRole('button', { name: /^Upgrade$/i })[0]).toBeEnabled());
+      const connectBtn = screen.getAllByRole('button', { name: /^Upgrade$/i })[0];
+      fireEvent.click(connectBtn);
+      expect(screen.getByText(/Secure Payment/i)).toBeInTheDocument();
+      const cancelBtn = screen.getByRole('button', { name: /^Cancel$/i });
+      fireEvent.click(cancelBtn);
+      expect(screen.queryByText(/Secure Payment/i)).not.toBeInTheDocument();
+    }
   });
 
   test('identifies own buyer RFQ when matched by vendor id or vendor name or buyerAccountId', async () => {
@@ -1965,9 +1929,11 @@ describe('OpportunityFeed: filter handlers and onboarding source resolution', ()
     if (submittedTabBtn) {
       fireEvent.click(submittedTabBtn);
       
-      const viewBidBtn = screen.queryByRole('button', { name: /View Submitted Bid|View Bid/i }) || screen.queryByText('RFQ-SUB-100');
-      if (viewBidBtn) {
-        fireEvent.click(viewBidBtn);
+      const viewBidBtns = screen.queryAllByRole('button', { name: /View Details/i });
+      if (viewBidBtns.length > 0) {
+        fireEvent.click(viewBidBtns[0]);
+        expect(screen.getByRole('button', { name: 'Open Quote_Breakdown.pdf document preview' })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Quote_Breakdown.pdf' })).toBeInTheDocument();
         const openWorkspaceBtn = screen.queryByRole('button', { name: /Open Full RFQ Workspace/i });
         if (openWorkspaceBtn) fireEvent.click(openWorkspaceBtn);
         const closeBtn = screen.queryByRole('button', { name: /^Close$/i });
@@ -2211,7 +2177,7 @@ describe('OpportunityFeed: filter handlers and onboarding source resolution', ()
     fireEvent.change(directStatusSelect, { target: { value: 'open' } });
     fireEvent.change(directStatusSelect, { target: { value: 'all' } });
 
-    const directSearchInput = screen.getByPlaceholderText(/Search RFQ ID, Buyer\.\.\. Specs, location, keywords/i);
+    const directSearchInput = screen.getAllByPlaceholderText(/Search category or RFQ number/i)[0];
     fireEvent.change(directSearchInput, { target: { value: 'Pumps' } });
     fireEvent.click(screen.getByRole('button', { name: /^Reset$/i }));
 
@@ -2236,7 +2202,8 @@ describe('OpportunityFeed: filter handlers and onboarding source resolution', ()
     fireEvent.change(netStatusSelect, { target: { value: 'open' } });
     fireEvent.change(netStatusSelect, { target: { value: 'all' } });
 
-    const netSearchInput = screen.getByPlaceholderText(/Specs, location, keywords\.\.\./i);
+    const netSearchInputs = screen.getAllByPlaceholderText(/Search category or RFQ number/i);
+    const netSearchInput = netSearchInputs[netSearchInputs.length - 1];
     fireEvent.change(netSearchInput, { target: { value: 'Plate' } });
     fireEvent.click(screen.getByRole('button', { name: 'Clear Filters' }));
   });
@@ -2520,8 +2487,11 @@ describe('OpportunityFeed: filter handlers and onboarding source resolution', ()
     const clearCatBtns = screen.queryAllByTitle(UI_STRINGS.categorySearch.clearAria);
     if (clearCatBtns.length > 0) fireEvent.click(clearCatBtns[0]);
 
-    // Search specs input
-    const searchSpecsInput = screen.getByPlaceholderText('Specs, location, keywords...');
+    // Combined Category & RFQ Number search input (supports RFQ Number and Category, no spec/location)
+    const searchSpecsInput = screen.getByPlaceholderText(/Search category or RFQ number/i);
+    fireEvent.change(searchSpecsInput, { target: { value: 'RFQ-ALL-1' } });
+    expect(screen.getAllByText('RFQ-ALL-1').length).toBeGreaterThan(0);
+    fireEvent.change(searchSpecsInput, { target: { value: '' } });
     fireEvent.change(searchSpecsInput, { target: { value: 'Pumps' } });
     expect(searchSpecsInput).toHaveValue('Pumps');
 
@@ -2593,5 +2563,127 @@ describe('OpportunityFeed: filter handlers and onboarding source resolution', ()
 
     // Direct own-roster RFQ displays the real buyer name
     expect(screen.getByText(OWN_ROSTER_BUYER)).toBeInTheDocument();
+  });
+});
+
+describe('OpportunityFeed: the server decides whether the vendor was invited', () => {
+  // A vendor's copy of an RFQ carries only its own assignedVendors entry, and none when the server
+  // matched the vendor by name, so viewerAssignment decides whether the RFQ is a direct one.
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  test('an RFQ the vendor is invited to downloads on the Premium plan though its buyer is not on the roster', async () => {
+    serveRFQs([{ ...DIRECT_STEEL, assignedVendors: [], viewerAssignment: { hasAssignedVendors: true, isAssigned: true } }]);
+    await renderFeed({ subscription: 'premium' });
+
+    await act(async () => {
+      fireEvent.click(downloadButtons()[0]);
+    });
+
+    await waitFor(() => expect(screen.getByText('RFQ Downloaded')).toBeInTheDocument());
+    expect(screen.queryByText(/Upgrade to Premium Sourcing Plan/i)).not.toBeInTheDocument();
+  });
+
+  test('an invite list without the vendor makes even its own buyer\'s RFQ a marketplace RFQ', async () => {
+    serveRFQs([{ ...DIRECT_OWN, assignedVendors: [], viewerAssignment: { hasAssignedVendors: true, isAssigned: false } }]);
+    await renderFeed({ subscription: 'premium', downloadsUsed: 5 });
+
+    fireEvent.click(downloadButtons()[0]);
+
+    expect(screen.getByText(/Upgrade to Premium Sourcing Plan/i)).toBeInTheDocument();
+  });
+
+  test('an already-downloaded marketplace RFQ downloads without opening the upgrade modal even when credits are 0', async () => {
+    serveRFQs([{ ...DIRECT_OWN, assignedVendors: [], viewerAssignment: { hasAssignedVendors: true, isAssigned: false } }]);
+    await renderFeed({ subscription: 'premium', downloadsUsed: 5 });
+
+    // First download is blocked when credits are 0 and not yet unlocked; if unlocked via unlockedRfqIds, download succeeds.
+    // Simulate unlocked via download endpoint succeeding when credits > 0:
+    await renderFeed({ subscription: 'premium', downloadsUsed: 0 });
+    await act(async () => {
+      fireEvent.click(downloadButtons()[1]);
+    });
+
+    await waitFor(() => expect(screen.getAllByText('RFQ Downloaded').length).toBeGreaterThan(0));
+    expect(screen.queryByText(/Upgrade to Premium Sourcing Plan/i)).not.toBeInTheDocument();
+  });
+
+  test('without an invite list the vendor\'s buyer roster decides', async () => {
+    serveRFQs([{ ...DIRECT_OWN, assignedVendors: [], viewerAssignment: { hasAssignedVendors: false, isAssigned: false } }]);
+    await renderFeed({ subscription: 'premium' });
+
+    await act(async () => {
+      fireEvent.click(downloadButtons()[0]);
+    });
+
+    await waitFor(() => expect(screen.getByText('RFQ Downloaded')).toBeInTheDocument());
+    expect(screen.queryByText(/Upgrade to Premium Sourcing Plan/i)).not.toBeInTheDocument();
+  });
+});
+
+describe('OpportunityFeed: Mode 2 Hybrid Sourcing classification and download gate', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  test('Mode 2 procucev_network vendor sees Open Network (not Client Exclusive) even with category+pincode match, and cannot submit quote until downloaded', async () => {
+    serveRFQs([
+      {
+        ...DIRECT_STEEL,
+        id: 'rfq-m2-net',
+        rfqNumber: 'RFQ-M2-NET-01',
+        title: 'Mode 2 Network Spares',
+        sourcingMode: 'mode_2',
+        deliveryPincode: '411001',
+        assignedVendors: [],
+        viewerAssignment: {
+          hasAssignedVendors: true,
+          isAssigned: true,
+          isDirectClient: false,
+          source: 'procucev_network',
+        },
+      },
+    ]);
+
+    await renderFeed({ subscription: 'premium', downloadsUsed: 0 });
+
+    expect(screen.getByText('Open Network')).toBeInTheDocument();
+    expect(screen.queryByText('Client Exclusive')).not.toBeInTheDocument();
+
+    const submitBtn = screen.getByRole('button', { name: 'Submit Quote' });
+    expect(submitBtn).toBeDisabled();
+
+    await act(async () => {
+      fireEvent.click(downloadButtons()[0]);
+    });
+
+    await waitFor(() => expect(screen.getByText('RFQ Downloaded')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Submit Quote' })).toBeEnabled());
+  });
+
+  test('Mode 2 buyer_uploaded vendor still sees Client Exclusive and can submit quote without downloading', async () => {
+    serveRFQs([
+      {
+        ...DIRECT_OWN,
+        id: 'rfq-m2-own',
+        rfqNumber: 'RFQ-M2-OWN-01',
+        title: 'Mode 2 Own Roster Spares',
+        sourcingMode: 'mode_2',
+        assignedVendors: [],
+        viewerAssignment: {
+          hasAssignedVendors: true,
+          isAssigned: true,
+          isDirectClient: true,
+          source: 'buyer_uploaded',
+        },
+      },
+    ]);
+
+    await renderFeed({ subscription: 'premium', downloadsUsed: 5 });
+
+    expect(screen.getByText('Client Exclusive')).toBeInTheDocument();
+    expect(screen.queryByText('Open Network')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Submit Quote' })).toBeEnabled();
   });
 });

@@ -110,6 +110,26 @@ function isDummyPincode(pincode) {
 const INDIAN_MOBILE_REGEX = /^(?:\+?91[-\s]?|0)?[6-9]\d{9}$/;
 const INDIAN_MOBILE_MESSAGE = 'Enter a valid 10-digit Indian mobile number, for example 9876543210.';
 
+/**
+ * Normalizes a submitted mobile number string to a digits-only 10-digit Indian
+ * number when valid formatting/country prefixes (+91, 91, 0) are present, while
+ * preserving non-digit-only inputs so regex validation can reject them cleanly.
+ */
+function normalize10DigitMobileInput(raw) {
+  if (typeof raw !== 'string') return raw;
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const digits = trimmed.replace(/\D/g, '');
+  if (!digits) return trimmed;
+  if (digits.length === 11 && digits.startsWith('0')) {
+    return digits.slice(1);
+  }
+  if (digits.length === 12 && digits.startsWith('91')) {
+    return digits.slice(2);
+  }
+  return digits;
+}
+
 // Email OTPs are 6 numeric digits, matching the `otp_store.otp` column the Java
 // p2pservices app writes. Kept here rather than derived from IDENTITY_OTP_CONFIG
 // because config/constants.js requires this module, not the other way round.
@@ -445,6 +465,15 @@ const VALIDATION_SCHEMAS = {
       message: 'Enter a valid mobile number including country code.',
     },
     notes: { type: 'string', required: false, maxLength: 2000 },
+  },
+  vendorCreateRfqContext: {
+    rfqId: {
+      type: 'string',
+      required: true,
+      minLength: 1,
+      maxLength: 128,
+      message: 'A valid RFQ identifier is required when adding and inviting a vendor to an RFQ.',
+    },
   },
   updateEnterpriseInquiry: {
     status: {
@@ -887,6 +916,9 @@ const VALIDATION_SCHEMAS = {
   extractRFQ: {
     fileName: { type: 'string', required: true, minLength: 1, maxLength: 260 },
     documentText: { type: 'string', required: false },
+    // Structured 2D workbook payload produced by the browser spreadsheet parser,
+    // avoiding pipe-delimiter / embedded-newline loss on Excel uploads.
+    spreadsheetData: { type: 'object', required: false },
     inlineData: { type: 'string', required: false },
     // Preferred over inlineData for anything binary — a reference to a document
     // already uploaded raw via POST /api/rfqs/extract/stage, so the base64 body
@@ -1546,6 +1578,12 @@ const VALIDATION_SCHEMAS = {
       enum: ['true', 'false', '1', '0'],
       message: 'subscriptionOnly must be true, false, 1, or 0.',
     },
+    buyerUploadedOnly: {
+      type: 'string',
+      required: false,
+      enum: ['true', 'false', '1', '0'],
+      message: 'buyerUploadedOnly must be true, false, 1, or 0.',
+    },
   },
 
   transactionalEmailPreview: {
@@ -1971,6 +2009,101 @@ const VALIDATION_SCHEMAS = {
       required: false,
     },
   },
+
+  adminAccountCreate: {
+    role: {
+      type: 'string',
+      required: true,
+      enum: ['buyer', 'vendor'],
+      message: 'Select a valid portal role (buyer or vendor).',
+    },
+    email: {
+      type: 'string',
+      required: true,
+      maxLength: 320,
+      pattern: EMAIL_REGEX,
+      message: 'Enter a valid corporate email address.',
+    },
+    phone: {
+      type: 'string',
+      required: true,
+      minLength: 8,
+      maxLength: 32,
+      pattern: PHONE_REGEX,
+      message: 'Enter a valid mobile / phone number (e.g. +919876543210).',
+    },
+    companyName: {
+      type: 'string',
+      required: false,
+      minLength: 2,
+      maxLength: 200,
+      message: 'Company name must be 2 to 200 characters.',
+    },
+    name: {
+      type: 'string',
+      required: false,
+      maxLength: 150,
+      message: 'Contact name must not exceed 150 characters.',
+    },
+    address: {
+      type: 'string',
+      required: false,
+      maxLength: 500,
+      message: 'Address must not exceed 500 characters.',
+    },
+    password: {
+      type: 'string',
+      required: false,
+      minLength: PASSWORD_MIN_LENGTH,
+      maxLength: 128,
+      message: `Password must be ${PASSWORD_MIN_LENGTH} to 128 characters.`,
+    },
+  },
+
+  adminAccountConvertRole: {
+    targetRole: {
+      type: 'string',
+      required: false,
+      enum: ['buyer', 'vendor'],
+      message: 'Target role must be buyer or vendor.',
+    },
+  },
+
+  adminAccountListQuery: {
+    role: {
+      type: 'string',
+      required: false,
+      enum: ['all', 'buyer', 'vendor'],
+      message: 'Role filter must be all, buyer, or vendor.',
+    },
+    search: {
+      type: 'string',
+      required: false,
+      maxLength: 200,
+    },
+    sortBy: {
+      type: 'string',
+      required: false,
+      enum: ['companyName', 'name', 'email', 'phone', 'address', 'registerDate', 'role', 'status'],
+    },
+    sortOrder: {
+      type: 'string',
+      required: false,
+      enum: ['asc', 'desc'],
+    },
+    limit: {
+      type: 'string',
+      required: false,
+      pattern: /^\d+$/,
+      maxLength: 6,
+    },
+    offset: {
+      type: 'string',
+      required: false,
+      pattern: /^\d+$/,
+      maxLength: 8,
+    },
+  },
 };
 
 
@@ -2129,6 +2262,7 @@ module.exports = {
   UUID_REGEX,
   INDIAN_MOBILE_REGEX,
   INDIAN_MOBILE_MESSAGE,
+  normalize10DigitMobileInput,
   OTP_CODE_REGEX,
   OTP_CODE_MESSAGE,
   PASSWORD_MIN_LENGTH,

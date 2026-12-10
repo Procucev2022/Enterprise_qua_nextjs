@@ -10,17 +10,36 @@ const cryptoService = require('../services/cryptoService');
 const authService = require('../services/authService');
 const { extractToken } = require('../middleware/auth');
 const rfqSummaryService = require('../services/rfqSummaryService');
-const { AUTH_MESSAGES } = require('../config/constants');
+const { AUTH_MESSAGES, canAccessUnmaskedVendorContacts } = require('../config/constants');
 const { sanitizePublicVendor } = require('../controllers/vendorController');
 const { applyQuotesVisibility, applyVendorBuyerPrivacy } = require('../controllers/rfqController');
 const graphqlUserCache = new WeakMap();
+const graphqlBuyerAccountCache = new WeakMap();
+
+async function resolveBuyerAccountForRequest(context, email) {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (!cleanEmail) return null;
+  const req = context && context.req;
+  if (!req || typeof req !== 'object') {
+    return storeService.getBuyerAccountByEmail(email);
+  }
+  let cache = graphqlBuyerAccountCache.get(req);
+  if (!cache) {
+    cache = new Map();
+    graphqlBuyerAccountCache.set(req, cache);
+  }
+  if (!cache.has(cleanEmail)) {
+    cache.set(cleanEmail, Promise.resolve(storeService.getBuyerAccountByEmail(email)));
+  }
+  return cache.get(cleanEmail);
+}
 
 function sanitizeRfqForScope(rfq, scope) {
   if (!rfq || !scope) return rfq;
   if (scope.role === 'vendor') {
     return applyVendorBuyerPrivacy(rfq, scope.vendor);
   }
-  return applyQuotesVisibility(rfq, scope.role);
+  return applyQuotesVisibility(rfq, scope.role, scope.user || null);
 }
 
 /**
@@ -89,7 +108,7 @@ async function requireAdmin(context) {
 async function requireRfqReadScope(context) {
   const user = await requireAuth(context);
   if (user.role === 'buyer') {
-    const account = await storeService.getBuyerAccountByEmail(user.email);
+    const account = await resolveBuyerAccountForRequest(context, user.email);
     return { user, role: user.role, restricted: true, buyerAccountId: account ? account.id : null };
   }
   if (user.role === 'vendor') {
@@ -109,8 +128,11 @@ function rfqInScope(scope, rfq) {
     if (storeService.vendorCoversRFQ(scope.vendor, rfq)) return true;
     if (storeService.isVendorMappedToRfqBuyer(scope.vendor, rfq)) return true;
     const mode = String(rfq.sourcingMode || '').trim().toLowerCase();
-    const isV1 = mode === 'mode_1' || mode === 'v1' || mode === 'version_1';
-    if (!isV1 && storeService._vendorCoversRFQCategories(scope.vendor, rfq)) return true;
+    const isOpenMode =
+      mode === 'mode_0' || mode === 'v0' || mode === 'version_0' ||
+      mode === 'mode_2' || mode === 'v2' || mode === 'version_2' ||
+      mode === 'mode_3' || mode === 'v3' || mode === 'version_3';
+    if (isOpenMode) return true;
     return false;
   }
   return rfq.buyerAccountId === scope.buyerAccountId;
@@ -132,7 +154,7 @@ function canReadPrivateVendor(vendor, user, buyerId) {
 
 function vendorForGraphQL(vendor, user, buyerId) {
   if (!vendor || typeof vendor !== 'object') return null;
-  if (canReadPrivateVendor(vendor, user, buyerId)) return vendor;
+  if (canAccessUnmaskedVendorContacts(user) || canReadPrivateVendor(vendor, user, buyerId)) return vendor;
   const safeVendor = sanitizePublicVendor(vendor);
   return { ...safeVendor, email: safeVendor.email || null };
 }
@@ -144,7 +166,7 @@ async function requireVendorMutationScope(context, vendorId) {
   if (isManagementUser(user)) return { user, vendor };
 
   if (user.role === 'buyer') {
-    const account = await storeService.getBuyerAccountByEmail(user.email);
+    const account = await resolveBuyerAccountForRequest(context, user.email);
     const allowedIds = [account && account.id, user.sub, user.email].filter(Boolean).map((value) => String(value).toLowerCase());
     const ownerIds = [vendor.buyerId, vendor.buyerAccountId, vendor.buyerEmail]
       .filter(Boolean)
@@ -219,7 +241,7 @@ const rootResolvers = {
     const user = await resolveOptionalUser(context);
     let buyerId = null;
     if (user && user.role === 'buyer') {
-      const buyerAccount = await storeService.getBuyerAccountByEmail(user.email);
+      const buyerAccount = await resolveBuyerAccountForRequest(context, user.email);
       buyerId = buyerAccount ? buyerAccount.id : user.sub || user.email;
     } else if (isManagementUser(user)) {
       buyerId = 'all';
@@ -231,7 +253,7 @@ const rootResolvers = {
       // here since this resolver already takes limit/offset/search/
       // majorCategory and only needs one page. getVendorsPageFromDB does the
       // same filtering in SQL, so a request only ever touches the rows it
-      // returns.
+      // returns. skipCount: true avoids an unused COUNT(*) scan over ~630k rows.
       const page = await domainQueries.getVendorsPageFromDB({
         limit,
         offset,
@@ -239,6 +261,7 @@ const rootResolvers = {
         category: majorCategory || '',
         publicOnly: !buyerId,
         scopedBuyerId: buyerId || '',
+        skipCount: true,
       });
       result = (page && Array.isArray(page.rows)) ? page.rows : [];
     } else {
@@ -264,7 +287,7 @@ const rootResolvers = {
     const user = await resolveOptionalUser(context);
     let buyerId = null;
     if (user && user.role === 'buyer') {
-      const buyerAccount = await storeService.getBuyerAccountByEmail(user.email);
+      const buyerAccount = await resolveBuyerAccountForRequest(context, user.email);
       buyerId = buyerAccount ? buyerAccount.id : user.sub || user.email;
     } else if (isManagementUser(user)) {
       buyerId = 'all';
@@ -299,7 +322,7 @@ const rootResolvers = {
   buyerAccounts: async (args = {}, context) => {
     const user = await requireRole(context, 'admin', 'category_manager', 'buyer');
     if (user.role === 'buyer') {
-      const account = await storeService.getBuyerAccountByEmail(user.email);
+      const account = await resolveBuyerAccountForRequest(context, user.email);
       return account ? [account] : [];
     }
     const limit = Math.min(args.limit || 20, 500);
@@ -308,7 +331,7 @@ const rootResolvers = {
 
   activeBuyerAccount: async (args, context) => {
     const user = await requireRole(context, 'admin', 'category_manager', 'buyer');
-    if (user.role === 'buyer') return storeService.getBuyerAccountByEmail(user.email);
+    if (user.role === 'buyer') return resolveBuyerAccountForRequest(context, user.email);
     return storeService.getActiveBuyerAccount();
   },
 

@@ -7,6 +7,7 @@ import { fetchSubscriptionPricing, type SubscriptionPricingResponse } from '@/li
 import { FORM_SCHEMAS, validateFormData } from '@/lib/validationSchemas';
 import { UI_STRINGS } from '@/lib/uiStrings';
 import { logger } from '@/lib/logger';
+import { LoadingState, LoadingValue } from '@/app/components/LoadingIndicators';
 import {
   getBuyerGstPercent,
   getBuyerPlanPrice,
@@ -34,7 +35,13 @@ export default function SubscriptionCenter() {
     refreshActiveBuyerAccount,
     createBuyerPaymentLink,
     checkBuyerPaymentLinkStatus,
+    isLoadingActiveBuyerAccount,
   } = useApp();
+
+  // The current plan and the free RFQ balance are copied from the buyer account. Until its first load has
+  // finished they are unknown, so the plan banner shows a loading state and no plan can be bought yet: an
+  // unknown plan would otherwise read as "no plan" and offer the buyer the plan they already hold.
+  const isPlanLoading = Boolean(isLoadingActiveBuyerAccount);
 
   const [billingDuration, setBillingDuration] = useState<BillingDuration>('12_months');
   // Prices come only from GET /api/subscriptions/pricing. Until that answers,
@@ -195,9 +202,9 @@ export default function SubscriptionCenter() {
   const plans = [
     {
       id: 'version_1' as const,
-      name: 'Silver Plan',
-      subtext: 'Features of Silver (Mode 1)',
-      description: 'Streamline procurement across your private pre-approved vendor roster (Mode 1 only) with working-hour multi-channel follow-ups.',
+      name: 'Silver',
+      subtext: 'Own Vendor Management',
+      description: 'Streamline procurement across your private pre-approved vendor roster with working-hour multi-channel follow-ups.',
       badge: 'Silver Tier',
       cardStyle: {
         border: 'border-slate-300 dark:border-slate-700/80 hover:border-slate-400 shadow-md shadow-slate-500/5 hover:shadow-slate-500/15 ring-1 ring-slate-200/60 dark:ring-slate-800',
@@ -213,20 +220,20 @@ export default function SubscriptionCenter() {
         button: 'bg-gradient-to-r from-slate-800 via-slate-700 to-slate-900 hover:from-slate-900 hover:to-black text-white shadow-md shadow-slate-900/20 dark:from-slate-200 dark:via-slate-100 dark:to-slate-300 dark:text-slate-950 dark:hover:from-white dark:hover:to-slate-200',
       },
       features: [
-        '✓ Features of Silver (Mode 1: Private Preferred Vendor Network)',
+        'Manage your own Vendors',
         'Direct sourcing from uploaded Excel/Manual buyer rosters',
         'Working-hour multi-channel follow-ups (SMS 5m, Call +6h, WA +12h)',
-        'Skips Sundays and operates strictly 8 AM - 7 PM IST Mon-Sat',
+        'Skips Sundays and operates strictly 8 AM – 7 PM IST Mon-Sat',
         'OCR Quote extraction parsed directly from incoming vendor emails',
         'Automatic halt of chasing sequence upon quote ingestion',
-        '🛡️ Zero Repetition: Strict single-dispatch guarantee per vendor',
+        'Zero Repetition: Strict single-dispatch guarantee per vendor',
       ],
     },
     {
       id: 'version_2' as const,
-      name: 'Gold Plan',
-      subtext: 'Features of Silver & Mode 2 Included',
-      description: 'Cumulative plan giving you full access to BOTH Silver and Gold (Mode 1 & Mode 2) with hybrid platform network discovery.',
+      name: 'Gold',
+      subtext: 'Features of Silver Plan + Procucev Vendor Discovery',
+      description: 'Cumulative plan giving you full access to the features of Silver Plan (Mode 1) + hybrid platform network discovery.',
       badge: '⭐ Most Popular (Gold Tier)',
       isRecommended: true,
       cardStyle: {
@@ -243,20 +250,20 @@ export default function SubscriptionCenter() {
         button: 'bg-gradient-to-r from-amber-400 via-yellow-400 to-amber-500 hover:from-amber-300 hover:via-yellow-300 hover:to-amber-400 text-slate-950 font-black shadow-lg shadow-amber-500/30',
       },
       features: [
-        '✓ CUMULATIVE: Full access to BOTH Silver AND Gold features',
+        'CUMULATIVE: Full access to feature of Silver Plan (Mode 1) + Procucev Vendor Discovery',
         'Silver Tier: Private approved roster sourcing & automated working-hour chasers',
         'Gold Tier: AI Hybrid Sourcing with Procucev verified network matching',
         'Intelligent RFQ category matching & proximity filter',
         'Automatic classification of Buyer Upload vs. Network Pool',
         'Post-bid vendor evaluation surveys to verify quality metrics',
-        '🛡️ Zero Repetition: Cross-roster deduplication prevents duplicate emails',
+        'Zero Repetition: Cross-roster deduplication prevents duplicate emails',
       ],
     },
     {
       id: 'version_3' as const,
-      name: 'Diamond Plan',
-      subtext: 'Features of Silver, Gold & Diamond Included',
-      description: 'Ultimate all-inclusive tier giving you full access to Silver, Gold, AND Diamond (Mode 1, Mode 2 & Mode 3) with autonomous AI governance.',
+      name: 'Diamond',
+      subtext: 'Features of Silver & Gold Plan + Autonomous AI Governance',
+      description: 'Ultimate all-inclusive tier giving you full access to Silver Plan (Mode 1) & Gold Plan (Mode 2) + autonomous AI governance.',
       badge: '🏆 Diamond Tier Unlocked',
       cardStyle: {
         border: 'border-cyan-400 dark:border-cyan-500 shadow-xl shadow-cyan-500/15 ring-2 ring-cyan-400/40 hover:border-cyan-300 hover:shadow-cyan-500/25',
@@ -272,13 +279,13 @@ export default function SubscriptionCenter() {
         button: 'bg-gradient-to-r from-cyan-500 via-sky-500 to-blue-600 hover:from-cyan-400 hover:via-sky-400 hover:to-blue-500 text-white font-black shadow-lg shadow-cyan-500/30',
       },
       features: [
-        '✓ ALL-INCLUSIVE: Full access to Silver, Gold, AND Diamond features',
+        'ALL-INCLUSIVE: Full access to Silver Plan (Mode 1) & Gold Plan (Mode 2) + Autonomous AI governance',
         'Silver Tier: Private buyer roster sourcing & automated working-hour chasers',
         'Gold Tier: AI Hybrid Verified Supplier matching & post-bid evaluations',
         'Diamond Tier: Autonomous Category Desk & AI Discovery',
         'Pre-bid 360° Vendor Audits & "Evaluate & Send RFQ" for unrated suppliers',
         'Interactive Comparative Quote Evaluation Matrices & PO generation',
-        '🛡️ Zero Repetition: Unified single-email dispatch per unique supplier',
+        'Zero Repetition: Unified single-email dispatch per unique supplier',
       ],
     },
   ];
@@ -287,7 +294,11 @@ export default function SubscriptionCenter() {
     <div className="space-y-4 animate-fade-in pb-6">
 
       {/* Free Starter Account balance (from the buyer account) */}
-      {activeSubscription === 'free_trial' ? (
+      {isPlanLoading ? (
+        <div className="rounded-xl border border-slate-200 dark:border-gray-800 bg-white dark:bg-gray-900/80 shadow-sm">
+          <LoadingState compact message={UI_STRINGS.loadingStates.messages.subscription} />
+        </div>
+      ) : activeSubscription === 'free_trial' ? (
         <div className="p-3.5 sm:p-4 rounded-xl bg-gradient-to-r from-amber-50/80 via-orange-50/60 to-indigo-50/80 dark:from-amber-950/30 dark:via-orange-950/20 dark:to-indigo-950/30 border border-amber-300 dark:border-amber-700/60 text-xs text-amber-900 dark:text-amber-200 space-y-2 shadow-sm">
           <div className="flex items-center justify-between flex-wrap gap-2">
             <div className="flex items-center gap-2 font-black text-xs sm:text-sm">
@@ -419,7 +430,7 @@ export default function SubscriptionCenter() {
                       <h3 className="text-xl font-black text-slate-900 dark:text-white tracking-tight leading-tight">
                         {p.name}
                       </h3>
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-gray-400">
+                      <span className="text-[11px] font-semibold text-slate-600 dark:text-gray-400">
                         {p.subtext}
                       </span>
                     </div>
@@ -439,6 +450,11 @@ export default function SubscriptionCenter() {
                             {priceInfo.label}
                           </span>
                         </>
+                      ) : pricingStatus === 'loading' ? (
+                        // Sits where the price will appear, in the price's own size and colour.
+                        <span className={`text-2xl sm:text-3xl font-black ${p.cardStyle.priceText}`}>
+                          <LoadingValue loading size={22} label={unpricedLabel} />
+                        </span>
                       ) : (
                         <span className="text-xs font-bold text-rose-700 dark:text-rose-300">{unpricedLabel}</span>
                       )}
@@ -484,7 +500,7 @@ export default function SubscriptionCenter() {
                   type="button"
                   data-testid={`subscribe-btn-${p.id}`}
                   onClick={() => setPendingPayment({ planId: p.id })}
-                  disabled={isActive || !priceInfo}
+                  disabled={isActive || !priceInfo || isPlanLoading}
                   className={`btn w-full text-xs font-bold py-2.5 flex items-center justify-center gap-1.5 rounded-xl transition-all ${
                     isActive
                       ? 'btn-secondary border-emerald-300 dark:border-emerald-800 bg-emerald-50/50 dark:bg-emerald-950/20 text-emerald-700 dark:text-emerald-300 cursor-default opacity-85'
@@ -492,7 +508,17 @@ export default function SubscriptionCenter() {
                   }`}
                 >
                   {isActive ? <ShieldCheck size={14} /> : <Zap size={14} />}
-                  <span>{isActive ? 'Active Subscription' : priceInfo ? 'Subscribe Now' : unpricedLabel}</span>
+                  <span>
+                    {isActive ? (
+                      'Active Subscription'
+                    ) : priceInfo ? (
+                      <LoadingValue loading={isPlanLoading} label={UI_STRINGS.loadingStates.messages.subscription}>
+                        Subscribe Now
+                      </LoadingValue>
+                    ) : (
+                      unpricedLabel
+                    )}
+                  </span>
                 </button>
               </div>
             </div>

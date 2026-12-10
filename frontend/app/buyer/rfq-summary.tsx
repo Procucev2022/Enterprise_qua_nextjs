@@ -3,6 +3,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '@/lib/store';
 import { RFQFollowUpDeepDiveModal } from '@/app/components/Modals';
+import { LoadingState, LoadingValue } from '@/app/components/LoadingIndicators';
 import ColumnSettingsPopup from '@/app/category-manager/components/ColumnSettingsPopup';
 import {
   BUYER_RFQ_SUMMARY_COLUMNS,
@@ -85,13 +86,19 @@ export default function RFQSummary({ onViewQuotes, onCreateRFQ, onViewDetails }:
     setDeepDiveModalOpen,
     selectedRFQForDeepDive,
     isLoadingRFQs,
+    ensureRFQs,
     refreshRFQs,
   } = useApp();
 
+  // Prefer ensureRFQs so navigation does not duplicate WorkspaceShell's route-level /api/rfqs load.
+  const ensureRFQsRef = useRef(ensureRFQs);
+  ensureRFQsRef.current = ensureRFQs;
   const refreshRFQsRef = useRef(refreshRFQs);
   refreshRFQsRef.current = refreshRFQs;
   useEffect(() => {
-    if (typeof refreshRFQsRef.current === 'function') {
+    if (typeof ensureRFQsRef.current === 'function') {
+      void ensureRFQsRef.current();
+    } else if (typeof refreshRFQsRef.current === 'function') {
       void refreshRFQsRef.current();
     }
   }, []);
@@ -100,6 +107,10 @@ export default function RFQSummary({ onViewQuotes, onCreateRFQ, onViewDetails }:
   // (server-side — see command-center.tsx's matching note), so allRfqs is
   // already exactly this buyer's own list. No local re-filter needed.
   const rfqs = allRfqs;
+
+  // Until the first RFQ fetch returns, an empty list is not yet "no RFQs", so the KPI strip,
+  // mode breakdown and portfolio show loading. RFQs already on screen stay visible during a refresh.
+  const isRFQListLoading = Boolean(isLoadingRFQs) && rfqs.length === 0;
 
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>(ALL);
@@ -334,7 +345,9 @@ export default function RFQSummary({ onViewQuotes, onCreateRFQ, onViewDetails }:
               <span className="text-[10px] uppercase font-bold text-slate-450 dark:text-gray-450">{card.label}</span>
               <div className={`p-1.5 rounded-lg ${card.tone}`}>{card.icon}</div>
             </div>
-            <div className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white mt-1 mono">{card.value}</div>
+            <div className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white mt-1 mono">
+              <LoadingValue loading={isRFQListLoading} size={20}>{card.value}</LoadingValue>
+            </div>
           </div>
         ))}
       </div>
@@ -356,20 +369,24 @@ export default function RFQSummary({ onViewQuotes, onCreateRFQ, onViewDetails }:
               >
                 <div className="flex items-center justify-between">
                   {modeBadge(mode.id)}
-                  <span className="mono font-bold text-slate-800 dark:text-white">{count}</span>
+                  <span className="mono font-bold text-slate-800 dark:text-white">
+                    <LoadingValue loading={isRFQListLoading} size={12}>{count}</LoadingValue>
+                  </span>
                 </div>
+                {/* While loading, the bar has no value, which marks it as indeterminate rather than 0%. */}
                 <div
                   className="w-full bg-slate-200 dark:bg-gray-800 rounded-full h-1.5 overflow-hidden"
                   role="progressbar"
-                  aria-label={`${mode.code}: ${share}%`}
-                  aria-valuenow={share}
+                  aria-label={isRFQListLoading ? mode.code : `${mode.code}: ${share}%`}
+                  aria-valuenow={isRFQListLoading ? undefined : share}
+                  aria-busy={isRFQListLoading || undefined}
                   aria-valuemin={0}
                   aria-valuemax={100}
                 >
                   <div className="h-full bg-indigo-600" style={{ width: `${share}%` }} />
                 </div>
                 <span className="text-[10px] text-slate-400">
-                  {share}% of portfolio
+                  <LoadingValue loading={isRFQListLoading} size={10}>{share}%</LoadingValue> of portfolio
                 </span>
               </div>
             );
@@ -475,7 +492,11 @@ export default function RFQSummary({ onViewQuotes, onCreateRFQ, onViewDetails }:
         </div>
 
         <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-gray-400">
-          <span>{formatString(RFQ.resultCount, { shown: filteredRFQs.length, total: summary.totalRFQs })}</span>
+          <span>
+            <LoadingValue loading={isRFQListLoading} size={11}>
+              {formatString(RFQ.resultCount, { shown: filteredRFQs.length, total: summary.totalRFQs })}
+            </LoadingValue>
+          </span>
           <button
             type="button"
             onClick={createBooleanSetterHandler(setShowColumnSettings, true)}
@@ -500,7 +521,11 @@ export default function RFQSummary({ onViewQuotes, onCreateRFQ, onViewDetails }:
       />
 
       {/* ── Portfolio table ── */}
-      {rfqs.length === 0 ? (
+      {isRFQListLoading ? (
+        <div className="glass-panel rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80">
+          <LoadingState message={UI_STRINGS.loadingStates.messages.rfqs} />
+        </div>
+      ) : rfqs.length === 0 ? (
         <div className="glass-panel p-8 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80 text-center space-y-3">
           <ClipboardList size={30} className="mx-auto text-slate-300 dark:text-gray-700" />
           <h2 className="text-sm font-bold text-slate-800 dark:text-white">{RFQ.emptyPortfolioTitle}</h2>

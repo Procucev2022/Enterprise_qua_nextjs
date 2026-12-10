@@ -42,6 +42,7 @@ import {
   Search,
   ExternalLink,
   Zap,
+  Clock,
 } from 'lucide-react';
 import { getMajorCategories, getMinorCategories, dominantMajorCategory, hasMajorCategory, hasMinorCategory, isPlaceholderMajor, needsAutoCategorize } from '@/lib/categoryTaxonomy';
 import {
@@ -279,6 +280,7 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
   const [attachError, setAttachError] = useState<string | null>(null);
   const [isExtracting, setIsExtracting] = useState(false);
   const [extractError, setExtractError] = useState<string | null>(null);
+  const [extractSummary, setExtractSummary] = useState<{ accepted: number; durationSeconds: string } | null>(null);
   const [hasExtracted, setHasExtracted] = useState(false);
   const [showAiInfo, setShowAiInfo] = useState(false);
   const attachInputRef = useRef<HTMLInputElement>(null);
@@ -594,8 +596,10 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
     const files = pendingFilesRef.current;
     if (files.length === 0) return;
 
+    const extractionStartedAt = Date.now();
     setIsExtracting(true);
     setExtractError(null);
+    setExtractSummary(null);
 
     const extracted: ManualRFQLineItem[] = [];
     const failures: string[] = [];
@@ -603,37 +607,69 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
     let derivedBudget: number | null = null;
     let derivedDate = '';
 
-    for (const file of files) {
-      if (file.size > RFQ_DOCUMENT_LIMITS.MAX_FILE_SIZE_BYTES) {
-        failures.push(`${file.name}: File exceeds the 15 MB limit`);
-        continue;
-      }
-      let request;
-      try {
-        // eslint-disable-next-line no-await-in-loop -- each document is reported
-        // against itself, so they are read one at a time.
-        request = await buildExtractionRequest(file);
-      } catch (err: any) {
-        failures.push(`${file.name}: ${err?.message || 'Document upload failed.'}`);
-        continue;
-      }
-      // eslint-disable-next-line no-await-in-loop
-      const result = await extractLineItemsFromDocument(request);
+    // Bounded concurrency (2 files at once) cuts multi-file wait time in half
+    // while keeping deterministic file ordering and per-file failure reporting.
+    const perFileResults: Array<{
+      items?: ManualRFQLineItem[];
+      title?: string;
+      budget?: number | null;
+      date?: string;
+      failure?: string;
+    }> = new Array(files.length);
 
-      if (!result.success || !result.data) {
-        failures.push(`${file.name}: ${extractionReasonMessage(result.reason, result.error)}`);
+    let nextIndex = 0;
+    const workerCount = Math.min(2, files.length);
+    const workers = Array.from({ length: workerCount }, async () => {
+      while (nextIndex < files.length) {
+        const currentIdx = nextIndex;
+        nextIndex += 1;
+        const file = files[currentIdx];
+
+        if (file.size > RFQ_DOCUMENT_LIMITS.MAX_FILE_SIZE_BYTES) {
+          perFileResults[currentIdx] = { failure: `${file.name}: File exceeds the 15 MB limit` };
+          continue;
+        }
+        let request;
+        try {
+          request = await buildExtractionRequest(file);
+        } catch (err: unknown) {
+          const message = err instanceof Error ? err.message : 'Document upload failed.';
+          perFileResults[currentIdx] = { failure: `${file.name}: ${message}` };
+          continue;
+        }
+        const result = await extractLineItemsFromDocument(request);
+
+        if (!result.success || !result.data) {
+          perFileResults[currentIdx] = {
+            failure: `${file.name}: ${extractionReasonMessage(result.reason, result.error)}`,
+          };
+          continue;
+        }
+
+        const itemEntities = result.data.extractedEntities.map(fromExtractedEntity);
+        const rawDate =
+          result.data.targetDeliveryDate || itemEntities.find((e) => e.targetDate)?.targetDate || '';
+        perFileResults[currentIdx] = {
+          items: itemEntities,
+          title: result.data.title || '',
+          budget: result.data.estimatedBudget ?? null,
+          date: isPastDateString(rawDate) ? '' : rawDate,
+        };
+      }
+    });
+
+    await Promise.all(workers);
+
+    for (const outcome of perFileResults) {
+      if (!outcome) continue;
+      if (outcome.failure) {
+        failures.push(outcome.failure);
         continue;
       }
-      if (!derivedTitle && result.data.title) derivedTitle = result.data.title;
-      if (derivedBudget === null && result.data.estimatedBudget) {
-        derivedBudget = result.data.estimatedBudget;
-      }
-      const itemEntities = result.data.extractedEntities.map(fromExtractedEntity);
-      if (!derivedDate) {
-        const rawDate = result.data.targetDeliveryDate || itemEntities.find((e) => e.targetDate)?.targetDate || '';
-        derivedDate = isPastDateString(rawDate) ? '' : rawDate;
-      }
-      extracted.push(...itemEntities);
+      if (!derivedTitle && outcome.title) derivedTitle = outcome.title;
+      if (derivedBudget === null && outcome.budget) derivedBudget = outcome.budget;
+      if (!derivedDate && outcome.date) derivedDate = outcome.date;
+      if (outcome.items) extracted.push(...outcome.items);
     }
 
     setIsExtracting(false);
@@ -645,7 +681,9 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
     // just the first), left unselected if no category was extracted.
     const headerMajor = dominantMajorCategory(extracted) || '';
 
+    const durationSeconds = (Math.max(0, Date.now() - extractionStartedAt) / 1000).toFixed(1);
     setHasExtracted(true);
+    setExtractSummary({ accepted: extracted.length, durationSeconds });
     setForm((prev) => ({
       ...prev,
       title: prev.title || derivedTitle,
@@ -1106,6 +1144,29 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
               <p role="alert" className="text-[11px] text-rose-700 dark:text-rose-400">
                 {attachError}
               </p>
+            )}
+            {extractSummary && (
+              <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 text-xs">
+                <div className="font-bold text-emerald-800 dark:text-emerald-300 flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5">
+                    <Sparkles size={14} /> {EXTRACTION.extractionCompleteHeading}
+                  </span>
+                  <span
+                    data-testid="manual-extraction-duration-badge"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-200 text-[11px] font-semibold tabular-nums"
+                  >
+                    <Clock size={11} />
+                    {formatString(EXTRACTION.extractedDurationBadge, { seconds: extractSummary.durationSeconds })}
+                  </span>
+                </div>
+                <p className="text-[11px] text-emerald-900/80 dark:text-emerald-200 mt-0.5">
+                  {EXTRACTION.extractedSummaryLead}{' '}
+                  <strong>
+                    {formatString(EXTRACTION.extractedLineItemsCount, { accepted: extractSummary.accepted })}
+                  </strong>{' '}
+                  {formatString(EXTRACTION.extractedModalSummaryTrail, { seconds: extractSummary.durationSeconds })}
+                </p>
+              </div>
             )}
             {/* An extraction failure changes nothing, so it is reported without
                 disturbing rows the buyer has already keyed. */}

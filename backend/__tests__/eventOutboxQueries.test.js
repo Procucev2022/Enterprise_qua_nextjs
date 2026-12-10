@@ -87,11 +87,12 @@ describe('event-outbox database operations', () => {
     ]);
     expect(querySpy.mock.calls[0][0]).toContain('FOR UPDATE SKIP LOCKED');
     expect(querySpy.mock.calls[0][2].d1Text).toContain('UPDATE event_outbox');
+    expect(querySpy.mock.calls[0][2].d1Text).not.toContain('json_each');
     expect(querySpy.mock.calls[0][1]).toEqual([
       params.now, params.staleBefore, params.limit, params.leaseToken, params.leaseUntil, null,
     ]);
     expect(querySpy.mock.calls[0][2].d1Params).toEqual([
-      params.now, params.staleBefore, params.limit, params.leaseToken, params.leaseUntil, null,
+      params.now, params.staleBefore, params.limit, params.leaseToken, params.leaseUntil,
     ]);
   });
 
@@ -192,7 +193,12 @@ describe('event-outbox database operations', () => {
 
     await expect(eventOutboxQueries.rescheduleEventOutboxInDB(retry)).resolves.toBe(true);
     expect(querySpy.mock.calls[0][0]).toContain("status = 'processing' AND lease_token = $2");
+    expect(querySpy.mock.calls[0][0]).not.toContain('attempts = CASE');
     expect(querySpy.mock.calls[0][1]).toEqual(['event-1', 'lease-1', 'pending', retry.availableAt, retry.lastError]);
+
+    await expect(eventOutboxQueries.rescheduleEventOutboxInDB({ ...retry, decrementAttempt: true })).resolves.toBe(true);
+    expect(querySpy.mock.calls[1][0]).toContain('attempts = CASE WHEN attempts > 0 THEN attempts - 1 ELSE 0 END');
+    expect(querySpy.mock.calls[1][2].d1Text).toContain('attempts = CASE WHEN attempts > 0 THEN attempts - 1 ELSE 0 END');
   });
 
   test('purges retained completed and dead-letter rows', async () => {

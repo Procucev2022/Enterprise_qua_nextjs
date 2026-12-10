@@ -291,10 +291,16 @@ describe('Identity queries (Neon PostgreSQL)', () => {
 
     // role/org_types/master_status are already ported to D1 (see d1Bridge.js);
     // this call site opts in explicitly.
-    test('opts into the D1 read path', async () => {
+    test('opts into the D1 read path with non-empty master caching', async () => {
       const spy = jest.spyOn(dbPool, 'rows').mockResolvedValue([{ uuid: '5005' }]);
       await identityQueries.resolveMasterUuid('role', 'role_name', 'ClientInitiator');
-      expect(spy.mock.calls[0][2]).toEqual({ d1: true });
+      expect(spy.mock.calls[0][2]).toEqual({
+        d1: true,
+        useCache: true,
+        tag: 'role',
+        ttlMs: 60000,
+        cacheEmpty: false,
+      });
     });
 
     test('returns null when the master row is absent', async () => {

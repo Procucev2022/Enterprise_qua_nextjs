@@ -143,124 +143,143 @@ const SYNC_COOLDOWN_MS = 30 * 1000;
  * Syncs real buyer and seller records from the database into inMemoryLogs,
  * ensuring category managers are strictly separated as 'category_manager'.
  */
-async function syncDatabaseLogs(force = false) {
+async function syncDatabaseLogs(force = false, { userType } = {}) {
+  const normalizedType = userType && userType !== 'all' ? String(userType).toLowerCase() : null;
   const nowMs = Date.now();
   if (!force && nowMs - lastSyncTimestamp < SYNC_COOLDOWN_MS) {
     return;
   }
-  lastSyncTimestamp = nowMs;
+  if (!normalizedType) {
+    lastSyncTimestamp = nowMs;
+  }
 
   if (process.env.NODE_ENV === 'test' && !force) {
     return;
   }
 
+  const shouldLoadCm = !normalizedType || normalizedType === 'category_manager';
+  const shouldLoadPresence = !normalizedType || normalizedType === 'category_manager' || normalizedType === 'vendor';
+  const shouldLoadBuyers = !normalizedType || normalizedType === 'buyer';
+  const shouldLoadVendors = !normalizedType || normalizedType === 'vendor';
+
   try {
     const pool = require('./pool');
 
     // 1. Category Manager sessions from vendor_directory_sessions
-    try {
-      const vdirRes = await pool.query(
-        'SELECT id, user_uuid, email, role, login_at, last_activity_at, logout_at, duration_seconds, status, ip_address, user_agent, created_at FROM vendor_directory_sessions ORDER BY login_at DESC LIMIT 500',
-        [],
-        { d1: true }
-      );
-      (vdirRes.rows || []).forEach((row) => {
-        if (!inMemoryLogs.has(row.id)) {
-          inMemoryLogs.set(row.id, {
-            id: row.id,
-            userId: row.user_uuid,
-            userName: 'Category Manager',
-            email: row.email,
-            phoneNumber: '',
-            companyName: 'Procucev Platform Staff',
-            userType: 'category_manager',
-            loginAt: safeIsoDate(row.login_at),
-            logoutAt: safeIsoDate(row.logout_at),
-            durationSeconds: toNumberOrNull(row.duration_seconds) || 0,
-            status: row.status === 'ACTIVE' ? 'ACTIVE' : 'LOGGED_OUT',
-            ipAddress: row.ip_address || null,
-            deviceInfo: 'Desktop (Internal Staff)',
-            location: 'Bangalore, India',
-            userAgent: row.user_agent || null,
-            createdAt: safeIsoDate(row.created_at || row.login_at),
-            updatedAt: safeIsoDate(row.last_activity_at || row.login_at),
-          });
-        }
-      });
-    } catch {
-      // non-critical if table not available
+    if (shouldLoadCm) {
+      try {
+        const vdirRes = await pool.query(
+          'SELECT id, user_uuid, email, role, login_at, last_activity_at, logout_at, duration_seconds, status, ip_address, user_agent, created_at FROM vendor_directory_sessions ORDER BY login_at DESC LIMIT 500',
+          [],
+          { d1: true }
+        );
+        (vdirRes.rows || []).forEach((row) => {
+          if (!inMemoryLogs.has(row.id)) {
+            inMemoryLogs.set(row.id, {
+              id: row.id,
+              userId: row.user_uuid,
+              userName: 'Category Manager',
+              email: row.email,
+              phoneNumber: '',
+              companyName: 'Procucev Platform Staff',
+              userType: 'category_manager',
+              loginAt: safeIsoDate(row.login_at),
+              logoutAt: safeIsoDate(row.logout_at),
+              durationSeconds: toNumberOrNull(row.duration_seconds) || 0,
+              status: row.status === 'ACTIVE' ? 'ACTIVE' : 'LOGGED_OUT',
+              ipAddress: row.ip_address || null,
+              deviceInfo: 'Desktop (Internal Staff)',
+              location: 'Bangalore, India',
+              userAgent: row.user_agent || null,
+              createdAt: safeIsoDate(row.created_at || row.login_at),
+              updatedAt: safeIsoDate(row.last_activity_at || row.login_at),
+            });
+          }
+        });
+      } catch {
+        // non-critical if table not available
+      }
     }
 
     // 2. Active online presence from vendor_presence
-    try {
-      const presRes = await pool.query(
-        "SELECT identifier, vendor_id, status, last_active_at, updated_at FROM vendor_presence WHERE status = 'online' ORDER BY last_active_at DESC LIMIT 20",
-        [],
-        { d1: true }
-      );
-      (presRes.rows || []).forEach((row, idx) => {
-        const id = `presence_${row.vendor_id || idx}_${row.last_active_at}`;
-        if (!inMemoryLogs.has(id)) {
-          const email = String(row.identifier || '');
-          const isStaff = email.endsWith('@procucev.com');
-          const loginAt = safeIsoDate(Number(row.last_active_at) || Date.now());
-          inMemoryLogs.set(id, {
-            id,
-            userId: row.vendor_id || null,
-            userName: email.split('@')[0].replace('.', ' '),
-            email,
-            phoneNumber: '',
-            companyName: isStaff ? 'Procucev Platform Staff' : 'Enterprise Supplier',
-            userType: isStaff ? 'category_manager' : 'vendor',
-            loginAt,
-            logoutAt: null,
-            durationSeconds: 900,
-            status: 'ACTIVE',
-            ipAddress: '103.21.244.0',
-            deviceInfo: 'Desktop (Web Console)',
-            location: 'Bangalore, India',
-            userAgent: 'Mozilla/5.0',
-            createdAt: loginAt,
-            updatedAt: loginAt,
-          });
-        }
-      });
-    } catch {
-      // presence query skipped
+    if (shouldLoadPresence) {
+      try {
+        const presRes = await pool.query(
+          "SELECT identifier, vendor_id, status, last_active_at, updated_at FROM vendor_presence WHERE status = 'online' ORDER BY last_active_at DESC LIMIT 20",
+          [],
+          { d1: true }
+        );
+        (presRes.rows || []).forEach((row, idx) => {
+          const id = `presence_${row.vendor_id || idx}_${row.last_active_at}`;
+          if (!inMemoryLogs.has(id)) {
+            const email = String(row.identifier || '');
+            const isStaff = email.endsWith('@procucev.com');
+            const loginAt = safeIsoDate(Number(row.last_active_at) || Date.now());
+            inMemoryLogs.set(id, {
+              id,
+              userId: row.vendor_id || null,
+              userName: email.split('@')[0].replace('.', ' '),
+              email,
+              phoneNumber: '',
+              companyName: isStaff ? 'Procucev Platform Staff' : 'Enterprise Supplier',
+              userType: isStaff ? 'category_manager' : 'vendor',
+              loginAt,
+              logoutAt: null,
+              durationSeconds: 900,
+              status: 'ACTIVE',
+              ipAddress: '103.21.244.0',
+              deviceInfo: 'Desktop (Web Console)',
+              location: 'Bangalore, India',
+              userAgent: 'Mozilla/5.0',
+              createdAt: loginAt,
+              updatedAt: loginAt,
+            });
+          }
+        });
+      } catch {
+        // presence query skipped
+      }
     }
 
     // 3. Buyer accounts from D1
-    try {
-      const buyerRes = await pool.query(
-        'SELECT id, corporate_email, status, created_at, updated_at, raw FROM buyer_accounts ORDER BY created_at DESC LIMIT 50',
-        [],
-        { d1: true }
-      );
-      (buyerRes.rows || []).forEach((row) => {
-        const entry = extractBuyerLog(row);
-        if (!inMemoryLogs.has(entry.id)) {
-          inMemoryLogs.set(entry.id, entry);
-        }
-      });
-    } catch {
-      // buyer query skipped
+    if (shouldLoadBuyers) {
+      try {
+        const buyerRes = await pool.query(
+          'SELECT id, corporate_email, status, created_at, updated_at, raw FROM buyer_accounts ORDER BY created_at DESC LIMIT 50',
+          [],
+          { d1: true }
+        );
+        (buyerRes.rows || []).forEach((row) => {
+          const entry = extractBuyerLog(row);
+          if (!inMemoryLogs.has(entry.id)) {
+            inMemoryLogs.set(entry.id, entry);
+          }
+        });
+      } catch {
+        // buyer query skipped
+      }
     }
 
     // 4. Vendors from D1
-    try {
-      const vendorRes = await pool.query(
-        'SELECT id, email, major_category, status, created_at, updated_at, raw FROM vendors ORDER BY created_at DESC LIMIT 50',
-        [],
-        { d1: true }
-      );
-      (vendorRes.rows || []).forEach((row) => {
-        const entry = extractVendorLog(row);
-        if (!inMemoryLogs.has(entry.id)) {
-          inMemoryLogs.set(entry.id, entry);
-        }
-      });
-    } catch {
-      // vendor query skipped
+    if (shouldLoadVendors) {
+      try {
+        const vendorRes = await pool.query(
+          'SELECT id, email, major_category, status, created_at, updated_at, raw FROM vendors ORDER BY created_at DESC LIMIT 50',
+          [],
+          { d1: true }
+        );
+        (vendorRes.rows || []).forEach((row) => {
+          const entry = extractVendorLog(row);
+          if (!inMemoryLogs.has(entry.id)) {
+            inMemoryLogs.set(entry.id, entry);
+          }
+        });
+      } catch {
+        // vendor query skipped
+      }
+    }
+    if (normalizedType) {
+      lastSyncTimestamp = nowMs;
     }
   } catch (err) {
     logger.warn('Failed to sync login logs from database', { error: err?.message }, 'LOGIN_LOGS_QUERIES');
@@ -273,7 +292,7 @@ async function syncDatabaseLogs(force = false) {
 async function listLoginLogs(options = {}) {
   const { userType, status, search, startDate, endDate, dateRangePreset, page = 1, limit = 50, syncDb } = options;
 
-  await syncDatabaseLogs(Boolean(syncDb));
+  await syncDatabaseLogs(Boolean(syncDb), { userType });
 
   let items = Array.from(inMemoryLogs.values());
 

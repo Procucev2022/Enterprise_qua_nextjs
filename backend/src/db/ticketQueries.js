@@ -79,6 +79,7 @@ async function getTickets({
   dateTo = '',
   limit = 50,
   offset = 0,
+  skipCount = false,
 } = {}) {
   requireStorage('ticket list');
 
@@ -135,11 +136,6 @@ async function getTickets({
   const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
   const d1WhereClause = whereClause.replace(/ILIKE/g, 'LIKE');
 
-  const countSql = `SELECT count(*) as total FROM tickets ${whereClause}`;
-  const d1CountSql = `SELECT count(*) as total FROM tickets ${d1WhereClause}`;
-  const countResult = await pool.query(countSql, params, { d1: true, d1Text: d1CountSql });
-  const total = Number(requireRowSet(countResult, 'ticket count', { requireOne: true })[0].total);
-
   const safeLimit = Math.min(Math.max(Number(limit) || 50, 1), 200);
   const safeOffset = Math.max(Number(offset) || 0, 0);
 
@@ -147,26 +143,54 @@ async function getTickets({
   const offsetParamIdx = paramIdx + 1;
   const dataParams = [...params, safeLimit, safeOffset];
 
+  const selectCols = skipCount ? '*' : '*, COUNT(*) OVER() as total_count';
   const dataSql = `
-    SELECT * FROM tickets
+    SELECT ${selectCols} FROM tickets
     ${whereClause}
     ORDER BY created_at DESC
     LIMIT $${limitParamIdx} OFFSET $${offsetParamIdx}
   `;
   const d1DataSql = `
-    SELECT * FROM tickets
+    SELECT ${selectCols} FROM tickets
     ${d1WhereClause}
     ORDER BY created_at DESC
     LIMIT $${limitParamIdx} OFFSET $${offsetParamIdx}
   `;
 
-  const dataResult = await pool.query(dataSql, dataParams, { d1: true, d1Text: d1DataSql });
-  const rows = requireRowSet(dataResult, 'ticket list').map((row) => ({
-    ...row,
-    attachments: parseJsonSafe(row.attachments, []),
-    metadata: parseJsonSafe(row.metadata, {}),
-    raw: parseJsonSafe(row.raw, {}),
-  }));
+  const dataResult = await pool.query(dataSql, dataParams, {
+    d1: true,
+    d1Text: d1DataSql,
+    useCache: true,
+    tag: 'tickets',
+    ttlMs: 15000,
+  });
+  const rawRows = requireRowSet(dataResult, 'ticket list');
+  let total = rawRows.length;
+  if (!skipCount) {
+    if (rawRows.length > 0 && rawRows[0].total_count !== undefined && rawRows[0].total_count !== null) {
+      total = Number(rawRows[0].total_count);
+    } else if (rawRows.length === 0 && safeOffset > 0) {
+      const countSql = `SELECT count(*) as total FROM tickets ${whereClause}`;
+      const d1CountSql = `SELECT count(*) as total FROM tickets ${d1WhereClause}`;
+      const countResult = await pool.query(countSql, params, {
+        d1: true,
+        d1Text: d1CountSql,
+        useCache: true,
+        tag: 'tickets',
+        ttlMs: 15000,
+      });
+      total = Number(requireRowSet(countResult, 'ticket count', { requireOne: true })[0].total);
+    }
+  }
+  const rows = rawRows.map((row) => {
+    const { total_count: _ignoredTotalCount, ...ticketRow } = row;
+    return {
+      ...ticketRow,
+      attachments: parseJsonSafe(ticketRow.attachments, []),
+      metadata: parseJsonSafe(ticketRow.metadata, {}),
+      raw: parseJsonSafe(ticketRow.raw, {}),
+    };
+  });
 
   return { rows, total };
 }
@@ -187,7 +211,13 @@ async function getTicketSummary() {
       sum(case when (priority = 'Critical' OR priority = 'High') and status != 'Completed' then 1 else 0 end) as critical_count
     FROM tickets
   `;
-  const result = await pool.query(sql, [], { d1: true, d1Text: sql });
+  const result = await pool.query(sql, [], {
+    d1: true,
+    d1Text: sql,
+    useCache: true,
+    tag: 'tickets',
+    ttlMs: 15000,
+  });
   const row = requireRowSet(result, 'ticket summary', { requireOne: true })[0];
   return {
     total: Number(row.total || 0),

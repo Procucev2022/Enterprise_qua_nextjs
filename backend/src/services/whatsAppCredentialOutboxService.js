@@ -76,7 +76,8 @@ async function dispatchWhatsAppCredentialEmail(job) {
     });
     try {
       delivery = await mailerService.sendVendorIngestionEmail(emailPayload, 'onboarding');
-    } catch {
+    } catch (err) {
+      if (err?.code === 'MAIL_PROVIDERS_COOLING_DOWN') throw err;
       const error = new Error('WhatsApp vendor credential email provider request failed.');
       error.code = 'WHATSAPP_CREDENTIAL_EMAIL_FAILED';
       throw error;
@@ -89,7 +90,8 @@ async function dispatchWhatsAppCredentialEmail(job) {
         tempPassword,
         contactPhone: user.mobile,
       });
-    } catch {
+    } catch (err) {
+      if (err?.code === 'MAIL_PROVIDERS_COOLING_DOWN') throw err;
       const error = new Error('WhatsApp buyer credential email provider request failed.');
       error.code = 'WHATSAPP_CREDENTIAL_EMAIL_FAILED';
       throw error;

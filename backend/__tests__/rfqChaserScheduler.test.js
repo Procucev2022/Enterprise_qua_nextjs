@@ -51,6 +51,7 @@ beforeEach(() => {
   // Use fake timers so setTimeout never actually waits
   jest.useFakeTimers();
   // Clear timer registry between tests
+  delete RFQ.followUpData;
   scheduler.pendingTimers.clear();
   scheduler.pendingComparisonTimers.forEach((handle) => clearTimeout(handle));
   scheduler.pendingComparisonTimers.clear();
@@ -81,6 +82,7 @@ describe('scheduleVendorChaser', () => {
     const previousWaitUntil = globalThis.__CF_WAIT_UNTIL__;
     const waitUntil = jest.fn();
     const persistSpy = jest.spyOn(domainQueries, 'insertChaserJobsInDB').mockResolvedValue([]);
+    const dateNowSpy = jest.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-09T04:30:00.000Z')); // 10:00 AM IST (inside 9 AM - 9 PM window)
     globalThis.__CF_ENV__ = { DB: {} };
     globalThis.__CF_WAIT_UNTIL__ = waitUntil;
 
@@ -94,6 +96,59 @@ describe('scheduleVendorChaser', () => {
       expect(waitUntil).toHaveBeenCalledTimes(1);
       await Promise.all(waitUntil.mock.calls.map(([promise]) => promise));
     } finally {
+      if (previousEnv === undefined) delete globalThis.__CF_ENV__;
+      else globalThis.__CF_ENV__ = previousEnv;
+      if (previousWaitUntil === undefined) delete globalThis.__CF_WAIT_UNTIL__;
+      else globalThis.__CF_WAIT_UNTIL__ = previousWaitUntil;
+    }
+  });
+
+  test('sets the call time of each vendor from OBD_CALL_RULES', async () => {
+    const previousEnv = globalThis.__CF_ENV__;
+    const previousWaitUntil = globalThis.__CF_WAIT_UNTIL__;
+    const previousRules = process.env.OBD_CALL_RULES;
+    const persistSpy = jest.spyOn(domainQueries, 'insertChaserJobsInDB').mockResolvedValue([]);
+    const dateNowSpy = jest.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-09T04:30:00.000Z')); // 10:00 AM IST (inside 9 AM - 9 PM window)
+    globalThis.__CF_ENV__ = { DB: {} };
+    globalThis.__CF_WAIT_UNTIL__ = jest.fn();
+    const callRow = (rows) => rows.find((row) => row.channel === 'call');
+    const minutesUntil = (row) => Math.round((new Date(row.fireAt).getTime() - Date.now()) / 60000);
+
+    try {
+      delete process.env.OBD_CALL_RULES;
+      const cmRfq = { ...RFQ, assignedVendors: [{ id: VENDOR.id, inviteOrigin: 'cm_assigned' }] };
+      scheduler.scheduleVendorChaser(cmRfq, VENDOR);
+      expect(minutesUntil(callRow(persistSpy.mock.calls[0][0]))).toBe(60);
+
+      scheduler.scheduleVendorChaser(RFQ, VENDOR);
+      expect(minutesUntil(callRow(persistSpy.mock.calls[1][0]))).toBe(360);
+
+      process.env.OBD_CALL_RULES = JSON.stringify([{ name: 'cm_only', vendorType: 'cm_assigned', when: 'quote_pending', delayMinutes: 45 }]);
+      scheduler.scheduleVendorChaser(RFQ, VENDOR);
+      expect(callRow(persistSpy.mock.calls[2][0])).toBeUndefined();
+      expect(persistSpy.mock.calls[2][0]).toHaveLength(3);
+
+      process.env.OBD_CALL_RULES = 'not json';
+      scheduler.scheduleVendorChaser(RFQ, VENDOR);
+      expect(callRow(persistSpy.mock.calls[3][0])).toBeDefined();
+      expect(persistSpy.mock.calls[3][0].some((row) => row.id.endsWith('-call-raised'))).toBe(false);
+
+      // An rfq_raised rule adds a second call job with its own ID and delay.
+      process.env.OBD_CALL_RULES = JSON.stringify([
+        { name: 'raised', vendorType: 'auto_matched_network,buyer_uploaded', when: 'rfq_raised', delayMinutes: 2, promptId: '322752' },
+        { name: 'reminder', vendorType: 'auto_matched_network,buyer_uploaded', when: 'quote_pending', delayMinutes: 360 },
+      ]);
+      scheduler.scheduleVendorChaser(RFQ, VENDOR);
+      const rows = persistSpy.mock.calls[4][0];
+      expect(rows).toHaveLength(5);
+      const raisedRow = rows.find((row) => row.id.endsWith('-call-raised'));
+      expect(raisedRow).toMatchObject({ channel: 'call' });
+      expect(minutesUntil(raisedRow)).toBe(2);
+      expect(minutesUntil(rows.find((row) => row.id.endsWith('-call')))).toBe(360);
+    } finally {
+      dateNowSpy.mockRestore();
+      if (previousRules === undefined) delete process.env.OBD_CALL_RULES;
+      else process.env.OBD_CALL_RULES = previousRules;
       if (previousEnv === undefined) delete globalThis.__CF_ENV__;
       else globalThis.__CF_ENV__ = previousEnv;
       if (previousWaitUntil === undefined) delete globalThis.__CF_WAIT_UNTIL__;
@@ -760,6 +815,39 @@ describe('_dispatchWhatsApp', () => {
     expect(result.success).toBe(false);
     expect(result.error).toBe('network down');
   });
+
+  test('increments whatsappStats.sent only once on confirmed sent/received response and never on unconfirmed link_only', async () => {
+    const localRfq = {
+      id: 'rfq-wa-count-1',
+      rfqNumber: 'RFQ-WA-COUNT-1',
+      title: 'Pumps',
+      sourcingMode: 'mode_2',
+      assignedVendors: [{ ...VENDOR }],
+      followUpData: {
+        totalInvited: 1,
+        vendors: [{ ...VENDOR, whatsapp: { status: 'pending' } }],
+        whatsappStats: { total: 1, sent: 0, delivered: 0, read: 0, replied: 0 },
+      },
+    };
+    const spy = jest.spyOn(whatsAppService, 'sendRFQInvitationWhatsApp');
+
+    // Unconfirmed / link_only response -> count stays 0
+    spy.mockResolvedValueOnce({ success: true, status: 'link_only' });
+    const resUnconfirmed = await scheduler._dispatchWhatsApp(localRfq, VENDOR, null, 1, { preferFallback: true, persist: false });
+    expect(resUnconfirmed.success).toBe(false);
+    expect(localRfq.followUpData.whatsappStats.sent).toBe(0);
+
+    // Confirmed sent response -> count increments to 1
+    spy.mockResolvedValueOnce({ success: true, status: 'sent', messageId: 'wa-ok-1' });
+    const resSent = await scheduler._dispatchWhatsApp(localRfq, VENDOR, null, 1, { preferFallback: true, persist: false });
+    expect(resSent.success).toBe(true);
+    expect(localRfq.followUpData.whatsappStats.sent).toBe(1);
+
+    // Duplicate dispatch for same vendor -> count stays 1 (idempotent)
+    spy.mockResolvedValueOnce({ success: true, status: 'received', messageId: 'wa-ok-2' });
+    await scheduler._dispatchWhatsApp(localRfq, VENDOR, null, 1, { preferFallback: true, persist: false });
+    expect(localRfq.followUpData.whatsappStats.sent).toBe(1);
+  });
 });
 
 // ── _dispatchSms ──────────────────────────────────────────────────────────────
@@ -903,6 +991,94 @@ describe('_dispatchReminderEmail', () => {
       VENDOR.email,
       expect.objectContaining({ freeCreditsRemaining: null, isSubscribed: false })
     );
+  });
+
+  test('routes 24h reminder via direct RFQ mailbox with From and Reply-To set to configured direct address', async () => {
+    const directSpy = jest.spyOn(mailerService, 'vendorGatewayAddress').mockReturnValue('direct-rfq@procucev-test.example');
+    const fromSpy = jest.spyOn(mailerService, 'vendorFromAddress').mockReturnValue('Procucev Direct <direct-rfq@procucev-test.example>');
+    const spy = jest.spyOn(mailerService, 'sendRfqInviteEmail').mockResolvedValue({ sent: true });
+
+    const res = await scheduler._dispatchReminderEmail(RFQ, VENDOR, {});
+    expect(res).toEqual({ channel: 'email', sent: true });
+    expect(fromSpy).toHaveBeenCalledWith({ channel: 'direct' });
+    expect(directSpy).toHaveBeenCalledWith({ channel: 'direct' });
+    expect(spy).toHaveBeenCalledWith(
+      VENDOR.email,
+      expect.objectContaining({
+        isReminder: true,
+        inviteChannel: 'direct',
+        mailboxChannel: 'direct',
+        replyToQuoteAllowed: true,
+        from: 'Procucev Direct <direct-rfq@procucev-test.example>',
+        replyTo: 'direct-rfq@procucev-test.example',
+        senderMailbox: 'direct-rfq@procucev-test.example',
+      })
+    );
+  });
+
+  test('skips 24h reminder when RFQ is closed/stopped and marks durable job fired', async () => {
+    const sendSpy = jest.spyOn(mailerService, 'sendRfqInviteEmail');
+    const firedSpy = jest.spyOn(domainQueries, 'markChaserJobFiredInDB').mockResolvedValue();
+
+    const closedRes = await scheduler._dispatchReminderEmail(
+      { ...RFQ, status: 'Closed' },
+      VENDOR,
+      {},
+      'job-closed-24h',
+      1,
+      { preferFallback: true }
+    );
+    expect(closedRes).toEqual({ channel: 'email', skipped: true, reason: 'rfq_closed' });
+    expect(sendSpy).not.toHaveBeenCalled();
+    expect(firedSpy).toHaveBeenCalledWith('job-closed-24h');
+  });
+
+  test('skips 24h reminder when vendor already submitted a quote (portal or email) on live RFQ', async () => {
+    const storeService = require('../src/services/storeService');
+    const sendSpy = jest.spyOn(mailerService, 'sendRfqInviteEmail');
+    const firedSpy = jest.spyOn(domainQueries, 'markChaserJobFiredInDB').mockResolvedValue();
+
+    jest.spyOn(storeService, 'getRFQById').mockReturnValueOnce({
+      ...RFQ,
+      status: 'Open',
+      quotes: [{ vendorId: VENDOR.id, vendorEmail: 'other@sup.in', source: 'portal' }],
+    });
+    const portalQuoted = await scheduler._dispatchReminderEmail(RFQ, VENDOR, {}, 'job-portal-quoted');
+    expect(portalQuoted).toEqual({ channel: 'email', skipped: true, reason: 'quote_submitted' });
+    expect(firedSpy).toHaveBeenCalledWith('job-portal-quoted');
+
+    jest.spyOn(storeService, 'getRFQById').mockReturnValueOnce({
+      ...RFQ,
+      status: 'Open',
+      quotes: [{ vendorId: 'email-vendor-99', vendorEmail: 'APEX@SUPPLIER.COM', source: 'email' }],
+    });
+    const emailQuoted = await scheduler._dispatchReminderEmail(RFQ, VENDOR, {}, 'job-email-quoted');
+    expect(emailQuoted).toEqual({ channel: 'email', skipped: true, reason: 'quote_submitted' });
+    expect(firedSpy).toHaveBeenCalledWith('job-email-quoted');
+    expect(sendSpy).not.toHaveBeenCalled();
+  });
+
+  test('skips 24h reminder when followUpData marks email24h.is24hReminderSent already true', async () => {
+    const sendSpy = jest.spyOn(mailerService, 'sendRfqInviteEmail');
+    const firedSpy = jest.spyOn(domainQueries, 'markChaserJobFiredInDB').mockResolvedValue();
+
+    const dedupedRes = await scheduler._dispatchReminderEmail(
+      {
+        ...RFQ,
+        status: 'Open',
+        followUpData: {
+          vendors: [{ id: VENDOR.id, email: VENDOR.email, email24h: { is24hReminderSent: true, status: 'sent' } }],
+        },
+      },
+      VENDOR,
+      {},
+      'job-already-sent',
+      1,
+      { preferFallback: true }
+    );
+    expect(dedupedRes).toEqual({ channel: 'email', skipped: true, reason: 'already_sent' });
+    expect(sendSpy).not.toHaveBeenCalled();
+    expect(firedSpy).toHaveBeenCalledWith('job-already-sent');
   });
 });
 
@@ -1526,5 +1702,140 @@ describe('_updateLiveFollowUpStats coverage', () => {
         process.env.NODE_ENV = previousNodeEnv;
       }
     });
+  });
+});
+
+describe('isChaserDispatchEnabled (who may send reminders from the queue)', () => {
+  const d1Bridge = require('../src/db/d1Bridge');
+  let previousFlag;
+  let previousEnv;
+
+  beforeEach(() => {
+    previousFlag = process.env.CHASER_DISPATCH_ENABLED;
+    previousEnv = globalThis.__CF_ENV__;
+    delete process.env.CHASER_DISPATCH_ENABLED;
+    delete globalThis.__CF_ENV__;
+  });
+
+  afterEach(() => {
+    if (previousFlag === undefined) delete process.env.CHASER_DISPATCH_ENABLED;
+    else process.env.CHASER_DISPATCH_ENABLED = previousFlag;
+    if (previousEnv === undefined) delete globalThis.__CF_ENV__;
+    else globalThis.__CF_ENV__ = previousEnv;
+    jest.restoreAllMocks();
+  });
+
+  test('the Cloudflare Worker always sends, even when the flag says false', () => {
+    globalThis.__CF_ENV__ = { DB: {} };
+    process.env.CHASER_DISPATCH_ENABLED = 'false';
+    expect(scheduler.isChaserDispatchEnabled()).toBe(true);
+  });
+
+  test('a Node backend on the shared Cloudflare D1 does not send by default', () => {
+    jest.spyOn(d1Bridge, 'getD1HttpClient').mockReturnValue({ prepare: jest.fn() });
+    expect(scheduler.isChaserDispatchEnabled()).toBe(false);
+    process.env.CHASER_DISPATCH_ENABLED = ' TRUE ';
+    expect(scheduler.isChaserDispatchEnabled()).toBe(true);
+  });
+
+  test('a Node backend on its own database sends by default, unless switched off', () => {
+    jest.spyOn(d1Bridge, 'getD1HttpClient').mockReturnValue(null);
+    expect(scheduler.isChaserDispatchEnabled()).toBe(true);
+    process.env.CHASER_DISPATCH_ENABLED = 'false';
+    expect(scheduler.isChaserDispatchEnabled()).toBe(false);
+  });
+
+  test('when disabled, the queue is not claimed, boot recovery arms nothing, and timers send nothing', async () => {
+    jest.spyOn(d1Bridge, 'getD1HttpClient').mockReturnValue({ prepare: jest.fn() });
+    const claim = jest.spyOn(domainQueries, 'claimDueChaserJobsFromDB').mockResolvedValue([]);
+    const pending = jest.spyOn(domainQueries, 'getPendingChaserJobsFromDB').mockResolvedValue([]);
+    const info = jest.spyOn(logger, 'info').mockImplementation(() => {});
+
+    await expect(scheduler.dispatchDueChaserJobs()).resolves.toEqual({ claimed: 0, sent: 0, failed: 0, skipped: 0, disabled: true });
+    expect(claim).not.toHaveBeenCalled();
+
+    const previousNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'development';
+    try {
+      await scheduler.recoverChasersOnBoot();
+    } finally {
+      process.env.NODE_ENV = previousNodeEnv;
+    }
+    expect(pending).not.toHaveBeenCalled();
+
+    const fallback = jest.fn();
+    await scheduler._dispatchPersistedChaserOrFallback(Promise.resolve(false), fallback);
+    await scheduler._dispatchPersistedChaserOrFallback(Promise.resolve(true), fallback);
+    expect(fallback).not.toHaveBeenCalled();
+    expect(claim).not.toHaveBeenCalled();
+    expect(info.mock.calls.filter(([msg]) => String(msg).includes('does not send reminders')).length).toBeLessThanOrEqual(1);
+  });
+
+  test('when enabled, the queue is claimed as before', async () => {
+    jest.spyOn(d1Bridge, 'getD1HttpClient').mockReturnValue(null);
+    const claim = jest.spyOn(domainQueries, 'claimDueChaserJobsFromDB').mockResolvedValue([]);
+    jest.spyOn(logger, 'info').mockImplementation(() => {});
+    await expect(scheduler.dispatchDueChaserJobs()).resolves.toEqual({ claimed: 0, sent: 0, failed: 0, skipped: 0 });
+    expect(claim).toHaveBeenCalledTimes(1);
+
+    const fallback = jest.fn().mockResolvedValue(undefined);
+    await scheduler._dispatchPersistedChaserOrFallback(Promise.resolve(false), fallback);
+    expect(fallback).toHaveBeenCalledTimes(1);
+  });
+
+  test('_dispatchWhatsApp skips when RFQ is closed or vendor already submitted a quote', async () => {
+    const prevNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'development';
+    try {
+      const closedRes = await scheduler._dispatchWhatsApp(
+        { id: 'rfq-closed-wa', rfqNumber: 'RFQ-WA-CLOSED', status: 'Closed' },
+        { id: 'v-1', name: 'Vendor 1', phone: '9876543210' },
+        'job-wa-closed',
+        1,
+        { preferFallback: true, firedJobIds: [] }
+      );
+      expect(closedRes).toEqual({ channel: 'whatsapp', skipped: true, reason: 'rfq_closed' });
+
+      const quotedRes = await scheduler._dispatchWhatsApp(
+        {
+          id: 'rfq-quoted-wa',
+          rfqNumber: 'RFQ-WA-QUOTED',
+          status: 'Quotes Pending',
+          quotes: [{ vendorId: 'v-1', vendorName: 'Vendor 1' }],
+        },
+        { id: 'v-1', name: 'Vendor 1', phone: '9876543210' },
+        'job-wa-quoted',
+        1,
+        { preferFallback: true, firedJobIds: [] }
+      );
+      expect(quotedRes).toEqual({ channel: 'whatsapp', skipped: true, reason: 'quote_submitted' });
+    } finally {
+      process.env.NODE_ENV = prevNodeEnv;
+    }
+  });
+
+  test('computeRFQFollowUpTimes parses epoch, Date, MySQL DATETIME, UTC suffix, and null/invalid', () => {
+    expect(scheduler.computeRFQFollowUpTimes(null)).toEqual({ sms: null, call: null, whatsapp: null, email: null });
+    expect(scheduler.computeRFQFollowUpTimes('')).toEqual({ sms: null, call: null, whatsapp: null, email: null });
+    expect(scheduler.computeRFQFollowUpTimes('invalid-date')).toEqual({ sms: null, call: null, whatsapp: null, email: null });
+    const d = new Date('2026-12-09T12:30:00.000Z');
+    expect(scheduler.computeRFQFollowUpTimes(d).sms).toBe('2026-12-09T12:35:00.000Z');
+    expect(scheduler.computeRFQFollowUpTimes(d.getTime()).sms).toBe('2026-12-09T12:35:00.000Z');
+    expect(scheduler.computeRFQFollowUpTimes('2026-12-09 12:30:00').sms).toBe('2026-12-09T12:35:00.000Z');
+    expect(scheduler.computeRFQFollowUpTimes('2026-12-09 12:30:00 UTC').sms).toBe('2026-12-09T12:35:00.000Z');
+    expect(scheduler.computeRFQFollowUpTimes('   ').sms).toBeNull();
+    expect(scheduler.computeRFQFollowUpTimes(new Date('invalid')).sms).toBeNull();
+    expect(scheduler.computeRFQFollowUpTimes(Number.NaN).sms).toBeNull();
+
+    const ist = (local) => new Date(Date.parse(`${local}:00+05:30`)).toISOString();
+    const t7am = scheduler.computeRFQFollowUpTimes(ist('2026-12-09T07:00'));
+    expect(t7am.call).toBe(ist('2026-12-09T15:00'));
+    expect(t7am.whatsapp).toBe(ist('2026-12-09T21:00'));
+    const t6pm = scheduler.computeRFQFollowUpTimes(ist('2026-12-09T18:00'));
+    expect(t6pm.call).toBe(ist('2026-12-10T12:00'));
+    expect(t6pm.whatsapp).toBe(ist('2026-12-10T18:00'));
+    const t1030pm = scheduler.computeRFQFollowUpTimes(ist('2026-12-09T22:30'));
+    expect(t1030pm.call).toBe(ist('2026-12-10T15:00'));
+    expect(t1030pm.whatsapp).toBe(ist('2026-12-10T21:00'));
   });
 });

@@ -96,15 +96,21 @@ globalThis.__CF_WAIT_UNTIL__ = waitUntil;
 const appModule = await import('./app.js');
 const emailGatewayModule = await import('./services/emailGatewayService.js');
 const zohoReconciliationModule = await import('./services/zohoReconciliationService.js');
+const zohoWebhookQueriesModule = await import('./db/zohoWebhookQueries.js');
 const rfqChaserSchedulerModule = await import('./services/rfqChaserScheduler.js');
 const eventOutboxModule = await import('./services/eventOutboxService.js');
 const dailyRfqReportModule = await import('./services/dailyRfqReportService.js');
+const vendorStatSnapshotModule = await import('./db/vendorStatSnapshotQueries.js');
+const vendorSearchTextModule = await import('./db/vendorSearchTextQueries.js');
 const app = appModule.default || appModule;
 const emailGatewayService = emailGatewayModule.default || emailGatewayModule;
 const zohoReconciliationService = zohoReconciliationModule.default || zohoReconciliationModule;
+const zohoWebhookQueries = zohoWebhookQueriesModule.default || zohoWebhookQueriesModule;
 const rfqChaserScheduler = rfqChaserSchedulerModule.default || rfqChaserSchedulerModule;
 const eventOutboxService = eventOutboxModule.default || eventOutboxModule;
 const dailyRfqReportService = dailyRfqReportModule.default || dailyRfqReportModule;
+const vendorStatSnapshots = vendorStatSnapshotModule.default || vendorStatSnapshotModule;
+const vendorSearchText = vendorSearchTextModule.default || vendorSearchTextModule;
 
 const PORT = 4000;
 app.listen(PORT);
@@ -188,22 +194,40 @@ async function scheduled(controller, workerEnv, ctx) {
         ? [() => rfqChaserScheduler.dispatchDueV0BuyerQuotationJobs()]
         : []),
       () => storeService.closeExpiredRFQsDurably(),
-      () => emailGatewayService.pollBothInboxesOnce(undefined, undefined, { ensureHydrated: hydrate }),
+      () => emailGatewayService.pollBothInboxesOnce(),
     ]);
     return;
   }
   if (cron === DAILY_RFQ_REPORT_CRON) {
-    await hydrate();
     const scheduledTime = controller?.scheduledTime == null
       ? new Date()
       : new Date(controller.scheduledTime);
-    await dailyRfqReportService.runScheduledDailyRfqReport(scheduledTime);
+    // Housekeeping and whole-table aggregates run here, once a day at 00:30 UTC. The outbox purge
+    // used to run every 10 minutes and read ~1,000 rows each time to find a day's expired rows. Each
+    // vendor snapshot reads every vendor once, so KPI cards, the growth chart and directory category
+    // totals stop doing it per request (db/vendorStatSnapshotQueries.js).
+    await runCronJobsInTurn([
+      async () => {
+        await hydrate();
+        await dailyRfqReportService.runScheduledDailyRfqReport(scheduledTime);
+      },
+      () => eventOutboxService.purgeExpiredEventOutboxRows(),
+      () => zohoWebhookQueries.purgeExpiredWebhookEvents(),
+      () => vendorStatSnapshots.refreshVendorTotalsSnapshot(),
+      () => vendorStatSnapshots.refreshVendorCategorySnapshot(),
+    ]);
     return;
   }
   if (cron === ZOHO_RECONCILIATION_CRON) {
+    // A vendor snapshot that is missing (a database the daily run has not reached yet) or too old
+    // (a missed daily run) is written here, so KPI requests stop counting every vendor live within
+    // ten minutes instead of at the next 00:30 UTC run. A usable snapshot costs one row read.
+    // The vendor_search_text copy (migration 0055) then continues in small batches until it is
+    // complete; after that each run costs one row read.
     await runCronJobsInTurn([
-      () => zohoReconciliationService.reconcileOnce(),
-      () => eventOutboxService.purgeExpiredEventOutboxRows(),
+      () => zohoReconciliationService.reconcileOnce({ includePurge: false }),
+      () => vendorStatSnapshots.refreshMissingVendorStatSnapshots(),
+      () => vendorSearchText.backfillVendorSearchText(),
     ]);
     return;
   }
@@ -221,6 +245,8 @@ async function scheduled(controller, workerEnv, ctx) {
     () => eventOutboxService.dispatchScheduledEventOutboxJobs(),
     () => eventOutboxService.purgeExpiredEventOutboxRows(),
     () => storeService.closeExpiredRFQsDurably(),
+    () => vendorStatSnapshots.refreshMissingVendorStatSnapshots(),
+    () => vendorSearchText.backfillVendorSearchText(),
   ]);
 }
 

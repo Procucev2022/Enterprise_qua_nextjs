@@ -4,10 +4,15 @@ import {
   validatePincode,
   EMAIL_PATTERN,
   GSTIN_PATTERN,
+  validateGstin,
+  isGstValid,
   PHONE_PATTERN,
   INDIAN_MOBILE_PATTERN,
   EXACT_10_DIGIT_MOBILE_PATTERN,
   sanitize10DigitMobile,
+  mergePastedInputText,
+  applyTrimmedPaste,
+  applyMobilePaste,
   validateIndianMobileInput,
   PINCODE_PATTERN,
   INDIAN_PINCODE_PATTERN,
@@ -964,5 +969,81 @@ describe('resolveCityAndStateFromPostalResult', () => {
     expect(twentyEmails.length).toBeGreaterThan(200);
     expect(twentyEmails.length).toBeLessThanOrEqual(VENDOR_DIRECTORY_QUERY_SCHEMA.search.maxLength);
     expect(VENDOR_DIRECTORY_QUERY_SCHEMA.pageSize.max).toBe(200);
+  });
+});
+
+describe('validateGstin & isGstValid', () => {
+  test('accepts structurally valid 15-character Indian GSTINs including 33AAACI1607G2Z5 and 36AADCU8346F1Z3', () => {
+    expect(validateGstin('33AAACI1607G2Z5')).toEqual({ isValid: true });
+    expect(validateGstin('36AADCU8346F1Z3')).toEqual({ isValid: true });
+    expect(validateGstin(' 36aadcu8346f1z3 ')).toEqual({ isValid: true });
+    expect(isGstValid('33AAACI1607G2Z5')).toBe(true);
+    expect(isGstValid('36AADCU8346F1Z3')).toBe(true);
+  });
+
+  test('rejects invalid GSTIN inputs with specific error messages', () => {
+    expect(validateGstin('')).toEqual({ isValid: false, error: 'Please enter GSTIN' });
+    expect(validateGstin('   ')).toEqual({ isValid: false, error: 'Please enter GSTIN' });
+    expect(validateGstin(null)).toEqual({ isValid: false, error: 'Please enter GSTIN' });
+    expect(validateGstin('36AADCU8346F1Z')).toEqual({ isValid: false, error: 'GSTIN must contain exactly 15 characters' });
+    expect(validateGstin('00AADCU8346F1Z3')).toEqual({ isValid: false, error: 'Please enter a valid GST state code' });
+    expect(validateGstin('36123458346F1Z3')).toEqual({ isValid: false, error: 'Invalid PAN format in GSTIN' });
+    expect(validateGstin('36AADCU8346F0Z3')).toEqual({ isValid: false, error: 'Invalid entity code in GSTIN' });
+    expect(validateGstin('36AADCU8346F1A3')).toEqual({ isValid: false, error: 'Invalid GSTIN format: 14th character must be Z' });
+    expect(validateGstin('36AADCU8346F1Z!')).toEqual({ isValid: false, error: 'Please enter a valid GSTIN' });
+    expect(isGstValid('36AADCU8346F1Z!')).toBe(false);
+  });
+
+  test('mergePastedInputText, applyTrimmedPaste, and applyMobilePaste handle selection and non-string clipboard safely', () => {
+    expect(mergePastedInputText('abc', 1, 2, 'XYZ')).toBe('aXYZc');
+    expect(mergePastedInputText('abc', null, undefined, 'XYZ')).toBe('abcXYZ');
+
+    const onTrimmed = jest.fn();
+    const preventA = jest.fn();
+    applyTrimmedPaste(
+      {
+        preventDefault: preventA,
+        clipboardData: null,
+        currentTarget: { value: '', selectionStart: 0, selectionEnd: 0 },
+      },
+      onTrimmed
+    );
+    expect(preventA).not.toHaveBeenCalled();
+    expect(onTrimmed).not.toHaveBeenCalled();
+
+    applyTrimmedPaste(
+      {
+        preventDefault: preventA,
+        clipboardData: { getData: () => '  hello@test.com  ' },
+        currentTarget: { value: '', selectionStart: 0, selectionEnd: 0 },
+      },
+      onTrimmed
+    );
+    expect(preventA).toHaveBeenCalledTimes(1);
+    expect(onTrimmed).toHaveBeenCalledWith('hello@test.com');
+
+    const onMobile = jest.fn();
+    const preventB = jest.fn();
+    applyMobilePaste(
+      {
+        preventDefault: preventB,
+        clipboardData: undefined,
+        currentTarget: { value: '', selectionStart: 0, selectionEnd: 0 },
+      },
+      onMobile
+    );
+    expect(preventB).not.toHaveBeenCalled();
+    expect(onMobile).not.toHaveBeenCalled();
+
+    applyMobilePaste(
+      {
+        preventDefault: preventB,
+        clipboardData: { getData: () => '  +91 93818-77098  ' },
+        currentTarget: { value: '', selectionStart: 0, selectionEnd: 0 },
+      },
+      onMobile
+    );
+    expect(preventB).toHaveBeenCalledTimes(1);
+    expect(onMobile).toHaveBeenCalledWith('9381877098');
   });
 });

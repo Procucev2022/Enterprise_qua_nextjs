@@ -233,7 +233,7 @@ async function enrichVendorsForRfqs(rfqs, existingVendors = []) {
 async function loadAllVendorsForReport() {
   if (pool.hasStorage()) {
     try {
-      const res = await domainQueries.getVendorsPageFromDB({ limit: 5000, offset: 0 });
+      const res = await domainQueries.getVendorsPageFromDB({ limit: 5000, offset: 0, skipCount: true });
       if (res && Array.isArray(res.rows) && res.rows.length > 0) {
         return res.rows;
       }

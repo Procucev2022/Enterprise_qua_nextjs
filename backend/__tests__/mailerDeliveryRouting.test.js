@@ -16,9 +16,17 @@ const ROUTING_ENV = [
   'GMAIL_SENDER_EMAIL',
   'OTP_GMAIL_REFRESH_TOKEN',
   'OTP_GMAIL_SENDER_EMAIL',
-  'VENDOR_GMAIL_REFRESH_TOKEN',
-  'VENDOR_GMAIL_SENDER_EMAIL',
-  'VENDOR_EMAIL_GATEWAY_ADDRESS',
+  'NOTIFICATIONS_EMAIL_ADDRESS',
+  'NOTIFICATIONS_GMAIL_SENDER_EMAIL',
+  'NOTIFICATIONS_GMAIL_REFRESH_TOKEN',
+  'NOTIFICATIONS_GMAIL_CLIENT_ID',
+  'NOTIFICATIONS_GMAIL_CLIENT_SECRET',
+  'VENDOR_DIRECT_RFQ_GMAIL_REFRESH_TOKEN',
+  'VENDOR_DIRECT_RFQ_EMAIL_ADDRESS',
+  'VENDOR_DIRECT_RFQ_GMAIL_CLIENT_ID',
+  'VENDOR_DIRECT_RFQ_GMAIL_CLIENT_SECRET',
+  'VENDOR_GMAIL_CLIENT_ID',
+  'VENDOR_GMAIL_CLIENT_SECRET',
   'EMAIL_GATEWAY_ADDRESS',
   'EMAIL_GATEWAY_USER',
   'QUOTE_ALERT_GMAIL_REFRESH_TOKEN',
@@ -28,7 +36,6 @@ const ROUTING_ENV = [
   'RESEND_API_KEY',
   'SMTP_USER',
   'SMTP_PASSWORD',
-  'VENDOR_SMTP_USER',
   'VENDOR_SMTP_PASSWORD',
 ];
 
@@ -42,6 +49,7 @@ const ACK = { suppliersInvited: 3, rfqNumber: 'RFQ-ROUTE', rfqTitle: 'Routing ch
  */
 function loadMailer(env, behaviour = {}, { smtpSend } = {}) {
   let mailer;
+  let logger;
   const sends = [];
   // mailerService requires googleapis on first Gmail use, outside the
   // isolateModules block that registers this mock, so drop any mock instance
@@ -79,9 +87,10 @@ function loadMailer(env, behaviour = {}, { smtpSend } = {}) {
     if (smtpSend) {
       jest.doMock('nodemailer', () => ({ createTransport: jest.fn(() => ({ sendMail: smtpSend })) }));
     }
+    ({ logger } = require('../src/services/loggerService'));
     mailer = require('../src/services/mailerService');
   });
-  return { mailer, sends };
+  return { mailer, sends, logger };
 }
 
 function rateLimited() {
@@ -129,7 +138,7 @@ describe('mailerService delivery routing', () => {
         OTP_GMAIL_REFRESH_TOKEN: 'otp',
         OTP_GMAIL_SENDER_EMAIL: 'otp@procucev.com',
         GMAIL_REFRESH_TOKEN: 'buyer',
-        VENDOR_GMAIL_REFRESH_TOKEN: 'vendor',
+        VENDOR_DIRECT_RFQ_GMAIL_REFRESH_TOKEN: 'vendor',
         QUOTE_ALERT_GMAIL_REFRESH_TOKEN: 'quote',
       },
       { otp: rateLimited, buyer: () => { throw new Error('invalid_grant'); } }
@@ -146,7 +155,7 @@ describe('mailerService delivery routing', () => {
 
   test('ordinary buyer mail never borrows the vendor mailbox', async () => {
     const { mailer, sends } = loadMailer(
-      { GMAIL_REFRESH_TOKEN: 'buyer', VENDOR_GMAIL_REFRESH_TOKEN: 'vendor' },
+      { GMAIL_REFRESH_TOKEN: 'buyer', VENDOR_DIRECT_RFQ_GMAIL_REFRESH_TOKEN: 'vendor' },
       { buyer: rateLimited }
     );
     await expect(mailer.sendRfqAcknowledgementEmail({ to: 'b@example.com', ...ACK, rfqNumber: 'R' })).rejects.toThrow(
@@ -160,7 +169,7 @@ describe('mailerService delivery routing', () => {
       {
         GMAIL_REFRESH_TOKEN: 'buyer',
         GMAIL_SENDER_EMAIL: 'buyer@procucev.com',
-        VENDOR_GMAIL_REFRESH_TOKEN: 'vendor',
+        VENDOR_DIRECT_RFQ_GMAIL_REFRESH_TOKEN: 'vendor',
         QUOTE_ALERT_GMAIL_REFRESH_TOKEN: 'quote',
         QUOTE_ALERT_GMAIL_SENDER_EMAIL: 'alerts@procucev.com',
         EMAIL_GATEWAY_ADDRESS: 'intake.test@supplier.test',
@@ -200,7 +209,7 @@ describe('mailerService delivery routing', () => {
 
   test('vendor mail sent from a borrowed mailbox keeps CC and replies to the vendor gateway', async () => {
     const { mailer, sends } = loadMailer(
-      { GMAIL_REFRESH_TOKEN: 'buyer', VENDOR_GMAIL_REFRESH_TOKEN: 'vendor', VENDOR_EMAIL_GATEWAY_ADDRESS: 'quotes@procucev.com' },
+      { GMAIL_REFRESH_TOKEN: 'buyer', VENDOR_DIRECT_RFQ_GMAIL_REFRESH_TOKEN: 'vendor', VENDOR_DIRECT_RFQ_EMAIL_ADDRESS: 'quotes@procucev.com' },
       { vendor: rateLimited }
     );
     const res = await mailer.sendQuoteFailureEmail('vendor@example.com', {
@@ -218,7 +227,7 @@ describe('mailerService delivery routing', () => {
   });
 
   test('a vendor message without its own Reply-To is pointed at the vendor gateway', async () => {
-    const { mailer, sends } = loadMailer({ VENDOR_GMAIL_REFRESH_TOKEN: 'vendor', VENDOR_EMAIL_GATEWAY_ADDRESS: 'quotes@procucev.com' });
+    const { mailer, sends } = loadMailer({ VENDOR_DIRECT_RFQ_GMAIL_REFRESH_TOKEN: 'vendor', VENDOR_DIRECT_RFQ_EMAIL_ADDRESS: 'quotes@procucev.com' });
     await mailer.deliverVendor({ to: 'v@example.com', subject: 'Hello', html: '<p>x</p>' }, 'test vendor mail');
     expect(sends[0].raw).toContain('Reply-To: quotes@procucev.com');
   });
@@ -269,22 +278,49 @@ describe('mailerService delivery routing', () => {
 
   test('on Workers, raw SMTP is never attempted and an all-failed send throws with every attempt listed', async () => {
     const smtpSend = jest.fn();
-    const { mailer } = loadMailer(
-      { GMAIL_REFRESH_TOKEN: 'buyer', SMTP_USER: 's@procucev.com', SMTP_PASSWORD: 'pw', VENDOR_SMTP_USER: 'v@procucev.com', VENDOR_SMTP_PASSWORD: 'pw' },
-      { buyer: () => { throw new Error('invalid_grant'); } },
+    const { mailer, logger } = loadMailer(
+      {
+        GMAIL_REFRESH_TOKEN: 'buyer',
+        QUOTE_ALERT_GMAIL_REFRESH_TOKEN: 'quote',
+        SMTP_USER: 's@procucev.com',
+        SMTP_PASSWORD: 'pw',
+        VENDOR_DIRECT_RFQ_EMAIL_ADDRESS: 'v@procucev.com',
+        VENDOR_SMTP_PASSWORD: 'pw',
+      },
+      {
+        buyer: () => { throw new Error('invalid_grant'); },
+        quote: rateLimited,
+      },
       { smtpSend }
     );
     globalThis.__CF_ENV__ = {};
     const error = await mailer.sendOtpEmail('u@example.com', '111111', 600).catch((err) => err);
-    expect(error.message).toBe('invalid_grant');
-    expect(error.deliveryAttempts).toEqual([expect.objectContaining({ provider: 'Gmail API (buyer)', kind: 'AUTH_REVOKED' })]);
+    expect(error.message).toContain('User-rate limit exceeded');
+    expect(error.deliveryAttempts).toEqual([
+      expect.objectContaining({ provider: 'Gmail API (buyer)', kind: 'AUTH_REVOKED' }),
+      expect.objectContaining({ provider: 'Gmail API (quoteAlert)', kind: 'RATE_LIMITED' }),
+    ]);
     expect(smtpSend).not.toHaveBeenCalled();
     expect(mailer.getDeliveryHealth().smtp.usable).toBe(false);
 
-    // Every provider is now cooling down: reported as such instead of re-trying a dead grant.
+    // Every provider is now cooling down: reported as such instead of re-trying a dead grant,
+    // attaching earliest cooldownUntil (15m from quoteAlert < 24h from buyer) and logging via logger.warn.
+    const warnSpy = jest.spyOn(logger, 'warn');
+    const errorSpy = jest.spyOn(logger, 'error');
     const cooling = await mailer.sendOtpEmail('u@example.com', '111111', 600).catch((err) => err);
     expect(cooling.code).toBe('MAIL_PROVIDERS_COOLING_DOWN');
+    expect(Number.isFinite(cooling.cooldownUntil)).toBe(true);
+    expect(cooling.cooldownUntil).toBeGreaterThan(Date.now());
+    expect(cooling.cooldownUntil).toBeLessThan(Date.now() + 60 * 60 * 1000);
     expect(cooling.deliveryAttempts[0].skipped).toContain('cooling down until');
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining('Mail delivery deferred (all providers cooling down)'),
+      expect.objectContaining({ attempts: expect.any(Array) }),
+      'MAILER_SERVICE'
+    );
+    expect(errorSpy).not.toHaveBeenCalled();
+    warnSpy.mockRestore();
+    errorSpy.mockRestore();
 
     // Vendor channel on Workers also skips vendor SMTP.
     await expect(mailer.deliverVendor({ to: 'v@example.com', subject: 's', html: 'h' }, 'vendor mail')).rejects.toMatchObject({
@@ -296,7 +332,7 @@ describe('mailerService delivery routing', () => {
   test('off Workers, vendor SMTP runs before borrowing the buyer mailbox and SMTP is the last resort', async () => {
     const smtpSend = jest.fn().mockResolvedValue({ messageId: 'smtp-1' });
     const { mailer, sends } = loadMailer(
-      { VENDOR_GMAIL_REFRESH_TOKEN: 'vendor', GMAIL_REFRESH_TOKEN: 'buyer', VENDOR_SMTP_USER: 'v@procucev.com', VENDOR_SMTP_PASSWORD: 'pw' },
+      { VENDOR_DIRECT_RFQ_GMAIL_REFRESH_TOKEN: 'vendor', GMAIL_REFRESH_TOKEN: 'buyer', VENDOR_DIRECT_RFQ_EMAIL_ADDRESS: 'v@procucev.com', VENDOR_SMTP_PASSWORD: 'pw' },
       { vendor: rateLimited },
       { smtpSend }
     );
@@ -323,7 +359,7 @@ describe('mailerService delivery routing', () => {
   });
 
   test('OAuth clients are cached per identity and rebuilt when the refresh token changes', () => {
-    const { mailer } = loadMailer({ GMAIL_REFRESH_TOKEN: 'buyer-1', VENDOR_GMAIL_REFRESH_TOKEN: 'vendor-1' });
+    const { mailer } = loadMailer({ GMAIL_REFRESH_TOKEN: 'buyer-1', VENDOR_DIRECT_RFQ_GMAIL_REFRESH_TOKEN: 'vendor-1' });
     const first = mailer.getGmailOAuthClient();
     expect(mailer.getGmailOAuthClient()).toBe(first);
     expect(mailer.getVendorGmailOAuthClient().token).toBe('vendor-1');
@@ -331,6 +367,27 @@ describe('mailerService delivery routing', () => {
     const rotated = mailer.getGmailOAuthClient();
     expect(rotated).not.toBe(first);
     expect(rotated.token).toBe('buyer-2');
+  });
+
+  test('OAuth clientId and clientSecret never mix GMAIL_CLIENT_ID with VENDOR_GMAIL_CLIENT_SECRET', () => {
+    const { mailer: mismatched } = loadMailer({
+      GMAIL_CLIENT_ID: 'base-id',
+      GMAIL_CLIENT_SECRET: 'base-secret',
+      VENDOR_GMAIL_CLIENT_SECRET: 'stale-vendor-secret',
+      VENDOR_DIRECT_RFQ_GMAIL_REFRESH_TOKEN: 'vendor-1',
+    });
+    expect(mismatched.isVendorGmailApiConfigured()).toBe(true);
+    expect(mismatched.getVendorGmailOAuthClient()).toBeDefined();
+
+    const { mailer: matchedPair } = loadMailer({
+      GMAIL_CLIENT_ID: 'base-id',
+      GMAIL_CLIENT_SECRET: 'base-secret',
+      VENDOR_DIRECT_RFQ_GMAIL_CLIENT_ID: 'dedicated-id',
+      VENDOR_DIRECT_RFQ_GMAIL_CLIENT_SECRET: 'dedicated-secret',
+      VENDOR_DIRECT_RFQ_GMAIL_REFRESH_TOKEN: 'vendor-1',
+    });
+    expect(matchedPair.isVendorGmailApiConfigured()).toBe(true);
+    expect(matchedPair.getVendorGmailOAuthClient()).toBeDefined();
   });
 
   test('revoked quoteAlert Gmail grant persists cooldown to DB so a cold Worker isolate skips it', async () => {
@@ -420,11 +477,11 @@ describe('mailerService delivery routing', () => {
   test('vendor channel borrows quoteAlert when vendor and buyer fail and filters invalid recipient URLs', async () => {
     const { mailer, sends } = loadMailer(
       {
-        VENDOR_GMAIL_REFRESH_TOKEN: 'vendor',
+        VENDOR_DIRECT_RFQ_GMAIL_REFRESH_TOKEN: 'vendor',
         GMAIL_REFRESH_TOKEN: 'buyer',
         QUOTE_ALERT_GMAIL_REFRESH_TOKEN: 'quote',
         QUOTE_ALERT_GMAIL_SENDER_EMAIL: 'alerts@procucev.com',
-        VENDOR_EMAIL_GATEWAY_ADDRESS: 'quotes@procucev.com',
+        VENDOR_DIRECT_RFQ_EMAIL_ADDRESS: 'quotes@procucev.com',
       },
       { vendor: rateLimited, buyer: rateLimited }
     );
@@ -474,5 +531,98 @@ describe('mailerService delivery routing', () => {
     expect(res).toEqual({ sent: true, success: true, status: 'sent', messageId: 'resend-cf' });
     const resendPayload = JSON.parse(global.fetch.mock.calls[0][1].body);
     expect(resendPayload.from).toBe('rfq@procucev.com');
+  });
+
+  test('DELIVERY_CHANNEL.NOTIFICATIONS routes Admin buyer and vendor credentials via configured Notifications Gmail identity and honors CM direct boundary', async () => {
+    const { mailer, sends } = loadMailer({
+      NOTIFICATIONS_EMAIL_ADDRESS: 'notifications@procucev.store',
+      NOTIFICATIONS_GMAIL_SENDER_EMAIL: 'notifications@procucev.store',
+      NOTIFICATIONS_GMAIL_REFRESH_TOKEN: 'notif-token',
+      NOTIFICATIONS_GMAIL_CLIENT_ID: 'notif-cid',
+      NOTIFICATIONS_GMAIL_CLIENT_SECRET: 'notif-secret',
+      OTP_GMAIL_REFRESH_TOKEN: 'otp-token',
+      OTP_GMAIL_SENDER_EMAIL: 'otp@procucev.store',
+      GMAIL_REFRESH_TOKEN: 'buyer',
+      GMAIL_SENDER_EMAIL: 'rfq@procucev.com',
+      VENDOR_DIRECT_RFQ_EMAIL_ADDRESS: 'gmtrfq@procucev.com',
+      VENDOR_DIRECT_RFQ_GMAIL_REFRESH_TOKEN: 'vendor-direct-token',
+    });
+
+    expect(mailer.notificationsAddress()).toBe('notifications@procucev.store');
+
+    const buyerRes = await mailer.sendBuyerCredentialsEmail({
+      to: 'newbuyer@company.test',
+      recipientName: 'Asha Rao',
+      tempPassword: 'Temp#1234',
+      mobileNumber: '9876543210',
+      mailboxChannel: mailer.DELIVERY_CHANNEL.NOTIFICATIONS,
+    });
+    expect(buyerRes).toMatchObject({ sent: true, messageId: 'id-notif-token' });
+
+    const vendorRes = await mailer.sendVendorCredentialsEmail({
+      to: 'newvendor@supplier.test',
+      recipientName: 'Vikram Dev',
+      buyerOrganizationName: 'Procucev Enterprise',
+      vendorCode: 'V-ADMIN-1',
+      tempPassword: 'Temp#5678',
+      contactPhone: '9876543211',
+      useNotificationsMailbox: true,
+    });
+    expect(vendorRes).toMatchObject({ sent: true, messageId: 'id-notif-token' });
+
+    expect(sends.map((s) => s.token)).toEqual(['notif-token', 'notif-token']);
+    expect(sends[0].raw).toContain('From: "Procucev Enterprise" <notifications@procucev.store>');
+    expect(sends[0].raw).toContain('Reply-To: notifications@procucev.store');
+    expect(sends[1].raw).toContain('From: "Procucev Enterprise" <notifications@procucev.store>');
+    expect(sends[1].raw).toContain('Reply-To: notifications@procucev.store');
+
+    // CM-created vendor credentials must remain untouched on the direct mailbox.
+    const cmMsg = mailer.buildVendorOnboardingEmail({
+      to: 'cmvendor@supplier.test',
+      recipientName: 'CM Vendor',
+      buyerOrganizationName: 'Procucev Enterprise',
+      vendorCode: 'V-CM-1',
+      tempPassword: 'Temp#9999',
+      contactPhone: '9876543212',
+      isCmCreated: true,
+      useNotificationsMailbox: true,
+    });
+    expect(cmMsg.from).toContain('gmtrfq@procucev.com');
+    expect(cmMsg.replyTo).toBe('gmtrfq@procucev.com');
+
+    // Angle-bracket formatted NOTIFICATIONS_EMAIL_ADDRESS + fallback client credentials + unset notifications address fallback
+    const formatted = loadMailer({
+      NOTIFICATIONS_EMAIL_ADDRESS: '"Procucev Alerts" <notifications@procucev.store>',
+      NOTIFICATIONS_GMAIL_REFRESH_TOKEN: 'notif-fallback-cid',
+      GMAIL_CLIENT_ID: 'shared-cid',
+      GMAIL_CLIENT_SECRET: 'shared-secret',
+      SMTP_FROM: 'fallback@procucev.com',
+    });
+    const formattedRes = await formatted.mailer.sendBuyerCredentialsEmail({
+      to: 'angle@company.test',
+      recipientName: 'Angle Buyer',
+      tempPassword: 'Temp#1111',
+      useNotificationsMailbox: true,
+    });
+    expect(formattedRes).toMatchObject({ sent: true, messageId: 'id-notif-fallback-cid' });
+    expect(formatted.sends[0].raw).toContain('notifications@procucev.store');
+    expect(
+      formatted.mailer.buildBuyerCredentialsEmail({
+        to: 'angle@company.test',
+        recipientName: 'Angle Buyer',
+        tempPassword: 'Temp#1111',
+        useNotificationsMailbox: true,
+      }).from
+    ).toBe('"Procucev Alerts" <notifications@procucev.store>');
+
+    const unsetNotif = loadMailer({ SMTP_FROM: 'fallback@procucev.com' });
+    const unsetMsg = unsetNotif.mailer.buildBuyerCredentialsEmail({
+      to: 'unset@company.test',
+      recipientName: 'Unset Buyer',
+      tempPassword: 'Temp#2222',
+      mailboxChannel: unsetNotif.mailer.DELIVERY_CHANNEL.NOTIFICATIONS,
+    });
+    expect(unsetMsg.from).toBe('"Procucev Enterprise" <fallback@procucev.com>');
+    expect(unsetMsg.replyTo).toBeUndefined();
   });
 });

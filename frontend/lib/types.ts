@@ -2,6 +2,15 @@ import type { ReactNode } from 'react';
 
 export type UserRole = 'buyer' | 'category_manager' | 'vendor' | 'admin';
 
+/** Collections the route loader keeps loaded, each with its own freshness record. */
+export type RouteDataKey = 'rfqs' | 'bootstrap' | 'activeBuyerAccount' | 'aiFeed' | 'vendorCredits' | 'adminAccounts';
+
+/** When a collection's last successful load started, and how many API writes had settled by then. */
+export interface RouteDataLoad {
+  startedAt: number;
+  settledWrites: number;
+}
+
 export type SourcingMode = 'mode_0' | 'mode_1' | 'mode_2' | 'mode_3';
 
 export type VendorSubscriptionPlan = 'premium' | 'connect' | 'select' | 'premium_network' | 'unlimited';
@@ -75,12 +84,17 @@ export interface LineItemQuote {
   gstAmount?: number;
   leadTimeDays?: number;
   warrantyYears?: number;
+  warranty?: number;
   remarks?: string;
+  initialQuotedPrice?: number;
+  finalNegotiatedPrice?: number;
 }
 
 export interface QuoteComparison {
   vendorId: string;
   vendorName: string;
+  vendorEmail?: string;
+  vendorPhone?: string;
   vendorCategory: 'Client List' | 'Procucev - AI Rec' | 'Procucev Network';
   unitPrice: number;
   totalPrice: number;
@@ -110,6 +124,8 @@ export interface QuoteComparison {
   attachments?: RFQQuoteAttachment[];
   status?: string;
   awarded?: boolean;
+  initialQuotedPrice?: number;
+  finalNegotiatedPrice?: number;
   scoreBreakdown?: {
     price: { score: number; weighted: number; maxWeight: number };
     leadTime: { score: number; weighted: number; maxWeight: number };
@@ -128,7 +144,7 @@ export interface RFQQuoteAttachment {
 export type FollowUpChannel = 'call' | 'whatsapp' | 'sms';
 
 export interface VendorChannelCall {
-  status: 'completed' | 'connected' | 'in_progress' | 'voicemail' | 'failed' | 'scheduled' | 'not_dispatched';
+  status: 'completed' | 'connected' | 'in_progress' | 'voicemail' | 'no_answer' | 'busy' | 'ringing' | 'failed' | 'scheduled' | 'not_dispatched' | 'STOPPED (QUOTED)';
   lastAttempt: string;
   duration?: string;
   summary?: string;
@@ -137,20 +153,20 @@ export interface VendorChannelCall {
 }
 
 export interface VendorChannelWhatsApp {
-  status: 'read' | 'delivered' | 'replied' | 'pending' | 'failed' | 'not_dispatched';
+  status: 'sent' | 'read' | 'delivered' | 'replied' | 'pending' | 'failed' | 'not_dispatched' | 'STOPPED (QUOTED)';
   lastAttempt: string;
   messagePreview?: string;
   linkClicked?: boolean;
 }
 
 export interface VendorChannelSMS {
-  status: 'delivered' | 'sent' | 'clicked' | 'failed' | 'pending' | 'not_dispatched';
+  status: 'delivered' | 'sent' | 'clicked' | 'failed' | 'pending' | 'not_dispatched' | 'STOPPED (QUOTED)';
   lastAttempt: string;
   deliveryReport?: string;
 }
 
 export interface VendorChannelEmail {
-  status: 'sent' | 'delivered' | 'opened' | 'pending' | 'reminded_24h';
+  status: 'sent' | 'delivered' | 'opened' | 'pending' | 'reminded_24h' | 'STOPPED (QUOTED)';
   lastAttempt: string;
   is24hReminderSent: boolean;
   subject?: string;
@@ -159,9 +175,12 @@ export interface VendorChannelEmail {
 export interface VendorFollowUpRecord {
   id?: string;
   name?: string;
+  companyName?: string | null;
   vendorId: string;
   vendorName: string;
   phone: string;
+  vendorPhone?: string | null;
+  vendorEmail?: string | null;
   contactPerson: string;
   isBuyerUploaded?: boolean | null;
   source?: string | null;
@@ -180,7 +199,7 @@ export interface VendorFollowUpRecord {
   lastInteraction: string;
   /** Undefined when the server holds no outreach record for the vendor. It is never a substitute zero. */
   attemptsCount?: number;
-  bidStatus: 'Submitted' | 'In Progress' | 'Pending' | 'Declined';
+  bidStatus: 'Submitted' | 'Quote Submitted' | 'Not Quoted' | 'In Progress' | 'Pending' | 'Declined';
 }
 
 export interface RFQFollowUpBreakdown {
@@ -212,6 +231,7 @@ export interface RFQFollowUpBreakdown {
     opened: number;
   };
   vendors: VendorFollowUpRecord[];
+  scheduledTimes?: RFQNextFollowUpTimes;
   nextScheduledChaser?: string;
   autoChasingEnabled: boolean;
 }
@@ -459,6 +479,8 @@ export interface FetchAllVendorsOptions {
   /** Filter to only subscription (paid/tier) vendors. */
   subscription?: boolean;
   subscriptionOnly?: boolean;
+  /** Filter to only buyer-uploaded vendors (across all buyers for CM/Admin; scoped to own for buyer). */
+  buyerUploadedOnly?: boolean;
 }
 
 /** Outcome of fetching one page of the full (unfiltered-by-category) vendor directory. */
@@ -660,6 +682,22 @@ export interface RFQAiSummary {
   generatedAt: string;
 }
 
+/**
+ * Whether the signed-in vendor is on an RFQ's invite list, decided by the server. A vendor's copy
+ * of an RFQ carries only its own assignedVendors entry, never the other invited suppliers, so the
+ * vendor portal reads this instead of searching the list. Absent for buyers and category managers.
+ */
+export interface VendorRfqViewerAssignment {
+  /** The RFQ has an invite list (assignedVendors, or followUpData.vendors when it has none). */
+  hasAssignedVendors: boolean;
+  /** The signed-in vendor is on that list, by id, email or name. */
+  isAssigned: boolean;
+  /** Assignment provenance for Mode 2 ('buyer_uploaded' vs 'procucev_network'). */
+  source?: string;
+  /** True when the vendor is on the buyer's own directory for this RFQ (Client Exclusive). */
+  isDirectClient?: boolean;
+}
+
 export interface RFQItem {
   id: string;
   rfqNumber: string;
@@ -722,6 +760,8 @@ export interface RFQItem {
    * category-manager/all-rfqs.tsx's "Invite Vendors" action.
    */
   assignedVendors?: RFQAssignedVendor[];
+  /** Set on a vendor's copy of the RFQ. See VendorRfqViewerAssignment. */
+  viewerAssignment?: VendorRfqViewerAssignment;
   /** Count of Procucev network vendors associated with this RFQ version */
   procucevVendorCount?: number;
   /** Whether RFQ is pending manual vendor assignment by a Category Manager */
@@ -740,9 +780,11 @@ export interface RFQItem {
   extendedByEmail?: string | null;
   buyerDetailsHidden?: boolean;
   buyerDetailsHiddenUntil?: string;
+  buyerDetailsVisibleUntil?: string;
   buyerName?: string;
   buyerCompany?: string;
   buyerEmail?: string;
+  buyerPhone?: string;
   buyerContact?: string;
   poFinalised?: boolean;
   poNumber?: string;
@@ -800,6 +842,7 @@ export interface RFQBroadcast {
 export interface RFQAssignedVendor {
   id?: string;
   name: string;
+  companyName?: string | null;
   /** Ownership fields copied from the vendor record. isBuyerUploaded (vendor-summary) reads them. */
   isBuyerUploaded?: boolean | null;
   isProcucevNetwork?: boolean | null;
@@ -939,6 +982,8 @@ export interface VendorOpportunity {
   sourcingMode?: string;
   category?: string;
   assignedVendors?: RFQAssignedVendor[];
+  /** Copied from the RFQ (RFQItem.viewerAssignment). */
+  viewerAssignment?: VendorRfqViewerAssignment;
   createdAt?: string;
 }
 
@@ -1079,6 +1124,7 @@ export interface VendorEvaluationSelectOption {
   phone: string | null;
   isBuyerUploaded: boolean;
   overallScore: number | null;
+  buyerAttribution?: string | null;
 }
 
 /** Props of the buyer evaluation summary screen. */
@@ -1086,6 +1132,7 @@ export interface VendorEvaluationSummaryProps {
   evaluationRecord?: VendorEvaluationRecord | null;
   vendorEvaluation?: VendorEvaluationRecord | null;
   onBack?: () => void;
+  portalMode?: 'buyer' | 'management';
 }
 
 export interface VendorEvaluationRecord {
@@ -2470,6 +2517,8 @@ export interface UserSession {
    */
   vendorMasterUploaded?: boolean;
   authMethod?: 'PASSWORD' | 'EMAIL_OTP' | 'TEMP_PASSWORD' | 'INSTANT_DEMO';
+  emailVerified?: boolean;
+  verificationStatus?: string | null;
 }
 
 export interface BuyerOnboardingPayload {
@@ -2617,13 +2666,30 @@ export interface RFQEmailMetadata {
   attachmentNames: string[];
 }
 
+/** Lossless 2D sheet grid parsed from an uploaded Excel/CSV workbook. */
+export interface StructuredSpreadsheetSheet {
+  name: string;
+  rows: string[][];
+  /** 0-based row indices within `rows` that were wide merged banner rows. */
+  bannerRows?: number[];
+  totalRows: number;
+}
+
+/** Structured workbook payload posted alongside documentText on Excel uploads. */
+export interface StructuredSpreadsheetPayload {
+  sheets: StructuredSpreadsheetSheet[];
+  skippedHiddenSheets?: number;
+}
+
 /**
- * Document posted to POST /api/rfqs/extract. Spreadsheets are flattened to text
- * in the browser; PDFs and images travel as base64 with their MIME type.
+ * Document posted to POST /api/rfqs/extract. Spreadsheets are parsed into a
+ * lossless 2D grid plus flattened text in the browser; PDFs and images travel
+ * via R2 staging (`fileKey`) or base64 with their MIME type.
  */
 export interface RFQExtractionRequest {
   fileName: string;
   documentText?: string;
+  spreadsheetData?: StructuredSpreadsheetPayload;
   inlineData?: string;
   /** Preferred over inlineData for a binary document — see stageDocumentForExtraction. */
   fileKey?: string;
@@ -2633,6 +2699,8 @@ export interface RFQExtractionRequest {
 /** Which model produced the extraction, for display in the review step. */
 export interface RFQExtractionMeta {
   model: string;
+  extractionMethod?: string;
+  durationMs?: number;
   deliveryDate?: string | null;
   majorCategory?: string | null;
   minorCategory?: string | null;
@@ -4006,6 +4074,8 @@ export interface ActionCenterSummaryPopupModalProps<T = Record<string, unknown>>
   searchPlaceholder?: string;
   searchKeys?: string[];
   initialPageSize?: number;
+  isLoading?: boolean;
+  error?: string | null;
 }
 
 /** Category properties present on a resolved assigned/invited supplier entry. */
@@ -4142,6 +4212,7 @@ export interface BidComparisonLineItemPricing {
 /** Computed commercial summary values for one vendor quote column. */
 export interface BidComparisonQuoteSummary {
   basicAmount: number | null;
+  discountAmount: number | null;
   gstAmount: number | null;
   totalAmount: number | null;
   deliveryCharges: number;
@@ -4239,4 +4310,252 @@ export type WorkspaceBasePath = '/admin' | '/category-manager';
 /** Shared props for route-prefix-aware oversight view adapters. */
 export interface WorkspaceViewProps {
   basePath?: WorkspaceBasePath;
+}
+
+export type AdminAccountRole = 'buyer' | 'vendor';
+
+export type AdminAccountRoleFilter = 'all' | AdminAccountRole;
+
+export type AdminAccountSortField =
+  | 'companyName'
+  | 'name'
+  | 'email'
+  | 'phone'
+  | 'address'
+  | 'registerDate'
+  | 'role'
+  | 'status';
+
+export interface AdminAccountRecord {
+  id: string;
+  companyName: string;
+  name: string;
+  email: string;
+  phone: string;
+  address: string;
+  registerDate: string;
+  role: AdminAccountRole;
+  status: string;
+  organizationId?: string | null;
+}
+
+export interface AdminAccountsCounts {
+  allAccountsCount: number;
+  buyersCount: number;
+  vendorsCount: number;
+  rfqsCount: number;
+}
+
+export interface AdminAccountsResponse {
+  success: boolean;
+  accounts: AdminAccountRecord[];
+  counts: AdminAccountsCounts;
+  totalMatching?: number;
+  hasMore?: boolean;
+  buyerAccounts?: BuyerAccount[];
+  vendors?: VendorEntry[];
+  error?: string;
+  aborted?: boolean;
+}
+
+export interface AdminAccountCreatePayload {
+  role: AdminAccountRole;
+  email: string;
+  phone: string;
+  companyName?: string;
+  name?: string;
+  address?: string;
+  password?: string;
+}
+
+export interface AdminAccountMutationResponse {
+  success: boolean;
+  account?: AdminAccountRecord;
+  accounts?: AdminAccountRecord[];
+  counts?: AdminAccountsCounts;
+  buyerAccounts?: BuyerAccount[];
+  vendors?: VendorEntry[];
+  removedId?: string;
+  removedEmail?: string;
+  message?: string;
+  error?: string;
+  details?: Record<string, string>;
+}
+
+/** Result of resolving and validating submitted division and category tags on buyer vendor forms. */
+export type VendorSubmittedCategoriesResult =
+  | {
+      ok: true;
+      majorCategory: string;
+      minorCategories: string[];
+      majorCategories: string[];
+    }
+  | {
+      ok: false;
+      title: string;
+      message: string;
+    };
+
+/** Props for the shared AddVendorButton component (trigger button + Add Vendor modal). */
+export interface AddVendorButtonProps {
+  /** Optional callback invoked after the backend confirms creating a vendor. */
+  onVendorAdded?: (vendor: VendorEntry) => void | Promise<void>;
+  /** Optional callback invoked after the backend confirms creating or inviting a vendor. */
+  onSuccess?: (vendor: VendorEntry) => void | Promise<void>;
+  /** Optional RFQ ID or RFQ number when adding/inviting a vendor directly from an RFQ Details page. */
+  rfqId?: string;
+  /** Optional CSS class override for the trigger button. */
+  buttonClassName?: string;
+  /** Optional icon size in pixels for the `+` icon inside the trigger button (default 14). */
+  iconSize?: number;
+  /** Optional `data-testid` attribute for the trigger button (default `'open-add-vendor-modal'`). */
+  testId?: string;
+}
+
+/**
+ * Props for `LoadingValue`: an inline spinner shown in place of a count, amount or
+ * badge value whose data is still being fetched, so the screen never shows a zero
+ * or a dash that is not real.
+ */
+export interface LoadingValueProps {
+  /** True while the value is still being fetched. When false, `children` render unchanged. */
+  loading: boolean;
+  /** The real value, rendered once loading has finished. */
+  children?: ReactNode;
+  /** Accessible name and tooltip for the spinner. Defaults to `UI_STRINGS.loadingStates.value`. */
+  label?: string;
+  /** Icon size in pixels. Defaults to `LOADING_INDICATOR_SIZES.value`. */
+  size?: number;
+  /** Extra classes for the spinner wrapper, e.g. a text colour matching the value it replaces. */
+  className?: string;
+  /** `data-testid` for the spinner wrapper. Defaults to `LOADING_INDICATOR_TEST_IDS.value`. */
+  testId?: string;
+}
+
+/**
+ * Props for `LoadingState`: a block placeholder (spinner plus message) for a list,
+ * table body, chart or panel whose data is still being fetched.
+ */
+export interface LoadingStateProps {
+  /** Message under the spinner. Defaults to `UI_STRINGS.loadingStates.fetching`. */
+  message?: string;
+  /** Icon size in pixels. Defaults to `LOADING_INDICATOR_SIZES.block` (or `.compact` when `compact`). */
+  size?: number;
+  /** Uses less vertical padding, for table rows, dropdowns and small cards. */
+  compact?: boolean;
+  /** Extra classes for the wrapper. */
+  className?: string;
+  /** `data-testid` for the wrapper. Defaults to `LOADING_INDICATOR_TEST_IDS.state`. */
+  testId?: string;
+}
+
+/** Props for `LoadingTableRow`: a full-width table row holding a `LoadingState`. */
+export interface LoadingTableRowProps {
+  /** Number of columns the row spans. */
+  colSpan: number;
+  /** Message under the spinner. Defaults to `UI_STRINGS.loadingStates.fetching`. */
+  message?: string;
+  /** `data-testid` for the row. Defaults to `LOADING_INDICATOR_TEST_IDS.tableRow`. */
+  testId?: string;
+}
+
+/**
+ * Props for `SyncingIndicator`: a small "Syncing…" badge shown while data that is
+ * already on screen is being refreshed in the background.
+ */
+export interface SyncingIndicatorProps {
+  /** True while the refresh is in flight. Nothing renders when false. */
+  active: boolean;
+  /** Badge text. Defaults to `UI_STRINGS.loadingStates.syncing`. */
+  label?: string;
+  /** Extra classes for the badge. */
+  className?: string;
+  /** `data-testid` for the badge. Defaults to `LOADING_INDICATOR_TEST_IDS.syncing`. */
+  testId?: string;
+}
+
+
+export interface CategorySummaryMinorCategory {
+  name: string;
+  rfqsCount: number;
+  quotesCount: number;
+  availableVendorsCount: number;
+}
+
+export type CategoryDemandStatus = 'High Demand' | 'Optimal' | 'Growing' | 'Emerging' | 'No Activity';
+
+export interface CategorySummaryDivision {
+  division: string;
+  categoriesCount: number;
+  rfqsCount: number;
+  quotesCount: number;
+  growthPercentage: number | null;
+  demandStatus: CategoryDemandStatus;
+  activeBuyers: string[];
+  availableVendorsCount: number;
+  minorCategories: CategorySummaryMinorCategory[];
+}
+
+export interface CategorySummaryAllCategory {
+  categoryName: string;
+  division: string;
+  rfqsCount: number;
+  quotesCount: number;
+  activeBuyersCount: number;
+  availableVendorsCount: number;
+}
+
+export interface CategorySummaryTopCategory extends CategorySummaryAllCategory {
+  rank: number;
+}
+
+export interface CategorySummaryRfqRecord {
+  id: string;
+  rfqNumber: string;
+  title: string;
+  category: string;
+  division: string;
+  buyerAccountName: string;
+  status: string;
+  quotesCount: number;
+  createdAt: string;
+}
+
+export interface CategorySummaryQuoteRecord {
+  rfqId: string;
+  rfqNumber: string;
+  category: string;
+  division: string;
+  vendorName: string;
+  vendorId?: string;
+  unitPrice: number | null;
+  totalPrice: number | null;
+  leadTimeDays: number | null;
+  complianceStatus: string;
+  createdAt: string;
+}
+
+export interface CategorySummaryKPI {
+  totalDivisions: number;
+  totalCategories: number;
+  topRfqCategory: {
+    name: string;
+    division: string;
+    rfqsCount: number;
+    quotesCount: number;
+  } | null;
+  totalRfqs: number;
+  rfqsGrowth: number | null;
+  totalQuotes: number;
+  responseRate: number;
+}
+
+export interface CategorySummaryResponse {
+  success: boolean;
+  kpi: CategorySummaryKPI;
+  divisions: CategorySummaryDivision[];
+  allCategories: CategorySummaryAllCategory[];
+  topCategories: CategorySummaryTopCategory[];
+  rfqRecords: CategorySummaryRfqRecord[];
+  quoteRecords: CategorySummaryQuoteRecord[];
 }

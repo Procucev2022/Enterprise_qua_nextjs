@@ -368,7 +368,8 @@ describe('BuyerDossierDrawer branch coverage', () => {
       render(<BuyerDossierDrawer buyer={mockBuyer} onClose={onCloseMock} initialTab="credits" />);
 
       expect(await screen.findByText(UI_STRINGS.buyerDirectory.dossier.credit.totalAllocated)).toBeInTheDocument();
-      expect(screen.getAllByText(UI_STRINGS.dataLoad.emptyCell).length).toBeGreaterThan(0);
+      // The summary figures show spinners while loading, so the dash is the ledger row's, once it has loaded.
+      expect((await screen.findAllByText(UI_STRINGS.dataLoad.emptyCell)).length).toBeGreaterThan(0);
 
       fireEvent.click(screen.getByTestId('request-type-dropdown-btn'));
       fireEvent.click(screen.getByRole('menuitem', { name: 'Buyer Credit Addition' }));
@@ -385,17 +386,29 @@ describe('BuyerDossierDrawer branch coverage', () => {
 
       fireEvent.click(screen.getByTestId('request-type-dropdown-btn'));
       fireEvent.click(screen.getByRole('menuitem', { name: 'Buyer Credit Addition' }));
-      expect(screen.getByText('5 Credits')).toBeInTheDocument();
+      // Opening the form requests the credit summary. The balance appears once it has loaded.
+      expect(await screen.findByText('5 Credits')).toBeInTheDocument();
       expect(buyerProfileClient.fetchBuyerCreditHistory).toHaveBeenCalledWith(mockBuyer.id);
     });
 
-    it('falls back to 0 credits if buyer has no remainingFreeRFQs and creditSummary is not yet loaded', async () => {
+    it('shows a spinner, not 0 credits, while the credit summary loads, then falls back to 0 credits when it fails', async () => {
       const buyerWithoutCredits = { ...mockBuyer, remainingFreeRFQs: undefined as any };
-      (buyerProfileClient.fetchBuyerCreditHistory as jest.Mock).mockReturnValueOnce(new Promise(() => {}));
+      let settleHistory: (value: unknown) => void = () => undefined;
+      (buyerProfileClient.fetchBuyerCreditHistory as jest.Mock).mockReturnValueOnce(
+        new Promise((resolve) => {
+          settleHistory = resolve;
+        })
+      );
       render(<BuyerDossierDrawer buyer={buyerWithoutCredits} onClose={onCloseMock} initialTab="profile" />);
 
       fireEvent.click(screen.getByTestId('request-type-dropdown-btn'));
       fireEvent.click(screen.getByRole('menuitem', { name: 'Buyer Credit Addition' }));
+      expect(screen.queryByText('0 Credits')).not.toBeInTheDocument();
+      expect(screen.getAllByRole('img', { name: UI_STRINGS.loadingStates.value }).length).toBeGreaterThan(0);
+
+      await act(async () => {
+        settleHistory({ success: false });
+      });
       expect(screen.getByText('0 Credits')).toBeInTheDocument();
     });
 

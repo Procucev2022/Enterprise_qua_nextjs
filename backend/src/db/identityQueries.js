@@ -87,6 +87,7 @@ const {
   IDENTITY_ROLE_MAP,
   IDENTITY_MASTER_DATA,
   IDENTITY_PHONE_CONFIG,
+  exclusiveNocasePrefixUpperBound,
 } = require('../config/constants');
 
 /**
@@ -220,6 +221,41 @@ async function findUserByEmail(email) {
 }
 
 /**
+ * Look up active vendor-role identity accounts matching an email or `@` prefix
+ * using `idx_user_username_nocase` so Invite Vendors can auto-provision and
+ * surface vendor accounts that exist in `user` before their `vendors` row is created.
+ */
+async function findVendorUsersByEmailSearch(rawTerm, limit = 10) {
+  if (!pool.hasStorage()) return [];
+  const term = String(rawTerm || '').trim();
+  if (!term || !term.includes('@')) return [];
+  const safeLimit = Math.min(50, Math.max(1, Number(limit) || 10));
+  const isSuffixOnly = term.startsWith('@');
+  const pgPattern = isSuffixOnly ? `%${term}%` : `${term}%`;
+  const d1Text = isSuffixOnly
+    ? `${USER_SELECT} where u.is_active = 1 and u.username COLLATE NOCASE LIKE $1 order by u.created_ts desc limit $2`
+    : `${USER_SELECT} where u.is_active = 1 and u.username COLLATE NOCASE >= $1 and u.username COLLATE NOCASE < $2 order by u.created_ts desc limit $3`;
+  const d1Params = isSuffixOnly
+    ? [`%${term}%`, safeLimit]
+    : [term, exclusiveNocasePrefixUpperBound(term), safeLimit];
+  const rows = await pool.rows(
+    `${USER_SELECT} where u.is_active = true and lower(u.username) like lower($1) order by u.created_ts desc limit $2`,
+    [pgPattern, safeLimit],
+    {
+      d1: true,
+      d1Text,
+      d1Params,
+      useCache: true,
+      tag: 'user',
+      ttlMs: 60000,
+    }
+  );
+  return rows
+    .map(mapRowToUser)
+    .filter((u) => u && u.role === 'vendor' && u.isActive);
+}
+
+/**
  * Which of these emails already have a real identity account — used before
  * bulk-provisioning onboarding for a batch of newly bulk-imported vendors
  * (see storeService.bulkAddVendors), so a row whose email already has a
@@ -233,7 +269,28 @@ async function findUserByEmail(email) {
  */
 async function findExistingUsernames(emails = []) {
   if (!pool.hasStorage() || emails.length === 0) return new Set();
-  const lowered = emails.map((e) => String(e).trim().toLowerCase());
+  const lowered = Array.from(new Set(emails.map((e) => String(e).trim().toLowerCase()).filter(Boolean)));
+  if (lowered.length === 0) return new Set();
+  // D1 caps bound parameters at 100 per statement; chunk large bulk imports into <=90-param batches.
+  const D1_CHUNK_SIZE = 90;
+  if (hasD1() && lowered.length > D1_CHUNK_SIZE) {
+    const existing = new Set();
+    for (let offset = 0; offset < lowered.length; offset += D1_CHUNK_SIZE) {
+      const chunk = lowered.slice(offset, offset + D1_CHUNK_SIZE);
+      const inPlaceholders = chunk.map((_, i) => `$${i + 1}`).join(', ');
+      const rows = await pool.rows(
+        `select lower(username) as username from "user" where lower(username) = any($1)`,
+        [chunk],
+        {
+          d1: true,
+          d1Text: `select lower(username) as username from "user" where lower(username) in (${inPlaceholders})`,
+          d1Params: chunk,
+        }
+      );
+      rows.forEach((row) => existing.add(row.username));
+    }
+    return existing;
+  }
   const inPlaceholders = lowered.map((_, i) => `$${i + 1}`).join(', ');
   const result = await pool.rows(
     `select lower(username) as username from "user" where lower(username) = any($1)`,
@@ -342,17 +399,19 @@ async function resolveMasterUuid(table, column, value, extraActiveFilter = false
   // role/org_types/master_status have already been ported to D1 (see
   // d1Bridge.js) — this opts in explicitly. { d1: true } is a no-op on
   // Node/Render, so this still runs the same query against Postgres there.
+  // cacheEmpty: false ensures missing/empty master lookups are never pinned in cache.
+  const readOptions = { d1: true, useCache: true, tag: table, ttlMs: 60000, cacheEmpty: false };
   const result = await pool.rows(
     `select uuid from "${table}" where lower(${column}) = lower($1)${activeClause} limit 1`,
     [value],
-    { d1: true }
+    readOptions
   );
   if (result[0]) return result[0].uuid;
 
   const fallback = await pool.rows(
     `select uuid from "${table}" where 1=1${activeClause} order by is_active desc limit 1`,
     [],
-    { d1: true }
+    readOptions
   );
   return fallback[0] ? fallback[0].uuid : null;
 }
@@ -1054,6 +1113,7 @@ async function insertVendorAccount({
                last_modified_by = $2, last_modified_ts = strftime('%Y-%m-%dT%H:%M:%fZ','now') where uuid = $3`,
         }
       );
+      queryCache.invalidate('user');
     }
     return {
       created: false,
@@ -1554,6 +1614,25 @@ async function ensureBuyerOrganization({
   return orgUuid;
 }
 
+async function updateUserVerificationStatusByUuid(
+  userUuid,
+  verificationStatus = IDENTITY_MASTER_DATA.VERIFICATION_VERIFIED,
+  actorEmail = 'email-otp-verification'
+) {
+  if (!pool.hasStorage() || !userUuid) return false;
+  const result = await pool.query(
+    'update "user" set verification_status = $1, last_modified_by = $2, last_modified_ts = now() where uuid = $3',
+    [verificationStatus, actorEmail, String(userUuid)],
+    {
+      d1: true,
+      d1Text:
+        'update "user" set verification_status = $1, last_modified_by = $2, last_modified_ts = strftime(\'%Y-%m-%dT%H:%M:%fZ\',\'now\') where uuid = $3',
+    }
+  );
+  queryCache.invalidate('user');
+  return (result?.rowCount || 0) > 0;
+}
+
 module.exports = {
   normalizePhone,
   mapRoleName,
@@ -1561,8 +1640,10 @@ module.exports = {
   flag,
   mapRowToUser,
   findUserByEmail,
+  findVendorUsersByEmailSearch,
   findExistingUsernames,
   findUserByEmailAndPhone,
+  findExistingUserForAccount,
   findUserByUuid,
   listUsers,
   resolveMasterUuid,
@@ -1573,6 +1654,7 @@ module.exports = {
   insertStaffAccount,
   updateUserPassword,
   updateUserPasswordByUuid,
+  updateUserVerificationStatusByUuid,
   updateBuyerOnboardingStatus,
   ensureBuyerOrganization,
   MASTER_TABLES,

@@ -64,7 +64,18 @@ export default function BuyerProfileCompletionModal({
   const [profileData, setProfileData] = useState<Partial<BuyerProfile> | null>(
     initialProfile || null
   );
-  const [hasDismissed, setHasDismissed] = useState<boolean>(false);
+  const dismissStorageKey = `procucev_profile_completion_dismissed_${String(
+    currentUserSession?.id || currentUserSession?.email || activeBuyerAccount?.id || 'buyer'
+  ).toLowerCase()}`;
+  const readDismissedFromStorage = useCallback(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      return sessionStorage.getItem(dismissStorageKey) === '1';
+    } catch {
+      return false;
+    }
+  }, [dismissStorageKey]);
+  const [hasDismissed, setHasDismissed] = useState<boolean>(() => readDismissedFromStorage());
   const [isEvaluating, setIsEvaluating] = useState<boolean>(true);
 
   // Compute profile completion status
@@ -149,8 +160,8 @@ export default function BuyerProfileCompletionModal({
       return;
     }
 
-    // If dismissed in this in-memory session, keep closed
-    if (hasDismissed) {
+    // If dismissed in this login session (in-memory or sessionStorage), keep closed
+    if (hasDismissed || readDismissedFromStorage()) {
       setIsOpen(false);
       return;
     }
@@ -159,16 +170,27 @@ export default function BuyerProfileCompletionModal({
     if (!isEvaluating && !completion.isComplete) {
       setIsOpen(true);
     }
-  }, [forceOpen, isLoggedIn, currentRole, pathname, completion.isComplete, hasDismissed, isEvaluating, initialSetupModalOpen, isLoadingDB]);
+  }, [forceOpen, isLoggedIn, currentRole, pathname, completion.isComplete, hasDismissed, readDismissedFromStorage, isEvaluating, initialSetupModalOpen, isLoadingDB]);
 
-  const handleDismiss = useCallback(() => {
+  const markDismissed = useCallback(() => {
     setIsOpen(false);
     setHasDismissed(true);
+    if (typeof window !== 'undefined') {
+      try {
+        sessionStorage.setItem(dismissStorageKey, '1');
+      } catch {
+        // Ignore storage quota/security errors
+      }
+    }
+  }, [dismissStorageKey]);
+
+  const handleDismiss = useCallback(() => {
+    markDismissed();
     if (onClose) onClose();
-  }, [onClose]);
+  }, [markDismissed, onClose]);
 
   const handleNavigateToProfile = (anchor?: string) => {
-    setIsOpen(false);
+    markDismissed();
     const targetUrl = anchor ? `/buyer/profile#${anchor}` : '/buyer/profile';
     router.push(targetUrl);
     if (onClose) onClose();

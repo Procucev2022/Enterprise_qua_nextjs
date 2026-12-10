@@ -201,6 +201,18 @@ describe('Authentication against the account records (/api/auth)', () => {
       await expect(authService.revokeSessionToken('a.b')).resolves.toBe(false);
     });
 
+    test('logs the revoked token expiry as an ISO time, which the log redactor leaves readable', async () => {
+      const { logger } = require('../src/services/loggerService');
+      const info = jest.spyOn(logger, 'info');
+      const token = authService.generateSessionToken(buyerRecord({ id: 'usr-revoke-log' }));
+      const { exp } = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8'));
+      await expect(authService.revokeSessionToken(token)).resolves.toBe(true);
+      expect(info).toHaveBeenCalledWith('Session token revoked', { expiresAt: new Date(exp * 1000).toISOString() }, 'AUTH_SERVICE');
+      const entry = info.mock.results.find((result) => result.value?.message === 'Session token revoked').value;
+      expect(entry.metadata.expiresAt).toBe(new Date(exp * 1000).toISOString());
+      info.mockRestore();
+    });
+
     test('fails closed when the revocation record cannot be read', async () => {
       // Treating an unreachable database as "not revoked" would turn an outage into
       // a window where every logged-out token worked again.
@@ -565,6 +577,26 @@ describe('Authentication against the account records (/api/auth)', () => {
         message: AUTH_MESSAGES.ACCOUNT_VERIFICATION_REQUIRED,
       });
       expect(mailerService.sendOtpEmail).not.toHaveBeenCalled();
+    });
+
+    test('permits Email OTP request for Category Manager-invited vendor with resetPasswordRequired and real mobile', async () => {
+      const invitedVendor = vendorRecord({
+        email: 'invited.vendor@example.com',
+        mobile: `+91${MOBILE}`,
+        verificationStatus: 'EMAIL_VERIFIED',
+        resetPasswordRequired: true,
+      });
+      jest.spyOn(identityQueries, 'findUserByEmail').mockResolvedValue(invitedVendor);
+      jest.spyOn(identityQueries, 'findUserByEmailAndPhone').mockResolvedValue(invitedVendor);
+
+      const res = await authService.requestOtp('invited.vendor@example.com', MOBILE, 'vendor', '::1');
+      expect(res.success).toBe(true);
+      expect(mailerService.sendOtpEmail).toHaveBeenCalledWith(
+        'invited.vendor@example.com',
+        expect.any(String),
+        expect.any(Number),
+        expect.any(Object)
+      );
     });
 
     test('requestOtp controller returns 403 with ACCOUNT_VERIFICATION_REQUIRED for pending onboarding account', async () => {
@@ -1798,7 +1830,12 @@ describe('Changing your own password', () => {
         orgName: 'Acme Buyer',
       }, '::1')).rejects.toThrow(AUTH_MESSAGES.ACCOUNT_ALREADY_EXISTS);
 
-      // 3. Same email + different mobile -> allowed as separate Vendor account without overwriting existing vendor
+      // 3. Same email + different mobile -> allowed as a separate Vendor identity without overwriting
+      // the existing vendor. vendors.email is unique, so no second supplier profile is inserted; the
+      // existing one is flagged for review instead of failing on the unique constraint.
+      const { logger } = require('../src/services/loggerService');
+      const warn = jest.spyOn(logger, 'warn');
+      const error = jest.spyOn(logger, 'error');
       const vendorRes = await authService.registerUser({
         name: 'Vendor One',
         email: sharedEmail,
@@ -1809,8 +1846,18 @@ describe('Changing your own password', () => {
       }, '::1');
       expect(vendorRes.success).toBe(true);
       expect(vendorRes.user.role).toBe('vendor');
-      expect(addVendorSpy).toHaveBeenCalledTimes(1);
+      expect(addVendorSpy).not.toHaveBeenCalled();
       expect(updateVendorSpy).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledWith(
+        'Vendor registration matched a supplier profile kept under a different mobile number; the profile was left unchanged',
+        expect.objectContaining({ email: sharedEmail, existingVendorId: 'v-existing', repairRequired: true }),
+        'AUTH_SERVICE'
+      );
+      expect(error).not.toHaveBeenCalledWith(
+        'Identity registration succeeded but vendor profile mirror persistence failed',
+        expect.anything(),
+        'AUTH_SERVICE'
+      );
     });
 
     test('allows same mobile number with different emails for separate Buyer and Vendor accounts', async () => {

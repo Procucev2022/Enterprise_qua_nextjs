@@ -5,8 +5,21 @@ import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { useApp } from '@/lib/store';
 import { RFQItem, VendorEvaluationRecord, QuoteComparison, VendorFollowUpRecord, VendorModuleScore } from '@/lib/types';
-import { SOURCING_MODES, VENDOR_QUOTATION_ROUTE, formatIndianDateTime, isBuyerQuotesSealed } from '@/lib/constants';
-import { computeRFQFollowUpTimes, computeRFQFollowUpMetrics, normalizeFollowUpVendors } from '@/lib/followUpSchedule';
+import {
+  SOURCING_MODES,
+  VENDOR_QUOTATION_ROUTE,
+  formatIndianDateTime,
+  isBuyerQuotesSealed,
+  canViewUnmaskedVendorContacts,
+  resolveFollowUpVendorEmail,
+  resolveFollowUpVendorPhone,
+} from '@/lib/constants';
+import {
+  computeRFQFollowUpTimes,
+  computeRFQFollowUpMetrics,
+  normalizeFollowUpVendors,
+  isFollowUpVendorQuoted,
+} from '@/lib/followUpSchedule';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import {
   X,
@@ -804,7 +817,7 @@ export function MultiChannelChaserModal({
 }: MultiChannelChaserModalProps) {
   const { triggerChannelChaser } = useApp();
   const [selectedChannel, setSelectedChannel] = useState<'call' | 'whatsapp' | 'sms'>(initialChannel);
-  const [phone, setPhone] = useState(vendorPhone || '');
+  const [phone, setPhone] = useState(hidePhone ? '' : vendorPhone || '');
   const [template, setTemplate] = useState('urgent_reminder');
   const [customMsg, setCustomMsg] = useState(() => buildUrgentReminderMessage(vendorName, rfqNumber));
   const [callScript, setCallScript] = useState(() => buildCallScript(rfqNumber));
@@ -816,12 +829,12 @@ export function MultiChannelChaserModal({
   // Sync phone and message content whenever the modal re-opens for a different vendor
   useEffect(() => {
     if (isOpen) {
-      setPhone(vendorPhone || '');
+      setPhone(hidePhone ? '' : vendorPhone || '');
       setCustomMsg(buildUrgentReminderMessage(vendorName, rfqNumber));
       setCallScript(buildCallScript(rfqNumber));
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, vendorName, vendorPhone, rfqNumber]);
+  }, [isOpen, vendorName, vendorPhone, rfqNumber, hidePhone]);
 
   if (!isOpen) return null;
 
@@ -1089,6 +1102,159 @@ export const getEmailBadge = (status: string) => {
   }
 };
 
+function isProcucevAssignedVendor(av: unknown): boolean {
+  if (!av || typeof av === 'string') return false;
+  const entry = av as { source?: string; vendorCategory?: string };
+  return (
+    entry.source === 'procucev_network' ||
+    entry.source === 'category_manager_upload' ||
+    entry.vendorCategory === 'Procucev Network'
+  );
+}
+
+function buildBuyerOwnedAssignedKeySet(assignedVendors?: RFQItem['assignedVendors']): Set<string> {
+  return new Set(
+    (assignedVendors || []).flatMap((av: unknown) => {
+      if (!av || isProcucevAssignedVendor(av)) return [];
+      if (typeof av === 'string') return [av.trim().toLowerCase()];
+      const entry = av as { id?: string; name?: string };
+      return [entry.id, entry.name]
+        .filter((k): k is string => Boolean(k))
+        .map((k) => k.trim().toLowerCase());
+    })
+  );
+}
+
+function classifyOutreachVendor(
+  rfq: Pick<RFQItem, 'sourcingMode' | 'assignedVendors'>,
+  v: Pick<VendorFollowUpRecord, 'vendorId' | 'vendorName'>,
+  buyerOwnedKeys: Set<string>
+): 'procucev' | 'buyer' {
+  const vId = (v.vendorId || '').trim().toLowerCase();
+  const vName = (v.vendorName || '').trim().toLowerCase();
+  const matchedProcucev = (rfq.assignedVendors || []).some((av) => {
+    if (!isProcucevAssignedVendor(av)) return false;
+    const avObj = av as { id?: string; name?: string };
+    const avId = String(avObj.id || '').trim().toLowerCase();
+    const avName = String(avObj.name || '').trim().toLowerCase();
+    return (vId !== '' && avId === vId) || (vName !== '' && avName === vName);
+  });
+  if (matchedProcucev) return 'procucev';
+  const addedByBuyer = (vId !== '' && buyerOwnedKeys.has(vId)) || (vName !== '' && buyerOwnedKeys.has(vName));
+  if (addedByBuyer) return 'buyer';
+  return rfq.sourcingMode === 'mode_2' || rfq.sourcingMode === 'mode_3' ? 'procucev' : 'buyer';
+}
+
+function getFollowUpSmsStatusLabel(status: string, isQuoted: boolean): { label: string; className: string } {
+  const norm = String(status || '').trim().toLowerCase();
+  if (norm === 'stopped (quoted)' || (isQuoted && ['not_dispatched', 'pending', 'scheduled', 'queued', ''].includes(norm))) {
+    return {
+      label: UI_STRINGS.modals.followUp.stoppedQuoted,
+      className: 'bg-slate-100 dark:bg-gray-800 text-slate-600 dark:text-gray-300 border-slate-300 dark:border-gray-600',
+    };
+  }
+  if (norm === 'delivered' || norm === 'clicked') {
+    return {
+      label: 'DELIVERED',
+      className: 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800',
+    };
+  }
+  if (norm === 'sent') {
+    return {
+      label: 'SENT',
+      className: 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800',
+    };
+  }
+  return {
+    label: 'PENDING',
+    className: 'bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800',
+  };
+}
+
+function getFollowUpCallStatusLabel(status: string, isQuoted: boolean): { label: string; className: string } {
+  const norm = String(status || '').trim().toLowerCase();
+  if (norm === 'stopped (quoted)' || (isQuoted && ['not_dispatched', 'pending', 'scheduled', 'queued', ''].includes(norm))) {
+    return {
+      label: UI_STRINGS.modals.followUp.stoppedQuoted,
+      className: 'bg-slate-100 dark:bg-gray-800 text-slate-600 dark:text-gray-300 border-slate-300 dark:border-gray-600',
+    };
+  }
+  if (norm === 'connected' || norm === 'completed') {
+    return {
+      label: 'CONNECTED',
+      className: 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800',
+    };
+  }
+  if (norm === 'no_answer' || norm === 'voicemail' || norm === 'busy' || norm === 'ringing') {
+    return {
+      label: 'NO ANSWER',
+      className: 'bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800',
+    };
+  }
+  return {
+    label: 'NOT DISPATCHED',
+    className: 'bg-slate-100 dark:bg-gray-800 text-slate-600 dark:text-gray-400 border-slate-200 dark:border-gray-700',
+  };
+}
+
+function getFollowUpWhatsAppStatusLabel(status: string, isQuoted: boolean): { label: string; className: string } {
+  const norm = String(status || '').trim().toLowerCase();
+  if (norm === 'stopped (quoted)' || (isQuoted && ['not_dispatched', 'pending', 'scheduled', 'queued', ''].includes(norm))) {
+    return {
+      label: UI_STRINGS.modals.followUp.stoppedQuoted,
+      className: 'bg-slate-100 dark:bg-gray-800 text-slate-600 dark:text-gray-300 border-slate-300 dark:border-gray-600',
+    };
+  }
+  if (norm === 'read' || norm === 'replied') {
+    return {
+      label: 'READ',
+      className: 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800',
+    };
+  }
+  if (norm === 'delivered') {
+    return {
+      label: 'DELIVERED',
+      className: 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800',
+    };
+  }
+  if (norm === 'sent') {
+    return {
+      label: 'SENT',
+      className: 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800',
+    };
+  }
+  return {
+    label: 'QUEUED',
+    className: 'bg-purple-50 dark:bg-purple-950/50 text-purple-700 dark:text-purple-300 border-purple-200 dark:border-purple-800',
+  };
+}
+
+function getFollowUpEmail24hStatusLabel(vendor: VendorFollowUpRecord, isQuoted: boolean): { label: string; className: string } {
+  const norm = String(vendor.email24h?.status || '').trim().toLowerCase();
+  const isSent = Boolean(
+    vendor.email24h?.is24hReminderSent ||
+    norm === 'sent' ||
+    norm === 'delivered' ||
+    norm === 'reminded_24h'
+  );
+  if (isSent) {
+    return {
+      label: 'REMINDER SENT',
+      className: 'bg-orange-50 dark:bg-orange-950/50 text-orange-800 dark:text-orange-300 border-orange-200 dark:border-orange-800',
+    };
+  }
+  if (norm === 'stopped (quoted)' || isQuoted) {
+    return {
+      label: UI_STRINGS.modals.followUp.stoppedQuoted,
+      className: 'bg-slate-100 dark:bg-gray-800 text-slate-600 dark:text-gray-300 border-slate-300 dark:border-gray-600',
+    };
+  }
+  return {
+    label: 'PENDING 24H',
+    className: 'bg-pink-50 dark:bg-pink-950/50 text-pink-700 dark:text-pink-300 border-pink-200 dark:border-pink-800',
+  };
+}
+
 /* RFQ-WISE MULTI-CHANNEL FOLLOW-UP DEEP DIVE MODAL */
 interface RFQFollowUpDeepDiveModalProps {
   isOpen: boolean;
@@ -1097,83 +1263,201 @@ interface RFQFollowUpDeepDiveModalProps {
 }
 
 export function RFQFollowUpDeepDiveModal({ isOpen, onClose, rfq }: RFQFollowUpDeepDiveModalProps) {
-  const { rfqs, setSelectedRFQForDeepDive, triggerChannelChaser, triggerBatchChannelChaser, showToast } = useApp();
-  const [activeChannelTab, setActiveChannelTab] = useState<'all' | 'call' | 'whatsapp' | 'sms'>('all');
+  const {
+    rfqs,
+    setSelectedRFQForDeepDive,
+    showToast,
+    currentRole,
+    currentUserSession,
+  } = useApp();
+  const canViewVendorContacts = canViewUnmaskedVendorContacts(currentUserSession, currentRole);
+  const [activeChannelTab, setActiveChannelTab] = useState<'all' | 'sms' | 'call' | 'whatsapp' | 'email'>('all');
+  const [searchQuery, setSearchQuery] = useState('');
   const [activeVendorModal, setActiveVendorModal] = useState<{
     vendorName: string;
+    vendorPhone?: string;
     channel: 'call' | 'whatsapp' | 'sms';
   } | null>(null);
 
   if (!isOpen || !rfq) return null;
 
-  const liveRfq = (Array.isArray(rfqs) ? rfqs.find((item) => item.rfqNumber === rfq.rfqNumber || item.id === rfq.id) : undefined) || rfq;
+  const liveRfq =
+    (Array.isArray(rfqs) ? rfqs.find((item) => item.rfqNumber === rfq.rfqNumber || item.id === rfq.id) : undefined) || rfq;
   const followUp = liveRfq.followUpData;
-  // Each channel's next follow-up counts from the RFQ creation time, so it does not depend on follow-up data.
-  const nextFollowUps = computeRFQFollowUpTimes(liveRfq.createdAt);
+  const nextFollowUps = computeRFQFollowUpTimes(liveRfq.createdAt, followUp?.scheduledTimes);
   const metrics = computeRFQFollowUpMetrics(liveRfq);
   const totalInvitedVendors = metrics.totalInvited ?? 0;
 
-  // Normalize vendor telemetry records so assignedVendors entries without explicit vendorName/vendorId still display cleanly
   const vendors: VendorFollowUpRecord[] = normalizeFollowUpVendors(liveRfq);
+  const assignedVendorKeys = buildBuyerOwnedAssignedKeySet(liveRfq.assignedVendors);
+  const vendorTypeFor = (v: VendorFollowUpRecord): 'procucev' | 'buyer' =>
+    classifyOutreachVendor(liveRfq, v, assignedVendorKeys);
 
-  // Vendor type shown per row:
-  //  - "Buyer Vendors": a vendor the buyer explicitly added to this RFQ (present
-  //    on rfq.assignedVendors, matched by id or name).
-  //  - "Procucev Vendors": vendors sourced from the Procucev network, which is
-  //    what a V2 (Hybrid) or V3 (Autonomous) RFQ expands into when the buyer's
-  //    own roster is insufficient. Any follow-up vendor on a V2/V3 RFQ that is
-  //    not on the buyer's assigned list is a Procucev network vendor.
-  // V0/V1 RFQs circulate to the buyer's own roster only, so their vendors are
-  // Buyer Vendors regardless.
-  const isHybridOrAutonomous = liveRfq.sourcingMode === 'mode_2' || liveRfq.sourcingMode === 'mode_3';
-  const assignedVendorKeys = new Set(
-    (liveRfq.assignedVendors || []).flatMap((av) =>
-      [av.id, av.name].filter((k): k is string => !!k).map((k) => k.trim().toLowerCase())
-    )
-  );
-  const vendorTypeFor = (v: VendorFollowUpRecord): 'procucev' | 'buyer' => {
-    const addedByBuyer =
-      assignedVendorKeys.has((v.vendorId || '').trim().toLowerCase()) ||
-      assignedVendorKeys.has((v.vendorName || '').trim().toLowerCase());
-    if (addedByBuyer) return 'buyer';
-    return isHybridOrAutonomous ? 'procucev' : 'buyer';
+  const enrichedRows = vendors.map((vendor, vendorIdx) => {
+    const vendorType = vendorTypeFor(vendor);
+    const matchedAssigned = (liveRfq.assignedVendors || []).find((av) => {
+      if (!av || typeof av === 'string') return false;
+      const vId = (vendor.vendorId || '').trim().toLowerCase();
+      const vName = (vendor.vendorName || '').trim().toLowerCase();
+      return (
+        (vId && av.id && av.id.trim().toLowerCase() === vId) ||
+        (vName && av.name && av.name.trim().toLowerCase() === vName)
+      );
+    });
+    const assignedObj = matchedAssigned && typeof matchedAssigned !== 'string' ? matchedAssigned : null;
+    const rawCompanyName = String(vendor.companyName || assignedObj?.companyName || vendor.vendorName || '');
+    const isAlreadyMaskedName = rawCompanyName.startsWith(UI_STRINGS.modals.followUp.confidentialVendorLabel);
+    const displayVendorName =
+      !canViewVendorContacts && vendorType === 'procucev'
+        ? (isAlreadyMaskedName
+            ? rawCompanyName
+            : `${UI_STRINGS.modals.followUp.confidentialVendorLabel} #${vendorIdx + 1}`)
+        : rawCompanyName;
+    const resolvedVendorEmail = canViewVendorContacts
+      ? resolveFollowUpVendorEmail(vendor) || resolveFollowUpVendorEmail(assignedObj) || null
+      : null;
+    const resolvedVendorPhone = canViewVendorContacts
+      ? resolveFollowUpVendorPhone(vendor) || resolveFollowUpVendorPhone(assignedObj) || null
+      : null;
+    const isQuoted =
+      isFollowUpVendorQuoted(vendor) ||
+      (Array.isArray(liveRfq.quotes) &&
+        liveRfq.quotes.some((q) => {
+          const qId = String(q?.vendorId || '').trim().toLowerCase();
+          const qEmail = String(q?.vendorEmail || '').trim().toLowerCase();
+          const qName = String(q?.vendorName || '').trim().toLowerCase();
+          const vId = String(vendor.vendorId || '').trim().toLowerCase();
+          const vEmail = String(resolvedVendorEmail || '').trim().toLowerCase();
+          const vName = String(rawCompanyName || '').trim().toLowerCase();
+          return (qId && qId === vId) || (qEmail && vEmail && qEmail === vEmail) || (qName && vName && qName === vName);
+        }));
+    const smsPill = getFollowUpSmsStatusLabel(vendor.sms?.status, isQuoted);
+    const callPill = getFollowUpCallStatusLabel(vendor.call?.status, isQuoted);
+    const waPill = getFollowUpWhatsAppStatusLabel(vendor.whatsapp?.status, isQuoted);
+    const emailPill = getFollowUpEmail24hStatusLabel(vendor, isQuoted);
+
+    return {
+      vendor,
+      vendorIdx,
+      vendorType,
+      displayVendorName,
+      resolvedVendorEmail,
+      resolvedVendorPhone,
+      isQuoted,
+      smsPill,
+      callPill,
+      waPill,
+      emailPill,
+    };
+  });
+
+  const smsTabCount = enrichedRows.filter((r) => ['SENT', 'DELIVERED'].includes(r.smsPill.label)).length || formatFollowUpCount(metrics.smsTotal);
+  const callTabCount = enrichedRows.filter((r) => ['CONNECTED', 'NO ANSWER'].includes(r.callPill.label)).length || formatFollowUpCount(metrics.callTotal);
+  const waTabCount = enrichedRows.filter((r) => ['SENT', 'DELIVERED', 'READ'].includes(r.waPill.label)).length || formatFollowUpCount(metrics.waTotal);
+  const emailTabCount = enrichedRows.filter((r) => r.emailPill.label === 'REMINDER SENT').length || formatFollowUpCount(metrics.emailEscalationsSent);
+
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const filteredRows = enrichedRows.filter((row) => {
+    if (activeChannelTab === 'sms' && row.vendor.sms?.status === 'failed') return false;
+    if (activeChannelTab === 'call' && row.vendor.call?.status === 'failed') return false;
+    if (activeChannelTab === 'whatsapp' && row.vendor.whatsapp?.status === 'failed') return false;
+    if (activeChannelTab === 'email' && row.emailPill.label !== 'REMINDER SENT') return false;
+    if (!normalizedQuery) return true;
+    if (row.displayVendorName.toLowerCase().includes(normalizedQuery)) return true;
+    if (canViewVendorContacts) {
+      if ((row.resolvedVendorEmail || '').toLowerCase().includes(normalizedQuery)) return true;
+      if ((row.resolvedVendorPhone || '').toLowerCase().includes(normalizedQuery)) return true;
+    }
+    return false;
+  });
+
+  const handleExportSheet = () => {
+    if (!canViewVendorContacts) return;
+    const headers = [
+      '#',
+      'Vendor / Company Name',
+      'Source',
+      'Email',
+      'Phone Number',
+      'Bid Status',
+      'SMS (5 min)',
+      'AI Call (6 hr)',
+      'WhatsApp (12 hr)',
+      '24h Reminder',
+    ];
+    const escapeCsv = (val: string) => `"${String(val ?? '').replace(/"/g, '""')}"`;
+    const csvLines = [
+      headers.map(escapeCsv).join(','),
+      ...filteredRows.map((r, i) =>
+        [
+          String(i + 1),
+          r.displayVendorName,
+          r.vendorType === 'procucev' ? 'Procucev Vendors' : 'Buyer Vendors',
+          r.resolvedVendorEmail || UI_STRINGS.recordPlaceholders.notRecorded,
+          r.resolvedVendorPhone || UI_STRINGS.recordPlaceholders.notRecorded,
+          r.isQuoted ? UI_STRINGS.modals.followUp.quoteSubmitted : UI_STRINGS.modals.followUp.notQuoted,
+          r.smsPill.label,
+          r.callPill.label,
+          r.waPill.label,
+          r.emailPill.label,
+        ]
+          .map(escapeCsv)
+          .join(',')
+      ),
+    ];
+    const blob = new Blob([csvLines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.setAttribute('download', `${liveRfq.rfqNumber || 'rfq'}_follow_up_sheet.csv`);
+    link.click();
+    URL.revokeObjectURL(url);
+    showToast?.('Follow-up sheet exported.', 'success');
   };
 
-  const filteredVendors = vendors.filter((v) => {
-    if (activeChannelTab === 'call') return v.call.status !== 'failed';
-    if (activeChannelTab === 'whatsapp') return v.whatsapp.status !== 'failed';
-    if (activeChannelTab === 'sms') return v.sms.status !== 'failed';
-    return true;
-  });
+  const createdIstDisplay = liveRfq.createdAt
+    ? formatIndianDateTime(liveRfq.createdAt)
+    : UI_STRINGS.recordPlaceholders.notRecorded;
 
   return (
     <div className="modal-overlay" onClick={onClose}>
       <div
-        className="modal-content max-w-6xl p-6 sm:p-7 bg-white dark:bg-gray-900 text-slate-900 dark:text-white rounded-2xl shadow-2xl border border-slate-200 dark:border-indigo-500/40 animate-fade-in max-h-[92vh] flex flex-col"
+        className="modal-content max-w-[96vw] xl:max-w-7xl w-full p-5 sm:p-6 bg-white dark:bg-gray-900 text-slate-900 dark:text-white rounded-2xl shadow-2xl border border-slate-200 dark:border-indigo-500/40 animate-fade-in max-h-[92vh] flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Modal Header */}
-        <div className="flex items-start justify-between pb-4 border-b border-slate-200 dark:border-gray-800 shrink-0">
-          <div className="flex items-center gap-3">
-            <div className="p-3 rounded-xl bg-indigo-50 dark:bg-indigo-500/20 text-indigo-600 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-500/30 shadow-xs">
-              <Phone size={24} />
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-4 border-b border-slate-200 dark:border-gray-800 shrink-0">
+          <div className="flex items-start gap-3">
+            <div className="p-2.5 rounded-xl bg-indigo-50 dark:bg-indigo-500/20 text-indigo-600 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-500/30 shadow-xs shrink-0">
+              <Phone size={22} />
             </div>
             <div>
-              <div className="flex items-center gap-2.5 flex-wrap">
+              <div className="flex items-center gap-2 flex-wrap">
                 <span className="px-2.5 py-0.5 rounded-md font-extrabold text-xs mono bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 border border-indigo-300 dark:border-indigo-800">
                   {liveRfq.rfqNumber}
                 </span>
-                <h2 className="text-xl font-extrabold text-slate-900 dark:text-white">
+                <h2 className="text-lg sm:text-xl font-extrabold text-slate-900 dark:text-white">
                   Vendor Follow-Up Details
                 </h2>
-                <span className="badge badge-purple text-xs font-bold px-2.5 py-0.5">Multi-Channel</span>
+                <span className="badge badge-purple text-[11px] font-bold px-2.5 py-0.5 uppercase">
+                  Multi-Channel
+                </span>
+                {canViewVendorContacts && (
+                  <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                    {UI_STRINGS.modals.followUp.procucevInternalViewBadge}
+                  </span>
+                )}
               </div>
               <p className="text-xs text-slate-500 dark:text-gray-400 mt-1">
-                {liveRfq.title} • <span className="font-semibold text-slate-700 dark:text-gray-300">Target Delivery: {liveRfq.targetDeliveryDate || UI_STRINGS.recordPlaceholders.notRecorded}</span> • <span className="text-indigo-600 dark:text-indigo-400 font-bold">{vendors.length} Vendors Empanelled</span>
+                {liveRfq.title} • Created: <span className="font-semibold text-slate-700 dark:text-gray-300">{createdIstDisplay}</span> •{' '}
+                <span className="font-semibold text-slate-700 dark:text-gray-300">
+                  Target Delivery: {liveRfq.targetDeliveryDate || UI_STRINGS.recordPlaceholders.notRecorded}
+                </span>{' '}
+                • <span className="text-indigo-600 dark:text-indigo-400 font-bold">{vendors.length} Vendors Empanelled</span>
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2 flex-wrap shrink-0">
             {Array.isArray(rfqs) && rfqs.length > 1 && (
               <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-gray-800/80 px-2 py-1 rounded-lg border border-slate-200 dark:border-gray-700">
                 <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-gray-400">Switch:</span>
@@ -1196,75 +1480,108 @@ export function RFQFollowUpDeepDiveModal({ isOpen, onClose, rfq }: RFQFollowUpDe
                 </select>
               </div>
             )}
+            {canViewVendorContacts && (
+              <button
+                type="button"
+                onClick={handleExportSheet}
+                data-testid="followup-export-sheet-btn"
+                className="px-3 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 font-bold text-xs flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <Download size={13} />
+                <span>{UI_STRINGS.modals.followUp.exportSheetButton}</span>
+              </button>
+            )}
             <button
               onClick={onClose}
+              aria-label="Close modal"
               className="text-slate-400 hover:text-slate-900 dark:hover:text-white p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-gray-800 transition-colors"
             >
-              <X size={22} />
+              <X size={20} />
             </button>
           </div>
         </div>
 
-        {/* 4-Channel Live Metric Strip */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5 my-4 shrink-0">
-          {/* Channel 1: Call (Voice Bot) */}
-          <div className="p-3.5 rounded-xl bg-purple-50/70 dark:bg-purple-950/30 border border-purple-200 dark:border-purple-800/40 shadow-xs">
-            <div className="flex items-center justify-between text-[11px] font-bold text-purple-800 dark:text-purple-300 uppercase tracking-wider">
+        {/* 4 Chronological KPI Summary Cards */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 my-4 shrink-0">
+          {/* 1. Blue Card: SMS Alert (+5 min) */}
+          <div className="p-3.5 rounded-xl bg-sky-50/70 dark:bg-cyan-950/30 border border-sky-200 dark:border-cyan-800/40 shadow-xs">
+            <div className="flex items-center justify-between text-[11px] font-bold text-sky-800 dark:text-cyan-300 uppercase tracking-wider">
               <span className="flex items-center gap-1.5">
-                <span>📞</span> VOICE CALLS
+                <span>📱</span> {UI_STRINGS.modals.followUp.card1Title}
+              </span>
+            </div>
+            <div className="mt-2 flex items-baseline gap-1.5">
+              <span className="text-2xl font-black text-sky-950 dark:text-cyan-100 mono">
+                {formatFollowUpCount(metrics.smsDelivered)} / {formatFollowUpCount(metrics.smsTotal)}
+              </span>
+              <span className="text-xs text-sky-700 dark:text-cyan-300 font-semibold">Sent</span>
+            </div>
+            <p className="text-[11px] text-sky-600 dark:text-cyan-400 mt-0.5">
+              Carrier priority sales alerts
+            </p>
+            <p data-testid="next-follow-up-sms" className="text-[11px] font-semibold text-sky-800 dark:text-cyan-200 mt-1.5">
+              {(metrics.smsDelivered ?? 0) > 0
+                ? UI_STRINGS.modals.followUp.sentAtLabel
+                : UI_STRINGS.modals.followUp.nextFollowUpLabel}{' '}
+              <span>{formatNextFollowUp(nextFollowUps.sms)}</span>
+            </p>
+            <p className="text-[10px] text-sky-600 dark:text-cyan-400">
+              {UI_STRINGS.modals.followUp.sms24x7Note}
+            </p>
+          </div>
+
+          {/* 2. Pink Card: AI Voice Call (+6 hrs) */}
+          <div className="p-3.5 rounded-xl bg-pink-50/70 dark:bg-purple-950/30 border border-pink-200 dark:border-purple-800/40 shadow-xs">
+            <div className="flex items-center justify-between text-[11px] font-bold text-pink-800 dark:text-purple-300 uppercase tracking-wider">
+              <span className="flex items-center gap-1.5">
+                <span>📞</span> {UI_STRINGS.modals.followUp.card2Title}
               </span>
               {followUp?.callStats?.avgDuration ? (
-                <span className="mono text-[10px] bg-purple-100 dark:bg-purple-900/60 px-2 py-0.5 rounded font-black">
+                <span className="mono text-[10px] bg-pink-100 dark:bg-purple-900/60 px-2 py-0.5 rounded font-black">
                   Avg {followUp.callStats.avgDuration}
                 </span>
               ) : null}
             </div>
             <div className="mt-2 flex items-baseline gap-1.5">
-              <span className="text-2xl font-black text-purple-950 dark:text-purple-100 mono">
+              <span className="text-2xl font-black text-pink-950 dark:text-purple-100 mono">
                 {formatFollowUpCount(metrics.callConnected)} / {formatFollowUpCount(metrics.callTotal)}
               </span>
-              <span className="text-xs text-purple-700 dark:text-purple-300 font-semibold">Connected</span>
+              <span className="text-xs text-pink-700 dark:text-purple-300 font-semibold">Connected</span>
             </div>
-            <p className="text-[11px] text-purple-600 dark:text-purple-400 mt-0.5">
+            <p className="text-[11px] text-pink-600 dark:text-purple-400 mt-0.5">
               Autonomous intent & transcription
             </p>
-            <p data-testid="next-follow-up-call" className="text-[11px] font-semibold text-purple-800 dark:text-purple-200 mt-1.5">
-              {UI_STRINGS.modals.followUp.nextFollowUpLabel}{' '}
+            <p data-testid="next-follow-up-call" className="text-[11px] font-semibold text-pink-800 dark:text-purple-200 mt-1.5">
+              {(metrics.callConnected ?? 0) > 0
+                ? UI_STRINGS.modals.followUp.triggeredLabel
+                : UI_STRINGS.modals.followUp.nextFollowUpLabel}{' '}
               <span>{formatNextFollowUp(nextFollowUps.call)}</span>
             </p>
-            <p className="text-[10px] text-purple-600 dark:text-purple-400">
+            <p className="text-[10px] text-pink-600 dark:text-purple-400">
               {UI_STRINGS.modals.followUp.businessHoursNote}
             </p>
           </div>
 
-          {/* Channel 2: WhatsApp */}
+          {/* 3. Green Card: WhatsApp Bot (+12 hrs) */}
           <div className="p-3.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/40 shadow-xs">
             <div className="flex items-center justify-between gap-1 text-[11px] font-bold text-emerald-800 dark:text-emerald-300 uppercase tracking-wider flex-wrap">
               <span className="flex items-center gap-1.5">
-                <MessageSquare size={13} /> WHATSAPP BOT
-              </span>
-              <span className="flex items-center gap-1">
-                {(metrics.waDelivered ?? 0) > (metrics.waRead ?? 0) && (
-                  <span className="mono text-[10px] bg-emerald-100 dark:bg-emerald-900/60 px-2 py-0.5 rounded font-black">
-                    {formatFollowUpCount(metrics.waDelivered)} Delivered
-                  </span>
-                )}
-                <span className="mono text-[10px] bg-emerald-100 dark:bg-emerald-900/60 px-2 py-0.5 rounded font-black">
-                  {formatFollowUpCount(metrics.waRead)} Read
-                </span>
+                <MessageSquare size={13} /> {UI_STRINGS.modals.followUp.card3Title}
               </span>
             </div>
             <div className="mt-2 flex items-baseline gap-1.5">
               <span className="text-2xl font-black text-emerald-950 dark:text-emerald-100 mono">
-                {formatFollowUpCount(metrics.waReplied)} / {formatFollowUpCount(metrics.waTotal)}
+                {formatFollowUpCount(metrics.waDelivered)} / {formatFollowUpCount(metrics.waTotal)}
               </span>
-              <span className="text-xs text-emerald-700 dark:text-emerald-300 font-semibold">Bids Submitted</span>
+              <span className="text-xs text-emerald-700 dark:text-emerald-300 font-semibold">Sent</span>
             </div>
             <p className="text-[11px] text-emerald-600 dark:text-emerald-400 mt-0.5">
               1-click bid submission & receipts
             </p>
             <p data-testid="next-follow-up-whatsapp" className="text-[11px] font-semibold text-emerald-800 dark:text-emerald-200 mt-1.5">
-              {UI_STRINGS.modals.followUp.nextFollowUpLabel}{' '}
+              {(metrics.waDelivered ?? 0) > 0
+                ? UI_STRINGS.modals.followUp.triggeredLabel
+                : UI_STRINGS.modals.followUp.nextFollowUpLabel}{' '}
               <span>{formatNextFollowUp(nextFollowUps.whatsapp)}</span>
             </p>
             <p className="text-[10px] text-emerald-600 dark:text-emerald-400">
@@ -1272,36 +1589,11 @@ export function RFQFollowUpDeepDiveModal({ isOpen, onClose, rfq }: RFQFollowUpDe
             </p>
           </div>
 
-          {/* Channel 3: SMS Direct */}
-          <div className="p-3.5 rounded-xl bg-sky-50/70 dark:bg-cyan-950/30 border border-sky-200 dark:border-cyan-800/40 shadow-xs">
-            <div className="flex items-center justify-between text-[11px] font-bold text-sky-800 dark:text-cyan-300 uppercase tracking-wider">
-              <span className="flex items-center gap-1.5">
-                <span>📱</span> SMS ALERTS
-              </span>
-            </div>
-            <div className="mt-2 flex items-baseline gap-1.5">
-              <span className="text-2xl font-black text-sky-950 dark:text-cyan-100 mono">
-                {formatFollowUpCount(metrics.smsDelivered)} / {formatFollowUpCount(metrics.smsTotal)}
-              </span>
-              <span className="text-xs text-sky-700 dark:text-cyan-300 font-semibold">Delivered</span>
-            </div>
-            <p className="text-[11px] text-sky-600 dark:text-cyan-400 mt-0.5">
-              Carrier priority sales alerts
-            </p>
-            <p data-testid="next-follow-up-sms" className="text-[11px] font-semibold text-sky-800 dark:text-cyan-200 mt-1.5">
-              {UI_STRINGS.modals.followUp.nextFollowUpLabel}{' '}
-              <span>{formatNextFollowUp(nextFollowUps.sms)}</span>
-            </p>
-          </div>
-
-          {/* Channel 4: 24h Email Reminder Escalation */}
-          <div className="p-3.5 rounded-xl bg-amber-50/70 dark:bg-amber-955/30 border border-amber-200 dark:border-amber-800/40 shadow-xs">
+          {/* 4. Orange Card: 24h Email Escalation */}
+          <div className="p-3.5 rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/40 shadow-xs">
             <div className="flex items-center justify-between text-[11px] font-bold text-amber-800 dark:text-amber-300 uppercase tracking-wider">
               <span className="flex items-center gap-1.5">
-                <Mail size={13} /> 24H EMAIL ESCALATION
-              </span>
-              <span className="mono text-[10px] bg-amber-100 dark:bg-amber-900/60 px-2 py-0.5 rounded font-black">
-                Next-Day
+                <Mail size={13} /> {UI_STRINGS.modals.followUp.card4Title}
               </span>
             </div>
             <div className="mt-2 flex items-baseline gap-1.5">
@@ -1314,256 +1606,253 @@ export function RFQFollowUpDeepDiveModal({ isOpen, onClose, rfq }: RFQFollowUpDe
               Automated BOQ re-attachment
             </p>
             <p data-testid="next-follow-up-email" className="text-[11px] font-semibold text-amber-800 dark:text-amber-200 mt-1.5">
-              {UI_STRINGS.modals.followUp.nextFollowUpLabel}{' '}
+              {(metrics.emailEscalationsSent ?? 0) > 0
+                ? UI_STRINGS.modals.followUp.triggeredLabel
+                : UI_STRINGS.modals.followUp.nextFollowUpLabel}{' '}
               <span>{formatNextFollowUp(nextFollowUps.email)}</span>
+            </p>
+            <p className="text-[10px] text-amber-600 dark:text-amber-400">
+              {UI_STRINGS.modals.followUp.email24x7Note}
             </p>
           </div>
         </div>
 
-        {/* Channel Filter & Batch Action Toolbar */}
-        <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pb-3 border-b border-slate-100 dark:border-gray-800 text-xs shrink-0">
-          <div className="flex items-center gap-1.5 bg-slate-100 dark:bg-gray-800/90 p-1 rounded-xl w-full sm:w-auto overflow-x-auto">
+        {/* Filter Tabs & Search Bar */}
+        <div className="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3 pb-3 border-b border-slate-200 dark:border-gray-800 text-xs shrink-0">
+          <div className="flex items-center gap-1.5 bg-slate-100 dark:bg-gray-800/90 p-1 rounded-xl overflow-x-auto">
             <button
+              type="button"
               onClick={() => setActiveChannelTab('all')}
-              className={`px-3.5 py-1.5 rounded-lg font-bold transition-all shrink-0 ${
+              className={`px-3 py-1.5 rounded-lg font-bold transition-all shrink-0 ${
                 activeChannelTab === 'all'
-                  ? 'bg-white dark:bg-gray-900 text-slate-900 dark:text-white shadow-xs'
+                  ? 'bg-slate-900 dark:bg-indigo-600 text-white shadow-xs'
                   : 'text-slate-600 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
               All Channels ({vendors.length})
             </button>
             <button
-              onClick={() => setActiveChannelTab('call')}
-              className={`px-3.5 py-1.5 rounded-lg font-bold transition-all shrink-0 flex items-center gap-1 ${
-                activeChannelTab === 'call'
-                  ? 'bg-white dark:bg-gray-900 text-purple-700 dark:text-purple-300 shadow-xs'
-                  : 'text-slate-600 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              <span>📞</span> Calls ({formatFollowUpCount(metrics.callTotal)})
-            </button>
-            <button
-              onClick={() => setActiveChannelTab('whatsapp')}
-              className={`px-3.5 py-1.5 rounded-lg font-bold transition-all shrink-0 flex items-center gap-1 ${
-                activeChannelTab === 'whatsapp'
-                  ? 'bg-white dark:bg-gray-900 text-emerald-700 dark:text-emerald-300 shadow-xs'
-                  : 'text-slate-600 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              <MessageSquare size={13} /> WhatsApp ({vendors.filter((v) => v.whatsapp.status !== 'failed').length})
-            </button>
-            <button
+              type="button"
               onClick={() => setActiveChannelTab('sms')}
-              className={`px-3.5 py-1.5 rounded-lg font-bold transition-all shrink-0 flex items-center gap-1 ${
+              className={`px-3 py-1.5 rounded-lg font-bold transition-all shrink-0 flex items-center gap-1 ${
                 activeChannelTab === 'sms'
                   ? 'bg-white dark:bg-gray-900 text-sky-700 dark:text-cyan-300 shadow-xs'
                   : 'text-slate-600 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
-              <span>📱</span> SMS ({vendors.filter((v) => v.sms.status !== 'failed').length})
+              <span>📱</span> SMS 5m ({smsTabCount})
             </button>
+            <button
+              type="button"
+              onClick={() => setActiveChannelTab('call')}
+              className={`px-3 py-1.5 rounded-lg font-bold transition-all shrink-0 flex items-center gap-1 ${
+                activeChannelTab === 'call'
+                  ? 'bg-white dark:bg-gray-900 text-pink-700 dark:text-purple-300 shadow-xs'
+                  : 'text-slate-600 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <span>📞</span> AI Call 6h ({callTabCount})
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveChannelTab('whatsapp')}
+              className={`px-3 py-1.5 rounded-lg font-bold transition-all shrink-0 flex items-center gap-1 ${
+                activeChannelTab === 'whatsapp'
+                  ? 'bg-white dark:bg-gray-900 text-emerald-700 dark:text-emerald-300 shadow-xs'
+                  : 'text-slate-600 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <MessageSquare size={13} /> WhatsApp 12h ({waTabCount})
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveChannelTab('email')}
+              className={`px-3 py-1.5 rounded-lg font-bold transition-all shrink-0 flex items-center gap-1 ${
+                activeChannelTab === 'email'
+                  ? 'bg-white dark:bg-gray-900 text-amber-700 dark:text-amber-300 shadow-xs'
+                  : 'text-slate-600 dark:text-gray-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <Mail size={13} /> 24h Reminder ({emailTabCount})
+            </button>
+          </div>
+
+          <div className="relative w-full md:w-72 shrink-0">
+            <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder={
+                canViewVendorContacts
+                  ? UI_STRINGS.modals.followUp.searchPlaceholderInternal
+                  : UI_STRINGS.modals.followUp.searchPlaceholderBuyer
+              }
+              aria-label="Filter follow-up vendors"
+              className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            />
           </div>
         </div>
 
-        {/* Vendor Follow-Up Details List */}
-        <div className="flex-1 overflow-y-auto my-3 space-y-3 pr-1 min-h-[260px]">
-          {filteredVendors.length === 0 ? (
+        {/* Excel-Style Spreadsheet Table */}
+        <div className="flex-1 overflow-auto my-3 border border-slate-300 dark:border-gray-700 rounded-lg min-h-[260px]">
+          {filteredRows.length === 0 ? (
             <div className="p-12 text-center text-slate-400 dark:text-gray-500 text-xs">
               <Phone size={32} className="mx-auto mb-2 opacity-40 text-indigo-500" />
               <p className="font-bold text-slate-700 dark:text-gray-300 text-sm">No vendors found for this channel filter.</p>
-              <p className="text-xs text-slate-400 mt-1">Select &apos;All Channels&apos; or broadcast follow-ups across your roster.</p>
+              <p className="text-xs text-slate-400 mt-1">Select &apos;All Channels&apos; or clear your search filter.</p>
             </div>
           ) : (
-            filteredVendors.map((vendor) => (
-              <div
-                key={vendor.vendorId}
-                className="p-4 rounded-xl bg-slate-50/80 dark:bg-gray-800/50 border border-slate-200 dark:border-gray-800 hover:border-indigo-400 dark:hover:border-indigo-500/50 transition-all text-xs space-y-3 shadow-2xs"
-              >
-                {/* Vendor Header */}
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-200/80 dark:border-gray-800">
-                  <div>
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="font-extrabold text-slate-900 dark:text-white text-sm flex items-center gap-1.5">
-                        <Building2 size={15} className="text-slate-400" /> {vendor.vendorName}
-                      </span>
-                      {(() => {
-                        const vendorType = vendorTypeFor(vendor);
-                        return (
-                          <span
-                            data-testid={`vendor-type-${vendor.vendorId}`}
-                            className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${
-                              vendorType === 'procucev'
-                                ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
-                                : 'bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-cyan-300 border-sky-200 dark:border-cyan-800'
-                            }`}
-                          >
-                            {vendorType === 'procucev' ? 'Procucev Vendors' : 'Buyer Vendors'}
-                          </span>
-                        );
-                      })()}
+            <table className="w-full border-collapse text-xs text-left" data-testid="followup-excel-table">
+              <thead className="sticky top-0 z-10 bg-slate-100 dark:bg-gray-800 text-slate-700 dark:text-gray-200 font-bold text-[11px]">
+                <tr>
+                  <th className="border border-slate-200 dark:border-gray-700 px-2.5 py-2 w-10 text-center">#</th>
+                  <th className="border border-slate-200 dark:border-gray-700 px-3 py-2 min-w-[220px]">Vendor / Company Name</th>
+                  <th className="border border-slate-200 dark:border-gray-700 px-2.5 py-2 w-1 whitespace-nowrap">Source</th>
+                  {canViewVendorContacts && (
+                    <th className="border border-slate-200 dark:border-gray-700 px-3 py-2 bg-sky-50/90 dark:bg-sky-950/50 text-sky-900 dark:text-sky-200 whitespace-nowrap">
+                      Email
+                    </th>
+                  )}
+                  {canViewVendorContacts && (
+                    <th className="border border-slate-200 dark:border-gray-700 px-3 py-2 bg-sky-50/90 dark:bg-sky-950/50 text-sky-900 dark:text-sky-200 whitespace-nowrap">
+                      Phone Number
+                    </th>
+                  )}
+                  <th className="border border-slate-200 dark:border-gray-700 px-2.5 py-2 whitespace-nowrap">Bid Status</th>
+                  <th className="border border-slate-200 dark:border-gray-700 px-2.5 py-2 whitespace-nowrap">SMS (5 min)</th>
+                  <th className="border border-slate-200 dark:border-gray-700 px-2.5 py-2 whitespace-nowrap">AI Call (6 hr)</th>
+                  <th className="border border-slate-200 dark:border-gray-700 px-2.5 py-2 whitespace-nowrap">WhatsApp (12 hr)</th>
+                  <th className="border border-slate-200 dark:border-gray-700 px-2.5 py-2 whitespace-nowrap">24h Reminder</th>
+                  <th className="border border-slate-200 dark:border-gray-700 px-2.5 py-2 whitespace-nowrap">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredRows.map((row, displayIdx) => (
+                  <tr
+                    key={row.vendor.vendorId}
+                    className="odd:bg-white even:bg-slate-50/70 dark:odd:bg-gray-900 dark:even:bg-gray-800/40 hover:bg-indigo-50/40 dark:hover:bg-indigo-950/20 transition-colors"
+                  >
+                    <td className="border border-slate-200 dark:border-gray-700 px-2.5 py-2 text-center mono text-slate-500 dark:text-gray-400">
+                      {displayIdx + 1}
+                    </td>
+                    <td className="border border-slate-200 dark:border-gray-700 px-3 py-2 font-semibold text-slate-900 dark:text-white">
+                      {row.displayVendorName}
+                    </td>
+                    <td className="border border-slate-200 dark:border-gray-700 px-2.5 py-2 w-1 whitespace-nowrap">
                       <span
-                        className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
-                          vendor.overallStatus === 'Responded' || vendor.bidStatus === 'Submitted'
-                            ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800'
-                            : 'bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-800'
+                        data-testid={`vendor-type-${row.vendor.vendorId}`}
+                        className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                          row.vendorType === 'procucev'
+                            ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                            : 'bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-cyan-300 border-sky-200 dark:border-cyan-800'
                         }`}
                       >
-                        {vendor.overallStatus}
+                        {row.vendorType === 'procucev' ? 'Procucev Vendors' : 'Buyer Vendors'}
                       </span>
-                    </div>
-                    <p className="text-[11px] text-slate-500 dark:text-gray-400 mt-1">
-                      Last Interaction: <span className="font-medium text-slate-700 dark:text-gray-300">{vendor.lastInteraction || UI_STRINGS.recordPlaceholders.notRecorded}</span> {typeof vendor.attemptsCount === 'number' && vendor.attemptsCount > 0 && `(Attempt #${vendor.attemptsCount})`}
-                    </p>
-                  </div>
-
-                  {/* Channel Action Buttons */}
-                  <div className="flex items-center gap-2 flex-wrap shrink-0">
-                    <button
-                      onClick={() =>
-                        setActiveVendorModal({ vendorName: vendor.vendorName, channel: 'call' })
-                      }
-                      className="px-3 py-1.5 rounded-lg bg-purple-50 dark:bg-purple-900/40 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-700/50 hover:bg-purple-100 dark:hover:bg-purple-900/70 font-bold text-xs flex items-center gap-1.5 transition-colors shadow-2xs"
-                    >
-                      <span>📞</span> Call
-                    </button>
-                    <button
-                      onClick={() =>
-                        setActiveVendorModal({ vendorName: vendor.vendorName, channel: 'whatsapp' })
-                      }
-                      className="px-3 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-700/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/70 font-bold text-xs flex items-center gap-1.5 transition-colors shadow-2xs"
-                    >
-                      <MessageSquare size={13} /> WhatsApp
-                    </button>
-                    <button
-                      onClick={() =>
-                        setActiveVendorModal({ vendorName: vendor.vendorName, channel: 'sms' })
-                      }
-                      className="px-3 py-1.5 rounded-lg bg-sky-50 dark:bg-cyan-900/40 text-sky-700 dark:text-cyan-300 border border-sky-200 dark:border-cyan-700/50 hover:bg-sky-100 dark:hover:bg-cyan-900/70 font-bold text-xs flex items-center gap-1.5 transition-colors shadow-2xs"
-                    >
-                      <span>📱</span> SMS
-                    </button>
-                  </div>
-                </div>
-
-                {/* 4-Channel Status Cards */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                  {/* Call Details */}
-                  <div className="p-3 rounded-lg bg-white dark:bg-gray-900/90 border border-slate-200 dark:border-gray-800 space-y-1.5 shadow-2xs">
-                    <div className="flex items-center justify-between">
-                      <span className="font-bold text-slate-800 dark:text-gray-200 flex items-center gap-1 text-[11px]">
-                        <span>📞</span> AI Voice Bot
-                      </span>
-                      {getCallBadge(vendor.call.status)}
-                    </div>
-                    <div className="text-[10px] text-slate-500 dark:text-gray-400 flex justify-between">
-                      <span>Status: {vendor.call.lastAttempt || UI_STRINGS.recordPlaceholders.notRecorded}</span>
-                      {vendor.call.duration && <span className="mono font-semibold">{vendor.call.duration}</span>}
-                    </div>
-                    {vendor.call.summary && (
-                      <p className="text-[11px] text-slate-700 dark:text-gray-300 leading-snug">
-                        {vendor.call.summary}
-                      </p>
+                    </td>
+                    {canViewVendorContacts && (
+                      <td
+                        data-testid={`followup-vendor-email-${row.vendor.vendorId}`}
+                        className="border border-slate-200 dark:border-gray-700 px-3 py-2 mono text-[11px] text-slate-700 dark:text-gray-300 whitespace-nowrap"
+                      >
+                        {row.resolvedVendorEmail || UI_STRINGS.recordPlaceholders.notRecorded}
+                      </td>
                     )}
-                    {vendor.call.transcriptSnippet && (
-                      <div className="p-2 rounded bg-slate-50 dark:bg-gray-950 border border-slate-100 dark:border-gray-800/80 text-[10px] text-indigo-700 dark:text-indigo-300 italic">
-                        &ldquo;{vendor.call.transcriptSnippet}&rdquo;
+                    {canViewVendorContacts && (
+                      <td
+                        data-testid={`followup-vendor-phone-${row.vendor.vendorId}`}
+                        className="border border-slate-200 dark:border-gray-700 px-3 py-2 mono text-[11px] text-slate-700 dark:text-gray-300 whitespace-nowrap"
+                      >
+                        {row.resolvedVendorPhone || UI_STRINGS.recordPlaceholders.notRecorded}
+                      </td>
+                    )}
+                    <td className="border border-slate-200 dark:border-gray-700 px-2.5 py-2 whitespace-nowrap">
+                      <span
+                        className={`inline-block px-2 py-0.5 rounded-md text-[10px] font-bold border ${
+                          row.isQuoted
+                            ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                            : 'bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800'
+                        }`}
+                      >
+                        {row.isQuoted ? UI_STRINGS.modals.followUp.quoteSubmitted : UI_STRINGS.modals.followUp.notQuoted}
+                      </span>
+                    </td>
+                    <td className="border border-slate-200 dark:border-gray-700 px-2.5 py-2 whitespace-nowrap">
+                      <span className={`inline-block px-2 py-0.5 rounded-md text-[10px] font-bold border ${row.smsPill.className}`}>
+                        {row.smsPill.label}
+                      </span>
+                    </td>
+                    <td className="border border-slate-200 dark:border-gray-700 px-2.5 py-2 whitespace-nowrap">
+                      <span className={`inline-block px-2 py-0.5 rounded-md text-[10px] font-bold border ${row.callPill.className}`}>
+                        {row.callPill.label}
+                      </span>
+                    </td>
+                    <td className="border border-slate-200 dark:border-gray-700 px-2.5 py-2 whitespace-nowrap">
+                      <span className={`inline-block px-2 py-0.5 rounded-md text-[10px] font-bold border ${row.waPill.className}`}>
+                        {row.waPill.label}
+                      </span>
+                    </td>
+                    <td className="border border-slate-200 dark:border-gray-700 px-2.5 py-2 whitespace-nowrap">
+                      <span className={`inline-block px-2 py-0.5 rounded-md text-[10px] font-bold border ${row.emailPill.className}`}>
+                        {row.emailPill.label}
+                      </span>
+                    </td>
+                    <td className="border border-slate-200 dark:border-gray-700 px-2.5 py-2 whitespace-nowrap">
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setActiveVendorModal({
+                              vendorName: row.displayVendorName,
+                              vendorPhone: row.resolvedVendorPhone || undefined,
+                              channel: 'call',
+                            })
+                          }
+                          className="px-2 py-1 rounded bg-pink-50 dark:bg-purple-900/40 text-pink-700 dark:text-purple-300 border border-pink-200 dark:border-purple-700/50 hover:bg-pink-100 dark:hover:bg-purple-900/70 font-bold text-[10px] transition-colors"
+                        >
+                          Call
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setActiveVendorModal({
+                              vendorName: row.displayVendorName,
+                              vendorPhone: row.resolvedVendorPhone || undefined,
+                              channel: 'whatsapp',
+                            })
+                          }
+                          className="px-2 py-1 rounded bg-emerald-50 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-700/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/70 font-bold text-[10px] transition-colors"
+                        >
+                          WhatsApp
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setActiveVendorModal({
+                              vendorName: row.displayVendorName,
+                              vendorPhone: row.resolvedVendorPhone || undefined,
+                              channel: 'sms',
+                            })
+                          }
+                          className="px-2 py-1 rounded bg-sky-50 dark:bg-cyan-900/40 text-sky-700 dark:text-cyan-300 border border-sky-200 dark:border-cyan-700/50 hover:bg-sky-100 dark:hover:bg-cyan-900/70 font-bold text-[10px] transition-colors"
+                        >
+                          SMS
+                        </button>
                       </div>
-                    )}
-                  </div>
-
-                  {/* WhatsApp Details */}
-                  <div className="p-3 rounded-lg bg-white dark:bg-gray-900/90 border border-slate-200 dark:border-gray-800 space-y-1.5 shadow-2xs">
-                    <div className="flex items-center justify-between">
-                      <span className="font-bold text-slate-800 dark:text-gray-200 flex items-center gap-1 text-[11px]">
-                        <MessageSquare size={12} className="text-emerald-500" /> WhatsApp Chaser
-                      </span>
-                      {getWhatsAppBadge(vendor.whatsapp.status)}
-                    </div>
-                    <div className="text-[10px] text-slate-500 dark:text-gray-400">
-                      Dispatched: {vendor.whatsapp.lastAttempt || UI_STRINGS.recordPlaceholders.notRecorded}
-                    </div>
-                    {vendor.whatsapp.messagePreview && (
-                      <p className="text-[11px] text-slate-700 dark:text-gray-300 leading-snug">
-                        {vendor.whatsapp.messagePreview}
-                      </p>
-                    )}
-                    {vendor.whatsapp.linkClicked !== undefined && (
-                      <div className="text-[10px] text-emerald-600 dark:text-emerald-400 font-semibold flex items-center gap-1">
-                        <CheckCircle2 size={11} /> {vendor.whatsapp.linkClicked ? 'Bid Sheet Link Clicked' : 'Delivered, Link Pending Click'}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* SMS Details */}
-                  <div className="p-3 rounded-lg bg-white dark:bg-gray-900/90 border border-slate-200 dark:border-gray-800 space-y-1.5 shadow-2xs">
-                    <div className="flex items-center justify-between">
-                      <span className="font-bold text-slate-800 dark:text-gray-200 flex items-center gap-1 text-[11px]">
-                        <span>📱</span> SMS Direct Alert
-                      </span>
-                      {getSMSBadge(vendor.sms.status)}
-                    </div>
-                    <div className="text-[10px] text-slate-500 dark:text-gray-400">
-                      Status Date: {vendor.sms.lastAttempt || UI_STRINGS.recordPlaceholders.notRecorded}
-                    </div>
-                    {vendor.sms.deliveryReport ? (
-                      <span className="text-[10px] text-sky-600 dark:text-cyan-400 font-mono block">
-                        Gateway: {vendor.sms.deliveryReport}
-                      </span>
-                    ) : (
-                      <p className="text-[11px] text-slate-600 dark:text-gray-400 leading-snug">
-                        Direct SMS notification route.
-                      </p>
-                    )}
-                  </div>
-
-                  {/* 24h Email Reminder Details */}
-                  {(() => {
-                    const email24hDispatched = Boolean(
-                      vendor.email24h?.is24hReminderSent ||
-                      vendor.email24h?.status === 'sent' ||
-                      vendor.email24h?.status === 'delivered' ||
-                      vendor.email24h?.status === 'reminded_24h'
-                    );
-                    return (
-                      <div className="p-3 rounded-lg bg-white dark:bg-gray-900/90 border border-slate-200 dark:border-gray-800 space-y-1.5 shadow-2xs">
-                        <div className="flex items-center justify-between">
-                          <span className="font-bold text-slate-800 dark:text-gray-200 flex items-center gap-1 text-[11px]">
-                            <Mail size={12} className="text-amber-500" /> 24h Email Escalation
-                          </span>
-                          {email24hDispatched ? (
-                            <span className="badge badge-amber text-[11px] px-2 py-0.5">✉️ Dispatched</span>
-                          ) : vendor.bidStatus === 'Submitted' || vendor.overallStatus === 'Responded' ? (
-                            <span className="badge badge-emerald text-[11px] px-2 py-0.5">✅ Bid Submitted</span>
-                          ) : vendor.email24h ? (
-                            <span className="badge badge-purple text-[11px] px-2 py-0.5">⏳ Pending 24h</span>
-                          ) : (
-                            <span className="badge badge-gray text-[11px] px-2 py-0.5">⏳ {UI_STRINGS.recordPlaceholders.notDispatched}</span>
-                          )}
-                        </div>
-                        <div className="text-[10px] text-slate-500 dark:text-gray-400">
-                          {vendor.email24h?.lastAttempt
-                            ? `Sent: ${vendor.email24h.lastAttempt}`
-                            : vendor.email24h
-                              ? UI_STRINGS.modals.followUp.escalationQueued
-                              : UI_STRINGS.recordPlaceholders.notDispatched}
-                        </div>
-                        <p className="text-[11px] text-slate-600 dark:text-gray-400 leading-snug">
-                          {email24hDispatched
-                            ? 'BOQ specs re-attached via email. Urgent bid submission requested.'
-                            : 'Dispatches if vendor fails to respond to initial follow-up.'}
-                        </p>
-                      </div>
-                    );
-                  })()}
-                </div>
-              </div>
-            ))
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           )}
         </div>
 
         {/* Modal Footer */}
-        <div className="flex items-center justify-end pt-3.5 mt-1 border-t border-slate-200 dark:border-gray-800 text-xs text-slate-500 dark:text-gray-400 shrink-0">
+        <div className="flex items-center justify-between pt-3 mt-1 border-t border-slate-200 dark:border-gray-800 text-xs text-slate-500 dark:text-gray-400 shrink-0">
+          <span>
+            Showing {filteredRows.length} of {vendors.length} empanelled vendors
+          </span>
           <button onClick={onClose} className="btn btn-secondary btn-sm font-bold px-4">
             Close Vendor Follow-Up Details
           </button>
@@ -1577,7 +1866,8 @@ export function RFQFollowUpDeepDiveModal({ isOpen, onClose, rfq }: RFQFollowUpDe
           onClose={() => setActiveVendorModal(null)}
           rfqNumber={liveRfq.rfqNumber}
           vendorName={activeVendorModal.vendorName}
-          hidePhone={true}
+          vendorPhone={activeVendorModal.vendorPhone}
+          hidePhone={!canViewVendorContacts}
           initialChannel={activeVendorModal.channel}
         />
       )}
@@ -1661,6 +1951,22 @@ interface SubscriptionPaymentModalProps {
     gstAmount: string;
     /** GST rate in percent from the pricing response. Omitted, the label shows "GST" with no rate. */
     gstPercent?: number;
+    /** Original full plan base price before any upgrade discount/credit. */
+    originalBasePrice?: string;
+    /** Original full plan GST amount before any upgrade discount/credit. */
+    originalGstAmount?: string;
+    /** Original full plan total (with GST) before any upgrade discount/credit. */
+    originalTotalWithGst?: string;
+    /** Discount / upgrade credit applied to the base plan price. */
+    discountAmount?: string;
+    /** Discount / upgrade credit applied including GST. */
+    discountTotalAmount?: string;
+    /** Human-readable label explaining the discount (e.g., "Connect Plan Upgrade Credit"). */
+    discountLabel?: string;
+    /** Available RFQ credits on the vendor's account (shown for transparency). */
+    availableCredits?: number | null;
+    /** Whether this payment is an upgrade from an existing paid plan. */
+    isUpgradeDiscount?: boolean;
   };
   /** Creates a real Zoho payment link for `planId` and resolves its redirect URL, or null on failure (a toast is already shown by the caller). */
   createPaymentLink: (planId: string) => Promise<string | null>;
@@ -1707,70 +2013,171 @@ export function SubscriptionPaymentModal({ isOpen, onClose, planId, planName, pr
     <div
       role="dialog"
       aria-modal="true"
-      className="modal-overlay"
+      aria-labelledby="secure-payment-modal-title"
+      className="modal-overlay backdrop-blur-xs"
       onClick={(e) => {
         if (e.target === e.currentTarget && !processing) onClose();
       }}
     >
       <div
-        className="modal-content max-w-md p-6 bg-white dark:bg-gray-900 text-slate-900 dark:text-white rounded-2xl shadow-2xl border border-slate-200 dark:border-indigo-500/40"
+        className="modal-content max-w-lg w-full max-h-[90vh] flex flex-col overflow-hidden bg-white dark:bg-gray-900 text-slate-900 dark:text-white rounded-2xl shadow-2xl border border-slate-200/90 dark:border-indigo-500/30"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-gray-800">
-          <div className="flex items-center gap-2.5">
-            <div className="p-2 rounded-lg bg-indigo-50 dark:bg-indigo-500/20 text-indigo-600 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-500/30">
-              <CreditCard size={18} />
+        {/* Top Header */}
+        <div className="px-6 py-4 bg-gradient-to-r from-slate-50 via-indigo-50/50 to-slate-50 dark:from-gray-900 dark:via-indigo-950/30 dark:to-gray-900 border-b border-slate-200/80 dark:border-gray-800 flex items-center justify-between gap-3 shrink-0">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0 shadow-sm shadow-indigo-500/20">
+              <CreditCard size={19} />
             </div>
-            <div>
-              <h3 className="text-base font-bold text-slate-900 dark:text-white">Secure Payment</h3>
-              <p className="text-xs text-slate-500 dark:text-gray-400">You&apos;ll complete payment on Zoho&apos;s secure checkout page</p>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <h3 id="secure-payment-modal-title" className="text-base font-extrabold tracking-tight text-slate-900 dark:text-white">
+                  Secure Payment
+                </h3>
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/70">
+                  <ShieldCheck size={11} /> Zoho Verified
+                </span>
+              </div>
+              <p className="text-xs text-slate-500 dark:text-gray-400 mt-0.5">
+                You&apos;ll complete payment on Zoho&apos;s secure checkout page
+              </p>
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
             disabled={processing}
-            className="text-slate-400 hover:text-slate-900 dark:hover:text-white p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-gray-800 disabled:opacity-40"
+            aria-label="Close payment modal"
+            className="text-slate-400 hover:text-slate-800 dark:hover:text-white p-1.5 rounded-lg hover:bg-slate-200/60 dark:hover:bg-gray-800 transition-colors disabled:opacity-40 cursor-pointer"
           >
             <X size={18} />
           </button>
         </div>
 
-        <div className="space-y-3 my-4 text-xs">
-          <div className="p-3 rounded-lg bg-slate-50 dark:bg-gray-800/80 border border-slate-200 dark:border-gray-700 flex items-center justify-between">
-            <span className="text-slate-500 dark:text-gray-400">Plan</span>
-            <span className="font-bold text-slate-900 dark:text-white">{planName}</span>
-          </div>
-          {billingDurationLabel && (
-            <div className="p-3 rounded-lg bg-slate-50 dark:bg-gray-800/80 border border-slate-200 dark:border-gray-700 flex items-center justify-between">
-              <span className="text-slate-500 dark:text-gray-400">Billing Period</span>
-              <span className="font-bold text-slate-900 dark:text-white">{billingDurationLabel}</span>
+        <div className="p-6 space-y-4 text-xs overflow-y-auto flex-1">
+          {/* Selected Plan Banner */}
+          <div className="p-4 rounded-xl bg-slate-50/90 dark:bg-gray-800/60 border border-slate-200/90 dark:border-gray-700/80 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-gray-400">
+                Selected Plan
+              </div>
+              <div className="text-sm font-extrabold text-slate-900 dark:text-white mt-0.5">
+                {planName}
+              </div>
             </div>
-          )}
+            <div className="flex flex-col items-end gap-1.5">
+              {breakdown?.isUpgradeDiscount && (
+                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-bold bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
+                  <Sparkles size={11} /> Upgrade Discount Applied
+                </span>
+              )}
+              {typeof breakdown?.availableCredits === 'number' && (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/70">
+                  Available Credits: <span className="mono font-black">{breakdown.availableCredits}</span>
+                </span>
+              )}
+            </div>
+          </div>
+
+          {/* Detailed Price Breakdown */}
           {breakdown && (
-            <div className="p-3 rounded-lg bg-slate-50 dark:bg-gray-800/80 border border-slate-200 dark:border-gray-700 space-y-1.5">
-              <div className="flex items-center justify-between text-slate-500 dark:text-gray-400">
-                <span>Base Plan Price</span>
-                <span className="font-semibold text-slate-700 dark:text-gray-200">{breakdown.basePrice}</span>
+            <div className="rounded-xl border border-slate-200/90 dark:border-gray-700/80 bg-white dark:bg-gray-800/40 overflow-hidden">
+              <div className="px-4 py-2.5 bg-slate-50/80 dark:bg-gray-800/80 border-b border-slate-200/80 dark:border-gray-700/80 flex items-center justify-between">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-gray-400">
+                  Price Breakdown
+                </span>
+                {breakdown.isUpgradeDiscount && breakdown.discountAmount && (
+                  <span className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400">
+                    You save {breakdown.discountAmount} + GST
+                  </span>
+                )}
               </div>
-              <div className="flex items-center justify-between text-slate-500 dark:text-gray-400">
-                <span>{gstLabelFor(breakdown.gstPercent)}</span>
-                <span className="font-semibold text-slate-700 dark:text-gray-200">{breakdown.gstAmount}</span>
+
+              <div className="p-4 space-y-2.5">
+                {breakdown.isUpgradeDiscount && breakdown.originalBasePrice ? (
+                  <>
+                    <div className="flex items-center justify-between text-slate-600 dark:text-gray-300">
+                      <span>Original Plan Price (Base)</span>
+                      <span className="mono font-semibold text-slate-900 dark:text-white">{breakdown.originalBasePrice}</span>
+                    </div>
+
+                    {breakdown.discountAmount && (
+                      <div className="p-2.5 rounded-lg bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-800/60 space-y-1">
+                        <div className="flex items-center justify-between text-emerald-700 dark:text-emerald-300 font-semibold">
+                          <span>{breakdown.discountLabel || 'Applicable Upgrade Discount'}</span>
+                          <span className="mono font-bold">− {breakdown.discountAmount}</span>
+                        </div>
+                        <p className="text-[10px] text-emerald-700/80 dark:text-emerald-300/80 leading-relaxed">
+                          Your existing paid plan value is deducted from the full plan price ({breakdown.originalBasePrice} − {breakdown.discountAmount} = {breakdown.basePrice}).
+                        </p>
+                      </div>
+                    )}
+
+                    <div className="border-t border-dashed border-slate-200 dark:border-gray-700 pt-2.5 flex items-center justify-between text-slate-700 dark:text-gray-200">
+                      <span className="font-semibold">Discounted Base Price</span>
+                      <span className="mono font-bold text-slate-900 dark:text-white">{breakdown.basePrice}</span>
+                    </div>
+                  </>
+                ) : (
+                  <div className="flex items-center justify-between text-slate-600 dark:text-gray-300">
+                    <span>Base Plan Price</span>
+                    <span className="mono font-semibold text-slate-900 dark:text-white">{breakdown.basePrice}</span>
+                  </div>
+                )}
+
+                <div className="flex items-center justify-between text-slate-600 dark:text-gray-300">
+                  <span>{gstLabelFor(breakdown.gstPercent)}</span>
+                  <span className="mono font-semibold text-slate-900 dark:text-white">{breakdown.gstAmount}</span>
+                </div>
               </div>
             </div>
           )}
-          <div className="p-3 rounded-lg bg-slate-50 dark:bg-gray-800/80 border border-slate-200 dark:border-gray-700 flex items-center justify-between">
-            <span className="text-slate-500 dark:text-gray-400">Amount Due</span>
-            <span className="font-black text-lg text-indigo-600 dark:text-indigo-400">{price}</span>
+
+          {/* Final Payable Amount */}
+          <div className="p-4 rounded-xl bg-gradient-to-r from-indigo-50 via-blue-50/70 to-indigo-50 dark:from-indigo-950/50 dark:via-blue-950/30 dark:to-indigo-950/50 border border-indigo-200/90 dark:border-indigo-500/40 flex items-center justify-between gap-3">
+            <div>
+              <div className="text-xs font-extrabold text-slate-900 dark:text-white">Final Payable Amount</div>
+              <div className="text-[10px] text-slate-500 dark:text-gray-400 mt-0.5">
+                Inclusive of all applicable taxes
+              </div>
+            </div>
+            <div className="text-right">
+              {breakdown?.isUpgradeDiscount && breakdown.originalTotalWithGst && (
+                <div className="text-[11px] text-slate-400 dark:text-gray-500 line-through mono">
+                  {breakdown.originalTotalWithGst}
+                </div>
+              )}
+              <div className="text-xl font-black tracking-tight text-indigo-700 dark:text-indigo-300 mono">
+                {price}
+              </div>
+            </div>
           </div>
-          {error && <p className="text-[11px] text-rose-600 dark:text-rose-400">{error}</p>}
+
+          {error && (
+            <div className="p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-[11px] text-rose-700 dark:text-rose-300 font-medium">
+              {error}
+            </div>
+          )}
         </div>
 
-        <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-200 dark:border-gray-800">
-          <button onClick={onClose} disabled={processing} className="btn btn-ghost btn-sm">
+        {/* Footer */}
+        <div className="px-6 py-4 bg-slate-50/80 dark:bg-gray-900/80 border-t border-slate-200/80 dark:border-gray-800 flex items-center justify-end gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={processing}
+            className="btn btn-ghost btn-sm font-semibold"
+          >
             Cancel
           </button>
-          <button onClick={() => void handlePay()} disabled={processing} className="btn btn-primary">
-            <CreditCard size={14} /> {processing ? 'Redirecting to secure payment…' : `Pay ${price}`}
+          <button
+            type="button"
+            onClick={() => void handlePay()}
+            disabled={processing}
+            className="btn btn-primary bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-500 hover:to-blue-500 border-none text-white font-bold px-5 py-2 rounded-xl shadow-md shadow-indigo-500/20 flex items-center gap-2"
+          >
+            <CreditCard size={14} />
+            <span>{processing ? 'Redirecting to secure payment…' : `Pay ${price}`}</span>
           </button>
         </div>
       </div>
@@ -2921,6 +3328,8 @@ export function LiveOutreachModal({
   onOpenDeepDive,
   onNavigateToMatrix,
 }: LiveOutreachModalProps) {
+  const appCtx = useApp() as ReturnType<typeof useApp> | undefined;
+  const canViewVendorContacts = canViewUnmaskedVendorContacts(appCtx?.currentUserSession, appCtx?.currentRole);
   const [searchTerm, setSearchTerm] = useState('');
   const [channelFilter, setChannelFilter] = useState<'all' | 'call' | 'whatsapp' | 'sms' | 'email'>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | 'engaged' | 'delivered' | 'pending'>('all');
@@ -3017,22 +3426,12 @@ export function LiveOutreachModal({
 
     (rfqs || []).forEach((rfq) => {
       if (!rfq) return;
-      const isHybridOrAutonomous = rfq.sourcingMode === 'mode_2' || rfq.sourcingMode === 'mode_3';
-      const assignedVendorKeys = new Set(
-        (rfq.assignedVendors || []).flatMap((av: any) => {
-          if (!av) return [];
-          if (typeof av === 'string') return [av.trim().toLowerCase()];
-          return [av.id, av.name].filter((k: any): k is string => Boolean(k)).map((k: string) => k.trim().toLowerCase());
-        })
-      );
+      const buyerOwnedKeys = buildBuyerOwnedAssignedKeySet(rfq.assignedVendors);
       const vendors = normalizeFollowUpVendors(rfq);
 
       vendors.forEach((v, idx) => {
         if (!v) return;
-        const vId = (v.vendorId || '').trim().toLowerCase();
-        const vName = (v.vendorName || '').trim().toLowerCase();
-        const addedByBuyer = assignedVendorKeys.has(vId) || assignedVendorKeys.has(vName);
-        const vendorType: 'buyer' | 'procucev' = addedByBuyer ? 'buyer' : isHybridOrAutonomous ? 'procucev' : 'buyer';
+        const vendorType = classifyOutreachVendor(rfq, v, buyerOwnedKeys);
 
         list.push({
           id: `${rfq.id}-${v.vendorId || v.vendorName || idx}`,
@@ -3102,11 +3501,13 @@ export function LiveOutreachModal({
             (rfq.title || '').toLowerCase().includes(term) ||
             (rfq.category || '').toLowerCase().includes(term) ||
             (rfq.status || '').toLowerCase().includes(term);
-          const matchesVendor = vendors.some((v) =>
-            ((v.vendorName || '') + ' ' + (v.contactPerson || '') + ' ' + (v.phone || '') + ' ' + (typeof v.email === 'string' ? v.email : (v.email as any)?.address || ''))
+          const matchesVendor = vendors.some((v) => {
+            const emailText = canViewVendorContacts ? (resolveFollowUpVendorEmail(v) || '') : '';
+            const phoneText = canViewVendorContacts ? (resolveFollowUpVendorPhone(v) || '') : '';
+            return ((v.vendorName || '') + ' ' + (v.contactPerson || '') + ' ' + phoneText + ' ' + emailText)
               .toLowerCase()
-              .includes(term)
-          );
+              .includes(term);
+          });
           if (!matchesRfq && !matchesVendor) return false;
         }
 
@@ -3118,11 +3519,6 @@ export function LiveOutreachModal({
         const vendorsA = normalizeFollowUpVendors(a);
         const vendorsB = normalizeFollowUpVendors(b);
 
-        if (sortField === 'activity') {
-          const outA = (a.followUpData?.whatsappStats?.total || 0) + (a.followUpData?.smsStats?.total || 0) + (a.followUpData?.callStats?.total || 0);
-          const outB = (b.followUpData?.whatsappStats?.total || 0) + (b.followUpData?.smsStats?.total || 0) + (b.followUpData?.callStats?.total || 0);
-          return outB - outA;
-        }
         if (sortField === 'vendors') {
           return vendorsB.length - vendorsA.length;
         }
@@ -3138,7 +3534,7 @@ export function LiveOutreachModal({
         const outB = (b.followUpData?.whatsappStats?.total || 0) + (b.followUpData?.smsStats?.total || 0) + (b.followUpData?.callStats?.total || 0);
         return outB - outA;
       });
-  }, [rfqs, selectedRfqFilter, channelFilter, statusFilter, searchTerm, sortField]);
+  }, [rfqs, selectedRfqFilter, channelFilter, statusFilter, searchTerm, sortField, canViewVendorContacts]);
 
   // Filtered records for All Records View
   const filteredRecords = useMemo(() => {
@@ -3173,13 +3569,15 @@ export function LiveOutreachModal({
 
         if (searchTerm) {
           const term = searchTerm.trim().toLowerCase();
+          const recordPhone = canViewVendorContacts ? (resolveFollowUpVendorPhone(rec.vendor) || '') : '';
+          const recordEmail = canViewVendorContacts ? (resolveFollowUpVendorEmail(rec.vendor) || '') : '';
           const target = [
             rec.rfq.rfqNumber,
             rec.rfq.title,
             rec.vendor.vendorName,
-            rec.vendor.contactPerson,
-            rec.vendor.phone,
-            typeof rec.vendor.email === 'string' ? rec.vendor.email : (rec.vendor.email as any)?.address,
+            canViewVendorContacts ? rec.vendor.contactPerson : '',
+            recordPhone,
+            recordEmail,
             rec.callStatus,
             rec.whatsappStatus,
             rec.smsStatus,
@@ -3208,7 +3606,7 @@ export function LiveOutreachModal({
         const outB = (b.rfq.followUpData?.whatsappStats?.total || 0) + (b.rfq.followUpData?.smsStats?.total || 0) + (b.rfq.followUpData?.callStats?.total || 0);
         return outB - outA;
       });
-  }, [flattenedRecords, selectedRfqFilter, channelFilter, statusFilter, searchTerm, sortField]);
+  }, [flattenedRecords, selectedRfqFilter, channelFilter, statusFilter, searchTerm, sortField, canViewVendorContacts]);
 
   if (!isOpen) return null;
 
@@ -3674,13 +4072,23 @@ export function LiveOutreachModal({
                       {/* Mini Vendor Badges */}
                       <div className="flex items-center gap-1.5 flex-wrap pt-1">
                         <span className="text-[10px] text-slate-400 uppercase font-bold mr-1">Roster:</span>
-                        {vendors.slice(0, 5).map((v, idx) => (
+                        {(() => {
+                          const buyerOwnedKeys = buildBuyerOwnedAssignedKeySet(rfq.assignedVendors);
+                          return vendors.slice(0, 5).map((v, idx) => {
+                            const isConfidential = classifyOutreachVendor(rfq, v, buyerOwnedKeys) === 'procucev';
+                            const badgeVendorName =
+                              !canViewVendorContacts && isConfidential
+                                ? (v.vendorName.startsWith(UI_STRINGS.modals.followUp.confidentialVendorLabel)
+                                    ? v.vendorName
+                                    : `${UI_STRINGS.modals.followUp.confidentialVendorLabel} #${idx + 1}`)
+                                : v.vendorName;
+                          return (
                           <span
                             key={v.vendorId || idx}
                             className="px-2 py-0.5 rounded text-[10px] font-semibold bg-white dark:bg-gray-900 border border-slate-200 dark:border-gray-700 text-slate-700 dark:text-gray-300 flex items-center gap-1"
                           >
                             <Building2 size={10} className="text-slate-400" />
-                            {v.vendorName}
+                            {badgeVendorName}
                             {v.whatsapp.status === 'replied' ? (
                               <span className="text-emerald-500 font-bold">💬 Bid In</span>
                             ) : v.call.status === 'connected' ? (
@@ -3691,7 +4099,9 @@ export function LiveOutreachModal({
                               <span className="text-slate-400">⏳ Follow-up</span>
                             )}
                           </span>
-                        ))}
+                          );
+                        });
+                        })()}
                         {vendors.length > 5 && (
                           <span className="text-[10px] text-slate-400 font-medium">
                             +{vendors.length - 5} more
@@ -3739,7 +4149,17 @@ export function LiveOutreachModal({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-gray-800">
-                    {paginatedRecords.map((row) => (
+                    {paginatedRecords.map((row, rowIdx) => {
+                      const rowCompanyName = row.vendor.companyName || row.vendor.vendorName;
+                      const maskedRowName =
+                        !canViewVendorContacts && row.vendorType === 'procucev'
+                          ? (rowCompanyName.startsWith(UI_STRINGS.modals.followUp.confidentialVendorLabel)
+                              ? rowCompanyName
+                              : `${UI_STRINGS.modals.followUp.confidentialVendorLabel} #${rowIdx + 1}`)
+                          : rowCompanyName;
+                      const rowEmail = canViewVendorContacts ? resolveFollowUpVendorEmail(row.vendor) : null;
+                      const rowPhone = canViewVendorContacts ? resolveFollowUpVendorPhone(row.vendor) : null;
+                      return (
                       <tr
                         key={row.id}
                         className="hover:bg-slate-50/80 dark:hover:bg-gray-800/40 transition-colors"
@@ -3756,7 +4176,7 @@ export function LiveOutreachModal({
                         <td className="py-2.5 px-3">
                           <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1">
                             <Building2 size={12} className="text-slate-400 shrink-0" />
-                            <span>{row.vendor.vendorName}</span>
+                            <span>{maskedRowName}</span>
                           </div>
                           <span
                             className={`inline-block text-[9px] font-bold px-1.5 py-0.2 rounded mt-0.5 ${
@@ -3770,10 +4190,27 @@ export function LiveOutreachModal({
                         </td>
 
                         <td className="py-2.5 px-3 text-[11px] text-slate-600 dark:text-gray-400">
-                          <div className="font-semibold text-slate-800 dark:text-gray-200">{row.vendor.contactPerson || row.vendor.vendorName}</div>
-                          <div className="mono text-[10px] text-slate-400">
-                            {row.vendor.phone || (typeof row.vendor.email === 'string' ? row.vendor.email : (row.vendor.email as any)?.address) || '—'}
-                          </div>
+                          {canViewVendorContacts ? (
+                            <div className="space-y-0.5">
+                              <div className="font-semibold text-slate-800 dark:text-gray-200">
+                                {row.vendor.contactPerson || rowCompanyName}
+                              </div>
+                              <div className="mono text-[10px] text-slate-500 dark:text-gray-400">
+                                {rowEmail || UI_STRINGS.recordPlaceholders.notRecorded}
+                              </div>
+                              <div className="mono text-[10px] text-slate-500 dark:text-gray-400">
+                                {rowPhone || UI_STRINGS.recordPlaceholders.notRecorded}
+                              </div>
+                            </div>
+                          ) : row.vendorType === 'procucev' ? (
+                            <div className="text-[10px] text-slate-400 italic">
+                              {UI_STRINGS.modals.followUp.contactHiddenNotice}
+                            </div>
+                          ) : (
+                            <div className="font-semibold text-slate-800 dark:text-gray-200">
+                              {row.vendor.contactPerson || row.vendor.vendorName}
+                            </div>
+                          )}
                         </td>
 
                         <td className="py-2.5 px-3">
@@ -3801,7 +4238,8 @@ export function LiveOutreachModal({
                           </button>
                         </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

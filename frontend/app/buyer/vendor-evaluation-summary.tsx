@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useMemo, useEffect, useRef } from 'react';
+import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import { useApp } from '@/lib/store';
 import {
   BUYER_EVALUATION_SUMMARY_COLUMNS,
@@ -21,10 +21,18 @@ import {
   type TableSortState,
 } from '@/lib/constants';
 import ColumnSettingsPopup from '@/app/category-manager/components/ColumnSettingsPopup';
+import { LoadingState, LoadingValue } from '@/app/components/LoadingIndicators';
+import ActionCenterSummaryPopupModal from '@/app/category-manager/components/ActionCenterSummaryPopupModal';
+import { fetchVendorEvaluation360Requests } from '@/lib/vendorEvaluation360Client';
+import { fetchAllVendors } from '@/lib/rfqClient';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import type {
+  ActionCenterSummaryPopupColumn,
+  BuyerAccount,
   QuestionEvaluationItem,
   VendorEntry,
+  VendorEvaluation360Record,
+  VendorEvaluation360Summary,
   VendorEvaluationPillarId,
   VendorEvaluationPillarView,
   VendorEvaluationRecord,
@@ -91,7 +99,35 @@ function findEvaluation(
   );
 }
 
-function buildSelectOption(vendor: VendorEntry, overallScore: number | null): VendorEvaluationSelectOption {
+function resolveBuyerAttribution(
+  vendor: Partial<VendorEntry> & { buyerEmail?: string; buyerAccountId?: string },
+  buyerAccounts: BuyerAccount[],
+  eval360Match?: VendorEvaluation360Record | null
+): string | null {
+  const direct = toText(vendor.addedByBuyerCompany);
+  if (direct) return direct;
+  if (eval360Match) {
+    const fromEval = toText(eval360Match.buyerCompanyName) || toText(eval360Match.buyerName) || toText(eval360Match.buyerEmail);
+    if (fromEval) return fromEval;
+  }
+  const candidateIds = [vendor.buyerId, vendor.buyerAccountId].filter(Boolean).map((v) => String(v).toLowerCase());
+  const candidateEmail = toText(vendor.buyerEmail)?.toLowerCase();
+  const matchedBuyer = buyerAccounts.find(
+    (acc) =>
+      (acc.id && candidateIds.includes(acc.id.toLowerCase())) ||
+      (candidateEmail && (acc.corporateEmail || '').toLowerCase() === candidateEmail)
+  );
+  if (matchedBuyer) {
+    return toText(matchedBuyer.organizationName) || toText(matchedBuyer.contactPerson) || toText(matchedBuyer.corporateEmail);
+  }
+  return toText(vendor.buyerEmail);
+}
+
+function buildSelectOption(
+  vendor: VendorEntry,
+  overallScore: number | null,
+  buyerAttribution?: string | null
+): VendorEvaluationSelectOption {
   return {
     id: vendor.id,
     name: toText(vendor.name),
@@ -101,6 +137,7 @@ function buildSelectOption(vendor: VendorEntry, overallScore: number | null): Ve
     phone: toText(vendor.phone),
     isBuyerUploaded: isBuyerUploaded(vendor),
     overallScore,
+    buyerAttribution: buyerAttribution ?? null,
   };
 }
 
@@ -114,6 +151,7 @@ function buildOptionFromRecord(record: VendorEvaluationRecord): VendorEvaluation
     phone: toText(record.phone),
     isBuyerUploaded: false,
     overallScore: toScore(record.overallScore),
+    buyerAttribution: null,
   };
 }
 
@@ -237,9 +275,11 @@ export default function VendorEvaluationSummary({
   evaluationRecord,
   vendorEvaluation,
   onBack,
+  portalMode = 'buyer',
 }: VendorEvaluationSummaryProps) {
   const {
     buyerVendors,
+    buyerAccounts = [],
     vendorEvaluations,
     setActiveEvaluationRecord,
     showToast,
@@ -247,9 +287,19 @@ export default function VendorEvaluationSummary({
     isLoadingDB,
     refreshFromDB,
     fetchVendorEvaluation,
-    activeBuyerAccount,
-    currentRole,
   } = useApp();
+
+  const isManagementMode = portalMode === 'management';
+
+  // Management portal state: Action Center 360° KPI counts, popup modal, and remote buyer-uploaded + platform vendors.
+  const [eval360Summary, setEval360Summary] = useState<VendorEvaluation360Summary | null>(null);
+  const [eval360Records, setEval360Records] = useState<VendorEvaluation360Record[]>([]);
+  const [isLoadingEval360, setIsLoadingEval360] = useState<boolean>(isManagementMode);
+  const [managementRemoteVendors, setManagementRemoteVendors] = useState<VendorEntry[]>([]);
+  const [kpiModalType, setKpiModalType] = useState<'all' | 'completed' | 'pending' | null>(null);
+  const [kpiPopupRecords, setKpiPopupRecords] = useState<VendorEvaluation360Record[]>([]);
+  const [isLoadingKpiPopup, setIsLoadingKpiPopup] = useState<boolean>(false);
+  const [kpiPopupError, setKpiPopupError] = useState<string | null>(null);
 
   // All buyer vendors come exclusively from backend API state (never localStorage).
   const reconciledBuyerVendors = useMemo<VendorEntry[]>(
@@ -257,9 +307,43 @@ export default function VendorEvaluationSummary({
     [buyerVendors]
   );
 
+  const effectiveVendors = useMemo<VendorEntry[]>(() => {
+    if (!isManagementMode) return reconciledBuyerVendors;
+    const byKey = new Map<string, VendorEntry>();
+    const addVendor = (v: VendorEntry) => {
+      if (!v || !v.id) return;
+      const key = v.id;
+      if (!byKey.has(key)) {
+        byKey.set(key, v);
+      }
+    };
+    managementRemoteVendors.forEach(addVendor);
+    reconciledBuyerVendors.forEach(addVendor);
+    return Array.from(byKey.values());
+  }, [isManagementMode, managementRemoteVendors, reconciledBuyerVendors]);
+
+  const effectiveEvaluations = useMemo<VendorEvaluationRecord[]>(() => {
+    const base = vendorEvaluations || [];
+    if (!isManagementMode) return base;
+    const byId = new Map<string, VendorEvaluationRecord>();
+    base.forEach((ev) => {
+      if (ev?.vendorId) byId.set(ev.vendorId, ev);
+    });
+    [...eval360Records, ...kpiPopupRecords].forEach((rec) => {
+      if (rec.evaluation?.vendorId && !byId.has(rec.evaluation.vendorId)) {
+        byId.set(rec.evaluation.vendorId, rec.evaluation);
+      }
+    });
+    return Array.from(byId.values());
+  }, [isManagementMode, vendorEvaluations, eval360Records, kpiPopupRecords]);
+
   // The reference load that carries the suppliers and their evaluations has finished and failed. An empty list then
   // does not mean nothing is on record, so the screen says the load failed.
   const loadFailed = isLoadingDB === false && dbConnected === false;
+  // The same load is still running and nothing has arrived from it yet, so an empty picker is not yet "nothing
+  // evaluated". The flag is also set during a re-fetch, which keeps the suppliers already listed on screen.
+  const isReferenceDataLoading =
+    Boolean(isLoadingDB) && reconciledBuyerVendors.length === 0 && (vendorEvaluations || []).length === 0;
 
   const activeRecord = evaluationRecord || vendorEvaluation;
 
@@ -271,36 +355,86 @@ export default function VendorEvaluationSummary({
       evaluationById.set(evaluationRecord.vendorId, evaluationRecord);
       allEvaluations.push(evaluationRecord);
     }
-    (vendorEvaluations || []).forEach((e) => {
+    effectiveEvaluations.forEach((e) => {
       if (e.vendorId && !evaluationById.has(e.vendorId)) evaluationById.set(e.vendorId, e);
       allEvaluations.push(e);
     });
 
+    const eval360ByVendor = new Map<string, VendorEvaluation360Record>();
+    if (isManagementMode) {
+      eval360Records.forEach((rec) => {
+        if (rec.vendorId) eval360ByVendor.set(rec.vendorId.toLowerCase(), rec);
+        if (rec.vendorEmail) eval360ByVendor.set(rec.vendorEmail.toLowerCase(), rec);
+        if (rec.vendorName) eval360ByVendor.set(rec.vendorName.toLowerCase(), rec);
+      });
+    }
+
     const optionById = new Map<string, VendorEvaluationSelectOption>();
     const matchedEvaluationRefs = new Set<VendorEvaluationRecord>();
-    reconciledBuyerVendors.forEach((v) => {
+    effectiveVendors.forEach((v) => {
       if (!v.id || isRfqOrPoSummaryEntity(v)) return;
       const matchedEval = findEvaluation(allEvaluations, v.id, v.name, v.email);
       // Inactive buyer vendors remain accessible when viewing a historical evaluation record,
       // but unevaluated inactive suppliers stay excluded from future evaluation selection.
       if (!isVendorActive(v) && !matchedEval && evaluationRecord?.vendorId !== v.id) return;
       if (matchedEval) matchedEvaluationRefs.add(matchedEval);
-      optionById.set(v.id, buildSelectOption(v, toScore(matchedEval?.overallScore)));
+      const eval360Match = isManagementMode
+        ? eval360ByVendor.get(v.id.toLowerCase()) ||
+          (v.email ? eval360ByVendor.get(v.email.toLowerCase()) : undefined) ||
+          (v.name ? eval360ByVendor.get(v.name.toLowerCase()) : undefined)
+        : undefined;
+      const buyerAttribution = isManagementMode && isBuyerUploaded(v)
+        ? resolveBuyerAttribution(v, buyerAccounts, eval360Match)
+        : null;
+      optionById.set(
+        v.id,
+        buildSelectOption(v, toScore(matchedEval?.overallScore ?? eval360Match?.overallScore), buyerAttribution)
+      );
     });
+
+    if (isManagementMode) {
+      eval360Records.forEach((rec) => {
+        const vid = rec.vendorId || rec.id;
+        if (!vid || optionById.has(vid)) return;
+        if (isRfqOrPoSummaryEntity({ id: vid, name: rec.vendorName, category: rec.majorCategory })) return;
+        const isBuyer = isBuyerUploadedVendor({
+          source: rec.vendorSource || undefined,
+          buyerId: rec.buyerId || undefined,
+          addedByBuyerCompany: rec.buyerCompanyName || undefined,
+        });
+        const buyerAttribution = isBuyer
+          ? toText(rec.buyerCompanyName) || toText(rec.buyerName) || toText(rec.buyerEmail)
+          : null;
+        optionById.set(vid, {
+          id: vid,
+          name: toText(rec.vendorName),
+          category: toText(rec.majorCategory),
+          contactPerson: toText(rec.contactPerson),
+          email: toText(rec.vendorEmail),
+          phone: toText(rec.vendorPhone),
+          isBuyerUploaded: isBuyer,
+          overallScore: toScore(rec.overallScore),
+          buyerAttribution,
+        });
+      });
+    }
+
     evaluationById.forEach((e, id) => {
       if (isRfqOrPoSummaryEntity({ id: e.vendorId || id, name: e.vendorName, category: e.category })) return;
       if (!optionById.has(id) && !matchedEvaluationRefs.has(e)) optionById.set(id, buildOptionFromRecord(e));
     });
     return Array.from(optionById.values()).filter((opt) => !isRfqOrPoSummaryEntity(opt));
-  }, [reconciledBuyerVendors, vendorEvaluations, evaluationRecord]);
+  }, [effectiveVendors, effectiveEvaluations, evaluationRecord, isManagementMode, eval360Records, buyerAccounts]);
 
   // Only buyer-uploaded suppliers (or an explicitly opened evaluation record) belong in the buyer evaluation picker.
+  // In Category Manager and Admin portals, all buyer-uploaded vendors across all buyers + Procucev vendors are listed.
   const companyOptions = useMemo(() => {
     const validOptions = allOptions.filter((c) => !isRfqOrPoSummaryEntity(c));
+    if (isManagementMode) return validOptions;
     return validOptions.filter(
       (c) => c.isBuyerUploaded || (evaluationRecord ? c.id === evaluationRecord.vendorId : false)
     );
-  }, [allOptions, evaluationRecord]);
+  }, [allOptions, evaluationRecord, isManagementMode]);
 
   const initialVendorId =
     (activeRecord?.vendorId &&
@@ -312,7 +446,7 @@ export default function VendorEvaluationSummary({
       ? activeRecord.vendorId
       : '') ||
     companyOptions[0]?.id ||
-    vendorEvaluations?.find(
+    effectiveEvaluations.find(
       (e) => !isRfqOrPoSummaryEntity({ id: e.vendorId, name: e.vendorName, category: e.category })
     )?.vendorId ||
     '';
@@ -354,6 +488,92 @@ export default function VendorEvaluationSummary({
     }
   }, [evaluationRecord, companyOptions, selectedVendorId]);
 
+  // Management mode: fetch live 360° KPI counts + all buyer-uploaded vendors across all buyers + platform vendors
+  useEffect(() => {
+    if (!isManagementMode) return;
+    let active = true;
+    setIsLoadingEval360(true);
+
+    void Promise.all([
+      fetchVendorEvaluation360Requests(),
+      fetchAllVendors({ page: 1, pageSize: 200, buyerUploadedOnly: true }),
+      fetchAllVendors({ page: 1, pageSize: 100 }),
+    ]).then(([evalRes, buyerVendorsRes, platformVendorsRes]) => {
+      if (!active) return;
+      setEval360Summary(evalRes.summary);
+      setEval360Records(evalRes.records);
+      setIsLoadingEval360(false);
+
+      const combined: VendorEntry[] = [];
+      if (buyerVendorsRes.success && Array.isArray(buyerVendorsRes.candidates)) {
+        combined.push(...(buyerVendorsRes.candidates as unknown as VendorEntry[]));
+      }
+      if (platformVendorsRes.success && Array.isArray(platformVendorsRes.candidates)) {
+        combined.push(...(platformVendorsRes.candidates as unknown as VendorEntry[]));
+      }
+      if (combined.length > 0) {
+        setManagementRemoteVendors((prev) => {
+          const map = new Map<string, VendorEntry>();
+          prev.forEach((v) => v.id && map.set(v.id, v));
+          combined.forEach((v) => v.id && map.set(v.id, v));
+          return Array.from(map.values());
+        });
+      }
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [isManagementMode]);
+
+  // Management mode: live DB search across all vendors when typing in the supplier dropdown
+  useEffect(() => {
+    if (!isManagementMode || !dropdownOpen) return;
+    const trimmed = searchQuery.trim();
+    if (!trimmed) return;
+    let active = true;
+    const timer = setTimeout(() => {
+      void fetchAllVendors({ page: 1, pageSize: 100, search: trimmed }).then((res) => {
+        if (!active || !res.success || !Array.isArray(res.candidates)) return;
+        const found = res.candidates as unknown as VendorEntry[];
+        if (found.length === 0) return;
+        setManagementRemoteVendors((prev) => {
+          const map = new Map<string, VendorEntry>();
+          prev.forEach((v) => v.id && map.set(v.id, v));
+          found.forEach((v) => v.id && map.set(v.id, v));
+          return Array.from(map.values());
+        });
+      });
+    }, 250);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [isManagementMode, dropdownOpen, searchQuery]);
+
+  const handleKpiCardClick = useCallback(async (type: 'all' | 'completed' | 'pending') => {
+    setKpiModalType(type);
+    setIsLoadingKpiPopup(true);
+    setKpiPopupError(null);
+    const res = await fetchVendorEvaluation360Requests({ status: type });
+    setKpiPopupRecords(res.records);
+    if (res.summary) setEval360Summary(res.summary);
+    setKpiPopupError(res.error ?? null);
+    setIsLoadingKpiPopup(false);
+  }, []);
+
+  const handleCloseKpiModal = useCallback(() => {
+    setKpiModalType(null);
+    setKpiPopupError(null);
+  }, []);
+
+  const handleKpiCardKeyDown = (e: React.KeyboardEvent, type: 'all' | 'completed' | 'pending') => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      void handleKpiCardClick(type);
+    }
+  };
+
   // Resolve the supplier shown on screen
   const summary: VendorEvaluationSummaryView | null = useMemo(() => {
     // 1. The record passed in, when it matches the selected supplier or nothing is selected.
@@ -367,7 +587,7 @@ export default function VendorEvaluationSummary({
     if (selectedVendorId) {
       const option = allOptions.find((c) => c.id === selectedVendorId) ?? null;
       // 2. The stored evaluation for the selected supplier.
-      const stored = findEvaluation(vendorEvaluations, selectedVendorId, option?.name, option?.email);
+      const stored = findEvaluation(effectiveEvaluations, selectedVendorId, option?.name, option?.email);
       if (stored) return buildSummaryView(stored, option);
       // 3. A supplier with no evaluation yet. Its own details show, and every score is not evaluated.
       if (option) return buildSummaryView(null, option);
@@ -378,14 +598,19 @@ export default function VendorEvaluationSummary({
 
     // 5. The first supplier in the picker.
     const first = companyOptions[0];
-    if (first) return buildSummaryView(findEvaluation(vendorEvaluations, first.id, first.name, first.email), first);
+    if (first) return buildSummaryView(findEvaluation(effectiveEvaluations, first.id, first.name, first.email), first);
 
     // 6. The first stored evaluation, when no supplier is listed.
-    const storedFirst = (vendorEvaluations || []).find(
+    const storedFirst = effectiveEvaluations.find(
       (e) => !isRfqOrPoSummaryEntity({ id: e.vendorId, name: e.vendorName, category: e.category })
     );
     return storedFirst ? buildSummaryView(storedFirst, null) : null;
-  }, [evaluationRecord, selectedVendorId, vendorEvaluations, allOptions, companyOptions]);
+  }, [evaluationRecord, selectedVendorId, effectiveEvaluations, allOptions, companyOptions]);
+
+  const selectedOption = useMemo(
+    () => (summary?.vendorId ? allOptions.find((c) => c.id === summary.vendorId) ?? null : null),
+    [allOptions, summary]
+  );
 
   const filteredCompanyOptions = useMemo(() => {
     const validBase = companyOptions.filter((c) => !isRfqOrPoSummaryEntity(c));
@@ -397,6 +622,7 @@ export default function VendorEvaluationSummary({
         (c.category || '').toLowerCase().includes(q) ||
         (c.email || '').toLowerCase().includes(q) ||
         (c.contactPerson || '').toLowerCase().includes(q) ||
+        (c.buyerAttribution || '').toLowerCase().includes(q) ||
         c.id.toLowerCase().includes(q)
     );
   }, [companyOptions, searchQuery]);
@@ -407,7 +633,7 @@ export default function VendorEvaluationSummary({
     setSearchQuery('');
     const option = allOptions.find((c) => c.id === vendorId);
     if (!option) return;
-    const existingRec = findEvaluation(vendorEvaluations, vendorId, option.name, option.email);
+    const existingRec = findEvaluation(effectiveEvaluations, vendorId, option.name, option.email);
     if (setActiveEvaluationRecord) {
       setActiveEvaluationRecord(existingRec);
     }
@@ -425,32 +651,374 @@ export default function VendorEvaluationSummary({
     );
   };
 
+  const kpiModalColumns = useMemo<ActionCenterSummaryPopupColumn<VendorEvaluation360Record>[]>(() => {
+    const kpiStr = SUMMARY.managementKpi;
+    return [
+      {
+        key: 'vendorName',
+        label: kpiStr.colSupplierDetails,
+        render: (rec) => (
+          <div>
+            <div className="font-bold text-slate-900 dark:text-white">{rec.vendorName || NOT_RECORDED}</div>
+            <div className="text-[10px] text-slate-500 dark:text-slate-400">
+              {[rec.majorCategory, rec.vendorEmail, rec.vendorPhone].filter(Boolean).join(' · ') || NOT_RECORDED}
+            </div>
+          </div>
+        ),
+      },
+      {
+        key: 'buyerCompanyName',
+        label: kpiStr.colBuyerSource,
+        render: (rec) => {
+          const buyerLabel = rec.buyerCompanyName || rec.buyerName || rec.buyerEmail;
+          const isBuyer = Boolean(
+            buyerLabel ||
+            isBuyerUploadedVendor({
+              source: rec.vendorSource || undefined,
+              buyerId: rec.buyerId || undefined,
+              addedByBuyerCompany: rec.buyerCompanyName || undefined,
+            })
+          );
+          return (
+            <div>
+              <span
+                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wider ${
+                  isBuyer
+                    ? 'bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/60 dark:text-indigo-300 dark:border-indigo-800'
+                    : 'bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800'
+                }`}
+              >
+                {isBuyer ? kpiStr.buyerUploadedTag : kpiStr.procucevVendorTag}
+              </span>
+              <div className="text-[10px] text-slate-600 dark:text-slate-400 mt-0.5">
+                {buyerLabel || kpiStr.noBuyerAttribution}
+              </div>
+            </div>
+          );
+        },
+      },
+      {
+        key: 'evaluationStatus',
+        label: kpiStr.colStatus,
+        render: (rec) => (
+          <div>
+            <span
+              className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                rec.hasEvaluation
+                  ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                  : 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300'
+              }`}
+            >
+              {rec.hasEvaluation ? kpiStr.badgeCompleted : kpiStr.badgePending}
+            </span>
+            {rec.evaluationGradeStatus && (
+              <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
+                {rec.evaluationGradeStatus}
+              </div>
+            )}
+          </div>
+        ),
+      },
+      {
+        key: 'overallScore',
+        label: kpiStr.colScore360,
+        render: (rec) => (
+          <span className="font-mono font-bold text-slate-900 dark:text-white">
+            {typeof rec.overallScore === 'number' ? `${rec.overallScore}%` : NOT_APPLICABLE}
+          </span>
+        ),
+      },
+    ];
+  }, []);
+
+  const renderDropdownPopover = () => (
+    dropdownOpen && (
+      <div className="absolute right-0 top-full mt-1.5 w-full sm:w-96 max-w-[calc(100vw-2rem)] bg-white dark:bg-gray-900 rounded-xl shadow-2xl border border-slate-200 dark:border-slate-700 z-50 overflow-hidden animate-fade-in">
+        {/* Header */}
+        <div className="p-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-100/70 dark:bg-gray-950 flex items-center justify-between">
+          <span className="text-[11px] font-bold text-slate-700 dark:text-gray-300 flex items-center gap-1.5">
+            <UploadCloud size={13} className="text-indigo-600" />
+            <span>{isManagementMode ? SUMMARY.pickerHeadingManagement : SUMMARY.pickerHeading}</span>
+          </span>
+          <span className="px-1.5 py-0.5 rounded-full text-[9px] font-mono bg-indigo-50 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 border border-indigo-200/50">
+            <LoadingValue loading={isReferenceDataLoading} size={9} label={UI_STRINGS.loadingStates.messages.vendors}>
+              {companyOptions.length}
+            </LoadingValue>
+          </span>
+        </div>
+
+        {/* Search Bar */}
+        <div className="p-2.5 border-b border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-gray-950/60">
+          <div className="relative">
+            <Search size={14} className="absolute left-2.5 top-2.5 text-slate-400" />
+            <input
+              type="text"
+              placeholder={isManagementMode ? SUMMARY.searchPlaceholderManagement : SUMMARY.searchPlaceholder}
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              className="w-full pl-8 pr-3 py-1.5 text-xs rounded-md bg-white dark:bg-gray-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 focus:outline-none focus:border-indigo-500"
+              autoFocus
+            />
+          </div>
+          <div className="flex items-center justify-between text-[10px] text-slate-400 mt-1 px-1">
+            <span>
+              <LoadingValue loading={isReferenceDataLoading} size={10} label={UI_STRINGS.loadingStates.messages.vendors}>
+                {formatString(
+                  filteredCompanyOptions.length === 1 ? SUMMARY.foundOne : SUMMARY.foundMany,
+                  { count: filteredCompanyOptions.length }
+                )}
+              </LoadingValue>
+            </span>
+            <span>{SUMMARY.clickToInspect}</span>
+          </div>
+        </div>
+
+        {/* Options List */}
+        <div className="max-h-64 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+          {filteredCompanyOptions.length === 0 && isReferenceDataLoading ? (
+            <LoadingState compact message={UI_STRINGS.loadingStates.messages.vendors} />
+          ) : filteredCompanyOptions.length === 0 ? (
+            <div className="p-4 text-center text-xs text-slate-400">
+              {searchQuery.trim()
+                ? formatString(SUMMARY.noSearchMatch, { query: searchQuery })
+                : (isManagementMode ? SUMMARY.noSuppliersManagement : SUMMARY.noSuppliers)}
+            </div>
+          ) : (
+            filteredCompanyOptions.map((c) => {
+              const isSelected = c.id === summary?.vendorId;
+              const optionTag = c.isBuyerUploaded
+                ? (isManagementMode ? SUMMARY.managementKpi.buyerUploadedTag : SUMMARY.optionTagBuyer)
+                : (isManagementMode ? SUMMARY.tagProcucevVendor : SUMMARY.optionTagProcucev);
+              const subtitleParts = [c.category ?? NOT_RECORDED];
+              if (isManagementMode && c.isBuyerUploaded && c.buyerAttribution) {
+                subtitleParts.push(formatString(SUMMARY.managementKpi.buyerPrefix, { buyer: c.buyerAttribution }));
+              }
+              return (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => handleSelectCompany(c.id)}
+                  className={`w-full text-left p-2.5 flex items-center justify-between gap-2 hover:bg-indigo-50/60 dark:hover:bg-indigo-950/40 transition-colors ${
+                    isSelected ? 'bg-indigo-50 dark:bg-indigo-950/60 font-bold' : ''
+                  }`}
+                >
+                  <div className="truncate">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                        {c.name ?? NOT_RECORDED}
+                      </span>
+                      <span
+                        className={`text-[9px] px-1.5 py-0.2 rounded font-medium flex items-center gap-1 uppercase tracking-wider ${
+                          c.isBuyerUploaded
+                            ? 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800'
+                            : 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800'
+                        }`}
+                      >
+                        {c.isBuyerUploaded ? <UploadCloud size={9} /> : <ShieldCheck size={9} />}
+                        {optionTag}
+                      </span>
+                    </div>
+                    <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                      {subtitleParts.join(' · ')}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span
+                      className={`text-xs font-mono font-bold ${
+                        c.overallScore === null
+                          ? 'text-slate-500 dark:text-slate-400'
+                          : c.overallScore >= VENDOR_EVALUATION_GATE_SCORE
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-amber-600 dark:text-amber-400'
+                      }`}
+                    >
+                      {c.overallScore === null ? NOT_APPLICABLE : `${c.overallScore}%`}
+                    </span>
+                    {isSelected && <Check size={14} className="text-indigo-600 dark:text-indigo-400" />}
+                  </div>
+                </button>
+              );
+            })
+          )}
+        </div>
+      </div>
+    )
+  );
+
+  const renderManagementToolbar = () => {
+    const kpiStr = SUMMARY.managementKpi;
+    const selectedSubtitle = [
+      summary?.category ?? NOT_RECORDED,
+      summary?.isBuyerUploaded && selectedOption?.buyerAttribution
+        ? formatString(kpiStr.buyerPrefix, { buyer: selectedOption.buyerAttribution })
+        : null,
+    ]
+      .filter(Boolean)
+      .join(' · ');
+    const badgeLabel = summary?.isBuyerUploaded ? kpiStr.buyerUploadedTag : SUMMARY.tagProcucevVendor;
+
+    const kpiCards: Array<{
+      type: 'all' | 'completed' | 'pending';
+      label: string;
+      count: number;
+      testId: string;
+      cardClass: string;
+      labelClass: string;
+      countClass: string;
+    }> = [
+      {
+        type: 'all',
+        label: kpiStr.totalRequests,
+        count: eval360Summary?.total ?? 0,
+        testId: 'eval-kpi-total',
+        cardClass: 'bg-[#0B1528] border-transparent text-white',
+        labelClass: 'text-slate-300',
+        countClass: 'text-white',
+      },
+      {
+        type: 'completed',
+        label: kpiStr.totalCompleted,
+        count: eval360Summary?.completed ?? 0,
+        testId: 'eval-kpi-completed',
+        cardClass: 'bg-white dark:bg-slate-900 border-slate-200/80 dark:border-slate-800',
+        labelClass: 'text-slate-500 dark:text-slate-400',
+        countClass: 'text-[#065F46] dark:text-emerald-400',
+      },
+      {
+        type: 'pending',
+        label: kpiStr.totalPending,
+        count: eval360Summary?.pending ?? 0,
+        testId: 'eval-kpi-pending',
+        cardClass: 'bg-white dark:bg-slate-900 border-slate-200/80 dark:border-slate-800',
+        labelClass: 'text-slate-500 dark:text-slate-400',
+        countClass: 'text-[#881337] dark:text-rose-400',
+      },
+    ];
+
+    return (
+      <div
+        data-testid="management-evaluation-toolbar"
+        className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 items-stretch relative z-30 min-w-0 max-w-full"
+      >
+        {kpiCards.map((card) => (
+          <div
+            key={card.type}
+            role="button"
+            tabIndex={0}
+            onClick={() => void handleKpiCardClick(card.type)}
+            onKeyDown={(e) => handleKpiCardKeyDown(e, card.type)}
+            data-testid={card.testId}
+            className={`flex flex-col justify-between p-4 rounded-2xl shadow-sm hover:shadow-md cursor-pointer transition-all border ${card.cardClass}`}
+          >
+            <span className={`text-[11px] font-semibold tracking-wider uppercase ${card.labelClass}`}>
+              {card.label}
+            </span>
+            <span className={`text-2xl sm:text-3xl font-bold tracking-tight mt-3 ${card.countClass}`}>
+              {isLoadingEval360 ? '...' : card.count.toLocaleString()}
+            </span>
+          </div>
+        ))}
+
+        {/* 4. Right-aligned Supplier Selector Dropdown Button matching KPI card height */}
+        <div className="relative z-40 w-full min-w-0 flex" ref={dropdownRef}>
+          <button
+            type="button"
+            onClick={() => setDropdownOpen((prev) => !prev)}
+            aria-label={SUMMARY.pickerAriaLabel}
+            className="flex items-center justify-between gap-3 p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 hover:border-indigo-500 text-xs font-bold text-slate-800 dark:text-slate-100 shadow-sm hover:shadow-md w-full h-full transition-all cursor-pointer text-left"
+          >
+            <div className="flex items-center gap-2.5 min-w-0 truncate">
+              <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 shrink-0" />
+              <div className="min-w-0 truncate">
+                <div className="flex items-center gap-1.5 truncate">
+                  <span className="font-black text-slate-900 dark:text-white truncate">
+                    {summary?.vendorName ?? NOT_RECORDED}
+                  </span>
+                  <span
+                    className={`text-[9px] px-1.5 py-0.5 rounded font-bold uppercase tracking-wider flex items-center gap-1 shrink-0 ${
+                      summary?.isBuyerUploaded
+                        ? 'bg-indigo-50 dark:bg-indigo-950/80 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800'
+                        : 'bg-emerald-50 dark:bg-emerald-950/80 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800'
+                    }`}
+                  >
+                    {summary?.isBuyerUploaded ? <UploadCloud size={9} /> : <ShieldCheck size={9} />}
+                    {badgeLabel}
+                  </span>
+                </div>
+                <span className="text-[10px] text-slate-500 dark:text-slate-400 font-normal truncate block mt-1">
+                  {selectedSubtitle}
+                </span>
+              </div>
+            </div>
+            <ChevronDown size={15} className={`text-slate-400 transition-transform shrink-0 ${dropdownOpen ? 'rotate-180' : ''}`} />
+          </button>
+          {renderDropdownPopover()}
+        </div>
+      </div>
+    );
+  };
+
+  const kpiModalTitle =
+    kpiModalType === 'completed'
+      ? SUMMARY.managementKpi.popupTitleCompleted
+      : kpiModalType === 'pending'
+      ? SUMMARY.managementKpi.popupTitlePending
+      : SUMMARY.managementKpi.popupTitleAll;
+
+  const renderKpiPopupModal = () =>
+    isManagementMode && (
+      <ActionCenterSummaryPopupModal<VendorEvaluation360Record>
+        isOpen={kpiModalType !== null}
+        onClose={handleCloseKpiModal}
+        title={kpiModalTitle}
+        subtitle={SUMMARY.managementKpi.popupSubtitle}
+        totalCount={kpiPopupRecords.length}
+        columns={kpiModalColumns}
+        records={kpiPopupRecords}
+        searchPlaceholder={SUMMARY.managementKpi.popupSearchPlaceholder}
+        searchKeys={['vendorName', 'vendorEmail', 'majorCategory', 'buyerCompanyName', 'buyerName', 'buyerEmail', 'evaluationStatus']}
+        isLoading={isLoadingKpiPopup}
+        error={kpiPopupError}
+      />
+    );
+
   if (!summary) {
     return (
-      <div className="space-y-4 animate-fade-in p-8 text-center glass-panel rounded-2xl border border-slate-200 dark:border-slate-800 max-w-xl mx-auto my-12">
-        <div className="w-12 h-12 mx-auto rounded-full bg-slate-100 dark:bg-slate-800 text-slate-500 flex items-center justify-center">
-          <Building2 size={24} />
+      <div className="space-y-4 animate-fade-in pb-4">
+        {isManagementMode && renderManagementToolbar()}
+        {renderKpiPopupModal()}
+        <div className="space-y-4 p-8 text-center glass-panel rounded-2xl border border-slate-200 dark:border-slate-800 max-w-xl mx-auto my-12">
+          {isReferenceDataLoading ? (
+            <LoadingState message={UI_STRINGS.loadingStates.messages.evaluations} />
+          ) : (
+            <>
+              <div className="w-12 h-12 mx-auto rounded-full bg-slate-100 dark:bg-slate-800 text-slate-500 flex items-center justify-center">
+                <Building2 size={24} />
+              </div>
+              <h3 className="text-base font-bold text-slate-800 dark:text-slate-100">
+                {loadFailed ? SUMMARY.loadFailedTitle : SUMMARY.noEvaluationTitle}
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                {loadFailed ? SUMMARY.loadFailedBody : SUMMARY.noEvaluationBody}
+              </p>
+              {loadFailed && (
+                <div className="pt-1">
+                  <button type="button" onClick={() => void refreshFromDB()} className="btn btn-primary btn-sm">
+                    {SUMMARY.retryAction}
+                  </button>
+                </div>
+              )}
+            </>
+          )}
+          {!isManagementMode && onBack && (
+            <div className="pt-2">
+              <button onClick={onBack} className="btn btn-secondary btn-sm">
+                <ArrowLeft size={14} /> {SUMMARY.backAction}
+              </button>
+            </div>
+          )}
         </div>
-        <h3 className="text-base font-bold text-slate-800 dark:text-slate-100">
-          {loadFailed ? SUMMARY.loadFailedTitle : SUMMARY.noEvaluationTitle}
-        </h3>
-        <p className="text-xs text-slate-500 dark:text-slate-400">
-          {loadFailed ? SUMMARY.loadFailedBody : SUMMARY.noEvaluationBody}
-        </p>
-        {loadFailed && (
-          <div className="pt-1">
-            <button type="button" onClick={() => void refreshFromDB()} className="btn btn-primary btn-sm">
-              {SUMMARY.retryAction}
-            </button>
-          </div>
-        )}
-        {onBack && (
-          <div className="pt-2">
-            <button onClick={onBack} className="btn btn-secondary btn-sm">
-              <ArrowLeft size={14} /> {SUMMARY.backAction}
-            </button>
-          </div>
-        )}
       </div>
     );
   }
@@ -471,16 +1039,18 @@ export default function VendorEvaluationSummary({
 
   return (
     <div className="space-y-2.5 animate-fade-in pb-4">
-      {/* Top Bar Navigation */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          {onBack && (
-            <button onClick={onBack} className="btn btn-secondary btn-sm">
-              <ArrowLeft size={14} /> {SUMMARY.backAction}
-            </button>
-          )}
+      {/* Top Bar Navigation (Buyer Portal only) */}
+      {!isManagementMode && (
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            {onBack && (
+              <button onClick={onBack} className="btn btn-secondary btn-sm">
+                <ArrowLeft size={14} /> {SUMMARY.backAction}
+              </button>
+            )}
+          </div>
         </div>
-      </div>
+      )}
 
       {loadFailed && (
         <div role="alert" className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-500/30 text-xs text-amber-800 dark:text-amber-300">
@@ -488,158 +1058,66 @@ export default function VendorEvaluationSummary({
         </div>
       )}
 
-      {/* Interactive Company / Supplier Selection Dropdown Bar */}
-      <div className="glass-panel p-2.5 sm:p-3 rounded-xl border border-indigo-200/80 dark:border-indigo-900/50 bg-gradient-to-r from-indigo-50/70 via-white to-sky-50/70 dark:from-indigo-950/30 dark:via-gray-900/90 dark:to-sky-950/30 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-2.5 relative z-30 min-w-0 max-w-full">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-7 h-7 rounded-lg bg-indigo-600 text-white flex items-center justify-center shrink-0 shadow-sm">
-            <Building2 size={15} />
+      {/* Management Mode: Unified Top KPI Toolbar + Right-Aligned Supplier Dropdown & Popup Modal */}
+      {isManagementMode ? (
+        <>
+          {renderManagementToolbar()}
+          {renderKpiPopupModal()}
+        </>
+      ) : (
+        /* Buyer Portal: Interactive Company / Supplier Selection Dropdown Bar (unchanged) */
+        <div className="glass-panel p-2.5 sm:p-3 rounded-xl border border-indigo-200/80 dark:border-indigo-900/50 bg-gradient-to-r from-indigo-50/70 via-white to-sky-50/70 dark:from-indigo-950/30 dark:via-gray-900/90 dark:to-sky-950/30 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-2.5 relative z-30 min-w-0 max-w-full">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-7 h-7 rounded-lg bg-indigo-600 text-white flex items-center justify-center shrink-0 shadow-sm">
+              <Building2 size={15} />
+            </div>
+            <div className="min-w-0">
+              <div className="text-[10px] uppercase font-bold text-indigo-700 dark:text-indigo-400 tracking-wider">
+                {SUMMARY.pickerLabel}
+              </div>
+              <div className="text-xs font-semibold text-slate-800 dark:text-slate-200 truncate">
+                {SUMMARY.pickerHelp}
+              </div>
+            </div>
           </div>
-          <div className="min-w-0">
-            <div className="text-[10px] uppercase font-bold text-indigo-700 dark:text-indigo-400 tracking-wider">
-              {SUMMARY.pickerLabel}
-            </div>
-            <div className="text-xs font-semibold text-slate-800 dark:text-slate-200 truncate">
-              {SUMMARY.pickerHelp}
-            </div>
-          </div>
-        </div>
 
-        {/* Company Select Dropdown */}
-        <div className="relative z-40 w-full md:w-auto min-w-0 max-w-full" ref={dropdownRef}>
-          <button
-            type="button"
-            onClick={() => setDropdownOpen((prev) => !prev)}
-            aria-label={SUMMARY.pickerAriaLabel}
-            className="flex items-center justify-between gap-3 px-3.5 py-2 rounded-lg bg-white dark:bg-gray-800 border border-slate-300 dark:border-slate-700 hover:border-indigo-500 text-xs font-bold text-slate-800 dark:text-slate-100 shadow-sm w-full md:w-auto min-w-0 sm:min-w-[280px] md:min-w-[320px] max-w-full transition-all cursor-pointer text-left"
-          >
-            <div className="flex items-center gap-2 truncate">
-              <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
-              <div className="truncate">
-                <div className="flex items-center gap-1.5 truncate">
-                  <span className="font-black text-slate-900 dark:text-white truncate">
-                    {summary.vendorName ?? NOT_RECORDED}
-                  </span>
-                  <span
-                    className={`text-[9px] px-1.5 py-0.2 rounded font-bold uppercase tracking-wider flex items-center gap-1 shrink-0 ${
-                      summary.isBuyerUploaded
-                        ? 'bg-indigo-50 dark:bg-indigo-950/80 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800'
-                        : 'bg-emerald-50 dark:bg-emerald-950/80 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800'
-                    }`}
-                  >
-                    {summary.isBuyerUploaded ? <UploadCloud size={9} /> : <ShieldCheck size={9} />}
-                    {summary.isBuyerUploaded ? SUMMARY.tagBuyerUploaded : SUMMARY.tagProcucevVendor}
-                  </span>
-                </div>
-                <span className="text-[10px] text-slate-500 dark:text-slate-400 font-normal truncate block mt-0.5">
-                  {summary.category ?? NOT_RECORDED}
-                </span>
-              </div>
-            </div>
-            <ChevronDown size={15} className={`text-slate-400 transition-transform shrink-0 ${dropdownOpen ? 'rotate-180' : ''}`} />
-          </button>
-
-          {/* Dropdown Menu Popover */}
-          {dropdownOpen && (
-            <div className="absolute right-0 top-full mt-1.5 w-full sm:w-96 max-w-[calc(100vw-2rem)] bg-white dark:bg-gray-900 rounded-xl shadow-2xl border border-slate-200 dark:border-slate-700 z-50 overflow-hidden animate-fade-in">
-              {/* Header */}
-              <div className="p-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-100/70 dark:bg-gray-950 flex items-center justify-between">
-                <span className="text-[11px] font-bold text-slate-700 dark:text-gray-300 flex items-center gap-1.5">
-                  <UploadCloud size={13} className="text-indigo-600" />
-                  <span>{SUMMARY.pickerHeading}</span>
-                </span>
-                <span className="px-1.5 py-0.5 rounded-full text-[9px] font-mono bg-indigo-50 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 border border-indigo-200/50">
-                  {companyOptions.length}
-                </span>
-              </div>
-
-              {/* Search Bar */}
-              <div className="p-2.5 border-b border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-gray-950/60">
-                <div className="relative">
-                  <Search size={14} className="absolute left-2.5 top-2.5 text-slate-400" />
-                  <input
-                    type="text"
-                    placeholder={SUMMARY.searchPlaceholder}
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    className="w-full pl-8 pr-3 py-1.5 text-xs rounded-md bg-white dark:bg-gray-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 focus:outline-none focus:border-indigo-500"
-                    autoFocus
-                  />
-                </div>
-                <div className="flex items-center justify-between text-[10px] text-slate-400 mt-1 px-1">
-                  <span>
-                    {formatString(
-                      filteredCompanyOptions.length === 1 ? SUMMARY.foundOne : SUMMARY.foundMany,
-                      { count: filteredCompanyOptions.length }
-                    )}
-                  </span>
-                  <span>{SUMMARY.clickToInspect}</span>
-                </div>
-              </div>
-
-              {/* Options List */}
-              <div className="max-h-64 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
-                {filteredCompanyOptions.length === 0 ? (
-                  <div className="p-4 text-center text-xs text-slate-400">
-                    {searchQuery.trim()
-                      ? formatString(SUMMARY.noSearchMatch, { query: searchQuery })
-                      : SUMMARY.noSuppliers}
+          {/* Company Select Dropdown */}
+          <div className="relative z-40 w-full md:w-auto min-w-0 max-w-full" ref={dropdownRef}>
+            <button
+              type="button"
+              onClick={() => setDropdownOpen((prev) => !prev)}
+              aria-label={SUMMARY.pickerAriaLabel}
+              className="flex items-center justify-between gap-3 px-3.5 py-2 rounded-lg bg-white dark:bg-gray-800 border border-slate-300 dark:border-slate-700 hover:border-indigo-500 text-xs font-bold text-slate-800 dark:text-slate-100 shadow-sm w-full md:w-auto min-w-0 sm:min-w-[280px] md:min-w-[320px] max-w-full transition-all cursor-pointer text-left"
+            >
+              <div className="flex items-center gap-2 truncate">
+                <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
+                <div className="truncate">
+                  <div className="flex items-center gap-1.5 truncate">
+                    <span className="font-black text-slate-900 dark:text-white truncate">
+                      {summary.vendorName ?? NOT_RECORDED}
+                    </span>
+                    <span
+                      className={`text-[9px] px-1.5 py-0.2 rounded font-bold uppercase tracking-wider flex items-center gap-1 shrink-0 ${
+                        summary.isBuyerUploaded
+                          ? 'bg-indigo-50 dark:bg-indigo-950/80 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800'
+                          : 'bg-emerald-50 dark:bg-emerald-950/80 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800'
+                      }`}
+                    >
+                      {summary.isBuyerUploaded ? <UploadCloud size={9} /> : <ShieldCheck size={9} />}
+                      {summary.isBuyerUploaded ? SUMMARY.tagBuyerUploaded : SUMMARY.tagProcucevVendor}
+                    </span>
                   </div>
-                ) : (
-                  filteredCompanyOptions.map((c) => {
-                    const isSelected = c.id === summary.vendorId;
-                    return (
-                      <button
-                        key={c.id}
-                        type="button"
-                        onClick={() => handleSelectCompany(c.id)}
-                        className={`w-full text-left p-2.5 flex items-center justify-between gap-2 hover:bg-indigo-50/60 dark:hover:bg-indigo-950/40 transition-colors ${
-                          isSelected ? 'bg-indigo-50 dark:bg-indigo-950/60 font-bold' : ''
-                        }`}
-                      >
-                        <div className="truncate">
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
-                              {c.name ?? NOT_RECORDED}
-                            </span>
-                            <span
-                              className={`text-[9px] px-1.5 py-0.2 rounded font-medium flex items-center gap-1 ${
-                                c.isBuyerUploaded
-                                  ? 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800'
-                                  : 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800'
-                              }`}
-                            >
-                              {c.isBuyerUploaded ? <UploadCloud size={9} /> : <ShieldCheck size={9} />}
-                              {c.isBuyerUploaded ? SUMMARY.optionTagBuyer : SUMMARY.optionTagProcucev}
-                            </span>
-                          </div>
-                          <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
-                            {c.category ?? NOT_RECORDED}
-                          </div>
-                        </div>
-
-                        <div className="flex items-center gap-2 shrink-0">
-                          <span
-                            className={`text-xs font-mono font-bold ${
-                              c.overallScore === null
-                                ? 'text-slate-500 dark:text-slate-400'
-                                : c.overallScore >= VENDOR_EVALUATION_GATE_SCORE
-                                ? 'text-emerald-600 dark:text-emerald-400'
-                                : 'text-amber-600 dark:text-amber-400'
-                            }`}
-                          >
-                            {c.overallScore === null ? NOT_APPLICABLE : `${c.overallScore}%`}
-                          </span>
-                          {isSelected && <Check size={14} className="text-indigo-600 dark:text-indigo-400" />}
-                        </div>
-                      </button>
-                    );
-                  })
-                )}
+                  <span className="text-[10px] text-slate-500 dark:text-slate-400 font-normal truncate block mt-0.5">
+                    {summary.category ?? NOT_RECORDED}
+                  </span>
+                </div>
               </div>
-            </div>
-          )}
+              <ChevronDown size={15} className={`text-slate-400 transition-transform shrink-0 ${dropdownOpen ? 'rotate-180' : ''}`} />
+            </button>
+            {renderDropdownPopover()}
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Main Vendor Evaluation Summary Table */}
       <div className="glass-panel p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900 shadow-sm relative z-10 space-y-2 min-w-0 max-w-full overflow-hidden">
@@ -648,27 +1126,31 @@ export default function VendorEvaluationSummary({
             <FileCheck size={15} className="text-indigo-600 dark:text-indigo-400 shrink-0" />
             <span>{SUMMARY.tableHeading}</span>
           </h3>
-          <button
-            type="button"
-            onClick={createBooleanSetterHandler(setShowEvalColumnSettings, true)}
-            data-testid="evaluation-summary-column-settings-btn"
-            aria-label="Column Settings"
-            title="Column Settings"
-            className="btn btn-secondary btn-xs inline-flex items-center gap-1 font-semibold shrink-0"
-          >
-            <Settings size={12} />
-            <span>Column Settings</span>
-          </button>
+          {!isManagementMode && (
+            <button
+              type="button"
+              onClick={createBooleanSetterHandler(setShowEvalColumnSettings, true)}
+              data-testid="evaluation-summary-column-settings-btn"
+              aria-label="Column Settings"
+              title="Column Settings"
+              className="btn btn-secondary btn-xs inline-flex items-center gap-1 font-semibold shrink-0"
+            >
+              <Settings size={12} />
+              <span>Column Settings</span>
+            </button>
+          )}
         </div>
 
-        <ColumnSettingsPopup
-          isOpen={showEvalColumnSettings}
-          onClose={createBooleanSetterHandler(setShowEvalColumnSettings, false)}
-          columns={evalColumns}
-          onSave={setEvalColumns}
-          onReset={createColumnResetHandler(BUYER_EVALUATION_SUMMARY_COLUMNS, setEvalColumns)}
-          title="Column Settings"
-        />
+        {!isManagementMode && (
+          <ColumnSettingsPopup
+            isOpen={showEvalColumnSettings}
+            onClose={createBooleanSetterHandler(setShowEvalColumnSettings, false)}
+            columns={evalColumns}
+            onSave={setEvalColumns}
+            onReset={createColumnResetHandler(BUYER_EVALUATION_SUMMARY_COLUMNS, setEvalColumns)}
+            title="Column Settings"
+          />
+        )}
 
         <div className="overflow-x-auto w-full max-w-full">
           <table className="w-full text-left text-xs border-collapse min-w-[360px] sm:min-w-full" data-testid="vendor-evaluation-summary-table">

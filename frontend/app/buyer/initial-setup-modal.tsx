@@ -4,6 +4,7 @@ import React, { useState, useRef } from 'react';
 import * as XLSX from 'xlsx';
 import { useApp, getLastHistoricalDataError } from '@/lib/store';
 import { authClient } from '@/lib/authClient';
+import { startVisibleInterval } from '@/lib/visibleInterval';
 import { deleteVendorUploadHistoryBatch, saveVendorUploadHistoryBatch } from '@/lib/vendorUploadHistoryClient';
 import {
   formatCurrency,
@@ -481,6 +482,8 @@ export default function InitialSetupModal() {
   const [isDraggingVendor, setIsDraggingVendor] = useState<boolean>(false);
   const [isParsingVendor, setIsParsingVendor] = useState<boolean>(false);
   const [isEditingVendorTable, setIsEditingVendorTable] = useState<boolean>(false);
+  const [vendorDataNeedsRecheck, setVendorDataNeedsRecheck] = useState<boolean>(false);
+  const [isRecheckingVendorData, setIsRecheckingVendorData] = useState<boolean>(false);
   const vendorDedupeSummaryRef = useRef<VendorDedupeSummary | null>(null);
   const currentUploadBatchIdRef = useRef<string | null>(null);
 
@@ -544,6 +547,22 @@ export default function InitialSetupModal() {
   };
 
   const invalidVendors = storedVendors.filter((v) => getVendorRowErrors(v).length > 0);
+  const vendorJobStatusUpper = String(vendorJob?.status || '').toUpperCase();
+  const hasAllVendorDuplicates =
+    vendorJobStatusUpper === 'COMPLETED' &&
+    Number(vendorJob?.importedRecords || 0) === 0 &&
+    Number(vendorJob?.skippedRecords || 0) > 0;
+  const hasVendorJobFailed =
+    vendorJobStatusUpper === 'FAILED' ||
+    (Number(vendorJob?.failedRecords || 0) > 0 && Number(vendorJob?.importedRecords || 0) === 0);
+  const canProceedToPoDump =
+    storedVendors.length > 0 &&
+    invalidVendors.length === 0 &&
+    !vendorUploadError &&
+    !hasVendorJobFailed &&
+    !hasAllVendorDuplicates &&
+    !vendorDataNeedsRecheck &&
+    !isRecheckingVendorData;
 
   /** PO lines that name this supplier by company name or vendor code. Shown for context only, never used for categories. */
   const matchPoLinesForVendor = (v: VendorMasterUploadRecord): PurchaseOrderLineItemRecord[] =>
@@ -648,8 +667,10 @@ export default function InitialSetupModal() {
     }
 
     // Moving forward to Step 3 or 4 requires all Vendor Master rows to pass required-field validation
-    if (invalidVendors.length > 0) {
-      const msg = `Cannot proceed: ${invalidVendors.length} vendor record(s) contain missing or invalid required fields (Company Name, Email, or Mobile). Please click 'Edit Data' to fix them before continuing.`;
+    if (invalidVendors.length > 0 || vendorDataNeedsRecheck || hasVendorJobFailed || hasAllVendorDuplicates || vendorUploadError) {
+      const msg = invalidVendors.length > 0
+        ? `Cannot proceed: ${invalidVendors.length} vendor record(s) contain missing or invalid required fields (Company Name, Email, or Mobile). Please click 'Edit Data' to fix them before continuing.`
+        : 'Please click "Recheck Data" to validate your updated Vendor Master records before proceeding to PO Dump.';
       showToast('Validation Error in Vendor Master', msg, 'warning');
       setStep(2);
       return false;
@@ -712,60 +733,71 @@ export default function InitialSetupModal() {
     if (active.length === 0) return;
 
     let cancelled = false;
-    const interval = setInterval(async () => {
-      for (const [which, job] of active) {
-        if (!job) continue;
-        try {
-          const res = await fetch(`/api/vendor-ingestion/${sessionId}/jobs/${job.id}`, {
-            headers: {
-              ...authFetchHeaders(),
-              'Cache-Control': 'no-cache, no-store',
-              Pragma: 'no-cache',
-            },
-            cache: 'no-store',
-          });
-          if (!res.ok || cancelled) continue;
-          const json = await res.json();
-          const freshJob: IngestionJobState | undefined = json?.data?.job;
-          if (!freshJob || cancelled) continue;
-          if (which === 'vendor') {
-            setVendorJob(reconcileVendorJobProgress(freshJob, vendorDedupeSummaryRef.current));
-            const serverSkippedList = extractSkippedDuplicatesFromJob(freshJob);
-            if (serverSkippedList.length > 0) {
-              setSkippedDuplicateVendors((prev) => (prev.length > 0 ? prev : serverSkippedList));
-            }
-          } else if (which === 'po') {
-            const reconciledPo = reconcileVendorJobProgress(freshJob, poDedupeSummaryRef.current);
-            setPoJob(reconciledPo);
-            const serverSkippedPos = extractSkippedDuplicatePosFromJob(freshJob);
-            if (serverSkippedPos.length > 0) {
-              setSkippedDuplicatePoRows((prev) => (prev.length > 0 ? prev : serverSkippedPos));
-            }
-            if (
-              reconciledPo.status === 'COMPLETED' &&
-              reconciledPo.importedRecords === 0 &&
-              reconciledPo.skippedRecords > 0 &&
-              reconciledPo.failedRecords === 0
-            ) {
-              setPoLineItems([]);
-              setPoDataUploaded(false);
-              setPoUploadError(
-                formatString(UI_STRINGS.vendorPoIngestion.poDump.allDuplicatesError, {
-                  count: reconciledPo.skippedRecords,
-                  fileName: reconciledPo.fileName || poFileName,
-                })
-              );
-            }
-          } else setAiJob((prev) => ({ ...freshJob, fileName: freshJob.fileName || prev?.fileName || '' }));
-        } catch (err) {
-          logger.log('WARN', 'Could not refresh ingestion job progress', { error: err, jobType: which }, 'VENDOR_INGESTION');
+    let inFlight = false;
+    const pollActiveJobs = async () => {
+      if (inFlight || cancelled) return;
+      inFlight = true;
+      try {
+        for (const [which, job] of active) {
+          if (!job || cancelled) continue;
+          try {
+            const res = await fetch(`/api/vendor-ingestion/${sessionId}/jobs/${job.id}`, {
+              headers: {
+                ...authFetchHeaders(),
+                'Cache-Control': 'no-cache, no-store',
+                Pragma: 'no-cache',
+              },
+              cache: 'no-store',
+            });
+            if (!res.ok || cancelled) continue;
+            const json = await res.json();
+            const freshJob: IngestionJobState | undefined = json?.data?.job;
+            if (!freshJob || cancelled) continue;
+            if (which === 'vendor') {
+              setVendorJob(reconcileVendorJobProgress(freshJob, vendorDedupeSummaryRef.current));
+              const serverSkippedList = extractSkippedDuplicatesFromJob(freshJob);
+              if (serverSkippedList.length > 0) {
+                setSkippedDuplicateVendors((prev) => (prev.length > 0 ? prev : serverSkippedList));
+              }
+            } else if (which === 'po') {
+              const reconciledPo = reconcileVendorJobProgress(freshJob, poDedupeSummaryRef.current);
+              setPoJob(reconciledPo);
+              const serverSkippedPos = extractSkippedDuplicatePosFromJob(freshJob);
+              if (serverSkippedPos.length > 0) {
+                setSkippedDuplicatePoRows((prev) => (prev.length > 0 ? prev : serverSkippedPos));
+              }
+              if (
+                reconciledPo.status === 'COMPLETED' &&
+                reconciledPo.importedRecords === 0 &&
+                reconciledPo.skippedRecords > 0 &&
+                reconciledPo.failedRecords === 0
+              ) {
+                setPoLineItems([]);
+                setPoDataUploaded(false);
+                setPoUploadError(
+                  formatString(UI_STRINGS.vendorPoIngestion.poDump.allDuplicatesError, {
+                    count: reconciledPo.skippedRecords,
+                    fileName: reconciledPo.fileName || poFileName,
+                  })
+                );
+              }
+            } else setAiJob((prev) => ({ ...freshJob, fileName: freshJob.fileName || prev?.fileName || '' }));
+          } catch (err) {
+            logger.log('WARN', 'Could not refresh ingestion job progress', { error: err, jobType: which }, 'VENDOR_INGESTION');
+          }
         }
+      } finally {
+        inFlight = false;
       }
+    };
+
+    const stopPolling = startVisibleInterval(() => {
+      void pollActiveJobs();
     }, 2000);
 
     return () => {
       cancelled = true;
-      clearInterval(interval);
+      stopPolling();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionId, vendorJob?.id, vendorJob?.status, poJob?.id, poJob?.status, aiJob?.id, aiJob?.status]);
@@ -1290,6 +1322,7 @@ export default function InitialSetupModal() {
         setVendorMasterUploaded(true);
         setVendorFileName(file.name);
         setIsEditingVendorTable(false);
+        setVendorDataNeedsRecheck(false);
 
         const localFallbackJob: IngestionJobState = {
           id: `job-${Date.now()}`,
@@ -1870,6 +1903,7 @@ export default function InitialSetupModal() {
     setVendorFileName('');
     setVendorUploadError(null);
     setIsEditingVendorTable(false);
+    setVendorDataNeedsRecheck(false);
     if (vendorFileInputRef.current) {
       vendorFileInputRef.current.value = '';
     }
@@ -1982,6 +2016,7 @@ export default function InitialSetupModal() {
 
   // Editable Vendor Master Table Handlers
   const handleUpdateVendorField = (id: string, field: keyof VendorMasterUploadRecord, value: any) => {
+    setVendorDataNeedsRecheck(true);
     setStoredVendors((prev) =>
       prev.map((v) => {
         if (v.id !== id) return v;
@@ -2006,9 +2041,12 @@ export default function InitialSetupModal() {
       const updated = prev.filter((v) => v.id !== id);
       if (updated.length === 0) {
         setVendorMasterUploaded(false);
+        setVendorDataNeedsRecheck(false);
+      } else {
+        setVendorDataNeedsRecheck(true);
       }
       setVendorJob((job) =>
-        job
+        job && String(job.status || '').toUpperCase() !== 'FAILED'
           ? {
             ...job,
             totalRecords: updated.length,
@@ -2042,7 +2080,96 @@ export default function InitialSetupModal() {
     };
     setStoredVendors((prev) => [...prev, newVendor]);
     setVendorMasterUploaded(true);
+    setVendorDataNeedsRecheck(true);
     setIsEditingVendorTable(true);
+  };
+
+  const handleRecheckVendorData = async () => {
+    if (storedVendors.length === 0 || isRecheckingVendorData) return;
+    setIsRecheckingVendorData(true);
+    const vmStrings = UI_STRINGS.vendorPoIngestion.vendorMaster;
+    const activeFileName = vendorFileName || vendorJob?.fileName || 'vendor-master.xlsx';
+    try {
+      const currentInvalid = storedVendors.filter((v) => getVendorRowErrors(v).length > 0);
+      if (currentInvalid.length > 0) {
+        const firstErr = getVendorRowErrors(currentInvalid[0])[0];
+        const errMsg = `${currentInvalid.length} vendor record(s) still fail validation (${firstErr}). Please click 'Edit Data' to fix them.`;
+        setVendorUploadError(errMsg);
+        setVendorDataNeedsRecheck(true);
+        setVendorJob({
+          id: vendorJob?.id || `job-${Date.now()}`,
+          jobType: 'VENDOR_MASTER',
+          fileName: activeFileName,
+          status: 'FAILED',
+          uploadedRecords: storedVendors.length,
+          totalRecords: storedVendors.length,
+          processedRecords: storedVendors.length,
+          importedRecords: 0,
+          skippedRecords: skippedDuplicateVendors.length,
+          failedRecords: currentInvalid.length,
+          errorMessage: firstErr,
+        });
+        showToast('Vendor Master Validation Failed', errMsg, 'warning');
+        return;
+      }
+
+      if (sessionId) {
+        try {
+          const jobRes = await fetch(`/api/vendor-ingestion/${sessionId}/start-job`, {
+            method: 'POST',
+            headers: authFetchHeaders(),
+            body: JSON.stringify({
+              rows: storedVendors,
+              fileName: activeFileName,
+              jobType: 'VENDOR_MASTER',
+            }),
+          });
+          const jobJson = await jobRes.json().catch(() => ({}));
+          const { jobState, failureMessage } = buildStartJobStateFromResponse({
+            jobType: 'VENDOR_MASTER',
+            fileName: activeFileName,
+            rawTotal: storedVendors.length + skippedDuplicateVendors.length,
+            uniqueCount: storedVendors.length,
+            skippedDuplicates: skippedDuplicateVendors.length,
+            ok: jobRes.ok,
+            payload: jobJson,
+          });
+          setVendorJob(jobState);
+          const jobFailed = Boolean(failureMessage) || String(jobState.status).toUpperCase() === 'FAILED';
+          if (jobFailed) {
+            const msg = failureMessage || vmStrings.jobFailureFallbackReason;
+            setVendorUploadError(msg);
+            setVendorDataNeedsRecheck(true);
+            showToast(vmStrings.jobStatusFailed, msg, 'warning');
+            return;
+          }
+          setVendorUploadError(null);
+          setVendorDataNeedsRecheck(false);
+          showToast('Vendor Master Validated', `${storedVendors.length} vendor record(s) passed validation.`, 'success');
+          return;
+        } catch (e) {
+          logger.log('WARN', 'Vendor master recheck API call failed; using local validation fallback', { error: e }, 'VENDOR_INGESTION');
+        }
+      }
+
+      setVendorJob({
+        id: vendorJob?.id || `job-${Date.now()}`,
+        jobType: 'VENDOR_MASTER',
+        fileName: activeFileName,
+        status: 'COMPLETED',
+        uploadedRecords: storedVendors.length + skippedDuplicateVendors.length,
+        totalRecords: storedVendors.length,
+        processedRecords: storedVendors.length,
+        importedRecords: storedVendors.length,
+        skippedRecords: skippedDuplicateVendors.length,
+        failedRecords: 0,
+      });
+      setVendorUploadError(null);
+      setVendorDataNeedsRecheck(false);
+      showToast('Vendor Master Validated', `${storedVendors.length} vendor record(s) passed validation.`, 'success');
+    } finally {
+      setIsRecheckingVendorData(false);
+    }
   };
 
   const fallbackJoined = computeJoinedRecords();
@@ -2302,8 +2429,9 @@ export default function InitialSetupModal() {
             <button
               key={s.num}
               type="button"
+              disabled={s.num >= 3 && !canProceedToPoDump}
               onClick={() => navigateToStep(s.num as any)}
-              className={`p-2 rounded-xl border transition-all ${step === s.num
+              className={`p-2 rounded-xl border transition-all disabled:opacity-50 disabled:cursor-not-allowed ${step === s.num
                 ? 'bg-indigo-600 text-white border-indigo-600 shadow-md shadow-indigo-600/20'
                 : step > s.num
                   ? 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300 border-emerald-200'
@@ -2592,22 +2720,55 @@ export default function InitialSetupModal() {
 
             {/* Drag & Drop Vendor Master Area or Uploaded State Banner */}
             {storedVendors.length > 0 || (vendorJob?.status === 'COMPLETED' && skippedDuplicateVendors.length === 0 && !(vendorJob?.skippedRecords)) ? (
+              (() => {
+                const cardState = (hasVendorJobFailed || invalidVendors.length > 0 || hasAllVendorDuplicates)
+                  ? 'failed'
+                  : vendorDataNeedsRecheck
+                  ? 'recheck'
+                  : 'valid';
+                const cardStyles = {
+                  failed: {
+                    box: 'bg-rose-50/70 dark:bg-rose-950/30 border-rose-400/50 dark:border-rose-500/30',
+                    icon: 'bg-rose-600/20 text-rose-700 dark:text-rose-400 border-rose-500/30',
+                    titleCls: 'text-rose-800 dark:text-rose-300',
+                    title: hasAllVendorDuplicates ? 'All Uploaded Vendors Were Duplicates (0 New)' : 'Vendor Master Validation Failed',
+                    badgeCls: 'bg-rose-200/60 dark:bg-rose-900/60 text-rose-900 dark:text-rose-200 border-rose-400/40',
+                    badge: hasAllVendorDuplicates ? 'All Duplicates' : 'Needs Fix',
+                  },
+                  recheck: {
+                    box: 'bg-amber-50/70 dark:bg-amber-950/30 border-amber-400/50 dark:border-amber-500/30',
+                    icon: 'bg-amber-600/20 text-amber-700 dark:text-amber-400 border-amber-500/30',
+                    titleCls: 'text-amber-800 dark:text-amber-300',
+                    title: 'Vendor Master Edited — Recheck Required',
+                    badgeCls: 'bg-amber-200/60 dark:bg-amber-900/60 text-amber-900 dark:text-amber-200 border-amber-400/40',
+                    badge: 'Pending Recheck',
+                  },
+                  valid: {
+                    box: 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-500/40 dark:border-emerald-500/30',
+                    icon: 'bg-emerald-600/20 text-emerald-700 dark:text-emerald-400 border-emerald-500/30',
+                    titleCls: 'text-emerald-800 dark:text-emerald-300',
+                    title: 'Vendor Master Uploaded Successfully',
+                    badgeCls: 'bg-emerald-200/60 dark:bg-emerald-900/60 text-emerald-900 dark:text-emerald-200 border-emerald-400/40',
+                    badge: 'Active',
+                  },
+                }[cardState];
+                return (
               <div
                 data-testid="vendor-master-uploaded-card"
-                className="p-5 rounded-2xl border-2 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 shadow-sm animate-fade-in bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-500/40 dark:border-emerald-500/30"
+                className={`p-5 rounded-2xl border-2 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 shadow-sm animate-fade-in ${cardStyles.box}`}
               >
                 <div className="flex items-center gap-3.5">
-                  <div className="w-12 h-12 rounded-2xl border flex items-center justify-center shrink-0 shadow-sm bg-emerald-600/20 text-emerald-700 dark:text-emerald-400 border-emerald-500/30">
-                    <CheckCircle2 size={24} />
+                  <div className={`w-12 h-12 rounded-2xl border flex items-center justify-center shrink-0 shadow-sm ${cardStyles.icon}`}>
+                    {cardState === 'valid' ? <CheckCircle2 size={24} /> : <AlertTriangle size={24} />}
                   </div>
                   <div className="space-y-0.5">
                     <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-xs font-black uppercase tracking-wider text-emerald-800 dark:text-emerald-300">
-                        Vendor Master Uploaded Successfully
+                      <span className={`text-xs font-black uppercase tracking-wider ${cardStyles.titleCls}`}>
+                        {cardStyles.title}
                       </span>
                       {storedVendors.length > 0 && (
-                        <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-200/60 dark:bg-emerald-900/60 text-emerald-900 dark:text-emerald-200 border border-emerald-400/40">
-                          <Check size={10} /> Active
+                        <span className={`inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full border ${cardStyles.badgeCls}`}>
+                          {cardState === 'valid' && <Check size={10} />} {cardStyles.badge}
                         </span>
                       )}
                     </div>
@@ -2647,6 +2808,8 @@ export default function InitialSetupModal() {
                   </button>
                 </div>
               </div>
+                );
+              })()
             ) : (
               <div
                 onClick={() => vendorFileInputRef.current?.click()}
@@ -2724,6 +2887,14 @@ export default function InitialSetupModal() {
                       </>
                     ) : (
                       <>
+                        <button
+                          type="button"
+                          onClick={() => void handleRecheckVendorData()}
+                          disabled={isRecheckingVendorData}
+                          className="btn btn-primary btn-xs font-bold text-[10px] flex items-center gap-1 shadow-xs disabled:opacity-50"
+                        >
+                          <RefreshCw size={11} className={isRecheckingVendorData ? 'animate-spin' : ''} /> {isRecheckingVendorData ? 'Rechecking...' : 'Recheck Data'}
+                        </button>
                         <button
                           type="button"
                           onClick={() => setIsEditingVendorTable(true)}
@@ -3080,8 +3251,9 @@ export default function InitialSetupModal() {
               </button>
               <button
                 type="button"
+                disabled={!canProceedToPoDump}
                 onClick={() => navigateToStep(3)}
-                className="btn btn-primary font-bold text-xs py-2.5 px-5 flex items-center gap-1.5"
+                className="btn btn-primary font-bold text-xs py-2.5 px-5 flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 Proceed to File 2: PO Dump <ArrowRight size={14} />
               </button>

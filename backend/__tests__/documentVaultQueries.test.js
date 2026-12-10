@@ -58,7 +58,12 @@ describe('Document Vault Queries', () => {
 
       const docs = await documentVaultQueries.listDocuments();
 
-      expect(querySpy).toHaveBeenCalledWith(expect.stringContaining('FROM document_vault'), [], { d1: true });
+      expect(querySpy).toHaveBeenCalledWith(expect.stringContaining('FROM document_vault'), [], {
+        d1: true,
+        useCache: true,
+        tag: 'document_vault',
+        ttlMs: 30000,
+      });
       expect(accountDocumentQueries.getAllAccountDocuments).toHaveBeenCalledWith({
         category: undefined,
         search: undefined,
@@ -86,7 +91,12 @@ describe('Document Vault Queries', () => {
       expect(sql).toContain('is_active = 1');
       expect(sql).toContain("LOWER(document_name) LIKE LOWER($2) ESCAPE '!'");
       expect(params).toEqual(['marketing_overview', '%Enterprise%']);
-      expect(options).toEqual({ d1: true });
+      expect(options).toEqual({
+        d1: true,
+        useCache: true,
+        tag: 'document_vault',
+        ttlMs: 30000,
+      });
     });
 
     it('treats category "all" and a blank search as no filter', async () => {
@@ -164,17 +174,28 @@ describe('Document Vault Queries', () => {
     });
 
     it.each([
-      [{ source: 'buyer' }, 'buyer'],
-      [{ accountType: 'seller' }, 'seller'],
-      [{ source: 'vault' }, null],
-      [{ source: 'all' }, undefined],
-      [{}, undefined],
-    ])('asks the account document lookup for the accountType implied by %j', async (filters, expectedAccountType) => {
+      [{ source: 'buyer' }, 'buyer', false],
+      [{ accountType: 'seller' }, 'seller', false],
+      [{ source: 'all' }, undefined, true],
+      [{}, undefined, true],
+    ])('scopes source queries and forwards accountType for %j', async (filters, expectedAccountType, expectsVaultQuery) => {
       querySpy.mockResolvedValueOnce({ rows: [] });
 
       await documentVaultQueries.listDocuments(filters);
 
+      expect(accountDocumentQueries.getAllAccountDocuments).toHaveBeenCalledTimes(1);
       expect(accountDocumentQueries.getAllAccountDocuments.mock.calls[0][0].accountType).toBe(expectedAccountType);
+      expect(querySpy).toHaveBeenCalledTimes(expectsVaultQuery ? 1 : 0);
+    });
+
+    it.each(['vault', 'platform'])('skips querying account_documents when source is "%s"', async (source) => {
+      querySpy.mockResolvedValueOnce({ rows: [rawVaultRow] });
+
+      const docs = await documentVaultQueries.listDocuments({ source });
+
+      expect(querySpy).toHaveBeenCalledTimes(1);
+      expect(accountDocumentQueries.getAllAccountDocuments).not.toHaveBeenCalled();
+      expect(docs.map((d) => d.id)).toEqual(['doc_pg_101']);
     });
 
     it('orders the combined rows newest first and keeps only the first copy of a duplicate id', async () => {

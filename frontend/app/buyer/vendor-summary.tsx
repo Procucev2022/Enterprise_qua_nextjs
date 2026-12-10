@@ -27,12 +27,17 @@ import {
   sortTableRows,
   normalizeVendorRating,
   VENDOR_ACTIVE_STATUSES,
+  findMajorCategoryForMinor,
+  getAvailableVendorDivisions,
+  parseVendorPhoneInput,
+  resolveVendorSubmittedCategories,
   type TableColumnOption,
   type TableSortState,
 } from '@/lib/constants';
 import { FEATURE_FLAGS } from '@/lib/featureFlags';
 import VendorUploadModal from '@/app/category-manager/VendorUploadModal';
 import ColumnSettingsPopup from '@/app/category-manager/components/ColumnSettingsPopup';
+import AddVendorButton from '@/app/components/AddVendorButton';
 import {
   Search,
   Building2,
@@ -41,7 +46,6 @@ import {
   ShieldCheck,
   Mail,
   MapPin,
-  Plus,
   CheckCircle2,
   Lock,
   Star,
@@ -73,16 +77,16 @@ import {
 } from 'lucide-react';
 import {
   usablePan,
+  EMAIL_PATTERN,
   EXACT_10_DIGIT_MOBILE_PATTERN,
   sanitize10DigitMobile,
-  validateGstin,
-  isGstValid,
 } from '@/lib/validationSchemas';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import { logger } from '@/lib/logger';
 import { usePincodeAutoFill } from '@/lib/usePincodeAutoFill';
 import PincodeAutoFillField from '@/app/components/PincodeAutoFillField';
 import VendorDivisionCategorySelector from '@/app/components/VendorDivisionCategorySelector';
+import { LoadingState, LoadingValue } from '@/app/components/LoadingIndicators';
 
 /**
  * Feature flag: Controls visibility of "Revise Rating" button in Vendor Directory
@@ -174,7 +178,6 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
     rfqs,
     showToast,
     buyerVendors,
-    addBuyerVendor,
     updateBuyerVendor,
     setBuyerVendorActiveStatus,
     setMultipleBuyerVendorsActiveStatus,
@@ -188,8 +191,17 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
     initialSetupCompleted,
     setInitialSetupCompleted,
     isLoadingVendors,
+    isLoadingRFQs,
+    isLoadingCategoryTaxonomy,
     fetchVendorEvaluation,
+    refreshFromDB,
   } = useApp();
+
+  // The RFQ engagement badges are computed from the buyer's RFQs, which this route loads next to the
+  // directory. Until the first RFQ load returns, an empty list is not yet "no RFQs" or "no quote yet".
+  const isRFQListLoading = Boolean(isLoadingRFQs) && rfqs.length === 0;
+  // The division picker in the vendor dialogs lists the category master, which is empty until it loads.
+  const isCategoryTaxonomyLoading = Boolean(isLoadingCategoryTaxonomy) && categoryTaxonomy.length === 0;
 
   const [selectedVendorIds, setSelectedVendorIds] = useState<string[]>([]);
   const [bulkStatusModalOpen, setBulkStatusModalOpen] = useState(false);
@@ -252,9 +264,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
   };
 
   // CRUD Modals State
-  const [addModalOpen, setAddModalOpen] = useState(false);
   const [bulkUploadModalOpen, setBulkUploadModalOpen] = useState(false);
-  const [isSubmittingAdd, setIsSubmittingAdd] = useState(false);
   const [editModalOpen, setEditModalOpen] = useState(false);
   const [isSubmittingEdit, setIsSubmittingEdit] = useState(false);
   const [categoryModalOpen, setCategoryModalOpen] = useState(false);
@@ -293,6 +303,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
   const [formPhone, setFormPhone] = useState('');
   const [formValidationError, setFormValidationError] = useState<string | null>(null);
   const [phoneFieldError, setPhoneFieldError] = useState<string | null>(null);
+  const [emailFieldError, setEmailFieldError] = useState<string | null>(null);
   const [formLocation, setFormLocation] = useState('');
   const [formCity, setFormCity] = useState('');
   const [formState, setFormState] = useState('');
@@ -314,35 +325,17 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
       if (state) setFormState(state);
     },
   });
-  const [formGst, setFormGst] = useState('');
-  const [formGstError, setFormGstError] = useState<string | null>(null);
   const [formPan, setFormPan] = useState('');
   const [formMsme, setFormMsme] = useState('');
   const [formAnnualTurnover, setFormAnnualTurnover] = useState('');
-  // Null until the user enters a rating (1.0 - 5.0). No default rating is assumed.
-
-  // GST validation with comprehensive checksum verification
-  useEffect(() => {
-    const raw = formGst.trim().toUpperCase();
-    if (!raw) {
-      setFormGstError(null);
-      return;
-    }
-    
-    // Use comprehensive validation with checksum
-    const validation = validateGstin(raw);
-    if (!validation.isValid) {
-      setFormGstError(validation.error || 'Invalid GSTIN');
-      return;
-    }
-
-    setFormGstError(null);
-  }, [formGst]);
   const [formRating, setFormRating] = useState<number | null>(null);
 
   // Vendor Upload History State & Handlers
   const [showUploadHistoryModal, setShowUploadHistoryModal] = useState(false);
   const [uploadHistoryList, setUploadHistoryList] = useState<any[]>([]);
+  // Set once the first history read has answered. Until then an empty list is not yet "no uploads". Later
+  // reads, when the history opens or an upload finishes, keep the batches already listed on screen.
+  const [hasLoadedUploadHistory, setHasLoadedUploadHistory] = useState(false);
   const [selectedHistoryBatch, setSelectedHistoryBatch] = useState<any | null>(null);
   const [batchSearchQuery, setBatchSearchQuery] = useState('');
   const [vendorTableSort, setVendorTableSort] = useState<TableSortState>({ key: null, dir: 'asc' });
@@ -357,8 +350,11 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
       setUploadHistoryList(Array.isArray(batches) ? batches : []);
     } catch {
       setUploadHistoryList([]);
+    } finally {
+      setHasLoadedUploadHistory(true);
     }
   }, []);
+  const isUploadHistoryLoading = !hasLoadedUploadHistory;
 
   useEffect(() => {
     void loadUploadHistory();
@@ -414,29 +410,17 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
 
   // Major categories come only from the category master read from the database.
   // When it is empty or failed to load, the picker is empty; no list is substituted.
-  const availableMajorCategories = Array.from(
-    new Set(
-      (categoryTaxonomy || [])
-        .map((c) => c.majorCategory)
-        .filter((cat): cat is string => Boolean(cat) && !isPlaceholderVendorCategory(cat))
-    )
-  );
+  const availableMajorCategories = getAvailableVendorDivisions(categoryTaxonomy);
 
   const getMajorForCategory = useCallback(
-    (minorName: string): string => {
-      if (!minorName) return '';
-      const match = (categoryTaxonomy || []).find((c) =>
-        (c.minorCategories || []).some((m) => m.toLowerCase() === minorName.toLowerCase())
-      );
-      return match ? match.majorCategory : '';
-    },
+    (minorName: string): string => findMajorCategoryForMinor(minorName, categoryTaxonomy),
     [categoryTaxonomy]
   );
 
   const clearVendorModalErrors = () => {
     setFormValidationError(null);
     setPhoneFieldError(null);
-    setFormGstError(null);
+    setEmailFieldError(null);
   };
 
   const reportVendorModalError = (title: string, message: string) => {
@@ -445,16 +429,10 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
   };
 
   const handleVendorPhoneChange = (rawValue: string) => {
-    const sanitized = sanitize10DigitMobile(rawValue);
+    const { sanitized, isInvalid } = parseVendorPhoneInput(rawValue);
     setFormPhone(sanitized);
     setFormValidationError(null);
-
-    const hasInvalidCharacters = /[^0-9+\s()-]/.test(rawValue);
-    if (hasInvalidCharacters || (sanitized.length === 10 && !EXACT_10_DIGIT_MOBILE_PATTERN.test(sanitized))) {
-      setPhoneFieldError(UI_STRINGS.addVendorModal.invalidPhoneError);
-    } else {
-      setPhoneFieldError(null);
-    }
+    setPhoneFieldError(isInvalid ? UI_STRINGS.addVendorModal.invalidPhoneError : null);
   };
 
   const validateVendorPhoneOnSubmit = (): string | null => {
@@ -468,6 +446,27 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
       return null;
     }
     setPhoneFieldError(null);
+    return normalized;
+  };
+
+  const handleVendorEmailChange = (rawValue: string) => {
+    setFormEmail(rawValue);
+    setFormValidationError(null);
+    const trimmed = rawValue.trim();
+    setEmailFieldError(trimmed && !EMAIL_PATTERN.test(trimmed) ? UI_STRINGS.addVendorModal.invalidEmailError : null);
+  };
+
+  const validateVendorEmailOnSubmit = (): string | null => {
+    const normalized = formEmail.trim().toLowerCase();
+    if (!EMAIL_PATTERN.test(normalized)) {
+      setEmailFieldError(UI_STRINGS.addVendorModal.invalidEmailError);
+      reportVendorModalError(
+        UI_STRINGS.addVendorModal.invalidEmailTitle,
+        UI_STRINGS.addVendorModal.invalidEmailError
+      );
+      return null;
+    }
+    setEmailFieldError(null);
     return normalized;
   };
 
@@ -521,202 +520,70 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
     </div>
   );
 
-  const renderVendorDivisionCategorySelector = (idPrefix: string, clearMinorsOnChange: boolean) => (
-    <VendorDivisionCategorySelector
-      idPrefix={idPrefix}
-      availableDivisions={availableMajorCategories}
-      selectedDivisions={formMajorCategories}
-      onAddDivision={(selectedDivision) => {
-        if (!formMajorCategories.includes(selectedDivision)) {
-          setFormMajorCategories([...formMajorCategories, selectedDivision]);
-          if (formMajorCategories.length === 0) {
-            setFormMajorCategory(selectedDivision);
+  const renderVendorDivisionCategorySelector = (idPrefix: string, clearMinorsOnChange: boolean) =>
+    isCategoryTaxonomyLoading ? (
+      <LoadingState compact message={UI_STRINGS.loadingStates.messages.categories} />
+    ) : (
+      <VendorDivisionCategorySelector
+        idPrefix={idPrefix}
+        availableDivisions={availableMajorCategories}
+        selectedDivisions={formMajorCategories}
+        onAddDivision={(selectedDivision) => {
+          if (!formMajorCategories.includes(selectedDivision)) {
+            setFormMajorCategories([...formMajorCategories, selectedDivision]);
+            if (formMajorCategories.length === 0) {
+              setFormMajorCategory(selectedDivision);
+            }
           }
-        }
-        setFormValidationError(null);
-      }}
-      onRemoveDivision={(division) => {
-        const updated = formMajorCategories.filter((d) => d !== division);
-        setFormMajorCategories(updated);
-        if (updated.length === 0) {
-          setFormMajorCategory('');
-          if (clearMinorsOnChange) {
-            setFormMinorCategories([]);
+          setFormValidationError(null);
+        }}
+        onRemoveDivision={(division) => {
+          const updated = formMajorCategories.filter((d) => d !== division);
+          setFormMajorCategories(updated);
+          if (updated.length === 0) {
+            setFormMajorCategory('');
+            if (clearMinorsOnChange) {
+              setFormMinorCategories([]);
+            }
+          } else if (formMajorCategory === division) {
+            setFormMajorCategory(updated[0]);
           }
-        } else if (formMajorCategory === division) {
-          setFormMajorCategory(updated[0]);
-        }
-      }}
-      categoryGroups={categoryTaxonomy || []}
-      selectedCategories={formMinorCategories}
-      onAddCategory={handleAddMinorCategoryTag}
-      onRemoveCategory={handleRemoveMinorCategoryTag}
-      categoryInputValue={formMinorInput}
-      onCategoryInputChange={(value) => {
-        setFormMinorInput(value);
-        setFormValidationError(null);
-      }}
-      categoryPlaceholder={UI_STRINGS.vendorCategorySelect.searchPlaceholder}
-    />
-  );
-
-  // Open Add Vendor Modal — reuses the same form field state as Edit, reset
-  // to blanks/defaults since there is no existing vendor to populate from.
-  const handleOpenAddModal = () => {
-    if (ensureCategoryTaxonomy) {
-      void ensureCategoryTaxonomy();
-    }
-    clearVendorModalErrors();
-    setFormName('');
-    setFormBrandName('');
-    setFormMajorCategory('');
-    setFormMajorCategories([]); // Reset multi-select divisions
-    setFormMinorCategories([]);
-    setFormMinorInput('');
-    setFormContactPerson('');
-    setFormContactDesignation('');
-    setFormEmail('');
-    setFormPhone('');
-    setFormLocation('');
-    setFormCity('');
-    setFormState('');
-    setFormCountry('India');
-    resetFormPincode('', true);
-    setFormGst('');
-    setFormPan('');
-    setFormMsme('');
-    setFormAnnualTurnover('');
-    setFormRating(null);
-    setAddModalOpen(true);
-  };
+        }}
+        categoryGroups={categoryTaxonomy || []}
+        selectedCategories={formMinorCategories}
+        onAddCategory={handleAddMinorCategoryTag}
+        onRemoveCategory={handleRemoveMinorCategoryTag}
+        categoryInputValue={formMinorInput}
+        onCategoryInputChange={(value) => {
+          setFormMinorInput(value);
+          setFormValidationError(null);
+        }}
+        categoryPlaceholder={UI_STRINGS.vendorCategorySelect.searchPlaceholder}
+      />
+    );
 
   const resolveSubmittedCategoryValues = (): { majorCategory: string; minorCategories: string[]; majorCategories?: string[] } | null => {
-    const pendingTag = formMinorInput.trim();
-    if (pendingTag && isPlaceholderVendorCategory(pendingTag) && formMinorCategories.length === 0) {
-      reportVendorModalError(
-        UI_STRINGS.addVendorModal.categoryRequiredTitle,
-        UI_STRINGS.addVendorModal.invalidDivisionError
-      );
-      return null;
-    }
-
-    const combinedMinors = pendingTag && !isPlaceholderVendorCategory(pendingTag)
-      ? [...formMinorCategories, pendingTag]
-      : formMinorCategories;
-    const minorCategories = normalizeVendorCategoryList(combinedMinors);
-
-    // Validate divisions: Use multi-select if available, fallback to single
-    const selectedDivisions = formMajorCategories.length > 0 ? formMajorCategories : [formMajorCategory.trim()];
-    const validDivisions = selectedDivisions.filter((d) => d && !isPlaceholderVendorCategory(d));
-    
-    if (selectedDivisions.some((d) => d && isPlaceholderVendorCategory(d))) {
-      reportVendorModalError(
-        UI_STRINGS.addVendorModal.categoryRequiredTitle,
-        UI_STRINGS.addVendorModal.invalidDivisionError
-      );
-      return null;
-    }
-
-    let majorCategory = validDivisions[0] || '';
-    if (!majorCategory && minorCategories.length > 0) {
-      majorCategory = getMajorForCategory(minorCategories[0]) || '';
-    }
-
-    if (!majorCategory || minorCategories.length === 0) {
-      reportVendorModalError(
-        UI_STRINGS.addVendorModal.categoryRequiredTitle,
-        UI_STRINGS.addVendorModal.categoryRequiredError
-      );
-      return null;
-    }
-
-    // Return first division for backward compatibility, store all divisions in majorCategories
-    return { majorCategory, minorCategories, majorCategories: validDivisions };
-  };
-
-  // Form Submission: Add Vendor — persists through the real POST /api/vendors
-  // endpoint (see addBuyerVendor in store.tsx); only closes the modal and
-  // clears the form once the backend actually confirms the write.
-  const handleAddVendorSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    clearVendorModalErrors();
-    if (
-      !formName.trim() ||
-      !formEmail.trim() ||
-      !formContactPerson.trim() ||
-      !formPhone.trim() ||
-      !formCity.trim() ||
-      !formState.trim() ||
-      !formPincode.trim() ||
-      !formGst.trim() ||
-      formRating === null
-    ) {
-      if (!formPhone.trim()) {
-        setPhoneFieldError(UI_STRINGS.addVendorModal.invalidPhoneError);
-      }
-      reportVendorModalError(
-        UI_STRINGS.addVendorModal.validationErrorTitle,
-        UI_STRINGS.addVendorModal.requiredFieldsError
-      );
-      return;
-    }
-
-    const normalizedPhone = validateVendorPhoneOnSubmit();
-    if (!normalizedPhone) return;
-
-    if (formRating < 1 || formRating > 5) {
-      reportVendorModalError(
-        UI_STRINGS.addVendorModal.invalidRatingTitle,
-        UI_STRINGS.addVendorModal.invalidRatingError
-      );
-      return;
-    }
-
-    if (formPincodeError) {
-      reportVendorModalError(UI_STRINGS.addVendorModal.invalidPincodeTitle, formPincodeError);
-      return;
-    }
-
-    if (formGstError) {
-      reportVendorModalError('Invalid GSTIN', formGstError);
-      return;
-    }
-
-    const resolvedCategories = resolveSubmittedCategoryValues();
-    if (!resolvedCategories) return;
-
-    setIsSubmittingAdd(true);
-    const created = await addBuyerVendor({
-      name: formName.trim(),
-      brandName: formBrandName.trim() || formName.trim(),
-      majorCategory: resolvedCategories.majorCategory,
-      minorCategories: resolvedCategories.minorCategories,
-      contactPerson: formContactPerson.trim(),
-      contactDesignation: formContactDesignation.trim(),
-      email: formEmail.trim().toLowerCase(),
-      phone: normalizedPhone,
-      location: formLocation.trim() || `${formCity}, ${formState}`,
-      city: formCity.trim(),
-      state: formState.trim(),
-      country: formCountry.trim() || 'India',
-      pincode: formPincode.trim(),
-      gst: formGst.trim().toUpperCase(),
-      gstin: formGst.trim().toUpperCase(),
-      pan: formPan.trim().toUpperCase(),
-      msme: formMsme.trim(),
-      annualTurnover: formAnnualTurnover.trim(),
-      rating: formRating,
-      score: Math.round(formRating * 20),
-      source: 'buyer_manual',
+    const resolved = resolveVendorSubmittedCategories({
+      minorInput: formMinorInput,
+      minorCategories: formMinorCategories,
+      majorCategory: formMajorCategory,
+      majorCategories: formMajorCategories,
+      categoryTaxonomy,
     });
-    setIsSubmittingAdd(false);
-
-    // On failure, addBuyerVendor already showed the error toast — keep the
-    // modal open with the form intact so nothing the buyer typed is lost.
-    if (created) {
-      setAddModalOpen(false);
+    if (!resolved.ok) {
+      reportVendorModalError(resolved.title, resolved.message);
+      return null;
     }
+    return {
+      majorCategory: resolved.majorCategory,
+      minorCategories: resolved.minorCategories,
+      majorCategories: resolved.majorCategories,
+    };
   };
+
+  const handleVendorDirectoryRefresh = useCallback(() => {
+    setInitialSetupCompleted?.(true);
+  }, [setInitialSetupCompleted]);
 
   // Open Edit Vendor Modal
   const handleOpenEditModal = (vendor: any) => {
@@ -875,6 +742,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
     if (saved) {
       setCategoryModalOpen(false);
       setSelectedVendorForCrud(null);
+      void refreshFromDB?.();
     }
   };
 
@@ -966,6 +834,9 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
       if (!formPhone.trim()) {
         setPhoneFieldError(UI_STRINGS.addVendorModal.invalidPhoneError);
       }
+      if (!formEmail.trim()) {
+        setEmailFieldError(UI_STRINGS.addVendorModal.invalidEmailError);
+      }
       reportVendorModalError(
         UI_STRINGS.addVendorModal.validationErrorTitle,
         UI_STRINGS.addVendorModal.editRequiredFieldsError
@@ -975,6 +846,9 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
 
     const normalizedPhone = validateVendorPhoneOnSubmit();
     if (!normalizedPhone) return;
+
+    const normalizedEmail = validateVendorEmailOnSubmit();
+    if (!normalizedEmail) return;
 
     if (formRating !== null && (formRating < 1 || formRating > 5)) {
       reportVendorModalError(
@@ -999,7 +873,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
       minorCategories: resolvedCategories.minorCategories,
       contactPerson: formContactPerson.trim(),
       contactDesignation: formContactDesignation.trim(),
-      email: formEmail.trim().toLowerCase(),
+      email: normalizedEmail,
       phone: normalizedPhone,
       location: formLocation.trim() || `${formCity}, ${formState}`,
       city: formCity.trim(),
@@ -1017,6 +891,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
     if (saved) {
       setEditModalOpen(false);
       setSelectedVendorForCrud(null);
+      void refreshFromDB?.();
     }
   };
 
@@ -1223,7 +1098,6 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
     setSelectedVendorForCrud(null);
   };
 
-  const closeAddModal = () => setAddModalOpen(false);
   const closeEditModal = () => {
     setEditModalOpen(false);
     setSelectedVendorForCrud(null);
@@ -1329,6 +1203,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
       if (saved) {
         setSelectedVendorForRevision(null);
         setRemarks('');
+        void refreshFromDB?.();
       }
     } finally {
       isSubmittingRevisionRef.current = false;
@@ -1512,6 +1387,8 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
     sortByPincodeMatch(buyerUploadedVendorsList.filter(filterVendorItem)),
     vendorTableSort
   );
+  // First load of the directory: nothing is listed yet, so the counters show a spinner instead of zeros.
+  const isVendorListLoading = Boolean(isLoadingVendors) && buyerFilteredVendors.length === 0;
   const hasUploadedVendors = Boolean(
     initialSetupCompleted ||
     currentUserSession?.vendorMasterUploaded === true ||
@@ -1888,19 +1765,26 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
         {/* 10. RFQ Engagement */}
         <td className={getTableColumnClass(vendorColumns, 'engagement', 'py-1.5 px-2.5 min-w-[150px] whitespace-nowrap align-middle')}>
           <div className="flex items-center gap-1 flex-wrap">
+            {/* The badge text counts the buyer's RFQs, so it shows a spinner until they have loaded. */}
             {engagement.isEngaged ? (
               <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-900/50 inline-flex items-center gap-0.5">
-                <CheckCircle2 size={9} /> {engagement.qualificationReason}
+                <CheckCircle2 size={9} />{' '}
+                <LoadingValue loading={isRFQListLoading} size={9} label={UI_STRINGS.loadingStates.messages.rfqs}>
+                  {engagement.qualificationReason}
+                </LoadingValue>
               </span>
             ) : (
               <span
                 className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-slate-100 dark:bg-gray-800 text-slate-400 border border-slate-200 dark:border-gray-700 inline-flex items-center gap-0.5"
                 title="Vendor neither uploaded nor used in any RFQs by your organization"
               >
-                <Lock size={9} /> No RFQs / Not Uploaded
+                <LoadingValue loading={isRFQListLoading} size={9} label={UI_STRINGS.loadingStates.messages.rfqs}>
+                  <Lock size={9} /> No RFQs / Not Uploaded
+                </LoadingValue>
               </span>
             )}
-            {isLockedForProcucevV2 && (
+            {/* Whether the vendor has quoted is not known until the RFQs load, so the badge waits for them. */}
+            {isLockedForProcucevV2 && !isRFQListLoading && (
               <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-400 border border-amber-200 dark:border-amber-900/50 inline-flex items-center gap-0.5">
                 <Lock size={9} /> Quote Submission Pending
               </span>
@@ -1940,7 +1824,11 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
                 {currentMode === 'mode_1' && !isUploaded
                   ? 'Hidden (V1 Restriction)'
                   : isLockedForProcucevV2
-                    ? 'Locked (Awaiting Quote)'
+                    ? (
+                      <LoadingValue loading={isRFQListLoading} size={11} label={UI_STRINGS.loadingStates.messages.rfqs}>
+                        Locked (Awaiting Quote)
+                      </LoadingValue>
+                    )
                     : currentMode === 'mode_2' && isUploaded && !(vendor as any).overlap
                       ? 'Locked (Buyer Roster Only)'
                       : 'Not Evaluated'}
@@ -2025,9 +1913,17 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
             {ENABLE_VENDOR_RATING && (
               <button
                 type="button"
-                onClick={() => openRevisionModal(vendor)}
-                className="btn btn-amber btn-xs font-bold flex items-center gap-1 shadow-xs"
-                title="Rate supplier manually or request vendor evaluation"
+                disabled={!canManage}
+                onClick={() => {
+                  if (!canManage) return;
+                  openRevisionModal(vendor);
+                }}
+                className={`btn btn-amber btn-xs font-bold flex items-center gap-1 shadow-xs ${!canManage ? 'opacity-50 cursor-not-allowed' : ''}`}
+                title={
+                  canManage
+                    ? 'Rate supplier manually or request vendor evaluation'
+                    : 'Read-only: you can only revise ratings for vendors owned by your organization'
+                }
               >
                 <Star size={11} className="fill-current" /> Revise Rating
               </button>
@@ -2065,7 +1961,9 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
                   className="btn btn-secondary btn-xs flex items-center gap-1 opacity-50 cursor-not-allowed"
                   title="Quote submission is required from this Procucev network partner before evaluation can be triggered."
                 >
-                  <Lock size={10} /> Evaluation Locked (Pending Quote)
+                  <LoadingValue loading={isRFQListLoading} size={10} label={UI_STRINGS.loadingStates.messages.rfqs}>
+                    <Lock size={10} /> Evaluation Locked (Pending Quote)
+                  </LoadingValue>
                 </button>
               ) : null)}
           </div>
@@ -2089,14 +1987,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
         >
           <History size={14} /> Upload History
         </button>
-        <button
-          type="button"
-          data-testid="open-add-vendor-modal"
-          onClick={handleOpenAddModal}
-          className="btn btn-primary btn-sm flex items-center gap-1.5 shadow-sm"
-        >
-          <Plus size={14} /> Add Vendor
-        </button>
+        <AddVendorButton onVendorAdded={handleVendorDirectoryRefresh} />
         {/* Upload Vendor Wizard Button */}
         {onNavigateToWizard && (
           <button
@@ -2117,7 +2008,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
             {UI_STRINGS.vendorSummaryStats.totalVendorLabel}
           </div>
           <div className="text-xl sm:text-2xl font-black text-indigo-600 dark:text-indigo-400 mt-0.5">
-            {buyerFilteredVendors.length}
+            <LoadingValue loading={isVendorListLoading} size={20}>{buyerFilteredVendors.length}</LoadingValue>
           </div>
         </div>
         <div className="p-2.5 sm:p-3 rounded-xl bg-white dark:bg-gray-900 border border-slate-200 dark:border-gray-800 shadow-sm text-center">
@@ -2125,7 +2016,9 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
             {UI_STRINGS.vendorSummaryStats.activeVendorLabel}
           </div>
           <div className="text-xl sm:text-2xl font-black text-emerald-600 dark:text-emerald-400 mt-0.5">
-            {buyerFilteredVendors.filter((v) => isVendorActive(v)).length}
+            <LoadingValue loading={isVendorListLoading} size={20}>
+              {buyerFilteredVendors.filter((v) => isVendorActive(v)).length}
+            </LoadingValue>
           </div>
         </div>
         <div className="p-2.5 sm:p-3 rounded-xl bg-white dark:bg-gray-900 border border-slate-200 dark:border-gray-800 shadow-sm text-center">
@@ -2133,7 +2026,9 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
             {UI_STRINGS.vendorSummaryStats.inactiveVendorLabel}
           </div>
           <div className="text-xl sm:text-2xl font-black text-rose-600 dark:text-rose-400 mt-0.5">
-            {buyerFilteredVendors.filter((v) => isVendorInactive(v)).length}
+            <LoadingValue loading={isVendorListLoading} size={20}>
+              {buyerFilteredVendors.filter((v) => isVendorInactive(v)).length}
+            </LoadingValue>
           </div>
         </div>
       </div>
@@ -2193,7 +2088,10 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
               onChange={handleToggleSelectAll}
               className="h-4 w-4 rounded border-slate-300 dark:border-gray-700 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
             />
-            <span>Select All ({buyerFilteredVendors.length} suppliers)</span>
+            <span>
+              Select All (<LoadingValue loading={isVendorListLoading} size={11}>{buyerFilteredVendors.length}</LoadingValue>{' '}
+              suppliers)
+            </span>
           </label>
           {selectedVendorIds.length > 0 && (
             <span className="badge badge-purple text-[10px] font-bold">
@@ -2453,7 +2351,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
             </div>
           </div>
         )}
-        {isLoadingVendors && buyerFilteredVendors.length === 0 && (
+        {isVendorListLoading && (
           <div className="p-12 text-center text-slate-500 border border-slate-200 dark:border-gray-800 rounded-2xl bg-white dark:bg-gray-900/60 shadow-xs space-y-3">
             <Loader2 size={24} className="animate-spin text-indigo-600 dark:text-indigo-400 mx-auto" />
             <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
@@ -2461,7 +2359,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
             </p>
           </div>
         )}
-        {!isLoadingVendors && buyerFilteredVendors.length === 0 && (
+        {!isVendorListLoading && buyerFilteredVendors.length === 0 && (
           <div className="p-8 text-center text-slate-500 border border-dashed border-slate-200 dark:border-gray-800 rounded-2xl bg-slate-50/50 dark:bg-gray-950/40 space-y-3">
             <div className="p-3 bg-indigo-50 dark:bg-indigo-950/60 rounded-full w-fit mx-auto text-indigo-600 dark:text-indigo-400">
               <Building2 size={24} />
@@ -2475,13 +2373,12 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
               </p>
             </div>
             <div className="flex items-center justify-center gap-2 pt-1">
-              <button
-                type="button"
-                onClick={handleOpenAddModal}
-                className="btn btn-primary btn-xs font-semibold flex items-center gap-1"
-              >
-                <Plus size={12} /> Add Vendor
-              </button>
+              <AddVendorButton
+                buttonClassName="btn btn-primary btn-xs font-semibold flex items-center gap-1"
+                iconSize={12}
+                testId="empty-state-add-vendor-modal"
+                onVendorAdded={handleVendorDirectoryRefresh}
+              />
               {onNavigateToWizard && (
                 <button
                   type="button"
@@ -2499,194 +2396,6 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
 
 
       {/* ========================================================================= */}
-      {/* ADD VENDOR MODAL */}
-      {/* ========================================================================= */}
-      {addModalOpen && (
-        <div
-          className="modal-overlay !z-[1100]"
-          data-testid="add-vendor-modal-backdrop"
-          onClick={handleBackdropClick(closeAddModal, isSubmittingAdd)}
-        >
-          <div className="modal-content max-w-lg p-6 bg-white dark:bg-gray-900 text-slate-900 dark:text-white rounded-2xl shadow-2xl border border-indigo-200 dark:border-indigo-800 animate-fade-in max-h-[92vh] flex flex-col">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-gray-800 shrink-0">
-              <div className="flex items-center gap-2.5">
-                <div className="p-2.5 rounded-xl bg-indigo-50 dark:bg-indigo-950 text-indigo-600 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-800/60">
-                  <Plus size={22} />
-                </div>
-                <div>
-                  <h3 className="text-base font-bold text-slate-900 dark:text-white">Add Vendor</h3>
-                  <p className="text-xs text-slate-500 dark:text-gray-400">
-                    {UI_STRINGS.addVendorModal.description}
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                data-testid="close-add-vendor-modal"
-                onClick={closeAddModal}
-                disabled={isSubmittingAdd}
-                className="text-slate-400 hover:text-slate-900 dark:hover:text-white p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-gray-800 disabled:opacity-40"
-              >
-                <X size={20} />
-              </button>
-            </div>
-
-            {renderModalErrorBanner()}
-
-            <form onSubmit={handleAddVendorSubmit} noValidate className="overflow-y-auto my-3 space-y-3 pr-1 text-xs">
-              <div>
-                <label htmlFor="add-vendor-name" className="block font-semibold text-slate-700 dark:text-gray-300 mb-1">
-                  Company Name <span className="text-rose-500">*</span>
-                </label>
-                <input
-                  id="add-vendor-name"
-                  type="text"
-                  required
-                  placeholder="Legal company name"
-                  value={formName}
-                  onChange={(e) => setFormName(e.target.value)}
-                  className="w-full text-xs p-2 rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-900"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label htmlFor="add-vendor-contact" className="block font-semibold text-slate-700 dark:text-gray-300 mb-1">
-                    Contact Person Name <span className="text-rose-500">*</span>
-                  </label>
-                  <input
-                    id="add-vendor-contact"
-                    type="text"
-                    required
-                    placeholder="Full name"
-                    value={formContactPerson}
-                    onChange={(e) => setFormContactPerson(e.target.value)}
-                    className="w-full text-xs p-2 rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-900"
-                  />
-                </div>
-                {renderVendorPhoneField('add-vendor-phone', UI_STRINGS.addVendorModal.phoneLabel)}
-              </div>
-
-              <div>
-                <label htmlFor="add-vendor-email" className="block font-semibold text-slate-700 dark:text-gray-300 mb-1">
-                  Email <span className="text-rose-500">*</span>
-                </label>
-                <input
-                  id="add-vendor-email"
-                  type="email"
-                  required
-                  placeholder="name@company.com"
-                  value={formEmail}
-                  onChange={(e) => setFormEmail(e.target.value)}
-                  className="w-full text-xs p-2 rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-900"
-                />
-              </div>
-
-              {renderVendorDivisionCategorySelector('add-vendor', true)}
-
-              <div className="grid grid-cols-3 gap-3">
-                <div>
-                  <label htmlFor="add-vendor-city" className="block font-semibold text-slate-700 dark:text-gray-300 mb-1">
-                    City <span className="text-rose-500">*</span>
-                  </label>
-                  <input
-                    id="add-vendor-city"
-                    type="text"
-                    required
-                    placeholder="e.g. Pune"
-                    value={formCity}
-                    onChange={(e) => setFormCity(e.target.value)}
-                    className="w-full text-xs p-2 rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-900"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="add-vendor-state" className="block font-semibold text-slate-700 dark:text-gray-300 mb-1">
-                    State <span className="text-rose-500">*</span>
-                  </label>
-                  <input
-                    id="add-vendor-state"
-                    type="text"
-                    required
-                    placeholder="e.g. Maharashtra"
-                    value={formState}
-                    onChange={(e) => setFormState(e.target.value)}
-                    className="w-full text-xs p-2 rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-900"
-                  />
-                </div>
-                <PincodeAutoFillField
-                  inputId="add-vendor-pincode"
-                  required={true}
-                  value={formPincode}
-                  onChange={handleFormPincodeChange}
-                  validating={formPincodeValidating}
-                  verified={isFormPincodeVerified}
-                  error={formPincodeError}
-                  notice={formPincodeNotice}
-                />
-              </div>
-
-              <div>
-                <label htmlFor="add-vendor-rating" className="block font-semibold text-slate-700 dark:text-gray-300 mb-1">
-                  Rating (1.0 - 5.0) <span className="text-rose-500">*</span>
-                </label>
-                <input
-                  id="add-vendor-rating"
-                  type="number"
-                  required
-                  min="1"
-                  max="5"
-                  step="0.1"
-                  placeholder="1.0 - 5.0"
-                  value={formRating ?? ''}
-                  onChange={(e) => setFormRating(e.target.value === '' ? null : Number(e.target.value))}
-                  className="w-full text-xs p-2 rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-900 font-mono"
-                />
-              </div>
-
-              <div>
-                <label htmlFor="add-vendor-gstin" className="block font-semibold text-slate-700 dark:text-gray-300 mb-1">
-                  GSTIN <span className="text-rose-500">*</span>
-                </label>
-                <input
-                  id="add-vendor-gstin"
-                  type="text"
-                  required
-                  placeholder="15-character GSTIN (e.g., 29ABCDE1234F1Z5)"
-                  maxLength={15}
-                  value={formGst}
-                  onChange={(e) => setFormGst(e.target.value.toUpperCase())}
-                  className={`w-full text-xs p-2 rounded-lg border uppercase font-mono ${formGstError ? 'border-rose-400 dark:border-rose-700' : 'border-slate-200 dark:border-gray-700'
-                    } bg-white dark:bg-gray-900`}
-                />
-                {formGstError && formGst.trim().length > 0 && (
-                  <p className="text-[10px] text-rose-500 mt-0.5 font-medium">{formGstError}</p>
-                )}
-              </div>
-
-              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-gray-800">
-                <button
-                  type="button"
-                  onClick={() => setAddModalOpen(false)}
-                  disabled={isSubmittingAdd}
-                  className="btn btn-secondary btn-sm"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={isSubmittingAdd}
-                  data-testid="submit-add-vendor"
-                  className="btn btn-primary btn-sm inline-flex items-center gap-1.5 disabled:opacity-50"
-                >
-                  {isSubmittingAdd ? 'Adding…' : 'Add Vendor'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* ========================================================================= */}
       {/* BULK UPLOAD VENDORS MODAL — same real POST /api/vendors/bulk-import path */}
       {/* the category manager uses, scoped server-side to this buyer's own      */}
       {/* private roster (buyerId/addedByBuyerCompany, source 'buyer_excel')     */}
@@ -2698,6 +2407,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
         onImportComplete={() => {
           loadUploadHistory();
           setInitialSetupCompleted?.(true);
+          void refreshFromDB();
         }}
       />
 
@@ -2828,16 +2538,28 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="block font-semibold text-slate-700 dark:text-gray-300 mb-1">
+                    <label htmlFor="edit-vendor-email" className="block font-semibold text-slate-700 dark:text-gray-300 mb-1">
                       Official Email Address <span className="text-rose-500">*</span>
                     </label>
                     <input
+                      id="edit-vendor-email"
                       type="email"
                       required
                       value={formEmail}
-                      onChange={(e) => setFormEmail(e.target.value)}
-                      className="w-full text-xs p-2 rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-900"
+                      onChange={(e) => handleVendorEmailChange(e.target.value)}
+                      aria-invalid={Boolean(emailFieldError)}
+                      aria-describedby={emailFieldError ? 'edit-vendor-email-error' : undefined}
+                      className={`w-full text-xs p-2 rounded-lg border bg-white dark:bg-gray-900 ${
+                        emailFieldError
+                          ? 'border-rose-400 dark:border-rose-600 focus:outline-none focus:ring-2 focus:ring-rose-500/30'
+                          : 'border-slate-200 dark:border-gray-700'
+                      }`}
                     />
+                    {emailFieldError && (
+                      <p id="edit-vendor-email-error" className="mt-1 text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                        {emailFieldError}
+                      </p>
+                    )}
                   </div>
                   {renderVendorPhoneField('edit-vendor-phone', UI_STRINGS.addVendorModal.editPhoneLabel)}
                 </div>
@@ -4015,7 +3737,13 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
                       {selectedHistoryBatch ? 'Vendor Template Upload Batch Details' : 'Vendor Template Upload History'}
                     </h3>
                     <span className="badge badge-indigo font-bold text-[10px]">
-                      {selectedHistoryBatch ? 'Batch Records' : `${uploadHistoryList.length} Upload${uploadHistoryList.length === 1 ? '' : 's'} Recorded`}
+                      {selectedHistoryBatch ? (
+                        'Batch Records'
+                      ) : (
+                        <LoadingValue loading={isUploadHistoryLoading} size={10} label={UI_STRINGS.loadingStates.messages.history}>
+                          {`${uploadHistoryList.length} Upload${uploadHistoryList.length === 1 ? '' : 's'} Recorded`}
+                        </LoadingValue>
+                      )}
                     </span>
                   </div>
                   {selectedHistoryBatch && (
@@ -4301,6 +4029,8 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
                     </div>
                   );
                 })()
+              ) : isUploadHistoryLoading ? (
+                <LoadingState message={UI_STRINGS.loadingStates.messages.history} />
               ) : uploadHistoryList.length > 0 ? (
                 /* LIST OF ALL UPLOAD BATCHES */
                 <div className="space-y-2.5">

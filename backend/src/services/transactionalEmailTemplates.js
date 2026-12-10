@@ -335,12 +335,12 @@ function buildEmail1_RfqCreatedAccountAutoCreated(params = {}) {
   const firstName = resolveSalutation(params.first_name, 'there');
   const rfqId = requireText(params.rfq_id, 'rfq_id', templateId);
   const rfqTitle = optionalText(params.rfq_title);
-  const email = requireText(params.email, 'email', templateId);
+  const email = requireText(params.email, 'email', templateId).trim();
   const rawMobile = optionalText(params.mobile_number || params.mobileNumber);
   const PLACEHOLDER_MOBILE = '9999999999';
   const isPlaceholderMobile = Boolean(rawMobile && rawMobile !== TEMPLATE_MESSAGES.NOT_SPECIFIED && rawMobile.replace(/\D/g, '').endsWith(PLACEHOLDER_MOBILE));
   const mobileNumber = rawMobile;
-  const tempPassword = requireText(params.temp_password, 'temp_password', templateId);
+  const tempPassword = requireText(params.temp_password, 'temp_password', templateId).trim();
   const loginUrl = params.login_url || `${getPublicFrontendUrl()}/login`;
   const reviewUrl = params.review_url || `${loginUrl}?redirect=/buyer/rfq-summary`;
 
@@ -395,7 +395,7 @@ ${QUA_AI_EMAIL_SUPPORT.COMPANY_NAME}`;
       <table style="width: 100%; border-collapse: collapse; font-size: 14px;">
         <tr>
           <td style="padding: 6px 0; color: #64748b; width: 38%; font-weight: 600;">Login ID:</td>
-          <td style="padding: 6px 0; color: #0f172a; font-family: monospace;">${escapeHtml(email)}</td>
+          <td style="padding: 6px 0; color: #0f172a; font-family: monospace;"><code style="display: inline-block; user-select: all; -webkit-user-select: all;">${escapeHtml(email)}</code></td>
         </tr>
         <tr>
           <td style="padding: 6px 0; color: #64748b; font-weight: 600;">Registered Mobile:</td>
@@ -406,7 +406,7 @@ ${QUA_AI_EMAIL_SUPPORT.COMPANY_NAME}`;
         </tr>
         <tr>
           <td style="padding: 6px 0; color: #64748b; font-weight: 600;">Temporary password:</td>
-          <td style="padding: 6px 0; color: #0f172a;"><code style="background-color: #e2e8f0; padding: 2px 6px; border-radius: 4px; font-weight: 700;">${escapeHtml(tempPassword)}</code> <span style="font-size: 12px; color: #e11d48; margin-left: 6px;">(valid for 48 hours)</span></td>
+          <td style="padding: 6px 0; color: #0f172a;"><code style="display: inline-block; user-select: all; -webkit-user-select: all; background-color: #e2e8f0; padding: 2px 6px; border-radius: 4px; font-weight: 700;">${escapeHtml(tempPassword)}</code> <span style="font-size: 12px; color: #e11d48; margin-left: 6px;">(valid for 48 hours)</span></td>
         </tr>
         <tr>
           <td style="padding: 6px 0; color: #64748b; font-weight: 600;">Login page:</td>
@@ -1576,16 +1576,19 @@ function buildCmVendorOnboardingTemplate({
   const signInUrl = login_url || `${getPublicFrontendUrl()}/login`;
   const greeting = recipient_name ? `Dear <strong>${escapeHtml(recipient_name)}</strong>,` : 'Hello,';
   const greetingText = recipient_name ? `Dear ${String(recipient_name).trim()},` : 'Hello,';
-  const safeTempPassword = temp_password || 'Set during first login';
+  const safeEmail = to ? String(to).trim() : '';
+  const safeTempPassword = temp_password ? String(temp_password).trim() : 'Set during first login';
+  const safeVendorCode = vendor_code ? String(vendor_code).trim() : '';
+  const safeContactPhone = contact_phone ? String(contact_phone).trim() : '';
 
   const text = `${greetingText}
 
 ${orgName} has registered your organization as a supplier on Procucev Enterprise.
 
-Login Email: ${to || ''}
+Login Email: ${safeEmail}
 Temporary Password: ${safeTempPassword}
 Portal Login URL: ${signInUrl}
-${vendor_code ? `Vendor Code: ${vendor_code}\n` : ''}${contact_phone ? `Mobile Number: ${contact_phone}\n` : ''}
+${safeVendorCode ? `Vendor Code: ${safeVendorCode}\n` : ''}${safeContactPhone ? `Mobile Number: ${safeContactPhone}\n` : ''}
 ${copy.CHANGE_PASSWORD_NOTE}
 
 ${QUA_AI_EMAIL_SUPPORT.TEAM_SIGNATURE}
@@ -1601,18 +1604,18 @@ ${QUA_AI_EMAIL_SUPPORT.COMPANY_NAME}`;
       <table style="width: 100%; border-collapse: collapse; font-size: 14px;">
         <tr>
           <td style="padding: 8px 0; color: #64748b; width: 38%; font-weight: 600;">Login Email</td>
-          <td style="padding: 8px 0; color: #0f172a; font-weight: 600;">${escapeHtml(to || '')}</td>
+          <td style="padding: 8px 0; color: #0f172a; font-weight: 600;"><code style="display: inline-block; user-select: all; -webkit-user-select: all; font-family: monospace;">${escapeHtml(safeEmail)}</code></td>
         </tr>
         <tr>
           <td style="padding: 8px 0; color: #64748b; font-weight: 600;">Temporary Password</td>
-          <td style="padding: 8px 0; color: #0f172a; font-family: monospace; font-weight: 700;">${escapeHtml(safeTempPassword)}</td>
+          <td style="padding: 8px 0; color: #0f172a; font-weight: 700;"><span style="display: inline-block; background-color: #e2e8f0; padding: 3px 8px; border-radius: 4px;"><code style="user-select: all; -webkit-user-select: all; font-family: monospace; font-weight: 700;">${escapeHtml(safeTempPassword)}</code></span></td>
         </tr>
         <tr>
           <td style="padding: 8px 0; color: #64748b; font-weight: 600;">Login URL</td>
           <td style="padding: 8px 0;"><a href="${escapeHtml(signInUrl)}" style="color: #0284c7; text-decoration: underline;">${escapeHtml(signInUrl)}</a></td>
         </tr>
-        ${vendor_code ? `<tr><td style="padding: 8px 0; color: #64748b; font-weight: 600;">Vendor Code</td><td style="padding: 8px 0; color: #0f172a; font-weight: 600;">${escapeHtml(vendor_code)}</td></tr>` : ''}
-        ${contact_phone ? `<tr><td style="padding: 8px 0; color: #64748b; font-weight: 600;">Mobile Number</td><td style="padding: 8px 0; color: #0f172a; font-weight: 600;">${escapeHtml(contact_phone)}</td></tr>` : ''}
+        ${safeVendorCode ? `<tr><td style="padding: 8px 0; color: #64748b; font-weight: 600;">Vendor Code</td><td style="padding: 8px 0; color: #0f172a; font-weight: 600;">${escapeHtml(safeVendorCode)}</td></tr>` : ''}
+        ${safeContactPhone ? `<tr><td style="padding: 8px 0; color: #64748b; font-weight: 600;">Mobile Number</td><td style="padding: 8px 0; color: #0f172a; font-weight: 600;"><code style="display: inline-block; user-select: all; -webkit-user-select: all; font-family: monospace;">${escapeHtml(safeContactPhone)}</code></td></tr>` : ''}
       </table>
     </div>
     ${renderCtaButton('Sign in to Procucev Portal', signInUrl)}
@@ -1650,8 +1653,9 @@ async function sendTransactionalEmail(identifier, recipientEmail, params = {}, o
   const isVendorTarget = String(rendered.who).toLowerCase().includes('vendor') || String(rendered.who).toLowerCase().includes('supplier');
   if (isVendorTarget) {
     const isDirectByTemplate =
-      rendered.templateId === QUA_AI_EMAIL_TEMPLATES.EMAIL_11_QUOTE_SUBMITTED.id ||
-      rendered.templateId === QUA_AI_EMAIL_TEMPLATES.EMAIL_10_LOW_OR_ZERO_CREDITS.id;
+      rendered.templateId === QUA_AI_EMAIL_TEMPLATES.EMAIL_9_QUOTE_DEADLINE_REMINDER.id ||
+      rendered.templateId === QUA_AI_EMAIL_TEMPLATES.EMAIL_10_LOW_OR_ZERO_CREDITS.id ||
+      rendered.templateId === QUA_AI_EMAIL_TEMPLATES.EMAIL_11_QUOTE_SUBMITTED.id;
     const mergedContext = {
       ...params,
       ...(options && typeof options === 'object' ? options : {}),

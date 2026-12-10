@@ -350,9 +350,27 @@ describe('Domain queries (vendors + RFQs, Neon PostgreSQL)', () => {
         expect(dataParams).toEqual(['ba-42', 10, 0]);
       });
 
+      test('adds the buyerUploadedOnly filter when requested without publicOnly', async () => {
+        const query = jest
+          .fn()
+          .mockResolvedValueOnce({ rows: [{ total: 2 }] })
+          .mockResolvedValueOnce({ rows: [{ raw: { id: 'v-bu-1', source: 'buyer_uploaded' } }] });
+        pool.pool = { query };
+
+        const res = await domainQueries.getVendorsPageFromDB({ limit: 20, offset: 0, buyerUploadedOnly: true });
+
+        expect(res.rows).toHaveLength(1);
+        const [countSql] = query.mock.calls[0];
+        expect(countSql).toContain("source IN ('buyer_uploaded'");
+        expect(countSql).toContain("COALESCE(raw->>'addedByBuyerCompany', '') <> ''");
+      });
+
       test('skips full-table COUNT(*) on D1 free-text search and uses limit + 1 pagination window', async () => {
         const d1Bridge = require('../src/db/d1Bridge');
         jest.spyOn(d1Bridge, 'getD1Binding').mockReturnValue({});
+        // The raw JSON search, as before vendor_search_text is complete (vendorSearchText.test.js
+        // covers the table path).
+        jest.spyOn(require('../src/db/vendorSearchTextQueries'), 'isVendorSearchTextReady').mockResolvedValue(false);
         try {
           const query = jest
             .fn()
@@ -1007,12 +1025,13 @@ describe('Domain queries (vendors + RFQs, Neon PostgreSQL)', () => {
       expect(res).toEqual({ rows: [], total: 0 });
     });
 
-    test('getRFQsPageFromDB executes count query and paginated slice with filters', async () => {
-      const page1Rows = Array.from({ length: 100 }, (_, i) => ({ raw: { id: `rfq-${i + 1}`, rfqNumber: `RFQ-${i + 1}` } }));
+    test('getRFQsPageFromDB executes single window-count query with filters and falls back to count only on empty deep pages', async () => {
+      const page1Rows = Array.from({ length: 100 }, (_, i) => ({
+        raw: { id: `rfq-${i + 1}`, rfqNumber: `RFQ-${i + 1}` },
+        total_count: 250,
+      }));
       pool.pool = {
-        query: jest.fn()
-          .mockResolvedValueOnce({ rows: [{ total: 250 }] })
-          .mockResolvedValueOnce({ rows: page1Rows }),
+        query: jest.fn().mockResolvedValueOnce({ rows: page1Rows }),
       };
 
       const startIso = new Date('2026-01-01T00:00:00').toISOString();
@@ -1031,25 +1050,16 @@ describe('Domain queries (vendors + RFQs, Neon PostgreSQL)', () => {
       expect(res1.total).toBe(250);
       expect(res1.rows.length).toBe(100);
       expect(res1.rows[0].id).toBe('rfq-1');
+      expect(pool.pool.query).toHaveBeenCalledTimes(1);
 
-      // Verify count query call
-      const [countSql, countParams] = pool.pool.query.mock.calls[0];
-      expect(countSql).toContain('SELECT COUNT(*)::int AS total FROM rfqs');
-      expect(countSql).toContain('status = $1');
-      expect(countSql).toContain("raw->>'buyerAccountName' = $2");
-      expect(countSql).toContain('LOWER(rfq_number) LIKE $3');
-      expect(countSql).toContain('created_at >= $4');
-      expect(countSql).toContain('created_at <= $5');
-      expect(countParams).toEqual([
-        'Quotes Pending',
-        'Buyer Co',
-        '%cable%',
-        startIso,
-        endIso,
-      ]);
-
-      // Verify data query call with LIMIT and OFFSET
-      const [dataSql, dataParams] = pool.pool.query.mock.calls[1];
+      // Verify single combined window-count + page query call
+      const [dataSql, dataParams] = pool.pool.query.mock.calls[0];
+      expect(dataSql).toContain('SELECT raw, COUNT(*) OVER()::int AS total_count FROM rfqs');
+      expect(dataSql).toContain('status = $1');
+      expect(dataSql).toContain("raw->>'buyerAccountName' = $2");
+      expect(dataSql).toContain('LOWER(rfq_number) LIKE $3');
+      expect(dataSql).toContain('created_at >= $4');
+      expect(dataSql).toContain('created_at <= $5');
       expect(dataSql).toContain('ORDER BY created_at DESC LIMIT $6 OFFSET $7');
       expect(dataParams).toEqual([
         'Quotes Pending',
@@ -1061,20 +1071,33 @@ describe('Domain queries (vendors + RFQs, Neon PostgreSQL)', () => {
         0,   // OFFSET
       ]);
 
-      // Test page 2 (OFFSET = 100)
-      const page2Rows = Array.from({ length: 100 }, (_, i) => ({ raw: { id: `rfq-${i + 101}`, rfqNumber: `RFQ-${i + 101}` } }));
+      // Test page 2 (OFFSET = 100) still runs a single query when rows are returned
+      const page2Rows = Array.from({ length: 100 }, (_, i) => ({
+        raw: { id: `rfq-${i + 101}`, rfqNumber: `RFQ-${i + 101}` },
+        total_count: 250,
+      }));
       pool.pool = {
-        query: jest.fn()
-          .mockResolvedValueOnce({ rows: [{ total: 250 }] })
-          .mockResolvedValueOnce({ rows: page2Rows }),
+        query: jest.fn().mockResolvedValueOnce({ rows: page2Rows }),
       };
 
       const res2 = await domainQueries.getRFQsPageFromDB({ page: 2, limit: 100 });
       expect(res2.total).toBe(250);
       expect(res2.rows.length).toBe(100);
       expect(res2.rows[0].id).toBe('rfq-101');
-      const [, dataParams2] = pool.pool.query.mock.calls[1];
+      expect(pool.pool.query).toHaveBeenCalledTimes(1);
+      const [, dataParams2] = pool.pool.query.mock.calls[0];
       expect(dataParams2).toEqual([100, 100]); // LIMIT 100, OFFSET 100
+
+      // Test empty page past offset > 0 falls back to a COUNT(*) query so total remains accurate
+      pool.pool = {
+        query: jest.fn()
+          .mockResolvedValueOnce({ rows: [] })
+          .mockResolvedValueOnce({ rows: [{ total: 250 }] }),
+      };
+      const res3 = await domainQueries.getRFQsPageFromDB({ page: 5, limit: 100 });
+      expect(res3).toEqual({ rows: [], total: 250 });
+      expect(pool.pool.query).toHaveBeenCalledTimes(2);
+      expect(pool.pool.query.mock.calls[1][0]).toContain('SELECT COUNT(*)::int AS total FROM rfqs');
     });
 
     test('upsertRFQInDB serializes the RFQ and returns the stored raw row', async () => {
@@ -1657,7 +1680,10 @@ describe('Domain queries (vendors + RFQs, Neon PostgreSQL)', () => {
     test('setActiveBuyerAccountInDB flags exactly the given id active', async () => {
       pool.pool = { query: jest.fn().mockResolvedValue({}) };
       await domainQueries.setActiveBuyerAccountInDB('buyer-2');
-      expect(pool.pool.query).toHaveBeenCalledWith('UPDATE buyer_accounts SET is_active = (id = $1)', ['buyer-2']);
+      expect(pool.pool.query).toHaveBeenCalledWith(
+        'UPDATE buyer_accounts SET is_active = (id = $1) WHERE is_active = TRUE OR id = $1',
+        ['buyer-2']
+      );
     });
 
     test('setActiveBuyerAccountDurablyInDB returns the persisted target row', async () => {
@@ -1927,22 +1953,116 @@ describe('Domain queries (vendors + RFQs, Neon PostgreSQL)', () => {
       expect(params).toHaveLength(14);
     });
 
-    test('bulkInsertNotificationsInDB batches single-row statements on Workers D1', async () => {
+    test('bulkInsertNotificationsInDB packs multi-row statements into chunked db.batch calls on Workers D1', async () => {
       const binding = { prepare: jest.fn() };
       pool.pool = {};
       jest.spyOn(d1Bridge, 'getD1Binding').mockReturnValue(binding);
-      const batchSpy = jest.spyOn(d1Bridge, 'batchD1').mockResolvedValue([
-        { rows: [{ id: 'ntf-worker-1' }], rowCount: 1 },
-        { rows: [{ id: 'ntf-worker-2' }], rowCount: 1 },
+      const batchSpy = jest.spyOn(d1Bridge, 'batchD1').mockResolvedValueOnce([
+        { rows: Array.from({ length: 14 }, (_, i) => ({ id: `ntf-worker-${i + 1}` })), rowCount: 14 },
+        { rows: [{ id: 'ntf-worker-15' }], rowCount: 1 },
       ]);
 
-      await expect(domainQueries.bulkInsertNotificationsInDB([
-        { ...NTF, id: 'ntf-worker-1' },
-        { ...NTF, id: 'ntf-worker-2' },
-      ])).resolves.toEqual(['ntf-worker-1', 'ntf-worker-2']);
+      const notifications = Array.from({ length: 15 }, (_, i) => ({ ...NTF, id: `ntf-worker-${i + 1}` }));
+      const inserted = await domainQueries.bulkInsertNotificationsInDB(notifications);
+
+      expect(inserted).toHaveLength(15);
+      expect(inserted[0]).toBe('ntf-worker-1');
+      expect(inserted[14]).toBe('ntf-worker-15');
+      expect(batchSpy).toHaveBeenCalledTimes(1);
       const [, statements] = batchSpy.mock.calls[0];
       expect(statements).toHaveLength(2);
-      expect(statements.every((statement) => statement.params.length === 7)).toBe(true);
+      expect(statements[0].params).toHaveLength(98); // 14 * 7 <= 100 D1 bind params
+      expect(statements[1].params).toHaveLength(7);
+    });
+
+    test('bulkRecordRfqVendorInvitesInDB handles empty, deduplicated, single, Workers batchD1, and non-Workers paths', async () => {
+      pool.pool = null;
+      await expect(domainQueries.bulkRecordRfqVendorInvitesInDB([])).resolves.toEqual([]);
+
+      pool.pool = { query: jest.fn() };
+      await expect(domainQueries.bulkRecordRfqVendorInvitesInDB([null, { rfqNumber: '  ', vendorEmail: 'a@b.com' }])).resolves.toEqual([]);
+
+      // Single unique invite after deduplication delegates to recordRfqVendorInviteInDB
+      pool.pool = {
+        query: jest.fn()
+          .mockResolvedValueOnce({ rows: [{ id: 'invite:RFQ-1:v1@test.com', rfq_number: 'RFQ-1', vendor_email: 'v1@test.com' }] })
+          .mockResolvedValueOnce({ rows: [] }),
+      };
+      const singleRes = await domainQueries.bulkRecordRfqVendorInvitesInDB([
+        { rfqId: 'r-1', rfqNumber: 'RFQ-1', vendorId: 'v-1', vendorEmail: 'V1@test.com', quotesDispatchDueAt: '2026-12-09T00:00:00.000Z' },
+        { rfqId: 'r-1', rfqNumber: 'RFQ-1', vendorId: 'v-1', vendorEmail: 'v1@test.com' },
+      ]);
+      expect(singleRes).toHaveLength(1);
+      expect(singleRes[0].vendorEmail).toBe('v1@test.com');
+
+      // Workers D1 path: multiple invites + ONE UPDATE rfqs in a single batchD1 call
+      const binding = { prepare: jest.fn() };
+      jest.spyOn(d1Bridge, 'getD1Binding').mockReturnValue(binding);
+      const batchSpy = jest.spyOn(d1Bridge, 'batchD1').mockResolvedValue([]);
+      const dueIso = '2026-12-10T00:00:00.000Z';
+      const workerRes = await domainQueries.bulkRecordRfqVendorInvitesInDB(
+        [
+          {
+            rfqId: 'r-2',
+            rfqNumber: 'RFQ-2',
+            vendorId: 'v-1',
+            vendorEmail: 'v1@test.com',
+            inviteChannel: 'VENDOR_INVITE',
+            inviteOrigin: 'AUTO_ASSIGN',
+            senderMailbox: 'vendor_invite',
+            replyToQuoteAllowed: true,
+          },
+          {
+            rfqId: 'r-2',
+            rfqNumber: 'RFQ-2',
+            vendorId: 'v-2',
+            vendorEmail: 'v2@test.com',
+            replyToQuoteAllowed: false,
+          },
+          {
+            rfqId: 'r-2',
+            rfqNumber: 'RFQ-2',
+            vendorId: 'v-3',
+            vendorEmail: 'v3@test.com',
+          },
+        ],
+        { quotesDispatchDueAt: dueIso }
+      );
+      expect(workerRes).toHaveLength(3);
+      expect(batchSpy).toHaveBeenCalledTimes(1);
+      const [, batchStatements] = batchSpy.mock.calls[0];
+      // 3 invite inserts + 1 UPDATE rfqs = 4 statements total
+      expect(batchStatements).toHaveLength(4);
+      expect(batchStatements[0].params[10]).toBe(1);
+      expect(batchStatements[1].params[10]).toBe(0);
+      expect(batchStatements[2].params[10]).toBeNull();
+      expect(batchStatements[3].text).toContain('UPDATE rfqs');
+      expect(batchStatements[3].params[0]).toBe('RFQ-2');
+      expect(batchStatements[3].params[1]).toBe(dueIso);
+
+      // Workers D1 path without quotesDispatchDueAt skips UPDATE rfqs
+      batchSpy.mockClear();
+      await domainQueries.bulkRecordRfqVendorInvitesInDB([
+        { rfqNumber: 'RFQ-3', vendorEmail: 'a@test.com' },
+        { rfqNumber: 'RFQ-3', vendorEmail: 'b@test.com' },
+      ]);
+      expect(batchSpy.mock.calls[0][1]).toHaveLength(2);
+
+      // Non-Workers (PG / D1 HTTP) path: 2 invite upserts without UPDATE rfqs + 1 UPDATE rfqs
+      jest.spyOn(d1Bridge, 'getD1Binding').mockReturnValue(null);
+      const pgQuery = jest.fn().mockResolvedValue({ rows: [{ id: 'ok' }] });
+      pool.pool = { query: pgQuery };
+      const pgRes = await domainQueries.bulkRecordRfqVendorInvitesInDB(
+        [
+          { rfqNumber: 'RFQ-4', vendorEmail: 'a@test.com' },
+          { rfqNumber: 'RFQ-4', vendorEmail: 'b@test.com' },
+        ],
+        { quotesDispatchDueAt: dueIso }
+      );
+      expect(pgRes).toHaveLength(2);
+      // 2 INSERT rfq_vendor_invites + 1 UPDATE rfqs = 3 queries (instead of 4)
+      expect(pgQuery).toHaveBeenCalledTimes(3);
+      expect(pgQuery.mock.calls[2][0]).toContain('UPDATE rfqs');
     });
 
     test('bulkInsertNotificationsInDB chunks the D1 HTTP adapter under the binding limit', async () => {
@@ -2411,6 +2531,8 @@ describe('Domain queries (vendors + RFQs, Neon PostgreSQL)', () => {
       const res = await domainQueries.insertChaserJobInDB(job);
       expect(res).toEqual(job);
       expect(pool.pool.query).toHaveBeenCalledWith(expect.stringContaining('INSERT INTO chaser_queue'), expect.any(Array));
+      // New jobs are 'queued', a status older backends never claim.
+      expect(pool.pool.query.mock.calls[0][0]).toContain("'queued',$11");
 
       pool.pool = null;
       await expect(domainQueries.insertChaserJobInDB(job)).resolves.toBeNull();
@@ -2457,26 +2579,33 @@ describe('Domain queries (vendors + RFQs, Neon PostgreSQL)', () => {
 
       const ntf = { id: 'ntf-db-1', recipientType: 'vendor', recipientId: 'v-1', read: false };
       const query = jest.fn()
-        .mockResolvedValueOnce({ rows: [{ raw: JSON.stringify(ntf) }] })
-        .mockResolvedValueOnce({ rows: [{ unread_count: 3 }] });
+        .mockResolvedValueOnce({ rows: [{ raw: JSON.stringify(ntf), unread_count: 3 }] });
       pool.pool = { query };
 
+      // The page and the unread count come back from one statement, not two.
       const result = await domainQueries.getNotificationsForRecipientFromDB('vendor', 'v-1', 25);
       expect(result).toEqual({ data: [ntf], unreadCount: 3 });
-      expect(query).toHaveBeenCalledTimes(2);
+      expect(query).toHaveBeenCalledTimes(1);
+      expect(query.mock.calls[0][0]).toContain('AS unread_count');
       expect(query.mock.calls[0][1]).toEqual(['vendor', 'v-1', 25]);
-      expect(query.mock.calls[1][1]).toEqual(['vendor', 'v-1']);
 
       // Reconciles parsed raw.read with authoritative SQL is_read column and bypasses query cache
       const drifted = { id: 'ntf-drift-1', recipientType: 'buyer', recipientId: 'b-1', read: false };
-      query
-        .mockResolvedValueOnce({ rows: [{ is_read: 1, raw: JSON.stringify(drifted) }] })
-        .mockResolvedValueOnce({ rows: [{ unread_count: 0 }] });
+      query.mockResolvedValueOnce({ rows: [{ is_read: 1, raw: JSON.stringify(drifted), unread_count: 0 }] });
       const reconciled = await domainQueries.getNotificationsForRecipientFromDB('buyer', 'b-1', 20);
       expect(reconciled).toEqual({
         data: [{ ...drifted, read: true }],
         unreadCount: 0,
       });
+
+      // An empty inbox returns no rows, so its unread count is 0; a driver result without rows reads the same.
+      query.mockResolvedValueOnce({ rows: [] });
+      await expect(domainQueries.getNotificationsForRecipientFromDB('buyer', 'b-empty', 20))
+        .resolves.toEqual({ data: [], unreadCount: 0 });
+      query.mockResolvedValueOnce({});
+      await expect(domainQueries.getNotificationsForRecipientFromDB('buyer', 'b-empty', 20))
+        .resolves.toEqual({ data: [], unreadCount: 0 });
+      expect(query).toHaveBeenCalledTimes(4);
 
       // markNotificationReadInDB accepts RETURNING rows even when rowCount is 0/undefined
       query.mockResolvedValueOnce({ rowCount: 0, rows: [{ id: 'ntf-ret-1' }] });
@@ -2501,8 +2630,8 @@ describe('Domain queries (vendors + RFQs, Neon PostgreSQL)', () => {
       try {
         await domainQueries.markChaserJobFailedInDB('job-1', 'SMTP timeout', 1);
         const retryCall = pool.pool.query.mock.calls[0];
-        expect(retryCall[0]).toContain("CASE WHEN attempts >= $3 THEN 'failed' ELSE 'pending' END");
-        expect(retryCall[0]).toContain("WHERE id = $1 AND status = 'processing'");
+        expect(retryCall[0]).toContain("CASE WHEN attempts >= $3 THEN 'failed' ELSE 'queued' END");
+        expect(retryCall[0]).toContain("WHERE id = $1 AND status IN ('processing', 'dispatching')");
         expect(retryCall[1]).toEqual(['job-1', 'SMTP timeout', 5, '2026-11-05T00:00:30.000Z']);
         expect(warnSpy).toHaveBeenCalledWith('RFQ chaser delivery failed; retry scheduled', {
           chaserJobId: 'job-1',
@@ -2534,9 +2663,39 @@ describe('Domain queries (vendors + RFQs, Neon PostgreSQL)', () => {
       pool.pool = { query: jest.fn().mockResolvedValue({ rowCount: 2 }) };
       await domainQueries.cancelChaserJobsForRFQInDB('RFQ-001');
       expect(pool.pool.query).toHaveBeenCalledWith(expect.stringContaining("status='cancelled'"), ['RFQ-001']);
+      expect(pool.pool.query.mock.calls[0][0]).toContain("status IN ('pending', 'queued')");
 
       pool.pool = null;
       await domainQueries.cancelChaserJobsForRFQInDB('RFQ-001');
+    });
+
+    test('rescheduleChaserJobInDB moves a claimed job back to pending', async () => {
+      pool.pool = { query: jest.fn().mockResolvedValue({ rows: [{ id: 'job-1' }] }) };
+      await expect(domainQueries.rescheduleChaserJobInDB('job-1', '2026-12-04T03:30:00.000Z')).resolves.toBe(true);
+      expect(pool.pool.query).toHaveBeenCalledWith(expect.stringContaining("status IN ('processing', 'dispatching')"), ['job-1', '2026-12-04T03:30:00.000Z']);
+      expect(pool.pool.query.mock.calls[0][0]).toContain("SET status = 'queued'");
+      expect(pool.pool.query.mock.calls[0][0]).toContain('attempts = 0');
+
+      pool.pool.query.mockResolvedValue({ rows: [] });
+      await expect(domainQueries.rescheduleChaserJobInDB('job-1', 'x')).resolves.toBe(false);
+      await expect(domainQueries.rescheduleChaserJobInDB('', 'x')).resolves.toBe(false);
+
+      pool.pool = null;
+      await expect(domainQueries.rescheduleChaserJobInDB('job-1', 'x')).resolves.toBe(false);
+    });
+
+    test('hasVendorUnlockedRfqInDB checks rfq_unlocks by RFQ id or number', async () => {
+      pool.pool = { query: jest.fn().mockResolvedValue({ rows: [{ found: 1 }] }) };
+      await expect(domainQueries.hasVendorUnlockedRfqInDB('v-1', ['rfq-1', 'RFQ1', null])).resolves.toBe(true);
+      expect(pool.pool.query).toHaveBeenCalledWith(expect.stringContaining('rfq_id IN ($2, $3)'), ['v-1', 'rfq-1', 'RFQ1']);
+
+      pool.pool.query.mockResolvedValue({ rows: [] });
+      await expect(domainQueries.hasVendorUnlockedRfqInDB('v-1', 'rfq-1')).resolves.toBe(false);
+      await expect(domainQueries.hasVendorUnlockedRfqInDB('', ['rfq-1'])).resolves.toBe(false);
+      await expect(domainQueries.hasVendorUnlockedRfqInDB('v-1', [])).resolves.toBe(false);
+
+      pool.pool = null;
+      await expect(domainQueries.hasVendorUnlockedRfqInDB('v-1', ['rfq-1'])).resolves.toBe(false);
     });
 
     test('getPendingChaserJobsFromDB fetches pending jobs', async () => {
@@ -2714,7 +2873,14 @@ describe('Domain queries (vendors + RFQs, Neon PostgreSQL)', () => {
       const res = await domainQueries.claimDueChaserJobsFromDB('2026-10-25T10:00:00Z', '2026-10-25T09:45:00Z', 10);
       expect(res).toEqual([{ id: 'job-1', attempts: 1 }]);
       expect(pool.pool.query.mock.calls[0][0]).toContain('attempts=attempts + 1');
-      expect(pool.pool.query.mock.calls[0][0]).toContain("AND ((status='pending' AND fire_at <= $1)");
+      // Claims new 'queued' jobs and older 'pending' ones, and marks them 'dispatching'
+      // so backends built before this change (which only claim 'pending' and stale
+      // 'processing') never take a job the server must send.
+      const claimSql = pool.pool.query.mock.calls[0][0];
+      expect(claimSql).toContain("SET status='dispatching'");
+      expect(claimSql).toContain("AND ((status IN ('pending', 'queued') AND fire_at <= $1)");
+      expect(claimSql).toContain("OR (status IN ('processing', 'dispatching') AND updated_at <= $2))");
+      expect(claimSql).not.toMatch(/SET status='processing'/);
 
       pool.pool = null;
       await expect(domainQueries.claimDueChaserJobsFromDB('now', 'stale')).resolves.toEqual([]);
@@ -3053,7 +3219,8 @@ describe('D1 streamlined vendor search queries', () => {
     const d1Queries = query.mock.calls.map(([, , options]) => options?.d1Text).filter(Boolean);
     expect(d1Queries).toHaveLength(2);
     expect(d1Queries.every((sql) => !sql.includes('vendors_search_fts'))).toBe(true);
-    expect(d1Queries[0]).toContain("lower(json_extract(raw,'$.buyerId')) IS NULL");
+    expect(d1Queries[0]).toContain("json_extract(raw,'$.buyerId') IS NULL");
+    expect(d1Queries[0]).not.toContain("lower(json_extract(raw,'$.buyerId')) IS NULL");
     expect(d1Queries[0]).toContain('lower(json_extract(raw,\'$.name\')) LIKE lower($1)');
 
     // Test category, state, minRating, verifiedOnly filters
@@ -3527,6 +3694,86 @@ describe('additional domainQueries branch coverage', () => {
         { rfqNumber: 'RFQ262511000001', sourcingMode: 'mode_0' },
       ]);
       expect(query.mock.calls[query.mock.calls.length - 1][1][1]).toBe(200);
+    });
+
+    test('credit transaction and public vendor page helpers cover array, empty, and null-row branches', async () => {
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(false);
+      await expect(domainQueries.recordCreditTransactionInDB({ id: 't1', vendorId: 'v1' })).resolves.toBeNull();
+      await expect(domainQueries.getVendorCreditTransactionsFromDB('v1')).resolves.toEqual([]);
+
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+      await expect(domainQueries.getBuyerCreditTransactionsFromDB(['  '])).resolves.toEqual([]);
+      await expect(domainQueries.getVendorCreditTransactionsFromDB(['  '])).resolves.toEqual([]);
+
+      const querySpy = jest.spyOn(pool, 'query');
+      querySpy.mockResolvedValueOnce({ rows: null });
+      await expect(domainQueries.getBuyerCreditTransactionsFromDB('b-1')).resolves.toEqual([]);
+      querySpy.mockResolvedValueOnce({ rows: [{ id: 'btx-1' }] });
+      await expect(domainQueries.getBuyerCreditTransactionsFromDB(['b-1', 'b@test.com'], 10)).resolves.toEqual([{ id: 'btx-1' }]);
+      querySpy.mockResolvedValueOnce({ rows: null });
+      await expect(domainQueries.getBuyerCreditTransactionsFromDB(['b-1'], null)).resolves.toEqual([]);
+
+      querySpy.mockResolvedValueOnce({ rows: [{ id: 'vtx-1' }] });
+      await expect(domainQueries.getVendorCreditTransactionsFromDB(['v-1', 'v-2'], null)).resolves.toEqual([{ id: 'vtx-1' }]);
+      querySpy.mockResolvedValueOnce({ rows: null });
+      await expect(domainQueries.getVendorCreditTransactionsFromDB('v-1', 10)).resolves.toEqual([]);
+
+      const client = { query: jest.fn().mockResolvedValueOnce({ rows: [{ id: 'tx-c' }] }) };
+      await expect(domainQueries.recordCreditTransactionInDB({
+        id: 'tx-c', vendorId: 'v-1', transactionType: 'RFQ_UNLOCK', amount: -1, balanceAfter: 4, queryClient: client,
+      })).resolves.toEqual({ id: 'tx-c' });
+      querySpy.mockResolvedValueOnce({ rows: null });
+      await expect(domainQueries.recordCreditTransactionInDB({
+        id: 'tx-n', vendorId: 'v-1', transactionType: 'RFQ_UNLOCK', amount: -1, balanceAfter: 4,
+      })).resolves.toBeNull();
+
+      pool.queryCache.clear();
+      querySpy.mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({ rows: null });
+      await expect(domainQueries.getPublicVendorsPageFromDB({
+        category: 'All Categories',
+        state: 'All States',
+        minRating: 0,
+        verifiedOnly: false,
+      })).resolves.toEqual({ rows: [], total: 0 });
+    });
+
+    test('getVendorsPageFromDB partitions multi-token D1 search with minorTerms, pincode, and subscriptionOnly', async () => {
+      const d1Bridge = require('../src/db/d1Bridge');
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+      jest.spyOn(d1Bridge, 'getD1Binding').mockReturnValue({});
+      pool.queryCache.clear();
+
+      const tokens = Array.from({ length: 45 }, (_, i) => `vendor${i}@test.com`).join(', ');
+      const querySpy = jest.spyOn(pool, 'query').mockResolvedValue({
+        rows: [
+          {
+            raw: JSON.stringify({ email: 'vendor0@test.com', minorCategories: ['Valves'], createdAt: '2026-01-01T00:00:00Z' }),
+            created_at: '2026-01-01T00:00:00Z',
+            updated_at: '2026-01-02T00:00:00Z',
+          },
+          {
+            raw: JSON.stringify({ id: 'v-2', email: 'vendor1@test.com', minorCategories: ['Pipes'] }),
+            created_at: '2026-01-03T00:00:00Z',
+          },
+          {
+            raw: JSON.stringify({ id: 'v-3', email: 'vendor2@test.com', minorCategories: ['Valves'], createdAt: '2026-01-05T00:00:00Z' }),
+            created_at: '2026-01-05T00:00:00Z',
+          },
+        ],
+      });
+
+      const res = await domainQueries.getVendorsPageFromDB({
+        limit: 1,
+        offset: 0,
+        search: tokens,
+        minorTerms: ['valves'],
+        pincode: '560001',
+        activeOnly: true,
+        subscriptionOnly: true,
+      });
+
+      expect(res.rows.length).toBe(1);
+      expect(querySpy).toHaveBeenCalled();
     });
   });
 });

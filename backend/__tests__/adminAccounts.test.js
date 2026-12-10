@@ -1,0 +1,1023 @@
+const request = require('supertest');
+const app = require('../src/app');
+const pool = require('../src/db/pool');
+const d1Bridge = require('../src/db/d1Bridge');
+const identityQueries = require('../src/db/identityQueries');
+const authSessionQueries = require('../src/db/authSessionQueries');
+const authService = require('../src/services/authService');
+const storeService = require('../src/services/storeService');
+const mailerService = require('../src/services/mailerService');
+const adminAccountsQueries = require('../src/db/adminAccountsQueries');
+const { ADMIN_ACCOUNT_MESSAGES, IDENTITY_MASTER_DATA } = require('../src/config/constants');
+const { getTestToken } = require('./testHelpers');
+
+describe('Admin Accounts Control Plane (/api/admin/accounts)', () => {
+  const adminToken = getTestToken('admin', { id: 'admin-self-01', email: 'admin@procucev.com' });
+  const buyerToken = getTestToken('buyer', { id: 'buyer-usr-01', email: 'buyer@client.com' });
+  const vendorToken = getTestToken('vendor', { id: 'vendor-usr-01', email: 'vendor@supplier.com' });
+  const cmToken = getTestToken('category_manager', { id: 'cm-usr-01', email: 'cm@procucev.com' });
+
+  let isTokenRevokedSpy;
+
+  beforeEach(() => {
+    jest.restoreAllMocks();
+    authSessionQueries.clearMemoryRevocations();
+    isTokenRevokedSpy = jest.spyOn(authSessionQueries, 'isTokenRevoked').mockResolvedValue(false);
+    jest.spyOn(storeService, 'addAuditLogDurably').mockResolvedValue({ id: 'audit-1' });
+    jest.spyOn(mailerService, 'sendBuyerCredentialsEmail').mockResolvedValue({ sent: true, provider: 'gmail' });
+    jest.spyOn(mailerService, 'sendVendorCredentialsEmail').mockResolvedValue({ sent: true, provider: 'gmail' });
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    authSessionQueries.clearMemoryRevocations();
+  });
+
+  describe('RBAC & No-Store Cache Enforcement', () => {
+    test('rejects unauthenticated requests with 401 and non-admin roles with 403', async () => {
+      const noAuth = await request(app).get('/api/admin/accounts');
+      expect(noAuth.status).toBe(401);
+
+      for (const token of [buyerToken, vendorToken, cmToken]) {
+        const res = await request(app)
+          .get('/api/admin/accounts')
+          .set('Authorization', `Bearer ${token}`);
+        expect(res.status).toBe(403);
+      }
+    });
+
+    test('sets Cache-Control: no-store and rejects invalid query params', async () => {
+      const res = await request(app)
+        .get('/api/admin/accounts?role=invalid_role')
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(res.status).toBe(400);
+      expect(res.headers['cache-control']).toContain('no-store');
+    });
+  });
+
+  describe('GET /api/admin/accounts (Single Source of Truth Parity)', () => {
+    test('returns 503 when database storage is unconfigured across GET, POST, PATCH, DELETE', async () => {
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(false);
+      const getRes = await request(app).get('/api/admin/accounts').set('Authorization', `Bearer ${adminToken}`);
+      const postRes = await request(app)
+        .post('/api/admin/accounts')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ role: 'buyer', email: 'dbdown@co.com', phone: '9876543210' });
+      const patchRes = await request(app)
+        .patch('/api/admin/accounts/u-1/convert-role')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({});
+      const delRes = await request(app)
+        .delete('/api/admin/accounts/u-1')
+        .set('Authorization', `Bearer ${adminToken}`);
+
+      expect(getRes.status).toBe(503);
+      expect(postRes.status).toBe(503);
+      expect(patchRes.status).toBe(503);
+      expect(delRes.status).toBe(503);
+    });
+
+    test('forwards unexpected database errors on GET, POST, PATCH, and DELETE', async () => {
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+      jest.spyOn(pool, 'query').mockRejectedValue(new Error('DB failure'));
+      jest.spyOn(pool, 'rows').mockRejectedValue(new Error('DB rows failure'));
+
+      const g = await request(app).get('/api/admin/accounts').set('Authorization', `Bearer ${adminToken}`);
+      const p = await request(app)
+        .post('/api/admin/accounts')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ role: 'buyer', email: 'err@co.com', phone: '9876543210' });
+      const pt = await request(app)
+        .patch('/api/admin/accounts/u-err/convert-role')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ targetRole: 'vendor' });
+      const dl = await request(app)
+        .delete('/api/admin/accounts/u-err')
+        .set('Authorization', `Bearer ${adminToken}`);
+
+      expect(g.status).toBe(500);
+      expect(p.status).toBe(500);
+      expect(pt.status).toBe(500);
+      expect(dl.status).toBe(500);
+    });
+
+    test('queries live DB directly ensuring 1:1 count and normalized field parity', async () => {
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+      const dbRows = [
+        {
+          id: 'u-buyer-1',
+          username: 'buyer1@acme.com',
+          email: 'buyer1@acme.com',
+          full_name: 'Rohan Mehta',
+          phone: '+919876543210',
+          organization_name: 'Acme Industrial Ltd',
+          org_uuid: 'org-1',
+          created_ts: '2026-10-15T10:00:00.000Z',
+          is_active: 1,
+          role_name: 'ClientInitiator',
+          address1: 'Plot 12, MIDC',
+          city: 'Pune',
+          state: 'Maharashtra',
+        },
+        {
+          id: 'u-vendor-1',
+          username: 'vendor1@bharat.com',
+          email: 'vendor1@bharat.com',
+          full_name: 'Kavita Rao',
+          phone: '+919876543211',
+          organization_name: 'Bharat Precision Components',
+          org_uuid: 'org-2',
+          created_ts: '2026-10-16T11:30:00.000Z',
+          is_active: true,
+          role_name: 'Vendor',
+          address1: 'Peenya Industrial Area, Bengaluru, Karnataka',
+          city: 'Bengaluru',
+          state: 'Karnataka',
+        },
+      ];
+
+      jest.spyOn(pool, 'query').mockImplementation(async (sql) => {
+        if (sql.includes('AS buyers_count')) {
+          return { rows: [{ buyers_count: 1, vendors_count: 1, rfqs_count: 7 }] };
+        }
+        if (sql.includes('SELECT COUNT(*) AS cnt')) {
+          return { rows: [{ cnt: 2 }] };
+        }
+        return { rows: dbRows };
+      });
+
+      const res = await request(app)
+        .get('/api/admin/accounts')
+        .set('Authorization', `Bearer ${adminToken}`);
+
+      expect(res.status).toBe(200);
+      expect(res.headers['cache-control']).toContain('no-store');
+      expect(res.body.counts).toEqual({
+        buyersCount: 1,
+        vendorsCount: 1,
+        allAccountsCount: 2,
+        rfqsCount: 7,
+      });
+      expect(res.body.counts.allAccountsCount).toBe(
+        res.body.counts.buyersCount + res.body.counts.vendorsCount
+      );
+      expect(res.body.accounts).toHaveLength(res.body.counts.allAccountsCount);
+      expect(res.body.accounts[0]).toEqual({
+        id: 'u-buyer-1',
+        companyName: 'Acme Industrial Ltd',
+        name: 'Rohan Mehta',
+        email: 'buyer1@acme.com',
+        phone: '+919876543210',
+        address: 'Plot 12, MIDC, Pune, Maharashtra',
+        registerDate: '2026-10-15T10:00:00.000Z',
+        role: 'buyer',
+        status: 'Active',
+        organizationId: 'org-1',
+      });
+      expect(res.body.accounts[1].role).toBe('vendor');
+      expect(res.body.accounts[1].address).toBe('Peenya Industrial Area, Bengaluru, Karnataka');
+    });
+
+    test('supports SQL search, role filter, sort column, and large-DB pagination', async () => {
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+      const querySpy = jest.spyOn(pool, 'query').mockImplementation(async (sql, params, options) => {
+        if (sql.includes('AS buyers_count')) {
+          expect(options).toEqual(expect.objectContaining({ useCache: true, tag: 'user' }));
+          return { rows: [{ buyers_count: 1000, vendors_count: 3000, rfqs_count: 42 }] };
+        }
+        expect(sql).toContain('COUNT(*) OVER() AS total_count');
+        expect(params).toEqual(expect.arrayContaining(['acme', 'acme\uffff']));
+        return {
+          rows: [
+            {
+              id: 'u-b-9',
+              username: 'ops@acme.com',
+              email: 'ops@acme.com',
+              full_name: 'Ops Team',
+              phone: '+919000000001',
+              organization_name: 'Acme Motors',
+              created_ts: '2026-11-01T00:00:00.000Z',
+              is_active: 0,
+              role_name: 'ClientInitiator',
+              total_count: 15,
+            },
+          ],
+        };
+      });
+
+      const res = await request(app)
+        .get('/api/admin/accounts?role=buyer&search=Acme&sortBy=companyName&sortOrder=asc&limit=10&offset=5')
+        .set('Authorization', `Bearer ${adminToken}`);
+
+      expect(res.status).toBe(200);
+      expect(res.body.totalMatching).toBe(15);
+      expect(res.body.hasMore).toBe(true);
+      expect(res.body.accounts[0].status).toBe('Inactive');
+      expect(querySpy).toHaveBeenCalled();
+    });
+  });
+
+  describe('POST /api/admin/accounts (Create Buyer or Vendor)', () => {
+    test('rejects missing required fields via centralized schema validation', async () => {
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+      const res = await request(app)
+        .post('/api/admin/accounts')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ role: 'buyer', email: 'not-an-email', phone: '123' });
+
+      expect(res.status).toBe(400);
+      expect(res.body.details).toHaveProperty('email');
+      expect(res.body.details).toHaveProperty('phone');
+    });
+
+    test('enforces composite (email + phone) uniqueness while allowing same email with different phone or same phone with different email', async () => {
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+      const existingUsers = [
+        { uuid: 'dup-1', username: 'dup@company.com', email: 'dup@company.com', phone: '+919876500000' },
+      ];
+      jest.spyOn(pool, 'rows').mockImplementation(async (_sql, params) => {
+        const [lookupEmail, lookupPhone] = params || [];
+        return existingUsers.filter(
+          (u) => u.username.toLowerCase() === String(lookupEmail).toLowerCase() && u.phone === lookupPhone
+        );
+      });
+
+      // Same email + same phone -> 409 Conflict (only one buyer or vendor account allowed)
+      const bothRes = await request(app)
+        .post('/api/admin/accounts')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ role: 'buyer', email: 'dup@company.com', phone: '9876500000' });
+      expect(bothRes.status).toBe(409);
+      expect(bothRes.body.error).toBe(ADMIN_ACCOUNT_MESSAGES.EMAIL_AND_PHONE_EXIST);
+
+      jest.spyOn(identityQueries, 'resolveMasterUuid').mockImplementation(async (table) => {
+        if (table === 'role') return 'role-id';
+        if (table === 'org_types') return 'orgtype-id';
+        return 'status-id';
+      });
+      jest.spyOn(d1Bridge, 'getD1Binding').mockReturnValue({ prepare: jest.fn(), batch: jest.fn() });
+      jest.spyOn(d1Bridge, 'batchD1').mockResolvedValue([]);
+      jest.spyOn(pool, 'query').mockResolvedValue({
+        rows: [{ buyers_count: 2, vendors_count: 2, rfqs_count: 5 }],
+      });
+
+      // Same email + different phone -> 201 Created (separate account + vendor credentials email)
+      const sameEmailDiffPhoneRes = await request(app)
+        .post('/api/admin/accounts')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ role: 'vendor', email: 'dup@company.com', phone: '9381877777', password: 'InitPass@123' });
+      expect(sameEmailDiffPhoneRes.status).toBe(201);
+      expect(sameEmailDiffPhoneRes.body.credentialsEmailSent).toBe(true);
+      expect(mailerService.sendVendorCredentialsEmail).toHaveBeenCalledWith(
+        expect.objectContaining({
+          to: 'dup@company.com',
+          contactPhone: '+919381877777',
+          tempPassword: 'InitPass@123',
+          mailboxChannel: 'notifications',
+        })
+      );
+
+      // Same phone + different email -> 201 Created (separate account + buyer credentials email)
+      const samePhoneDiffEmailRes = await request(app)
+        .post('/api/admin/accounts')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ role: 'buyer', email: 'fresh@company.com', phone: '+919876500000' });
+      expect(samePhoneDiffEmailRes.status).toBe(201);
+      expect(samePhoneDiffEmailRes.body.credentialsEmailSent).toBe(true);
+      expect(mailerService.sendBuyerCredentialsEmail).toHaveBeenCalledWith(
+        expect.objectContaining({
+          to: 'fresh@company.com',
+          contactPhone: '+919876500000',
+          mobileNumber: '+919876500000',
+          mailboxChannel: 'notifications',
+        })
+      );
+    });
+
+    test('dispatches credentials email gracefully when mailer fails without failing account creation', async () => {
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+      jest.spyOn(pool, 'rows').mockResolvedValue([]);
+      jest.spyOn(identityQueries, 'resolveMasterUuid').mockResolvedValue('master-id');
+      jest.spyOn(d1Bridge, 'getD1Binding').mockReturnValue({ prepare: jest.fn(), batch: jest.fn() });
+      jest.spyOn(d1Bridge, 'batchD1').mockResolvedValue([]);
+      jest.spyOn(pool, 'query').mockResolvedValue({
+        rows: [{ buyers_count: 1, vendors_count: 0, rfqs_count: 0 }],
+      });
+      mailerService.sendBuyerCredentialsEmail.mockRejectedValueOnce(new Error('SMTP down'));
+
+      const res = await request(app)
+        .post('/api/admin/accounts')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ role: 'buyer', email: 'mailfail@company.com', phone: '9876501111' });
+
+      expect(res.status).toBe(201);
+      expect(res.body.credentialsEmailSent).toBe(false);
+    });
+
+    test('mailerService.sendVendorCredentialsEmail and sendBuyerCredentialsEmail route through configured notification sender without hardcoding', async () => {
+      mailerService.sendVendorCredentialsEmail.mockRestore();
+      mailerService.sendBuyerCredentialsEmail.mockRestore();
+      const origSmtpFrom = process.env.SMTP_FROM;
+      const origNotifEmail = process.env.NOTIFICATIONS_EMAIL_ADDRESS;
+      process.env.SMTP_FROM = 'rfq@procucev.com';
+      process.env.NOTIFICATIONS_EMAIL_ADDRESS = 'notificationsprocucev@gmail.com';
+      try {
+        const vendorMsg = mailerService.buildVendorOnboardingEmail({
+          to: 'vendor@acme.com',
+          recipientName: 'Acme Vendor',
+          buyerOrganizationName: 'Procucev Enterprise',
+          vendorCode: 'v-123',
+          tempPassword: 'Temp@123456',
+          contactPhone: '+919381877777',
+          mailboxChannel: 'notifications',
+        });
+        expect(vendorMsg.from).toBe('"Procucev Enterprise" <notificationsprocucev@gmail.com>');
+        expect(vendorMsg.replyTo).toBe('notificationsprocucev@gmail.com');
+
+        const buyerMsg = mailerService.buildBuyerCredentialsEmail({
+          to: 'buyer@acme.com',
+          recipientName: 'Acme Buyer',
+          tempPassword: 'Temp@123456',
+          contactPhone: '+919381877777',
+          mailboxChannel: 'notifications',
+        });
+        expect(buyerMsg.from).toBe('"Procucev Enterprise" <notificationsprocucev@gmail.com>');
+        expect(buyerMsg.replyTo).toBe('notificationsprocucev@gmail.com');
+
+        const result = await mailerService.sendVendorCredentialsEmail({
+          to: 'vendor@acme.com',
+          recipientName: 'Acme Vendor',
+          buyerOrganizationName: 'Procucev Enterprise',
+          vendorCode: 'v-123',
+          tempPassword: 'Temp@123456',
+          contactPhone: '+919381877777',
+          mailboxChannel: 'notifications',
+        });
+        expect(result).toEqual(expect.objectContaining({ sent: false }));
+      } finally {
+        if (origSmtpFrom === undefined) delete process.env.SMTP_FROM;
+        else process.env.SMTP_FROM = origSmtpFrom;
+        if (origNotifEmail === undefined) delete process.env.NOTIFICATIONS_EMAIL_ADDRESS;
+        else process.env.NOTIFICATIONS_EMAIL_ADDRESS = origNotifEmail;
+      }
+    });
+
+    test('creates buyer via D1 db.batch without BEGIN TRANSACTION and records audit entry', async () => {
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+      jest.spyOn(pool, 'rows').mockResolvedValue([]);
+      jest.spyOn(identityQueries, 'resolveMasterUuid').mockImplementation(async (table) => {
+        if (table === 'role') return 'role-client-initiator';
+        if (table === 'org_types') return 'orgtype-client';
+        return 'status-client-new';
+      });
+
+      const fakeD1 = { prepare: jest.fn(), batch: jest.fn() };
+      jest.spyOn(d1Bridge, 'getD1Binding').mockReturnValue(fakeD1);
+      const batchSpy = jest.spyOn(d1Bridge, 'batchD1').mockResolvedValue([]);
+      jest.spyOn(pool, 'query').mockResolvedValue({
+        rows: [{ buyers_count: 2, vendors_count: 1, rfqs_count: 5 }],
+      });
+
+      storeService.buyerAccounts = [];
+      const res = await request(app)
+        .post('/api/admin/accounts')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({
+          role: 'buyer',
+          email: 'newbuyer@tata.com',
+          phone: '9876543219',
+          address: 'Worli, Mumbai, Maharashtra',
+        });
+
+      expect(res.status).toBe(201);
+      expect(batchSpy).toHaveBeenCalledTimes(1);
+      const [, stmts] = batchSpy.mock.calls[0];
+      expect(stmts.map((s) => s.text).join('\n')).not.toMatch(/BEGIN TRANSACTION/i);
+      expect(stmts.some((s) => s.text.includes('INSERT INTO buyer_accounts'))).toBe(true);
+      expect(res.body.account.role).toBe('buyer');
+      expect(res.body.account.companyName).toBe('Tata');
+      expect(res.body.counts).toEqual({
+        buyersCount: 2,
+        vendorsCount: 1,
+        allAccountsCount: 3,
+        rfqsCount: 5,
+      });
+      expect(storeService.addAuditLogDurably).toHaveBeenCalledWith(
+        expect.objectContaining({ category: 'ADMIN_ACCOUNT_CONTROL' })
+      );
+      expect(storeService.buyerAccounts.some((b) => b.corporateEmail === 'newbuyer@tata.com')).toBe(true);
+    });
+
+    test('creates vendor via PostgreSQL transaction when D1 is absent', async () => {
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+      jest.spyOn(pool, 'rows').mockResolvedValue([]);
+      jest.spyOn(d1Bridge, 'getD1Binding').mockReturnValue(null);
+      jest.spyOn(d1Bridge, 'getD1HttpClient').mockReturnValue(null);
+      jest.spyOn(identityQueries, 'resolveMasterUuid').mockImplementation(async (table, _c, val) => {
+        expect(val).toBe(
+          table === 'role'
+            ? IDENTITY_MASTER_DATA.VENDOR_ROLE_NAME
+            : table === 'org_types'
+              ? IDENTITY_MASTER_DATA.VENDOR_ORG_TYPE
+              : IDENTITY_MASTER_DATA.VENDOR_STATUS
+        );
+        return `uuid-${table}`;
+      });
+
+      const txQueries = [];
+      jest.spyOn(pool, 'withTransaction').mockImplementation(async (fn) => {
+        const client = {
+          query: async (sql, params) => {
+            txQueries.push({ sql, params });
+            return { rows: [], rowCount: 1 };
+          },
+        };
+        return fn(client);
+      });
+      jest.spyOn(pool, 'query').mockResolvedValue({
+        rows: [{ buyers_count: 1, vendors_count: 2, rfqs_count: 5 }],
+      });
+
+      storeService.vendors = [];
+      storeService.vendorsTotal = 1;
+      const res = await request(app)
+        .post('/api/admin/accounts')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({
+          role: 'vendor',
+          email: 'newvendor@gmail.com',
+          phone: '+919876543222',
+          companyName: 'Zenith Valves',
+          name: 'Suresh',
+          address: 'Rajkot',
+          password: 'Password@123',
+        });
+
+      expect(res.status).toBe(201);
+      expect(txQueries.some((q) => q.sql.includes('INSERT INTO vendors'))).toBe(true);
+      expect(res.body.account.role).toBe('vendor');
+      expect(storeService.vendorsTotal).toBe(2);
+      expect(storeService.vendors.some((v) => v.email === 'newvendor@gmail.com')).toBe(true);
+    });
+  });
+
+  describe('PATCH /api/admin/accounts/:id/convert-role (Atomic Buyer <-> Vendor Switch + Session Revocation)', () => {
+    test('returns 404 for unknown account and 403 for staff account', async () => {
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+      jest.spyOn(pool, 'rows').mockResolvedValueOnce([]);
+      const missingRes = await request(app)
+        .patch('/api/admin/accounts/missing-id/convert-role')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({});
+      expect(missingRes.status).toBe(404);
+
+      jest.spyOn(pool, 'rows').mockResolvedValueOnce([
+        {
+          id: 'staff-1',
+          username: 'cm@procucev.com',
+          role_name: 'CategoryManager',
+          is_active: 1,
+        },
+      ]);
+      const staffRes = await request(app)
+        .patch('/api/admin/accounts/staff-1/convert-role')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({});
+      expect(staffRes.status).toBe(403);
+    });
+
+    test('atomically switches buyer -> vendor via D1 batch without BEGIN TRANSACTION and revokes prior JWTs', async () => {
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+      const userId = 'usr-conv-buyer-1';
+      const oldUserJwt = authService.generateSessionToken({
+        id: userId,
+        email: 'switch@acme.com',
+        name: 'Switch User',
+        role: 'buyer',
+        orgId: 'org-switch-1',
+      });
+
+      jest.spyOn(pool, 'rows').mockImplementation(async (sql) => {
+        if (sql.includes('FROM "user" u')) {
+          return [{
+            id: userId,
+            username: 'switch@acme.com',
+            email: 'switch@acme.com',
+            full_name: 'Switch User',
+            phone: '+919988776655',
+            organization_name: 'Switch Corp',
+            org_uuid: 'org-switch-1',
+            created_ts: '2026-10-01T00:00:00.000Z',
+            is_active: 1,
+            role_name: 'ClientInitiator',
+          }];
+        }
+        if (sql.includes('FROM buyer_accounts')) {
+          return [{ raw: JSON.stringify({ id: userId, companyName: 'Switch Corp', address: 'Delhi' }) }];
+        }
+        return [];
+      });
+
+      jest.spyOn(identityQueries, 'resolveMasterUuid').mockResolvedValue('master-uuid');
+      jest.spyOn(d1Bridge, 'getD1Binding').mockReturnValue({ prepare: jest.fn(), batch: jest.fn() });
+      const batchSpy = jest.spyOn(d1Bridge, 'batchD1').mockResolvedValue([]);
+      jest.spyOn(pool, 'query').mockResolvedValue({
+        rows: [{ buyers_count: 4, vendors_count: 6, rfqs_count: 10 }],
+      });
+
+      storeService.buyerAccounts = [
+        { id: userId, corporateEmail: 'switch@acme.com' },
+        { id: 'keep-buyer-2', corporateEmail: 'other@buyer.com' },
+      ];
+      storeService.vendors = [{ id: 'keep-vendor-9', email: 'other@vendor.com' }];
+      storeService.vendorsTotal = 5;
+
+      const res = await request(app)
+        .patch(`/api/admin/accounts/${userId}/convert-role`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ targetRole: 'vendor' });
+
+      expect(res.status).toBe(200);
+      expect(res.body.account.role).toBe('vendor');
+      expect(res.body.counts).toEqual({
+        buyersCount: 4,
+        vendorsCount: 6,
+        allAccountsCount: 10,
+        rfqsCount: 10,
+      });
+
+      const [, stmts] = batchSpy.mock.calls[0];
+      const joinedSql = stmts.map((s) => s.text).join('\n');
+      expect(joinedSql).not.toMatch(/BEGIN TRANSACTION/i);
+      expect(joinedSql).toContain('UPDATE "user"');
+      expect(joinedSql).toContain('UPDATE organization');
+      expect(joinedSql).toContain('DELETE FROM buyer_accounts');
+      expect(joinedSql).toContain('INSERT INTO vendors');
+      expect(joinedSql).toContain('INSERT INTO auth_revoked_tokens');
+
+      expect(storeService.buyerAccounts).toHaveLength(1);
+      expect(storeService.vendors).toHaveLength(2);
+      expect(storeService.vendorsTotal).toBe(6);
+
+      // Verify pre-conversion JWT is revoked by the harness barrier immediately
+      isTokenRevokedSpy.mockRestore();
+      const checkOld = await authService.assertSessionActive(oldUserJwt);
+      expect(checkOld.valid).toBe(false);
+
+      const newPostConversionJwt = authService.generateSessionToken({
+        id: userId,
+        email: 'switch@acme.com',
+        name: 'Switch User',
+        role: 'vendor',
+        orgId: 'org-switch-1',
+      });
+      const checkNew = await authService.assertSessionActive(newPostConversionJwt);
+      expect(checkNew.valid).toBe(true);
+    });
+
+    test('atomically switches vendor -> buyer and rejects matching targetRole', async () => {
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+      const userId = 'usr-conv-vendor-2';
+      jest.spyOn(pool, 'rows').mockImplementation(async (sql) => {
+        if (sql.includes('FROM "user" u')) {
+          return [{
+            id: userId,
+            username: 'v2b@acme.com',
+            email: 'v2b@acme.com',
+            full_name: 'Vendor Two',
+            phone: '+919988776600',
+            organization_name: 'V2B Supplies',
+            org_uuid: 'org-v2b-1',
+            created_ts: '2026-10-02T00:00:00.000Z',
+            is_active: 1,
+            role_name: 'Vendor',
+          }];
+        }
+        if (sql.includes('FROM vendors')) {
+          return [{ raw: JSON.stringify({ id: userId, companyName: 'V2B Supplies', location: 'Surat' }) }];
+        }
+        return [];
+      });
+
+      const sameRoleRes = await request(app)
+        .patch(`/api/admin/accounts/${userId}/convert-role`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ targetRole: 'vendor' });
+      expect(sameRoleRes.status).toBe(400);
+
+      jest.spyOn(identityQueries, 'resolveMasterUuid').mockResolvedValue('master-uuid');
+      jest.spyOn(d1Bridge, 'getD1Binding').mockReturnValue({ prepare: jest.fn(), batch: jest.fn() });
+      const batchSpy = jest.spyOn(d1Bridge, 'batchD1').mockResolvedValue([]);
+      jest.spyOn(pool, 'query').mockResolvedValue({
+        rows: [{ buyers_count: 5, vendors_count: 5, rfqs_count: 10 }],
+      });
+
+      storeService.vendors = [{ id: userId, email: 'v2b@acme.com' }];
+      storeService.vendorsTotal = 6;
+      storeService.buyerAccounts = [];
+
+      const okRes = await request(app)
+        .patch(`/api/admin/accounts/${userId}/convert-role`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({});
+      expect(okRes.status).toBe(200);
+      expect(okRes.body.account.role).toBe('buyer');
+      const [, stmts] = batchSpy.mock.calls[0];
+      expect(stmts.some((s) => s.text.includes('DELETE FROM vendors'))).toBe(true);
+      expect(stmts.some((s) => s.text.includes('INSERT INTO buyer_accounts'))).toBe(true);
+      expect(storeService.buyerAccounts).toHaveLength(1);
+      expect(storeService.vendorsTotal).toBe(5);
+    });
+  });
+
+  describe('DELETE /api/admin/accounts/:id', () => {
+    test('blocks self-deletion of the signed-in admin account with 403', async () => {
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+      const res = await request(app)
+        .delete('/api/admin/accounts/usr-admin-001')
+        .set('Authorization', `Bearer ${adminToken}`);
+
+      expect(res.status).toBe(403);
+      expect(res.body.error).toBe(ADMIN_ACCOUNT_MESSAGES.CANNOT_DELETE_SELF);
+    });
+
+    test('deletes buyer/vendor atomically, revokes active sessions, syncs memory, and logs audit', async () => {
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+      jest.spyOn(pool, 'rows').mockResolvedValue([
+        {
+          id: 'usr-del-1',
+          username: 'todelete@corp.com',
+          email: 'todelete@corp.com',
+          full_name: 'Delete Me',
+          phone: '+919111222333',
+          organization_name: 'Delete Corp',
+          org_uuid: 'org-del-1',
+          created_ts: '2026-10-03T00:00:00.000Z',
+          is_active: 1,
+          role_name: 'ClientInitiator',
+        },
+      ]);
+
+      jest.spyOn(d1Bridge, 'getD1Binding').mockReturnValue({ prepare: jest.fn(), batch: jest.fn() });
+      const batchSpy = jest.spyOn(d1Bridge, 'batchD1').mockResolvedValue([]);
+      jest.spyOn(pool, 'query').mockResolvedValue({
+        rows: [{ buyers_count: 3, vendors_count: 5, rfqs_count: 10 }],
+      });
+
+      storeService.buyerAccounts = [{ id: 'usr-del-1', corporateEmail: 'todelete@corp.com' }];
+      const deletedToken = authService.generateSessionToken({
+        id: 'usr-del-1',
+        email: 'todelete@corp.com',
+        name: 'Delete Me',
+        role: 'buyer',
+        orgId: 'org-del-1',
+      });
+
+      const res = await request(app)
+        .delete('/api/admin/accounts/usr-del-1')
+        .set('Authorization', `Bearer ${adminToken}`);
+
+      expect(res.status).toBe(200);
+      expect(res.body.removedId).toBe('usr-del-1');
+      expect(res.body.counts).toEqual({
+        buyersCount: 3,
+        vendorsCount: 5,
+        allAccountsCount: 8,
+        rfqsCount: 10,
+      });
+      const [, stmts] = batchSpy.mock.calls[0];
+      expect(stmts.some((s) => s.text.includes('DELETE FROM "user" WHERE uuid = $1'))).toBe(true);
+      expect(storeService.buyerAccounts).toHaveLength(0);
+      expect(storeService.addAuditLogDurably).toHaveBeenCalled();
+
+      isTokenRevokedSpy.mockRestore();
+      await expect(authService.assertSessionActive(deletedToken)).resolves.toMatchObject({
+        valid: false,
+      });
+    });
+
+    test('returns 404 when deleting nonexistent account and 403 for staff account', async () => {
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+      jest.spyOn(pool, 'rows').mockResolvedValueOnce([]);
+      const missing = await request(app)
+        .delete('/api/admin/accounts/nonexistent')
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(missing.status).toBe(404);
+
+      jest.spyOn(pool, 'rows').mockResolvedValueOnce([
+        { id: 'cm-staff-9', username: 'cm@procucev.com', role_name: 'CategoryManager', is_active: 1 },
+      ]);
+      const staff = await request(app)
+        .delete('/api/admin/accounts/cm-staff-9')
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(staff.status).toBe(403);
+
+      // Self-email match when id differs from req.user.sub
+      jest.spyOn(pool, 'rows').mockResolvedValueOnce([
+        { id: 'other-id-with-admin-email', username: 'admin@procucev.com', role_name: 'ClientInitiator', is_active: 1 },
+      ]);
+      const selfEmail = await request(app)
+        .delete('/api/admin/accounts/other-id-with-admin-email')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .set('cf-connecting-ip', '10.1.2.3');
+      expect(selfEmail.status).toBe(403);
+    });
+  });
+
+  describe('User Revocation Persistence & Query Edge Cases', () => {
+    test('handles blank/invalid params, PG transactions on convert/delete, and empty fallback paths', async () => {
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+
+      const emptyPatch = await request(app)
+        .patch('/api/admin/accounts/%20/convert-role')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({});
+      expect(emptyPatch.status).toBe(400);
+
+      const badRolePatch = await request(app)
+        .patch('/api/admin/accounts/usr-1/convert-role')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ targetRole: 'admin' });
+      expect(badRolePatch.status).toBe(400);
+
+      const emptyDel = await request(app)
+        .delete('/api/admin/accounts/%20')
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(emptyDel.status).toBe(400);
+
+      jest.spyOn(d1Bridge, 'getD1Binding').mockReturnValue(null);
+      jest.spyOn(d1Bridge, 'getD1HttpClient').mockReturnValue(null);
+      const pgQueries = [];
+      jest.spyOn(pool, 'withTransaction').mockImplementation(async (fn) => {
+        const client = {
+          query: async (sql, params) => {
+            pgQueries.push({ sql, params });
+            return { rows: [], rowCount: 1 };
+          },
+        };
+        return fn(client);
+      });
+      jest.spyOn(identityQueries, 'resolveMasterUuid').mockResolvedValue('pg-master-uuid');
+      jest.spyOn(pool, 'rows').mockResolvedValue([]);
+
+      const pgConv = await adminAccountsQueries.convertAdminAccountRole({
+        account: {
+          id: 'pg-u-1',
+          email: 'pgbuyer@corp.com',
+          companyName: '',
+          name: '',
+          phone: '',
+          address: 'Noida, UP, 201301',
+          registerDate: '2026-09-01',
+          role: 'buyer',
+          organizationId: null,
+        },
+        targetRole: 'vendor',
+        actorEmail: 'admin@procucev.com',
+      });
+      expect(pgConv.account.role).toBe('vendor');
+      expect(pgQueries.some((q) => q.sql.includes('INSERT INTO vendors'))).toBe(true);
+
+      // Invalid JSON raw + pre-seeded object raw on convertAdminAccountRole + convert PATCH without explicit targetRole
+      jest.spyOn(pool, 'rows').mockResolvedValueOnce([{ raw: '{bad-json' }]);
+      await adminAccountsQueries.convertAdminAccountRole({
+        account: { id: 'pg-u-2', email: 'u2@corp.com', companyName: '', name: '', phone: '', address: '', registerDate: '', role: 'buyer', organizationId: null },
+        targetRole: 'vendor',
+        actorEmail: 'admin@procucev.com',
+      });
+
+      jest.spyOn(pool, 'rows').mockResolvedValueOnce([{ raw: { companyName: 'Parsed Co', contactPerson: 'Sam' } }]);
+      await adminAccountsQueries.convertAdminAccountRole({
+        account: { id: 'pg-u-3', email: 'u3@corp.com', companyName: '', name: '', phone: '', address: '', registerDate: '', role: 'vendor', organizationId: 'org-3' },
+        targetRole: 'buyer',
+        actorEmail: 'admin@procucev.com',
+      });
+
+      const autoToggleToken = authService.generateSessionToken({ id: 'adm-noname', email: 'admin-noname@procucev.com', role: 'admin' });
+      jest.spyOn(pool, 'query').mockResolvedValue({
+        rows: [{ buyers_count: 1, vendors_count: 2, rfqs_count: 3 }],
+      });
+      jest.spyOn(pool, 'rows')
+        .mockResolvedValueOnce([{ id: 'u-auto-1', username: 'auto@corp.com', role_name: 'ClientInitiator', is_active: 1 }])
+        .mockResolvedValueOnce([]);
+      storeService.buyerAccounts = [{ id: 'keep-buyer', corporateEmail: 'keep@corp.com' }];
+      storeService.vendors = [{ id: 'keep-vendor', email: 'vkeep@corp.com' }];
+      storeService.vendorsTotal = 1;
+      const autoPatch = await request(app)
+        .patch('/api/admin/accounts/u-auto-1/convert-role')
+        .set('Authorization', `Bearer ${autoToggleToken}`)
+        .send({});
+      expect(autoPatch.status).toBe(200);
+      expect(autoPatch.body.account.role).toBe('vendor');
+      expect(storeService.vendorsTotal).toBe(2);
+
+      // Non-array storeService fallback on delete
+      storeService.buyerAccounts = null;
+      storeService.vendors = null;
+      storeService.vendorsTotal = null;
+      jest.spyOn(pool, 'rows').mockResolvedValueOnce([{ id: 'u-auto-1', username: 'auto@corp.com', role_name: 'Vendor', is_active: 1 }]);
+      const delNoArray = await request(app)
+        .delete('/api/admin/accounts/u-auto-1')
+        .set('Authorization', `Bearer ${autoToggleToken}`);
+      expect(delNoArray.status).toBe(200);
+
+      const pgDel = await adminAccountsQueries.deleteAdminAccount({
+        account: { id: 'pg-u-1', email: 'pgbuyer@corp.com', role: 'vendor' },
+      });
+      expect(pgDel.removedId).toBe('pg-u-1');
+    });
+
+    test('query helpers handle role vendor filter, large DB default cap, invalid JSON, duplicate check without phone, and master data errors', async () => {
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(false);
+      expect(await adminAccountsQueries.getLiveAdminCounts()).toEqual({
+        buyersCount: 0,
+        vendorsCount: 0,
+        allAccountsCount: 0,
+        rfqsCount: 0,
+      });
+      expect(await adminAccountsQueries.findAccountById('')).toBeNull();
+      expect(await adminAccountsQueries.checkDuplicateEmailOrPhone('x@y.com', '')).toEqual({
+        emailConflict: false,
+        phoneConflict: false,
+        existingUser: null,
+      });
+      jest.spyOn(pool, 'hasStorage').mockReturnValueOnce(true).mockReturnValueOnce(true);
+      jest.spyOn(identityQueries, 'findUserByEmailAndPhone').mockResolvedValueOnce({
+        uuid: 'u-same-pair',
+        email: 'x@y.com',
+        mobile: '+919000000001',
+      });
+      expect(await adminAccountsQueries.checkDuplicateEmailOrPhone('x@y.com', '+919000000001')).toEqual({
+        emailConflict: true,
+        phoneConflict: true,
+        existingUser: expect.objectContaining({ uuid: 'u-same-pair' }),
+      });
+      jest.spyOn(identityQueries, 'findUserByEmail').mockResolvedValueOnce({
+        uuid: 'u-email-only',
+        email: 'x@y.com',
+      });
+      expect(await adminAccountsQueries.checkDuplicateEmailOrPhone('x@y.com', '')).toEqual({
+        emailConflict: true,
+        phoneConflict: false,
+        existingUser: expect.objectContaining({ uuid: 'u-email-only' }),
+      });
+
+      expect(adminAccountsQueries.parseAddressParts('')).toEqual({ address1: '', city: '', state: '' });
+      expect(adminAccountsQueries.parseAddressParts('Jaipur')).toEqual({ address1: 'Jaipur', city: 'Jaipur', state: '' });
+      expect(adminAccountsQueries.parseAddressParts('A, Jaipur, Rajasthan')).toEqual({
+        address1: 'A, Jaipur, Rajasthan',
+        city: 'Jaipur',
+        state: 'Rajasthan',
+      });
+      expect(adminAccountsQueries.deriveCompanyName('ops@gmail.com')).toBe('ops Enterprises');
+      expect(adminAccountsQueries.deriveCompanyName('plain-local', '')).toBe('plain-local Enterprises');
+      expect(adminAccountsQueries.mapAccountRow(null)).toBeNull();
+      expect(adminAccountsQueries.mapAccountRow({
+        id: 'u-legacy',
+        username: 'Legacy@Corp.com',
+        role_name: 'Vendor',
+        org_phone: '9988776655',
+        is_active: 0,
+      })).toMatchObject({
+        email: 'legacy@corp.com',
+        phone: '9988776655',
+        status: 'Inactive',
+        role: 'vendor',
+      });
+      expect(adminAccountsQueries.mapRoleToPortalSlug(null)).toBeNull();
+      expect(adminAccountsQueries.formatAccountAddress(null)).toBe('');
+
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+      jest.spyOn(pool, 'query').mockImplementation(async (sql) => {
+        if (sql.includes('AS buyers_count')) {
+          return { rows: [{ buyers_count: 1500, vendors_count: 1500, rfqs_count: 3 }] };
+        }
+        return { rows: [] };
+      });
+      const buyerList = await adminAccountsQueries.listAdminAccounts({ role: 'buyer', sortBy: 'unknownField', sortOrder: 'asc' });
+      expect(buyerList.counts.buyersCount).toBe(1500);
+      const vendorList = await adminAccountsQueries.listAdminAccounts({ role: 'vendor', sortBy: 'email', sortOrder: 'asc' });
+      expect(vendorList.counts.vendorsCount).toBe(1500);
+      const largeAll = await adminAccountsQueries.listAdminAccounts({ role: 'all' });
+      expect(largeAll.counts.allAccountsCount).toBe(3000);
+
+      jest.spyOn(pool, 'query').mockResolvedValueOnce({ rows: [] });
+      expect(await adminAccountsQueries.getLiveAdminCounts()).toEqual({
+        buyersCount: 0,
+        vendorsCount: 0,
+        allAccountsCount: 0,
+        rfqsCount: 0,
+      });
+
+      jest.spyOn(pool, 'rows').mockResolvedValue([{ uuid: 'u-dup-u', username: 'clean@acme.com', email: null, phone: null }]);
+      const dupUsername = await adminAccountsQueries.checkDuplicateEmailOrPhone('clean@acme.com', '');
+      expect(dupUsername.emailConflict).toBe(true);
+      expect(dupUsername.phoneConflict).toBe(false);
+
+      jest.spyOn(identityQueries, 'resolveMasterUuid').mockResolvedValue(null);
+      await expect(
+        adminAccountsQueries.createAdminAccount({ role: 'buyer', email: 'fail@acme.com', phone: '9876543210' })
+      ).rejects.toThrow(/Required master data/);
+    });
+
+    test('real revokeUserSessions & isTokenRevoked enforce timestamp barrier via SQL', async () => {
+      const realSessionQueries = authSessionQueries.__real || authSessionQueries;
+      const nowMs = Date.now();
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+      const querySpy = jest.spyOn(pool, 'query').mockResolvedValue({ rows: [], rowCount: 1 });
+      await expect(realSessionQueries.revokeUserSessions('u-rev-1', nowMs, 60000)).resolves.toBe(true);
+      expect(querySpy).toHaveBeenCalledTimes(2);
+
+      realSessionQueries.clearMemoryRevocations();
+      jest.spyOn(pool, 'rows').mockResolvedValue([
+        {
+          signature: 'USER_REVOKE:u-rev-1',
+          revoked_at: new Date(nowMs).toISOString(),
+          expires_at: new Date(nowMs + 60000).toISOString(),
+        },
+      ]);
+
+      await expect(
+        realSessionQueries.isTokenRevoked('sig-old', { userId: 'u-rev-1', issuedAtMs: nowMs - 500 })
+      ).resolves.toBe(true);
+      await expect(
+        realSessionQueries.isTokenRevoked('sig-new', { userId: 'u-rev-1', issuedAtMs: nowMs + 1000 })
+      ).resolves.toBe(false);
+    });
+
+    test('uses indexed fast-path filters for phone digits, email, and short searches', async () => {
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+      const calls = [];
+      jest.spyOn(pool, 'query').mockImplementation(async (sql, params, options) => {
+        calls.push({ sql, params, options });
+        if (sql.includes('AS buyers_count')) {
+          return { rows: [{ buyers_count: 1000, vendors_count: 3000, rfqs_count: 10 }] };
+        }
+        return { rows: [] };
+      });
+
+      const phoneRes = await adminAccountsQueries.listAdminAccounts({ search: '9391877013' });
+      expect(phoneRes.totalMatching).toBe(0);
+      expect(calls[1].params).toEqual(['9391877013', '9391877013\uffff', 250, 0]);
+      expect(calls[1].options.d1Text).toContain('u.phone >= $1 AND u.phone < $2');
+
+      calls.length = 0;
+      await adminAccountsQueries.listAdminAccounts({ search: 'buyer@acme.com' });
+      expect(calls[1].params).toEqual(['buyer@acme.com', 'buyer@acme.com\uffff', 250, 0]);
+      expect(calls[1].options.d1Text).toContain('u.email >= $1 COLLATE NOCASE AND u.email < $2 COLLATE NOCASE');
+
+      calls.length = 0;
+      await adminAccountsQueries.listAdminAccounts({ search: 'a' });
+      expect(calls[1].params).toEqual([250, 0]);
+      expect(calls[1].options.d1Text).not.toContain('COUNT(*) OVER()');
+    });
+
+    test('D1 EXPLAIN QUERY PLAN uses user/org indexes for phone, email, and default listing', () => {
+      let DatabaseSync;
+      try {
+        ({ DatabaseSync } = require('node:sqlite'));
+      } catch {
+        return;
+      }
+      const fs = require('fs');
+      const path = require('path');
+      const migration0057 = fs.readFileSync(
+        path.resolve(__dirname, '../src/db/migrations/0057_d1_admin_accounts_access_paths.d1.sql'),
+        'utf8'
+      );
+      const db = new DatabaseSync(':memory:');
+      db.exec(`
+        CREATE TABLE role (uuid TEXT PRIMARY KEY, role_name TEXT NOT NULL);
+        CREATE TABLE organization (uuid TEXT PRIMARY KEY, organization_name TEXT, organization_phonenumber TEXT, address1 TEXT, city TEXT, state TEXT, pincode TEXT, zip_code TEXT, country TEXT);
+        CREATE TABLE "user" (uuid TEXT PRIMARY KEY, username TEXT, email TEXT, full_name TEXT, first_name TEXT, phone TEXT, organization_name TEXT, org_uuid TEXT, role_uuid TEXT, created_ts TEXT, is_active INTEGER DEFAULT 1);
+        CREATE INDEX idx_user_phone ON "user" (phone);
+        CREATE INDEX idx_user_email_nocase ON "user" (email COLLATE NOCASE);
+        CREATE INDEX idx_organization_name_nocase ON organization (organization_name COLLATE NOCASE);
+        ${migration0057}
+      `);
+      const phonePlan = db.prepare(
+        'EXPLAIN QUERY PLAN SELECT u.uuid FROM "user" u WHERE u.phone >= ? AND u.phone < ? LIMIT 250'
+      ).all('9391877013', '9391877013\uffff').map((r) => r.detail).join(' | ');
+      expect(phonePlan).toContain('idx_user_phone');
+      expect(phonePlan).not.toContain('SCAN u');
+
+      const emailPlan = db.prepare(
+        'EXPLAIN QUERY PLAN SELECT u.uuid FROM "user" u WHERE u.email >= ? COLLATE NOCASE AND u.email < ? COLLATE NOCASE LIMIT 250'
+      ).all('ops@acme.com', 'ops@acme.com\uffff').map((r) => r.detail).join(' | ');
+      expect(emailPlan).toContain('idx_user_email_nocase');
+      expect(emailPlan).not.toContain('SCAN u');
+
+      const fullNamePlan = db.prepare(
+        'EXPLAIN QUERY PLAN SELECT u.uuid FROM "user" u WHERE u.full_name >= ? COLLATE NOCASE AND u.full_name < ? COLLATE NOCASE LIMIT 250'
+      ).all('ops', 'ops\uffff').map((r) => r.detail).join(' | ');
+      expect(fullNamePlan).toContain('idx_user_full_name_nocase');
+      expect(fullNamePlan).not.toContain('SCAN u');
+
+      const listPlan = db.prepare(
+        'EXPLAIN QUERY PLAN SELECT u.uuid FROM "user" u ORDER BY u.created_ts DESC, u.uuid ASC LIMIT 250'
+      ).all().map((r) => r.detail).join(' | ');
+      expect(listPlan).toContain('idx_user_created_ts');
+      expect(listPlan).not.toContain('USE TEMP B-TREE FOR ORDER BY');
+    });
+  });
+});

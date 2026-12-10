@@ -21,6 +21,28 @@ const INTERNAL_STAFF_ROLE_KEYS = Object.freeze(
   Object.keys(IDENTITY_ROLE_MAP).filter((roleKey) => ['category_manager', 'admin'].includes(IDENTITY_ROLE_MAP[roleKey]))
 );
 
+/**
+ * Records a credit task's decision on the approval request linked to it.
+ * approvals has no internal_task_id column: createApproval stores the link in raw
+ * (approvalQueries.js). The statements used to match on a column of that name, which failed with
+ * "no such column: internal_task_id" on D1 and Postgres alike, so an approved or rejected credit
+ * task left its approval request Pending. $1 approver name, $2 remarks, $3 internal task id.
+ */
+function linkedApprovalDecisionStatement(decision) {
+  const status = decision === 'Rejected' ? 'Rejected' : 'Approved';
+  const set = `UPDATE approvals SET
+      status = '${status}',
+      approver_name = $1,
+      approver_remarks = $2,
+      updated_at = CURRENT_TIMESTAMP`;
+  return {
+    pg: `${set}
+    WHERE raw->>'internal_task_id' = $3 AND status = 'Pending'`,
+    d1: `${set}
+    WHERE json_extract(raw, '$.internal_task_id') = $3 AND status = 'Pending'`,
+  };
+}
+
 function storageUnavailableError(operation, cause = null) {
   logger.error('Internal task storage is unavailable', { operation, error: cause }, 'INTERNAL_TASKS');
   const error = new Error('Internal task storage is temporarily unavailable. No operation completed. Please retry shortly.');
@@ -282,85 +304,91 @@ async function getInternalTasks({
 } = {}) {
   assertStorage('list-internal-tasks');
   const conditions = [];
+  const d1Conditions = [];
   const params = [];
   let paramIdx = 1;
 
+  const pushCondition = (pgExpr, d1Expr = pgExpr) => {
+    conditions.push(pgExpr);
+    d1Conditions.push(d1Expr);
+  };
+
   if (status && status !== 'all') {
-    conditions.push(`status = $${paramIdx++}`);
+    pushCondition(`t.status = $${paramIdx++}`);
     params.push(status);
   }
 
   if (priority && priority !== 'all') {
-    conditions.push(`priority = $${paramIdx++}`);
+    pushCondition(`t.priority = $${paramIdx++}`);
     params.push(priority);
   }
 
   if (taskCategory && taskCategory !== 'all') {
-    conditions.push(`(task_category = $${paramIdx} OR raw->>'taskCategory' = $${paramIdx} OR raw->>'task_category' = $${paramIdx})`);
+    pushCondition(
+      `(t.task_category = $${paramIdx} OR t.raw->>'taskCategory' = $${paramIdx} OR t.raw->>'task_category' = $${paramIdx})`,
+      `(t.task_category = $${paramIdx} OR json_extract(t.raw, '$.taskCategory') = $${paramIdx} OR json_extract(t.raw, '$.task_category') = $${paramIdx})`
+    );
     params.push(taskCategory);
     paramIdx++;
   }
 
   if (taskType && taskType !== 'all') {
-    conditions.push(`(task_type = $${paramIdx} OR raw->>'taskType' = $${paramIdx} OR raw->>'task_type' = $${paramIdx})`);
+    pushCondition(
+      `(t.task_type = $${paramIdx} OR t.raw->>'taskType' = $${paramIdx} OR t.raw->>'task_type' = $${paramIdx})`,
+      `(t.task_type = $${paramIdx} OR json_extract(t.raw, '$.taskType') = $${paramIdx} OR json_extract(t.raw, '$.task_type') = $${paramIdx})`
+    );
     params.push(taskType);
     paramIdx++;
   }
 
   if (taskTypeId && taskTypeId !== 'all') {
-    conditions.push(`task_type_id = $${paramIdx++}`);
+    pushCondition(`t.task_type_id = $${paramIdx++}`);
     params.push(taskTypeId);
   }
 
   if (relatedEntityType && relatedEntityType !== 'all') {
-    conditions.push(`related_entity_type = $${paramIdx++}`);
+    pushCondition(`t.related_entity_type = $${paramIdx++}`);
     params.push(relatedEntityType);
   }
 
   if (assignedTo && assignedTo !== 'all') {
-    conditions.push(`(assigned_to_user_id = $${paramIdx} OR lower(assigned_to_name) LIKE $${paramIdx + 1})`);
+    pushCondition(`(t.assigned_to_user_id = $${paramIdx} OR lower(t.assigned_to_name) LIKE $${paramIdx + 1})`);
     params.push(assignedTo);
     params.push(`%${escapeLikeWildcards(assignedTo.toLowerCase())}%`);
     paramIdx += 2;
   }
 
   if (createdBy && createdBy !== 'all') {
-    conditions.push(`(created_by_user_id = $${paramIdx} OR lower(created_by_name) LIKE $${paramIdx + 1})`);
+    pushCondition(`(t.created_by_user_id = $${paramIdx} OR lower(t.created_by_name) LIKE $${paramIdx + 1})`);
     params.push(createdBy);
     params.push(`%${escapeLikeWildcards(createdBy.toLowerCase())}%`);
     paramIdx += 2;
   }
 
   if (dueFrom) {
-    conditions.push(`due_date >= $${paramIdx++}`);
+    pushCondition(`t.due_date >= $${paramIdx++}`);
     params.push(dueFrom);
   }
 
   if (dueTo) {
-    conditions.push(`due_date <= $${paramIdx++}`);
+    pushCondition(`t.due_date <= $${paramIdx++}`);
     params.push(dueTo);
   }
 
   if (search && search.trim()) {
     const q = `%${escapeLikeWildcards(search.trim().toLowerCase())}%`;
-    conditions.push(
-      `(lower(title) LIKE $${paramIdx} OR lower(description) LIKE $${paramIdx} OR lower(task_number) LIKE $${paramIdx} OR lower(related_entity_label) LIKE $${paramIdx} OR lower(notes) LIKE $${paramIdx} OR lower(credit_account_name) LIKE $${paramIdx})`
+    // Qualify every column with `t.` so the LEFT JOIN against internal_task_types (which also has
+    // a `description` column) never triggers SQLite's "ambiguous column name: description".
+    pushCondition(
+      `(lower(t.title) LIKE $${paramIdx} OR lower(t.description) LIKE $${paramIdx} OR lower(t.task_number) LIKE $${paramIdx} OR lower(t.related_entity_label) LIKE $${paramIdx} OR lower(t.notes) LIKE $${paramIdx} OR lower(t.credit_account_name) LIKE $${paramIdx})`
     );
     params.push(q);
     paramIdx++;
   }
 
   const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+  const d1WhereClause = d1Conditions.length > 0 ? `WHERE ${d1Conditions.join(' AND ')}` : '';
 
-  // Count query
-  const countSql = `SELECT count(*) as total FROM internal_tasks ${whereClause}`;
-  const countResult = await pool.query(countSql, params, {
-    d1: true,
-    d1Text: countSql,
-  });
-  const total = countResult && countResult.rows && countResult.rows[0] ? Number(countResult.rows[0].total) : 0;
-
-  // Data query
   const safeLimit = Math.min(Math.max(Number(limit) || 50, 1), 200);
   const safeOffset = Math.max(Number(offset) || 0, 0);
 
@@ -372,19 +400,57 @@ async function getInternalTasks({
     SELECT
       t.*,
       tt.name as task_type_name,
-      tt.code as task_type_code
+      tt.code as task_type_code,
+      COUNT(*) OVER() as total_count
     FROM internal_tasks t
     LEFT JOIN internal_task_types tt ON t.task_type_id = tt.id
     ${whereClause}
     ORDER BY t.created_at DESC
     LIMIT $${limitParamIdx} OFFSET $${offsetParamIdx}
   `;
+  const d1DataSql = `
+    SELECT
+      t.*,
+      tt.name as task_type_name,
+      tt.code as task_type_code,
+      COUNT(*) OVER() as total_count
+    FROM internal_tasks t
+    LEFT JOIN internal_task_types tt ON t.task_type_id = tt.id
+    ${d1WhereClause}
+    ORDER BY t.created_at DESC
+    LIMIT $${limitParamIdx} OFFSET $${offsetParamIdx}
+  `;
   const dataResult = await pool.query(dataSql, dataParams, {
     d1: true,
-    d1Text: dataSql,
+    d1Text: d1DataSql,
+    useCache: true,
+    tag: 'internal_tasks',
+    ttlMs: 15000,
   });
 
-  const rows = (dataResult && dataResult.rows ? dataResult.rows : []).map(hydrateTaskRow);
+  const rawRows = dataResult && Array.isArray(dataResult.rows) ? dataResult.rows : [];
+  let total = 0;
+  if (rawRows.length > 0 && rawRows[0].total_count !== undefined && rawRows[0].total_count !== null) {
+    total = Number(rawRows[0].total_count);
+  } else if (rawRows.length === 0 && safeOffset > 0) {
+    const countSql = `SELECT count(*) as total FROM internal_tasks t ${whereClause}`;
+    const d1CountSql = `SELECT count(*) as total FROM internal_tasks t ${d1WhereClause}`;
+    const countResult = await pool.query(countSql, params, {
+      d1: true,
+      d1Text: d1CountSql,
+      useCache: true,
+      tag: 'internal_tasks',
+      ttlMs: 15000,
+    });
+    total = countResult && countResult.rows && countResult.rows[0] ? Number(countResult.rows[0].total) : 0;
+  } else {
+    total = rawRows.length;
+  }
+
+  const rows = rawRows.map((row) => {
+    const { total_count: _ignoredTotalCount, ...taskRow } = row;
+    return hydrateTaskRow(taskRow);
+  });
   return { rows, total };
 }
 
@@ -394,11 +460,14 @@ async function getInternalTasks({
 async function getInternalTaskSummary({ assignedTo = '', taskCategory = '' } = {}) {
   assertStorage('get-internal-task-summary');
   const conditions = [];
+  const d1Conditions = [];
   const params = [];
   let pIdx = 1;
 
   if (assignedTo && assignedTo !== 'all') {
-    conditions.push(`(assigned_to_user_id = $${pIdx} OR lower(assigned_to_name) LIKE $${pIdx + 1})`);
+    const clause = `(assigned_to_user_id = $${pIdx} OR lower(assigned_to_name) LIKE $${pIdx + 1})`;
+    conditions.push(clause);
+    d1Conditions.push(clause);
     params.push(assignedTo);
     params.push(`%${escapeLikeWildcards(assignedTo.toLowerCase())}%`);
     pIdx += 2;
@@ -406,6 +475,7 @@ async function getInternalTaskSummary({ assignedTo = '', taskCategory = '' } = {
 
   if (taskCategory && taskCategory !== 'all') {
     conditions.push(`(task_category = $${pIdx} OR raw->>'taskCategory' = $${pIdx} OR raw->>'task_category' = $${pIdx})`);
+    d1Conditions.push(`(task_category = $${pIdx} OR json_extract(raw, '$.taskCategory') = $${pIdx} OR json_extract(raw, '$.task_category') = $${pIdx})`);
     params.push(taskCategory);
     pIdx++;
   }
@@ -415,8 +485,9 @@ async function getInternalTaskSummary({ assignedTo = '', taskCategory = '' } = {
   params.push(today);
 
   const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+  const d1WhereClause = d1Conditions.length > 0 ? `WHERE ${d1Conditions.join(' AND ')}` : '';
 
-  const sql = `
+  const buildSummarySql = (clause) => `
     SELECT
       count(*) as total,
       sum(case when status IN ('New', 'Open', 'open') then 1 else 0 end) as new_tasks,
@@ -432,9 +503,17 @@ async function getInternalTaskSummary({ assignedTo = '', taskCategory = '' } = {
       sum(case when priority = 'Critical' and status NOT IN ('Completed', 'Closed', 'closed', 'Rejected', 'Cancelled') then 1 else 0 end) as critical_count,
       sum(case when due_date < $${overdueParamIdx} and status NOT IN ('Completed', 'Closed', 'closed', 'Rejected', 'Cancelled') then 1 else 0 end) as overdue_count
     FROM internal_tasks
-    ${whereClause}
+    ${clause}
   `;
-  const result = await pool.query(sql, params, { d1: true, d1Text: sql });
+  const sql = buildSummarySql(whereClause);
+  const d1Sql = buildSummarySql(d1WhereClause);
+  const result = await pool.query(sql, params, {
+    d1: true,
+    d1Text: d1Sql,
+    useCache: true,
+    tag: 'internal_tasks',
+    ttlMs: 15000,
+  });
   const row = result && result.rows && result.rows[0] ? result.rows[0] : {};
 
   return {
@@ -1164,8 +1243,8 @@ async function approveCreditTaskInD1(d1, task, actorId, actorName, approvalRemar
         SET raw = ${isTrial && buyerAccount
           ? `json_set(raw, '$.trialActive', json('true'), '$.trialDays', ${trialDays}, '$.trialStartDate', '${trialStartDate}', '$.trialEndDate', '${trialEndDate}')`
           : buyerAccount
-          ? `json_set(raw, '$.creditBalance', ${updatedBalanceExpr}, '$.available_credits', ${updatedBalanceExpr}, '$.remainingFreeRFQs', ${updatedBalanceExpr})`
-          : `json_set(raw, '$.freeQuotationCredits', ${updatedBalanceExpr}, '$.freeRfqDownloadCredits', ${updatedBalanceExpr}, '$.credits', ${updatedBalanceExpr})`},
+            ? `json_set(raw, '$.creditBalance', ${updatedBalanceExpr}, '$.available_credits', ${updatedBalanceExpr}, '$.remainingFreeRFQs', ${updatedBalanceExpr})`
+            : `json_set(raw, '$.freeQuotationCredits', ${updatedBalanceExpr}, '$.freeRfqDownloadCredits', ${updatedBalanceExpr}, '$.credits', ${updatedBalanceExpr})`},
             updated_at = CURRENT_TIMESTAMP
         WHERE id = $2
           AND EXISTS (SELECT 1 FROM internal_tasks WHERE id = $3 AND approval_status = 'PROCESSING')
@@ -1344,16 +1423,9 @@ async function approveCreditTaskInD1(d1, task, actorId, actorName, approvalRemar
     }
   }
 
-  const updateApprovalSql = `
-    UPDATE approvals SET
-      status = 'Approved',
-      approver_name = $1,
-      approver_remarks = $2,
-      updated_at = CURRENT_TIMESTAMP
-    WHERE internal_task_id = $3 AND status = 'Pending'
-  `;
+  const updateApproval = linkedApprovalDecisionStatement('Approved');
   try {
-    await pool.query(updateApprovalSql, [actorName, approvalRemarks, task.id], { d1: true, d1Text: updateApprovalSql });
+    await pool.query(updateApproval.pg, [actorName, approvalRemarks, task.id], { d1: true, d1Text: updateApproval.d1 });
   } catch (syncErr) {
     logger.warn('Internal task approved but approvals sync failed', { error: syncErr.message, taskId: task.id }, 'INTERNAL_TASK_APPROVAL');
   }
@@ -1635,16 +1707,8 @@ async function approveCreditTask(id, actor = {}, remarks = '') {
       `;
       await client.query(updateSql, [actorId, actorName, approvalRemarks, task.id]);
 
-      const updateApprovalSql = `
-        UPDATE approvals SET
-          status = 'Approved',
-          approver_name = $1,
-          approver_remarks = $2,
-          updated_at = CURRENT_TIMESTAMP
-        WHERE (internal_task_id = $3 OR raw->>'internal_task_id' = $3) AND status = 'Pending'
-      `;
       try {
-        await client.query(updateApprovalSql, [actorName, approvalRemarks, task.id]);
+        await client.query(linkedApprovalDecisionStatement('Approved').pg, [actorName, approvalRemarks, task.id]);
         await client.query(
           `UPDATE management_approvals SET
             status = 'Approved',
@@ -1653,7 +1717,7 @@ async function approveCreditTask(id, actor = {}, remarks = '') {
             updated_at = CURRENT_TIMESTAMP
           WHERE id = $3 AND status = 'Pending'`,
           [actorName, approvalRemarks, task.id]
-        ).catch(() => {});
+        ).catch(() => { });
       } catch (syncErr) {
         logger.warn('Internal task approved but approvals sync failed', { error: syncErr.message, taskId: task.id }, 'INTERNAL_TASK_APPROVAL');
       }
@@ -1831,16 +1895,9 @@ async function rejectCreditTask(id, actor = {}, remarks = '') {
     { d1: true, d1Text: actSql }
   );
 
-  const updateApprovalSql = `
-    UPDATE approvals SET
-      status = 'Rejected',
-      approver_name = $1,
-      approver_remarks = $2,
-      updated_at = CURRENT_TIMESTAMP
-    WHERE (internal_task_id = $3 OR raw->>'internal_task_id' = $3) AND status = 'Pending'
-  `;
+  const updateApproval = linkedApprovalDecisionStatement('Rejected');
   try {
-    await pool.query(updateApprovalSql, [actorName, rejectionRemarks, task.id], { d1: true, d1Text: updateApprovalSql });
+    await pool.query(updateApproval.pg, [actorName, rejectionRemarks, task.id], { d1: true, d1Text: updateApproval.d1 });
     await pool.query(
       `UPDATE management_approvals SET
         status = 'Rejected',
@@ -1850,7 +1907,7 @@ async function rejectCreditTask(id, actor = {}, remarks = '') {
       WHERE id = $3 AND status = 'Pending'`,
       [actorName, rejectionRemarks, task.id],
       { d1: true }
-    ).catch(() => {});
+    ).catch(() => { });
   } catch (syncErr) {
     logger.warn('Internal task rejected but approvals sync failed', { error: syncErr.message, taskId: task.id }, 'INTERNAL_TASK_APPROVAL');
   }
@@ -2072,18 +2129,24 @@ async function getInternalAssignees() {
   let taskRows;
   try {
     const placeholders = INTERNAL_STAFF_ROLE_KEYS.map((_, index) => `$${index + 1}`).join(', ');
+    // The staff role ids are found first (the role table is a handful of rows), then their users
+    // through the role_uuid index. Filtering on the joined role row instead let SQLite, which has
+    // no ANALYZE statistics on D1, scan every user: 225,740 rows read per call on the test
+    // environment (2026-12-05), where vendor and buyer logins are users too.
     const staffSql = `SELECT u.uuid AS id,
         COALESCE(u.full_name, u.first_name, u.username) AS name,
         COALESCE(u.email, u.username) AS email,
         r.role_name AS "roleName"
       FROM "user" u
       INNER JOIN role r ON r.uuid = u.role_uuid
-      WHERE LOWER(REPLACE(COALESCE(r.role_name, ''), ' ', '')) IN (${placeholders})`;
+      WHERE u.role_uuid IN (
+        SELECT uuid FROM role WHERE LOWER(REPLACE(COALESCE(role_name, ''), ' ', '')) IN (${placeholders})
+      )`;
     const staffResult = await pool.query(staffSql, [...INTERNAL_STAFF_ROLE_KEYS], {
       d1: true,
       d1Text: staffSql,
       useCache: true,
-      tag: 'internal_tasks',
+      tag: 'user',
       ttlMs: 60000,
     });
     staffRows = staffResult?.rows || [];
@@ -2293,7 +2356,7 @@ async function syncLinkedTasksForApproval(approvalRecord = {}, action = 'Approve
           normalizedRemarks || `Task auto-closed on approval decision (${normalizedAction}).`,
         ],
         { d1: true, d1Text: actSql }
-      ).catch(() => {});
+      ).catch(() => { });
 
       if (updateRes?.rows?.[0]) {
         updatedTasks.push(hydrateTaskRow(updateRes.rows[0]));
@@ -2321,14 +2384,24 @@ async function syncLinkedTasksForApproval(approvalRecord = {}, action = 'Approve
   }
 }
 
+let lastApprovalReconcileAt = 0;
+const APPROVAL_RECONCILE_COOLDOWN_MS = 5 * 60 * 1000;
+
 /**
  * Reconciles any internal tasks that remain in an unclosed state despite their linked
  * approval request already being 'Approved' or 'Rejected'.
+ * Throttled per isolate (5-minute cooldown outside tests) so GET /api/internal-tasks and
+ * GET /api/internal-tasks/summary do not issue table-wide UPDATE statements on every read.
  */
-async function reconcileStuckApprovalTasks() {
+async function reconcileStuckApprovalTasks({ force = false } = {}) {
   if (!pool.hasStorage()) return 0;
+  const nowMs = Date.now();
+  if (!force && process.env.NODE_ENV !== 'test' && nowMs - lastApprovalReconcileAt < APPROVAL_RECONCILE_COOLDOWN_MS) {
+    return 0;
+  }
+  lastApprovalReconcileAt = nowMs;
   try {
-    const reconcileSql = `
+    const pgReconcileSql = `
       UPDATE internal_tasks
       SET status = 'Closed',
           approval_status = CASE
@@ -2342,8 +2415,8 @@ async function reconcileStuckApprovalTasks() {
         AND (
           approval_status IN ('APPROVED', 'REJECTED', 'Approved', 'Rejected')
           OR id IN (
-            SELECT internal_task_id FROM approvals
-            WHERE status IN ('Approved', 'Rejected') AND internal_task_id IS NOT NULL
+            SELECT raw->>'internal_task_id' FROM approvals
+            WHERE status IN ('Approved', 'Rejected') AND raw->>'internal_task_id' IS NOT NULL
           )
           OR EXISTS (
             SELECT 1 FROM approvals a
@@ -2367,7 +2440,46 @@ async function reconcileStuckApprovalTasks() {
           )
         )
     `;
-    const res = await pool.query(reconcileSql, [], { d1: true, d1Text: reconcileSql });
+    const d1ReconcileSql = `
+      UPDATE internal_tasks
+      SET status = 'Closed',
+          approval_status = CASE
+            WHEN approval_status IN ('REJECTED', 'Rejected') THEN 'REJECTED'
+            ELSE 'APPROVED'
+          END,
+          completed_at = COALESCE(completed_at, CURRENT_TIMESTAMP),
+          completed_by_name = COALESCE(completed_by_name, approver_name, 'Management Approver'),
+          completion_remarks = COALESCE(completion_remarks, approval_remarks, 'Auto-closed following approval decision')
+      WHERE status NOT IN ('Closed', 'Completed', 'closed')
+        AND (
+          approval_status IN ('APPROVED', 'REJECTED', 'Approved', 'Rejected')
+          OR id IN (
+            SELECT json_extract(raw, '$.internal_task_id') FROM approvals
+            WHERE status IN ('Approved', 'Rejected') AND json_extract(raw, '$.internal_task_id') IS NOT NULL
+          )
+          OR EXISTS (
+            SELECT 1 FROM approvals a
+            WHERE a.status IN ('Approved', 'Rejected')
+              AND (
+                a.id = internal_tasks.related_entity_id
+                OR a.request_number = internal_tasks.related_entity_id
+                OR a.request_number = internal_tasks.related_entity_label
+                OR internal_tasks.title LIKE '%' || a.request_number || '%'
+              )
+          )
+          OR EXISTS (
+            SELECT 1 FROM management_approvals ma
+            WHERE ma.status IN ('Approved', 'Rejected')
+              AND (
+                ma.id = internal_tasks.related_entity_id
+                OR ma.request_number = internal_tasks.related_entity_id
+                OR ma.request_number = internal_tasks.related_entity_label
+                OR internal_tasks.title LIKE '%' || ma.request_number || '%'
+              )
+          )
+        )
+    `;
+    const res = await pool.query(pgReconcileSql, [], { d1: true, d1Text: d1ReconcileSql });
     const count = res?.rowCount || res?.meta?.changes || 0;
     if (count > 0) {
       pool.queryCache.invalidate('internal_tasks');
@@ -2387,11 +2499,11 @@ async function reconcileStuckApprovalTasks() {
 async function autoCompleteTasksForScenario(entityType, entityId, scenarioId, actor = {}) {
   if (!pool.hasStorage()) return [];
   const normalizedScenario = String(scenarioId || '').toLowerCase().trim();
-  const isAutoCompleteScenario = normalizedScenario === 'send_proposal' || 
-                                 normalizedScenario === 'send_corporate_email' ||
-                                 normalizedScenario.includes('proposal') ||
-                                 normalizedScenario.includes('corporate_email') ||
-                                 normalizedScenario.includes('corporate email');
+  const isAutoCompleteScenario = normalizedScenario === 'send_proposal' ||
+    normalizedScenario === 'send_corporate_email' ||
+    normalizedScenario.includes('proposal') ||
+    normalizedScenario.includes('corporate_email') ||
+    normalizedScenario.includes('corporate email');
   if (!isAutoCompleteScenario) return [];
 
   const scenarioLabel = normalizedScenario.includes('proposal') ? 'Commercial Proposal' : 'Corporate Email';
@@ -2415,6 +2527,8 @@ async function autoCompleteTasksForScenario(entityType, entityId, scenarioId, ac
     // Otherwise find open tasks linked to this entity (buyer or seller/vendor)
     const normalizedType = String(entityType || '').toUpperCase().trim();
     const typeVariants = normalizedType === 'BUYER' ? ['BUYER'] : ['SELLER', 'VENDOR'];
+    const d1TypePlaceholders = typeVariants.map((_, idx) => `$${idx + 1}`).join(', ');
+    const d1EntityParam = `$${typeVariants.length + 1}`;
     const sql = `
       SELECT id, title, status FROM internal_tasks
       WHERE UPPER(related_entity_type) = ANY($1)
@@ -2423,7 +2537,19 @@ async function autoCompleteTasksForScenario(entityType, entityId, scenarioId, ac
       ORDER BY created_at DESC
       LIMIT 10
     `;
-    const res = await pool.query(sql, [typeVariants, String(entityId)], { d1: true, d1Text: sql });
+    const d1Sql = `
+      SELECT id, title, status FROM internal_tasks
+      WHERE UPPER(related_entity_type) IN (${d1TypePlaceholders})
+        AND (related_entity_id = ${d1EntityParam} OR json_extract(raw, '$.related_entity_id') = ${d1EntityParam})
+        AND status NOT IN ('Closed', 'Completed', 'closed', 'completed')
+      ORDER BY created_at DESC
+      LIMIT 10
+    `;
+    const res = await pool.query(sql, [typeVariants, String(entityId)], {
+      d1: true,
+      d1Text: d1Sql,
+      d1Params: [...typeVariants, String(entityId)],
+    });
     const tasks = res?.rows || [];
     const closed = [];
     for (const t of tasks) {

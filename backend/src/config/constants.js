@@ -27,6 +27,10 @@ const RFQ_MODE_LABELS = Object.freeze({
 });
 
 const RFQ_MODE_MAP = Object.freeze({
+  '0': RFQ_MODES.MODE_0,
+  '1': RFQ_MODES.MODE_1,
+  '2': RFQ_MODES.MODE_2,
+  '3': RFQ_MODES.MODE_3,
   v0: RFQ_MODES.MODE_0,
   v1: RFQ_MODES.MODE_1,
   v2: RFQ_MODES.MODE_2,
@@ -44,6 +48,29 @@ const RFQ_MODE_MAP = Object.freeze({
   version_2: RFQ_MODES.MODE_2,
   version_3: RFQ_MODES.MODE_3,
 });
+
+/**
+ * Normalizes any sourcing mode value or alias (e.g. '0', 'mode_0', 'Mode 1')
+ * to one of the canonical RFQ_MODES values, or null when unrecognized.
+ */
+function normalizeSourcingMode(mode) {
+  if (mode === null || mode === undefined || mode === '') return null;
+  const key = String(mode).trim().toLowerCase();
+  return RFQ_MODE_MAP[key] || null;
+}
+
+/**
+ * Returns true when an RFQ sourcing mode permits buyer-side direct "+ Add Vendor"
+ * from the RFQ Details page (Mode 1, Mode 2, Mode 3; blocked for Mode 0).
+ */
+function isDirectVendorAddSupportedRfqMode(mode) {
+  const normalized = normalizeSourcingMode(mode);
+  return (
+    normalized === RFQ_MODES.MODE_1 ||
+    normalized === RFQ_MODES.MODE_2 ||
+    normalized === RFQ_MODES.MODE_3
+  );
+}
 
 const SOURCING_MODES = [
   {
@@ -335,16 +362,48 @@ const EVENT_OUTBOX_MAX_BATCH_SIZE = 25;
 const EVENT_OUTBOX_LEASE_MS = 5 * 60 * 1000;
 const EVENT_OUTBOX_RETRY_BASE_MS = 1000;
 const EVENT_OUTBOX_RETRY_MAX_MS = 15 * 60 * 1000;
+// When every mail provider is already cooling down (e.g., revoked OAuth token), defer email
+// outbox jobs in 15–30 minute steps without burning attempts toward dead-letter.
+const EVENT_OUTBOX_MAIL_COOLDOWN_DEFER_MIN_MS = 15 * 60 * 1000;
+const EVENT_OUTBOX_MAIL_COOLDOWN_DEFER_MAX_MS = 30 * 60 * 1000;
 const EVENT_OUTBOX_ENQUEUE_ATTEMPTS = 3;
 const EVENT_OUTBOX_ENQUEUE_RETRY_MS = 50;
 const EVENT_OUTBOX_POLL_INTERVAL_MS = 60 * 1000;
 const EVENT_OUTBOX_RETENTION_DAYS = 30;
-// Expired outbox rows removed per purge run. Larger backlogs drain over later runs, so one run never
-// rewrites an unbounded number of rows in a single D1 window.
+// Expired outbox rows removed per purge statement, so one statement never rewrites an unbounded
+// number of rows in a single D1 window.
 const EVENT_OUTBOX_PURGE_BATCH_SIZE = 500;
+// The purge runs once a day (the 30 0 * * * cron). It repeats full batches up to this many times; a
+// larger backlog drains over the next days.
+const EVENT_OUTBOX_PURGE_MAX_BATCHES_PER_RUN = 20;
 const D1_NOTIFICATION_INSERT_BATCH_SIZE = 14;
 const EVENT_OUTBOX_NOTIFICATION_BATCH_SIZE = D1_NOTIFICATION_INSERT_BATCH_SIZE;
 const RFQ_AUTO_CLOSE_AFTER_MS = 48 * 60 * 60 * 1000;
+const VENDOR_BUYER_VISIBILITY_WINDOW_MS = 50 * 60 * 60 * 1000;
+/**
+ * RFQ fields removed from every response to a vendor (rfqController.applyVendorBuyerPrivacy). They
+ * describe other vendors, other buyers or staff, and the vendor portal never displays them. Before
+ * this list every vendor who could open an RFQ received followUpData.vendors (each invited supplier's
+ * name, email, phone, GSTIN, PAN, turnover, credits and bid status) and vendorInvitationTargets.
+ * assignedVendors and inquiries are reduced to the vendor's own entries instead of removed.
+ */
+const VENDOR_RFQ_HIDDEN_FIELDS = Object.freeze([
+  'followUpData',
+  'vendorInvitationTargets',
+  'sharedBuyerEmails',
+  'sharedBuyerAccountIds',
+  'closedByEmail',
+  'extendedByEmail',
+]);
+/** Award and purchase-order fields, kept only for the vendor the RFQ was awarded to. */
+const VENDOR_RFQ_AWARD_FIELDS = Object.freeze([
+  'awardedVendor',
+  'awardedVendorId',
+  'awardedAmount',
+  'poNumber',
+  'poShaSignature',
+  'poIssueDate',
+]);
 const RFQ_AUTO_CLOSE_POLL_INTERVAL_MS = 60 * 1000;
 const RFQ_AUTO_CLOSE_REASON = 'Official closure 48 hours after release';
 const RFQ_QUOTES_SEALED_REASON = 'Received quotes remain hidden from the buyer for 48 hours after release to preserve bidding integrity.';
@@ -437,6 +496,76 @@ const DATABASE_QUERY_LOGGING = Object.freeze({
 });
 const DATABASE_QUERY_CACHE = Object.freeze({
   VENDOR_PAGE_COUNT_TTL_MS: 30 * 1000,
+  // Per-isolate cache lifetimes of the list reads that the store hydration batch also primes.
+  VENDOR_PAGE_TTL_MS: 120 * 1000,
+  EVALUATIONS_TTL_MS: 60 * 1000,
+  CATALOGUE_TTL_MS: 60 * 1000,
+  PAYMENT_LINKS_TTL_MS: 60 * 1000,
+  BUYER_ACCOUNTS_TTL_MS: 60 * 1000,
+  AI_FEED_TTL_MS: 30 * 1000,
+  NOTIFICATIONS_TTL_MS: 15 * 1000,
+});
+// Whole-table vendor aggregates (supplier KPI cards, the vendor growth chart, a category's directory
+// total) come from a snapshot that the daily cron writes, plus the vendors created since its cutoff
+// date. See db/vendorStatSnapshotQueries.js.
+const VENDOR_STAT_SNAPSHOT_CONFIG = Object.freeze({
+  TOTALS_KEY: 'vendor_totals_v1',
+  PUBLIC_CATEGORY_KEY: 'vendor_public_category_counts_v1',
+  // Suffix for in-progress chunked refresh checkpoints stored in vendor_stat_snapshots.
+  PROGRESS_KEY_SUFFIX: ':progress',
+  // A snapshot is used while its cutoff date is no more than this many days old (UTC). An older or
+  // missing snapshot sends requests back to the full live count until the cron writes a new one.
+  MAX_AGE_DAYS: 1,
+  // Per-isolate cache of a snapshot row.
+  READ_CACHE_TTL_MS: 60 * 1000,
+  // After a "no such table" error (migration 0052 not applied yet, as on stage, whose deploy does not
+  // run D1 migrations) an isolate counts live for this long instead of failing a query per request.
+  MISSING_TABLE_RECHECK_MS: 10 * 60 * 1000,
+  // Rowid range aggregated per statement. Scanning all ~634k vendors in one statement read 3.17M
+  // rows over ~7.5s on test D1 and tripped D1's 10-second resource overload limit before the
+  // snapshot row could even be written. Small rowid chunks with pauses stay well inside D1's
+  // 10-second window and checkpoint progress across cron runs.
+  REFRESH_CHUNK_ROWS: 10000,
+  REFRESH_PAUSE_MS: 1000,
+  REFRESH_CHECKPOINT_EVERY_CHUNKS: 5,
+  // 10-minute missing-snapshot recovery budget: progresses ~200k rows per run (~22s wall time)
+  // while leaving D1 headroom for user traffic and vendor_search_text backfill.
+  REFRESH_MAX_CHUNKS_PER_RUN: 20,
+  REFRESH_RUN_BUDGET_MS: 30 * 1000,
+  // Daily 00:30 UTC cron budget: enough chunks to refresh ~1.2M vendors in one paced run (~2 min).
+  REFRESH_DAILY_MAX_CHUNKS_PER_RUN: 120,
+  REFRESH_DAILY_RUN_BUDGET_MS: 3 * 60 * 1000,
+});
+// The D1 vendor directory search reads vendor_search_text (migration 0055), a narrow copy of the
+// searched vendor fields that triggers on vendors keep current, instead of every vendor's raw JSON.
+// The 10-minute cron copies the vendors that existed before the migration in rowid batches, and the
+// search uses the table only once that copy is complete. See db/vendorSearchTextQueries.js.
+const VENDOR_SEARCH_TEXT_CONFIG = Object.freeze({
+  // Vendor rowids copied per statement. A batch parses about ten JSON fields per vendor and writes
+  // two rows per vendor (the row and its vendor_id index entry).
+  BACKFILL_BATCH_ROWS: 1000,
+  // One cron run stops after this many batches, or once it has run for RUN_BUDGET_MS.
+  BACKFILL_MAX_BATCHES_PER_RUN: 60,
+  BACKFILL_RUN_BUDGET_MS: 60 * 1000,
+  // Wait between batches, so user queries run in between.
+  BACKFILL_PAUSE_MS: 500,
+  // How long an isolate keeps a "copy not complete" answer before reading the state row again.
+  // A complete copy is remembered for the life of the isolate.
+  READY_RECHECK_MS: 5 * 60 * 1000,
+});
+// How many rows of each collection a Worker isolate loads into its in-memory store on first use.
+// VENDORS matches the bootstrap payload cap (MAX_BOOTSTRAP_VENDORS in storeService.getBootstrapData):
+// this.vendors is one in-memory cache shared by both paths.
+const STORE_HYDRATION_READ_LIMITS = Object.freeze({
+  VENDORS: 500,
+  RFQS: 100,
+  EVALUATIONS: 100,
+  CATALOGUE: 100,
+  BUYER_ACCOUNTS: 500,
+  AI_FEED: 100,
+  AUDIT_LOGS: 100,
+  NOTIFICATIONS: 100,
+  PAYMENT_LINKS: 100,
 });
 // Public-vendor lookups by major category read the indexed major_category column. The limits
 // bound how many vendor rows one lookup returns and how many category signals it accepts.
@@ -485,6 +614,16 @@ const D1_RETRY_CONFIG = Object.freeze({
   MAX_ATTEMPTS: 3,
   BACKOFF_BASE_MS: 250,
   BACKOFF_JITTER_MS: 100,
+  READ_RETRY_BACKOFF_MS: Object.freeze([80, 180, 350]),
+  READ_RETRY_JITTER_MS: 40,
+});
+// D1 Sessions API, used only when the env var is 'true' (see d1Bridge.getRequestD1Session).
+// Each request's first query goes to the primary, so a request starts from the latest data;
+// its later queries can be answered by a read replica near the Worker.
+const D1_SESSION_CONFIG = Object.freeze({
+  ENABLED_ENV_VAR: 'D1_READ_REPLICATION_ENABLED',
+  ENABLED_VALUE: 'true',
+  FIRST_QUERY_CONSTRAINT: 'first-primary',
 });
 const STORE_HYDRATION_CONFIG = Object.freeze({
   // Frontend log ingestion never reads the store, so it must not wait for a load.
@@ -492,29 +631,57 @@ const STORE_HYDRATION_CONFIG = Object.freeze({
   // After a failed load, store-backed requests fail fast for this long instead of starting another load.
   FAILURE_BACKOFF_MS: 5000,
   FAILURE_RETRY_AFTER_SECONDS: 5,
+  // Explicit allowlist of route prefixes that still have any legacy storeService-backed handlers.
+  // Any unknown /api/* path (such as /api/.env or scanner 404 probes) falls outside this list and
+  // skips the 8-table cold-isolate hydrateFromDB() batch before Express returns 404.
+  HYDRATED_PREFIXES: Object.freeze([
+    '/graphql',
+    '/api/graphql',
+    '/api/rfqs',
+    '/api/vendors',
+    '/api/buyer-accounts',
+    '/api/bootstrap',
+    '/api/evaluations',
+    '/api/audit',
+    '/api/ai-feed',
+    '/api/system-config',
+    '/api/support-chat',
+    '/api/catalogue',
+    '/api/reports',
+  ]),
   SKIP_PATHS: Object.freeze([
     '/',
     '/health',
+    '/api/admin/accounts',
     '/api/action-center/communications',
     '/api/approvals',
     '/api/auth',
     '/api/bot',
     '/api/buyer-accounts/active',
+    '/api/buyer-accounts/analytics',
+    '/api/buyer-accounts/kpi-stats',
+    '/api/buyer-accounts/subscription-pricing',
     '/api/buyer-profile',
+    '/api/category-manager/category-summary',
     '/api/category-manager/dashboard',
     '/api/crypto',
     '/api/db',
     '/api/document-vault',
     '/api/enterprise-inquiries',
     '/api/internal-tasks',
+    '/api/login-logs',
     '/api/notifications',
     '/api/payment-dues',
     '/api/pincode',
+    '/api/rfqs/call-webhook',
+    '/api/scorecard',
     '/api/subscriptions',
     '/api/tickets',
+    '/api/transactional-emails',
     '/api/user-preferences',
     '/api/vendor-ingestion',
     '/api/vendors/heartbeat',
+    '/api/vendors/kpi-stats',
     '/api/vendors/presence',
     '/api/vendors/public',
     '/api/vendors/rfq-credits',
@@ -523,6 +690,11 @@ const STORE_HYDRATION_CONFIG = Object.freeze({
     '/api/zoho',
   ]),
   DIRECT_GET_PATH_PATTERNS: Object.freeze([
+    /^\/api\/bootstrap$/,
+    /^\/api\/buyer-accounts$/,
+    /^\/api\/rfqs$/,
+    /^\/api\/rfqs\/all$/,
+    /^\/api\/rfqs\/(?!summary$|email-gateway$|attachments$)[^/]+$/,
     /^\/api\/rfqs\/[^/]+\/vendor-candidates$/,
     /^\/api\/vendors\/[^/]+$/,
     /^\/api\/vendors\/[^/]+\/rfq-credits$/,
@@ -534,6 +706,9 @@ const STORE_HYDRATION_CONFIG = Object.freeze({
     /^\/api\/buyer-accounts\/[^/]+\/payment-history$/,
     /^\/api\/buyer-accounts\/[^/]+\/uploaded-vendors$/,
     /^\/api\/buyer-accounts\/[^/]+\/documents$/,
+    /^\/api\/buyer-accounts\/[^/]+\/payment-links$/,
+    /^\/api\/buyer-accounts\/[^/]+\/payment-links\/[^/]+\/invoice$/,
+    /^\/api\/evaluations\/requests$/,
     /^\/api\/vendors\/[^/]+\/credit-history$/,
     /^\/api\/vendors\/[^/]+\/communications$/,
     /^\/api\/vendors\/[^/]+\/payment-history$/,
@@ -641,6 +816,8 @@ const AUTH_MESSAGES = {
     'We could not deliver your verification code by email or SMS right now. Please try again in a few minutes.',
   OTP_EMAIL_DELIVERY_FAILED:
     'We could not send the verification email right now, so registration cannot be verified. Please try again in a few minutes.',
+  PROCUCEV_SIGNIN_EMAIL_OTP_DELIVERY_FAILED:
+    'We could not send the verification email to your @procucev.com address right now, so sign-in verification could not be completed. Please wait a few minutes and try again, or ask your administrator to check the SMTP settings.',
   OTP_SMS_DELIVERY_FAILED:
     'We could not send the verification SMS right now, so registration cannot be verified. Please try again in a few minutes.',
   ACCOUNT_INACTIVE:
@@ -669,6 +846,10 @@ const AUTH_MESSAGES = {
     'Vendor Directory sign-in is temporarily unavailable because the database could not be reached. Please retry in a few minutes.',
   VENDOR_DIRECTORY_INACTIVITY_TIMEOUT:
     'Your directory session ended due to 5 minutes of inactivity. Please sign in again.',
+  PROCUCEV_EMAIL_OTP_REQUIRED:
+    'Email OTP verification is mandatory for @procucev.com accounts. Please enter the 6-digit verification code sent to your @procucev.com email.',
+  PROCUCEV_EMAIL_VERIFICATION_REQUIRED:
+    'Your @procucev.com account must complete email OTP verification before signing in. Please verify using Email OTP.',
 };
 
 const DOCUMENT_VAULT_MESSAGES = Object.freeze({
@@ -694,6 +875,7 @@ const APPROVAL_MESSAGES = Object.freeze({
   PASSWORD_CONFIGURATION_UNAVAILABLE: 'Approver password verification is not configured. Contact an administrator.',
   OTP_SENT: 'Verification OTP sent to the approver email.',
   OTP_INVALID: 'Invalid or expired OTP code. Please request a new OTP.',
+  OTP_NOT_DELIVERED: 'The verification code could not be emailed to {email} because the mail service is unavailable, so no code was issued. Use the approver password instead, or request a new code in a few minutes.',
   APPROVER_EMAIL_NOT_CONFIGURED: 'No email address is configured for this approver.',
 });
 
@@ -1365,12 +1547,55 @@ const DEFAULT_CATEGORY_TAXONOMY = require('./categoryTaxonomyMaster.json');
 // environment only and never leave the server. Supports a comma-separated list
 // of multiple keys in GEMINI_API_KEY with round-robin sequential rotation per request
 // to expand rate limits on free tier accounts.
-// Gemini extraction policy is intentionally code-owned rather than environment
-// configurable: one operation may run for up to fifteen minutes, with fixed input
-// limits that protect memory and provider payload size.
+// Model chains are configurable via environment variables (both Node.js process.env
+// and Cloudflare Worker bindings via globalThis.__CF_ENV__) with safe code defaults:
+// - UI dashboard ("AI RFQ extract"): GEMINI_UI_MODELS (fallback GEMINI_MODELS) — fastest first.
+// - Background email ingestion & vendor quotes: GEMINI_EMAIL_MODELS — best accuracy first.
 const GEMINI_TOTAL_BUDGET_MS = Number(process.env.GEMINI_TOTAL_BUDGET_MS || 15 * 60 * 1000);
 const GEMINI_MAX_DOCUMENT_BYTES = 25 * 1024 * 1024;
 const GEMINI_MAX_DOCUMENT_TEXT_CHARS = 300000;
+
+const DEFAULT_UI_GEMINI_MODELS = Object.freeze([
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
+  'gemini-4-hydrogen',
+  'gemini-3.8-flash',
+  'gemini-3.7-flash',
+  'gemini-3.6-flash',
+  'gemini-3.5-flash',
+]);
+
+const DEFAULT_EMAIL_GEMINI_MODELS = Object.freeze([
+  'gemini-4-hydrogen',
+  'gemini-3.8-flash',
+  'gemini-3.7-flash',
+  'gemini-3.6-flash',
+  'gemini-3.5-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
+]);
+
+function readGeminiEnv(key) {
+  const procVal = typeof process !== 'undefined' && process.env ? process.env[key] : undefined;
+  if (procVal !== undefined && String(procVal).trim() !== '') {
+    return String(procVal);
+  }
+  const cfVal = typeof globalThis !== 'undefined' && globalThis.__CF_ENV__ ? globalThis.__CF_ENV__[key] : undefined;
+  if (cfVal !== undefined && String(cfVal).trim() !== '') {
+    return String(cfVal);
+  }
+  return '';
+}
+
+function parseGeminiModelList(raw) {
+  if (!raw) return [];
+  const list = Array.isArray(raw) ? raw : String(raw).split(',');
+  return Array.from(new Set(list.map((m) => String(m || '').trim()).filter(Boolean)));
+}
+
+let geminiModelsOverride = null;
+let geminiEmailModelsOverride = null;
+let geminiFastModelsOverride = null;
 
 const GEMINI_CONFIG = {
   API_KEYS: (typeof process !== 'undefined' && process.env && process.env.GEMINI_API_KEYS) ||
@@ -1389,19 +1614,44 @@ const GEMINI_CONFIG = {
       : (process.env.NODE_ENV === 'test' ? 0 : 60000)
   ),
   BASE_URL: process.env.GEMINI_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta/models',
-  // Ordered models attempted in sequence: gemini-3.5-flash-lite down to reasoning fallback models.
-  // Extraction automatically advances through the backup models upon error or 503 overload.
-  // Code-owned model chain to prevent runtime environment discrepancies or accidental configuration drift.
-  MODELS: [
-    'gemini-3.5-flash-lite',
-    'gemini-3.1-flash-lite',
-    'gemini-3.8-flash',
-    'gemini-3.7-flash',
-    'gemini-3.6-flash',
-    'gemini-3.5-flash',
-  ],
+  // Ordered models for UI dashboard extraction ("AI RFQ extract"): fastest Flash-Lite first.
+  // Configurable via GEMINI_UI_MODELS (or legacy GEMINI_MODELS) in .env / Cloudflare Worker vars.
+  get MODELS() {
+    if (geminiModelsOverride !== null) return geminiModelsOverride;
+    const fromEnv = parseGeminiModelList(readGeminiEnv('GEMINI_UI_MODELS') || readGeminiEnv('GEMINI_MODELS'));
+    return fromEnv.length > 0 ? fromEnv : [...DEFAULT_UI_GEMINI_MODELS];
+  },
+  set MODELS(val) {
+    geminiModelsOverride = val === null || val === undefined ? null : parseGeminiModelList(val);
+  },
+  get UI_MODELS() {
+    return this.MODELS;
+  },
+  set UI_MODELS(val) {
+    this.MODELS = val;
+  },
+  // Ordered models for background email RFQ & vendor quote extraction: highest accuracy first.
+  // Configurable via GEMINI_EMAIL_MODELS in .env / Cloudflare Worker vars.
+  get EMAIL_MODELS() {
+    if (geminiEmailModelsOverride !== null) return geminiEmailModelsOverride;
+    const fromEnv = parseGeminiModelList(readGeminiEnv('GEMINI_EMAIL_MODELS'));
+    return fromEnv.length > 0 ? fromEnv : [...DEFAULT_EMAIL_GEMINI_MODELS];
+  },
+  set EMAIL_MODELS(val) {
+    geminiEmailModelsOverride = val === null || val === undefined ? null : parseGeminiModelList(val);
+  },
+  // Fast lightweight chain for UI low-output structured tasks (schema-mapping, metadata, classification).
+  // Configurable via GEMINI_FAST_MODELS; defaults to the active UI MODELS chain when unset.
+  get FAST_MODELS() {
+    if (geminiFastModelsOverride !== null) return geminiFastModelsOverride;
+    const fromEnv = parseGeminiModelList(readGeminiEnv('GEMINI_FAST_MODELS'));
+    return fromEnv.length > 0 ? fromEnv : [...this.MODELS];
+  },
+  set FAST_MODELS(val) {
+    geminiFastModelsOverride = val === null || val === undefined ? null : parseGeminiModelList(val);
+  },
   get PRIMARY_MODEL() {
-    return this.MODELS[0] || 'gemini-3.5-flash-lite';
+    return this.MODELS[0] || DEFAULT_UI_GEMINI_MODELS[0];
   },
   set PRIMARY_MODEL(val) {
     if (val) {
@@ -1415,11 +1665,29 @@ const GEMINI_CONFIG = {
     const list = Array.isArray(arr) ? arr : (typeof arr === 'string' ? arr.split(',').map((m) => m.trim()) : []);
     this.MODELS = Array.from(new Set([this.PRIMARY_MODEL, ...list].filter(Boolean)));
   },
-  // Kept as a mutable compatibility field for tests and old callers, but zero
-  // means there is no per-model timeout. Production uses only TOTAL_BUDGET_MS.
+  // Per-model timeout prevents a stalled upstream socket from hanging a synchronous
+  // upload while giving large 200-500 item PDFs ample time to stream output tokens.
   REQUEST_TIMEOUT_MS: Number(process.env.GEMINI_REQUEST_TIMEOUT_MS || 0),
-  PER_MODEL_TIMEOUT_MS: Number(process.env.GEMINI_PER_MODEL_TIMEOUT_MS || 0),
+  PER_MODEL_TIMEOUT_MS: Number(
+    process.env.GEMINI_PER_MODEL_TIMEOUT_MS !== undefined
+      ? process.env.GEMINI_PER_MODEL_TIMEOUT_MS
+      : 90000
+  ),
+  EMAIL_PER_MODEL_TIMEOUT_MS: Number(
+    process.env.GEMINI_EMAIL_PER_MODEL_TIMEOUT_MS !== undefined
+      ? process.env.GEMINI_EMAIL_PER_MODEL_TIMEOUT_MS
+      : 180000
+  ),
+  FAST_TASK_TIMEOUT_MS: Number(process.env.GEMINI_FAST_TASK_TIMEOUT_MS || 15000),
   TOTAL_BUDGET_MS: GEMINI_TOTAL_BUDGET_MS,
+  EXTRACTION_BUDGET_MS: Number(process.env.GEMINI_EXTRACTION_BUDGET_MS || 180000),
+  EMAIL_EXTRACTION_BUDGET_MS: Number(process.env.GEMINI_EMAIL_EXTRACTION_BUDGET_MS || GEMINI_TOTAL_BUDGET_MS),
+  // Explicit thinkingLevel for Gemini 3.x / 4.x models:
+  // - UI Flash-Lite uses MINIMAL; UI full Flash/Gemini 4 uses LOW (fastest interactive response).
+  // - Background email RFQ & quote extraction uses HIGH (highest reasoning accuracy).
+  THINKING_LEVEL: readGeminiEnv('GEMINI_THINKING_LEVEL') || 'MINIMAL',
+  FLASH_THINKING_LEVEL: readGeminiEnv('GEMINI_FLASH_THINKING_LEVEL') || 'LOW',
+  EMAIL_THINKING_LEVEL: readGeminiEnv('GEMINI_EMAIL_THINKING_LEVEL') || 'HIGH',
   MIN_ATTEMPT_MS: 0,
   MAX_DOCUMENT_BYTES: GEMINI_MAX_DOCUMENT_BYTES,
   MAX_DOCUMENT_TEXT_CHARS: GEMINI_MAX_DOCUMENT_TEXT_CHARS,
@@ -1429,12 +1697,54 @@ const GEMINI_CONFIG = {
   MAX_CONSECUTIVE_REJECTIONS: 2,
   // Maximum number of API keys attempted per individual model before advancing
   // to the next fallback model in the chain (prevents long key-retry loops on rate limits).
-  MAX_KEY_ATTEMPTS_PER_MODEL: Number(process.env.GEMINI_MAX_KEY_ATTEMPTS_PER_MODEL || 3),
+  MAX_KEY_ATTEMPTS_PER_MODEL: Number(process.env.GEMINI_MAX_KEY_ATTEMPTS_PER_MODEL || 2),
   // Automatic model recovery interval: resets active model index back to primary model (0)
   // daily or after the cooldown period so refreshed daily quotas can be utilized.
   MODEL_RESET_TTL_MS: Number(process.env.GEMINI_MODEL_RESET_TTL_MS || 24 * 60 * 60 * 1000),
   TEMPERATURE: 0,
 };
+
+// ==============================================================================
+// HYBRID SPREADSHEET EXTRACTION CONFIGURATION
+// ==============================================================================
+// Deterministic-first Excel/CSV/TSV parser configuration shared across portal
+// uploads and pipe-delimited tabular text. High-confidence tables extract 100%
+// of rows locally in < 20ms and only ask Gemini Flash-Lite for tiny cover
+// metadata or (when column headers are unfamiliar) a 20-row schema map.
+const SPREADSHEET_EXTRACTION_CONFIG = Object.freeze({
+  CONFIDENCE_THRESHOLD: 0.85,
+  AI_SAMPLE_ROWS: 20,
+  METADATA_SAMPLE_ITEMS: 12,
+  MAX_METADATA_HEADER_ROWS: 18,
+  MAX_TABLES_PER_SHEET: 20,
+  MAX_SHEETS: 30,
+  MAX_ROWS_PER_SHEET: 5000,
+  MAX_COLS_PER_ROW: 60,
+  CHUNK_TEXT_THRESHOLD_CHARS: 6000,
+  CHUNK_TEXT_MAX_CHARS: 6000,
+  CHUNK_TEXT_MAX_LINES: 50,
+  CHUNK_CONCURRENCY: 4,
+  PDF_PAGES_PER_BATCH: Number(process.env.GEMINI_PDF_PAGES_PER_BATCH || 4),
+  PDF_BATCH_CONCURRENCY: Number(process.env.GEMINI_PDF_BATCH_CONCURRENCY || 4),
+  PDF_MAX_BATCHES: Number(process.env.GEMINI_PDF_MAX_BATCHES || 20),
+  PDF_BATCH_MODEL_TIMEOUT_MS: Number(process.env.GEMINI_PDF_BATCH_TIMEOUT_MS || 45000),
+  NON_ITEM_ROW_PATTERNS: Object.freeze([
+    /^(?:grand\s*)?total(?:\s*(?:amount|value|cost|price|qty|quantity|inr|rs|usd))?[\s:.-]*$/i,
+    /^sub[\s-]*total(?:\s*(?:amount|value|cost|price))?[\s:.-]*$/i,
+    /^(?:net|gross)\s*(?:total|amount|payable|value)[\s:.-]*$/i,
+    /^(?:gst|igst|cgst|sgst|vat|tax|taxes|duties)\b/i,
+    /^(?:freight|transport(?:ation)?|delivery|shipping|packing|forwarding|p\s*&\s*f|insurance|installation|commissioning|handling|loading|unloading)\s*(?:charges?|cost|extra|fee|@)?[\s:.-]*$/i,
+    /^(?:discount|less\s*discount|round(?:ing)?\s*off|other\s*charges?)[\s:.-]*$/i,
+    /^(?:terms?\s*(?:&|and)?\s*conditions?|payment\s*terms?|general\s*notes?|notes?|remarks?|important\s*note|disclaimer|validity|warranty|delivery\s*schedule|commercial\s*terms?)[\s:.-]*$/i,
+  ]),
+  GENERIC_SHEET_NAMES: Object.freeze(new Set([
+    'sheet1', 'sheet2', 'sheet3', 'sheet4', 'sheet5',
+    'boq', 'bom', 'rfq', 'items', 'itemlist', 'lineitems', 'main', 'data', 'list',
+    'requisition', 'requirement', 'requirements', 'enquiry', 'inquiry', 'indent',
+    'annexure', 'annexure1', 'annexure2', 'appendix', 'schedule', 'template', 'summary',
+    'quotation', 'quote', 'final', 'revised', 'master', 'details', 'input', 'sheet', 'pdf',
+  ])),
+});
 
 // ==============================================================================
 // RFQ DOCUMENT ATTACHMENTS
@@ -2054,15 +2364,9 @@ const VENDOR_EMAIL_GATEWAY_CONFIG = {
     return String(process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS || '').trim();
   },
   // Dedicated vendor direct quotation mailbox. Read from VENDOR_DIRECT_RFQ_EMAIL_ADDRESS
-  // or legacy VENDOR_EMAIL_GATEWAY_ADDRESS / VENDOR_EMAIL_GATEWAY_USER at access time and
-  // never defaulted. An empty string means the vendor mailbox is not configured.
+  // at access time and never defaulted. An empty string means the vendor mailbox is not configured.
   get GATEWAY_ADDRESS() {
-    return String(
-      process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS ||
-      process.env.VENDOR_EMAIL_GATEWAY_ADDRESS ||
-      process.env.VENDOR_EMAIL_GATEWAY_USER ||
-      ''
-    ).trim();
+    return String(process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS || '').trim();
   },
   DEFAULT_FROM_NAME: 'Procucev Enterprise',
 };
@@ -2072,18 +2376,8 @@ const VENDOR_EMAIL_GATEWAY_CONFIG = {
  */
 function getConfiguredVendorMailboxes(env = process.env) {
   const safeEnv = env || process.env || {};
-  const inviteAddress = String(
-    safeEnv.VENDOR_INVITE_EMAIL_ADDRESS ||
-    safeEnv.VENDOR_INVITE_GMAIL_SENDER_EMAIL ||
-    ''
-  ).trim();
-  const directRfqAddress = String(
-    safeEnv.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS ||
-    safeEnv.VENDOR_DIRECT_RFQ_GMAIL_SENDER_EMAIL ||
-    safeEnv.VENDOR_EMAIL_GATEWAY_ADDRESS ||
-    safeEnv.VENDOR_EMAIL_GATEWAY_USER ||
-    ''
-  ).trim();
+  const inviteAddress = String(safeEnv.VENDOR_INVITE_EMAIL_ADDRESS || '').trim();
+  const directRfqAddress = String(safeEnv.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS || '').trim();
   return {
     inviteAddress,
     directRfqAddress,
@@ -2111,7 +2405,7 @@ const V0_QUOTES_DISPATCH_WINDOW_MS = 48 * 60 * 60 * 1000;
 //  ---------    -----    -----------------------------------------
 //  SMS          5 min    Within 5 minutes of RFQ creation
 //  Call         6 h      After 6 hours — voice reminder (logic preserved, telephony deferred)
-//  WhatsApp     12 h     After another 6 hours (12h total) — WhatsApp interactive reminder
+//  WhatsApp     12 h     After 12 hours — WhatsApp interactive reminder (must be set via CHASER_WHATSAPP_DELAY_MS env var)
 //  Email        24 h     After 24 hours — formal email reminder with full RFQ details
 //
 const FIVE_MINUTES_MS = 5 * 60 * 1000;
@@ -2129,12 +2423,45 @@ function resolveChaserDelay(envVal, defaultMs) {
   return defaultMs;
 }
 
+/**
+ * RFQ chaser message delays in milliseconds.
+ * Defaults to 5m (SMS), 6h (Call), 12h (WhatsApp), 24h (Email) when env vars are unset.
+ */
 const CHASER_DELAYS = {
   SMS_MS: resolveChaserDelay(process.env.CHASER_SMS_DELAY_MS, FIVE_MINUTES_MS),
   CALL_MS: resolveChaserDelay(process.env.CHASER_CALL_DELAY_MS, SIX_HOURS_MS),
   WHATSAPP_MS: resolveChaserDelay(process.env.CHASER_WHATSAPP_DELAY_MS, TWELVE_HOURS_MS),
   EMAIL_MS: resolveChaserDelay(process.env.CHASER_EMAIL_DELAY_MS, TWENTY_FOUR_HOURS_MS),
 };
+
+/**
+ * IST (Asia/Kolkata, UTC+05:30) business window for AI Voice Call (+6h) and WhatsApp (+12h) follow-ups.
+ * Counts only minutes inside 09:00 AM - 09:00 PM IST.
+ */
+const FOLLOW_UP_BUSINESS_HOURS = {
+  IST_UTC_OFFSET_MINUTES: 5 * 60 + 30,
+  OPEN_MINUTE_OF_DAY: 9 * 60,
+  CLOSE_MINUTE_OF_DAY: 21 * 60,
+};
+
+const ACCOUNT_CREDENTIALS_MAILBOX_CHANNEL = 'notifications';
+
+/**
+ * Returns the configured notifications sender mailbox from environment variables.
+ * Never hardcodes email addresses — reads NOTIFICATIONS_EMAIL_ADDRESS,
+ * NOTIFICATIONS_GMAIL_SENDER_EMAIL, or OTP_GMAIL_SENDER_EMAIL.
+ * @param {NodeJS.ProcessEnv} [env=process.env]
+ * @returns {string}
+ */
+function getConfiguredNotificationsMailbox(env = process.env) {
+  const src = env && typeof env === 'object' ? env : {};
+  return String(
+    src.NOTIFICATIONS_EMAIL_ADDRESS ||
+    src.NOTIFICATIONS_GMAIL_SENDER_EMAIL ||
+    src.OTP_GMAIL_SENDER_EMAIL ||
+    ''
+  ).trim();
+}
 
 const PRESENCE_ONLINE_THRESHOLD_MS = 10 * 60 * 1000;
 const PRESENCE_MIN_WRITE_INTERVAL_MS = 2 * 60 * 1000;
@@ -2606,6 +2933,11 @@ const RFQ_CREATION_ERRORS = Object.freeze({
   TITLE_REQUIRED: 'An RFQ needs a title before it can be created. Enter a title and submit again.',
   GATEWAY_ADDRESS_NOT_CONFIGURED: 'This RFQ asks for an intake mailbox notification, but no gateway address is configured, so the RFQ was not created. Set EMAIL_GATEWAY_ADDRESS on the backend and retry.',
   FREE_CREDITS_EXHAUSTED: `Your ${BUYER_FREE_TRIAL_RFQ_CREDITS} free trial RFQ credits for V1/V2/V3 have been fully used. Upgrade to a paid plan to raise more V1/V2/V3 RFQs, or continue using V0 Free Starter for Procucev Network RFQs.`,
+});
+
+const RFQ_INQUIRY_MESSAGES = Object.freeze({
+  VENDOR_REPLY_FORBIDDEN:
+    'Only the buyer or a category manager can reply to a vendor inquiry. To add to your question, post a new message on it instead.',
 });
 
 const RFQ_NOTIFICATION_MESSAGES = Object.freeze({
@@ -3874,11 +4206,56 @@ const VENDOR_DIRECTORY_LOGOUT_REASONS = Object.freeze({
   SESSION_EXPIRED: 'SESSION_EXPIRED',
 });
 
+const PROCUCEV_CORPORATE_EMAIL_DOMAIN = '@procucev.com';
+const MASKED_CONFIDENTIAL_VENDOR_PREFIX = 'Procucev Verified Vendor #';
+const PROCUCEV_VERIFIED_STATUSES = Object.freeze([
+  'EMAIL_VERIFIED',
+  'VERIFIED',
+  'ACCEPTED',
+  'ACTIVE',
+]);
+const PROCUCEV_UNVERIFIED_STATUSES = Object.freeze([
+  'PENDING_ONBOARDING',
+  'PENDING_EMAIL_VERIFICATION',
+  'UNVERIFIED',
+  'REJECTED',
+]);
+
+/**
+ * Safely checks whether an email address belongs to the @procucev.com corporate domain.
+ */
+function isProcucevCorporateEmail(email) {
+  return typeof email === 'string' && email.trim().toLowerCase().endsWith(PROCUCEV_CORPORATE_EMAIL_DOMAIN);
+}
+
+/**
+ * Determines whether the authenticated user is authorized to view unmasked vendor
+ * company names, email addresses, and phone numbers.
+ * Granted only to category_manager, admin, or OTP-verified @procucev.com buyers.
+ */
+function canAccessUnmaskedVendorContacts(user) {
+  if (!user || typeof user !== 'object') return false;
+  const role = String(user.role || '').trim().toLowerCase();
+  if (role === 'category_manager' || role === 'admin') return true;
+  if (role === 'buyer' && isProcucevCorporateEmail(user.email)) {
+    if (user.emailVerified === false || user.procucevEmailVerified === false) {
+      return false;
+    }
+    const normStatus = String(user.verificationStatus || '').trim().toUpperCase();
+    if (PROCUCEV_UNVERIFIED_STATUSES.includes(normStatus)) {
+      return false;
+    }
+    return true;
+  }
+  return false;
+}
+
 const VENDOR_DIRECTORY_AUTH_CONFIG = Object.freeze({
   INACTIVITY_TIMEOUT_SECONDS: 300,
+  ACTIVITY_WRITE_THROTTLE_SECONDS: 60,
   OTP_TTL_SECONDS: 300,
   MAX_OTP_ATTEMPTS: 5,
-  ALLOWED_EMAIL_DOMAIN: '@procucev.com',
+  ALLOWED_EMAIL_DOMAIN: PROCUCEV_CORPORATE_EMAIL_DOMAIN,
   REQUIRED_ROLE: 'category_manager',
   SESSION_SCOPE: 'vendor_directory',
 });
@@ -4589,6 +4966,31 @@ const API_NO_STORE_HEADERS = Object.freeze({
   EXPIRES: '0',
 });
 
+const ADMIN_ACCOUNT_LIMITS = {
+  AUTO_FULL_RETURN_THRESHOLD: 2500,
+  LARGE_DB_DEFAULT_PAGE_LIMIT: 250,
+  MAX_PAGE_LIMIT: 5000,
+  COUNTS_CACHE_TTL_MS: 30000,
+  MIN_SEARCH_LENGTH: 2,
+  PHONE_EXACT_MIN_DIGITS: 7,
+};
+
+const ADMIN_ACCOUNT_MESSAGES = {
+  CREATED: 'Account created and synced with identity and portal role tables.',
+  CONVERTED: 'Account portal role switched and active sessions revoked.',
+  DELETED: 'Account deleted and active sessions revoked.',
+  NOT_FOUND: 'Account not found.',
+  CANNOT_DELETE_SELF: 'You cannot delete the currently authenticated administrator account.',
+  CANNOT_MODIFY_STAFF: 'Administrator and Category Manager accounts cannot be converted or deleted from this control plane.',
+  EMAIL_ALREADY_EXISTS: 'An account with this email address already exists.',
+  PHONE_ALREADY_EXISTS: 'An account with this mobile number already exists.',
+  EMAIL_AND_PHONE_EXIST: 'An account with this email address and mobile number already exists.',
+  ALREADY_TARGET_ROLE: 'Account is already assigned to this portal role.',
+  DEFAULT_VENDOR_CATEGORY: 'General Engineering',
+  DEFAULT_VENDOR_STATUS: 'CONDITIONAL / UNDER REVIEW',
+  DEFAULT_BUYER_STATUS: 'ACTIVE_VERIFIED',
+};
+
 module.exports = {
   USER_PREFERENCE_CONFIG,
   VENDOR_UPLOAD_HISTORY_CONFIG,
@@ -4644,6 +5046,12 @@ module.exports = {
   VENDOR_DIRECTORY_SESSION_STATUS,
   VENDOR_DIRECTORY_LOGOUT_REASONS,
   VENDOR_DIRECTORY_AUTH_CONFIG,
+  PROCUCEV_CORPORATE_EMAIL_DOMAIN,
+  PROCUCEV_VERIFIED_STATUSES,
+  PROCUCEV_UNVERIFIED_STATUSES,
+  MASKED_CONFIDENTIAL_VENDOR_PREFIX,
+  isProcucevCorporateEmail,
+  canAccessUnmaskedVendorContacts,
   INDIAN_STATES,
   normalizePoDate,
   VENDOR_INGESTION_SESSION_STATUS,
@@ -4671,6 +5079,8 @@ module.exports = {
   TIME_HORIZON_TYPES,
   CATEGORY_REVIEW_ACTIONS,
   DISPATCH_TEMPLATES,
+  CHASER_DELAYS,
+  FOLLOW_UP_BUSINESS_HOURS,
   RFQ_SUMMARY_CONFIG,
   BUYER_ACCOUNT_RESOLUTION,
   SOURCING_MODES,
@@ -4689,6 +5099,9 @@ module.exports = {
   INFRASTRUCTURE_HEALTH,
   DATABASE_QUERY_LOGGING,
   DATABASE_QUERY_CACHE,
+  VENDOR_STAT_SNAPSHOT_CONFIG,
+  VENDOR_SEARCH_TEXT_CONFIG,
+  STORE_HYDRATION_READ_LIMITS,
   PUBLIC_VENDOR_MAJOR_LOOKUP_CONFIG,
   PINCODE_LOOKUP_CONFIG,
   DEPRECATED_DATABASE_TABLES,
@@ -4697,6 +5110,7 @@ module.exports = {
   CHANNEL_DISPATCH_CONCURRENCY,
   D1_OVERLOAD_CONFIG,
   D1_RETRY_CONFIG,
+  D1_SESSION_CONFIG,
   SYSTEM_ACTOR_EMAIL,
   RFQ_DEFAULTS,
   QUALIFICATION_PILLARS,
@@ -4722,6 +5136,7 @@ module.exports = {
   QUOTE_DOCUMENT_EXTRACTOR_CONFIG,
   resolveAttachmentContentType,
   GEMINI_CONFIG,
+  SPREADSHEET_EXTRACTION_CONFIG,
   GEMINI_INLINE_MIME_TYPES,
   EXTRACTION_REASON_MESSAGES,
   EMAIL_INGESTION_CONFIG,
@@ -4731,9 +5146,11 @@ module.exports = {
   EMAIL_RFQ_SCENARIOS,
   GMAIL_GATEWAY_LABELS,
   VENDOR_MAILBOX_CHANNELS,
+  ACCOUNT_CREDENTIALS_MAILBOX_CHANNEL,
   VENDOR_INVITE_ORIGINS,
   VENDOR_EMAIL_GATEWAY_CONFIG,
   getConfiguredVendorMailboxes,
+  getConfiguredNotificationsMailbox,
   EMAIL_GATEWAY_MESSAGES,
   EMAIL_GATEWAY_DELIVERY_KIND,
   VENDOR_INVITE_PORTAL_REDIRECT_NOTIFICATION,
@@ -4746,6 +5163,7 @@ module.exports = {
   VENDOR_FREE_CREDITS_LIMIT,
   RFQ_DOWNLOAD_ERRORS,
   RFQ_CREATION_ERRORS,
+  RFQ_INQUIRY_MESSAGES,
   RFQ_NOTIFICATION_MESSAGES,
   RFQ_NOTIFICATION_ERROR_CODES,
   VENDOR_CREDITS_EXHAUSTED_NOTIFICATION,
@@ -4834,14 +5252,20 @@ module.exports = {
   EVENT_OUTBOX_LEASE_MS,
   EVENT_OUTBOX_RETRY_BASE_MS,
   EVENT_OUTBOX_RETRY_MAX_MS,
+  EVENT_OUTBOX_MAIL_COOLDOWN_DEFER_MIN_MS,
+  EVENT_OUTBOX_MAIL_COOLDOWN_DEFER_MAX_MS,
   EVENT_OUTBOX_ENQUEUE_ATTEMPTS,
   EVENT_OUTBOX_ENQUEUE_RETRY_MS,
   EVENT_OUTBOX_POLL_INTERVAL_MS,
   EVENT_OUTBOX_RETENTION_DAYS,
   EVENT_OUTBOX_PURGE_BATCH_SIZE,
+  EVENT_OUTBOX_PURGE_MAX_BATCHES_PER_RUN,
   D1_NOTIFICATION_INSERT_BATCH_SIZE,
   EVENT_OUTBOX_NOTIFICATION_BATCH_SIZE,
   RFQ_AUTO_CLOSE_AFTER_MS,
+  VENDOR_BUYER_VISIBILITY_WINDOW_MS,
+  VENDOR_RFQ_HIDDEN_FIELDS,
+  VENDOR_RFQ_AWARD_FIELDS,
   RFQ_AUTO_CLOSE_POLL_INTERVAL_MS,
   RFQ_AUTO_CLOSE_REASON,
   RFQ_QUOTES_SEALED_REASON,
@@ -4905,5 +5329,9 @@ module.exports = {
   STANDARDIZED_COMMUNICATION_SCENARIO_IDS,
   SCENARIO_TO_STANDARDIZED_CATEGORY,
   resolveStandardizedCommunicationCategory,
+  ADMIN_ACCOUNT_LIMITS,
+  ADMIN_ACCOUNT_MESSAGES,
+  normalizeSourcingMode,
+  isDirectVendorAddSupportedRfqMode,
 };
 

@@ -665,6 +665,28 @@ describe('Qua AI Transactional Email Templates Suite', () => {
       expect(resVendor.sent).toBe(true);
       expect(deliverVendorSpy).toHaveBeenCalled();
 
+      // Vendor 24h deadline reminder (Email 9) must default to direct RFQ mailbox
+      deliverVendorSpy.mockClear();
+      const prevDirectAddr = process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS;
+      process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS = 'direct-rfq@procucev.test';
+      try {
+        const resReminder = await sendTransactionalEmail('EMAIL_9_QUOTE_DEADLINE_REMINDER', 'vendor@test.com', FULL);
+        expect(resReminder.sent).toBe(true);
+        expect(deliverVendorSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            replyTo: 'direct-rfq@procucev.test',
+            from: expect.stringContaining('direct-rfq@procucev.test'),
+          }),
+          expect.any(String),
+          expect.objectContaining({
+            vendorChannel: 'direct',
+          })
+        );
+      } finally {
+        if (prevDirectAddr === undefined) delete process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS;
+        else process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS = prevDirectAddr;
+      }
+
       deliverSpy.mockRestore();
       deliverVendorSpy.mockRestore();
     });
@@ -773,6 +795,27 @@ describe('Qua AI Transactional Email Templates Suite', () => {
       expect(html).toContain('@media only screen and (max-width: 640px)');
       expect(html).toContain('.email-wrapper');
       expect(html).toContain('.email-container');
+    });
+
+    test('buildCmVendorOnboardingTemplate trims credentials and wraps them with user-select: all to avoid copying spaces', () => {
+      const { buildCmVendorOnboardingTemplate } = require('../src/services/transactionalEmailTemplates');
+      const result = buildCmVendorOnboardingTemplate({
+        to: '  vendor@supplier.com  ',
+        recipient_name: 'Vendor Contact',
+        buyer_organization_name: 'Acme Corp',
+        vendor_code: '  VND-101  ',
+        temp_password: '  Temp@1234  ',
+        contact_phone: '  9876543210  ',
+      });
+
+      expect(result.text).toContain('Login Email: vendor@supplier.com');
+      expect(result.text).toContain('Temporary Password: Temp@1234');
+      expect(result.text).toContain('Vendor Code: VND-101');
+      expect(result.text).toContain('Mobile Number: 9876543210');
+      expect(result.html).toContain('user-select: all');
+      expect(result.html).toContain('>vendor@supplier.com</code>');
+      expect(result.html).toContain('>Temp@1234</code>');
+      expect(result.html).toContain('>9876543210</code>');
     });
   });
 });

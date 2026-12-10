@@ -26,10 +26,16 @@ import {
   UserSession,
   RFQUpdatePayload,
   MajorMinorCategory,
+  AdminAccountRecord,
+  AdminAccountsCounts,
+  AdminAccountMutationResponse,
+  RouteDataKey,
+  RouteDataLoad,
 } from './types';
 import { authClient } from './authClient';
 import { logger } from './logger';
 import { installApiFetchPatch } from './apiFetchPatch';
+import { isRouteDataFresh, startRouteDataLoad } from './apiMutationTracker';
 import { isAbortOrPageUnloadError } from './errorUtils';
 
 installApiFetchPatch();
@@ -59,6 +65,10 @@ import {
   saveUserPreference,
 } from './userPreferencesClient';
 import {
+  fetchAdminAccounts,
+  type FetchAdminAccountsParams,
+} from './adminAccountsClient';
+import {
   SOURCING_MODES,
   RFQ_MODES,
   RFQ_MODE_LABELS,
@@ -70,6 +80,7 @@ import {
   isPlaceholderVendorCategory,
   normalizeVendorCategoryList,
   isVendorActive,
+  isMode2ProcucevAssignment,
   resolveBuyerSourcingMode,
   resolveVendorDisplayName,
   VENDOR_ACTIVE_STATUSES,
@@ -135,7 +146,8 @@ function buildOpportunityFromRFQ(rfq: RFQItem): VendorOpportunity {
     mode === 'mode_0' ||
     mode === 'v0' ||
     mode === 'version_0' ||
-    Boolean((rfq as any).isPublic);
+    Boolean((rfq as any).isPublic) ||
+    isMode2ProcucevAssignment(rfq);
 
   const isBuyerHidden = Boolean(rfq.buyerDetailsHidden);
 
@@ -146,8 +158,8 @@ function buildOpportunityFromRFQ(rfq: RFQItem): VendorOpportunity {
     buyer: isBuyerHidden
       ? 'Buyer details protected for 48 hours'
       : isNetwork
-      ? 'Procucev'
-      : (rfq.buyerAccountName || 'Invited Buyer'),
+        ? 'Procucev'
+        : (rfq.buyerAccountName || 'Invited Buyer'),
     buyerAccountId: isBuyerHidden || isNetwork ? undefined : rfq.buyerAccountId,
     buyerDetailsHidden: isBuyerHidden,
     buyerDetailsHiddenUntil: rfq.buyerDetailsHiddenUntil,
@@ -166,6 +178,7 @@ function buildOpportunityFromRFQ(rfq: RFQItem): VendorOpportunity {
     category: rfq.category || rfq.extractedEntities?.[0]?.majorCategory || '',
     sourcingMode: rfq.sourcingMode,
     assignedVendors: rfq.assignedVendors,
+    viewerAssignment: rfq.viewerAssignment,
     createdAt: rfq.createdAt,
     lineItems: (rfq.extractedEntities || []).map((ent: ExtractedEntity, idx: number) => ({
       id: ent.id || `item-${idx}`,
@@ -204,9 +217,21 @@ interface AppContextType {
   /** Null until the server returns the system config. Nothing is substituted. */
   systemConfig: SystemConfig | null;
   setSystemConfig: React.Dispatch<React.SetStateAction<SystemConfig | null>>;
+  /** True while `/api/bootstrap` (vendors, buyer accounts, evaluations, audit logs, config) is in flight, including re-fetches. */
   isLoadingDB: boolean;
+  /** True while RFQs are being fetched and none are loaded, so an empty `rfqs` is not yet a real "no RFQs". */
   isLoadingRFQs: boolean;
+  /** True while the bootstrap is in flight and no vendors are loaded, so an empty `buyerVendors` is not yet real. */
   isLoadingVendors: boolean;
+  /** True while the AI outreach feed is being fetched and none has loaded yet in this session. */
+  isLoadingAIFeed: boolean;
+  /**
+   * True while the signed-in buyer's account is being fetched and none has loaded yet in this
+   * session. The plan, credit and trial values derived from it are not known until this is false.
+   */
+  isLoadingActiveBuyerAccount: boolean;
+  /** True while the vendor RFQ credit balance is being fetched and none has loaded yet in this session. */
+  isLoadingVendorCredits: boolean;
   dbConnected: boolean;
   refreshFromDB: () => Promise<void>;
   refreshRFQs: () => Promise<void>;
@@ -221,6 +246,24 @@ interface AppContextType {
   ensureCategoryTaxonomy: (force?: boolean) => Promise<void>;
   ensureAIFeed: (force?: boolean) => Promise<void>;
   ensureActiveBuyerAccount: (force?: boolean) => Promise<void>;
+
+  // Admin Account Control & Live Parity Snapshot
+  adminAccounts: AdminAccountRecord[];
+  adminAccountsCounts: AdminAccountsCounts | null;
+  adminAccountsTotalMatching: number;
+  adminAccountsHasMore: boolean;
+  isLoadingAdminAccounts: boolean;
+  adminAccountsError: string | null;
+  refreshAdminAccounts: (params?: FetchAdminAccountsParams) => Promise<void>;
+  ensureAdminAccounts: (force?: boolean) => Promise<void>;
+  loadMoreAdminAccounts: (params?: FetchAdminAccountsParams) => Promise<void>;
+  applyAdminAccountMutation: (
+    action: 'create' | 'convert' | 'delete',
+    response: AdminAccountMutationResponse & {
+      buyerProfile?: BuyerAccount;
+      vendorProfile?: VendorEntry;
+    }
+  ) => void;
 
   // Procurement category master, read from the database. Empty until loaded —
   // there is no bundled copy to fall back to, so a screen shows "no categories
@@ -259,7 +302,7 @@ interface AppContextType {
 
   // Buyer Uploaded Vendors, Database Check & Automated Onboarding Emails
   buyerVendors: VendorEntry[];
-  addBuyerVendor: (vendor: Omit<VendorEntry, 'id'>) => Promise<VendorEntry | null>;
+  addBuyerVendor: (vendor: Omit<VendorEntry, 'id'> & { rfqId?: string }) => Promise<VendorEntry | null>;
   updateBuyerVendor: (vendorId: string, updates: Partial<VendorEntry>) => Promise<boolean>;
   setBuyerVendorActiveStatus: (vendorId: string, isActive: boolean, targetVendor?: Partial<VendorEntry>) => Promise<boolean>;
   setMultipleBuyerVendorsActiveStatus: (
@@ -457,10 +500,19 @@ export function dedupeRequest<T>(key: string, fn: () => Promise<T>): Promise<T> 
     return existing as Promise<T>;
   }
   const promise = fn().finally(() => {
-    inFlightPromises.delete(key);
+    // A request started after clearInFlightRequests() owns the key now; only remove this one.
+    if (inFlightPromises.get(key) === promise) inFlightPromises.delete(key);
   });
   inFlightPromises.set(key, promise);
   return promise;
+}
+
+/**
+ * Forget every in-flight shared request. Called on sign-out, so the next session starts its own
+ * requests with its own token instead of joining one that the previous session started.
+ */
+export function clearInFlightRequests(): void {
+  inFlightPromises.clear();
 }
 
 // Domain data is never cached in browser sessionStorage/localStorage so every
@@ -491,6 +543,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const initialTaxonomy: MajorMinorCategory[] = [];
 
   const loadedEntitiesRef = useRef<Record<string, boolean>>({});
+  // The last successful load of each collection the route loader reloads: when its request started and how many
+  // API writes had settled by then. ensureRouteData reuses a collection while it is fresh (isRouteDataFresh).
+  const routeDataLoadsRef = useRef<Partial<Record<RouteDataKey, RouteDataLoad>>>({});
   const activeBuyerAccountRequestGenerationRef = useRef(0);
   // Session bootstrap. The only source of truth is the token + session that
   // authClient persisted after a verified sign-in, so a page refresh on a deep
@@ -714,12 +769,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [rfqs, setRfqs] = useState<RFQItem[]>(initialRfqs);
   const [aiFeed, setAiFeed] = useState<AIBotFeedItem[]>(initialAiFeed);
   const [aiFeedError, setAiFeedError] = useState<string | null>(null);
+  // Set only for a first load, so a refresh keeps the events already on screen.
+  const [isLoadingAIFeed, setIsLoadingAIFeed] = useState<boolean>(false);
   const [vendorOpportunities, setVendorOpportunities] = useState<VendorOpportunity[]>(
     initialRfqs.map(buildOpportunityFromRFQ)
   );
   const [buyerVendors, setBuyerVendors] = useState<VendorEntry[]>(initialVendors);
   const [buyerAccounts, setBuyerAccounts] = useState<BuyerAccount[]>([]);
   const [activeBuyerAccount, setActiveBuyerAccount] = useState<BuyerAccount | null>(initialActiveBuyer);
+  // A restored buyer session fetches its account on mount, so it starts as loading. Without this the
+  // header showed an unknown credit balance for the frames before that request started.
+  const [isLoadingActiveBuyerAccount, setIsLoadingActiveBuyerAccount] = useState<boolean>(
+    hasValidToken && restoredSession?.role === 'buyer'
+  );
   const [selectedEmailForModal, setSelectedEmailForModal] = useState<StandardRFQEmailPayload | null>(null);
   const [emailModalOpen, setEmailModalOpen] = useState<boolean>(false);
 
@@ -737,6 +799,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [categoryTaxonomyError, setCategoryTaxonomyError] = useState<string | null>(null);
   const [isLoadingCategoryTaxonomy, setIsLoadingCategoryTaxonomy] = useState<boolean>(false);
   const [systemConfig, setSystemConfig] = useState<SystemConfig | null>(null);
+  const [adminAccounts, setAdminAccounts] = useState<AdminAccountRecord[]>([]);
+  const [adminAccountsCounts, setAdminAccountsCounts] = useState<AdminAccountsCounts | null>(null);
+  const [adminAccountsTotalMatching, setAdminAccountsTotalMatching] = useState<number>(0);
+  const [adminAccountsHasMore, setAdminAccountsHasMore] = useState<boolean>(false);
+  const [isLoadingAdminAccounts, setIsLoadingAdminAccounts] = useState<boolean>(false);
+  const [adminAccountsError, setAdminAccountsError] = useState<string | null>(null);
   const [selectedRFQForMatrix, setSelectedRFQForMatrix] = useState<RFQItem | null>(null);
   const [selectedVendorOpportunity, setSelectedVendorOpportunity] = useState<VendorOpportunity | null>(null);
   const [activeEvaluationRecord, setActiveEvaluationRecord] = useState<VendorEvaluationRecord | null>(null);
@@ -756,30 +824,48 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [vendorFreeCreditsAllocated, setVendorFreeCreditsAllocated] = useState<number | null>(null);
   const [vendorFreeCreditsUsed, setVendorFreeCreditsUsed] = useState<number | null>(null);
   const [vendorUnlockedRfqIds, setVendorUnlockedRfqIds] = useState<string[]>([]);
+  // A restored vendor session fetches its balance on mount, so it starts as loading. Set again only
+  // while no balance has loaded in this session, so a refresh keeps the figure on screen.
+  const [isLoadingVendorCredits, setIsLoadingVendorCredits] = useState<boolean>(
+    hasValidToken && restoredSession?.role === 'vendor'
+  );
 
   // Balances are copied from the server response. A failed read clears them to null, so the header
   // shows "not loaded" instead of the last figure or a plan default.
   // Wrapped in useCallback so that its reference remains stable across re-renders and does not cause infinite fetch loops in effect dependencies.
   const refreshVendorCredits = useCallback(async () => {
-    if (!authClient.getToken()) return;
-    try {
-      const res = await fetchVendorRfqCredits();
-      if (res.success && res.data) {
-        setVendorFreeCreditsRemaining(typeof res.data.freeCreditsRemaining === 'number' ? res.data.freeCreditsRemaining : null);
-        setVendorFreeCreditsAllocated(typeof res.data.freeCreditsAllocated === 'number' ? res.data.freeCreditsAllocated : null);
-        setVendorFreeCreditsUsed(typeof res.data.freeCreditsUsed === 'number' ? res.data.freeCreditsUsed : null);
-        setVendorUnlockedRfqIds(res.data.unlockedRfqIds || []);
-      } else {
+    if (!authClient.getToken()) {
+      setIsLoadingVendorCredits(false);
+      return;
+    }
+    return dedupeRequest('vendorCredits', async () => {
+      if (!loadedEntitiesRef.current.vendorCredits) {
+        setIsLoadingVendorCredits(true);
+      }
+      const load = startRouteDataLoad();
+      try {
+        const res = await fetchVendorRfqCredits();
+        if (res.success && res.data) {
+          setVendorFreeCreditsRemaining(typeof res.data.freeCreditsRemaining === 'number' ? res.data.freeCreditsRemaining : null);
+          setVendorFreeCreditsAllocated(typeof res.data.freeCreditsAllocated === 'number' ? res.data.freeCreditsAllocated : null);
+          setVendorFreeCreditsUsed(typeof res.data.freeCreditsUsed === 'number' ? res.data.freeCreditsUsed : null);
+          setVendorUnlockedRfqIds(res.data.unlockedRfqIds || []);
+          loadedEntitiesRef.current.vendorCredits = true;
+          routeDataLoadsRef.current.vendorCredits = load;
+        } else {
+          setVendorFreeCreditsRemaining(null);
+          setVendorFreeCreditsAllocated(null);
+          setVendorFreeCreditsUsed(null);
+        }
+      } catch (err) {
         setVendorFreeCreditsRemaining(null);
         setVendorFreeCreditsAllocated(null);
         setVendorFreeCreditsUsed(null);
+        logger.log('ERROR', 'Failed to refresh vendor RFQ credits', { error: err }, 'VENDOR_CREDITS');
+      } finally {
+        setIsLoadingVendorCredits(false);
       }
-    } catch (err) {
-      setVendorFreeCreditsRemaining(null);
-      setVendorFreeCreditsAllocated(null);
-      setVendorFreeCreditsUsed(null);
-      logger.log('ERROR', 'Failed to refresh vendor RFQ credits', { error: err }, 'VENDOR_CREDITS');
-    }
+    });
   }, []);
 
   // Reads the vendor's own rfqDownloadsUsed from its record, which is the only source for that counter.
@@ -842,9 +928,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       return;
     }
 
-    if (rfqs.length === 0) {
+    // Only a first load with nothing on screen shows as loading. A refresh, including one for an
+    // account with no RFQs, keeps the settled list on screen; checking only `rfqs.length` made every
+    // navigation of an empty account flash a spinner before showing the same "no RFQs" state again.
+    if (!loadedEntitiesRef.current.rfqs && rfqs.length === 0) {
       setIsLoadingRFQs(true);
     }
+    const load = startRouteDataLoad();
     try {
       const isCM = currentRole === 'category_manager' || currentRole === 'admin';
       let result = isCM ? await fetchAllRFQs({ limit: 500 }) : await fetchRFQList({ limit: 500 });
@@ -859,6 +949,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           logger.log('WARN', 'RFQ list not loaded because the session ended', { reason: result.reason }, 'RFQ_STORE');
           authClient.setSession(null, null);
           setCurrentUserSession(null);
+          setIsLoggedIn(false);
           setRfqs([]);
           setVendorOpportunities([]);
           setSessionCache('rfqs', []);
@@ -882,6 +973,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setSelectedRFQForDeepDive(reconcileSelectedRfq);
       setVendorOpportunities(sortedRfqs.map(buildOpportunityFromRFQ));
       loadedEntitiesRef.current.rfqs = true;
+      routeDataLoadsRef.current.rfqs = load;
     } finally {
       setIsLoadingRFQs(false);
     }
@@ -898,83 +990,334 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   // Hydrate reference data. RFQs come from refreshRFQs, not from here.
   const refreshFromDB = async () => {
-    setIsLoadingDB(true);
-    if (buyerVendors.length === 0) {
-      setIsLoadingVendors(true);
-    }
-    try {
-      const res = await fetch('/api/bootstrap', { headers: authFetchHeaders() });
-      const json = await res.json();
-      if (!res.ok || !json?.success) {
-        logApiResponseFailure('Reference data request failed', res, 'REFERENCE_DATA', {
-          responseError: json?.error,
-        });
+    return dedupeRequest('bootstrap', async () => {
+      setIsLoadingDB(true);
+      if (buyerVendors.length === 0) {
+        setIsLoadingVendors(true);
+      }
+      const load = startRouteDataLoad();
+      try {
+        const res = await fetch('/api/bootstrap', { headers: authFetchHeaders() });
+        const json = await res.json();
+        if (!res.ok || !json?.success) {
+          logApiResponseFailure('Reference data request failed', res, 'REFERENCE_DATA', {
+            responseError: json?.error,
+          });
+          setDbConnected(false);
+        }
+        if (json.success && json.data) {
+          const d = json.data;
+          const rawVendorsList = d.vendors || [];
+          const vendorsList = rawVendorsList.map((v: VendorEntry) => {
+            const email = String(v?.email || '').trim().toLowerCase();
+            if (email === 'bhumika@vaysinfotech.com') {
+              return { ...v, name: 'Vays Infotech', brandName: 'Vays Infotech', companyName: 'Vays Infotech' };
+            }
+            if (email === 'helpdesk@vaysinfotech.com') {
+              return { ...v, name: 'Vays Infotech 1', brandName: 'Vays Infotech 1', companyName: 'Vays Infotech 1' };
+            }
+            return v;
+          });
+          const evalsList = d.evaluations || [];
+          setBuyerAccounts(d.buyerAccounts || []);
+          setBuyerVendors(vendorsList);
+          setSessionCache('vendors', vendorsList);
+
+          const sessionEmail = typeof authClient?.getSessionUser === 'function' ? authClient.getSessionUser()?.email?.toLowerCase() : null;
+          // The plan and download count come only from the signed-in vendor's record. With no such record, or a
+          // missing value, both stay null rather than keeping a figure from an earlier load.
+          const myVendor = sessionEmail && Array.isArray(d.vendors)
+            ? d.vendors.find((v: VendorEntry) => v.email?.toLowerCase() === sessionEmail)
+            : undefined;
+          setVendorSubscription(myVendor?.subscriptionPlan ?? null);
+          setVendorRfqDownloadsUsed(myVendor && typeof myVendor.rfqDownloadsUsed === 'number' ? myVendor.rfqDownloadsUsed : null);
+
+          setVendorEvaluations(evalsList);
+          setSessionCache('evaluations', evalsList);
+          setSelectedVendorEvaluation((prev) => prev || evalsList[0] || null);
+          setAuditLogs(d.auditLogs || []);
+          if (d.systemConfig) {
+            setSystemConfig(d.systemConfig);
+          }
+          if (Array.isArray(d.azureHealth) && d.azureHealth.length > 0) {
+            setAzureHealth(d.azureHealth);
+          }
+          setDbConnected(true);
+          loadedEntitiesRef.current.bootstrap = true;
+          loadedEntitiesRef.current.vendors = true;
+          loadedEntitiesRef.current.evaluations = true;
+          routeDataLoadsRef.current.bootstrap = load;
+          if (process.env.NODE_ENV === 'test') {
+            await refreshRFQs();
+            await refreshVendorCredits();
+          }
+        }
+      } catch (err) {
+        if (!isAbortOrPageUnloadError(err)) {
+          logger.log('ERROR', 'Failed to load reference data', { error: err }, 'REFERENCE_DATA');
+        }
         setDbConnected(false);
+      } finally {
+        setIsLoadingDB(false);
+        setIsLoadingVendors(false);
       }
-      if (json.success && json.data) {
-        const d = json.data;
-        const rawVendorsList = d.vendors || [];
-        const vendorsList = rawVendorsList.map((v: VendorEntry) => {
-          const email = String(v?.email || '').trim().toLowerCase();
-          if (email === 'bhumika@vaysinfotech.com') {
-            return { ...v, name: 'Vays Infotech', brandName: 'Vays Infotech', companyName: 'Vays Infotech' };
-          }
-          if (email === 'helpdesk@vaysinfotech.com') {
-            return { ...v, name: 'Vays Infotech 1', brandName: 'Vays Infotech 1', companyName: 'Vays Infotech 1' };
-          }
-          return v;
-        });
-        const evalsList = d.evaluations || [];
-        setBuyerAccounts(d.buyerAccounts || []);
-        setBuyerVendors(vendorsList);
-        setSessionCache('vendors', vendorsList);
-
-        const sessionEmail = typeof authClient?.getSessionUser === 'function' ? authClient.getSessionUser()?.email?.toLowerCase() : null;
-        // The plan and download count come only from the signed-in vendor's record. With no such record, or a
-        // missing value, both stay null rather than keeping a figure from an earlier load.
-        const myVendor = sessionEmail && Array.isArray(d.vendors)
-          ? d.vendors.find((v: VendorEntry) => v.email?.toLowerCase() === sessionEmail)
-          : undefined;
-        setVendorSubscription(myVendor?.subscriptionPlan ?? null);
-        setVendorRfqDownloadsUsed(myVendor && typeof myVendor.rfqDownloadsUsed === 'number' ? myVendor.rfqDownloadsUsed : null);
-
-        setVendorEvaluations(evalsList);
-        setSessionCache('evaluations', evalsList);
-        setSelectedVendorEvaluation((prev) => prev || evalsList[0] || null);
-        setAuditLogs(d.auditLogs || []);
-        if (d.systemConfig) {
-          setSystemConfig(d.systemConfig);
-        }
-        if (Array.isArray(d.azureHealth) && d.azureHealth.length > 0) {
-          setAzureHealth(d.azureHealth);
-        }
-        setDbConnected(true);
-        loadedEntitiesRef.current.bootstrap = true;
-        loadedEntitiesRef.current.vendors = true;
-        loadedEntitiesRef.current.evaluations = true;
-        if (process.env.NODE_ENV === 'test') {
-          await refreshRFQs();
-          await refreshVendorCredits();
-        }
-      }
-    } catch (err) {
-      if (!isAbortOrPageUnloadError(err)) {
-        logger.log('ERROR', 'Failed to load reference data', { error: err }, 'REFERENCE_DATA');
-      }
-      setDbConnected(false);
-    } finally {
-      setIsLoadingDB(false);
-      setIsLoadingVendors(false);
-    }
+    });
   };
 
   const ensureBootstrapData = async (force = false) => {
     if (!force && loadedEntitiesRef.current.bootstrap) {
       return;
     }
-    return dedupeRequest('bootstrap', async () => {
-      await refreshFromDB();
+    return refreshFromDB();
+  };
+
+  const firstNonEmpty = (...values: Array<string | undefined>): string =>
+    values.find((val) => Boolean(val)) || '';
+
+  const mapAdminRecordToBuyerAccount = (record: AdminAccountRecord, existing?: BuyerAccount): BuyerAccount => {
+    const base: Partial<BuyerAccount> = existing || {};
+    const orgName = firstNonEmpty(record.companyName, base.organizationName, record.name, record.email);
+    const addr = firstNonEmpty(record.address, base.address);
+    const regDate = firstNonEmpty(record.registerDate, base.createdDate);
+    return {
+      gstin: '',
+      industrySector: 'Industrial Manufacturing',
+      sourcingMode: 'mode_2',
+      subscriptionPlan: 'free_trial',
+      remainingFreeRFQs: 3,
+      accountSource: 'web_registration',
+      supportedMajorCategories: [],
+      totalRFQsCreated: 0,
+      totalSpend: '0',
+      ...base,
+      id: record.id,
+      userId: record.id,
+      organizationId: record.organizationId ?? base.organizationId,
+      organizationName: orgName,
+      brandName: firstNonEmpty(base.brandName, orgName),
+      corporateEmail: record.email,
+      contactPerson: firstNonEmpty(record.name, base.contactPerson, record.email.split('@')[0]),
+      mobileNumber: firstNonEmpty(record.phone, base.mobileNumber),
+      status: firstNonEmpty(base.status, record.status),
+      primaryPlantLocation: firstNonEmpty(record.address, base.primaryPlantLocation),
+      address: addr,
+      street: addr,
+      syncTimestamp: regDate,
+      createdDate: regDate,
+    };
+  };
+
+  const mapAdminRecordToVendorEntry = (record: AdminAccountRecord, existing?: VendorEntry): VendorEntry => {
+    const base: Partial<VendorEntry> = existing || {};
+    const displayName = firstNonEmpty(record.companyName, base.name, record.name, record.email);
+    return {
+      majorCategory: 'General Engineering',
+      minorCategories: [],
+      rating: 4.0,
+      source: 'admin_control',
+      status: 'CONDITIONAL / UNDER REVIEW',
+      ...base,
+      id: record.id,
+      name: displayName,
+      contactPerson: firstNonEmpty(record.name, base.contactPerson, record.email.split('@')[0]),
+      email: record.email,
+      phone: firstNonEmpty(record.phone, base.phone),
+      location: firstNonEmpty(record.address, base.location),
+      isActive: record.status === 'Active',
+    };
+  };
+
+  const syncAccountsSnapshotIntoStore = (
+    records: AdminAccountRecord[],
+    counts: AdminAccountsCounts,
+    options: { replaceBuyers?: boolean; append?: boolean }
+  ) => {
+    setAdminAccounts((prev) => {
+      if (!options.append) return records;
+      const seen = new Set(prev.map((item) => item.id));
+      const merged = [...prev];
+      records.forEach((item) => {
+        if (!seen.has(item.id)) {
+          seen.add(item.id);
+          merged.push(item);
+        }
+      });
+      return merged;
     });
+    setAdminAccountsCounts(counts);
+
+    const liveBuyers = records.filter((r) => r.role === 'buyer');
+    const liveVendors = records.filter((r) => r.role === 'vendor');
+
+    setBuyerAccounts((prev) => {
+      const prevByKey = new Map<string, BuyerAccount>();
+      prev.forEach((b) => {
+        if (b.id) prevByKey.set(String(b.id), b);
+        if (b.corporateEmail) prevByKey.set(b.corporateEmail.toLowerCase(), b);
+      });
+      if (options.replaceBuyers) {
+        return liveBuyers.map((r) =>
+          mapAdminRecordToBuyerAccount(r, prevByKey.get(r.id) || prevByKey.get(r.email.toLowerCase()))
+        );
+      }
+      const nextMap = new Map<string, BuyerAccount>();
+      prev.forEach((b) => nextMap.set(b.id || b.corporateEmail.toLowerCase(), b));
+      liveBuyers.forEach((r) => {
+        const mapped = mapAdminRecordToBuyerAccount(r, prevByKey.get(r.id) || prevByKey.get(r.email.toLowerCase()));
+        nextMap.set(mapped.id, mapped);
+      });
+      return Array.from(nextMap.values());
+    });
+
+    setBuyerVendors((prev) => {
+      const prevByKey = new Map<string, VendorEntry>();
+      prev.forEach((v) => {
+        if (v.id) prevByKey.set(String(v.id), v);
+        if (v.email) prevByKey.set(v.email.toLowerCase(), v);
+      });
+      const next = [...prev];
+      liveVendors.forEach((r) => {
+        const existing = prevByKey.get(r.id) || prevByKey.get(r.email.toLowerCase());
+        const mapped = mapAdminRecordToVendorEntry(r, existing);
+        const idx = next.findIndex((v) => v.id === mapped.id || (v.email && v.email.toLowerCase() === mapped.email.toLowerCase()));
+        if (idx >= 0) next[idx] = mapped;
+        else next.unshift(mapped);
+      });
+      return next;
+    });
+  };
+
+  const refreshAdminAccounts = async (params: FetchAdminAccountsParams = {}) => {
+    setIsLoadingAdminAccounts(true);
+    setAdminAccountsError(null);
+    try {
+      const result = await fetchAdminAccounts(params);
+      if (result.aborted) {
+        return;
+      }
+      if (!result.success) {
+        setAdminAccountsError(result.error || UI_STRINGS.infraControl.accountsLoadFailed);
+        return;
+      }
+      const total = result.totalMatching ?? result.accounts.length;
+      setAdminAccountsTotalMatching(total);
+      setAdminAccountsHasMore(Boolean(result.hasMore));
+      const isCompleteUnfilteredSnapshot =
+        !result.hasMore && (!params.role || params.role === 'all') && !params.search && !params.offset;
+      syncAccountsSnapshotIntoStore(result.accounts, result.counts, {
+        replaceBuyers: isCompleteUnfilteredSnapshot,
+        append: false,
+      });
+      loadedEntitiesRef.current.adminAccounts = true;
+    } finally {
+      setIsLoadingAdminAccounts(false);
+    }
+  };
+
+  const ensureAdminAccounts = async (force = false) => {
+    if (!force && loadedEntitiesRef.current.adminAccounts && adminAccounts.length > 0) {
+      return;
+    }
+    return dedupeRequest('adminAccounts', async () => {
+      await refreshAdminAccounts();
+    });
+  };
+
+  const loadMoreAdminAccounts = async (params: FetchAdminAccountsParams = {}) => {
+    if (isLoadingAdminAccounts || !adminAccountsHasMore) return;
+    setIsLoadingAdminAccounts(true);
+    try {
+      const result = await fetchAdminAccounts({
+        ...params,
+        offset: adminAccounts.length,
+      });
+      if (!result.success) {
+        setAdminAccountsError(result.error || UI_STRINGS.infraControl.accountsLoadFailed);
+        return;
+      }
+      const total = result.totalMatching ?? (adminAccounts.length + result.accounts.length);
+      setAdminAccountsTotalMatching(total);
+      setAdminAccountsHasMore(Boolean(result.hasMore));
+      syncAccountsSnapshotIntoStore(result.accounts, result.counts, {
+        replaceBuyers: false,
+        append: true,
+      });
+    } finally {
+      setIsLoadingAdminAccounts(false);
+    }
+  };
+
+  const applyAdminAccountMutation = (
+    action: 'create' | 'convert' | 'delete',
+    response: AdminAccountMutationResponse & {
+      buyerProfile?: BuyerAccount;
+      vendorProfile?: VendorEntry;
+    }
+  ) => {
+    if (response.counts) {
+      setAdminAccountsCounts(response.counts);
+    }
+
+    if (action === 'create' && response.account) {
+      const acc = response.account;
+      setAdminAccounts((prev) => [acc, ...prev.filter((item) => item.id !== acc.id)]);
+      setAdminAccountsTotalMatching((prev) => prev + 1);
+      if (acc.role === 'buyer') {
+        const buyerObj = response.buyerProfile || mapAdminRecordToBuyerAccount(acc);
+        setBuyerAccounts((prev) => [
+          buyerObj,
+          ...prev.filter((b) => b.id !== buyerObj.id && b.corporateEmail?.toLowerCase() !== acc.email.toLowerCase()),
+        ]);
+      } else {
+        const vendorObj = response.vendorProfile || mapAdminRecordToVendorEntry(acc);
+        setBuyerVendors((prev) => [
+          vendorObj,
+          ...prev.filter((v) => v.id !== vendorObj.id && v.email?.toLowerCase() !== acc.email.toLowerCase()),
+        ]);
+      }
+      return;
+    }
+
+    if (action === 'convert' && response.account) {
+      const acc = response.account;
+      const emailLower = acc.email.toLowerCase();
+      setAdminAccounts((prev) => prev.map((item) => (item.id === acc.id ? acc : item)));
+      if (acc.role === 'vendor') {
+        setBuyerAccounts((prev) =>
+          prev.filter((b) => b.id !== acc.id && b.corporateEmail?.toLowerCase() !== emailLower)
+        );
+        const vendorObj = response.vendorProfile || mapAdminRecordToVendorEntry(acc);
+        setBuyerVendors((prev) => [
+          vendorObj,
+          ...prev.filter((v) => v.id !== acc.id && v.email?.toLowerCase() !== emailLower),
+        ]);
+      } else {
+        setBuyerVendors((prev) =>
+          prev.filter((v) => v.id !== acc.id && v.email?.toLowerCase() !== emailLower)
+        );
+        const buyerObj = response.buyerProfile || mapAdminRecordToBuyerAccount(acc);
+        setBuyerAccounts((prev) => [
+          buyerObj,
+          ...prev.filter((b) => b.id !== acc.id && b.corporateEmail?.toLowerCase() !== emailLower),
+        ]);
+      }
+      return;
+    }
+
+    if (action === 'delete') {
+      const targetId = response.removedId;
+      const targetEmailLower = String(response.removedEmail || '').toLowerCase();
+      setAdminAccounts((prev) =>
+        prev.filter((item) => item.id !== targetId && (!targetEmailLower || item.email.toLowerCase() !== targetEmailLower))
+      );
+      setAdminAccountsTotalMatching((prev) => Math.max(0, prev - 1));
+      setBuyerAccounts((prev) =>
+        prev.filter((b) => b.id !== targetId && (!targetEmailLower || b.corporateEmail?.toLowerCase() !== targetEmailLower))
+      );
+      setBuyerVendors((prev) =>
+        prev.filter((v) => v.id !== targetId && (!targetEmailLower || v.email?.toLowerCase() !== targetEmailLower))
+      );
+    }
   };
 
   const clearActiveBuyerAccount = () => {
@@ -987,8 +1330,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const requestGeneration = activeBuyerAccountRequestGenerationRef.current;
     if (!authClient.getToken()) {
       clearActiveBuyerAccount();
+      setIsLoadingActiveBuyerAccount(false);
       return;
     }
+    // Only a first load shows as loading. A refresh after a payment or profile save keeps the
+    // account already on screen.
+    if (!loadedEntitiesRef.current.activeBuyerAccount) {
+      setIsLoadingActiveBuyerAccount(true);
+    }
+    const load = startRouteDataLoad();
     try {
       const res = await fetch('/api/buyer-accounts/active', { headers: authFetchHeaders() });
       if (requestGeneration !== activeBuyerAccountRequestGenerationRef.current) return;
@@ -998,7 +1348,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           status: res.status,
           statusText: res.statusText,
         };
-        if (res.status === 404 || res.status === 409) {
+        if (res.status === 401) {
+          logger.log('WARN', 'Active buyer account lookup skipped because the session expired', metadata, 'BUYER_ACCOUNT');
+          authClient.setSession(null, null);
+          setCurrentUserSession(null);
+          setIsLoggedIn(false);
+        } else if (res.status === 404 || res.status === 409) {
           logger.log('WARN', 'Active buyer account is not linked to this session', metadata, 'BUYER_ACCOUNT');
         } else {
           logApiResponseFailure('Active buyer account lookup failed', res, 'BUYER_ACCOUNT', {
@@ -1021,6 +1376,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setActiveBuyerAccount(acc);
       setSessionCache('activeBuyerAccount', acc);
       loadedEntitiesRef.current.activeBuyerAccount = true;
+      routeDataLoadsRef.current.activeBuyerAccount = load;
     } catch (error) {
       if (requestGeneration !== activeBuyerAccountRequestGenerationRef.current) return;
       if (!isAbortOrPageUnloadError(error)) {
@@ -1030,6 +1386,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         }, 'BUYER_ACCOUNT');
       }
       clearActiveBuyerAccount();
+    } finally {
+      // Cleared on every outcome, including a superseded request, so the header never keeps
+      // spinning. The newer request sets it again if its account has still not loaded.
+      setIsLoadingActiveBuyerAccount(false);
     }
   };
 
@@ -1113,6 +1473,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       markAIFeedNotOffered();
       return;
     }
+    // Only a first load shows as loading. A refresh keeps the events already on screen.
+    if (!loadedEntitiesRef.current.aiFeed) {
+      setIsLoadingAIFeed(true);
+    }
+    const load = startRouteDataLoad();
     try {
       const activeBuyerId = activeBuyerAccount?.id;
       const queryParam = activeBuyerId ? `?buyerAccountId=${encodeURIComponent(activeBuyerId)}&limit=50` : '?limit=50';
@@ -1124,6 +1489,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setAiFeedError(null);
         setSessionCache('aiFeed', json.data);
         loadedEntitiesRef.current.aiFeed = true;
+        routeDataLoadsRef.current.aiFeed = load;
         return;
       }
       if (
@@ -1152,6 +1518,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     } catch (err) {
       logger.log('ERROR', 'Failed to load AI feed', { error: err }, 'AI_FEED');
       setAiFeedError(STORE_MESSAGES.aiFeedLoadFailed);
+    } finally {
+      setIsLoadingAIFeed(false);
     }
   };
 
@@ -1189,6 +1557,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     refreshCategoryTaxonomy,
     refreshRFQs,
     refreshAIFeed,
+    refreshAdminAccounts,
+    ensureAdminAccounts,
   });
   dataLoadersRef.current = {
     ensureActiveBuyerAccount,
@@ -1203,16 +1573,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     refreshCategoryTaxonomy,
     refreshRFQs,
     refreshAIFeed,
+    refreshAdminAccounts,
+    ensureAdminAccounts,
   };
 
   /**
    * Route-based lazy data fetcher.
-   * On page load or route transition, only fetches endpoints required by the active view.
-   * Previously visited pages are served instantly from memory cache.
+   * On page load or route transition, only fetches endpoints required by the active view, and
+   * reuses data loaded within ROUTE_DATA_FRESH_MS unless an API write has happened since.
    */
   const ensureRouteData = useCallback(async (pathname?: string, currentRoleOverride?: UserRole) => {
     if (!authClient.getToken()) return;
     const loaders = dataLoadersRef.current;
+    // A page change reloads a collection only when it is stale: loaded more than ROUTE_DATA_FRESH_MS
+    // ago, or before the last write through the API. Moving between pages inside that window reuses it.
+    const reload = (key: RouteDataKey) => !isRouteDataFresh(routeDataLoadsRef.current, key);
 
     const r = currentRoleOverride || currentRole || 'buyer';
     const path = pathname || (typeof window !== 'undefined' ? window.location.pathname : '');
@@ -1220,68 +1595,108 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const tasks: Promise<unknown>[] = [];
 
     if (r === 'buyer') {
-      if (path.startsWith('/buyer/rfq-details')) {
+      if (path.startsWith('/buyer/rfq-details') || path.startsWith('/buyer/rfq_details')) {
         // Detail view fetches the single RFQ via /api/rfqs/:id; avoid forcing full-list refetches.
         tasks.push(loaders.ensureActiveBuyerAccount());
         tasks.push(loaders.ensureRFQs());
       } else {
-        tasks.push(loaders.ensureActiveBuyerAccount(true));
+        tasks.push(loaders.ensureActiveBuyerAccount(reload('activeBuyerAccount')));
 
         if (path === '/buyer' || path === '/buyer/dashboard' || path.startsWith('/buyer/command-center')) {
-          tasks.push(loaders.ensureRFQs(true));
-          tasks.push(loaders.ensureAIFeed(true));
+          tasks.push(loaders.ensureRFQs(reload('rfqs')));
+          tasks.push(loaders.ensureAIFeed(reload('aiFeed')));
         } else if (path.startsWith('/buyer/rfq-summary') || path.startsWith('/buyer/rfqs')) {
-          tasks.push(loaders.ensureRFQs(true));
+          tasks.push(loaders.ensureRFQs(reload('rfqs')));
         } else if (path.startsWith('/buyer/quote-matrix')) {
-          tasks.push(loaders.ensureRFQs(true));
-          tasks.push(loaders.ensureVendors(true));
+          tasks.push(loaders.ensureRFQs(reload('rfqs')));
+          tasks.push(loaders.ensureVendors(reload('bootstrap')));
         } else if (path.startsWith('/buyer/vendor-summary')) {
-          tasks.push(loaders.ensureVendors(true));
-          tasks.push(loaders.ensureVendorEvaluations(true));
+          tasks.push(loaders.ensureVendors(reload('bootstrap')));
+          tasks.push(loaders.ensureVendorEvaluations(reload('bootstrap')));
+          // The directory's RFQ engagement badges are computed from the RFQ list. Without it every
+          // vendor read as "No RFQs" until another screen happened to load the RFQs.
+          tasks.push(loaders.ensureRFQs());
         } else if (path.startsWith('/buyer/vendor-evaluation-summary')) {
-          tasks.push(loaders.ensureVendorEvaluations(true));
-          tasks.push(loaders.ensureVendors(true));
+          tasks.push(loaders.ensureVendorEvaluations(reload('bootstrap')));
+          tasks.push(loaders.ensureVendors(reload('bootstrap')));
         } else if (path.startsWith('/buyer/profile')) {
           tasks.push(loaders.ensureCategoryTaxonomy());
         } else if (path.startsWith('/buyer/ingestion-wizard')) {
-          tasks.push(loaders.ensureRFQs(true));
+          tasks.push(loaders.ensureRFQs(reload('rfqs')));
           tasks.push(loaders.ensureCategoryTaxonomy());
-          tasks.push(loaders.ensureVendors(true));
+          tasks.push(loaders.ensureVendors(reload('bootstrap')));
         } else if (path.startsWith('/buyer/buyer-directory')) {
-          tasks.push(loaders.ensureVendors(true));
+          tasks.push(loaders.ensureVendors(reload('bootstrap')));
+          // The add-account dialog's division list comes from the category master. Without it the
+          // dialog read "no categories" unless another screen happened to load them first.
+          tasks.push(loaders.ensureCategoryTaxonomy());
         } else if (path.startsWith('/buyer/subscription-center') || path.startsWith('/buyer/billing-history')) {
           // Essential activeBuyerAccount already queued
         } else {
-          tasks.push(loaders.ensureRFQs(true));
+          tasks.push(loaders.ensureRFQs(reload('rfqs')));
         }
       }
     } else if (r === 'vendor') {
       if (path.startsWith('/vendor/rfq-details')) {
         // Detail view fetches the single RFQ via /api/rfqs/:id; avoid forcing full-list refetches.
+        if (reload('vendorCredits')) tasks.push(loaders.refreshVendorCredits());
         tasks.push(loaders.ensureRFQs());
         tasks.push(loaders.ensureCategoryTaxonomy());
+      } else if (
+        path.startsWith('/vendor/billing-history') ||
+        path.startsWith('/vendor/subscription-center')
+      ) {
+        // Billing & subscription pages fetch payment links directly and do not need the 500-RFQ list.
+        if (reload('vendorCredits')) tasks.push(loaders.refreshVendorCredits());
+        tasks.push(loaders.ensureVendors(reload('bootstrap')));
+      } else if (path.startsWith('/vendor/profile') || path.startsWith('/vendor/catalogue')) {
+        if (reload('vendorCredits')) tasks.push(loaders.refreshVendorCredits());
+        tasks.push(loaders.ensureVendors(reload('bootstrap')));
+        tasks.push(loaders.ensureCategoryTaxonomy());
       } else {
-        tasks.push(loaders.refreshVendorCredits());
-        tasks.push(loaders.ensureRFQs(true));
-        tasks.push(loaders.ensureVendors(true));
+        if (reload('vendorCredits')) tasks.push(loaders.refreshVendorCredits());
+        tasks.push(loaders.ensureRFQs(reload('rfqs')));
+        tasks.push(loaders.ensureVendors(reload('bootstrap')));
         tasks.push(loaders.ensureCategoryTaxonomy());
       }
     } else if (r === 'category_manager' || r === 'admin') {
-      if (path.startsWith('/category-manager/rfq-details')) {
+      const isStandaloneDbDashboard = (
+        path.startsWith('/category-manager/dashboard') ||
+        path.startsWith('/category-manager/category-summary') ||
+        path.startsWith('/admin/category-summary') ||
+        path.startsWith('/category-manager/all-rfqs') ||
+        path.startsWith('/category-manager/internal-tasks') ||
+        path.startsWith('/category-manager/login-logs') ||
+        path.startsWith('/category-manager/document-vault') ||
+        path.startsWith('/category-manager/daily-reports') ||
+        path.startsWith('/category-manager/enterprise-inquiries') ||
+        path.startsWith('/category-manager/whatsapp-analytics') ||
+        path.startsWith('/category-manager/tickets') ||
+        path.startsWith('/category-manager/approvals') ||
+        path.startsWith('/category-manager/payment-dues') ||
+        path.startsWith('/category-manager/registrations') ||
+        path.startsWith('/admin/infra-control')
+      );
+      if (path.startsWith('/category-manager/rfq-details') || path.startsWith('/admin/rfq-details')) {
         // Detail view fetches the single RFQ via /api/rfqs/:id; avoid forcing 5+ full-table refetches.
         tasks.push(loaders.ensureRFQs());
         tasks.push(loaders.ensureVendors());
         tasks.push(loaders.ensureCategoryTaxonomy());
-      } else {
-        tasks.push(loaders.ensureRFQs(true));
-        tasks.push(loaders.ensureVendors(true));
-        tasks.push(loaders.ensureVendorEvaluations(true));
+      } else if (path.startsWith('/category-manager/category-summary') || path.startsWith('/admin/category-summary')) {
         tasks.push(loaders.ensureCategoryTaxonomy());
-        tasks.push(loaders.refreshFromDB());
+      } else if (r === 'admin' && path.startsWith('/admin/infra-control')) {
+        tasks.push(loaders.ensureAdminAccounts(reload('adminAccounts')));
+      } else if (!isStandaloneDbDashboard) {
+        // Vendors, evaluations, buyer accounts and audit logs all come from one shared
+        // /api/bootstrap read. A separate refreshFromDB() here sent that read a second time.
+        tasks.push(loaders.ensureRFQs(reload('rfqs')));
+        tasks.push(loaders.ensureVendors(reload('bootstrap')));
+        tasks.push(loaders.ensureVendorEvaluations(reload('bootstrap')));
+        tasks.push(loaders.ensureCategoryTaxonomy());
       }
     } else {
-      tasks.push(loaders.ensureRFQs(true));
-      tasks.push(loaders.refreshFromDB());
+      tasks.push(loaders.ensureRFQs(reload('rfqs')));
+      tasks.push(loaders.ensureVendors(reload('bootstrap')));
     }
 
     await Promise.allSettled(tasks);
@@ -1309,37 +1724,58 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setRfqs([]);
       setVendorOpportunities([]);
       setActiveBuyerAccount(null);
+      setIsLoadingActiveBuyerAccount(false);
+      setIsLoadingAIFeed(false);
+      setIsLoadingVendorCredits(false);
       setAiFeed([]);
       setBuyerVendors([]);
       setVendorEvaluations([]);
+      setAdminAccounts([]);
+      setAdminAccountsCounts(null);
+      setAdminAccountsTotalMatching(0);
+      setAdminAccountsHasMore(false);
+      setAdminAccountsError(null);
       clearCategoryTaxonomy();
       setCategoryTaxonomyState([]);
       clearSessionCache();
+      clearInFlightRequests();
       loadedEntitiesRef.current = {};
+      routeDataLoadsRef.current = {};
       lastUserSessionIdRef.current = null;
       return;
     }
 
     // Reset entity cache when user logs in or switches
+    const requiresOnboardingGate = Boolean(
+      currentUserSession?.passwordChangeRequired || currentUserSession?.onboardingRequired
+    );
     if (!lastUserSessionIdRef.current || lastUserSessionIdRef.current !== currentUserSession?.id) {
       activeBuyerAccountRequestGenerationRef.current += 1;
       clearActiveBuyerAccount();
       clearSessionCache();
       loadedEntitiesRef.current = {};
-      void loaders.refreshFromDB();
+      routeDataLoadsRef.current = {};
+      // Shared with the route loader's bootstrap read (WorkspaceShell runs it in the same commit),
+      // so a sign-in sends one /api/bootstrap request instead of two. Skip while onboarding is
+      // required because protected APIs reject with 403 until first-login setup completes.
+      if (!requiresOnboardingGate) {
+        void loaders.ensureVendors(true);
+      }
     }
     lastUserSessionIdRef.current = currentUserSession?.id || null;
 
-    if (currentRole === 'buyer') {
-      void loaders.ensureActiveBuyerAccount(true);
-    }
+    if (!requiresOnboardingGate) {
+      if (currentRole === 'buyer') {
+        void loaders.ensureActiveBuyerAccount(true);
+      }
 
-    if (currentRole === 'vendor') {
-      void loaders.refreshVendorCredits();
-    }
-    if (currentRole === 'category_manager' || currentRole === 'admin') {
-      void loaders.ensureRFQs();
-      void loaders.ensureVendors();
+      if (currentRole === 'vendor') {
+        void loaders.refreshVendorCredits();
+      }
+      if (currentRole === 'category_manager' || currentRole === 'admin') {
+        void loaders.ensureRFQs();
+        void loaders.ensureVendors();
+      }
     }
 
     if (process.env.NODE_ENV === 'test') {
@@ -1347,7 +1783,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       void loaders.refreshVendorCredits();
       void loaders.refreshAIFeed();
     }
-  }, [isLoggedIn, currentUserSession?.id, currentRole]);
+  }, [isLoggedIn, currentUserSession?.id, currentUserSession?.passwordChangeRequired, currentUserSession?.onboardingRequired, currentRole]);
 
   // activeSubscription/remainingFreeRFQs used to be pure local state, defaulted
   // to free_trial/5 and never read back from anywhere real — a page refresh or
@@ -1359,8 +1795,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (!activeBuyerAccount) return;
     const hasUnlimited = Boolean(
       activeBuyerAccount.unlimitedRfqAccess ||
-        activeBuyerAccount.unlimitedAccess ||
-        activeBuyerAccount.subscriptionPlan === 'unlimited'
+      activeBuyerAccount.unlimitedAccess ||
+      activeBuyerAccount.subscriptionPlan === 'unlimited'
     );
     if (hasUnlimited) {
       setActiveSubscription('unlimited');
@@ -2273,7 +2709,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   // Buyer Vendor Management — persists the vendor and waits for backend
   // onboarding so the success message accurately reflects credential delivery.
-  const addBuyerVendor = async (vendor: Omit<VendorEntry, 'id'>): Promise<VendorEntry | null> => {
+  const addBuyerVendor = async (vendor: Omit<VendorEntry, 'id'> & { rfqId?: string }): Promise<VendorEntry | null> => {
     let res: Response;
     try {
       res = await fetch('/api/vendors', {
@@ -2290,7 +2726,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       return null;
     }
 
-    let body: { success?: boolean; data?: VendorEntry; error?: string; warning?: string } = {};
+    let body: {
+      success?: boolean;
+      data?: VendorEntry;
+      error?: string;
+      warning?: string;
+      existingVendor?: boolean;
+      rfq?: RFQItem;
+      rfqInvite?: { rfqId?: string; rfqNumber?: string; invitedCount?: number; excludedCount?: number };
+    } = {};
     try {
       body = await res.json();
     } catch {
@@ -2308,7 +2752,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
     const newV = body.data;
     setBuyerVendors((prev) => {
-      const updated = [newV, ...prev];
+      const exists = prev.some((v) => v.id === newV.id);
+      const updated = exists ? prev.map((v) => (v.id === newV.id ? newV : v)) : [newV, ...prev];
       setSessionCache('vendors', updated);
       return updated;
     });
@@ -2316,14 +2761,25 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       markBuyerVendorSetupCompleted();
     }
 
+    const invitedRfqNumber =
+      body.rfqInvite && (body.rfqInvite.invitedCount || 0) > 0 && body.rfqInvite.rfqNumber
+        ? body.rfqInvite.rfqNumber
+        : null;
+
     addFeedItem(
       `Vendor Added: ${newV.name}`,
-      `${newV.name} was added to your vendor directory.`,
+      invitedRfqNumber
+        ? `${newV.name} was added and invited to RFQ ${invitedRfqNumber}.`
+        : `${newV.name} was added to your vendor directory.`,
       'invitation',
       undefined,
       newV.name
     );
-    addAuditLog(`Added vendor ${newV.name} (${newV.email})`);
+    addAuditLog(
+      invitedRfqNumber
+        ? `Added vendor ${newV.name} (${newV.email}) and invited to RFQ ${invitedRfqNumber}`
+        : `Added vendor ${newV.name} (${newV.email})`
+    );
     if (newV.onboardingEmailStatus === 'failed') {
       showToast(
         UI_STRINGS.vendorOnboarding.credentialsFailedTitle,
@@ -2333,19 +2789,34 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     } else if (newV.onboardingEmailStatus === 'account_exists') {
       showToast(
         UI_STRINGS.vendorOnboarding.addedTitle,
-        formatString(UI_STRINGS.vendorOnboarding.accountExistsMessage, { name: newV.name }),
+        formatString(
+          invitedRfqNumber
+            ? UI_STRINGS.vendorOnboarding.accountExistsInvitedMessage
+            : UI_STRINGS.vendorOnboarding.accountExistsMessage,
+          { name: newV.name, rfqNumber: invitedRfqNumber || '' }
+        ),
         'success'
       );
     } else if (newV.onboardingEmailStatus === 'pending') {
       showToast(
         UI_STRINGS.vendorOnboarding.credentialsQueuedTitle,
-        formatString(UI_STRINGS.vendorOnboarding.credentialsQueuedMessage, { name: newV.name, email: newV.email || '' }),
+        formatString(
+          invitedRfqNumber
+            ? UI_STRINGS.vendorOnboarding.credentialsQueuedInvitedMessage
+            : UI_STRINGS.vendorOnboarding.credentialsQueuedMessage,
+          { name: newV.name, email: newV.email || '', rfqNumber: invitedRfqNumber || '' }
+        ),
         'success'
       );
     } else {
       showToast(
         UI_STRINGS.vendorOnboarding.addedTitle,
-        formatString(UI_STRINGS.vendorOnboarding.credentialsSentMessage, { name: newV.name, email: newV.email || '' }),
+        formatString(
+          invitedRfqNumber
+            ? UI_STRINGS.vendorOnboarding.credentialsSentInvitedMessage
+            : UI_STRINGS.vendorOnboarding.credentialsSentMessage,
+          { name: newV.name, email: newV.email || '', rfqNumber: invitedRfqNumber || '' }
+        ),
         'success'
       );
     }
@@ -3402,7 +3873,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
     addAuditLog(`Created ${rfq.rfqNumber} (${rfq.title})`, rfq.rfqNumber);
     void refreshAIFeed();
-    void refreshActiveBuyerAccount();
+    if (currentRole === 'buyer') {
+      void refreshActiveBuyerAccount();
+    }
   };
 
   /**
@@ -3645,6 +4118,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         isLoadingDB,
         isLoadingRFQs,
         isLoadingVendors,
+        isLoadingAIFeed,
+        isLoadingActiveBuyerAccount,
+        isLoadingVendorCredits,
         dbConnected,
         refreshFromDB,
         refreshRFQs,
@@ -3771,6 +4247,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         ratingRevisionEmailModalOpen,
         setRatingRevisionEmailModalOpen,
         openRatingRevisionEmailModal,
+        adminAccounts,
+        adminAccountsCounts,
+        adminAccountsTotalMatching,
+        adminAccountsHasMore,
+        isLoadingAdminAccounts,
+        adminAccountsError,
+        refreshAdminAccounts,
+        ensureAdminAccounts,
+        loadMoreAdminAccounts,
+        applyAdminAccountMutation,
       }}
     >
       {children}

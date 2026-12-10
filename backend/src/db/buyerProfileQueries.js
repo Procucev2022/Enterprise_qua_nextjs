@@ -970,8 +970,13 @@ async function updateProfile({ organizationId, userId, patch, categories, actor 
  */
 async function findCategoryTaxonomy() {
   // category_division has already been ported to D1 (see d1Bridge.js) — this
-  // opts into it explicitly. On Node/Render, { d1: true } is a no-op and this
-  // still runs the same query against Postgres as before.
+  // opts into it explicitly. On D1, a single pass reading (division, category, created_ts)
+  // avoids the self-join scan (cutting rows read in half from ~936 to ~468) and orders
+  // divisions in JS by earliest created_ts, then categories alphabetically.
+  const d1SinglePassSql = `select division, category, created_ts
+       from category_division
+      where division is not null and division <> ''
+        and category is not null and category <> ''`;
   const rows = await pool.rows(
     `select cd.division, cd.category
        from category_division cd
@@ -985,11 +990,39 @@ async function findCategoryTaxonomy() {
         and cd.category is not null and cd.category <> ''
       order by ord.first_seen, cd.division, cd.category`,
     [],
-    { d1: true, useCache: true, tag: 'taxonomy', ttlMs: 300000 }
+    { d1: true, d1Text: d1SinglePassSql, useCache: true, tag: 'taxonomy', ttlMs: 300000 }
   );
 
+  // When created_ts is present (D1 single-pass read), reproduce the exact Postgres ordering:
+  // divisions by earliest created_ts, then division name, then category name.
+  const hasCreatedTs = rows.some((row) => row && row.created_ts !== undefined && row.created_ts !== null);
+  let orderedRows = rows;
+  if (hasCreatedTs) {
+    const firstSeenByDivision = new Map();
+    rows.forEach((row) => {
+      const div = text(row && row.division);
+      if (!div) return;
+      const ts = row.created_ts == null ? '' : String(row.created_ts);
+      const prev = firstSeenByDivision.get(div);
+      if (prev === undefined || (ts && (!prev || ts < prev))) {
+        firstSeenByDivision.set(div, ts);
+      }
+    });
+    orderedRows = [...rows].sort((a, b) => {
+      const divA = text(a && a.division);
+      const divB = text(b && b.division);
+      const fsA = firstSeenByDivision.get(divA) || '';
+      const fsB = firstSeenByDivision.get(divB) || '';
+      if (fsA !== fsB) return fsA < fsB ? -1 : 1;
+      if (divA !== divB) return divA < divB ? -1 : 1;
+      const catA = text(a && a.category);
+      const catB = text(b && b.category);
+      return catA < catB ? -1 : catA > catB ? 1 : 0;
+    });
+  }
+
   const byDivision = new Map();
-  rows.forEach((row) => {
+  orderedRows.forEach((row) => {
     let major = text(row.division);
     const minor = text(row.category);
     if (major === '' || minor === '') return;

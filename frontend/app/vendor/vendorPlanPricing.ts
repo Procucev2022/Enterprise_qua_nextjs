@@ -1,5 +1,6 @@
 import type { SubscriptionPricingResponse } from '@/lib/subscriptionPaymentClient';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
+import { VENDOR_PLAN_PRICING_CONSTANTS } from '@/lib/constants';
 
 /** The paid vendor tiers that are sold through a Zoho payment link. */
 export type PaidVendorPlanId = 'connect' | 'select';
@@ -41,6 +42,53 @@ export function getPaidVendorPlanPrice(
     basePrice: formatVendorPlanAmount(row.baseDurationPrice),
     gstAmount: formatVendorPlanAmount(row.gstAmount),
     gstLabel: isFiniteNumber(gstPercent) ? `${gstPercent}%` : 'GST',
+    gstPercent: isFiniteNumber(gstPercent) ? gstPercent : undefined,
+    isUpgradeDifference: false as const,
+  };
+}
+
+/**
+ * Computes the incremental upgrade price difference when switching from `connect` to `select`.
+ */
+export function getPaidVendorUpgradePrice(
+  pricing: SubscriptionPricingResponse | null,
+  fromPlan: string | null | undefined,
+  toPlan: PaidVendorPlanId,
+  duration: '6_months' | '12_months' = '12_months'
+) {
+  if (fromPlan !== 'connect' || toPlan !== 'select') {
+    return getPaidVendorPlanPrice(pricing, toPlan, duration);
+  }
+  const selectRow = pricing?.seller?.select?.[duration];
+  const connectRow = pricing?.seller?.connect?.[duration];
+  if (
+    !selectRow ||
+    !connectRow ||
+    !isFiniteNumber(selectRow.totalWithGst) ||
+    !isFiniteNumber(selectRow.baseDurationPrice) ||
+    !isFiniteNumber(selectRow.gstAmount) ||
+    !isFiniteNumber(connectRow.totalWithGst) ||
+    !isFiniteNumber(connectRow.baseDurationPrice) ||
+    !isFiniteNumber(connectRow.gstAmount) ||
+    selectRow.totalWithGst <= connectRow.totalWithGst
+  ) {
+    return getPaidVendorPlanPrice(pricing, toPlan, duration);
+  }
+  const gstPercent = pricing?.gstPercent;
+  return {
+    totalWithGst: formatVendorPlanAmount(selectRow.totalWithGst - connectRow.totalWithGst),
+    basePrice: formatVendorPlanAmount(selectRow.baseDurationPrice - connectRow.baseDurationPrice),
+    gstAmount: formatVendorPlanAmount(selectRow.gstAmount - connectRow.gstAmount),
+    gstLabel: isFiniteNumber(gstPercent) ? `${gstPercent}%` : 'GST',
+    gstPercent: isFiniteNumber(gstPercent) ? gstPercent : undefined,
+    isUpgradeDifference: true as const,
+    originalBasePrice: formatVendorPlanAmount(selectRow.baseDurationPrice),
+    originalGstAmount: formatVendorPlanAmount(selectRow.gstAmount),
+    originalTotalWithGst: formatVendorPlanAmount(selectRow.totalWithGst),
+    discountBaseAmount: formatVendorPlanAmount(connectRow.baseDurationPrice),
+    discountGstAmount: formatVendorPlanAmount(connectRow.gstAmount),
+    discountTotalAmount: formatVendorPlanAmount(connectRow.totalWithGst),
+    discountLabel: 'Connect Plan Upgrade Credit',
   };
 }
 

@@ -109,6 +109,28 @@ describe('isPublicRfqForVendor & isRfqDownloadedByVendor helpers', () => {
     expect(isPublicRfqForVendor(rfqWithAssigned, { currentUserSession: sessionOther })).toBe(true);
   });
 
+  test('isPublicRfqForVendor follows the server verdict on a vendor copy, which holds no other supplier', () => {
+    const buyerVendors = [{ buyerCompany: 'Acme Corp', buyerId: 'b-acme' }];
+    const fromRosterBuyer: RFQItem = { ...baseRfq, buyerAccountName: 'Acme Corp', buyerAccountId: 'b-acme', assignedVendors: [] };
+
+    // On the invite list: direct, though the copy has no roster entry to match against the session.
+    expect(isPublicRfqForVendor({ ...baseRfq, assignedVendors: [], viewerAssignment: { hasAssignedVendors: true, isAssigned: true } })).toBe(false);
+    // Left off the invite list: public, even from a buyer whose roster has this vendor.
+    expect(isPublicRfqForVendor(
+      { ...fromRosterBuyer, viewerAssignment: { hasAssignedVendors: true, isAssigned: false } },
+      { buyerVendors: buyerVendors as any }
+    )).toBe(true);
+    // No invite list: the buyer roster decides.
+    expect(isPublicRfqForVendor(
+      { ...fromRosterBuyer, viewerAssignment: { hasAssignedVendors: false, isAssigned: false } },
+      { buyerVendors: buyerVendors as any }
+    )).toBe(false);
+    // The verdict on the store's copy counts when the RFQ passed in has none.
+    expect(isPublicRfqForVendor(baseRfq, {
+      rfqs: [{ ...baseRfq, viewerAssignment: { hasAssignedVendors: true, isAssigned: true } }],
+    })).toBe(false);
+  });
+
   test('isPublicRfqForVendor detects client roster relationship', () => {
     const rfqWithBuyer: RFQItem = {
       ...baseRfq,
@@ -393,6 +415,11 @@ describe('Vendor RFQ Details download and submit quote interaction', () => {
       expect(mockUnlockRFQForVendor).toHaveBeenCalledWith('RFQ261811804439');
     });
 
+    const attachmentFetches = (global.fetch as jest.Mock).mock.calls.filter(([url]) =>
+      String(url).includes('/attachments/')
+    );
+    expect(attachmentFetches).toHaveLength(0);
+
     // Check success toast was shown
     expect(mockShowToast).toHaveBeenCalledWith(
       'RFQ Downloaded',
@@ -494,6 +521,10 @@ describe('Vendor RFQ Details download and submit quote interaction', () => {
     const submitBtns = screen.getAllByRole('button', { name: /Submit Quote/i });
     expect(submitBtns[0]).toBeDisabled();
     expect(submitBtns[0]).toHaveAttribute('title', 'Bidding is closed for this RFQ');
+
+    const downloadBtns = screen.getAllByTitle('Closed RFQs cannot be downloaded');
+    expect(downloadBtns.length).toBeGreaterThan(0);
+    downloadBtns.forEach((btn) => expect(btn).toBeDisabled());
   });
 
   test('handles credit exhaustion gracefully during download click', async () => {

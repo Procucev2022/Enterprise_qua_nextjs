@@ -19,6 +19,7 @@ import {
 } from '@/lib/constants';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import { fetchAllRFQs } from '@/lib/rfqClient';
+import { useDebouncedValue } from '@/lib/useDebouncedValue';
 import { exportReportToCsv } from '@/lib/reportsClient';
 import {
   Search,
@@ -34,6 +35,7 @@ import {
   Settings,
   Calendar,
 } from 'lucide-react';
+import { LoadingState, SyncingIndicator } from '@/app/components/LoadingIndicators';
 import InviteVendorsModal from './InviteVendorsModal';
 import BuyerDetailsModal from './BuyerDetailsModal';
 import VendorDetailsModal from './VendorDetailsModal';
@@ -81,7 +83,7 @@ const ALL_STATUSES: RFQItem['status'][] = [
  */
 function latestQuoteSubmittedAt(rfq: RFQItem): string | null {
   const times = (rfq.quotes || [])
-    .map((q) => q.submittedAt)
+    .map((q) => q?.submittedAt)
     .filter((t): t is string => !!t && !Number.isNaN(Date.parse(t)));
   if (times.length === 0) return null;
   return times.reduce((latest, t) => (Date.parse(t) > Date.parse(latest) ? t : latest));
@@ -105,6 +107,27 @@ function invitedVendorIdentity(vendor: RFQAssignedVendor): { name: string | null
     return null;
   };
   return { name: pick('name', 'vendorName', 'companyName'), id: pick('id', 'vendorId') };
+}
+
+/** Coerce a potentially null/undefined/non-string field to a lowercase string for safe searching. */
+function safeLower(val: unknown): string {
+  return String(val ?? '').toLowerCase();
+}
+
+/** Check if a line item or extracted entity matches the lowercase search query. */
+function itemMatchesQuery(item: unknown, q: string): boolean {
+  if (typeof item === 'string') return safeLower(item).includes(q);
+  if (!item || typeof item !== 'object') return false;
+  const it = item as Record<string, unknown>;
+  return [
+    it.itemName,
+    it.name,
+    it.description,
+    it.technicalSpecs,
+    it.category,
+    it.majorCategory,
+    it.minorCategory,
+  ].some((val) => safeLower(val).includes(q));
 }
 
 /** Check if RFQ has any category signal in header or line items */
@@ -179,10 +202,12 @@ export default function AllRFQsConsole({ onNavigateToMatrix, onViewDetails }: Al
   const startDateInputRef = useRef<HTMLInputElement>(null);
   const endDateInputRef = useRef<HTMLInputElement>(null);
   const hoverTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     return () => {
       if (hoverTimeoutRef.current) clearTimeout(hoverTimeoutRef.current);
+      abortControllerRef.current?.abort();
     };
   }, []);
 
@@ -239,6 +264,10 @@ export default function AllRFQsConsole({ onNavigateToMatrix, onViewDetails }: Al
       targetStart: string = startDate,
       targetEnd: string = endDate
     ) => {
+      abortControllerRef.current?.abort();
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+
       setLoading(true);
       setError(null);
       const fetchParams: {
@@ -250,34 +279,49 @@ export default function AllRFQsConsole({ onNavigateToMatrix, onViewDetails }: Al
         buyer?: string;
         startDate?: string;
         endDate?: string;
+        signal?: AbortSignal;
       } = {
         summary: true,
         limit: PAGE_SIZE,
         page: targetPage,
+        signal: controller.signal,
       };
-      if (targetSearch && targetSearch.trim()) fetchParams.search = targetSearch.trim();
+      const trimmedSearch = String(targetSearch ?? '').trim();
+      if (trimmedSearch) fetchParams.search = trimmedSearch;
       if (targetStatus && targetStatus !== 'all') fetchParams.status = targetStatus;
       if (targetBuyer && targetBuyer !== 'all') fetchParams.buyer = targetBuyer;
       if (targetStart) fetchParams.startDate = targetStart;
       if (targetEnd) fetchParams.endDate = targetEnd;
 
-      const result = await fetchAllRFQs(fetchParams);
-      if (result.success) {
-        setRfqs(result.rfqs);
-        const resolvedTotal = typeof result.total === 'number' ? result.total : result.rfqs.length;
-        setTotalCount(resolvedTotal);
-        setTotalPages(
-          typeof result.totalPages === 'number'
-            ? result.totalPages
-            : Math.max(1, Math.ceil(resolvedTotal / PAGE_SIZE))
-        );
-        if (typeof result.total === 'number' || typeof result.totalPages === 'number') {
-          setIsServerPaginated(true);
+      try {
+        const result = await fetchAllRFQs(fetchParams);
+        if (controller.signal.aborted) return;
+        if (result.success) {
+          const safeRfqs = Array.isArray(result.rfqs) ? result.rfqs : [];
+          setRfqs(safeRfqs);
+          const resolvedTotal = typeof result.total === 'number' ? result.total : safeRfqs.length;
+          setTotalCount(resolvedTotal);
+          setTotalPages(
+            typeof result.totalPages === 'number'
+              ? result.totalPages
+              : Math.max(1, Math.ceil(resolvedTotal / PAGE_SIZE))
+          );
+          if (typeof result.total === 'number' || typeof result.totalPages === 'number') {
+            setIsServerPaginated(true);
+          }
+        } else {
+          setError(result.error || S.loadFailed);
         }
-      } else {
-        setError(result.error || S.loadFailed);
+      } catch (err) {
+        if (controller.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
+          return;
+        }
+        setError(S.loadFailed);
+      } finally {
+        if (abortControllerRef.current === controller) {
+          setLoading(false);
+        }
       }
-      setLoading(false);
     },
     [search, statusFilter, buyerFilter, startDate, endDate]
   );
@@ -321,13 +365,15 @@ export default function AllRFQsConsole({ onNavigateToMatrix, onViewDetails }: Al
   }, [allBuyerNames, rfqs]);
 
   const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const safeRfqs = Array.isArray(rfqs) ? rfqs : [];
+    const q = String(search ?? '').trim().toLowerCase();
     const startMs = startDate ? new Date(`${startDate}T00:00:00`).getTime() : null;
     const endMs = endDate ? new Date(`${endDate}T23:59:59.999`).getTime() : null;
 
-    return rfqs.filter((r) => {
+    return safeRfqs.filter((r) => {
+      if (!r) return false;
       if (statusFilter !== 'all' && r.status !== statusFilter) return false;
-      if (buyerFilter !== 'all' && (r.buyerAccountName || '') !== buyerFilter) return false;
+      if (buyerFilter !== 'all' && String(r.buyerAccountName ?? '') !== buyerFilter) return false;
 
       if (startMs || endMs) {
         const createdMs = r.createdAt ? new Date(r.createdAt).getTime() : 0;
@@ -337,16 +383,37 @@ export default function AllRFQsConsole({ onNavigateToMatrix, onViewDetails }: Al
       }
 
       if (!q) return true;
+      const rec = r as unknown as Record<string, unknown>;
+      const nestedItems = Array.isArray(rec.items) ? rec.items : [];
+      const extracted = Array.isArray(r.extractedEntities) ? r.extractedEntities : [];
+      const scalarFields = [
+        r.rfqNumber,
+        r.id,
+        r.title,
+        r.category,
+        rec.division,
+        rec.buyer,
+        rec.buyerName,
+        r.buyerAccountName,
+        r.status,
+      ];
       return (
-        r.rfqNumber.toLowerCase().includes(q) ||
-        r.title.toLowerCase().includes(q) ||
-        (r.category || '').toLowerCase().includes(q) ||
-        (r.buyerAccountName || '').toLowerCase().includes(q) ||
-        (r.quotes || []).some((qt) => qt.vendorName?.toLowerCase().includes(q)) ||
-        (r.assignedVendors || []).some((av) => (av.name || '').toLowerCase().includes(q))
+        scalarFields.some((val) => safeLower(val).includes(q)) ||
+        nestedItems.some((item) => itemMatchesQuery(item, q)) ||
+        extracted.some((ent) => itemMatchesQuery(ent, q)) ||
+        (Array.isArray(r.quotes) ? r.quotes : []).some((qt) => Boolean(qt) && safeLower(qt.vendorName).includes(q)) ||
+        (Array.isArray(r.assignedVendors) ? r.assignedVendors : []).some((av) =>
+          safeLower(invitedVendorIdentity(av).name).includes(q)
+        )
       );
     });
   }, [rfqs, search, statusFilter, buyerFilter, startDate, endDate]);
+
+  // Only the first load, with no rows on screen yet, shows the loading state. A refresh, a
+  // page change or a server-side filter re-query keeps the rows already on screen and shows
+  // the syncing badge instead of blanking the table.
+  const hasRowsOnScreen = !error && filtered.length > 0;
+  const isSyncing = loading && hasRowsOnScreen;
 
   const hasFilters =
     search.trim().length > 0 ||
@@ -364,23 +431,26 @@ export default function AllRFQsConsole({ onNavigateToMatrix, onViewDetails }: Al
     setCurrentPage(1);
   };
 
+  // Debounce server-backed search queries so typing does not fire an API/D1 query per keystroke.
+  const debouncedSearch = useDebouncedValue(search);
+
   // Reset to Page 1 whenever search, status, buyer or date filters change, and fetch from server if server-paginated
   useEffect(() => {
     const prev = prevFiltersRef.current;
     const changed =
-      prev.search !== search ||
+      prev.search !== debouncedSearch ||
       prev.statusFilter !== statusFilter ||
       prev.buyerFilter !== buyerFilter ||
       prev.startDate !== startDate ||
       prev.endDate !== endDate;
     if (changed) {
-      prevFiltersRef.current = { search, statusFilter, buyerFilter, startDate, endDate };
+      prevFiltersRef.current = { search: debouncedSearch, statusFilter, buyerFilter, startDate, endDate };
       setCurrentPage(1);
       if (isServerPaginated) {
-        void load(1, search, statusFilter, buyerFilter, startDate, endDate);
+        void load(1, debouncedSearch, statusFilter, buyerFilter, startDate, endDate);
       }
     }
-  }, [search, statusFilter, buyerFilter, startDate, endDate, isServerPaginated, load]);
+  }, [debouncedSearch, statusFilter, buyerFilter, startDate, endDate, isServerPaginated, load]);
 
   const sortedRfqs = useMemo(() => {
     return sortTableRows(filtered, allRfqsSort);
@@ -509,7 +579,7 @@ export default function AllRFQsConsole({ onNavigateToMatrix, onViewDetails }: Al
               onChange={(e) => setSearch(e.target.value)}
               aria-label={S.searchLabel}
               placeholder={S.searchPlaceholder}
-              className={`h-9 w-full rounded-lg border border-slate-200 bg-white pl-10 pr-8 text-xs font-medium text-slate-800 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none dark:border-slate-800 dark:bg-gray-950 dark:text-gray-200 ${search ? 'pr-8' : ''}`}
+              className={`h-9 w-full rounded-lg border border-slate-200 bg-white pl-10 pr-8 text-xs font-medium text-slate-800 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none dark:border-slate-800 dark:bg-gray-950 dark:text-gray-200 has-leading-icon ${search ? 'has-trailing-icon pr-8' : ''}`}
             />
             {search && (
               <button
@@ -648,6 +718,8 @@ export default function AllRFQsConsole({ onNavigateToMatrix, onViewDetails }: Al
             <Settings size={15} />
           </button>
 
+          <SyncingIndicator active={isSyncing} className="shrink-0" />
+
           {/* 7. Refresh/Retry icon button */}
           <button
             type="button"
@@ -663,7 +735,7 @@ export default function AllRFQsConsole({ onNavigateToMatrix, onViewDetails }: Al
         </div>
       </div>
 
-      {loading && <p className="text-sm text-slate-500 dark:text-gray-450 py-10 text-center">{S.loading}</p>}
+      {loading && !hasRowsOnScreen && <LoadingState message={S.loading} />}
 
       {!loading && error && (
         <div className="flex flex-col items-center gap-3 py-10 text-center">
@@ -703,7 +775,7 @@ export default function AllRFQsConsole({ onNavigateToMatrix, onViewDetails }: Al
       />
 
       {/* 1-Line Excel-Style Spreadsheet Table */}
-      {!loading && !error && filtered.length > 0 && (
+      {hasRowsOnScreen && (
         <div className="w-full rounded-xl border border-slate-200 bg-white shadow-2xs dark:border-slate-800 dark:bg-gray-950 overflow-hidden">
           <div ref={tableContainerRef} className="overflow-x-auto w-full">
             <table className="w-full min-w-max table-auto text-xs">
@@ -891,51 +963,51 @@ export default function AllRFQsConsole({ onNavigateToMatrix, onViewDetails }: Al
 
                     {/* Quoted Vendors column: 1 line single quoted vendor */}
                     <td className={getTableColumnClass(allRfqsColumns, 'quotedVendors', 'px-3 py-1.5 whitespace-nowrap')}>
-                      {rfq.quotes && rfq.quotes.length > 0 ? (
-                        <div className="flex items-center gap-1.5 whitespace-nowrap">
-                          {(() => {
-                            const q = rfq.quotes[0];
-                            const total = rfq.quotes.length;
-                            return (
-                              <>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setSelectedVendorInfo({
-                                      name: q.vendorName,
-                                      id: q.vendorId,
-                                      quote: q,
-                                      rfq,
-                                    })
-                                  }
-                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-teal-50 dark:bg-teal-950/70 border border-teal-200 dark:border-teal-800 text-teal-800 dark:text-teal-200 text-xs font-semibold hover:bg-teal-100 dark:hover:bg-teal-900 transition-colors max-w-[135px] truncate cursor-pointer shadow-2xs group"
-                                  title={`Quoted vendor: ${q.vendorName}. Click to view quotation details.`}
-                                >
-                                  <Store size={11} className="text-teal-600 dark:text-teal-400 shrink-0" />
-                                  <span className="truncate">{q.vendorName}</span>
-                                  {q.isBestPrice && (
-                                    <span className="shrink-0 px-1 py-0.2 rounded text-[9px] font-black bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300">
-                                      L1
-                                    </span>
-                                  )}
-                                </button>
-                                {total > 1 && (
-                                  <button
-                                    type="button"
-                                    onClick={() => setVendorListModalData({ rfq, mode: 'quotes' })}
-                                    className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold text-teal-700 dark:text-teal-300 bg-teal-50 dark:bg-teal-950/60 hover:bg-teal-100 dark:hover:bg-teal-900 transition border border-teal-200 dark:border-teal-800 cursor-pointer shrink-0"
-                                    title="Click to view all quoted vendors"
-                                  >
-                                    +{total - 1} more
-                                  </button>
-                                )}
-                              </>
-                            );
-                          })()}
-                        </div>
-                      ) : (
-                        <span className="italic text-slate-400 text-xs">{S.colVendorsNone}</span>
-                      )}
+                      {(() => {
+                        const validQuotes = Array.isArray(rfq.quotes)
+                          ? rfq.quotes.filter((qt): qt is QuoteComparison => Boolean(qt))
+                          : [];
+                        if (validQuotes.length === 0) {
+                          return <span className="italic text-slate-400 text-xs">{S.colVendorsNone}</span>;
+                        }
+                        const q = validQuotes[0];
+                        const total = validQuotes.length;
+                        return (
+                          <div className="flex items-center gap-1.5 whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setSelectedVendorInfo({
+                                  name: q.vendorName,
+                                  id: q.vendorId,
+                                  quote: q,
+                                  rfq,
+                                })
+                              }
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-teal-50 dark:bg-teal-950/70 border border-teal-200 dark:border-teal-800 text-teal-800 dark:text-teal-200 text-xs font-semibold hover:bg-teal-100 dark:hover:bg-teal-900 transition-colors max-w-[135px] truncate cursor-pointer shadow-2xs group"
+                              title={`Quoted vendor: ${q.vendorName || EMPTY_VALUE}. Click to view quotation details.`}
+                            >
+                              <Store size={11} className="text-teal-600 dark:text-teal-400 shrink-0" />
+                              <span className="truncate">{q.vendorName || EMPTY_VALUE}</span>
+                              {q.isBestPrice && (
+                                <span className="shrink-0 px-1 py-0.2 rounded text-[9px] font-black bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300">
+                                  L1
+                                </span>
+                              )}
+                            </button>
+                            {total > 1 && (
+                              <button
+                                type="button"
+                                onClick={() => setVendorListModalData({ rfq, mode: 'quotes' })}
+                                className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold text-teal-700 dark:text-teal-300 bg-teal-50 dark:bg-teal-950/60 hover:bg-teal-100 dark:hover:bg-teal-900 transition border border-teal-200 dark:border-teal-800 cursor-pointer shrink-0"
+                                title="Click to view all quoted vendors"
+                              >
+                                +{total - 1} more
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </td>
 
                     <td className={getTableColumnClass(allRfqsColumns, 'budget', 'px-3 py-1.5 text-right font-mono text-xs text-slate-700 dark:text-gray-300 whitespace-nowrap')}>

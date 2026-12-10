@@ -704,7 +704,7 @@ describe('Dual-Mailbox Vendor Email Architecture & CM Vendor Credentials', () =>
       process.env.GMAIL_REFRESH_TOKEN = 'b-ref';
       process.env.VENDOR_GMAIL_CLIENT_ID = 'd-cid';
       process.env.VENDOR_GMAIL_CLIENT_SECRET = 'd-sec';
-      process.env.VENDOR_GMAIL_REFRESH_TOKEN = 'd-ref';
+      process.env.VENDOR_DIRECT_RFQ_GMAIL_REFRESH_TOKEN = 'd-ref';
       process.env.VENDOR_INVITE_GMAIL_CLIENT_ID = 'i-cid';
       process.env.VENDOR_INVITE_GMAIL_CLIENT_SECRET = 'i-sec';
       process.env.VENDOR_INVITE_GMAIL_REFRESH_TOKEN = 'i-ref';
@@ -1180,9 +1180,12 @@ describe('Dual-Mailbox Vendor Email Architecture & CM Vendor Credentials', () =>
           'ch-net@sup.in',
           expect.objectContaining({
             isReminder: true,
-            inviteChannel: 'invite',
+            inviteChannel: 'direct',
+            mailboxChannel: 'direct',
             inviteOrigin: 'auto_matched_network',
-            replyToQuoteAllowed: false,
+            replyToQuoteAllowed: true,
+            from: expect.stringContaining(DIRECT_MAILBOX),
+            replyTo: DIRECT_MAILBOX,
           })
         );
 
@@ -1195,8 +1198,11 @@ describe('Dual-Mailbox Vendor Email Architecture & CM Vendor Credentials', () =>
           expect.objectContaining({
             isReminder: true,
             inviteChannel: 'direct',
+            mailboxChannel: 'direct',
             inviteOrigin: 'cm_assigned',
             replyToQuoteAllowed: true,
+            from: expect.stringContaining(DIRECT_MAILBOX),
+            replyTo: DIRECT_MAILBOX,
           })
         );
       } finally {
@@ -1576,7 +1582,13 @@ describe('Dual-Mailbox Vendor Email Architecture & CM Vendor Credentials', () =>
         );
         expect(sendChaserSpy).toHaveBeenCalledWith(
           'corp@sup.in',
-          expect.objectContaining({ replyToQuoteAllowed: false, inviteChannel: 'invite' })
+          expect.objectContaining({
+            replyToQuoteAllowed: true,
+            inviteChannel: 'direct',
+            mailboxChannel: 'direct',
+            from: expect.stringContaining(DIRECT_MAILBOX),
+            replyTo: DIRECT_MAILBOX,
+          })
         );
       } finally {
         process.env.NODE_ENV = origEnv;
@@ -1829,6 +1841,215 @@ describe('Dual-Mailbox Vendor Email Architecture & CM Vendor Credentials', () =>
       jest.spyOn(mailerService, 'sendRfqFinalComparisonEmail').mockResolvedValueOnce({ sent: true });
       const sweepResult = await storeService.dispatchDueV0BuyerQuotations();
       expect(sweepResult).toMatchObject({ dispatched: 1 });
+    });
+  });
+
+  describe('Cold Worker Isolate Buyer Own-Vendor D1 Routing Fallback & Client List Classification', () => {
+    const originalEnv = { ...process.env };
+
+    afterEach(() => {
+      process.env = { ...originalEnv };
+    });
+
+    test('hydrates missing buyer-owned vendors from D1 in Mode 1, Mode 2, and Mode 3 so invites route via direct mailbox with buyer company name and reply-to-quote enabled', async () => {
+      process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS = DIRECT_MAILBOX;
+      process.env.VENDOR_INVITE_EMAIL_ADDRESS = INVITE_MAILBOX;
+
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+      const buyerVendorRecord = {
+        id: 'v-cold-own-1',
+        name: 'Kaveri Fasteners Pvt Ltd',
+        corporateEmail: 'sales@kaverifasteners.test',
+        email: 'sales@kaverifasteners.test',
+        contactPerson: 'Suresh Pai',
+        source: 'buyer_uploaded',
+        buyerId: 'buyer-cold-1',
+        buyerAccountId: 'buyer-cold-1',
+        addedByBuyerCompany: 'Apex Precision Motors',
+      };
+      const getVendorSpy = jest.spyOn(domainQueries, 'getVendorByIdFromDB').mockImplementation(async (id) => {
+        if (id === 'v-cold-own-1') return buyerVendorRecord;
+        if (id === 'v-cold-net-1') {
+          return {
+            id: 'v-cold-net-1',
+            name: 'Global Bolts Hub',
+            email: 'quotes@globalbolts.test',
+            source: 'procucev_network',
+            vendorCategory: 'Procucev Network',
+          };
+        }
+        if (id === 'v-cold-throw-1') {
+          throw new Error('transient D1 timeout');
+        }
+        return null;
+      });
+      let capturedTargets = [];
+      const createInDbSpy = jest.spyOn(domainQueries, 'createRFQWithCreditInDB').mockImplementation(async ({ rfq }) => {
+        capturedTargets = Array.isArray(rfq.vendorInvitationTargets) ? [...rfq.vendorInvitationTargets] : [];
+        return {
+          success: true,
+          rfq,
+        };
+      });
+      jest.spyOn(domainQueries, 'getRFQByIdFromDB').mockResolvedValue(null);
+      const buyerAccount = {
+        id: 'buyer-cold-1',
+        organizationName: 'Apex Precision Motors',
+        corporateEmail: 'procurement@apexmotors.test',
+        subscriptionPlan: 'version_3',
+      };
+
+      for (const mode of ['mode_1', 'mode_2', 'mode_3']) {
+        // Simulate a cold isolate where publicOnly hydration excluded buyer_uploaded vendors.
+        storeService.vendors = [];
+        storeService.rfqs = [];
+        capturedTargets = [];
+        getVendorSpy.mockClear();
+        createInDbSpy.mockClear();
+
+        const created = await storeService.createRFQDurably(
+          {
+            id: `rfq-cold-${mode}`,
+            title: `Industrial Bolts (${mode})`,
+            category: 'Engineering Spares - Mechanical',
+            sourcingMode: mode,
+            extractedEntities: [{ itemName: 'M12 Hex Bolt', majorCategory: 'Engineering Spares - Mechanical', minorCategory: 'Fasteners', quantity: 500, unit: 'Nos' }],
+            assignedVendors: [
+              // Stripped candidate missing source/buyerId/addedByBuyerCompany + duplicate/empty edge cases
+              { id: 'v-cold-own-1', name: 'Kaveri Fasteners Pvt Ltd', email: 'sales@kaverifasteners.test', vendorCategory: 'Client List' },
+              { id: 'v-cold-own-1', name: 'Duplicate Same ID', email: 'dup@kaverifasteners.test' },
+              { id: 'v-cold-throw-1', name: 'Errored Lookup', email: 'err@kaverifasteners.test' },
+              { id: '   ', name: 'Blank ID', email: 'blank@kaverifasteners.test' },
+            ],
+          },
+          buyerAccount
+        );
+
+        expect(getVendorSpy).toHaveBeenCalledWith('v-cold-own-1');
+        expect(createInDbSpy).toHaveBeenCalledTimes(1);
+        const queuedTarget = capturedTargets.find((t) => t.vendorId === 'v-cold-own-1');
+        expect(queuedTarget).toBeDefined();
+        expect(queuedTarget).toMatchObject({
+          isBuyerUploaded: true,
+          inviteChannel: 'direct',
+          replyToQuoteAllowed: true,
+          senderMailbox: DIRECT_MAILBOX,
+        });
+        expect(queuedTarget.vendor).toMatchObject({
+          id: 'v-cold-own-1',
+          source: 'buyer_uploaded',
+          buyerId: 'buyer-cold-1',
+          buyerAccountId: 'buyer-cold-1',
+          addedByBuyerCompany: 'Apex Precision Motors',
+          isBuyerUploaded: true,
+        });
+
+        const builtEmail = mailerService.buildRfqInviteEmail(queuedTarget.recipientEmail, {
+          rfq: created,
+          vendor: queuedTarget.vendor,
+          isBuyerUploaded: queuedTarget.isBuyerUploaded,
+          inviteChannel: queuedTarget.inviteChannel,
+          inviteOrigin: queuedTarget.inviteOrigin,
+          senderMailbox: queuedTarget.senderMailbox,
+          replyToQuoteAllowed: queuedTarget.replyToQuoteAllowed,
+        });
+        expect(builtEmail.from).toContain(DIRECT_MAILBOX);
+        expect(builtEmail.replyTo).toBe(DIRECT_MAILBOX);
+        expect(builtEmail.html).toContain('Apex Precision Motors');
+      }
+
+      // Network vendor on cold isolate in Mode 0, 2, 3 stays strictly on invite mailbox without reply-to-quote
+      storeService.vendors = [];
+      capturedTargets = [];
+      await storeService.createRFQDurably(
+        {
+          id: 'rfq-cold-net-mode2',
+          title: 'Network Mode 2 Check',
+          category: 'Engineering Spares - Mechanical',
+          sourcingMode: 'mode_2',
+          extractedEntities: [{ itemName: 'M12 Hex Bolt', majorCategory: 'Engineering Spares - Mechanical', minorCategory: 'Fasteners', quantity: 100, unit: 'Nos' }],
+          assignedVendors: [{ id: 'v-cold-net-1', name: 'Global Bolts Hub', email: 'quotes@globalbolts.test', vendorCategory: 'Procucev Network' }],
+        },
+        buyerAccount
+      );
+      const netTarget = capturedTargets[0];
+      expect(netTarget).toMatchObject({
+        vendorId: 'v-cold-net-1',
+        isBuyerUploaded: false,
+        inviteChannel: 'invite',
+        replyToQuoteAllowed: false,
+        senderMailbox: INVITE_MAILBOX,
+      });
+
+      // Classifier recognition for Client List vs Procucev Network
+      expect(storeService.isBuyerUploaded({ vendorCategory: 'Client List' })).toBe(true);
+      expect(storeService.isBuyerUploaded({ vendorCategory: 'Procucev Network' })).toBe(false);
+      expect(mailerService.isBuyerUploadedVendor({ vendorCategory: 'Client List' })).toBe(true);
+      expect(mailerService.isBuyerUploadedVendor(null, { vendorCategory: 'Client List' })).toBe(true);
+      expect(mailerService.isBuyerUploadedVendor({ vendorCategory: 'Procucev Network', source: 'procucev_network' })).toBe(false);
+      const clientListTargets = storeService._buildRFQVendorInviteTargets(
+        { id: 'rfq-client-list-only', rfqNumber: 'RFQ-CL-1' },
+        [{ id: 'v-cl-only', name: 'Client List Only', email: 'clonly@buyer.test', vendorCategory: 'Client List' }]
+      );
+      expect(clientListTargets[0]).toMatchObject({
+        isBuyerUploaded: true,
+        inviteChannel: 'direct',
+        replyToQuoteAllowed: true,
+      });
+      expect(clientListTargets[0].vendor).toMatchObject({
+        vendorCategory: 'Client List',
+        isBuyerUploaded: true,
+      });
+    });
+
+    test('_appendRFQAssignmentsDurably hydrates uncached buyer-uploaded vendors from D1 before computing inviteChannel', async () => {
+      process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS = DIRECT_MAILBOX;
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+
+      const rfqId = 'rfq-append-cold-1';
+      storeService.rfqs = [
+        {
+          id: rfqId,
+          rfqNumber: 'RFQ-APPEND-COLD-1',
+          title: 'Append Test',
+          status: 'Quotes Pending',
+          sourcingMode: 'mode_2',
+          assignedVendors: [],
+        },
+      ];
+      storeService.vendors = [];
+      jest.spyOn(storeService, 'updateRFQDurably').mockImplementation(async (id, updater) => {
+        const current = storeService.rfqs.find((r) => r.id === id);
+        const updates = updater(current);
+        Object.assign(current, updates);
+        return current;
+      });
+      jest.spyOn(domainQueries, 'getVendorByIdFromDB').mockResolvedValueOnce({
+        id: 'v-append-buyer-1',
+        name: 'Cold Appended Vendor',
+        email: 'appended@buyer.test',
+        source: 'buyer_uploaded',
+        buyerId: 'buyer-append-1',
+      });
+
+      const res = await storeService._appendRFQAssignmentsDurably(rfqId, [
+        { id: 'v-append-buyer-1', name: 'Cold Appended Vendor', email: 'appended@buyer.test' },
+      ]);
+      expect(res.invitationTargets).toHaveLength(1);
+      expect(res.invitationTargets[0]).toMatchObject({
+        vendorId: 'v-append-buyer-1',
+        isBuyerUploaded: true,
+        inviteChannel: 'direct',
+        replyToQuoteAllowed: true,
+      });
+
+      // Hydrate handles string candidate IDs, missing DB rows, empty arrays, and unconfigured storage cleanly
+      storeService.vendors = null;
+      await storeService._hydrateAssignedVendorsFromDB(['v-missing-db-1', '']);
+      expect(Array.isArray(storeService.vendors)).toBe(true);
+      await storeService._hydrateAssignedVendorsFromDB([]);
+      jest.spyOn(pool, 'hasStorage').mockReturnValueOnce(false);
+      await storeService._hydrateAssignedVendorsFromDB(['v-no-storage']);
     });
   });
 });

@@ -78,9 +78,11 @@ import {
   calculateDiscountBreakdown,
   calculateTrialDaysFromDates,
   getStandardDiscountPlanPrice,
+  LOADING_INDICATOR_SIZES,
   type SellerProfileRequestType,
   type OfflinePaymentType,
 } from '@/lib/constants';
+import { LoadingState, LoadingValue, SyncingIndicator } from '@/app/components/LoadingIndicators';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import { usablePan, OFFLINE_PAYMENT_UPLOAD_SCHEMA } from '@/lib/validationSchemas';
 import { fetchSubscriptionPricing, type SubscriptionPricingResponse } from '@/lib/subscriptionPaymentClient';
@@ -151,6 +153,10 @@ export interface SupplierDossierDrawerProps {
 // Shown wherever a value is missing from the record. Never a substitute value.
 const EMPTY_VALUE = UI_STRINGS.dataLoad.emptyCell;
 
+// Spinner sizes matched to the text each one stands in for while its data is still loading.
+const FIGURE_SPINNER_SIZE = LOADING_INDICATOR_SIZES.block; // text-2xl summary figures
+const CAPTION_SPINNER_SIZE = LOADING_INDICATOR_SIZES.syncing; // tab counts, captions and text-xs values
+
 export default function SupplierDossierDrawer({
   seller,
   onClose,
@@ -173,14 +179,15 @@ export default function SupplierDossierDrawer({
 
   // Buyer Uploads state
   const [buyerUploads, setBuyerUploads] = useState<SellerBuyerUploadItem[]>([]);
-  const [loadingBuyerUploads, setLoadingBuyerUploads] = useState<boolean>(false);
+  // Both lists are requested as soon as the drawer opens, so their first paint is the loading state.
+  const [loadingBuyerUploads, setLoadingBuyerUploads] = useState<boolean>(Boolean(seller?.id));
   const [buyerUploadsError, setBuyerUploadsError] = useState<string | null>(null);
   const [buyerUploadSearch, setBuyerUploadSearch] = useState<string>('');
   const [selectedBuyerForModal, setSelectedBuyerForModal] = useState<SellerBuyerUploadItem | null>(null);
 
   // Active RFQs state
   const [activeRfqs, setActiveRfqs] = useState<SellerActiveRFQItem[]>([]);
-  const [loadingActiveRfqs, setLoadingActiveRfqs] = useState<boolean>(false);
+  const [loadingActiveRfqs, setLoadingActiveRfqs] = useState<boolean>(Boolean(seller?.id));
   const [activeRfqsError, setActiveRfqsError] = useState<string | null>(null);
   const [activeRfqSearch, setActiveRfqSearch] = useState<string>('');
   const [selectedActiveRfqForModal, setSelectedActiveRfqForModal] = useState<SellerActiveRFQItem | null>(null);
@@ -581,7 +588,8 @@ export default function SupplierDossierDrawer({
   // ---------------------------------------------------------------------------
   const [creditSummary, setCreditSummary] = useState<SupplierCreditSummary | null>(null);
   const [creditTransactions, setCreditTransactions] = useState<SupplierCreditTransaction[]>([]);
-  const [loadingCredit, setLoadingCredit] = useState<boolean>(false);
+  // Each tab's history is requested when the tab opens, so a drawer opened on that tab starts loading.
+  const [loadingCredit, setLoadingCredit] = useState<boolean>(initialTab === 'credit');
   const [creditHistoryError, setCreditHistoryError] = useState<string | null>(null);
   const [creditSearch, setCreditSearch] = useState<string>('');
   const [creditTypeFilter, setCreditTypeFilter] = useState<string>('all');
@@ -989,7 +997,7 @@ export default function SupplierDossierDrawer({
   // 4. COMMUNICATIONS TAB (Tab 4: Communications)
   // ---------------------------------------------------------------------------
   const [communications, setCommunications] = useState<SupplierCommunicationItem[]>([]);
-  const [loadingComms, setLoadingComms] = useState<boolean>(false);
+  const [loadingComms, setLoadingComms] = useState<boolean>(initialTab === 'communications');
   const [communicationsError, setCommunicationsError] = useState<string | null>(null);
   const [commSearch, setCommSearch] = useState<string>('');
   const [selectedCommForModal, setSelectedCommForModal] = useState<SupplierCommunicationItem | null>(null);
@@ -1026,6 +1034,8 @@ export default function SupplierDossierDrawer({
   const [composeFollowupNotes, setComposeFollowupNotes] = useState<string>('');
   const [composeScenarioId, setComposeScenarioId] = useState<string>('');
   const [availableVaultDocs, setAvailableVaultDocs] = useState<DocumentVaultItem[]>([]);
+  // The vault list is requested on open. Until it settles the attachment picker shows a loading state.
+  const [isLoadingVaultDocs, setIsLoadingVaultDocs] = useState<boolean>(true);
   const [composeAttachments, setComposeAttachments] = useState<ActionCenterAttachment[]>([]);
   const [isVaultDropdownOpen, setIsVaultDropdownOpen] = useState<boolean>(false);
 
@@ -1035,7 +1045,10 @@ export default function SupplierDossierDrawer({
       .then((docs: DocumentVaultItem[]) => {
         if (isSubscribed) setAvailableVaultDocs(docs);
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (isSubscribed) setIsLoadingVaultDocs(false);
+      });
     return () => {
       isSubscribed = false;
     };
@@ -1261,7 +1274,7 @@ export default function SupplierDossierDrawer({
   // ---------------------------------------------------------------------------
   const [paymentSummary, setPaymentSummary] = useState<SupplierPaymentSummary | null>(null);
   const [payments, setPayments] = useState<SupplierPaymentTransaction[]>([]);
-  const [loadingPayments, setLoadingPayments] = useState<boolean>(false);
+  const [loadingPayments, setLoadingPayments] = useState<boolean>(initialTab === 'payments');
   const [paymentHistoryError, setPaymentHistoryError] = useState<string | null>(null);
   const [paymentStatusFilter, setPaymentStatusFilter] = useState<string>('all');
   const [paymentSearch, setPaymentSearch] = useState<string>('');
@@ -1344,6 +1357,16 @@ export default function SupplierDossierDrawer({
     document.body.removeChild(link);
     showToast('Payment history exported successfully.', 'success');
   };
+
+  // A first load is a request in flight with nothing loaded yet. Its values show a spinner instead of a
+  // dash, a zero or an empty list. A refresh keeps the loaded values on screen and shows a syncing badge.
+  const isBuyerUploadsFirstLoad = loadingBuyerUploads && buyerUploads.length === 0;
+  const isActiveRfqsFirstLoad = loadingActiveRfqs && activeRfqs.length === 0;
+  const isCreditSummaryFirstLoad = loadingCredit && creditSummary === null;
+  const isCreditHistoryFirstLoad = loadingCredit && creditTransactions.length === 0;
+  const isCommsFirstLoad = loadingComms && communications.length === 0;
+  const isPaymentSummaryFirstLoad = loadingPayments && paymentSummary === null;
+  const isPaymentsFirstLoad = loadingPayments && payments.length === 0;
 
   const displayName = seller.companyName || seller.name || EMPTY_VALUE;
   const isNetwork = seller.source === 'procucev_network' || String(seller.id).startsWith('v-net-') || Boolean((seller as any).isNetwork);
@@ -1523,7 +1546,11 @@ export default function SupplierDossierDrawer({
                 : 'border-transparent text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'
             }`}
           >
-            <span>{strings.communicationsTab} ({communications.length})</span>
+            <span>
+              {strings.communicationsTab}{' ('}
+              <LoadingValue loading={isCommsFirstLoad} size={CAPTION_SPINNER_SIZE}>{communications.length}</LoadingValue>
+              {')'}
+            </span>
           </button>
 
           <button
@@ -1535,7 +1562,11 @@ export default function SupplierDossierDrawer({
                 : 'border-transparent text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'
             }`}
           >
-            <span>{strings.paymentsTab} ({payments.length})</span>
+            <span>
+              {strings.paymentsTab}{' ('}
+              <LoadingValue loading={isPaymentsFirstLoad} size={CAPTION_SPINNER_SIZE}>{payments.length}</LoadingValue>
+              {')'}
+            </span>
           </button>
           <button
             type="button"
@@ -1557,7 +1588,11 @@ export default function SupplierDossierDrawer({
                 : 'border-transparent text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'
             }`}
           >
-            <span>{strings.buyerUploadsTab} ({buyerUploads.length})</span>
+            <span>
+              {strings.buyerUploadsTab}{' ('}
+              <LoadingValue loading={isBuyerUploadsFirstLoad} size={CAPTION_SPINNER_SIZE}>{buyerUploads.length}</LoadingValue>
+              {')'}
+            </span>
           </button>
           <button
             type="button"
@@ -1568,7 +1603,11 @@ export default function SupplierDossierDrawer({
                 : 'border-transparent text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'
             }`}
           >
-            <span>{strings.activeRfqsTab} ({activeRfqs.length})</span>
+            <span>
+              {strings.activeRfqsTab}{' ('}
+              <LoadingValue loading={isActiveRfqsFirstLoad} size={CAPTION_SPINNER_SIZE}>{activeRfqs.length}</LoadingValue>
+              {')'}
+            </span>
           </button>
         </div>
       </div>
@@ -1793,31 +1832,41 @@ export default function SupplierDossierDrawer({
               <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 shadow-sm">
                 <span className="text-xs text-slate-400 font-medium">{strings.credit.totalAllocated}</span>
                 <div className="text-2xl font-bold text-slate-900 dark:text-white mt-1">
-                  {creditSummary?.totalCreditsAllocated ?? EMPTY_VALUE}
+                  <LoadingValue loading={isCreditSummaryFirstLoad} size={FIGURE_SPINNER_SIZE}>
+                    {creditSummary?.totalCreditsAllocated ?? EMPTY_VALUE}
+                  </LoadingValue>
                 </div>
                 
               </div>
               <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 shadow-sm">
                 <span className="text-xs text-slate-400 font-medium">{strings.credit.totalConsumed}</span>
                 <div className="text-2xl font-bold text-slate-900 dark:text-white mt-1">
-                  {creditSummary?.totalCreditsConsumed ?? EMPTY_VALUE}
+                  <LoadingValue loading={isCreditSummaryFirstLoad} size={FIGURE_SPINNER_SIZE}>
+                    {creditSummary?.totalCreditsConsumed ?? EMPTY_VALUE}
+                  </LoadingValue>
                 </div>
                 <p className="text-[11px] text-slate-500 mt-0.5">Quotation unlocks</p>
               </div>
               <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 shadow-sm">
                 <span className="text-xs text-slate-400 font-medium">{strings.credit.remainingFree}</span>
                 <div className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">
-                  {creditSummary?.remainingFreeCredits ?? getVendorCreditBalance(seller) ?? EMPTY_VALUE}
+                  <LoadingValue loading={isCreditSummaryFirstLoad} size={FIGURE_SPINNER_SIZE}>
+                    {creditSummary?.remainingFreeCredits ?? getVendorCreditBalance(seller) ?? EMPTY_VALUE}
+                  </LoadingValue>
                 </div>
                 <p className="text-[11px] text-slate-500 mt-0.5">Active quote balance</p>
               </div>
               <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 shadow-sm">
                 <span className="text-xs text-slate-400 font-medium">{strings.credit.currentBalance}</span>
                 <div className="text-2xl font-bold text-purple-600 dark:text-purple-400 mt-1">
-                  {creditSummary?.currentCreditBalance ?? getVendorCreditBalance(seller) ?? EMPTY_VALUE}
+                  <LoadingValue loading={isCreditSummaryFirstLoad} size={FIGURE_SPINNER_SIZE}>
+                    {creditSummary?.currentCreditBalance ?? getVendorCreditBalance(seller) ?? EMPTY_VALUE}
+                  </LoadingValue>
                 </div>
                 <p className="text-[11px] text-slate-500 mt-0.5 capitalize">
-                  {creditSummary?.subscriptionPlan || seller.subscriptionPlan || EMPTY_VALUE}
+                  <LoadingValue loading={isCreditSummaryFirstLoad} size={CAPTION_SPINNER_SIZE}>
+                    {creditSummary?.subscriptionPlan || seller.subscriptionPlan || EMPTY_VALUE}
+                  </LoadingValue>
                 </p>
               </div>
             </div>
@@ -1856,6 +1905,7 @@ export default function SupplierDossierDrawer({
               </div>
 
               <div className="flex items-center gap-2">
+                <SyncingIndicator active={loadingCredit && !isCreditHistoryFirstLoad} />
                 <button
                   type="button"
                   onClick={() => setCreditSortOrder((prev) => (prev === 'asc' ? 'desc' : 'asc'))}
@@ -1899,7 +1949,7 @@ export default function SupplierDossierDrawer({
                         </td>
                       </tr>
                     )}
-                    {loadingCredit ? (
+                    {isCreditHistoryFirstLoad ? (
                       <tr>
                         <td colSpan={8} className="px-4 py-8 text-center text-slate-400">
                           <Loader2 className="w-5 h-5 animate-spin mx-auto text-emerald-600 mb-2" />
@@ -2081,6 +2131,7 @@ export default function SupplierDossierDrawer({
                 >
                   Record Communication
                 </button>
+                <SyncingIndicator active={loadingComms && !isCommsFirstLoad} />
               </div>
             </div>
 
@@ -2091,7 +2142,7 @@ export default function SupplierDossierDrawer({
                   {communicationsError}
                 </div>
               )}
-              {loadingComms ? (
+              {isCommsFirstLoad ? (
                 <div className="p-8 text-center text-slate-400 text-xs">
                   <Loader2 className="w-5 h-5 animate-spin mx-auto text-emerald-600 mb-2" />
                   Loading communication logs...
@@ -2167,28 +2218,36 @@ export default function SupplierDossierDrawer({
               <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 shadow-sm">
                 <span className="text-xs text-slate-400 font-medium">{strings.payments.totalPaid}</span>
                 <div className="text-2xl font-bold text-slate-900 dark:text-white mt-1">
-                  {paymentSummary?.totalAmountPaid != null ? formatCurrency(paymentSummary.totalAmountPaid) : EMPTY_VALUE}
+                  <LoadingValue loading={isPaymentSummaryFirstLoad} size={FIGURE_SPINNER_SIZE}>
+                    {paymentSummary?.totalAmountPaid != null ? formatCurrency(paymentSummary.totalAmountPaid) : EMPTY_VALUE}
+                  </LoadingValue>
                 </div>
                 
               </div>
               <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 shadow-sm">
                 <span className="text-xs text-slate-400 font-medium">{strings.payments.successful}</span>
                 <div className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">
-                  {paymentSummary?.totalSuccessfulPayments ?? EMPTY_VALUE}
+                  <LoadingValue loading={isPaymentSummaryFirstLoad} size={FIGURE_SPINNER_SIZE}>
+                    {paymentSummary?.totalSuccessfulPayments ?? EMPTY_VALUE}
+                  </LoadingValue>
                 </div>
                 <p className="text-[11px] text-slate-500 mt-0.5">Settled invoices</p>
               </div>
               <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 shadow-sm">
                 <span className="text-xs text-slate-400 font-medium">{strings.payments.pending}</span>
                 <div className="text-2xl font-bold text-amber-600 dark:text-amber-400 mt-1">
-                  {paymentSummary?.pendingPayments ?? EMPTY_VALUE}
+                  <LoadingValue loading={isPaymentSummaryFirstLoad} size={FIGURE_SPINNER_SIZE}>
+                    {paymentSummary?.pendingPayments ?? EMPTY_VALUE}
+                  </LoadingValue>
                 </div>
                 <p className="text-[11px] text-slate-500 mt-0.5">Awaiting gateway</p>
               </div>
               <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 shadow-sm">
                 <span className="text-xs text-slate-400 font-medium">{strings.payments.failed}</span>
                 <div className="text-2xl font-bold text-rose-600 dark:text-rose-400 mt-1">
-                  {paymentSummary?.failedPayments ?? EMPTY_VALUE}
+                  <LoadingValue loading={isPaymentSummaryFirstLoad} size={FIGURE_SPINNER_SIZE}>
+                    {paymentSummary?.failedPayments ?? EMPTY_VALUE}
+                  </LoadingValue>
                 </div>
                 <p className="text-[11px] text-slate-500 mt-0.5">Declined / expired</p>
               </div>
@@ -2227,14 +2286,17 @@ export default function SupplierDossierDrawer({
                 </select>
               </div>
 
-              <button
-                type="button"
-                onClick={exportPaymentsCSV}
-                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-lg hover:bg-emerald-100 transition-colors"
-              >
-                <Download className="w-3.5 h-3.5" />
-                Export CSV
-              </button>
+              <div className="flex items-center gap-2">
+                <SyncingIndicator active={loadingPayments && !isPaymentsFirstLoad} />
+                <button
+                  type="button"
+                  onClick={exportPaymentsCSV}
+                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-lg hover:bg-emerald-100 transition-colors"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Export CSV
+                </button>
+              </div>
             </div>
 
             {/* PAYMENTS TABLE */}
@@ -2259,7 +2321,7 @@ export default function SupplierDossierDrawer({
                         </td>
                       </tr>
                     )}
-                    {loadingPayments ? (
+                    {isPaymentsFirstLoad ? (
                       <tr>
                         <td colSpan={6} className="px-4 py-8 text-center text-slate-400">
                           <Loader2 className="w-5 h-5 animate-spin mx-auto text-emerald-600 mb-2" />
@@ -2385,12 +2447,9 @@ export default function SupplierDossierDrawer({
               </button>
             </div>
 
-            {/* Content states */}
-            {loadingBuyerUploads ? (
-              <div className="flex flex-col items-center justify-center py-16 text-slate-400">
-                <Loader2 className="w-8 h-8 animate-spin mb-2 text-emerald-600" />
-                <p className="text-xs">{UI_STRINGS.dataLoad.loading}</p>
-              </div>
+            {/* Content states. A refresh keeps the table on screen while the refresh icon spins. */}
+            {isBuyerUploadsFirstLoad ? (
+              <LoadingState message={UI_STRINGS.loadingStates.messages.buyers} />
             ) : buyerUploadsError ? (
               <div className="p-4 rounded-xl border border-rose-200 dark:border-rose-900 bg-rose-50/50 dark:bg-rose-950/20 text-rose-700 dark:text-rose-300 flex items-center justify-between">
                 <div className="flex items-center gap-2">
@@ -2507,12 +2566,9 @@ export default function SupplierDossierDrawer({
               </button>
             </div>
 
-            {/* Content states */}
-            {loadingActiveRfqs ? (
-              <div className="flex flex-col items-center justify-center py-16 text-slate-400">
-                <Loader2 className="w-8 h-8 animate-spin mb-2 text-emerald-600" />
-                <p className="text-xs">{UI_STRINGS.dataLoad.loading}</p>
-              </div>
+            {/* Content states. A refresh keeps the table on screen while the refresh icon spins. */}
+            {isActiveRfqsFirstLoad ? (
+              <LoadingState message={UI_STRINGS.loadingStates.messages.rfqs} />
             ) : activeRfqsError ? (
               <div className="p-4 rounded-xl border border-rose-200 dark:border-rose-900 bg-rose-50/50 dark:bg-rose-950/20 text-rose-700 dark:text-rose-300 flex items-center justify-between">
                 <div className="flex items-center gap-2">
@@ -3189,6 +3245,14 @@ export default function SupplierDossierDrawer({
 
                         {isVaultDropdownOpen && (
                           <div className="absolute top-full left-0 right-0 mt-1 z-30 max-h-48 overflow-y-auto bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg shadow-xl p-1 space-y-1">
+                            {isLoadingVaultDocs && (
+                              <LoadingState
+                                compact
+                                message={formatString(UI_STRINGS.loadingStates.fetchingResource, {
+                                  resource: UI_STRINGS.dataLoad.resources.documentVault,
+                                })}
+                              />
+                            )}
                             {availableVaultDocs.map((doc) => {
                               const isSelected = composeAttachments.some((a) => a.id === doc.id);
                               return (
@@ -4302,7 +4366,9 @@ export default function SupplierDossierDrawer({
                         {UI_STRINGS.sellerDirectory.dossier.sellerQuoteCredits.currentCreditsLabel}
                       </label>
                       <div className="px-3 py-1.5 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 rounded-lg text-rose-700 dark:text-rose-300 font-bold text-xs">
-                        {creditSummary?.remainingFreeCredits ?? getVendorCreditBalance(seller) ?? EMPTY_VALUE} Credits Available
+                        <LoadingValue loading={isCreditSummaryFirstLoad} size={CAPTION_SPINNER_SIZE}>
+                          {creditSummary?.remainingFreeCredits ?? getVendorCreditBalance(seller) ?? EMPTY_VALUE} Credits Available
+                        </LoadingValue>
                       </div>
                     </div>
                   </div>
@@ -4435,7 +4501,9 @@ export default function SupplierDossierDrawer({
                         {UI_STRINGS.sellerDirectory.dossier.sellerQuoteCredits.currentCreditsLabel}
                       </label>
                       <div className="px-3 py-1.5 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-lg text-emerald-700 dark:text-emerald-300 font-bold text-xs">
-                        {creditSummary?.remainingFreeCredits ?? getVendorCreditBalance(seller) ?? EMPTY_VALUE} Credits
+                        <LoadingValue loading={isCreditSummaryFirstLoad} size={CAPTION_SPINNER_SIZE}>
+                          {creditSummary?.remainingFreeCredits ?? getVendorCreditBalance(seller) ?? EMPTY_VALUE} Credits
+                        </LoadingValue>
                       </div>
                     </div>
                   </div>

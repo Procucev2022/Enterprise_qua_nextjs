@@ -1542,8 +1542,8 @@ describe('emailGatewayQueries pending acknowledgement claims', () => {
       '%#notice-vendor\\_quote\\_ack#ack',
       '%#notice-vendor\\_quote\\_failure#ack',
     ]);
-    expect(rows).toHaveBeenNthCalledWith(2, expect.stringContaining('claims.claim_token = $1'), [
-      claimParams[0], INGESTION_OUTCOME.ACK_PENDING, 50,
+    expect(rows).toHaveBeenNthCalledWith(2, expect.stringContaining('messages.message_id in ($3)'), [
+      claimParams[0], INGESTION_OUTCOME.ACK_PENDING, 'claimed-row#ack', 50,
     ], { d1: true });
   });
 
@@ -1816,7 +1816,7 @@ describe('emailGatewayQueries pending acknowledgement claims', () => {
       });
     });
 
-    test('processLineItemsAndGroups defaults delivery location to buyer registered location when location not given', () => {
+    test('processLineItemsAndGroups defaults delivery location to buyer registered location when location not given', async () => {
       const rawItems = [
         { itemName: 'Industrial Valves DN50', quantity: 10, unit: 'Nos' },
         { itemName: 'Flange Gaskets', quantity: 50, unit: 'Nos' },
@@ -1828,7 +1828,7 @@ describe('emailGatewayQueries pending acknowledgement claims', () => {
         location: 'Ambattur Industrial Estate, Chennai',
       };
 
-      const groups = emailGatewayService.processLineItemsAndGroups(rawItems, {}, buyerLoc);
+      const groups = await emailGatewayService.processLineItemsAndGroups(rawItems, {}, buyerLoc);
       expect(groups.length).toBe(1);
       expect(groups[0].deliveryCity).toBe('Chennai');
       expect(groups[0].deliveryState).toBe('Tamil Nadu');
@@ -1837,13 +1837,13 @@ describe('emailGatewayQueries pending acknowledgement claims', () => {
       expect(groups[0].items[0].deliveryLocation).toBe('Ambattur Industrial Estate, Chennai');
     });
 
-    test('processLineItemsAndGroups defaults delivery date to current date + 5 days when delivery date not provided', () => {
+    test('processLineItemsAndGroups defaults delivery date to current date + 5 days when delivery date not provided', async () => {
       const rawItems = [
         { itemName: 'Centrifugal Pump 50HP', quantity: 2, unit: 'Nos' },
       ];
       const expectedDate = rfqIngestionService.defaultTargetDate(5);
 
-      const groups = emailGatewayService.processLineItemsAndGroups(rawItems, {}, {});
+      const groups = await emailGatewayService.processLineItemsAndGroups(rawItems, {}, {});
       expect(groups.length).toBe(1);
       expect(groups[0].targetDate).toBe(expectedDate);
       expect(groups[0].items[0].targetDate).toBe(expectedDate);

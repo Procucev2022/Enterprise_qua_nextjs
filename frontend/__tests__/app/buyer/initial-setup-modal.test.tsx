@@ -368,9 +368,9 @@ describe('app/buyer/initial-setup-modal.tsx', () => {
     // Step 2 starts empty (default selection removed)
     expect(screen.getByText(/No Vendor Master file selected/i)).toBeInTheDocument();
 
-    // Verify warning if trying to proceed without uploading vendor master
-    fireEvent.click(screen.getByText(/Proceed to File 2: PO Dump/i));
-    expect(mockShowToast).toHaveBeenCalledWith('Vendor Master Required', expect.any(String), 'warning');
+    // Verify both PO Dump buttons are disabled before uploading vendor master
+    expect(screen.getByRole('button', { name: /Proceed to File 2: PO Dump/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /3\. PO Dump/i })).toBeDisabled();
 
     // Upload a Vendor Master file
     const wsVendors = XLSX.utils.json_to_sheet([
@@ -2046,14 +2046,8 @@ describe('app/buyer/initial-setup-modal.tsx', () => {
   it('blocks navigation to subsequent steps if vendor master is empty or has validation errors', async () => {
     const { container } = render(<InitialSetupModal />);
 
-    // Try navigating to Step 3 directly when storedVendors is empty
-    fireEvent.click(screen.getByText('3. PO Dump'));
-    expect(mockShowToast).toHaveBeenCalledWith(
-      'Vendor Master Required',
-      expect.stringContaining('Vendor Master is required'),
-      'warning'
-    );
-    expect(screen.getByTestId('vendor-upload-error-banner')).toBeInTheDocument();
+    // Top-level 3. PO Dump button must be disabled when storedVendors is empty
+    expect(screen.getByRole('button', { name: /3\. PO Dump/i })).toBeDisabled();
 
     // Now upload an invalid vendor (missing phone and company name)
     fireEvent.click(screen.getByText('2. Vendor Master'));
@@ -2084,20 +2078,31 @@ describe('app/buyer/initial-setup-modal.tsx', () => {
     // Validation warning banner must be shown
     expect(screen.getByTestId('vendor-validation-warning-banner')).toBeInTheDocument();
 
-    // Trying to proceed to Step 3 must be blocked
-    fireEvent.click(screen.getByText(/Proceed to File 2: PO Dump/i));
-    expect(mockShowToast).toHaveBeenCalledWith(
-      'Validation Error in Vendor Master',
-      expect.stringContaining('missing or invalid required fields'),
-      'warning'
-    );
+    // Both PO Dump buttons must be disabled when validation errors exist
+    expect(screen.getByRole('button', { name: /Proceed to File 2: PO Dump/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /3\. PO Dump/i })).toBeDisabled();
   });
 
   it('handles dismissal of vendor and PO upload error banners, and edit incomplete vendors button', async () => {
     const { container } = render(<InitialSetupModal />);
 
-    // Trigger vendor upload error banner by trying to go to step 3 with 0 vendors
-    fireEvent.click(screen.getByText('3. PO Dump'));
+    // Trigger vendor upload error banner by uploading an unsupported/empty spreadsheet
+    fireEvent.click(screen.getByText('2. Vendor Master'));
+    const badWb = XLSX.utils.book_new();
+    const badWs = XLSX.utils.json_to_sheet([{ WrongHeader: 'foo' }]);
+    XLSX.utils.book_append_sheet(badWb, badWs, 'Bad');
+    const badBuf = XLSX.write(badWb, { type: 'array', bookType: 'xlsx' });
+    const badFile: any = new File([badBuf], 'bad_headers.xlsx', {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    });
+    badFile.__buffer = badBuf;
+    const initFileInput = container.querySelector('input[type="file"]');
+    if (initFileInput) {
+      await act(async () => {
+        fireEvent.change(initFileInput, { target: { files: [badFile] } });
+        await new Promise((resolve) => setTimeout(resolve, 40));
+      });
+    }
     const vendorErrorBanner = screen.getByTestId('vendor-upload-error-banner');
     expect(vendorErrorBanner).toBeInTheDocument();
 
@@ -2770,6 +2775,14 @@ describe('app/buyer/initial-setup-modal.tsx', () => {
       const poCsvFile: any = new File([poBuf], 'po.csv', { type: 'text/csv' });
       poCsvFile.__buffer = poBuf;
 
+      const errBannerStream = screen.queryByTestId('vendor-upload-error-banner');
+      if (errBannerStream) {
+        const dismissBtn = errBannerStream.querySelector('button');
+        if (dismissBtn) fireEvent.click(dismissBtn);
+      }
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: /Recheck Data/i }));
+      });
       fireEvent.click(screen.getByText('3. PO Dump'));
       (global.fetch as jest.Mock).mockImplementation((url: string) => {
         if (typeof url === 'string') {
@@ -3599,13 +3612,9 @@ describe('app/buyer/initial-setup-modal.tsx', () => {
     expect(screen.getByText(/Invalid Mobile \(98765abcde\)/i)).toBeInTheDocument();
     expect(screen.getByText(/Invalid Mobile \(12345\)/i)).toBeInTheDocument();
 
-    // Attempting to navigate to Step 3 is rejected
-    fireEvent.click(screen.getByText(/Proceed to File 2: PO Dump/i));
-    expect(mockShowToast).toHaveBeenCalledWith(
-      'Validation Error in Vendor Master',
-      expect.stringContaining('Cannot proceed: 3 vendor record(s) contain missing or invalid required fields'),
-      'warning'
-    );
+    // Attempting to navigate to Step 3 is blocked by disabling both PO Dump buttons
+    expect(screen.getByRole('button', { name: /Proceed to File 2: PO Dump/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /3\. PO Dump/i })).toBeDisabled();
     expect(screen.queryByText(/Step 3: Upload File 2/i)).not.toBeInTheDocument();
 
     // Switch to Edit Data mode and verify inline error message
@@ -3668,13 +3677,9 @@ describe('app/buyer/initial-setup-modal.tsx', () => {
     expect(screen.getByText(/Invalid GSTIN \(DFFD\)/i)).toBeInTheDocument();
     expect(screen.getByText('27AAACK3921P1Z9')).toBeInTheDocument();
 
-    // Proceed to File 2: PO Dump is blocked
-    fireEvent.click(screen.getByText(/Proceed to File 2: PO Dump/i));
-    expect(mockShowToast).toHaveBeenCalledWith(
-      'Validation Error in Vendor Master',
-      expect.stringContaining('Cannot proceed: 1 vendor record(s) contain missing or invalid required fields'),
-      'warning'
-    );
+    // Both PO Dump buttons are disabled when GSTIN is invalid
+    expect(screen.getByRole('button', { name: /Proceed to File 2: PO Dump/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /3\. PO Dump/i })).toBeDisabled();
 
     // Switch to Edit Data mode and verify inline error message
     fireEvent.click(screen.getByText('Edit Data'));
@@ -4694,8 +4699,8 @@ describe('app/buyer/initial-setup-modal.tsx', () => {
         GSTIN: '27NEWGS1928K1Z4',
       },
       {
-        'Vendor Code': 'V-504',
-        'Company Name': 'Veera Dup GSTIN Row',
+        'Vendor Code': 'V-502',
+        'Company Name': 'Veera Dup Code Row',
         'Contact Person': 'Veera',
         Email: 'veera-other@procucev.com',
         Phone: '9999999902',
@@ -4721,7 +4726,7 @@ describe('app/buyer/initial-setup-modal.tsx', () => {
     expect(skippedBanner).toHaveTextContent('#4');
     expect(skippedBanner).toHaveTextContent('#5');
     expect(skippedBanner).toHaveTextContent('Govardhan Duplicate Row');
-    expect(skippedBanner).toHaveTextContent('Veera Dup GSTIN Row');
+    expect(skippedBanner).toHaveTextContent('Veera Dup Code Row');
     expect(screen.getByText(/Stored Vendor Master Records \(2 Suppliers\)/i)).toBeInTheDocument();
     expect(mockShowToast).toHaveBeenCalledWith(
       UI_STRINGS.vendorPoIngestion.vendorMaster.duplicatesWarningToastTitle,
@@ -5180,6 +5185,10 @@ describe('app/buyer/initial-setup-modal.tsx', () => {
       fireEvent.click(screen.getByRole('button', { name: /Edit Data/i }));
       fireEvent.click(screen.getByTitle('Delete Reconcile One'));
       expect(await screen.findByText('1 / 1 vendors processed (100%)')).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: /Done Editing/i }));
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: /Recheck Data/i }));
+      });
 
       // Upload PO dump via Step 3 and run AI Category Cross-Match to reach Step 4
       fireEvent.click(screen.getByText('3. PO Dump'));
@@ -6015,6 +6024,230 @@ describe('app/buyer/initial-setup-modal.tsx', () => {
     rerender(<InitialSetupModal />);
     expect(mockSetOpen).toHaveBeenCalledWith(false);
     sessionStorage.removeItem('procucev_initial_setup_auto_open');
+  });
+
+  it('keeps both PO Dump buttons disabled after failed upload and edits until Recheck Data passes', async () => {
+    (useApp as jest.Mock).mockReturnValue({
+      initialSetupModalOpen: true,
+      setInitialSetupModalOpen: jest.fn(),
+      processHistoricalPurchaseData: jest.fn(),
+      lastIngestionSummary: null,
+      lastIngestionError: null,
+      initialSetupCompleted: false,
+      setInitialSetupCompleted: jest.fn(),
+      currentUserSession: { role: 'buyer', vendorMasterUploaded: false },
+      activeBuyerAccount: null,
+      buyerVendors: [],
+      isLoadingDB: false,
+      isLoadingVendors: false,
+      showToast: mockShowToast,
+    });
+
+    const { container } = render(<InitialSetupModal />);
+    fireEvent.click(screen.getByText(/Continue to File 1: Vendor Master/i));
+
+    const wb = XLSX.utils.book_new();
+    const ws = XLSX.utils.json_to_sheet([
+      {
+        'Vendor Code': 'VEN-003',
+        'Company Name': 'Amazon Web Services',
+        'Contact Person': 'Andy Jassy',
+        Email: 'vendor@aws.amazon.com',
+        Phone: '+1-206-bad',
+        Address: '410 Terry Ave North',
+        GSTIN: 'NA',
+      },
+    ]);
+    XLSX.utils.book_append_sheet(wb, ws, 'Vendors');
+    const buf = XLSX.write(wb, { type: 'array', bookType: 'xlsx' });
+    const file: any = new File([buf], 'bad_vendor.xlsx', {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    });
+    file.__buffer = buf;
+
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+    await act(async () => {
+      fireEvent.change(fileInput, { target: { files: [file] } });
+      await new Promise((r) => setTimeout(r, 60));
+    });
+
+    expect(screen.getByRole('button', { name: /Proceed to File 2: PO Dump/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /3\. PO Dump/i })).toBeDisabled();
+
+    // Clicking Recheck Data while records are still invalid keeps both PO Dump buttons disabled
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /Recheck Data/i }));
+    });
+    expect(screen.getByRole('button', { name: /Proceed to File 2: PO Dump/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /3\. PO Dump/i })).toBeDisabled();
+
+    // Edit invalid fields and save ("Done Editing") — must NOT auto-enable PO Dump buttons
+    fireEvent.click(screen.getByRole('button', { name: /Edit Data/i }));
+    const phoneInput = screen.getByPlaceholderText('+91 Phone');
+    fireEvent.change(phoneInput, { target: { value: '9145262545' } });
+    const gstinInput = screen.getByPlaceholderText('GSTIN');
+    fireEvent.change(gstinInput, { target: { value: '24AAAGM0289C1ZP' } });
+    fireEvent.click(screen.getByRole('button', { name: /Done Editing/i }));
+
+    expect(screen.getByText(/Vendor Master Validation Failed/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Proceed to File 2: PO Dump/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /3\. PO Dump/i })).toBeDisabled();
+
+    // Click Recheck Data — validation now passes and enables both PO Dump buttons
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /Recheck Data/i }));
+    });
+
+    expect(screen.getByText(/Vendor Master Uploaded Successfully/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Proceed to File 2: PO Dump/i })).toBeEnabled();
+    expect(screen.getByRole('button', { name: /3\. PO Dump/i })).toBeEnabled();
+
+    // Editing a valid row requires Recheck Data again ("Vendor Master Edited — Recheck Required")
+    fireEvent.click(screen.getByRole('button', { name: /Edit Data/i }));
+    fireEvent.change(screen.getByPlaceholderText('+91 Phone'), { target: { value: '9145262546' } });
+    fireEvent.click(screen.getByRole('button', { name: /Done Editing/i }));
+    expect(screen.getByText(/Vendor Master Edited — Recheck Required/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Proceed to File 2: PO Dump/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /3\. PO Dump/i })).toBeDisabled();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /Recheck Data/i }));
+    });
+    expect(screen.getByRole('button', { name: /Proceed to File 2: PO Dump/i })).toBeEnabled();
+    expect(screen.getByRole('button', { name: /3\. PO Dump/i })).toBeEnabled();
+  });
+
+  it('revalidates via backend start-job on Recheck Data when sessionId exists (failed then passed)', async () => {
+    const origFetch = global.fetch;
+    let startJobCalls = 0;
+    global.fetch = jest.fn((url: string) => {
+      if (typeof url === 'string' && url.includes('/api/vendor-ingestion/session')) {
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({ success: true, data: { session: { id: 'sess-recheck' } } }),
+        });
+      }
+      if (typeof url === 'string' && url.includes('/api/vendor-ingestion/sess-recheck/start-job')) {
+        startJobCalls += 1;
+        if (startJobCalls <= 2) {
+          return Promise.resolve({
+            ok: false,
+            json: async () => ({ error: 'Mobile number must be exactly 10 numeric digits' }),
+          });
+        }
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({
+            success: true,
+            data: { job: { id: 'job-ok', status: 'COMPLETED', totalRecords: 1, processedRecords: 1, importedRecords: 1, failedRecords: 0 } },
+          }),
+        });
+      }
+      return origFetch(url as any);
+    }) as any;
+
+    try {
+      const { container } = render(<InitialSetupModal />);
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 30));
+      });
+      fireEvent.click(screen.getByText(/Continue to File 1: Vendor Master/i));
+
+      const wb = XLSX.utils.book_new();
+      const ws = XLSX.utils.json_to_sheet([
+        { 'Vendor Code': 'V1', 'Company Name': 'Recheck Co', Email: 'v1@recheck.com', Phone: '9876543210' },
+      ]);
+      XLSX.utils.book_append_sheet(wb, ws, 'Vendors');
+      const buf = XLSX.write(wb, { type: 'array', bookType: 'xlsx' });
+      const file: any = new File([buf], 'recheck.xlsx', { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+      file.__buffer = buf;
+
+      const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+      await act(async () => {
+        fireEvent.change(fileInput, { target: { files: [file] } });
+        await new Promise((r) => setTimeout(r, 60));
+      });
+
+      // Server returned FAILED on initial upload -> PO Dump buttons disabled
+      expect(screen.getByRole('button', { name: /Proceed to File 2: PO Dump/i })).toBeDisabled();
+      expect(screen.getByRole('button', { name: /3\. PO Dump/i })).toBeDisabled();
+
+      // First Recheck Data still fails on server -> buttons stay disabled
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: /Recheck Data/i }));
+      });
+      expect(screen.getByRole('button', { name: /Proceed to File 2: PO Dump/i })).toBeDisabled();
+
+      // Second Recheck Data succeeds on server -> buttons become enabled
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: /Recheck Data/i }));
+      });
+      expect(screen.getByRole('button', { name: /Proceed to File 2: PO Dump/i })).toBeEnabled();
+      expect(screen.getByRole('button', { name: /3\. PO Dump/i })).toBeEnabled();
+    } finally {
+      global.fetch = origFetch;
+    }
+  });
+
+  it('blocks proceeding to PO Dump and shows duplicate status when all uploaded vendors are duplicates (0 new)', async () => {
+    const origFetch = global.fetch;
+    global.fetch = jest.fn((url: string) => {
+      if (typeof url === 'string' && url.includes('/api/vendor-ingestion/session')) {
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({ success: true, data: { session: { id: 'sess-all-dups' } } }),
+        });
+      }
+      if (typeof url === 'string' && url.includes('/api/vendor-ingestion/sess-all-dups/start-job')) {
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({
+            success: true,
+            data: {
+              job: {
+                id: 'job-dups',
+                status: 'COMPLETED',
+                totalRecords: 0,
+                processedRecords: 0,
+                importedRecords: 0,
+                skippedRecords: 10,
+                failedRecords: 0,
+              },
+            },
+          }),
+        });
+      }
+      return origFetch(url as any);
+    }) as any;
+
+    try {
+      const { container } = render(<InitialSetupModal />);
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 30));
+      });
+      fireEvent.click(screen.getByText(/Continue to File 1: Vendor Master/i));
+
+      const wb = XLSX.utils.book_new();
+      const ws = XLSX.utils.json_to_sheet([
+        { 'Vendor Code': 'V1', 'Company Name': 'Dup Co', Email: 'v1@dup.com', Phone: '9876543210' },
+      ]);
+      XLSX.utils.book_append_sheet(wb, ws, 'Vendors');
+      const buf = XLSX.write(wb, { type: 'array', bookType: 'xlsx' });
+      const file: any = new File([buf], 'all-dups.xlsx', { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+      file.__buffer = buf;
+
+      const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+      await act(async () => {
+        fireEvent.change(fileInput, { target: { files: [file] } });
+        await new Promise((r) => setTimeout(r, 60));
+      });
+
+      expect(screen.getByText(/All Uploaded Vendors Were Duplicates \(0 New\)/i)).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /Proceed to File 2: PO Dump/i })).toBeDisabled();
+      expect(screen.getByRole('button', { name: /3\. PO Dump/i })).toBeDisabled();
+    } finally {
+      global.fetch = origFetch;
+    }
   });
 });
 
