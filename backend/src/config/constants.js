@@ -2364,15 +2364,9 @@ const VENDOR_EMAIL_GATEWAY_CONFIG = {
     return String(process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS || '').trim();
   },
   // Dedicated vendor direct quotation mailbox. Read from VENDOR_DIRECT_RFQ_EMAIL_ADDRESS
-  // or legacy VENDOR_EMAIL_GATEWAY_ADDRESS / VENDOR_EMAIL_GATEWAY_USER at access time and
-  // never defaulted. An empty string means the vendor mailbox is not configured.
+  // at access time and never defaulted. An empty string means the vendor mailbox is not configured.
   get GATEWAY_ADDRESS() {
-    return String(
-      process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS ||
-      process.env.VENDOR_EMAIL_GATEWAY_ADDRESS ||
-      process.env.VENDOR_EMAIL_GATEWAY_USER ||
-      ''
-    ).trim();
+    return String(process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS || '').trim();
   },
   DEFAULT_FROM_NAME: 'Procucev Enterprise',
 };
@@ -2382,18 +2376,8 @@ const VENDOR_EMAIL_GATEWAY_CONFIG = {
  */
 function getConfiguredVendorMailboxes(env = process.env) {
   const safeEnv = env || process.env || {};
-  const inviteAddress = String(
-    safeEnv.VENDOR_INVITE_EMAIL_ADDRESS ||
-    safeEnv.VENDOR_INVITE_GMAIL_SENDER_EMAIL ||
-    ''
-  ).trim();
-  const directRfqAddress = String(
-    safeEnv.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS ||
-    safeEnv.VENDOR_DIRECT_RFQ_GMAIL_SENDER_EMAIL ||
-    safeEnv.VENDOR_EMAIL_GATEWAY_ADDRESS ||
-    safeEnv.VENDOR_EMAIL_GATEWAY_USER ||
-    ''
-  ).trim();
+  const inviteAddress = String(safeEnv.VENDOR_INVITE_EMAIL_ADDRESS || '').trim();
+  const directRfqAddress = String(safeEnv.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS || '').trim();
   return {
     inviteAddress,
     directRfqAddress,

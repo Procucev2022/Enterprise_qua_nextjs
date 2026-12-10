@@ -329,25 +329,17 @@ function resolveVendorConfig(env = process.env) {
     enabled: String(
       env.VENDOR_DIRECT_RFQ_GATEWAY_ENABLED !== undefined
         ? env.VENDOR_DIRECT_RFQ_GATEWAY_ENABLED
-        : (env.VENDOR_EMAIL_GATEWAY_ENABLED !== undefined
-          ? env.VENDOR_EMAIL_GATEWAY_ENABLED
-          : env.EMAIL_GATEWAY_ENABLED || 'true')
+        : (env.EMAIL_GATEWAY_ENABLED || 'true')
     ).toLowerCase() === 'true',
     // IMAP support was removed — see resolveConfig()'s comment. The vendor
     // mailbox is read exclusively via the vendor Gmail REST API identity
-    // (VENDOR_DIRECT_RFQ_GMAIL_* / VENDOR_GMAIL_* in mailerService).
+    // (VENDOR_DIRECT_RFQ_GMAIL_REFRESH_TOKEN in mailerService).
     user: (
       env.VENDOR_DIRECT_RFQ_GATEWAY_USER ||
-      env.VENDOR_EMAIL_GATEWAY_USER ||
       env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS ||
       ''
     ).trim(),
-    address: (
-      env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS ||
-      env.VENDOR_EMAIL_GATEWAY_ADDRESS ||
-      env.VENDOR_EMAIL_GATEWAY_USER ||
-      ''
-    ).trim(),
+    address: (env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS || '').trim(),
     mailbox: (env.VENDOR_DIRECT_RFQ_GATEWAY_MAILBOX || env.VENDOR_EMAIL_GATEWAY_MAILBOX || 'INBOX').trim(),
     pollIntervalMs: Math.max(
       Number(
@@ -413,21 +405,14 @@ function resolveVendorInviteConfig(env = process.env) {
     enabled: String(
       env.VENDOR_INVITE_GATEWAY_ENABLED !== undefined
         ? env.VENDOR_INVITE_GATEWAY_ENABLED
-        : (env.VENDOR_EMAIL_GATEWAY_ENABLED !== undefined
-          ? env.VENDOR_EMAIL_GATEWAY_ENABLED
-          : env.EMAIL_GATEWAY_ENABLED || 'true')
+        : (env.EMAIL_GATEWAY_ENABLED || 'true')
     ).toLowerCase() === 'true',
     user: (
       env.VENDOR_INVITE_GATEWAY_USER ||
       env.VENDOR_INVITE_EMAIL_ADDRESS ||
-      env.VENDOR_INVITE_GMAIL_SENDER_EMAIL ||
       ''
     ).trim(),
-    address: (
-      env.VENDOR_INVITE_EMAIL_ADDRESS ||
-      env.VENDOR_INVITE_GMAIL_SENDER_EMAIL ||
-      ''
-    ).trim(),
+    address: (env.VENDOR_INVITE_EMAIL_ADDRESS || '').trim(),
     mailbox: (env.VENDOR_INVITE_GATEWAY_MAILBOX || env.VENDOR_EMAIL_GATEWAY_MAILBOX || 'INBOX').trim(),
     pollIntervalMs: Math.max(
       Number(
@@ -617,13 +602,9 @@ function isStrictBuyerRfqMailbox(message, config = {}) {
     ...NON_BUYER_MAILBOX_BLOCKLIST.map(normalizeSingleMailbox),
     normalizeSingleMailbox(STRICT_VENDOR_INVITATION_MAILBOX),
     normalizeSingleMailbox(process.env.VENDOR_INVITE_EMAIL_ADDRESS),
-    normalizeSingleMailbox(process.env.VENDOR_INVITE_GMAIL_SENDER_EMAIL),
     normalizeSingleMailbox(process.env.VENDOR_INVITE_GATEWAY_USER),
     normalizeSingleMailbox(process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS),
-    normalizeSingleMailbox(process.env.VENDOR_DIRECT_RFQ_GMAIL_SENDER_EMAIL),
     normalizeSingleMailbox(process.env.VENDOR_DIRECT_RFQ_GATEWAY_USER),
-    normalizeSingleMailbox(process.env.VENDOR_EMAIL_GATEWAY_ADDRESS),
-    normalizeSingleMailbox(process.env.VENDOR_EMAIL_GATEWAY_USER),
   ].filter(Boolean));
   blockedMailboxes.delete(allowedBuyerMailbox);
 
@@ -646,16 +627,10 @@ function isGatewayOrSystemEmail(email, config = {}) {
     process.env.SMTP_FROM,
     process.env.GMAIL_SENDER_EMAIL,
     process.env.VENDOR_INVITE_EMAIL_ADDRESS,
-    process.env.VENDOR_INVITE_GMAIL_SENDER_EMAIL,
     process.env.VENDOR_INVITE_GATEWAY_USER,
     process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS,
-    process.env.VENDOR_DIRECT_RFQ_GMAIL_SENDER_EMAIL,
     process.env.VENDOR_DIRECT_RFQ_GATEWAY_USER,
-    process.env.VENDOR_EMAIL_GATEWAY_USER,
-    process.env.VENDOR_EMAIL_GATEWAY_ADDRESS,
-    process.env.VENDOR_SMTP_USER,
     process.env.VENDOR_SMTP_FROM,
-    process.env.VENDOR_GMAIL_SENDER_EMAIL,
     process.env.QUOTE_ALERT_GMAIL_SENDER_EMAIL,
   ]
     .filter(Boolean)
@@ -1713,6 +1688,9 @@ function extractRfqCandidatesFromText(text) {
       candidates.push(standardMatch[0].toUpperCase());
     }
     const stripped = trimmed.replace(/-(?:dispatch|reply|notification|mailer|inbound|gateway|update)$/i, '');
+    if (/^rfq-\d+$/i.test(stripped)) {
+      candidates.push(stripped.toLowerCase());
+    }
     candidates.push(stripped.toUpperCase());
     candidates.push(trimmed.toUpperCase());
   }
@@ -1871,16 +1849,10 @@ function isOutgoingSystemMessage(message, config = {}) {
     process.env.SMTP_FROM,
     process.env.GMAIL_SENDER_EMAIL,
     process.env.VENDOR_INVITE_EMAIL_ADDRESS,
-    process.env.VENDOR_INVITE_GMAIL_SENDER_EMAIL,
     process.env.VENDOR_INVITE_GATEWAY_USER,
     process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS,
-    process.env.VENDOR_DIRECT_RFQ_GMAIL_SENDER_EMAIL,
     process.env.VENDOR_DIRECT_RFQ_GATEWAY_USER,
-    process.env.VENDOR_EMAIL_GATEWAY_USER,
-    process.env.VENDOR_EMAIL_GATEWAY_ADDRESS,
-    process.env.VENDOR_SMTP_USER,
     process.env.VENDOR_SMTP_FROM,
-    process.env.VENDOR_GMAIL_SENDER_EMAIL,
     process.env.QUOTE_ALERT_GMAIL_SENDER_EMAIL,
   ]
     .map(normalizeAddress)
@@ -2904,14 +2876,9 @@ async function resolveVendorFromEmail(fromAddress, targetRfq = null) {
   // Only configured gateway addresses are excluded. No personal mailbox is assumed when they are unset.
   const excludedAddresses = [
     process.env.VENDOR_INVITE_EMAIL_ADDRESS,
-    process.env.VENDOR_INVITE_GMAIL_SENDER_EMAIL,
     process.env.VENDOR_INVITE_GATEWAY_USER,
     process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS,
-    process.env.VENDOR_DIRECT_RFQ_GMAIL_SENDER_EMAIL,
     process.env.VENDOR_DIRECT_RFQ_GATEWAY_USER,
-    process.env.VENDOR_EMAIL_GATEWAY_ADDRESS,
-    process.env.VENDOR_EMAIL_GATEWAY_USER,
-    process.env.VENDOR_GMAIL_SENDER_EMAIL,
     process.env.EMAIL_GATEWAY_ADDRESS,
     process.env.EMAIL_GATEWAY_USER,
     process.env.GMAIL_SENDER_EMAIL,
@@ -3613,9 +3580,7 @@ function isInviteOnlyMailboxMessage(message, config = {}) {
   const configuredInviteMailbox = normalizeSingleMailbox(process.env.VENDOR_INVITE_EMAIL_ADDRESS);
   if (!configuredInviteMailbox) return false;
   const configuredDirectMailbox = normalizeSingleMailbox(
-    process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS ||
-    process.env.VENDOR_EMAIL_GATEWAY_ADDRESS ||
-    process.env.VENDOR_EMAIL_GATEWAY_USER
+    process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS
   );
   const recipients = collectRecipientAddresses(message);
   return (
@@ -4418,7 +4383,7 @@ async function pollViaGmailApi(config = resolveConfig(), options = {}) {
     typeof mailerService.getGmailProviderKey === 'function'
       ? mailerService.getGmailProviderKey(
         config.isVendorMailbox
-          ? (config.mailboxChannel === VENDOR_MAILBOX_CHANNELS.INVITE ? 'vendor_invite' : 'vendor')
+          ? (config.mailboxChannel === VENDOR_MAILBOX_CHANNELS.INVITE ? 'vendor_invite' : 'vendorDirect')
           : 'buyer'
       )
       : null
