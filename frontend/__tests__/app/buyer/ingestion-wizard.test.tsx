@@ -257,6 +257,8 @@ describe('IngestionWizard (Direct Manual Form with Top Document Upload)', () => 
     clickExtract();
 
     expect(await screen.findByText(/Extraction Complete/i)).toBeInTheDocument();
+    expect(screen.getByTestId('extraction-duration-badge')).toHaveTextContent(/^\d+\.\ds$/);
+    expect(screen.getByText(/Successfully extracted/i)).toHaveTextContent(/in \d+\.\ds$/);
     expect(await screen.findByDisplayValue('Pump Requirement')).toBeInTheDocument();
     expect(screen.getByDisplayValue('Centrifugal Water Pump 500 GPM')).toBeInTheDocument();
   });

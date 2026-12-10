@@ -960,6 +960,7 @@ export default function IngestionWizard({
     accepted: number;
     needsReview: number;
     fileName: string;
+    durationSeconds: string;
   } | null>(null);
   const [showAiInfo, setShowAiInfo] = useState(false);
 
@@ -1150,6 +1151,7 @@ export default function IngestionWizard({
     setExtractionSummary(null);
 
     const primaryFile = uploadedFiles[0];
+    const extractionStartedAt = Date.now();
     try {
       const payload = await buildExtractionRequest(primaryFile);
       const result: RFQExtractionResult = await extractLineItemsFromDocument(payload);
@@ -1208,16 +1210,22 @@ export default function IngestionWizard({
           lineItems: extracted.length > 0 ? extracted : prev.lineItems,
         }));
 
+        const durationSeconds = (Math.max(0, Date.now() - extractionStartedAt) / 1000).toFixed(1);
         setExtractionSummary({
           model: result.extraction?.model || EXTRACTION.defaultModelLabel,
           accepted: result.classification?.accepted ?? extracted.length,
           needsReview: result.classification?.needsReview ?? 0,
           fileName: primaryFile.name,
+          durationSeconds,
         });
 
         showToast(
           EXTRACTION.successTitle,
-          formatString(EXTRACTION.successToast, { accepted: extracted.length, fileName: primaryFile.name }),
+          formatString(EXTRACTION.successToast, {
+            accepted: extracted.length,
+            fileName: primaryFile.name,
+            seconds: durationSeconds,
+          }),
           'success'
         );
       } else {
@@ -1896,11 +1904,27 @@ export default function IngestionWizard({
         {/* AI Extraction Outcome Banners */}
         {extractionSummary && (
           <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 text-xs">
-            <div className="font-bold text-emerald-800 dark:text-emerald-300 flex items-center gap-1.5">
-              <Sparkles size={14} /> Extraction Complete
+            <div className="font-bold text-emerald-800 dark:text-emerald-300 flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5">
+                <Sparkles size={14} /> {EXTRACTION.extractionCompleteHeading}
+              </span>
+              <span
+                data-testid="extraction-duration-badge"
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-200 text-[11px] font-semibold tabular-nums"
+              >
+                <Clock size={11} />
+                {formatString(EXTRACTION.extractedDurationBadge, { seconds: extractionSummary.durationSeconds })}
+              </span>
             </div>
             <p className="text-[11px] text-emerald-900/80 dark:text-emerald-200 mt-0.5">
-              Successfully extracted <strong>{extractionSummary.accepted} line items</strong> from &ldquo;{extractionSummary.fileName}&rdquo;
+              {EXTRACTION.extractedSummaryLead}{' '}
+              <strong>
+                {formatString(EXTRACTION.extractedLineItemsCount, { accepted: extractionSummary.accepted })}
+              </strong>{' '}
+              {formatString(EXTRACTION.extractedSummaryTrail, {
+                fileName: extractionSummary.fileName,
+                seconds: extractionSummary.durationSeconds,
+              })}
             </p>
           </div>
         )}

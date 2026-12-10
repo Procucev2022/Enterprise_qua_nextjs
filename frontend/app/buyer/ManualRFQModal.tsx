@@ -42,6 +42,7 @@ import {
   Search,
   ExternalLink,
   Zap,
+  Clock,
 } from 'lucide-react';
 import { getMajorCategories, getMinorCategories, dominantMajorCategory, hasMajorCategory, hasMinorCategory, isPlaceholderMajor, needsAutoCategorize } from '@/lib/categoryTaxonomy';
 import {
@@ -279,6 +280,7 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
   const [attachError, setAttachError] = useState<string | null>(null);
   const [isExtracting, setIsExtracting] = useState(false);
   const [extractError, setExtractError] = useState<string | null>(null);
+  const [extractSummary, setExtractSummary] = useState<{ accepted: number; durationSeconds: string } | null>(null);
   const [hasExtracted, setHasExtracted] = useState(false);
   const [showAiInfo, setShowAiInfo] = useState(false);
   const attachInputRef = useRef<HTMLInputElement>(null);
@@ -594,8 +596,10 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
     const files = pendingFilesRef.current;
     if (files.length === 0) return;
 
+    const extractionStartedAt = Date.now();
     setIsExtracting(true);
     setExtractError(null);
+    setExtractSummary(null);
 
     const extracted: ManualRFQLineItem[] = [];
     const failures: string[] = [];
@@ -677,7 +681,9 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
     // just the first), left unselected if no category was extracted.
     const headerMajor = dominantMajorCategory(extracted) || '';
 
+    const durationSeconds = (Math.max(0, Date.now() - extractionStartedAt) / 1000).toFixed(1);
     setHasExtracted(true);
+    setExtractSummary({ accepted: extracted.length, durationSeconds });
     setForm((prev) => ({
       ...prev,
       title: prev.title || derivedTitle,
@@ -1138,6 +1144,29 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
               <p role="alert" className="text-[11px] text-rose-700 dark:text-rose-400">
                 {attachError}
               </p>
+            )}
+            {extractSummary && (
+              <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 text-xs">
+                <div className="font-bold text-emerald-800 dark:text-emerald-300 flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5">
+                    <Sparkles size={14} /> {EXTRACTION.extractionCompleteHeading}
+                  </span>
+                  <span
+                    data-testid="manual-extraction-duration-badge"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-200 text-[11px] font-semibold tabular-nums"
+                  >
+                    <Clock size={11} />
+                    {formatString(EXTRACTION.extractedDurationBadge, { seconds: extractSummary.durationSeconds })}
+                  </span>
+                </div>
+                <p className="text-[11px] text-emerald-900/80 dark:text-emerald-200 mt-0.5">
+                  {EXTRACTION.extractedSummaryLead}{' '}
+                  <strong>
+                    {formatString(EXTRACTION.extractedLineItemsCount, { accepted: extractSummary.accepted })}
+                  </strong>{' '}
+                  {formatString(EXTRACTION.extractedModalSummaryTrail, { seconds: extractSummary.durationSeconds })}
+                </p>
+              </div>
             )}
             {/* An extraction failure changes nothing, so it is reported without
                 disturbing rows the buyer has already keyed. */}
