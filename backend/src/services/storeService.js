@@ -3166,6 +3166,14 @@ class StoreService {
       : undefined;
   }
 
+  _isBuyerMappedForRfq(vendor, rfq) {
+    if (!vendor || !rfq) return false;
+    const mode = String(rfq.sourcingMode || '').trim().toLowerCase();
+    const isMode2 = mode === 'mode_2' || mode === 'v2' || mode === 'version_2';
+    const buyerMappingRfq = isMode2 ? { ...rfq, assignedVendors: [], followUpData: null } : rfq;
+    return this.isVendorMappedToRfqBuyer(vendor, buyerMappingRfq);
+  }
+
   checkVendorQuotationEligibility(vendorOrId, rfq = null) {
     const vendor = typeof vendorOrId === 'string' ? this.getVendorById(vendorOrId, 'all') : vendorOrId;
     if (!vendor) {
@@ -3180,7 +3188,7 @@ class StoreService {
     }
 
     const hasUnlimitedQuotes = hasUnlimitedQuoteAccess(vendor);
-    const isBuyerMapped = Boolean(rfq && this.isVendorMappedToRfqBuyer(vendor, rfq));
+    const isBuyerMapped = Boolean(rfq && this._isBuyerMappedForRfq(vendor, rfq));
 
     const plan = String(vendor.subscriptionPlan || 'premium').toLowerCase();
     const planQuota = this.effectiveVendorPlanQuota(vendor, hasUnlimitedQuotes ? undefined : VENDOR_PLAN_RFQ_QUOTA[plan]);
@@ -3314,8 +3322,9 @@ class StoreService {
     const rfq = this.getRFQById(rfqIdOrNumber);
 
     // Direct buyer-mapped vendors always have access without lock on private (non-public) RFQs
+    // On Mode 2 (Hybrid), ignore invitation lists so procucev_network vendors still require download/unlock.
     const isPublic = this.isPublicRfq(rfq);
-    if (rfq && !isPublic && this.isVendorMappedToRfqBuyer(vendor, rfq)) {
+    if (rfq && !isPublic && this._isBuyerMappedForRfq(vendor, rfq)) {
       return true;
     }
 
@@ -3427,7 +3436,7 @@ class StoreService {
 
     // Check if vendor has permission to access the RFQ
     const isPublicRfq = this.isPublicRfq(rfq);
-    const isBuyerMapped = this.isVendorMappedToRfqBuyer(vendor, rfq);
+    const isBuyerMapped = this._isBuyerMappedForRfq(vendor, rfq);
     const isDirect = !isPublicRfq && isBuyerMapped;
     const unlockedList = Array.isArray(vendor.unlockedRfqIds) ? [...vendor.unlockedRfqIds] : [];
     const normRfqId = String(rfq.id);
@@ -5096,17 +5105,25 @@ class StoreService {
       (resolvedBuyer ? resolvedBuyer.corporateEmail : (rfqData.raisedByEmail || rfqData.sourceEmail || null));
 
     const createdAt = rfqData.createdAt || new Date().toISOString().replace('T', ' ').substring(0, 16) + ' UTC';
-    // Closing is creation time plus RFQ_AUTO_CLOSE_AFTER_MS. It is stored here so the buyer screen, the
-    // closure sweep and the one-time extension read the same value. Neither the deadline nor the target
-    // delivery date in the request sets it, because the closure sweep has never used either one.
-    const closingDeadline = new Date(
-      (parseStoredRfqTime(createdAt) ?? Date.now()) + RFQ_AUTO_CLOSE_AFTER_MS
-    ).toISOString();
-
-    const resolvedCity = rfqData.deliveryCity || (resolvedBuyer ? (resolvedBuyer.city || resolvedBuyer.deliveryCity || '') : '');
-    const resolvedState = rfqData.deliveryState || (resolvedBuyer ? (resolvedBuyer.state || resolvedBuyer.deliveryState || '') : '');
-    const resolvedPincode = rfqData.deliveryPincode || (resolvedBuyer ? (resolvedBuyer.pincode || resolvedBuyer.zipCode || resolvedBuyer.deliveryPincode || '') : '');
-    let resolvedLocation = rfqData.deliveryLocation || (resolvedBuyer ? (resolvedBuyer.location || resolvedBuyer.deliveryLocation || resolvedBuyer.primaryPlantLocation || resolvedBuyer.street || resolvedBuyer.address1 || '') : '');
+    const hasExplicitLocation = Boolean(
+      rfqData.hasExplicitLocation ||
+      rfqData.deliveryCity ||
+      rfqData.deliveryState ||
+      rfqData.deliveryPincode ||
+      rfqData.deliveryLocation
+    );
+    const resolvedCity = hasExplicitLocation
+      ? (rfqData.deliveryCity || '')
+      : (resolvedBuyer ? (resolvedBuyer.city || resolvedBuyer.deliveryCity || '') : '');
+    const resolvedState = hasExplicitLocation
+      ? (rfqData.deliveryState || '')
+      : (resolvedBuyer ? (resolvedBuyer.state || resolvedBuyer.deliveryState || '') : '');
+    const resolvedPincode = hasExplicitLocation
+      ? (rfqData.deliveryPincode || '')
+      : (resolvedBuyer ? (resolvedBuyer.pincode || resolvedBuyer.zipCode || resolvedBuyer.deliveryPincode || '') : '');
+    let resolvedLocation = hasExplicitLocation
+      ? (rfqData.deliveryLocation || [resolvedCity, resolvedState, resolvedPincode].filter(Boolean).join(', '))
+      : (resolvedBuyer ? (resolvedBuyer.location || resolvedBuyer.deliveryLocation || resolvedBuyer.primaryPlantLocation || resolvedBuyer.street || resolvedBuyer.address1 || '') : '');
     if (!resolvedLocation && (resolvedCity || resolvedState || resolvedPincode)) {
       resolvedLocation = [resolvedCity, resolvedState, resolvedPincode].filter(Boolean).join(', ');
     }
@@ -5114,13 +5131,24 @@ class StoreService {
     const resolvedDeadline = rfqData.deadline
       ? (new Date(rfqData.deadline) >= new Date() ? rfqData.deadline : rfqIngestionService.ensureFutureDeliveryDate(rfqData.deadline, 5))
       : (rfqData.targetDeliveryDate
-        ? (new Date(rfqData.targetDeliveryDate) >= new Date() ? rfqData.targetDeliveryDate : rfqIngestionService.ensureFutureDeliveryDate(rfqData.targetDeliveryDate, 5))
+        ? rfqIngestionService.ensureFutureDeliveryDate(rfqData.targetDeliveryDate, 5)
         : rfqIngestionService.ensureFutureDeliveryDate(null, 5));
     const resolvedTargetDeliveryDate = rfqData.targetDeliveryDate
-      ? (new Date(rfqData.targetDeliveryDate) >= new Date() ? rfqData.targetDeliveryDate : rfqIngestionService.ensureFutureDeliveryDate(rfqData.targetDeliveryDate, 5))
+      ? rfqIngestionService.ensureFutureDeliveryDate(rfqData.targetDeliveryDate, 5)
       : (rfqData.deadline
-        ? (new Date(rfqData.deadline) >= new Date() ? rfqData.deadline : rfqIngestionService.ensureFutureDeliveryDate(rfqData.deadline, 5))
+        ? rfqIngestionService.ensureFutureDeliveryDate(rfqData.deadline, 5)
         : rfqIngestionService.ensureFutureDeliveryDate(null, 5));
+
+    // Closing is creation time plus RFQ_AUTO_CLOSE_AFTER_MS, clamped so it does not exceed targetDeliveryDate.
+    const rawClosingMs = (parseStoredRfqTime(createdAt) ?? Date.now()) + RFQ_AUTO_CLOSE_AFTER_MS;
+    const targetDateStr = String(resolvedTargetDeliveryDate || '').trim().slice(0, 10);
+    const targetEndMs = /^\d{4}-\d{2}-\d{2}$/.test(targetDateStr)
+      ? Date.parse(`${targetDateStr}T23:59:59.999+05:30`)
+      : NaN;
+    const clampedClosingMs = Number.isFinite(targetEndMs) && rawClosingMs > targetEndMs
+      ? targetEndMs
+      : rawClosingMs;
+    const closingDeadline = new Date(clampedClosingMs).toISOString();
 
     const newRFQ = {
       id,

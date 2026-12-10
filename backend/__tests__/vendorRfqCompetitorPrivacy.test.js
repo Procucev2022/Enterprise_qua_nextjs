@@ -105,7 +105,7 @@ describe('vendor RFQ responses carry no other vendor data', () => {
       expect(rfq.assignedVendors).toEqual([{ id: VIEWER.id, name: VIEWER.name, email: VIEWER.email, phone: VIEWER.phone }]);
       expect(rfq.inquiries.map((inquiry) => inquiry.id)).toEqual(['inq-own']);
       expect(rfq.quotes).toEqual([]);
-      expect(rfq.viewerAssignment).toEqual({ hasAssignedVendors: true, isAssigned: true });
+      expect(rfq.viewerAssignment).toEqual(expect.objectContaining({ hasAssignedVendors: true, isAssigned: true }));
       for (const field of VENDOR_RFQ_HIDDEN_FIELDS) expect(rfq).not.toHaveProperty(field);
       const serialized = JSON.stringify(rfq);
       for (const trace of competitorTraces) expect(serialized).not.toContain(trace);
@@ -125,7 +125,7 @@ describe('vendor RFQ responses carry no other vendor data', () => {
     expect(res.body.data).toEqual(expect.objectContaining({ id: 'inq-own', vendorEmail: VIEWER.email, vendorName: VIEWER.name }));
     expect(res.body.data.messages.map((entry) => entry.message)).toEqual(['Is a spare impeller included?', 'Can you share the pump curve?']);
     expect(res.body.rfq.inquiries.map((inquiry) => inquiry.id)).toEqual(['inq-own']);
-    expect(res.body.rfq.viewerAssignment).toEqual({ hasAssignedVendors: true, isAssigned: true });
+    expect(res.body.rfq.viewerAssignment).toEqual(expect.objectContaining({ hasAssignedVendors: true, isAssigned: true }));
     const serialized = JSON.stringify(res.body);
     for (const trace of competitorTraces) expect(serialized).not.toContain(trace);
     // The acknowledgement, which copies the buyer, goes to the address the question was filed under.
@@ -255,7 +255,7 @@ describe('applyVendorBuyerPrivacy', () => {
 
     expect(visible.assignedVendors).toBeUndefined();
     expect(visible).not.toHaveProperty('followUpData');
-    expect(visible.viewerAssignment).toEqual({ hasAssignedVendors: true, isAssigned: true });
+    expect(visible.viewerAssignment).toEqual(expect.objectContaining({ hasAssignedVendors: true, isAssigned: true }));
     expect(applyVendorBuyerPrivacy(buildRfq({ assignedVendors: [], followUpData: {} }), VIEWER).viewerAssignment)
       .toEqual({ hasAssignedVendors: false, isAssigned: false });
   });
@@ -272,7 +272,7 @@ describe('applyVendorBuyerPrivacy', () => {
 
     const visible = applyVendorBuyerPrivacy(rfq, VIEWER);
 
-    expect(visible.viewerAssignment).toEqual({ hasAssignedVendors: true, isAssigned: true });
+    expect(visible.viewerAssignment).toEqual(expect.objectContaining({ hasAssignedVendors: true, isAssigned: true }));
     expect(visible.assignedVendors).toEqual(['V-VIEWER-1']);
   });
 

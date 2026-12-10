@@ -633,6 +633,11 @@ async function hydrateVendorMasterMapForRfqs(rfqOrList, user) {
   return dbVendorMap.size > 0 ? dbVendorMap : null;
 }
 
+function isMode2Rfq(rfq) {
+  const mode = String((rfq && rfq.sourcingMode) || '').trim().toLowerCase();
+  return mode === 'mode_2' || mode === 'v2' || mode === 'version_2';
+}
+
 function isBuyerOwnedVendorEntry(entry, rfq, master) {
   if (entry && typeof entry === 'object') {
     const cat = String(entry.vendorCategory || entry.category || '').trim().toLowerCase();
@@ -884,18 +889,28 @@ function applyBuyerVendorContactVisibility(rfq, user, dbVendorMap = null) {
     return label;
   };
 
+  const isMode2 = isMode2Rfq(rfq);
   const redactedAssigned = Array.isArray(rfq.assignedVendors)
-    ? rfq.assignedVendors.map((av, idx) => {
+    ? rfq.assignedVendors.reduce((acc, av, idx) => {
         const master = resolveVendorMasterRecord(av, dbVendorMap);
         if (isBuyerOwnedVendorEntry(av, rfq, master)) {
-          return av;
+          acc.push(av);
+          return acc;
+        }
+        // Mode 2 (Hybrid Sourcing): omit Procucev network vendors from buyer-facing assignedVendors.
+        if (isMode2) {
+          return acc;
         }
         const maskedLabel = getMaskedLabel(av, idx);
         if (typeof av === 'string') {
-          return { id: (master && master.id) || av, name: maskedLabel, companyName: maskedLabel, email: null, phone: null, contactPerson: null, vendorCategory: 'Procucev Network' };
+          acc.push({ id: (master && master.id) || av, name: maskedLabel, companyName: maskedLabel, email: null, phone: null, contactPerson: null, vendorCategory: 'Procucev Network' });
+          return acc;
         }
-        if (!av || typeof av !== 'object') return av;
-        return {
+        if (!av || typeof av !== 'object') {
+          acc.push(av);
+          return acc;
+        }
+        acc.push({
           ...av,
           name: maskedLabel,
           vendorName: maskedLabel,
@@ -905,8 +920,9 @@ function applyBuyerVendorContactVisibility(rfq, user, dbVendorMap = null) {
           mobile: null,
           mobileNumber: null,
           contactPerson: null,
-        };
-      })
+        });
+        return acc;
+      }, [])
     : rfq.assignedVendors;
 
   const redactedFollowUp = rfq.followUpData && typeof rfq.followUpData === 'object'
@@ -915,12 +931,18 @@ function applyBuyerVendorContactVisibility(rfq, user, dbVendorMap = null) {
         scheduledTimes,
         ...(Array.isArray(rfq.followUpData.vendors)
           ? {
-              vendors: rfq.followUpData.vendors.map((v, idx) => {
-                if (!v || typeof v !== 'object') return v;
+              vendors: rfq.followUpData.vendors.reduce((acc, v, idx) => {
+                if (!v || typeof v !== 'object') {
+                  acc.push(v);
+                  return acc;
+                }
                 const inlineMatch = lookupVendorInMap(v, inlineMap);
                 const master = resolveVendorMasterRecord(v, dbVendorMap);
                 const isQuoted = isFollowUpVendorQuoted(v, rfq, inlineMatch, master);
                 const isOwn = isBuyerOwnedVendorEntry(v, rfq, master);
+                if (isMode2 && !isOwn) {
+                  return acc;
+                }
                 const hasChannelEmailObj = Boolean(v.email && typeof v.email === 'object');
                 const nextEmail24h = v.email24h
                   ? sanitizeChannelObj(v.email24h)
@@ -947,8 +969,9 @@ function applyBuyerVendorContactVisibility(rfq, user, dbVendorMap = null) {
                   ...(v.sms && typeof v.sms === 'object' ? { sms: sanitizeChannelObj(v.sms) } : {}),
                   ...(nextEmail24h ? { email24h: nextEmail24h } : {}),
                 };
-                return applyQuotedStoppedChannels(redactedRow, isQuoted);
-              }),
+                acc.push(applyQuotedStoppedChannels(redactedRow, isQuoted));
+                return acc;
+              }, []),
             }
           : {}),
       }
@@ -1136,10 +1159,26 @@ function stripCompetitorDataForVendor(rfq, vendorRecord) {
   if (Array.isArray(rfq.broadcasts)) {
     visible.broadcasts = broadcastsForVendor(rfq.broadcasts, rfq.buyerDetailsHidden === true);
   }
-  visible.viewerAssignment = {
+  const matchedEntry = roster.find(isRosterEntryForViewer);
+  const viewerAssignment = {
     hasAssignedVendors: roster.length > 0,
-    isAssigned: roster.some(isRosterEntryForViewer),
+    isAssigned: Boolean(matchedEntry),
   };
+  if (isMode2Rfq(rfq)) {
+    const rfqWithoutInvitations = { ...rfq, assignedVendors: [], followUpData: null };
+    const isBuyerMapped = Boolean(
+      vendorRecord && storeService.isVendorMappedToRfqBuyer(vendorRecord, rfqWithoutInvitations)
+    );
+    const isDirectClient = matchedEntry
+      ? isBuyerOwnedVendorEntry(matchedEntry, rfq, vendorRecord) || isBuyerMapped
+      : isBuyerMapped;
+    const assignedSource =
+      (matchedEntry && typeof matchedEntry === 'object' && matchedEntry.source) ||
+      (isDirectClient ? 'buyer_uploaded' : (vendorRecord && vendorRecord.source) || 'procucev_network');
+    viewerAssignment.isDirectClient = Boolean(isDirectClient);
+    viewerAssignment.source = assignedSource;
+  }
+  visible.viewerAssignment = viewerAssignment;
   return visible;
 }
 
@@ -3133,7 +3172,19 @@ async function addQuote(req, res, next) {
     const isPublic = storeService.isPublicRfq(targetRfq);
     const isUnlimitedVendor = hasUnlimitedQuoteAccess(vendorRecord) || hasUnlimitedQuoteAccess(req.user);
     const isUnlocked = storeService.isRfqUnlockedForVendor(vendorRecord.id, targetRfq.id);
-    if (isPublic && !isUnlocked && !isUnlimitedVendor) {
+    let requiresMode2NetworkDownload = false;
+    if (!isPublic && isMode2Rfq(targetRfq)) {
+      const viewer = vendorViewerIdentity(vendorRecord);
+      const assignedList = Array.isArray(targetRfq.assignedVendors) ? targetRfq.assignedVendors : [];
+      const matchedEntry = assignedList.find((entry) => isViewerVendorEntry(entry, viewer));
+      const rfqWithoutInvitations = { ...targetRfq, assignedVendors: [], followUpData: null };
+      const isBuyerMapped = storeService.isVendorMappedToRfqBuyer(vendorRecord, rfqWithoutInvitations);
+      const isDirectClient = matchedEntry
+        ? isBuyerOwnedVendorEntry(matchedEntry, targetRfq, vendorRecord) || isBuyerMapped
+        : isBuyerMapped;
+      requiresMode2NetworkDownload = !isDirectClient;
+    }
+    if ((isPublic || requiresMode2NetworkDownload) && !isUnlocked && !isUnlimitedVendor) {
       logger.warn(
         `Vendor ${vendorRecord.name} (${vendorRecord.id}) attempted to quote RFQ ${id} without downloading/unlocking it first`,
         { id, vendorId: vendorRecord.id },
