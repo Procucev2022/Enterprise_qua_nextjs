@@ -12122,6 +12122,67 @@ Implement the following targeted fix for Mode 2 (`mode_2` — Hybrid Sourcing) o
 
 ```text
 create the pr and pass all the coverages gemini pr check and ai review and ready to merge in test-v3
+```
+
+---
+
+### Prompt 552
+
+**Timestamp**: 2026-12-10T11:25:18+05:30
+
+```text
+Tell me the each and every point for create rfq via email all scenario if date and location given , if inn case date not given if in case location not given if in case only state given not pincode and city
+```
+
+---
+
+### Prompt 553
+
+**Timestamp**: 2026-12-10T11:44:59+05:30
+
+```text
+Update the Email-to-RFQ delivery date and delivery address resolution logic in `emailGatewayService.js`, `rfqIngestionService.js`, and `storeService.js`. Reuse the existing pincode validation API, API keys, caching, and date helpers already in the codebase—do not duplicate API clients or break existing portal `.eml` extraction (`allowEmptyDeliveryDate: true`), RFQ grouping, or vendor auto-assignment flows.
+
+### 1. Delivery Date Resolution (`emailGatewayService.js` & `rfqIngestionService.js`)
+- **Rule:**
+  - If a valid delivery date is extracted (item-level or document-level) and is **today or in the future** (`>= today` in `Asia/Kolkata` / IST), keep that exact `YYYY-MM-DD` date.
+  - If **no delivery date** is given, OR the extracted date is **in the past** (e.g., `Aug-20-2026` when current date is `Dec-10-2026`), OR the date string is unparseable, automatically set `targetDate` / `targetDeliveryDate` to **current date + 5 days** (e.g., `2026-12-15` using `ensureFutureDeliveryDate(rawTargetDate, 5)`).
+- **Timezone & Deadline Consistency:**
+  - Normalize "today" in `ensureFutureDeliveryDate` to `Asia/Kolkata` so late-night/early-morning IST emails do not misclassify today's date as past due to UTC offsets.
+  - Ensure `closingDeadline` does not exceed `targetDeliveryDate` (clamp `closingDeadline` to `targetDeliveryDate` if `createdAt + RFQ_AUTO_CLOSE_AFTER_MS` is later).
+  - Keep portal `.eml` upload (`POST /api/rfqs/extract` with `allowEmptyDeliveryDate: true`) unchanged.
+
+### 2. Delivery Address Resolution Priority (Reuse Existing Pincode Validation API)
+First locate and reuse the existing pincode validation/lookup utility and API keys already present in the repository. Apply this exact 5-step resolution order per line item/group **before** building the RFQ grouping key and RFQ draft:
+
+1. **Full Location Provided (`pincode` + `city` + `state` all present):**
+   - Keep the extracted `deliveryPincode`, `deliveryCity`, and `deliveryState` (normalized via existing formatting helpers).
+2. **Only Pincode Provided (`deliveryPincode` present, `city` and/or `state` missing):**
+   - Call the existing pincode validation/lookup service with `deliveryPincode` to fetch and populate the corresponding `deliveryCity` and `deliveryState`.
+3. **Only City Provided (`deliveryCity` present, `pincode` and `state` missing):**
+   - Use the existing location/pincode lookup service (or city/post-office search endpoint on the same API) to resolve and populate the matching `deliveryPincode` and `deliveryState` for that city.
+4. **Only State Provided (`deliveryState` present, `pincode` and `city` missing):**
+   - Resolve the first/primary `deliveryPincode` and corresponding `deliveryCity` for that state (via the existing pincode/location service or a canonical state-capital/first-pincode mapping validated through the existing pincode service) so `deliveryState`, `deliveryCity`, and `deliveryPincode` all match the requested state.
+5. **No Location Provided (`pincode`, `city`, `state`, and `location` are all empty):**
+   - **Only in this case**, fall back to the buyer's registered DB address (`buyerLocation.pincode`, `buyerLocation.city`, `buyerLocation.state`, `buyerLocation.location`).
+
+### 3. Remove Partial-Location DB Overwrites at Persistence (`emailGatewayService.js` & `storeService.js`)
+- In `processLineItemsAndGroups`, set `hasExplicitLocation = true` whenever any of `pincode`, `city`, `state`, or `location` was extracted from the email.
+- When `hasExplicitLocation` is `true`:
+  - Format `deliveryLocation` from the resolved `[deliveryCity, deliveryState, deliveryPincode].filter(Boolean).join(', ')` (or explicit street address if extracted) instead of overriding it with `buyerLocation.location`.
+  - Remove the unconditional `|| buyerLocation.city`, `|| buyerLocation.pincode`, and `|| buyerLocation.state` fallbacks in `emailGatewayService.js` (RFQ payload creation) and `storeService.js` (`createRFQ`) when `hasExplicitLocation` is `true`, so a partial location (e.g., Maharashtra) can never mix with the buyer's DB city/pincode (e.g., Bengaluru / 560037).
+- Normalize `deliveryPincode` (strip spaces), `deliveryCity` (trimmed), and `deliveryState` before computing the RFQ grouping key (`targetDate|city|state|pincode`) so formatting differences do not split items into duplicate RFQs.
+
+### 4. Verification & Unit Tests
+Add/update tests covering all scenarios:
+1. Future date given → exact date kept; past date (e.g., `2026-08-20` on `2026-12-10`) or missing date → defaults to `2026-12-15` (`current date + 5 days`).
+2. Only `pincode` given → `city` and `state` auto-populated from the existing pincode API (not buyer DB).
+3. Only `city` given → `pincode` and `state` extracted/populated for that city (not buyer DB).
+4. Only `state` given → first `pincode` and `city` populated for that state (not buyer DB).
+5. All location fields empty → `pincode`, `city`, and `state` populated from buyer's registered DB address.
+
+in create rfq via email and create the pr and pass all the coverages and ready to merge in test-v3
+```
 ## 2026-12-10T11:17:06+05:30
 
 ```markdown
