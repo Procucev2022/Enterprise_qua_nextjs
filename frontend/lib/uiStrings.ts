@@ -1236,9 +1236,15 @@ export const UI_STRINGS = {
 
     // Step 2 outcome banners
     successTitle: 'AI Extraction Complete',
+    extractionCompleteHeading: 'Extraction Complete',
+    extractedDurationBadge: '{seconds}s',
+    extractedSummaryLead: 'Successfully extracted',
+    extractedLineItemsCount: '{accepted} line items',
+    extractedSummaryTrail: 'from “{fileName}” in {seconds}s',
+    extractedModalSummaryTrail: 'in {seconds}s',
     successSummary:
       '{accepted} line items extracted by {model}. {needsReview} need a category review before dispatch.',
-    successToast: '{accepted} line items extracted from {fileName}.',
+    successToast: '{accepted} line items extracted from {fileName} in {seconds}s.',
     fallbackTitle: 'Line Items Could Not Be Read',
     errorDetailLabel: 'Exact reason (for debugging):',
     fallbackHint: 'Add each line item below, assign its category, then continue to sourcing.',
