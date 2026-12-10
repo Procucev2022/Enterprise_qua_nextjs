@@ -3027,7 +3027,7 @@ class StoreService {
    *  - vendor.mappedBuyerIds / vendor.buyerIds includes rfq.buyerAccountId
    *  - or the resolved buyerAccount for the RFQ matches the vendor's buyer fields.
    */
-  isVendorMappedToRfqBuyer(vendor, rfq) {
+  isVendorMappedToRfqBuyer(vendor, rfq, { ignoreInvitations = false } = {}) {
     if (!vendor || !rfq) return false;
 
     const rfqBuyerId = rfq.buyerAccountId ? String(rfq.buyerAccountId).trim().toLowerCase() : null;
@@ -3103,7 +3103,7 @@ class StoreService {
     }
 
     // Direct invitation match: buyer specifically assigned or invited this vendor to this private RFQ
-    if (Array.isArray(rfq.assignedVendors)) {
+    if (!ignoreInvitations && Array.isArray(rfq.assignedVendors)) {
       const isAssigned = rfq.assignedVendors.some((av) => {
         if (!av) return false;
         const avId = av.id ? String(av.id).trim().toLowerCase() : null;
@@ -3114,7 +3114,7 @@ class StoreService {
       if (isAssigned) return true;
     }
 
-    if (rfq.followUpData && Array.isArray(rfq.followUpData.vendors)) {
+    if (!ignoreInvitations && rfq.followUpData && Array.isArray(rfq.followUpData.vendors)) {
       const isInvited = rfq.followUpData.vendors.some((fv) => {
         if (!fv) return false;
         const fvId = (fv.id || fv.vendorId) ? String(fv.id || fv.vendorId).trim().toLowerCase() : null;
@@ -3170,8 +3170,7 @@ class StoreService {
     if (!vendor || !rfq) return false;
     const mode = String(rfq.sourcingMode || '').trim().toLowerCase();
     const isMode2 = mode === 'mode_2' || mode === 'v2' || mode === 'version_2';
-    const buyerMappingRfq = isMode2 ? { ...rfq, assignedVendors: [], followUpData: null } : rfq;
-    return this.isVendorMappedToRfqBuyer(vendor, buyerMappingRfq);
+    return this.isVendorMappedToRfqBuyer(vendor, rfq, { ignoreInvitations: isMode2 });
   }
 
   checkVendorQuotationEligibility(vendorOrId, rfq = null) {

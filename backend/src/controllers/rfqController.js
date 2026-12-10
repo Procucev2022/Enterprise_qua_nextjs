@@ -1165,9 +1165,8 @@ function stripCompetitorDataForVendor(rfq, vendorRecord) {
     isAssigned: Boolean(matchedEntry),
   };
   if (isMode2Rfq(rfq)) {
-    const rfqWithoutInvitations = { ...rfq, assignedVendors: [], followUpData: null };
     const isBuyerMapped = Boolean(
-      vendorRecord && storeService.isVendorMappedToRfqBuyer(vendorRecord, rfqWithoutInvitations)
+      vendorRecord && storeService.isVendorMappedToRfqBuyer(vendorRecord, rfq, { ignoreInvitations: true })
     );
     const isDirectClient = matchedEntry
       ? isBuyerOwnedVendorEntry(matchedEntry, rfq, vendorRecord) || isBuyerMapped
@@ -3177,8 +3176,7 @@ async function addQuote(req, res, next) {
       const viewer = vendorViewerIdentity(vendorRecord);
       const assignedList = Array.isArray(targetRfq.assignedVendors) ? targetRfq.assignedVendors : [];
       const matchedEntry = assignedList.find((entry) => isViewerVendorEntry(entry, viewer));
-      const rfqWithoutInvitations = { ...targetRfq, assignedVendors: [], followUpData: null };
-      const isBuyerMapped = storeService.isVendorMappedToRfqBuyer(vendorRecord, rfqWithoutInvitations);
+      const isBuyerMapped = storeService.isVendorMappedToRfqBuyer(vendorRecord, targetRfq, { ignoreInvitations: true });
       const isDirectClient = matchedEntry
         ? isBuyerOwnedVendorEntry(matchedEntry, targetRfq, vendorRecord) || isBuyerMapped
         : isBuyerMapped;

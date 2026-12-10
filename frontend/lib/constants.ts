@@ -99,7 +99,7 @@ export function isMode2ProcucevAssignment(
   const assigned = Array.isArray(rfqOrOpp.assignedVendors) ? rfqOrOpp.assignedVendors : [];
   if (
     assigned.length > 0 &&
-    assigned.every((v) => typeof v === 'object' && v !== null && String(v.source || '').trim().toLowerCase() === 'procucev_network')
+    assigned.some((v) => typeof v === 'object' && v !== null && String(v.source || '').trim().toLowerCase() === 'procucev_network')
   ) {
     return true;
   }
