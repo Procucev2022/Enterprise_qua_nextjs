@@ -186,4 +186,48 @@ describe('Mode 2 (Hybrid Sourcing) buyer hiding, vendor provenance, and download
 
     expect(quoteRes.status).toBe(200);
   });
+
+  test('Mode 0, Mode 2, and Mode 3 RFQs are visible to unrelated vendors, while Mode 1 is visible only to own buyer-uploaded/invited vendors', async () => {
+    const unrelatedVendor = {
+      id: 'v-unrelated-1',
+      name: 'Unrelated Textiles Co',
+      email: 'unrelated@textiles.test',
+      source: 'procucev_network',
+      majorCategory: 'Textiles & Apparel',
+      minorCategories: ['Cotton Yarn'],
+      pincode: '110001',
+    };
+    const unrelatedToken = authService.generateSessionToken({
+      id: 'usr-v-unrel',
+      email: unrelatedVendor.email,
+      name: unrelatedVendor.name,
+      role: 'vendor',
+      orgId: unrelatedVendor.id,
+      orgName: unrelatedVendor.name,
+    });
+    storeService.vendors = [{ ...OWN_VENDOR }, { ...NETWORK_VENDOR }, unrelatedVendor];
+    storeService.rfqs = [
+      buildMode2Rfq({ id: 'rfq-vis-m0', rfqNumber: 'RFQ-VIS-M0', sourcingMode: 'mode_0' }),
+      buildMode2Rfq({ id: 'rfq-vis-m1', rfqNumber: 'RFQ-VIS-M1', sourcingMode: 'mode_1', assignedVendors: [{ id: OWN_VENDOR.id, email: OWN_VENDOR.email, source: 'buyer_uploaded' }] }),
+      buildMode2Rfq({ id: 'rfq-vis-m2', rfqNumber: 'RFQ-VIS-M2', sourcingMode: 'mode_2' }),
+      buildMode2Rfq({ id: 'rfq-vis-m3', rfqNumber: 'RFQ-VIS-M3', sourcingMode: 'mode_3' }),
+    ];
+
+    for (const id of ['rfq-vis-m0', 'rfq-vis-m2', 'rfq-vis-m3']) {
+      const res = await request(app)
+        .get(`/api/rfqs/${id}`)
+        .set('Authorization', `Bearer ${unrelatedToken}`);
+      expect(res.status).toBe(200);
+    }
+
+    const m1Unrelated = await request(app)
+      .get('/api/rfqs/rfq-vis-m1')
+      .set('Authorization', `Bearer ${unrelatedToken}`);
+    expect(m1Unrelated.status).toBe(404);
+
+    const m1Own = await request(app)
+      .get('/api/rfqs/rfq-vis-m1')
+      .set('Authorization', `Bearer ${ownVendorToken}`);
+    expect(m1Own.status).toBe(200);
+  });
 });

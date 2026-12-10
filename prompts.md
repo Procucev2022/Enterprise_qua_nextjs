@@ -12211,3 +12211,33 @@ Fix these three connected vendor-credential issues by reusing existing input/val
 ```markdown
 create the pr and pass  all the coverages and gemini pr and ai review and ready to merge in test-v3
 ```
+
+---
+
+### Prompt 552
+
+**Timestamp**: 2026-12-10T14:51:04+05:30
+
+```text
+Tell i create the rfq in mode2 is this rfq visible to all vendors or not? procucev vendor + Buyer uploaded vendors ?
+```
+
+---
+
+### Prompt 553
+
+**Timestamp**: 2026-12-10T14:54:29+05:30
+
+```text
+no mode 0 , mode 2 , mode 3 rfq should visible to every vendor only mode1 is visible to own buyer uploaded vendor 
+```
+
+---
+
+### Prompt 554
+
+**Timestamp**: 2026-12-10T14:58:02+05:30
+
+```text
+same pr implement the rfq details should visible to all vendors in mode0,2,3 
+```
