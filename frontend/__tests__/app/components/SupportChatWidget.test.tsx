@@ -15,6 +15,8 @@ const strings = UI_STRINGS.supportChat;
 const NOT_CONFIGURED_MESSAGE =
   "I don't have any information regarding this. Please contact our support executive at info@procucev.com.";
 const NOT_CONFIGURED_BODY = { success: false, status: 'not_configured', reply: null, error: NOT_CONFIGURED_MESSAGE };
+const matchNotConfiguredMessage = (_content: string, element: Element | null) =>
+  element?.tagName === 'P' && element?.textContent === NOT_CONFIGURED_MESSAGE;
 
 function jsonResponse(body: unknown, status = 200) {
   return { ok: status < 400, status, json: async () => body };
@@ -64,10 +66,17 @@ describe('SupportChatWidget', () => {
     expect(screen.queryByText(strings.headerTitle)).not.toBeInTheDocument();
   });
 
-  it('opens from the hover prompt', () => {
+  it('shows the hover prompt only on trigger button hover without blocking side-area pointer events', () => {
     render(<SupportChatWidget />);
 
-    fireEvent.click(screen.getByText(strings.hoverPrompt));
+    const promptText = screen.getByText(strings.hoverPrompt);
+    const promptContainer = promptText.parentElement as HTMLElement;
+    const triggerButton = screen.getByLabelText(strings.triggerLabel);
+    expect(triggerButton).toHaveClass('peer', 'pointer-events-auto');
+    expect(promptContainer).toHaveClass('pointer-events-none', 'peer-hover:opacity-100');
+    expect(promptContainer).not.toHaveClass('group-hover:pointer-events-auto');
+
+    fireEvent.click(triggerButton);
     expect(screen.getByText(strings.headerTitle)).toBeInTheDocument();
   });
 
@@ -99,12 +108,45 @@ describe('SupportChatWidget', () => {
     expect(sentRequests().map((request) => request.body)).toEqual([{ prompt: 'What is Mode 3?', userRole: 'buyer' }]);
   });
 
+  it('renders bold answer titles, structured lists, clickable links in new tab, and clickable emails', async () => {
+    const formattedReply = [
+      '**Buyer Subscription Plans**',
+      'Procucev offers four buyer plans.',
+      '',
+      '• **Freemium (FREE):** Unlimited Mode 0.',
+      '1. Go to **AI RFQ Create** in the sidebar.',
+      'For more details, visit https://qua.procucev.com/buyer/subscription-center or email support@procucev.com.',
+    ].join('\n');
+
+    (global.fetch as jest.Mock).mockResolvedValue(
+      jsonResponse({ success: true, status: 'answered', reply: formattedReply })
+    );
+    render(<SupportChatWidget />);
+    openChat();
+
+    sendText('What are Buyer Subscription Plans?');
+
+    const title = await screen.findByText('Buyer Subscription Plans');
+    expect(title).toHaveClass('font-bold');
+
+    const boldItem = screen.getByText('Freemium (FREE):');
+    expect(boldItem.tagName).toBe('STRONG');
+
+    const link = screen.getByRole('link', { name: 'https://qua.procucev.com/buyer/subscription-center' });
+    expect(link).toHaveAttribute('href', 'https://qua.procucev.com/buyer/subscription-center');
+    expect(link).toHaveAttribute('target', '_blank');
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+
+    const emailLink = screen.getByRole('link', { name: 'support@procucev.com' });
+    expect(emailLink).toHaveAttribute('href', 'mailto:support@procucev.com');
+  });
+
   it('shows the not-configured message from the server and invents no reply, ticket or escalation', async () => {
     render(<SupportChatWidget />);
     openChat();
 
     sendText('Explain vendor subscription plans');
-    expect(await screen.findByText(NOT_CONFIGURED_MESSAGE)).toBeInTheDocument();
+    expect(await screen.findByText(matchNotConfiguredMessage)).toBeInTheDocument();
     expect(screen.queryByText(/Vendor Subscriptions/)).not.toBeInTheDocument();
     expect(screen.queryByText(/TK-\d+/)).not.toBeInTheDocument();
     expect(screen.queryByText(/support@/)).not.toBeInTheDocument();
@@ -119,7 +161,7 @@ describe('SupportChatWidget', () => {
     expect(screen.getByText(strings.roleVendor)).toBeInTheDocument();
 
     sendText('Hello');
-    await screen.findByText(NOT_CONFIGURED_MESSAGE);
+    await screen.findByText(matchNotConfiguredMessage);
 
     const [request] = sentRequests();
     expect(request.headers).toEqual({ 'Content-Type': 'application/json', Authorization: 'Bearer session-token' });
@@ -132,7 +174,7 @@ describe('SupportChatWidget', () => {
     openChat();
 
     sendText('Hello');
-    await screen.findByText(NOT_CONFIGURED_MESSAGE);
+    await screen.findByText(matchNotConfiguredMessage);
 
     const [request] = sentRequests();
     expect(request.headers).toEqual({ 'Content-Type': 'application/json' });
@@ -189,7 +231,7 @@ describe('SupportChatWidget', () => {
     openChat();
 
     fireEvent.click(screen.getByText(strings.quickSourcingModesLabel));
-    expect(await screen.findByText(NOT_CONFIGURED_MESSAGE)).toBeInTheDocument();
+    expect(await screen.findByText(matchNotConfiguredMessage)).toBeInTheDocument();
     expect(screen.getByText(strings.quickSourcingModesPrompt)).toBeInTheDocument();
     expect(sentRequests().map((request) => request.body)).toEqual([
       { prompt: strings.quickSourcingModesPrompt, userRole: 'buyer' },
@@ -233,7 +275,7 @@ describe('SupportChatWidget', () => {
     await act(async () => {
       answer(jsonResponse(NOT_CONFIGURED_BODY, 503));
     });
-    expect(await screen.findByText(NOT_CONFIGURED_MESSAGE)).toBeInTheDocument();
+    expect(await screen.findByText(matchNotConfiguredMessage)).toBeInTheDocument();
     expect(screen.queryByRole('status')).not.toBeInTheDocument();
   });
 
@@ -254,11 +296,11 @@ describe('SupportChatWidget', () => {
     openChat();
 
     sendText('Remember this');
-    expect(await screen.findByText(NOT_CONFIGURED_MESSAGE)).toBeInTheDocument();
+    expect(await screen.findByText(matchNotConfiguredMessage)).toBeInTheDocument();
 
     fireEvent.click(screen.getByTitle(strings.restartTitle));
     expect(screen.queryByText('Remember this')).not.toBeInTheDocument();
-    expect(screen.queryByText(NOT_CONFIGURED_MESSAGE)).not.toBeInTheDocument();
+    expect(screen.queryByText(matchNotConfiguredMessage)).not.toBeInTheDocument();
     expect(screen.queryByText(strings.intro)).not.toBeInTheDocument();
   });
 

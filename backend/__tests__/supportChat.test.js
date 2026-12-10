@@ -124,7 +124,7 @@ describe('Support Chat & AI Assistant API', () => {
       { prompt: 'What are Vendor Subscription Plans?', userRole: 'vendor', expected: 'https://qua.procucev.com/vendor/vendor-subscription' },
       { prompt: 'What are Vendor Subscription Plans?', userRole: 'vendor', expected: '100 RFQ downloads for 90 days + Catalogue Creation' },
       { prompt: 'How do I create and send an RFQ?', userRole: 'buyer', expected: '24 working hours through SMS, AI Calls, WhatsApp notifications and reminder emails' },
-      { prompt: 'How do I download RFQs and submit quotes?', userRole: 'vendor', expected: 'Dashboard / Bid Quotes section' },
+      { prompt: 'How do I download RFQs and submit quotes?', userRole: 'vendor', expected: '**Dashboard / Bid Quotes** section' },
       { prompt: 'How can I contact a support agent?', userRole: 'vendor', expected: 'registered email, Contact number, organization name, and RFQ ID' },
       { prompt: 'How do I view supplier quotes in quote matrix?', userRole: 'buyer', expected: 'Quote Matrix' },
       { prompt: 'How does vendor directory and evaluation work?', userRole: 'buyer', expected: 'Evaluation Summary' },

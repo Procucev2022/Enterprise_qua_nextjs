@@ -1338,14 +1338,14 @@ class StoreService {
       logger.warn('Could not read identity record for vendor profile', { email, error: err.message }, 'STORE_SERVICE');
     }
 
-    const contactName = (identity && identity.name) || user.name || '';
+    const contactName = user.name || (identity && identity.name) || '';
     try {
       const created = await this.addVendorDurably(
         {
-          name: (identity && identity.orgName) || user.orgName || contactName || email,
+          name: user.orgName || (identity && identity.orgName) || contactName || email,
           contactPerson: contactName,
           email,
-          phone: (identity && identity.mobile) || '',
+          phone: user.mobile || (identity && identity.mobile) || '',
           source: 'migrated_identity',
           onboardingEmailStatus: 'account_exists',
           status: 'PENDING EVALUATION',
@@ -6509,6 +6509,75 @@ class StoreService {
     return { success: true, rfq: updated };
   }
 
+  _resolveQuoteLineAmount(li) {
+    if (!li) return null;
+    if (Number.isFinite(li.totalPrice)) return li.totalPrice;
+    const rate = Number.isFinite(li.unitPrice) ? li.unitPrice : null;
+    const qty = Number.isFinite(li.quantity) ? li.quantity : null;
+    if (rate === null || qty === null || qty <= 0) return null;
+    const discVal = li.discountPercent ?? li.discount;
+    const disc = Number.isFinite(discVal) ? discVal : 0;
+    const gstVal = li.gstPercent ?? li.taxRate ?? li.gstRate ?? li.taxPercent;
+    const gst = Number.isFinite(gstVal) ? gstVal : 0;
+    return Math.round((rate * qty * (1 - disc / 100) * (1 + gst / 100) + Number.EPSILON) * 100) / 100;
+  }
+
+  _findPreviousLineItem(prevLines, targetLi, totalCount) {
+    if (!prevLines?.length || !targetLi) return null;
+    const targetName = String(targetLi.itemName || '').trim().toLowerCase();
+    return (
+      prevLines.find(
+        (p) =>
+          p &&
+          ((targetLi.lineItemId && p.lineItemId === targetLi.lineItemId) ||
+            (targetName && String(p.itemName || '').trim().toLowerCase() === targetName))
+      ) || (totalCount === 1 && prevLines.length === 1 ? prevLines[0] : null)
+    );
+  }
+
+  applyQuoteBidPriceHistory(incomingQuote, existingQuotes) {
+    const numOrNull = (val) => (Number.isFinite(val) ? val : null);
+    const previousQuote = incomingQuote?.vendorId
+      ? existingQuotes.find((q) => q && String(q.vendorId) === String(incomingQuote.vendorId))
+      : null;
+    const prevLines = Array.isArray(previousQuote?.lineItemQuotes) ? previousQuote.lineItemQuotes : [];
+
+    const normalizedLines = Array.isArray(incomingQuote?.lineItemQuotes)
+      ? incomingQuote.lineItemQuotes.map((li) => {
+          const activeAmount = this._resolveQuoteLineAmount(li);
+          const prevLi = this._findPreviousLineItem(prevLines, li, incomingQuote.lineItemQuotes.length);
+          const prevInitial = prevLi
+            ? numOrNull(prevLi.initialQuotedPrice) ?? this._resolveQuoteLineAmount(prevLi)
+            : previousQuote && incomingQuote.lineItemQuotes.length === 1
+              ? numOrNull(previousQuote.initialQuotedPrice) ?? numOrNull(previousQuote.totalPrice)
+              : null;
+          const initialQuotedPrice = prevInitial ?? numOrNull(li?.initialQuotedPrice) ?? activeAmount;
+          const finalNegotiatedPrice = numOrNull(li?.finalNegotiatedPrice) ?? activeAmount;
+          return {
+            ...li,
+            ...(initialQuotedPrice !== null ? { initialQuotedPrice } : {}),
+            ...(finalNegotiatedPrice !== null ? { finalNegotiatedPrice } : {}),
+          };
+        })
+      : undefined;
+
+    const quoteActiveTotal = numOrNull(incomingQuote?.totalPrice) ?? numOrNull(incomingQuote?.unitPrice);
+    const prevQuoteInitial = previousQuote
+      ? numOrNull(previousQuote.initialQuotedPrice) ??
+        numOrNull(previousQuote.totalPrice) ??
+        numOrNull(previousQuote.unitPrice)
+      : null;
+    const quoteInitial = prevQuoteInitial ?? numOrNull(incomingQuote?.initialQuotedPrice) ?? quoteActiveTotal;
+    const quoteFinal = numOrNull(incomingQuote?.finalNegotiatedPrice) ?? quoteActiveTotal;
+
+    return {
+      ...incomingQuote,
+      ...(quoteInitial !== null ? { initialQuotedPrice: quoteInitial } : {}),
+      ...(quoteFinal !== null ? { finalNegotiatedPrice: quoteFinal } : {}),
+      ...(normalizedLines ? { lineItemQuotes: normalizedLines } : {}),
+    };
+  }
+
   addQuoteToRFQ(rfqId, quote, { persist = true, notify = true } = {}) {
     const rfq = this.getRFQById(rfqId);
     if (!rfq) return null;
@@ -6516,9 +6585,10 @@ class StoreService {
     // A resubmission from the same vendor replaces their previous quote on
     // this RFQ rather than piling up duplicates, preserving quotation integrity.
     const existingQuotes = rfq.quotes || [];
-    const quotes = quote.vendorId
-      ? [...existingQuotes.filter((q) => q.vendorId !== quote.vendorId), quote]
-      : [...existingQuotes, quote];
+    const trackedQuote = this.applyQuoteBidPriceHistory(quote, existingQuotes);
+    const quotes = trackedQuote.vendorId
+      ? [...existingQuotes.filter((q) => q.vendorId !== trackedQuote.vendorId), trackedQuote]
+      : [...existingQuotes, trackedQuote];
 
     // Update followUpData telemetry if present
     let followUpData = rfq.followUpData
@@ -12419,13 +12489,13 @@ class StoreService {
 
       const modeDescriptions = {
         [RFQ_MODES.MODE_0]:
-          "Mode 0 – Procucev Network Vendors (Freemium): Submit your requirements, receive quotations from Procucev's vetted vendors directly via email.",
+          "• **Mode 0 – Procucev Network Vendors (Freemium):** Submit your requirements, receive quotations from Procucev's vetted vendors directly via email.",
         [RFQ_MODES.MODE_1]:
-          'Mode 1 – Buyer Added Vendor Management (Silver Plan): Manage procurement through your private, pre-approved vendor roster with working-hour, multi-channel follow-ups. RFQs are circulated strictly to your existing and approved vendors.',
+          '• **Mode 1 – Buyer Added Vendor Management (Silver Plan):** Manage procurement through your private, pre-approved vendor roster with working-hour, multi-channel follow-ups. RFQs are circulated strictly to your existing and approved vendors.',
         [RFQ_MODES.MODE_2]:
-          "Mode 2 – Buyer Added Vendor Management + Procucev Vendor Discovery (Gold Plan): Hybrid Sourcing from your buyer-approved vendors and Procucev's vetted vendor network, with working-hour, multi-channel follow-ups. RFQs are circulated to your existing vendors and Procucev Vendors too.",
+          "• **Mode 2 – Buyer Added Vendor Management + Procucev Vendor Discovery (Gold Plan):** Hybrid Sourcing from your buyer-approved vendors and Procucev's vetted vendor network, with working-hour, multi-channel follow-ups. RFQs are circulated to your existing vendors and Procucev Vendors too.",
         [RFQ_MODES.MODE_3]:
-          'Mode 3 – Autonomous AI + 360° Qualification (Diamond Plan): AI automates the entire procurement process from RFQ submission to vendor sourcing, follow-ups, and quotation evaluation, delivering the final quotation comparison report to the buyer.',
+          '• **Mode 3 – Autonomous AI + 360° Qualification (Diamond Plan):** AI automates the entire procurement process from RFQ submission to vendor sourcing, follow-ups, and quotation evaluation, delivering the final quotation comparison report to the buyer.',
       };
 
       const targetIds = includeAllModes
@@ -12436,7 +12506,7 @@ class StoreService {
 
       if (lines.length > 0) {
         const header = includeAllModes
-          ? 'Procucev offers four Sourcing Modes (Mode 0, 1, 2 and 3) that determine the procurement features enabled and the vendor network used for sourcing.\n'
+          ? 'Procucev offers four Sourcing Modes (Mode 0, 1, 2 and 3) that determine the procurement features enabled and the vendor network used for sourcing.\n\n'
           : '';
         return answered(`${header}${lines.join('\n')}`);
       }
@@ -12474,19 +12544,19 @@ class StoreService {
         (role !== 'buyer' && (explicitlyAsksVendor || /\b(connect\s+plan|select|quota|download)\b/.test(normalized)));
       if (showVendorPlans) {
         return answered(
-          'Procucev offers three vendor subscription plans with different RFQ access and quotation capabilities.\n' +
-          'Freemium: Unlimited quotation submissions for buyers who have added you to their Preferred Vendor List, plus 5 RFQ downloads for Public Enquiries.\n' +
-          'Connect Plan: 50 RFQ downloads for 90 days.\n' +
-          'Select Plan: 100 RFQ downloads for 90 days + Catalogue Creation.\n\n' +
+          'Procucev offers three vendor subscription plans with different RFQ access and quotation capabilities.\n\n' +
+          '• **Freemium:** Unlimited quotation submissions for buyers who have added you to their Preferred Vendor List, plus 5 RFQ downloads for Public Enquiries.\n' +
+          '• **Connect Plan:** 50 RFQ downloads for 90 days.\n' +
+          '• **Select Plan:** 100 RFQ downloads for 90 days + Catalogue Creation.\n\n' +
           'For more details, visit https://qua.procucev.com/vendor/vendor-subscription'
         );
       }
       return answered(
-        'Procucev offers four buyer plans with different procurement features and sourcing capabilities.\n' +
-        'Freemium (FREE): Unlimited RFQ creation in Mode 0 and 5 Trial RFQs in Mode 1, 2, or 3.\n' +
-        'Silver Plan (Starting from ₹4,999 per user/month): Manage procurement through your private, pre-approved vendor roster with working-hour, multi-channel follow-ups.\n' +
-        "Gold Plan (Starting from ₹7,499 per user/month): Includes all Silver Plan features (Mode 1) plus hybrid sourcing and Procucev's vetted vendor network (Mode 2).\n" +
-        'Diamond Plan (Starting from ₹9,999 per user/month): Includes all Silver (Mode 1) and Gold (Mode 2) features, plus autonomous AI procurement and governance (Mode 3).\n' +
+        'Procucev offers four buyer plans with different procurement features and sourcing capabilities.\n\n' +
+        '• **Freemium (FREE):** Unlimited RFQ creation in Mode 0 and 5 Trial RFQs in Mode 1, 2, or 3.\n' +
+        '• **Silver Plan (Starting from ₹4,999 per user/month):** Manage procurement through your private, pre-approved vendor roster with working-hour, multi-channel follow-ups.\n' +
+        "• **Gold Plan (Starting from ₹7,499 per user/month):** Includes all Silver Plan features (Mode 1) plus hybrid sourcing and Procucev's vetted vendor network (Mode 2).\n" +
+        '• **Diamond Plan (Starting from ₹9,999 per user/month):** Includes all Silver (Mode 1) and Gold (Mode 2) features, plus autonomous AI procurement and governance (Mode 3).\n\n' +
         'For more details, visit https://qua.procucev.com/buyer/subscription-center'
       );
     }
@@ -12494,35 +12564,35 @@ class StoreService {
     if (/\b(download|quote|quotes|quotation|bid|bidding|opportunity)\b/.test(normalized) && !/\bcreate\s+rfq\b|\braise\s+rfq\b|\bmatrix\b/.test(normalized)) {
       if (role === 'buyer') {
         return answered(
-          'To review supplier quotes and issue a Purchase Order:\n' +
-          '• Open Dashboard or RFQ Summary and select your RFQ to view incoming vendor quotes.\n' +
-          '• Use the Quote Matrix to compare line-item prices and generate a 1-click Purchase Order (PO).'
+          '**Reviewing Quotes & Purchase Orders**\n' +
+          '• Open **Dashboard** or **RFQ Summary** and select your RFQ to view incoming vendor quotes.\n' +
+          '• Use the **Quote Matrix** to compare line-item prices and generate a 1-click Purchase Order (PO).'
         );
       }
       return answered(
-        'Go to the Dashboard / Bid Quotes section in the sidebar to view all enquiries, including Public Enquiries and My Buyer Enquiries (RFQs from buyers who have added you to their vendor list).\n' +
-        'Click the Eye icon to view the enquiry details. You will be redirected to the details page.\n' +
-        'Click Download RFQ / BOQ (uses 1 download from your plan quota or free credits) to proceed with quotation submission.\n' +
-        'Submit your quotation with line-item pricing and terms through the Quotation pop up (accessible on clicking Submit quote Button) or the 1-click bid link sent via email, WhatsApp, or SMS.'
+        '1. Go to the **Dashboard / Bid Quotes** section in the sidebar to view all enquiries, including Public Enquiries and My Buyer Enquiries (RFQs from buyers who have added you to their vendor list).\n' +
+        '2. Click the **Eye icon** to view the enquiry details. You will be redirected to the details page.\n' +
+        '3. Click **Download RFQ / BOQ** (uses 1 download from your plan quota or free credits) to proceed with quotation submission.\n' +
+        '4. Submit your quotation with line-item pricing and terms through the **Quotation pop up** (accessible on clicking Submit quote Button) or the 1-click bid link sent via email, WhatsApp, or SMS.'
       );
     }
 
     if (/\b(create|raise|new|send|upload|ai)\b.*\brfq\b|\brfq\b.*\b(create|raise|send|workflow)\b|\bboq\b/.test(normalized)) {
       return answered(
-        'Go to AI RFQ Create in the sidebar.\n' +
-        'Upload a BOQ, PDF, Excel file, or email, or add line items manually.\n' +
-        'Select your Sourcing Mode (Mode 0, 1, 2, or 3).\n' +
-        'Submit the RFQ. Matched vendors receive an email invitation immediately.\n' +
-        'Automated follow-ups continue for the next 24 working hours through SMS, AI Calls, WhatsApp notifications and reminder emails until quotations are received (Available for Mode 1, 2 and 3).'
+        '1. Go to **AI RFQ Create** in the sidebar.\n' +
+        '2. Upload a BOQ, PDF, Excel file, or email, or add line items manually.\n' +
+        '3. Select your Sourcing Mode (Mode 0, 1, 2, or 3).\n' +
+        '4. Submit the RFQ. Matched vendors receive an email invitation immediately.\n' +
+        '5. Automated follow-ups continue for the next 24 working hours through SMS, AI Calls, WhatsApp notifications and reminder emails until quotations are received (Available for Mode 1, 2 and 3).'
       );
     }
 
     if (/\b(vendor|supplier|directory|evaluation|scorecard|po|purchase\s+order)\b/.test(normalized) && !/\bagent|human|executive\b/.test(normalized)) {
       return answered(
-        'Buyer Vendor & PO Management:\n' +
-        '• Vendor Directory: Add individual suppliers (+ Add Vendor) or upload your Vendor Master & PO Dump.\n' +
-        '• Evaluation Summary: Review 6-pillar supplier scorecards for your active uploaded suppliers.\n' +
-        '• Quote Matrix & PO: Compare vendor quotes side-by-side and generate Purchase Orders.'
+        '**Buyer Vendor & PO Management**\n' +
+        '• **Vendor Directory:** Add individual suppliers (+ Add Vendor) or upload your Vendor Master & PO Dump.\n' +
+        '• **Evaluation Summary:** Review 6-pillar supplier scorecards for your active uploaded suppliers.\n' +
+        '• **Quote Matrix & PO:** Compare vendor quotes side-by-side and generate Purchase Orders.'
       );
     }
 

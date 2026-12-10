@@ -2422,6 +2422,7 @@ async function extractRFQFromDocument(req, res, next) {
     // MIME parsing without the gateway's sender-allow-list check.
     let extractionInput = {
       documentText: body.documentText,
+      spreadsheetData: body.spreadsheetData,
       inlineData,
       mimeType: body.mimeType,
       fileName: body.fileName,
@@ -2536,7 +2537,13 @@ async function extractRFQFromDocument(req, res, next) {
 
     logger.info(
       `Document extraction complete: ${classification.accepted} line items via ${extraction.model}`,
-      { ...classification, model: extraction.model, fileName: body.fileName },
+      {
+        ...classification,
+        model: extraction.model,
+        extractionMethod: extraction.extractionMethod || null,
+        durationMs: extraction.durationMs ?? null,
+        fileName: body.fileName,
+      },
       'RFQ_CONTROLLER'
     );
 
@@ -2546,6 +2553,8 @@ async function extractRFQFromDocument(req, res, next) {
       classification,
       extraction: {
         model: extraction.model,
+        ...(extraction.extractionMethod ? { extractionMethod: extraction.extractionMethod } : {}),
+        ...(typeof extraction.durationMs === 'number' ? { durationMs: extraction.durationMs } : {}),
         deliveryDate: extraction.deliveryDate,
         majorCategory: draft.majorCategory,
         minorCategory: draft.minorCategory,

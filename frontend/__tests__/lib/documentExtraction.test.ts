@@ -268,7 +268,7 @@ describe('readAsArrayBuffer', () => {
 describe('buildExtractionRequest', () => {
   // Gemini cannot read an xlsx binary, so a workbook is flattened in the browser
   // and sent as text.
-  test('sends a spreadsheet as flattened text', async () => {
+  test('sends a spreadsheet with structured 2D grid and flattened text', async () => {
     const bytes = workbook({ Items: [['Pump', 4]] });
     const file = new File([bytes], 'boq.xlsx', {
       type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -279,6 +279,15 @@ describe('buildExtractionRequest', () => {
     expect(request).toEqual({
       fileName: 'boq.xlsx',
       documentText: 'SHEET: Items\nPump | 4',
+      spreadsheetData: {
+        sheets: [
+          {
+            name: 'Items',
+            rows: [['Pump', '4']],
+            totalRows: 1,
+          },
+        ],
+      },
     });
     expect(request).not.toHaveProperty('fileKey');
   });
@@ -575,14 +584,14 @@ describe('isTextFile and isWordDocument', () => {
     expect(req.mimeType).toBe('application/vnd.openxmlformats-officedocument.wordprocessingml.document');
   });
 
-  test('buildExtractionRequest returns documentText and inlineData for PDF with extracted text >= 15 chars', async () => {
+  test('buildExtractionRequest sends staged binary PDF cleanly without garbled regex documentText', async () => {
     const { buildExtractionRequest } = require('@/lib/documentExtraction');
     const pdfWithText = new File([
       '%PDF-1.4\nstream\n(High Pressure Boiler Valve 250 PSI Specification) Tj\nendstream'
     ], 'valve_spec.pdf', { type: 'application/pdf' });
     const req = await buildExtractionRequest(pdfWithText);
     expect(req.fileName).toBe('valve_spec.pdf');
-    expect(req.documentText).toContain('High Pressure Boiler Valve 250 PSI Specification');
+    expect(req.documentText).toBeUndefined();
     expect(req.fileKey).toBeDefined();
     expect(req.mimeType).toBe('application/pdf');
   });
@@ -949,5 +958,81 @@ describe('isTextFile and isWordDocument', () => {
     }
   });
 });
+
+describe('parseWorkbookStructured & serializeStructuredSpreadsheet', () => {
+  const {
+    parseWorkbookStructured,
+    serializeStructuredSpreadsheet,
+  } = require('@/lib/documentExtraction');
+
+  test('normalizes embedded Alt+Enter newlines and escapes literal pipes in serialized text', () => {
+    const data = workbook({
+      BOQ: [
+        ['Item Description', 'Spec', 'Qty'],
+        ['Centrifugal Pump\nCapacity 500 GPM\r\nHead 40m', 'SS316 | Class 150', 12],
+      ],
+    });
+
+    const structured = parseWorkbookStructured(data);
+    expect(structured.sheets).toHaveLength(1);
+    expect(structured.sheets[0].rows[1]).toEqual([
+      'Centrifugal Pump ; Capacity 500 GPM ; Head 40m',
+      'SS316 | Class 150',
+      '12',
+    ]);
+
+    const flattened = serializeStructuredSpreadsheet(structured);
+    expect(flattened).toContain('Centrifugal Pump ; Capacity 500 GPM ; Head 40m | SS316 / Class 150 | 12');
+    expect(flattened.split('\n')).toHaveLength(3);
+  });
+
+  test('skips hidden sheets, hidden rows, and hidden columns, and detects wide merged section banners', () => {
+    const book = XLSX.utils.book_new();
+    const visibleSheet = XLSX.utils.aoa_to_sheet([
+      ['SECTION A: VALVES', null, null, null, null],
+      ['Item Description', 'HiddenInternal', 'Qty', 'Unit', 'Date'],
+      ['Hidden Draft Row', 'X', 99, 'Nos', ''],
+      ['Gate Valve 2 inch', 'Internal', 10, 'Nos', new Date('2026-12-20T00:00:00.000Z')],
+    ]);
+    visibleSheet['!merges'] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: 4 } }];
+    visibleSheet['!rows'] = [{}, {}, { hidden: true }, {}];
+    visibleSheet['!cols'] = [{}, { hidden: true }, {}, {}, {}];
+
+    const hiddenSheet = XLSX.utils.aoa_to_sheet([
+      ['Lookup Code', 'Value'],
+      ['L1', 500],
+    ]);
+
+    XLSX.utils.book_append_sheet(book, visibleSheet, 'MainBOQ');
+    XLSX.utils.book_append_sheet(book, hiddenSheet, 'CalcLookup');
+    book.Workbook = {
+      Sheets: [{ name: 'MainBOQ', Hidden: 0 }, { name: 'CalcLookup', Hidden: 1 }],
+    };
+
+    const written = XLSX.write(book, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer;
+    const structured = parseWorkbookStructured(written);
+
+    expect(structured.skippedHiddenSheets).toBe(1);
+    expect(structured.sheets).toHaveLength(1);
+    expect(structured.sheets[0].name).toBe('MainBOQ');
+    expect(structured.sheets[0].bannerRows).toEqual([0]);
+    expect(structured.sheets[0].rows[0]).toEqual(['SECTION A: VALVES']);
+    expect(structured.sheets[0].rows[1]).toEqual(['Item Description', 'Qty', 'Unit', 'Date']);
+    expect(structured.sheets[0].rows[2]).toEqual(['Gate Valve 2 inch', '10', 'Nos', '2026-12-20']);
+  });
+
+  test('falls back to reading all sheets when every sheet in a workbook is marked hidden', () => {
+    const book = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['Item', 'Qty'], ['Valve', 5]]), 'OnlyHidden');
+    book.Workbook = { Sheets: [{ name: 'OnlyHidden', Hidden: 1 }] };
+    const written = XLSX.write(book, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer;
+
+    const structured = parseWorkbookStructured(written);
+    expect(structured.sheets).toHaveLength(1);
+    expect(structured.sheets[0].name).toBe('OnlyHidden');
+    expect(structured.skippedHiddenSheets).toBeUndefined();
+  });
+});
+
 
 

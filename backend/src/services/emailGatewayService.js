@@ -1131,9 +1131,9 @@ async function resolveSenderAuthorisation(fromAddress, config = resolveConfig(),
   const isOnboardingPending = Boolean(
     buyerAccount &&
     (buyerAccount.status === 'PENDING_ONBOARDING' ||
-     buyerAccount.onboardingRequired === true ||
-     buyerAccount.tempPasswordRequired === true ||
-     buyerAccount.isAutoRegistered === true)
+      buyerAccount.onboardingRequired === true ||
+      buyerAccount.tempPasswordRequired === true ||
+      buyerAccount.isAutoRegistered === true)
   );
 
   let tempPassword = null;
@@ -1295,9 +1295,9 @@ async function getOrCreateBuyerAccount(email, { isStrictBuyerMailbox = false } =
     const isPending = Boolean(
       account &&
       (account.status === 'PENDING_ONBOARDING' ||
-       account.onboardingRequired === true ||
-       account.tempPasswordRequired === true ||
-       account.isAutoRegistered === true)
+        account.onboardingRequired === true ||
+        account.tempPasswordRequired === true ||
+        account.isAutoRegistered === true)
     );
     let tempPassword = null;
     if (isPending) {
@@ -2948,8 +2948,8 @@ async function resolveVendorFromEmail(fromAddress, targetRfq = null) {
   const found = pool.hasStorage()
     ? await domainQueries.getVendorByEmailFromDB(email)
     : (await storeService.getVendors()).find(
-        (v) => (v.email && v.email.toLowerCase() === email) || (v.corporateEmail && v.corporateEmail.toLowerCase() === email)
-      );
+      (v) => (v.email && v.email.toLowerCase() === email) || (v.corporateEmail && v.corporateEmail.toLowerCase() === email)
+    );
   if (found) return found;
 
   if (targetRfq) {
@@ -3379,9 +3379,9 @@ async function processVendorQuoteMessage(message, targetRfq, vendorRecord) {
   const savedQuoteAttachments =
     Array.isArray(message.attachments) && message.attachments.length > 0 && typeof quoteAttachmentService.saveQuoteAttachment === 'function'
       ? await storeEmailAttachments(message, {
-          saveFn: (input) => quoteAttachmentService.saveQuoteAttachment(input, { rfqId: targetRfq.id, vendorId: vendorRecord.id }),
-          contextLabel: 'quote',
-        })
+        saveFn: (input) => quoteAttachmentService.saveQuoteAttachment(input, { rfqId: targetRfq.id, vendorId: vendorRecord.id }),
+        contextLabel: 'quote',
+      })
       : [];
 
   const quote = {
@@ -3999,7 +3999,7 @@ async function processMessage(rawSource, config = resolveConfig()) {
   let extraction;
   try {
     extraction = await withTimeout(
-      geminiService.extractLineItems(prepared.extractionInput),
+      geminiService.extractLineItems({ ...prepared.extractionInput, tier: 'email' }),
       extractionTimeoutMs,
       'Gemini line-item extraction'
     );
@@ -4142,37 +4142,37 @@ async function processMessage(rawSource, config = resolveConfig()) {
     totalNeedsReview += classification.needsReview;
 
     const rfqData = {
-        // The message-group ledger may fail after the RFQ write commits. A
-        // stable ID lets a retry find and reuse that record instead of raising
-        // a second RFQ for the same Message-ID group.
-        id: groupKey
-          ? `rfq-email-${crypto.createHash('sha256').update(groupKey).digest('hex').slice(0, 32)}`
-          : undefined,
-        title: draft.title,
-        category: draft.category,
-        sourcingMode,
-        // The gateway records the same active quote state used by the configured
-        // buyer sourcing plan; the create workflow handles routing after save.
-        status: EMAIL_GATEWAY_CONFIG.INGESTED_STATUS,
-        source: 'email_gateway',
-        sourceEmail: effectiveBuyerEmail,
-        buyerEmail: attribution.primaryBuyerAccount?.corporateEmail || effectiveBuyerEmail,
-        sourceFileName: draft.title || message.subject || EMAIL_GATEWAY_CONFIG.SYNTHETIC_FILE_NAME,
-        raisedByEmail: effectiveBuyerEmail,
-        ...(attribution.isTrustedForwarder ? { forwardedByEmail: attribution.forwardedByEmail || message.fromAddress } : {}),
-        budget: draft.estimatedBudget ?? null,
-        targetDeliveryDate: draft.targetDeliveryDate || group.targetDate || rfqIngestionService.defaultTargetDate(5),
-        extractedEntities: draft.extractedEntities,
-        deliveryLocation: draft.deliveryLocation || group.deliveryLocation || buyerLocation.location || [buyerLocation.city, buyerLocation.state, buyerLocation.pincode].filter(Boolean).join(', '),
-        deliveryCity: draft.deliveryCity || group.deliveryCity || buyerLocation.city || '',
-        deliveryState: draft.deliveryState || group.deliveryState || buyerLocation.state || '',
-        deliveryPincode: draft.deliveryPincode || group.deliveryPincode || buyerLocation.pincode || '',
-        attachments: await emailAttachments(),
-        sharedBuyerAccountIds: attribution.sharedBuyerAccountIds || [],
-        sharedBuyerEmails: attribution.sharedBuyerEmails || [],
-        isSharedRfq: Boolean(attribution.isSharedRfq),
-        emailRfqScenario: attribution.scenario || null,
-      };
+      // The message-group ledger may fail after the RFQ write commits. A
+      // stable ID lets a retry find and reuse that record instead of raising
+      // a second RFQ for the same Message-ID group.
+      id: groupKey
+        ? `rfq-email-${crypto.createHash('sha256').update(groupKey).digest('hex').slice(0, 32)}`
+        : undefined,
+      title: draft.title,
+      category: draft.category,
+      sourcingMode,
+      // The gateway records the same active quote state used by the configured
+      // buyer sourcing plan; the create workflow handles routing after save.
+      status: EMAIL_GATEWAY_CONFIG.INGESTED_STATUS,
+      source: 'email_gateway',
+      sourceEmail: effectiveBuyerEmail,
+      buyerEmail: attribution.primaryBuyerAccount?.corporateEmail || effectiveBuyerEmail,
+      sourceFileName: draft.title || message.subject || EMAIL_GATEWAY_CONFIG.SYNTHETIC_FILE_NAME,
+      raisedByEmail: effectiveBuyerEmail,
+      ...(attribution.isTrustedForwarder ? { forwardedByEmail: attribution.forwardedByEmail || message.fromAddress } : {}),
+      budget: draft.estimatedBudget ?? null,
+      targetDeliveryDate: draft.targetDeliveryDate || group.targetDate || rfqIngestionService.defaultTargetDate(5),
+      extractedEntities: draft.extractedEntities,
+      deliveryLocation: draft.deliveryLocation || group.deliveryLocation || buyerLocation.location || [buyerLocation.city, buyerLocation.state, buyerLocation.pincode].filter(Boolean).join(', '),
+      deliveryCity: draft.deliveryCity || group.deliveryCity || buyerLocation.city || '',
+      deliveryState: draft.deliveryState || group.deliveryState || buyerLocation.state || '',
+      deliveryPincode: draft.deliveryPincode || group.deliveryPincode || buyerLocation.pincode || '',
+      attachments: await emailAttachments(),
+      sharedBuyerAccountIds: attribution.sharedBuyerAccountIds || [],
+      sharedBuyerEmails: attribution.sharedBuyerEmails || [],
+      isSharedRfq: Boolean(attribution.isSharedRfq),
+      emailRfqScenario: attribution.scenario || null,
+    };
 
     let created;
     try {
@@ -4704,8 +4704,8 @@ async function pollViaGmailApi(config = resolveConfig(), options = {}) {
               result.rfqs && result.rfqs.length > 1
                 ? result.rfqs.map((r) => r.rfqNumber).join(', ')
                 : result.rfq
-                ? result.rfq.rfqNumber
-                : null,
+                  ? result.rfq.rfqNumber
+                  : null,
           });
 
           const isSuccess =
@@ -4794,7 +4794,7 @@ async function pollViaGmailApi(config = resolveConfig(), options = {}) {
               fromAddress: err.fromAddress || null,
               subject: err.subject || null,
             })
-            .catch(() => {});
+            .catch(() => { });
           recordRecentError(state, {
             messageId: dedupeKey,
             status: INGESTION_OUTCOME.FAILED,

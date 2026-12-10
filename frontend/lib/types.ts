@@ -86,6 +86,8 @@ export interface LineItemQuote {
   warrantyYears?: number;
   warranty?: number;
   remarks?: string;
+  initialQuotedPrice?: number;
+  finalNegotiatedPrice?: number;
 }
 
 export interface QuoteComparison {
@@ -122,6 +124,8 @@ export interface QuoteComparison {
   attachments?: RFQQuoteAttachment[];
   status?: string;
   awarded?: boolean;
+  initialQuotedPrice?: number;
+  finalNegotiatedPrice?: number;
   scoreBreakdown?: {
     price: { score: number; weighted: number; maxWeight: number };
     leadTime: { score: number; weighted: number; maxWeight: number };
@@ -2658,13 +2662,30 @@ export interface RFQEmailMetadata {
   attachmentNames: string[];
 }
 
+/** Lossless 2D sheet grid parsed from an uploaded Excel/CSV workbook. */
+export interface StructuredSpreadsheetSheet {
+  name: string;
+  rows: string[][];
+  /** 0-based row indices within `rows` that were wide merged banner rows. */
+  bannerRows?: number[];
+  totalRows: number;
+}
+
+/** Structured workbook payload posted alongside documentText on Excel uploads. */
+export interface StructuredSpreadsheetPayload {
+  sheets: StructuredSpreadsheetSheet[];
+  skippedHiddenSheets?: number;
+}
+
 /**
- * Document posted to POST /api/rfqs/extract. Spreadsheets are flattened to text
- * in the browser; PDFs and images travel as base64 with their MIME type.
+ * Document posted to POST /api/rfqs/extract. Spreadsheets are parsed into a
+ * lossless 2D grid plus flattened text in the browser; PDFs and images travel
+ * via R2 staging (`fileKey`) or base64 with their MIME type.
  */
 export interface RFQExtractionRequest {
   fileName: string;
   documentText?: string;
+  spreadsheetData?: StructuredSpreadsheetPayload;
   inlineData?: string;
   /** Preferred over inlineData for a binary document — see stageDocumentForExtraction. */
   fileKey?: string;
@@ -2674,6 +2695,8 @@ export interface RFQExtractionRequest {
 /** Which model produced the extraction, for display in the review step. */
 export interface RFQExtractionMeta {
   model: string;
+  extractionMethod?: string;
+  durationMs?: number;
   deliveryDate?: string | null;
   majorCategory?: string | null;
   minorCategory?: string | null;

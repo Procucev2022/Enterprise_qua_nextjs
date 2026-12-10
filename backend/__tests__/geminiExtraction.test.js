@@ -30,21 +30,23 @@ describe('Gemini category list in the extraction prompt', () => {
   const ingestion = require('../src/services/rfqIngestionService');
   const { CATEGORY_TAXONOMY_FIXTURE: taxonomy } = require('./fixtures/categoryTaxonomy');
 
-  test('lists only taxonomy names and asks the model to copy the category exactly', () => {
+  test('lists only taxonomy names in system_instruction and asks the model to copy the category exactly', () => {
     ingestion.primeTaxonomyIndex(taxonomy);
     const body = gemini.buildRequestBody({ documentText: 'Category: Civil Works' });
-    const prompt = body.contents[0].parts[0].text;
+    const prompt = body.system_instruction.parts[0].text;
     expect(prompt).toContain('Major categories:');
     expect(prompt).toContain('Civil Works');
     expect(prompt).toContain('Cement Bulkers');
     expect(prompt).toContain('copied exactly from the CATEGORY LIST');
     expect(prompt).toContain('"minorCategory" extraction is MANDATORY');
+    expect(body.generationConfig.response_mime_type).toBe('application/json');
+    expect(body.generationConfig.response_schema).toBeUndefined();
   });
 
   test('omits the category block when the master holds no names', () => {
     ingestion.resetTaxonomyIndex();
     const body = gemini.buildRequestBody({ documentText: 'x' });
-    expect(body.contents[0].parts[0].text).not.toContain('Major categories:');
+    expect(body.system_instruction.parts[0].text).not.toContain('Major categories:');
     ingestion.primeTaxonomyIndex(taxonomy);
   });
 });
@@ -294,14 +296,17 @@ describe('Gemini document extraction service', () => {
   });
 
   describe('buildRequestBody', () => {
-    test('sends document text and pins temperature to zero for determinism', () => {
+    test('sends document text and explicit multi-page directive in contents with compact JSON mode', () => {
       const body = gemini.buildRequestBody({ documentText: 'Pump | 12 | Units', fileName: 'boq.xlsx' });
       expect(body.generationConfig.temperature).toBe(0);
       expect(body.generationConfig.response_mime_type).toBe('application/json');
-      const text = body.contents[0].parts.map((p) => p.text || '').join('\n');
-      expect(text).toContain('DO NOT default a missing quantity to 1');
-      expect(text).toContain('boq.xlsx');
-      expect(text).toContain('Pump | 12 | Units');
+      expect(body.generationConfig.response_schema).toBeUndefined();
+      const systemText = body.system_instruction.parts[0].text;
+      const userText = body.contents[0].parts.map((p) => p.text || '').join('\n');
+      expect(systemText).toContain('DO NOT default a missing quantity to 1');
+      expect(userText).toContain('boq.xlsx');
+      expect(userText).toContain('Extract EVERY SINGLE procurement line item');
+      expect(userText).toContain('Pump | 12 | Units');
     });
 
     // A BOQ that prices everything in one description column left the technical
@@ -310,7 +315,7 @@ describe('Gemini document extraction service', () => {
     // which is why it is paired with a no-invent and no-drop rule.
     test('instructs the model to split a combined description without inventing or dropping text', () => {
       const body = gemini.buildRequestBody({ documentText: 'x' });
-      const text = body.contents[0].parts.map((p) => p.text || '').join('\n');
+      const text = body.system_instruction.parts[0].text;
 
       expect(text).toContain('DESCRIPTION vs SPECIFICATION');
       expect(text).toContain('Never add a specification that is not stated');

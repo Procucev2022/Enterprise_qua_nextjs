@@ -1547,12 +1547,55 @@ const DEFAULT_CATEGORY_TAXONOMY = require('./categoryTaxonomyMaster.json');
 // environment only and never leave the server. Supports a comma-separated list
 // of multiple keys in GEMINI_API_KEY with round-robin sequential rotation per request
 // to expand rate limits on free tier accounts.
-// Gemini extraction policy is intentionally code-owned rather than environment
-// configurable: one operation may run for up to fifteen minutes, with fixed input
-// limits that protect memory and provider payload size.
+// Model chains are configurable via environment variables (both Node.js process.env
+// and Cloudflare Worker bindings via globalThis.__CF_ENV__) with safe code defaults:
+// - UI dashboard ("AI RFQ extract"): GEMINI_UI_MODELS (fallback GEMINI_MODELS) — fastest first.
+// - Background email ingestion & vendor quotes: GEMINI_EMAIL_MODELS — best accuracy first.
 const GEMINI_TOTAL_BUDGET_MS = Number(process.env.GEMINI_TOTAL_BUDGET_MS || 15 * 60 * 1000);
 const GEMINI_MAX_DOCUMENT_BYTES = 25 * 1024 * 1024;
 const GEMINI_MAX_DOCUMENT_TEXT_CHARS = 300000;
+
+const DEFAULT_UI_GEMINI_MODELS = Object.freeze([
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
+  'gemini-4-hydrogen',
+  'gemini-3.8-flash',
+  'gemini-3.7-flash',
+  'gemini-3.6-flash',
+  'gemini-3.5-flash',
+]);
+
+const DEFAULT_EMAIL_GEMINI_MODELS = Object.freeze([
+  'gemini-4-hydrogen',
+  'gemini-3.8-flash',
+  'gemini-3.7-flash',
+  'gemini-3.6-flash',
+  'gemini-3.5-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
+]);
+
+function readGeminiEnv(key) {
+  const procVal = typeof process !== 'undefined' && process.env ? process.env[key] : undefined;
+  if (procVal !== undefined && String(procVal).trim() !== '') {
+    return String(procVal);
+  }
+  const cfVal = typeof globalThis !== 'undefined' && globalThis.__CF_ENV__ ? globalThis.__CF_ENV__[key] : undefined;
+  if (cfVal !== undefined && String(cfVal).trim() !== '') {
+    return String(cfVal);
+  }
+  return '';
+}
+
+function parseGeminiModelList(raw) {
+  if (!raw) return [];
+  const list = Array.isArray(raw) ? raw : String(raw).split(',');
+  return Array.from(new Set(list.map((m) => String(m || '').trim()).filter(Boolean)));
+}
+
+let geminiModelsOverride = null;
+let geminiEmailModelsOverride = null;
+let geminiFastModelsOverride = null;
 
 const GEMINI_CONFIG = {
   API_KEYS: (typeof process !== 'undefined' && process.env && process.env.GEMINI_API_KEYS) ||
@@ -1571,19 +1614,44 @@ const GEMINI_CONFIG = {
       : (process.env.NODE_ENV === 'test' ? 0 : 60000)
   ),
   BASE_URL: process.env.GEMINI_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta/models',
-  // Ordered models attempted in sequence: gemini-3.5-flash-lite down to reasoning fallback models.
-  // Extraction automatically advances through the backup models upon error or 503 overload.
-  // Code-owned model chain to prevent runtime environment discrepancies or accidental configuration drift.
-  MODELS: [
-    'gemini-3.5-flash-lite',
-    'gemini-3.1-flash-lite',
-    'gemini-3.8-flash',
-    'gemini-3.7-flash',
-    'gemini-3.6-flash',
-    'gemini-3.5-flash',
-  ],
+  // Ordered models for UI dashboard extraction ("AI RFQ extract"): fastest Flash-Lite first.
+  // Configurable via GEMINI_UI_MODELS (or legacy GEMINI_MODELS) in .env / Cloudflare Worker vars.
+  get MODELS() {
+    if (geminiModelsOverride !== null) return geminiModelsOverride;
+    const fromEnv = parseGeminiModelList(readGeminiEnv('GEMINI_UI_MODELS') || readGeminiEnv('GEMINI_MODELS'));
+    return fromEnv.length > 0 ? fromEnv : [...DEFAULT_UI_GEMINI_MODELS];
+  },
+  set MODELS(val) {
+    geminiModelsOverride = val === null || val === undefined ? null : parseGeminiModelList(val);
+  },
+  get UI_MODELS() {
+    return this.MODELS;
+  },
+  set UI_MODELS(val) {
+    this.MODELS = val;
+  },
+  // Ordered models for background email RFQ & vendor quote extraction: highest accuracy first.
+  // Configurable via GEMINI_EMAIL_MODELS in .env / Cloudflare Worker vars.
+  get EMAIL_MODELS() {
+    if (geminiEmailModelsOverride !== null) return geminiEmailModelsOverride;
+    const fromEnv = parseGeminiModelList(readGeminiEnv('GEMINI_EMAIL_MODELS'));
+    return fromEnv.length > 0 ? fromEnv : [...DEFAULT_EMAIL_GEMINI_MODELS];
+  },
+  set EMAIL_MODELS(val) {
+    geminiEmailModelsOverride = val === null || val === undefined ? null : parseGeminiModelList(val);
+  },
+  // Fast lightweight chain for UI low-output structured tasks (schema-mapping, metadata, classification).
+  // Configurable via GEMINI_FAST_MODELS; defaults to the active UI MODELS chain when unset.
+  get FAST_MODELS() {
+    if (geminiFastModelsOverride !== null) return geminiFastModelsOverride;
+    const fromEnv = parseGeminiModelList(readGeminiEnv('GEMINI_FAST_MODELS'));
+    return fromEnv.length > 0 ? fromEnv : [...this.MODELS];
+  },
+  set FAST_MODELS(val) {
+    geminiFastModelsOverride = val === null || val === undefined ? null : parseGeminiModelList(val);
+  },
   get PRIMARY_MODEL() {
-    return this.MODELS[0] || 'gemini-3.5-flash-lite';
+    return this.MODELS[0] || DEFAULT_UI_GEMINI_MODELS[0];
   },
   set PRIMARY_MODEL(val) {
     if (val) {
@@ -1597,11 +1665,29 @@ const GEMINI_CONFIG = {
     const list = Array.isArray(arr) ? arr : (typeof arr === 'string' ? arr.split(',').map((m) => m.trim()) : []);
     this.MODELS = Array.from(new Set([this.PRIMARY_MODEL, ...list].filter(Boolean)));
   },
-  // Kept as a mutable compatibility field for tests and old callers, but zero
-  // means there is no per-model timeout. Production uses only TOTAL_BUDGET_MS.
+  // Per-model timeout prevents a stalled upstream socket from hanging a synchronous
+  // upload while giving large 200-500 item PDFs ample time to stream output tokens.
   REQUEST_TIMEOUT_MS: Number(process.env.GEMINI_REQUEST_TIMEOUT_MS || 0),
-  PER_MODEL_TIMEOUT_MS: Number(process.env.GEMINI_PER_MODEL_TIMEOUT_MS || 0),
+  PER_MODEL_TIMEOUT_MS: Number(
+    process.env.GEMINI_PER_MODEL_TIMEOUT_MS !== undefined
+      ? process.env.GEMINI_PER_MODEL_TIMEOUT_MS
+      : 90000
+  ),
+  EMAIL_PER_MODEL_TIMEOUT_MS: Number(
+    process.env.GEMINI_EMAIL_PER_MODEL_TIMEOUT_MS !== undefined
+      ? process.env.GEMINI_EMAIL_PER_MODEL_TIMEOUT_MS
+      : 180000
+  ),
+  FAST_TASK_TIMEOUT_MS: Number(process.env.GEMINI_FAST_TASK_TIMEOUT_MS || 15000),
   TOTAL_BUDGET_MS: GEMINI_TOTAL_BUDGET_MS,
+  EXTRACTION_BUDGET_MS: Number(process.env.GEMINI_EXTRACTION_BUDGET_MS || 180000),
+  EMAIL_EXTRACTION_BUDGET_MS: Number(process.env.GEMINI_EMAIL_EXTRACTION_BUDGET_MS || GEMINI_TOTAL_BUDGET_MS),
+  // Explicit thinkingLevel for Gemini 3.x / 4.x models:
+  // - UI Flash-Lite uses MINIMAL; UI full Flash/Gemini 4 uses LOW (fastest interactive response).
+  // - Background email RFQ & quote extraction uses HIGH (highest reasoning accuracy).
+  THINKING_LEVEL: readGeminiEnv('GEMINI_THINKING_LEVEL') || 'MINIMAL',
+  FLASH_THINKING_LEVEL: readGeminiEnv('GEMINI_FLASH_THINKING_LEVEL') || 'LOW',
+  EMAIL_THINKING_LEVEL: readGeminiEnv('GEMINI_EMAIL_THINKING_LEVEL') || 'HIGH',
   MIN_ATTEMPT_MS: 0,
   MAX_DOCUMENT_BYTES: GEMINI_MAX_DOCUMENT_BYTES,
   MAX_DOCUMENT_TEXT_CHARS: GEMINI_MAX_DOCUMENT_TEXT_CHARS,
@@ -1611,12 +1697,54 @@ const GEMINI_CONFIG = {
   MAX_CONSECUTIVE_REJECTIONS: 2,
   // Maximum number of API keys attempted per individual model before advancing
   // to the next fallback model in the chain (prevents long key-retry loops on rate limits).
-  MAX_KEY_ATTEMPTS_PER_MODEL: Number(process.env.GEMINI_MAX_KEY_ATTEMPTS_PER_MODEL || 3),
+  MAX_KEY_ATTEMPTS_PER_MODEL: Number(process.env.GEMINI_MAX_KEY_ATTEMPTS_PER_MODEL || 2),
   // Automatic model recovery interval: resets active model index back to primary model (0)
   // daily or after the cooldown period so refreshed daily quotas can be utilized.
   MODEL_RESET_TTL_MS: Number(process.env.GEMINI_MODEL_RESET_TTL_MS || 24 * 60 * 60 * 1000),
   TEMPERATURE: 0,
 };
+
+// ==============================================================================
+// HYBRID SPREADSHEET EXTRACTION CONFIGURATION
+// ==============================================================================
+// Deterministic-first Excel/CSV/TSV parser configuration shared across portal
+// uploads and pipe-delimited tabular text. High-confidence tables extract 100%
+// of rows locally in < 20ms and only ask Gemini Flash-Lite for tiny cover
+// metadata or (when column headers are unfamiliar) a 20-row schema map.
+const SPREADSHEET_EXTRACTION_CONFIG = Object.freeze({
+  CONFIDENCE_THRESHOLD: 0.85,
+  AI_SAMPLE_ROWS: 20,
+  METADATA_SAMPLE_ITEMS: 12,
+  MAX_METADATA_HEADER_ROWS: 18,
+  MAX_TABLES_PER_SHEET: 20,
+  MAX_SHEETS: 30,
+  MAX_ROWS_PER_SHEET: 5000,
+  MAX_COLS_PER_ROW: 60,
+  CHUNK_TEXT_THRESHOLD_CHARS: 6000,
+  CHUNK_TEXT_MAX_CHARS: 6000,
+  CHUNK_TEXT_MAX_LINES: 50,
+  CHUNK_CONCURRENCY: 4,
+  PDF_PAGES_PER_BATCH: Number(process.env.GEMINI_PDF_PAGES_PER_BATCH || 4),
+  PDF_BATCH_CONCURRENCY: Number(process.env.GEMINI_PDF_BATCH_CONCURRENCY || 4),
+  PDF_MAX_BATCHES: Number(process.env.GEMINI_PDF_MAX_BATCHES || 20),
+  PDF_BATCH_MODEL_TIMEOUT_MS: Number(process.env.GEMINI_PDF_BATCH_TIMEOUT_MS || 45000),
+  NON_ITEM_ROW_PATTERNS: Object.freeze([
+    /^(?:grand\s*)?total(?:\s*(?:amount|value|cost|price|qty|quantity|inr|rs|usd))?[\s:.-]*$/i,
+    /^sub[\s-]*total(?:\s*(?:amount|value|cost|price))?[\s:.-]*$/i,
+    /^(?:net|gross)\s*(?:total|amount|payable|value)[\s:.-]*$/i,
+    /^(?:gst|igst|cgst|sgst|vat|tax|taxes|duties)\b/i,
+    /^(?:freight|transport(?:ation)?|delivery|shipping|packing|forwarding|p\s*&\s*f|insurance|installation|commissioning|handling|loading|unloading)\s*(?:charges?|cost|extra|fee|@)?[\s:.-]*$/i,
+    /^(?:discount|less\s*discount|round(?:ing)?\s*off|other\s*charges?)[\s:.-]*$/i,
+    /^(?:terms?\s*(?:&|and)?\s*conditions?|payment\s*terms?|general\s*notes?|notes?|remarks?|important\s*note|disclaimer|validity|warranty|delivery\s*schedule|commercial\s*terms?)[\s:.-]*$/i,
+  ]),
+  GENERIC_SHEET_NAMES: Object.freeze(new Set([
+    'sheet1', 'sheet2', 'sheet3', 'sheet4', 'sheet5',
+    'boq', 'bom', 'rfq', 'items', 'itemlist', 'lineitems', 'main', 'data', 'list',
+    'requisition', 'requirement', 'requirements', 'enquiry', 'inquiry', 'indent',
+    'annexure', 'annexure1', 'annexure2', 'appendix', 'schedule', 'template', 'summary',
+    'quotation', 'quote', 'final', 'revised', 'master', 'details', 'input', 'sheet', 'pdf',
+  ])),
+});
 
 // ==============================================================================
 // RFQ DOCUMENT ATTACHMENTS
@@ -5024,6 +5152,7 @@ module.exports = {
   QUOTE_DOCUMENT_EXTRACTOR_CONFIG,
   resolveAttachmentContentType,
   GEMINI_CONFIG,
+  SPREADSHEET_EXTRACTION_CONFIG,
   GEMINI_INLINE_MIME_TYPES,
   EXTRACTION_REASON_MESSAGES,
   EMAIL_INGESTION_CONFIG,

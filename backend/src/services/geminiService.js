@@ -17,10 +17,27 @@
  * to manual line-item entry.
  */
 
-const { GEMINI_CONFIG, GEMINI_INLINE_MIME_TYPES } = require('../config/constants');
+const {
+  GEMINI_CONFIG,
+  SPREADSHEET_EXTRACTION_CONFIG,
+  GEMINI_INLINE_MIME_TYPES,
+} = require('../config/constants');
 const { sanitizeTextForModel } = require('./documentTextSanitizer');
 const quoteDocumentExtractor = require('./quoteDocumentExtractor');
 const { logger } = require('./loggerService');
+const {
+  normalizeUnit,
+  extractUnitFromHeader,
+  extractUnitFromText,
+  parseValidQuantity,
+} = require('./unitNormalization');
+const spreadsheetExtractionService = require('./spreadsheetExtractionService');
+const pdfBatchService = require('./pdfBatchService');
+const {
+  parseSpreadsheetDate,
+  matchHeaderField,
+  extractSpreadsheetLineItems,
+} = spreadsheetExtractionService;
 const {
   normalizeAmount,
   ensureTaxonomyLoaded,
@@ -91,10 +108,10 @@ OUTPUT JSON SPECIFICATION:
 Return a SINGLE JSON object with this shape and no surrounding prose or markdown:
 {
   "documentTitle": "Optional string, short title for overall requirement if stated",
-  "category": "String, MANDATORY: Choose the single best-fitting category copied exactly from the CATEGORY LIST. If not explicitly stated in the document, you MUST infer the single best-fitting category from the line items and descriptions. MUST NEVER be null.",
+  "category": "String, MANDATORY: Choose the single best-fitting category copied exactly from the CATEGORY LIST. MUST NEVER be null.",
   "majorCategory": "String, MANDATORY: Choose the single best-fitting major category copied exactly from the Major categories in the CATEGORY LIST. MUST NEVER be null.",
   "minorCategory": "String, MANDATORY: Choose the single best-fitting minor category copied exactly from the Minor categories in the CATEGORY LIST that belongs to the majorCategory. MUST NEVER be null or empty.",
-  "deliveryDate": "Optional string in YYYY-MM-DD for the BUYER's target or required delivery date (from Target Delivery Date, Required Delivery Date, or RFQ header). DO NOT use a vendor's quoted delivery date.",
+  "deliveryDate": "Optional string in YYYY-MM-DD for the BUYER's target or required delivery date (never a vendor's quoted delivery date)",
   "deliveryLocation": "Optional destination string if stated",
   "deliveryCity": "Optional destination city if stated",
   "deliveryState": "Optional destination state if stated",
@@ -106,8 +123,8 @@ Return a SINGLE JSON object with this shape and no surrounding prose or markdown
   ]
 }
 
-CRITICAL COMPACT ROW ARRAY SPECIFICATION (MANDATORY FOR SPEED & TOKEN CONSERVATION):
-- Each item in "items" MUST be formatted as a compact array of values instead of an object with repeated field names:
+CRITICAL COMPACT ROW ARRAY SPECIFICATION (MANDATORY FOR SPEED & COMPLETE RECALL):
+- Each item in "items" MUST be a compact JSON array of values (NOT a verbose object with repeated null keys):
   ["itemDescription", quantity, "unit", "specification", unitPrice, totalPrice, "minorCategory"]
 - Field positions in each item array:
   1. itemDescription (String, REQUIRED): Product or material name including size, dimension, bore or model token.
@@ -119,9 +136,54 @@ CRITICAL COMPACT ROW ARRAY SPECIFICATION (MANDATORY FOR SPEED & TOKEN CONSERVATI
   7. minorCategory (String, MANDATORY): Choose the single best-fitting minor category for this line item copied exactly from the Minor categories in the CATEGORY LIST.
 - Optional trailing elements if stated in document: [..., brand, targetDate, deliveryLocation].
 - Trailing nulls at the end of the item array may be omitted to save tokens (e.g. ["Hex bolt M8x250", 25, "PCS"]).
-- This array format eliminates thousands of repetitive boilerplate tokens and dramatically accelerates extraction.
+- Extract EVERY SINGLE valid line item from page 1 through the very last page without stopping early or summarizing.
 
 If the document contains no procurement line items at all, return {"items": []}.`;
+
+/**
+ * Strict Gemini OpenAPI responseSchema using compact short keys (`d`, `q`, `u`, `s`, `up`, `tp`, `mc`, `b`, `dt`, `loc`).
+ * Combines 100% constrained-decoding column alignment with ~50% fewer output tokens on 100-500 item PDFs.
+ */
+const EXTRACTION_RESPONSE_SCHEMA = Object.freeze({
+  type: 'OBJECT',
+  properties: {
+    documentTitle: { type: 'STRING', nullable: true },
+    category: { type: 'STRING', nullable: true },
+    majorCategory: { type: 'STRING', nullable: true },
+    minorCategory: { type: 'STRING', nullable: true },
+    deliveryDate: { type: 'STRING', nullable: true },
+    deliveryLocation: { type: 'STRING', nullable: true },
+    deliveryCity: { type: 'STRING', nullable: true },
+    deliveryState: { type: 'STRING', nullable: true },
+    deliveryPincode: { type: 'STRING', nullable: true },
+    estimatedBudget: { type: 'NUMBER', nullable: true },
+    requirementImageNames: {
+      type: 'ARRAY',
+      items: { type: 'STRING' },
+      nullable: true,
+    },
+    items: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          d: { type: 'STRING', description: 'Item description / product name' },
+          q: { type: 'NUMBER', nullable: true, description: 'Stated positive purchase quantity' },
+          u: { type: 'STRING', nullable: true, description: 'Unit of measure' },
+          s: { type: 'STRING', nullable: true, description: 'Technical specifications' },
+          up: { type: 'NUMBER', nullable: true, description: 'Unit price' },
+          tp: { type: 'NUMBER', nullable: true, description: 'Line total price' },
+          mc: { type: 'STRING', nullable: true, description: 'Minor category from CATEGORY LIST' },
+          b: { type: 'STRING', nullable: true, description: 'Brand / make' },
+          dt: { type: 'STRING', nullable: true, description: 'Target delivery date YYYY-MM-DD' },
+          loc: { type: 'STRING', nullable: true, description: 'Delivery location' },
+        },
+        required: ['d'],
+      },
+    },
+  },
+  required: ['items'],
+});
 
 /** True when a real extraction call can be attempted. */
 function isConfigured() {
@@ -156,7 +218,7 @@ function resolveApiKeys() {
   const poolKeys = (GEMINI_CONFIG.API_KEYS !== undefined && GEMINI_CONFIG.API_KEYS !== '' && (!Array.isArray(GEMINI_CONFIG.API_KEYS) || GEMINI_CONFIG.API_KEYS.length > 0))
     ? GEMINI_CONFIG.API_KEYS
     : (typeof process !== 'undefined' && process.env && process.env.GEMINI_API_KEYS) ||
-      (typeof globalThis !== 'undefined' && globalThis.__CF_ENV__ && globalThis.__CF_ENV__.GEMINI_API_KEYS);
+    (typeof globalThis !== 'undefined' && globalThis.__CF_ENV__ && globalThis.__CF_ENV__.GEMINI_API_KEYS);
   addKey(poolKeys);
 
   for (let i = 1; i <= 20; i++) {
@@ -169,13 +231,13 @@ function resolveApiKeys() {
   const primaryKey = GEMINI_CONFIG.API_KEY !== undefined
     ? GEMINI_CONFIG.API_KEY
     : (typeof process !== 'undefined' && process.env && process.env.GEMINI_API_KEY) ||
-      (typeof globalThis !== 'undefined' && globalThis.__CF_ENV__ && globalThis.__CF_ENV__.GEMINI_API_KEY);
+    (typeof globalThis !== 'undefined' && globalThis.__CF_ENV__ && globalThis.__CF_ENV__.GEMINI_API_KEY);
   addKey(primaryKey);
 
   const backupKeys = GEMINI_CONFIG.BACKUP_KEYS !== undefined
     ? GEMINI_CONFIG.BACKUP_KEYS
     : (typeof process !== 'undefined' && process.env && process.env.GEMINI_BACKUP_KEYS) ||
-      (typeof globalThis !== 'undefined' && globalThis.__CF_ENV__ && globalThis.__CF_ENV__.GEMINI_BACKUP_KEYS);
+    (typeof globalThis !== 'undefined' && globalThis.__CF_ENV__ && globalThis.__CF_ENV__.GEMINI_BACKUP_KEYS);
 
   if (keys.length > 0) {
     addKey(backupKeys);
@@ -186,13 +248,52 @@ function resolveApiKeys() {
 
 /**
  * Models to attempt in order, deduplicated.
- * Reads the ordered model pool from GEMINI_CONFIG.MODELS with fallback to PRIMARY_MODEL/FALLBACK_MODELS.
+ * - `tier === 'email'`: accuracy-first chain for background email RFQ & vendor quote extraction (`GEMINI_EMAIL_MODELS`).
+ * - `tier === 'fast'`: lightweight chain for UI metadata/schema-mapping/classification (`GEMINI_FAST_MODELS`).
+ * - `tier === 'ui'` / `'extraction'` (default): lowest-latency UI chain (`GEMINI_UI_MODELS` / `GEMINI_MODELS`).
  */
-function resolveModelChain() {
+function resolveModelChain(tier = 'extraction') {
+  if (tier === 'email' && Array.isArray(GEMINI_CONFIG.EMAIL_MODELS) && GEMINI_CONFIG.EMAIL_MODELS.length > 0) {
+    return Array.from(new Set(GEMINI_CONFIG.EMAIL_MODELS.filter(Boolean)));
+  }
+  if (tier === 'fast' && Array.isArray(GEMINI_CONFIG.FAST_MODELS) && GEMINI_CONFIG.FAST_MODELS.length > 0) {
+    return Array.from(new Set(GEMINI_CONFIG.FAST_MODELS.filter(Boolean)));
+  }
   const models = Array.isArray(GEMINI_CONFIG.MODELS) && GEMINI_CONFIG.MODELS.length > 0
     ? GEMINI_CONFIG.MODELS
     : [GEMINI_CONFIG.PRIMARY_MODEL, ...(GEMINI_CONFIG.FALLBACK_MODELS || [])].filter(Boolean);
   return Array.from(new Set(models.filter(Boolean)));
+}
+
+/**
+ * Resolve model-appropriate thinkingConfig for Gemini REST requests.
+ * - Background email extraction (`tier === 'email'`): uses highest thinking (`HIGH` for
+ *   Gemini 3.x/4.x, dynamic max `-1` for Gemini 2.5) for maximum accuracy.
+ * - UI / fast extraction: uses lowest supported latency (`MINIMAL` for `-lite`, `LOW` for
+ *   full Gemini 3.x/4.x, `0` for Gemini 2.5).
+ */
+function resolveThinkingConfig(model, tier = 'extraction') {
+  const name = String(model || '').toLowerCase();
+  const isModernFamily = name.startsWith('gemini-3') || name.startsWith('gemini-4');
+  if (tier === 'email') {
+    if (isModernFamily) {
+      return { thinkingLevel: GEMINI_CONFIG.EMAIL_THINKING_LEVEL || 'HIGH' };
+    }
+    if (name.startsWith('gemini-2.5')) {
+      return { thinkingBudget: -1 };
+    }
+    return null;
+  }
+  if (isModernFamily && name.includes('-lite')) {
+    return { thinkingLevel: GEMINI_CONFIG.THINKING_LEVEL || 'MINIMAL' };
+  }
+  if (isModernFamily) {
+    return { thinkingLevel: GEMINI_CONFIG.FLASH_THINKING_LEVEL || 'LOW' };
+  }
+  if (name.startsWith('gemini-2.5')) {
+    return { thinkingBudget: 0 };
+  }
+  return null;
 }
 
 /**
@@ -229,7 +330,7 @@ function repairTruncatedJson(candidate) {
   // Try direct parse first
   try {
     return JSON.parse(text);
-  } catch {}
+  } catch { }
 
   // 1. Array-level truncation repair: look for "items" or "lineItems" array
   const itemsKeyMatch = text.match(/"(?:items|lineItems)"\s*:\s*\[/);
@@ -258,7 +359,7 @@ function repairTruncatedJson(candidate) {
             if (!parsed.items) parsed.items = candidateItems;
             return parsed;
           }
-        } catch {}
+        } catch { }
       }
       searchPos = lastClose - 1;
     }
@@ -312,7 +413,7 @@ function repairTruncatedJson(candidate) {
         try {
           const parsed = JSON.parse(prefix + closure);
           if (parsed && typeof parsed === 'object') return parsed;
-        } catch {}
+        } catch { }
       }
     }
   }
@@ -353,199 +454,6 @@ function parseExtractionJson(text) {
   }
 
   return repairTruncatedJson(candidate);
-}
-
-const CANONICAL_UNITS_MAP = {
-  nos: 'Nos',
-  no: 'Nos',
-  number: 'Nos',
-  numbers: 'Nos',
-  pcs: 'Pcs',
-  pc: 'Pcs',
-  piece: 'Pcs',
-  pieces: 'Pcs',
-  units: 'Units',
-  unit: 'Units',
-  ea: 'EA',
-  each: 'EA',
-  // Paper is bought by the ream (500 sheets).
-  ream: 'Ream',
-  reams: 'Ream',
-  mtr: 'Mtr',
-  mtrs: 'Mtr',
-  meter: 'Mtr',
-  meters: 'Mtr',
-  m: 'Mtr',
-  rmt: 'Rmt',
-  rmtr: 'Rmt',
-  kg: 'Kg',
-  kgs: 'Kg',
-  kilogram: 'Kg',
-  kilograms: 'Kg',
-  gm: 'Gms',
-  gms: 'Gms',
-  gram: 'Gms',
-  grams: 'Gms',
-  ton: 'Ton',
-  tons: 'Ton',
-  mt: 'MT',
-  metricton: 'MT',
-  metrictons: 'MT',
-  ltr: 'Ltr',
-  ltrs: 'Ltr',
-  liter: 'Ltr',
-  liters: 'Ltr',
-  litres: 'Ltr',
-  l: 'Ltr',
-  set: 'Set',
-  sets: 'Set',
-  bag: 'Bags',
-  bags: 'Bags',
-  box: 'Boxes',
-  boxes: 'Boxes',
-  carton: 'Cartons',
-  cartons: 'Cartons',
-  ctn: 'Cartons',
-  ctns: 'Cartons',
-  roll: 'Rolls',
-  rolls: 'Rolls',
-  pkt: 'Pkts',
-  pkts: 'Pkts',
-  packet: 'Pkts',
-  packets: 'Pkts',
-  pack: 'Pkts',
-  packs: 'Pkts',
-  pair: 'Pairs',
-  pairs: 'Pairs',
-  pr: 'Pairs',
-  sqft: 'Sq.Ft',
-  'sq.ft': 'Sq.Ft',
-  'sq-ft': 'Sq.Ft',
-  sqm: 'Sq.M',
-  'sq.m': 'Sq.M',
-  'sq-m': 'Sq.M',
-  squaremeter: 'Sq.M',
-  squaremeters: 'Sq.M',
-  squarefoot: 'Sq.Ft',
-  squarefeet: 'Sq.Ft',
-  cum: 'Cu.M',
-  'cu.m': 'Cu.M',
-  cubicmeter: 'Cu.M',
-  cubicmeters: 'Cu.M',
-  lot: 'Lot',
-  lots: 'Lot',
-  ls: 'Lumpsum',
-  lumpsum: 'Lumpsum',
-  drum: 'Drums',
-  drums: 'Drums',
-  can: 'Cans',
-  cans: 'Cans',
-  barrel: 'Barrels',
-  barrels: 'Barrels',
-  sheet: 'Sheets',
-  sheets: 'Sheets',
-  coil: 'Coils',
-  coils: 'Coils',
-  bundle: 'Bundles',
-  bundles: 'Bundles',
-  dz: 'Dozens',
-  dozen: 'Dozens',
-  dozens: 'Dozens',
-  hours: 'Hours',
-  hr: 'Hours',
-  hrs: 'Hours',
-  days: 'Days',
-  months: 'Months',
-};
-
-const DIMENSION_EXCLUSIONS = new Set([
-  'inch', 'inches', 'in', 'mm', 'cm', 'gauge', 'thk', 'thick', 'od', 'id', 'dia', 'diameter',
-  'volt', 'volts', 'v', 'kv', 'amp', 'amps', 'a', 'hz', 'rpm', 'hp', 'kw', 'w', 'watt', 'watts', 'bar', 'psi',
-  // Digital storage/memory and clock-speed tokens from a spec like "Intel Core i5, 16GB,
-  // 512GB SSD, 2.5GHz" — these describe the product, not the purchase unit of measure, so
-  // "16GB" must never be read as a quantity of 16 "GB". Previously unlisted here, a model
-  // output of "GB" for the unit field (or the code's own itemName/spec regex fallback
-  // matching "16GB") passed straight through as a valid unit.
-  'gb', 'gbs', 'mb', 'mbs', 'tb', 'tbs', 'kb', 'kbs', 'ghz', 'mhz', 'ram', 'rom',
-]);
-
-/**
- * Normalizes a unit string to canonical capitalization (e.g. "nos" -> "Nos", "MTRS" -> "Mtr").
- * Leaves non-standard but valid units trimmed, and returns null if empty or invalid.
- */
-function normalizeUnit(candidate) {
-  if (candidate === null || candidate === undefined) return null;
-  const str = String(candidate).trim();
-  if (!str) return null;
-  // Remove wrapping parens/brackets, quotes, and trailing dots: "(Nos)" -> "Nos", "Pcs." -> "Pcs"
-  const cleaned = str.replace(/^[\(\[\{"']+|[\)\]\}"']+$/g, '').replace(/\.+$/, '').trim();
-  if (!cleaned) return null;
-  const key = cleaned.toLowerCase().replace(/[^a-z0-9.]/g, '');
-  if (DIMENSION_EXCLUSIONS.has(key)) return null;
-  if (CANONICAL_UNITS_MAP[key]) {
-    return CANONICAL_UNITS_MAP[key];
-  }
-  // If not in canonical map, but looks like a reasonable unit (1-15 letters/symbols, no sentence)
-  if (/^[a-zA-Z0-9./\-]{1,15}$/.test(cleaned) && !/^\d+$/.test(cleaned)) {
-    return cleaned;
-  }
-  return null;
-}
-
-/**
- * Extracts a unit of measure from a column header (e.g. "Qty (Nos)", "Quantity in Mtrs", "Req Qty / Set").
- */
-function extractUnitFromHeader(headerText) {
-  if (typeof headerText !== 'string') return null;
-  const parenMatch = headerText.match(/[\(\[\/]\s*(?:in\s+)?([a-zA-Z./\s]+)[\)\]]?/i) ||
-                     headerText.match(/\bin\s+([a-zA-Z./]+)/i);
-  if (parenMatch && parenMatch[1]) {
-    const candidate = parenMatch[1].trim();
-    const normalized = normalizeUnit(candidate);
-    if (normalized) return normalized;
-  }
-  return null;
-}
-
-/**
- * Extracts a unit of measure from a text string or cell value (e.g. "10 Nos", "500 Mtr", "25 Sets", "100 Pcs", "50 Kg").
- */
-function extractUnitFromText(raw) {
-  if (raw === null || raw === undefined) return null;
-  const str = String(raw).trim();
-  if (!str) return null;
-  // Match patterns like "10 Nos", "500 Mtr", "25 Sets", "100 Pcs", "50 Kg", "10(Nos)", "10-Nos", "Qty: 10 Nos"
-  const regex = /(?:^|[^\w./])\d+(?:\.\d+)?\s*[-/(]?\s*([a-zA-Z./]{1,15})(?:[^\w./]|$)/g;
-  let m;
-  while ((m = regex.exec(str)) !== null) {
-    if (m[1]) {
-      const candidate = m[1].replace(/[.)]+$/, '').trim();
-      const normalized = normalizeUnit(candidate);
-      if (normalized) return normalized;
-    }
-  }
-  return null;
-}
-
-/**
- * Coerce raw string/cell into a positive quantity number.
- * Strips common prefixes like "Qty: 10", "Approx 50", "(10)", "~100".
- * Returns null if missing, non-numeric, or <= 0 according to existing validation rules.
- */
-function parseValidQuantity(raw) {
-  if (raw === null || raw === undefined) return null;
-  const str = String(raw).trim();
-  if (!str) return null;
-  const cleaned = str.replace(/,/g, '');
-  const stripped = cleaned
-    .replace(/^(?:qty|quantity|count|approx|total|req|order)?[\s:=~]*/i, '')
-    .replace(/^\(([0-9.]+)\)/, '$1')
-    .trim();
-  const match = stripped.match(/^([+-]?(?:\d+(?:\.\d+)?|\.\d+))/);
-  if (!match) return null;
-  const num = Number(match[1]);
-  if (!Number.isFinite(num) || num <= 0) return null;
-  return num;
 }
 
 /**
@@ -641,12 +549,41 @@ function toRawLineItems(parsed) {
         return row;
       }
 
-      const rawItemDesc = item?.itemDescription || item?.itemName || item?.description || item?.product || item?.particulars || item?.item || item?.material || item?.itemDetails || '';
+      const rawItemDesc =
+        item?.d ||
+        item?.itemDescription ||
+        item?.itemName ||
+        item?.description ||
+        item?.product ||
+        item?.particulars ||
+        item?.item ||
+        item?.material ||
+        item?.itemDetails ||
+        '';
       const itemName = typeof rawItemDesc === 'string' ? rawItemDesc.trim() : String(rawItemDesc || '').trim();
       if (!itemName) return null;
 
-      const rawItemQty = item?.quantity ?? item?.qty ?? item?.Quantity ?? item?.QTY ?? item?.orderQty ?? item?.purchaseQty ?? item?.count ?? item?.reqQty ?? item?.requiredQuantity;
-      let rawItemUnit = item?.unit ?? item?.uom ?? item?.UOM ?? item?.unitOfMeasure ?? item?.unit_of_measure ?? item?.Unit ?? item?.units ?? item?.measure;
+      const rawItemQty =
+        item?.q ??
+        item?.quantity ??
+        item?.qty ??
+        item?.Quantity ??
+        item?.QTY ??
+        item?.orderQty ??
+        item?.purchaseQty ??
+        item?.count ??
+        item?.reqQty ??
+        item?.requiredQuantity;
+      let rawItemUnit =
+        item?.u ??
+        item?.unit ??
+        item?.uom ??
+        item?.UOM ??
+        item?.unitOfMeasure ??
+        item?.unit_of_measure ??
+        item?.Unit ??
+        item?.units ??
+        item?.measure;
 
       let qty = typeof rawItemQty === 'number' && Number.isFinite(rawItemQty) ? (rawItemQty > 0 ? rawItemQty : null) : parseValidQuantity(rawItemQty);
       let unit = typeof rawItemUnit === 'string' ? rawItemUnit.trim() : (rawItemUnit !== null && rawItemUnit !== undefined ? String(rawItemUnit).trim() : '');
@@ -664,8 +601,9 @@ function toRawLineItems(parsed) {
       // was echoed into it instead of a real unit of measure.
       if (unit) unit = normalizeUnit(unit) || '';
 
+      const rawObjSpec = item?.s ?? item?.specification ?? item?.technicalSpecs ?? item?.specs;
       if (!unit) {
-        const extracted = extractUnitFromText(rawItemQty) || extractUnitFromText(itemName) || extractUnitFromText(item?.specification || item?.technicalSpecs || item?.specs) || '';
+        const extracted = extractUnitFromText(rawItemQty) || extractUnitFromText(itemName) || extractUnitFromText(rawObjSpec) || '';
         unit = normalizeUnit(extracted) || '';
       }
 
@@ -673,25 +611,28 @@ function toRawLineItems(parsed) {
         unit = 'Nos';
       }
 
+      const rawObjMinor = item?.mc ?? item?.minorCategory;
+      const rawObjDate = item?.dt ?? item?.targetDate;
       const row = {
         itemName,
         quantity: qty,
         unit,
-        technicalSpecs: typeof item?.specification === 'string' ? item.specification.trim() : (typeof item?.technicalSpecs === 'string' ? item.technicalSpecs.trim() : (typeof item?.specs === 'string' ? item.specs.trim() : '')),
-        category: typeof item?.category === 'string' ? item.category.trim() : (typeof item?.minorCategory === 'string' ? item.minorCategory.trim() : ''),
-        targetDate: typeof item?.targetDate === 'string' ? item.targetDate.trim() : docDate,
-        unitPrice: normalizeAmount(item?.unitPrice ?? item?.rate ?? item?.price),
-        totalPrice: normalizeAmount(item?.totalPrice ?? item?.total ?? item?.amount),
+        technicalSpecs: typeof rawObjSpec === 'string' ? rawObjSpec.trim() : '',
+        category: typeof item?.category === 'string' ? item.category.trim() : (typeof rawObjMinor === 'string' ? rawObjMinor.trim() : ''),
+        targetDate: typeof rawObjDate === 'string' && rawObjDate.trim() ? rawObjDate.trim() : docDate,
+        unitPrice: normalizeAmount(item?.up ?? item?.unitPrice ?? item?.rate ?? item?.price),
+        totalPrice: normalizeAmount(item?.tp ?? item?.totalPrice ?? item?.total ?? item?.amount),
       };
 
-      if (typeof item?.minorCategory === 'string' && item.minorCategory.trim()) {
-        row.minorCategory = item.minorCategory.trim();
+      if (typeof rawObjMinor === 'string' && rawObjMinor.trim()) {
+        row.minorCategory = rawObjMinor.trim();
       }
       if (typeof item?.majorCategory === 'string' && item.majorCategory.trim()) {
         row.majorCategory = item.majorCategory.trim();
       }
 
-      if (item?.brand || item?.make || item?.manufacturer) row.brand = String(item.brand || item.make || item.manufacturer).trim();
+      const rawObjBrand = item?.b || item?.brand || item?.make || item?.manufacturer;
+      if (rawObjBrand) row.brand = String(rawObjBrand).trim();
       if (item?.deliveryCity || parsed?.deliveryCity) {
         row.deliveryCity = String(item?.deliveryCity || parsed.deliveryCity).trim();
       }
@@ -701,283 +642,14 @@ function toRawLineItems(parsed) {
       if (item?.deliveryPincode || parsed?.deliveryPincode) {
         row.deliveryPincode = String(item?.deliveryPincode || parsed.deliveryPincode).trim();
       }
-      if (item?.deliveryLocation || parsed?.deliveryLocation) {
-        row.deliveryLocation = String(item?.deliveryLocation || parsed.deliveryLocation).trim();
+      const rawObjLoc = item?.loc || item?.deliveryLocation || parsed?.deliveryLocation;
+      if (rawObjLoc) {
+        row.deliveryLocation = String(rawObjLoc).trim();
       }
 
       return row;
     })
     .filter((item) => item !== null && item.itemName !== '');
-}
-
-/**
- * Match a header cell text to a known line-item field name.
- */
-/**
- * Parse date values commonly found in spreadsheets (Excel Julian serial numbers, ISO dates, DD/MM/YYYY, etc.)
- */
-function parseSpreadsheetDate(raw) {
-  if (raw === null || raw === undefined) return '';
-  const str = String(raw).trim();
-  if (!str) return '';
-
-  // Excel Julian serial number (e.g. 46351 or 46351.5)
-  if (/^\d{5}(?:\.\d+)?$/.test(str)) {
-    const num = parseFloat(str);
-    if (num >= 35000 && num <= 65000) {
-      // Use midday (+0.5) to avoid timezone boundary shifts
-      const d = new Date(Math.round((num - 25569 + 0.5) * 86400 * 1000));
-      if (!isNaN(d.getTime())) {
-        return d.toISOString().slice(0, 10);
-      }
-    }
-  }
-
-  // ISO YYYY-MM-DD
-  if (/^\d{4}-\d{2}-\d{2}$/.test(str)) {
-    return str;
-  }
-
-  // DD/MM/YYYY, DD-MM-YYYY, or DD.MM.YYYY
-  const dmyMatch = str.match(/^(\d{1,2})[\/\-\.](\d{1,2})[\/\-\.](\d{4})$/);
-  if (dmyMatch) {
-    const day = Number(dmyMatch[1]);
-    const month = Number(dmyMatch[2]);
-    const year = Number(dmyMatch[3]);
-    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
-      return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-    }
-  }
-
-  const parsed = new Date(str);
-  if (!isNaN(parsed.getTime())) {
-    const adjusted = new Date(parsed.getTime() + (str.includes('T') || str.includes('Z') ? 12 * 3600 * 1000 : 0));
-    const y = adjusted.getFullYear();
-    const m = String(adjusted.getMonth() + 1).padStart(2, '0');
-    const d = String(adjusted.getDate()).padStart(2, '0');
-    return `${y}-${m}-${d}`;
-  }
-
-  return str;
-}
-
-function matchHeaderField(headerText) {
-  if (typeof headerText !== 'string') return null;
-  const clean = headerText.trim().toLowerCase().replace(/[^a-z0-9]/g, '');
-  if (!clean || clean.length > 35) return null;
-  // Exclude vendor quote dates from matching as target delivery date
-  if (clean.startsWith('quoted') || clean.startsWith('vendorquoted') || clean.startsWith('supplierquoted')) return null;
-  if (/^(?:item|items|itemname|itemdesc|itemdescription|product|products|productname|material|materials|description|desc|particulars|lineitem|itemdetails|materialdescription|itemtitle|workdescription|scopeofwork)$/.test(clean)) return 'itemDescription';
-  if (
-    /^(?:qty|quantity|purchaseqty|orderqty|count|volume|reqqty|requiredqty|orderquantity|totalqty|totalquantity|orderedqty|requiredquantity|quantityrequired|qtyrequired|boqqty|indentqty|rfqqty|noofunits|numberofunits|scopeqty|quantities|qtyuom|quantityunit|noofitems|numberofitems)$/.test(clean) ||
-    /^(?:qty|quantity|orderqty|reqqty|totalqty)(?:in)?(?:nos|units|pcs|pieces|mtr|mtrs|meters|kg|kgs|sets|bags|boxes|pairs|pkts|tons|numbers)$/.test(clean)
-  ) return 'quantity';
-  if (/^(?:unit|uom|unitofmeasure|units|measure|unitofmeasurement|unitsofmeasure|unituom|uomunit|measurementunit|unitofissue|unittype|um|uomcode|unitcode|uomname|measuringunit)$/.test(clean)) return 'unit';
-  if (/^(?:spec|specs|specification|specifications|techspec|techspecs|technicalspecs|technicalspecifications|technicalspecification|grade|materialgrade|standard|dimensions|size|details)$/.test(clean)) return 'specification';
-  if (/^(?:unitprice|rate|unitrate|priceperunit|price|rateperunit)$/.test(clean)) return 'unitPrice';
-  if (/^(?:totalprice|totalamount|total|linetotal|amount)$/.test(clean)) return 'totalPrice';
-  if (/^(?:brand|make|manufacturer)$/.test(clean)) return 'brand';
-  if (
-    /^(?:targetdeliverydate|targetdelivery|deliverytargetdate|deliverydate|targetdate|expecteddeliverydate|expecteddelivery|requireddeliverydate|requireddelivery|requireddate|requiredby|duedate|deliveryby|date|deliveryschedule|deliverytimeline|completiondate|targetcompletiondate|deliverydatetarget|targetdateofdelivery)$/.test(clean) ||
-    ((clean.includes('delivery') || clean.includes('target') || clean.includes('due') || clean.includes('required')) && clean.includes('date'))
-  ) return 'targetDate';
-  if (/^(?:deliverycity|destinationcity|city)$/.test(clean)) return 'deliveryCity';
-  if (/^(?:deliverystate|state)$/.test(clean)) return 'deliveryState';
-  if (/^(?:deliverypincode|postalcode|pincode|pincode|zip|zipcode)$/.test(clean)) return 'deliveryPincode';
-  if (/^(?:deliverylocation|destination|location|site)$/.test(clean)) return 'deliveryLocation';
-  if (/^(?:category|majorcategory|minorcategory)$/.test(clean)) return 'category';
-  if (/^(?:sno|slno|srno|itemno|no)$/.test(clean)) return 'sNo';
-  return null;
-}
-
-/**
- * Parses pipe-delimited spreadsheet text flattened from workbooks across all worksheets.
- * Extracts item description, quantity, unit, specification, brand, prices, and dates.
- * Only accepts valid items: non-empty description and valid positive quantity (> 0).
- */
-function extractSpreadsheetLineItems(text) {
-  if (typeof text !== 'string' || !text.trim()) return [];
-
-  // Parse sheets
-  const sheetBlocks = [];
-  const sheetHeaderRegex = /(?:^|\n\n|\r\n\r\n)SHEET:\s*([^\n\r]+)[\n\r]+/g;
-  const matches = [...text.matchAll(sheetHeaderRegex)];
-
-  if (matches.length === 0) {
-    sheetBlocks.push({ sheetName: '', content: text });
-  } else {
-    for (let i = 0; i < matches.length; i++) {
-      const sheetName = matches[i][1].trim();
-      const startIndex = matches[i].index + matches[i][0].length;
-      const endIndex = i + 1 < matches.length ? matches[i + 1].index : text.length;
-      const content = text.slice(startIndex, endIndex).trim();
-      sheetBlocks.push({ sheetName, content });
-    }
-  }
-
-  const allItems = [];
-
-  // Look for document-level delivery date metadata in the text (e.g. Target Delivery Date | 2026-11-25)
-  let sheetDeliveryDate = '';
-  const dateMetaPatterns = [
-    /(?:target\s*delivery\s*date|target\s*delivery|delivery\s*date|target\s*date|delivery\s*by|required\s*by|due\s*date|expected\s*delivery)\s*[:|=|-]?\s*([0-9]{4}-[0-9]{1,2}-[0-9]{1,2}|[0-9]{1,2}[\/\-\.[0-9]{1,2}[\/\-\.[0-9]{2,4}|[0-9]{5}(?:\.[0-9]+)?|[0-9]{1,2}\s+[A-Za-z]{3,9}\s+[0-9]{4}|[A-Za-z]{3,9}\s+[0-9]{1,2},?\s+[0-9]{4})/i,
-    /(?:target\s*delivery\s*date|target\s*delivery|delivery\s*date|target\s*date|delivery\s*by|required\s*by|due\s*date|expected\s*delivery)\s*\|\s*([^\|\r\n]+)/i
-  ];
-  for (const pat of dateMetaPatterns) {
-    const m = text.match(pat);
-    if (m && m[1]) {
-      const parsedMeta = parseSpreadsheetDate(m[1].trim());
-      if (parsedMeta && /^\d{4}-\d{2}-\d{2}$/.test(parsedMeta)) {
-        sheetDeliveryDate = parsedMeta;
-        break;
-      }
-    }
-  }
-
-  for (const sheet of sheetBlocks) {
-    const lines = sheet.content.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && l.includes('|'));
-    if (lines.length === 0) continue;
-
-    // Detect header row
-    let headerIndex = -1;
-    let headerColMap = new Map();
-
-    for (let i = 0; i < Math.min(lines.length, 25); i++) {
-      const cells = lines[i].split('|').map((c) => c.trim());
-      const tempMap = new Map();
-      let recognizedCount = 0;
-
-      cells.forEach((cell, idx) => {
-        const field = matchHeaderField(cell);
-        if (field) {
-          tempMap.set(field, idx);
-          if (field !== 'sNo') {
-            recognizedCount++;
-          }
-          if (field === 'quantity') {
-            const hUnit = extractUnitFromHeader(cell);
-            if (hUnit) {
-              tempMap.set('headerQuantityUnit', hUnit);
-            }
-          }
-        }
-      });
-
-      if (tempMap.has('itemDescription') && (tempMap.has('quantity') || recognizedCount >= 2)) {
-        headerIndex = i;
-        headerColMap = tempMap;
-        break;
-      }
-    }
-
-    const dataLines = headerIndex >= 0 ? lines.slice(headerIndex + 1) : lines;
-
-    // Fallback column inference if no explicit header row was detected
-    if (headerIndex === -1 && lines.length > 0) {
-      const firstRowCells = lines[0].split('|').map((c) => c.trim());
-      const hasSubsequentQuantity = firstRowCells.slice(1).some((c) => parseValidQuantity(c) !== null);
-
-      firstRowCells.forEach((cell, idx) => {
-        const isSmallInt = /^\d{1,5}$/.test(cell);
-        if (idx === 0 && isSmallInt && hasSubsequentQuantity && !headerColMap.has('sNo')) {
-          headerColMap.set('sNo', idx);
-          return;
-        }
-
-        const qtyVal = parseValidQuantity(cell);
-        if (qtyVal !== null && !headerColMap.has('quantity')) {
-          headerColMap.set('quantity', idx);
-        } else if (/^(?:nos|units|meters|m|kg|pcs|sets|bags|boxes|mtrs|cu\.m|sq\.ft|ltrs|liters|pairs)$/i.test(cell) && !headerColMap.has('unit')) {
-          headerColMap.set('unit', idx);
-        } else if (cell.length > 0 && !headerColMap.has('itemDescription')) {
-          headerColMap.set('itemDescription', idx);
-        } else if (cell.length > 0 && !headerColMap.has('specification')) {
-          headerColMap.set('specification', idx);
-        }
-      });
-    }
-
-    const descIdx = headerColMap.get('itemDescription') ?? (headerColMap.get('sNo') === 0 ? 1 : 0);
-    const qtyIdx = headerColMap.get('quantity') ?? (headerColMap.get('sNo') === 0 ? 2 : 1);
-    const unitIdx = headerColMap.get('unit');
-    const headerQtyUnit = headerColMap.get('headerQuantityUnit') || null;
-    const specIdx = headerColMap.get('specification');
-    const unitPriceIdx = headerColMap.get('unitPrice');
-    const totalPriceIdx = headerColMap.get('totalPrice');
-    const brandIdx = headerColMap.get('brand');
-    const dateIdx = headerColMap.get('targetDate');
-    const cityIdx = headerColMap.get('deliveryCity');
-    const stateIdx = headerColMap.get('deliveryState');
-    const pincodeIdx = headerColMap.get('deliveryPincode');
-    const locIdx = headerColMap.get('deliveryLocation');
-    const catIdx = headerColMap.get('category');
-
-    for (const line of dataLines) {
-      // Stop extracting items if a vendor quote comparison / bid comparison section begins
-      if (/vendor\s*quote|bid\s*comparison|quote\s*comparison|quotes\s*received|vendor\s*comparison/i.test(line.replace(/\|/g, ' '))) {
-        break;
-      }
-      const cells = line.split('|').map((c) => c.trim());
-      if (cells.length < 2) continue;
-
-      const rawDesc = cells[descIdx] || '';
-      const rawQty = cells[qtyIdx];
-
-      // Validate quantity according to existing validation rules
-      const validQty = parseValidQuantity(rawQty);
-      if (validQty === null) {
-        // Skip rows without valid positive quantities
-        continue;
-      }
-
-      const itemName = rawDesc.trim();
-      if (!itemName) {
-        // Skip rows without description
-        continue;
-      }
-
-      // Skip lines that look like repeating headers or units
-      if (matchHeaderField(itemName) || /^(?:nos|units|meters|m|kg|pcs|sets|bags|boxes|mtrs|pairs)$/i.test(itemName)) continue;
-
-      let spec = specIdx !== undefined && cells[specIdx] ? cells[specIdx].trim() : '';
-      let cleanItemName = itemName;
-
-      // If no explicit specification column, check if description can be split
-      if (!spec && itemName.includes(',')) {
-        const parts = itemName.split(',').map((p) => p.trim());
-        if (parts.length >= 2) {
-          cleanItemName = parts[0];
-          spec = parts.slice(1).join(', ');
-        }
-      }
-
-      const rawUnit = unitIdx !== undefined ? cells[unitIdx] : '';
-      const unit = rawUnit ? rawUnit.trim() : (extractUnitFromText(rawQty) || headerQtyUnit || extractUnitFromText(itemName) || extractUnitFromText(spec) || null);
-
-      const rawCatVal = (catIdx !== undefined && cells[catIdx]) ? cells[catIdx].trim() : (sheet.sheetName || '');
-      const row = {
-        itemName: cleanItemName,
-        quantity: validQty,
-        unit,
-        technicalSpecs: spec,
-        category: rawCatVal,
-        minorCategory: rawCatVal,
-        targetDate: (dateIdx !== undefined && cells[dateIdx]) ? parseSpreadsheetDate(cells[dateIdx].trim()) : (sheetDeliveryDate || ''),
-        unitPrice: unitPriceIdx !== undefined ? normalizeAmount(cells[unitPriceIdx]) : null,
-        totalPrice: totalPriceIdx !== undefined ? normalizeAmount(cells[totalPriceIdx]) : null,
-      };
-
-      if (brandIdx !== undefined && cells[brandIdx]) row.brand = cells[brandIdx].trim();
-      if (locIdx !== undefined && cells[locIdx]) row.deliveryLocation = cells[locIdx].trim();
-      if (cityIdx !== undefined && cells[cityIdx]) row.deliveryCity = cells[cityIdx].trim();
-      if (stateIdx !== undefined && cells[stateIdx]) row.deliveryState = cells[stateIdx].trim();
-      if (pincodeIdx !== undefined && cells[pincodeIdx]) row.deliveryPincode = cells[pincodeIdx].trim();
-
-      allItems.push(row);
-    }
-  }
-
-  return allItems;
 }
 
 /**
@@ -1069,17 +741,29 @@ function inferMinorCategoryFromLineItems(lineItems = [], resolvedMajor = null) {
 }
 
 /**
- * Build the generateContent request body, sending the document either as text or
- * as inline base64 data depending on what the caller could produce.
+ * Build the generateContent request body using top-level `system_instruction`
+ * (enabling Gemini implicit prefix caching for the static prompt + 305-category
+ * taxonomy) and compact row-array JSON mode (avoiding constrained-decoding
+ * early-termination collapse on multi-page PDFs while cutting output tokens ~3x).
  */
-function buildRequestBody({ documentText, inlineData, mimeType, fileName, additionalInlineParts = [] }) {
-  const parts = [{ text: EXTRACTION_PROMPT + categoryPromptBlock() }];
+function buildRequestBody({ documentText, inlineData, mimeType, fileName, additionalInlineParts = [], pageRangeLabel = '' }) {
+  const systemText = EXTRACTION_PROMPT + categoryPromptBlock();
+  const parts = [];
 
   if (fileName) {
-    parts.push({ text: `\nDOCUMENT FILE NAME: ${fileName}` });
+    parts.push({ text: `DOCUMENT FILE NAME: ${fileName}` });
+  }
+  if (pageRangeLabel) {
+    parts.push({
+      text: `${pageRangeLabel}: Extract EVERY SINGLE procurement line item from every page in this range from top to bottom. Do NOT stop early, do NOT skip rows, and do NOT summarize.`,
+    });
+  } else if (inlineData || documentText || (Array.isArray(additionalInlineParts) && additionalInlineParts.length > 0)) {
+    parts.push({
+      text: 'Extract EVERY SINGLE procurement line item across ALL pages and sections of the supplied document. Do NOT stop after page 1, do NOT truncate, and do NOT summarize.',
+    });
   }
   if (documentText) {
-    parts.push({ text: `\nDOCUMENT TEXT:\n${documentText}` });
+    parts.push({ text: `DOCUMENT TEXT:\n${documentText}` });
   }
   if (inlineData) {
     parts.push({ inline_data: { mime_type: mimeType, data: inlineData } });
@@ -1088,21 +772,62 @@ function buildRequestBody({ documentText, inlineData, mimeType, fileName, additi
     for (const part of additionalInlineParts) {
       if (part && part.inlineData && part.mimeType) {
         if (part.fileName) {
-          parts.push({ text: `\n[IMAGE/DOCUMENT ATTACHMENT: ${part.fileName}]` });
+          parts.push({ text: `[IMAGE/DOCUMENT ATTACHMENT: ${part.fileName}]` });
         }
         parts.push({ inline_data: { mime_type: part.mimeType, data: part.inlineData } });
       }
     }
   }
+  if (parts.length === 0) {
+    parts.push({ text: 'Extract procurement line items.' });
+  }
 
   return {
+    system_instruction: {
+      parts: [{ text: systemText }],
+    },
     contents: [{ role: 'user', parts }],
     generationConfig: {
       temperature: GEMINI_CONFIG.TEMPERATURE,
       response_mime_type: 'application/json',
-      max_output_tokens: 32768,
+      max_output_tokens: 65536,
     },
   };
+}
+
+/**
+ * Split oversized unstructured document text cleanly along line boundaries so
+ * large Word/text BOQs extract in bounded-parallel chunks without attention drop
+ * or lazy-stopping on >50-item lists.
+ */
+function splitTextIntoChunks(
+  text,
+  maxChunkChars = SPREADSHEET_EXTRACTION_CONFIG.CHUNK_TEXT_MAX_CHARS,
+  maxChunkLines = SPREADSHEET_EXTRACTION_CONFIG.CHUNK_TEXT_MAX_LINES || 50
+) {
+  if (!text || typeof text !== 'string') return [];
+  const lines = text.split('\n');
+  if (text.length <= maxChunkChars && lines.length <= maxChunkLines) return [text];
+
+  const chunks = [];
+  let current = [];
+  let currentLen = 0;
+
+  for (const line of lines) {
+    const addition = line.length + 1;
+    if (current.length > 0 && (currentLen + addition > maxChunkChars || current.length >= maxChunkLines)) {
+      chunks.push(current.join('\n'));
+      current = [line];
+      currentLen = addition;
+    } else {
+      current.push(line);
+      currentLen += addition;
+    }
+  }
+  if (current.length > 0) {
+    chunks.push(current.join('\n'));
+  }
+  return chunks;
 }
 
 let activeKeyIndex = 0;
@@ -1110,6 +835,34 @@ let roundRobinKeyIndex = 0;
 const modelKeyIndices = new Map();
 const keyCooldowns = new Map();
 let activeModelIndex = 0;
+let activeEmailModelIndex = 0;
+
+function getTierModelIndex(tier) {
+  if (tier === 'email') return activeEmailModelIndex;
+  if (tier === 'fast') return 0;
+  return activeModelIndex;
+}
+
+function setTierModelIndex(tier, modelIdx, recordFailover = false) {
+  if (tier === 'fast') return;
+  if (tier === 'email') {
+    if (recordFailover || modelIdx !== activeEmailModelIndex) {
+      lastFailoverTimestamp = modelIdx > 0 ? Date.now() : 0;
+    }
+    activeEmailModelIndex = modelIdx;
+    return;
+  }
+  if (recordFailover || modelIdx !== activeModelIndex) {
+    lastFailoverTimestamp = modelIdx > 0 ? Date.now() : 0;
+  }
+  activeModelIndex = modelIdx;
+}
+
+function resolveTierPerModelTimeout(tier) {
+  if (tier === 'fast') return Number(GEMINI_CONFIG.FAST_TASK_TIMEOUT_MS) || 0;
+  if (tier === 'email') return Number(GEMINI_CONFIG.EMAIL_PER_MODEL_TIMEOUT_MS) || 0;
+  return Number(GEMINI_CONFIG.PER_MODEL_TIMEOUT_MS) || 0;
+}
 function getQuotaDate(at = new Date()) {
   const dateParts = new Intl.DateTimeFormat('en-US', {
     timeZone: 'America/Los_Angeles',
@@ -1143,14 +896,15 @@ function checkDailyModelReset() {
   const isTtlExpired = lastFailoverTimestamp > 0 && now - lastFailoverTimestamp >= ttlMs;
 
   const hasRotatedModelKey = [...modelKeyIndices.values()].some((index) => index !== 0);
-  if ((isNewDay || isTtlExpired) && (activeModelIndex !== 0 || activeKeyIndex !== 0 || roundRobinKeyIndex !== 0 || hasRotatedModelKey)) {
+  if ((isNewDay || isTtlExpired) && (activeModelIndex !== 0 || activeEmailModelIndex !== 0 || activeKeyIndex !== 0 || roundRobinKeyIndex !== 0 || hasRotatedModelKey)) {
     const chain = resolveModelChain();
     logger.info(
       `Gemini daily quota reset: restoring active model index from ${activeModelIndex} to 0 (${chain[0]}) and active key index to 0.`,
-      { previousModelIndex: activeModelIndex, date: today, reason: isNewDay ? 'new_day' : 'ttl_expired' },
+      { previousModelIndex: activeModelIndex, previousEmailModelIndex: activeEmailModelIndex, date: today, reason: isNewDay ? 'new_day' : 'ttl_expired' },
       'GEMINI'
     );
     activeModelIndex = 0;
+    activeEmailModelIndex = 0;
     activeKeyIndex = 0;
     roundRobinKeyIndex = 0;
     modelKeyIndices.clear();
@@ -1228,6 +982,7 @@ function setActiveModelIndex(idx) {
 
 function resetActiveModelIndex() {
   activeModelIndex = 0;
+  activeEmailModelIndex = 0;
   activeKeyIndex = 0;
   roundRobinKeyIndex = 0;
   modelKeyIndices.clear();
@@ -1340,7 +1095,8 @@ async function callModel(
   requestBody,
   timeoutMs = GEMINI_CONFIG.REQUEST_TIMEOUT_MS,
   deadline = null,
-  preferredKeyIndex = null
+  preferredKeyIndex = null,
+  tier = 'extraction'
 ) {
   const url = `${GEMINI_CONFIG.BASE_URL}/${model}:generateContent`;
   const keys = resolveApiKeys();
@@ -1361,8 +1117,8 @@ async function callModel(
   const startKeyIndex = preferredKeyIndex !== null && preferredKeyIndex !== undefined
     ? Number(preferredKeyIndex)
     : modelKeyIndices.has(model)
-    ? modelKeyIndices.get(model)
-    : chain.includes(model) ? 0 : activeKeyIndex;
+      ? modelKeyIndices.get(model)
+      : chain.includes(model) ? 0 : activeKeyIndex;
 
   let lastError = null;
   let attemptsMade = 0;
@@ -1410,8 +1166,8 @@ async function callModel(
     const requestTimeout = deadlineRemaining === null
       ? perModelTimeout
       : perModelTimeout === null
-      ? deadlineRemaining
-      : Math.min(perModelTimeout, deadlineRemaining);
+        ? deadlineRemaining
+        : Math.min(perModelTimeout, deadlineRemaining);
 
     const controller = new AbortController();
     let operationBudgetExpired = false;
@@ -1440,16 +1196,15 @@ async function callModel(
 
     try {
       const modelPayload = { ...requestBody };
-      if (modelPayload.generationConfig && !model.endsWith('-lite')) {
+      if (modelPayload.generationConfig) {
+        const thinkingConfig = resolveThinkingConfig(model, tier);
         modelPayload.generationConfig = {
           ...modelPayload.generationConfig,
-          thinkingConfig: {
-            thinkingBudget: 0,
-          },
+          ...(thinkingConfig ? { thinkingConfig } : {}),
         };
       }
 
-      const res = await fetch(url, {
+      let res = await fetch(url, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -1458,6 +1213,41 @@ async function callModel(
         body: JSON.stringify(modelPayload),
         signal: controller.signal,
       });
+
+      // Compatibility safety net: if a model rejects thinkingConfig (e.g. "Thinking level MINIMAL is not supported")
+      // or response_schema with HTTP 400, strip ONLY the rejected optional field and retry once cleanly.
+      if (res && res.status === 400 && modelPayload.generationConfig) {
+        const firstDetail = typeof res.text === 'function' ? await res.text().catch(() => '') : '';
+        const isThinkingRejection = /thinking[\s_-]*(?:config|level|budget)/i.test(firstDetail);
+        const isSchemaRejection = /response[\s_-]*schema/i.test(firstDetail);
+        if (isThinkingRejection || isSchemaRejection) {
+          const fallbackGenConfig = { ...modelPayload.generationConfig };
+          if (isThinkingRejection) delete fallbackGenConfig.thinkingConfig;
+          if (isSchemaRejection) delete fallbackGenConfig.response_schema;
+          logger.warn(
+            `[GEMINI_API] Gemini ${model} rejected optional generationConfig field; retrying once without rejected option`,
+            { model, strippedThinking: isThinkingRejection, strippedSchema: isSchemaRejection, detail: firstDetail.slice(0, 300) },
+            'GEMINI'
+          );
+          res = await fetch(url, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-goog-api-key': apiKey,
+            },
+            body: JSON.stringify({ ...modelPayload, generationConfig: fallbackGenConfig }),
+            signal: controller.signal,
+          });
+        } else {
+          // Preserve response body for downstream logging since res.text() was consumed.
+          res = {
+            ok: false,
+            status: 400,
+            statusText: res.statusText,
+            text: async () => firstDetail,
+          };
+        }
+      }
 
       const durationMs = Date.now() - startTime;
 
@@ -1673,13 +1463,345 @@ async function callModel(
  *   documentTitle: string|null, category: string|null, deliveryDate: string|null,
  *   estimatedBudget: number|null, error: string|null}>}
  */
+/**
+ * Resolve taxonomy categories and assemble the canonical SUCCESS extraction result.
+ * Shared across deterministic spreadsheet, AI schema-mapped spreadsheet, chunked text,
+ * and standard multimodal Gemini extraction paths.
+ */
+function finalizeExtractionResponse(parsed, lineItems, meta) {
+  const safeParsed = parsed || {};
+  let rawMajor = typeof safeParsed.majorCategory === 'string' && safeParsed.majorCategory.trim() ? safeParsed.majorCategory.trim() : null;
+  let rawMinor = typeof safeParsed.minorCategory === 'string' && safeParsed.minorCategory.trim() ? safeParsed.minorCategory.trim() : null;
+  const rawCat = typeof safeParsed.category === 'string' && safeParsed.category.trim() ? safeParsed.category.trim() : null;
+
+  if (rawCat) {
+    const pair = taxonomyPairForMinor(rawCat);
+    if (pair) {
+      if (!rawMinor) rawMinor = pair.minor;
+      if (!rawMajor) rawMajor = pair.major;
+    } else {
+      const canonical = canonicalMajor(rawCat);
+      if (canonical && !rawMajor) rawMajor = canonical;
+    }
+  }
+
+  if (rawMinor) {
+    const pair = taxonomyPairForMinor(rawMinor);
+    if (pair) {
+      rawMinor = pair.minor;
+      if (!rawMajor) rawMajor = pair.major;
+    }
+  }
+
+  const resolvedMajor =
+    (rawMajor && canonicalMajor(rawMajor)) ||
+    inferCategoryFromLineItems(lineItems) ||
+    'Others – New Product';
+
+  const resolvedMinor =
+    (rawMinor && isMinorUnderMajor(resolvedMajor, rawMinor) ? rawMinor : null) ||
+    inferMinorCategoryFromLineItems(lineItems, resolvedMajor);
+
+  const docDate =
+    typeof safeParsed.deliveryDate === 'string' && safeParsed.deliveryDate.trim()
+      ? parseSpreadsheetDate(safeParsed.deliveryDate.trim())
+      : lineItems.find((it) => it && it.targetDate)?.targetDate || meta.fallbackDeliveryDate || null;
+
+  const docLocation = typeof safeParsed.deliveryLocation === 'string' && safeParsed.deliveryLocation.trim() ? safeParsed.deliveryLocation.trim() : null;
+  const docCity = typeof safeParsed.deliveryCity === 'string' && safeParsed.deliveryCity.trim() ? safeParsed.deliveryCity.trim() : null;
+  const docState = typeof safeParsed.deliveryState === 'string' && safeParsed.deliveryState.trim() ? safeParsed.deliveryState.trim() : null;
+  const docPincode = typeof safeParsed.deliveryPincode === 'string' && safeParsed.deliveryPincode.trim() ? safeParsed.deliveryPincode.trim() : null;
+
+  lineItems.forEach((it) => {
+    if (!it.minorCategory && it.category) it.minorCategory = it.category;
+    if (!it.targetDate && docDate) it.targetDate = docDate;
+    if (!it.deliveryLocation && docLocation) it.deliveryLocation = docLocation;
+    if (!it.deliveryCity && docCity) it.deliveryCity = docCity;
+    if (!it.deliveryState && docState) it.deliveryState = docState;
+    if (!it.deliveryPincode && docPincode) it.deliveryPincode = docPincode;
+  });
+
+  return {
+    status: EXTRACTION_STATUS.SUCCESS,
+    lineItems,
+    model: meta.model,
+    extractionMethod: meta.extractionMethod,
+    durationMs: meta.durationMs,
+    documentTitle: typeof safeParsed.documentTitle === 'string' && safeParsed.documentTitle.trim() ? safeParsed.documentTitle.trim() : null,
+    category: resolvedMajor,
+    majorCategory: resolvedMajor,
+    minorCategory: resolvedMinor,
+    deliveryDate: docDate,
+    deliveryLocation: docLocation,
+    deliveryCity: docCity,
+    deliveryState: docState,
+    deliveryPincode: docPincode,
+    estimatedBudget: normalizeAmount(safeParsed.estimatedBudget),
+    requirementImageNames: Array.isArray(safeParsed.requirementImageNames)
+      ? safeParsed.requirementImageNames.map((n) => String(n || '').trim()).filter(Boolean)
+      : [],
+    error: null,
+  };
+}
+
+/** Merge deterministic spreadsheet cover metadata with lightweight Gemini metadata output. */
+function mergeSpreadsheetMetadata(detMeta, aiMeta) {
+  const ai = aiMeta || {};
+  const str = (val, fallback) => (typeof val === 'string' && val.trim() ? val.trim() : fallback || null);
+  return {
+    documentTitle: str(ai.documentTitle, detMeta.documentTitle),
+    category: ai.category || null,
+    majorCategory: ai.majorCategory || null,
+    minorCategory: ai.minorCategory || null,
+    deliveryDate: str(ai.deliveryDate, detMeta.deliveryDate),
+    deliveryLocation: str(ai.deliveryLocation, detMeta.deliveryLocation),
+    deliveryCity: str(ai.deliveryCity, detMeta.deliveryCity),
+    deliveryState: str(ai.deliveryState, detMeta.deliveryState),
+    deliveryPincode: str(ai.deliveryPincode, detMeta.deliveryPincode),
+    estimatedBudget: normalizeAmount(ai.estimatedBudget) ?? detMeta.estimatedBudget ?? null,
+    requirementImageNames: [],
+  };
+}
+
+/**
+ * Hybrid Deterministic + AI Schema-Mapping fast path for spreadsheets.
+ * Returns a finalized extraction result when handled, or null to fall through to full LLM extraction.
+ */
+async function tryHybridSpreadsheetExtraction({
+  spreadsheetData,
+  fileName,
+  startedAt,
+  deadline,
+  preParsed,
+  deterministicMethod = 'deterministic_spreadsheet',
+  schemaMappedMethod = 'ai_schema_mapped_spreadsheet',
+  metadataTier = 'fast',
+}) {
+  const hasStructuredPayload = Boolean(
+    spreadsheetData && Array.isArray(spreadsheetData.sheets) && spreadsheetData.sheets.length > 0
+  );
+  const det = preParsed;
+  const fastTimeoutBase = metadataTier === 'email'
+    ? (GEMINI_CONFIG.EMAIL_PER_MODEL_TIMEOUT_MS || 180000)
+    : (GEMINI_CONFIG.FAST_TASK_TIMEOUT_MS || 12000);
+  const remainingBudgetMs = deadline !== null ? Math.max(1000, deadline - Date.now()) : undefined;
+  const metaTimeout = remainingBudgetMs ? Math.min(fastTimeoutBase, remainingBudgetMs) : fastTimeoutBase;
+  const catBlock = categoryPromptBlock();
+
+  // Case A: High-confidence deterministic extraction (>= 0.85) — 0 LLM row-transcription calls!
+  // Only dispatch one tiny (~400-token) Flash-Lite metadata/taxonomy call.
+  if (det.confidence >= SPREADSHEET_EXTRACTION_CONFIG.CONFIDENCE_THRESHOLD && det.items.length > 0) {
+    logger.info(
+      `[GEMINI] High-confidence deterministic spreadsheet extraction (${det.items.length} items, confidence=${det.confidence}); running lightweight metadata pass`,
+      { fileName, itemCount: det.items.length, confidence: det.confidence, tablesDetected: det.tablesDetected },
+      'GEMINI'
+    );
+
+    const metaPrompt = spreadsheetExtractionService.buildSpreadsheetMetadataPrompt(
+      det.items,
+      det.metadata.coverLines,
+      fileName,
+      det.sheets.map((s) => s.name),
+      ''
+    );
+
+    const aiMetaRes = await generateJson({
+      prompt: metaPrompt,
+      systemInstruction: catBlock ? `You classify procurement RFQs strictly using the CATEGORY LIST.${catBlock}` : undefined,
+      responseSchema: spreadsheetExtractionService.SPREADSHEET_METADATA_RESPONSE_SCHEMA,
+      tier: metadataTier,
+      label: 'spreadsheet-metadata',
+      budgetMs: remainingBudgetMs,
+      perModelTimeoutMs: metaTimeout,
+    });
+
+    const isAiOk = aiMetaRes.status === EXTRACTION_STATUS.SUCCESS;
+    const mergedMeta = mergeSpreadsheetMetadata(det.metadata, isAiOk ? aiMetaRes.data : null);
+
+    return finalizeExtractionResponse(mergedMeta, det.items, {
+      model: isAiOk ? aiMetaRes.model : 'deterministic-spreadsheet',
+      extractionMethod: isAiOk ? deterministicMethod : `${deterministicMethod}_fallback`,
+      durationMs: Date.now() - startedAt,
+      fallbackDeliveryDate: det.metadata.deliveryDate,
+    });
+  }
+
+  // Case B: Structured spreadsheet upload with unfamiliar/ambiguous headers (confidence < 0.85) —
+  // send ONLY top 20 sample rows per sheet to Flash-Lite to map column indices, then extract ALL rows in JS.
+  if (hasStructuredPayload) {
+    logger.info(
+      `[GEMINI] Low deterministic spreadsheet confidence (${det.confidence}); invoking 20-row AI Schema-Mapper`,
+      { fileName, sheetsCount: det.sheets.length, confidence: det.confidence },
+      'GEMINI'
+    );
+
+    const schemaPrompt = spreadsheetExtractionService.buildSchemaMapPrompt(det.sheets, fileName, '');
+    const schemaRes = await generateJson({
+      prompt: schemaPrompt,
+      systemInstruction: catBlock ? `You map spreadsheet BOQ columns and classify RFQs strictly using the CATEGORY LIST.${catBlock}` : undefined,
+      responseSchema: spreadsheetExtractionService.SPREADSHEET_SCHEMA_MAP_RESPONSE_SCHEMA,
+      tier: metadataTier,
+      label: 'spreadsheet-schema-map',
+      budgetMs: remainingBudgetMs,
+      perModelTimeoutMs: metaTimeout,
+    });
+
+    if (schemaRes.status === EXTRACTION_STATUS.SUCCESS && schemaRes.data) {
+      const mergedMeta = mergeSpreadsheetMetadata(det.metadata, schemaRes.data);
+      const mappedItems = spreadsheetExtractionService.applyAiSchemaMapToSheets(
+        det.sheets,
+        schemaRes.data,
+        mergedMeta.deliveryDate || ''
+      );
+      if (mappedItems.length > 0) {
+        return finalizeExtractionResponse(mergedMeta, mappedItems, {
+          model: schemaRes.model,
+          extractionMethod: schemaMappedMethod,
+          durationMs: Date.now() - startedAt,
+          fallbackDeliveryDate: mergedMeta.deliveryDate,
+        });
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Merge document-level metadata across ordered batch responses, preferring
+ * the earliest batch (e.g. cover page / page 1) that populated each field.
+ */
+function mergeBatchMetadata(batchResults = []) {
+  const merged = {};
+  const fields = [
+    'documentTitle',
+    'category',
+    'majorCategory',
+    'minorCategory',
+    'deliveryDate',
+    'deliveryLocation',
+    'deliveryCity',
+    'deliveryState',
+    'deliveryPincode',
+    'estimatedBudget',
+  ];
+  for (const res of batchResults) {
+    const parsed = res && res.parsed;
+    if (!parsed || typeof parsed !== 'object') continue;
+    for (const f of fields) {
+      if (merged[f] === undefined && parsed[f] !== undefined && parsed[f] !== null && parsed[f] !== '') {
+        merged[f] = parsed[f];
+      }
+    }
+  }
+  return merged;
+}
+
+/**
+ * Execute a list of extraction request bodies in bounded parallel across the
+ * full extraction model fallback chain. Advances `activeModelIndex` when a
+ * primary model is overloaded so subsequent waves hit the healthy model directly.
+ */
+async function runExtractionBatchPool(
+  requestSpecs,
+  { concurrency, deadline, label = 'batch', tier = 'extraction', perModelTimeoutMs = null }
+) {
+  const outputs = new Array(requestSpecs.length).fill(null);
+  let nextIdx = 0;
+  const workerCount = Math.min(Math.max(1, concurrency || 1), requestSpecs.length);
+  const chain = resolveModelChain(tier);
+  const configuredTimeout = resolveTierPerModelTimeout(tier);
+  const perModelTimeout =
+    Number.isFinite(Number(perModelTimeoutMs)) && Number(perModelTimeoutMs) > 0
+      ? (configuredTimeout > 0 ? Math.min(configuredTimeout, Number(perModelTimeoutMs)) : Number(perModelTimeoutMs))
+      : configuredTimeout;
+  let poolModelIndex = getTierModelIndex(tier) % chain.length;
+
+  const executeOne = async (spec) => {
+    const startIdx = poolModelIndex % chain.length;
+    for (let a = 0; a < chain.length; a++) {
+      if (deadline !== null && deadline - Date.now() <= getMinimumAttemptMs()) {
+        break;
+      }
+      const modelIdx = (startIdx + a) % chain.length;
+      const model = chain[modelIdx];
+      try {
+        const parsed = await callModel(model, spec.body, perModelTimeout, deadline, getNextRoundRobinKeyIndex(), tier);
+        poolModelIndex = modelIdx;
+        setTierModelIndex(tier, modelIdx);
+        return { parsed, items: toRawLineItems(parsed), model };
+      } catch (err) {
+        const errMsg = err?.message || String(err);
+        if (/503|overloaded|unavailable|429|quota|resource_exhausted/i.test(errMsg) && poolModelIndex === modelIdx) {
+          poolModelIndex = (modelIdx + 1) % chain.length;
+          if (getTierModelIndex(tier) === modelIdx) {
+            setTierModelIndex(tier, poolModelIndex, true);
+          }
+        }
+        logger.warn(
+          `[GEMINI] ${label} ${spec.tag} failed on ${model}; trying fallback`,
+          { tag: spec.tag, model, error: errMsg },
+          'GEMINI'
+        );
+      }
+    }
+    return null;
+  };
+
+  const workers = Array.from({ length: workerCount }, async () => {
+    while (nextIdx < requestSpecs.length) {
+      const idx = nextIdx;
+      nextIdx += 1;
+      let result = await executeOne(requestSpecs[idx]);
+      if (!result && (deadline === null || deadline - Date.now() > getMinimumAttemptMs())) {
+        result = await executeOne(requestSpecs[idx]);
+      }
+      outputs[idx] = result;
+    }
+  });
+  await Promise.all(workers);
+
+  const succeeded = outputs.filter(Boolean);
+  const failedCount = outputs.length - succeeded.length;
+  return { outputs, succeeded, failedCount };
+}
+
+/**
+ * Extract line items from a document.
+ *
+ * Never throws: every failure mode is reported as a status the caller can act on.
+ *
+ * @param {Object} input
+ * @param {string} [input.documentText] flattened text extracted by the client
+ * @param {Object} [input.spreadsheetData] structured 2D workbook payload for fast deterministic extraction
+ * @param {string} [input.inlineData] base64 document body for PDFs and images
+ * @param {string} [input.mimeType] required when inlineData is supplied
+ * @param {string} [input.fileName]
+ */
 async function extractLineItems(input = {}) {
-  const { documentText, inlineData, mimeType, fileName, additionalInlineParts = [] } = input;
+  const {
+    documentText,
+    spreadsheetData,
+    inlineData,
+    mimeType,
+    fileName,
+    additionalInlineParts = [],
+    tier = 'ui',
+  } = input;
+  const isEmailTier = tier === 'email';
+  const extractionTier = isEmailTier ? 'email' : 'extraction';
+  const metadataTier = isEmailTier ? 'email' : 'fast';
+  const batchTimeoutMs = isEmailTier
+    ? GEMINI_CONFIG.EMAIL_PER_MODEL_TIMEOUT_MS
+    : SPREADSHEET_EXTRACTION_CONFIG.PDF_BATCH_MODEL_TIMEOUT_MS;
+  const startedAt = Date.now();
   checkDailyModelReset();
 
   const base = {
     lineItems: [],
     model: null,
+    extractionMethod: null,
+    durationMs: 0,
     documentTitle: null,
     category: null,
     deliveryDate: null,
@@ -1690,10 +1812,13 @@ async function extractLineItems(input = {}) {
 
   const keys = resolveApiKeys();
   const trimmedText = typeof documentText === 'string' ? documentText.trim() : '';
+  const hasStructuredSpreadsheet = Boolean(
+    spreadsheetData && Array.isArray(spreadsheetData.sheets) && spreadsheetData.sheets.length > 0
+  );
   const validAdditionalParts = Array.isArray(additionalInlineParts)
     ? additionalInlineParts.filter(
-        (p) => p && p.inlineData && p.mimeType && GEMINI_INLINE_MIME_TYPES.includes(p.mimeType)
-      )
+      (p) => p && p.inlineData && p.mimeType && GEMINI_INLINE_MIME_TYPES.includes(p.mimeType)
+    )
     : [];
   const hasInline = Boolean(inlineData) || validAdditionalParts.length > 0;
   const approxBytes = (inlineData ? Math.floor((inlineData.length * 3) / 4) : 0) +
@@ -1705,6 +1830,7 @@ async function extractLineItems(input = {}) {
       fileName: fileName || null,
       mimeType: mimeType || null,
       hasDocumentText: Boolean(trimmedText),
+      hasSpreadsheetData: hasStructuredSpreadsheet,
       documentTextChars: trimmedText.length,
       hasInlineData: hasInline,
       approxBytes,
@@ -1718,33 +1844,26 @@ async function extractLineItems(input = {}) {
 
   if (!isConfigured()) {
     logger.warn('Gemini extraction skipped: GEMINI_API_KEY is not set', { configuredKeysCount: keys.length }, 'GEMINI');
-    return { ...base, status: EXTRACTION_STATUS.NOT_CONFIGURED };
+    return { ...base, status: EXTRACTION_STATUS.NOT_CONFIGURED, durationMs: Date.now() - startedAt };
   }
 
-  if (!trimmedText && !hasInline) {
+  if (!trimmedText && !hasInline && !hasStructuredSpreadsheet) {
     logger.warn(
       `[GEMINI] Extraction aborted: Document contains no readable text or inline data ("${fileName || 'unnamed'}")`,
       { fileName },
       'GEMINI'
     );
-    return { ...base, status: EXTRACTION_STATUS.NO_CONTENT };
+    return { ...base, status: EXTRACTION_STATUS.NO_CONTENT, durationMs: Date.now() - startedAt };
   }
 
   const isBudgetDisabled = GEMINI_CONFIG.DISABLE_TIMEOUT || process.env.GEMINI_DISABLE_TIMEOUT === 'true';
-  const deadline = isBudgetDisabled
-    ? null
-    : Date.now() + (GEMINI_CONFIG.TOTAL_BUDGET_MS !== undefined ? GEMINI_CONFIG.TOTAL_BUDGET_MS : 900000);
-  const tabularItems = (trimmedText && (trimmedText.includes('SHEET:') || trimmedText.includes('|')))
-    ? extractSpreadsheetLineItems(trimmedText)
-    : [];
-
-  if (tabularItems.length > 0) {
-    logger.info(
-      `[GEMINI] Tabular spreadsheet structure detected: pre-extracted ${tabularItems.length} candidate line items`,
-      { tabularItemsCount: tabularItems.length, fileName },
-      'GEMINI'
-    );
-  }
+  const configuredTotalBudget = GEMINI_CONFIG.TOTAL_BUDGET_MS !== undefined ? GEMINI_CONFIG.TOTAL_BUDGET_MS : 900000;
+  const tierBudget = isEmailTier ? GEMINI_CONFIG.EMAIL_EXTRACTION_BUDGET_MS : GEMINI_CONFIG.EXTRACTION_BUDGET_MS;
+  const extractionCap =
+    Number.isFinite(tierBudget) && tierBudget > 0
+      ? Math.min(configuredTotalBudget, tierBudget)
+      : configuredTotalBudget;
+  const deadline = isBudgetDisabled ? null : Date.now() + extractionCap;
 
   if (inlineData) {
     if (!mimeType || !GEMINI_INLINE_MIME_TYPES.includes(mimeType)) {
@@ -1753,29 +1872,245 @@ async function extractLineItems(input = {}) {
         { fileName, mimeType, supportedTypes: GEMINI_INLINE_MIME_TYPES },
         'GEMINI'
       );
-      return { ...base, status: EXTRACTION_STATUS.UNSUPPORTED_TYPE };
+      return { ...base, status: EXTRACTION_STATUS.UNSUPPORTED_TYPE, durationMs: Date.now() - startedAt };
     }
-    // base64 inflates by 4/3; compare the decoded size against the cap.
     if (approxBytes > GEMINI_CONFIG.MAX_DOCUMENT_BYTES) {
       logger.warn(
         `[GEMINI] Extraction aborted: Document size (${approxBytes} bytes) exceeds maximum cap (${GEMINI_CONFIG.MAX_DOCUMENT_BYTES} bytes)`,
         { fileName, approxBytes, maxBytes: GEMINI_CONFIG.MAX_DOCUMENT_BYTES },
         'GEMINI'
       );
-      return { ...base, status: EXTRACTION_STATUS.DOCUMENT_TOO_LARGE };
+      return { ...base, status: EXTRACTION_STATUS.DOCUMENT_TOO_LARGE, durationMs: Date.now() - startedAt };
     }
   }
 
-  // Loaded before the request is built so the category list is current.
+  // Loaded before any prompt is built so the category list is current.
   await ensureTaxonomyLoaded();
-  // Oversized text is truncated rather than rejected: the head of a BOQ still carries the line items,
-  // and a hard failure would lose them entirely. The text is cleaned first so the request is valid Unicode.
-  const sanitizedDocument = sanitizeTextForModel(trimmedText, GEMINI_CONFIG.MAX_DOCUMENT_TEXT_CHARS);
+
+  // Fast hybrid path for Excel / CSV / TSV spreadsheets — skips row-by-row LLM generation.
+  // Run deterministic parsing synchronously so non-spreadsheet / headerless inputs incur
+  // zero extra microtasks before dispatching to the primary extraction chain.
+  if (!hasInline && (hasStructuredSpreadsheet || (trimmedText && (trimmedText.includes('SHEET:') || trimmedText.includes('|'))))) {
+    const det = spreadsheetExtractionService.parseSpreadsheetDeterministically({
+      spreadsheetData,
+      documentText: trimmedText,
+    });
+    const shouldUseHybrid =
+      det.sheets.length > 0 &&
+      (hasStructuredSpreadsheet ||
+        (det.confidence >= SPREADSHEET_EXTRACTION_CONFIG.CONFIDENCE_THRESHOLD && det.items.length > 0));
+    if (shouldUseHybrid) {
+      const hybridResult = await tryHybridSpreadsheetExtraction({
+        spreadsheetData,
+        documentText: trimmedText,
+        fileName,
+        startedAt,
+        deadline,
+        preParsed: det,
+        metadataTier,
+      });
+      if (hybridResult) {
+        return hybridResult;
+      }
+    }
+  }
+
+  // Oversized text is sanitized cleanly; if structured spreadsheet fell through with no text, serialize it.
+  const effectiveText =
+    trimmedText ||
+    (hasStructuredSpreadsheet
+      ? spreadsheetData.sheets.map((s) => `SHEET: ${s.name}\n${(s.rows || []).map((r) => r.join(' | ')).join('\n')}`).join('\n\n')
+      : '');
+  const sanitizedDocument = sanitizeTextForModel(effectiveText, GEMINI_CONFIG.MAX_DOCUMENT_TEXT_CHARS);
+  const safeFileName = sanitizeTextForModel(fileName || '').text || undefined;
+
+  // PDF fast-track & multi-page batching pipeline:
+  // 1) Digital PDFs: reconstruct (x, y) column-aligned tables via unpdf -> if high-confidence
+  //    tabular, extract 100% of items locally in ~200ms + 1 tiny metadata call (~2s total!).
+  //    If digital non-tabular multi-page text, run bounded-parallel 50-line text chunks.
+  // 2) Scanned / image-heavy multi-page PDFs (> 4 pages): split into 4-page sub-PDFs via
+  //    pdf-lib and run bounded-parallel multimodal extraction (no page-1 lazy-stopping!).
+  // Guard with synchronous signature check so non-PDF/mock inputs incur zero extra microtasks.
+  if (
+    hasInline &&
+    mimeType === 'application/pdf' &&
+    !sanitizedDocument.text &&
+    validAdditionalParts.length === 0 &&
+    pdfBatchService.hasPdfSignature(pdfBatchService.toPdfBytes(inlineData))
+  ) {
+    const pdfContent = await pdfBatchService.extractPdfStructuredContent(inlineData);
+    if (pdfContent.isDigitalText && pdfContent.rows.length > 0) {
+      const pdfSheetPayload = { sheets: [{ name: 'PDF', rows: pdfContent.rows }] };
+      const det = spreadsheetExtractionService.parseSpreadsheetDeterministically({
+        spreadsheetData: pdfSheetPayload,
+      });
+      const multiColRowCount = pdfContent.rows.filter((r) => Array.isArray(r) && r.length >= 3).length;
+      const looksTabular = det.confidence >= SPREADSHEET_EXTRACTION_CONFIG.CONFIDENCE_THRESHOLD && det.items.length > 0;
+      const looksAmbiguousTable =
+        !looksTabular && pdfContent.rows.length >= 5 && multiColRowCount / pdfContent.rows.length >= 0.45;
+
+      if (looksTabular || looksAmbiguousTable) {
+        const hybridPdfResult = await tryHybridSpreadsheetExtraction({
+          spreadsheetData: pdfSheetPayload,
+          fileName,
+          startedAt,
+          deadline,
+          preParsed: det,
+          deterministicMethod: 'deterministic_pdf_table',
+          schemaMappedMethod: 'ai_schema_mapped_pdf',
+          metadataTier,
+        });
+        if (hybridPdfResult) {
+          return hybridPdfResult;
+        }
+      }
+
+      // Long non-tabular digital PDF: chunk clean text cleanly into 50-line batches
+      // rather than burning vision tokens or hitting single-turn lazy-stopping.
+      if (pdfContent.text.length >= 1500 || pdfContent.pageCount > SPREADSHEET_EXTRACTION_CONFIG.PDF_PAGES_PER_BATCH) {
+        const pdfTextChunks = splitTextIntoChunks(
+          sanitizeTextForModel(pdfContent.text, GEMINI_CONFIG.MAX_DOCUMENT_TEXT_CHARS).text,
+          SPREADSHEET_EXTRACTION_CONFIG.CHUNK_TEXT_MAX_CHARS,
+          SPREADSHEET_EXTRACTION_CONFIG.CHUNK_TEXT_MAX_LINES
+        );
+        if (pdfTextChunks.length > 1) {
+          const textSpecs = pdfTextChunks.map((chunkText, idx) => ({
+            tag: `pdf-text ${idx + 1}/${pdfTextChunks.length}`,
+            body: buildRequestBody({
+              documentText: `[PART ${idx + 1} OF ${pdfTextChunks.length}]\n${chunkText}`,
+              fileName: safeFileName,
+              pageRangeLabel: `PART ${idx + 1} OF ${pdfTextChunks.length}`,
+            }),
+          }));
+          const { succeeded } = await runExtractionBatchPool(textSpecs, {
+            concurrency: SPREADSHEET_EXTRACTION_CONFIG.CHUNK_CONCURRENCY,
+            deadline,
+            label: 'Digital PDF text chunk',
+            tier: metadataTier,
+            perModelTimeoutMs: batchTimeoutMs,
+          });
+          const mergedItems = succeeded.flatMap((c) => c.items);
+          if (mergedItems.length > 0) {
+            const mergedMeta = mergeBatchMetadata(succeeded);
+            return finalizeExtractionResponse(mergedMeta, mergedItems, {
+              model: succeeded[0].model,
+              extractionMethod: 'gemini_pdf_text_chunked',
+              durationMs: Date.now() - startedAt,
+            });
+          }
+        }
+      }
+    }
+
+    const split = await pdfBatchService.splitPdfIntoPageBatches(inlineData, {
+      pagesPerBatch: SPREADSHEET_EXTRACTION_CONFIG.PDF_PAGES_PER_BATCH,
+      maxBatches: SPREADSHEET_EXTRACTION_CONFIG.PDF_MAX_BATCHES,
+    });
+    if (split.isMultiPage && split.batches.length > 1) {
+      const batchSpecs = split.batches.map((b) => ({
+        tag: `pages ${b.startPage}-${b.endPage}/${b.totalPages}`,
+        body: buildRequestBody({
+          inlineData: b.base64,
+          mimeType: 'application/pdf',
+          fileName: safeFileName,
+          pageRangeLabel: `PAGES ${b.startPage} TO ${b.endPage} OF ${b.totalPages}`,
+        }),
+      }));
+
+      const { succeeded, failedCount } = await runExtractionBatchPool(batchSpecs, {
+        concurrency: SPREADSHEET_EXTRACTION_CONFIG.PDF_BATCH_CONCURRENCY,
+        deadline,
+        label: 'PDF batch',
+        tier: extractionTier,
+        perModelTimeoutMs: batchTimeoutMs,
+      });
+
+      const mergedItems = succeeded.flatMap((b) => b.items);
+      logger.info(
+        `[GEMINI] Completed multi-page PDF batch extraction for "${fileName || 'document'}": ${mergedItems.length} items across ${succeeded.length}/${batchSpecs.length} batches`,
+        {
+          fileName: fileName || null,
+          pageCount: split.pageCount,
+          batchCount: batchSpecs.length,
+          succeededBatches: succeeded.length,
+          failedBatches: failedCount,
+          itemCount: mergedItems.length,
+          durationMs: Date.now() - startedAt,
+        },
+        'GEMINI'
+      );
+
+      if (mergedItems.length > 0) {
+        const mergedMeta = mergeBatchMetadata(succeeded);
+        return finalizeExtractionResponse(mergedMeta, mergedItems, {
+          model: succeeded[0].model,
+          extractionMethod: 'gemini_pdf_batched',
+          durationMs: Date.now() - startedAt,
+        });
+      }
+      if (succeeded.length === batchSpecs.length) {
+        return {
+          ...base,
+          status: EXTRACTION_STATUS.NO_ITEMS_FOUND,
+          model: succeeded[0].model,
+          extractionMethod: 'gemini_pdf_batched',
+          durationMs: Date.now() - startedAt,
+        };
+      }
+    }
+  }
+
+  // Bounded-parallel chunking for large unstructured text/Word documents (> 6k chars or > 50 lines).
+  const textLineCount = sanitizedDocument.text ? sanitizedDocument.text.split('\n').length : 0;
+  if (
+    !hasInline &&
+    (sanitizedDocument.text.length > SPREADSHEET_EXTRACTION_CONFIG.CHUNK_TEXT_THRESHOLD_CHARS ||
+      textLineCount > (SPREADSHEET_EXTRACTION_CONFIG.CHUNK_TEXT_MAX_LINES || 50))
+  ) {
+    const chunks = splitTextIntoChunks(
+      sanitizedDocument.text,
+      SPREADSHEET_EXTRACTION_CONFIG.CHUNK_TEXT_MAX_CHARS,
+      SPREADSHEET_EXTRACTION_CONFIG.CHUNK_TEXT_MAX_LINES
+    );
+    if (chunks.length > 1) {
+      logger.info(
+        `[GEMINI] Chunking large unstructured document "${fileName || 'document'}" into ${chunks.length} bounded-parallel chunks`,
+        { fileName, totalChars: sanitizedDocument.text.length, totalLines: textLineCount, chunksCount: chunks.length },
+        'GEMINI'
+      );
+
+      const chunkSpecs = chunks.map((chunkText, idx) => ({
+        tag: `chunk ${idx + 1}/${chunks.length}`,
+        body: buildRequestBody({
+          documentText: `[PART ${idx + 1} OF ${chunks.length}]\n${chunkText}`,
+          fileName: safeFileName,
+        }),
+      }));
+
+      const { succeeded } = await runExtractionBatchPool(chunkSpecs, {
+        concurrency: SPREADSHEET_EXTRACTION_CONFIG.CHUNK_CONCURRENCY,
+        deadline,
+        label: 'Text chunk',
+        tier: extractionTier,
+      });
+
+      const mergedItems = succeeded.flatMap((c) => c.items);
+      if (mergedItems.length > 0) {
+        const mergedMeta = mergeBatchMetadata(succeeded);
+        return finalizeExtractionResponse(mergedMeta, mergedItems, {
+          model: succeeded[0].model,
+          extractionMethod: 'gemini_chunked',
+          durationMs: Date.now() - startedAt,
+        });
+      }
+    }
+  }
+
   const requestBody = buildRequestBody({
     documentText: sanitizedDocument.text,
     inlineData,
     mimeType,
-    fileName: sanitizeTextForModel(fileName || '').text || undefined,
+    fileName: safeFileName,
     additionalInlineParts: validAdditionalParts,
   });
   // Sizes only, never content. Logged with a failure so the cause can be read from the logs.
@@ -1788,19 +2123,21 @@ async function extractLineItems(input = {}) {
   };
 
   const failures = [];
-
-  const chain = resolveModelChain();
-  const startModelIndex = activeModelIndex;
+  const chain = resolveModelChain(extractionTier);
+  const startModelIndex = getTierModelIndex(extractionTier) % chain.length;
   const requestKeyIndex = getNextRoundRobinKeyIndex();
+  const perModelTimeout = resolveTierPerModelTimeout(extractionTier);
 
   logger.info(
-    `[GEMINI] Starting model fallback chain execution (active model: ${chain[startModelIndex]}, round-robin key index: ${requestKeyIndex + 1}/${keys.length})`,
+    `[GEMINI] Starting model fallback chain execution (tier: ${extractionTier}, active model: ${chain[startModelIndex]}, round-robin key index: ${requestKeyIndex + 1}/${keys.length})`,
     {
+      tier: extractionTier,
       modelsInChain: chain,
       startModelIndex,
       startingModel: chain[startModelIndex],
       requestKeyIndex: requestKeyIndex + 1,
       totalKeys: keys.length,
+      perModelTimeoutMs: perModelTimeout,
       totalBudgetMs: GEMINI_CONFIG.TOTAL_BUDGET_MS,
     },
     'GEMINI'
@@ -1833,41 +2170,12 @@ async function extractLineItems(input = {}) {
     );
 
     try {
-      // No per-model timeout: the shared extraction budget (deadline) is the only cancellation boundary.
-      const parsed = await callModel(model, requestBody, 0, deadline, requestKeyIndex);
-      let lineItems = toRawLineItems(parsed);
-
-      if (tabularItems.length > lineItems.length) {
-        logger.info(
-          `Tabular extraction identified ${tabularItems.length} valid line items across worksheets vs ${lineItems.length} from ${model}. Preserving all valid items.`,
-          { tabularCount: tabularItems.length, modelCount: lineItems.length, model, fileName },
-          'GEMINI'
-        );
-        lineItems = tabularItems;
-      } else if (tabularItems.length > 0) {
-        lineItems = lineItems.map((item, idx) => {
-          const tab = tabularItems[idx];
-          if (!tab) return item;
-          return {
-            ...item,
-            quantity: (typeof item.quantity === 'number' && item.quantity > 0) ? item.quantity : (tab.quantity || item.quantity),
-            unit: item.unit || tab.unit || '',
-            targetDate: item.targetDate || tab.targetDate || '',
-            brand: item.brand || tab.brand || '',
-            deliveryLocation: item.deliveryLocation || tab.deliveryLocation || '',
-            deliveryCity: item.deliveryCity || tab.deliveryCity || '',
-            deliveryState: item.deliveryState || tab.deliveryState || '',
-            deliveryPincode: item.deliveryPincode || tab.deliveryPincode || '',
-            category: item.category || tab.category || '',
-            minorCategory: item.minorCategory || tab.minorCategory || item.category || tab.category || '',
-            majorCategory: item.majorCategory || tab.majorCategory || '',
-          };
-        });
-      }
+      const parsed = await callModel(model, requestBody, perModelTimeout, deadline, requestKeyIndex, extractionTier);
+      const lineItems = toRawLineItems(parsed);
 
       if (lineItems.length === 0) {
         logger.info(`Gemini ${model} found no line items in ${fileName || 'document'}`, {}, 'GEMINI');
-        return { ...base, status: EXTRACTION_STATUS.NO_ITEMS_FOUND, model };
+        return { ...base, status: EXTRACTION_STATUS.NO_ITEMS_FOUND, model, durationMs: Date.now() - startedAt };
       }
 
       logger.info(
@@ -1885,86 +2193,13 @@ async function extractLineItems(input = {}) {
         'GEMINI'
       );
 
-      // Retain the working model index so subsequent requests start directly with it
-      // (crucial for 503 issues where the primary model is overloaded).
-      if (modelIdx !== activeModelIndex) {
-        lastFailoverTimestamp = modelIdx > 0 ? Date.now() : 0;
-      }
-      activeModelIndex = modelIdx;
+      setTierModelIndex(extractionTier, modelIdx);
 
-      let rawMajor = typeof parsed.majorCategory === 'string' && parsed.majorCategory.trim() ? parsed.majorCategory.trim() : null;
-      let rawMinor = typeof parsed.minorCategory === 'string' && parsed.minorCategory.trim() ? parsed.minorCategory.trim() : null;
-      let rawCat = typeof parsed.category === 'string' && parsed.category.trim() ? parsed.category.trim() : null;
-
-      if (rawCat) {
-        const pair = taxonomyPairForMinor(rawCat);
-        if (pair) {
-          if (!rawMinor) rawMinor = pair.minor;
-          if (!rawMajor) rawMajor = pair.major;
-        } else {
-          const canonical = canonicalMajor(rawCat);
-          if (canonical && !rawMajor) rawMajor = canonical;
-        }
-      }
-
-      if (rawMinor) {
-        const pair = taxonomyPairForMinor(rawMinor);
-        if (pair) {
-          rawMinor = pair.minor;
-          if (!rawMajor) rawMajor = pair.major;
-        }
-      }
-
-      let resolvedMajor = rawMajor ? canonicalMajor(rawMajor) : null;
-      if (!resolvedMajor && lineItems.length > 0) {
-        resolvedMajor = inferCategoryFromLineItems(lineItems);
-      }
-      if (!resolvedMajor) {
-        resolvedMajor = 'Others – New Product';
-      }
-
-      let resolvedMinor = null;
-      if (rawMinor && isMinorUnderMajor(resolvedMajor, rawMinor)) {
-        resolvedMinor = rawMinor;
-      } else if (rawMinor && taxonomyPairForMinor(rawMinor)?.major === resolvedMajor) {
-        resolvedMinor = taxonomyPairForMinor(rawMinor).minor;
-      }
-
-      if (!resolvedMinor && lineItems.length > 0) {
-        resolvedMinor = inferMinorCategoryFromLineItems(lineItems, resolvedMajor);
-      }
-
-      if (!resolvedMinor) {
-        resolvedMinor = defaultMinorForMajor(resolvedMajor);
-      }
-
-      lineItems.forEach((it) => {
-        if (!it.minorCategory && it.category) {
-          it.minorCategory = it.category;
-        }
-      });
-
-      return {
-        status: EXTRACTION_STATUS.SUCCESS,
-        lineItems,
+      return finalizeExtractionResponse(parsed, lineItems, {
         model,
-        documentTitle: typeof parsed.documentTitle === 'string' ? parsed.documentTitle : null,
-        category: resolvedMajor,
-        majorCategory: resolvedMajor,
-        minorCategory: resolvedMinor,
-        deliveryDate: (typeof parsed.deliveryDate === 'string' && parsed.deliveryDate.trim())
-          ? parseSpreadsheetDate(parsed.deliveryDate.trim())
-          : (lineItems.find((it) => it && it.targetDate)?.targetDate || (tabularItems.length > 0 ? tabularItems.find((it) => it && it.targetDate)?.targetDate : null) || null),
-        deliveryLocation: typeof parsed.deliveryLocation === 'string' ? parsed.deliveryLocation : null,
-        deliveryCity: typeof parsed.deliveryCity === 'string' ? parsed.deliveryCity : null,
-        deliveryState: typeof parsed.deliveryState === 'string' ? parsed.deliveryState : null,
-        deliveryPincode: typeof parsed.deliveryPincode === 'string' ? parsed.deliveryPincode : null,
-        estimatedBudget: normalizeAmount(parsed.estimatedBudget),
-        requirementImageNames: Array.isArray(parsed.requirementImageNames)
-          ? parsed.requirementImageNames.map((n) => String(n || '').trim()).filter(Boolean)
-          : [],
-        error: null,
-      };
+        extractionMethod: hasInline ? 'gemini_multimodal' : 'gemini_text',
+        durationMs: Date.now() - startedAt,
+      });
     } catch (err) {
       failures.push(`${model}: ${err.message}`);
       const is503 = /503|overloaded|unavailable/i.test(err.message);
@@ -2008,17 +2243,16 @@ async function extractLineItems(input = {}) {
     }
   }
 
-  // If the failure was due to 503 (overload), 429 (quota/rate limit), or location restriction, advance activeModelIndex so the next request starts with fallback models
   if (
     failures.some((f) => /503|429|overloaded|unavailable|quota|resource_exhausted|rate.?limit|user location is not supported|failed_precondition/i.test(f)) &&
     chain.length > 1 &&
-    activeModelIndex === startModelIndex
+    getTierModelIndex(extractionTier) === startModelIndex
   ) {
-    activeModelIndex = (startModelIndex + 1) % chain.length;
-    lastFailoverTimestamp = Date.now();
+    const nextIdx = (startModelIndex + 1) % chain.length;
+    setTierModelIndex(extractionTier, nextIdx, true);
     logger.info(
-      `Primary model encountered 503 overload, 429 rate limit, or location restriction. Setting next active model to index ${activeModelIndex} (${chain[activeModelIndex]}) for subsequent requests.`,
-      { nextActiveModel: chain[activeModelIndex], activeModelIndex },
+      `Primary model encountered 503 overload, 429 rate limit, or location restriction. Setting next active model to index ${nextIdx} (${chain[nextIdx]}) for subsequent requests.`,
+      { tier: extractionTier, nextActiveModel: chain[nextIdx], activeModelIndex: nextIdx },
       'GEMINI'
     );
   }
@@ -2041,6 +2275,7 @@ async function extractLineItems(input = {}) {
   return {
     ...base,
     status: failureStatus,
+    durationMs: Date.now() - startedAt,
     error: failures.join(' | '),
   };
 }
@@ -2049,43 +2284,48 @@ async function extractLineItems(input = {}) {
  * Run an arbitrary JSON-returning prompt through the same model chain, deadline
  * and timeout handling as extraction.
  *
- * Exists so callers that need a different prompt (the RFQ summary, for one) do
- * not each re-implement the transport, the fallback chain and the shared budget.
- * Like extractLineItems it never throws: the caller gets a status to act on.
- *
- * @param {object} input
- * @param {string} input.prompt the full prompt text
- * @param {string} [input.label] used in logs to say what was being generated
- * @returns {Promise<{status: string, data: object|null, model: string|null, error: string|null}>}
+ * Supports optional `systemInstruction` (for implicit prefix caching),
+ * `responseSchema` (for constrained JSON decoding), `tier` (`'extraction' | 'fast'`),
+ * and `perModelTimeoutMs`.
  */
 async function generateJson(input = {}) {
-  const { prompt, inlineParts = [], label = 'generation', budgetMs } = input;
+  const {
+    prompt,
+    systemInstruction,
+    responseSchema,
+    inlineParts = [],
+    label = 'generation',
+    budgetMs,
+    tier = 'extraction',
+    perModelTimeoutMs,
+  } = input;
   checkDailyModelReset();
 
   const base = { data: null, model: null, error: null };
   const keys = resolveApiKeys();
   const validInlineParts = Array.isArray(inlineParts)
     ? inlineParts
-        .filter(
-          (part) =>
-            part &&
-            typeof part.data === 'string' &&
-            part.data.trim().length > 0 &&
-            typeof part.mimeType === 'string' &&
-            GEMINI_INLINE_MIME_TYPES.includes(part.mimeType.toLowerCase())
-        )
-        .map((part) => ({
-          inline_data: {
-            mime_type: part.mimeType.toLowerCase(),
-            data: part.data,
-          },
-        }))
+      .filter(
+        (part) =>
+          part &&
+          typeof part.data === 'string' &&
+          part.data.trim().length > 0 &&
+          typeof part.mimeType === 'string' &&
+          GEMINI_INLINE_MIME_TYPES.includes(part.mimeType.toLowerCase())
+      )
+      .map((part) => ({
+        inline_data: {
+          mime_type: part.mimeType.toLowerCase(),
+          data: part.data,
+        },
+      }))
     : [];
 
   logger.info(
     `[GEMINI] Initiating generateJson for "${label}"`,
     {
       label,
+      tier,
       promptChars: typeof prompt === 'string' ? prompt.length : 0,
       inlinePartsCount: validInlineParts.length,
       configuredKeysCount: keys.length,
@@ -2105,6 +2345,9 @@ async function generateJson(input = {}) {
   }
 
   const requestBody = {
+    ...(typeof systemInstruction === 'string' && systemInstruction.trim()
+      ? { system_instruction: { parts: [{ text: sanitizeTextForModel(systemInstruction).text }] } }
+      : {}),
     contents: [
       {
         role: 'user',
@@ -2114,12 +2357,12 @@ async function generateJson(input = {}) {
     generationConfig: {
       temperature: GEMINI_CONFIG.TEMPERATURE,
       response_mime_type: 'application/json',
+      ...(responseSchema ? { response_schema: responseSchema } : {}),
     },
   };
 
   const failures = [];
   const isBudgetDisabled = GEMINI_CONFIG.DISABLE_TIMEOUT || process.env.GEMINI_DISABLE_TIMEOUT === 'true';
-  // A caller may ask for a shorter budget than the global one, never a longer one.
   const globalBudgetMs = GEMINI_CONFIG.TOTAL_BUDGET_MS !== undefined ? GEMINI_CONFIG.TOTAL_BUDGET_MS : 900000;
   const requestedBudgetMs = Number(budgetMs);
   const effectiveBudgetMs = Number.isFinite(requestedBudgetMs) && requestedBudgetMs > 0
@@ -2127,14 +2370,20 @@ async function generateJson(input = {}) {
     : globalBudgetMs;
   const deadline = isBudgetDisabled ? null : Date.now() + effectiveBudgetMs;
 
-  const chain = resolveModelChain();
-  const startModelIndex = activeModelIndex;
+  const isFastTier = tier === 'fast';
+  const chain = resolveModelChain(tier);
+  const startModelIndex = getTierModelIndex(tier) % chain.length;
   const requestKeyIndex = getNextRoundRobinKeyIndex();
+  const effectivePerModelTimeout =
+    Number.isFinite(Number(perModelTimeoutMs)) && Number(perModelTimeoutMs) > 0
+      ? Number(perModelTimeoutMs)
+      : resolveTierPerModelTimeout(tier);
 
   logger.info(
     `[GEMINI] Starting generateJson model fallback chain for "${label}" (active model: ${chain[startModelIndex]}, key index: ${requestKeyIndex + 1}/${keys.length})`,
     {
       label,
+      tier,
       modelsInChain: chain,
       startModelIndex,
       startingModel: chain[startModelIndex],
@@ -2171,13 +2420,9 @@ async function generateJson(input = {}) {
     );
 
     try {
-      // No per-model timeout: the single shared deadline is the only cancellation.
-      const parsed = await callModel(model, requestBody, 0, deadline, requestKeyIndex);
+      const parsed = await callModel(model, requestBody, effectivePerModelTimeout, deadline, requestKeyIndex, tier);
       logger.info(`Gemini ${model} completed ${label}`, { model, label }, 'GEMINI');
-      if (modelIdx !== activeModelIndex) {
-        lastFailoverTimestamp = modelIdx > 0 ? Date.now() : 0;
-      }
-      activeModelIndex = modelIdx;
+      setTierModelIndex(tier, modelIdx);
       return { status: EXTRACTION_STATUS.SUCCESS, data: parsed, model, error: null };
     } catch (err) {
       failures.push(`${model}: ${err.message}`);
@@ -2223,12 +2468,12 @@ async function generateJson(input = {}) {
   }
 
   if (
+    !isFastTier &&
     failures.some((f) => /503|429|overloaded|unavailable|quota|resource_exhausted|rate.?limit|user location is not supported|failed_precondition/i.test(f)) &&
     chain.length > 1 &&
-    activeModelIndex === startModelIndex
+    getTierModelIndex(tier) === startModelIndex
   ) {
-    activeModelIndex = (startModelIndex + 1) % chain.length;
-    lastFailoverTimestamp = Date.now();
+    setTierModelIndex(tier, (startModelIndex + 1) % chain.length, true);
   }
 
   const failureStatus = resolveExtractionFailureStatus(failures);
@@ -2666,7 +2911,7 @@ Do NOT include markdown fences, prose or explanation outside the JSON object.`;
     }, 'GEMINI');
   }
 
-  const result = await generateJson({ prompt, inlineParts, label: 'vendor-quote-extraction' });
+  const result = await generateJson({ prompt, inlineParts, label: 'vendor-quote-extraction', tier: 'email' });
 
   if (result.status === EXTRACTION_STATUS.SUCCESS && result.data && typeof result.data === 'object') {
     const data = result.data;
@@ -2687,34 +2932,34 @@ Do NOT include markdown fences, prose or explanation outside the JSON object.`;
 
     const lineItemQuotes = Array.isArray(data.lineItemQuotes) && data.lineItemQuotes.length > 0
       ? data.lineItemQuotes.map((lq, idx) => {
-          const lqQuantity = optionalNumber(lq.quantity) ?? optionalNumber(rfqItems[idx]?.quantity);
-          const lqUnit = normalizeAmount(lq.unitPrice) ?? unitPrice;
-          const lqDiscount = optionalNumber(lq.discountPercent);
-          const lqGst = optionalNumber(lq.gstPercent);
-          const lqTotal = normalizeAmount(lq.totalPrice)
-            ?? computeLineItemAmount(lqQuantity, lqUnit, lqDiscount ?? 0, lqGst ?? 0);
-          return {
-            itemName: lq.itemName || rfqItems[idx]?.itemName || null,
-            quantity: lqQuantity,
-            unitPrice: lqUnit,
-            ...(lqDiscount !== null ? { discountPercent: lqDiscount } : {}),
-            ...(lqGst !== null ? { gstPercent: lqGst } : {}),
-            totalPrice: lqTotal,
-            tax: normalizeAmount(lq.tax),
-            deliveryDate: lq.deliveryDate || null,
-          };
-        })
+        const lqQuantity = optionalNumber(lq.quantity) ?? optionalNumber(rfqItems[idx]?.quantity);
+        const lqUnit = normalizeAmount(lq.unitPrice) ?? unitPrice;
+        const lqDiscount = optionalNumber(lq.discountPercent);
+        const lqGst = optionalNumber(lq.gstPercent);
+        const lqTotal = normalizeAmount(lq.totalPrice)
+          ?? computeLineItemAmount(lqQuantity, lqUnit, lqDiscount ?? 0, lqGst ?? 0);
+        return {
+          itemName: lq.itemName || rfqItems[idx]?.itemName || null,
+          quantity: lqQuantity,
+          unitPrice: lqUnit,
+          ...(lqDiscount !== null ? { discountPercent: lqDiscount } : {}),
+          ...(lqGst !== null ? { gstPercent: lqGst } : {}),
+          totalPrice: lqTotal,
+          tax: normalizeAmount(lq.tax),
+          deliveryDate: lq.deliveryDate || null,
+        };
+      })
       : rfqItems.map((rfqItem) => {
-          const quantity = optionalNumber(rfqItem.quantity);
-          return {
-            itemName: rfqItem.itemName || rfqItem.description || null,
-            quantity,
-            unitPrice,
-            totalPrice: unitPrice !== null && quantity !== null ? unitPrice * quantity : null,
-            tax: null,
-            deliveryDate: rfqItem.targetDate || rfqContext.targetDeliveryDate || null,
-          };
-        });
+        const quantity = optionalNumber(rfqItem.quantity);
+        return {
+          itemName: rfqItem.itemName || rfqItem.description || null,
+          quantity,
+          unitPrice,
+          totalPrice: unitPrice !== null && quantity !== null ? unitPrice * quantity : null,
+          tax: null,
+          deliveryDate: rfqItem.targetDate || rfqContext.targetDeliveryDate || null,
+        };
+      });
 
     if (unitPrice === null && lineItemQuotes.length > 0 && lineItemQuotes[0].unitPrice !== null) {
       unitPrice = lineItemQuotes[0].unitPrice;
@@ -2752,8 +2997,12 @@ Do NOT include markdown fences, prose or explanation outside the JSON object.`;
 module.exports = {
   EXTRACTION_STATUS,
   EXTRACTION_PROMPT,
+  EXTRACTION_RESPONSE_SCHEMA,
   isConfigured,
   resolveModelChain,
+  resolveThinkingConfig,
+  splitTextIntoChunks,
+  mergeBatchMetadata,
   resolveApiKeys,
   getNextRoundRobinKeyIndex,
   getRoundRobinKeyIndex,
