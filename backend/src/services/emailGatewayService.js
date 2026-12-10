@@ -26,6 +26,7 @@ const emailIngestionService = require('./emailIngestionService');
 const crypto = require('crypto');
 const geminiService = require('./geminiService');
 const rfqIngestionService = require('./rfqIngestionService');
+const pincodeService = require('./pincodeService');
 const storeService = require('./storeService');
 const rfqAttachmentService = require('./rfqAttachmentService');
 const quoteAttachmentService = require('./quoteAttachmentService');
@@ -1565,14 +1566,13 @@ async function resolveBuyerRegisteredLocation(buyerAccount) {
  * @param {Object} buyerLocation Registered buyer location ({ city, state, pincode })
  * @returns {Array<{ groupKey: string, targetDate: string, deliveryCity: string, deliveryState: string, deliveryPincode: string, deliveryLocation: string, items: Array<Object> }>}
  */
-function processLineItemsAndGroups(lineItems, extraction = {}, buyerLocation = {}) {
+async function processLineItemsAndGroups(lineItems, extraction = {}, buyerLocation = {}) {
   const items = Array.isArray(lineItems) ? lineItems : [];
-  const defaultDate = rfqIngestionService.defaultTargetDate(5);
 
   const groupsMap = new Map();
 
-  items.forEach((item) => {
-    // 1. Delivery Date: Explicit on item -> Explicit on document -> Default (today + 5 days)
+  for (const item of items) {
+    // 1. Delivery Date: Explicit on item -> Explicit on document -> Default (today IST + 5 days)
     const rawTargetDate =
       item.targetDate ||
       item.deliveryDate ||
@@ -1582,34 +1582,27 @@ function processLineItemsAndGroups(lineItems, extraction = {}, buyerLocation = {
 
     const targetDate = rfqIngestionService.ensureFutureDeliveryDate(rawTargetDate, 5);
 
-    // 2. Location Handling:
+    // 2. Location Handling (5-step priority via pincodeService):
     const explicitCity = String(item.deliveryCity || item.delivery_city || extraction.deliveryCity || '').trim();
     const explicitState = String(item.deliveryState || item.delivery_state || extraction.deliveryState || '').trim();
-    const explicitPincode = String(item.deliveryPincode || item.delivery_pincode || extraction.deliveryPincode || '').trim();
+    const explicitPincode = String(item.deliveryPincode || item.delivery_pincode || extraction.deliveryPincode || '').replace(/\s+/g, '').trim();
     const explicitLocation = String(item.deliveryLocation || item.delivery_location || extraction.deliveryLocation || '').trim();
 
-    let deliveryCity = explicitCity;
-    let deliveryState = explicitState;
-    let deliveryPincode = explicitPincode;
-    let deliveryLocation = explicitLocation;
+    const resolved = await pincodeService.resolveEmailDeliveryLocation(
+      {
+        city: explicitCity,
+        state: explicitState,
+        pincode: explicitPincode,
+        location: explicitLocation,
+      },
+      buyerLocation
+    );
 
-    const hasExplicitLocation = Boolean(explicitCity || explicitState || explicitPincode || explicitLocation);
-
-    if (!hasExplicitLocation) {
-      // Entirely missing: apply registered buyer's default delivery location
-      deliveryCity = buyerLocation.city || '';
-      deliveryState = buyerLocation.state || '';
-      deliveryPincode = buyerLocation.pincode || '';
-      deliveryLocation = buyerLocation.location || [deliveryCity, deliveryState, deliveryPincode].filter(Boolean).join(', ');
-    } else {
-      // Partial location handling: preserve explicit fields without replacing them with buyer defaults
-      if (!deliveryCity && deliveryLocation) {
-        deliveryCity = deliveryLocation;
-      }
-      if (!deliveryLocation) {
-        deliveryLocation = buyerLocation.location || [deliveryCity, deliveryState, deliveryPincode].filter(Boolean).join(', ');
-      }
-    }
+    const deliveryCity = String(resolved.city || '').trim();
+    const deliveryState = String(resolved.state || '').trim();
+    const deliveryPincode = String(resolved.pincode || '').replace(/\s+/g, '').trim();
+    const deliveryLocation = String(resolved.location || '').trim();
+    const hasExplicitLocation = Boolean(resolved.hasExplicitLocation);
 
     const processedItem = {
       ...item,
@@ -1636,12 +1629,13 @@ function processLineItemsAndGroups(lineItems, extraction = {}, buyerLocation = {
         deliveryState,
         deliveryPincode,
         deliveryLocation,
+        hasExplicitLocation,
         items: [],
       });
     }
 
     groupsMap.get(groupKey).items.push(processedItem);
-  });
+  }
 
   return Array.from(groupsMap.values());
 }
@@ -3987,7 +3981,7 @@ async function processMessage(rawSource, config = resolveConfig()) {
   }
 
   const buyerLocation = await emailGateway.resolveBuyerRegisteredLocation(authorisation.buyerAccount);
-  const groups = emailGateway.processLineItemsAndGroups(extraction.lineItems, extraction, buyerLocation);
+  const groups = await emailGateway.processLineItemsAndGroups(extraction.lineItems, extraction, buyerLocation);
 
   if (groups.length === 0) {
     await notifyRfqNotCreated(message, 'NO_LINE_ITEMS', notifyContext);
@@ -4128,10 +4122,13 @@ async function processMessage(rawSource, config = resolveConfig()) {
       budget: draft.estimatedBudget ?? null,
       targetDeliveryDate: draft.targetDeliveryDate || group.targetDate || rfqIngestionService.defaultTargetDate(5),
       extractedEntities: draft.extractedEntities,
-      deliveryLocation: draft.deliveryLocation || group.deliveryLocation || buyerLocation.location || [buyerLocation.city, buyerLocation.state, buyerLocation.pincode].filter(Boolean).join(', '),
-      deliveryCity: draft.deliveryCity || group.deliveryCity || buyerLocation.city || '',
-      deliveryState: draft.deliveryState || group.deliveryState || buyerLocation.state || '',
-      deliveryPincode: draft.deliveryPincode || group.deliveryPincode || buyerLocation.pincode || '',
+      hasExplicitLocation: Boolean(group.hasExplicitLocation),
+      deliveryLocation: group.hasExplicitLocation
+        ? (draft.deliveryLocation || group.deliveryLocation || [group.deliveryCity, group.deliveryState, group.deliveryPincode].filter(Boolean).join(', '))
+        : (draft.deliveryLocation || group.deliveryLocation || buyerLocation.location || [buyerLocation.city, buyerLocation.state, buyerLocation.pincode].filter(Boolean).join(', ')),
+      deliveryCity: group.hasExplicitLocation ? (draft.deliveryCity || group.deliveryCity || '') : (draft.deliveryCity || group.deliveryCity || buyerLocation.city || ''),
+      deliveryState: group.hasExplicitLocation ? (draft.deliveryState || group.deliveryState || '') : (draft.deliveryState || group.deliveryState || buyerLocation.state || ''),
+      deliveryPincode: group.hasExplicitLocation ? (draft.deliveryPincode || group.deliveryPincode || '') : (draft.deliveryPincode || group.deliveryPincode || buyerLocation.pincode || ''),
       attachments: await emailAttachments(),
       sharedBuyerAccountIds: attribution.sharedBuyerAccountIds || [],
       sharedBuyerEmails: attribution.sharedBuyerEmails || [],

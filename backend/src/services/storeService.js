@@ -5127,23 +5127,24 @@ class StoreService {
       resolvedLocation = [resolvedCity, resolvedState, resolvedPincode].filter(Boolean).join(', ');
     }
 
-    const resolvedDeadline = rfqData.deadline
-      ? (new Date(rfqData.deadline) >= new Date() ? rfqData.deadline : rfqIngestionService.ensureFutureDeliveryDate(rfqData.deadline, 5))
-      : (rfqData.targetDeliveryDate
-        ? rfqIngestionService.ensureFutureDeliveryDate(rfqData.targetDeliveryDate, 5)
-        : rfqIngestionService.ensureFutureDeliveryDate(null, 5));
-    const resolvedTargetDeliveryDate = rfqData.targetDeliveryDate
-      ? rfqIngestionService.ensureFutureDeliveryDate(rfqData.targetDeliveryDate, 5)
-      : (rfqData.deadline
-        ? rfqIngestionService.ensureFutureDeliveryDate(rfqData.deadline, 5)
-        : rfqIngestionService.ensureFutureDeliveryDate(null, 5));
+    const resolvedTargetDeliveryDate = rfqIngestionService.ensureFutureDeliveryDate(
+      rfqData.targetDeliveryDate || rfqData.targetDate || rfqData.deadline,
+      5
+    );
+    const resolvedDeadline = rfqIngestionService.ensureFutureDeliveryDate(
+      rfqData.deadline || rfqData.targetDeliveryDate || rfqData.targetDate,
+      5
+    );
 
     // Closing is creation time plus RFQ_AUTO_CLOSE_AFTER_MS, clamped so it does not exceed targetDeliveryDate.
     const rawClosingMs = (parseStoredRfqTime(createdAt) ?? Date.now()) + RFQ_AUTO_CLOSE_AFTER_MS;
     const targetDateStr = String(resolvedTargetDeliveryDate || '').trim().slice(0, 10);
-    const targetEndMs = /^\d{4}-\d{2}-\d{2}$/.test(targetDateStr)
-      ? Date.parse(`${targetDateStr}T23:59:59.999+05:30`)
-      : NaN;
+    let targetEndMs = NaN;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(targetDateStr)) {
+      const [ty, tm, td] = targetDateStr.split('-').map(Number);
+      // 23:59:59.999 IST (UTC+05:30) converted explicitly to UTC milliseconds
+      targetEndMs = Date.UTC(ty, tm - 1, td, 23, 59, 59, 999) - (5 * 60 + 30) * 60 * 1000;
+    }
     const clampedClosingMs = Number.isFinite(targetEndMs) && rawClosingMs > targetEndMs
       ? targetEndMs
       : rawClosingMs;

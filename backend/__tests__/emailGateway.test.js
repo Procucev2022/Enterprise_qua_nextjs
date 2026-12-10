@@ -1397,20 +1397,21 @@ describe('emailGatewayService.resolveBuyerRegisteredLocation', () => {
 describe('emailGatewayService.processLineItemsAndGroups', () => {
   const buyerLoc = { city: 'Bangalore', state: 'Karnataka', pincode: '560001' };
 
-  test('preserves partial location and does NOT replace Pune with Bangalore', () => {
+  test('preserves partial location and does NOT replace Pune with Bangalore', async () => {
     const rawItems = [{ itemName: 'Laptop', deliveryCity: 'Pune' }];
-    const groups = emailGatewayService.processLineItemsAndGroups(rawItems, {}, buyerLoc);
+    const groups = await emailGatewayService.processLineItemsAndGroups(rawItems, {}, buyerLoc);
 
     expect(groups).toHaveLength(1);
     expect(groups[0].deliveryCity).toBe('Pune');
-    expect(groups[0].deliveryState).toBe('');
-    expect(groups[0].deliveryPincode).toBe('');
+    expect(groups[0].deliveryState).toBe('Maharashtra');
     expect(groups[0].deliveryCity).not.toBe('Bangalore');
+    expect(groups[0].deliveryState).not.toBe('Karnataka');
+    expect(groups[0].deliveryPincode).not.toBe('560001');
   });
 
-  test('applies registered buyer location when item has no location at all', () => {
+  test('applies registered buyer location when item has no location at all', async () => {
     const rawItems = [{ itemName: 'Monitor' }];
-    const groups = emailGatewayService.processLineItemsAndGroups(rawItems, {}, buyerLoc);
+    const groups = await emailGatewayService.processLineItemsAndGroups(rawItems, {}, buyerLoc);
 
     expect(groups).toHaveLength(1);
     expect(groups[0].deliveryCity).toBe('Bangalore');
@@ -1418,44 +1419,44 @@ describe('emailGatewayService.processLineItemsAndGroups', () => {
     expect(groups[0].deliveryPincode).toBe('560001');
   });
 
-  test('groups items with same date and location into a single group', () => {
+  test('groups items with same date and location into a single group', async () => {
     const rawItems = [
       { itemName: 'Item 1', targetDate: '2026-10-01', deliveryCity: 'Bangalore' },
       { itemName: 'Item 2', targetDate: '2026-10-01', deliveryCity: 'Bangalore' },
     ];
-    const groups = emailGatewayService.processLineItemsAndGroups(rawItems, {}, buyerLoc);
+    const groups = await emailGatewayService.processLineItemsAndGroups(rawItems, {}, buyerLoc);
 
     expect(groups).toHaveLength(1);
     expect(groups[0].items).toHaveLength(2);
   });
 
-  test('splits items with different delivery dates into separate groups', () => {
+  test('splits items with different delivery dates into separate groups', async () => {
     const rawItems = [
       { itemName: 'Item 1', targetDate: '2028-10-01', deliveryCity: 'Bangalore' },
       { itemName: 'Item 2', targetDate: '2028-10-05', deliveryCity: 'Bangalore' },
     ];
-    const groups = emailGatewayService.processLineItemsAndGroups(rawItems, {}, buyerLoc);
+    const groups = await emailGatewayService.processLineItemsAndGroups(rawItems, {}, buyerLoc);
 
     expect(groups).toHaveLength(2);
     expect(groups[0].targetDate).toBe('2028-10-01');
     expect(groups[1].targetDate).toBe('2028-10-05');
   });
 
-  test('splits items with different delivery locations into separate groups', () => {
+  test('splits items with different delivery locations into separate groups', async () => {
     const rawItems = [
       { itemName: 'Item 1', targetDate: '2026-10-01', deliveryCity: 'Bangalore' },
       { itemName: 'Item 2', targetDate: '2026-10-01', deliveryCity: 'Hyderabad' },
     ];
-    const groups = emailGatewayService.processLineItemsAndGroups(rawItems, {}, buyerLoc);
+    const groups = await emailGatewayService.processLineItemsAndGroups(rawItems, {}, buyerLoc);
 
     expect(groups).toHaveLength(2);
     expect(groups[0].deliveryCity).toBe('Bangalore');
     expect(groups[1].deliveryCity).toBe('Hyderabad');
   });
 
-  test('uses deliveryLocation as deliveryCity when deliveryCity is not provided', () => {
+  test('uses deliveryLocation as deliveryCity when deliveryCity is not provided', async () => {
     const rawItems = [{ itemName: 'Laptop', deliveryLocation: 'Pune' }];
-    const groups = emailGatewayService.processLineItemsAndGroups(rawItems, {}, buyerLoc);
+    const groups = await emailGatewayService.processLineItemsAndGroups(rawItems, {}, buyerLoc);
     expect(groups[0].deliveryCity).toBe('Pune');
   });
 });
@@ -3202,7 +3203,7 @@ Hello team, sending catalog.
       expect(domainVendor.id).toBe('v-custom-corp');
 
       // Edge case: processLineItemsAndGroups with default arguments
-      const processedDefaults = emailGatewayService.processLineItemsAndGroups();
+      const processedDefaults = await emailGatewayService.processLineItemsAndGroups();
       expect(Array.isArray(processedDefaults)).toBe(true);
     });
 
