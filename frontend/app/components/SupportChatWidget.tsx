@@ -265,22 +265,11 @@ export default function SupportChatWidget() {
   return (
     <>
       {/* Floating Trigger Button with Hover Prompt */}
-      <div className="fixed bottom-5 right-5 z-50 flex items-center group">
-        {!isOpen && (
-          <div
-            onClick={() => setIsOpen(true)}
-            className="mr-3 cursor-pointer opacity-0 pointer-events-none translate-x-3 group-hover:opacity-100 group-hover:pointer-events-auto group-hover:translate-x-0 transition-all duration-300 ease-out flex items-center gap-2 px-3.5 py-2 rounded-2xl bg-white/95 dark:bg-gray-900/95 border border-indigo-100 dark:border-indigo-900/50 text-slate-800 dark:text-gray-200 shadow-xl shadow-indigo-500/10 backdrop-blur-md whitespace-nowrap text-xs font-semibold select-none"
-          >
-            <span className="text-slate-800 dark:text-gray-100 group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition-colors">
-              {strings.hoverPrompt}
-            </span>
-          </div>
-        )}
-
+      <div className="fixed bottom-5 right-5 z-50 flex flex-row-reverse items-center pointer-events-none">
         <button
           type="button"
           onClick={() => setIsOpen(!isOpen)}
-          className="relative w-12 h-12 rounded-2xl bg-gradient-to-tr from-indigo-600 via-indigo-700 to-violet-600 hover:from-indigo-500 hover:to-violet-500 active:scale-95 text-white shadow-xl shadow-indigo-500/25 flex items-center justify-center transition-all duration-200 border border-white/20 hover:scale-105"
+          className="peer group pointer-events-auto relative w-12 h-12 rounded-2xl bg-gradient-to-tr from-indigo-600 via-indigo-700 to-violet-600 hover:from-indigo-500 hover:to-violet-500 active:scale-95 text-white shadow-xl shadow-indigo-500/25 flex items-center justify-center transition-all duration-200 border border-white/20 hover:scale-105"
           title={strings.triggerTitle}
           aria-label={strings.triggerLabel}
         >
@@ -290,6 +279,16 @@ export default function SupportChatWidget() {
             <MessageSquare size={20} className="shrink-0 group-hover:scale-110 transition-transform duration-200" />
           )}
         </button>
+
+        {!isOpen && (
+          <div
+            className="mr-3 pointer-events-none opacity-0 translate-x-3 peer-hover:opacity-100 peer-hover:translate-x-0 transition-all duration-300 ease-out flex items-center gap-2 px-3.5 py-2 rounded-2xl bg-white/95 dark:bg-gray-900/95 border border-indigo-100 dark:border-indigo-900/50 text-slate-800 dark:text-gray-200 shadow-xl shadow-indigo-500/10 backdrop-blur-md whitespace-nowrap text-xs font-semibold select-none"
+          >
+            <span className="text-slate-800 dark:text-gray-100 transition-colors">
+              {strings.hoverPrompt}
+            </span>
+          </div>
+        )}
       </div>
 
       {/* Floating Chat Modal */}
