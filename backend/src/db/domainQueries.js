@@ -2720,7 +2720,7 @@ async function getRFQsFromDB(buyerAccountId = null, limit = null) {
 
 async function getRFQsPageFromDB({
   page = 1,
-  limit = 100,
+  limit = 50,
   search = '',
   status = '',
   buyer = '',
@@ -2730,7 +2730,7 @@ async function getRFQsPageFromDB({
   if (!pool.hasStorage()) return { rows: [], total: 0 };
 
   const parsedPage = Math.max(1, parseInt(page, 10) || 1);
-  const parsedLimit = Math.max(1, Math.min(parseInt(limit, 10) || 100, 500));
+  const parsedLimit = Math.max(1, Math.min(parseInt(limit, 10) || 50, 100));
   const offset = (parsedPage - 1) * parsedLimit;
 
   const pgConditions = [];

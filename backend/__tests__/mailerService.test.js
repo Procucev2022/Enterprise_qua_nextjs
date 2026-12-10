@@ -766,12 +766,12 @@ describe('mailerService', () => {
           { itemName: 'Check Valve', quantity: 5, unit: 'pcs', specifications: 'DN50 PN16' },
         ],
       };
-      process.env.VENDOR_EMAIL_GATEWAY_ADDRESS = 'vendor-gateway@example.test';
+      process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS = 'vendor-gateway@example.test';
       let msg;
       try {
-        msg = mailerService.buildRfqInviteEmail('vendor@example.com', { rfq: rfqWithSpecs });
+        msg = mailerService.buildRfqInviteEmail('vendor@example.com', { rfq: { ...rfqWithSpecs, sourcingMode: 'mode_1' }, channel: 'direct' });
       } finally {
-        delete process.env.VENDOR_EMAIL_GATEWAY_ADDRESS;
+        delete process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS;
       }
       expect(msg.html).toContain('DN100 PN16');
       expect(msg.html).toContain('DN50 PN16');
@@ -1624,40 +1624,40 @@ describe('mailerService', () => {
       expect(mailerService.vendorGatewayAddress()).toBe('');
 
       const origFrom = process.env.VENDOR_SMTP_FROM;
-      const origAddr = process.env.VENDOR_EMAIL_GATEWAY_ADDRESS;
+      const origAddr = process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS;
       try {
         process.env.VENDOR_SMTP_FROM = '"Custom Vendor Gateway" <custom@vendor.com>';
-        process.env.VENDOR_EMAIL_GATEWAY_ADDRESS = 'custom-gateway@vendor.com';
+        process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS = 'custom-gateway@vendor.com';
 
-        expect(mailerService.vendorFromAddress()).toBe('"Custom Vendor Gateway" <custom@vendor.com>');
+        expect(mailerService.vendorFromAddress()).toBe('"Procucev Enterprise" <custom-gateway@vendor.com>');
         expect(mailerService.vendorGatewayAddress()).toBe('custom-gateway@vendor.com');
       } finally {
         if (origFrom !== undefined) process.env.VENDOR_SMTP_FROM = origFrom;
         else delete process.env.VENDOR_SMTP_FROM;
-        if (origAddr !== undefined) process.env.VENDOR_EMAIL_GATEWAY_ADDRESS = origAddr;
-        else delete process.env.VENDOR_EMAIL_GATEWAY_ADDRESS;
+        if (origAddr !== undefined) process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS = origAddr;
+        else delete process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS;
       }
     });
 
     test('isVendorConfigured checks vendor SMTP credentials', () => {
-      const origUser = process.env.VENDOR_SMTP_USER;
+      const origUser = process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS;
       const origPass = process.env.VENDOR_SMTP_PASSWORD;
       const origSmtpUser = process.env.SMTP_USER;
       const origSmtpPass = process.env.SMTP_PASSWORD;
 
       try {
-        delete process.env.VENDOR_SMTP_USER;
+        delete process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS;
         delete process.env.VENDOR_SMTP_PASSWORD;
         delete process.env.SMTP_USER;
         delete process.env.SMTP_PASSWORD;
         expect(mailerService.isVendorConfigured()).toBe(false);
 
-        process.env.VENDOR_SMTP_USER = 'vendor-smtp@supplier.test';
+        process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS = 'vendor-smtp@supplier.test';
         process.env.VENDOR_SMTP_PASSWORD = 'app-password';
         expect(mailerService.isVendorConfigured()).toBe(true);
       } finally {
-        if (origUser !== undefined) process.env.VENDOR_SMTP_USER = origUser;
-        else delete process.env.VENDOR_SMTP_USER;
+        if (origUser !== undefined) process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS = origUser;
+        else delete process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS;
         if (origPass !== undefined) process.env.VENDOR_SMTP_PASSWORD = origPass;
         else delete process.env.VENDOR_SMTP_PASSWORD;
         if (origSmtpUser !== undefined) process.env.SMTP_USER = origSmtpUser;
@@ -1670,7 +1670,7 @@ describe('mailerService', () => {
     test('getVendorTransporter handles custom VENDOR_SMTP_PORT, VENDOR_SMTP_SECURE, and host configs', () => {
       let fresh;
       jest.isolateModules(() => {
-        process.env.VENDOR_SMTP_USER = 'vendor-smtp@supplier.test';
+        process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS = 'vendor-smtp@supplier.test';
         process.env.VENDOR_SMTP_PASSWORD = 'password';
         process.env.VENDOR_SMTP_HOST = 'mail.custom.com';
         process.env.VENDOR_SMTP_PORT = '2525';
@@ -1691,7 +1691,7 @@ describe('mailerService', () => {
 
       // Branch: VENDOR_SMTP_SECURE set without port
       jest.isolateModules(() => {
-        process.env.VENDOR_SMTP_USER = 'vendor-smtp@supplier.test';
+        process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS = 'vendor-smtp@supplier.test';
         process.env.VENDOR_SMTP_PASSWORD = 'password';
         delete process.env.VENDOR_SMTP_PORT;
         process.env.VENDOR_SMTP_SECURE = 'true';
@@ -1707,7 +1707,7 @@ describe('mailerService', () => {
 
       // Branch: Non-gmail without port or secure
       jest.isolateModules(() => {
-        process.env.VENDOR_SMTP_USER = 'vendor-smtp@supplier.test';
+        process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS = 'vendor-smtp@supplier.test';
         process.env.VENDOR_SMTP_PASSWORD = 'password';
         delete process.env.VENDOR_SMTP_PORT;
         delete process.env.VENDOR_SMTP_SECURE;
@@ -1728,7 +1728,7 @@ describe('mailerService', () => {
       let deliveredMsg;
       jest.isolateModules(() => {
         process.env.NODE_ENV = 'development';
-        process.env.VENDOR_SMTP_USER = 'vendor-smtp@supplier.test';
+        process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS = 'vendor-smtp@supplier.test';
         process.env.VENDOR_SMTP_PASSWORD = 'password';
         jest.doMock('nodemailer', () => ({
           createTransport: jest.fn(() => ({
@@ -1749,7 +1749,7 @@ describe('mailerService', () => {
       // Failure case
       jest.isolateModules(() => {
         process.env.NODE_ENV = 'development';
-        process.env.VENDOR_SMTP_USER = 'vendor-smtp@supplier.test';
+        process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS = 'vendor-smtp@supplier.test';
         process.env.VENDOR_SMTP_PASSWORD = 'password';
         jest.doMock('nodemailer', () => ({
           createTransport: jest.fn(() => ({
@@ -1775,7 +1775,7 @@ describe('mailerService', () => {
       let fresh;
       jest.isolateModules(() => {
         process.env.NODE_ENV = 'development';
-        process.env.VENDOR_SMTP_USER = 'vendor-smtp@supplier.test';
+        process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS = 'vendor-smtp@supplier.test';
         process.env.VENDOR_SMTP_PASSWORD = 'password';
         process.env.GMAIL_CLIENT_ID = 'client-id';
         process.env.GMAIL_CLIENT_SECRET = 'client-secret';
@@ -1819,9 +1819,8 @@ describe('mailerService', () => {
       afterEach(() => {
         delete process.env.GMAIL_CLIENT_ID;
         delete process.env.GMAIL_CLIENT_SECRET;
-        delete process.env.VENDOR_GMAIL_REFRESH_TOKEN;
-        delete process.env.VENDOR_GMAIL_SENDER_EMAIL;
-        delete process.env.VENDOR_SMTP_USER;
+        delete process.env.VENDOR_DIRECT_RFQ_GMAIL_REFRESH_TOKEN;
+        delete process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS;
         delete process.env.VENDOR_SMTP_PASSWORD;
       });
 
@@ -1842,13 +1841,13 @@ describe('mailerService', () => {
         jest.isolateModules(() => {
           process.env.GMAIL_CLIENT_ID = 'client-id';
           process.env.GMAIL_CLIENT_SECRET = 'client-secret';
-          process.env.VENDOR_GMAIL_REFRESH_TOKEN = 'vendor-refresh-token';
+          process.env.VENDOR_DIRECT_RFQ_GMAIL_REFRESH_TOKEN = 'vendor-refresh-token';
           fresh = require('../src/services/mailerService');
         });
         expect(fresh.isVendorGmailApiConfigured()).toBe(true);
       });
 
-      test('deliverVendor prefers the dedicated vendor Gmail mailbox over VENDOR_SMTP_*, and sends from VENDOR_GMAIL_SENDER_EMAIL', async () => {
+      test('deliverVendor prefers the dedicated vendor Gmail mailbox over VENDOR_SMTP_*, and sends from VENDOR_DIRECT_RFQ_EMAIL_ADDRESS', async () => {
         let fresh;
         let sendArgs;
         let createTransport;
@@ -1856,11 +1855,10 @@ describe('mailerService', () => {
           process.env.NODE_ENV = 'development';
           process.env.GMAIL_CLIENT_ID = 'client-id';
           process.env.GMAIL_CLIENT_SECRET = 'client-secret';
-          process.env.VENDOR_GMAIL_REFRESH_TOKEN = 'vendor-refresh-token';
-          process.env.VENDOR_GMAIL_SENDER_EMAIL = 'vendor-smtp@supplier.test';
+          process.env.VENDOR_DIRECT_RFQ_GMAIL_REFRESH_TOKEN = 'vendor-refresh-token';
+          process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS = 'vendor-smtp@supplier.test';
           // Present but must never be touched — vendor Gmail API takes
           // priority, so this transporter should never even be built.
-          process.env.VENDOR_SMTP_USER = 'vendor-smtp@supplier.test';
           process.env.VENDOR_SMTP_PASSWORD = 'password';
           createTransport = jest.fn();
           jest.doMock('nodemailer', () => ({ createTransport }));

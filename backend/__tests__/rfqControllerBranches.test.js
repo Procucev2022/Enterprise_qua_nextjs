@@ -2803,7 +2803,7 @@ describe('rfqController Comprehensive Branch Coverage', () => {
           listRes,
           next
         );
-        expect(syncSpy).toHaveBeenCalledWith(true, 'buyer-sync-1', 200);
+        expect(syncSpy).toHaveBeenCalledWith(true, 'buyer-sync-1', 50);
         expect(listRes.setHeader).toHaveBeenCalledWith('Cache-Control', 'private, no-cache, no-store, must-revalidate');
         expect(listRes.data.data[0].status).toBe('Closed');
 

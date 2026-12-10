@@ -4828,8 +4828,8 @@ class StoreService {
     if (!pool.hasStorage()) return this.getRFQs(buyerAccountId);
     const now = Date.now();
     const effectiveLimit = Number.isInteger(Number(limit)) && Number(limit) > 0
-      ? Math.min(Number(limit), 500)
-      : (buyerAccountId ? 100 : 200);
+      ? Math.min(Number(limit), 100)
+      : 50;
     const cacheKey = buyerAccountId || '__all__';
     const lastSync = buyerAccountId ? this._lastRfqSyncMap.get(cacheKey) : this._lastRfqSyncTime;
     if (!force && lastSync && (now - lastSync < 25000)) {
@@ -4886,7 +4886,7 @@ class StoreService {
 
   async getRFQsPage({
     page = 1,
-    limit = 100,
+    limit = 50,
     search = '',
     status = '',
     buyer = '',
@@ -4894,7 +4894,7 @@ class StoreService {
     endDate = '',
   } = {}) {
     const parsedPage = Math.max(1, parseInt(page, 10) || 1);
-    const parsedLimit = Math.max(1, Math.min(parseInt(limit, 10) || 100, 500));
+    const parsedLimit = Math.max(1, Math.min(parseInt(limit, 10) || 50, 100));
 
     if (pool.hasStorage()) {
       const { rows, total } = await domainQueries.getRFQsPageFromDB({
