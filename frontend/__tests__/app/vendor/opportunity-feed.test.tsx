@@ -2621,3 +2621,69 @@ describe('OpportunityFeed: the server decides whether the vendor was invited', (
     expect(screen.queryByText(/Upgrade to Premium Sourcing Plan/i)).not.toBeInTheDocument();
   });
 });
+
+describe('OpportunityFeed: Mode 2 Hybrid Sourcing classification and download gate', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  test('Mode 2 procucev_network vendor sees Open Network (not Client Exclusive) even with category+pincode match, and cannot submit quote until downloaded', async () => {
+    serveRFQs([
+      {
+        ...DIRECT_STEEL,
+        id: 'rfq-m2-net',
+        rfqNumber: 'RFQ-M2-NET-01',
+        title: 'Mode 2 Network Spares',
+        sourcingMode: 'mode_2',
+        deliveryPincode: '411001',
+        assignedVendors: [],
+        viewerAssignment: {
+          hasAssignedVendors: true,
+          isAssigned: true,
+          isDirectClient: false,
+          source: 'procucev_network',
+        },
+      },
+    ]);
+
+    await renderFeed({ subscription: 'premium', downloadsUsed: 0 });
+
+    expect(screen.getByText('Open Network')).toBeInTheDocument();
+    expect(screen.queryByText('Client Exclusive')).not.toBeInTheDocument();
+
+    const submitBtn = screen.getByRole('button', { name: 'Submit Quote' });
+    expect(submitBtn).toBeDisabled();
+
+    await act(async () => {
+      fireEvent.click(downloadButtons()[0]);
+    });
+
+    await waitFor(() => expect(screen.getByText('RFQ Downloaded')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Submit Quote' })).toBeEnabled());
+  });
+
+  test('Mode 2 buyer_uploaded vendor still sees Client Exclusive and can submit quote without downloading', async () => {
+    serveRFQs([
+      {
+        ...DIRECT_OWN,
+        id: 'rfq-m2-own',
+        rfqNumber: 'RFQ-M2-OWN-01',
+        title: 'Mode 2 Own Roster Spares',
+        sourcingMode: 'mode_2',
+        assignedVendors: [],
+        viewerAssignment: {
+          hasAssignedVendors: true,
+          isAssigned: true,
+          isDirectClient: true,
+          source: 'buyer_uploaded',
+        },
+      },
+    ]);
+
+    await renderFeed({ subscription: 'premium', downloadsUsed: 5 });
+
+    expect(screen.getByText('Client Exclusive')).toBeInTheDocument();
+    expect(screen.queryByText('Open Network')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Submit Quote' })).toBeEnabled();
+  });
+});
