@@ -375,3 +375,108 @@ describe('claiming an auto-created migrated profile', () => {
     expect(duplicateCount).toBe(2);
   });
 });
+
+describe('identityQueries.findVendorUsersByEmailSearch & Invite Vendors auto-provision fallback', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test('findVendorUsersByEmailSearch returns empty for blank/non-@/no-storage and filters active vendor roles on prefix & @domain queries', async () => {
+    jest.spyOn(pool, 'hasStorage').mockReturnValueOnce(false);
+    await expect(identityQueries.findVendorUsersByEmailSearch('veerababu.v@procucev.com')).resolves.toEqual([]);
+
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+    await expect(identityQueries.findVendorUsersByEmailSearch('')).resolves.toEqual([]);
+    await expect(identityQueries.findVendorUsersByEmailSearch('veerababu')).resolves.toEqual([]);
+
+    const poolRowsSpy = jest.spyOn(pool, 'rows').mockResolvedValueOnce([
+      { uuid: 'u-v', username: 'veerababu.v@procucev.com', full_name: 'veerababu', role_name: 'vendor', is_active: 1 },
+      { uuid: 'u-b', username: 'veerababu.v@procucev.com', full_name: 'veerababu', role_name: 'buyer', is_active: 1 },
+      { uuid: 'u-i', username: 'inactive@procucev.com', full_name: 'inactive', role_name: 'vendor', is_active: 0 },
+    ]);
+
+    const prefixMatches = await identityQueries.findVendorUsersByEmailSearch('veerababu.v@pro', 5);
+    expect(prefixMatches).toHaveLength(1);
+    expect(prefixMatches[0]).toMatchObject({ id: 'u-v', email: 'veerababu.v@procucev.com', role: 'vendor' });
+    expect(poolRowsSpy).toHaveBeenCalledWith(
+      expect.stringContaining('lower(u.username) like lower($1)'),
+      ['veerababu.v@pro%', 5],
+      expect.objectContaining({
+        d1: true,
+        d1Text: expect.stringContaining('u.username COLLATE NOCASE >= $1 and u.username COLLATE NOCASE < $2'),
+        d1Params: ['veerababu.v@pro', 'veerababu.v@prp', 5],
+      })
+    );
+
+    poolRowsSpy.mockResolvedValueOnce([
+      { uuid: 'u-dom', username: 'user@procucev.com', full_name: 'Domain User', role_name: 'vendor', is_active: true },
+    ]);
+    const domainMatches = await identityQueries.findVendorUsersByEmailSearch('@procucev.com', 10);
+    expect(domainMatches).toHaveLength(1);
+    expect(poolRowsSpy).toHaveBeenLastCalledWith(
+      expect.any(String),
+      ['%@procucev.com%', 10],
+      expect.objectContaining({
+        d1Text: expect.stringContaining('u.username COLLATE NOCASE LIKE $1'),
+        d1Params: ['%@procucev.com%', 10],
+      })
+    );
+  });
+
+  test('getVendors auto-provisions and returns missing vendor identity on unfiltered page-1 @ search', async () => {
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+    jest.spyOn(domainQueries, 'getVendorsPageFromDB').mockResolvedValue({ rows: [], total: 0 });
+    jest.spyOn(identityQueries, 'findVendorUsersByEmailSearch').mockResolvedValueOnce([
+      { id: 'u-veera', email: 'veerababu.v@procucev.com', name: 'veerababu', orgName: 'Veera Solutions', role: 'vendor', isActive: true },
+    ]);
+    const ensureSpy = jest.spyOn(storeService, 'ensureVendorProfileForUser').mockResolvedValueOnce({
+      id: 'v-veera-auto',
+      name: 'Veera Solutions',
+      email: 'veerababu.v@procucev.com',
+      status: 'PENDING EVALUATION',
+      source: 'migrated_identity',
+    });
+
+    const res = { status: jest.fn(() => res), json: jest.fn(() => res) };
+    const next = jest.fn();
+    await vendorController.getVendors(
+      {
+        query: { buyerId: 'all', page: '1', pageSize: '50', search: 'veerababu.v@pro' },
+        user: { id: 'cm-1', role: 'category_manager', email: 'cm@procucev.com' },
+      },
+      res,
+      next
+    );
+
+    expect(next).not.toHaveBeenCalled();
+    expect(ensureSpy).toHaveBeenCalledTimes(1);
+    const payload = res.json.mock.calls[0][0];
+    expect(payload.success).toBe(true);
+    expect(payload.data).toHaveLength(1);
+    expect(payload.data[0]).toMatchObject({ id: 'v-veera-auto', email: 'veerababu.v@procucev.com' });
+    expect(payload.pagination.total).toBe(1);
+  });
+
+  test('getVendors skips identity fallback when narrowing filters are active and handles fallback errors cleanly', async () => {
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+    jest.spyOn(domainQueries, 'getVendorsPageFromDB').mockResolvedValue({ rows: [], total: 0 });
+    const findSpy = jest.spyOn(identityQueries, 'findVendorUsersByEmailSearch').mockRejectedValueOnce(new Error('identity timeout'));
+
+    const res1 = { status: jest.fn(() => res1), json: jest.fn(() => res1) };
+    await vendorController.getVendors(
+      { query: { buyerId: 'all', page: '1', pageSize: '50', search: 'veerababu.v@pro', category: 'IT' }, user: TEST_USERS.categoryManager },
+      res1,
+      jest.fn()
+    );
+    expect(res1.json.mock.calls[0][0].data).toEqual([]);
+    expect(findSpy).not.toHaveBeenCalled();
+
+    const res2 = { status: jest.fn(() => res2), json: jest.fn(() => res2) };
+    await vendorController.getVendors(
+      { query: { buyerId: 'all', page: '1', pageSize: '50', search: 'veerababu.v@procucev.com' }, user: TEST_USERS.categoryManager },
+      res2,
+      jest.fn()
+    );
+    expect(res2.json.mock.calls[0][0].data).toEqual([]);
+  });
+});
