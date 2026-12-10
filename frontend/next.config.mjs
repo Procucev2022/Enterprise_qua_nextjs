@@ -69,6 +69,9 @@ const nextConfig = {
     // stale. Forcing every navigation to be treated as stale makes each visit
     // to a route always mount fresh, matching what a user actually expects
     // from clicking a sidebar link.
+    // Allow long-running AI document extractions (e.g. 500-item PDFs) to complete
+    // over the Next.js dev rewrite proxy instead of hitting Next's 30s default.
+    proxyTimeout: 180_000,
     staleTimes: {
       dynamic: 0,
       static: 0,
