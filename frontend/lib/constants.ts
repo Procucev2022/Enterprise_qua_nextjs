@@ -80,6 +80,32 @@ export function normalizeSourcingMode(mode?: string | null): SourcingMode | null
   return RFQ_MODE_MAP[key] || null;
 }
 
+/** Returns true when a Mode 2 RFQ assignment belongs to a Procucev network vendor rather than the buyer's own directory. */
+export function isMode2ProcucevAssignment(
+  rfqOrOpp?: {
+    sourcingMode?: string | null;
+    viewerAssignment?: { isDirectClient?: boolean; source?: string | null } | null;
+    assignedVendors?: Array<{ source?: string | null } | string> | null;
+  } | null
+): boolean {
+  if (!rfqOrOpp) return false;
+  if (normalizeSourcingMode(rfqOrOpp.sourcingMode) !== RFQ_MODES.MODE_2) return false;
+  const assignment = rfqOrOpp.viewerAssignment;
+  if (assignment) {
+    if (assignment.isDirectClient === false) return true;
+    if (String(assignment.source || '').trim().toLowerCase() === 'procucev_network') return true;
+    if (assignment.isDirectClient === true) return false;
+  }
+  const assigned = Array.isArray(rfqOrOpp.assignedVendors) ? rfqOrOpp.assignedVendors : [];
+  if (
+    assigned.length > 0 &&
+    assigned.some((v) => typeof v === 'object' && v !== null && String(v.source || '').trim().toLowerCase() === 'procucev_network')
+  ) {
+    return true;
+  }
+  return false;
+}
+
 /** Returns true when an RFQ sourcing mode supports "+ Add Vendor" on RFQ Details (Mode 1, 2, or 3). */
 export function isDirectVendorAddSupportedRfqMode(mode?: string | number | null): boolean {
   if (mode === null || mode === undefined || mode === '') return false;

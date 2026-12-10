@@ -80,6 +80,7 @@ import {
   isPlaceholderVendorCategory,
   normalizeVendorCategoryList,
   isVendorActive,
+  isMode2ProcucevAssignment,
   resolveBuyerSourcingMode,
   resolveVendorDisplayName,
   VENDOR_ACTIVE_STATUSES,
@@ -145,7 +146,8 @@ function buildOpportunityFromRFQ(rfq: RFQItem): VendorOpportunity {
     mode === 'mode_0' ||
     mode === 'v0' ||
     mode === 'version_0' ||
-    Boolean((rfq as any).isPublic);
+    Boolean((rfq as any).isPublic) ||
+    isMode2ProcucevAssignment(rfq);
 
   const isBuyerHidden = Boolean(rfq.buyerDetailsHidden);
 

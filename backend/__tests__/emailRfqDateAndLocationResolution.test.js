@@ -126,8 +126,11 @@ describe('Email-to-RFQ Delivery Date & Address Resolution', () => {
         ],
       });
 
-      const res1 = await pincodeService.resolveEmailDeliveryLocation({ pincode: '400021' }, buyerLoc);
-      const res2 = await pincodeService.resolveEmailDeliveryLocation({ pincode: '400021' }, buyerLoc);
+      const [res1, res2] = await Promise.all([
+        pincodeService.resolveEmailDeliveryLocation({ pincode: '400021' }, buyerLoc),
+        pincodeService.resolveEmailDeliveryLocation({ pincode: '400021' }, buyerLoc),
+      ]);
+      const res3 = await pincodeService.resolveEmailDeliveryLocation({ pincode: '400021' }, buyerLoc);
 
       expect(res1).toEqual({
         city: 'Mumbai',
@@ -137,6 +140,7 @@ describe('Email-to-RFQ Delivery Date & Address Resolution', () => {
         hasExplicitLocation: true,
       });
       expect(res2).toEqual(res1);
+      expect(res3).toEqual(res1);
       expect(globalThis.fetch).toHaveBeenCalledTimes(1);
     });
 

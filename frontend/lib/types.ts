@@ -692,6 +692,10 @@ export interface VendorRfqViewerAssignment {
   hasAssignedVendors: boolean;
   /** The signed-in vendor is on that list, by id, email or name. */
   isAssigned: boolean;
+  /** Assignment provenance for Mode 2 ('buyer_uploaded' vs 'procucev_network'). */
+  source?: string;
+  /** True when the vendor is on the buyer's own directory for this RFQ (Client Exclusive). */
+  isDirectClient?: boolean;
 }
 
 export interface RFQItem {

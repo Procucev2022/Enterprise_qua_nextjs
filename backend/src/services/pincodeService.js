@@ -17,6 +17,7 @@ const DUMMY_PINCODE_SET = new Set([
 const POSTAL_API_TIMEOUT_MS = 6000;
 const POSTAL_CACHE_MAX_ENTRIES = 500;
 const postalLookupCache = new Map();
+const inFlightPostalRequests = new Map();
 
 /**
  * Canonical primary city + head-office PIN code for every Indian state/UT.
@@ -64,6 +65,7 @@ const STATE_PRIMARY_LOCATION = Object.freeze({
 
 function clearPostalLookupCache() {
   postalLookupCache.clear();
+  inFlightPostalRequests.clear();
 }
 
 function getPostalApiBaseUrl() {
@@ -78,7 +80,8 @@ function cacheSet(key, value) {
 }
 
 /**
- * Queries the Postal PIN Code API (`api.postalpincode.in`) with caching and a 6s timeout.
+ * Queries the Postal PIN Code API (`api.postalpincode.in`) with caching, in-flight
+ * request deduplication (preventing TOCTOU cache races), and a 6s timeout.
  * Returns the PostOffice array on success, or [] on error/miss.
  */
 async function fetchPostalOffices(endpointPath) {
@@ -86,33 +89,42 @@ async function fetchPostalOffices(endpointPath) {
   if (postalLookupCache.has(cacheKey)) {
     return postalLookupCache.get(cacheKey);
   }
+  if (inFlightPostalRequests.has(cacheKey)) {
+    return inFlightPostalRequests.get(cacheKey);
+  }
   const isMockedFetch = typeof globalThis.fetch === 'function' && Boolean(globalThis.fetch._isMockFunction || globalThis.fetch.mock);
   if (typeof globalThis.fetch !== 'function' || (process.env.NODE_ENV === 'test' && !isMockedFetch)) {
     return [];
   }
 
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), POSTAL_API_TIMEOUT_MS);
-  try {
-    const response = await globalThis.fetch(`${getPostalApiBaseUrl()}${endpointPath}`, {
-      signal: controller.signal,
-    });
-    if (!response || !response.ok) {
+  const requestPromise = (async () => {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), POSTAL_API_TIMEOUT_MS);
+    try {
+      const response = await globalThis.fetch(`${getPostalApiBaseUrl()}${endpointPath}`, {
+        signal: controller.signal,
+      });
+      if (!response || !response.ok) {
+        return [];
+      }
+      const data = await response.json();
+      const first = Array.isArray(data) ? data[0] : null;
+      const offices = first && first.Status === 'Success' && Array.isArray(first.PostOffice)
+        ? first.PostOffice
+        : [];
+      cacheSet(cacheKey, offices);
+      return offices;
+    } catch (err) {
+      logger.warn('Postal PIN lookup failed; falling back to local resolution', { endpointPath, error: err && err.message }, 'PINCODE_SERVICE');
       return [];
+    } finally {
+      clearTimeout(timeout);
+      inFlightPostalRequests.delete(cacheKey);
     }
-    const data = await response.json();
-    const first = Array.isArray(data) ? data[0] : null;
-    const offices = first && first.Status === 'Success' && Array.isArray(first.PostOffice)
-      ? first.PostOffice
-      : [];
-    cacheSet(cacheKey, offices);
-    return offices;
-  } catch (err) {
-    logger.warn('Postal PIN lookup failed; falling back to local resolution', { endpointPath, error: err && err.message }, 'PINCODE_SERVICE');
-    return [];
-  } finally {
-    clearTimeout(timeout);
-  }
+  })();
+
+  inFlightPostalRequests.set(cacheKey, requestPromise);
+  return requestPromise;
 }
 
 function canonicalizeStateName(rawState) {

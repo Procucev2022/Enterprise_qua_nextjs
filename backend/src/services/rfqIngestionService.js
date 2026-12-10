@@ -450,16 +450,16 @@ function classifyLineItem(item, payloadCategory, payloadMinorCategory) {
  * Returns YYYY-MM-DD in Asia/Kolkata (IST) for `date` + `offsetDays` calendar days.
  */
 function getIstDateString(date = new Date(), offsetDays = 0) {
-  const istParts = new Intl.DateTimeFormat('en-CA', {
+  const parts = {};
+  for (const p of new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Asia/Kolkata',
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
-  }).formatToParts(date);
-  const year = Number(istParts.find((p) => p.type === 'year')?.value);
-  const month = Number(istParts.find((p) => p.type === 'month')?.value);
-  const day = Number(istParts.find((p) => p.type === 'day')?.value);
-  const utcMidnight = new Date(Date.UTC(year, month - 1, day + offsetDays));
+  }).formatToParts(date)) {
+    parts[p.type] = p.value;
+  }
+  const utcMidnight = new Date(Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day) + offsetDays));
   return utcMidnight.toISOString().slice(0, 10);
 }
 

@@ -3027,7 +3027,7 @@ class StoreService {
    *  - vendor.mappedBuyerIds / vendor.buyerIds includes rfq.buyerAccountId
    *  - or the resolved buyerAccount for the RFQ matches the vendor's buyer fields.
    */
-  isVendorMappedToRfqBuyer(vendor, rfq) {
+  isVendorMappedToRfqBuyer(vendor, rfq, { ignoreInvitations = false } = {}) {
     if (!vendor || !rfq) return false;
 
     const rfqBuyerId = rfq.buyerAccountId ? String(rfq.buyerAccountId).trim().toLowerCase() : null;
@@ -3103,7 +3103,7 @@ class StoreService {
     }
 
     // Direct invitation match: buyer specifically assigned or invited this vendor to this private RFQ
-    if (Array.isArray(rfq.assignedVendors)) {
+    if (!ignoreInvitations && Array.isArray(rfq.assignedVendors)) {
       const isAssigned = rfq.assignedVendors.some((av) => {
         if (!av) return false;
         const avId = av.id ? String(av.id).trim().toLowerCase() : null;
@@ -3114,7 +3114,7 @@ class StoreService {
       if (isAssigned) return true;
     }
 
-    if (rfq.followUpData && Array.isArray(rfq.followUpData.vendors)) {
+    if (!ignoreInvitations && rfq.followUpData && Array.isArray(rfq.followUpData.vendors)) {
       const isInvited = rfq.followUpData.vendors.some((fv) => {
         if (!fv) return false;
         const fvId = (fv.id || fv.vendorId) ? String(fv.id || fv.vendorId).trim().toLowerCase() : null;
@@ -3166,6 +3166,13 @@ class StoreService {
       : undefined;
   }
 
+  _isBuyerMappedForRfq(vendor, rfq) {
+    if (!vendor || !rfq) return false;
+    const mode = String(rfq.sourcingMode || '').trim().toLowerCase();
+    const isMode2 = mode === 'mode_2' || mode === 'v2' || mode === 'version_2';
+    return this.isVendorMappedToRfqBuyer(vendor, rfq, { ignoreInvitations: isMode2 });
+  }
+
   checkVendorQuotationEligibility(vendorOrId, rfq = null) {
     const vendor = typeof vendorOrId === 'string' ? this.getVendorById(vendorOrId, 'all') : vendorOrId;
     if (!vendor) {
@@ -3180,7 +3187,7 @@ class StoreService {
     }
 
     const hasUnlimitedQuotes = hasUnlimitedQuoteAccess(vendor);
-    const isBuyerMapped = Boolean(rfq && this.isVendorMappedToRfqBuyer(vendor, rfq));
+    const isBuyerMapped = Boolean(rfq && this._isBuyerMappedForRfq(vendor, rfq));
 
     const plan = String(vendor.subscriptionPlan || 'premium').toLowerCase();
     const planQuota = this.effectiveVendorPlanQuota(vendor, hasUnlimitedQuotes ? undefined : VENDOR_PLAN_RFQ_QUOTA[plan]);
@@ -3314,8 +3321,9 @@ class StoreService {
     const rfq = this.getRFQById(rfqIdOrNumber);
 
     // Direct buyer-mapped vendors always have access without lock on private (non-public) RFQs
+    // On Mode 2 (Hybrid), ignore invitation lists so procucev_network vendors still require download/unlock.
     const isPublic = this.isPublicRfq(rfq);
-    if (rfq && !isPublic && this.isVendorMappedToRfqBuyer(vendor, rfq)) {
+    if (rfq && !isPublic && this._isBuyerMappedForRfq(vendor, rfq)) {
       return true;
     }
 
@@ -3427,7 +3435,7 @@ class StoreService {
 
     // Check if vendor has permission to access the RFQ
     const isPublicRfq = this.isPublicRfq(rfq);
-    const isBuyerMapped = this.isVendorMappedToRfqBuyer(vendor, rfq);
+    const isBuyerMapped = this._isBuyerMappedForRfq(vendor, rfq);
     const isDirect = !isPublicRfq && isBuyerMapped;
     const unlockedList = Array.isArray(vendor.unlockedRfqIds) ? [...vendor.unlockedRfqIds] : [];
     const normRfqId = String(rfq.id);
@@ -5119,16 +5127,18 @@ class StoreService {
       resolvedLocation = [resolvedCity, resolvedState, resolvedPincode].filter(Boolean).join(', ');
     }
 
-    const resolvedDeadline = rfqData.deadline
-      ? (new Date(rfqData.deadline) >= new Date() ? rfqData.deadline : rfqIngestionService.ensureFutureDeliveryDate(rfqData.deadline, 5))
-      : (rfqData.targetDeliveryDate
-        ? rfqIngestionService.ensureFutureDeliveryDate(rfqData.targetDeliveryDate, 5)
-        : rfqIngestionService.ensureFutureDeliveryDate(null, 5));
-    const resolvedTargetDeliveryDate = rfqData.targetDeliveryDate
-      ? rfqIngestionService.ensureFutureDeliveryDate(rfqData.targetDeliveryDate, 5)
-      : (rfqData.deadline
-        ? rfqIngestionService.ensureFutureDeliveryDate(rfqData.deadline, 5)
-        : rfqIngestionService.ensureFutureDeliveryDate(null, 5));
+    const resolveFutureDateField = (primary, secondary) => {
+      const chosen = primary || secondary;
+      if (!chosen) return rfqIngestionService.ensureFutureDeliveryDate(null, 5);
+      if (/^\d{4}-\d{2}-\d{2}$/.test(String(chosen).trim())) {
+        return rfqIngestionService.ensureFutureDeliveryDate(chosen, 5);
+      }
+      return new Date(chosen) >= new Date()
+        ? chosen
+        : rfqIngestionService.ensureFutureDeliveryDate(chosen, 5);
+    };
+    const resolvedDeadline = resolveFutureDateField(rfqData.deadline, rfqData.targetDeliveryDate);
+    const resolvedTargetDeliveryDate = resolveFutureDateField(rfqData.targetDeliveryDate, rfqData.deadline);
 
     // Closing is creation time plus RFQ_AUTO_CLOSE_AFTER_MS, clamped so it does not exceed targetDeliveryDate.
     const rawClosingMs = (parseStoredRfqTime(createdAt) ?? Date.now()) + RFQ_AUTO_CLOSE_AFTER_MS;
