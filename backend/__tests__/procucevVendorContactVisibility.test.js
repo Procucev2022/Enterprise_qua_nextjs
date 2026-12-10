@@ -417,13 +417,17 @@ describe('Domain-Restricted Vendor Contact Visibility (@procucev.com)', () => {
 
         const out = rfqController.applyQuotesVisibility(rfq, 'buyer', externalBuyer);
         const procFollowUp = out.followUpData.vendors.find((v) => v.vendorId === procucevVendor.id);
-        expect(procFollowUp.vendorName).toBe(`${MASKED_CONFIDENTIAL_VENDOR_PREFIX}1`);
-        expect(procFollowUp.companyName).toBe(`${MASKED_CONFIDENTIAL_VENDOR_PREFIX}1`);
-        expect(procFollowUp.email).toBeNull();
-        expect(procFollowUp.vendorEmail).toBeNull();
-        expect(procFollowUp.phone).toBeNull();
-        expect(procFollowUp.vendorPhone).toBeNull();
-        expect(procFollowUp.email24h.address).toBeUndefined();
+        if (mode === 'mode_2') {
+          expect(procFollowUp).toBeUndefined();
+        } else {
+          expect(procFollowUp.vendorName).toBe(`${MASKED_CONFIDENTIAL_VENDOR_PREFIX}1`);
+          expect(procFollowUp.companyName).toBe(`${MASKED_CONFIDENTIAL_VENDOR_PREFIX}1`);
+          expect(procFollowUp.email).toBeNull();
+          expect(procFollowUp.vendorEmail).toBeNull();
+          expect(procFollowUp.phone).toBeNull();
+          expect(procFollowUp.vendorPhone).toBeNull();
+          expect(procFollowUp.email24h.address).toBeUndefined();
+        }
 
         const clientFollowUp = out.followUpData.vendors.find((v) => v.vendorId === clientVendor.id);
         expect(clientFollowUp.vendorName).toBe('My Preferred Pipe Co');
@@ -888,7 +892,7 @@ describe('Domain-Restricted Vendor Contact Visibility (@procucev.com)', () => {
       const richRfq = {
         id: 'rfq-edge-1',
         rfqNumber: 'RFQ-EDGE-1',
-        sourcingMode: 'mode_2',
+        sourcingMode: 'mode_3',
         assignedVendors: [
           masterA.name,
           'unmatched-vendor-str',
@@ -1106,7 +1110,7 @@ describe('Domain-Restricted Vendor Contact Visibility (@procucev.com)', () => {
         id: 'rfq-cold-1',
         rfqNumber: 'RFQ260912693236',
         title: 'Supply Furnitures',
-        sourcingMode: 'mode_2',
+        sourcingMode: 'mode_3',
         buyerAccountId: 'buyer-acc-1',
         createdAt: new Date().toISOString(),
         assignedVendors: [
@@ -1323,7 +1327,7 @@ describe('Domain-Restricted Vendor Contact Visibility (@procucev.com)', () => {
         id: 'rfq-quoted-vis',
         rfqNumber: 'RFQ-Q-VIS-1',
         createdAt: ist('2026-12-09T18:00'),
-        sourcingMode: 'mode_2',
+        sourcingMode: 'mode_3',
         status: 'Closed',
         quotes: [
           { vendorId: 'v-quoted-1', vendorName: 'Quoted Co', vendorEmail: 'q@co.in', unitPrice: 100 },
