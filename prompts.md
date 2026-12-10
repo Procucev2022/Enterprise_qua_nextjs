@@ -12054,6 +12054,74 @@ Can we specify gemini model order in env?
 Thinking method should be highest for RFQ via email, as we have sufficient time & this is backend operation, we want best accuracy
 ```
 
+---
+
+### Prompt 548
+
+**Timestamp**: 2026-12-10T10:20:08+05:30
+
+```text
+, beherachandan38@gmail.com is in procucev databse, i also confirmed the same checking in vendor directory added by buyer, but when i raised RFQ in mode 2, that RFQ is showing as client exclusive and it is by default open for quotation submission
+check what is the issue here?
+```
+
+---
+
+### Prompt 549
+
+**Timestamp**: 2026-12-10T10:43:07+05:30
+
+```text
+tell me the all mode and invite vendor description also
+```
+
+---
+
+### Prompt 550
+
+**Timestamp**: 2026-12-10T10:49:44+05:30
+
+```text
+Implement the following targeted fix for Mode 2 (`mode_2` — Hybrid Sourcing) only. Do NOT change any behavior, UI, or logic for `mode_0`, `mode_1`, or `mode_3`, and do NOT break any existing functionality. Reuse existing helpers, components, serializers, and validation middleware instead of duplicating code.
+
+### 1. Strict Scope Guardrails
+- Keep `mode_0`, `mode_1`, and `mode_3` completely untouched.
+- Reuse existing code paths across `storeService.js`, `rfqController.js`, `store.tsx`, `opportunity-feed.tsx`, `uiStrings.ts`, and existing quote/download validation helpers.
+
+### 2. Mode 2 — Buyer Side (Hide Procucev Vendor Details & Restrict Selection to Buyer's Own Vendors)
+- **Vendor Selection (RFQ Creation & `+ Add Vendor`):** When `mode === 'mode_2'`, only display and allow the buyer to select from their own internal/empanelled Vendor Directory (`buyer_uploaded` / buyer-owned vendors). Do NOT list, search, or expose Procucev network database vendors to the buyer.
+- **Buyer RFQ Details & API Serialization:** In `rfqController.js` and buyer-facing RFQ detail views for `mode_2`, filter/omit `procucev_network` vendor details from the buyer's assigned/invited vendor list so the buyer never sees Procucev network vendor identities or contact details (only show the buyer's own selected vendors).
+- **Backend Assignment Tagging (`storeService.js`):** Preserve `source: 'buyer_uploaded'` for buyer-selected vendors and `source: 'procucev_network'` for auto-matched Procucev network vendors in `assignedVendors`.
+
+### 3. Mode 2 — Vendor Side (Open Network + Mandatory RFQ Download Before Quotation Submission)
+- **Explicit Assignment Provenance (`rfqController.js` & `store.tsx`):**
+  - In `stripCompetitorDataForVendor`, include the viewing vendor's assignment provenance in `viewerAssignment` (e.g., `source` / `isDirectClient`), distinguishing buyer-directory vendors (`buyer_uploaded`) from Procucev network vendors (`procucev_network`).
+  - Update `buildOpportunityFromRFQ` in `store.tsx` so `mode_2` does not blindly default `procucev_network` vendors to `direct_invitation`.
+- **Feed Classification & Download Gate (`opportunity-feed.tsx`):**
+  - In `isOwnBuyerRfq(opp)`, do NOT allow `checkCategoryAndPincodeMatch(opp)` to short-circuit and return `true` for `procucev_network` vendors on `mode_2` (keep category/pincode matching strictly for rendering the `Primary Category Match` badge).
+  - For any `procucev_network` vendor on a `mode_2` RFQ (not in the buyer's Vendor Directory):
+    - Classify as **Open Network** (`isDirect = false`, `isDirectClient = false`), NOT **Client Exclusive**.
+    - Enforce the existing credit/subscription check and **mandatory RFQ download gate** (`requiresDownload = true`, `isDownloaded` based on actual download state, NOT `isDirectClient`).
+    - Keep the **Submit Quote** button locked/disabled until the vendor has downloaded the RFQ; enable quotation submission only after download is completed.
+  - Keep buyer-owned vendors (`buyer_uploaded`) on `mode_2` as **Client Exclusive** (`isDirectClient = true`) with their existing immediate quote submission flow.
+
+### 4. Backend Quote Submission Guard & Regression Tests
+- **Backend Enforcement:** On the quote submission endpoint/service, verify that for `mode_2` RFQs, any vendor with `source === 'procucev_network'` (or not mapped to that buyer) must have completed the RFQ download/unlock requirement before a quotation can be created—preventing UI bypasses.
+- **Automated Tests (`opportunity-feed.test.tsx` & backend tests):** Add regression test cases verifying:
+  1. On `mode_2`, a `procucev_network` vendor sees **Open Network** (never **Client Exclusive**), cannot submit a quote before downloading the RFQ, and can submit only after downloading.
+  2. On `mode_2`, a buyer's own directory vendor (`buyer_uploaded`) still sees **Client Exclusive** and can quote without a download gate.
+  3. On `mode_2`, buyer-facing views/selectors do not expose `procucev_network` vendor details and only allow selecting the buyer's own vendors.
+  4. `mode_0`, `mode_1`, and `mode_3` existing tests and behaviors pass with zero regressions.
+```
+
+---
+
+### Prompt 551
+
+**Timestamp**: 2026-12-10T11:22:27+05:30
+
+```text
+create the pr and pass all the coverages gemini pr check and ai review and ready to merge in test-v3
 ## 2026-12-10T11:17:06+05:30
 
 ```markdown
@@ -12081,4 +12149,34 @@ Fix these three connected vendor-credential issues by reusing existing input/val
 
 ```markdown
 create the pr and pass  all the coverages and gemini pr and ai review and ready to merge in test-v3
+```
+
+---
+
+### Prompt 552
+
+**Timestamp**: 2026-12-10T14:51:04+05:30
+
+```text
+Tell i create the rfq in mode2 is this rfq visible to all vendors or not? procucev vendor + Buyer uploaded vendors ?
+```
+
+---
+
+### Prompt 553
+
+**Timestamp**: 2026-12-10T14:54:29+05:30
+
+```text
+no mode 0 , mode 2 , mode 3 rfq should visible to every vendor only mode1 is visible to own buyer uploaded vendor 
+```
+
+---
+
+### Prompt 554
+
+**Timestamp**: 2026-12-10T14:58:02+05:30
+
+```text
+same pr implement the rfq details should visible to all vendors in mode0,2,3 
 ```

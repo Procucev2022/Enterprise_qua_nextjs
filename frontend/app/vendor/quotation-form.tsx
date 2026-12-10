@@ -4,7 +4,7 @@ import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react'
 import { useRouter } from 'next/navigation';
 import { useApp } from '@/lib/store';
 import { authClient } from '@/lib/authClient';
-import { createBackdropClickHandler, formatFileSize, registerOutsideClickClose } from '@/lib/constants';
+import { createBackdropClickHandler, formatFileSize, isMode2ProcucevAssignment, normalizeSourcingMode, registerOutsideClickClose, RFQ_MODES } from '@/lib/constants';
 import { submitRFQInquiry } from '@/lib/rfqClient';
 import { downloadVendorQuotationExcel } from '@/lib/bidComparisonExport';
 import { fetchSubscriptionPricing, type SubscriptionPricingResponse } from '@/lib/subscriptionPaymentClient';
@@ -621,12 +621,18 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
     const rfqRecord = rfqs.find((r) => r.rfqNumber === rfqNumber);
     if (!rfq && !rfqRecord) return false;
 
+    const mode = String(rfq?.sourcingMode || rfqRecord?.sourcingMode || '').toLowerCase().trim();
+    const isMode2 = normalizeSourcingMode(mode) === RFQ_MODES.MODE_2;
+
+    if (isMode2 && (isMode2ProcucevAssignment(rfq) || isMode2ProcucevAssignment(rfqRecord))) {
+      return false;
+    }
+
     // If RFQ's minor category matches vendor's category AND pincode matches, display in My Enquiries
-    if (checkCategoryAndPincodeMatch(rfqNumber)) {
+    if (!isMode2 && checkCategoryAndPincodeMatch(rfqNumber)) {
       return true;
     }
 
-    const mode = String(rfq?.sourcingMode || rfqRecord?.sourcingMode || '').toLowerCase().trim();
     const isV0 = mode === 'mode_0' || mode === 'v0' || mode === 'version_0';
     if (isV0) {
       return false;

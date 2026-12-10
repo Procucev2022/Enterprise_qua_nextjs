@@ -46,7 +46,13 @@ import {
   MapPin,
   LayoutGrid,
 } from 'lucide-react';
-import { formatCurrency, LOADING_INDICATOR_SIZES } from '@/lib/constants';
+import {
+  formatCurrency,
+  isMode2ProcucevAssignment,
+  LOADING_INDICATOR_SIZES,
+  normalizeSourcingMode,
+  RFQ_MODES,
+} from '@/lib/constants';
 import { getAllUniqueMinorCategories } from '@/lib/categoryTaxonomy';
 
 interface OpportunityFeedProps {
@@ -683,16 +689,21 @@ export default function OpportunityFeed({
   }, [rfqs, myMajorCategory, myMinorCategories, myVendorRecord, currentUserSession, myPincode]);
 
   const isOwnBuyerRfq = React.useCallback((opp: VendorOpportunity) => {
+    const sessionEmail = (currentUserSession?.email || '').toLowerCase().trim();
+    const rfqRecord = rfqs?.find((r) => r.rfqNumber === opp.rfqNumber);
+    const mode = String(opp.sourcingMode || rfqRecord?.sourcingMode || '').toLowerCase().trim();
+    const isMode2 = normalizeSourcingMode(mode) === RFQ_MODES.MODE_2;
+
+    if (isMode2 && (isMode2ProcucevAssignment(opp) || isMode2ProcucevAssignment(rfqRecord))) {
+      return false;
+    }
+
     // If minor category matches vendor's category AND pincode matches vendor's pincode, it belongs in My Enquiries as well
-    if (checkCategoryAndPincodeMatch(opp)) {
+    if (!isMode2 && checkCategoryAndPincodeMatch(opp)) {
       return true;
     }
 
-    const sessionEmail = (currentUserSession?.email || '').toLowerCase().trim();
-    const rfqRecord = rfqs?.find((r) => r.rfqNumber === opp.rfqNumber);
-
     // Mode 0 RFQs without category + pincode match are public network opportunities
-    const mode = String(opp.sourcingMode || rfqRecord?.sourcingMode || '').toLowerCase().trim();
     const isV0 = mode === 'mode_0' || mode === 'v0' || mode === 'version_0';
     if (isV0) return false;
 
@@ -884,6 +895,7 @@ export default function OpportunityFeed({
     const isDirect = isDirectOpportunity(opp);
     const rfqRecord = rfqs?.find((r) => r.rfqNumber === opp.rfqNumber);
     const mode = String(opp.sourcingMode || rfqRecord?.sourcingMode || '').toLowerCase().trim();
+    const isMode2 = normalizeSourcingMode(mode) === RFQ_MODES.MODE_2;
     const isPublicMode = mode === 'mode_0' || mode === 'v0' || mode === 'version_0' || mode === 'mode_3' || mode === 'v3' || mode === 'version_3' || Boolean((opp as any)?.isPublic) || Boolean((rfqRecord as any)?.isPublic);
     const isDirectClient = isDirect && !isPublicMode;
     const isSubmitted = submittedBids.some((b) => b.rfqNumber === opp.rfqNumber);
@@ -915,12 +927,17 @@ export default function OpportunityFeed({
   };
 
   const isDirectOpportunity = React.useCallback((opp: VendorOpportunity) => {
-    if (checkCategoryAndPincodeMatch(opp)) return true;
+    const rfqRecord = rfqs?.find((r) => r.rfqNumber === opp.rfqNumber);
+    const isMode2 = normalizeSourcingMode(opp.sourcingMode || rfqRecord?.sourcingMode) === RFQ_MODES.MODE_2;
+    if (isMode2 && (isMode2ProcucevAssignment(opp) || isMode2ProcucevAssignment(rfqRecord))) {
+      return false;
+    }
+    if (!isMode2 && checkCategoryAndPincodeMatch(opp)) return true;
     if (typeof process !== 'undefined' && process.env.NODE_ENV === 'test') {
       return opp.type === 'direct_invitation';
     }
     return isOwnBuyerRfq(opp);
-  }, [checkCategoryAndPincodeMatch, isOwnBuyerRfq]);
+  }, [rfqs, checkCategoryAndPincodeMatch, isOwnBuyerRfq]);
 
   const isPublicOpportunity = React.useCallback((opp: VendorOpportunity) => {
     const rfqRecord = rfqs?.find((r) => r.rfqNumber === opp.rfqNumber);
@@ -1265,6 +1282,7 @@ export default function OpportunityFeed({
     });
     const isAlreadyUnlocked = isUnlockedInStore || isUnlockedLocally;
     const mode = String(opp.sourcingMode || rfqRecord?.sourcingMode || '').toLowerCase().trim();
+    const isMode2 = normalizeSourcingMode(mode) === RFQ_MODES.MODE_2;
     const isPublicMode = mode === 'mode_0' || mode === 'v0' || mode === 'version_0' || mode === 'mode_3' || mode === 'v3' || mode === 'version_3' || Boolean((opp as any)?.isPublic) || Boolean((rfqRecord as any)?.isPublic);
     const isDirectClient = isDirect && !isPublicMode;
 
@@ -1283,8 +1301,8 @@ export default function OpportunityFeed({
     // For public RFQs, require download. For direct RFQs, download is not required.
     // isDownloaded should only be true if: (1) it's direct (no download needed), (2) it's already unlocked, or (3) already submitted
     const isDownloaded = isDirectClient || isUnlockedInStore || isUnlockedLocally || isSubmitted;
-    // requiresDownload gate: Public RFQs need download, direct RFQs don't require it
-    const requiresDownload = isPublicMode && !isUnlockedInStore && !isUnlockedLocally && !isSubmitted;
+    // requiresDownload gate: Public RFQs and Mode 2 Procucev network RFQs need download; direct buyer RFQs don't require it
+    const requiresDownload = (isPublicMode || (isMode2 && !isDirect)) && !isUnlockedInStore && !isUnlockedLocally && !isSubmitted;
     // isLocked should be TRUE only when:
     // 1. NOT a paid/unlimited vendor AND
     // 2. NOT an own buyer RFQ AND

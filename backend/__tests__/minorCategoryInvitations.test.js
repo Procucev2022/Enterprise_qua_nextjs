@@ -197,11 +197,15 @@ describe('RFQ invitations follow the minor category', () => {
       expect(storeService.vendorCoversRFQ(vendorById('v-major'), v0)).toBe(true);
     });
 
-    test('a mode_2 RFQ is visible through the network only to the vendor carrying the minor', () => {
+    test('mode_2 RFQ is visible to all vendors, while mode_1 remains restricted to invited/buyer-owned vendors', () => {
       const v2 = bearingRfq({ sourcingMode: 'mode_2' });
       expect(rfqController.canVendorViewRfq(vendorById('v-minor'), v2)).toBe(true);
-      expect(rfqController.canVendorViewRfq(vendorById('v-major'), v2)).toBe(false);
-      expect(rfqController.canVendorViewRfq({ id: 'v-none', name: 'No Category', source: 'procucev_network' }, v2)).toBe(false);
+      expect(rfqController.canVendorViewRfq(vendorById('v-major'), v2)).toBe(true);
+      expect(rfqController.canVendorViewRfq({ id: 'v-none', name: 'No Category', source: 'procucev_network' }, v2)).toBe(true);
+
+      const v1 = bearingRfq({ sourcingMode: 'mode_1', assignedVendors: [{ id: 'v-minor' }] });
+      expect(rfqController.canVendorViewRfq(vendorById('v-minor'), v1)).toBe(true);
+      expect(rfqController.canVendorViewRfq(vendorById('v-major'), v1)).toBe(false);
     });
 
     test('e-mail recipients for an RFQ with several minors are the invited vendors carrying one of them', () => {
