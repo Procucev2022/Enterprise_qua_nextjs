@@ -66,7 +66,7 @@ describe('SupportChatWidget', () => {
     expect(screen.queryByText(strings.headerTitle)).not.toBeInTheDocument();
   });
 
-  it('opens from the hover prompt', () => {
+  it('shows the hover prompt only on trigger button hover without blocking side-area pointer events', () => {
     render(<SupportChatWidget />);
 
     const promptText = screen.getByText(strings.hoverPrompt);
@@ -76,7 +76,7 @@ describe('SupportChatWidget', () => {
     expect(promptContainer).toHaveClass('pointer-events-none', 'peer-hover:opacity-100');
     expect(promptContainer).not.toHaveClass('group-hover:pointer-events-auto');
 
-    fireEvent.click(promptText);
+    fireEvent.click(triggerButton);
     expect(screen.getByText(strings.headerTitle)).toBeInTheDocument();
   });
 

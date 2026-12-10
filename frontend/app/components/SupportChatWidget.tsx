@@ -282,7 +282,6 @@ export default function SupportChatWidget() {
 
         {!isOpen && (
           <div
-            onClick={() => setIsOpen(true)}
             className="mr-3 pointer-events-none opacity-0 translate-x-3 peer-hover:opacity-100 peer-hover:translate-x-0 transition-all duration-300 ease-out flex items-center gap-2 px-3.5 py-2 rounded-2xl bg-white/95 dark:bg-gray-900/95 border border-indigo-100 dark:border-indigo-900/50 text-slate-800 dark:text-gray-200 shadow-xl shadow-indigo-500/10 backdrop-blur-md whitespace-nowrap text-xs font-semibold select-none"
           >
             <span className="text-slate-800 dark:text-gray-100 transition-colors">
