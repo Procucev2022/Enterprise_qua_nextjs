@@ -10,7 +10,8 @@ import {
   FORM_SCHEMAS,
   INDIAN_MOBILE_PATTERN,
   EXACT_10_DIGIT_MOBILE_PATTERN,
-  mergePastedInputText,
+  applyMobilePaste,
+  applyTrimmedPaste,
   sanitize10DigitMobile,
   GSTIN_PATTERN,
   derivePanFromGstin,
@@ -830,20 +831,7 @@ function LoginPageContent() {
                             value={loginEmail}
                             onChange={(e) => setLoginEmail(e.target.value)}
                             onBlur={() => setLoginEmail((prev) => prev.trim())}
-                            onPaste={(e) => {
-                              const pasted = e.clipboardData?.getData('text');
-                              if (typeof pasted === 'string') {
-                                e.preventDefault();
-                                setLoginEmail(
-                                  mergePastedInputText(
-                                    e.currentTarget.value,
-                                    e.currentTarget.selectionStart,
-                                    e.currentTarget.selectionEnd,
-                                    pasted
-                                  ).trim()
-                                );
-                              }
-                            }}
+                            onPaste={(e) => applyTrimmedPaste(e, setLoginEmail)}
                             className={fieldInput}
                             required
                           />
@@ -860,22 +848,7 @@ function LoginPageContent() {
                             placeholder={AUTH.fieldPlaceholders.mobileNumber}
                             value={loginMobile}
                             onChange={(e) => setLoginMobile(sanitize10DigitMobile(e.target.value))}
-                            onPaste={(e) => {
-                              const pasted = e.clipboardData?.getData('text');
-                              if (typeof pasted === 'string') {
-                                e.preventDefault();
-                                setLoginMobile(
-                                  sanitize10DigitMobile(
-                                    mergePastedInputText(
-                                      e.currentTarget.value,
-                                      e.currentTarget.selectionStart,
-                                      e.currentTarget.selectionEnd,
-                                      pasted
-                                    )
-                                  )
-                                );
-                              }
-                            }}
+                            onPaste={(e) => applyMobilePaste(e, setLoginMobile)}
                             className={fieldInput}
                             required
                           />
@@ -891,20 +864,7 @@ function LoginPageContent() {
                           value={loginPassword}
                           onChange={setLoginPassword}
                           onBlur={() => setLoginPassword((prev) => prev.trim())}
-                          onPaste={(e) => {
-                            const pasted = e.clipboardData?.getData('text');
-                            if (typeof pasted === 'string') {
-                              e.preventDefault();
-                              setLoginPassword(
-                                mergePastedInputText(
-                                  e.currentTarget.value,
-                                  e.currentTarget.selectionStart,
-                                  e.currentTarget.selectionEnd,
-                                  pasted
-                                ).trim()
-                              );
-                            }
-                          }}
+                          onPaste={(e) => applyTrimmedPaste(e, setLoginPassword)}
                           autoComplete="current-password"
                           required
                           showLeadingIcon={false}
@@ -935,19 +895,8 @@ function LoginPageContent() {
                             }}
                             onBlur={() => setLoginEmail((prev) => prev.trim())}
                             onPaste={(e) => {
-                              const pasted = e.clipboardData?.getData('text');
-                              if (typeof pasted === 'string') {
-                                e.preventDefault();
-                                setLoginEmail(
-                                  mergePastedInputText(
-                                    e.currentTarget.value,
-                                    e.currentTarget.selectionStart,
-                                    e.currentTarget.selectionEnd,
-                                    pasted
-                                  ).trim()
-                                );
-                                setOtpVerificationWarning(false);
-                              }
+                              applyTrimmedPaste(e, setLoginEmail);
+                              setOtpVerificationWarning(false);
                             }}
                             className={fieldInput}
                             required
@@ -965,22 +914,7 @@ function LoginPageContent() {
                             placeholder={AUTH.fieldPlaceholders.mobileNumber}
                             value={loginMobile}
                             onChange={(e) => setLoginMobile(sanitize10DigitMobile(e.target.value))}
-                            onPaste={(e) => {
-                              const pasted = e.clipboardData?.getData('text');
-                              if (typeof pasted === 'string') {
-                                e.preventDefault();
-                                setLoginMobile(
-                                  sanitize10DigitMobile(
-                                    mergePastedInputText(
-                                      e.currentTarget.value,
-                                      e.currentTarget.selectionStart,
-                                      e.currentTarget.selectionEnd,
-                                      pasted
-                                    )
-                                  )
-                                );
-                              }
-                            }}
+                            onPaste={(e) => applyMobilePaste(e, setLoginMobile)}
                             className={fieldInput}
                             required
                           />
@@ -1336,20 +1270,7 @@ function LoginPageContent() {
                               value={regEmail}
                               onChange={(e) => setRegEmail(e.target.value)}
                               onBlur={() => setRegEmail((prev) => prev.trim())}
-                              onPaste={(e) => {
-                                const pasted = e.clipboardData?.getData('text');
-                                if (typeof pasted === 'string') {
-                                  e.preventDefault();
-                                  setRegEmail(
-                                    mergePastedInputText(
-                                      e.currentTarget.value,
-                                      e.currentTarget.selectionStart,
-                                      e.currentTarget.selectionEnd,
-                                      pasted
-                                    ).trim()
-                                  );
-                                }
-                              }}
+                              onPaste={(e) => applyTrimmedPaste(e, setRegEmail)}
                               className={iconFieldInput}
                               style={ICON_PAD}
                               required
@@ -1378,22 +1299,7 @@ function LoginPageContent() {
                                 const digits = sanitize10DigitMobile(e.target.value);
                                 setRegMobile(digits);
                               }}
-                              onPaste={(e) => {
-                                const pasted = e.clipboardData?.getData('text');
-                                if (typeof pasted === 'string') {
-                                  e.preventDefault();
-                                  setRegMobile(
-                                    sanitize10DigitMobile(
-                                      mergePastedInputText(
-                                        e.currentTarget.value,
-                                        e.currentTarget.selectionStart,
-                                        e.currentTarget.selectionEnd,
-                                        pasted
-                                      )
-                                    )
-                                  );
-                                }
-                              }}
+                              onPaste={(e) => applyMobilePaste(e, setRegMobile)}
                               className={iconFieldInput}
                               style={ICON_PAD}
                               required
@@ -1411,20 +1317,7 @@ function LoginPageContent() {
                           value={regPassword}
                           onChange={setRegPassword}
                           onBlur={() => setRegPassword((prev) => prev.trim())}
-                          onPaste={(e) => {
-                            const pasted = e.clipboardData?.getData('text');
-                            if (typeof pasted === 'string') {
-                              e.preventDefault();
-                              setRegPassword(
-                                mergePastedInputText(
-                                  e.currentTarget.value,
-                                  e.currentTarget.selectionStart,
-                                  e.currentTarget.selectionEnd,
-                                  pasted
-                                ).trim()
-                              );
-                            }
-                          }}
+                          onPaste={(e) => applyTrimmedPaste(e, setRegPassword)}
                           autoComplete="new-password"
                           minLength={MIN_PASSWORD_LENGTH}
                           required

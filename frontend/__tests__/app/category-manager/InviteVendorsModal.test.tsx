@@ -1515,6 +1515,15 @@ describe('InviteVendorsModal — All Vendors tab', () => {
 
       fireEvent.paste(contactInput, { clipboardData: { getData: () => '  Arun Kumar  ' } });
       expect(contactInput.value).toBe('Arun Kumar');
+
+      const stateInput = within(modal).getByPlaceholderText(S.statePlaceholder) as HTMLInputElement;
+      const cityInput = within(modal).getByPlaceholderText(S.cityPlaceholder) as HTMLInputElement;
+      fireEvent.change(stateInput, { target: { value: '  Karnataka  ' } });
+      fireEvent.blur(stateInput);
+      expect(stateInput.value).toBe('Karnataka');
+      fireEvent.change(cityInput, { target: { value: '  Bengaluru  ' } });
+      fireEvent.blur(cityInput);
+      expect(cityInput.value).toBe('Bengaluru');
     });
   });
 });

@@ -1564,6 +1564,37 @@ describe('LoginPage', () => {
           '9381877098'
         );
       });
+
+      // Also verify OTP tab & Create Account tab paste/blur trimming and mobile 10-digit preservation
+      fireEvent.click(screen.getByRole('button', { name: 'Email OTP' }));
+      const otpEmail = screen.getByLabelText(/Registered Email ID/i) as HTMLInputElement;
+      const otpMobile = screen.getByLabelText(/Registered Mobile Number/i) as HTMLInputElement;
+      fireEvent.change(otpEmail, { target: { value: '' } });
+      fireEvent.paste(otpEmail, { clipboardData: { getData: () => '  otp@knyda.com  ' } });
+      expect(otpEmail.value).toBe('otp@knyda.com');
+      fireEvent.change(otpEmail, { target: { value: '  otp2@knyda.com  ' } });
+      fireEvent.blur(otpEmail);
+      expect(otpEmail.value).toBe('otp2@knyda.com');
+      fireEvent.change(otpMobile, { target: { value: '' } });
+      fireEvent.paste(otpMobile, { clipboardData: { getData: () => ' 9381877098 ' } });
+      expect(otpMobile.value).toBe('9381877098');
+
+      fireEvent.click(screen.getByRole('button', { name: /Create Account/i }));
+      const regEmail = screen.getByPlaceholderText(AUTH.fieldPlaceholders.corporateEmail) as HTMLInputElement;
+      const regMobile = screen.getByPlaceholderText(AUTH.fieldPlaceholders.mobileNumber) as HTMLInputElement;
+      const regPass = screen.getByLabelText(/^Password$/i) as HTMLInputElement;
+      fireEvent.paste(regEmail, { clipboardData: { getData: () => '  reg@knyda.com  ' } });
+      expect(regEmail.value).toBe('reg@knyda.com');
+      fireEvent.change(regEmail, { target: { value: '  reg2@knyda.com  ' } });
+      fireEvent.blur(regEmail);
+      expect(regEmail.value).toBe('reg2@knyda.com');
+      fireEvent.paste(regMobile, { clipboardData: { getData: () => ' 9381877098 ' } });
+      expect(regMobile.value).toBe('9381877098');
+      fireEvent.paste(regPass, { clipboardData: { getData: () => '  StrongPass123!  ' } });
+      expect(regPass.value).toBe('StrongPass123!');
+      fireEvent.change(regPass, { target: { value: '  StrongPass456!  ' } });
+      fireEvent.blur(regPass);
+      expect(regPass.value).toBe('StrongPass456!');
     });
   });
 });

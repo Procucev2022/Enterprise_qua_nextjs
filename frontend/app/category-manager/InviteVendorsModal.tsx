@@ -44,7 +44,8 @@ import {
 import { usePincodeAutoFill } from '@/lib/usePincodeAutoFill';
 import {
   VENDOR_DIRECTORY_QUERY_SCHEMA,
-  mergePastedInputText,
+  applyMobilePaste,
+  applyTrimmedPaste,
   sanitize10DigitMobile,
   validateIndianMobileInput,
 } from '@/lib/validationSchemas';
@@ -1744,20 +1745,7 @@ export default function InviteVendorsModal({ isOpen, rfq, onClose, onInvited }: 
                   value={newVendorName}
                   onChange={(e) => setNewVendorName(e.target.value)}
                   onBlur={() => setNewVendorName((prev) => prev.trim())}
-                  onPaste={(e) => {
-                    const pasted = e.clipboardData?.getData('text');
-                    if (typeof pasted === 'string') {
-                      e.preventDefault();
-                      setNewVendorName(
-                        mergePastedInputText(
-                          e.currentTarget.value,
-                          e.currentTarget.selectionStart,
-                          e.currentTarget.selectionEnd,
-                          pasted
-                        ).trim()
-                      );
-                    }
-                  }}
+                  onPaste={(e) => applyTrimmedPaste(e, setNewVendorName)}
                   placeholder={UI_STRINGS.inviteVendors.companyNamePlaceholder}
                   className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-gray-800 bg-white dark:bg-gray-950 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
                 />
@@ -1774,20 +1762,7 @@ export default function InviteVendorsModal({ isOpen, rfq, onClose, onInvited }: 
                     value={newVendorContactPerson}
                     onChange={(e) => setNewVendorContactPerson(e.target.value)}
                     onBlur={() => setNewVendorContactPerson((prev) => prev.trim())}
-                    onPaste={(e) => {
-                      const pasted = e.clipboardData?.getData('text');
-                      if (typeof pasted === 'string') {
-                        e.preventDefault();
-                        setNewVendorContactPerson(
-                          mergePastedInputText(
-                            e.currentTarget.value,
-                            e.currentTarget.selectionStart,
-                            e.currentTarget.selectionEnd,
-                            pasted
-                          ).trim()
-                        );
-                      }
-                    }}
+                    onPaste={(e) => applyTrimmedPaste(e, setNewVendorContactPerson)}
                     placeholder={UI_STRINGS.inviteVendors.contactPersonPlaceholder}
                     className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-gray-800 bg-white dark:bg-gray-950 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
                   />
@@ -1803,20 +1778,7 @@ export default function InviteVendorsModal({ isOpen, rfq, onClose, onInvited }: 
                     required
                     value={newVendorPhone}
                     onChange={(e) => handleNewVendorPhoneInput(e.target.value)}
-                    onPaste={(e) => {
-                      const pasted = e.clipboardData?.getData('text');
-                      if (typeof pasted === 'string') {
-                        e.preventDefault();
-                        handleNewVendorPhoneInput(
-                          mergePastedInputText(
-                            e.currentTarget.value,
-                            e.currentTarget.selectionStart,
-                            e.currentTarget.selectionEnd,
-                            pasted
-                          )
-                        );
-                      }
-                    }}
+                    onPaste={(e) => applyMobilePaste(e, handleNewVendorPhoneInput)}
                     placeholder={UI_STRINGS.inviteVendors.contactNumberPlaceholder}
                     className={`w-full px-3 py-2 rounded-xl border bg-white dark:bg-gray-950 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-indigo-500 ${
                       newVendorPhoneError ? 'border-rose-400 dark:border-rose-700' : 'border-slate-200 dark:border-gray-800'
@@ -1838,20 +1800,7 @@ export default function InviteVendorsModal({ isOpen, rfq, onClose, onInvited }: 
                   value={newVendorEmail}
                   onChange={(e) => setNewVendorEmail(e.target.value)}
                   onBlur={() => setNewVendorEmail((prev) => prev.trim())}
-                  onPaste={(e) => {
-                    const pasted = e.clipboardData?.getData('text');
-                    if (typeof pasted === 'string') {
-                      e.preventDefault();
-                      setNewVendorEmail(
-                        mergePastedInputText(
-                          e.currentTarget.value,
-                          e.currentTarget.selectionStart,
-                          e.currentTarget.selectionEnd,
-                          pasted
-                        ).trim()
-                      );
-                    }
-                  }}
+                  onPaste={(e) => applyTrimmedPaste(e, setNewVendorEmail)}
                   placeholder={UI_STRINGS.inviteVendors.emailPlaceholder}
                   className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-gray-800 bg-white dark:bg-gray-950 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
                 />

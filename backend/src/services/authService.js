@@ -1087,10 +1087,11 @@ async function verifyOtp(email, code, ipAddress, mobile) {
   }
 
   const normalizedEmail = email.trim().toLowerCase();
-  const submittedMobile = normalize10DigitMobileInput(String(mobile));
+  const submittedMobile = String(mobile).trim();
+  const normalizedMobile = normalize10DigitMobileInput(submittedMobile);
   const otpKey = buildOtpKey(normalizedEmail, submittedMobile);
 
-  const user = await loadIdentityUser(normalizedEmail, submittedMobile);
+  const user = await loadIdentityUser(normalizedEmail, normalizedMobile);
   let storedOtp = await authSessionQueries.findOtp(otpKey);
   if (!storedOtp) {
     // Fallback: Check channel-specific email key if registration/dual OTP was dispatched
@@ -1098,7 +1099,7 @@ async function verifyOtp(email, code, ipAddress, mobile) {
   }
   if (!storedOtp) {
     // Fallback: Check clean national digits in case phone formatting varied
-    const cleanDigits = submittedMobile.replace(/\D/g, '');
+    const cleanDigits = normalizedMobile || submittedMobile.replace(/\D/g, '');
     if (cleanDigits && cleanDigits !== submittedMobile) {
       storedOtp = await authSessionQueries.findOtp(buildOtpKey(normalizedEmail, cleanDigits));
     }
