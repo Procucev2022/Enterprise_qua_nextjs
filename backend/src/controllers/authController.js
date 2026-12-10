@@ -1,6 +1,7 @@
 const authService = require('../services/authService');
 const { logger } = require('../services/loggerService');
 const { VALIDATION_SCHEMAS, validatePayload, AUTH_MESSAGES, isProcucevCorporateEmail } = require('../config/constants');
+const { normalize10DigitMobileInput } = require('../config/validationSchemas');
 const { extractToken } = require('../middleware/auth');
 const vendorPresenceService = require('../services/vendorPresenceService');
 const vendorDirectorySessionQueries = require('../db/vendorDirectorySessionQueries');
@@ -56,7 +57,11 @@ async function recordSuccessfulLogin(user, ipAddress, authenticationMethod) {
 
 async function login(req, res, next) {
   try {
-    const { email, password, code, mobile } = req.body || {};
+    const rawBody = req.body || {};
+    const email = typeof rawBody.email === 'string' ? rawBody.email.trim().toLowerCase() : rawBody.email;
+    const password = typeof rawBody.password === 'string' ? rawBody.password.trim() : rawBody.password;
+    const code = typeof rawBody.code === 'string' ? rawBody.code.trim() : rawBody.code;
+    const mobile = normalize10DigitMobileInput(rawBody.mobile);
     const ipAddress = getClientIp(req);
 
     const { isValid, errors } = validatePayload(VALIDATION_SCHEMAS.login, { email, password, code, mobile });
@@ -107,7 +112,10 @@ async function login(req, res, next) {
 
 async function requestOtp(req, res, next) {
   try {
-    const { email, mobile, roleHint, isRegistration } = req.body || {};
+    const rawBody = req.body || {};
+    const email = typeof rawBody.email === 'string' ? rawBody.email.trim().toLowerCase() : rawBody.email;
+    const mobile = normalize10DigitMobileInput(rawBody.mobile);
+    const { roleHint, isRegistration } = rawBody;
     const ipAddress = getClientIp(req);
 
     const { isValid, errors } = validatePayload(VALIDATION_SCHEMAS.requestOtp, { email, mobile, roleHint, isRegistration });
@@ -139,7 +147,10 @@ async function requestOtp(req, res, next) {
 
 async function verifyOtp(req, res, next) {
   try {
-    const { email, code, mobile } = req.body || {};
+    const rawBody = req.body || {};
+    const email = typeof rawBody.email === 'string' ? rawBody.email.trim().toLowerCase() : rawBody.email;
+    const code = typeof rawBody.code === 'string' ? rawBody.code.trim() : rawBody.code;
+    const mobile = normalize10DigitMobileInput(rawBody.mobile);
     const ipAddress = getClientIp(req);
 
     const { isValid, errors } = validatePayload(VALIDATION_SCHEMAS.verifyOtp, { email, code, mobile });

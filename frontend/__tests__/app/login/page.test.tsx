@@ -1525,6 +1525,46 @@ describe('LoginPage', () => {
       });
       expect(authClient.loginWithPassword).not.toHaveBeenCalled();
     });
+
+    it('trims email/password on paste and blur and preserves all 10 mobile digits when pasting with leading spaces', async () => {
+      (authClient.loginWithPassword as jest.Mock).mockResolvedValue({
+        success: true,
+        user: { id: 'v1', email: 'setose4673@knyda.com', role: 'vendor' },
+      });
+
+      render(<LoginPage />);
+
+      const emailInput = screen.getByLabelText(/Registered Email ID/i) as HTMLInputElement;
+      const mobileInput = screen.getByLabelText(/Registered Mobile Number/i) as HTMLInputElement;
+      const passwordInput = screen.getByPlaceholderText(AUTH.fieldPlaceholders.password) as HTMLInputElement;
+
+      fireEvent.paste(emailInput, { clipboardData: { getData: () => '  setose4673@knyda.com  ' } });
+      expect(emailInput.value).toBe('setose4673@knyda.com');
+
+      fireEvent.paste(mobileInput, { clipboardData: { getData: () => ' 9381877098 ' } });
+      expect(mobileInput.value).toBe('9381877098');
+
+      fireEvent.paste(passwordInput, { clipboardData: { getData: () => '  udjHr#7a!v75  ' } });
+      expect(passwordInput.value).toBe('udjHr#7a!v75');
+
+      fireEvent.change(emailInput, { target: { value: '  setose4673@knyda.com  ' } });
+      fireEvent.blur(emailInput);
+      expect(emailInput.value).toBe('setose4673@knyda.com');
+
+      fireEvent.change(passwordInput, { target: { value: '  udjHr#7a!v75  ' } });
+      fireEvent.blur(passwordInput);
+      expect(passwordInput.value).toBe('udjHr#7a!v75');
+
+      fireEvent.submit(passwordInput.closest('form') as HTMLFormElement);
+
+      await waitFor(() => {
+        expect(authClient.loginWithPassword).toHaveBeenCalledWith(
+          'setose4673@knyda.com',
+          'udjHr#7a!v75',
+          '9381877098'
+        );
+      });
+    });
   });
 });
 

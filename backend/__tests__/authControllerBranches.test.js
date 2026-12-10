@@ -142,4 +142,35 @@ describe('authController session identity and placeholder fallbacks', () => {
 
     expect(recordLoginLog).toHaveBeenCalledWith(expect.objectContaining({ companyName: '' }));
   });
+
+  test('login normalizes email, mobile, and trims password before validation and authService verification', async () => {
+    jest.spyOn(loginLogsQueries, 'recordLoginLog').mockResolvedValue(true);
+    const authSpy = jest.spyOn(authService, 'authenticateWithPassword').mockResolvedValue({
+      success: true,
+      token: 'token-value',
+      user: { id: 'v-1', name: 'Vendor', email: 'setose4673@knyda.com', role: 'vendor', mobile: '9381877098' },
+    });
+    const res = createResponse();
+
+    await authController.login(
+      {
+        body: {
+          email: '  SETOSE4673@knyda.com  ',
+          password: '  udjHr#7a!v75  ',
+          mobile: '  +91 93818 77098  ',
+        },
+        ip: '198.51.100.9',
+      },
+      res,
+      jest.fn()
+    );
+
+    expect(authSpy).toHaveBeenCalledWith(
+      'setose4673@knyda.com',
+      'udjHr#7a!v75',
+      '198.51.100.9',
+      '9381877098'
+    );
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ success: true }));
+  });
 });

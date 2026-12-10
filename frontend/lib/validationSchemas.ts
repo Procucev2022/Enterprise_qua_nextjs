@@ -144,6 +144,21 @@ export function sanitize10DigitMobile(value: string): string {
 }
 
 /**
+ * Merges pasted clipboard text into an input's current value using its selection range,
+ * avoiding native maxLength truncation before sanitization/trimming runs.
+ */
+export function mergePastedInputText(
+  currentValue: string,
+  selectionStart: number | null | undefined,
+  selectionEnd: number | null | undefined,
+  pastedText: string
+): string {
+  const start = typeof selectionStart === 'number' ? selectionStart : currentValue.length;
+  const end = typeof selectionEnd === 'number' ? selectionEnd : currentValue.length;
+  return currentValue.slice(0, start) + pastedText + currentValue.slice(end);
+}
+
+/**
  * Validates user-entered Indian mobile numbers (accepting formatted inputs like "+91 98765 43210"
  * or "09876543210") without stripping non-numeric alphabetic mistakes, returning normalized 10-digit output.
  */

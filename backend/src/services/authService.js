@@ -17,7 +17,7 @@ const {
   isProcucevCorporateEmail,
   canAccessUnmaskedVendorContacts,
 } = require('../config/constants');
-const { derivePanFromGstin } = require('../config/validationSchemas');
+const { derivePanFromGstin, normalize10DigitMobileInput } = require('../config/validationSchemas');
 const vendorDirectorySessionQueries = require('../db/vendorDirectorySessionQueries');
 const pool = require('../db/pool');
 const identityQueries = require('../db/identityQueries');
@@ -509,7 +509,7 @@ async function authenticateWithPassword(email, password, ipAddress, mobile) {
   }
 
   const normalizedEmail = email.trim().toLowerCase();
-  const submittedMobile = String(mobile).trim();
+  const submittedMobile = normalize10DigitMobileInput(String(mobile));
 
   // Stage 1 — identity. Reported as a wrong pair rather than blamed on the
   // password, so a visitor who mistyped their mobile number is told exactly that
@@ -893,7 +893,7 @@ async function requestOtp(email, mobile, roleHint, ipAddress, isRegistration = f
   }
 
   const normalizedEmail = email.trim().toLowerCase();
-  const submittedMobile = String(mobile).trim();
+  const submittedMobile = normalize10DigitMobileInput(String(mobile));
 
   let user = null;
   if (isRegistration) {
@@ -1087,7 +1087,7 @@ async function verifyOtp(email, code, ipAddress, mobile) {
   }
 
   const normalizedEmail = email.trim().toLowerCase();
-  const submittedMobile = String(mobile).trim();
+  const submittedMobile = normalize10DigitMobileInput(String(mobile));
   const otpKey = buildOtpKey(normalizedEmail, submittedMobile);
 
   const user = await loadIdentityUser(normalizedEmail, submittedMobile);

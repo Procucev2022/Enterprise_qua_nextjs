@@ -10,6 +10,7 @@ import {
   FORM_SCHEMAS,
   INDIAN_MOBILE_PATTERN,
   EXACT_10_DIGIT_MOBILE_PATTERN,
+  mergePastedInputText,
   sanitize10DigitMobile,
   GSTIN_PATTERN,
   derivePanFromGstin,
@@ -456,6 +457,7 @@ function LoginPageContent() {
 
     const rawMobile = regMobile.trim();
     const mobile = rawMobile.replace(/\D/g, '');
+    const password = regPassword.trim();
     const cleanGstin = regGstin.trim().toUpperCase();
 
     if (
@@ -463,7 +465,7 @@ function LoginPageContent() {
       !regOrgName.trim() ||
       !regEmail.trim() ||
       !mobile ||
-      !regPassword ||
+      !password ||
       !cleanGstin ||
       !regCity.trim() ||
       !regState.trim() ||
@@ -472,7 +474,7 @@ function LoginPageContent() {
       showToast(AUTH.missingFieldsTitle, 'Please fill in all mandatory fields including Company Name, GSTIN, City, State, and Pincode.', 'warning');
       return;
     }
-    if (regPassword.length < MIN_PASSWORD_LENGTH) {
+    if (password.length < MIN_PASSWORD_LENGTH) {
       showToast(AUTH.registrationFailedTitle, AUTH.passwordTooShort, 'warning');
       return;
     }
@@ -569,7 +571,7 @@ function LoginPageContent() {
       const response = await authClient.register({
         name: regName.trim(),
         email,
-        password: regPassword,
+        password: regPassword.trim(),
         mobile: regMobile.trim(),
         role: selectedRegRole,
         orgName: regOrgName.trim() || regName.trim(),
@@ -827,6 +829,21 @@ function LoginPageContent() {
                             placeholder={AUTH.fieldPlaceholders.corporateEmail}
                             value={loginEmail}
                             onChange={(e) => setLoginEmail(e.target.value)}
+                            onBlur={() => setLoginEmail((prev) => prev.trim())}
+                            onPaste={(e) => {
+                              const pasted = e.clipboardData?.getData('text');
+                              if (typeof pasted === 'string') {
+                                e.preventDefault();
+                                setLoginEmail(
+                                  mergePastedInputText(
+                                    e.currentTarget.value,
+                                    e.currentTarget.selectionStart,
+                                    e.currentTarget.selectionEnd,
+                                    pasted
+                                  ).trim()
+                                );
+                              }
+                            }}
                             className={fieldInput}
                             required
                           />
@@ -843,6 +860,22 @@ function LoginPageContent() {
                             placeholder={AUTH.fieldPlaceholders.mobileNumber}
                             value={loginMobile}
                             onChange={(e) => setLoginMobile(sanitize10DigitMobile(e.target.value))}
+                            onPaste={(e) => {
+                              const pasted = e.clipboardData?.getData('text');
+                              if (typeof pasted === 'string') {
+                                e.preventDefault();
+                                setLoginMobile(
+                                  sanitize10DigitMobile(
+                                    mergePastedInputText(
+                                      e.currentTarget.value,
+                                      e.currentTarget.selectionStart,
+                                      e.currentTarget.selectionEnd,
+                                      pasted
+                                    )
+                                  )
+                                );
+                              }
+                            }}
                             className={fieldInput}
                             required
                           />
@@ -857,6 +890,21 @@ function LoginPageContent() {
                           placeholder={AUTH.fieldPlaceholders.password}
                           value={loginPassword}
                           onChange={setLoginPassword}
+                          onBlur={() => setLoginPassword((prev) => prev.trim())}
+                          onPaste={(e) => {
+                            const pasted = e.clipboardData?.getData('text');
+                            if (typeof pasted === 'string') {
+                              e.preventDefault();
+                              setLoginPassword(
+                                mergePastedInputText(
+                                  e.currentTarget.value,
+                                  e.currentTarget.selectionStart,
+                                  e.currentTarget.selectionEnd,
+                                  pasted
+                                ).trim()
+                              );
+                            }
+                          }}
                           autoComplete="current-password"
                           required
                           showLeadingIcon={false}
@@ -885,6 +933,22 @@ function LoginPageContent() {
                               setLoginEmail(e.target.value);
                               setOtpVerificationWarning(false);
                             }}
+                            onBlur={() => setLoginEmail((prev) => prev.trim())}
+                            onPaste={(e) => {
+                              const pasted = e.clipboardData?.getData('text');
+                              if (typeof pasted === 'string') {
+                                e.preventDefault();
+                                setLoginEmail(
+                                  mergePastedInputText(
+                                    e.currentTarget.value,
+                                    e.currentTarget.selectionStart,
+                                    e.currentTarget.selectionEnd,
+                                    pasted
+                                  ).trim()
+                                );
+                                setOtpVerificationWarning(false);
+                              }
+                            }}
                             className={fieldInput}
                             required
                           />
@@ -901,6 +965,22 @@ function LoginPageContent() {
                             placeholder={AUTH.fieldPlaceholders.mobileNumber}
                             value={loginMobile}
                             onChange={(e) => setLoginMobile(sanitize10DigitMobile(e.target.value))}
+                            onPaste={(e) => {
+                              const pasted = e.clipboardData?.getData('text');
+                              if (typeof pasted === 'string') {
+                                e.preventDefault();
+                                setLoginMobile(
+                                  sanitize10DigitMobile(
+                                    mergePastedInputText(
+                                      e.currentTarget.value,
+                                      e.currentTarget.selectionStart,
+                                      e.currentTarget.selectionEnd,
+                                      pasted
+                                    )
+                                  )
+                                );
+                              }
+                            }}
                             className={fieldInput}
                             required
                           />
@@ -1255,6 +1335,21 @@ function LoginPageContent() {
                               placeholder={AUTH.fieldPlaceholders.corporateEmail}
                               value={regEmail}
                               onChange={(e) => setRegEmail(e.target.value)}
+                              onBlur={() => setRegEmail((prev) => prev.trim())}
+                              onPaste={(e) => {
+                                const pasted = e.clipboardData?.getData('text');
+                                if (typeof pasted === 'string') {
+                                  e.preventDefault();
+                                  setRegEmail(
+                                    mergePastedInputText(
+                                      e.currentTarget.value,
+                                      e.currentTarget.selectionStart,
+                                      e.currentTarget.selectionEnd,
+                                      pasted
+                                    ).trim()
+                                  );
+                                }
+                              }}
                               className={iconFieldInput}
                               style={ICON_PAD}
                               required
@@ -1283,6 +1378,22 @@ function LoginPageContent() {
                                 const digits = sanitize10DigitMobile(e.target.value);
                                 setRegMobile(digits);
                               }}
+                              onPaste={(e) => {
+                                const pasted = e.clipboardData?.getData('text');
+                                if (typeof pasted === 'string') {
+                                  e.preventDefault();
+                                  setRegMobile(
+                                    sanitize10DigitMobile(
+                                      mergePastedInputText(
+                                        e.currentTarget.value,
+                                        e.currentTarget.selectionStart,
+                                        e.currentTarget.selectionEnd,
+                                        pasted
+                                      )
+                                    )
+                                  );
+                                }
+                              }}
                               className={iconFieldInput}
                               style={ICON_PAD}
                               required
@@ -1299,6 +1410,21 @@ function LoginPageContent() {
                           placeholder={formatString(AUTH.fieldPlaceholders.newPassword, { minLength: MIN_PASSWORD_LENGTH })}
                           value={regPassword}
                           onChange={setRegPassword}
+                          onBlur={() => setRegPassword((prev) => prev.trim())}
+                          onPaste={(e) => {
+                            const pasted = e.clipboardData?.getData('text');
+                            if (typeof pasted === 'string') {
+                              e.preventDefault();
+                              setRegPassword(
+                                mergePastedInputText(
+                                  e.currentTarget.value,
+                                  e.currentTarget.selectionStart,
+                                  e.currentTarget.selectionEnd,
+                                  pasted
+                                ).trim()
+                              );
+                            }
+                          }}
                           autoComplete="new-password"
                           minLength={MIN_PASSWORD_LENGTH}
                           required

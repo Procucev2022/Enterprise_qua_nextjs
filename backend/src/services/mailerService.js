@@ -2784,9 +2784,9 @@ function buildVendorCategoryMappingEmail({
     <table style="width: 100%; border-collapse: collapse; margin: 16px 0; background: #f8fafc;">
       ${row('Buyer', buyer)}
       ${row('Your vendor code', vendorCode)}
-      ${row('Registered Email', to)}
-      ${contactPhone ? row('Mobile Number', escapeHtml(contactPhone)) : ''}
-      ${tempPassword ? row('Temporary Password', tempPassword) : ''}
+      ${row('Registered Email', `<code style="display: inline-block; user-select: all; -webkit-user-select: all; font-family: monospace;">${escapeHtml(String(to || '').trim())}</code>`)}
+      ${contactPhone ? row('Mobile Number', `<code style="display: inline-block; user-select: all; -webkit-user-select: all; font-family: monospace;">${escapeHtml(String(contactPhone).trim())}</code>`) : ''}
+      ${tempPassword ? row('Temporary Password', `<code style="display: inline-block; user-select: all; -webkit-user-select: all; font-family: monospace;">${escapeHtml(String(tempPassword).trim())}</code>`) : ''}
       ${row('Primary category', majorCategory)}
     </table>
     ${
@@ -2835,9 +2835,9 @@ function buildVendorSelfMappingEmail({ to, recipientName, buyerOrganizationName,
     <table style="width: 100%; border-collapse: collapse; margin: 16px 0; background: #f8fafc;">
       ${row('Buyer', buyer)}
       ${row('Your vendor code', vendorCode)}
-      ${row('Registered Email', to)}
-      ${contactPhone ? row('Mobile Number', escapeHtml(contactPhone)) : ''}
-      ${tempPassword ? row('Temporary Password', tempPassword) : ''}
+      ${row('Registered Email', `<code style="display: inline-block; user-select: all; -webkit-user-select: all; font-family: monospace;">${escapeHtml(String(to || '').trim())}</code>`)}
+      ${contactPhone ? row('Mobile Number', `<code style="display: inline-block; user-select: all; -webkit-user-select: all; font-family: monospace;">${escapeHtml(String(contactPhone).trim())}</code>`) : ''}
+      ${tempPassword ? row('Temporary Password', `<code style="display: inline-block; user-select: all; -webkit-user-select: all; font-family: monospace;">${escapeHtml(String(tempPassword).trim())}</code>`) : ''}
       ${row('Action required', 'Select your supply categories')}
     </table>
     <p style="margin: 20px 0;">
@@ -2931,7 +2931,7 @@ function buildVendorOnboardingEmail({
           </tr>
           <tr>
             <td style="padding: 12px 0; color: #64748b; font-size: 13px; font-weight: 600;">Temporary Password</td>
-            <td style="padding: 12px 0; color: #0f172a; font-size: 14px; font-weight: 600;"><code style="display: inline-block; user-select: all; -webkit-user-select: all; background: #fff; padding: 8px 12px; border-radius: 4px; border: 1px solid #cbd5e1; font-family: monospace;">${escapeHtml(tempPassword ? String(tempPassword).trim() : 'Set during first login')}</code></td>
+            <td style="padding: 12px 0; color: #0f172a; font-size: 14px; font-weight: 600;"><span style="display: inline-block; background: #fff; padding: 8px 12px; border-radius: 4px; border: 1px solid #cbd5e1;"><code style="user-select: all; -webkit-user-select: all; font-family: monospace;">${escapeHtml(tempPassword ? String(tempPassword).trim() : 'Set during first login')}</code></span></td>
           </tr>
           <tr>
             <td style="padding: 12px 0; color: #64748b; font-size: 13px; font-weight: 600;">Login URL</td>
@@ -2941,12 +2941,7 @@ function buildVendorOnboardingEmail({
             <td style="padding: 12px 0; color: #64748b; font-size: 13px; font-weight: 600;">Vendor Code</td>
             <td style="padding: 12px 0; color: #0f172a; font-size: 14px; font-weight: 600;">${escapeHtml(vendorCode)}</td>
           </tr>
-          ${contactPhone ? `
-          <tr>
-            <td style="padding: 12px 0; color: #64748b; font-size: 13px; font-weight: 600;">Mobile Number</td>
-            <td style="padding: 12px 0; color: #0f172a; font-size: 14px; font-weight: 600;">${escapeHtml(contactPhone)}</td>
-          </tr>
-          ` : ''}
+          ${contactPhone ? `<tr><td style="padding: 12px 0; color: #64748b; font-size: 13px; font-weight: 600;">Mobile Number</td><td style="padding: 12px 0; color: #0f172a; font-size: 14px; font-weight: 600;"><code style="display: inline-block; user-select: all; -webkit-user-select: all; font-family: monospace;">${escapeHtml(String(contactPhone).trim())}</code></td></tr>` : ''}
         </table>
       </div>
       
