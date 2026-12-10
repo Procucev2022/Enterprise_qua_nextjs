@@ -436,6 +436,9 @@ describe('Domain-Restricted Vendor Contact Visibility (@procucev.com)', () => {
 
         if (mode === 'mode_0') {
           expect(out.assignedVendors).toEqual([]);
+        } else if (mode === 'mode_2') {
+          expect(out.assignedVendors.find((v) => v.id === procucevVendor.id)).toBeUndefined();
+          expect(out.assignedVendors.some((v) => v.id === clientVendor.id)).toBe(true);
         } else {
           const procAssigned = out.assignedVendors.find((v) => v.id === procucevVendor.id);
           expect(procAssigned.name).toBe(`${MASKED_CONFIDENTIAL_VENDOR_PREFIX}1`);
