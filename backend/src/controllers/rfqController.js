@@ -3445,25 +3445,34 @@ async function generateEmailPreview(req, res, next) {
 
 /**
  * Places the voice calls of a batch chaser. The store reports every 'call' row
- * as not configured; when the OBD gateway is configured, each of those vendors
- * is called here, the row is updated with the real outcome, and every attempt
- * (with its campaign ID) is written onto the RFQ so call results can be matched.
+ * as not configured; when the OBD gateway is configured, those vendors are
+ * called here, grouped into as few ICS campaigns as possible (one per voice
+ * file), each row is updated with the real outcome, and every attempt (with its
+ * campaign ID) is written onto the RFQ so call results can be matched.
  */
 async function dispatchBatchCalls(rfq, result) {
   const obdVoiceService = require('../services/obdVoiceService');
   if (!obdVoiceService.isConfigured()) return;
   const attempts = [];
-  for (const row of result.results || []) {
-    if (row.channel !== 'call' || row.status !== CHASER_OUTCOME_STATUS.NOT_CONFIGURED) continue;
-    const vendor = findVendorOnRfq(rfq, { vendorId: row.vendorId, vendorName: row.vendorName })
-      || { id: row.vendorId, name: row.vendorName };
-    let callRes;
-    try {
-      callRes = await obdVoiceService.dispatchVendorCall({ rfq, vendor, source: 'batch' });
-    } catch (callErr) {
-      logger.error('[RFQ_CONTROLLER] Error sending voice reminder in batch chaser', callErr, 'RFQ_CONTROLLER');
-      callRes = { success: false, status: 'failed', error: callErr.message || 'Call failed' };
-    }
+  const callRows = (result.results || [])
+    .filter((row) => row.channel === 'call' && row.status === CHASER_OUTCOME_STATUS.NOT_CONFIGURED);
+  if (callRows.length === 0) return;
+  const vendors = callRows.map((row) => findVendorOnRfq(rfq, { vendorId: row.vendorId, vendorName: row.vendorName })
+    || { id: row.vendorId, name: row.vendorName });
+  let rawResults;
+  try {
+    rawResults = await obdVoiceService.dispatchVendorCallsGrouped(vendors.map((vendor) => ({ rfq, vendor })), { source: 'batch' });
+  } catch (callErr) {
+    logger.error('[RFQ_CONTROLLER] Error sending voice reminders in batch chaser', callErr, 'RFQ_CONTROLLER');
+    rawResults = vendors.map(() => ({ success: false, status: 'failed', error: callErr.message || 'Call failed' }));
+  }
+  // One outcome object per row, whatever came back, so the loop below cannot
+  // throw after calls were placed and leave them unrecorded on the RFQ.
+  const callResults = obdVoiceService.normalizeCallResults(rawResults, callRows.length, 'Call failed');
+  for (let i = 0; i < callRows.length; i += 1) {
+    const row = callRows[i];
+    const vendor = vendors[i];
+    const callRes = callResults[i];
     if (callRes.success) {
       row.status = CHASER_OUTCOME_STATUS.SENT;
       row.success = true;
@@ -3481,7 +3490,19 @@ async function dispatchBatchCalls(rfq, result) {
   if (attempts.length === 0) return;
   try {
     await storeService.applyRfqCallUpdate(rfq.id || rfq.rfqNumber, (stored) => {
-      attempts.forEach(({ vendor, callRes }) => obdVoiceService.recordCallAttempt(stored, vendor, callRes));
+      // Each attempt is recorded on its own, so one bad record cannot drop the
+      // campaign IDs of the others (callbacks match on them).
+      attempts.forEach(({ vendor, callRes }) => {
+        try {
+          obdVoiceService.recordCallAttempt(stored, vendor, callRes);
+        } catch (recordErr) {
+          logger.error(
+            '[RFQ_CONTROLLER] Could not record one batch voice call on the RFQ',
+            recordErr,
+            'RFQ_CONTROLLER'
+          );
+        }
+      });
     });
   } catch (persistErr) {
     logger.error('[RFQ_CONTROLLER] Batch voice calls placed but not recorded on the RFQ', persistErr, 'RFQ_CONTROLLER');
@@ -3903,7 +3924,7 @@ async function handleCallWebhook(req, res, next) {
     let matchedVendor = null;
     const updatedRfq = await storeService.applyRfqCallUpdate(campaign.rfq_id, (rfq) => {
       matchedVendor = obdVoiceService.recordCallOutcome(rfq, {
-        campaignId: campaign.campaign_id,
+        campaignId: obdVoiceService.icsCampaignIdOf(campaign.campaign_id),
         vendorId: campaign.vendor_id,
         vendorName: campaign.vendor_name,
         phone: campaign.phone,

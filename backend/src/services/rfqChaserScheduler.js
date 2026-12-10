@@ -753,7 +753,19 @@ async function _dispatchReminderEmail(rfq, vendor, creditInfo = {}, jobId, attem
  * @param {object} [jobMeta] { createdAt } of the queued job, when known
  */
 async function _dispatchCall(rfq, vendor, jobId, followUpOptions = {}, attempt = 1, jobMeta = {}) {
-  if (process.env.NODE_ENV === 'test' && !process.env.OBD_TEST_LIVE) return { channel: 'call', skipped: true };
+  const step = await _prepareCall(rfq, vendor, jobId, followUpOptions, attempt, jobMeta);
+  if (!step.prepared) return step.result;
+  const [result] = await _placePreparedCalls([step.prepared]);
+  return result;
+}
+
+/**
+ * First half of a call step: checks the rules for one due call job. Returns
+ * { result } when the job is finished without calling (skipped or moved to a
+ * later time), or { prepared } when the vendor should be called now.
+ */
+async function _prepareCall(rfq, vendor, jobId, followUpOptions = {}, attempt = 1, jobMeta = {}) {
+  if (process.env.NODE_ENV === 'test' && !process.env.OBD_TEST_LIVE) return { result: { channel: 'call', skipped: true } };
   const obdVoiceService = require('./obdVoiceService');
   const phone = vendor.phone || vendor.mobile || vendor.mobileNumber;
   const skip = async (reason, extra = {}) => {
@@ -763,7 +775,7 @@ async function _dispatchCall(rfq, vendor, jobId, followUpOptions = {}, attempt =
       'RFQ_CHASER'
     );
     await _recordChaserJobFired(jobId, followUpOptions);
-    return { channel: 'call', skipped: true, reason };
+    return { result: { channel: 'call', skipped: true, reason } };
   };
 
   if (!obdVoiceService.isConfigured() || !obdVoiceService.OBD_CONFIG.AUTO_REMINDER_CALLS_ENABLED || !phone) {
@@ -826,24 +838,203 @@ async function _dispatchCall(rfq, vendor, jobId, followUpOptions = {}, attempt =
         { rfqNumber: rfq.rfqNumber, vendorId: vendor.id, reason: decision.reason, fireAt: decision.fireAt.toISOString() },
         'RFQ_CHASER'
       );
-      return { channel: 'call', skipped: true, deferred: true, reason: decision.reason };
+      return { result: { channel: 'call', skipped: true, deferred: true, reason: decision.reason } };
     }
     return skip(`${decision.reason}_not_rescheduled`);
   }
 
-  const rule = decision.rule;
+  // One automatic call per vendor per day across all RFQs (one more only if it
+  // was not picked up). Any other call to that vendor waits for the next day.
+  const now = new Date();
+  const dayStart = obdCallRules.startOfCallDay(now).toISOString();
+  let daily;
   try {
-    const result = await obdVoiceService.dispatchVendorCall({
-      rfq,
-      vendor: callVendor,
-      source: 'scheduler',
-      promptId: rule.promptId || '',
-    });
-    logger.info(
-      `[CHASER] Call → ${vendor.name} for ${rfq.rfqNumber} (rule ${rule.name}${retryNumber ? `, retry ${retryNumber}` : ''}): ${result.success ? `queued (${result.campaignId})` : `not placed — ${result.error || result.status}`}`,
-      { rfqNumber: rfq.rfqNumber, vendorId: vendor.id, success: result.success, campaignId: result.campaignId, rule: rule.name, vendorType, retryNumber },
+    daily = obdCallRules.decideDailyVendorCall(await obdVoiceService.getCallsToPhoneSince(phone, dayStart), { now });
+  } catch (err) {
+    logger.warn(`[CHASER] Could not read today's calls to ${vendor.name}; trying again later: ${err.message}`, {}, 'RFQ_CHASER');
+    daily = { action: 'defer', reason: 'daily_calls_unreadable', fireAt: new Date(now.getTime() + 30 * 60000) };
+  }
+  if (daily.action === 'defer') {
+    const fireAt = obdCallRules.nextAllowedCallTime(daily.fireAt, callWindow);
+    const moved = jobId ? await domainQueries.rescheduleChaserJobInDB(jobId, fireAt.toISOString()).catch(() => false) : false;
+    if (moved) {
+      logger.info(
+        `[CHASER] Call reminder for ${vendor.name} on ${rfq.rfqNumber} moved to ${fireAt.toISOString()} (${daily.reason})`,
+        { rfqNumber: rfq.rfqNumber, vendorId: vendor.id, reason: daily.reason, fireAt: fireAt.toISOString() },
+        'RFQ_CHASER'
+      );
+      return { result: { channel: 'call', skipped: true, deferred: true, reason: daily.reason } };
+    }
+    return skip(`${daily.reason}_not_rescheduled`);
+  }
+
+  return {
+    prepared: { rfq, vendor, callVendor, jobId, followUpOptions, attempt, rule: decision.rule, vendorType, retryNumber, callWindow },
+  };
+}
+
+/**
+ * Second half of a call step: places the calls that are due now with as few
+ * ICS campaigns as possible. ICS limits how many campaigns an account may
+ * create per hour, so the calls that share a voice file go out as one campaign
+ * (at most OBD_MAX_CONTACTS_PER_CAMPAIGN numbers each), and campaigns over
+ * OBD_MAX_CAMPAIGNS_PER_HOUR wait until the budget frees up.
+ * @param {object[]} prepared from _prepareCall
+ * @returns {Promise<object[]>} one step result per prepared call, in order
+ */
+async function _placePreparedCalls(prepared) {
+  const obdVoiceService = require('./obdVoiceService');
+  const results = prepared.map(() => null);
+  const groups = new Map();
+  const phonesInBatch = new Set();
+  for (let index = 0; index < prepared.length; index += 1) {
+    const p = prepared[index];
+    // A vendor with several RFQs due now gets one call, not one per RFQ; the
+    // others wait for the next day, like any call over the daily limit.
+    const phone = obdVoiceService.cleanPhoneNumber(p.callVendor.phone || p.callVendor.mobile || p.callVendor.mobileNumber);
+    if (phone && phonesInBatch.has(phone)) {
+      const reason = 'vendor_called_in_this_batch';
+      const fireAt = obdCallRules.nextAllowedCallTime(
+        new Date(obdCallRules.startOfCallDay(new Date()).getTime() + 86400000),
+        p.callWindow || null
+      );
+      const moved = p.jobId ? await domainQueries.rescheduleChaserJobInDB(p.jobId, fireAt.toISOString()).catch(() => false) : false;
+      if (!moved) await _recordChaserJobFired(p.jobId, p.followUpOptions);
+      logger.info(
+        `[CHASER] Call reminder for ${p.vendor.name} on ${p.rfq.rfqNumber} ${moved ? `moved to ${fireAt.toISOString()}` : 'skipped'} (${reason})`,
+        { rfqNumber: p.rfq.rfqNumber, vendorId: p.vendor.id, reason },
+        'RFQ_CHASER'
+      );
+      results[index] = { channel: 'call', skipped: true, deferred: moved, reason };
+      continue;
+    }
+    if (phone) phonesInBatch.add(phone);
+    const voice = p.rule.promptId || '';
+    if (!groups.has(voice)) groups.set(voice, []);
+    groups.get(voice).push(index);
+  }
+  const max = obdVoiceService.OBD_CONFIG.MAX_CONTACTS_PER_CAMPAIGN;
+  const campaigns = [];
+  for (const [voice, indexes] of groups) {
+    for (let start = 0; start < indexes.length; start += max) campaigns.push({ voice, chunk: indexes.slice(start, start + max) });
+  }
+  // Fullest campaigns first, so the hourly budget reaches the most vendors.
+  campaigns.sort((a, b) => b.chunk.length - a.chunk.length);
+  const allowed = await _campaignBudget(campaigns.length);
+  for (const { chunk } of campaigns.slice(allowed.count)) {
+    for (const i of chunk) results[i] = await _holdForCampaignBudget(prepared[i], allowed.nextAt);
+  }
+  for (const { voice, chunk } of campaigns.slice(0, allowed.count)) {
+    let callResults;
+    try {
+      callResults = chunk.length === 1
+        ? [await obdVoiceService.dispatchVendorCall({ rfq: prepared[chunk[0]].rfq, vendor: prepared[chunk[0]].callVendor, source: 'scheduler', promptId: voice })]
+        : await obdVoiceService.dispatchVendorCalls(
+          chunk.map((i) => ({ rfq: prepared[i].rfq, vendor: prepared[i].callVendor })),
+          { source: 'scheduler', promptId: voice }
+        );
+    } catch (err) {
+      callResults = chunk.map(() => ({ thrown: err }));
+    }
+    // One outcome per vendor whatever came back, and each finished on its own, so a
+    // malformed result or one failing record cannot skip the calls already placed.
+    const outcomes = obdVoiceService.normalizeCallResults(callResults, chunk.length, 'no result');
+    for (let k = 0; k < chunk.length; k += 1) {
+      try {
+        results[chunk[k]] = await _finishCall(prepared[chunk[k]], outcomes[k]);
+      } catch (finishErr) {
+        logger.error(
+          `[CHASER] Could not record the call to ${prepared[chunk[k]].vendor.name} on ${prepared[chunk[k]].rfq.rfqNumber}: ${finishErr.message}`,
+          finishErr,
+          'RFQ_CHASER'
+        );
+        results[chunk[k]] = { channel: 'call', success: false, error: finishErr.message };
+      }
+    }
+  }
+  return results;
+}
+
+/**
+ * How many of the campaigns wanted now may be created without going over
+ * OBD_MAX_CAMPAIGNS_PER_HOUR in the last 60 minutes, and when the next one may
+ * be created once the budget is used up. If the count cannot be read, every
+ * campaign goes ahead (ICS still refuses past its own limit, see _finishCall).
+ * @returns {Promise<{ count: number, nextAt: Date }>}
+ */
+async function _campaignBudget(wanted) {
+  const obdVoiceService = require('./obdVoiceService');
+  const now = Date.now();
+  const hour = 60 * 60000;
+  const limit = obdVoiceService.OBD_CONFIG.MAX_CAMPAIGNS_PER_HOUR;
+  let recent;
+  try {
+    recent = await obdVoiceService.getCampaignsCreatedSince(new Date(now - hour).toISOString());
+  } catch (err) {
+    logger.warn(`[CHASER] Could not count the campaigns of the last hour; placing the calls anyway: ${err.message}`, {}, 'RFQ_CHASER');
+    return { count: wanted, nextAt: new Date(now) };
+  }
+  const count = Math.max(0, Math.min(wanted, limit - recent.count));
+  // A slot frees when the oldest campaign of the window is an hour old.
+  const freesAt = recent.oldestAt ? recent.oldestAt.getTime() + hour + 60000 : now + 10 * 60000;
+  const nextAt = new Date(Math.max(freesAt, now + 5 * 60000));
+  if (count < wanted) {
+    logger.warn(
+      `[CHASER] ${recent.count} call campaigns in the last hour (limit ${limit}); ${wanted - count} campaign(s) held until ${nextAt.toISOString()}`,
+      { recent: recent.count, limit, wanted, held: wanted - count, nextAt: nextAt.toISOString() },
       'RFQ_CHASER'
     );
+  }
+  return { count, nextAt };
+}
+
+/** Moves a call that did not fit in this hour's campaign budget to when a campaign may be created again. */
+async function _holdForCampaignBudget(p, nextAt) {
+  const reason = 'campaign_hourly_budget';
+  const fireAt = obdCallRules.nextAllowedCallTime(nextAt, p.callWindow || null);
+  const moved = p.jobId ? await domainQueries.rescheduleChaserJobInDB(p.jobId, fireAt.toISOString()).catch(() => false) : false;
+  if (!moved) {
+    if (p.jobId) await domainQueries.markChaserJobFailedInDB(p.jobId, 'Call held: hourly campaign limit reached', p.attempt).catch(_ignoreError);
+    return { channel: 'call', success: false, error: 'Call held: hourly campaign limit reached' };
+  }
+  logger.info(
+    `[CHASER] Call reminder for ${p.vendor.name} on ${p.rfq.rfqNumber} moved to ${fireAt.toISOString()} (${reason})`,
+    { rfqNumber: p.rfq.rfqNumber, vendorId: p.vendor.id, reason, fireAt: fireAt.toISOString() },
+    'RFQ_CHASER'
+  );
+  return { channel: 'call', skipped: true, deferred: true, reason };
+}
+
+/** Closes one call job after the gateway answered: marks it, queues the retry, records the attempt. */
+async function _finishCall(p, result) {
+  const { rfq, vendor, jobId, followUpOptions, attempt, rule, vendorType, retryNumber, callWindow } = p;
+  const obdVoiceService = require('./obdVoiceService');
+  if (result && result.thrown) {
+    const err = result.thrown;
+    logger.error(`[CHASER] Call error for ${vendor.name} on ${rfq.rfqNumber}: ${err.message}`, err, 'RFQ_CHASER');
+    if (jobId) await domainQueries.markChaserJobFailedInDB(jobId, err.message, attempt).catch(_ignoreError);
+    return { channel: 'call', success: false, error: err.message };
+  }
+  try {
+    logger.info(
+      `[CHASER] Call → ${vendor.name} for ${rfq.rfqNumber} (rule ${rule.name}${retryNumber ? `, retry ${retryNumber}` : ''}): ${result.success ? `queued (${result.campaignId})` : `not placed — ${result.error || result.status}`}`,
+      { rfqNumber: rfq.rfqNumber, vendorId: vendor.id, success: result.success, campaignId: result.campaignId, rule: rule.name, vendorType, retryNumber, promptId: rule.promptId || null },
+      'RFQ_CHASER'
+    );
+    // ICS refused the campaign because the account reached its hourly campaign
+    // limit: try again in an hour (within calling hours) instead of failing.
+    if (result.status === 'rate_limited' && jobId) {
+      const fireAt = obdCallRules.nextAllowedCallTime(new Date(Date.now() + 60 * 60000), callWindow || null);
+      const moved = await domainQueries.rescheduleChaserJobInDB(jobId, fireAt.toISOString()).catch(() => false);
+      if (moved) {
+        logger.warn(
+          `[CHASER] ICS hourly campaign limit reached; call to ${vendor.name} on ${rfq.rfqNumber} moved to ${fireAt.toISOString()}`,
+          { rfqNumber: rfq.rfqNumber, vendorId: vendor.id, fireAt: fireAt.toISOString() },
+          'RFQ_CHASER'
+        );
+        return { channel: 'call', skipped: true, deferred: true, reason: 'ics_hourly_limit' };
+      }
+    }
     if (jobId) {
       if (result.success || result.status === 'skipped') await _recordChaserJobFired(jobId, followUpOptions);
       else await domainQueries.markChaserJobFailedInDB(jobId, result.error || 'voice gateway error', attempt).catch(_ignoreError);
@@ -1338,6 +1529,7 @@ async function dispatchDueChaserJobs(limit = 25) {
   let sent = 0;
   let failed = 0;
   let skipped = 0;
+  const dueCalls = [];
 
   for (const job of jobs) {
     try {
@@ -1357,16 +1549,22 @@ async function dispatchDueChaserJobs(limit = 25) {
         email: job.vendor_email || null,
         contactPerson: job.vendor_contact_person || null,
       };
-      const result = job.channel === 'email'
+      let result = job.channel === 'email'
         ? await _dispatchReminderEmail(rfq, vendor, {}, job.id, job.attempts, followUpOptions)
         : job.channel === 'whatsapp'
           ? await _dispatchWhatsApp(rfq, vendor, job.id, job.attempts, followUpOptions)
           : job.channel === 'sms'
             ? await _dispatchSms(rfq, vendor, job.id, job.attempts, followUpOptions)
             : job.channel === 'call'
-              ? await _dispatchCall(rfq, vendor, job.id, followUpOptions, job.attempts, { createdAt: job.created_at })
+              ? await _prepareCall(rfq, vendor, job.id, followUpOptions, job.attempts, { createdAt: job.created_at })
               : null;
 
+      if (result && result.prepared) {
+        // Placed after the loop, together with the other calls due now (one ICS campaign per voice file).
+        dueCalls.push(result.prepared);
+        continue;
+      }
+      if (result && job.channel === 'call') result = result.result;
       if (!result) {
         throw new Error(`Unsupported chaser channel: ${job.channel}`);
       }
@@ -1377,6 +1575,15 @@ async function dispatchDueChaserJobs(limit = 25) {
       failed++;
       logger.error(`[CHASER] Scheduled dispatch failed for job ${job.id}: ${err.message}`, err, 'RFQ_CHASER');
       await domainQueries.markChaserJobFailedInDB(job.id, err.message, job.attempts);
+    }
+  }
+
+  if (dueCalls.length > 0) {
+    const callResults = await _placePreparedCalls(dueCalls);
+    for (const result of callResults) {
+      if (!result || result.skipped) skipped++;
+      else if (result.success === false || result.error) failed++;
+      else sent++;
     }
   }
 
