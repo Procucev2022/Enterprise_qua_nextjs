@@ -325,7 +325,7 @@ export default function RFQSummary({ onViewQuotes, onCreateRFQ, onViewDetails }:
   ];
 
   return (
-    <div className="w-full max-w-full overflow-x-clip space-y-2 animate-fade-in pb-3">
+    <div className="w-full max-w-full px-4 py-3 box-border overflow-x-clip space-y-2 animate-fade-in">
       {/* ── Top Action Bar ── */}
       <div className="flex items-center justify-end">
         <button onClick={onCreateRFQ} className="btn btn-primary btn-sm font-bold flex items-center gap-1.5 shrink-0 shadow-sm">
