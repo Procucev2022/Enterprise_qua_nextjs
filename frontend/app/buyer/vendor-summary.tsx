@@ -343,6 +343,24 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
     BUYER_VENDOR_DIRECTORY_COLUMNS.map((col) => ({ ...col }))
   );
   const [showVendorColumnSettings, setShowVendorColumnSettings] = useState(false);
+  const [submittedRatingRevisions, setSubmittedRatingRevisions] = useState<Record<string, any>>({});
+  const [focusCategoryInView, setFocusCategoryInView] = useState(false);
+  const viewProfileCategoryBtnRef = useRef<HTMLButtonElement | null>(null);
+
+  const DEFAULT_VISIBLE_COLUMN_KEYS = useMemo(
+    () => new Set(['name', 'minorCategories', 'contactPerson', 'phone', 'email', 'source', 'actions']),
+    []
+  );
+  const hasExtraColumnsEnabled = useMemo(
+    () => vendorColumns.some((col) => col.visible && !DEFAULT_VISIBLE_COLUMN_KEYS.has(col.key)),
+    [vendorColumns, DEFAULT_VISIBLE_COLUMN_KEYS]
+  );
+
+  useEffect(() => {
+    if (viewModalOpen && focusCategoryInView) {
+      viewProfileCategoryBtnRef.current?.focus();
+    }
+  }, [viewModalOpen, focusCategoryInView]);
 
   const loadUploadHistory = useCallback(async () => {
     try {
@@ -747,16 +765,20 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
   };
 
   // Open View Profile Modal
-  const handleOpenViewModal = (vendor: any) => {
+  const handleOpenViewModal = (vendor: any, options?: { focusCategory?: boolean }) => {
     const richer =
       mergedVendors.find((v) => (vendor.id && v.id === vendor.id) || (vendor.email && v.email === vendor.email)) ||
       vendor;
+    const resolvedRevision =
+      submittedRatingRevisions[vendor.id] ||
+      submittedRatingRevisions[richer.id] ||
+      (richer as any).latestRatingRevision ||
+      (vendor as any).latestRatingRevision;
     const resolvedRating =
+      normalizeVendorRating(resolvedRevision?.newRating) ??
       normalizeVendorRating(vendor.rating, vendor.score) ??
       normalizeVendorRating(richer.rating, richer.score) ??
-      normalizeVendorRating((richer as any).storeRecord?.rating, (richer as any).storeRecord?.overallScore) ??
-      normalizeVendorRating((richer as any).latestRatingRevision?.newRating) ??
-      normalizeVendorRating((vendor as any).latestRatingRevision?.newRating);
+      normalizeVendorRating((richer as any).storeRecord?.rating, (richer as any).storeRecord?.overallScore);
     const resolvedGstin = String(
       richer.gstin ||
       richer.gst ||
@@ -780,10 +802,12 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
 
     setSelectedVendorForCrud({
       ...richer,
+      ...(resolvedRevision ? { latestRatingRevision: resolvedRevision } : {}),
       ...(resolvedRating !== null ? { rating: resolvedRating } : {}),
       status: resolvedStatus,
       ...(resolvedGstin ? { gstin: resolvedGstin, gst: resolvedGstin } : {}),
     });
+    setFocusCategoryInView(Boolean(options?.focusCategory));
     setViewModalOpen(true);
   };
 
@@ -1104,6 +1128,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
   };
   const closeViewModal = () => {
     setViewModalOpen(false);
+    setFocusCategoryInView(false);
     setSelectedVendorForCrud(null);
   };
   const closeCategoryModal = () => {
@@ -1201,6 +1226,33 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
         selectedVendorForRevision
       );
       if (saved) {
+        const targetId = selectedVendorForRevision.id;
+        const revisionRecord =
+          typeof saved === 'object' && saved !== null
+            ? saved
+            : {
+                timestamp: new Date().toISOString(),
+                qualityScore: Number(qualityScore),
+                costScore: Number(costScore),
+                deliveryScore: Number(deliveryScore),
+                remarks: remarks.trim(),
+                newRating: normalizeVendorRating(selectedVendorForRevision.rating, selectedVendorForRevision.score) ?? 0,
+              };
+        setSubmittedRatingRevisions((prev) => ({
+          ...prev,
+          [targetId]: revisionRecord,
+        }));
+        setSelectedVendorForCrud((prev: any) =>
+          prev && prev.id === targetId
+            ? {
+                ...prev,
+                latestRatingRevision: revisionRecord,
+                ...(typeof (revisionRecord as any).newRating === 'number'
+                  ? { rating: (revisionRecord as any).newRating }
+                  : {}),
+              }
+            : prev
+        );
         setSelectedVendorForRevision(null);
         setRemarks('');
         void refreshFromDB?.();
@@ -1330,7 +1382,16 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
       ...(currentMinors.length > 0 ? { minorCategories: currentMinors } : {}),
     };
   };
-  const mergedVendors = mergeWithEvaluations(reconciledBuyerVendors.map(normalizeBuyerVendorEntry));
+  const mergedVendors = mergeWithEvaluations(reconciledBuyerVendors.map(normalizeBuyerVendorEntry)).map((v) => {
+    const localRev = submittedRatingRevisions[v.id];
+    if (!localRev) return v;
+    return {
+      ...v,
+      latestRatingRevision: localRev,
+      ...(typeof localRev.newRating === 'number' ? { rating: localRev.newRating } : {}),
+      ...(typeof localRev.newCompositeScore === 'number' ? { score: localRev.newCompositeScore } : {}),
+    };
+  });
   const buyerUploadedVendorsList = mergedVendors.filter(isBuyerUploaded);
 
   // Filter categories dynamically (never list empty or placeholder divisions)
@@ -1565,7 +1626,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
         className={`h-10 hover:bg-slate-50/80 dark:hover:bg-gray-800/40 transition-colors whitespace-nowrap ${isSelected ? 'bg-indigo-50/30 dark:bg-indigo-950/20' : ''} ${vendorInactive ? 'opacity-75 bg-slate-50/60 dark:bg-gray-900/40' : ''}`}
       >
         {/* Selection Checkbox */}
-        <td className="py-1.5 px-2.5 w-10 min-w-[40px] text-center align-middle border border-slate-200 dark:border-gray-800 whitespace-nowrap">
+        <td className="py-1.5 px-2 w-9 text-center align-middle border border-slate-200 dark:border-gray-800 whitespace-nowrap">
           <input
             type="checkbox"
             checked={isSelected}
@@ -1577,10 +1638,10 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
         </td>
 
         {/* 1. Supplier Name (strictly single-line; inline star pill only, no multi-line revision card) */}
-        <td className={getTableColumnClass(vendorColumns, 'name', 'py-1.5 px-2.5 min-w-[210px] max-w-[280px] align-middle border border-slate-200 dark:border-gray-800 whitespace-nowrap')}>
+        <td className={getTableColumnClass(vendorColumns, 'name', 'py-1.5 px-2 align-middle border border-slate-200 dark:border-gray-800 whitespace-nowrap')}>
           <h3 className="text-xs font-semibold text-slate-900 dark:text-white flex items-center gap-1.5 whitespace-nowrap" title={vendor.name}>
             <span
-              className="truncate max-w-[200px]"
+              className="truncate max-w-[165px]"
               title={vendor.name}
             >
               {vendor.name}
@@ -1601,8 +1662,8 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
           </h3>
         </td>
 
-        {/* 2. Category (single-line primary category + compact +N pill; Update Category stays in Row 3 of View Profile) */}
-        <td className={getTableColumnClass(vendorColumns, 'minorCategories', 'py-1.5 px-2.5 min-w-[150px] max-w-[220px] align-middle border border-slate-200 dark:border-gray-800 whitespace-nowrap')}>
+        {/* 2. Category (single-line primary category + compact +N pill, or + Add Category opening View Profile) */}
+        <td className={getTableColumnClass(vendorColumns, 'minorCategories', 'py-1.5 px-2 align-middle border border-slate-200 dark:border-gray-800 whitespace-nowrap')}>
           {(() => {
             const normalizedRowMinors = normalizeVendorCategoryList(vendor.minorCategories);
             const allCategoriesTooltip = normalizedRowMinors.join(', ');
@@ -1612,7 +1673,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
                   <>
                     <span
                       title={allCategoriesTooltip}
-                      className="px-2 py-0.5 rounded text-[10px] font-semibold bg-indigo-50 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 border border-indigo-200/60 dark:border-indigo-800/50 truncate max-w-[140px] inline-block align-middle"
+                      className="px-2 py-0.5 rounded text-[10px] font-semibold bg-indigo-50 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 border border-indigo-200/60 dark:border-indigo-800/50 truncate max-w-[120px] inline-block align-middle"
                     >
                       {normalizedRowMinors[0]}
                     </span>
@@ -1626,6 +1687,17 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
                       </span>
                     )}
                   </>
+                ) : isUploaded || canManage ? (
+                  <button
+                    type="button"
+                    data-testid={`add-category-vendor-${vendor.id}`}
+                    onClick={() => handleOpenViewModal(vendor, { focusCategory: true })}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 hover:bg-amber-100 dark:hover:bg-amber-900/60 transition-colors whitespace-nowrap cursor-pointer"
+                    title="Assign category in View Profile"
+                  >
+                    <Tag size={10} />
+                    <span>+ Add Category</span>
+                  </button>
                 ) : (
                   <span className="text-[11px] text-slate-400 italic whitespace-nowrap">Unassigned</span>
                 )}
@@ -1635,9 +1707,9 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
         </td>
 
         {/* 3. Contact Person */}
-        <td className={getTableColumnClass(vendorColumns, 'contactPerson', 'py-1.5 px-2.5 min-w-[130px] max-w-[170px] align-middle text-xs text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-gray-800 whitespace-nowrap')}>
+        <td className={getTableColumnClass(vendorColumns, 'contactPerson', 'py-1.5 px-2 align-middle text-xs text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-gray-800 whitespace-nowrap')}>
           <div
-            className="truncate font-medium max-w-[155px]"
+            className="truncate font-medium max-w-[115px]"
             title={vendor.contactPerson || undefined}
           >
             {vendor.contactPerson || '—'}
@@ -1645,9 +1717,9 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
         </td>
 
         {/* 4. Phone */}
-        <td className={getTableColumnClass(vendorColumns, 'phone', 'py-1.5 px-2.5 min-w-[120px] align-middle text-xs border border-slate-200 dark:border-gray-800 whitespace-nowrap')}>
+        <td className={getTableColumnClass(vendorColumns, 'phone', 'py-1.5 px-2 align-middle text-xs border border-slate-200 dark:border-gray-800 whitespace-nowrap')}>
           <div
-            className="truncate tabular-nums text-slate-600 dark:text-gray-300 max-w-[135px]"
+            className="truncate tabular-nums text-slate-600 dark:text-gray-300 max-w-[115px]"
             title={vendor.phone || undefined}
           >
             {vendor.phone || '—'}
@@ -1655,9 +1727,9 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
         </td>
 
         {/* 5. Email */}
-        <td className={getTableColumnClass(vendorColumns, 'email', 'py-1.5 px-2.5 min-w-[180px] max-w-[240px] align-middle text-xs border border-slate-200 dark:border-gray-800 whitespace-nowrap')}>
+        <td className={getTableColumnClass(vendorColumns, 'email', 'py-1.5 px-2 align-middle text-xs border border-slate-200 dark:border-gray-800 whitespace-nowrap')}>
           <div
-            className="truncate text-slate-600 dark:text-gray-300 max-w-[220px]"
+            className="truncate text-slate-600 dark:text-gray-300 max-w-[165px]"
             title={vendor.email || undefined}
           >
             {vendor.email || '—'}
@@ -1665,7 +1737,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
         </td>
 
         {/* 6. Primary Source Badge */}
-        <td className={getTableColumnClass(vendorColumns, 'source', 'py-1.5 px-2.5 min-w-[125px] align-middle border border-slate-200 dark:border-gray-800 whitespace-nowrap')}>
+        <td className={getTableColumnClass(vendorColumns, 'source', 'py-1.5 px-2 align-middle border border-slate-200 dark:border-gray-800 whitespace-nowrap')}>
           <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border inline-flex items-center gap-1 whitespace-nowrap ${sourceBadgeClass}`}>
             {sourceBadgeLabel}
           </span>
@@ -1809,16 +1881,16 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
         </td>
 
         {/* Action Buttons Toolbar (Single-line horizontal buttons) */}
-        <td className={getTableColumnClass(vendorColumns, 'actions', 'py-1.5 px-2.5 min-w-[220px] text-right align-middle whitespace-nowrap border border-slate-200 dark:border-gray-800')}>
-          <div className="flex items-center gap-1.5 flex-nowrap justify-end whitespace-nowrap">
+        <td className={getTableColumnClass(vendorColumns, 'actions', 'py-1.5 px-2 text-right align-middle whitespace-nowrap border border-slate-200 dark:border-gray-800')}>
+          <div className="flex items-center gap-1 flex-nowrap justify-end whitespace-nowrap">
             {/* View Profile Modal Button */}
             <button
               type="button"
               onClick={() => handleOpenViewModal(vendor)}
               className="btn btn-secondary btn-xs font-semibold flex items-center gap-1 shadow-xs"
-              title="View complete supplier profile, commercial details, and contact scorecard"
+              title="View Profile"
             >
-              <Eye size={11} className="text-indigo-600 dark:text-indigo-400" /> View Profile
+              <Eye size={11} className="text-indigo-600 dark:text-indigo-400" /> Profile
             </button>
 
             {/* Mark Inactive / Reactivate Button - Only for buyer-owned vendors */}
@@ -2093,9 +2165,9 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
           data-testid="vendor-directory-column-settings-btn"
           aria-label="Column Settings"
           title="Column Settings"
-          className="btn btn-secondary btn-xs inline-flex items-center justify-center w-7 h-7 p-0 rounded-lg shrink-0"
+          className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-gray-700 shadow-xs transition-colors shrink-0 cursor-pointer"
         >
-          <Settings size={14} />
+          <Settings size={16} strokeWidth={2} aria-hidden="true" />
         </button>
       </div>
 
@@ -2112,34 +2184,36 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
       <div className="space-y-2.5">
         {buyerFilteredVendors.length > 0 && (
           <div className="rounded-2xl bg-white dark:bg-gray-900/80 border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden flex flex-col">
-            {/* Top horizontal scroller for immediate horizontal scroll without scrolling down */}
-            <div className="flex items-stretch w-full border-b border-slate-200 dark:border-gray-800 bg-slate-50/50 dark:bg-gray-800/50">
-              <div
-                ref={topScrollRef}
-                data-testid="vendor-directory-top-scroller"
-                onScroll={handleTopScroll}
-                className="w-full flex-1 min-w-0 overflow-x-auto overflow-y-hidden vendor-directory-table-scroll focus:outline-none"
-                style={{ height: '14px' }}
-                tabIndex={-1}
-                aria-hidden="true"
-              >
-                <div style={{ width: `${Math.max(tableScrollWidth, 0)}px`, height: '1px' }} />
-              </div>
-              {hasVerticalOverflow && (
+            {/* Top horizontal scroller (only shown when extra columns beyond the default set are enabled) */}
+            {hasExtraColumnsEnabled && (
+              <div className="flex items-stretch w-full border-b border-slate-200 dark:border-gray-800 bg-slate-50/50 dark:bg-gray-800/50">
                 <div
-                  className="w-[14px] shrink-0 border-l border-slate-200 dark:border-gray-800 vendor-directory-firefox-corner"
+                  ref={topScrollRef}
+                  data-testid="vendor-directory-top-scroller"
+                  onScroll={handleTopScroll}
+                  className="w-full flex-1 min-w-0 overflow-x-auto overflow-y-hidden vendor-directory-table-scroll focus:outline-none"
                   style={{ height: '14px' }}
+                  tabIndex={-1}
                   aria-hidden="true"
-                />
-              )}
-            </div>
+                >
+                  <div style={{ width: `${Math.max(tableScrollWidth, 0)}px`, height: '1px' }} />
+                </div>
+                {hasVerticalOverflow && (
+                  <div
+                    className="w-[14px] shrink-0 border-l border-slate-200 dark:border-gray-800 vendor-directory-firefox-corner"
+                    style={{ height: '14px' }}
+                    aria-hidden="true"
+                  />
+                )}
+              </div>
+            )}
 
             <div className="flex items-stretch w-full">
               <div
                 ref={tableContainerRef}
                 onScroll={handleTableScroll}
                 data-testid="vendor-directory-table-container"
-                className="w-full flex-1 min-w-0 max-w-full overflow-x-auto max-h-[calc(100vh-280px)] overflow-y-auto vendor-directory-table-scroll vendor-directory-main-scroll focus:outline-none"
+                className={`w-full flex-1 min-w-0 max-w-full max-h-[calc(100vh-280px)] overflow-y-auto vendor-directory-table-scroll vendor-directory-main-scroll focus:outline-none ${hasExtraColumnsEnabled ? 'overflow-x-auto' : 'overflow-x-hidden'}`}
                 tabIndex={0}
                 role="region"
                 aria-label="Vendor Directory Table"
@@ -2147,14 +2221,14 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
               <table className="w-full text-left text-xs border-collapse">
                 <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-gray-800 shadow-xs">
                   <tr className="bg-slate-50 dark:bg-gray-800/90 text-slate-500 dark:text-gray-400 font-bold uppercase tracking-wider text-[10px]">
-                    <th className="py-2 px-2.5 w-10 min-w-[40px] text-center border border-slate-200 dark:border-gray-800">
+                    <th className="py-2 px-2 w-9 text-center border border-slate-200 dark:border-gray-800">
                       <span className="sr-only">Select</span>
                     </th>
                     {/* 1. Supplier Name */}
                     <th
                       onClick={createColumnSortClickHandler('name', setVendorTableSort)}
                       aria-sort={getTableAriaSort(vendorTableSort, 'name')}
-                      className={getTableColumnClass(vendorColumns, 'name', 'py-2 px-2.5 min-w-[210px] cursor-pointer select-none whitespace-nowrap border border-slate-200 dark:border-gray-800 hover:bg-slate-100 dark:hover:bg-gray-800')}
+                      className={getTableColumnClass(vendorColumns, 'name', 'py-2 px-2 cursor-pointer select-none whitespace-nowrap border border-slate-200 dark:border-gray-800 hover:bg-slate-100 dark:hover:bg-gray-800')}
                     >
                       <span className="inline-flex items-center gap-1">Supplier Name <span aria-hidden="true">{getSortIndicatorSymbol(vendorTableSort, 'name')}</span></span>
                     </th>
@@ -2162,7 +2236,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
                     <th
                       onClick={createColumnSortClickHandler('minorCategories', setVendorTableSort)}
                       aria-sort={getTableAriaSort(vendorTableSort, 'minorCategories')}
-                      className={getTableColumnClass(vendorColumns, 'minorCategories', 'py-2 px-2.5 min-w-[150px] cursor-pointer select-none whitespace-nowrap border border-slate-200 dark:border-gray-800 hover:bg-slate-100 dark:hover:bg-gray-800')}
+                      className={getTableColumnClass(vendorColumns, 'minorCategories', 'py-2 px-2 cursor-pointer select-none whitespace-nowrap border border-slate-200 dark:border-gray-800 hover:bg-slate-100 dark:hover:bg-gray-800')}
                     >
                       <span className="inline-flex items-center gap-1">{UI_STRINGS.vendorCategorySelect.categoryHeader} <span aria-hidden="true">{getSortIndicatorSymbol(vendorTableSort, 'minorCategories')}</span></span>
                     </th>
@@ -2170,7 +2244,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
                     <th
                       onClick={createColumnSortClickHandler('contactPerson', setVendorTableSort)}
                       aria-sort={getTableAriaSort(vendorTableSort, 'contactPerson')}
-                      className={getTableColumnClass(vendorColumns, 'contactPerson', 'py-2 px-2.5 min-w-[130px] cursor-pointer select-none whitespace-nowrap border border-slate-200 dark:border-gray-800 hover:bg-slate-100 dark:hover:bg-gray-800')}
+                      className={getTableColumnClass(vendorColumns, 'contactPerson', 'py-2 px-2 cursor-pointer select-none whitespace-nowrap border border-slate-200 dark:border-gray-800 hover:bg-slate-100 dark:hover:bg-gray-800')}
                     >
                       <span className="inline-flex items-center gap-1">Contact Person <span aria-hidden="true">{getSortIndicatorSymbol(vendorTableSort, 'contactPerson')}</span></span>
                     </th>
@@ -2178,7 +2252,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
                     <th
                       onClick={createColumnSortClickHandler('phone', setVendorTableSort)}
                       aria-sort={getTableAriaSort(vendorTableSort, 'phone')}
-                      className={getTableColumnClass(vendorColumns, 'phone', 'py-2 px-2.5 min-w-[120px] cursor-pointer select-none whitespace-nowrap border border-slate-200 dark:border-gray-800 hover:bg-slate-100 dark:hover:bg-gray-800')}
+                      className={getTableColumnClass(vendorColumns, 'phone', 'py-2 px-2 cursor-pointer select-none whitespace-nowrap border border-slate-200 dark:border-gray-800 hover:bg-slate-100 dark:hover:bg-gray-800')}
                     >
                       <span className="inline-flex items-center gap-1">Phone <span aria-hidden="true">{getSortIndicatorSymbol(vendorTableSort, 'phone')}</span></span>
                     </th>
@@ -2186,7 +2260,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
                     <th
                       onClick={createColumnSortClickHandler('email', setVendorTableSort)}
                       aria-sort={getTableAriaSort(vendorTableSort, 'email')}
-                      className={getTableColumnClass(vendorColumns, 'email', 'py-2 px-2.5 min-w-[180px] cursor-pointer select-none whitespace-nowrap border border-slate-200 dark:border-gray-800 hover:bg-slate-100 dark:hover:bg-gray-800')}
+                      className={getTableColumnClass(vendorColumns, 'email', 'py-2 px-2 cursor-pointer select-none whitespace-nowrap border border-slate-200 dark:border-gray-800 hover:bg-slate-100 dark:hover:bg-gray-800')}
                     >
                       <span className="inline-flex items-center gap-1">Email <span aria-hidden="true">{getSortIndicatorSymbol(vendorTableSort, 'email')}</span></span>
                     </th>
@@ -2194,7 +2268,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
                     <th
                       onClick={createColumnSortClickHandler('source', setVendorTableSort)}
                       aria-sort={getTableAriaSort(vendorTableSort, 'source')}
-                      className={getTableColumnClass(vendorColumns, 'source', 'py-2 px-2.5 min-w-[125px] cursor-pointer select-none whitespace-nowrap border border-slate-200 dark:border-gray-800 hover:bg-slate-100 dark:hover:bg-gray-800')}
+                      className={getTableColumnClass(vendorColumns, 'source', 'py-2 px-2 cursor-pointer select-none whitespace-nowrap border border-slate-200 dark:border-gray-800 hover:bg-slate-100 dark:hover:bg-gray-800')}
                     >
                       <span className="inline-flex items-center gap-1">Source <span aria-hidden="true">{getSortIndicatorSymbol(vendorTableSort, 'source')}</span></span>
                     </th>
@@ -2650,8 +2724,8 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
       {/* ========================================================================= */}
       {viewModalOpen && selectedVendorForCrud && (() => {
         const viewDisplayRating =
-          normalizeVendorRating(selectedVendorForCrud.rating, selectedVendorForCrud.score) ??
           normalizeVendorRating(selectedVendorForCrud.latestRatingRevision?.newRating) ??
+          normalizeVendorRating(selectedVendorForCrud.rating, selectedVendorForCrud.score) ??
           normalizeVendorRating(selectedVendorForCrud.storeRecord?.rating, selectedVendorForCrud.storeRecord?.overallScore) ??
           (typeof (selectedVendorForCrud as any).actualRating === 'number' ? (selectedVendorForCrud as any).actualRating : null);
         const viewInactive = isVendorInactive(selectedVendorForCrud);
@@ -2789,18 +2863,25 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
               </div>
 
               {/* Row 3: PROCUREMENT TAXONOMY & PRODUCTS */}
-              <div className="p-4 rounded-xl bg-slate-50/70 dark:bg-gray-950 border border-slate-200 dark:border-gray-800 space-y-2.5">
+              <div
+                data-testid="view-profile-taxonomy-row"
+                className={`p-4 rounded-xl bg-slate-50/70 dark:bg-gray-950 border border-slate-200 dark:border-gray-800 space-y-2.5 ${
+                  focusCategoryInView ? 'ring-2 ring-amber-400/80' : ''
+                }`}
+              >
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[11px] font-bold uppercase tracking-wider text-slate-700 dark:text-gray-300 flex items-center gap-1.5">
                     <Layers size={13} className="text-indigo-600" /> Procurement Taxonomy &amp; Products
                   </span>
                   {viewCanManage && (
                     <button
+                      ref={viewProfileCategoryBtnRef}
                       type="button"
                       data-testid="view-profile-edit-category-button"
                       onClick={() => {
                         const vendor = selectedVendorForCrud;
                         setViewModalOpen(false);
+                        setFocusCategoryInView(false);
                         handleOpenCategoryModal(vendor);
                       }}
                       className="btn btn-secondary btn-xs font-semibold flex items-center gap-1 shrink-0"
