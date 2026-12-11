@@ -11594,3 +11594,91 @@ Create the pr and pass all the coverages and ready to merge in test-v3
 ```text
 Give me the description for buyer CreateRFQ(AI) page description and behaviour backend connections
 ```
+
+---
+
+### Prompt — 2026-12-11T12:41:14+05:30
+
+```text
+Redesign the layout of `/buyer/create-rfq` (`frontend/src/components/buyer/ingestion-wizard.tsx` and its route wrapper `frontend/src/app/buyer/ingestion-wizard/page.tsx`) into a **Single-Viewport Two-Column Split Workspace (`lg:grid-cols-[1fr_340px] gap-6`)** while reusing 100% of existing state, validation, AI extraction, auto-categorization, vendor selection, modals, and API calls without duplicating code.
+
+### 1. Strict Code Reuse & Zero Backend/Logic Duplication
+- **Do NOT modify any backend routes, controllers, or `rfqClient.ts` / `store.tsx` functions.** Keep all existing connections intact:
+  - `stageDocumentForExtraction` (`POST /api/rfqs/extract/stage`) & `extractLineItemsFromDocument` (`POST /api/rfqs/extract`)
+  - `classifyLineItems` (`POST /api/rfqs/ingest`)
+  - `uploadRFQAttachment` (`POST /api/rfqs/attachments`)
+  - `fetchAllVendors` (`GET /api/vendors`), `addBuyerVendor` (`POST /api/vendors`), and `requestVendorCategoryUpdateEmail` (`POST /api/rfqs/request-vendor-category-update`)
+  - `validatePincode` (`GET /api/pincode/validate/:pincode`)
+  - `createRFQ` (`POST /api/rfqs`) and `adoptCreatedRFQ`
+- **Reuse All Existing Handlers & Modals:** Keep `isQuotaExhausted` banner (`patchForm('sourcingMode', 'mode_0')` + `RfqUpgradePlanModal`), `handleFilesSelected`, `handleExtractFromFiles`, `handleEnterManually`, `handleSupportingDocsSelected`, `handlePincodeBlur`, `handleClearForm`, `handleAutoCategorizeAll`, `handleAddVendorSubmit`, `handleSendCategoryUpdateEmail`, `handleSubmit`, `Add Approved Vendor` modal, `RfqUpgradePlanModal`, and the post-dispatch Confirmation Modal completely functional.
+
+---
+
+### 2. Page Header & Top Banner Behavior
+- **Remove Redundant Page Title/Subtitle Block:** Remove the standalone page heading/subtitle above the form cards so the workspace starts directly below the portal top bar (`PROCUCEV / QUA AI 2.0`), maximizing vertical viewport height.
+- **Preserve `isQuotaExhausted` Banner:** When `isQuotaExhausted` is true, render the existing quota exhausted alert banner full-width across the top of the workspace above the two-column grid.
+
+---
+
+### 3. Left Column (~70% Width — Core RFQ Form, Scrollable Line Items & Action Bar)
+1. **Card 1 — `1. RFQ Details & Delivery Terms`:**
+   - Card header with `1. RFQ Details & Delivery Terms` on the left and the `Clear Form` (`handleClearForm`) button on the top right.
+   - **Row 1 (75% / 25% Split — `grid-cols-1 md:grid-cols-[3fr_1fr] gap-4`):**
+     - Left (75%): `RFQ Title *` (`maxLength={200}`)
+     - Right (25%): `Estimated Budget (₹) (OPTIONAL)`
+   - **Row 2 (3 Equal Columns — `grid-cols-1 md:grid-cols-3 gap-4`):**
+     - `Pincode / Zipcode *` (wired to `handlePincodeBlur` 6-digit lookup)
+     - `Delivery Location *`
+     - `Target Delivery Date *`
+
+2. **Card 2 — `2. Line Items Specification (<lineItems.length>)`:**
+   - Card header showing live count `2. Line Items Specification ({lineItems.length})` on the left, and `Auto-Categorize All (AI)` (`handleAutoCategorizeAll`) + primary blue `+ Add Line Item` on the right.
+   - **Internally Scrollable Table Container (Handles 50+ Line Items on One Screen):**
+     - Wrap the line-item table in a bounded vertical scroll container (`max-h-[340px] overflow-y-auto border border-slate-200 rounded-lg`) so adding or extracting 50+ line items never stretches the page downward or pushes the bottom submit button off-screen.
+     - Keep the table header row (`ITEM DESCRIPTION *`, `SPECIFICATION *`, `QUANTITY *`, `UNIT *`, `DIVISION *`, `CATEGORY *`, plus optional target date if configured, and `ACTION` delete button) sticky at the top (`sticky top-0 z-10 bg-slate-50`).
+     - Keep all existing inline inputs, `All Categories` option, and row delete handlers intact. When `+ Add Line Item` is clicked, auto-scroll the table container to the newly appended row.
+   - **Pinned Bottom Action Bar (No `Cancel` Button):**
+     - Directly below the scrollable line-items table inside Card 2, render a clean footer row (`flex items-center justify-between pt-4 border-t border-slate-100`):
+       - Left: `Clear Form` button (`handleClearForm`).
+       - Right: Primary blue **`Create RFQ →`** button (`handleSubmit`) — remove any `Cancel` button from this footer.
+
+---
+
+### 4. Right Column (`340px` Width — AI Document Import, Supporting Docs & 2×2 Sourcing Mode)
+1. **Top Card — `Upload Source Documents & Forwarded Emails`:**
+   - Compact drag-and-drop / file-picker dropzone (`handleFilesSelected`, supporting `.xlsx, .xls, .csv, .pdf, .docx, .doc, .txt, .eml, .msg` up to 15 MB) with `Select Document` button inside and full-width primary blue `Extract Line Items with AI` (`handleExtractFromFiles`) button below.
+   - Render the existing extraction summary badge (model, accepted/needs-review counts, duration) or error/warning banner with `Enter Manually` (`handleEnterManually`) cleanly inside this card when active.
+
+2. **Middle Card — `Supporting Documents (OPTIONAL)`:**
+   - Compact upload card with `Upload Supporting Documents` (`handleSupportingDocsSelected`) button, helper text, and uploaded attachment chips/remove actions.
+
+3. **Bottom-Right Card — `3. Select Sourcing Mode` (2×2 Equal Rectangular Matrix):**
+   - Render the 4 sourcing modes (`mode_0` to `mode_3`) in a **`grid-cols-2 gap-2.5`** 2×2 matrix of **equal-height rectangular selectable cards (`min-h-[68px]`) with NO descriptive sub-text**—displaying only the radio indicator and mode label:
+     - Top-Left: `Mode 0 – Procucev Network Vendors`
+     - Top-Right: `Mode 1 – Internal Vendors`
+     - Bottom-Left: `Mode 2 – Internal + Procucev Vetted Vendors`
+     - Bottom-Right: `Mode 3 – Autonomous AI + 360 Qualification` (with inline amber `COMING SOON` badge)
+   - Preserve `entitledSourcingModes` gating (opening `RfqUpgradePlanModal` when an unentitled mode is clicked).
+   - Keep the existing **Vendor Selection / Matching Pool** (`fetchAllVendors` with 350 ms debounced `allVendorsSearch` + `AbortController`, `preferredPincode` ranking, `Add Approved Vendor` modal, `Request Vendor Category Update`, and double-blind contact masking when `canViewVendorContacts` is false) accessible directly below the 2×2 matrix when vendors are filtered/selected (such as `mode_1` private vendor assignment or network vendor review).
+
+---
+
+### 5. Verification
+- Verify on a standard desktop viewport (`1440×900`) that the entire Create RFQ (AI) page fits on one screen without top heading clutter, with a 75%/25% `RFQ Title` / `Estimated Budget` split, `Clear Form` + `Create RFQ →` (no `Cancel` button) below the line items, and the 2×2 equal-rectangle `3. Select Sourcing Mode` matrix on the bottom right.
+- Test uploading/adding **50 line items** and verify the line-items table scrolls internally with a sticky header while `Create RFQ →` remains visible without page scrolling.
+- Verify AI extraction, `Auto-Categorize All (AI)`, PIN code blur lookup, sourcing mode entitlement checks, vendor search/selection/add-vendor, and RFQ dispatch + confirmation modal work end-to-end.
+- Update any affected selectors in `ingestion-wizard` Jest unit tests (e.g., button text `Create RFQ` and removal of `Cancel`), then run `tsc --noEmit`, `next lint`, Jest tests (`>= 90%` per-file coverage), and `next build`.
+
+Create the pr and pass all the coverages annd ready to merge in test-v3
+```
+
+
+---
+
+### Prompt 559
+
+**Timestamp**: 2026-12-11T13:08:57+05:30
+
+```text
+Fix the Vendor Directory table, toolbar, and View Profile (View Details) modal in frontend/src/components/buyer/vendor-summary.tsx (and /buyer/vendor-summary/page.tsx) so post-review rating revisions persist into the View Profile modal, the Gear icon is visible and opens the centered Column Settings modal, unassigned categories show a compact + Add Category trigger that opens the View Profile modal with category editing ready, the View Profile button is labeled Profile, and horizontal scrolling is hidden on the default columns while appearing automatically when extra columns are enabled.
+```

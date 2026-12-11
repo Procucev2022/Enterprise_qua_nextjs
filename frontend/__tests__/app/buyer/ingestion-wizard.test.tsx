@@ -232,7 +232,7 @@ describe('IngestionWizard (Direct Manual Form with Top Document Upload)', () => 
     expect(screen.getByText(/1. RFQ Details & Delivery Terms/i)).toBeInTheDocument();
     expect(screen.getByText(/2. Line Items Specification/i)).toBeInTheDocument();
     expect(screen.getByText(/3. Select Sourcing Mode/i)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Create & Dispatch RFQ/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Create RFQ/i })).toBeInTheDocument();
   });
 
   it('handles uploading BOQ and forwarded .eml files and shows them in the list', () => {
@@ -378,7 +378,7 @@ describe('IngestionWizard (Direct Manual Form with Top Document Upload)', () => 
     renderWizard({ onComplete });
 
     // Submit with empty required fields
-    const submitBtn = screen.getByRole('button', { name: /Create & Dispatch RFQ/i });
+    const submitBtn = screen.getByRole('button', { name: /Create RFQ/i });
     fireEvent.click(submitBtn);
 
     const MANUAL = UI_STRINGS.manualRfq;
@@ -421,37 +421,37 @@ describe('IngestionWizard (Direct Manual Form with Top Document Upload)', () => 
     expect(onComplete).toHaveBeenCalled();
   });
 
-  it('moves Add Line Item button to bottom right when 5+ line items exist', () => {
+  it('keeps Add Line Item button in header and supports scrolling 50+ line items in bounded container', () => {
     renderWizard();
 
     // Initial state: 1 line item, Add Line Item button is in header
-    expect(screen.getByRole('button', { name: /Add Line Item/i })).toBeInTheDocument();
-
-    // Add up to 5 items
-    for (let i = 0; i < 4; i++) {
-      fireEvent.click(screen.getByRole('button', { name: /Add Line Item/i }));
-    }
-
-    // Now 5 items exist
-    const items = screen.getAllByPlaceholderText(MODAL.itemPlaceholder);
-    expect(items.length).toBe(5);
-
-    // Button should still exist (now placed at the bottom right)
     const addBtn = screen.getByRole('button', { name: /Add Line Item/i });
     expect(addBtn).toBeInTheDocument();
 
-    // Adding 6th item works from the bottom button
-    fireEvent.click(addBtn);
-    expect(screen.getAllByPlaceholderText(MODAL.itemPlaceholder).length).toBe(6);
+    // Add up to 50 items
+    for (let i = 0; i < 49; i++) {
+      fireEvent.click(addBtn);
+    }
+
+    const items = screen.getAllByPlaceholderText(MODAL.itemPlaceholder);
+    expect(items.length).toBe(50);
+    expect(screen.getByText(/2\. Line Items Specification \(50\)/i)).toBeInTheDocument();
+
+    // Scrollable container stays bounded with sticky table header
+    const scrollContainer = screen.getByTestId('line-items-scroll-container');
+    expect(scrollContainer.className).toContain('max-h-[340px]');
+    expect(scrollContainer.className).toContain('overflow-y-auto');
+
+    // Footer submit button remains accessible without Cancel button
+    expect(screen.getByRole('button', { name: /Create RFQ/i })).toBeInTheDocument();
   });
 
-  it('cancels when clicking Cancel button', () => {
-    const onCancel = jest.fn();
-    renderWizard({ onCancel });
+  it('renders Clear Form and Create RFQ without a Cancel button in the pinned footer', () => {
+    renderWizard();
 
-    const cancelButtons = screen.getAllByRole('button', { name: /^Cancel$/i });
-    fireEvent.click(cancelButtons[0]);
-    expect(onCancel).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('button', { name: /^Cancel$/i })).not.toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: /Clear Form/i }).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByRole('button', { name: /Create RFQ/i })).toBeInTheDocument();
   });
 
   it('resets all form fields and uploaded documents when clicking Clear Form', () => {
@@ -678,7 +678,7 @@ describe('IngestionWizard (Direct Manual Form with Top Document Upload)', () => 
     });
 
     completeRFQFields();
-    const submitBtn = screen.getByRole('button', { name: /Create & Dispatch RFQ/i });
+    const submitBtn = screen.getByRole('button', { name: /Create RFQ/i });
     fireEvent.click(submitBtn);
 
     await waitFor(() => {
@@ -952,7 +952,7 @@ describe('IngestionWizard (Direct Manual Form with Top Document Upload)', () => 
     mockAttach.mockResolvedValueOnce({ success: false, error: 'rejected' });
 
     completeRFQFields();
-    fireEvent.click(screen.getByRole('button', { name: /Create & Dispatch RFQ/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Create RFQ/i }));
 
     await waitFor(() => expect(mockCreateRFQ).toHaveBeenCalled());
   });
@@ -984,7 +984,7 @@ describe('IngestionWizard (Direct Manual Form with Top Document Upload)', () => 
       })
     );
 
-    const submitBtn = screen.getByRole('button', { name: /Create & Dispatch RFQ/i });
+    const submitBtn = screen.getByRole('button', { name: /Create RFQ/i });
     completeRFQFields();
     fireEvent.click(submitBtn);
     fireEvent.click(submitBtn);
@@ -1014,7 +1014,7 @@ describe('IngestionWizard (Direct Manual Form with Top Document Upload)', () => 
     fireEvent.change(within(row).getByPlaceholderText(MODAL.qtyPlaceholder), { target: { value: '20' } });
     fireEvent.change(within(row).getByPlaceholderText(MODAL.unitPlaceholder), { target: { value: 'Rolls' } });
 
-    const submitBtn = screen.getByRole('button', { name: /Create & Dispatch RFQ/i });
+    const submitBtn = screen.getByRole('button', { name: /Create RFQ/i });
 
     mockCreateRFQ.mockResolvedValueOnce({ success: false });
     completeRFQFields();
@@ -1150,7 +1150,7 @@ describe('IngestionWizard: Mode 1 private vendor roster preview', () => {
     fireEvent.change(within(row).getByPlaceholderText(MODAL.unitPlaceholder), { target: { value: 'Units' } });
 
     completeRFQFields();
-    fireEvent.click(screen.getByRole('button', { name: /Create & Dispatch RFQ/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Create RFQ/i }));
 
     await waitFor(() => expect(screen.getByText(/(Mode 1|Version 1).*requires at least one private vendor/i)).toBeInTheDocument());
     expect(mockCreateRFQ).not.toHaveBeenCalled();
@@ -1204,7 +1204,7 @@ describe('IngestionWizard: Mode 1 private vendor roster preview', () => {
     fireEvent.change(within(row).getByPlaceholderText(MODAL.unitPlaceholder), { target: { value: 'Units' } });
 
     completeRFQFields();
-    fireEvent.click(screen.getByRole('button', { name: /Create & Dispatch RFQ/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Create RFQ/i }));
 
     await waitFor(() => expect(mockCreateRFQ).toHaveBeenCalled());
     // v-hist-2 has no majorCategory (its whole purpose in this fixture is
@@ -1291,7 +1291,7 @@ describe('IngestionWizard: Mode 1 private vendor roster preview', () => {
     fireEvent.change(within(row).getByPlaceholderText(MODAL.unitPlaceholder), { target: { value: 'Units' } });
 
     completeRFQFields();
-    fireEvent.click(screen.getByRole('button', { name: /Create & Dispatch RFQ/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Create RFQ/i }));
 
     await waitFor(() => expect(mockCreateRFQ).toHaveBeenCalled());
     expect(mockCreateRFQ.mock.calls[0][0].assignedVendors).toEqual([
@@ -1344,7 +1344,7 @@ describe('IngestionWizard: Mode 1 private vendor roster preview', () => {
     fireEvent.change(within(row).getByPlaceholderText(MODAL.unitPlaceholder), { target: { value: 'Nos' } });
 
     completeRFQFields();
-    fireEvent.click(screen.getByRole('button', { name: /Create & Dispatch RFQ/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Create RFQ/i }));
 
     await waitFor(() => expect(mockCreateRFQ).toHaveBeenCalled());
     expect(mockCreateRFQ.mock.calls[0][0].assignedVendors).toEqual([
@@ -1398,7 +1398,7 @@ describe('IngestionWizard: Mode 1 private vendor roster preview', () => {
       expect(screen.getByTestId('ingestion-wizard-quota-exhausted-banner')).toBeInTheDocument();
       expect(screen.getByText(EXTRACTION.quotaExhaustedTitle)).toBeInTheDocument();
       expect(screen.getByRole('link', { name: /Please Upgrade Your Plan/i })).toBeInTheDocument();
-      expect(screen.queryByRole('button', { name: /Create & Dispatch RFQ/i })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /Create RFQ/i })).not.toBeInTheDocument();
     });
 
     it('does not show quota exhausted banner when buyer has remaining free RFQs', () => {
@@ -1414,7 +1414,7 @@ describe('IngestionWizard: Mode 1 private vendor roster preview', () => {
       );
 
       expect(screen.queryByTestId('ingestion-wizard-quota-exhausted-banner')).not.toBeInTheDocument();
-      expect(screen.getByRole('button', { name: /Create & Dispatch RFQ/i })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /Create RFQ/i })).toBeInTheDocument();
     });
 
     it('does not show quota exhausted banner for paid subscription plans', () => {
@@ -1430,7 +1430,7 @@ describe('IngestionWizard: Mode 1 private vendor roster preview', () => {
       );
 
       expect(screen.queryByTestId('ingestion-wizard-quota-exhausted-banner')).not.toBeInTheDocument();
-      expect(screen.getByRole('button', { name: /Create & Dispatch RFQ/i })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /Create RFQ/i })).toBeInTheDocument();
     });
 
     it('opens RfqUpgradePlanModal when clicking unentitled Mode 1 or Mode 2 with exhausted credits', () => {
@@ -1683,7 +1683,7 @@ describe('IngestionWizard: Mode 1 private vendor roster preview', () => {
 
         // Submit RFQ
         completeRFQFields();
-        fireEvent.click(screen.getByRole('button', { name: /Create & Dispatch RFQ/i }));
+        fireEvent.click(screen.getByRole('button', { name: /Create RFQ/i }));
 
         await waitFor(() => expect(mockCreateRFQ).toHaveBeenCalled());
         expect(await screen.findByText('RFQ Dispatched Successfully!')).toBeInTheDocument();
@@ -1743,7 +1743,7 @@ describe('IngestionWizard: Mode 1 private vendor roster preview', () => {
       });
 
       completeRFQFields();
-      fireEvent.click(screen.getByRole('button', { name: /Create & Dispatch RFQ/i }));
+      fireEvent.click(screen.getByRole('button', { name: /Create RFQ/i }));
 
       await waitFor(() => expect(mockCreateRFQ).toHaveBeenCalled());
       expect(await screen.findByText('RFQ Dispatched Successfully!')).toBeInTheDocument();
@@ -1788,7 +1788,7 @@ describe('IngestionWizard: Mode 1 private vendor roster preview', () => {
       });
 
       completeRFQFields();
-      fireEvent.click(screen.getByRole('button', { name: /Create & Dispatch RFQ/i }));
+      fireEvent.click(screen.getByRole('button', { name: /Create RFQ/i }));
 
       await waitFor(() => expect(mockCreateRFQ).toHaveBeenCalled());
       expect(await screen.findByText('RFQ Dispatched Successfully!')).toBeInTheDocument();
@@ -2001,7 +2001,7 @@ describe('IngestionWizard: Mode 3 Top Procucev Network Vendors (360° ranking)',
       fireEvent.change(within(row).getByPlaceholderText(MODAL.unitPlaceholder), { target: { value: 'Units' } });
 
       completeRFQFields();
-      fireEvent.click(screen.getByRole('button', { name: /Create & Dispatch RFQ/i }));
+      fireEvent.click(screen.getByRole('button', { name: /Create RFQ/i }));
 
       await waitFor(() => expect(mockCreateRFQ).toHaveBeenCalled());
       const assigned = mockCreateRFQ.mock.calls[0][0].assignedVendors || [];
@@ -2058,7 +2058,7 @@ describe('IngestionWizard: Mode 3 Top Procucev Network Vendors (360° ranking)',
       fireEvent.change(within(row).getByPlaceholderText(MODAL.unitPlaceholder), { target: { value: 'Nos' } });
 
       completeRFQFields();
-      fireEvent.click(screen.getByRole('button', { name: /Create & Dispatch RFQ/i }));
+      fireEvent.click(screen.getByRole('button', { name: /Create RFQ/i }));
 
       await waitFor(() => expect(mockCreateRFQ).toHaveBeenCalled());
       const assigned = mockCreateRFQ.mock.calls[0][0].assignedVendors || [];
@@ -2150,7 +2150,7 @@ describe('IngestionWizard: Mode 3 Top Procucev Network Vendors (360° ranking)',
     fireEvent.change(within(row).getByPlaceholderText(MODAL.unitPlaceholder), { target: { value: 'Units' } });
 
     completeRFQFields();
-    fireEvent.click(screen.getByRole('button', { name: /Create & Dispatch RFQ/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Create RFQ/i }));
 
     await waitFor(() => expect(screen.getByText('RFQ Dispatched Successfully!')).toBeInTheDocument());
     // The Procucev box reflects the 2 selected, not the server's 1.
@@ -2242,7 +2242,7 @@ describe('IngestionWizard: comprehensive branch booster', () => {
     fireEvent.change(within(row).getByPlaceholderText(MODAL.unitPlaceholder), { target: { value: 'Units' } });
 
     completeRFQFields();
-    fireEvent.click(screen.getByRole('button', { name: /Create & Dispatch RFQ/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Create RFQ/i }));
 
     await waitFor(() => expect(screen.getByText('RFQ Dispatched Successfully!')).toBeInTheDocument());
 
@@ -2272,7 +2272,7 @@ describe('IngestionWizard: comprehensive branch booster', () => {
     fireEvent.change(within(row2).getByPlaceholderText(MODAL.unitPlaceholder), { target: { value: 'MT' } });
 
     completeRFQFields();
-    fireEvent.click(screen.getByRole('button', { name: /Create & Dispatch RFQ/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Create RFQ/i }));
     await waitFor(() => expect(screen.getByText('RFQ Dispatched Successfully!')).toBeInTheDocument());
 
     fireEvent.click(screen.getByRole('button', { name: /Create Another RFQ/i }));
@@ -2312,7 +2312,7 @@ describe('IngestionWizard: comprehensive branch booster', () => {
     fireEvent.change(within(row3).getByPlaceholderText(MODAL.unitPlaceholder), { target: { value: 'Lot' } });
 
     completeRFQFields();
-    fireEvent.click(screen.getByRole('button', { name: /Create & Dispatch RFQ/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Create RFQ/i }));
 
     await waitFor(() => {
       expect(screen.getByText('RFQ Created & Forwarded to Category Manager')).toBeInTheDocument();
@@ -2386,7 +2386,7 @@ describe('IngestionWizard: comprehensive branch booster', () => {
     fireEvent.change(screen.getByPlaceholderText(MODAL.deliveryPincodePlaceholder), { target: { value: '395001' } });
 
     completeRFQFields();
-    fireEvent.click(screen.getByRole('button', { name: /Create & Dispatch RFQ/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Create RFQ/i }));
     await waitFor(() => expect(mockCreateRFQ).toHaveBeenCalled());
     // All Categories is sent as chosen. The server stores it as a blank category.
     expect(mockCreateRFQ.mock.calls[0][0].extractedEntities[0].majorCategory).toBe('All Categories');
@@ -2655,7 +2655,7 @@ describe('IngestionWizard: comprehensive branch booster', () => {
 
     // Submit in Mode 1 where the only vendor is mismatched -> triggers shortlist adjustment toast & blocking
     completeRFQFields();
-    fireEvent.click(screen.getByRole('button', { name: /Create & Dispatch RFQ/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Create RFQ/i }));
     await waitFor(() => {
       expect(screen.getByText(/(Mode 1|Version 1).*requires at least one private vendor/i)).toBeInTheDocument();
     });
@@ -2970,7 +2970,7 @@ describe('IngestionWizard: comprehensive branch booster', () => {
 
       // Submit
       completeRFQFields();
-      fireEvent.click(screen.getByRole('button', { name: /Create & Dispatch RFQ/i }));
+      fireEvent.click(screen.getByRole('button', { name: /Create RFQ/i }));
 
       await waitFor(() => {
         expect(screen.getByText('RFQ Created & Forwarded to Category Manager')).toBeInTheDocument();
@@ -3100,7 +3100,7 @@ describe('IngestionWizard: comprehensive branch booster', () => {
       });
 
       completeRFQFields();
-      fireEvent.click(screen.getByRole('button', { name: /Create & Dispatch RFQ/i }));
+      fireEvent.click(screen.getByRole('button', { name: /Create RFQ/i }));
 
       await waitFor(() => {
         expect(screen.getByText('RFQ Dispatched Successfully!')).toBeInTheDocument();
@@ -3195,7 +3195,7 @@ describe('IngestionWizard: comprehensive branch booster', () => {
       });
 
       completeRFQFields();
-      fireEvent.click(screen.getByRole('button', { name: /Create & Dispatch RFQ/i }));
+      fireEvent.click(screen.getByRole('button', { name: /Create RFQ/i }));
 
       await waitFor(() => {
         expect(mockCreateRFQ).toHaveBeenCalled();
@@ -3351,7 +3351,7 @@ describe('IngestionWizard: comprehensive branch booster', () => {
       fireEvent.change(screen.getByPlaceholderText(MODAL.deliveryPincodePlaceholder), { target: { value: '' } });
 
       // Click submit
-      fireEvent.click(screen.getByRole('button', { name: /Create & Dispatch RFQ/i }));
+      fireEvent.click(screen.getByRole('button', { name: /Create RFQ/i }));
 
       // Form validation should have failed and mockCreateRFQ should not be called
       expect(mockCreateRFQ).not.toHaveBeenCalled();
@@ -3765,7 +3765,7 @@ describe('IngestionWizard: comprehensive branch booster', () => {
 
       mockCreateRFQ.mockResolvedValueOnce({ success: true, rfq: mockCreatedRFQ() });
       completeRFQFields();
-      fireEvent.click(screen.getByRole('button', { name: /Create & Dispatch RFQ/i }));
+      fireEvent.click(screen.getByRole('button', { name: /Create RFQ/i }));
       await waitFor(() => {
         expect(mockCreateRFQ).toHaveBeenCalled();
       });
@@ -3877,7 +3877,7 @@ describe('IngestionWizard: comprehensive branch booster', () => {
       });
 
       completeRFQFields();
-      fireEvent.click(screen.getByRole('button', { name: /Create & Dispatch RFQ/i }));
+      fireEvent.click(screen.getByRole('button', { name: /Create RFQ/i }));
 
       await waitFor(() => {
         expect(screen.getByText('Done')).toBeInTheDocument();
@@ -4068,7 +4068,7 @@ describe('IngestionWizard: backend vendor hydration and localStorage isolation',
       expect(screen.getByText(UI_STRINGS.sourcingModeVersions.mode3ComingSoonDescription)).toBeInTheDocument();
 
       // Create & Dispatch RFQ button is disabled
-      const dispatchBtn = screen.getByRole('button', { name: /Create & Dispatch RFQ/i });
+      const dispatchBtn = screen.getByRole('button', { name: /Create RFQ/i });
       expect(dispatchBtn).toBeDisabled();
       expect(dispatchBtn).toHaveAttribute('title', UI_STRINGS.sourcingModeVersions.mode3DisabledButtonTooltip);
     });
@@ -4077,7 +4077,7 @@ describe('IngestionWizard: backend vendor hydration and localStorage isolation',
       renderWizard();
       chooseSourcingMode('mode_3');
 
-      const dispatchBtn = screen.getByRole('button', { name: /Create & Dispatch RFQ/i });
+      const dispatchBtn = screen.getByRole('button', { name: /Create RFQ/i });
       expect(dispatchBtn).toBeDisabled();
       expect(dispatchBtn).toHaveAttribute('title', UI_STRINGS.sourcingModeVersions.mode3DisabledButtonTooltip);
       expect(mockCreateRFQ).not.toHaveBeenCalled();
@@ -4090,19 +4090,19 @@ describe('IngestionWizard: backend vendor hydration and localStorage isolation',
       fireEvent.click(screen.getByTestId('sourcing-mode-btn-mode_0'));
       expect(screen.getByTestId('sourcing-mode-btn-mode_0')).toHaveAttribute('aria-checked', 'true');
       expect(screen.queryByTestId('mode-3-coming-soon-panel')).not.toBeInTheDocument();
-      expect(screen.getByRole('button', { name: /Create & Dispatch RFQ/i })).not.toBeDisabled();
+      expect(screen.getByRole('button', { name: /Create RFQ/i })).not.toBeDisabled();
 
       // Mode 1
       fireEvent.click(screen.getByTestId('sourcing-mode-btn-mode_1'));
       expect(screen.getByTestId('sourcing-mode-btn-mode_1')).toHaveAttribute('aria-checked', 'true');
       expect(screen.queryByTestId('mode-3-coming-soon-panel')).not.toBeInTheDocument();
-      expect(screen.getByRole('button', { name: /Create & Dispatch RFQ/i })).not.toBeDisabled();
+      expect(screen.getByRole('button', { name: /Create RFQ/i })).not.toBeDisabled();
 
       // Mode 2
       fireEvent.click(screen.getByTestId('sourcing-mode-btn-mode_2'));
       expect(screen.getByTestId('sourcing-mode-btn-mode_2')).toHaveAttribute('aria-checked', 'true');
       expect(screen.queryByTestId('mode-3-coming-soon-panel')).not.toBeInTheDocument();
-      expect(screen.getByRole('button', { name: /Create & Dispatch RFQ/i })).not.toBeDisabled();
+      expect(screen.getByRole('button', { name: /Create RFQ/i })).not.toBeDisabled();
     });
   });
 
@@ -4215,7 +4215,7 @@ describe('IngestionWizard: backend vendor hydration and localStorage isolation',
       chooseSourcingMode('mode_0');
 
       // Submit
-      const dispatchBtn = screen.getByRole('button', { name: /Create & Dispatch RFQ/i });
+      const dispatchBtn = screen.getByRole('button', { name: /Create RFQ/i });
       await act(async () => {
         fireEvent.click(dispatchBtn);
       });
