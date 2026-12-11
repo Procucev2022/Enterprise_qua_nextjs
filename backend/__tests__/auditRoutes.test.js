@@ -22,11 +22,11 @@ describe('audit route access policy', () => {
     expect(verifyRoute.stack.find((layer) => layer.handle.allowedRoles)?.handle.allowedRoles).toEqual(['admin']);
   });
 
-  test('exposes no HTTP append route and rejects DELETE on audit trail', () => {
+  test('exposes zero HTTP mutation or delete routes on immutable audit trail', () => {
     expect(routeFor('/', 'post')).toBeUndefined();
-    const delRoot = routeFor('/', 'delete');
-    const delItem = routeFor('/:id', 'delete');
-    expect(delRoot.stack.find((layer) => layer.handle.allowedRoles)?.handle.allowedRoles).toEqual(['admin']);
-    expect(delItem.stack.find((layer) => layer.handle.allowedRoles)?.handle.allowedRoles).toEqual(['admin']);
+    expect(routeFor('/', 'put')).toBeUndefined();
+    expect(routeFor('/', 'patch')).toBeUndefined();
+    expect(routeFor('/', 'delete')).toBeUndefined();
+    expect(routeFor('/:id', 'delete')).toBeUndefined();
   });
 });
