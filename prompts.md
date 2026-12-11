@@ -11846,3 +11846,14 @@ this 655 pr already merge now are u raising new pr for this code or what is the 
 ```text
 Resolve merge conflicts on PR #656 (frontend/app/buyer/ingestion-wizard.tsx and frontend/app/buyer/rfq-summary.tsx) against test-v3.
 ```
+
+
+---
+
+### Prompt 564
+
+**Timestamp**: 2026-12-11T18:46:28+05:30
+
+```text
+Fix Direct Gemini PR Review finding on PR #656: Rating fallback precedence inverted for review revisions in frontend/app/buyer/vendor-summary.tsx.
+```
