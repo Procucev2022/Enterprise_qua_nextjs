@@ -1677,7 +1677,7 @@ export const UI_STRINGS = {
     modeSharePercent: '{modeCode}: {share}% of portfolio',
 
     // Filters
-    searchLabel: 'Search Portfolio',
+    searchLabel: 'Search {shown} of {total} RFQs',
     searchPlaceholder: 'RFQ number, title, category or line item…',
     statusFilterLabel: 'Status',
     modeFilterLabel: 'Sourcing Mode',
@@ -1688,20 +1688,20 @@ export const UI_STRINGS = {
     resultCount: 'Showing {shown} of {total} RFQs',
 
     // Intake source badges
-    sourceEmailGateway: 'via Email Upload',
-    sourceEmailUpload: 'Email File Upload',
-    sourceManualEntry: 'Manual Entry',
-    sourceAiExtraction: 'AI Extraction',
-    sourceAiRfqCreate: 'AI RFQ Create',
+    sourceEmailGateway: 'Email',
+    sourceEmailUpload: 'Email',
+    sourceManualEntry: 'Manual RFQ',
+    sourceAiExtraction: 'Upload RFQ',
+    sourceAiRfqCreate: 'Upload RFQ',
     sourceWebPortal: 'Web App Portal',
 
     // Static ordered list of intake source filter options shown in the dropdown.
     // The value matches the RFQSource stored on each RFQ; the label is what the
-    // buyer reads. The order is: AI RFQ Create → Email Gateway → Manual Entry.
+    // buyer reads.
     intakeSourceFilterOptions: [
-      { value: 'ai_extraction', label: 'AI RFQ Create' },
-      { value: 'email_gateway', label: 'Email Gateway' },
-      { value: 'manual_entry', label: 'Manual Entry' },
+      { value: 'email_gateway', label: 'Email' },
+      { value: 'ai_extraction', label: 'Upload RFQ' },
+      { value: 'manual_entry', label: 'Manual RFQ' },
     ] as ReadonlyArray<{ value: string; label: string }>,
 
     // Table

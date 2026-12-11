@@ -11597,6 +11597,61 @@ Give me the description for buyer CreateRFQ(AI) page description and behaviour b
 
 ---
 
+### Prompt 560
+
+**Timestamp**: 2026-12-11T13:36:01+05:30
+
+```text
+Refine the UI text, dropdown labels, and compact vertical spacing on the **Buyer RFQ Summary** page (`/buyer/rfq-summary`) while strictly reusing all existing backend API connections, filter state, sorting logic, column customization modal, `View Details`, and `Quotes →` navigation without duplicating code.
+
+### 1. Strict Code Reuse & Backend API Preservation
+- **Zero Backend or Filter-Logic Changes:** Keep all existing backend API calls (`GET /api/rfqs` / store RFQ list fetch), filter state values, status/mode/source enum mappings, sorting handlers, `View Details` modal, `Quotes →` navigation, and `+ Create New RFQ` button intact—only update the UI display labels and tighten vertical padding/margins.
+- **Reuse Existing Column Settings Modal:** Keep the existing centered Column Settings modal, outside-click/Escape dismissal, visibility toggles, and column order state completely unchanged.
+
+---
+
+### 2. Compact Vertical Layout (Reduce Extra Whitespace Above the Table)
+1. **Tighten Top KPI Cards & Mode Distribution Strip:**
+   - Reduce excess vertical padding and gaps across the top 4 KPI cards (`TOTAL RFQS RAISED`, `AWAITING FIRST QUOTE`, `PORTFOLIO VALUE`, `VENDORS INVITED`) and the 4 mode progress cards (`Mode 0`–`Mode 3`) so more RFQ rows fit above the fold.
+   - **Remove `Sourcing Mode Distribution` Heading:** Remove the `Sourcing Mode Distribution` icon and section title above the `Mode 0`–`Mode 3` progress cards so those 4 cards sit cleanly with minimal vertical height.
+
+2. **Compact Single-Row Filter Toolbar (No Tall Toolbar Box or Extra Footer Line):**
+   - Keep the filter card slim and compact on **one single horizontal row** (`py-2.5 px-4`, standard closed `<select>` height—do not expand the toolbar container height) with these exact controls side-by-side:
+     - **Search Input (Wide Left):** Change the label above the input from `SEARCH PORTFOLIO` to **`SEARCH {filteredRfqs.length} OF {totalRfqs.length} RFQS`** (e.g., `SEARCH 13 OF 13 RFQS`), keeping the existing search placeholder and filter handler.
+     - **Remove Bottom Count Line:** Delete the redundant `Showing X of Y RFQs` text row underneath the search input so the filter card ends right below the inputs.
+     - **`STATUS` Dropdown:** Keep existing status options (`All Statuses`, etc.).
+     - **`SOURCING MODE` Dropdown:** Fix duplicated mode labels (`Mode 0 — Mode 0`) to clean single labels while keeping the exact underlying filter values (`mode_0`–`mode_3`):
+       - `All Modes`
+       - `Mode 0`
+       - `Mode 1`
+       - `Mode 2`
+       - `Mode 3`
+     - **`INTAKE SOURCE` Dropdown:** Update display labels to unnumbered source names while keeping the exact underlying backend source filter values (`email`, `ai_extraction`, `manual_entry`):
+       - `All Sources`
+       - `Email`
+       - `Upload RFQ`
+       - `Manual RFQ`
+     - **Inline Icon-Only Gear Button (Far Right of Filter Row):** Remove the visible `"Column Settings"` text label and place the compact square **Gear icon-only button** (`Settings` icon, keeping `aria-label="Column Settings"` and `title="Column Settings"`) inline on the right end of the same filter row directly after `INTAKE SOURCE`, eliminating the extra toolbar row underneath.
+
+---
+
+### 3. Table `SOURCE` Pill Labels (Match Dropdown Text)
+- Update the display label formatter for the **`SOURCE`** column badge in the RFQ table (without altering backend `source` values) so badges match the dropdown names:
+  - Email-ingested RFQs → **`Email`**
+  - Document/AI-extracted RFQs → **`Upload RFQ`**
+  - Manual RFQs → **`Manual RFQ`**
+
+---
+
+### 4. Verification
+- Verify `/buyer/rfq-summary` renders with reduced vertical height on the KPI/mode strip and a single compact filter toolbar row (`SEARCH X OF Y RFQS` | `STATUS` | `SOURCING MODE` | `INTAKE SOURCE` | Gear icon), displaying more RFQ rows immediately on screen.
+- Verify filtering by `Status`, `Sourcing Mode` (`Mode 0`–`Mode 3`), `Intake Source` (`Email`, `Upload RFQ`, `Manual RFQ`), and search query still hits/filters the existing backend data accurately, and clicking the Gear icon opens the centered Column Settings modal.
+- Update any affected UI text assertions in the `rfq-summary` Jest unit tests (e.g., `SEARCH 13 OF 13 RFQS`, `Upload RFQ`, `Manual RFQ`, `Email`, and `getByRole('button', { name: /column settings/i })`), then run `tsc --noEmit`, `next lint`, Jest tests (`>= 90%` per-file coverage), and `next build`.
+
+Create the pr  and pass all the covergaes and ready to merge in test-v3
+```
+---
+
 ### Prompt — 2026-12-11T12:41:14+05:30
 
 ```text
@@ -11736,4 +11791,12 @@ Keep the exact existing UI design, colors, fonts, cards, search label (`SEARCH 1
 - Adjust column widths and cell padding slightly so the first column (`RFQ NUMBER`) is never clipped on the left and the `ACTIONS` column (`View Details`, `Quotes ->`, eye icon) fits completely inside the right edge of the window with zero horizontal scrolling.
 
 please merge this code in pr 653 this code also
+```
+
+---
+
+### Prompt — 2026-12-11T16:15:33+05:30
+
+```text
+solve the conflicts
 ```

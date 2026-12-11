@@ -11,8 +11,8 @@ jest.mock('@/lib/store', () => ({ useApp: jest.fn() }));
 const RFQ = UI_STRINGS.rfqSummary;
 const LOADING = UI_STRINGS.loadingStates;
 
-/** Four KPI cards, a count and a share per sourcing mode, and the "Showing x of y" line. */
-const LOADING_VALUE_COUNT = 4 + SOURCING_MODES.length * 2 + 1;
+/** Four KPI cards plus a count and a share per sourcing mode. */
+const LOADING_VALUE_COUNT = 4 + SOURCING_MODES.length * 2;
 
 /** Minimal but type-complete RFQ, so tests only state what they care about. */
 function buildRFQ(overrides: Partial<RFQItem> = {}): RFQItem {
@@ -98,7 +98,7 @@ describe('Buyer RFQ Summary loading states', () => {
       expect(screen.queryByTestId(LOADING_INDICATOR_TEST_IDS.state)).not.toBeInTheDocument();
       expect(screen.getByText(RFQ.emptyPortfolioTitle)).toBeInTheDocument();
       expect(screen.getByText(formatCurrency(0))).toBeInTheDocument();
-      expect(screen.getByText(formatString(RFQ.resultCount, { shown: 0, total: 0 }))).toBeInTheDocument();
+      expect(screen.getByText(formatString(RFQ.searchLabel, { shown: 0, total: 0 }))).toBeInTheDocument();
       screen.getAllByRole('progressbar').forEach((bar) => {
         expect(bar).toHaveAttribute('aria-valuenow', '0');
         expect(bar).not.toHaveAttribute('aria-busy');
@@ -118,7 +118,7 @@ describe('Buyer RFQ Summary loading states', () => {
       expect(spinners()).toHaveLength(0);
       expect(screen.queryByTestId(LOADING_INDICATOR_TEST_IDS.state)).not.toBeInTheDocument();
       expect(screen.getByText(formatCurrency(500))).toBeInTheDocument();
-      expect(screen.getByText(formatString(RFQ.resultCount, { shown: 2, total: 2 }))).toBeInTheDocument();
+      expect(screen.getByText(formatString(RFQ.searchLabel, { shown: 2, total: 2 }))).toBeInTheDocument();
       expect(screen.getByRole('table')).toBeInTheDocument();
       expect(screen.getByText('RFQ-A')).toBeInTheDocument();
     });
@@ -135,7 +135,7 @@ describe('Buyer RFQ Summary loading states', () => {
     it('keeps the table loading row, not the no-match message, when a filter empties the table during a refresh', () => {
       renderScreen(rfqs, true);
 
-      fireEvent.change(screen.getByLabelText(RFQ.searchLabel), { target: { value: 'no-such-rfq' } });
+      fireEvent.change(screen.getByPlaceholderText(RFQ.searchPlaceholder), { target: { value: 'no-such-rfq' } });
 
       expect(screen.queryByText(RFQ.noMatchesMessage)).not.toBeInTheDocument();
       expect(screen.queryByText('RFQ-A')).not.toBeInTheDocument();
