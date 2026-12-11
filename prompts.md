@@ -11800,3 +11800,51 @@ please merge this code in pr 653 this code also
 ```text
 solve the conflicts
 ```
+
+---
+
+### Prompt — 2026-12-11T16:49:07+05:30
+
+```text
+Tell both createrfq page and  rfq summary page UI checks are in which pr ?
+```
+
+---
+
+### Prompt — 2026-12-11T17:29:58+05:30
+
+```text
+Keep the exact existing UI design, colors, fonts, borders, card styles, and component appearance across `/buyer/rfq-summary` and `/buyer/ingestion-wizard`. Do NOT change the visual theme—only apply the layout, sizing, toolbar, mode/vendor, and footer adjustments below:
+
+====================================================================
+PART 1: GLOBAL FULL-WIDTH WORKSPACE & ZERO HORIZONTAL OVERFLOW
+====================================================================
+- Remove any fixed `max-width` caps (such as `max-w-6xl` or `max-w-7xl`) and `mx-auto` centering on the main content wrapper so there is no wasted side margin between the left sidebar and the cards or between the right cards and the right viewport edge.
+- Set the main workspace container to `width: 100%; max-width: 100%; padding: 12px 16px; box-sizing: border-box;` and prevent horizontal page overflow (`overflow-x: clip` or `overflow-x: hidden` at the page/table wrapper level).
+
+====================================================================
+PART 2: RFQ SUMMARY PAGE (/buyer/rfq-summary)
+====================================================================
+- Remove the `Sourcing Mode Distribution` heading text while keeping the Mode 0–3 metric cards intact.
+- Update the portfolio search label/placeholder to `Search {filtered} of {total} RFQ` (for example, `Search 13 of 13 RFQ`) and remove the `Showing 13 of 13 RFQs` subtext below the search input.
+- Update the `Intake Source` dropdown options to: `All Sources`, `Email`, `Upload RFQ`, `Manual RFQ`.
+- In the filter toolbar next to `INTAKE SOURCE`, remove the `Column Settings` text and render a clear, high-contrast, visible Gear (`⚙️`) icon centered inside that button.
+- Ensure the RFQ table fits 100% within the viewport width (`width: 100%; table-layout: fixed;`) with zero horizontal scrolling and zero clipping on `RFQ NUMBER` (left) or `ACTIONS` (`View Details`, `Quotes ->`, eye icon on the right).
+
+====================================================================
+PART 3: CREATE RFQ PAGE (/buyer/ingestion-wizard) — LAYOUT & SYNC
+====================================================================
+- Use a full-width two-column CSS Grid (`display: grid; grid-template-columns: minmax(0, 2.35fr) minmax(320px, 1fr); gap: 16px; align-items: stretch;`) so both columns stay in parallel sync as `n` line items are added or extracted.
+- Left Column: `1. RFQ Details & Delivery Terms` stacked above `2. Line Items Specification (n)`, followed by the active vendor selection section below line items when applicable.
+- Right Column: `Upload Source Documents & Forwarded Emails`, `Supporting Documents (OPTIONAL)`, and `3. Select Sourcing Mode` arranged vertically (`display: flex; flex-direction: column; gap: 16px; height: 100%;`) with flexible spacing so both columns end at the same parallel horizontal level.
+- Place `Clear Form` on the left and `Create RFQ ->` on the right together on a single horizontal row at the very bottom end of the page directly below both parallel columns (`display: flex; justify-content: space-between; align-items: center; width: 100%; margin-top: 16px;`).
+
+====================================================================
+PART 4: LINE ITEMS TABLE (n ITEMS) & DYNAMIC MODE 1 / 2 / 3 VENDOR DISPLAY
+====================================================================
+- In `2. Line Items Specification (n)`, render ONLY the clean column header labels (`ITEM DESCRIPTION *`, `SPECIFICATION *`, `QUANTITY *`, `UNIT *`, `DIVISION *`, `CATEGORY *`, `ACTION`) with NO percentage numbers shown underneath any column header.
+- Set `table-layout: fixed; width: 100%;` with proportional column widths adding up to 100% (e.g., `ITEM DESCRIPTION *`: 24%, `SPECIFICATION *`: 20%, `QUANTITY *`: 9%, `UNIT *`: 9%, `DIVISION *`: 16%, `CATEGORY *`: 16%, `ACTION`: 6%) and `width: 100%; min-width: 0; box-sizing: border-box;` on cell inputs/selects so all 7 columns fit without horizontal scrolling.
+- Use smooth vertical scrolling (`overflow-y: auto`) inside the line-items table body and vendor list container when `n` line items or many vendors are loaded so the page stays balanced and does not stretch awkwardly out of sync.
+- When `Mode 1`, `Mode 2`, or `Mode 3` (when active/showing vendors) is selected in `3. Select Sourcing Mode`, display the vendor details inline below `2. Line Items Specification (n)` across the full available width (not as a popup and not squeezed into the narrow right column), using a 4-row / single-column stacked layout (`grid-template-columns: 1fr;`) when vendor cards are shown, and a compact 2x2 grid (`grid-template-columns: repeat(2, minmax(0, 1fr));`) when `Mode 0` is selected or no vendor list is displayed. Keep `Mode 3` clearly marked as `COMING SOON` when unavailable.
+- Sync `selectedMode` and `selectedVendorIds` with form state and `Clear Form`.
+```
