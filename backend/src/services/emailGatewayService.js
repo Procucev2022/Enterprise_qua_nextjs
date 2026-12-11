@@ -201,10 +201,12 @@ function recordRecentError(state, errorInfo = {}) {
   }
 }
 
-async function getOrCreateLabelId(gmail, labelName) {
+async function getOrCreateLabelId(gmail, labelName, cacheNamespace = 'default') {
   if (!gmail?.users?.labels || !labelName) return null;
   const trimmed = String(labelName).trim();
-  const cacheKey = trimmed.toLowerCase();
+  const labelKey = trimmed.toLowerCase();
+  const ns = String(cacheNamespace || 'default').trim().toLowerCase();
+  const cacheKey = `${ns}::${labelKey}`;
   if (labelIdCache.has(cacheKey)) {
     return labelIdCache.get(cacheKey);
   }
@@ -218,7 +220,7 @@ async function getOrCreateLabelId(gmail, labelName) {
         `Gmail label lookup (${trimmed})`
       );
       const existing = (listRes?.data?.labels || []).find(
-        (l) => l.name && l.name.trim().toLowerCase() === cacheKey
+        (l) => l.name && l.name.trim().toLowerCase() === labelKey
       );
       if (existing?.id) {
         labelIdCache.set(cacheKey, existing.id);
@@ -4455,9 +4457,10 @@ async function pollViaGmailApi(config = resolveConfig(), options = {}) {
     const processedLabelName = config.labelProcessed || EMAIL_GATEWAY_CONFIG.LABEL_PROCESSED;
     const errorLabelName = config.labelError || EMAIL_GATEWAY_CONFIG.LABEL_ERROR;
 
+    const labelCacheScope = providerKey || config.address || config.user || (config.isVendorMailbox ? (config.mailboxChannel || 'vendor') : 'buyer');
     const resolveLabel = async (labelName) => {
       try {
-        return await getOrCreateLabelId(gmail, labelName);
+        return await getOrCreateLabelId(gmail, labelName, labelCacheScope);
       } catch (labelErr) {
         if (
           typeof mailTransport.classifyDeliveryError === 'function' &&
