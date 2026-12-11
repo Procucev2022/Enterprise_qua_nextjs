@@ -421,7 +421,7 @@ describe('Buyer Directory & Ingestion Full Coverage Suite', () => {
 
     // Submit form. Nothing is preselected, and Mode 0 is the entitled mode on this tier that needs no private roster.
     fireEvent.click(screen.getByTestId('sourcing-mode-btn-mode_0'));
-    const submitBtn = screen.getByRole('button', { name: /Create & Dispatch RFQ/i });
+    const submitBtn = screen.getByRole('button', { name: /Create RFQ/i });
     fireEvent.change(screen.getByPlaceholderText(/Plant, warehouse or site address/i), {
       target: { value: 'Hazira Plant' },
     });

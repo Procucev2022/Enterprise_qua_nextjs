@@ -74,7 +74,6 @@ import {
   CheckCircle2,
   Sparkles,
   ArrowRight,
-  Send,
   Trash2,
   Plus,
   FileText,
@@ -402,7 +401,7 @@ export function RosterVendorCheckbox({
 
 interface IngestionWizardProps {
   onComplete: () => void;
-  onCancel: () => void;
+  onCancel?: () => void;
   forceSubscription?: 'free_trial' | 'version_1' | 'version_2' | 'version_3' | 'none';
   forceRemainingFreeRFQs?: number;
 }
@@ -414,7 +413,6 @@ function FieldError({ message }: { message?: string }) {
 
 export default function IngestionWizard({
   onComplete,
-  onCancel,
   forceSubscription,
   forceRemainingFreeRFQs,
 }: IngestionWizardProps) {
@@ -976,6 +974,19 @@ export default function IngestionWizard({
   const [pincodePostOffices, setPincodePostOffices] = useState<PostOfficeDetail[]>([]);
   const pincodeDebounceRef = useRef<NodeJS.Timeout | null>(null);
   const lineItemsSectionRef = useRef<HTMLElement | null>(null);
+  const lineItemsTableContainerRef = useRef<HTMLDivElement | null>(null);
+
+  const handleAddLineItem = useCallback(() => {
+    setForm((prev) => addManualRFQLineItem(prev));
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => {
+        const container = lineItemsTableContainerRef.current;
+        if (container) {
+          container.scrollTop = container.scrollHeight;
+        }
+      });
+    }
+  }, []);
 
   const validation = useMemo(() => validateManualRFQForm(form, pincodeError, pincodePostOffices), [form, pincodeError, pincodePostOffices]);
   const formErrors = submitAttempted ? validation.formErrors : (pincodeError ? { deliveryPincode: pincodeError } : {});
@@ -1710,7 +1721,7 @@ export default function IngestionWizard({
   };
 
   return (
-    <div className="max-w-7xl mx-auto space-y-2.5 animate-fade-in pb-4">
+    <div className="max-w-7xl mx-auto space-y-4 animate-fade-in pb-4">
       {/* Quota Exhausted Banner */}
       {isQuotaExhausted && (
         <div
@@ -1762,410 +1773,667 @@ export default function IngestionWizard({
       )}
 
       {/* ═══════════════════════════════════════════════════════════════ */}
-      {/* TOP: DOCUMENT & REQUISITION EMAIL UPLOAD & AI EXTRACTION      */}
+      {/* SINGLE-VIEWPORT TWO-COLUMN SPLIT WORKSPACE                      */}
       {/* ═══════════════════════════════════════════════════════════════ */}
-      <section className="glass-panel p-3 sm:p-3.5 rounded-xl space-y-2.5 border border-indigo-100 dark:border-indigo-950 bg-gradient-to-br from-indigo-50/50 via-white to-sky-50/30 dark:from-gray-900/90 dark:via-gray-900/80 dark:to-indigo-950/20 shadow-sm">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-indigo-100/60 dark:border-gray-800 pb-2.5">
-          <div>
-            <h2 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
-              <UploadCloud size={16} className="text-indigo-600 dark:text-indigo-400" />
-              Upload Source Documents & Forwarded Emails
-            </h2>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <button
-              onClick={() => fileInputRef.current?.click()}
-              disabled={isExtracting}
-              className="btn btn-secondary btn-sm font-semibold inline-flex items-center gap-1.5"
-            >
-              <Paperclip size={13} /> {uploadedFiles.length > 0 ? 'Replace Document' : 'Select Document'}
-            </button>
-            <button
-              onClick={handleExtractFromFiles}
-              disabled={isExtracting || uploadedFiles.length === 0}
-              className="btn btn-primary btn-sm font-bold inline-flex items-center gap-1.5 disabled:opacity-50 shadow-sm"
-            >
-              {isExtracting ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
-              {isExtracting ? EXTRACTION.extractingButtonLabel : EXTRACTION.extractAction}
-            </button>
-          </div>
-        </div>
-
-        {/* Hidden File Input */}
-        <input
-          type="file"
-          ref={fileInputRef}
-          className="hidden"
-          accept=".xlsx,.xls,.csv,.pdf,.docx,.doc,.txt,.eml,.msg"
-          onChange={(e) => {
-            handleFilesSelected(e.target.files);
-            if (fileInputRef.current) fileInputRef.current.value = '';
-          }}
-        />
-
-        {/* Drag & Drop Zone */}
-        <div
-          onClick={() => fileInputRef.current?.click()}
-          onDragOver={(e) => {
-            e.preventDefault();
-            setIsDraggingDoc(true);
-          }}
-          onDragLeave={() => setIsDraggingDoc(false)}
-          onDrop={(e) => {
-            e.preventDefault();
-            setIsDraggingDoc(false);
-            if (e.dataTransfer.files) handleFilesSelected(e.dataTransfer.files);
-          }}
-          className={`border-2 border-dashed rounded-xl p-4 text-center transition-all cursor-pointer group ${isDraggingDoc
-            ? 'border-indigo-600 bg-indigo-100/70 dark:bg-indigo-900/50 scale-[1.01]'
-            : 'border-indigo-300/80 dark:border-indigo-500/30 hover:border-indigo-500 bg-white/70 dark:bg-gray-900/40 hover:bg-indigo-50/50'
-            }`}
-        >
-          {isExtracting ? (
-            <div className="flex flex-col items-center justify-center gap-2 py-1" role="status" aria-live="polite">
-              <div className="w-9 h-9 rounded-lg bg-indigo-100 dark:bg-indigo-600/20 border border-indigo-200 dark:border-indigo-500/30 flex items-center justify-center text-indigo-600 dark:text-indigo-400">
-                <Loader2 size={18} className="animate-spin" />
-              </div>
-              <h3 className="text-xs font-bold text-indigo-700 dark:text-indigo-300">
-                {EXTRACTION.extractingStatus}
-              </h3>
-              <p className="text-[11px] text-slate-500 dark:text-gray-400">
-                {EXTRACTION.extractingHint}
-              </p>
-            </div>
-          ) : (
-            <>
-              <div className="flex items-center justify-center gap-3">
-                <div className="w-9 h-9 rounded-lg bg-indigo-100 dark:bg-indigo-600/20 border border-indigo-200 dark:border-indigo-500/30 flex items-center justify-center text-indigo-600 dark:text-indigo-400 group-hover:scale-110 transition-transform">
-                  <FileSpreadsheet size={18} />
-                </div>
-                <div className="w-9 h-9 rounded-lg bg-sky-100 dark:bg-sky-600/20 border border-sky-200 dark:border-sky-500/30 flex items-center justify-center text-sky-600 dark:text-sky-400 group-hover:scale-110 transition-transform">
-                  <Mail size={18} />
-                </div>
-              </div>
-              <h3 className="text-xs font-bold text-slate-800 dark:text-white mt-1.5">
-                {EXTRACTION.dropZoneIdlePrompt}
-              </h3>
-            </>
-          )}
-        </div>
-
-        {/* Uploaded Files List */}
-        {uploadedFiles.length > 0 && (
-          <div className="space-y-2 pt-1">
-            <div className="flex items-center justify-between text-xs font-semibold text-slate-700 dark:text-gray-300">
-              <span className="flex items-center gap-1.5">
-                <FileCheck size={14} className="text-emerald-600 dark:text-emerald-400" />
-                Uploaded Documents ({uploadedFiles.length})
-              </span>
-              <span className="text-[10px] text-slate-400">Click &quot;Extract Line Items with AI&quot; to auto-fill form</span>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">
-              {uploadedFiles.map((file, idx) => (
-                <div
-                  key={`${file.name}-${idx}`}
-                  className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-white dark:bg-gray-800 border border-slate-200 dark:border-gray-700 shadow-xs"
-                >
-                  <div className="flex items-center gap-2 min-w-0">
-                    {file.name.endsWith('.eml') || file.name.endsWith('.msg') ? (
-                      <Mail size={16} className="text-sky-600 dark:text-sky-400 shrink-0" />
-                    ) : (
-                      <FileText size={16} className="text-indigo-600 dark:text-indigo-400 shrink-0" />
-                    )}
-                    <div className="min-w-0">
-                      <p className="text-xs font-semibold text-slate-800 dark:text-gray-200 truncate">{file.name}</p>
-                      <p className="text-[10px] text-slate-400">{formatFileSize(file.size)}</p>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => fileInputRef.current?.click()}
-                      className="px-2 py-0.5 rounded text-[11px] font-semibold text-indigo-600 hover:text-indigo-700 bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:text-indigo-300 dark:hover:bg-indigo-900/60 border border-indigo-200 dark:border-indigo-800 transition-colors"
-                      title="Replace document"
-                    >
-                      Replace
-                    </button>
-                    <button
-                      onClick={() => handleRemoveFile(idx)}
-                      className="p-1 rounded hover:bg-rose-50 dark:hover:bg-rose-950/40 text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 transition-colors"
-                      title="Remove file"
-                    >
-                      <Trash2 size={13} />
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {/* AI Extraction Outcome Banners */}
-        {extractionSummary && (
-          <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 text-xs">
-            <div className="font-bold text-emerald-800 dark:text-emerald-300 flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5">
-                <Sparkles size={14} /> {EXTRACTION.extractionCompleteHeading}
-              </span>
-              <span
-                data-testid="extraction-duration-badge"
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-200 text-[11px] font-semibold tabular-nums"
-              >
-                <Clock size={11} />
-                {formatString(EXTRACTION.extractedDurationBadge, { seconds: extractionSummary.durationSeconds })}
-              </span>
-            </div>
-            <p className="text-[11px] text-emerald-900/80 dark:text-emerald-200 mt-0.5">
-              {EXTRACTION.extractedSummaryLead}{' '}
-              <strong>
-                {formatString(EXTRACTION.extractedLineItemsCount, { accepted: extractionSummary.accepted })}
-              </strong>{' '}
-              {formatString(EXTRACTION.extractedSummaryTrail, {
-                fileName: extractionSummary.fileName,
-                seconds: extractionSummary.durationSeconds,
-              })}
-            </p>
-          </div>
-        )}
-
-        {extractionError && (
-          <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-700/60 text-xs space-y-2">
-            <div className="font-bold text-amber-900 dark:text-amber-300 flex items-center gap-1.5">
-              <AlertCircle size={14} /> {EXTRACTION.fallbackTitle}
-            </div>
-            <p className="text-[11px] text-amber-900/90 dark:text-amber-200">{extractionError}</p>
-            <div className="flex flex-wrap items-center gap-2">
+      <div className="grid grid-cols-1 lg:grid-cols-[1fr_340px] gap-6 items-start">
+        {/* ─────────────────────────────────────────────────────────────── */}
+        {/* LEFT COLUMN: RFQ DETAILS, SCROLLABLE LINE ITEMS & ACTION BAR    */}
+        {/* ─────────────────────────────────────────────────────────────── */}
+        <div className="space-y-4 min-w-0">
+          {/* Card 1: 1. RFQ Details & Delivery Terms */}
+          <section className="glass-panel p-4 rounded-xl space-y-3.5 border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80 shadow-xs">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 dark:border-gray-800 pb-2.5">
+              <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <FileText size={16} className="text-indigo-600 dark:text-indigo-400" />
+                1. RFQ Details & Delivery Terms
+              </h2>
               <button
+                onClick={handleClearForm}
                 type="button"
-                onClick={handleExtractFromFiles}
-                disabled={isExtracting}
-                className="btn btn-secondary btn-sm font-bold inline-flex items-center gap-1.5 shadow-xs"
+                className="btn btn-secondary btn-sm font-semibold inline-flex items-center gap-1.5 text-slate-600 hover:text-rose-600 dark:text-gray-300 dark:hover:text-rose-400 cursor-pointer self-end sm:self-auto"
               >
-                {isExtracting ? <Loader2 size={13} className="animate-spin" /> : <RotateCcw size={13} />}
-                <span>{isExtracting ? EXTRACTION.extractingLabel : EXTRACTION.retryAction}</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleEnterManually}
-                className="btn btn-primary btn-sm font-bold inline-flex items-center gap-1.5 shadow-xs"
-              >
-                <Plus size={13} />
-                <span>{EXTRACTION.manualEntryAction}</span>
+                <RotateCcw size={13} />
+                <span>Clear Form</span>
               </button>
             </div>
-          </div>
-        )}
-      </section>
 
-      {/* ═══════════════════════════════════════════════════════════════ */}
-      {/* MERGED SECTIONS 1, 2 & 3: RFQ DETAILS, LINE ITEMS & SOURCING  */}
-      {/* ═══════════════════════════════════════════════════════════════ */}
-      <section ref={lineItemsSectionRef} className="glass-panel p-3.5 sm:p-4 rounded-xl space-y-3 border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80 shadow-xs">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 dark:border-gray-800 pb-2.5">
-          <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
-            <FileText size={16} className="text-indigo-600 dark:text-indigo-400" />
-            1. RFQ Details & Delivery Terms
-          </h2>
-          <button
-            onClick={handleClearForm}
-            type="button"
-            className="btn btn-secondary btn-sm font-semibold inline-flex items-center gap-1.5 text-slate-600 hover:text-rose-600 dark:text-gray-300 dark:hover:text-rose-400 cursor-pointer self-end sm:self-auto"
-          >
-            <RotateCcw size={13} />
-            <span>Clear Form</span>
-          </button>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 text-xs">
-          {/* RFQ Title */}
-          <div className="xl:col-span-2">
-            <label htmlFor="rfq-title" className="block font-semibold text-slate-700 dark:text-gray-300 mb-1">
-              {MODAL.titleLabel}
-              <RequiredMarker />
-            </label>
-            <input
-              id="rfq-title"
-              type="text"
-              required
-              aria-required
-              aria-invalid={!!formErrors.title}
-              value={form.title}
-              onChange={(e) => patchForm('title', e.target.value)}
-              placeholder={MODAL.titlePlaceholder}
-              maxLength={200}
-              className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-slate-900 dark:text-white font-medium focus:ring-2 focus:ring-indigo-500"
-            />
-            <FieldError message={formErrors.title} />
-          </div>
-
-          {/* Estimated Budget */}
-          <div>
-            <label htmlFor="rfq-budget" className="block font-semibold text-slate-700 dark:text-gray-300 mb-1">
-              {formatString(MODAL.budgetLabel, { symbol: CURRENCY.SYMBOL })}{' '}
-              <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">({MODAL.optionalTag})</span>
-            </label>
-            <input
-              id="rfq-budget"
-              type="number"
-              step="any"
-              min={0}
-              inputMode="numeric"
-              value={form.estimatedBudget ?? ''}
-              onChange={(e) => patchForm('estimatedBudget', e.target.value === '' ? null : Number(e.target.value))}
-              onPaste={(e) => {
-                const paste = e.clipboardData?.getData('text') || '';
-                const cleaned = paste.replace(/[^0-9.]/g, '');
-                if (cleaned !== '') {
-                  e.preventDefault();
-                  patchForm('estimatedBudget', Number(cleaned));
-                }
-              }}
-              onKeyDown={(e) => {
-                if (e.key === ',' || e.key === '₹' || e.key === '$') {
-                  e.preventDefault();
-                }
-              }}
-              placeholder="e.g. 500000"
-              className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-slate-900 dark:text-white mono font-semibold focus:ring-2 focus:ring-indigo-500"
-            />
-            <FieldError message={formErrors.estimatedBudget} />
-          </div>
-
-          {/* Delivery Pincode */}
-          <div>
-            <label htmlFor="rfq-pincode" className="block font-semibold text-slate-700 dark:text-gray-300 mb-1">
-              {MODAL.deliveryPincodeLabel}
-              <RequiredMarker />
-            </label>
-            <div className="relative">
-              <input
-                id="rfq-pincode"
-                type="text"
-                required
-                aria-required
-                aria-invalid={!!formErrors.deliveryPincode || !!pincodeError}
-                value={form.deliveryPincode}
-                onChange={(e) => patchForm('deliveryPincode', e.target.value)}
-                onBlur={handlePincodeBlur}
-                placeholder={MODAL.deliveryPincodePlaceholder}
-                maxLength={10}
-                className="w-full px-3 py-2 pr-20 rounded-xl border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-slate-900 dark:text-white mono font-semibold focus:ring-2 focus:ring-indigo-500"
-              />
-              <div className="absolute right-2.5 top-1/2 -translate-y-1/2 flex items-center gap-1 pointer-events-none">
-                {pincodeValidating && (
-                  <span className="text-indigo-500 flex items-center gap-1 text-xs">
-                    <Loader2 size={14} className="animate-spin" />
-                  </span>
-                )}
-                {!pincodeValidating && pincodePostOffices.length > 0 && !pincodeError && (
-                  <span className="inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800 shadow-xs">
-                    <CheckCircle2 size={11} className="shrink-0 text-emerald-600 dark:text-emerald-400" /> Valid
-                  </span>
-                )}
-                {!pincodeValidating && pincodeError && form.deliveryPincode.trim().length >= 6 && (
-                  <span className="inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800 shadow-xs">
-                    <AlertCircle size={11} className="shrink-0 text-rose-600 dark:text-rose-400" /> Invalid
-                  </span>
-                )}
-              </div>
-            </div>
-            <FieldError message={formErrors.deliveryPincode || pincodeError || undefined} />
-          </div>
-
-          {/* Delivery Location */}
-          <div>
-            <label htmlFor="rfq-location" className="block font-semibold text-slate-700 dark:text-gray-300 mb-1">
-              {MODAL.deliveryLocationLabel}
-              <RequiredMarker />
-            </label>
-            <input
-              id="rfq-location"
-              type="text"
-              required
-              aria-required
-              aria-invalid={!!formErrors.deliveryLocation}
-              value={form.deliveryLocation}
-              onChange={(e) => patchForm('deliveryLocation', e.target.value)}
-              placeholder={MODAL.deliveryLocationPlaceholder}
-              maxLength={200}
-              className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-slate-900 dark:text-white font-medium focus:ring-2 focus:ring-indigo-500"
-            />
-            <FieldError message={formErrors.deliveryLocation} />
-          </div>
-
-          {/* Target Delivery Date */}
-          <div>
-            <label htmlFor="rfq-date" className="block font-semibold text-slate-700 dark:text-gray-300 mb-1">
-              {MODAL.targetDateLabel}
-              <RequiredMarker />
-            </label>
-            <input
-              id="rfq-date"
-              type="date"
-              required
-              aria-required
-              aria-invalid={!!formErrors.targetDeliveryDate}
-              min={new Date().toISOString().slice(0, 10)}
-              value={form.targetDeliveryDate}
-              onChange={(e) => patchForm('targetDeliveryDate', e.target.value)}
-              className="date-input-whole-field w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-slate-900 dark:text-white font-medium focus:ring-2 focus:ring-indigo-500"
-            />
-            <FieldError message={formErrors.targetDeliveryDate} />
-          </div>
-
-          {/* Supporting Documents */}
-          <div className="col-span-1 md:col-span-2 xl:col-span-3 pt-2">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-1.5">
+            {/* Row 1: 75% / 25% Split — RFQ Title & Estimated Budget */}
+            <div className="grid grid-cols-1 md:grid-cols-[3fr_1fr] gap-4 text-xs">
               <div>
-                <label htmlFor="rfq-supporting-docs" className="block font-semibold text-slate-700 dark:text-gray-300">
-                  Supporting Documents <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">({MODAL.optionalTag})</span>
+                <label htmlFor="rfq-title" className="block font-semibold text-slate-700 dark:text-gray-300 mb-1">
+                  {MODAL.titleLabel}
+                  <RequiredMarker />
                 </label>
-                <p className="text-[11px] text-slate-500 dark:text-gray-400">
-                  Attach drawings, specifications, technical sheets, or BOQs ({RFQ_DOCUMENT_LIMITS.SUPPORTED_EXTENSIONS.replace(/,/g, ', ')} up to {RFQ_DOCUMENT_LIMITS.MAX_FILE_SIZE_MB} MB each).
-                </p>
+                <input
+                  id="rfq-title"
+                  type="text"
+                  required
+                  aria-required
+                  aria-invalid={!!formErrors.title}
+                  value={form.title}
+                  onChange={(e) => patchForm('title', e.target.value)}
+                  placeholder={MODAL.titlePlaceholder}
+                  maxLength={200}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-slate-900 dark:text-white font-medium focus:ring-2 focus:ring-indigo-500"
+                />
+                <FieldError message={formErrors.title} />
               </div>
+
               <div>
+                <label htmlFor="rfq-budget" className="block font-semibold text-slate-700 dark:text-gray-300 mb-1">
+                  {formatString(MODAL.budgetLabel, { symbol: CURRENCY.SYMBOL })}{' '}
+                  <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">({MODAL.optionalTag})</span>
+                </label>
+                <input
+                  id="rfq-budget"
+                  type="number"
+                  step="any"
+                  min={0}
+                  inputMode="numeric"
+                  value={form.estimatedBudget ?? ''}
+                  onChange={(e) => patchForm('estimatedBudget', e.target.value === '' ? null : Number(e.target.value))}
+                  onPaste={(e) => {
+                    const paste = e.clipboardData?.getData('text') || '';
+                    const cleaned = paste.replace(/[^0-9.]/g, '');
+                    if (cleaned !== '') {
+                      e.preventDefault();
+                      patchForm('estimatedBudget', Number(cleaned));
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === ',' || e.key === '₹' || e.key === '$') {
+                      e.preventDefault();
+                    }
+                  }}
+                  placeholder="e.g. 500000"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-slate-900 dark:text-white mono font-semibold focus:ring-2 focus:ring-indigo-500"
+                />
+                <FieldError message={formErrors.estimatedBudget} />
+              </div>
+            </div>
+
+            {/* Row 2: 3 Equal Columns — Pincode, Delivery Location, Target Delivery Date */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+              <div>
+                <label htmlFor="rfq-pincode" className="block font-semibold text-slate-700 dark:text-gray-300 mb-1">
+                  {MODAL.deliveryPincodeLabel}
+                  <RequiredMarker />
+                </label>
+                <div className="relative">
+                  <input
+                    id="rfq-pincode"
+                    type="text"
+                    required
+                    aria-required
+                    aria-invalid={!!formErrors.deliveryPincode || !!pincodeError}
+                    value={form.deliveryPincode}
+                    onChange={(e) => patchForm('deliveryPincode', e.target.value)}
+                    onBlur={handlePincodeBlur}
+                    placeholder={MODAL.deliveryPincodePlaceholder}
+                    maxLength={10}
+                    className="w-full px-3 py-2 pr-20 rounded-xl border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-slate-900 dark:text-white mono font-semibold focus:ring-2 focus:ring-indigo-500"
+                  />
+                  <div className="absolute right-2.5 top-1/2 -translate-y-1/2 flex items-center gap-1 pointer-events-none">
+                    {pincodeValidating && (
+                      <span className="text-indigo-500 flex items-center gap-1 text-xs">
+                        <Loader2 size={14} className="animate-spin" />
+                      </span>
+                    )}
+                    {!pincodeValidating && pincodePostOffices.length > 0 && !pincodeError && (
+                      <span className="inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800 shadow-xs">
+                        <CheckCircle2 size={11} className="shrink-0 text-emerald-600 dark:text-emerald-400" /> Valid
+                      </span>
+                    )}
+                    {!pincodeValidating && pincodeError && form.deliveryPincode.trim().length >= 6 && (
+                      <span className="inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800 shadow-xs">
+                        <AlertCircle size={11} className="shrink-0 text-rose-600 dark:text-rose-400" /> Invalid
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <FieldError message={formErrors.deliveryPincode || pincodeError || undefined} />
+              </div>
+
+              <div>
+                <label htmlFor="rfq-location" className="block font-semibold text-slate-700 dark:text-gray-300 mb-1">
+                  {MODAL.deliveryLocationLabel}
+                  <RequiredMarker />
+                </label>
+                <input
+                  id="rfq-location"
+                  type="text"
+                  required
+                  aria-required
+                  aria-invalid={!!formErrors.deliveryLocation}
+                  value={form.deliveryLocation}
+                  onChange={(e) => patchForm('deliveryLocation', e.target.value)}
+                  placeholder={MODAL.deliveryLocationPlaceholder}
+                  maxLength={200}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-slate-900 dark:text-white font-medium focus:ring-2 focus:ring-indigo-500"
+                />
+                <FieldError message={formErrors.deliveryLocation} />
+              </div>
+
+              <div>
+                <label htmlFor="rfq-date" className="block font-semibold text-slate-700 dark:text-gray-300 mb-1">
+                  {MODAL.targetDateLabel}
+                  <RequiredMarker />
+                </label>
+                <input
+                  id="rfq-date"
+                  type="date"
+                  required
+                  aria-required
+                  aria-invalid={!!formErrors.targetDeliveryDate}
+                  min={new Date().toISOString().slice(0, 10)}
+                  value={form.targetDeliveryDate}
+                  onChange={(e) => patchForm('targetDeliveryDate', e.target.value)}
+                  className="date-input-whole-field w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-slate-900 dark:text-white font-medium focus:ring-2 focus:ring-indigo-500"
+                />
+                <FieldError message={formErrors.targetDeliveryDate} />
+              </div>
+            </div>
+          </section>
+
+          {/* Card 2: 2. Line Items Specification + Pinned Bottom Action Bar */}
+          <section ref={lineItemsSectionRef} className="glass-panel p-4 rounded-xl space-y-3.5 border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80 shadow-xs">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 dark:border-gray-800 pb-2.5">
+              <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <Sparkles size={16} className="text-indigo-600 dark:text-indigo-400" />
+                2. Line Items Specification ({form.lineItems.length})
+              </h2>
+
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  onClick={handleAutoCategorizeAll}
+                  disabled={isCategorizing || form.lineItems.length === 0}
+                  className="btn btn-secondary btn-sm text-indigo-600 dark:text-indigo-400 border-indigo-200 dark:border-indigo-800 flex items-center gap-1 font-semibold disabled:opacity-50"
+                >
+                  {isCategorizing ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
+                  {isCategorizing ? (categorizingProgress ? `Classifying (${categorizingProgress})...` : 'Classifying...') : 'Auto-Categorize All (AI)'}
+                </button>
                 <button
                   type="button"
-                  onClick={() => supportingDocsInputRef.current?.click()}
-                  disabled={isUploadingSupportingDocs}
-                  className="btn btn-secondary btn-sm font-semibold inline-flex items-center gap-1.5 text-xs text-indigo-600 dark:text-indigo-400 border-indigo-200 dark:border-indigo-800 hover:bg-indigo-50 dark:hover:bg-indigo-950/30"
+                  onClick={handleAddLineItem}
+                  className="btn btn-primary btn-sm font-bold flex items-center gap-1 shadow-xs"
                 >
-                  {isUploadingSupportingDocs ? (
-                    <Loader2 size={13} className="animate-spin text-indigo-600 dark:text-indigo-400" />
-                  ) : (
-                    <Paperclip size={13} />
-                  )}
-                  <span>{isUploadingSupportingDocs ? 'Uploading...' : 'Upload Supporting Documents'}</span>
+                  <Plus size={14} /> Add Line Item
                 </button>
-                <input
-                  ref={supportingDocsInputRef}
-                  id="rfq-supporting-docs"
-                  type="file"
-                  multiple
-                  accept={RFQ_DOCUMENT_LIMITS.SUPPORTED_EXTENSIONS}
-                  className="hidden"
-                  data-testid="rfq-supporting-docs-input"
-                  onChange={(e) => {
-                    if (e.target.files) {
-                      void handleSupportingDocsSelected(e.target.files);
-                    }
-                    e.target.value = '';
-                  }}
-                />
               </div>
             </div>
 
+            <FieldError message={formErrors.lineItems} />
+
+            {form.lineItems.length === 0 ? (
+              <div className="p-8 text-center rounded-xl border-2 border-dashed border-slate-300 dark:border-gray-700 bg-slate-50/50 dark:bg-gray-900/40 space-y-3">
+                <p className="text-sm font-medium text-slate-600 dark:text-gray-300">No line items added yet.</p>
+                <button
+                  type="button"
+                  onClick={handleAddLineItem}
+                  className="btn btn-primary btn-sm font-bold inline-flex items-center gap-1.5"
+                >
+                  <Plus size={14} /> Add First Line Item
+                </button>
+              </div>
+            ) : (
+              <div
+                ref={lineItemsTableContainerRef}
+                data-testid="line-items-scroll-container"
+                className="max-h-[340px] overflow-y-auto overflow-x-auto border border-slate-200 dark:border-gray-800 rounded-lg"
+              >
+                <table className="w-full text-left min-w-[920px] text-xs">
+                  <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-gray-950 text-[10px] uppercase tracking-wide text-slate-500 dark:text-gray-400 border-b border-slate-200 dark:border-gray-800">
+                    <tr>
+                      <th className="px-3 py-2.5 font-bold">{MODAL.colItem}<RequiredMarker /></th>
+                      <th className="px-3 py-2.5 font-bold">{MODAL.colSpecs}<RequiredMarker /></th>
+                      <th className="px-3 py-2.5 font-bold">{MODAL.colQty}<RequiredMarker /></th>
+                      <th className="px-3 py-2.5 font-bold">{MODAL.colUnit}<RequiredMarker /></th>
+                      <th className="px-3 py-2.5 font-bold">{MODAL.colMajor}<RequiredMarker /></th>
+                      <th className="px-3 py-2.5 font-bold">{MODAL.colMinor}<RequiredMarker /></th>
+                      <th className="px-3 py-2.5 text-center font-bold">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-gray-800">
+                    {form.lineItems.map((item) => {
+                      const errors = lineItemErrors[item.id] || {};
+                      return (
+                        <tr key={item.id} className="hover:bg-slate-50/50 dark:hover:bg-gray-800/40 transition-colors">
+                          {/* Item Name */}
+                          <td className="px-3 py-2 align-top">
+                            <ExpandableCellInput
+                              label={MODAL.colItem}
+                              value={item.itemName}
+                              onChange={(val) => patchItem(item.id, { itemName: val })}
+                              placeholder={MODAL.itemPlaceholder}
+                              className="w-48 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 font-medium focus:ring-2 focus:ring-indigo-500"
+                            />
+                            <FieldError message={errors.itemName} />
+                          </td>
+
+                          {/* Specs */}
+                          <td className="px-3 py-2 align-top">
+                            <ExpandableCellInput
+                              label={MODAL.colSpecs}
+                              required
+                              invalid={!!errors.technicalSpecs}
+                              value={item.technicalSpecs}
+                              onChange={(val) => patchItem(item.id, { technicalSpecs: val })}
+                              placeholder={MODAL.specsPlaceholder}
+                              className="w-44 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 focus:ring-2 focus:ring-indigo-500"
+                            />
+                            <FieldError message={errors.technicalSpecs} />
+                          </td>
+
+                          {/* Quantity */}
+                          <td className="px-3 py-2 align-top">
+                            <input
+                              type="number"
+                              min={1}
+                              aria-label={MODAL.colQty}
+                              value={item.quantity ?? ''}
+                              onChange={(e) => {
+                                const qtyVal = e.target.value === '' ? null : Number(e.target.value);
+                                patchItem(item.id, {
+                                  quantity: qtyVal,
+                                  ...(qtyVal !== null && qtyVal > 0 && !item.unit ? { unit: 'Nos' } : {}),
+                                });
+                              }}
+                              placeholder={MODAL.qtyPlaceholder}
+                              className="w-20 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 mono font-semibold focus:ring-2 focus:ring-indigo-500"
+                            />
+                            <FieldError message={errors.quantity} />
+                          </td>
+
+                          {/* Unit */}
+                          <td className="px-3 py-2 align-top">
+                            <input
+                              type="text"
+                              aria-label={MODAL.colUnit}
+                              aria-invalid={!!errors.unit}
+                              title={`Allowed units: ${getAllowedUnitsForCategory(item.majorCategory, item.minorCategory).join(', ')}`}
+                              value={item.unit}
+                              onChange={(e) => patchItem(item.id, { unit: e.target.value })}
+                              placeholder={MODAL.unitPlaceholder}
+                              className="w-20 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 font-medium focus:ring-2 focus:ring-indigo-500"
+                            />
+                            <FieldError message={errors.unit} />
+                          </td>
+
+                          {/* Major Category */}
+                          <td className="px-3 py-2 align-top">
+                            <select
+                              aria-label={MODAL.colMajor}
+                              aria-required
+                              aria-invalid={!!errors.majorCategory}
+                              value={item.majorCategory}
+                              onChange={(e) => {
+                                const newMajor = e.target.value;
+                                const keepMinor = newMajor && hasMinorCategory(newMajor, item.minorCategory) ? item.minorCategory : '';
+                                patchItem(item.id, { majorCategory: newMajor, minorCategory: keepMinor });
+                              }}
+                              className="w-40 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 font-medium focus:ring-2 focus:ring-indigo-500"
+                            >
+                              <option value="">{MODAL.selectPlaceholder}</option>
+                              <option value={ALL_CATEGORIES_OPTION}>All Categories</option>
+                              {withStoredValue(taxonomyMajors(), item.majorCategory).map((major) => (
+                                <option key={major} value={major}>
+                                  {major}
+                                </option>
+                              ))}
+                            </select>
+                            <FieldError message={errors.majorCategory} />
+                          </td>
+
+                          {/* Category */}
+                          <td className="px-3 py-2 align-top">
+                            <CategorySearchInput
+                              label={MODAL.colMinor}
+                              invalid={!!errors.minorCategory}
+                              value={item.minorCategory}
+                              options={withStoredValue(minorsFor(item.majorCategory), item.minorCategory)}
+                              onChange={(minor) => patchItem(item.id, { minorCategory: minor })}
+                              disabled={!item.majorCategory || item.majorCategory === ALL_CATEGORIES_OPTION}
+                              placeholder={categoryFieldPlaceholder(item.majorCategory)}
+                            />
+                            <FieldError message={errors.minorCategory} />
+                          </td>
+
+                          {/* Delete */}
+                          <td className="px-3 py-2 align-top text-center">
+                            <button
+                              type="button"
+                              onClick={() => setForm(removeManualRFQLineItem(form, item.id))}
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors"
+                              title="Remove line item"
+                            >
+                              <Trash2 size={15} />
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {submitError && (
+              <p role="alert" className="flex items-start gap-2 p-3 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900 text-rose-800 dark:text-rose-300 text-xs">
+                <AlertCircle size={15} className="mt-0.5 shrink-0" />
+                <span>{submitError}</span>
+              </p>
+            )}
+
+            {/* Pinned Bottom Action Bar (No Cancel Button) */}
+            <div className="flex items-center justify-between pt-4 border-t border-slate-100 dark:border-gray-800">
+              <button
+                onClick={handleClearForm}
+                disabled={isDispatching}
+                type="button"
+                className="btn btn-secondary font-semibold inline-flex items-center gap-1.5 text-slate-600 hover:text-rose-600 dark:text-gray-300 dark:hover:text-rose-400 cursor-pointer"
+              >
+                <RotateCcw size={14} />
+                <span>Clear Form</span>
+              </button>
+
+              {isQuotaExhausted ? (
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => patchForm('sourcingMode', 'mode_0')}
+                    className="btn btn-secondary text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 font-bold inline-flex items-center gap-1.5 px-4 py-2 text-xs shadow-xs cursor-pointer"
+                  >
+                    <Zap size={14} className="fill-current" />
+                    <span>{EXTRACTION.useV0Action}</span>
+                  </button>
+                  <a
+                    href="/buyer/subscription-center"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      setUpgradeModalTargetMode(form.sourcingMode === null || form.sourcingMode === 'mode_0' ? 'mode_1' : form.sourcingMode);
+                      setIsUpgradeModalOpen(true);
+                    }}
+                    className="btn btn-primary font-black flex items-center gap-2 px-5 py-2 shadow-md hover:shadow-lg cursor-pointer"
+                  >
+                    <Sparkles size={16} />
+                    <span>Please Upgrade Your Plan</span>
+                    <ArrowRight size={16} />
+                  </a>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleSubmit}
+                  disabled={isDispatching || (form.sourcingMode === 'mode_3' && !ENABLE_MODE_3)}
+                  className="btn btn-primary font-black flex items-center gap-2 px-6 py-2.5 shadow-md hover:shadow-lg disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
+                  title={
+                    form.sourcingMode === 'mode_3' && !ENABLE_MODE_3
+                      ? UI_STRINGS.sourcingModeVersions.mode3DisabledButtonTooltip
+                      : undefined
+                  }
+                >
+                  {isDispatching ? (
+                    <>
+                      <Loader2 size={16} className="animate-spin" />
+                      <span>Creating & Dispatching RFQ...</span>
+                    </>
+                  ) : (
+                    <>
+                      <span>Create RFQ</span>
+                      <ArrowRight size={16} />
+                    </>
+                  )}
+                </button>
+              )}
+            </div>
+          </section>
+        </div>
+
+        {/* ─────────────────────────────────────────────────────────────── */}
+        {/* RIGHT COLUMN (340px): AI DOCUMENT IMPORT, SUPPORTING & MODE     */}
+        {/* ─────────────────────────────────────────────────────────────── */}
+        <div className="space-y-4 min-w-0">
+          {/* Top Card: Upload Source Documents & Forwarded Emails */}
+          <section className="glass-panel p-4 rounded-xl space-y-3 border border-indigo-100 dark:border-indigo-950 bg-gradient-to-br from-indigo-50/50 via-white to-sky-50/30 dark:from-gray-900/90 dark:via-gray-900/80 dark:to-indigo-950/20 shadow-sm">
+            <h2 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+              <UploadCloud size={16} className="text-indigo-600 dark:text-indigo-400 shrink-0" />
+              <span>Upload Source Documents & Forwarded Emails</span>
+            </h2>
+
+            {/* Hidden File Input */}
+            <input
+              type="file"
+              ref={fileInputRef}
+              className="hidden"
+              accept=".xlsx,.xls,.csv,.pdf,.docx,.doc,.txt,.eml,.msg"
+              onChange={(e) => {
+                handleFilesSelected(e.target.files);
+                if (fileInputRef.current) fileInputRef.current.value = '';
+              }}
+            />
+
+            {/* Compact Drag & Drop Zone */}
+            <div
+              onClick={() => fileInputRef.current?.click()}
+              onDragOver={(e) => {
+                e.preventDefault();
+                setIsDraggingDoc(true);
+              }}
+              onDragLeave={() => setIsDraggingDoc(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setIsDraggingDoc(false);
+                if (e.dataTransfer.files) handleFilesSelected(e.dataTransfer.files);
+              }}
+              className={`border-2 border-dashed rounded-xl p-3.5 text-center transition-all cursor-pointer group ${isDraggingDoc
+                ? 'border-indigo-600 bg-indigo-100/70 dark:bg-indigo-900/50 scale-[1.01]'
+                : 'border-indigo-300/80 dark:border-indigo-500/30 hover:border-indigo-500 bg-white/70 dark:bg-gray-900/40 hover:bg-indigo-50/50'
+                }`}
+            >
+              {isExtracting ? (
+                <div className="flex flex-col items-center justify-center gap-1.5 py-1" role="status" aria-live="polite">
+                  <div className="w-8 h-8 rounded-lg bg-indigo-100 dark:bg-indigo-600/20 border border-indigo-200 dark:border-indigo-500/30 flex items-center justify-center text-indigo-600 dark:text-indigo-400">
+                    <Loader2 size={16} className="animate-spin" />
+                  </div>
+                  <h3 className="text-xs font-bold text-indigo-700 dark:text-indigo-300">
+                    {EXTRACTION.extractingStatus}
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-gray-400">
+                    {EXTRACTION.extractingHint}
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  <div className="flex items-center justify-center gap-2">
+                    <div className="w-8 h-8 rounded-lg bg-indigo-100 dark:bg-indigo-600/20 border border-indigo-200 dark:border-indigo-500/30 flex items-center justify-center text-indigo-600 dark:text-indigo-400">
+                      <FileSpreadsheet size={16} />
+                    </div>
+                    <div className="w-8 h-8 rounded-lg bg-sky-100 dark:bg-sky-600/20 border border-sky-200 dark:border-sky-500/30 flex items-center justify-center text-sky-600 dark:text-sky-400">
+                      <Mail size={16} />
+                    </div>
+                  </div>
+                  <h3 className="text-[11px] font-semibold text-slate-700 dark:text-gray-200">
+                    {EXTRACTION.dropZoneIdlePrompt}
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      fileInputRef.current?.click();
+                    }}
+                    disabled={isExtracting}
+                    className="btn btn-secondary btn-sm font-semibold inline-flex items-center gap-1.5 text-xs"
+                  >
+                    <Paperclip size={13} /> {uploadedFiles.length > 0 ? 'Replace Document' : 'Select Document'}
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Uploaded Files List */}
+            {uploadedFiles.length > 0 && (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-[11px] font-semibold text-slate-700 dark:text-gray-300">
+                  <span className="flex items-center gap-1.5">
+                    <FileCheck size={13} className="text-emerald-600 dark:text-emerald-400" />
+                    Uploaded Documents ({uploadedFiles.length})
+                  </span>
+                </div>
+                {uploadedFiles.map((file, idx) => (
+                  <div
+                    key={`${file.name}-${idx}`}
+                    className="flex items-center justify-between gap-2 p-2 rounded-xl bg-white dark:bg-gray-800 border border-slate-200 dark:border-gray-700 shadow-xs"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      {file.name.endsWith('.eml') || file.name.endsWith('.msg') ? (
+                        <Mail size={15} className="text-sky-600 dark:text-sky-400 shrink-0" />
+                      ) : (
+                        <FileText size={15} className="text-indigo-600 dark:text-indigo-400 shrink-0" />
+                      )}
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-slate-800 dark:text-gray-200 truncate">{file.name}</p>
+                        <p className="text-[10px] text-slate-400">{formatFileSize(file.size)}</p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => fileInputRef.current?.click()}
+                        className="px-2 py-0.5 rounded text-[10px] font-semibold text-indigo-600 hover:text-indigo-700 bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:text-indigo-300 dark:hover:bg-indigo-900/60 border border-indigo-200 dark:border-indigo-800 transition-colors"
+                        title="Replace document"
+                      >
+                        Replace
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveFile(idx)}
+                        className="p-1 rounded hover:bg-rose-50 dark:hover:bg-rose-950/40 text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 transition-colors"
+                        title="Remove file"
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* Full-Width Extract Line Items with AI CTA */}
+            <button
+              type="button"
+              onClick={handleExtractFromFiles}
+              disabled={isExtracting || uploadedFiles.length === 0}
+              className="btn btn-primary btn-sm w-full justify-center font-bold inline-flex items-center gap-1.5 py-2 disabled:opacity-50 shadow-sm"
+            >
+              {isExtracting ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}
+              <span>{isExtracting ? EXTRACTION.extractingButtonLabel : EXTRACTION.extractAction}</span>
+            </button>
+
+            {/* AI Extraction Outcome Banners */}
+            {extractionSummary && (
+              <div className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 text-xs">
+                <div className="font-bold text-emerald-800 dark:text-emerald-300 flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5">
+                    <Sparkles size={13} /> {EXTRACTION.extractionCompleteHeading}
+                  </span>
+                  <span
+                    data-testid="extraction-duration-badge"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-200 text-[10px] font-semibold tabular-nums"
+                  >
+                    <Clock size={10} />
+                    {formatString(EXTRACTION.extractedDurationBadge, { seconds: extractionSummary.durationSeconds })}
+                  </span>
+                </div>
+                <p className="text-[11px] text-emerald-900/80 dark:text-emerald-200 mt-0.5">
+                  {EXTRACTION.extractedSummaryLead}{' '}
+                  <strong>
+                    {formatString(EXTRACTION.extractedLineItemsCount, { accepted: extractionSummary.accepted })}
+                  </strong>{' '}
+                  {formatString(EXTRACTION.extractedSummaryTrail, {
+                    fileName: extractionSummary.fileName,
+                    seconds: extractionSummary.durationSeconds,
+                  })}
+                </p>
+              </div>
+            )}
+
+            {extractionError && (
+              <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-700/60 text-xs space-y-2">
+                <div className="font-bold text-amber-900 dark:text-amber-300 flex items-center gap-1.5">
+                  <AlertCircle size={13} /> {EXTRACTION.fallbackTitle}
+                </div>
+                <p className="text-[11px] text-amber-900/90 dark:text-amber-200">{extractionError}</p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleExtractFromFiles}
+                    disabled={isExtracting}
+                    className="btn btn-secondary btn-sm font-bold inline-flex items-center gap-1.5 shadow-xs"
+                  >
+                    {isExtracting ? <Loader2 size={13} className="animate-spin" /> : <RotateCcw size={13} />}
+                    <span>{isExtracting ? EXTRACTION.extractingLabel : EXTRACTION.retryAction}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleEnterManually}
+                    className="btn btn-primary btn-sm font-bold inline-flex items-center gap-1.5 shadow-xs"
+                  >
+                    <Plus size={13} />
+                    <span>{EXTRACTION.manualEntryAction}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </section>
+
+          {/* Middle Card: Supporting Documents (OPTIONAL) */}
+          <section className="glass-panel p-4 rounded-xl space-y-2.5 border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80 shadow-xs">
+            <label htmlFor="rfq-supporting-docs" className="block text-xs font-bold text-slate-900 dark:text-white">
+              Supporting Documents <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">({MODAL.optionalTag})</span>
+            </label>
+
+            <button
+              type="button"
+              onClick={() => supportingDocsInputRef.current?.click()}
+              disabled={isUploadingSupportingDocs}
+              className="btn btn-secondary btn-sm w-full justify-center font-semibold inline-flex items-center gap-1.5 text-xs text-indigo-600 dark:text-indigo-400 border-indigo-200 dark:border-indigo-800 hover:bg-indigo-50 dark:hover:bg-indigo-950/30"
+            >
+              {isUploadingSupportingDocs ? (
+                <Loader2 size={13} className="animate-spin text-indigo-600 dark:text-indigo-400" />
+              ) : (
+                <Paperclip size={13} />
+              )}
+              <span>{isUploadingSupportingDocs ? 'Uploading...' : 'Upload Supporting Documents'}</span>
+            </button>
+            <input
+              ref={supportingDocsInputRef}
+              id="rfq-supporting-docs"
+              type="file"
+              multiple
+              accept={RFQ_DOCUMENT_LIMITS.SUPPORTED_EXTENSIONS}
+              className="hidden"
+              data-testid="rfq-supporting-docs-input"
+              onChange={(e) => {
+                if (e.target.files) {
+                  void handleSupportingDocsSelected(e.target.files);
+                }
+                e.target.value = '';
+              }}
+            />
+
+            <p className="text-[11px] text-slate-500 dark:text-gray-400">
+              Attach drawings, specifications, technical sheets, or BOQs ({RFQ_DOCUMENT_LIMITS.SUPPORTED_EXTENSIONS.replace(/,/g, ', ')} up to {RFQ_DOCUMENT_LIMITS.MAX_FILE_SIZE_MB} MB each).
+            </p>
+
             {supportingDocsError && (
-              <div role="alert" className="p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-[11px] text-rose-700 dark:text-rose-300 flex items-center gap-2 mb-2">
+              <div role="alert" className="p-2 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-[11px] text-rose-700 dark:text-rose-300 flex items-center gap-2">
                 <AlertCircle size={14} className="shrink-0 text-rose-600 dark:text-rose-400" />
                 <span>{supportingDocsError}</span>
               </div>
             )}
 
             {form.attachments.length > 0 && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 mt-2">
+              <div className="space-y-1.5 pt-1">
                 {form.attachments.map((file) => (
                   <div
                     key={file.id}
@@ -2194,308 +2462,117 @@ export default function IngestionWizard({
                 ))}
               </div>
             )}
-          </div>
-        </div>
+          </section>
 
-        {/* ── Section 2: Line Items & Taxonomy ── */}
-        <div className="pt-6 border-t border-slate-200 dark:border-slate-800 space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 dark:border-gray-800 pb-3">
-            <div>
-              <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                <Sparkles size={18} className="text-indigo-600 dark:text-indigo-400" />
-                2. Line Items Specification ({form.lineItems.length})
+          {/* Bottom-Right Card: 3. Select Sourcing Mode (2x2 Equal Rectangular Matrix) */}
+          <section className="glass-panel p-4 rounded-xl space-y-3 border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80 shadow-xs">
+            <div className="border-b border-slate-100 dark:border-gray-800 pb-2.5">
+              <h2 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <CheckCircle2 size={16} className="text-indigo-600 dark:text-indigo-400" />
+                3. Select Sourcing Mode
               </h2>
             </div>
 
-            <div className="flex items-center gap-2">
-              <button
-                onClick={handleAutoCategorizeAll}
-                disabled={isCategorizing || form.lineItems.length === 0}
-                className="btn btn-secondary btn-sm text-indigo-600 dark:text-indigo-400 border-indigo-200 dark:border-indigo-800 flex items-center gap-1 font-semibold disabled:opacity-50"
+            <div className="space-y-2.5">
+              {/* Accessible Native Select for Screen Readers / Automated Test Querying */}
+              <select
+                id="sourcing-mode-select"
+                data-testid="sourcing-mode-select"
+                aria-label="Sourcing Mode"
+                value={form.sourcingMode ?? ''}
+                onChange={(e) => {
+                  const target = e.target.value as SourcingMode;
+                  if (!entitledModes.includes(target)) {
+                    setUpgradeModalTargetMode(target);
+                    setIsUpgradeModalOpen(true);
+                    return;
+                  }
+                  patchForm('sourcingMode', target);
+                }}
+                className="sr-only"
+                tabIndex={-1}
               >
-                {isCategorizing ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
-                {isCategorizing ? (categorizingProgress ? `Classifying (${categorizingProgress})...` : 'Classifying...') : 'Auto-Categorize All (AI)'}
-              </button>
-              {form.lineItems.length < 5 && (
-                <button
-                  onClick={() => setForm(addManualRFQLineItem(form))}
-                  className="btn btn-primary btn-sm font-bold flex items-center gap-1 shadow-xs"
-                >
-                  <Plus size={14} /> Add Line Item
-                </button>
-              )}
-            </div>
-          </div>
-
-          <FieldError message={formErrors.lineItems} />
-
-          {form.lineItems.length === 0 ? (
-            <div className="p-8 text-center rounded-2xl border-2 border-dashed border-slate-300 dark:border-gray-700 bg-slate-50/50 dark:bg-gray-900/40 space-y-3">
-              <p className="text-sm font-medium text-slate-600 dark:text-gray-300">No line items added yet.</p>
-              <button
-                onClick={() => setForm(addManualRFQLineItem(form))}
-                className="btn btn-primary btn-sm font-bold inline-flex items-center gap-1.5"
-              >
-                <Plus size={14} /> Add First Line Item
-              </button>
-            </div>
-          ) : (
-            <div className="overflow-x-auto lg:overflow-visible rounded-xl border border-slate-200 dark:border-gray-800">
-              <table className="w-full text-left min-w-[1080px] text-xs">
-                <thead className="bg-slate-50 dark:bg-gray-950/60 text-[10px] uppercase tracking-wide text-slate-500 dark:text-gray-400 border-b border-slate-200 dark:border-gray-800">
-                  <tr>
-                    <th className="px-3 py-2.5 font-bold">{MODAL.colItem}<RequiredMarker /></th>
-                    <th className="px-3 py-2.5 font-bold">{MODAL.colSpecs}<RequiredMarker /></th>
-                    <th className="px-3 py-2.5 font-bold">{MODAL.colQty}<RequiredMarker /></th>
-                    <th className="px-3 py-2.5 font-bold">{MODAL.colUnit}<RequiredMarker /></th>
-                    <th className="px-3 py-2.5 font-bold">{MODAL.colMajor}<RequiredMarker /></th>
-                    <th className="px-3 py-2.5 font-bold">{MODAL.colMinor}<RequiredMarker /></th>
-                    <th className="px-3 py-2.5 text-center font-bold">Action</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-gray-800">
-                  {form.lineItems.map((item) => {
-                    const errors = lineItemErrors[item.id] || {};
-                    return (
-                      <tr key={item.id} className="hover:bg-slate-50/50 dark:hover:bg-gray-800/40 transition-colors">
-                        {/* Item Name */}
-                        <td className="px-3 py-2.5 align-top">
-                          <ExpandableCellInput
-                            label={MODAL.colItem}
-                            value={item.itemName}
-                            onChange={(val) => patchItem(item.id, { itemName: val })}
-                            placeholder={MODAL.itemPlaceholder}
-                            className="w-56 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 font-medium focus:ring-2 focus:ring-indigo-500"
-                          />
-                          <FieldError message={errors.itemName} />
-                        </td>
-
-                        {/* Specs */}
-                        <td className="px-3 py-2.5 align-top">
-                          <ExpandableCellInput
-                            label={MODAL.colSpecs}
-                            required
-                            invalid={!!errors.technicalSpecs}
-                            value={item.technicalSpecs}
-                            onChange={(val) => patchItem(item.id, { technicalSpecs: val })}
-                            placeholder={MODAL.specsPlaceholder}
-                            className="w-48 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 focus:ring-2 focus:ring-indigo-500"
-                          />
-                          <FieldError message={errors.technicalSpecs} />
-                        </td>
-
-                        {/* Quantity */}
-                        <td className="px-3 py-2.5 align-top">
-                          <input
-                            type="number"
-                            min={1}
-                            aria-label={MODAL.colQty}
-                            value={item.quantity ?? ''}
-                            onChange={(e) => {
-                              const qtyVal = e.target.value === '' ? null : Number(e.target.value);
-                              patchItem(item.id, {
-                                quantity: qtyVal,
-                                ...(qtyVal !== null && qtyVal > 0 && !item.unit ? { unit: 'Nos' } : {}),
-                              });
-                            }}
-                            placeholder={MODAL.qtyPlaceholder}
-                            className="w-24 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 mono font-semibold focus:ring-2 focus:ring-indigo-500"
-                          />
-                          <FieldError message={errors.quantity} />
-                        </td>
-
-                        {/* Unit */}
-                        <td className="px-3 py-2.5 align-top">
-                          <input
-                            type="text"
-                            aria-label={MODAL.colUnit}
-                            aria-invalid={!!errors.unit}
-                            title={`Allowed units: ${getAllowedUnitsForCategory(item.majorCategory, item.minorCategory).join(', ')}`}
-                            value={item.unit}
-                            onChange={(e) => patchItem(item.id, { unit: e.target.value })}
-                            placeholder={MODAL.unitPlaceholder}
-                            className="w-24 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 font-medium focus:ring-2 focus:ring-indigo-500"
-                          />
-                          <FieldError message={errors.unit} />
-                        </td>
-
-                        {/* Major Category */}
-                        <td className="px-3 py-2.5 align-top">
-                          <select
-                            aria-label={MODAL.colMajor}
-                            aria-required
-                            aria-invalid={!!errors.majorCategory}
-                            value={item.majorCategory}
-                            onChange={(e) => {
-                              const newMajor = e.target.value;
-                              const keepMinor = newMajor && hasMinorCategory(newMajor, item.minorCategory) ? item.minorCategory : '';
-                              patchItem(item.id, { majorCategory: newMajor, minorCategory: keepMinor });
-                            }}
-                            className="w-44 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 font-medium focus:ring-2 focus:ring-indigo-500"
-                          >
-                            <option value="">{MODAL.selectPlaceholder}</option>
-                            <option value={ALL_CATEGORIES_OPTION}>All Categories</option>
-                            {withStoredValue(taxonomyMajors(), item.majorCategory).map((major) => (
-                              <option key={major} value={major}>
-                                {major}
-                              </option>
-                            ))}
-                          </select>
-                          <FieldError message={errors.majorCategory} />
-                        </td>
-
-                        {/* Category: a search field that lists the matching categories of the chosen division */}
-                        <td className="px-3 py-2.5 align-top">
-                          <CategorySearchInput
-                            label={MODAL.colMinor}
-                            invalid={!!errors.minorCategory}
-                            value={item.minorCategory}
-                            options={withStoredValue(minorsFor(item.majorCategory), item.minorCategory)}
-                            onChange={(minor) => patchItem(item.id, { minorCategory: minor })}
-                            disabled={!item.majorCategory || item.majorCategory === ALL_CATEGORIES_OPTION}
-                            placeholder={categoryFieldPlaceholder(item.majorCategory)}
-                          />
-                          <FieldError message={errors.minorCategory} />
-                        </td>
-
-                        {/* Delete */}
-                        <td className="px-3 py-2.5 align-top text-center">
-                          <button
-                            onClick={() => setForm(removeManualRFQLineItem(form, item.id))}
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors"
-                            title="Remove line item"
-                          >
-                            <Trash2 size={15} />
-                          </button>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
-
-          {/* ── When 5+ items exist, place Add Line Item at bottom-right ── */}
-          {form.lineItems.length >= 5 && (
-            <div className="flex justify-end pt-1">
-              <button
-                onClick={() => setForm(addManualRFQLineItem(form))}
-                className="btn btn-primary btn-sm font-bold flex items-center gap-1 shadow-xs"
-              >
-                <Plus size={14} /> Add Line Item
-              </button>
-            </div>
-          )}
-        </div>
-
-        {/* ── Section 3: Sourcing Mode Selection ── */}
-        <div className="pt-6 border-t border-slate-200 dark:border-slate-800 space-y-4">
-          <div className="border-b border-slate-100 dark:border-gray-800 pb-3">
-            <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
-              <CheckCircle2 size={18} className="text-indigo-600 dark:text-indigo-400" />
-              3. Select Sourcing Mode
-            </h2>
-          </div>
-
-          <div className="space-y-3">
-            <label htmlFor="sourcing-mode-select" className="block text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-gray-300">
-              Select Sourcing Version
-            </label>
-
-            {/* Accessible Native Select for Screen Readers / Automated Test Querying */}
-            <select
-              id="sourcing-mode-select"
-              data-testid="sourcing-mode-select"
-              aria-label="Sourcing Mode"
-              value={form.sourcingMode ?? ''}
-              onChange={(e) => {
-                const target = e.target.value as SourcingMode;
-                if (!entitledModes.includes(target)) {
-                  setUpgradeModalTargetMode(target);
-                  setIsUpgradeModalOpen(true);
-                  return;
-                }
-                patchForm('sourcingMode', target);
-              }}
-              className="sr-only"
-              tabIndex={-1}
-            >
-              <option value="" disabled>
-                {MODAL.sourcingModePlaceholder}
-              </option>
-              {SOURCING_MODES.map((mode) => (
-                <option
-                  key={mode.id}
-                  value={mode.id}
-                  data-testid={`mode-option-${mode.id}`}
-                >
-                  {SOURCING_VERSION_LABELS[mode.id] || mode.shortLabel}
-                  {mode.id === 'mode_3' && !ENABLE_MODE_3 ? ` (${UI_STRINGS.sourcingModeVersions.comingSoonBadge})` : ''}
+                <option value="" disabled>
+                  {MODAL.sourcingModePlaceholder}
                 </option>
-              ))}
-            </select>
-
-            {/* Horizontal Compact Sourcing Mode Selection Buttons */}
-            <div
-              role="radiogroup"
-              aria-label="Select Sourcing Version"
-              className="flex items-center gap-2 overflow-x-auto pb-1 sm:pb-0 flex-wrap sm:flex-nowrap"
-            >
-              {SOURCING_MODES.map((mode) => {
-                const isSelected = form.sourcingMode === mode.id;
-                const isEntitled = entitledModes.includes(mode.id as SourcingMode);
-                const label = SOURCING_VERSION_LABELS[mode.id] || mode.shortLabel;
-
-                return (
-                  <button
+                {SOURCING_MODES.map((mode) => (
+                  <option
                     key={mode.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={isSelected}
-                    data-testid={`sourcing-mode-btn-${mode.id}`}
-                    onClick={() => {
-                      if (!isEntitled) {
-                        setUpgradeModalTargetMode(mode.id as SourcingMode);
-                        setIsUpgradeModalOpen(true);
-                        return;
-                      }
-                      patchForm('sourcingMode', mode.id as SourcingMode);
-                    }}
-                    className={`h-9 px-3.5 py-1.5 rounded-xl text-xs font-semibold tracking-tight transition-all duration-150 shrink-0 flex items-center justify-center gap-1.5 border cursor-pointer select-none ${isSelected
-                      ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs shadow-indigo-600/20'
-                      : !isEntitled
-                        ? 'bg-slate-50 dark:bg-gray-800/60 text-slate-500 dark:text-gray-400 border-dashed border-slate-300 dark:border-gray-700 hover:border-amber-400 hover:text-amber-600 dark:hover:text-amber-400'
-                        : 'bg-white dark:bg-gray-800 text-slate-700 dark:text-gray-300 border-slate-200 dark:border-gray-700 hover:bg-slate-50 dark:hover:bg-gray-700/60 hover:border-slate-300 dark:hover:border-gray-600'
-                      }`}
+                    value={mode.id}
+                    data-testid={`mode-option-${mode.id}`}
                   >
-                    <span data-testid={`mode-${mode.id}`} aria-hidden="true" className="contents">
-                      {isSelected && <Check size={13} className="shrink-0 stroke-[2.5]" />}
-                      <span>{label}</span>
-                      {mode.id === 'mode_3' && !ENABLE_MODE_3 ? (
+                    {SOURCING_VERSION_LABELS[mode.id] || mode.shortLabel}
+                    {mode.id === 'mode_3' && !ENABLE_MODE_3 ? ` (${UI_STRINGS.sourcingModeVersions.comingSoonBadge})` : ''}
+                  </option>
+                ))}
+              </select>
+
+              {/* 2x2 Equal Rectangular Matrix (No Descriptive Sub-Text) */}
+              <div
+                role="radiogroup"
+                aria-label="Select Sourcing Version"
+                className="grid grid-cols-2 gap-2.5"
+              >
+                {SOURCING_MODES.map((mode) => {
+                  const isSelected = form.sourcingMode === mode.id;
+                  const isEntitled = entitledModes.includes(mode.id as SourcingMode);
+                  const label = SOURCING_VERSION_LABELS[mode.id] || mode.shortLabel;
+
+                  return (
+                    <button
+                      key={mode.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={isSelected}
+                      data-testid={`sourcing-mode-btn-${mode.id}`}
+                      onClick={() => {
+                        if (!isEntitled) {
+                          setUpgradeModalTargetMode(mode.id as SourcingMode);
+                          setIsUpgradeModalOpen(true);
+                          return;
+                        }
+                        patchForm('sourcingMode', mode.id as SourcingMode);
+                      }}
+                      className={`min-h-[68px] p-2.5 rounded-xl text-left text-[11px] leading-snug font-semibold tracking-tight transition-all duration-150 flex items-start gap-2 border cursor-pointer select-none ${isSelected
+                        ? 'bg-indigo-50/80 dark:bg-indigo-950/40 text-indigo-950 dark:text-white border-indigo-600 ring-1 ring-indigo-600/30 shadow-xs'
+                        : !isEntitled
+                          ? 'bg-slate-50 dark:bg-gray-800/60 text-slate-500 dark:text-gray-400 border-dashed border-slate-300 dark:border-gray-700 hover:border-amber-400 hover:text-amber-600 dark:hover:text-amber-400'
+                          : 'bg-white dark:bg-gray-800 text-slate-700 dark:text-gray-300 border-slate-200 dark:border-gray-700 hover:bg-slate-50 dark:hover:bg-gray-700/60 hover:border-slate-300 dark:hover:border-gray-600'
+                        }`}
+                    >
+                      <span data-testid={`mode-${mode.id}`} aria-hidden="true" className="contents">
                         <span
-                          data-testid="mode-3-coming-soon-badge"
-                          className="badge badge-amber text-[9px] font-bold px-1.5 py-0.5 rounded-full inline-flex items-center gap-0.5 ml-1"
+                          className={`mt-0.5 w-3.5 h-3.5 rounded-full border shrink-0 flex items-center justify-center ${isSelected
+                            ? 'border-indigo-600 bg-white dark:bg-gray-900'
+                            : 'border-slate-300 dark:border-gray-600 bg-white dark:bg-gray-900'
+                            }`}
                         >
-                          <Clock size={9} />
-                          {UI_STRINGS.sourcingModeVersions.comingSoonBadge}
+                          {isSelected && <span className="w-1.5 h-1.5 rounded-full bg-indigo-600" />}
                         </span>
-                      ) : !isEntitled ? (
-                        <span className="badge badge-amber text-[9px] font-bold px-1.5 py-0.5 rounded-full inline-flex items-center gap-0.5">
-                          <Sparkles size={9} />
-                          Upgrade
+                        <span className="flex flex-col items-start gap-1 min-w-0">
+                          <span className="break-words">{label}</span>
+                          {mode.id === 'mode_3' && !ENABLE_MODE_3 ? (
+                            <span
+                              data-testid="mode-3-coming-soon-badge"
+                              className="badge badge-amber text-[9px] font-bold px-1.5 py-0.5 rounded-full inline-flex items-center gap-0.5 uppercase"
+                            >
+                              {UI_STRINGS.sourcingModeVersions.comingSoonBadge}
+                            </span>
+                          ) : !isEntitled ? (
+                            <span className="badge badge-amber text-[9px] font-bold px-1.5 py-0.5 rounded-full inline-flex items-center gap-0.5">
+                              <Sparkles size={9} />
+                              Upgrade
+                            </span>
+                          ) : null}
                         </span>
-                      ) : null}
-                    </span>
-                  </button>
-                );
-              })}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-          </div>
 
-
-
-          <FieldError message={formErrors.sourcingMode} />
+            <FieldError message={formErrors.sourcingMode} />
 
           {/* ── Mode 1: Private Approved Vendor Roster Preview ── */}
           {form.sourcingMode === 'mode_1' && (
@@ -3620,112 +3697,8 @@ export default function IngestionWizard({
               })()}
             </div>
           )}
+          </section>
         </div>
-      </section>
-
-      {/* ═══════════════════════════════════════════════════════════════ */}
-      {/* FOOTER ACTIONS & SUBMISSION                                   */}
-      {/* ═══════════════════════════════════════════════════════════════ */}
-      {isQuotaExhausted && (
-        <div className="p-3.5 rounded-xl bg-gradient-to-r from-amber-500/15 via-amber-500/10 to-emerald-500/10 border border-amber-500/30 dark:bg-amber-950/30 dark:border-amber-800 text-amber-900 dark:text-amber-200 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-          <div className="flex items-center gap-2 font-medium flex-wrap">
-            <AlertCircle size={16} className="text-amber-600 shrink-0" />
-            <span>{EXTRACTION.quotaExhaustedMessage}</span>
-            <span className="badge badge-emerald text-[10px] font-bold px-2 py-0.5 rounded-full inline-flex items-center gap-1">
-              <Zap size={10} className="fill-current" />
-              {EXTRACTION.v0FreeBadge}
-            </span>
-          </div>
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => patchForm('sourcingMode', 'mode_0')}
-              className="font-bold text-emerald-700 dark:text-emerald-300 hover:underline text-xs inline-flex items-center gap-1 cursor-pointer"
-            >
-              <Zap size={12} className="fill-current" />
-              <span>{EXTRACTION.useV0Action}</span>
-            </button>
-            <span className="text-slate-300 dark:text-gray-600">|</span>
-            <a href="/buyer/subscription-center" className="font-bold underline hover:text-amber-700 text-xs inline-flex items-center gap-1">
-              <span>{EXTRACTION.upgradePlanAction}</span>
-              <ArrowRight size={13} />
-            </a>
-          </div>
-        </div>
-      )}
-
-      {submitError && (
-        <p role="alert" className="flex items-start gap-2 p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900 text-rose-800 dark:text-rose-300 text-xs">
-          <AlertCircle size={15} className="mt-0.5 shrink-0" />
-          <span>{submitError}</span>
-        </p>
-      )}
-
-      <div className="flex items-center justify-between gap-4 pt-5 pb-6 border-t border-slate-200 dark:border-slate-800">
-        <div className="flex items-center gap-2.5">
-          <button onClick={onCancel} disabled={isDispatching} type="button" className="btn btn-secondary font-semibold cursor-pointer">
-            Cancel
-          </button>
-          <button
-            onClick={handleClearForm}
-            disabled={isDispatching}
-            type="button"
-            className="btn btn-secondary font-semibold inline-flex items-center gap-1.5 text-slate-600 hover:text-rose-600 dark:text-gray-300 dark:hover:text-rose-400 cursor-pointer"
-          >
-            <RotateCcw size={14} />
-            <span>Clear Form</span>
-          </button>
-        </div>
-
-        {isQuotaExhausted ? (
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => patchForm('sourcingMode', 'mode_0')}
-              className="btn btn-secondary text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 font-bold inline-flex items-center gap-1.5 px-4 py-2.5 text-xs shadow-xs cursor-pointer"
-            >
-              <Zap size={14} className="fill-current" />
-              <span>{EXTRACTION.useV0Action}</span>
-            </button>
-            <a
-              href="/buyer/subscription-center"
-              onClick={(e) => {
-                e.preventDefault();
-                setUpgradeModalTargetMode(form.sourcingMode === null || form.sourcingMode === 'mode_0' ? 'mode_1' : form.sourcingMode);
-                setIsUpgradeModalOpen(true);
-              }}
-              className="btn btn-primary font-black flex items-center gap-2 px-6 py-2.5 shadow-md hover:shadow-lg cursor-pointer"
-            >
-              <Sparkles size={16} />
-              <span>Please Upgrade Your Plan</span>
-              <ArrowRight size={16} />
-            </a>
-          </div>
-        ) : (
-          <button
-            onClick={handleSubmit}
-            disabled={isDispatching || (form.sourcingMode === 'mode_3' && !ENABLE_MODE_3)}
-            className="btn btn-primary font-black flex items-center gap-2 px-6 py-2.5 shadow-md hover:shadow-lg disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
-            title={
-              form.sourcingMode === 'mode_3' && !ENABLE_MODE_3
-                ? UI_STRINGS.sourcingModeVersions.mode3DisabledButtonTooltip
-                : undefined
-            }
-          >
-            {isDispatching ? (
-              <>
-                <Loader2 size={16} className="animate-spin" />
-                <span>Creating & Dispatching RFQ...</span>
-              </>
-            ) : (
-              <>
-                <Send size={16} />
-                <span>Create & Dispatch RFQ</span>
-                <ArrowRight size={16} />
-              </>
-            )}
-          </button>
-        )}
       </div>
 
       {/* ── Inline Add Vendor Modal for Mode 1 Roster ── */}
