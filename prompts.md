@@ -11800,3 +11800,71 @@ please merge this code in pr 653 this code also
 ```text
 solve the conflicts
 ```
+
+---
+
+### Prompt — 2026-12-11T17:00:00+05:30
+
+```text
+Implement dynamic, database-driven login tracking, Buyer/Vendor deduplication, live dashboard chart hover tooltips, and date-filtered immutable Admin audit logging by reusing existing modules—with ZERO hardcoded email addresses, credentials, or duplicated code.
+
+### Core Constraint: Zero Hardcoding & Zero Duplication
+- Do NOT hardcode any email addresses (no hardcoded production emails or dev emails like `admin@procucev.com` / `categorymanager@procucev.com`) anywhere in frontend or backend code.
+- Derive all role checks, login tracking, and audit filters dynamically from the authenticated user's database `role` (`'category_manager'` vs. `'admin'`) resolved by existing `identityQueries` / `constants.js`.
+- Reuse existing services, queries, and UI components (`authController.js`, `loginLogs.js`, `auditService.js`, `adminAccountsQueries.js`, `categoryManager.js`, `DashboardView.tsx`, `audit-log.tsx`) rather than creating duplicate helpers or endpoints.
+
+---
+
+### 1. Dynamic Role-Based Login Separation & CM `TOTAL LOGINS` Tracking
+- **Backend (`authController.js`, `loginLogs.js` / `loginLogQueries.js`)**:
+  - Ensure `/api/auth/login` records `user_id`, `email`, `full_name`, `role` (`'category_manager'` or `'admin'`), `portal`, `ip_address`, `user_agent`, and `login_ts` on every successful authentication using the existing login-log writer.
+  - Ensure `GET /api/login-logs` (and the Category Manager `TOTAL LOGINS` KPI + modal query) accepts/applies a dynamic `role` filter:
+    - When queried from the Category Manager portal (`req.user.role === 'category_manager'` or `role=category_manager`), return ONLY login records where the user's DB role is `'category_manager'` (excluding `'admin'`, `'buyer'`, and `'vendor'` logins). This automatically tracks only your 4 production CM users in prod and `categorymanager@procucev.com` in dev without hardcoding emails.
+  - Keep existing `ROLE_LANDING_ROUTE` and `WorkspaceShell` role guards so `'category_manager'` users stay scoped to `/category-manager/*` and `'admin'` users stay scoped to `/admin/*`.
+
+---
+
+### 2. Fix Duplicate Account Display Across Buyers & Vendors (DB + Portal)
+- **Root Cause & Reuse (`adminAccountsQueries.js`, `buyerAccounts.js`, `vendors.js`)**:
+  - Reuse a single shared phone/email normalization helper (canonical 10-digit suffix for phone numbers + `LOWER(TRIM(email))`) across `"user"`, `buyer_accounts`, and `vendors` so formatting differences (`9773750485`, `+919773750485`, `+91919773750485`) never create or match duplicate profiles.
+  - In `createAccount`, `convertAccountRole` (using `db.batch([...])` on Cloudflare D1), and a one-time idempotent startup/migration cleanup:
+    - If a user's authoritative role in `"user"` is `'vendor'`, remove any stale/inactive duplicate row matching that `user_id`, normalized email, or canonical 10-digit phone from `buyer_accounts`.
+    - If a user's authoritative role in `"user"` is `'buyer'`, remove any stale/inactive duplicate row matching that `user_id`, normalized email, or canonical 10-digit phone from `vendors`.
+  - Update existing Category Manager `Buyers` (`GET /api/buyer-accounts`) and `Sellers/Vendors` (`GET /api/vendors`) queries so:
+    - Buyers exclude any account whose active `"user"` role is `'vendor'` (and exclude orphaned inactive duplicates).
+    - Vendors exclude any account whose active `"user"` role is `'buyer'` and deduplicate by normalized email / 10-digit phone.
+  - Align `TOTAL BUYERS`, `TOTAL VENDORS`, `BUYER REGISTRATION`, and `VENDOR REGISTRATION` KPI counts on `/category-manager/dashboard` with the same live D1 counts used by `/admin/infra-control`.
+
+---
+
+### 3. Category Manager Dashboard Graphs: Live DB Numbers + Interactive Hover Tooltips
+- **Backend (`categoryManager.js` / `categoryManagerQueries.js`)**:
+  - Reuse the existing dashboard metrics query to return exact live D1 counts and monthly time-series buckets (`strftime('%Y-%m', created_ts)`) across `rfqs`, `buyer_accounts`, `vendors`, `rfq_quotes` / `quotes`, and `subscriptions` (with short-TTL cache invalidated on mutations).
+- **Frontend (`DashboardView.tsx`)**:
+  - Add interactive cursor hover tooltips (`onMouseMove` / `onMouseLeave` or existing chart tooltip component) to all three monthly graphs:
+    1. `Total RFQs & Subscriptions (Monthly)` -> hover tooltip displays exact `Month`, `RFQs`, `Buyer Subs`, and `Vendor Subs` from DB.
+    2. `New Registrations (Monthly)` -> hover tooltip displays exact `Month`, `New Buyers`, and `New Vendors` from DB.
+    3. `Activity: RFQs Raised vs. Quotes (Monthly)` -> hover tooltip displays exact `Month`, `RFQs Raised by Clients`, and `No. of Vendor Quotes` from DB.
+  - Highlight the hovered data point on the line and display the exact formatted numbers cleanly inside a floating tooltip card.
+
+---
+
+### 4. Admin `Immutable Audit Log`: Dynamic Admin Tracking, Date-Wise Filter & Non-Deletable Guard
+- **Backend (`auditService.js`, `auditLogQueries.js`, `audit.js`, `authController.js`, `adminAccountsController.js`)**:
+  - Reuse existing `auditService` SHA-256 hash chaining (`previous_hash` -> `hash`) to log every login, logout, and mutation performed by any user with DB `role === 'admin'` (works dynamically for all 5 production Admin accounts and dev `admin@procucev.com` without hardcoded emails).
+  - **Enforce Immutability (No Delete):** Confirm there are zero `DELETE` / purge routes or UI buttons for `audit_logs`, and add a SQLite `BEFORE DELETE ON audit_logs` trigger (`SELECT RAISE(ABORT, 'Audit logs are immutable and cannot be deleted')`) plus controller-level rejection.
+  - Fix `GET /api/audit/verify` so persisted D1 rows verify accurately (`Total Recorded Events` and verified count reflect actual persisted rows instead of `All 0 persisted records verified`).
+  - Extend existing `GET /api/audit` to support optional `startDate`, `endDate`, and `actor` (Admin user email/id) query parameters using indexed timestamp comparisons.
+- **Frontend (`frontend/app/admin/audit-log/audit-log.tsx` & `auditClient.ts`)**:
+  - Reuse the existing `Enterprise Audit Trail` table and modal; add `Start Date` and `End Date` date pickers, quick date presets (`All Dates`, `Today`, `Last 7 Days`, `Last 30 Days`), and a dynamic `Admin User` filter dropdown populated from the distinct Admin actors present in the logs.
+
+---
+
+### 5. Unit Tests & Quality Gate
+- Update and add Jest tests in `backend/__tests__/` and `frontend/__tests__/` covering:
+  - Dynamic `role === 'category_manager'` vs. `role === 'admin'` login separation and CM `TOTAL LOGINS` filtering (with zero hardcoded email checks),
+  - Phone/email normalization and Buyer/Vendor cross-role deduplication,
+  - Live DB monthly series and cursor hover tooltips on `DashboardView.tsx`,
+  - Append-only non-deletable `audit_logs` and date-wise filtering in `audit-log.tsx`.
+- Run `npm run qc` and ensure >= 90% coverage across statements, branches, functions, and lines.
+```

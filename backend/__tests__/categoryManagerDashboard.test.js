@@ -580,7 +580,7 @@ describe('Category Manager Dashboard Backend Suite', () => {
         if (sql.includes('AS open_rfqs')) {
           return { rows: [{ total_rfqs: 160, open_rfqs: 8, rfqs_without_quotes: 4 }] };
         }
-        if (sql.includes('FROM buyer_accounts GROUP BY ym')) {
+        if (sql.includes('FROM buyer_accounts') && sql.includes('GROUP BY ym')) {
           return { rows: [{ ym, cnt: 1925, subs: 5 }] };
         }
         if (sql.includes('AS buyer_subscriptions')) {

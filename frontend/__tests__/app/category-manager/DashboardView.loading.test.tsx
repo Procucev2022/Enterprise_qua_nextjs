@@ -240,4 +240,37 @@ describe('DashboardView loading states', () => {
     expect(within(modal).getByText(`2 ${strings.modal.recordsFound}`)).toBeInTheDocument();
     expect(within(modal).getByText('RFQ1001')).toBeInTheDocument();
   });
+
+  it('displays interactive cursor hover tooltips with exact month values across all three charts', async () => {
+    mockFetchMetrics.mockResolvedValueOnce(loaded(KPI));
+    render(<DashboardView />);
+    expect(await screen.findByText('1,245')).toBeInTheDocument();
+
+    const chart1Col = screen.getByTestId('chart-hover-col-totalRfqsAndSubs-0');
+    fireEvent.mouseEnter(chart1Col);
+    const tooltip1 = screen.getByTestId('chart-tooltip-totalRfqsAndSubs');
+    expect(tooltip1).toHaveTextContent('Oct');
+    expect(tooltip1).toHaveTextContent(`${strings.charts.rfqs}:40`);
+    expect(tooltip1).toHaveTextContent(`${strings.charts.buyerSubs}:5`);
+    expect(tooltip1).toHaveTextContent(`${strings.charts.vendorSubs}:9`);
+
+    fireEvent.mouseLeave(chart1Col.closest('div') as HTMLElement);
+    expect(screen.queryByTestId('chart-tooltip-totalRfqsAndSubs')).not.toBeInTheDocument();
+
+    const chart2Col = screen.getByTestId('chart-hover-col-newRegistrations-1');
+    fireEvent.focus(chart2Col);
+    const tooltip2 = screen.getByTestId('chart-tooltip-newRegistrations');
+    expect(tooltip2).toHaveTextContent('Nov');
+    expect(tooltip2).toHaveTextContent(`${strings.charts.newBuyers}:4`);
+    expect(tooltip2).toHaveTextContent(`${strings.charts.newVendors}:8`);
+    fireEvent.blur(chart2Col);
+    expect(screen.queryByTestId('chart-tooltip-newRegistrations')).not.toBeInTheDocument();
+
+    const chart3Col = screen.getByTestId('chart-hover-col-activityRfqsVsQuotes-1');
+    fireEvent.mouseEnter(chart3Col);
+    const tooltip3 = screen.getByTestId('chart-tooltip-activityRfqsVsQuotes');
+    expect(tooltip3).toHaveTextContent('Nov');
+    expect(tooltip3).toHaveTextContent(`${strings.charts.rfqsRaisedByClients}:15`);
+    expect(tooltip3).toHaveTextContent(`${strings.charts.noOfVendorQuotes}:41`);
+  });
 });

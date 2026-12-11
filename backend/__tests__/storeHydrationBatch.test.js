@@ -21,6 +21,8 @@ function setupStoreDb() {
     CREATE TABLE vendor_catalogue (id TEXT PRIMARY KEY, vendor_id TEXT, created_at TEXT NOT NULL, raw TEXT NOT NULL);
     CREATE TABLE buyer_accounts (id TEXT PRIMARY KEY, corporate_email TEXT, is_active INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL, raw TEXT NOT NULL);
+    CREATE TABLE role (uuid TEXT PRIMARY KEY, role_name TEXT NOT NULL);
+    CREATE TABLE "user" (uuid TEXT PRIMARY KEY, role_uuid TEXT NOT NULL, is_active INTEGER NOT NULL DEFAULT 1);
     CREATE TABLE ai_feed (id TEXT PRIMARY KEY, raw TEXT NOT NULL);
     CREATE TABLE notifications (id TEXT PRIMARY KEY, recipient_type TEXT, recipient_id TEXT, is_read INTEGER NOT NULL DEFAULT 0, raw TEXT NOT NULL);
     CREATE TABLE payment_links (id TEXT PRIMARY KEY, status TEXT, created_at TEXT NOT NULL, raw TEXT NOT NULL);
@@ -36,6 +38,9 @@ function setupStoreDb() {
   const account = db.prepare('INSERT INTO buyer_accounts VALUES (?, ?, ?, ?, ?)');
   account.run('b-1', 'one@example.com', 0, at(7), JSON.stringify({ id: 'b-1' }));
   account.run('b-2', 'two@example.com', 1, at(8), JSON.stringify({ id: 'b-2' }));
+  account.run('b-vendor-converted', 'converted@example.com', 0, at(9), JSON.stringify({ id: 'b-vendor-converted' }));
+  db.prepare('INSERT INTO role VALUES (?, ?)').run('role-vendor', 'Vendor');
+  db.prepare('INSERT INTO "user" VALUES (?, ?, ?)').run('b-vendor-converted', 'role-vendor', 1);
   db.prepare('INSERT INTO ai_feed VALUES (?, ?)').run('feed-1', JSON.stringify({ id: 'feed-1' }));
   db.prepare('INSERT INTO notifications VALUES (?, ?, ?, ?, ?)').run('n-1', 'vendor', 'v-public', 1, JSON.stringify({ id: 'n-1', read: false }));
   db.prepare('INSERT INTO payment_links VALUES (?, ?, ?, ?)').run('pl-1', 'paid', at(9), JSON.stringify({ id: 'pl-1' }));

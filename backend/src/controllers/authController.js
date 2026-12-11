@@ -1,12 +1,13 @@
 const authService = require('../services/authService');
 const { logger } = require('../services/loggerService');
-const { VALIDATION_SCHEMAS, validatePayload, AUTH_MESSAGES, isProcucevCorporateEmail } = require('../config/constants');
+const { VALIDATION_SCHEMAS, validatePayload, AUTH_MESSAGES, ADMIN_SESSION_AUDIT_ACTIONS, formatMessage, isProcucevCorporateEmail } = require('../config/constants');
 const { normalize10DigitMobileInput } = require('../config/validationSchemas');
 const { extractToken } = require('../middleware/auth');
 const vendorPresenceService = require('../services/vendorPresenceService');
 const vendorDirectorySessionQueries = require('../db/vendorDirectorySessionQueries');
 const loginLogsQueries = require('../db/loginLogsQueries');
 const identityQueries = require('../db/identityQueries');
+const storeService = require('../services/storeService');
 const pool = require('../db/pool');
 
 function getClientIp(req) {
@@ -23,27 +24,36 @@ function respondIfAuthStorageUnavailable(res, err) {
   return true;
 }
 
-async function recordSuccessfulLogin(user, ipAddress, authenticationMethod) {
+async function recordSuccessfulLogin(user, ipAddress, authenticationMethod, userAgent = null) {
   try {
-    const role = String(user.role || '').toLowerCase().trim();
-    let userType = 'buyer';
-    if (role === 'category_manager' || role === 'admin' || role === 'staff' || role === 'categorymanager' || user.email?.endsWith('@procucev.com')) {
-      userType = 'category_manager';
-    } else if (role === 'vendor' || role === 'seller') {
-      userType = 'vendor';
-    }
+    const resolvedType = loginLogsQueries.normalizeUserType(user.role) || 'buyer';
 
     await loginLogsQueries.recordLoginLog({
       userId: user.id,
       userName: user.name,
+      fullName: user.name,
       email: user.email,
       phoneNumber: user.mobile,
       // login_logs.company_name is NOT NULL, so an account with no company on
       // record is stored as an empty value rather than a placeholder company.
       companyName: user.orgName || user.companyName || '',
-      userType,
+      userType: resolvedType,
+      role: resolvedType,
+      portal: resolvedType,
       ipAddress,
+      userAgent,
     });
+
+    if (resolvedType === 'admin' && typeof storeService.addAuditLogDurably === 'function') {
+      await storeService.addAuditLogDurably({
+        user: user.name || user.email,
+        userEmail: user.email,
+        userRole: 'admin',
+        action: formatMessage(ADMIN_SESSION_AUDIT_ACTIONS.LOGIN, { method: authenticationMethod || 'password' }),
+        category: 'ADMIN_SESSION',
+        ipAddress,
+      });
+    }
   } catch (error) {
     logger.error('Login succeeded but login history could not be persisted', {
       error,
@@ -69,10 +79,12 @@ async function login(req, res, next) {
       return res.status(400).json({ success: false, error: Object.values(errors)[0] });
     }
 
+    const userAgent = (req.headers && req.headers['user-agent']) || null;
+
     if (code) {
       const result = await authService.verifyOtp(email, code, ipAddress, mobile);
       if (result && result.success && result.user) {
-        await recordSuccessfulLogin(result.user, ipAddress, 'otp');
+        await recordSuccessfulLogin(result.user, ipAddress, 'otp', userAgent);
       }
       return res.json(result);
     }
@@ -80,7 +92,7 @@ async function login(req, res, next) {
     if (password) {
       const result = await authService.authenticateWithPassword(email, password, ipAddress, mobile);
       if (result && result.success && result.user) {
-        await recordSuccessfulLogin(result.user, ipAddress, 'password');
+        await recordSuccessfulLogin(result.user, ipAddress, 'password', userAgent);
       }
       return res.json(result);
     }
@@ -395,6 +407,23 @@ async function logout(req, res, next) {
     if (userEmail) {
       vendorPresenceService.clearPresence(userEmail);
       logger.audit(`User logged out: ${userEmail}`, userEmail, { ipAddress });
+      const resolvedLogoutRole = loginLogsQueries.normalizeUserType(sessionUser?.role);
+      if (resolvedLogoutRole === 'admin' && typeof storeService.addAuditLogDurably === 'function') {
+        try {
+          await storeService.addAuditLogDurably({
+            user: sessionUser.name || userEmail,
+            userEmail,
+            userRole: 'admin',
+            action: formatMessage(ADMIN_SESSION_AUDIT_ACTIONS.LOGOUT, {
+              reason: (req.body && req.body.logoutReason) || 'MANUAL',
+            }),
+            category: 'ADMIN_SESSION',
+            ipAddress,
+          });
+        } catch (auditErr) {
+          logger.warn('Could not persist admin logout audit entry', { error: auditErr.message }, 'AUTH_CONTROLLER');
+        }
+      }
     }
     return res.json({ success: true, message: AUTH_MESSAGES.LOGOUT_SUCCESS });
   } catch (err) {

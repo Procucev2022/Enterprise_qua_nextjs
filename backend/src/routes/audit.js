@@ -9,5 +9,7 @@ const { authenticate, requireRole } = require('../middleware/auth');
 // events it handles itself.
 router.get('/', authenticate, requireRole('admin'), auditController.getAuditLogs);
 router.get('/verify', authenticate, requireRole('admin'), auditController.verifyIntegrity);
+router.delete('/', authenticate, requireRole('admin'), auditController.rejectDelete);
+router.delete('/:id', authenticate, requireRole('admin'), auditController.rejectDelete);
 
 module.exports = router;

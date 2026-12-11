@@ -7,6 +7,7 @@
 
 const pool = require('../db/pool');
 const adminAccountsQueries = require('../db/adminAccountsQueries');
+const directoryKPIQueries = require('../db/directoryKPIQueries');
 const storeService = require('../services/storeService');
 const mailerService = require('../services/mailerService');
 const { logger } = require('../services/loggerService');
@@ -211,6 +212,7 @@ async function createAccount(req, res, next) {
       req,
       `Created ${created.account.role.toUpperCase()} account for ${created.account.email} (${created.account.phone})`
     );
+    await directoryKPIQueries.invalidateDirectoryKpiCache();
 
     const counts = await adminAccountsQueries.getLiveAdminCounts();
 
@@ -307,6 +309,7 @@ async function convertAccountRole(req, res, next) {
       req,
       `Switched portal role for ${existing.email} from ${existing.rawRole} to ${targetRole} and revoked active JWT sessions`
     );
+    await directoryKPIQueries.invalidateDirectoryKpiCache();
 
     const counts = await adminAccountsQueries.getLiveAdminCounts();
 
@@ -388,6 +391,7 @@ async function deleteAccount(req, res, next) {
       req,
       `Deleted ${existing.rawRole.toUpperCase()} account ${existing.email} and revoked active JWT sessions`
     );
+    await directoryKPIQueries.invalidateDirectoryKpiCache();
 
     const counts = await adminAccountsQueries.getLiveAdminCounts();
 

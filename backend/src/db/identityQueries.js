@@ -90,6 +90,40 @@ const {
   exclusiveNocasePrefixUpperBound,
 } = require('../config/constants');
 
+function normalizeEmail(raw) {
+  if (raw === null || raw === undefined) return '';
+  return String(raw).trim().toLowerCase();
+}
+
+/**
+ * Extract canonical 10-digit suffix so formatting variants such as
+ * `9773750485`, `+919773750485`, `919773750485`, and `+91919773750485`
+ * resolve to the same canonical phone identity for deduplication.
+ */
+function canonicalPhoneDigits10(raw) {
+  if (raw === null || raw === undefined) return '';
+  const digits = String(raw).replace(/[^0-9]/g, '').replace(/^0+/, '');
+  const nationalLen = IDENTITY_PHONE_CONFIG.NATIONAL_NUMBER_LENGTH;
+  if (!digits) return '';
+  if (digits.length === nationalLen) return digits;
+  if (digits.length > nationalLen) return digits.slice(-nationalLen);
+  return digits;
+}
+
+function buildPhoneMatchVariants(raw) {
+  const digits10 = canonicalPhoneDigits10(raw);
+  const normalized = normalizePhone(raw);
+  const variants = new Set();
+  if (normalized) variants.add(normalized);
+  if (digits10) {
+    variants.add(digits10);
+    variants.add(`${IDENTITY_PHONE_CONFIG.DEFAULT_COUNTRY_CODE}${digits10}`);
+    variants.add(`${IDENTITY_PHONE_CONFIG.COUNTRY_DIALLING_DIGITS}${digits10}`);
+    variants.add(`${IDENTITY_PHONE_CONFIG.DEFAULT_COUNTRY_CODE}${IDENTITY_PHONE_CONFIG.COUNTRY_DIALLING_DIGITS}${digits10}`);
+  }
+  return Array.from(variants);
+}
+
 /**
  * Normalise a phone number to the form the `user.phone` column stores, so login
  * lookups match byte-for-byte:
@@ -1635,6 +1669,9 @@ async function updateUserVerificationStatusByUuid(
 
 module.exports = {
   normalizePhone,
+  normalizeEmail,
+  canonicalPhoneDigits10,
+  buildPhoneMatchVariants,
   mapRoleName,
   verifyStoredPassword,
   flag,

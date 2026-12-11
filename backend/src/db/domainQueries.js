@@ -13,6 +13,7 @@
 
 const pool = require('./pool');
 const d1Bridge = require('./d1Bridge');
+const identityQueries = require('./identityQueries');
 const auditLogQueries = require('./auditLogQueries');
 const buyerCreditQueries = require('./buyerCreditQueries');
 const buyerRfqCreationQueries = require('./buyerRfqCreationQueries');
@@ -865,7 +866,7 @@ function buildVendorsPageDataStatement(spec, queryLimit, offset) {
   };
 }
 
-/** Parses vendor page rows and, for public or active-only pages, drops inactive vendors. */
+/** Parses vendor page rows and, for public or active-only pages, drops inactive vendors and composite duplicates. */
 function mapVendorPageRows(rows, { publicOnly, activeOnly }) {
   const mappedRows = rows.map((row) => {
     const v = parseVendorRaw(row.raw);
@@ -876,7 +877,20 @@ function mapVendorPageRows(rows, { publicOnly, activeOnly }) {
     }
     return v;
   });
-  return (publicOnly || activeOnly) ? mappedRows.filter((v) => !isVendorInactive(v)) : mappedRows;
+  const seenComposite = new Set();
+  const deduped = [];
+  for (const v of mappedRows) {
+    if (!v) continue;
+    const normEmail = identityQueries.normalizeEmail(v.email || v.corporateEmail);
+    const normPhone10 = identityQueries.canonicalPhoneDigits10(v.phone || v.mobile);
+    if (normEmail && normPhone10) {
+      const compositeKey = `${normEmail}::${normPhone10}`;
+      if (seenComposite.has(compositeKey)) continue;
+      seenComposite.add(compositeKey);
+    }
+    deduped.push(v);
+  }
+  return (publicOnly || activeOnly) ? deduped.filter((v) => !isVendorInactive(v)) : deduped;
 }
 
 /**
@@ -4024,12 +4038,10 @@ async function upsertAIFeedItemInDB(item) {
   return persistedItem;
 }
 
-// ── Audit logs (Database table audit_logs dropped per migration 0029) ─────────
-// Audit events are logged to the filesystem locally and Cloudflare Observability in production.
+// ── Audit logs (Persisted immutable SHA-256 chain) ────────────────────────────
 
-async function getAuditLogsFromDB(limit = null, { fresh = false } = {}) {
-  // Table audit_logs was dropped via migration 0029. Return empty array without querying database.
-  return [];
+async function getAuditLogsFromDB(limit = 100, options = {}) {
+  return auditLogQueries.listAuditLogsInDB({ limit, ...options });
 }
 
 async function upsertAuditLogInDB(entry) {
@@ -4316,14 +4328,48 @@ function buildRecentRowsStatement(selectSql, d1SelectSql, limit) {
 const RECENT_EVALUATIONS_SQL = 'SELECT raw FROM evaluations ORDER BY created_at DESC';
 const RECENT_CATALOGUE_SQL = 'SELECT raw FROM vendor_catalogue ORDER BY created_at DESC';
 const RECENT_PAYMENT_LINKS_SQL = 'SELECT raw FROM payment_links ORDER BY created_at DESC';
-const RECENT_BUYER_ACCOUNTS_SQL = 'SELECT id, is_active, raw FROM buyer_accounts ORDER BY created_at DESC';
+const RECENT_BUYER_ACCOUNTS_SQL = `SELECT b.id, b.is_active, b.raw
+  FROM buyer_accounts b
+  WHERE NOT EXISTS (
+    SELECT 1 FROM "user" u
+    JOIN role r ON r.uuid = u.role_uuid
+    WHERE u.uuid = b.id
+      AND lower(r.role_name) IN ('vendor', 'vendorpartner', 'partialvendor', 'registration')
+  )
+  ORDER BY b.created_at DESC`;
 const RECENT_AI_FEED_SQL = 'SELECT raw FROM ai_feed ORDER BY sequence DESC';
 const RECENT_AI_FEED_D1_SQL = 'SELECT raw FROM ai_feed ORDER BY rowid DESC';
 
 function mapBuyerAccountRows(rows) {
-  const accounts = rows.map((row) => parseRaw(row.raw));
-  const activeRow = rows.find((row) => row.is_active);
-  return { accounts, activeId: activeRow ? activeRow.id : null };
+  const seenComposite = new Map();
+  const entries = [];
+  for (const row of rows) {
+    const account = parseRaw(row.raw);
+    if (!account) continue;
+    const normEmail = identityQueries.normalizeEmail(account.corporateEmail || account.email);
+    const normPhone10 = identityQueries.canonicalPhoneDigits10(
+      account.mobileNumber || account.phone || account.mobile
+    );
+    const entry = { account, isActive: Boolean(row.is_active), id: row.id };
+    if (normEmail && normPhone10) {
+      const key = `${normEmail}::${normPhone10}`;
+      const existingIdx = seenComposite.get(key);
+      if (existingIdx !== undefined) {
+        const existing = entries[existingIdx];
+        const existingInactive = String(existing.account?.status || '').toUpperCase() === 'INACTIVE';
+        const candidateInactive = String(account.status || '').toUpperCase() === 'INACTIVE';
+        if ((entry.isActive && !existing.isActive) || (existingInactive && !candidateInactive)) {
+          entries[existingIdx] = entry;
+        }
+        continue;
+      }
+      seenComposite.set(key, entries.length);
+    }
+    entries.push(entry);
+  }
+  const accounts = entries.map((e) => e.account);
+  const activeEntry = entries.find((e) => e.isActive);
+  return { accounts, activeId: activeEntry ? activeEntry.id : null };
 }
 
 // Per-isolate cache settings of the list reads. The hydration batch primes the same entries.
