@@ -11682,3 +11682,40 @@ Create the pr and pass all the coverages annd ready to merge in test-v3
 ```text
 Fix the Vendor Directory table, toolbar, and View Profile (View Details) modal in frontend/src/components/buyer/vendor-summary.tsx (and /buyer/vendor-summary/page.tsx) so post-review rating revisions persist into the View Profile modal, the Gear icon is visible and opens the centered Column Settings modal, unassigned categories show a compact + Add Category trigger that opens the View Profile modal with category editing ready, the View Profile button is labeled Profile, and horizontal scrolling is hidden on the default columns while appearing automatically when extra columns are enabled.
 ```
+
+---
+
+### Prompt — 2026-12-11T14:35:09+05:30
+
+```text
+like another page use 100 paging why that much space leave in CreateRFQ(AI) page
+```
+
+---
+
+### Prompt — 2026-12-11T15:13:56+05:30
+
+```text
+Keep the exact existing UI design, colors, fonts, borders, card styles, and component appearance of the Create RFQ page (/buyer/ingestion-wizard), and update only the layout geometry so it is a single unified page with 100% full-width utilization, zero wasted side margins, no horizontal table scrolling, and parallel/synchronized vertical alignment as line items increase:
+
+1. 100% Full-Width Workspace (Remove Empty Space):
+- Remove any `max-width` caps (like `max-w-6xl` or `max-w-7xl`) and `mx-auto` centering on the main page content container.
+- Set the workspace container to `width: 100%; max-width: 100%; padding: 12px 16px; box-sizing: border-box;` so it fills the entire width between the left sidebar and the right edge of the viewport.
+
+2. Single Unified Two-Column Layout in Parallel Sync:
+- Use a full-width two-column CSS Grid (`display: grid; grid-template-columns: minmax(0, 2.35fr) minmax(320px, 1fr); gap: 16px; align-items: stretch;`).
+- Left Column: `1. RFQ Details & Delivery Terms` stacked above `2. Line Items Specification (n)`, with `Clear Form` (left) and `Create RFQ ->` (right) anchored at the bottom.
+- Right Column: `Upload Source Documents & Forwarded Emails`, `Supporting Documents (OPTIONAL)`, and `3. Select Sourcing Mode` (Mode 0, Mode 1, Mode 2, Mode 3) arranged in a flex/grid column (`display: flex; flex-direction: column; gap: 16px; height: 100%;`) where `3. Select Sourcing Mode` (`margin-top: auto;` or flexible expansion) scales/anchors cleanly alongside the growing `2. Line Items Specification (n)` section so both sides stay visually balanced and in sync.
+
+3. Fixed Full-Width Line Items Table for `n` Items (Zero Horizontal Scroll, No Percentage Sub-Labels):
+- Render ONLY the clean column header labels (`ITEM DESCRIPTION *`, `SPECIFICATION *`, `QUANTITY *`, `UNIT *`, `DIVISION *`, `CATEGORY *`, `ACTION`) with NO percentage numbers shown below any column header.
+- Set `table-layout: fixed; width: 100%;` on the line items table and remove horizontal overflow (`overflow-x: visible` / no wide column `min-width`) so all 7 columns fit completely inside the left card at once:
+  - `ITEM DESCRIPTION *`: ~24%
+  - `SPECIFICATION *`: ~20%
+  - `QUANTITY *`: ~9%
+  - `UNIT *`: ~9%
+  - `DIVISION *`: ~16%
+  - `CATEGORY *`: ~16%
+  - `ACTION`: ~6%
+- Make all inputs, selects, and textareas inside table cells use `width: 100%; min-width: 0; box-sizing: border-box;` so nothing clips or scrolls horizontally as `n` line items are added or extracted.
+```
