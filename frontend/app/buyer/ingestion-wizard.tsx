@@ -1721,7 +1721,7 @@ export default function IngestionWizard({
   };
 
   return (
-    <div className="max-w-7xl mx-auto space-y-4 animate-fade-in pb-4">
+    <div className="w-full max-w-full px-4 py-3 box-border space-y-4 animate-fade-in">
       {/* Quota Exhausted Banner */}
       {isQuotaExhausted && (
         <div
@@ -1775,11 +1775,11 @@ export default function IngestionWizard({
       {/* ═══════════════════════════════════════════════════════════════ */}
       {/* SINGLE-VIEWPORT TWO-COLUMN SPLIT WORKSPACE                      */}
       {/* ═══════════════════════════════════════════════════════════════ */}
-      <div className="grid grid-cols-1 lg:grid-cols-[1fr_340px] gap-6 items-start">
+      <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,2.35fr)_minmax(320px,1fr)] gap-4 items-stretch">
         {/* ─────────────────────────────────────────────────────────────── */}
         {/* LEFT COLUMN: RFQ DETAILS, SCROLLABLE LINE ITEMS & ACTION BAR    */}
         {/* ─────────────────────────────────────────────────────────────── */}
-        <div className="space-y-4 min-w-0">
+        <div className="flex flex-col gap-4 min-w-0 h-full">
           {/* Card 1: 1. RFQ Details & Delivery Terms */}
           <section className="glass-panel p-4 rounded-xl space-y-3.5 border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80 shadow-xs">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 dark:border-gray-800 pb-2.5">
@@ -1936,7 +1936,7 @@ export default function IngestionWizard({
           </section>
 
           {/* Card 2: 2. Line Items Specification + Pinned Bottom Action Bar */}
-          <section ref={lineItemsSectionRef} className="glass-panel p-4 rounded-xl space-y-3.5 border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80 shadow-xs">
+          <section ref={lineItemsSectionRef} className="glass-panel p-4 rounded-xl space-y-3.5 border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80 shadow-xs flex-1 flex flex-col min-w-0">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 dark:border-gray-800 pb-2.5">
               <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
                 <Sparkles size={16} className="text-indigo-600 dark:text-indigo-400" />
@@ -1979,18 +1979,27 @@ export default function IngestionWizard({
               <div
                 ref={lineItemsTableContainerRef}
                 data-testid="line-items-scroll-container"
-                className="max-h-[340px] overflow-y-auto overflow-x-auto border border-slate-200 dark:border-gray-800 rounded-lg"
+                className="max-h-[340px] overflow-y-auto overflow-x-visible border border-slate-200 dark:border-gray-800 rounded-lg"
               >
-                <table className="w-full text-left min-w-[920px] text-xs">
+                <table className="w-full table-fixed text-left text-xs">
+                  <colgroup>
+                    <col className="w-[24%]" />
+                    <col className="w-[20%]" />
+                    <col className="w-[9%]" />
+                    <col className="w-[9%]" />
+                    <col className="w-[16%]" />
+                    <col className="w-[16%]" />
+                    <col className="w-[6%]" />
+                  </colgroup>
                   <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-gray-950 text-[10px] uppercase tracking-wide text-slate-500 dark:text-gray-400 border-b border-slate-200 dark:border-gray-800">
                     <tr>
-                      <th className="px-3 py-2.5 font-bold">{MODAL.colItem}<RequiredMarker /></th>
-                      <th className="px-3 py-2.5 font-bold">{MODAL.colSpecs}<RequiredMarker /></th>
-                      <th className="px-3 py-2.5 font-bold">{MODAL.colQty}<RequiredMarker /></th>
-                      <th className="px-3 py-2.5 font-bold">{MODAL.colUnit}<RequiredMarker /></th>
-                      <th className="px-3 py-2.5 font-bold">{MODAL.colMajor}<RequiredMarker /></th>
-                      <th className="px-3 py-2.5 font-bold">{MODAL.colMinor}<RequiredMarker /></th>
-                      <th className="px-3 py-2.5 text-center font-bold">Action</th>
+                      <th className="px-2 py-2.5 font-bold">{MODAL.colItem}<RequiredMarker /></th>
+                      <th className="px-2 py-2.5 font-bold">{MODAL.colSpecs}<RequiredMarker /></th>
+                      <th className="px-2 py-2.5 font-bold">{MODAL.colQty}<RequiredMarker /></th>
+                      <th className="px-2 py-2.5 font-bold">{MODAL.colUnit}<RequiredMarker /></th>
+                      <th className="px-2 py-2.5 font-bold">{MODAL.colMajor}<RequiredMarker /></th>
+                      <th className="px-2 py-2.5 font-bold">{MODAL.colMinor}<RequiredMarker /></th>
+                      <th className="px-2 py-2.5 text-center font-bold">Action</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-gray-800">
@@ -1999,19 +2008,19 @@ export default function IngestionWizard({
                       return (
                         <tr key={item.id} className="hover:bg-slate-50/50 dark:hover:bg-gray-800/40 transition-colors">
                           {/* Item Name */}
-                          <td className="px-3 py-2 align-top">
+                          <td className="px-2 py-2 align-top">
                             <ExpandableCellInput
                               label={MODAL.colItem}
                               value={item.itemName}
                               onChange={(val) => patchItem(item.id, { itemName: val })}
                               placeholder={MODAL.itemPlaceholder}
-                              className="w-48 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 font-medium focus:ring-2 focus:ring-indigo-500"
+                              className="w-full min-w-0 box-border px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 font-medium focus:ring-2 focus:ring-indigo-500"
                             />
                             <FieldError message={errors.itemName} />
                           </td>
 
                           {/* Specs */}
-                          <td className="px-3 py-2 align-top">
+                          <td className="px-2 py-2 align-top">
                             <ExpandableCellInput
                               label={MODAL.colSpecs}
                               required
@@ -2019,13 +2028,13 @@ export default function IngestionWizard({
                               value={item.technicalSpecs}
                               onChange={(val) => patchItem(item.id, { technicalSpecs: val })}
                               placeholder={MODAL.specsPlaceholder}
-                              className="w-44 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 focus:ring-2 focus:ring-indigo-500"
+                              className="w-full min-w-0 box-border px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 focus:ring-2 focus:ring-indigo-500"
                             />
                             <FieldError message={errors.technicalSpecs} />
                           </td>
 
                           {/* Quantity */}
-                          <td className="px-3 py-2 align-top">
+                          <td className="px-2 py-2 align-top">
                             <input
                               type="number"
                               min={1}
@@ -2039,13 +2048,13 @@ export default function IngestionWizard({
                                 });
                               }}
                               placeholder={MODAL.qtyPlaceholder}
-                              className="w-20 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 mono font-semibold focus:ring-2 focus:ring-indigo-500"
+                              className="w-full min-w-0 box-border px-2 py-1.5 rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 mono font-semibold focus:ring-2 focus:ring-indigo-500"
                             />
                             <FieldError message={errors.quantity} />
                           </td>
 
                           {/* Unit */}
-                          <td className="px-3 py-2 align-top">
+                          <td className="px-2 py-2 align-top">
                             <input
                               type="text"
                               aria-label={MODAL.colUnit}
@@ -2054,13 +2063,13 @@ export default function IngestionWizard({
                               value={item.unit}
                               onChange={(e) => patchItem(item.id, { unit: e.target.value })}
                               placeholder={MODAL.unitPlaceholder}
-                              className="w-20 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 font-medium focus:ring-2 focus:ring-indigo-500"
+                              className="w-full min-w-0 box-border px-2 py-1.5 rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 font-medium focus:ring-2 focus:ring-indigo-500"
                             />
                             <FieldError message={errors.unit} />
                           </td>
 
                           {/* Major Category */}
-                          <td className="px-3 py-2 align-top">
+                          <td className="px-2 py-2 align-top">
                             <select
                               aria-label={MODAL.colMajor}
                               aria-required
@@ -2071,7 +2080,7 @@ export default function IngestionWizard({
                                 const keepMinor = newMajor && hasMinorCategory(newMajor, item.minorCategory) ? item.minorCategory : '';
                                 patchItem(item.id, { majorCategory: newMajor, minorCategory: keepMinor });
                               }}
-                              className="w-40 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 font-medium focus:ring-2 focus:ring-indigo-500"
+                              className="w-full min-w-0 box-border px-2 py-1.5 rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 font-medium focus:ring-2 focus:ring-indigo-500"
                             >
                               <option value="">{MODAL.selectPlaceholder}</option>
                               <option value={ALL_CATEGORIES_OPTION}>All Categories</option>
@@ -2085,21 +2094,24 @@ export default function IngestionWizard({
                           </td>
 
                           {/* Category */}
-                          <td className="px-3 py-2 align-top">
-                            <CategorySearchInput
-                              label={MODAL.colMinor}
-                              invalid={!!errors.minorCategory}
-                              value={item.minorCategory}
-                              options={withStoredValue(minorsFor(item.majorCategory), item.minorCategory)}
-                              onChange={(minor) => patchItem(item.id, { minorCategory: minor })}
-                              disabled={!item.majorCategory || item.majorCategory === ALL_CATEGORIES_OPTION}
-                              placeholder={categoryFieldPlaceholder(item.majorCategory)}
-                            />
+                          <td className="px-2 py-2 align-top">
+                            <div className="w-full min-w-0 box-border">
+                              <CategorySearchInput
+                                label={MODAL.colMinor}
+                                invalid={!!errors.minorCategory}
+                                value={item.minorCategory}
+                                options={withStoredValue(minorsFor(item.majorCategory), item.minorCategory)}
+                                onChange={(minor) => patchItem(item.id, { minorCategory: minor })}
+                                disabled={!item.majorCategory || item.majorCategory === ALL_CATEGORIES_OPTION}
+                                placeholder={categoryFieldPlaceholder(item.majorCategory)}
+                                className="w-full min-w-0"
+                              />
+                            </div>
                             <FieldError message={errors.minorCategory} />
                           </td>
 
                           {/* Delete */}
-                          <td className="px-3 py-2 align-top text-center">
+                          <td className="px-2 py-2 align-top text-center">
                             <button
                               type="button"
                               onClick={() => setForm(removeManualRFQLineItem(form, item.id))}
@@ -2125,7 +2137,7 @@ export default function IngestionWizard({
             )}
 
             {/* Pinned Bottom Action Bar (No Cancel Button) */}
-            <div className="flex items-center justify-between pt-4 border-t border-slate-100 dark:border-gray-800">
+            <div className="mt-auto flex items-center justify-between pt-4 border-t border-slate-100 dark:border-gray-800">
               <button
                 onClick={handleClearForm}
                 disabled={isDispatching}
@@ -2190,9 +2202,9 @@ export default function IngestionWizard({
         </div>
 
         {/* ─────────────────────────────────────────────────────────────── */}
-        {/* RIGHT COLUMN (340px): AI DOCUMENT IMPORT, SUPPORTING & MODE     */}
+        {/* RIGHT COLUMN: AI DOCUMENT IMPORT, SUPPORTING & SOURCING MODE    */}
         {/* ─────────────────────────────────────────────────────────────── */}
-        <div className="space-y-4 min-w-0">
+        <div className="flex flex-col gap-4 min-w-0 h-full">
           {/* Top Card: Upload Source Documents & Forwarded Emails */}
           <section className="glass-panel p-4 rounded-xl space-y-3 border border-indigo-100 dark:border-indigo-950 bg-gradient-to-br from-indigo-50/50 via-white to-sky-50/30 dark:from-gray-900/90 dark:via-gray-900/80 dark:to-indigo-950/20 shadow-sm">
             <h2 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
@@ -2465,7 +2477,7 @@ export default function IngestionWizard({
           </section>
 
           {/* Bottom-Right Card: 3. Select Sourcing Mode (2x2 Equal Rectangular Matrix) */}
-          <section className="glass-panel p-4 rounded-xl space-y-3 border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80 shadow-xs">
+          <section className="glass-panel p-4 rounded-xl space-y-3 border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80 shadow-xs mt-auto">
             <div className="border-b border-slate-100 dark:border-gray-800 pb-2.5">
               <h2 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
                 <CheckCircle2 size={16} className="text-indigo-600 dark:text-indigo-400" />

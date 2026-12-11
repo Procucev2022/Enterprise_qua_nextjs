@@ -11595,7 +11595,6 @@ Create the pr and pass all the coverages and ready to merge in test-v3
 Give me the description for buyer CreateRFQ(AI) page description and behaviour backend connections
 ```
 
-
 ---
 
 ### Prompt 560
@@ -11650,6 +11649,7 @@ Refine the UI text, dropdown labels, and compact vertical spacing on the **Buyer
 - Update any affected UI text assertions in the `rfq-summary` Jest unit tests (e.g., `SEARCH 13 OF 13 RFQS`, `Upload RFQ`, `Manual RFQ`, `Email`, and `getByRole('button', { name: /column settings/i })`), then run `tsc --noEmit`, `next lint`, Jest tests (`>= 90%` per-file coverage), and `next build`.
 
 Create the pr  and pass all the covergaes and ready to merge in test-v3
+```
 ---
 
 ### Prompt — 2026-12-11T12:41:14+05:30
