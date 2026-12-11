@@ -11719,3 +11719,21 @@ Keep the exact existing UI design, colors, fonts, borders, card styles, and comp
   - `ACTION`: ~6%
 - Make all inputs, selects, and textareas inside table cells use `width: 100%; min-width: 0; box-sizing: border-box;` so nothing clips or scrolls horizontally as `n` line items are added or extracted.
 ```
+
+---
+
+### Prompt — 2026-12-11T15:42:35+05:30
+
+```text
+Keep the exact existing UI design, colors, fonts, cards, search label (`SEARCH 13 OF 13 RFQS`), and table data of the RFQ Summary page (/buyer/rfq-summary), and fix ONLY these two issues:
+
+1. Missing Gear Icon Inside the Toolbar Button:
+- In the filter toolbar next to `INTAKE SOURCE`, there is an empty/blank square/rounded button where the gear icon should appear.
+- Render a clear, visible Gear (`⚙️`) SVG/icon (e.g., 16px–18px dark/slate stroke icon with high contrast) centered inside that button so it is clearly visible in both default and scrolled states.
+
+2. Eliminate the Remaining ~2% Horizontal Scroll / Clipping:
+- Ensure the main workspace and table wrapper fit 100% within the viewport width with zero horizontal overflow (`overflow-x: clip` or `overflow-x: hidden` on the page container, and `width: 100%; max-width: 100%; table-layout: fixed;` on the RFQ table).
+- Adjust column widths and cell padding slightly so the first column (`RFQ NUMBER`) is never clipped on the left and the `ACTIONS` column (`View Details`, `Quotes ->`, eye icon) fits completely inside the right edge of the window with zero horizontal scrolling.
+
+please merge this code in pr 653 this code also
+```
