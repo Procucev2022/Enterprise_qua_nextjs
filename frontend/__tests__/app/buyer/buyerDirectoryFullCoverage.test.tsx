@@ -271,7 +271,7 @@ describe('Buyer Directory & Ingestion Full Coverage Suite', () => {
 
 
     // Click View Profile then Edit Profile on a vendor
-    const viewBtns = screen.getAllByRole('button', { name: /View Profile/i });
+    const viewBtns = screen.getAllByRole('button', { name: /^Profile$/i });
     if (viewBtns.length > 0) {
       fireEvent.click(viewBtns[0]);
       const editProfileBtn = screen.getByRole('button', { name: /Edit Profile/i });
@@ -294,7 +294,7 @@ describe('Buyer Directory & Ingestion Full Coverage Suite', () => {
     }
 
     // View Profile
-    const viewProfileBtns = screen.getAllByRole('button', { name: /View Profile/i });
+    const viewProfileBtns = screen.getAllByRole('button', { name: /^Profile$/i });
     if (viewProfileBtns.length > 0) {
       fireEvent.click(viewProfileBtns[0]);
       const closeBtn = screen.getByRole('button', { name: 'Close' });
