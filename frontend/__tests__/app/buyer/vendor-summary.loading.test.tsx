@@ -217,7 +217,8 @@ describe('VendorSummary loading states: RFQ engagement', () => {
 
 describe('VendorSummary loading states: division picker', () => {
   const openCategoryDialog = () => {
-    fireEvent.click(screen.getByTestId(/^(edit|add)-category-vendor-v-1$/));
+    fireEvent.click(screen.getAllByRole('button', { name: /View Profile/i })[0]);
+    fireEvent.click(screen.getByTestId('view-profile-edit-category-button'));
     return screen.getByTestId('vendor-category-modal');
   };
 
