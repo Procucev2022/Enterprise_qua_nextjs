@@ -29,7 +29,6 @@ import {
   Mail,
   UploadCloud,
   Pencil,
-  Layers,
   Users,
   Wallet,
   Clock,
@@ -271,7 +270,7 @@ export default function RFQSummary({ onViewQuotes, onCreateRFQ, onViewDetails }:
       },
       ai_extraction: {
         icon: <Sparkles size={10} />,
-        label: RFQ.sourceAiExtraction || 'AI Extraction',
+        label: RFQ.sourceAiExtraction,
         tone: 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800',
       },
     };
@@ -326,7 +325,7 @@ export default function RFQSummary({ onViewQuotes, onCreateRFQ, onViewDetails }:
   ];
 
   return (
-    <div className="space-y-2.5 animate-fade-in pb-4">
+    <div className="space-y-2 animate-fade-in pb-3">
       {/* ── Top Action Bar ── */}
       <div className="flex items-center justify-end">
         <button onClick={onCreateRFQ} className="btn btn-primary btn-sm font-bold flex items-center gap-1.5 shrink-0 shadow-sm">
@@ -335,17 +334,17 @@ export default function RFQSummary({ onViewQuotes, onCreateRFQ, onViewDetails }:
       </div>
 
       {/* ── KPI strip ── */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
         {kpiCards.map((card) => (
           <div
             key={card.key}
-            className="glass-panel p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80"
+            className="glass-panel px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80"
           >
             <div className="flex items-center justify-between">
               <span className="text-[10px] uppercase font-bold text-slate-450 dark:text-gray-450">{card.label}</span>
-              <div className={`p-1.5 rounded-lg ${card.tone}`}>{card.icon}</div>
+              <div className={`p-1 rounded-lg ${card.tone}`}>{card.icon}</div>
             </div>
-            <div className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white mt-1 mono">
+            <div className="text-lg sm:text-xl font-black text-slate-900 dark:text-white mt-0.5 mono">
               <LoadingValue loading={isRFQListLoading} size={20}>{card.value}</LoadingValue>
             </div>
           </div>
@@ -353,19 +352,15 @@ export default function RFQSummary({ onViewQuotes, onCreateRFQ, onViewDetails }:
       </div>
 
       {/* ── Sourcing mode distribution ── */}
-      <div className="glass-panel p-2.5 sm:p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80 space-y-2">
-        <h2 className="text-xs font-bold text-slate-800 dark:text-gray-200 flex items-center gap-1.5">
-          <Layers size={14} className="text-indigo-600 dark:text-indigo-400" />
-          {RFQ.modeDistributionTitle}
-        </h2>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-2.5 text-xs">
+      <div className="glass-panel p-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-xs">
           {SOURCING_MODES.map((mode) => {
             const count = summary.bySourcingMode[mode.id] || 0;
             const share = summary.totalRFQs === 0 ? 0 : Math.round((count / summary.totalRFQs) * 100);
             return (
               <div
                 key={mode.id}
-                className="p-2 sm:p-2.5 rounded-lg bg-slate-50 dark:bg-gray-950 border border-slate-200 dark:border-gray-800 space-y-1 flex flex-col justify-between"
+                className="p-2 rounded-lg bg-slate-50 dark:bg-gray-950 border border-slate-200 dark:border-gray-800 space-y-1 flex flex-col justify-between"
               >
                 <div className="flex items-center justify-between">
                   {modeBadge(mode.id)}
@@ -395,11 +390,11 @@ export default function RFQSummary({ onViewQuotes, onCreateRFQ, onViewDetails }:
       </div>
 
       {/* ── Filters ── */}
-      <div className="glass-panel p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80 space-y-2.5">
+      <div className="glass-panel py-2.5 px-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80">
         <div className="flex flex-col lg:flex-row lg:items-end gap-2.5">
           <div className="flex-1 space-y-1">
             <label htmlFor="rfq-search" className="text-[10px] uppercase font-bold text-slate-450 dark:text-gray-450">
-              {RFQ.searchLabel}
+              {formatString(RFQ.searchLabel, { shown: filteredRFQs.length, total: summary.totalRFQs })}
             </label>
             <div className="relative">
               <Search
@@ -458,7 +453,7 @@ export default function RFQSummary({ onViewQuotes, onCreateRFQ, onViewDetails }:
               <option value={ALL}>{RFQ.allModes}</option>
               {SOURCING_MODES.map((mode) => (
                 <option key={mode.id} value={mode.id}>
-                  {mode.code} — {mode.shortLabel}
+                  {mode.code}
                 </option>
               ))}
             </select>
@@ -479,7 +474,7 @@ export default function RFQSummary({ onViewQuotes, onCreateRFQ, onViewDetails }:
             >
               {/* All Sources is always first and resets the filter. */}
               <option value={ALL}>{RFQ.allSources}</option>
-              {/* Static options: AI RFQ Create, Email Gateway, Manual Entry.
+              {/* Static options: Email, Upload RFQ, Manual RFQ.
                   Always rendered so buyers can filter by source even before
                   any RFQs of that type exist in the portfolio. */}
               {intakeSourceOptions.map((opt) => (
@@ -489,24 +484,16 @@ export default function RFQSummary({ onViewQuotes, onCreateRFQ, onViewDetails }:
               ))}
             </select>
           </div>
-        </div>
 
-        <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-gray-400">
-          <span>
-            <LoadingValue loading={isRFQListLoading} size={11}>
-              {formatString(RFQ.resultCount, { shown: filteredRFQs.length, total: summary.totalRFQs })}
-            </LoadingValue>
-          </span>
           <button
             type="button"
             onClick={createBooleanSetterHandler(setShowColumnSettings, true)}
             data-testid="rfq-summary-column-settings-btn"
             aria-label={RFQ.columnSettings}
             title={RFQ.columnSettings}
-            className="btn btn-secondary btn-xs inline-flex items-center gap-1 font-semibold"
+            className="btn btn-secondary h-9 w-9 p-0 inline-flex items-center justify-center shrink-0"
           >
-            <Settings size={12} />
-            <span>{RFQ.columnSettings}</span>
+            <Settings size={15} />
           </button>
         </div>
       </div>

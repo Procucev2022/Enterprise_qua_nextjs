@@ -177,8 +177,7 @@ describe('Buyer RFQ Summary (Screen 1.3)', () => {
 
     it('renders all four mode cards in a responsive 4-column desktop grid', () => {
       renderScreen([buildRFQ()]);
-      const heading = screen.getByText(RFQ.modeDistributionTitle);
-      const grid = heading.parentElement?.querySelector('.grid');
+      const grid = screen.getAllByRole('progressbar')[0].closest('.grid');
       expect(grid).toBeInTheDocument();
       expect(grid).toHaveClass('lg:grid-cols-4');
       expect(grid).toHaveClass('sm:grid-cols-2');
@@ -219,14 +218,14 @@ describe('Buyer RFQ Summary (Screen 1.3)', () => {
 
     it('filters on RFQ number', () => {
       renderScreen(portfolio());
-      fireEvent.change(screen.getByLabelText(RFQ.searchLabel), { target: { value: 'RFQ-BBB' } });
+      fireEvent.change(screen.getByPlaceholderText(RFQ.searchPlaceholder), { target: { value: 'RFQ-BBB' } });
       expect(dataRows()).toHaveLength(1);
       expect(screen.getByText('RFQ-BBB')).toBeInTheDocument();
     });
 
     it('filters on title, category and line item name', () => {
       renderScreen(portfolio());
-      const box = screen.getByLabelText(RFQ.searchLabel);
+      const box = screen.getByPlaceholderText(RFQ.searchPlaceholder);
 
       fireEvent.change(box, { target: { value: 'overhaul' } });
       expect(dataRows()).toHaveLength(1);
@@ -240,10 +239,12 @@ describe('Buyer RFQ Summary (Screen 1.3)', () => {
       expect(screen.getByText('RFQ-BBB')).toBeInTheDocument();
     });
 
-    it('reports the filtered result count', () => {
+    it('reports the filtered result count in the search label', () => {
       renderScreen(portfolio());
-      fireEvent.change(screen.getByLabelText(RFQ.searchLabel), { target: { value: 'pump' } });
-      expect(screen.getByText(formatString(RFQ.resultCount, { shown: 1, total: 2 }))).toBeInTheDocument();
+      expect(screen.getByText(formatString(RFQ.searchLabel, { shown: 2, total: 2 }))).toBeInTheDocument();
+      fireEvent.change(screen.getByPlaceholderText(RFQ.searchPlaceholder), { target: { value: 'pump' } });
+      expect(screen.getByText(formatString(RFQ.searchLabel, { shown: 1, total: 2 }))).toBeInTheDocument();
+      expect(screen.queryByText(formatString(RFQ.resultCount, { shown: 1, total: 2 }))).not.toBeInTheDocument();
     });
 
     it('filters by status and offers only statuses present', () => {
@@ -259,11 +260,24 @@ describe('Buyer RFQ Summary (Screen 1.3)', () => {
       expect(dataRows()).toHaveLength(1);
     });
 
-    it('filters by sourcing mode', () => {
+    it('filters by sourcing mode and displays clean single mode labels', () => {
       renderScreen(portfolio());
-      fireEvent.change(screen.getByLabelText(RFQ.modeFilterLabel), { target: { value: 'mode_3' } });
+      const select = screen.getByLabelText(RFQ.modeFilterLabel);
+      expect(within(select).getAllByRole('option').map((o) => o.textContent)).toEqual([
+        RFQ.allModes,
+        ...SOURCING_MODES.map((m) => m.code),
+      ]);
+      fireEvent.change(select, { target: { value: 'mode_3' } });
       expect(dataRows()).toHaveLength(1);
       expect(screen.getByText('RFQ-BBB')).toBeInTheDocument();
+    });
+
+    it('opens column settings from the inline icon-only gear button', () => {
+      renderScreen(portfolio());
+      const gearBtn = screen.getByRole('button', { name: /column settings/i });
+      expect(gearBtn).toHaveTextContent('');
+      fireEvent.click(gearBtn);
+      expect(screen.getByRole('dialog')).toBeInTheDocument();
     });
 
     it('filters by intake source', () => {
@@ -280,9 +294,9 @@ describe('Buyer RFQ Summary (Screen 1.3)', () => {
       const select = screen.getByLabelText(RFQ.sourceFilterLabel);
       const optionTexts = within(select).getAllByRole('option').map((o) => o.textContent);
       expect(optionTexts).toContain(RFQ.allSources);
-      expect(optionTexts).toContain('AI RFQ Create');
-      expect(optionTexts).toContain('Email Gateway');
-      expect(optionTexts).toContain('Manual Entry');
+      expect(optionTexts).toContain('Email');
+      expect(optionTexts).toContain('Upload RFQ');
+      expect(optionTexts).toContain('Manual RFQ');
     });
 
     it('filters RFQs created through AI RFQ Create (ai_extraction)', () => {
@@ -331,7 +345,7 @@ describe('Buyer RFQ Summary (Screen 1.3)', () => {
       fireEvent.change(screen.getByLabelText(RFQ.sourceFilterLabel), { target: { value: 'ai_extraction' } });
       expect(dataRows()).toHaveLength(1);
       // Then apply search – intersection should still work.
-      fireEvent.change(screen.getByLabelText(RFQ.searchLabel), { target: { value: 'pump' } });
+      fireEvent.change(screen.getByPlaceholderText(RFQ.searchPlaceholder), { target: { value: 'pump' } });
       expect(dataRows()).toHaveLength(1);
       expect(screen.getByText('RFQ-AAA')).toBeInTheDocument();
     });
@@ -360,7 +374,7 @@ describe('Buyer RFQ Summary (Screen 1.3)', () => {
 
     it('shows a no-match message when filters exclude everything', () => {
       renderScreen(portfolio());
-      fireEvent.change(screen.getByLabelText(RFQ.searchLabel), { target: { value: 'zzzz-no-such-rfq' } });
+      fireEvent.change(screen.getByPlaceholderText(RFQ.searchPlaceholder), { target: { value: 'zzzz-no-such-rfq' } });
       expect(screen.getByText(RFQ.noMatchesMessage)).toBeInTheDocument();
       expect(screen.queryByText('RFQ-AAA')).not.toBeInTheDocument();
     });
@@ -436,7 +450,7 @@ describe('Buyer RFQ Summary (Screen 1.3)', () => {
       const persisted = { ...buildRFQ(), extractedEntities: undefined } as unknown as RFQItem;
       renderScreen([persisted]);
 
-      fireEvent.change(screen.getByLabelText(RFQ.searchLabel), { target: { value: 'centrifugal' } });
+      fireEvent.change(screen.getByPlaceholderText(RFQ.searchPlaceholder), { target: { value: 'centrifugal' } });
 
       // Matches on the title, and the missing line-item array is tolerated.
       expect(dataRows()).toHaveLength(1);
@@ -456,7 +470,7 @@ describe('Buyer RFQ Summary (Screen 1.3)', () => {
       renderScreen([sparse]);
       expect(dataRows()).toHaveLength(1);
 
-      fireEvent.change(screen.getByLabelText(RFQ.searchLabel), { target: { value: 'pump' } });
+      fireEvent.change(screen.getByPlaceholderText(RFQ.searchPlaceholder), { target: { value: 'pump' } });
 
       expect(screen.getByText(RFQ.noMatchesMessage)).toBeInTheDocument();
     });
@@ -548,7 +562,7 @@ describe('Buyer RFQ Summary (Screen 1.3)', () => {
       fireEvent.click(screen.getByRole('button', { name: RFQ.nextPageAria }));
       expect(screen.getByText(formatString(RFQ.pageIndicator, { current: 2, total: 2 }))).toBeInTheDocument();
 
-      fireEvent.change(screen.getByLabelText(RFQ.searchLabel), { target: { value: 'RFQ-000' } });
+      fireEvent.change(screen.getByPlaceholderText(RFQ.searchPlaceholder), { target: { value: 'RFQ-000' } });
 
       expect(dataRows()).toHaveLength(1);
       expect(screen.getByText(formatString(RFQ.pageIndicator, { current: 1, total: 1 }))).toBeInTheDocument();
@@ -556,7 +570,7 @@ describe('Buyer RFQ Summary (Screen 1.3)', () => {
 
     it('hides the pager when filters exclude every row', () => {
       renderScreen(many(12));
-      fireEvent.change(screen.getByLabelText(RFQ.searchLabel), { target: { value: 'nothing-matches' } });
+      fireEvent.change(screen.getByPlaceholderText(RFQ.searchPlaceholder), { target: { value: 'nothing-matches' } });
       expect(screen.queryByRole('button', { name: RFQ.nextPageAria })).not.toBeInTheDocument();
     });
   });
