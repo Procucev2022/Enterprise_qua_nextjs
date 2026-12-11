@@ -4407,6 +4407,34 @@ describe('Vendor Quotation Email Submission & Sourcing Mode CC Verification', ()
       else process.env.VENDOR_INVITE_EMAIL_ADDRESS = savedInvite;
     }
   });
+
+  test('getOrCreateLabelId caches label IDs per mailbox scope so buyer and vendor mailboxes never collide', async () => {
+    emailGatewayService.clearLabelCache();
+    const buyerGmail = {
+      users: {
+        labels: {
+          list: jest.fn().mockResolvedValue({ data: { labels: [{ id: 'Label_Buyer_Proc', name: 'Processed' }] } }),
+          create: jest.fn(),
+        },
+      },
+    };
+    const vendorGmail = {
+      users: {
+        labels: {
+          list: jest.fn().mockResolvedValue({ data: { labels: [{ id: 'Label_Vendor_Proc', name: 'Processed' }] } }),
+          create: jest.fn(),
+        },
+      },
+    };
+
+    const buyerLabelId = await emailGatewayService.getOrCreateLabelId(buyerGmail, 'Processed', 'rfq@procucev.com');
+    const vendorLabelId = await emailGatewayService.getOrCreateLabelId(vendorGmail, 'Processed', 'gmtrfq@procucev.com');
+
+    expect(buyerLabelId).toBe('Label_Buyer_Proc');
+    expect(vendorLabelId).toBe('Label_Vendor_Proc');
+    expect(buyerGmail.users.labels.list).toHaveBeenCalledTimes(1);
+    expect(vendorGmail.users.labels.list).toHaveBeenCalledTimes(1);
+  });
 });
 
 
