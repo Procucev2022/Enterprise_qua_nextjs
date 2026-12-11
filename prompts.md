@@ -11737,3 +11737,34 @@ Create the pr and pass all the coverages annd ready to merge in test-v3
 ```text
 Fix the Vendor Directory table, toolbar, and View Profile (View Details) modal in frontend/src/components/buyer/vendor-summary.tsx (and /buyer/vendor-summary/page.tsx) so post-review rating revisions persist into the View Profile modal, the Gear icon is visible and opens the centered Column Settings modal, unassigned categories show a compact + Add Category trigger that opens the View Profile modal with category editing ready, the View Profile button is labeled Profile, and horizontal scrolling is hidden on the default columns while appearing automatically when extra columns are enabled.
 ```
+
+
+---
+
+### Prompt 559
+
+**Timestamp**: 2026-12-11T13:08:57+05:30
+
+```text
+Fix the Vendor Directory table, toolbar, and View Profile (View Details) modal in frontend/src/components/buyer/vendor-summary.tsx (and /buyer/vendor-summary/page.tsx) so post-review rating revisions persist into the View Profile modal, the Gear icon is visible and opens the centered Column Settings modal, unassigned categories show a compact + Add Category trigger that opens the View Profile modal with category editing ready, the View Profile button is labeled Profile, and horizontal scrolling is hidden on the default columns while appearing automatically when extra columns are enabled.
+```
+
+---
+
+### Prompt 560
+
+**Timestamp**: 2026-12-11T15:41:25+05:30
+
+```text
+is the code is merge or not i am not seeing the changes in dev
+```
+
+---
+
+### Prompt 561
+
+**Timestamp**: 2026-12-11T16:13:36+05:30
+
+```text
+i want that changes in dev 
+```
