@@ -7,6 +7,7 @@ jest.mock('../src/services/storeService', () => ({
 
 const auditController = require('../src/controllers/auditController');
 const storeService = require('../src/services/storeService');
+const { AUDIT_IMMUTABILITY_CONFIG } = require('../src/config/constants');
 
 function response() {
   const res = {
@@ -59,5 +60,66 @@ describe('audit controller identity, persistence, and verification contract', ()
     const next = jest.fn();
     await auditController.verifyIntegrity({}, response(), next);
     expect(next).toHaveBeenCalledWith(failure);
+  });
+
+  test('supports filtered persisted audit log reads, rejects invalid queries, and blocks deletion with 405', async () => {
+    storeService.getAuditLogsDurably = jest.fn().mockResolvedValueOnce({
+      source: 'persisted',
+      data: [{ id: 'audit-filtered-1', action: 'Admin login' }],
+    });
+    const res = response();
+    await auditController.getAuditLogs(
+      { query: { limit: '50', startDate: '2026-12-01', endDate: '2026-12-10', actor: 'adm@corp.org' } },
+      res,
+      jest.fn()
+    );
+    expect(storeService.getAuditLogsDurably).toHaveBeenCalledWith({
+      limit: 50,
+      startDate: '2026-12-01',
+      endDate: '2026-12-10',
+      actor: 'adm@corp.org',
+      search: null,
+    });
+    expect(res.json).toHaveBeenCalledWith({
+      success: true,
+      source: 'persisted',
+      data: [{ id: 'audit-filtered-1', action: 'Admin login' }],
+    });
+
+    const badRes = response();
+    await auditController.getAuditLogs(
+      { query: { startDate: 'x'.repeat(80) } },
+      badRes,
+      jest.fn()
+    );
+    expect(badRes.status).toHaveBeenCalledWith(400);
+
+    storeService.getAuditLogsDurably = jest.fn().mockRejectedValueOnce(new Error('durable read failed'));
+    const nextErr = jest.fn();
+    await auditController.getAuditLogs({ query: { actor: 'adm@corp.org' } }, response(), nextErr);
+    expect(nextErr).toHaveBeenCalledWith(expect.any(Error));
+    storeService.getAuditLogsDurably = undefined;
+
+    const delRes = response();
+    auditController.rejectDelete({ user: { email: 'adm@corp.org' }, params: { id: 'audit-1' } }, delRes);
+    expect(delRes.status).toHaveBeenCalledWith(405);
+    expect(delRes.json).toHaveBeenCalledWith({
+      success: false,
+      code: AUDIT_IMMUTABILITY_CONFIG.DELETE_FORBIDDEN_CODE,
+      error: AUDIT_IMMUTABILITY_CONFIG.DELETE_FORBIDDEN_MESSAGE,
+    });
+
+    // Cover fallback / persisted branch without query filters
+    storeService.isHydratedFromDB = true;
+    storeService.getAuditLogs.mockReturnValue([]);
+    const syncRes = response();
+    auditController.getAuditLogs(undefined, syncRes, jest.fn());
+    expect(storeService.getAuditLogs).toHaveBeenCalledWith(100);
+    expect(syncRes.json).toHaveBeenCalledWith({ success: true, source: 'persisted', data: [] });
+    storeService.isHydratedFromDB = false;
+
+    const minDelRes = response();
+    auditController.rejectDelete({}, minDelRes);
+    expect(minDelRes.status).toHaveBeenCalledWith(405);
   });
 });

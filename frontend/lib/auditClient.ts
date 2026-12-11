@@ -3,6 +3,19 @@ import { logger } from './logger';
 import { UI_STRINGS } from './uiStrings';
 import type { AuditLogEntry, AuditVerificationIssue, AuditVerificationReport } from './types';
 
+export interface AuditLogsQueryParams {
+  limit?: number;
+  startDate?: string;
+  endDate?: string;
+  actor?: string;
+  search?: string;
+}
+
+export interface AuditLogsResponse {
+  logs: AuditLogEntry[];
+  source: 'persisted' | 'in_memory';
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
@@ -74,6 +87,36 @@ export async function fetchAuditVerification(): Promise<AuditVerificationReport>
     logger.error('Could not load persisted audit verification', { error, message }, 'AUDIT_VERIFICATION');
     throw error instanceof Error ? error : new Error(message);
   }
+}
+
+export async function fetchAuditLogs(params: AuditLogsQueryParams = {}): Promise<AuditLogsResponse> {
+  const token = authClient.getToken();
+  const searchParams = new URLSearchParams();
+  if (params.limit) searchParams.set('limit', String(params.limit));
+  if (params.startDate) searchParams.set('startDate', params.startDate);
+  if (params.endDate) searchParams.set('endDate', params.endDate);
+  if (params.actor) searchParams.set('actor', params.actor);
+  if (params.search) searchParams.set('search', params.search);
+  const qs = searchParams.toString();
+  const url = qs ? `/api/audit?${qs}` : '/api/audit';
+
+  const response = await fetch(url, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  let payload: unknown;
+  try {
+    payload = await response.json();
+  } catch (error: unknown) {
+    logger.error('Audit logs request returned a non-JSON response', { error, status: response.status }, 'AUDIT_LOGS');
+    throw new Error(UI_STRINGS.auth.serverErrorFallback);
+  }
+  if (response.status === 401) throw new Error(UI_STRINGS.screens.auditLogs.sessionExpired);
+  if (response.status === 403) throw new Error(UI_STRINGS.screens.auditLogs.permissionDenied);
+  if (!response.ok) throw new Error(errorMessage(payload, UI_STRINGS.auth.serverErrorFallback));
+
+  const logs = isRecord(payload) && Array.isArray(payload.data) ? (payload.data as AuditLogEntry[]) : [];
+  const source = isRecord(payload) && payload.source === 'persisted' ? 'persisted' : 'in_memory';
+  return { logs, source };
 }
 
 function csvField(value: string): string {

@@ -22,7 +22,11 @@ describe('audit route access policy', () => {
     expect(verifyRoute.stack.find((layer) => layer.handle.allowedRoles)?.handle.allowedRoles).toEqual(['admin']);
   });
 
-  test('exposes no HTTP append route, so browsers cannot write audit events', () => {
+  test('exposes zero HTTP mutation or delete routes on immutable audit trail', () => {
     expect(routeFor('/', 'post')).toBeUndefined();
+    expect(routeFor('/', 'put')).toBeUndefined();
+    expect(routeFor('/', 'patch')).toBeUndefined();
+    expect(routeFor('/', 'delete')).toBeUndefined();
+    expect(routeFor('/:id', 'delete')).toBeUndefined();
   });
 });

@@ -11478,17 +11478,77 @@ class StoreService {
     return this.auditLogs.slice(0, 500);
   }
 
-  addAuditLog({ userEmail, action, rfqNumber, ipAddress }) {
+  async getAuditLogsDurably(options = {}) {
+    const { limit = 100, startDate = null, endDate = null, actor = null, search = null } = options || {};
+    const capped = Number.isInteger(Number(limit)) && Number(limit) > 0 ? Math.min(Number(limit), 500) : 100;
+    const hasFilters = Boolean(startDate || endDate || actor || search);
+    if (pool.hasStorage()) {
+      const persisted = await domainQueries.getAuditLogsFromDB(capped, {
+        startDate,
+        endDate,
+        actor,
+        search,
+        fresh: hasFilters,
+      });
+      if (Array.isArray(persisted) && persisted.length > 0) {
+        if (!hasFilters) {
+          this.auditLogs = persisted;
+        }
+        return { source: 'persisted', data: persisted };
+      }
+      if (!hasFilters) {
+        const chainRows = await auditLogQueries.readAuditLogPageInDB(null, capped);
+        const chainEntries = Array.isArray(chainRows)
+          ? chainRows.map((row) => row?.entry).filter(Boolean).slice(0, capped)
+          : [];
+        if (chainEntries.length > 0) {
+          return { source: 'persisted', data: chainEntries };
+        }
+      }
+      if (hasFilters) {
+        return { source: 'persisted', data: [] };
+      }
+    }
+
+    const startBound = startDate ? new Date(`${String(startDate).trim()}T00:00:00.000Z`).toISOString() : null;
+    const endBound = endDate ? new Date(`${String(endDate).trim()}T23:59:59.999Z`).toISOString() : null;
+    const cleanActor = actor ? String(actor).trim().toLowerCase() : null;
+    const cleanSearch = search ? String(search).trim().toLowerCase() : null;
+
+    const filtered = (Array.isArray(this.auditLogs) ? this.auditLogs : []).filter((entry) => {
+      if (!entry) return false;
+      if (cleanActor && String(entry.userEmail || '').trim().toLowerCase() !== cleanActor) return false;
+      if (startBound || endBound) {
+        const ts = String(entry.timestamp || '').replace(/\s+UTC$/i, 'Z').replace(' ', 'T');
+        if (startBound && ts < startBound) return false;
+        if (endBound && ts > endBound) return false;
+      }
+      if (cleanSearch) {
+        const hay = [entry.action, entry.user, entry.userEmail, entry.rfqNumber, entry.shaSignature]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
+        if (!hay.includes(cleanSearch)) return false;
+      }
+      return true;
+    });
+    return {
+      source: this.isHydratedFromDB ? 'persisted' : 'in_memory',
+      data: filtered.slice(0, capped),
+    };
+  }
+
+  addAuditLog({ user = null, userEmail, userRole = null, action, rfqNumber, category = null, ipAddress }) {
     const previousHash = this.auditLogs.length > 0 ? this.auditLogs[0].shaSignature : '';
-    const entry = createAuditEntry({ userEmail, action, rfqNumber, ipAddress, previousHash });
+    const entry = createAuditEntry({ user, userEmail, userRole, action, rfqNumber, category, ipAddress, previousHash });
     this.auditLogs.unshift(entry);
     this._persistAuditLog(entry);
     return entry;
   }
 
-  async addAuditLogDurably({ userEmail, action, rfqNumber, ipAddress }) {
+  async addAuditLogDurably({ user = null, userEmail, userRole = null, action, rfqNumber, category = null, ipAddress }) {
     const previousHash = this.auditLogs.length > 0 ? this.auditLogs[0].shaSignature : '';
-    const entry = createAuditEntry({ userEmail, action, rfqNumber, ipAddress, previousHash });
+    const entry = createAuditEntry({ user, userEmail, userRole, action, rfqNumber, category, ipAddress, previousHash });
     try {
       return await this._queueAuditLogPersistence(entry);
     } catch (error) {

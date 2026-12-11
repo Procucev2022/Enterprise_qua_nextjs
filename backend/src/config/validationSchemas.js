@@ -1082,9 +1082,26 @@ const VALIDATION_SCHEMAS = {
 
   auditQuery: {
     page: { type: 'number', required: false, min: 1 },
-    limit: { type: 'number', required: false, min: 1, max: 100 },
+    limit: { type: 'number', required: false, min: 1, max: 500 },
     severity: { type: 'string', required: false, enum: ['INFO', 'WARN', 'ERROR', 'CRITICAL'] },
     category: { type: 'string', required: false },
+    startDate: { type: 'string', required: false, maxLength: 64 },
+    endDate: { type: 'string', required: false, maxLength: 64 },
+    actor: { type: 'string', required: false, maxLength: 255 },
+    search: { type: 'string', required: false, maxLength: 200 },
+  },
+
+  loginLogsQuery: {
+    userType: { type: 'string', required: false, maxLength: 64 },
+    role: { type: 'string', required: false, maxLength: 64 },
+    portal: { type: 'string', required: false, maxLength: 64 },
+    status: { type: 'string', required: false, maxLength: 64 },
+    search: { type: 'string', required: false, maxLength: 200 },
+    startDate: { type: 'string', required: false, maxLength: 64 },
+    endDate: { type: 'string', required: false, maxLength: 64 },
+    dateRangePreset: { type: 'string', required: false, maxLength: 64 },
+    page: { type: 'number', required: false, min: 1 },
+    limit: { type: 'number', required: false, min: 1, max: 1000 },
   },
 
   buyerAccount: {

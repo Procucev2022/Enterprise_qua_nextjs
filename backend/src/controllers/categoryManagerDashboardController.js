@@ -299,11 +299,16 @@ async function loadCmPortalLogins(fromDate, toDate) {
   try {
     const logsResult = await loginLogsQueries.listLoginLogs({
       userType: 'category_manager',
-      syncDb: false,
+      role: 'category_manager',
+      portal: 'category_manager',
+      excludeRoles: ['admin', 'buyer', 'vendor'],
+      syncDb: pool.hasStorage(),
       limit: 1000,
     });
     const allCmLogs = logsResult && Array.isArray(logsResult.logs)
-      ? logsResult.logs.filter((log) => log.userType === 'category_manager')
+      ? logsResult.logs.filter(
+          (log) => log.userType === 'category_manager' && (!log.role || log.role === 'category_manager')
+        )
       : [];
     if (!fromDate && !toDate) {
       return allCmLogs;
@@ -335,16 +340,24 @@ async function loadDashboardMetricsFromDB({ fromDate, toDate }) {
       CAST(COUNT(CASE WHEN ${OPEN_CLAUSE_D1} AND ${QUOTE_LEN_D1} = 0 THEN 1 END) AS INTEGER) AS rfqs_without_quotes
     FROM rfqs ${rfqFilter.d1Where}`;
 
+  const excludeConvertedVendorSql = `NOT EXISTS (
+    SELECT 1 FROM "user" u
+    JOIN role r ON r.uuid = u.role_uuid
+    WHERE u.uuid = buyer_accounts.id
+      AND lower(r.role_name) IN ('vendor', 'vendorpartner', 'partialvendor', 'registration')
+  )`;
   const buyerKpiPg = `
     SELECT
       COUNT(*)::int AS total_buyers,
       COUNT(CASE WHEN ${directoryKPIQueries.PAID_BUYER_SQL_PG} THEN 1 END)::int AS buyer_subscriptions
-    FROM buyer_accounts ${buyerFilter.pgWhere}`;
+    FROM buyer_accounts
+    WHERE ${excludeConvertedVendorSql}${buyerFilter.pgAnd ? ` ${buyerFilter.pgAnd}` : ''}`;
   const buyerKpiD1 = `
     SELECT
       CAST(COUNT(*) AS INTEGER) AS total_buyers,
       CAST(COUNT(CASE WHEN ${directoryKPIQueries.PAID_BUYER_SQL_D1} THEN 1 END) AS INTEGER) AS buyer_subscriptions
-    FROM buyer_accounts ${buyerFilter.d1Where}`;
+    FROM buyer_accounts
+    WHERE ${excludeConvertedVendorSql}${buyerFilter.d1And ? ` ${buyerFilter.d1And}` : ''}`;
 
   const hasDateBounds = Boolean(fromDate || toDate);
 
@@ -367,12 +380,16 @@ async function loadDashboardMetricsFromDB({ fromDate, toDate }) {
     SELECT to_char(date_trunc('month', ${BUYER_COL_PG}), 'YYYY-MM') AS ym,
       COUNT(*)::int AS cnt,
       COUNT(CASE WHEN ${directoryKPIQueries.PAID_BUYER_SQL_PG} THEN 1 END)::int AS subs
-    FROM buyer_accounts GROUP BY ym ORDER BY ym ASC`;
+    FROM buyer_accounts
+    WHERE ${excludeConvertedVendorSql}
+    GROUP BY ym ORDER BY ym ASC`;
   const buyerMonthlyD1 = `
     SELECT strftime('%Y-%m', datetime(${BUYER_COL_D1})) AS ym,
       CAST(COUNT(*) AS INTEGER) AS cnt,
       CAST(COUNT(CASE WHEN ${directoryKPIQueries.PAID_BUYER_SQL_D1} THEN 1 END) AS INTEGER) AS subs
-    FROM buyer_accounts GROUP BY ym ORDER BY ym ASC`;
+    FROM buyer_accounts
+    WHERE ${excludeConvertedVendorSql}
+    GROUP BY ym ORDER BY ym ASC`;
 
   const monthsMeta = buildLast6MonthsMeta();
   const vendorStatsPgParams = [];
@@ -578,8 +595,14 @@ async function loadDashboardRecordsFromDB({ type, fromDate, toDate, search }) {
 
   if (type === 'buyer_subscriptions' || type === 'total_buyers' || type === 'buyer_registration') {
     const df = buildSqlDateFilter(BUYER_COL_PG, BUYER_COL_D1, fromDate, toDate);
-    const pgConds = [...(df.pgWhere ? [df.pgWhere.replace(/^WHERE /, '')] : [])];
-    const d1Conds = [...(df.d1Where ? [df.d1Where.replace(/^WHERE /, '')] : [])];
+    const excludeVendorClause = `NOT EXISTS (
+      SELECT 1 FROM "user" u
+      JOIN role r ON r.uuid = u.role_uuid
+      WHERE u.uuid = buyer_accounts.id
+        AND lower(r.role_name) IN ('vendor', 'vendorpartner', 'partialvendor', 'registration')
+    )`;
+    const pgConds = [excludeVendorClause, ...(df.pgWhere ? [df.pgWhere.replace(/^WHERE /, '')] : [])];
+    const d1Conds = [excludeVendorClause, ...(df.d1Where ? [df.d1Where.replace(/^WHERE /, '')] : [])];
     if (type === 'buyer_subscriptions') {
       pgConds.push(directoryKPIQueries.PAID_BUYER_SQL_PG);
       d1Conds.push(directoryKPIQueries.PAID_BUYER_SQL_D1);

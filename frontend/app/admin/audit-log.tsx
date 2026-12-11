@@ -2,7 +2,7 @@
 
 import React, { useEffect, useMemo, useState } from 'react';
 import { useApp } from '@/lib/store';
-import { buildAuditCsvDataUrl, fetchAuditVerification } from '@/lib/auditClient';
+import { buildAuditCsvDataUrl, fetchAuditLogs, fetchAuditVerification } from '@/lib/auditClient';
 import { logger } from '@/lib/logger';
 import type { AuditLogEntry, AuditVerificationReport } from '@/lib/types';
 import { LOADING_INDICATOR_SIZES } from '@/lib/constants';
@@ -11,11 +11,13 @@ import { LoadingTableRow, LoadingValue } from '@/app/components/LoadingIndicator
 import {
   AlertTriangle,
   ArrowLeft,
+  Calendar,
   CheckCircle2,
   CircleHelp,
   Copy,
   Download,
   Hash,
+  Lock,
   Search,
   ShieldCheck,
 } from 'lucide-react';
@@ -25,19 +27,71 @@ interface AuditLogProps {
 }
 
 type VerificationState = 'loading' | 'ready' | 'error';
+type DatePreset = 'all' | 'today' | 'last7' | 'last30' | 'custom';
 
 function identityLabel(log: AuditLogEntry): string {
   return log.user || log.userEmail || UI_STRINGS.screens.auditLogs.unknownUser;
 }
 
+function toUtcDateString(offsetDays = 0): string {
+  const d = new Date(Date.now() + offsetDays * 24 * 60 * 60 * 1000);
+  return d.toISOString().slice(0, 10);
+}
+
+function normalizeEntryDateKey(timestamp: string | undefined): string {
+  if (!timestamp) return '';
+  const str = String(timestamp).trim();
+  if (/^\d{4}-\d{2}-\d{2}/.test(str)) return str.slice(0, 10);
+  const parsed = new Date(str);
+  return Number.isNaN(parsed.getTime()) ? '' : parsed.toISOString().slice(0, 10);
+}
+
 export default function AuditLog({ onBackToInfra }: AuditLogProps) {
   const { auditLogs, isLoadingDB, showToast } = useApp();
   const [searchQuery, setSearchQuery] = useState('');
+  const [startDate, setStartDate] = useState('');
+  const [endDate, setEndDate] = useState('');
+  const [datePreset, setDatePreset] = useState<DatePreset>('all');
+  const [actorFilter, setActorFilter] = useState('');
+  const [serverFilteredLogs, setServerFilteredLogs] = useState<AuditLogEntry[] | null>(null);
+  const [isLoadingFiltered, setIsLoadingFiltered] = useState(false);
   const [selectedLogForDetail, setSelectedLogForDetail] = useState<AuditLogEntry | null>(null);
   const [verification, setVerification] = useState<AuditVerificationReport | null>(null);
   const [verificationState, setVerificationState] = useState<VerificationState>('loading');
   const [verificationError, setVerificationError] = useState('');
   const [verificationAttempt, setVerificationAttempt] = useState(0);
+
+  const hasServerFilters = Boolean(startDate || endDate || actorFilter);
+
+  useEffect(() => {
+    if (!hasServerFilters) {
+      setServerFilteredLogs(null);
+      setIsLoadingFiltered(false);
+      return;
+    }
+    let isActive = true;
+    setIsLoadingFiltered(true);
+    fetchAuditLogs({
+      limit: 500,
+      startDate: startDate || undefined,
+      endDate: endDate || undefined,
+      actor: actorFilter || undefined,
+    })
+      .then((res) => {
+        if (!isActive) return;
+        setServerFilteredLogs(res.logs);
+      })
+      .catch(() => {
+        if (!isActive) return;
+        setServerFilteredLogs(null);
+      })
+      .finally(() => {
+        if (isActive) setIsLoadingFiltered(false);
+      });
+    return () => {
+      isActive = false;
+    };
+  }, [hasServerFilters, startDate, endDate, actorFilter]);
 
   useEffect(() => {
     let isActive = true;
@@ -62,15 +116,62 @@ export default function AuditLog({ onBackToInfra }: AuditLogProps) {
     };
   }, [verificationAttempt]);
 
+  const distinctActors = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const log of auditLogs) {
+      const email = String(log.userEmail || '').trim();
+      if (!email) continue;
+      const key = email.toLowerCase();
+      if (!map.has(key)) {
+        map.set(key, log.user ? `${log.user} (${email})` : `${UI_STRINGS.screens.auditLogs.actorFilterLabel}: ${email}`);
+      }
+    }
+    return Array.from(map.entries())
+      .map(([value, label]) => ({ value, label }))
+      .sort((a, b) => a.label.localeCompare(b.label));
+  }, [auditLogs]);
+
+  const activeSourceLogs = hasServerFilters && serverFilteredLogs !== null ? serverFilteredLogs : auditLogs;
+
   const normalizedSearch = searchQuery.trim().toLowerCase();
-  const filteredLogs = useMemo(() => auditLogs.filter((log) => {
+  const filteredLogs = useMemo(() => activeSourceLogs.filter((log) => {
+    const entryDateKey = normalizeEntryDateKey(log.timestamp);
+    if (startDate && entryDateKey && entryDateKey < startDate) return false;
+    if (endDate && entryDateKey && entryDateKey > endDate) return false;
+    if (actorFilter && String(log.userEmail || '').trim().toLowerCase() !== actorFilter.toLowerCase()) return false;
     const identity = identityLabel(log).toLowerCase();
     return !normalizedSearch ||
       log.action.toLowerCase().includes(normalizedSearch) ||
       identity.includes(normalizedSearch) ||
       (log.rfqNumber || '').toLowerCase().includes(normalizedSearch) ||
       log.shaSignature.toLowerCase().includes(normalizedSearch);
-  }), [auditLogs, normalizedSearch]);
+  }), [activeSourceLogs, normalizedSearch, startDate, endDate, actorFilter]);
+
+  const handleSelectPreset = (preset: DatePreset) => {
+    setDatePreset(preset);
+    if (preset === 'all') {
+      setStartDate('');
+      setEndDate('');
+    } else if (preset === 'today') {
+      const today = toUtcDateString(0);
+      setStartDate(today);
+      setEndDate(today);
+    } else if (preset === 'last7') {
+      setStartDate(toUtcDateString(-6));
+      setEndDate(toUtcDateString(0));
+    } else if (preset === 'last30') {
+      setStartDate(toUtcDateString(-29));
+      setEndDate(toUtcDateString(0));
+    }
+  };
+
+  const handleResetFilters = () => {
+    setSearchQuery('');
+    setStartDate('');
+    setEndDate('');
+    setDatePreset('all');
+    setActorFilter('');
+  };
 
   const issueIds = useMemo(
     () => new Set((verification?.compromisedEntries || []).map((entry) => entry.id).filter((id): id is string => Boolean(id))),
@@ -79,7 +180,7 @@ export default function AuditLog({ onBackToInfra }: AuditLogProps) {
   const fullChainVerified = verificationState === 'ready' && verification?.complete === true && verification.valid === true;
   const totalRecordedEvents = verification?.expectedCount ?? auditLogs.length;
   // The entries arrive with the reference data load. Until its first response an empty list is not "no events".
-  const isAuditLogsLoading = Boolean(isLoadingDB) && auditLogs.length === 0;
+  const isAuditLogsLoading = (Boolean(isLoadingDB) && auditLogs.length === 0) || isLoadingFiltered;
   // The total is the verified chain length when the report has one, otherwise the number of loaded entries.
   // It shows a spinner until its source has arrived, so it never shows 0 and then jumps. "Verify Again" keeps it.
   const isTotalLoading = typeof verification?.expectedCount !== 'number' &&
@@ -135,18 +236,23 @@ export default function AuditLog({ onBackToInfra }: AuditLogProps) {
           <p className="text-xs text-slate-500 dark:text-gray-400 mt-1">{strings.subtitle}</p>
         </div>
 
-        <a
-          href={buildAuditCsvDataUrl(filteredLogs)}
-          download={strings.downloadFilename}
-          className="btn btn-secondary btn-sm"
-          aria-label={strings.exportCsv}
-        >
-          <Download size={14} /> {strings.exportCsv}
-        </a>
+        <div className="flex items-center gap-2 flex-wrap">
+          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/30 dark:text-emerald-300 dark:border-emerald-700/40">
+            <Lock size={12} /> {strings.immutableBadge}
+          </span>
+          <a
+            href={buildAuditCsvDataUrl(filteredLogs)}
+            download={strings.downloadFilename}
+            className="btn btn-secondary btn-sm"
+            aria-label={strings.exportCsv}
+          >
+            <Download size={14} /> {strings.exportCsv}
+          </a>
+        </div>
       </div>
 
       <section
-        className={`glass-panel p-4 rounded-xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs border bg-white dark:bg-gray-900/80 shadow-sm ${
+        className={`glass-panel p-4 rounded-xl flex flex-col gap-3 text-xs border bg-white dark:bg-gray-900/80 shadow-sm ${
           verification?.valid === false
             ? 'border-rose-300 dark:border-rose-900'
             : fullChainVerified
@@ -155,40 +261,125 @@ export default function AuditLog({ onBackToInfra }: AuditLogProps) {
         }`}
         aria-live="polite"
       >
-        <div className="relative w-full sm:w-80">
-          <input
-            type="text"
-            placeholder={strings.searchPlaceholder}
-            aria-label={strings.searchPlaceholder}
-            value={searchQuery}
-            onChange={(event) => setSearchQuery(event.target.value)}
-            className="pl-8 text-xs"
-          />
-          <Search size={14} className="absolute left-2.5 top-2.5 text-slate-400" />
+        <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+          <div className="relative w-full sm:w-80">
+            <input
+              type="text"
+              placeholder={strings.searchPlaceholder}
+              aria-label={strings.searchPlaceholder}
+              value={searchQuery}
+              onChange={(event) => setSearchQuery(event.target.value)}
+              className="pl-8 text-xs"
+            />
+            <Search size={14} className="absolute left-2.5 top-2.5 text-slate-400" />
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3 text-slate-600 dark:text-gray-300 text-[11px] self-end sm:self-auto">
+            <span>
+              {strings.totalRecordedEvents}:{' '}
+              <span className="mono font-bold text-slate-900 dark:text-white">
+                <LoadingValue loading={isTotalLoading} size={LOADING_INDICATOR_SIZES.syncing}>
+                  {totalRecordedEvents}
+                </LoadingValue>
+              </span>
+            </span>
+            <span className={`font-semibold flex items-center gap-1 ${fullChainVerified ? 'text-emerald-700 dark:text-emerald-300' : verification?.valid === false ? 'text-rose-700 dark:text-rose-300' : 'text-amber-700 dark:text-amber-300'}`}>
+              <LoadingValue loading={verificationState === 'loading'} size={LOADING_INDICATOR_SIZES.value}>
+                {fullChainVerified ? <CheckCircle2 size={13} /> : verification?.valid === false ? <AlertTriangle size={13} /> : <CircleHelp size={13} />}
+              </LoadingValue>
+              {verificationMessage}
+            </span>
+            {verificationState !== 'loading' && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => setVerificationAttempt((attempt) => attempt + 1)}
+              >
+                {strings.verifyAgain}
+              </button>
+            )}
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3 text-slate-600 dark:text-gray-300 text-[11px] self-end sm:self-auto">
-          <span>
-            {strings.totalRecordedEvents}:{' '}
-            <span className="mono font-bold text-slate-900 dark:text-white">
-              <LoadingValue loading={isTotalLoading} size={LOADING_INDICATOR_SIZES.syncing}>
-                {totalRecordedEvents}
-              </LoadingValue>
-            </span>
-          </span>
-          <span className={`font-semibold flex items-center gap-1 ${fullChainVerified ? 'text-emerald-700 dark:text-emerald-300' : verification?.valid === false ? 'text-rose-700 dark:text-rose-300' : 'text-amber-700 dark:text-amber-300'}`}>
-            <LoadingValue loading={verificationState === 'loading'} size={LOADING_INDICATOR_SIZES.value}>
-              {fullChainVerified ? <CheckCircle2 size={13} /> : verification?.valid === false ? <AlertTriangle size={13} /> : <CircleHelp size={13} />}
-            </LoadingValue>
-            {verificationMessage}
-          </span>
-          {verificationState !== 'loading' && (
+        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+          <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-700 p-0.5 bg-slate-50 dark:bg-gray-950">
+            {([
+              ['all', strings.allDatesPreset],
+              ['today', strings.todayPreset],
+              ['last7', strings.last7DaysPreset],
+              ['last30', strings.last30DaysPreset],
+            ] as const).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                data-testid={`audit-preset-${key}`}
+                onClick={() => handleSelectPreset(key)}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${
+                  datePreset === key
+                    ? 'bg-indigo-600 text-white shadow-sm'
+                    : 'text-slate-600 dark:text-gray-300 hover:bg-slate-200/60 dark:hover:bg-gray-800'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-gray-300">
+            <Calendar size={13} className="text-slate-400" />
+            <span>{strings.startDateLabel}</span>
+            <input
+              type="date"
+              aria-label={strings.startDateLabel}
+              data-testid="audit-start-date-input"
+              value={startDate}
+              onChange={(event) => {
+                setStartDate(event.target.value);
+                setDatePreset('custom');
+              }}
+              className="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-gray-900 text-[11px]"
+            />
+          </label>
+
+          <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-gray-300">
+            <Calendar size={13} className="text-slate-400" />
+            <span>{strings.endDateLabel}</span>
+            <input
+              type="date"
+              aria-label={strings.endDateLabel}
+              data-testid="audit-end-date-input"
+              value={endDate}
+              onChange={(event) => {
+                setEndDate(event.target.value);
+                setDatePreset('custom');
+              }}
+              className="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-gray-900 text-[11px]"
+            />
+          </label>
+
+          <select
+            aria-label={strings.actorFilterLabel}
+            data-testid="audit-actor-filter"
+            value={actorFilter}
+            onChange={(event) => setActorFilter(event.target.value)}
+            className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-gray-900 text-[11px]"
+          >
+            <option value="">{strings.allAdminsOption}</option>
+            {distinctActors.map((actor) => (
+              <option key={actor.value} value={actor.value}>
+                {actor.label}
+              </option>
+            ))}
+          </select>
+
+          {(startDate || endDate || actorFilter || searchQuery) && (
             <button
               type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={() => setVerificationAttempt((attempt) => attempt + 1)}
+              data-testid="audit-reset-filters"
+              onClick={handleResetFilters}
+              className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] font-semibold text-slate-600 hover:bg-slate-100 dark:text-gray-300 dark:hover:bg-gray-800"
             >
-              {strings.verifyAgain}
+              {strings.clearFilters}
             </button>
           )}
         </div>

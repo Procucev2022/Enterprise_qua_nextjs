@@ -1019,5 +1019,92 @@ describe('Admin Accounts Control Plane (/api/admin/accounts)', () => {
       expect(listPlan).toContain('idx_user_created_ts');
       expect(listPlan).not.toContain('USE TEMP B-TREE FOR ORDER BY');
     });
+
+    test('normalizes canonical 10-digit phone variants, deduplicates cross-role buyer/vendor rows, and invalidates KPI caches', async () => {
+      expect(identityQueries.normalizeEmail('  Business@PrabhatPaints.COM ')).toBe('business@prabhatpaints.com');
+      expect(identityQueries.canonicalPhoneDigits10('9773750485')).toBe('9773750485');
+      expect(identityQueries.canonicalPhoneDigits10('+919773750485')).toBe('9773750485');
+      expect(identityQueries.canonicalPhoneDigits10('+91919773750485')).toBe('9773750485');
+      expect(identityQueries.canonicalPhoneDigits10(null)).toBe('');
+      expect(identityQueries.buildPhoneMatchVariants('+919773750485')).toEqual(
+        expect.arrayContaining(['9773750485', '+919773750485', '919773750485', '+91919773750485'])
+      );
+
+      // Composite dedup in domainQueries preserves diff-phone siblings while collapsing same-email + same-10-digit duplicates
+      const domainQueries = require('../src/db/domainQueries');
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+      jest.spyOn(pool, 'query').mockResolvedValueOnce({
+        rows: [
+          {
+            id: 'b-stale',
+            is_active: 0,
+            raw: JSON.stringify({ id: 'b-stale', corporateEmail: 'business@prabhatpaints.com', mobileNumber: '9773750485', status: 'INACTIVE' }),
+          },
+          {
+            id: 'b-active',
+            is_active: 1,
+            raw: JSON.stringify({ id: 'b-active', corporateEmail: 'business@prabhatpaints.com', mobileNumber: '+919773750485', status: 'ACTIVE_VERIFIED' }),
+          },
+          {
+            id: 'b-sibling',
+            is_active: 0,
+            raw: JSON.stringify({ id: 'b-sibling', corporateEmail: 'business@prabhatpaints.com', mobileNumber: '9888877777', status: 'ACTIVE' }),
+          },
+        ],
+      });
+      const buyersResult = await domainQueries.getBuyerAccountsFromDB(50);
+      expect(buyersResult.accounts).toHaveLength(2);
+      expect(buyersResult.accounts.map((a) => a.id)).toEqual(expect.arrayContaining(['b-active', 'b-sibling']));
+
+      // Real SQLite convertAdminAccountRole removes mismatched-ID buyer_accounts row matching (email + 10-digit phone) while preserving diff-phone sibling
+      const { createD1SqliteDatabase, installD1Binding } = require('./fixtures/d1SqliteDatabase');
+      const db = createD1SqliteDatabase();
+      installD1Binding(db);
+      jest.restoreAllMocks();
+      const nowIso = new Date().toISOString();
+      db.prepare('INSERT OR IGNORE INTO role (uuid, role_name, is_active) VALUES (?, ?, 1)').run('role-buyer', 'ClientInitiator');
+      db.prepare('INSERT OR IGNORE INTO role (uuid, role_name, is_active) VALUES (?, ?, 1)').run('role-vendor', 'Vendor');
+      db.prepare('INSERT OR IGNORE INTO org_types (uuid, type_name) VALUES (?, ?)').run('orgtype-buyer', 'Client');
+      db.prepare('INSERT OR IGNORE INTO org_types (uuid, type_name) VALUES (?, ?)').run('orgtype-vendor', 'Vendor');
+      db.prepare('INSERT OR IGNORE INTO master_status (uuid, status) VALUES (?, ?)').run('st-active', 'Active');
+      db.prepare('INSERT INTO organization (uuid, organization_name, email, organization_phonenumber) VALUES (?, ?, ?, ?)').run(
+        'org-prabhat', 'Prabhat Paint Industries', 'business@prabhatpaints.com', '+919773750485'
+      );
+      db.prepare(
+        'INSERT INTO "user" (uuid, username, email, password, full_name, first_name, phone, organization_name, org_uuid, role_uuid, client_status_uuid, is_active, is_approved) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1)'
+      ).run('usr-prabhat', 'business@prabhatpaints.com', 'business@prabhatpaints.com', 'Pass123!', 'Parth', 'Parth', '+919773750485', 'Prabhat Paint Industries', 'org-prabhat', 'role-buyer', 'st-active');
+      db.prepare('INSERT INTO buyer_accounts (id, corporate_email, status, is_active, created_at, updated_at, raw) VALUES (?, ?, ?, 0, ?, ?, ?)').run(
+        'legacy-buyer-prabhat', 'business@prabhatpaints.com', 'INACTIVE', nowIso, nowIso,
+        JSON.stringify({ id: 'legacy-buyer-prabhat', corporateEmail: 'business@prabhatpaints.com', mobileNumber: '9773750485', status: 'INACTIVE' })
+      );
+      db.prepare('INSERT INTO buyer_accounts (id, corporate_email, status, is_active, created_at, updated_at, raw) VALUES (?, ?, ?, 1, ?, ?, ?)').run(
+        'sibling-buyer-prabhat', 'business@prabhatpaints.com', 'ACTIVE', nowIso, nowIso,
+        JSON.stringify({ id: 'sibling-buyer-prabhat', corporateEmail: 'business@prabhatpaints.com', mobileNumber: '9111122222', status: 'ACTIVE' })
+      );
+
+      await adminAccountsQueries.convertAdminAccountRole({
+        account: {
+          id: 'usr-prabhat',
+          email: 'business@prabhatpaints.com',
+          phone: '+919773750485',
+          companyName: 'Prabhat Paint Industries',
+          name: 'Parth',
+          organizationId: 'org-prabhat',
+          role: 'buyer',
+        },
+        targetRole: 'vendor',
+        actorEmail: 'admin@procucev.com',
+      });
+      const remainingBuyers = db.prepare('SELECT id FROM buyer_accounts WHERE lower(corporate_email) = ?').all('business@prabhatpaints.com');
+      expect(remainingBuyers.map((r) => r.id)).toEqual(['sibling-buyer-prabhat']);
+
+      // KPI R2 cache invalidation coverage
+      const directoryKPIQueries = require('../src/db/directoryKPIQueries');
+      const r2Client = require('../src/services/r2Client');
+      const delSpy = jest.fn().mockResolvedValue(undefined);
+      jest.spyOn(r2Client, 'getBinding').mockReturnValue({ delete: delSpy });
+      await directoryKPIQueries.invalidateDirectoryKpiCache();
+      expect(delSpy).toHaveBeenCalledTimes(2);
+    });
   });
 });

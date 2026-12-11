@@ -534,12 +534,14 @@ describe('Login Logs API & Controller', () => {
     });
 
     describe('Category Manager Separation & Exclusion Standard', () => {
-      test('normalizes category_manager, admin, staff roles to category_manager', () => {
+      test('normalizes category_manager, admin, staff, buyer, and vendor roles dynamically with zero conflation', () => {
         const cmRow = loginLogsQueries.mapRow({ user_type: 'category_manager' });
         expect(cmRow.userType).toBe('category_manager');
+        expect(cmRow.role).toBe('category_manager');
 
         const adminRow = loginLogsQueries.mapRow({ user_type: 'admin' });
-        expect(adminRow.userType).toBe('category_manager');
+        expect(adminRow.userType).toBe('admin');
+        expect(adminRow.role).toBe('admin');
 
         const staffRow = loginLogsQueries.mapRow({ user_type: 'staff' });
         expect(staffRow.userType).toBe('category_manager');
@@ -804,6 +806,127 @@ describe('Login Logs API & Controller', () => {
         expect(res.status).toBe(400);
         expect(res.body.success).toBe(false);
         expect(res.body.error).toBe('Validation rule failed');
+      });
+
+      test('separates admin from category_manager logins dynamically via DB role and ?role= filter', async () => {
+        loginLogsQueries.inMemoryLogs.clear();
+
+        // Category manager with non-procucev domain (proves zero email hardcoding)
+        await loginLogsQueries.recordLoginLog({
+          userId: 'cm-dyn-1',
+          userName: 'Dynamic CM',
+          email: 'cm.ops@enterprise.in',
+          userType: 'category_manager',
+          role: 'category_manager',
+          portal: 'category_manager',
+        });
+        // Platform Admin with non-procucev domain
+        await loginLogsQueries.recordLoginLog({
+          userId: 'adm-dyn-1',
+          userName: 'Dynamic Admin',
+          email: 'sysadmin@enterprise.in',
+          userType: 'admin',
+          role: 'admin',
+          portal: 'admin',
+        });
+        await loginLogsQueries.recordLoginLog({
+          userId: 'buy-dyn-1',
+          userName: 'Buyer User',
+          email: 'buyer@client.in',
+          userType: 'buyer',
+        });
+
+        const cmOnly = await request(app).get('/api/login-logs?role=category_manager');
+        expect(cmOnly.status).toBe(200);
+        expect(cmOnly.body.logs).toHaveLength(1);
+        expect(cmOnly.body.logs[0].email).toBe('cm.ops@enterprise.in');
+        expect(cmOnly.body.logs[0].userType).toBe('category_manager');
+
+        // Default CM query excludes admin logs automatically
+        const cmDefault = await request(app).get('/api/login-logs');
+        expect(cmDefault.status).toBe(200);
+        expect(cmDefault.body.logs.some((l) => l.userType === 'admin')).toBe(false);
+
+        // Admin token querying ?role=admin sees only admin logs
+        const realAdminToken = authService.generateSessionToken({
+          id: 'adm-dyn-1',
+          uuid: 'adm-dyn-1',
+          email: 'sysadmin@enterprise.in',
+          role: 'admin',
+        });
+        const adminOnly = await request(app)
+          .get('/api/login-logs?role=admin')
+          .set('Authorization', `Bearer ${realAdminToken}`);
+        expect(adminOnly.status).toBe(200);
+        expect(adminOnly.body.logs).toHaveLength(1);
+        expect(adminOnly.body.logs[0].email).toBe('sysadmin@enterprise.in');
+
+        // Rejects invalid limit query with 400
+        const invalidQuery = await request(app).get('/api/login-logs?limit=999999');
+        expect(invalidQuery.status).toBe(400);
+      });
+
+      test('persists and syncs user_login_logs across SQLite storage and records admin audit on auth login/logout', async () => {
+        const { createD1SqliteDatabase, installD1Binding } = require('./fixtures/d1SqliteDatabase');
+        const storeService = require('../src/services/storeService');
+        const db = createD1SqliteDatabase();
+        installD1Binding(db);
+        const origNodeEnv = process.env.NODE_ENV;
+        jest.restoreAllMocks();
+        try {
+          loginLogsQueries.inMemoryLogs.clear();
+          const recorded = await loginLogsQueries.recordLoginLog({
+            userId: 'cm-persisted-1',
+            fullName: 'Persisted CM',
+            email: 'persisted.cm@customdomain.org',
+            role: 'category_manager',
+            portal: 'category_manager',
+            ipAddress: '10.0.0.2',
+            userAgent: 'JestAgent/1.0',
+          });
+          await loginLogsQueries.recordLogoutLog({ email: 'persisted.cm@customdomain.org', logoutReason: 'MANUAL' });
+
+          loginLogsQueries.inMemoryLogs.clear();
+          await loginLogsQueries.syncDatabaseLogs(true, { role: 'category_manager' });
+          const synced = await loginLogsQueries.listLoginLogs({ role: 'category_manager', syncDb: true });
+          expect(synced.logs.some((l) => l.id === recorded.id && l.userType === 'category_manager')).toBe(true);
+
+          // Test authController dynamic login & logout audit trail for admin vs category_manager
+          const authController = require('../src/controllers/authController');
+          const auditSpy = jest.spyOn(storeService, 'addAuditLogDurably').mockResolvedValue({ id: 'aud-1' });
+          jest.spyOn(authService, 'authenticateWithPassword').mockResolvedValue({
+            success: true,
+            token: authService.generateSessionToken({ id: 'adm-1', email: 'lead.admin@custom.org', role: 'admin' }),
+            user: { id: 'adm-1', email: 'lead.admin@custom.org', name: 'Lead Admin', role: 'admin', mobile: '+919999900001' },
+          });
+
+          const loginReq = {
+            body: { email: 'lead.admin@custom.org', password: 'Password123!' },
+            headers: { 'user-agent': 'AdminBrowser/2.0' },
+            ip: '10.1.1.1',
+          };
+          const loginRes = { json: jest.fn(), status: jest.fn().mockReturnThis() };
+          await authController.login(loginReq, loginRes, jest.fn());
+          expect(auditSpy).toHaveBeenCalledWith(expect.objectContaining({
+            userEmail: 'lead.admin@custom.org',
+            userRole: 'admin',
+          }));
+
+          const admToken = authService.generateSessionToken({ id: 'adm-1', email: 'lead.admin@custom.org', name: 'Lead Admin', role: 'admin' });
+          jest.spyOn(authService, 'revokeSessionToken').mockResolvedValue(true);
+          const logoutReq = { headers: { authorization: `Bearer ${admToken}` }, body: { logoutReason: 'MANUAL' }, ip: '10.1.1.1' };
+          const logoutRes = { json: jest.fn(), status: jest.fn().mockReturnThis() };
+          await authController.logout(logoutReq, logoutRes, jest.fn());
+          expect(auditSpy).toHaveBeenCalledTimes(2);
+
+          // Non-crashing logout when audit persistence throws
+          auditSpy.mockRejectedValueOnce(new Error('audit unavailable'));
+          await expect(authController.logout(logoutReq, logoutRes, jest.fn())).resolves.not.toThrow();
+        } finally {
+          delete globalThis.__CF_ENV__;
+          jest.restoreAllMocks();
+          process.env.NODE_ENV = origNodeEnv;
+        }
       });
     });
   });

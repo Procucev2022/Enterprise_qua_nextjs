@@ -401,7 +401,8 @@ async function findAccountById(accountId) {
 
 /**
  * Checks composite `(email, phone)` uniqueness against `idx_user_email_phone_unique`
- * (`0046_user_email_phone_composite_unique`).
+ * (`0046_user_email_phone_composite_unique`), normalising phone formatting variants
+ * (e.g. `9773750485`, `+919773750485`, `+91919773750485`) via canonical 10-digit matching.
  * - Same email + different phone -> returns no conflict (separate account allowed).
  * - Same phone + different email -> returns no conflict (separate account allowed).
  * - Same email + same phone      -> returns `{ emailConflict: true, phoneConflict: true }` (409).
@@ -411,11 +412,19 @@ async function checkDuplicateEmailOrPhone(email, normalizedPhone) {
   if (!pool.hasStorage()) {
     return { emailConflict: false, phoneConflict: false, existingUser: null };
   }
-  const cleanEmail = String(email).trim().toLowerCase();
+  const cleanEmail = identityQueries.normalizeEmail(email);
   const cleanPhone = String(normalizedPhone || '').trim();
-  const existingUser = cleanPhone
+  const canonical10 = identityQueries.canonicalPhoneDigits10(cleanPhone);
+  const canonicalE164 = canonical10.length === 10
+    ? `${identityQueries.normalizePhone(canonical10)}`
+    : cleanPhone;
+
+  let existingUser = cleanPhone
     ? await identityQueries.findUserByEmailAndPhone(cleanEmail, cleanPhone)
     : await identityQueries.findUserByEmail(cleanEmail);
+  if (!existingUser && cleanPhone && canonicalE164 && canonicalE164 !== cleanPhone) {
+    existingUser = await identityQueries.findUserByEmailAndPhone(cleanEmail, canonicalE164);
+  }
   if (!existingUser) {
     return { emailConflict: false, phoneConflict: false, existingUser: null };
   }
@@ -465,21 +474,84 @@ function invalidateAccountCaches() {
   queryCache.invalidate('user');
   queryCache.invalidate('buyer_accounts');
   queryCache.invalidate('vendors');
+  queryCache.invalidate('vendor_stat_snapshots');
   queryCache.invalidate('rfqs');
   queryCache.invalidate('auth_revoked_tokens');
 }
 
-function buildRoleProfileStatements({ targetRole, accountId, email, buyerProfile, vendorProfile, nowIso, activeFalseSql }) {
+function rowMatchesNormalizedPhone(rawText, targetPhone10) {
+  if (!targetPhone10) return true;
+  const parsed = safeParseJson(rawText);
+  if (!parsed) return false;
+  const candidate = parsed.mobileNumber || parsed.phone || parsed.mobile || '';
+  const rowPhone10 = identityQueries.canonicalPhoneDigits10(candidate);
+  return !rowPhone10 || rowPhone10 === targetPhone10;
+}
+
+async function collectProfileIdsToClean({ accountId, email, phone }) {
+  const buyerIds = new Set(accountId ? [String(accountId)] : []);
+  const vendorIds = new Set(accountId ? [String(accountId)] : []);
+  const cleanEmail = identityQueries.normalizeEmail(email);
+  const targetPhone10 = identityQueries.canonicalPhoneDigits10(phone);
+
+  if (!pool.hasStorage() || !cleanEmail) {
+    return { buyerIds: Array.from(buyerIds), vendorIds: Array.from(vendorIds) };
+  }
+
+  try {
+    const [bRes, vRes] = await Promise.all([
+      pool.query(
+        'SELECT id, raw FROM buyer_accounts WHERE id = $1 OR lower(corporate_email) = lower($2)',
+        [String(accountId || ''), cleanEmail],
+        { d1: true }
+      ),
+      pool.query(
+        'SELECT id, raw FROM vendors WHERE id = $1 OR lower(email) = lower($2)',
+        [String(accountId || ''), cleanEmail],
+        { d1: true }
+      ),
+    ]);
+    for (const row of bRes?.rows || []) {
+      if (row?.id && (String(row.id) === String(accountId) || rowMatchesNormalizedPhone(row.raw, targetPhone10))) {
+        buyerIds.add(String(row.id));
+      }
+    }
+    for (const row of vRes?.rows || []) {
+      if (row?.id && (String(row.id) === String(accountId) || rowMatchesNormalizedPhone(row.raw, targetPhone10))) {
+        vendorIds.add(String(row.id));
+      }
+    }
+  } catch {
+    // Non-fatal fallback: always still delete the exact accountId row in statements.
+  }
+
+  return { buyerIds: Array.from(buyerIds), vendorIds: Array.from(vendorIds) };
+}
+
+function buildRoleProfileStatements({
+  targetRole,
+  accountId,
+  email,
+  buyerProfile,
+  vendorProfile,
+  nowIso,
+  activeFalseSql,
+  buyerIdsToDelete = [accountId],
+  vendorIdsToDelete = [accountId],
+}) {
+  const buyerDeletes = Array.from(new Set(buyerIdsToDelete.filter(Boolean))).map((id) => ({
+    text: 'DELETE FROM buyer_accounts WHERE id = $1',
+    params: [id],
+  }));
+  const vendorDeletes = Array.from(new Set(vendorIdsToDelete.filter(Boolean))).map((id) => ({
+    text: 'DELETE FROM vendors WHERE id = $1',
+    params: [id],
+  }));
+
   if (targetRole === 'vendor') {
     return [
-      {
-        text: 'DELETE FROM buyer_accounts WHERE id = $1',
-        params: [accountId],
-      },
-      {
-        text: 'DELETE FROM vendors WHERE id = $1',
-        params: [accountId],
-      },
+      ...buyerDeletes,
+      ...vendorDeletes,
       {
         text: `INSERT INTO vendors (id, email, major_category, status, source, created_at, updated_at, raw)
                VALUES ($1, $2, $3, $4, $5, $6, $6, $7)`,
@@ -497,14 +569,8 @@ function buildRoleProfileStatements({ targetRole, accountId, email, buyerProfile
   }
 
   return [
-    {
-      text: 'DELETE FROM vendors WHERE id = $1',
-      params: [accountId],
-    },
-    {
-      text: 'DELETE FROM buyer_accounts WHERE id = $1',
-      params: [accountId],
-    },
+    ...vendorDeletes,
+    ...buyerDeletes,
     {
       text: `INSERT INTO buyer_accounts (id, corporate_email, status, is_active, created_at, updated_at, raw)
              VALUES ($1, $2, $3, ${activeFalseSql}, $4, $4, $5)`,
@@ -629,6 +695,12 @@ async function createAdminAccount({ role, email, phone, companyName, name, addre
     },
   ];
 
+  const idsToClean = await collectProfileIdsToClean({
+    accountId: userUuid,
+    email: cleanEmail,
+    phone: normalizedPhone,
+  });
+
   statements.push(
     ...buildRoleProfileStatements({
       targetRole: role,
@@ -638,6 +710,8 @@ async function createAdminAccount({ role, email, phone, companyName, name, addre
       vendorProfile,
       nowIso,
       activeFalseSql,
+      buyerIdsToDelete: idsToClean.buyerIds,
+      vendorIdsToDelete: idsToClean.vendorIds,
     })
   );
 
@@ -747,6 +821,12 @@ async function convertAdminAccountRole({ account, targetRole, actorEmail }) {
     });
   }
 
+  const idsToClean = await collectProfileIdsToClean({
+    accountId: account.id,
+    email: account.email,
+    phone,
+  });
+
   statements.push(
     ...buildRoleProfileStatements({
       targetRole,
@@ -756,6 +836,8 @@ async function convertAdminAccountRole({ account, targetRole, actorEmail }) {
       vendorProfile,
       nowIso,
       activeFalseSql,
+      buyerIdsToDelete: idsToClean.buyerIds,
+      vendorIdsToDelete: idsToClean.vendorIds,
     }),
     ...buildRevokeSessionStatements(account.id, revokedAtMs)
   );
@@ -785,15 +867,20 @@ async function convertAdminAccountRole({ account, targetRole, actorEmail }) {
 
 async function deleteAdminAccount({ account }) {
   const revokedAtMs = Date.now();
+  const idsToClean = await collectProfileIdsToClean({
+    accountId: account.id,
+    email: account.email,
+    phone: account.phone,
+  });
   const statements = [
-    {
+    ...idsToClean.buyerIds.map((id) => ({
       text: 'DELETE FROM buyer_accounts WHERE id = $1',
-      params: [account.id],
-    },
-    {
+      params: [id],
+    })),
+    ...idsToClean.vendorIds.map((id) => ({
       text: 'DELETE FROM vendors WHERE id = $1',
-      params: [account.id],
-    },
+      params: [id],
+    })),
     {
       text: 'DELETE FROM "user" WHERE uuid = $1',
       params: [account.id],
