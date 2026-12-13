@@ -130,7 +130,7 @@ export default function WorkspaceShell({ role, children }: WorkspaceShellProps) 
       <RoleNavigation onLogout={handleLogout} />
 
       <main className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden">
-        <div className="w-full max-w-[1600px] min-w-0 mx-auto px-2 sm:px-3 py-2 sm:py-2.5">{children}</div>
+        <div className="w-full min-w-0 px-3 sm:px-4 py-2.5 sm:py-3">{children}</div>
       </main>
 
       {role === 'buyer' && <InitialSetupModal />}

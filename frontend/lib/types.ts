@@ -4559,3 +4559,94 @@ export interface CategorySummaryResponse {
   rfqRecords: CategorySummaryRfqRecord[];
   quoteRecords: CategorySummaryQuoteRecord[];
 }
+
+export type BuyerDashboardTab = 'overview' | 'quote_intelligence' | 'suppliers' | 'rfqs' | 'ai_activity';
+
+export type BuyerDashboardDateRange = '7d' | '30d' | '90d' | 'all';
+
+export type BuyerDashboardActionBadge = 'COMPARE' | 'ESCALATE' | 'WEAK' | 'EXPIRING';
+
+export interface BuyerDashboardFunnelStage {
+  id: string;
+  label: string;
+  count: number;
+  barClassName: string;
+}
+
+export interface BuyerDashboardActionItem {
+  id: string;
+  badge: BuyerDashboardActionBadge;
+  title: string;
+  subtitle: string;
+  count: number;
+  targetTab: BuyerDashboardTab;
+}
+
+export interface BuyerDashboardPriceSpreadRow {
+  id: string;
+  rfqTitle: string;
+  rfqNumber: string;
+  createdDate: string;
+  quotesCount: number;
+  l1Quote: number;
+  highestQuote: number;
+  spreadAmount: number;
+  spreadPercent: number;
+  category: string;
+}
+
+export interface BuyerDashboardVendorComparison {
+  yourVendorsResponseRate: number;
+  procucevNetworkResponseRate: number;
+  quotesReceivedOwn: number;
+  quotesReceivedNetwork: number;
+  timesL1Own: number;
+  timesL1Network: number;
+  newVendorsDiscovered: number;
+  networkLowestSharePercent: number;
+}
+
+export interface BuyerDashboardCategoryRow {
+  id: string;
+  name: string;
+  count: number;
+  quotedValueLakhs: number;
+}
+
+export interface BuyerDashboardAgingBucket {
+  id: string;
+  label: string;
+  count: number;
+  tone: 'emerald' | 'slate' | 'amber' | 'rose';
+}
+
+export interface BuyerDashboardAnalyticsSnapshot {
+  activeRfqs: number;
+  awaitingCount: number;
+  quotedCount: number;
+  readyCount: number;
+  supplierResponseRate: number;
+  responseRateDeltaPts: number;
+  avgQuotesPerRfq: number;
+  timeToFirstQuoteHours: number;
+  timeToFirstQuoteFasterHours: number;
+  avgCycleTimeDays: number;
+  needsActionCount: number;
+  funnelCreatedTotal: number;
+  funnelStages: BuyerDashboardFunnelStage[];
+  biggestDropLabel: string;
+  biggestDropPercent: number;
+  noResponseYetCount: number;
+  actionQueue: BuyerDashboardActionItem[];
+  totalSpreadLakhs: number;
+  spreadAcrossRfqsCount: number;
+  priceSpreadRows: BuyerDashboardPriceSpreadRow[];
+  vendorComparison: BuyerDashboardVendorComparison;
+  categories: BuyerDashboardCategoryRow[];
+  agingBuckets: BuyerDashboardAgingBucket[];
+  deadlinesNext48h: number;
+  singleSourceRfqs: number;
+  sameVendorL1Count: number;
+  aiContactedVendors: number;
+  aiSavedHours: number;
+}

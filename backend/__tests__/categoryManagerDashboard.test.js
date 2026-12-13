@@ -74,6 +74,10 @@ describe('Category Manager Dashboard Backend Suite', () => {
       expect(customEndOnly.fromDate).toBeNull();
       expect(customEndOnly.toDate).toBeInstanceOf(Date);
 
+      const ddmmyyyyBoth = controller.resolveDateBounds('', '01-06-2026', '30-06-2026');
+      expect(ddmmyyyyBoth.fromDate).toBeInstanceOf(Date);
+      expect(ddmmyyyyBoth.toDate).toBeInstanceOf(Date);
+
       const invalidDates = controller.resolveDateBounds('', 'invalid-date', 'not-a-date');
       expect(invalidDates.fromDate).toBeNull();
       expect(invalidDates.toDate).toBeNull();
@@ -163,6 +167,7 @@ describe('Category Manager Dashboard Backend Suite', () => {
       // Raw object and raw JSON string parsing (including malformed JSON handling)
       expect(controller.getItemDate({ raw: '{"createdAt":"2026-11-08T10:00:00Z"}' })).toBeInstanceOf(Date);
       expect(controller.getItemDate({ raw: 'not-valid-json' })).toBeNull();
+      expect(controller.getItemDate({ raw: '' })).toBeNull();
       expect(controller.getItemDate({ raw: { createdAt: '2026-11-09T10:00:00Z' } })).toBeInstanceOf(Date);
       expect(controller.getItemDate({ raw: { created_at: '2026-11-10T10:00:00Z' } })).toBeInstanceOf(Date);
       expect(controller.getItemDate({ raw: { creationDate: '2026-11-11T10:00:00Z' } })).toBeInstanceOf(Date);

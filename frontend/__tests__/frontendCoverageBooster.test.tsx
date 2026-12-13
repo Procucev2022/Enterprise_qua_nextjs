@@ -439,9 +439,10 @@ describe('Frontend Master Coverage Booster Suite', () => {
       />
     );
 
-    expect(screen.getByText('Active Procurement Pipeline')).toBeInTheDocument();
+    const rfqsTab = screen.getByRole('tab', { name: UI_STRINGS.buyerDashboard.tabs.rfqs });
+    fireEvent.click(rfqsTab);
 
-    const searchInput = screen.getByPlaceholderText(/Search pipeline by RFQ#/i);
+    const searchInput = screen.getByPlaceholderText(UI_STRINGS.buyerDashboard.rfqsTab.searchPlaceholder);
     fireEvent.change(searchInput, { target: { value: 'Centrifugal' } });
     expect(screen.getByText('RFQ-2026-00421')).toBeInTheDocument();
 
@@ -450,12 +451,14 @@ describe('Frontend Master Coverage Booster Suite', () => {
     expect(screen.getByText('RFQ-2026-00420')).toBeInTheDocument();
 
     // Click Matrix button
-    const matrixBtn = screen.queryByRole('button', { name: /Comparison Matrix/i });
-    if (matrixBtn) fireEvent.click(matrixBtn);
+    const matrixBtns = screen.queryAllByRole('button', { name: UI_STRINGS.buyerDashboard.rfqsTab.openMatrix });
+    if (matrixBtns[0]) fireEvent.click(matrixBtns[0]);
 
-    // Click Ingest button
-    const ingestBtn = screen.queryByRole('button', { name: /Ingest RFQ/i });
-    if (ingestBtn) fireEvent.click(ingestBtn);
+    // Click Create RFQ button
+    const createBtn = screen.queryByRole('button', {
+      name: UI_STRINGS.buyerDashboard.aiRfqGeneratorBtn.replace(/^\+\s*/, ''),
+    });
+    if (createBtn) fireEvent.click(createBtn);
   });
 
   // ── BuyerProfilePage Extended Tests ───────────────────────────────────────
