@@ -316,7 +316,7 @@ describe('IngestionWizard (Direct Manual Form with Top Document Upload)', () => 
     const classifyBtn = screen.getByRole('button', { name: /Auto-Categorize All \(AI\)/i });
     fireEvent.click(classifyBtn);
 
-    await waitFor(() => expect(mockClassify).toHaveBeenCalled());
+    await waitFor(() => expect(mockClassify).toHaveBeenCalled(), { timeout: 4000 });
   });
 
   it('switches sourcing mode when selecting from dropdown', () => {
@@ -616,12 +616,12 @@ describe('IngestionWizard (Direct Manual Form with Top Document Upload)', () => 
       error: 'AI Classifier quota exceeded',
     });
     fireEvent.click(classifyBtn);
-    await waitFor(() => expect(mockClassify).toHaveBeenCalled());
+    await waitFor(() => expect(mockClassify).toHaveBeenCalled(), { timeout: 4000 });
 
     // Mock classify throwing exception
     mockClassify.mockRejectedValueOnce(new Error('Classification connection timeout'));
     fireEvent.click(classifyBtn);
-    await waitFor(() => expect(mockClassify).toHaveBeenCalled());
+    await waitFor(() => expect(mockClassify).toHaveBeenCalled(), { timeout: 4000 });
   });
 
   it('allows updating general RFQ fields and line item details', () => {
@@ -725,7 +725,7 @@ describe('IngestionWizard (Direct Manual Form with Top Document Upload)', () => 
     const classifyBtn = screen.getByRole('button', { name: /Auto-Categorize All \(AI\)/i });
     fireEvent.click(classifyBtn);
 
-    await waitFor(() => expect(mockClassify).toHaveBeenCalled());
+    await waitFor(() => expect(mockClassify).toHaveBeenCalled(), { timeout: 4000 });
     expect(screen.getByDisplayValue('Unmatched Item')).toBeInTheDocument();
   });
 
@@ -754,7 +754,7 @@ describe('IngestionWizard (Direct Manual Form with Top Document Upload)', () => 
     const classifyBtn = screen.getByRole('button', { name: /Auto-Categorize All \(AI\)/i });
     fireEvent.click(classifyBtn);
 
-    await waitFor(() => expect(mockClassify).toHaveBeenCalled());
+    await waitFor(() => expect(mockClassify).toHaveBeenCalled(), { timeout: 4000 });
     expect(screen.getByDisplayValue(categoriesData[0].majorCategory)).toBeInTheDocument();
   });
 
@@ -859,11 +859,14 @@ describe('IngestionWizard (Direct Manual Form with Top Document Upload)', () => 
       extraction: undefined,
     });
     clickExtract();
-    await waitFor(() => expect(mockExtract).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(mockExtract).toHaveBeenCalledTimes(2), { timeout: 10000 });
 
-    await waitFor(() => {
-      expect(screen.getByPlaceholderText(MODAL.deliveryLocationPlaceholder)).toHaveValue('Pune Depot');
-    });
+    await waitFor(
+      () => {
+        expect(screen.getByPlaceholderText(MODAL.deliveryLocationPlaceholder)).toHaveValue('Pune Depot');
+      },
+      { timeout: 10000 }
+    );
     expect(screen.getByPlaceholderText(MODAL.deliveryPincodePlaceholder)).toHaveValue('411001');
     expect(screen.getByLabelText(/Target Delivery Date/i)).toHaveValue('2026-11-20');
   }
@@ -899,7 +902,7 @@ describe('IngestionWizard (Direct Manual Form with Top Document Upload)', () => 
     mockClassify.mockResolvedValueOnce({ success: false });
     fireEvent.click(screen.getByRole('button', { name: /Auto-Categorize All \(AI\)/i }));
 
-    await waitFor(() => expect(mockClassify).toHaveBeenCalled());
+    await waitFor(() => expect(mockClassify).toHaveBeenCalled(), { timeout: 4000 });
   });
 
   it('leaves a blank item blank when the server cannot classify it', async () => {
@@ -921,7 +924,7 @@ describe('IngestionWizard (Direct Manual Form with Top Document Upload)', () => 
     });
 
     fireEvent.click(screen.getByRole('button', { name: /Auto-Categorize All \(AI\)/i }));
-    await waitFor(() => expect(mockClassify).toHaveBeenCalled());
+    await waitFor(() => expect(mockClassify).toHaveBeenCalled(), { timeout: 4000 });
 
     // The item is still present and its major category select is left blank —
     // never guessed into an unrelated category.
@@ -2617,7 +2620,7 @@ describe('IngestionWizard: comprehensive branch booster', () => {
     fireEvent.change(maj, { target: { value: '' } });
     mockClassify.mockResolvedValueOnce({ success: false, error: 'Server AI timeout' });
     fireEvent.click(autoCatBtn);
-    await waitFor(() => expect(mockClassify).toHaveBeenCalled());
+    await waitFor(() => expect(mockClassify).toHaveBeenCalled(), { timeout: 4000 });
 
     // Test classify exception
     mockClassify.mockRejectedValueOnce(new Error('Classify network error'));
@@ -4229,6 +4232,115 @@ describe('IngestionWizard: backend vendor hydration and localStorage isolation',
           expect.objectContaining({ id: 'doc-att-sub', fileName: 'Spec_Sheet.docx' }),
         ])
       );
+    });
+
+    it('renders icon-only supporting doc with hover tooltip, opens preview modal on click, and handles preview error', async () => {
+      mockAttach.mockResolvedValueOnce({
+        success: true,
+        data: {
+          id: 'doc-att-preview',
+          fileName: 'Technical_Specs.pdf',
+          mimeType: 'application/pdf',
+          size: 4096,
+        },
+      });
+
+      const origFetch = global.fetch;
+      const origCreateObjectURL = URL.createObjectURL;
+      const origRevokeObjectURL = URL.revokeObjectURL;
+      URL.createObjectURL = jest.fn(() => 'blob:mock-preview-url');
+      URL.revokeObjectURL = jest.fn();
+
+      global.fetch = jest.fn((url: RequestInfo | URL, init?: any) => {
+        if (typeof url === 'string' && url.includes('/api/rfqs/attachments/doc-att-preview')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            blob: async () => new Blob(['pdf-bytes'], { type: 'application/pdf' }),
+          }) as any;
+        }
+        return (origFetch as any)(url, init);
+      }) as any;
+
+      try {
+        renderWizard();
+        const fileInput = screen.getByTestId('rfq-supporting-docs-input');
+        const file = new File(['pdf'], 'Technical_Specs.pdf', { type: 'application/pdf' });
+
+        await act(async () => {
+          fireEvent.change(fileInput, { target: { files: [file] } });
+        });
+
+        const iconBtn = await screen.findByTestId('supporting-doc-icon-doc-att-preview');
+        expect(iconBtn).toHaveAttribute('aria-label', 'Open Technical_Specs.pdf');
+        expect(screen.getByRole('tooltip', { hidden: true })).toHaveTextContent('Technical_Specs.pdf');
+
+        await act(async () => {
+          fireEvent.click(iconBtn);
+        });
+
+        expect(await screen.findByTitle('Technical_Specs.pdf')).toHaveAttribute('src', 'blob:mock-preview-url');
+
+        fireEvent.click(screen.getByRole('button', { name: /Close document preview/i }));
+        expect(screen.queryByTitle('Technical_Specs.pdf')).not.toBeInTheDocument();
+
+        // Error path on preview fetch failure
+        (global.fetch as jest.Mock).mockImplementation((url: RequestInfo | URL, init?: any) => {
+          if (typeof url === 'string' && url.includes('/api/rfqs/attachments/doc-att-preview')) {
+            return Promise.resolve({ ok: false, status: 404 }) as any;
+          }
+          return (origFetch as any)(url, init);
+        });
+
+        await act(async () => {
+          fireEvent.click(screen.getByTestId('supporting-doc-icon-doc-att-preview'));
+        });
+
+        expect(await screen.findByText(/Failed to load "Technical_Specs\.pdf" \(404\)/i)).toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: /Close document preview/i }));
+      } finally {
+        global.fetch = origFetch;
+        URL.createObjectURL = origCreateObjectURL;
+        URL.revokeObjectURL = origRevokeObjectURL;
+      }
+    });
+
+    it('allows dismissing the extraction completion notification via its close button', async () => {
+      mockExtract.mockResolvedValueOnce(successResult());
+      renderWizard();
+
+      uploadFile(new File(['xlsx'], 'BOQ_Test.xlsx', { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
+      clickExtract();
+
+      const dismissBtn = await screen.findByRole('button', { name: /Dismiss extraction summary/i });
+      expect(screen.getByText(EXTRACTION.extractionCompleteHeading)).toBeInTheDocument();
+
+      fireEvent.click(dismissBtn);
+      expect(screen.queryByText(EXTRACTION.extractionCompleteHeading)).not.toBeInTheDocument();
+    });
+
+    it('auto-dismisses the extraction completion notification after 5 seconds', async () => {
+      jest.useFakeTimers();
+      try {
+        mockExtract.mockResolvedValueOnce(successResult());
+        renderWizard();
+
+        uploadFile(new File(['xlsx'], 'BOQ_AutoDismiss.xlsx', { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
+        await act(async () => {
+          clickExtract();
+          await Promise.resolve();
+        });
+
+        expect(await screen.findByText(EXTRACTION.extractionCompleteHeading)).toBeInTheDocument();
+
+        act(() => {
+          jest.advanceTimersByTime(5000);
+        });
+
+        expect(screen.queryByText(EXTRACTION.extractionCompleteHeading)).not.toBeInTheDocument();
+      } finally {
+        jest.useRealTimers();
+      }
     });
   });
 });

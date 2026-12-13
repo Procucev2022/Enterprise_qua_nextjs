@@ -11925,3 +11925,183 @@ Implement dynamic, database-driven login tracking, Buyer/Vendor deduplication, l
   - Append-only non-deletable `audit_logs` and date-wise filtering in `audit-log.tsx`.
 - Run `npm run qc` and ensure >= 90% coverage across statements, branches, functions, and lines.
 ```
+
+---
+
+### Prompt 561
+
+**Timestamp**: 2026-12-11T21:27:56+05:30
+
+```text
+An exact UI edit of input_742371_2.jpg redesigned for 100% full-screen page utilization, eliminating empty blank space, and maximizing the entire viewport:
+
+1. 100% Full Page & Vertical Utilization:
+- The RFQ summary table is expanded to occupy the entire remaining vertical and horizontal canvas, extending all the way down to the bottom pagination bar with a dense, comprehensive, high-capacity table showing many rows (approximately 15–18 visible data rows, fully utilizing the page height without empty whitespace).
+- Main container and table extend edge-to-edge across the content area, matching SaaS enterprise web app design systems.
+
+2. New "DATE CREATED" Column:
+- Insert a dedicated column labeled "DATE CREATED :" immediately between "RFQ NUMBER :" and "TITLE :".
+- Column header: "DATE CREATED :"
+- Each row contains clear, fully visible dates with uniform spacing (e.g., "10 Jan 2027", "08 Jan 2027", "05 Jan 2027", "01 Jan 2027", "28 Dec 2026", "27 Dec 2026", "26 Dec 2026").
+- All columns have ample, rigid minimum-width padding and clear column borders/gutters so columns never merge, overlap, or squish when zoomed in or out.
+
+3. Horizontal Scroll & No Merging:
+- At the bottom of the table container, right above the pagination bar, a prominent, clearly defined horizontal scrollbar with a styled scroll track, draggable scroll thumb, and left/right navigation arrow buttons is clearly visible.
+- Columns are kept spacious, wide, and fully separated with an explicit horizontal scroll container, ensuring column content is always distinct and unmerged even at high zoom levels.
+
+4. 100-Page Pagination Bar (Rows Per Page: 100):
+- Full-width pagination bar pinned to the bottom of the table container:
+  - Left side: "Showing 1-100 of 10,000 RFQs" and a dropdown menu selector reading "Rows per page: 100 [v]".
+  - Right side: Clean navigation controls displaying "< 1 2 3 4 5 ... 100 >" with page "1" active, showing 100 total pages.
+
+5. Top & Sidebar Consistency:
+- Left sidebar: Dashboard, Create RFQ(AI), RFQ Summary (selected with active state), Vendor Directory, Evaluation Summary, Sourcing Subscriptions, Buyer Profile, Sign Out.
+- Top metrics cards: "TOTAL RFQS RAISED 13" (or 10,000 to match pagination), "AWAITING FIRST QUOTE 7", "PORTFOLIO VALUE ₹1,38,124", "VENDORS INVITED 2000", with Mode badges.
+- Filter bar: "SEARCH RFQS", "STATUS All Statuses", "SOURCING MODE All Modes", "INTAKE SOURCE All Sources".
+- Top bar: Chrome browser frame with URL "qua.procucev.shop/buyer/rfq-summary", "PROCUCEV" logo, "QUA AI 2.0", Active Plan, Light Mode toggle, notification bell, user avatar "VE Veera".
+- Crisp typography, consistent spacing, and 100% viewport utilization.
+
+
+
+Don't create Pr after implement run locally
+```
+
+---
+
+### Prompt — 2026-12-11T21:42:35+05:30
+
+```text
+Keep the exact existing UI design, colors, fonts, borders, card styles, and component appearance of the Create RFQ page (/buyer/ingestion-wizard), with 100% viewport width utilization, zero `max-width` caps, no wasted side margins, and zero horizontal scrolling:
+
+1. Full-Width Top-to-Bottom Section Hierarchy:
+- Row 1 (100% Full Width): `Upload Source Documents & Forwarded Emails` spanning the full content width with drag-and-drop, `Select Document` / `Replace Document`, uploaded file summary, `Extract Line Items with AI`, and a single-instance dismissible extraction completion notification (shown once after extraction with a close `×` control so it can be dismissed and does not repeat/stack).
+- Row 2 (~80% / ~20% Split Row): Side-by-side grid (`grid-template-columns: minmax(0, 4fr) minmax(260px, 1fr); gap: 16px;`) with `1. RFQ Details & Delivery Terms` occupying roughly 80% on the left and `Supporting Documents (OPTIONAL)` occupying roughly 20% on the right.
+- Row 3 (100% Full Width): `2. Line Items Specification (n)` spanning the full width with `table-layout: fixed; width: 100%;`, clean column headers (`ITEM DESCRIPTION *`, `SPECIFICATION *`, `QUANTITY *`, `UNIT *`, `DIVISION *`, `CATEGORY *`, `ACTION`) with no percentage numbers underneath, and smooth vertical scrolling (`overflow-y: auto`) when `n` line items increase so the page stays balanced and synchronized.
+- Row 4 (100% Full Width): `3. Select Sourcing Mode` below the line items table, expanding vendor selection inline across the full width when Mode 1, Mode 2, or active Mode 3 is selected (never in a popup or squeezed into a narrow column), using a compact 2x2 layout when no vendor list is shown (e.g., Mode 0) and a 4-row / stacked layout when vendor cards are shown, with `Mode 3` marked `COMING SOON` when unavailable.
+
+2. Supporting Documents Icon-Only Display, Hover Tooltip & Click-to-Open:
+- When supporting documents are uploaded, display compact document icon(s) rather than inline filename text.
+- Show the document name (and open hint) in a tooltip/pop-up when hovering over the icon, and open/preview the document when clicked.
+
+3. Bottom Action Row at Page End:
+- Place `Clear Form` on the left and `Create RFQ ->` on the right together on a single horizontal row at the bottom end of the page (`display: flex; justify-content: space-between; align-items: center; width: 100%; margin-top: 16px;`), synced with form state and reset.
+
+Don't create the pr onces done run locally
+```
+
+---
+
+### Prompt — 2026-12-12T11:19:52+05:30
+
+```text
+Keep the exact existing UI design, colors, fonts, borders, card styles, and 100% full-width two-column layout of the Create RFQ page (/buyer/ingestion-wizard), with no wasted side margins, no horizontal table scrolling, and `Clear Form` (left) and `Create RFQ ->` (right) aligned together on a single horizontal row at the bottom end of the page:
+
+1. Upload Source Documents & Forwarded Emails Row (75% Left / 25% Right):
+- Make the top `Upload Source Documents & Forwarded Emails` card compact in vertical height and split horizontally into ~75% left and ~25% right.
+- Left (~75%):
+  - Before a document is uploaded: display the drag-and-drop message and the `Select Document` button together on a single horizontal line.
+  - After a document is uploaded: display the uploaded document name on a single row alongside only 2 action buttons (`Replace` and a remove/delete icon button), with no extra sub-rows or stacked text.
+- Right (~25%):
+  - Place the `Extract Line Items with AI` button cleanly in the 25% right-hand area.
+
+2. Auto-Dismissing Extraction Message (5 Seconds):
+- When line items are extracted from the uploaded document, show the extraction completion message once and automatically close/dismiss it after 5 seconds (also allowing manual close `×` if clicked earlier, and never duplicating/stacking across repeated extractions).
+
+3. Supporting Documents, Line Items Table, Sourcing Modes & Bottom Bar:
+- Keep the ~80% / ~20% row below with `1. RFQ Details & Delivery Terms` on the left and `Supporting Documents (OPTIONAL)` on the right (showing icon-only previews with hover tooltip showing the document name and click-to-open).
+- Keep `2. Line Items Specification (n)` full-width with clean column headers (no percentage numbers underneath) and zero horizontal scrolling.
+- Keep `3. Select Sourcing Mode` below the line items table with inline vendor selection when active (4-row / stacked layout when vendor cards are displayed; compact 2x2 layout when no vendor list is shown such as Mode 0; `Mode 3` marked `COMING SOON` when unavailable).
+- Keep `Clear Form` on the left and `Create RFQ ->` on the right on a single horizontal row at the bottom end of the page.
+
+after implement run locally
+```
+
+---
+
+### Prompt — 2026-12-12T11:29:09+05:30
+
+```text
+Redesign the Buyer Dashboard (/buyer/dashboard) as a clean, modern analytical workspace while preserving the exact existing navigation shell (left dark navy sidebar with RFQ Management, Vendor Management, and Account & Data groups; top utility bar with brand marks, QUA AI 2.0 badge, Active Plan / Sourcing Credits pills, theme toggle, notifications, and profile) and 100% full-width utilization with zero wasted side margins or horizontal scrolling:
+
+1. Header, Filters & Sub-Navigation Tabs:
+- Display the `Buyer Dashboard` page title with a subtle `Sample data` pill and subtitle (`Sourcing health across all RFQs • Last 30 days`) on the left, paired with a date-range dropdown (`Last 30 days`), category filter dropdown (`All categories`), and primary `+ AI RFQ Generator` button on the right.
+- Include clean horizontal sub-navigation tabs below the header: `Overview`, `Quote intelligence`, `Suppliers`, `RFQs`, and `AI activity`.
+
+2. Top KPI Metric Strip:
+- Render a full-width horizontal row of KPI cards (`Active RFQs`, `Supplier response rate`, `Avg quotes per RFQ`, `Time to first quote`, `Avg RFQ cycle time`) with bold primary figures, concise sub-labels/deltas, and a high-contrast cobalt blue `Needs my action` card with a `View action queue ->` link on the right.
+
+3. Structured Multi-Row Analytical Grid (100% Full Width, Zero Overflow):
+- Row 1 (Two Columns): `RFQ funnel` on the left (horizontal progress bars from `Created` down to `Comparison downloaded` with a callout note on the biggest drop-off) and `Action queue` on the right (`See all 17` link and actionable status rows with `COMPARE`, `ESCALATE`, `WEAK`, and `EXPIRING` badges).
+- Row 2 (Two Columns): `Quote intelligence: price spread` table/list on the left (`RFQ`, `QUOTES`, `L1 QUOTE`, `HIGHEST`, `SPREAD` with `₹` amounts and percentage spread) and `Your vendors vs Procucev network` comparison card on the right (`Your vendors` vs `Procucev network` response rates, quotes received, L1 count, new vendors discovered, and a summary callout strip).
+- Row 3 (Two Columns): `RFQs by category` on the left (horizontal category bars with count and `₹` quoted value) and `Aging & deadlines` on the right (4 bucket tiles for `0-3 days`, `4-7 days`, `8-14 days`, and `15+ days` plus deadline and single-source summary rows).
+- Bottom Strip: A compact `Qua AI` activity summary bar at the bottom with a `View AI activity ->` link.
+
+
+run locally after implemantatiojn
+```
+
+---
+
+### Prompt — 2026-12-12T20:09:53+05:30
+
+```text
+Keep the main Buyer Dashboard (/buyer/dashboard) layout, visual hierarchy, cards, colors, fonts, and sections unchanged. Apply only the following targeted feature and control changes:
+
+1. Top Horizontal Toolbar & Compact Controls:
+- Keep the main dashboard layout structure intact, place `Last 30 days`, `All categories`, and `+ Create RFQ` cleanly in the horizontal toolbar, and reduce button/pill padding, height, and font size so controls look compact and crisp.
+
+2. Quote Intelligence — RFQ Creation Date:
+- Add the RFQ creation date (`CREATED DATE`) to the Quote Intelligence price spread rows so each entry displays when the RFQ was created alongside its quote and spread figures.
+
+3. RFQs Source Filters:
+- Provide `All sources`, `Email`, `Upload RFQ`, and `Manual RFQ` filter controls for filtering RFQs by intake source.
+
+4. AI Activity Channel Filters & Follow-Up Data Fix:
+- Remove `System` from the AI Activity channel filters, keeping `All`, `Call`, `Whatsapp`, `Sms`, and `Email`.
+- Fix missing SMS and Email follow-up records so SMS and Email outreach entries fetched from the backend/database display properly instead of showing no data.
+
+5. Database-Backed Counts:
+- Ensure displayed counts and metrics match live database fetch results accurately rather than stale or hardcoded numbers.
+```
+
+## 2026-12-12T21:03:16+05:30
+
+Keep the exact existing UI design, colors, fonts, borders, card styles, sidebar navigation, top utility bar, and 100% full-width workspace of the application (/buyer/dashboard and /buyer/rfq-summary) with minimal side margins and zero horizontal scrolling, using #0B63F6 for primary blue accents, #F4F7FB for soft slate-blue background surfaces, #FFFFFF for white card panels, and #0F172A for dark ink text in Inter heading and body typography:
+
+1. Buyer Dashboard (/buyer/dashboard):
+- Single-Row Header Toolbar: Remove the `Buyer Dashboard` title, `Live data` / `Sample data` badge, and subtitle text above the tabs. Align the sub-navigation tabs (`Overview`, `Quote intelligence`, `Suppliers`, `RFQs`, `AI activity`) on the left in the same single horizontal row as `Last 30 days`, `All categories`, and `+ Create RFQ` on the right, keeping all filter labels and dropdown chevrons clearly visible without clipping or wrapping.
+- Live Database Counts: Bind KPI cards (`Active RFQs`, `Supplier response rate`, `Avg quotes per RFQ`, `Time to first quote`, `Avg RFQ cycle time`, and `Needs my action`), funnel numbers, and summary counters directly to live database fetch results (showing accurate counts or `0` when empty).
+- Quote Intelligence Created Date: Include each RFQ's creation date/timestamp (`CREATED DATE`) alongside the RFQ number and price spread metrics (`QUOTES`, `L1 QUOTE`, `HIGHEST`, `SPREAD`).
+- RFQs Source Filters: Provide compact `All sources`, `Email`, `Upload RFQ`, and `Manual RFQ` filter controls for filtering RFQs accurately.
+- AI Activity Channel Filters & Follow-Up Fix: Remove `System` from the AI Activity channel filters, keeping `All`, `Call`, `Whatsapp`, `Sms`, and `Email`, and ensure SMS and Email outreach/follow-up records from the database display properly instead of showing empty/no-data states.
+
+2. RFQ Summary (/buyer/rfq-summary):
+- Zero Horizontal Scrollbars & Viewport Fit: Make the RFQ Summary table container fill 100% of the available workspace width (`width: 100%; max-width: 100%; overflow-x: visible;`) with `table-layout: fixed; width: 100%;` and compact cell padding/font sizing so every column (`RFQ NUMBER`, `DATE CREATED`, `TITLE`, `DIVISION`, `MODE`, `SOURCE`, `STATUS`, `ITEMS`, `QUOTES`, and action controls) fits cleanly inside the viewport without horizontal overflow.
+- Remove Duplicate Scrollbars: Completely remove the double/duplicate horizontal scrollbars and bottom scroll tracks below the table so no horizontal scrollbar appears on the page or inside any table wrapper, while keeping the top filter bar (`SEARCH ... OF ... RFQS`, `STATUS`, `SOURCING MODE`, `INTAKE SOURCE`, and gear icon) and bottom pagination bar (`Showing ...`, `Rows per page`, and page controls) aligned cleanly.
+
+## 2026-12-12T21:58:13+05:30
+
+Keep the exact existing UI design, colors, fonts, borders, card styles, sidebar navigation, top utility bar, and 100% full-width workspace of the RFQ Summary page (/buyer/rfq-summary) with minimal side margins and zero horizontal scrolling, using #0B63F6 for primary blue accents, #F4F7FB for soft slate-blue background surfaces, #FFFFFF for white card panels, and #0F172A for dark ink text in Inter heading and body typography:
+
+1. Zoom & Viewport Dynamic Adaptation Without Scrollbars:
+- Make the RFQ Summary page, KPI cards (`TOTAL RFQS RAISED`, `AWAITING FIRST QUOTE`, `PORTFOLIO VALUE`, `VENDORS INVITED`), sourcing mode progress cards (`Mode 0`, `Mode 1`, `Mode 2`, `Mode 3`), filter bar (`SEARCH ... OF ... RFQS`, `STATUS`, `SOURCING MODE`, `INTAKE SOURCE`, and column customization gear icon), and data table adapt dynamically across browser zoom-in/zoom-out levels and viewport widths while maintaining 100% width utilization.
+- Prevent horizontal overflow on both the page and the table container (`width: 100%; max-width: 100%; overflow-x: hidden;` on outer/table wrappers with `table-layout: fixed; width: 100%;` and `scrollbar-width: none; -ms-overflow-style: none; &::-webkit-scrollbar { display: none; }`) so no horizontal scrollbar appears at any zoom level.
+
+2. Clean Table Columns & Pagination Footer:
+- Keep all columns (`RFQ NUMBER`, `DATE CREATED`, `TITLE`, `DIVISION`, `MODE`, `SOURCE`, `STATUS`, `ITEMS`, `QUOTES`, `BUDGET`, `TARGET DELIVERY`, and `ACTIONS` with `View Details` and `Quotes ->`) cleanly proportioned to fit inside the container without clipping or horizontal scrollbars.
+- Keep the bottom pagination footer (`Showing ...`, `Rows per page`, and page controls) aligned cleanly at the bottom of the card.
+
+## 2026-12-12T22:18:54+05:30
+
+Keep the exact existing UI design, colors, fonts, borders, card styles, sidebar navigation, top utility bar, and 100% full-width workspace of the RFQ Summary page (/buyer/rfq-summary) with minimal side margins, using #0B63F6 for primary blue accents, #F4F7FB for soft slate-blue background surfaces, #FFFFFF for white card panels, and #0F172A for dark ink text in Inter heading and body typography:
+
+1. Dynamic Table Structure & Hidden Horizontal Scrollbar:
+- Keep the RFQ Summary table's dynamic column sizing, structure, and horizontal scroll/panning behavior across zoom-in and zoom-out levels (`overflow-x: auto;` on the table scroll wrapper while keeping outer page/card containers free of unwanted horizontal overflow).
+- Hide the visible horizontal scrollbar track and thumb on the table scroll container (`scrollbar-width: none; -ms-overflow-style: none;` and `&::-webkit-scrollbar { display: none; }`) so the table structure remains intact and scrollable horizontally across zoom levels without showing any scrollbar on screen.
+
+2. KPI Cards, Sourcing Mode Cards, Filter Bar & Pagination:
+- Keep the top summary KPI row (`TOTAL RFQS RAISED`, `AWAITING FIRST QUOTE`, `PORTFOLIO VALUE`, `VENDORS INVITED`), the 4 sourcing mode cards (`Mode 0`, `Mode 1`, `Mode 2`, `Mode 3`), the filter bar (`SEARCH ... OF ... RFQS`, `STATUS`, `SOURCING MODE`, `INTAKE SOURCE`, and column customization gear icon), all table columns (`RFQ NUMBER`, `DATE CREATED`, `TITLE`, `DIVISION`, `MODE`, `SOURCE`, `STATUS`, `ITEMS`, `QUOTES`, `BUDGET`, `TARGET DELIVERY`, and `ACTIONS` with `View Details` and `Quotes ->`), and the bottom pagination footer (`Showing ...`, `Rows per page`, and page controls) aligned cleanly.
+
+## 2026-12-12T22:52:16+05:30
+
+raise the pr for all the 13 files changes and passs all the covergaes , gemini pr check ai review ready to merge in test-v3
