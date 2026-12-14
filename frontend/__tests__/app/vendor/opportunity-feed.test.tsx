@@ -2078,8 +2078,8 @@ describe('OpportunityFeed: filter handlers and onboarding source resolution', ()
     const closedDialog = screen.getByRole('dialog', { name: /Closed RFQs/i });
     expect(closedDialog).toBeInTheDocument();
 
-    // Verify fallbacks rendered: Protected (48h), General, Open, Closed badge
-    expect(within(closedDialog).getByText('Protected (48h)')).toBeInTheDocument();
+    // Verify fallbacks rendered: Protected, General, Open, Closed badge
+    expect(within(closedDialog).getByText('Protected')).toBeInTheDocument();
     expect(within(closedDialog).getByText('General')).toBeInTheDocument();
 
     // Test search branches in modal:

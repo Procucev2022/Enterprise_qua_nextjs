@@ -2074,7 +2074,7 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                           ) : isBuyerProtected48h ? (
                             <div className="flex items-center gap-1.5 text-amber-600 dark:text-amber-400">
                               <span className="font-semibold text-xs text-slate-500 dark:text-gray-400 italic">
-                                {isWithin48h ? 'Protected (48h privacy)' : 'Protected'}
+                                Protected
                               </span>
                               <span
                                 className="p-1 rounded-md bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 cursor-help inline-flex items-center"

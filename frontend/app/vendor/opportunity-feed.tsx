@@ -1293,7 +1293,7 @@ export default function OpportunityFeed({
     const canViewBuyer = !isBuyerHidden && (isDirectClient || (isSubmitted && !isWithin48h));
 
     const buyerCompanyName = isBuyerHidden
-      ? (isWithin48h ? 'Buyer details protected for 48 hours' : 'Protected')
+      ? 'Protected'
       : canViewBuyer
       ? (opp.buyer || (rfqRecord as any)?.buyerAccountName || 'Invited Buyer')
       : 'Procucev';
@@ -2994,7 +2994,7 @@ export default function OpportunityFeed({
                               const isModalWithin48h = isModalSubmitted && modalQuoteTime && (Date.now() - new Date(modalQuoteTime).getTime() < 48 * 60 * 60 * 1000);
                               const isModalHidden = Boolean(opp.buyerDetailsHidden) || Boolean((modalRfq as any)?.buyerDetailsHidden) || Boolean(isModalWithin48h);
                               const canView = !isModalHidden && (isModalDirect || (isModalSubmitted && !isModalWithin48h));
-                              return isModalHidden ? 'Protected (48h)' : canView ? (opp.buyer || 'Procurement Team') : 'Procucev';
+                              return isModalHidden ? 'Protected' : canView ? (opp.buyer || 'Procurement Team') : 'Procucev';
                             })()}
                           </td>
                           <td className="py-3 px-3 text-slate-600 dark:text-gray-400">
