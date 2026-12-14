@@ -5,7 +5,11 @@ import {
 import type {
   AIBotFeedItem,
   BuyerDashboardAnalyticsSnapshot,
+  BuyerDashboardCategoryPieSlice,
   BuyerDashboardDateRange,
+  BuyerDashboardSupplierRfqBreakdownRow,
+  BuyerDashboardSuppliersMetrics,
+  BuyerDashboardVendorSummaryResponse,
   RFQItem,
 } from '@/lib/types';
 
@@ -385,6 +389,14 @@ export function buildBuyerDashboardSnapshot(params: {
   const avgCycleTimeDays =
     cycleSamples > 0 ? Number((cycleDaysSum / cycleSamples).toFixed(1)) : 0;
 
+  const l1ByRfqId = new Map<string, number>();
+  livePriceSpreadRows.forEach((row) => l1ByRfqId.set(row.id, row.l1Quote));
+  const totalSpendAmount = filteredRfqs.reduce((acc, r) => {
+    const l1 = l1ByRfqId.get(r.id);
+    return acc + (l1 !== undefined ? l1 : Number(r.budget || 0));
+  }, 0);
+  const totalSpendLakhs = Number((totalSpendAmount / 100000).toFixed(1));
+
   const mergedFeed = buildMergedAiOutreachFeed(aiFeed, filteredRfqs);
   const aiContactedVendors = Math.max(mergedFeed.length, totalInvited);
   const aiSavedHours = aiContactedVendors > 0 ? Math.max(1, Math.round(aiContactedVendors * 0.15)) : 0;
@@ -394,6 +406,8 @@ export function buildBuyerDashboardSnapshot(params: {
     awaitingCount,
     quotedCount,
     readyCount,
+    totalSpendLakhs,
+    totalQuotations: totalQuotes,
     supplierResponseRate,
     responseRateDeltaPts: 0,
     avgQuotesPerRfq,
@@ -406,7 +420,7 @@ export function buildBuyerDashboardSnapshot(params: {
       { id: 'created', label: 'Created', count: activeRfqs, barClassName: 'bg-[#1E3A8A] dark:bg-blue-700' },
       { id: 'sent', label: 'Sent to vendors', count: sentCount, barClassName: 'bg-[#1D4ED8] dark:bg-blue-600' },
       { id: 'first_quote', label: 'First quote received', count: firstQuoteCount, barClassName: 'bg-[#3B82F6] dark:bg-blue-500' },
-      { id: 'three_plus', label: '3+ quotes received', count: readyCount, barClassName: 'bg-[#60A5FA] dark:bg-blue-400' },
+      { id: 'three_plus', label: 'Multiple quotes received', count: readyCount, barClassName: 'bg-[#60A5FA] dark:bg-blue-400' },
       { id: 'downloaded', label: 'Comparison downloaded', count: poCount, barClassName: 'bg-[#0F766E] dark:bg-teal-500' },
     ],
     biggestDropLabel: 'Sent → First quote',
@@ -437,7 +451,7 @@ export function buildBuyerDashboardSnapshot(params: {
       },
       {
         id: 'act-escalate',
-        badge: 'ESCALATE',
+        badge: 'STEP IN',
         title: `${awaitingCount} RFQs with zero responses`,
         subtitle: 'Older than 5 days • add Procucev vendors',
         count: awaitingCount,
@@ -445,7 +459,7 @@ export function buildBuyerDashboardSnapshot(params: {
       },
       {
         id: 'act-weak',
-        badge: 'WEAK',
+        badge: 'FOLLOWUP',
         title: `${singleSourceRfqs} single-quote RFQs`,
         subtitle: 'Only one vendor quoted, little competition',
         count: singleSourceRfqs,
@@ -472,5 +486,164 @@ export function buildBuyerDashboardSnapshot(params: {
     sameVendorL1Count: 0,
     aiContactedVendors,
     aiSavedHours,
+  };
+}
+
+const SUPPLIER_PIE_COLORS = ['#1D6FF2', '#10B981', '#F59E0B', '#8B5CF6', '#EC4899', '#64748B'];
+
+function formatCategoryLabel(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return 'Others';
+  return trimmed.replace(/\b([a-z])/g, (m) => m.toUpperCase());
+}
+
+function buildPieSlices(entries: Array<[string, number]>): BuyerDashboardCategoryPieSlice[] {
+  const positive = entries
+    .filter(([, count]) => Number.isFinite(count) && count > 0)
+    .sort((a, b) => b[1] - a[1]);
+
+  if (positive.length === 0) return [];
+
+  const grouped: Array<[string, number]> = positive.slice(0, 5);
+  if (positive.length > 5) {
+    const othersSum = positive.slice(5).reduce((sum, [, count]) => sum + count, 0);
+    if (othersSum > 0) {
+      const existingOthersIdx = grouped.findIndex(([name]) => name.toLowerCase() === 'others');
+      if (existingOthersIdx >= 0) {
+        grouped[existingOthersIdx] = [grouped[existingOthersIdx][0], grouped[existingOthersIdx][1] + othersSum];
+      } else {
+        grouped.push(['Others', othersSum]);
+      }
+    }
+  }
+
+  const total = grouped.reduce((sum, [, count]) => sum + count, 0);
+  return grouped.map(([name, count], idx) => ({
+    id: `slice-${idx}-${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
+    name,
+    count,
+    percent: total > 0 ? Math.round((count / total) * 1000) / 10 : 0,
+    color: SUPPLIER_PIE_COLORS[idx % SUPPLIER_PIE_COLORS.length],
+  }));
+}
+
+function isBuyerOwnedEntry(entry: { buyerId?: string; buyerAccountId?: string; source?: string; isOwnVendor?: boolean }): boolean {
+  if (entry.isOwnVendor) return true;
+  if (entry.buyerId || entry.buyerAccountId) return true;
+  return entry.source === 'buyer_vendor' || entry.source === 'private_roster';
+}
+
+interface SupplierExtendedRfq {
+  division?: string;
+  invitedVendors?: Array<{ buyerId?: string; buyerAccountId?: string; source?: string; isOwnVendor?: boolean }>;
+  empanelledVendorsCount?: number;
+  vendorIds?: string[];
+}
+
+/**
+ * Builds live database-backed metrics for the Buyer Dashboard Suppliers tab.
+ */
+export function buildBuyerSuppliersDashboardMetrics(params: {
+  rfqs: RFQItem[];
+  vendorSummary: BuyerDashboardVendorSummaryResponse | null;
+  categoryFilter?: string;
+}): BuyerDashboardSuppliersMetrics {
+  const { rfqs, vendorSummary, categoryFilter = 'all' } = params;
+  const normalizedCategory = categoryFilter.trim().toLowerCase();
+
+  const filteredRfqs = rfqs.filter((rfq) => {
+    if (String(rfq.status).toUpperCase() === 'CANCELLED') return false;
+    if (normalizedCategory === 'all' || !normalizedCategory) return true;
+    const ext = rfq as RFQItem & SupplierExtendedRfq;
+    const cat = String(ext.division || rfq.category || '').trim().toLowerCase();
+    return cat === normalizedCategory;
+  });
+
+  let yourQuotesReceived = 0;
+  let procucevQuotesSourced = 0;
+  let yourVendorsInvited = 0;
+  let procucevVendorsInvited = 0;
+
+  const rfqCategoryCounts = new Map<string, number>();
+  const invitedCategoryCounts = new Map<string, number>();
+  const rfqInvitedBreakdown: BuyerDashboardSupplierRfqBreakdownRow[] = [];
+
+  for (const rfq of filteredRfqs) {
+    const ext = rfq as RFQItem & SupplierExtendedRfq;
+    const rfqCat = String(ext.division || rfq.category || 'Others').trim() || 'Others';
+    rfqCategoryCounts.set(rfqCat, (rfqCategoryCounts.get(rfqCat) || 0) + 1);
+
+    const quotes = Array.isArray(rfq.quotes) ? rfq.quotes : [];
+    for (const q of quotes) {
+      const qRec = q as unknown as { buyerId?: string; buyerAccountId?: string; source?: string; isOwnVendor?: boolean };
+      if (isBuyerOwnedEntry(qRec) || rfq.sourcingMode === 'mode_1') {
+        yourQuotesReceived += 1;
+      } else {
+        procucevQuotesSourced += 1;
+      }
+    }
+
+    const invitedList = Array.isArray(ext.invitedVendors) ? ext.invitedVendors : [];
+    let rfqOwnInvited = 0;
+    let rfqNetworkInvited = 0;
+
+    if (invitedList.length > 0) {
+      for (const inv of invitedList) {
+        if (isBuyerOwnedEntry(inv)) {
+          rfqOwnInvited += 1;
+        } else {
+          rfqNetworkInvited += 1;
+        }
+      }
+    } else {
+      const fallbackTotal =
+        Number(ext.empanelledVendorsCount) ||
+        (Array.isArray(ext.vendorIds) ? ext.vendorIds.length : 0) ||
+        quotes.length;
+      if (rfq.sourcingMode === 'mode_1') {
+        rfqOwnInvited = fallbackTotal;
+      } else {
+        rfqNetworkInvited = fallbackTotal;
+      }
+    }
+
+    yourVendorsInvited += rfqOwnInvited;
+    procucevVendorsInvited += rfqNetworkInvited;
+
+    const totalRfqInvited = rfqOwnInvited + rfqNetworkInvited;
+    if (totalRfqInvited > 0) {
+      invitedCategoryCounts.set(rfqCat, (invitedCategoryCounts.get(rfqCat) || 0) + totalRfqInvited);
+    }
+
+    rfqInvitedBreakdown.push({
+      rfqId: rfq.id,
+      rfqNumber: rfq.rfqNumber || rfq.id,
+      title: rfq.title || rfq.rfqNumber || rfq.id,
+      category: rfqCat,
+      yourVendorsInvited: rfqOwnInvited,
+      procucevVendorsInvited: rfqNetworkInvited,
+    });
+  }
+
+  rfqInvitedBreakdown.sort(
+    (a, b) => (b.yourVendorsInvited + b.procucevVendorsInvited) - (a.yourVendorsInvited + a.procucevVendorsInvited)
+  );
+
+  const networkCategoryEntries: Array<[string, number]> = Object.entries(
+    vendorSummary?.networkCategoryCounts || {}
+  ).map(([key, count]) => [formatCategoryLabel(key), Number(count) || 0]);
+
+  return {
+    yourVendorsCount: Number(vendorSummary?.yourVendorsCount) || 0,
+    procucevNetworkVendorsCount: Number(vendorSummary?.procucevNetworkVendorsCount) || 0,
+    yourQuotesReceived,
+    procucevQuotesSourced,
+    yourVendorsInvited,
+    procucevVendorsInvited,
+    activeRfqsCount: filteredRfqs.length,
+    rfqInvitedBreakdown,
+    rfqCategoryBreakdown: buildPieSlices(Array.from(rfqCategoryCounts.entries())),
+    availableVendorCategories: buildPieSlices(networkCategoryEntries),
+    invitedVendorCategories: buildPieSlices(Array.from(invitedCategoryCounts.entries())),
   };
 }

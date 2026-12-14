@@ -6,6 +6,7 @@ import { VENDOR_DIRECTORY_QUERY_SCHEMA } from './validationSchemas';
 import { getPendingVendorFetchSignal, withVendorFetchSignal } from './vendorFetchSignal';
 import { isAbortOrPageUnloadError } from './errorUtils';
 import type {
+  BuyerDashboardVendorSummaryResponse,
   ExtractedEntity,
   FetchAllVendorsOptions,
   RFQAttachment,
@@ -1366,5 +1367,36 @@ export async function downloadAndUnlockRFQ(rfqIdOrNumber: string): Promise<{
   } catch (err: unknown) {
     logRfqTransportFailure('RFQ unlock request failed', err);
     return { success: false, error: getRfqTransportErrorMessage(err, 'Network error downloading RFQ.') };
+  }
+}
+
+/**
+ * Fetches live database-backed vendor counts and category distribution for the Buyer Dashboard Suppliers tab.
+ */
+export async function fetchBuyerDashboardVendorSummary(): Promise<BuyerDashboardVendorSummaryResponse | null> {
+  const token = authClient.getToken();
+  try {
+    const res = await fetch('/api/vendors/buyer-dashboard-summary', {
+      method: 'GET',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+    });
+    if (!res.ok) return null;
+    const body = (await res.json()) as Partial<BuyerDashboardVendorSummaryResponse>;
+    return {
+      yourVendorsCount: Number(body.yourVendorsCount) || 0,
+      procucevNetworkVendorsCount: Number(body.procucevNetworkVendorsCount) || 0,
+      networkCategoryCounts: body.networkCategoryCounts && typeof body.networkCategoryCounts === 'object'
+        ? body.networkCategoryCounts
+        : {},
+      snapshotCutoffDate: body.snapshotCutoffDate ?? null,
+    };
+  } catch (err: unknown) {
+    if (!isAbortOrPageUnloadError(err)) {
+      logRfqTransportFailure('Buyer dashboard vendor summary fetch failed', err);
+    }
+    return null;
   }
 }

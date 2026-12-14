@@ -12148,3 +12148,62 @@ check if all the payment section document vvault all areworking or not in Action
 ```text
 create the pr and merge in test-v3
 ```
+## 2026-12-14T15:00:00+05:30
+
+Keep the exact existing UI design, colors, fonts, borders, card styles, sidebar navigation, top utility bar, and 100% full-width workspace of the Buyer Dashboard (/buyer/dashboard) with minimal side margins and zero horizontal scrolling, using #0B63F6 for primary blue accents, #F4F7FB for soft slate-blue background surfaces, #FFFFFF for white card panels, and #0F172A for dark ink text in Inter heading and body typography:
+
+1. Default 7-Day Window & Fast Overview Load (5-6Seconds):
+- Change the default date range selector from `Last 30 days` to `Last 7 days` on initial load alongside `All categories`, `+ Create RFQ`, and the single-row tabs (`Overview`, `Quote intelligence`, `Suppliers`, `RFQs`, `AI activity`).
+- Optimize initial Overview data fetching and rendering (parallel queries, indexed/scoped 7-day default query, lean payload projection, and instant skeleton/cached paint) so the `Overview` tab loads completely within 5–8 seconds without blocking on secondary tabs.
+
+2. KPI Metric Strip Updates:
+- Change `Supplier response rate` to `Total spend (in lakhs)`.
+- Change `Avg quotes per RFQ` to `Total Quotations`.
+
+3. RFQ Funnel & Action Queue Labels:
+- In `RFQ funnel`, rename `3+ quotes received` to `Multiple quotes received`.
+- In `Action queue`, change `ESCALATE` to `STEP IN` and `WEAK` to `FOLLOWUP`, while keeping `COMPARE` and `EXPIRING` intact.
+
+4. Quote Intelligence Columns:
+- In `Quote intelligence: price spread`, show `RFQ`, `CREATED DATE`, `QUOTES`, and `L1 QUOTE`, removing `HIGHEST` and `SPREAD`.
+
+## 2026-12-14T15:37:00+05:30
+
+Keep the exact existing UI design, colors, fonts, borders, card styles, and layout of the Vendor Follow-Up Details modal/page using #0B63F6 for primary blue accents, #F4F7FB for soft slate-blue background surfaces, #FFFFFF for white card panels, and #0F172A for dark ink text in Inter heading and body typography:
+
+1. Actions Column with Email Button:
+- In each vendor row's `Actions` column, include `Call`, `WhatsApp`, `SMS`, and `Email` buttons aligned cleanly in a single row.
+
+2. Own-Vendor Contact Popup Only (Hide Procucev Network Vendor Details):
+- In Modes 1, 2, and 3 (and across RFQ vendor lists/follow-up views), make buyer-owned vendor names (`Buyer Vendors` / own roster) clickable to open a clean popup showing only that vendor's `Company Name`, `Email ID`, and `Phone Number`.
+- Do not open contact popups or display email IDs, phone numbers, or private contact details for Procucev network vendors; keep Procucev network vendor entries restricted to non-contact/anonymized display labels and quote/follow-up status.
+
+implemt and merge in the buyer-dashboard-7d-kpis branch only
+
+## 2026-12-14T16:32:09+05:30
+
+Keep the exact existing UI design, colors, fonts, borders, card styles, sidebar navigation, top header, and 100% full-width workspace of the Buyer Dashboard Suppliers tab with minimal side margins and zero horizontal scrollbars across all zoom levels, using #0B63F6 for primary blue accents, #F4F7FB for soft slate-blue background surfaces, #FFFFFF for white card panels, and #0F172A for dark ink text in Inter heading and body typography:
+
+1. Live Database Counts & Sub-5-Second Login / Overview / Suppliers Loading:
+- Fetch all vendor counts, invited vendor counts, and category breakdown figures directly from the database (no hardcoded static counts).
+- Optimize login, Overview, and Suppliers queries using indexed lookups, parallel query execution, lean column/aggregation projections, and server/client caching or pre-aggregation so login and page loads complete in under 5 seconds (strictly <= 5s).
+- Keep the top KPI strip (`Active RFQs`, `Total spend (in lakhs)`, `Total Quotations`, `Time to first quote`, `Avg RFQ cycle time`, and `Needs my action`) and single-row navigation/filter toolbar (`Overview`, `Quote intelligence`, `Suppliers`, `RFQs`, `AI activity` on the left; `Last 7 days` default, `All categories`, and `+ Create RFQ` on the right) aligned cleanly.
+
+2. Equal 50/50 Vendor Count Cards (Row 1 — Counts Only, No Vendor Detail Tables or Response Rate):
+- Divide Row 1 into two equal 50/50 cards side by side:
+  - Left 50%: Heading `Your Vendors`, live DB vendor count (e.g., `11`), and subtext `Total Buyer Uploaded Vendors • [N] Quotes Received` (using `Total Buyer Uploaded Vendors` instead of `Total Registered Vendors`, with no response rate metric).
+  - Right 50%: Heading `Procucev Network Vendors`, live DB vendor count (e.g., `2,032`), and subtext `Total Network Vendors Available • [N] Quotes Sourced` (with no response rate metric).
+
+3. Equal 50/50 Clickable Invited Vendor Cards & Shared RFQ Popup (Row 2):
+- Divide Row 2 into two equal 50/50 clickable count cards without inline RFQ pill tags and without any `View RFQ Breakdown ->` buttons:
+  - Left 50%: `Your Vendors Invited` showing the live DB invited vendor count across active RFQs (e.g., `58` across `14 Active RFQs`).
+  - Right 50%: `Procucev Vendors Invited` showing the live DB invited vendor count across active RFQs (e.g., `1,747` across `14 Active RFQs`).
+- Clicking either card opens a single shared floating popup (`Invited Vendors by RFQ`) displaying the RFQ-wise invited vendor counts for both `Your Vendors` and `Procucev Network Vendors`.
+
+4. Two Toggle Buttons & Two Side-by-Side Category Pie Charts with Click Popup (Row 3):
+- Keep two toggle buttons (`1. Category-wise Available Vendors` and `2. Category-wise Invited Vendors per RFQ`) and two side-by-side pie charts (`RFQ Category-wise Breakdown` and `Category-wise Available Vendor Count`) fed by live DB category counts.
+- Clicking any pie chart slice opens a floating popup showing the category details and exact vendor count numbers.
+
+## 2026-12-14T16:42:00+05:30
+
+create the pr and pass all the coverges and ready to merge in test-v3
