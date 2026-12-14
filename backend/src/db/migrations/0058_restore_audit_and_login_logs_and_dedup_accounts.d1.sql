@@ -75,29 +75,50 @@ CREATE INDEX IF NOT EXISTS idx_user_login_logs_status
 CREATE INDEX IF NOT EXISTS idx_user_login_logs_email
   ON user_login_logs (email COLLATE NOCASE);
 
--- Remove stale buyer_accounts rows whose authoritative "user" account is now a Vendor
--- (either matching by user UUID or matching email + canonical 10-digit phone).
+-- Remove stale buyer_accounts rows whose authoritative "user" UUID is now a Vendor (PK lookup).
 DELETE FROM buyer_accounts
- WHERE EXISTS (
-   SELECT 1
+ WHERE id IN (
+   SELECT u.uuid
      FROM "user" u
      JOIN role r ON r.uuid = u.role_uuid
     WHERE lower(r.role_name) IN ('vendor', 'vendorpartner', 'partialvendor', 'registration')
-      AND (
-        u.uuid = buyer_accounts.id
-        OR (
-          lower(u.email) = lower(buyer_accounts.corporate_email)
-          AND (
-            coalesce(trim(u.phone), '') = ''
-            OR (
-              length(replace(replace(coalesce(u.phone, ''), '+', ''), ' ', '')) >= 10
-              AND substr(replace(replace(coalesce(u.phone, ''), '+', ''), ' ', ''), -10)
-                = substr(replace(replace(coalesce(json_extract(buyer_accounts.raw, '$.mobileNumber'), ''), '+', ''), ' ', ''), -10)
-            )
-          )
-        )
-      )
  );
+
+-- Remove stale buyer_accounts rows matching a Vendor "user" by corporate email when user.phone is blank.
+DELETE FROM buyer_accounts
+ WHERE lower(corporate_email) IN (
+   SELECT lower(u.email)
+     FROM "user" u
+     JOIN role r ON r.uuid = u.role_uuid
+    WHERE lower(r.role_name) IN ('vendor', 'vendorpartner', 'partialvendor', 'registration')
+      AND coalesce(trim(u.phone), '') = ''
+      AND coalesce(trim(u.email), '') != ''
+ );
+
+-- Remove stale buyer_accounts rows matching a Vendor "user" by corporate email + 10-digit phone
+-- without self-referencing buyer_accounts in the subquery.
+-- Leading `lower(corporate_email) IN (...)` lets SQLite probe `idx_buyer_accounts_email_lower` first.
+DELETE FROM buyer_accounts
+ WHERE lower(corporate_email) IN (
+   SELECT lower(u.email)
+     FROM "user" u
+     JOIN role r ON r.uuid = u.role_uuid
+    WHERE lower(r.role_name) IN ('vendor', 'vendorpartner', 'partialvendor', 'registration')
+      AND coalesce(trim(u.email), '') != ''
+      AND length(replace(replace(coalesce(u.phone, ''), '+', ''), ' ', '')) >= 10
+ )
+   AND (
+     lower(corporate_email) || '|' ||
+     substr(replace(replace(coalesce(json_extract(raw, '$.mobileNumber'), ''), '+', ''), ' ', ''), -10)
+   ) IN (
+     SELECT lower(u.email) || '|' ||
+            substr(replace(replace(coalesce(u.phone, ''), '+', ''), ' ', ''), -10)
+       FROM "user" u
+       JOIN role r ON r.uuid = u.role_uuid
+      WHERE lower(r.role_name) IN ('vendor', 'vendorpartner', 'partialvendor', 'registration')
+        AND coalesce(trim(u.email), '') != ''
+        AND length(replace(replace(coalesce(u.phone, ''), '+', ''), ' ', '')) >= 10
+   );
 
 -- Remove stale vendors rows whose authoritative "user" account is now a Buyer (index probe on vendors PK).
 DELETE FROM vendors
