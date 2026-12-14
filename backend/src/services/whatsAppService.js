@@ -135,7 +135,7 @@ function _buildInvitationText({ rfqNumber, rfqTitle, deliveryDate, deliveryLocat
  */
 function _extractSendmsgMessageId(firstItem) {
   if (!firstItem || typeof firstItem !== 'object') return undefined;
-  const providerId = firstItem.messageId || firstItem.message_id || firstItem.msgid || firstItem.id;
+  const providerId = firstItem.messageId || firstItem.message_id || firstItem.msgid || firstItem.mid || firstItem.id;
   return providerId ? String(providerId) : undefined;
 }
 
