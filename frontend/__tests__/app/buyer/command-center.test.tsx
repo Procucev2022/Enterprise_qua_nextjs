@@ -1,18 +1,36 @@
 import React from 'react';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import CommandCenter from '@/app/buyer/command-center';
 import { useApp } from '@/lib/store';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import {
   buildBuyerDashboardSnapshot,
+  buildBuyerSuppliersDashboardMetrics,
   buildMergedAiOutreachFeed,
   formatDashboardDate,
   formatInrAmount,
 } from '@/app/buyer/buyerDashboardAnalytics';
+import { fetchBuyerDashboardVendorSummary } from '@/lib/rfqClient';
 import type { AIBotFeedItem, RFQItem } from '@/lib/types';
 
 jest.mock('@/lib/store', () => ({
   useApp: jest.fn(),
+}));
+
+jest.mock('@/lib/rfqClient', () => ({
+  fetchBuyerDashboardVendorSummary: jest.fn().mockResolvedValue({
+    yourVendorsCount: 11,
+    procucevNetworkVendorsCount: 2032,
+    networkCategoryCounts: {
+      'engineering spares - mechanical': 840,
+      'it & hardware': 512,
+      'civil works': 380,
+      'office & stationery': 195,
+      packaging: 60,
+      electrical: 45,
+    },
+    snapshotCutoffDate: '2026-12-13T00:00:00.000Z',
+  }),
 }));
 
 describe('app/buyer/command-center.tsx & buyerDashboardAnalytics.ts', () => {
@@ -26,6 +44,7 @@ describe('app/buyer/command-center.tsx & buyerDashboardAnalytics.ts', () => {
   const mockSetSelectedRFQForDeepDive = jest.fn();
   const mockSetDeepDiveModalOpen = jest.fn();
   const mockOpenRFQDeepDive = jest.fn();
+  const mockEnsureAIFeed = jest.fn();
 
   const mockRfqs: RFQItem[] = [
     {
@@ -151,6 +170,7 @@ describe('app/buyer/command-center.tsx & buyerDashboardAnalytics.ts', () => {
       initialSetupCompleted: true,
       isLoadingRFQs: false,
       isLoadingAIFeed: false,
+      ensureAIFeed: mockEnsureAIFeed,
       ...overrides,
     });
   };
@@ -179,6 +199,13 @@ describe('app/buyer/command-center.tsx & buyerDashboardAnalytics.ts', () => {
     expect(screen.getByText(strings.kpis.timeToFirstQuote)).toBeInTheDocument();
     expect(screen.getByText(strings.kpis.avgCycleTime)).toBeInTheDocument();
     expect(screen.getByText(strings.kpis.needsMyAction)).toBeInTheDocument();
+    expect((screen.getByLabelText(strings.dateRangeAriaLabel) as HTMLSelectElement).value).toBe('7d');
+    expect(screen.getByText('Multiple quotes received')).toBeInTheDocument();
+    expect(screen.getByText('STEP IN')).toBeInTheDocument();
+    expect(screen.getByText('FOLLOWUP')).toBeInTheDocument();
+    expect(screen.queryByText(strings.priceSpread.columns.highest)).not.toBeInTheDocument();
+    expect(screen.queryByText(strings.priceSpread.columns.spread)).not.toBeInTheDocument();
+    expect(mockEnsureAIFeed).not.toHaveBeenCalled();
 
     expect(screen.getByText(strings.funnel.title)).toBeInTheDocument();
     expect(screen.getByText(strings.actionQueue.title)).toBeInTheDocument();
@@ -234,10 +261,11 @@ describe('app/buyer/command-center.tsx & buyerDashboardAnalytics.ts', () => {
       />
     );
     expect(screen.getByText(strings.kpis.activeRfqs)).toBeInTheDocument();
+    expect(screen.getByText('0 L')).toBeInTheDocument();
     expect(screen.getAllByText('0%').length).toBeGreaterThan(0);
   });
 
-  it('switches across all sub-navigation tabs and supports RFQ search, source filters, and AI channel filters', () => {
+  it('switches across all sub-navigation tabs and supports RFQ search, source filters, and AI channel filters', async () => {
     render(
       <CommandCenter
         onNavigateToWizard={mockNavigateToWizard}
@@ -253,8 +281,45 @@ describe('app/buyer/command-center.tsx & buyerDashboardAnalytics.ts', () => {
 
     // Suppliers tab
     fireEvent.click(screen.getByRole('tab', { name: strings.tabs.suppliers }));
-    fireEvent.click(screen.getByText(strings.vendorComparison.openDirectoryBtn));
-    expect(mockNavigateToDirectory).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(fetchBuyerDashboardVendorSummary).toHaveBeenCalled();
+    });
+    expect(screen.getByText(strings.suppliersTab.yourVendorsHeading)).toBeInTheDocument();
+    expect(screen.getByText(strings.suppliersTab.procucevNetworkHeading)).toBeInTheDocument();
+    expect(screen.getByText('2,032')).toBeInTheDocument();
+
+    // Open and close shared Invited Vendors by RFQ popup
+    fireEvent.click(screen.getByText(strings.suppliersTab.yourVendorsInvitedHeading));
+    expect(screen.getByRole('dialog', { name: strings.suppliersTab.invitedPopupTitle })).toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole('button', { name: strings.suppliersTab.closePopup })[0]);
+    expect(screen.queryByRole('dialog', { name: strings.suppliersTab.invitedPopupTitle })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByText(strings.suppliersTab.procucevVendorsInvitedHeading));
+    expect(screen.getByRole('dialog', { name: strings.suppliersTab.invitedPopupTitle })).toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole('button', { name: strings.suppliersTab.closePopup })[1]);
+    expect(screen.queryByRole('dialog', { name: strings.suppliersTab.invitedPopupTitle })).not.toBeInTheDocument();
+
+    // Toggle category pie charts & open slice popup via SVG slice, keyboard, and legend
+    fireEvent.click(screen.getByRole('button', { name: strings.suppliersTab.toggleInvited }));
+    expect(screen.getByText(strings.suppliersTab.invitedVendorPieTitle)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: strings.suppliersTab.toggleAvailable }));
+    expect(screen.getByText(strings.suppliersTab.availableVendorPieTitle)).toBeInTheDocument();
+
+    const sliceButtons = screen.getAllByRole('button', { name: /Engineering Spares - Mechanical/i });
+    fireEvent.click(sliceButtons[0]);
+    expect(screen.getByRole('dialog', { name: 'Engineering Spares - Mechanical' })).toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole('button', { name: strings.suppliersTab.closePopup })[0]);
+    expect(screen.queryByRole('dialog', { name: 'Engineering Spares - Mechanical' })).not.toBeInTheDocument();
+
+    fireEvent.keyDown(sliceButtons[0], { key: 'Enter' });
+    expect(screen.getByRole('dialog', { name: 'Engineering Spares - Mechanical' })).toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole('button', { name: strings.suppliersTab.closePopup })[1]);
+
+    if (sliceButtons[1]) {
+      fireEvent.click(sliceButtons[1]);
+      expect(screen.getByRole('dialog', { name: 'Engineering Spares - Mechanical' })).toBeInTheDocument();
+      fireEvent.click(screen.getAllByRole('button', { name: strings.suppliersTab.closePopup })[0]);
+    }
 
     // RFQs tab
     fireEvent.click(screen.getByRole('tab', { name: strings.tabs.rfqs }));
@@ -288,6 +353,7 @@ describe('app/buyer/command-center.tsx & buyerDashboardAnalytics.ts', () => {
 
     // AI activity tab via bottom strip
     fireEvent.click(screen.getByText(strings.aiStrip.viewAiActivity));
+    expect(mockEnsureAIFeed).toHaveBeenCalled();
     expect(screen.getByText('Call Connected with Rajesh')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'system' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'sms' })).toBeInTheDocument();
@@ -558,5 +624,170 @@ describe('app/buyer/command-center.tsx & buyerDashboardAnalytics.ts', () => {
 
     fireEvent.click(screen.getByRole('tab', { name: strings.tabs.aiActivity }));
     expect(screen.getByText(strings.aiTab.emptyFeed)).toBeInTheDocument();
+  });
+
+  it('builds live Suppliers tab metrics with category filtering and pie grouping', () => {
+    const sampleRfqs = [
+      {
+        id: 'rfq-1',
+        rfqNumber: 'RFQ-1',
+        title: 'Valves',
+        category: 'Engineering Spares - Mechanical',
+        sourcingMode: 'mode_2',
+        status: 'QUOTES_RECEIVED',
+        invitedVendors: [
+          { vendorId: 'v1', buyerId: 'ba-1', source: 'buyer_vendor' },
+          { vendorId: 'v2', source: 'network' },
+        ],
+        quotes: [
+          { id: 'q1', vendorId: 'v1', buyerId: 'ba-1', totalPrice: 1000 },
+          { id: 'q2', vendorId: 'v2', totalPrice: 900 },
+        ],
+      },
+      {
+        id: 'rfq-2',
+        rfqNumber: 'RFQ-2',
+        title: 'Cancelled',
+        category: 'IT & Hardware',
+        sourcingMode: 'mode_1',
+        status: 'CANCELLED',
+        quotes: [],
+      },
+    ] as unknown as RFQItem[];
+
+    const metrics = buildBuyerSuppliersDashboardMetrics({
+      rfqs: sampleRfqs,
+      vendorSummary: {
+        yourVendorsCount: 11,
+        procucevNetworkVendorsCount: 2032,
+        networkCategoryCounts: {
+          'engineering spares - mechanical': 840,
+          'it & hardware': 512,
+          'civil works': 380,
+          'office & stationery': 195,
+          packaging: 60,
+          electrical: 45,
+        },
+        snapshotCutoffDate: null,
+      },
+    });
+
+    expect(metrics.activeRfqsCount).toBe(1);
+    expect(metrics.yourVendorsInvited).toBe(1);
+    expect(metrics.procucevVendorsInvited).toBe(1);
+    expect(metrics.yourQuotesReceived).toBe(1);
+    expect(metrics.procucevQuotesSourced).toBe(1);
+    expect(metrics.availableVendorCategories.some((s) => s.name === 'Others')).toBe(true);
+
+    const filtered = buildBuyerSuppliersDashboardMetrics({
+      rfqs: sampleRfqs,
+      vendorSummary: null,
+      categoryFilter: 'IT & Hardware',
+    });
+    expect(filtered.activeRfqsCount).toBe(0);
+    expect(filtered.rfqCategoryBreakdown).toEqual([]);
+
+    const fallbackMetrics = buildBuyerSuppliersDashboardMetrics({
+      rfqs: [
+        {
+          id: 'rfq-own-fb',
+          rfqNumber: 'RFQ-OWN',
+          title: 'Own fallback',
+          category: 'Pipes',
+          sourcingMode: 'mode_1',
+          status: 'ACTIVE',
+          empanelledVendorsCount: 4,
+          quotes: [{ id: 'q-own', vendorId: 'v1', totalPrice: 500 }],
+        },
+        {
+          id: 'rfq-net-fb',
+          rfqNumber: 'RFQ-NET',
+          title: 'Net fallback',
+          category: 'Cables',
+          sourcingMode: 'mode_0',
+          status: 'ACTIVE',
+          vendorIds: ['v2', 'v3'],
+          quotes: [],
+        },
+      ] as unknown as RFQItem[],
+      vendorSummary: {
+        yourVendorsCount: 2,
+        procucevNetworkVendorsCount: 100,
+        networkCategoryCounts: { pipes: 60, cables: 40 },
+        snapshotCutoffDate: null,
+      },
+    });
+    expect(fallbackMetrics.yourVendorsInvited).toBe(4);
+    expect(fallbackMetrics.procucevVendorsInvited).toBe(2);
+    expect(fallbackMetrics.yourQuotesReceived).toBe(1);
+  });
+
+  it('renders single-slice circle pie and empty-state Suppliers popups cleanly', async () => {
+    const singleCategoryRfq = [
+      {
+        id: 'rfq-single',
+        rfqNumber: 'RFQ-SINGLE-1',
+        title: 'Single Category Valve',
+        category: 'Valves',
+        sourcingMode: 'mode_1',
+        status: 'ACTIVE',
+        quotes: [],
+      },
+    ] as unknown as RFQItem[];
+
+    (useApp as jest.Mock).mockReturnValue({
+      rfqs: singleCategoryRfq,
+      aiFeed: [],
+      setSelectedRFQForMatrix: mockSetSelectedRFQForMatrix,
+      selectedRFQForDeepDive: null,
+      setSelectedRFQForDeepDive: mockSetSelectedRFQForDeepDive,
+      deepDiveModalOpen: false,
+      setDeepDiveModalOpen: mockSetDeepDiveModalOpen,
+      openRFQDeepDive: mockOpenRFQDeepDive,
+      isLoadingRFQs: false,
+      isLoadingAIFeed: false,
+      ensureAIFeed: mockEnsureAIFeed,
+    });
+
+    render(
+      <CommandCenter
+        onNavigateToWizard={mockNavigateToWizard}
+        onNavigateToMatrix={mockNavigateToMatrix}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('tab', { name: strings.tabs.suppliers }));
+    await waitFor(() => expect(fetchBuyerDashboardVendorSummary).toHaveBeenCalled());
+
+    const singleSlice = screen.getAllByRole('button', { name: /Valves: 1/i })[0];
+    fireEvent.keyDown(singleSlice, { key: ' ' });
+    expect(screen.getByRole('dialog', { name: 'Valves' })).toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole('button', { name: strings.suppliersTab.closePopup })[0]);
+
+    // Also test empty RFQs invited popup
+    (useApp as jest.Mock).mockReturnValue({
+      rfqs: [],
+      aiFeed: [],
+      setSelectedRFQForMatrix: mockSetSelectedRFQForMatrix,
+      selectedRFQForDeepDive: null,
+      setSelectedRFQForDeepDive: mockSetSelectedRFQForDeepDive,
+      deepDiveModalOpen: false,
+      setDeepDiveModalOpen: mockSetDeepDiveModalOpen,
+      openRFQDeepDive: mockOpenRFQDeepDive,
+      isLoadingRFQs: false,
+      isLoadingAIFeed: false,
+      ensureAIFeed: mockEnsureAIFeed,
+    });
+
+    render(
+      <CommandCenter
+        onNavigateToWizard={mockNavigateToWizard}
+        onNavigateToMatrix={mockNavigateToMatrix}
+      />
+    );
+    const tabs = screen.getAllByRole('tab', { name: strings.tabs.suppliers });
+    fireEvent.click(tabs[1]);
+    fireEvent.click(screen.getAllByText(strings.suppliersTab.yourVendorsInvitedHeading)[1]);
+    expect(screen.getByText(strings.suppliersTab.invitedPopupEmpty)).toBeInTheDocument();
   });
 });
