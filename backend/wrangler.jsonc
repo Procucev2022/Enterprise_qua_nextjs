@@ -260,6 +260,7 @@
       "vars": {
         "NODE_ENV": "development",
         "DAILY_RFQ_REPORT_EMAILS": "veerababu.v@procucev.com",
+        "RFQ_MINOR_SHORTFALL_ALERT_EMAILS": "gmtrfqprocucev@gmail.com,anshul.goel@procucev.com,veerababu.v@procucev.com",
         "EMAIL_GATEWAY_ENABLED": "true",
         "EMAIL_GATEWAY_POLL_MS": "60000",
         "EMAIL_GATEWAY_AUTO_REGISTER": "true",

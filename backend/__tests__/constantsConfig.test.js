@@ -1050,7 +1050,6 @@ describe('free trial credits, moved message objects and ticket constants', () =>
     expect(duplicates).toEqual([]);
     expect(rawWrangler).toContain('quateam@procucev.com');
     expect(rawWrangler).toContain('sudheer.kangala@procucev.com');
-    expect(rawWrangler).not.toContain('anshul.goel@procucev.com');
     expect(constantsSource).toContain('EXCLUDED_DAILY_REPORT_RECIPIENTS');
 
     expect(wrangler.triggers?.crons).toContain('* * * * *');
@@ -1065,6 +1064,7 @@ describe('free trial credits, moved message objects and ticket constants', () =>
     expect(prodVars.EMAIL_GATEWAY_AUTO_REGISTER).toBe('true');
     expect(prodVars.EMAIL_GATEWAY_TRUSTED_FORWARDERS).toBe('invitations@procucev.com,invitations@procucev.store');
     expect(prodVars.DAILY_RFQ_REPORT_EMAILS).not.toContain('gmtrfq@procucev.com');
+    expect(prodVars.DAILY_RFQ_REPORT_EMAILS).not.toContain('anshul.goel@procucev.com');
     expect(prodVars.VENDOR_INVITE_GATEWAY_ENABLED).toBe('true');
     expect(prodVars.VENDOR_DIRECT_RFQ_GATEWAY_ENABLED).toBe('true');
     expect(prodVars.VENDOR_INVITE_EMAIL_ADDRESS).toBe('invitations@procucev.com');
@@ -1083,6 +1083,7 @@ describe('free trial credits, moved message objects and ticket constants', () =>
     expect(wrangler.env?.production?.r2_buckets?.[0]?.bucket_name).toBe('procucev-prod');
 
     const testVars = wrangler.env?.test?.vars || {};
+    expect(testVars.DAILY_RFQ_REPORT_EMAILS).not.toContain('anshul.goel@procucev.com');
     expect(testVars.EMAIL_GATEWAY_ENABLED).toBe('true');
     expect(testVars.EMAIL_GATEWAY_POLL_MS).toBe('60000');
     expect(testVars.EMAIL_GATEWAY_AUTO_REGISTER).toBe('true');
@@ -1096,6 +1097,9 @@ describe('free trial credits, moved message objects and ticket constants', () =>
     expect(testVars.VENDOR_DIRECT_RFQ_GATEWAY_ENABLED).toBe('true');
     expect(testVars.VENDOR_INVITE_EMAIL_ADDRESS).toBe('invitationsprocucev@gmail.com');
     expect(testVars.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS).toBe('gmtrfqprocucev@gmail.com');
+    expect(testVars.RFQ_MINOR_SHORTFALL_ALERT_EMAILS).toBe(
+      'gmtrfqprocucev@gmail.com,anshul.goel@procucev.com,veerababu.v@procucev.com'
+    );
     expect(testVars.VENDOR_EMAIL_GATEWAY_ENABLED).toBeUndefined();
     expect(testVars.VENDOR_INVITE_GMAIL_SENDER_EMAIL).toBeUndefined();
     expect(testVars.VENDOR_DIRECT_RFQ_GMAIL_SENDER_EMAIL).toBeUndefined();

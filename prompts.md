@@ -12106,14 +12106,14 @@ Keep the exact existing UI design, colors, fonts, borders, card styles, sidebar 
 
 raise the pr for all the 13 files changes and passs all the covergaes , gemini pr check ai review ready to merge in test-v3
 
+## 2026-12-14T10:25:01+05:30
+
+Check in dev also this email template send gmtrfq@procucev.com or not?
+
+## 2026-12-14T10:31:04+05:30
+
+for  dev change from gmtrfq@procucev.com to gmtrfqprocucev@gmail.com
+
 ## 2026-12-14T10:42:00+05:30
 
 create the pr and pass all the coverages to merge in test-v3
-
-## 2026-12-14T10:30:27+05:30
-
-The code already merged in test-v3 then why the old dashboard is showing?
-
-## 2026-12-14T10:36:25+05:30
-
-how to fix it deploy the code 
