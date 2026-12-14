@@ -349,6 +349,23 @@ describe('WhatsApp Service Unit Tests', () => {
       expect(res.link).toContain('https://wa.me/919876543210');
     });
 
+    test('treats sendmsg.in array response with mid field as sent and captures messageId', async () => {
+      global.fetch = jest.fn().mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify([{ mid: '94351710136516331812231775245747684321', to: '919876543210' }]),
+      });
+
+      const res = await whatsAppService.sendRFQInvitationWhatsApp({
+        phone: '9876543210',
+        rfqNumber: 'RFQ-MID-01',
+      });
+
+      expect(res.success).toBe(true);
+      expect(res.status).toBe(WHATSAPP_SEND_STATUS.SENT);
+      expect(res.messageId).toBe('94351710136516331812231775245747684321');
+    });
+
     test('reports link_only with the provider error when the Meta Cloud API returns an error payload', async () => {
       process.env.WHATSAPP_PHONE_NUMBER_ID = 'meta-phone-1';
       process.env.WHATSAPP_ACCESS_TOKEN = 'meta-token-1';
