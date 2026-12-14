@@ -1969,7 +1969,7 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                     
                     const isQuoteSubmitted = !!quote || opp.status === 'submitted';
                     const quoteSubmittedAt = quote?.submittedAt || null;
-                    const isWithin48h = isQuoteSubmitted && quoteSubmittedAt && (Date.now() - new Date(quoteSubmittedAt).getTime() < 48 * 60 * 60 * 1000);
+                    const isWithin48h = !isDirectBuyer && isQuoteSubmitted && quoteSubmittedAt && (Date.now() - new Date(quoteSubmittedAt).getTime() < 48 * 60 * 60 * 1000);
                     const isBuyerProtected48h = Boolean(isWithin48h) || Boolean(opp.buyerDetailsHidden) || Boolean((rfqRecord as { buyerDetailsHidden?: boolean } | undefined)?.buyerDetailsHidden);
                     const canViewBuyerDetails = !isBuyerProtected48h && (isDirectBuyer || (isQuoteSubmitted && !isWithin48h));
 
