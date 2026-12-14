@@ -1268,13 +1268,34 @@ function SupplierCategoryPieChart({
   onSelectSlice,
 }: SupplierCategoryPieChartProps) {
   const total = slices.reduce((sum, s) => sum + s.count, 0);
+  if (slices.length === 0 || total === 0) {
+    return (
+      <div className="space-y-3">
+        <div>
+          <h3 className="text-sm font-bold text-[#0F172A] dark:text-white">{title}</h3>
+          <p className="text-xs text-slate-500 dark:text-gray-400">{subtitle}</p>
+        </div>
+        <div className="rounded-lg border border-dashed border-slate-200 dark:border-gray-800 py-8 text-center text-xs text-slate-500 dark:text-gray-400">
+          {emptyText}
+        </div>
+      </div>
+    );
+  }
+
   const cx = 72;
   const cy = 72;
   const r = 64;
 
+  const handleSliceKeyDown = (e: React.KeyboardEvent, slice: BuyerDashboardCategoryPieSlice) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      onSelectSlice(slice);
+    }
+  };
+
   let cumulativeAngle = -Math.PI / 2;
   const segments = slices.map((slice) => {
-    const ratio = total > 0 ? slice.count / total : 0;
+    const ratio = slice.count / total;
     const sweep = ratio * Math.PI * 2;
     const startAngle = cumulativeAngle;
     const endAngle = cumulativeAngle + sweep;
@@ -1305,59 +1326,44 @@ function SupplierCategoryPieChart({
         <p className="text-xs text-slate-500 dark:text-gray-400">{subtitle}</p>
       </div>
 
-      {slices.length === 0 || total === 0 ? (
-        <div className="rounded-lg border border-dashed border-slate-200 dark:border-gray-800 py-8 text-center text-xs text-slate-500 dark:text-gray-400">
-          {emptyText}
-        </div>
-      ) : (
-        <div className="flex flex-col sm:flex-row items-center gap-4">
-          <svg
-            viewBox="0 0 144 144"
-            className="w-36 h-36 shrink-0"
-            role="img"
-            aria-label={title}
-          >
-            {segments.map(({ slice, pathD, labelX, labelY }) => (
-              <g key={slice.id}>
-                {pathD ? (
-                  <path
-                    d={pathD}
-                    fill={slice.color}
-                    stroke="#ffffff"
-                    strokeWidth="2"
-                    className="cursor-pointer hover:opacity-90 transition-opacity"
-                    role="button"
-                    tabIndex={0}
-                    aria-label={`${slice.name}: ${slice.count} (${slice.percent}%)`}
-                    onClick={() => onSelectSlice(slice)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        onSelectSlice(slice);
-                      }
-                    }}
-                  />
-                ) : (
-                  <circle
-                    cx={cx}
-                    cy={cy}
-                    r={r}
-                    fill={slice.color}
-                    stroke="#ffffff"
-                    strokeWidth="2"
-                    className="cursor-pointer hover:opacity-90 transition-opacity"
-                    role="button"
-                    tabIndex={0}
-                    aria-label={`${slice.name}: ${slice.count} (${slice.percent}%)`}
-                    onClick={() => onSelectSlice(slice)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        onSelectSlice(slice);
-                      }
-                    }}
-                  />
-                )}
+      <div className="flex flex-col sm:flex-row items-center gap-4">
+        <svg
+          viewBox="0 0 144 144"
+          className="w-36 h-36 shrink-0"
+          role="img"
+          aria-label={title}
+        >
+          {segments.map(({ slice, pathD, labelX, labelY }) => (
+            <g key={slice.id}>
+              {pathD ? (
+                <path
+                  d={pathD}
+                  fill={slice.color}
+                  stroke="#ffffff"
+                  strokeWidth="2"
+                  className="cursor-pointer hover:opacity-90 transition-opacity"
+                  role="button"
+                  tabIndex={0}
+                  aria-label={`${slice.name}: ${slice.count} (${slice.percent}%)`}
+                  onClick={() => onSelectSlice(slice)}
+                  onKeyDown={(e) => handleSliceKeyDown(e, slice)}
+                />
+              ) : (
+                <circle
+                  cx={cx}
+                  cy={cy}
+                  r={r}
+                  fill={slice.color}
+                  stroke="#ffffff"
+                  strokeWidth="2"
+                  className="cursor-pointer hover:opacity-90 transition-opacity"
+                  role="button"
+                  tabIndex={0}
+                  aria-label={`${slice.name}: ${slice.count} (${slice.percent}%)`}
+                  onClick={() => onSelectSlice(slice)}
+                  onKeyDown={(e) => handleSliceKeyDown(e, slice)}
+                />
+              )}
                 {slice.percent >= 8 && (
                   <text
                     x={slices.length === 1 ? cx : labelX}
@@ -1397,7 +1403,6 @@ function SupplierCategoryPieChart({
             ))}
           </div>
         </div>
-      )}
     </div>
   );
 }

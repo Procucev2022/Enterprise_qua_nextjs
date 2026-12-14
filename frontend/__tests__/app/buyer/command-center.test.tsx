@@ -299,9 +299,14 @@ describe('app/buyer/command-center.tsx & buyerDashboardAnalytics.ts', () => {
     fireEvent.click(screen.getAllByRole('button', { name: strings.suppliersTab.closePopup })[1]);
     expect(screen.queryByRole('dialog', { name: strings.suppliersTab.invitedPopupTitle })).not.toBeInTheDocument();
 
-    // Toggle category pie charts & open slice popup via SVG slice, keyboard, and legend
+    // Toggle category pie charts & open slice popup in BOTH invited & available modes + keyboard branches
     fireEvent.click(screen.getByRole('button', { name: strings.suppliersTab.toggleInvited }));
     expect(screen.getByText(strings.suppliersTab.invitedVendorPieTitle)).toBeInTheDocument();
+    const invitedSliceBtn = screen.getAllByRole('button', { name: /Engineering/i })[0];
+    if (invitedSliceBtn) {
+      fireEvent.click(invitedSliceBtn);
+      fireEvent.click(screen.getAllByRole('button', { name: strings.suppliersTab.closePopup })[0]);
+    }
     fireEvent.click(screen.getByRole('button', { name: strings.suppliersTab.toggleAvailable }));
     expect(screen.getByText(strings.suppliersTab.availableVendorPieTitle)).toBeInTheDocument();
 
@@ -315,8 +320,17 @@ describe('app/buyer/command-center.tsx & buyerDashboardAnalytics.ts', () => {
     expect(screen.getByRole('dialog', { name: 'Engineering Spares - Mechanical' })).toBeInTheDocument();
     fireEvent.click(screen.getAllByRole('button', { name: strings.suppliersTab.closePopup })[1]);
 
-    if (sliceButtons[1]) {
-      fireEvent.click(sliceButtons[1]);
+    // Tab key does not open popup
+    fireEvent.keyDown(sliceButtons[0], { key: 'Tab' });
+    expect(screen.queryByRole('dialog', { name: 'Engineering Spares - Mechanical' })).not.toBeInTheDocument();
+
+    // Re-click Suppliers tab within 30s to hit cache guard
+    fireEvent.click(screen.getByRole('tab', { name: strings.tabs.overview }));
+    fireEvent.click(screen.getByRole('tab', { name: strings.tabs.suppliers }));
+
+    const refreshedSliceButtons = screen.getAllByRole('button', { name: /Engineering Spares - Mechanical/i });
+    if (refreshedSliceButtons[1]) {
+      fireEvent.click(refreshedSliceButtons[1]);
       expect(screen.getByRole('dialog', { name: 'Engineering Spares - Mechanical' })).toBeInTheDocument();
       fireEvent.click(screen.getAllByRole('button', { name: strings.suppliersTab.closePopup })[0]);
     }

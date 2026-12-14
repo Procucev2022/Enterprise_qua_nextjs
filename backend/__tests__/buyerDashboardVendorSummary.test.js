@@ -156,6 +156,66 @@ describe('GET /api/vendors/buyer-dashboard-summary', () => {
       },
       snapshotCutoffDate: null,
     });
+
+    // Also test in-memory admin with buyerId=all, buyer with null sub, and large-DB snapshot-null skip
+    const adminMemRes = await request(app)
+      .get('/api/vendors/buyer-dashboard-summary?buyerId=all')
+      .set('x-test-role', 'admin');
+    expect(adminMemRes.status).toBe(200);
+    expect(adminMemRes.body.yourVendorsCount).toBe(2);
+
+    const adminFilteredMemRes = await request(app)
+      .get('/api/vendors/buyer-dashboard-summary?buyerId=other-ba')
+      .set('x-test-role', 'admin');
+    expect(adminFilteredMemRes.body.yourVendorsCount).toBe(1);
+
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+    jest.spyOn(vendorStatSnapshotQueries, 'getVendorTotals').mockResolvedValue({
+      publicActive: 10000,
+      buyerUploaded: 5,
+    });
+    jest.spyOn(vendorStatSnapshotQueries, 'getPublicVendorCategoryCounts').mockResolvedValue(null);
+    const largeRes = await request(app)
+      .get('/api/vendors/buyer-dashboard-summary')
+      .set('x-test-role', 'admin');
+    expect(largeRes.body.networkCategoryCounts).toEqual({});
+    expect(largeRes.body.snapshotCutoffDate).toBeNull();
+
+    // Cover empty totals fields, null ownPage/publicPage, missing sub/email, null vendor entry, and empty category
+    jest.spyOn(storeService, 'getBuyerAccountByEmail').mockResolvedValue(null);
+    jest.spyOn(domainQueries, 'getVendorsPageFromDB')
+      .mockResolvedValue(null);
+    jest.spyOn(vendorStatSnapshotQueries, 'getVendorTotals').mockResolvedValueOnce({}).mockResolvedValueOnce(null);
+    jest.spyOn(vendorStatSnapshotQueries, 'getPublicVendorCategoryCounts').mockResolvedValue(null);
+    jest.spyOn(storeService, 'getVendors')
+      .mockResolvedValueOnce([null, { id: 'v-nocat', status: 'ACTIVE' }])
+      .mockResolvedValueOnce(undefined);
+
+    const resZeroTotals = await request(app)
+      .get('/api/vendors/buyer-dashboard-summary')
+      .set('x-test-role', 'admin');
+    expect(resZeroTotals.body).toEqual({
+      yourVendorsCount: 0,
+      procucevNetworkVendorsCount: 0,
+      networkCategoryCounts: {},
+      snapshotCutoffDate: null,
+    });
+
+    await getBuyerDashboardVendorSummary(
+      { user: { role: 'buyer' }, query: {} },
+      { json: jest.fn((b) => b) },
+      jest.fn()
+    );
+    await getBuyerDashboardVendorSummary(
+      { user: { role: 'buyer', email: 'onlyemail@example.com' }, query: {} },
+      { json: jest.fn((b) => b) },
+      jest.fn()
+    );
+    await getBuyerDashboardVendorSummary(
+      { query: {} },
+      { json: jest.fn((b) => b) },
+      jest.fn()
+    );
   });
 
   it('forwards unexpected errors to Express next(err)', async () => {
