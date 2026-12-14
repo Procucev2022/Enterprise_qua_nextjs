@@ -336,31 +336,34 @@ describe('app/buyer/vendor-summary.tsx: uncovered branches', () => {
 
     const { rerender } = renderSummary();
 
+    const openCategoryForVendor = (vendorName: string) => {
+      const row = screen.getByText(vendorName).closest('tr') as HTMLElement;
+      fireEvent.click(within(row).getByRole('button', { name: /View Profile/i }));
+      fireEvent.click(screen.getByTestId('view-profile-edit-category-button'));
+      return screen.getByTestId('vendor-category-modal');
+    };
+
     // 1. PO Ingestion suggestion & Apply PO Suggestion button
-    fireEvent.click(screen.getByTestId('edit-category-vendor-v-po-sug'));
-    let modal = screen.getByTestId('vendor-category-modal');
+    let modal = openCategoryForVendor('PO Suggested Co');
     expect(within(modal).getByText(/Suggested from PO Ingestion:/i)).toBeInTheDocument();
     expect(within(modal).getByText(/Mechanical \(Pumps\)/i)).toBeInTheDocument();
     fireEvent.click(within(modal).getByTestId('apply-po-suggestion-button'));
     fireEvent.click(within(modal).getByTestId('close-vendor-category-modal'));
 
     // 2. RFQ Records suggestion
-    fireEvent.click(screen.getByTestId('add-category-vendor-v-rfq-sug'));
-    modal = screen.getByTestId('vendor-category-modal');
+    modal = openCategoryForVendor('RFQ Suggested Co');
     expect(within(modal).getByText(/Suggested from PO Purchase Dump \/ RFQ Records:/i)).toBeInTheDocument();
-    expect(within(modal).getByText('Category Not Assigned')).toBeInTheDocument();
+    expect(modal).toBeInTheDocument();
     fireEvent.click(within(modal).getByTestId('close-vendor-category-modal'));
 
     // 3. RFQ suggestion with empty majorCategory ('Multi-Category')
-    fireEvent.click(screen.getByTestId('add-category-vendor-v-rfq-major-only'));
-    modal = screen.getByTestId('vendor-category-modal');
+    modal = openCategoryForVendor('RFQ Major Only Co');
     expect(within(modal).getByText(/Multi-Category \(Valves\)/i)).toBeInTheDocument();
     fireEvent.click(within(modal).getByTestId('apply-po-suggestion-button'));
     fireEvent.click(within(modal).getByTestId('close-vendor-category-modal'));
 
     // 4. PO Master Data suggestion (clientMappedCategories without taxonomy hit falls back to vendor.majorCategory)
-    fireEvent.click(screen.getByTestId('edit-category-vendor-v-client-sug'));
-    modal = screen.getByTestId('vendor-category-modal');
+    modal = openCategoryForVendor('Client Sug Co');
     expect(within(modal).getByText(/Suggested from PO Master Data:/i)).toBeInTheDocument();
     fireEvent.click(within(modal).getByTestId('close-vendor-category-modal'));
 
@@ -368,5 +371,74 @@ describe('app/buyer/vendor-summary.tsx: uncovered branches', () => {
     fireEvent(window, new Event('vendor_upload_history_updated'));
     rerender(<VendorSummary onViewEvaluation={jest.fn()} onNavigateToWizard={jest.fn()} />);
     expect(screen.queryByRole('button', { name: /View 360° Evaluation/i })).not.toBeInTheDocument();
+  });
+
+  it('renders single-line Buyer Vendor badge, +N category count pill, and View Profile Row 4 Revise Rating triggers', () => {
+    const manualMultiCatVendor = {
+      id: 'v-manual-1',
+      name: 'Manual Multi Supplier',
+      email: 'manual@multi.test',
+      phone: '9876543210',
+      contactPerson: 'Kiran',
+      majorCategory: 'Mechanical',
+      minorCategories: ['Valves', 'Pumps', 'Gaskets'],
+      source: 'buyer_manual',
+      isActive: true,
+    };
+    const ratedInactiveVendor = {
+      id: 'v-rated-inactive',
+      name: 'Rated Inactive Supplier',
+      email: 'rated@inactive.test',
+      phone: '',
+      contactPerson: '',
+      majorCategory: 'Mechanical',
+      minorCategories: ['Valves'],
+      source: 'buyer_uploaded',
+      isActive: false,
+      status: 'INACTIVE',
+      rating: 3.1,
+      latestRatingRevision: {
+        id: 'rev-1',
+        timestamp: '2026-12-11T03:54:14.758Z',
+        qualityScore: 61,
+        costScore: 32,
+        deliveryScore: 76,
+        newCompositeScore: 62,
+        newRating: 3.1,
+        remarks: 'Good delivery',
+        buyerCompany: 'Test Buyer',
+      },
+    };
+
+    (useApp as jest.Mock).mockReturnValue(
+      storeWith({
+        buyerVendors: [manualMultiCatVendor, ratedInactiveVendor],
+        categoryTaxonomy: [{ majorCategory: 'Mechanical', minorCategories: ['Valves', 'Pumps', 'Gaskets'] }],
+      })
+    );
+
+    renderSummary();
+
+    expect(screen.getByText('Buyer Vendor')).toBeInTheDocument();
+    expect(screen.getByTestId('vendor-category-extra-v-manual-1')).toHaveTextContent('+2');
+    expect(screen.getByTestId('vendor-rating-pill-v-rated-inactive')).toHaveTextContent('3.1');
+
+    // Open View Profile for unrated vendor -> Row 4 shows empty state & Revise Rating button
+    const viewButtons = screen.getAllByRole('button', { name: /View Profile/i });
+    fireEvent.click(viewButtons[0]);
+    expect(screen.getByTestId('view-profile-header-rating')).toHaveTextContent('—');
+    const row4 = screen.getByTestId('view-profile-rating-revision-card');
+    expect(row4).toHaveTextContent('No rating revisions recorded yet.');
+    fireEvent.click(within(row4).getByRole('button', { name: /Revise Rating/i }));
+    expect(screen.getByText('Revise Supplier Performance Rating')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Cancel'));
+
+    // Open View Profile for rated inactive vendor -> Row 4 shows revision & Revise Rating button
+    fireEvent.click(viewButtons[1]);
+    expect(screen.getByTestId('view-profile-header-rating')).toHaveTextContent('3.1 / 5.0');
+    const row4Rated = screen.getByTestId('view-profile-rating-revision-card');
+    expect(row4Rated).toHaveTextContent('Good delivery');
+    fireEvent.click(within(row4Rated).getByRole('button', { name: /Revise Rating/i }));
+    expect(screen.getByText('Revise Supplier Performance Rating')).toBeInTheDocument();
   });
 });

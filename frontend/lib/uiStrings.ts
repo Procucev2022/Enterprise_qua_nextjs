@@ -937,8 +937,8 @@ export const UI_STRINGS = {
     signOutHint: 'Sign Out of Session',
     modulesCountTemplate: '{count} Modules',
     groups: {
-      buyerSourcing: 'Sourcing Operations',
-      buyerEvaluation: 'Evaluation & Vendors',
+      buyerSourcing: 'RFQ Management',
+      buyerEvaluation: 'Vendor Management',
       buyerAccount: 'Account & Data',
       categoryOperations: 'Operational Desk',
       categoryConsoles: 'Buyer & Vendor Consoles',
@@ -957,7 +957,7 @@ export const UI_STRINGS = {
         description: 'Live RFQ pipeline & AI chaser telemetry',
       },
       ingestionWizard: {
-        label: 'AI RFQ Create',
+        label: 'Create RFQ(AI)',
         description: 'Parse BOM inputs & pick a sourcing version',
       },
       rfqSummary: {

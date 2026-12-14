@@ -570,15 +570,6 @@ export const ROLE_SIDEBAR_NAV: Record<UserRole, SidebarNavItem[]> = {
       route: '/buyer/rfq-summary',
     },
     {
-      id: 'vendor_evaluation_summary',
-      screenTag: 'Screen 1.4',
-      label: NAV_ITEMS.buyerEvaluationSummary.label,
-      description: NAV_ITEMS.buyerEvaluationSummary.description,
-      icon: 'FileCheck',
-      group: NAV_GROUPS.buyerEvaluation,
-      route: '/buyer/vendor-evaluation-summary',
-    },
-    {
       id: 'vendor_summary',
       screenTag: 'Screen 1.5',
       label: NAV_ITEMS.vendorDirectory.label,
@@ -586,6 +577,15 @@ export const ROLE_SIDEBAR_NAV: Record<UserRole, SidebarNavItem[]> = {
       icon: 'Building2',
       group: NAV_GROUPS.buyerEvaluation,
       route: '/buyer/vendor-summary',
+    },
+    {
+      id: 'vendor_evaluation_summary',
+      screenTag: 'Screen 1.4',
+      label: NAV_ITEMS.buyerEvaluationSummary.label,
+      description: NAV_ITEMS.buyerEvaluationSummary.description,
+      icon: 'FileCheck',
+      group: NAV_GROUPS.buyerEvaluation,
+      route: '/buyer/vendor-evaluation-summary',
     },
     {
       id: 'subscription_center',

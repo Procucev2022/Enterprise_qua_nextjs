@@ -418,7 +418,7 @@ describe('app/buyer/vendor-summary.tsx', () => {
       fireEvent.click(viewProfileBtns[0]);
 
       // View Profile modal is open
-      expect(screen.getByText('Comprehensive supplier registration, compliance, and taxonomy profile.')).toBeInTheDocument();
+      expect(screen.getByTestId('view-vendor-modal-backdrop')).toBeInTheDocument();
 
       // Request Vendor Evaluation button should NOT be in the document
       expect(screen.queryByRole('button', { name: /Request Vendor Evaluation/i })).not.toBeInTheDocument();
@@ -695,8 +695,13 @@ describe('app/buyer/vendor-summary.tsx', () => {
     if (xBtn) fireEvent.click(xBtn);
     expect(screen.queryByText('Revise Supplier Performance Rating')).not.toBeInTheDocument();
 
-    // Click View Dispatched Email Notice
-    fireEvent.click(screen.getByText(/View Dispatched Email Notice/i));
+    // Dispatched Email Notice is NOT rendered in the single-line table; open View Profile to access it in Row 4
+    expect(screen.queryByText(/View Dispatched Email Notice/i)).not.toBeInTheDocument();
+    const viewProfileBtnsForNotice = screen.getAllByRole('button', { name: /View Profile/i });
+    fireEvent.click(viewProfileBtnsForNotice[0]);
+    const revisionCard = screen.getByTestId('view-profile-rating-revision-card');
+    expect(within(revisionCard).getByText(/View Dispatched Email Notice/i)).toBeInTheDocument();
+    fireEvent.click(within(revisionCard).getByText(/View Dispatched Email Notice/i));
     expect(mockOpenRatingRevisionEmailModal).toHaveBeenCalled();
   });
 
@@ -794,13 +799,13 @@ describe('app/buyer/vendor-summary.tsx', () => {
       const viewProfileBtns = screen.getAllByRole('button', { name: /View Profile/i });
       fireEvent.click(viewProfileBtns[0]);
 
-      expect(screen.getByText('Comprehensive supplier registration, compliance, and taxonomy profile.')).toBeInTheDocument();
+      expect(screen.getByTestId('view-vendor-modal-backdrop')).toBeInTheDocument();
       expect(screen.getByText(/Procurement Taxonomy & Products/i)).toBeInTheDocument();
       expect(screen.getByText(/Statutory & Financial Registration/i)).toBeInTheDocument();
 
       // Close modal
       fireEvent.click(screen.getByRole('button', { name: 'Close' }));
-      expect(screen.queryByText('Comprehensive supplier registration, compliance, and taxonomy profile.')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('view-vendor-modal-backdrop')).not.toBeInTheDocument();
     });
 
     it('handles Add Vendor modal workflow (open, fill required fields, submit, persists via addBuyerVendor)', async () => {
@@ -1372,12 +1377,12 @@ describe('app/buyer/vendor-summary.tsx', () => {
       const viewBtns = screen.getAllByRole('button', { name: /View Profile/i });
       fireEvent.click(viewBtns[0]);
 
-      expect(screen.getByText('Comprehensive supplier registration, compliance, and taxonomy profile.')).toBeInTheDocument();
+      expect(screen.getByTestId('view-vendor-modal-backdrop')).toBeInTheDocument();
 
       // Close view modal
       const closeBtn = screen.getByRole('button', { name: 'Close' });
       fireEvent.click(closeBtn);
-      expect(screen.queryByText('Comprehensive supplier registration, compliance, and taxonomy profile.')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('view-vendor-modal-backdrop')).not.toBeInTheDocument();
 
       // Click Edit and then Cancel
       openEditVendorModal(0);
@@ -1534,20 +1539,20 @@ describe('app/buyer/vendor-summary.tsx', () => {
 
       const viewBtns = screen.getAllByRole('button', { name: /View Profile/i });
       fireEvent.click(viewBtns[0]);
-      expect(screen.getByText('Comprehensive supplier registration, compliance, and taxonomy profile.')).toBeInTheDocument();
+      expect(screen.getByTestId('view-vendor-modal-backdrop')).toBeInTheDocument();
 
       const xBtn = screen
         .getAllByRole('button')
         .find((b) => b.querySelector('svg.lucide-x') && !b.textContent);
       expect(xBtn).toBeTruthy();
       fireEvent.click(xBtn as HTMLElement);
-      expect(screen.queryByText('Comprehensive supplier registration, compliance, and taxonomy profile.')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('view-vendor-modal-backdrop')).not.toBeInTheDocument();
 
       // Re-open and use "Edit Profile" button inside the View modal
       fireEvent.click(viewBtns[0]);
       fireEvent.click(screen.getByRole('button', { name: /Edit Profile/i }));
       expect(screen.getByText('Edit Vendor Profile')).toBeInTheDocument();
-      expect(screen.queryByText('Comprehensive supplier registration, compliance, and taxonomy profile.')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('view-vendor-modal-backdrop')).not.toBeInTheDocument();
     });
 
     it('shows a not-evaluated notice and opens no record for View 360° when the vendor has no stored evaluation', () => {
@@ -3367,7 +3372,7 @@ describe('app/buyer/vendor-summary.tsx', () => {
       const viewBtns = screen.getAllByRole('button', { name: /View Profile/i });
       fireEvent.click(viewBtns[0]);
 
-      expect(screen.getByText('Comprehensive supplier registration, compliance, and taxonomy profile.')).toBeInTheDocument();
+      expect(screen.getByTestId('view-vendor-modal-backdrop')).toBeInTheDocument();
 
       const reqEvalBtn = screen.getByRole('button', { name: /Request Vendor Evaluation/i });
       expect(reqEvalBtn).toBeInTheDocument();
@@ -4464,7 +4469,7 @@ describe('app/buyer/vendor-summary.tsx', () => {
 
       // Contact person has title tooltip
       const contactEl = screen.getByText(/Rajesh Nair/);
-      expect(contactEl).toHaveAttribute('title', 'Contact: Rajesh Nair');
+      expect(contactEl).toHaveAttribute('title', 'Rajesh Nair');
 
       // Location has title tooltip
       const locationEl = screen.getByText(/Pune, Maharashtra/);
@@ -4476,11 +4481,11 @@ describe('app/buyer/vendor-summary.tsx', () => {
       expect(tableMajorCategory).toBeDefined();
       expect(tableMajorCategory).toHaveAttribute('title', 'Mechanical');
 
-      // Minor categories have title tooltip
+      // Minor categories have full category list in hover tooltip + compact +1 pill
       const minorValves = screen.getByText('Valves');
-      expect(minorValves).toHaveAttribute('title', 'Valves');
-      const minorPumps = screen.getByText('Pumps');
-      expect(minorPumps).toHaveAttribute('title', 'Pumps');
+      expect(minorValves).toHaveAttribute('title', 'Valves, Pumps');
+      const extraPill = screen.getByText('+1');
+      expect(extraPill).toHaveAttribute('title', 'Valves, Pumps');
     });
   });
 
@@ -4539,8 +4544,8 @@ describe('app/buyer/vendor-summary.tsx', () => {
         />
       );
 
-      // Verify "None" is displayed when minorCategories is empty
-      expect(screen.getAllByText('None').length).toBeGreaterThan(0);
+      // Verify "Unassigned" is displayed when minorCategories is empty
+      expect(screen.getAllByText('Unassigned').length).toBeGreaterThan(0);
 
       // ─── ADD VENDOR MODAL ───
       fireEvent.click(screen.getByTestId('open-add-vendor-modal'));
@@ -5174,21 +5179,22 @@ describe('app/buyer/vendor-summary.tsx', () => {
         />
       );
 
-      expect(screen.getByText(UI_STRINGS.vendorCategoryEditor.unassignedDivision)).toBeInTheDocument();
-      expect(screen.getByTestId('add-category-vendor-v-master-govardhan')).toHaveTextContent(
-        UI_STRINGS.vendorCategoryEditor.addCategoryButton
-      );
-      expect(screen.getByTestId('edit-category-vendor-v-cat-buyer-1')).toHaveTextContent(
-        UI_STRINGS.vendorCategoryEditor.editCategoryButton
-      );
+      expect(screen.getByText('Unassigned')).toBeInTheDocument();
 
       const categoryFilter = screen.getAllByRole('combobox')[0];
       expect(within(categoryFilter).queryByRole('option', { name: 'Vendor Master' })).not.toBeInTheDocument();
       expect(within(categoryFilter).getByRole('option', { name: 'Mechanical' })).toBeInTheDocument();
 
-      fireEvent.click(screen.getAllByRole('button', { name: /View Profile/i })[0]);
+      const viewBtnsForCat = screen.getAllByRole('button', { name: /View Profile/i });
+      fireEvent.click(viewBtnsForCat[0]);
       expect(screen.getByTestId('view-profile-edit-category-button')).toHaveTextContent(
         UI_STRINGS.vendorCategoryEditor.addCategoryButton
+      );
+      fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+
+      fireEvent.click(viewBtnsForCat[1]);
+      expect(screen.getByTestId('view-profile-edit-category-button')).toHaveTextContent(
+        UI_STRINGS.vendorCategoryEditor.editCategoryButton
       );
     });
 
@@ -5234,7 +5240,8 @@ describe('app/buyer/vendor-summary.tsx', () => {
         />
       );
 
-      fireEvent.click(screen.getByTestId('add-category-vendor-v-master-99'));
+      fireEvent.click(screen.getByRole('button', { name: /View Profile/i }));
+      fireEvent.click(screen.getByTestId('view-profile-edit-category-button'));
       expect(screen.getByTestId('vendor-category-modal')).toBeInTheDocument();
 
       // Submitting without any category or division shows an actionable error above the form
@@ -5619,8 +5626,9 @@ describe('app/buyer/vendor-summary.tsx', () => {
         openEditVendorModal(0);
         assertInsideKeepsOpenAndBackdropCloses('edit-vendor-modal-backdrop');
 
-        // 5. Category Assign popup
-        fireEvent.click(screen.getByTestId('add-category-vendor-v-backdrop-1'));
+        // 5. Category Assign popup (opened from View Profile Row 3)
+        fireEvent.click(screen.getByRole('button', { name: /View Profile/i }));
+        fireEvent.click(screen.getByTestId('view-profile-edit-category-button'));
         assertInsideKeepsOpenAndBackdropCloses('vendor-category-modal-backdrop');
 
         // 6. Single Vendor Status popup
@@ -5765,7 +5773,7 @@ describe('app/buyer/vendor-summary.tsx', () => {
       fireEvent.click(viewButtons[0]);
 
       // Inside View Profile modal: shows ACTIVE status
-      expect(screen.getByText('Comprehensive supplier registration, compliance, and taxonomy profile.')).toBeInTheDocument();
+      expect(screen.getByTestId('view-vendor-modal-backdrop')).toBeInTheDocument();
       expect(screen.getAllByText(UI_STRINGS.vendorStatusControl.activeBadge).length).toBeGreaterThanOrEqual(1);
 
       // Close modal
@@ -5940,7 +5948,16 @@ describe('app/buyer/vendor-summary.tsx', () => {
 
       const table = tableContainer.querySelector('table');
       expect(table).toBeInTheDocument();
-      expect(table?.className).toContain('min-w-[2260px]');
+      expect(table?.className).toContain('border-collapse');
+      expect(table?.className).toContain('w-full');
+
+      // Icon-only Column Settings gear button opens centered Column Settings modal
+      const colSettingsBtn = screen.getByRole('button', { name: /column settings/i });
+      expect(colSettingsBtn).toBeInTheDocument();
+      expect(colSettingsBtn.textContent?.trim()).toBe('');
+      fireEvent.click(colSettingsBtn);
+      expect(screen.getByText('Column Settings')).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Done' }));
 
       const thead = table?.querySelector('thead');
       expect(thead).toBeInTheDocument();
