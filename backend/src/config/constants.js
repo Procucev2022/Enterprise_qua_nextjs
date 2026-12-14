@@ -685,6 +685,7 @@ const STORE_HYDRATION_CONFIG = Object.freeze({
     '/api/transactional-emails',
     '/api/user-preferences',
     '/api/vendor-ingestion',
+    '/api/vendors/buyer-dashboard-summary',
     '/api/vendors/heartbeat',
     '/api/vendors/kpi-stats',
     '/api/vendors/presence',

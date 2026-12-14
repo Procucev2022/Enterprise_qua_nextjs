@@ -1604,7 +1604,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
         if (path === '/buyer' || path === '/buyer/dashboard' || path.startsWith('/buyer/command-center')) {
           tasks.push(loaders.ensureRFQs(reload('rfqs')));
-          tasks.push(loaders.ensureAIFeed(reload('aiFeed')));
         } else if (path.startsWith('/buyer/rfq-summary') || path.startsWith('/buyer/rfqs')) {
           tasks.push(loaders.ensureRFQs(reload('rfqs')));
         } else if (path.startsWith('/buyer/quote-matrix')) {

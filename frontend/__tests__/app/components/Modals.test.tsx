@@ -3035,7 +3035,7 @@ describe('Modals.tsx', () => {
       expect(screen.queryByText(UI_STRINGS.modals.followUp.procucevInternalViewBadge)).not.toBeInTheDocument();
       expect(screen.queryByTestId('followup-export-sheet-btn')).not.toBeInTheDocument();
       expect(screen.getAllByRole('columnheader')).toHaveLength(9);
-      expect(screen.queryByText('Email')).not.toBeInTheDocument();
+      expect(screen.queryByRole('columnheader', { name: 'Email' })).not.toBeInTheDocument();
       expect(screen.queryByText('Phone Number')).not.toBeInTheDocument();
       expect(screen.queryByText('bids@apexvalves.in')).not.toBeInTheDocument();
       expect(screen.queryByText(/\+91 98200 11223/)).not.toBeInTheDocument();
@@ -3444,6 +3444,91 @@ describe('Modals.tsx', () => {
         URL.createObjectURL = originalCreateObjectURL;
         URL.revokeObjectURL = originalRevokeObjectURL;
       }
+    });
+
+    it('renders Email action button and opens contact popup only for buyer-owned vendors', () => {
+      const triggerChannelChaserMock = jest.fn();
+      (storeModule.useApp as jest.Mock).mockReturnValue({
+        rfqs: [
+          {
+            id: 'rfq-own-net',
+            rfqNumber: 'RFQ-MIXED-01',
+            title: 'Mixed Vendor RFQ',
+            createdAt: '2026-12-10T06:00:00Z',
+            targetDeliveryDate: '2026-12-30',
+            sourcingMode: 'mode_2',
+            assignedVendors: [{ id: 'v-own', name: 'Own Roster Co' }],
+            followUpData: {
+              rfqNumber: 'RFQ-MIXED-01',
+              totalInvited: 2,
+              respondedCount: 0,
+              callStats: { total: 2, connected: 0, avgDuration: '0m' },
+              whatsappStats: { total: 2, delivered: 0, read: 0, replied: 0 },
+              smsStats: { total: 2, delivered: 0, clicked: 0 },
+              vendors: [
+                {
+                  vendorId: 'v-own',
+                  vendorName: 'Own Roster Co',
+                  email: 'own@roster.com',
+                  phone: '+91 98765 00001',
+                  sms: { status: 'sent' },
+                  call: { status: 'not_dispatched' },
+                  whatsapp: { status: 'queued' },
+                },
+                {
+                  vendorId: 'v-net',
+                  vendorName: 'Procucev Network Co',
+                  email: 'hidden@network.com',
+                  phone: '+91 99999 00002',
+                  sms: { status: 'sent' },
+                  call: { status: 'not_dispatched' },
+                  whatsapp: { status: 'queued' },
+                },
+              ],
+            },
+          },
+        ],
+        buyerVendors: [{ id: 'v-own', name: 'Own Roster Co', email: 'own@roster.com', phone: '+91 98765 00001' }],
+        currentRole: 'buyer',
+        currentUserSession: { role: 'buyer', email: 'buyer@co.com' },
+        triggerChannelChaser: triggerChannelChaserMock,
+        showToast: jest.fn(),
+        setSelectedRFQForDeepDive: jest.fn(),
+      });
+
+      render(
+        <RFQFollowUpDeepDiveModal
+          isOpen
+          onClose={jest.fn()}
+          rfq={{ id: 'rfq-own-net', rfqNumber: 'RFQ-MIXED-01' } as unknown as React.ComponentProps<typeof RFQFollowUpDeepDiveModal>['rfq']}
+        />
+      );
+
+      // Buyer-owned vendor name is clickable and opens Vendor Contact Details popup
+      const ownBtn = screen.getByRole('button', { name: 'Own Roster Co' });
+      fireEvent.click(ownBtn);
+      expect(screen.getByRole('dialog', { name: 'Vendor Contact Details' })).toBeInTheDocument();
+      expect(screen.getByText('own@roster.com')).toBeInTheDocument();
+      expect(screen.getByText('+91 98765 00001')).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+      expect(screen.queryByRole('dialog', { name: 'Vendor Contact Details' })).not.toBeInTheDocument();
+
+      // Procucev network vendor name is anonymized and not clickable
+      expect(screen.queryByRole('button', { name: /Procucev Network Co|Procucev Verified Vendor/i })).not.toBeInTheDocument();
+      expect(screen.queryByText('hidden@network.com')).not.toBeInTheDocument();
+
+      // Actions column includes Email button and dispatches email chaser
+      const emailButtons = screen.getAllByRole('button', { name: 'Email' });
+      expect(emailButtons.length).toBe(2);
+      fireEvent.click(emailButtons[0]);
+      expect(screen.getByText(/Dispatch AI Follow-Up \(EMAIL\)/i)).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: /Send Email Reminder/i }));
+      expect(triggerChannelChaserMock).toHaveBeenCalledWith(
+        'RFQ-MIXED-01',
+        'email',
+        'Own Roster Co',
+        expect.any(String)
+      );
     });
   });
 });

@@ -4029,8 +4029,8 @@ export const BUYER_DASHBOARD_TABS = [
 ] as const;
 
 export const BUYER_DASHBOARD_DATE_RANGES = [
-  { id: '30d', label: 'Last 30 days', scaleFactor: 1 },
   { id: '7d', label: 'Last 7 days', scaleFactor: 0.35 },
+  { id: '30d', label: 'Last 30 days', scaleFactor: 1 },
   { id: '90d', label: 'Last 90 days', scaleFactor: 2.4 },
   { id: 'all', label: 'All time', scaleFactor: 3.1 },
 ] as const;
@@ -4045,8 +4045,8 @@ export const BUYER_DASHBOARD_CATEGORIES = [
 
 export const BUYER_DASHBOARD_ACTION_BADGE_CLASSES = {
   COMPARE: 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800',
-  ESCALATE: 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800',
-  WEAK: 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800',
+  'STEP IN': 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800',
+  FOLLOWUP: 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800',
   EXPIRING: 'bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800/80 dark:text-slate-300 dark:border-slate-700',
 } as const;
 
@@ -4062,6 +4062,8 @@ export const BUYER_DASHBOARD_SAMPLE_SNAPSHOT = {
   awaitingCount: 41,
   quotedCount: 24,
   readyCount: 13,
+  totalSpendLakhs: 1.2,
+  totalQuotations: 18,
   supplierResponseRate: 38,
   responseRateDeltaPts: 6,
   avgQuotesPerRfq: 2.4,
@@ -4074,7 +4076,7 @@ export const BUYER_DASHBOARD_SAMPLE_SNAPSHOT = {
     { id: 'created', label: 'Created', count: 112, barClassName: 'bg-[#1E3A8A] dark:bg-blue-700' },
     { id: 'sent', label: 'Sent to vendors', count: 108, barClassName: 'bg-[#1D4ED8] dark:bg-blue-600' },
     { id: 'first_quote', label: 'First quote received', count: 71, barClassName: 'bg-[#3B82F6] dark:bg-blue-500' },
-    { id: 'three_plus', label: '3+ quotes received', count: 43, barClassName: 'bg-[#60A5FA] dark:bg-blue-400' },
+    { id: 'three_plus', label: 'Multiple quotes received', count: 43, barClassName: 'bg-[#60A5FA] dark:bg-blue-400' },
     { id: 'downloaded', label: 'Comparison downloaded', count: 34, barClassName: 'bg-[#0F766E] dark:bg-teal-500' },
   ],
   biggestDropLabel: 'Sent → First quote',
@@ -4091,7 +4093,7 @@ export const BUYER_DASHBOARD_SAMPLE_SNAPSHOT = {
     },
     {
       id: 'act-escalate',
-      badge: 'ESCALATE' as const,
+      badge: 'STEP IN' as const,
       title: '9 RFQs with zero responses',
       subtitle: 'Older than 5 days • add Procucev vendors',
       count: 9,
@@ -4099,7 +4101,7 @@ export const BUYER_DASHBOARD_SAMPLE_SNAPSHOT = {
     },
     {
       id: 'act-weak',
-      badge: 'WEAK' as const,
+      badge: 'FOLLOWUP' as const,
       title: '6 single-quote RFQs',
       subtitle: 'Only one vendor quoted, little competition',
       count: 6,
