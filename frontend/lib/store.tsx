@@ -156,7 +156,7 @@ function buildOpportunityFromRFQ(rfq: RFQItem): VendorOpportunity {
     rfqNumber: rfq.rfqNumber,
     title: rfq.title,
     buyer: isBuyerHidden
-      ? 'Buyer details protected for 48 hours'
+      ? 'Protected'
       : isNetwork
         ? 'Procucev'
         : (rfq.buyerAccountName || 'Invited Buyer'),

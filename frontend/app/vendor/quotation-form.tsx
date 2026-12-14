@@ -2073,10 +2073,16 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                             </div>
                           ) : isBuyerProtected48h ? (
                             <div className="flex items-center gap-1.5 text-amber-600 dark:text-amber-400">
-                              <span className="font-semibold text-xs text-slate-500 dark:text-gray-400 italic">Protected (48h privacy)</span>
+                              <span className="font-semibold text-xs text-slate-500 dark:text-gray-400 italic">
+                                {isWithin48h ? 'Protected (48h privacy)' : 'Protected'}
+                              </span>
                               <span
                                 className="p-1 rounded-md bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 cursor-help inline-flex items-center"
-                                title="Buyer details remain confidential for 48 hours following quotation submission in accordance with procurement privacy rules."
+                                title={
+                                  isWithin48h
+                                    ? 'Buyer details remain confidential for 48 hours following quotation submission in accordance with procurement privacy rules.'
+                                    : 'Buyer details are protected until you submit a quotation.'
+                                }
                               >
                                 <Lock size={11} />
                               </span>
@@ -2150,7 +2156,7 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                                 Latest reply: {latestInquiry.reply}
                               </span>
                             )}
-                            {!isLocked && opp.status !== 'Closed' && opp.status !== 'Expired' && (
+                            {opp.status !== 'Closed' && opp.status !== 'Expired' && (
                               <button
                                 type="button"
                                 onClick={() => openInquiryModal(opp)}

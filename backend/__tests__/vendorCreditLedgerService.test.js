@@ -73,6 +73,15 @@ describe('vendorCreditLedgerService', () => {
     expect(formatted[1]).toMatchObject({ transactionType: 'Credits Consumed', relatedRfqId: 'RFQ-001', creditsConsumed: 1 });
   });
 
+  test('never produces a negative running balance_after when deductions precede allocations', () => {
+    const ledger = reconcileVendorCreditLedger([
+      { id: 'd1', transaction_type: 'RFQ_UNLOCK', rfq_id: 'r1', amount: -1, created_at: '2026-12-01T10:00:00Z' },
+      { id: 'd2', transaction_type: 'RFQ_UNLOCK', rfq_id: 'r2', amount: -1, created_at: '2026-12-02T10:00:00Z' },
+      { id: 'top1', transaction_type: 'MANUAL_TOPUP', amount: 5, created_at: '2026-12-03T10:00:00Z' },
+    ]);
+    expect(ledger.entries.map((e) => e.computedBalanceAfter)).toEqual([5, 0, 0]);
+  });
+
   test('vendorController.getVendorRfqCredits reconciles header credits from ledger and falls back on DB error', async () => {
     const pool = require('../src/db/pool');
     const storeService = require('../src/services/storeService');

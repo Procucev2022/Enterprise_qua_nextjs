@@ -106,4 +106,23 @@ describe('VendorSubscriptionCenter Connect to Select pricing display', () => {
     );
     expect(window.location.search).toBe('');
   });
+
+  test('marks Freemium as Active Plan instead of Switch to Freemium Model when RFQ credits are zero', async () => {
+    const { useApp } = require('@/lib/store');
+    (useApp as jest.Mock).mockReturnValue({
+      ...(useApp as jest.Mock)(),
+      vendorSubscription: 'connect',
+      vendorFreeCreditsAllocated: 50,
+      vendorFreeCreditsUsed: 50,
+      vendorFreeCreditsRemaining: 0,
+    });
+
+    await act(async () => {
+      render(<VendorSubscriptionCenter />);
+    });
+
+    expect(screen.queryByRole('button', { name: /Switch to Freemium Model/i })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Active Plan/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Switch to Connect Model/i })).toBeEnabled();
+  });
 });

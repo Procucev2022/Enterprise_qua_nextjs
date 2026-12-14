@@ -1293,7 +1293,7 @@ export default function OpportunityFeed({
     const canViewBuyer = !isBuyerHidden && (isDirectClient || (isSubmitted && !isWithin48h));
 
     const buyerCompanyName = isBuyerHidden
-      ? 'Buyer details protected for 48 hours'
+      ? (isWithin48h ? 'Buyer details protected for 48 hours' : 'Protected')
       : canViewBuyer
       ? (opp.buyer || (rfqRecord as any)?.buyerAccountName || 'Invited Buyer')
       : 'Procucev';
