@@ -12105,3 +12105,15 @@ Keep the exact existing UI design, colors, fonts, borders, card styles, sidebar 
 ## 2026-12-12T22:52:16+05:30
 
 raise the pr for all the 13 files changes and passs all the covergaes , gemini pr check ai review ready to merge in test-v3
+
+## 2026-12-14T10:42:00+05:30
+
+create the pr and pass all the coverages to merge in test-v3
+
+## 2026-12-14T10:30:27+05:30
+
+The code already merged in test-v3 then why the old dashboard is showing?
+
+## 2026-12-14T10:36:25+05:30
+
+how to fix it deploy the code 

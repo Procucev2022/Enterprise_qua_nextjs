@@ -75,28 +75,13 @@ CREATE INDEX IF NOT EXISTS idx_user_login_logs_status
 CREATE INDEX IF NOT EXISTS idx_user_login_logs_email
   ON user_login_logs (email COLLATE NOCASE);
 
--- Remove stale buyer_accounts rows whose authoritative "user" account is now a Vendor
--- (either matching by user UUID or matching email + canonical 10-digit phone).
+-- Remove stale buyer_accounts rows whose authoritative "user" UUID is now a Vendor (single-pass PK lookup).
 DELETE FROM buyer_accounts
- WHERE EXISTS (
-   SELECT 1
+ WHERE id IN (
+   SELECT u.uuid
      FROM "user" u
      JOIN role r ON r.uuid = u.role_uuid
     WHERE lower(r.role_name) IN ('vendor', 'vendorpartner', 'partialvendor', 'registration')
-      AND (
-        u.uuid = buyer_accounts.id
-        OR (
-          lower(u.email) = lower(buyer_accounts.corporate_email)
-          AND (
-            coalesce(trim(u.phone), '') = ''
-            OR (
-              length(replace(replace(coalesce(u.phone, ''), '+', ''), ' ', '')) >= 10
-              AND substr(replace(replace(coalesce(u.phone, ''), '+', ''), ' ', ''), -10)
-                = substr(replace(replace(coalesce(json_extract(buyer_accounts.raw, '$.mobileNumber'), ''), '+', ''), ' ', ''), -10)
-            )
-          )
-        )
-      )
  );
 
 -- Remove stale vendors rows whose authoritative "user" account is now a Buyer (index probe on vendors PK).
