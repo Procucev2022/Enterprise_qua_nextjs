@@ -2471,7 +2471,7 @@ describe('rfqController Comprehensive Branch Coverage', () => {
       const oldTime = new Date(Date.now() - 50 * 3600 * 1000).toISOString();
       const rfqOldQuote = {
         id: 'rfq-old-quote',
-        sourcingMode: 'mode_1',
+        sourcingMode: 'mode_2',
         buyerAccountId: 'b-old',
         quotes: [{ id: 'q-old', vendorId: 'v-sig', submittedAt: oldTime }],
       };
