@@ -1184,8 +1184,36 @@ function applyVendorBuyerPrivacy(rfq, vendorRecord) {
   return stripCompetitorDataForVendor(applyVendorBuyerContactPrivacy(rfq, vendorRecord), vendorRecord);
 }
 
+function isDirectBuyerRfqForVendor(rfq, vendorRecord) {
+  if (!rfq || !vendorRecord) return false;
+  const mode = String(rfq.sourcingMode || '').trim().toLowerCase();
+  const isPublic =
+    mode === 'mode_0' || mode === 'v0' || mode === 'version_0' ||
+    mode === 'mode_3' || mode === 'v3' || mode === 'version_3' ||
+    Boolean(rfq.isPublic);
+  if (isPublic) return false;
+  if (mode === 'mode_1' || mode === 'v1' || mode === 'version_1') return true;
+
+  const viewer = vendorViewerIdentity(vendorRecord);
+  const roster = (Array.isArray(rfq.assignedVendors) ? rfq.assignedVendors : null) ||
+    (Array.isArray(rfq.followUpData?.vendors) ? rfq.followUpData.vendors : []);
+  const matchedEntry = roster.find((entry) =>
+    isViewerVendorEntry(entry, viewer) ||
+    Boolean(viewer.name && entry && typeof entry === 'object' && normalizeVendorIdentity(entry.name) === viewer.name)
+  );
+  const isBuyerMapped = Boolean(
+    typeof storeService.isVendorMappedToRfqBuyer === 'function' &&
+    storeService.isVendorMappedToRfqBuyer(vendorRecord, rfq, { ignoreInvitations: true })
+  );
+  if (matchedEntry) {
+    return isBuyerOwnedVendorEntry(matchedEntry, rfq, vendorRecord) || isBuyerMapped;
+  }
+  return isBuyerMapped;
+}
+
 /**
  * Vendor Dashboard — Two-Way Buyer Privacy (50-Hour Post-Submission Window).
+ * - Direct buyer-invited RFQs (Mode 1 or Mode 2 buyer-roster vendors): buyer details remain visible.
  * - Before submitting a non-draft quote: strip buyer identity/contact fields (buyerDetailsHidden: true).
  * - Upon submission: expose buyer details (buyerDetailsHidden: false) for 50 hours from earliest submitted quote.
  * - After 50 hours have elapsed: re-strip buyer identity/contact fields (buyerDetailsHidden: true).
@@ -1222,11 +1250,12 @@ function applyVendorBuyerContactPrivacy(rfq, vendorRecord) {
     };
   }
 
+  const isDirectBuyer = isDirectBuyerRfqForVendor(rfq, vendorRecord);
   const submittedQuotes = vendorQuotes.filter(
     (q) => !q.isDraft && String(q.status || '').toLowerCase().trim() !== 'draft'
   );
 
-  if (submittedQuotes.length === 0) {
+  if (!isDirectBuyer && submittedQuotes.length === 0) {
     return {
       ...rfq,
       quotes: vendorQuotes,
@@ -1247,7 +1276,7 @@ function applyVendorBuyerContactPrivacy(rfq, vendorRecord) {
   const hasElapsed50h =
     firstSubmittedAt > 0 && Date.now() >= firstSubmittedAt + VENDOR_BUYER_VISIBILITY_WINDOW_MS;
 
-  if (hasElapsed50h) {
+  if (!isDirectBuyer && hasElapsed50h) {
     return {
       ...rfq,
       quotes: vendorQuotes,

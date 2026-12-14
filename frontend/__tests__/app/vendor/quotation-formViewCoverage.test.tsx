@@ -593,7 +593,7 @@ describe('enquiry rows', () => {
     expect(unquotedRow.queryByRole('button', { name: /Buyer Details/i })).not.toBeInTheDocument();
 
     const quotedRow = within(rowFor('RFQ-HIDDEN-48H'));
-    expect(quotedRow.getByText('Protected (48h privacy)')).toBeInTheDocument();
+    expect(quotedRow.getByText('Protected')).toBeInTheDocument();
     expect(quotedRow.getByTitle(/remain confidential for 48 hours/i)).toBeInTheDocument();
   });
 

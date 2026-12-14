@@ -901,7 +901,7 @@ export default function OpportunityFeed({
     const isSubmitted = submittedBids.some((b) => b.rfqNumber === opp.rfqNumber);
     const quote = (rfqRecord?.quotes || []).find(isMyQuote);
     const quoteSubmittedAt = quote?.submittedAt || (quote as any)?.createdAt;
-    const isWithin48h = isSubmitted && quoteSubmittedAt && (Date.now() - new Date(quoteSubmittedAt).getTime() < 48 * 60 * 60 * 1000);
+    const isWithin48h = !isDirectClient && isSubmitted && quoteSubmittedAt && (Date.now() - new Date(quoteSubmittedAt).getTime() < 48 * 60 * 60 * 1000);
     const isBuyerHidden = Boolean(opp.buyerDetailsHidden) || Boolean((rfqRecord as any)?.buyerDetailsHidden) || Boolean(isWithin48h);
     const canView = !isBuyerHidden && (isDirectClient || (isSubmitted && !isWithin48h));
     const displayBuyer = isBuyerHidden ? 'buyer details protected' : canView ? (opp.buyer || '') : 'procucev';
@@ -1170,7 +1170,7 @@ export default function OpportunityFeed({
         const oSubmitted = submittedBids.some((b) => b.rfqNumber === o.rfqNumber);
         const oQuote = (oRfq?.quotes || []).find(isMyQuote);
         const oQuoteTime = oQuote?.submittedAt || (oQuote as any)?.createdAt;
-        const oWithin48h = oSubmitted && oQuoteTime && (Date.now() - new Date(oQuoteTime).getTime() < 48 * 60 * 60 * 1000);
+        const oWithin48h = !isODirect && oSubmitted && oQuoteTime && (Date.now() - new Date(oQuoteTime).getTime() < 48 * 60 * 60 * 1000);
         const oHidden = Boolean(o.buyerDetailsHidden) || Boolean((oRfq as any)?.buyerDetailsHidden) || Boolean(oWithin48h);
         const canView = !oHidden && (isODirect || (oSubmitted && !oWithin48h));
         const buyer = oHidden ? 'protected (48h)' : canView ? (o.buyer || '').toLowerCase() : 'procucev';
@@ -1288,12 +1288,12 @@ export default function OpportunityFeed({
 
     const quote = (rfqRecord?.quotes || []).find(isMyQuote);
     const quoteSubmittedAt = quote?.submittedAt || (quote as any)?.createdAt;
-    const isWithin48h = isSubmitted && quoteSubmittedAt && (Date.now() - new Date(quoteSubmittedAt).getTime() < 48 * 60 * 60 * 1000);
+    const isWithin48h = !isDirectClient && isSubmitted && quoteSubmittedAt && (Date.now() - new Date(quoteSubmittedAt).getTime() < 48 * 60 * 60 * 1000);
     const isBuyerHidden = Boolean(opp.buyerDetailsHidden) || Boolean((rfqRecord as any)?.buyerDetailsHidden) || Boolean(isWithin48h);
     const canViewBuyer = !isBuyerHidden && (isDirectClient || (isSubmitted && !isWithin48h));
 
     const buyerCompanyName = isBuyerHidden
-      ? (isWithin48h ? 'Buyer details protected for 48 hours' : 'Protected')
+      ? 'Protected'
       : canViewBuyer
       ? (opp.buyer || (rfqRecord as any)?.buyerAccountName || 'Invited Buyer')
       : 'Procucev';
@@ -2991,10 +2991,10 @@ export default function OpportunityFeed({
                               const isModalSubmitted = submittedBids.some((b) => b.rfqNumber === opp.rfqNumber);
                               const modalQuote = (modalRfq?.quotes || []).find(isMyQuote);
                               const modalQuoteTime = modalQuote?.submittedAt || (modalQuote as any)?.createdAt;
-                              const isModalWithin48h = isModalSubmitted && modalQuoteTime && (Date.now() - new Date(modalQuoteTime).getTime() < 48 * 60 * 60 * 1000);
+                              const isModalWithin48h = !isModalDirect && isModalSubmitted && modalQuoteTime && (Date.now() - new Date(modalQuoteTime).getTime() < 48 * 60 * 60 * 1000);
                               const isModalHidden = Boolean(opp.buyerDetailsHidden) || Boolean((modalRfq as any)?.buyerDetailsHidden) || Boolean(isModalWithin48h);
                               const canView = !isModalHidden && (isModalDirect || (isModalSubmitted && !isModalWithin48h));
-                              return isModalHidden ? 'Protected (48h)' : canView ? (opp.buyer || 'Procurement Team') : 'Procucev';
+                              return isModalHidden ? 'Protected' : canView ? (opp.buyer || 'Procurement Team') : 'Procucev';
                             })()}
                           </td>
                           <td className="py-3 px-3 text-slate-600 dark:text-gray-400">
