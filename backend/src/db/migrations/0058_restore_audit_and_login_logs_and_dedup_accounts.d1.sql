@@ -84,23 +84,31 @@ DELETE FROM buyer_accounts
     WHERE lower(r.role_name) IN ('vendor', 'vendorpartner', 'partialvendor', 'registration')
  );
 
--- Remove stale buyer_accounts rows matching a Vendor "user" by corporate email + 10-digit phone
--- (separated from the UUID check to avoid an OR preventing SQLite's index/hash join).
+-- Remove stale buyer_accounts rows matching a Vendor "user" by corporate email when user.phone is blank.
 DELETE FROM buyer_accounts
- WHERE id IN (
-   SELECT ba.id
-     FROM buyer_accounts ba
-     JOIN "user" u ON lower(u.email) = lower(ba.corporate_email)
+ WHERE lower(corporate_email) IN (
+   SELECT lower(u.email)
+     FROM "user" u
      JOIN role r ON r.uuid = u.role_uuid
     WHERE lower(r.role_name) IN ('vendor', 'vendorpartner', 'partialvendor', 'registration')
-      AND (
-        coalesce(trim(u.phone), '') = ''
-        OR (
-          length(replace(replace(coalesce(u.phone, ''), '+', ''), ' ', '')) >= 10
-          AND substr(replace(replace(coalesce(u.phone, ''), '+', ''), ' ', ''), -10)
-            = substr(replace(replace(coalesce(json_extract(ba.raw, '$.mobileNumber'), ''), '+', ''), ' ', ''), -10)
-        )
-      )
+      AND coalesce(trim(u.phone), '') = ''
+      AND coalesce(trim(u.email), '') != ''
+ );
+
+-- Remove stale buyer_accounts rows matching a Vendor "user" by corporate email + 10-digit phone
+-- without self-referencing buyer_accounts in the subquery.
+DELETE FROM buyer_accounts
+ WHERE (
+   lower(corporate_email) || '|' ||
+   substr(replace(replace(coalesce(json_extract(raw, '$.mobileNumber'), ''), '+', ''), ' ', ''), -10)
+ ) IN (
+   SELECT lower(u.email) || '|' ||
+          substr(replace(replace(coalesce(u.phone, ''), '+', ''), ' ', ''), -10)
+     FROM "user" u
+     JOIN role r ON r.uuid = u.role_uuid
+    WHERE lower(r.role_name) IN ('vendor', 'vendorpartner', 'partialvendor', 'registration')
+      AND coalesce(trim(u.email), '') != ''
+      AND length(replace(replace(coalesce(u.phone, ''), '+', ''), ' ', '')) >= 10
  );
 
 -- Remove stale vendors rows whose authoritative "user" account is now a Buyer (index probe on vendors PK).
