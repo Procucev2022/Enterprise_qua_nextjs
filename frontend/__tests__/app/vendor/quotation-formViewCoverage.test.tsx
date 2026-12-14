@@ -567,21 +567,34 @@ describe('enquiry rows', () => {
     expect(within(rowFor('RFQ-LOC-1')).getByText(/Chennai Plant/)).toBeInTheDocument();
   });
 
-  test('keeps the buyer identity behind the 48-hour privacy notice while buyer details are protected', async () => {
+  test('shows Protected when buyer details are hidden and vendor has not quoted, and 48h privacy notice within 48h of quoting', async () => {
     const rfq = makeRfq({ id: 'rfq-hidden', rfqNumber: 'RFQ-HIDDEN-1', title: 'Protected requirement', buyerDetailsHidden: true });
+    const quotedRfq = makeRfq({
+      id: 'rfq-hidden-48h',
+      rfqNumber: 'RFQ-HIDDEN-48H',
+      title: 'Quoted protected requirement',
+      buyerDetailsHidden: true,
+      quotes: [{ id: 'q-48h', vendorEmail: SESSION.email, vendorName: 'Test Vendor', price: 100, submittedAt: new Date().toISOString() } as never],
+    });
     installApp({
-      rfqs: [rfq],
+      rfqs: [rfq, quotedRfq],
       vendorOpportunities: [
-        makeOpportunity(rfq, { buyer: 'Buyer details protected for 48 hours', buyerDetailsHidden: true }),
+        makeOpportunity(rfq, { buyer: 'Protected', buyerDetailsHidden: true }),
+        makeOpportunity(quotedRfq, { buyer: 'Buyer details protected for 48 hours', buyerDetailsHidden: true }),
       ],
+      currentUserSession: SESSION,
     });
     await renderForm();
 
-    const row = within(rowFor('RFQ-HIDDEN-1'));
-    expect(row.getByText('Protected (48h privacy)')).toBeInTheDocument();
-    expect(row.getByTitle(/remain confidential for 48 hours/i)).toBeInTheDocument();
-    expect(row.queryByText('Procucev Network Sourced')).not.toBeInTheDocument();
-    expect(row.queryByRole('button', { name: /Buyer Details/i })).not.toBeInTheDocument();
+    const unquotedRow = within(rowFor('RFQ-HIDDEN-1'));
+    expect(unquotedRow.getByText('Protected')).toBeInTheDocument();
+    expect(unquotedRow.getByTitle(/protected until you submit a quotation/i)).toBeInTheDocument();
+    expect(unquotedRow.queryByText('Procucev Network Sourced')).not.toBeInTheDocument();
+    expect(unquotedRow.queryByRole('button', { name: /Buyer Details/i })).not.toBeInTheDocument();
+
+    const quotedRow = within(rowFor('RFQ-HIDDEN-48H'));
+    expect(quotedRow.getByText('Protected (48h privacy)')).toBeInTheDocument();
+    expect(quotedRow.getByTitle(/remain confidential for 48 hours/i)).toBeInTheDocument();
   });
 
   test('harmonizes open network buyer identity to Procucev in quotation form', async () => {
@@ -756,7 +769,7 @@ describe('quoting access', () => {
     const row = within(rowFor('RFQ-EXT-001'));
     expect(row.getByText(/Premium Locked/)).toBeInTheDocument();
     expect(row.queryByRole('button', { name: /Submit Quote$/ })).not.toBeInTheDocument();
-    expect(row.queryByRole('button', { name: /Clarify/ })).not.toBeInTheDocument();
+    expect(row.getByRole('button', { name: /Clarify/ })).toBeInTheDocument();
     expect(screen.getByText('0 Free Left')).toBeInTheDocument();
   });
 

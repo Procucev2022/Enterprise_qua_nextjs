@@ -269,10 +269,12 @@ describe('RoleNavigation Sidebar Dashboard', () => {
     expect(accountLinks.map((a) => a.textContent?.trim())).toEqual([
       'Sourcing Subscriptions',
       'Buyer Profile',
+      'Billing History',
     ]);
     expect(accountLinks.map((a) => a.getAttribute('href'))).toEqual([
       '/buyer/subscription-center',
       '/buyer/profile',
+      '/buyer/billing-history',
     ]);
   });
 });

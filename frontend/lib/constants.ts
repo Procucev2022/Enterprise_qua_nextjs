@@ -617,8 +617,6 @@ export const ROLE_SIDEBAR_NAV: Record<UserRole, SidebarNavItem[]> = {
       route: '/buyer/vendor-email-templates',
     },
     */
-    // Temporarily hidden: Buyer Billing History
-    /*
     {
       id: 'buyer_billing_history',
       screenTag: 'Screen 1.9',
@@ -628,7 +626,6 @@ export const ROLE_SIDEBAR_NAV: Record<UserRole, SidebarNavItem[]> = {
       group: NAV_GROUPS.buyerAccount,
       route: '/buyer/billing-history',
     },
-    */
     // Temporarily hidden: Buyer DB Sync
     /*
     {

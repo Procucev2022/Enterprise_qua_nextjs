@@ -450,7 +450,13 @@ export default function VendorSubscriptionCenter() {
       {/* Plan Grid Cards */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
         {plans.map((p) => {
-          const isActive = vendorSubscription === p.id;
+          const isPaidPlan = vendorSubscription === 'connect' || vendorSubscription === 'select';
+          const effectivePlan = isPlanLoading
+            ? null
+            : vendorFreeCreditsRemaining === 0 || !isPaidPlan
+              ? 'premium'
+              : vendorSubscription;
+          const isActive = effectivePlan === p.id;
 
           return (
             <div
