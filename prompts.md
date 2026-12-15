@@ -12223,3 +12223,41 @@ Keep the exact existing UI design, colors, fonts, borders, card styles, and layo
 
 3. Preserve Existing UI & Privacy Rules:
 - Keep the `Call`, `WhatsApp`, `SMS`, and `Email` action buttons in the Vendor Follow-Up Details table, show buyer-owned vendor contact popups (`Company Name`, `Email ID`, `Phone Number`) only for buyer-owned vendors, and keep Procucev network vendor contact details hidden.
+
+## 2026-12-15T10:51:38+05:30
+
+Keep the exact existing UI design, colors (#0B63F6, #F4F7FB, #FFFFFF, #0F172A), Inter typography, and 100% full-width workspace with zero horizontal scrollbars:
+
+1. Rewrite & Optimize Display SQL Queries for <= 5s Render Time:
+- Audit and replace slow or unindexed display SQL queries used on login, `/buyer/dashboard` (`Overview`), and the `Suppliers` tab so total query + display render time is strictly <= 5 seconds.
+- Use `COUNT(*)` / `COUNT(DISTINCT ...)` aggregate queries with proper `WHERE` predicates and composite indexes on foreign keys, `buyer_id` / `tenant_id`, `status`, `category`, and `created_at` instead of `SELECT *`, multi-level unindexed subqueries, `SELECT DISTINCT` over wide joins, or full table scans.
+- Run independent display queries in parallel (`Promise.all` / concurrent queries) and only select the exact columns needed for KPIs, vendor totals, invited counts, and category slices.
+- Add short-TTL caching (e.g., 15–60s keyed by buyer/org, date range, and category) and lazy-load non-active tabs (`Suppliers`, `Quote intelligence`, `RFQs`, `AI activity`) so initial login/Overview renders in <= 5s and individual tabs/pages load in <= 2s.
+
+2. Fix Vendor & Invited Count SQL Logic to Match DB Truth:
+- Ensure the `Suppliers` tab SQL query for `Your Vendors` (`Total Buyer Uploaded Vendors`) counts all buyer-uploaded vendors for the buyer without hidden pagination caps or mismatched status/source filters so it matches the full database total (e.g., `71` when 71 exist, rather than `9`).
+- Align `Procucev Network Vendors`, `Your Vendors Invited`, `Procucev Vendors Invited` (with the shared RFQ-wise popup on click), and the two category pie charts (`RFQ Category-wise Breakdown` and `Category-wise Available Vendor Count` with click popups) to the same consistent aggregate queries.
+
+## 2026-12-15T12:19:26+05:30
+
+run locally
+
+## 2026-12-15T12:31:47+05:30
+
+Create the pr and pass all the coverages and ready to merge in test-v3
+
+## 2026-12-15T12:38:16+05:30
+
+continue
+
+## 2026-12-15T15:26:00+05:30
+
+it is  still running from 12 hr please do it fast
+
+## 2026-12-15T16:43:58+05:30
+
+continue
+
+## 2026-12-15T18:57:03+05:30
+
+contineu
