@@ -202,4 +202,38 @@ describe('AuditLog loading states', () => {
     });
     expect(screen.getByText(AUDIT_ENTRIES[0].action)).toBeInTheDocument();
   });
+
+  it('filters by date presets, custom start/end dates, and dynamic Admin User dropdown while showing immutable non-deletable badge', async () => {
+    routeFetch({
+      [BOOTSTRAP_URL]: bootstrapResponse(AUDIT_ENTRIES),
+      [VERIFY_URL]: verifyResponse(VERIFIED_REPORT),
+      '/api/audit?': jsonResponse({ success: true, source: 'persisted', data: [AUDIT_ENTRIES[0]] }),
+    });
+
+    renderAuditLog();
+    expect(await screen.findByText(AUDIT_ENTRIES[0].action)).toBeInTheDocument();
+    expect(screen.getByText(strings.immutableBadge)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /delete/i })).not.toBeInTheDocument();
+
+    // Dynamic actor dropdown includes distinct userEmail without hardcoded admin addresses
+    const actorSelect = screen.getByTestId('audit-actor-filter') as HTMLSelectElement;
+    expect(within(actorSelect).getByText('VP Procurement Manager (procurement@lt.com)')).toBeInTheDocument();
+
+    fireEvent.change(actorSelect, { target: { value: 'procurement@lt.com' } });
+    await waitFor(() => expect(screen.queryByText(AUDIT_ENTRIES[1].action)).not.toBeInTheDocument());
+    expect(screen.getByText(AUDIT_ENTRIES[0].action)).toBeInTheDocument();
+
+    // Quick date presets and custom date inputs
+    fireEvent.click(screen.getByTestId('audit-preset-today'));
+    fireEvent.click(screen.getByTestId('audit-preset-last7'));
+    fireEvent.click(screen.getByTestId('audit-preset-last30'));
+    fireEvent.change(screen.getByTestId('audit-start-date-input'), { target: { value: '2026-08-29' } });
+    fireEvent.change(screen.getByTestId('audit-end-date-input'), { target: { value: '2026-08-30' } });
+    await waitFor(() => expect(screen.getByText(AUDIT_ENTRIES[0].action)).toBeInTheDocument());
+
+    // Reset restores full trail
+    fireEvent.click(screen.getByTestId('audit-reset-filters'));
+    expect(await screen.findByText(AUDIT_ENTRIES[1].action)).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('audit-preset-all'));
+  });
 });

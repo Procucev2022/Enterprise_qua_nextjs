@@ -3550,7 +3550,7 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
       )}
 
       {/* Vendor Inquiries & Clarifications Chat Desk */}
-      {!isV0 && (
+      {!isV0 && !isClosedOrExpired && (
         <div ref={clarificationsRef}>
         <Panel
           title={isVendor ? 'Direct Clarification & Inquiry with Buyer' : 'Vendor Inquiries & Clarifications'}

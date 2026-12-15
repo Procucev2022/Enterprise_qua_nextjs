@@ -692,6 +692,10 @@ export interface VendorRfqViewerAssignment {
   hasAssignedVendors: boolean;
   /** The signed-in vendor is on that list, by id, email or name. */
   isAssigned: boolean;
+  /** Assignment provenance for Mode 2 ('buyer_uploaded' vs 'procucev_network'). */
+  source?: string;
+  /** True when the vendor is on the buyer's own directory for this RFQ (Client Exclusive). */
+  isDirectClient?: boolean;
 }
 
 export interface RFQItem {
@@ -4554,4 +4558,135 @@ export interface CategorySummaryResponse {
   topCategories: CategorySummaryTopCategory[];
   rfqRecords: CategorySummaryRfqRecord[];
   quoteRecords: CategorySummaryQuoteRecord[];
+}
+
+export type BuyerDashboardTab = 'overview' | 'quote_intelligence' | 'suppliers' | 'rfqs' | 'ai_activity';
+
+export type BuyerDashboardDateRange = '7d' | '30d' | '90d' | 'all';
+
+export type BuyerDashboardActionBadge = 'COMPARE' | 'STEP IN' | 'FOLLOWUP' | 'EXPIRING';
+
+export interface BuyerDashboardFunnelStage {
+  id: string;
+  label: string;
+  count: number;
+  barClassName: string;
+}
+
+export interface BuyerDashboardActionItem {
+  id: string;
+  badge: BuyerDashboardActionBadge;
+  title: string;
+  subtitle: string;
+  count: number;
+  targetTab: BuyerDashboardTab;
+}
+
+export interface BuyerDashboardPriceSpreadRow {
+  id: string;
+  rfqTitle: string;
+  rfqNumber: string;
+  createdDate: string;
+  quotesCount: number;
+  l1Quote: number;
+  highestQuote: number;
+  spreadAmount: number;
+  spreadPercent: number;
+  category: string;
+}
+
+export interface BuyerDashboardVendorComparison {
+  yourVendorsResponseRate: number;
+  procucevNetworkResponseRate: number;
+  quotesReceivedOwn: number;
+  quotesReceivedNetwork: number;
+  timesL1Own: number;
+  timesL1Network: number;
+  newVendorsDiscovered: number;
+  networkLowestSharePercent: number;
+}
+
+export interface BuyerDashboardCategoryRow {
+  id: string;
+  name: string;
+  count: number;
+  quotedValueLakhs: number;
+}
+
+export interface BuyerDashboardAgingBucket {
+  id: string;
+  label: string;
+  count: number;
+  tone: 'emerald' | 'slate' | 'amber' | 'rose';
+}
+
+export interface BuyerDashboardAnalyticsSnapshot {
+  activeRfqs: number;
+  awaitingCount: number;
+  quotedCount: number;
+  readyCount: number;
+  totalSpendLakhs: number;
+  totalQuotations: number;
+  supplierResponseRate: number;
+  responseRateDeltaPts: number;
+  avgQuotesPerRfq: number;
+  timeToFirstQuoteHours: number;
+  timeToFirstQuoteFasterHours: number;
+  avgCycleTimeDays: number;
+  needsActionCount: number;
+  funnelCreatedTotal: number;
+  funnelStages: BuyerDashboardFunnelStage[];
+  biggestDropLabel: string;
+  biggestDropPercent: number;
+  noResponseYetCount: number;
+  actionQueue: BuyerDashboardActionItem[];
+  totalSpreadLakhs: number;
+  spreadAcrossRfqsCount: number;
+  priceSpreadRows: BuyerDashboardPriceSpreadRow[];
+  vendorComparison: BuyerDashboardVendorComparison;
+  categories: BuyerDashboardCategoryRow[];
+  agingBuckets: BuyerDashboardAgingBucket[];
+  deadlinesNext48h: number;
+  singleSourceRfqs: number;
+  sameVendorL1Count: number;
+  aiContactedVendors: number;
+  aiSavedHours: number;
+}
+
+export interface BuyerDashboardVendorSummaryResponse {
+  yourVendorsCount: number;
+  procucevNetworkVendorsCount: number;
+  networkCategoryCounts: Record<string, number>;
+  snapshotCutoffDate: string | null;
+}
+
+export interface BuyerDashboardSupplierRfqBreakdownRow {
+  rfqId: string;
+  rfqNumber: string;
+  title: string;
+  category: string;
+  yourVendorsInvited: number;
+  procucevVendorsInvited: number;
+}
+
+export interface BuyerDashboardCategoryPieSlice {
+  id: string;
+  name: string;
+  count: number;
+  percent: number;
+  color: string;
+}
+
+export interface BuyerDashboardSuppliersMetrics {
+  yourVendorsCount: number;
+  procucevNetworkVendorsCount: number;
+  yourQuotesReceived: number;
+  procucevQuotesSourced: number;
+  yourVendorsInvited: number;
+  procucevVendorsInvited: number;
+  activeRfqsCount: number;
+  rfqInvitedBreakdown: BuyerDashboardSupplierRfqBreakdownRow[];
+  rfqCategoryBreakdown: BuyerDashboardCategoryPieSlice[];
+  availableVendorCategories: BuyerDashboardCategoryPieSlice[];
+  invitedVendorCategories: BuyerDashboardCategoryPieSlice[];
 }

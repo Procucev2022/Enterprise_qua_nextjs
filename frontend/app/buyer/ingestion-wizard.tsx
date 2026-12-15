@@ -2,6 +2,7 @@
 
 import React, { useState, useRef, useMemo, useCallback, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
+import { authClient } from '@/lib/authClient';
 import { useApp } from '@/lib/store';
 import {
   SOURCING_MODES,
@@ -26,6 +27,7 @@ import {
   uploadRFQAttachment,
   fetchAllVendors,
   requestVendorCategoryUpdateEmail,
+  rfqAttachmentUrl,
 } from '@/lib/rfqClient';
 import { withVendorFetchSignal } from '@/lib/vendorFetchSignal';
 import { useDebouncedValue } from '@/lib/useDebouncedValue';
@@ -74,7 +76,6 @@ import {
   CheckCircle2,
   Sparkles,
   ArrowRight,
-  Send,
   Trash2,
   Plus,
   FileText,
@@ -402,7 +403,7 @@ export function RosterVendorCheckbox({
 
 interface IngestionWizardProps {
   onComplete: () => void;
-  onCancel: () => void;
+  onCancel?: () => void;
   forceSubscription?: 'free_trial' | 'version_1' | 'version_2' | 'version_3' | 'none';
   forceRemainingFreeRFQs?: number;
 }
@@ -414,7 +415,6 @@ function FieldError({ message }: { message?: string }) {
 
 export default function IngestionWizard({
   onComplete,
-  onCancel,
   forceSubscription,
   forceRemainingFreeRFQs,
 }: IngestionWizardProps) {
@@ -964,18 +964,79 @@ export default function IngestionWizard({
   } | null>(null);
   const [showAiInfo, setShowAiInfo] = useState(false);
 
+  useEffect(() => {
+    if (!extractionSummary) return;
+    const timer = setTimeout(() => {
+      setExtractionSummary(null);
+    }, 5000);
+    return () => clearTimeout(timer);
+  }, [extractionSummary]);
+
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Supporting Documents State
   const [isUploadingSupportingDocs, setIsUploadingSupportingDocs] = useState(false);
   const [supportingDocsError, setSupportingDocsError] = useState<string | null>(null);
   const supportingDocsInputRef = useRef<HTMLInputElement>(null);
+  const [previewAttachment, setPreviewAttachment] = useState<{
+    file: RFQAttachment;
+    status: 'loading' | 'ready' | 'error';
+    objectUrl: string | null;
+    errorMessage: string | null;
+  } | null>(null);
+
+  const closeAttachmentPreview = useCallback(() => {
+    setPreviewAttachment((prev) => {
+      if (prev?.objectUrl && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+        URL.revokeObjectURL(prev.objectUrl);
+      }
+      return null;
+    });
+  }, []);
+
+  const handleOpenSupportingDoc = useCallback(async (file: RFQAttachment) => {
+    setPreviewAttachment((prev) => {
+      if (prev?.objectUrl && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+        URL.revokeObjectURL(prev.objectUrl);
+      }
+      return { file, status: 'loading', objectUrl: null, errorMessage: null };
+    });
+
+    try {
+      const token = authClient.getToken();
+      const res = await fetch(rfqAttachmentUrl(file.id), {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      if (!res.ok) {
+        throw new Error(`Failed to load "${file.fileName}" (${res.status})`);
+      }
+      const blob = await res.blob();
+      const objectUrl = typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function' ? URL.createObjectURL(blob) : null;
+      setPreviewAttachment({ file, status: 'ready', objectUrl, errorMessage: null });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Unable to open document preview.';
+      setPreviewAttachment({ file, status: 'error', objectUrl: null, errorMessage: msg });
+    }
+  }, []);
 
   const [pincodeError, setPincodeError] = useState<string | null>(null);
   const [pincodeValidating, setPincodeValidating] = useState(false);
   const [pincodePostOffices, setPincodePostOffices] = useState<PostOfficeDetail[]>([]);
   const pincodeDebounceRef = useRef<NodeJS.Timeout | null>(null);
   const lineItemsSectionRef = useRef<HTMLElement | null>(null);
+  const lineItemsTableContainerRef = useRef<HTMLDivElement | null>(null);
+
+  const handleAddLineItem = useCallback(() => {
+    setForm((prev) => addManualRFQLineItem(prev));
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => {
+        const container = lineItemsTableContainerRef.current;
+        if (container) {
+          container.scrollTop = container.scrollHeight;
+        }
+      });
+    }
+  }, []);
 
   const validation = useMemo(() => validateManualRFQForm(form, pincodeError, pincodePostOffices), [form, pincodeError, pincodePostOffices]);
   const formErrors = submitAttempted ? validation.formErrors : (pincodeError ? { deliveryPincode: pincodeError } : {});
@@ -1710,7 +1771,7 @@ export default function IngestionWizard({
   };
 
   return (
-    <div className="max-w-7xl mx-auto space-y-2.5 animate-fade-in pb-4">
+    <div className="w-full max-w-full px-4 py-3 box-border overflow-x-clip space-y-4 animate-fade-in">
       {/* Quota Exhausted Banner */}
       {isQuotaExhausted && (
         <div
@@ -1762,35 +1823,14 @@ export default function IngestionWizard({
       )}
 
       {/* ═══════════════════════════════════════════════════════════════ */}
-      {/* TOP: DOCUMENT & REQUISITION EMAIL UPLOAD & AI EXTRACTION      */}
+      {/* ROW 1 (100% FULL WIDTH): UPLOAD & AI EXTRACTION                 */}
       {/* ═══════════════════════════════════════════════════════════════ */}
-      <section className="glass-panel p-3 sm:p-3.5 rounded-xl space-y-2.5 border border-indigo-100 dark:border-indigo-950 bg-gradient-to-br from-indigo-50/50 via-white to-sky-50/30 dark:from-gray-900/90 dark:via-gray-900/80 dark:to-indigo-950/20 shadow-sm">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-indigo-100/60 dark:border-gray-800 pb-2.5">
-          <div>
-            <h2 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
-              <UploadCloud size={16} className="text-indigo-600 dark:text-indigo-400" />
-              Upload Source Documents & Forwarded Emails
-            </h2>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <button
-              onClick={() => fileInputRef.current?.click()}
-              disabled={isExtracting}
-              className="btn btn-secondary btn-sm font-semibold inline-flex items-center gap-1.5"
-            >
-              <Paperclip size={13} /> {uploadedFiles.length > 0 ? 'Replace Document' : 'Select Document'}
-            </button>
-            <button
-              onClick={handleExtractFromFiles}
-              disabled={isExtracting || uploadedFiles.length === 0}
-              className="btn btn-primary btn-sm font-bold inline-flex items-center gap-1.5 disabled:opacity-50 shadow-sm"
-            >
-              {isExtracting ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
-              {isExtracting ? EXTRACTION.extractingButtonLabel : EXTRACTION.extractAction}
-            </button>
-          </div>
-        </div>
+      {/* Top Card: Upload Source Documents & Forwarded Emails */}
+      <section className="glass-panel p-4 rounded-xl space-y-3 border border-indigo-100 dark:border-indigo-950 bg-gradient-to-br from-indigo-50/50 via-white to-sky-50/30 dark:from-gray-900/90 dark:via-gray-900/80 dark:to-indigo-950/20 shadow-sm">
+        <h2 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+          <UploadCloud size={16} className="text-indigo-600 dark:text-indigo-400 shrink-0" />
+          <span>Upload Source Documents & Forwarded Emails</span>
+        </h2>
 
         {/* Hidden File Input */}
         <input
@@ -1804,117 +1844,167 @@ export default function IngestionWizard({
           }}
         />
 
-        {/* Drag & Drop Zone */}
-        <div
-          onClick={() => fileInputRef.current?.click()}
-          onDragOver={(e) => {
-            e.preventDefault();
-            setIsDraggingDoc(true);
-          }}
-          onDragLeave={() => setIsDraggingDoc(false)}
-          onDrop={(e) => {
-            e.preventDefault();
-            setIsDraggingDoc(false);
-            if (e.dataTransfer.files) handleFilesSelected(e.dataTransfer.files);
-          }}
-          className={`border-2 border-dashed rounded-xl p-4 text-center transition-all cursor-pointer group ${isDraggingDoc
-            ? 'border-indigo-600 bg-indigo-100/70 dark:bg-indigo-900/50 scale-[1.01]'
-            : 'border-indigo-300/80 dark:border-indigo-500/30 hover:border-indigo-500 bg-white/70 dark:bg-gray-900/40 hover:bg-indigo-50/50'
-            }`}
-        >
-          {isExtracting ? (
-            <div className="flex flex-col items-center justify-center gap-2 py-1" role="status" aria-live="polite">
-              <div className="w-9 h-9 rounded-lg bg-indigo-100 dark:bg-indigo-600/20 border border-indigo-200 dark:border-indigo-500/30 flex items-center justify-center text-indigo-600 dark:text-indigo-400">
-                <Loader2 size={18} className="animate-spin" />
-              </div>
-              <h3 className="text-xs font-bold text-indigo-700 dark:text-indigo-300">
-                {EXTRACTION.extractingStatus}
-              </h3>
-              <p className="text-[11px] text-slate-500 dark:text-gray-400">
-                {EXTRACTION.extractingHint}
-              </p>
-            </div>
-          ) : (
-            <>
-              <div className="flex items-center justify-center gap-3">
-                <div className="w-9 h-9 rounded-lg bg-indigo-100 dark:bg-indigo-600/20 border border-indigo-200 dark:border-indigo-500/30 flex items-center justify-center text-indigo-600 dark:text-indigo-400 group-hover:scale-110 transition-transform">
-                  <FileSpreadsheet size={18} />
+        {/* Compact 75% Left / 25% Right Upload & Extract Row */}
+        <div className="grid grid-cols-1 lg:grid-cols-[3fr_1fr] gap-3 items-center">
+          {/* Left (~75%): Single-line Dropzone before upload, Single-row File Bar after upload */}
+          <div
+            onClick={() => {
+              if (uploadedFiles.length === 0 && !isExtracting) fileInputRef.current?.click();
+            }}
+            onDragOver={(e) => {
+              e.preventDefault();
+              setIsDraggingDoc(true);
+            }}
+            onDragLeave={() => setIsDraggingDoc(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setIsDraggingDoc(false);
+              if (e.dataTransfer.files) handleFilesSelected(e.dataTransfer.files);
+            }}
+            className="min-w-0"
+          >
+            {isExtracting ? (
+              <div
+                className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl border-2 border-dashed border-indigo-300/80 dark:border-indigo-500/30 bg-white/70 dark:bg-gray-900/40"
+                role="status"
+                aria-live="polite"
+              >
+                <div className="w-7 h-7 rounded-lg bg-indigo-100 dark:bg-indigo-600/20 border border-indigo-200 dark:border-indigo-500/30 flex items-center justify-center text-indigo-600 dark:text-indigo-400 shrink-0">
+                  <Loader2 size={14} className="animate-spin" />
                 </div>
-                <div className="w-9 h-9 rounded-lg bg-sky-100 dark:bg-sky-600/20 border border-sky-200 dark:border-sky-500/30 flex items-center justify-center text-sky-600 dark:text-sky-400 group-hover:scale-110 transition-transform">
-                  <Mail size={18} />
+                <div className="min-w-0 flex items-center gap-2 flex-wrap">
+                  <h3 className="text-xs font-bold text-indigo-700 dark:text-indigo-300">
+                    {EXTRACTION.extractingStatus}
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-gray-400 truncate">
+                    {EXTRACTION.extractingHint}
+                  </p>
                 </div>
               </div>
-              <h3 className="text-xs font-bold text-slate-800 dark:text-white mt-1.5">
-                {EXTRACTION.dropZoneIdlePrompt}
-              </h3>
-            </>
-          )}
-        </div>
-
-        {/* Uploaded Files List */}
-        {uploadedFiles.length > 0 && (
-          <div className="space-y-2 pt-1">
-            <div className="flex items-center justify-between text-xs font-semibold text-slate-700 dark:text-gray-300">
-              <span className="flex items-center gap-1.5">
-                <FileCheck size={14} className="text-emerald-600 dark:text-emerald-400" />
-                Uploaded Documents ({uploadedFiles.length})
-              </span>
-              <span className="text-[10px] text-slate-400">Click &quot;Extract Line Items with AI&quot; to auto-fill form</span>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">
-              {uploadedFiles.map((file, idx) => (
-                <div
-                  key={`${file.name}-${idx}`}
-                  className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-white dark:bg-gray-800 border border-slate-200 dark:border-gray-700 shadow-xs"
+            ) : uploadedFiles.length === 0 ? (
+              <div
+                className={`border-2 border-dashed rounded-xl px-3.5 py-2.5 transition-all cursor-pointer group flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 ${isDraggingDoc
+                  ? 'border-indigo-600 bg-indigo-100/70 dark:bg-indigo-900/50 scale-[1.005]'
+                  : 'border-indigo-300/80 dark:border-indigo-500/30 hover:border-indigo-500 bg-white/70 dark:bg-gray-900/40 hover:bg-indigo-50/50'
+                  }`}
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-7 h-7 rounded-lg bg-indigo-100 dark:bg-indigo-600/20 border border-indigo-200 dark:border-indigo-500/30 flex items-center justify-center text-indigo-600 dark:text-indigo-400 shrink-0">
+                    <FileSpreadsheet size={15} />
+                  </div>
+                  <div className="w-7 h-7 rounded-lg bg-sky-100 dark:bg-sky-600/20 border border-sky-200 dark:border-sky-500/30 flex items-center justify-center text-sky-600 dark:text-sky-400 shrink-0">
+                    <Mail size={15} />
+                  </div>
+                  <h3 className="text-xs font-semibold text-slate-700 dark:text-gray-200 truncate">
+                    {EXTRACTION.dropZoneIdlePrompt}
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    fileInputRef.current?.click();
+                  }}
+                  disabled={isExtracting}
+                  className="btn btn-secondary btn-sm font-semibold inline-flex items-center gap-1.5 text-xs shrink-0"
                 >
-                  <div className="flex items-center gap-2 min-w-0">
-                    {file.name.endsWith('.eml') || file.name.endsWith('.msg') ? (
-                      <Mail size={16} className="text-sky-600 dark:text-sky-400 shrink-0" />
-                    ) : (
-                      <FileText size={16} className="text-indigo-600 dark:text-indigo-400 shrink-0" />
-                    )}
-                    <div className="min-w-0">
-                      <p className="text-xs font-semibold text-slate-800 dark:text-gray-200 truncate">{file.name}</p>
-                      <p className="text-[10px] text-slate-400">{formatFileSize(file.size)}</p>
+                  <Paperclip size={13} /> Select Document
+                </button>
+              </div>
+            ) : (
+              <div className="min-w-0">
+                <span className="sr-only">
+                  <FileCheck size={13} />
+                  Uploaded Documents ({uploadedFiles.length})
+                </span>
+                <span className="sr-only">{EXTRACTION.dropZoneIdlePrompt}</span>
+                {uploadedFiles.map((file, idx) => (
+                  <div
+                    key={`${file.name}-${idx}`}
+                    className={`flex items-center justify-between gap-2 px-3.5 py-2 rounded-xl bg-white dark:bg-gray-800 border shadow-xs transition-colors ${isDraggingDoc
+                      ? 'border-indigo-600 bg-indigo-50/60 dark:bg-indigo-950/40'
+                      : 'border-slate-200 dark:border-gray-700'
+                      }`}
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      {file.name.endsWith('.eml') || file.name.endsWith('.msg') ? (
+                        <Mail size={15} className="text-sky-600 dark:text-sky-400 shrink-0" />
+                      ) : (
+                        <FileText size={15} className="text-indigo-600 dark:text-indigo-400 shrink-0" />
+                      )}
+                      <p className="text-xs font-semibold text-slate-800 dark:text-gray-200 truncate" title={`${file.name} (${formatFileSize(file.size)})`}>
+                        {file.name}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          fileInputRef.current?.click();
+                        }}
+                        className="px-2.5 py-1 rounded-lg text-[11px] font-semibold text-indigo-600 hover:text-indigo-700 bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:text-indigo-300 dark:hover:bg-indigo-900/60 border border-indigo-200 dark:border-indigo-800 transition-colors"
+                        title="Replace document"
+                      >
+                        Replace
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleRemoveFile(idx);
+                        }}
+                        className="p-1.5 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950/40 text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 transition-colors"
+                        title="Remove file"
+                      >
+                        <Trash2 size={14} />
+                      </button>
                     </div>
                   </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => fileInputRef.current?.click()}
-                      className="px-2 py-0.5 rounded text-[11px] font-semibold text-indigo-600 hover:text-indigo-700 bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:text-indigo-300 dark:hover:bg-indigo-900/60 border border-indigo-200 dark:border-indigo-800 transition-colors"
-                      title="Replace document"
-                    >
-                      Replace
-                    </button>
-                    <button
-                      onClick={() => handleRemoveFile(idx)}
-                      className="p-1 rounded hover:bg-rose-50 dark:hover:bg-rose-950/40 text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 transition-colors"
-                      title="Remove file"
-                    >
-                      <Trash2 size={13} />
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
+                ))}
+              </div>
+            )}
           </div>
-        )}
+
+          {/* Right (~25%): Extract Line Items with AI CTA */}
+          <div>
+            <button
+              type="button"
+              onClick={handleExtractFromFiles}
+              disabled={isExtracting || uploadedFiles.length === 0}
+              className="btn btn-primary btn-sm w-full justify-center font-bold inline-flex items-center gap-1.5 px-4 py-2.5 disabled:opacity-50 shadow-sm"
+            >
+              {isExtracting ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}
+              <span>{isExtracting ? EXTRACTION.extractingButtonLabel : EXTRACTION.extractAction}</span>
+            </button>
+          </div>
+        </div>
 
         {/* AI Extraction Outcome Banners */}
         {extractionSummary && (
-          <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 text-xs">
+          <div className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 text-xs">
             <div className="font-bold text-emerald-800 dark:text-emerald-300 flex items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1.5">
-                <Sparkles size={14} /> {EXTRACTION.extractionCompleteHeading}
+                <Sparkles size={13} /> {EXTRACTION.extractionCompleteHeading}
               </span>
-              <span
-                data-testid="extraction-duration-badge"
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-200 text-[11px] font-semibold tabular-nums"
-              >
-                <Clock size={11} />
-                {formatString(EXTRACTION.extractedDurationBadge, { seconds: extractionSummary.durationSeconds })}
-              </span>
+              <div className="inline-flex items-center gap-1.5">
+                <span
+                  data-testid="extraction-duration-badge"
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-200 text-[10px] font-semibold tabular-nums"
+                >
+                  <Clock size={10} />
+                  {formatString(EXTRACTION.extractedDurationBadge, { seconds: extractionSummary.durationSeconds })}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setExtractionSummary(null)}
+                  aria-label="Dismiss extraction summary"
+                  title="Dismiss"
+                  className="p-0.5 rounded text-emerald-700 hover:text-emerald-950 hover:bg-emerald-100 dark:text-emerald-300 dark:hover:text-white dark:hover:bg-emerald-900/60 transition-colors"
+                >
+                  <X size={13} />
+                </button>
+              </div>
             </div>
             <p className="text-[11px] text-emerald-900/80 dark:text-emerald-200 mt-0.5">
               {EXTRACTION.extractedSummaryLead}{' '}
@@ -1930,9 +2020,9 @@ export default function IngestionWizard({
         )}
 
         {extractionError && (
-          <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-700/60 text-xs space-y-2">
+          <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-700/60 text-xs space-y-2">
             <div className="font-bold text-amber-900 dark:text-amber-300 flex items-center gap-1.5">
-              <AlertCircle size={14} /> {EXTRACTION.fallbackTitle}
+              <AlertCircle size={13} /> {EXTRACTION.fallbackTitle}
             </div>
             <p className="text-[11px] text-amber-900/90 dark:text-amber-200">{extractionError}</p>
             <div className="flex flex-wrap items-center gap-2">
@@ -1959,393 +2049,419 @@ export default function IngestionWizard({
       </section>
 
       {/* ═══════════════════════════════════════════════════════════════ */}
-      {/* MERGED SECTIONS 1, 2 & 3: RFQ DETAILS, LINE ITEMS & SOURCING  */}
+      {/* ROW 2 (~80% / ~20%): RFQ DETAILS & SUPPORTING DOCUMENTS         */}
       {/* ═══════════════════════════════════════════════════════════════ */}
-      <section ref={lineItemsSectionRef} className="glass-panel p-3.5 sm:p-4 rounded-xl space-y-3 border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80 shadow-xs">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 dark:border-gray-800 pb-2.5">
-          <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
-            <FileText size={16} className="text-indigo-600 dark:text-indigo-400" />
-            1. RFQ Details & Delivery Terms
-          </h2>
-          <button
-            onClick={handleClearForm}
-            type="button"
-            className="btn btn-secondary btn-sm font-semibold inline-flex items-center gap-1.5 text-slate-600 hover:text-rose-600 dark:text-gray-300 dark:hover:text-rose-400 cursor-pointer self-end sm:self-auto"
-          >
-            <RotateCcw size={13} />
-            <span>Clear Form</span>
-          </button>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 text-xs">
-          {/* RFQ Title */}
-          <div className="xl:col-span-2">
-            <label htmlFor="rfq-title" className="block font-semibold text-slate-700 dark:text-gray-300 mb-1">
-              {MODAL.titleLabel}
-              <RequiredMarker />
-            </label>
-            <input
-              id="rfq-title"
-              type="text"
-              required
-              aria-required
-              aria-invalid={!!formErrors.title}
-              value={form.title}
-              onChange={(e) => patchForm('title', e.target.value)}
-              placeholder={MODAL.titlePlaceholder}
-              maxLength={200}
-              className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-slate-900 dark:text-white font-medium focus:ring-2 focus:ring-indigo-500"
-            />
-            <FieldError message={formErrors.title} />
-          </div>
-
-          {/* Estimated Budget */}
-          <div>
-            <label htmlFor="rfq-budget" className="block font-semibold text-slate-700 dark:text-gray-300 mb-1">
-              {formatString(MODAL.budgetLabel, { symbol: CURRENCY.SYMBOL })}{' '}
-              <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">({MODAL.optionalTag})</span>
-            </label>
-            <input
-              id="rfq-budget"
-              type="number"
-              step="any"
-              min={0}
-              inputMode="numeric"
-              value={form.estimatedBudget ?? ''}
-              onChange={(e) => patchForm('estimatedBudget', e.target.value === '' ? null : Number(e.target.value))}
-              onPaste={(e) => {
-                const paste = e.clipboardData?.getData('text') || '';
-                const cleaned = paste.replace(/[^0-9.]/g, '');
-                if (cleaned !== '') {
-                  e.preventDefault();
-                  patchForm('estimatedBudget', Number(cleaned));
-                }
-              }}
-              onKeyDown={(e) => {
-                if (e.key === ',' || e.key === '₹' || e.key === '$') {
-                  e.preventDefault();
-                }
-              }}
-              placeholder="e.g. 500000"
-              className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-slate-900 dark:text-white mono font-semibold focus:ring-2 focus:ring-indigo-500"
-            />
-            <FieldError message={formErrors.estimatedBudget} />
-          </div>
-
-          {/* Delivery Pincode */}
-          <div>
-            <label htmlFor="rfq-pincode" className="block font-semibold text-slate-700 dark:text-gray-300 mb-1">
-              {MODAL.deliveryPincodeLabel}
-              <RequiredMarker />
-            </label>
-            <div className="relative">
-              <input
-                id="rfq-pincode"
-                type="text"
-                required
-                aria-required
-                aria-invalid={!!formErrors.deliveryPincode || !!pincodeError}
-                value={form.deliveryPincode}
-                onChange={(e) => patchForm('deliveryPincode', e.target.value)}
-                onBlur={handlePincodeBlur}
-                placeholder={MODAL.deliveryPincodePlaceholder}
-                maxLength={10}
-                className="w-full px-3 py-2 pr-20 rounded-xl border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-slate-900 dark:text-white mono font-semibold focus:ring-2 focus:ring-indigo-500"
-              />
-              <div className="absolute right-2.5 top-1/2 -translate-y-1/2 flex items-center gap-1 pointer-events-none">
-                {pincodeValidating && (
-                  <span className="text-indigo-500 flex items-center gap-1 text-xs">
-                    <Loader2 size={14} className="animate-spin" />
-                  </span>
-                )}
-                {!pincodeValidating && pincodePostOffices.length > 0 && !pincodeError && (
-                  <span className="inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800 shadow-xs">
-                    <CheckCircle2 size={11} className="shrink-0 text-emerald-600 dark:text-emerald-400" /> Valid
-                  </span>
-                )}
-                {!pincodeValidating && pincodeError && form.deliveryPincode.trim().length >= 6 && (
-                  <span className="inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800 shadow-xs">
-                    <AlertCircle size={11} className="shrink-0 text-rose-600 dark:text-rose-400" /> Invalid
-                  </span>
-                )}
-              </div>
+      <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,4fr)_minmax(260px,1fr)] gap-4 items-stretch">
+        <div className="min-w-0">
+          {/* Card 1: 1. RFQ Details & Delivery Terms */}
+          <section className="glass-panel p-4 rounded-xl space-y-3.5 border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80 shadow-xs">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 dark:border-gray-800 pb-2.5">
+              <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <FileText size={16} className="text-indigo-600 dark:text-indigo-400" />
+                1. RFQ Details & Delivery Terms
+              </h2>
+              <button
+                onClick={handleClearForm}
+                type="button"
+                className="btn btn-secondary btn-sm font-semibold inline-flex items-center gap-1.5 text-slate-600 hover:text-rose-600 dark:text-gray-300 dark:hover:text-rose-400 cursor-pointer self-end sm:self-auto"
+              >
+                <RotateCcw size={13} />
+                <span>Clear Form</span>
+              </button>
             </div>
-            <FieldError message={formErrors.deliveryPincode || pincodeError || undefined} />
-          </div>
 
-          {/* Delivery Location */}
-          <div>
-            <label htmlFor="rfq-location" className="block font-semibold text-slate-700 dark:text-gray-300 mb-1">
-              {MODAL.deliveryLocationLabel}
-              <RequiredMarker />
-            </label>
-            <input
-              id="rfq-location"
-              type="text"
-              required
-              aria-required
-              aria-invalid={!!formErrors.deliveryLocation}
-              value={form.deliveryLocation}
-              onChange={(e) => patchForm('deliveryLocation', e.target.value)}
-              placeholder={MODAL.deliveryLocationPlaceholder}
-              maxLength={200}
-              className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-slate-900 dark:text-white font-medium focus:ring-2 focus:ring-indigo-500"
-            />
-            <FieldError message={formErrors.deliveryLocation} />
-          </div>
-
-          {/* Target Delivery Date */}
-          <div>
-            <label htmlFor="rfq-date" className="block font-semibold text-slate-700 dark:text-gray-300 mb-1">
-              {MODAL.targetDateLabel}
-              <RequiredMarker />
-            </label>
-            <input
-              id="rfq-date"
-              type="date"
-              required
-              aria-required
-              aria-invalid={!!formErrors.targetDeliveryDate}
-              min={new Date().toISOString().slice(0, 10)}
-              value={form.targetDeliveryDate}
-              onChange={(e) => patchForm('targetDeliveryDate', e.target.value)}
-              className="date-input-whole-field w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-slate-900 dark:text-white font-medium focus:ring-2 focus:ring-indigo-500"
-            />
-            <FieldError message={formErrors.targetDeliveryDate} />
-          </div>
-
-          {/* Supporting Documents */}
-          <div className="col-span-1 md:col-span-2 xl:col-span-3 pt-2">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-1.5">
+            {/* Row 1: 75% / 25% Split — RFQ Title & Estimated Budget */}
+            <div className="grid grid-cols-1 md:grid-cols-[3fr_1fr] gap-4 text-xs">
               <div>
-                <label htmlFor="rfq-supporting-docs" className="block font-semibold text-slate-700 dark:text-gray-300">
-                  Supporting Documents <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">({MODAL.optionalTag})</span>
+                <label htmlFor="rfq-title" className="block font-semibold text-slate-700 dark:text-gray-300 mb-1">
+                  {MODAL.titleLabel}
+                  <RequiredMarker />
                 </label>
-                <p className="text-[11px] text-slate-500 dark:text-gray-400">
-                  Attach drawings, specifications, technical sheets, or BOQs ({RFQ_DOCUMENT_LIMITS.SUPPORTED_EXTENSIONS.replace(/,/g, ', ')} up to {RFQ_DOCUMENT_LIMITS.MAX_FILE_SIZE_MB} MB each).
-                </p>
-              </div>
-              <div>
-                <button
-                  type="button"
-                  onClick={() => supportingDocsInputRef.current?.click()}
-                  disabled={isUploadingSupportingDocs}
-                  className="btn btn-secondary btn-sm font-semibold inline-flex items-center gap-1.5 text-xs text-indigo-600 dark:text-indigo-400 border-indigo-200 dark:border-indigo-800 hover:bg-indigo-50 dark:hover:bg-indigo-950/30"
-                >
-                  {isUploadingSupportingDocs ? (
-                    <Loader2 size={13} className="animate-spin text-indigo-600 dark:text-indigo-400" />
-                  ) : (
-                    <Paperclip size={13} />
-                  )}
-                  <span>{isUploadingSupportingDocs ? 'Uploading...' : 'Upload Supporting Documents'}</span>
-                </button>
                 <input
-                  ref={supportingDocsInputRef}
-                  id="rfq-supporting-docs"
-                  type="file"
-                  multiple
-                  accept={RFQ_DOCUMENT_LIMITS.SUPPORTED_EXTENSIONS}
-                  className="hidden"
-                  data-testid="rfq-supporting-docs-input"
-                  onChange={(e) => {
-                    if (e.target.files) {
-                      void handleSupportingDocsSelected(e.target.files);
-                    }
-                    e.target.value = '';
-                  }}
+                  id="rfq-title"
+                  type="text"
+                  required
+                  aria-required
+                  aria-invalid={!!formErrors.title}
+                  value={form.title}
+                  onChange={(e) => patchForm('title', e.target.value)}
+                  placeholder={MODAL.titlePlaceholder}
+                  maxLength={200}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-slate-900 dark:text-white font-medium focus:ring-2 focus:ring-indigo-500"
                 />
+                <FieldError message={formErrors.title} />
+              </div>
+
+              <div>
+                <label htmlFor="rfq-budget" className="block font-semibold text-slate-700 dark:text-gray-300 mb-1">
+                  {formatString(MODAL.budgetLabel, { symbol: CURRENCY.SYMBOL })}{' '}
+                  <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">({MODAL.optionalTag})</span>
+                </label>
+                <input
+                  id="rfq-budget"
+                  type="number"
+                  step="any"
+                  min={0}
+                  inputMode="numeric"
+                  value={form.estimatedBudget ?? ''}
+                  onChange={(e) => patchForm('estimatedBudget', e.target.value === '' ? null : Number(e.target.value))}
+                  onPaste={(e) => {
+                    const paste = e.clipboardData?.getData('text') || '';
+                    const cleaned = paste.replace(/[^0-9.]/g, '');
+                    if (cleaned !== '') {
+                      e.preventDefault();
+                      patchForm('estimatedBudget', Number(cleaned));
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === ',' || e.key === '₹' || e.key === '$') {
+                      e.preventDefault();
+                    }
+                  }}
+                  placeholder="e.g. 500000"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-slate-900 dark:text-white mono font-semibold focus:ring-2 focus:ring-indigo-500"
+                />
+                <FieldError message={formErrors.estimatedBudget} />
               </div>
             </div>
+
+            {/* Row 2: 3 Equal Columns — Pincode, Delivery Location, Target Delivery Date */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+              <div>
+                <label htmlFor="rfq-pincode" className="block font-semibold text-slate-700 dark:text-gray-300 mb-1">
+                  {MODAL.deliveryPincodeLabel}
+                  <RequiredMarker />
+                </label>
+                <div className="relative">
+                  <input
+                    id="rfq-pincode"
+                    type="text"
+                    required
+                    aria-required
+                    aria-invalid={!!formErrors.deliveryPincode || !!pincodeError}
+                    value={form.deliveryPincode}
+                    onChange={(e) => patchForm('deliveryPincode', e.target.value)}
+                    onBlur={handlePincodeBlur}
+                    placeholder={MODAL.deliveryPincodePlaceholder}
+                    maxLength={10}
+                    className="w-full px-3 py-2 pr-20 rounded-xl border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-slate-900 dark:text-white mono font-semibold focus:ring-2 focus:ring-indigo-500"
+                  />
+                  <div className="absolute right-2.5 top-1/2 -translate-y-1/2 flex items-center gap-1 pointer-events-none">
+                    {pincodeValidating && (
+                      <span className="text-indigo-500 flex items-center gap-1 text-xs">
+                        <Loader2 size={14} className="animate-spin" />
+                      </span>
+                    )}
+                    {!pincodeValidating && pincodePostOffices.length > 0 && !pincodeError && (
+                      <span className="inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800 shadow-xs">
+                        <CheckCircle2 size={11} className="shrink-0 text-emerald-600 dark:text-emerald-400" /> Valid
+                      </span>
+                    )}
+                    {!pincodeValidating && pincodeError && form.deliveryPincode.trim().length >= 6 && (
+                      <span className="inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800 shadow-xs">
+                        <AlertCircle size={11} className="shrink-0 text-rose-600 dark:text-rose-400" /> Invalid
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <FieldError message={formErrors.deliveryPincode || pincodeError || undefined} />
+              </div>
+
+              <div>
+                <label htmlFor="rfq-location" className="block font-semibold text-slate-700 dark:text-gray-300 mb-1">
+                  {MODAL.deliveryLocationLabel}
+                  <RequiredMarker />
+                </label>
+                <input
+                  id="rfq-location"
+                  type="text"
+                  required
+                  aria-required
+                  aria-invalid={!!formErrors.deliveryLocation}
+                  value={form.deliveryLocation}
+                  onChange={(e) => patchForm('deliveryLocation', e.target.value)}
+                  placeholder={MODAL.deliveryLocationPlaceholder}
+                  maxLength={200}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-slate-900 dark:text-white font-medium focus:ring-2 focus:ring-indigo-500"
+                />
+                <FieldError message={formErrors.deliveryLocation} />
+              </div>
+
+              <div>
+                <label htmlFor="rfq-date" className="block font-semibold text-slate-700 dark:text-gray-300 mb-1">
+                  {MODAL.targetDateLabel}
+                  <RequiredMarker />
+                </label>
+                <input
+                  id="rfq-date"
+                  type="date"
+                  required
+                  aria-required
+                  aria-invalid={!!formErrors.targetDeliveryDate}
+                  min={new Date().toISOString().slice(0, 10)}
+                  value={form.targetDeliveryDate}
+                  onChange={(e) => patchForm('targetDeliveryDate', e.target.value)}
+                  className="date-input-whole-field w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-slate-900 dark:text-white font-medium focus:ring-2 focus:ring-indigo-500"
+                />
+                <FieldError message={formErrors.targetDeliveryDate} />
+              </div>
+            </div>
+          </section>
+        </div>
+        <div className="min-w-0">
+          {/* Middle Card: Supporting Documents (OPTIONAL) */}
+          <section className="glass-panel p-4 rounded-xl space-y-2.5 border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80 shadow-xs h-full flex flex-col justify-between">
+            <label htmlFor="rfq-supporting-docs" className="block text-xs font-bold text-slate-900 dark:text-white">
+              Supporting Documents <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">({MODAL.optionalTag})</span>
+            </label>
+
+            <button
+              type="button"
+              onClick={() => supportingDocsInputRef.current?.click()}
+              disabled={isUploadingSupportingDocs}
+              className="btn btn-secondary btn-sm w-full justify-center font-semibold inline-flex items-center gap-1.5 text-xs text-indigo-600 dark:text-indigo-400 border-indigo-200 dark:border-indigo-800 hover:bg-indigo-50 dark:hover:bg-indigo-950/30"
+            >
+              {isUploadingSupportingDocs ? (
+                <Loader2 size={13} className="animate-spin text-indigo-600 dark:text-indigo-400" />
+              ) : (
+                <Paperclip size={13} />
+              )}
+              <span>{isUploadingSupportingDocs ? 'Uploading...' : 'Upload Supporting Documents'}</span>
+            </button>
+            <input
+              ref={supportingDocsInputRef}
+              id="rfq-supporting-docs"
+              type="file"
+              multiple
+              accept={RFQ_DOCUMENT_LIMITS.SUPPORTED_EXTENSIONS}
+              className="hidden"
+              data-testid="rfq-supporting-docs-input"
+              onChange={(e) => {
+                if (e.target.files) {
+                  void handleSupportingDocsSelected(e.target.files);
+                }
+                e.target.value = '';
+              }}
+            />
+
+            <p className="text-[11px] text-slate-500 dark:text-gray-400">
+              Attach drawings, specifications, technical sheets, or BOQs ({RFQ_DOCUMENT_LIMITS.SUPPORTED_EXTENSIONS.replace(/,/g, ', ')} up to {RFQ_DOCUMENT_LIMITS.MAX_FILE_SIZE_MB} MB each).
+            </p>
 
             {supportingDocsError && (
-              <div role="alert" className="p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-[11px] text-rose-700 dark:text-rose-300 flex items-center gap-2 mb-2">
+              <div role="alert" className="p-2 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-[11px] text-rose-700 dark:text-rose-300 flex items-center gap-2">
                 <AlertCircle size={14} className="shrink-0 text-rose-600 dark:text-rose-400" />
                 <span>{supportingDocsError}</span>
               </div>
             )}
 
             {form.attachments.length > 0 && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 mt-2">
+              <div className="flex flex-wrap items-center gap-2 pt-1">
                 {form.attachments.map((file) => (
-                  <div
-                    key={file.id}
-                    className="flex items-center justify-between gap-2 p-2 rounded-lg bg-slate-50 dark:bg-gray-800/60 border border-slate-200 dark:border-gray-700"
-                  >
-                    <span className="flex items-center gap-2 min-w-0">
-                      <FileText size={14} className="text-indigo-600 dark:text-indigo-400 shrink-0" />
-                      <span className="min-w-0">
-                        <span className="block text-xs font-semibold text-slate-800 dark:text-gray-200 truncate" title={file.fileName}>
-                          {file.fileName}
-                        </span>
-                        <span className="block text-[10px] text-slate-400 dark:text-gray-500 mono">
-                          {formatFileSize(file.size)}
-                        </span>
-                      </span>
-                    </span>
+                  <div key={file.id} className="relative group">
                     <button
                       type="button"
-                      onClick={() => handleRemoveSupportingDoc(file.id)}
-                      aria-label={`Remove ${file.fileName}`}
-                      className="p-1 rounded text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 shrink-0"
+                      onClick={() => void handleOpenSupportingDoc(file)}
+                      data-testid={`supporting-doc-icon-${file.id}`}
+                      aria-label={`Open ${file.fileName}`}
+                      title={`${file.fileName} (Click to open)`}
+                      className="w-9 h-9 rounded-lg border border-slate-200 dark:border-gray-700 bg-slate-50 dark:bg-gray-800/80 hover:border-indigo-400 hover:bg-indigo-50/70 dark:hover:bg-indigo-950/40 text-indigo-600 dark:text-indigo-400 flex items-center justify-center transition-colors cursor-pointer"
                     >
-                      <Trash2 size={13} />
+                      <FileText size={16} />
+                    </button>
+                    <div
+                      role="tooltip"
+                      className="pointer-events-none opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity absolute left-0 top-full mt-1.5 z-30 w-max max-w-[220px] px-2.5 py-1.5 rounded-lg bg-slate-900 text-white dark:bg-gray-800 shadow-lg border border-slate-700 text-left"
+                    >
+                      <span className="block text-[11px] font-semibold truncate">{file.fileName}</span>
+                      <span className="block text-[10px] text-slate-300">
+                        <span>{formatFileSize(file.size)}</span> · (Click to open)
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleRemoveSupportingDoc(file.id);
+                      }}
+                      aria-label={`Remove ${file.fileName}`}
+                      title={`Remove ${file.fileName}`}
+                      className="absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full bg-white dark:bg-gray-900 border border-slate-200 dark:border-gray-700 text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 flex items-center justify-center shadow-xs"
+                    >
+                      <X size={10} />
                     </button>
                   </div>
                 ))}
               </div>
             )}
+          </section>
+        </div>
+      </div>
+
+      {/* ═══════════════════════════════════════════════════════════════ */}
+      {/* ROW 3 (100% FULL WIDTH): LINE ITEMS SPECIFICATION               */}
+      {/* ═══════════════════════════════════════════════════════════════ */}
+      {/* Card 2: 2. Line Items Specification + Pinned Bottom Action Bar */}
+      <section ref={lineItemsSectionRef} className="glass-panel p-4 rounded-xl space-y-3.5 border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80 shadow-xs min-w-0">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 dark:border-gray-800 pb-2.5">
+          <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+            <Sparkles size={16} className="text-indigo-600 dark:text-indigo-400" />
+            2. Line Items Specification ({form.lineItems.length})
+          </h2>
+
+          <div className="flex items-center gap-2 flex-wrap">
+            <button
+              onClick={handleAutoCategorizeAll}
+              disabled={isCategorizing || form.lineItems.length === 0}
+              className="btn btn-secondary btn-sm text-indigo-600 dark:text-indigo-400 border-indigo-200 dark:border-indigo-800 flex items-center gap-1 font-semibold disabled:opacity-50"
+            >
+              {isCategorizing ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
+              {isCategorizing ? (categorizingProgress ? `Classifying (${categorizingProgress})...` : 'Classifying...') : 'Auto-Categorize All (AI)'}
+            </button>
+            <button
+              type="button"
+              onClick={handleAddLineItem}
+              className="btn btn-primary btn-sm font-bold flex items-center gap-1 shadow-xs"
+            >
+              <Plus size={14} /> Add Line Item
+            </button>
           </div>
         </div>
 
-        {/* ── Section 2: Line Items & Taxonomy ── */}
-        <div className="pt-6 border-t border-slate-200 dark:border-slate-800 space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 dark:border-gray-800 pb-3">
-            <div>
-              <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                <Sparkles size={18} className="text-indigo-600 dark:text-indigo-400" />
-                2. Line Items Specification ({form.lineItems.length})
-              </h2>
-            </div>
+        <FieldError message={formErrors.lineItems} />
 
-            <div className="flex items-center gap-2">
-              <button
-                onClick={handleAutoCategorizeAll}
-                disabled={isCategorizing || form.lineItems.length === 0}
-                className="btn btn-secondary btn-sm text-indigo-600 dark:text-indigo-400 border-indigo-200 dark:border-indigo-800 flex items-center gap-1 font-semibold disabled:opacity-50"
-              >
-                {isCategorizing ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
-                {isCategorizing ? (categorizingProgress ? `Classifying (${categorizingProgress})...` : 'Classifying...') : 'Auto-Categorize All (AI)'}
-              </button>
-              {form.lineItems.length < 5 && (
-                <button
-                  onClick={() => setForm(addManualRFQLineItem(form))}
-                  className="btn btn-primary btn-sm font-bold flex items-center gap-1 shadow-xs"
-                >
-                  <Plus size={14} /> Add Line Item
-                </button>
-              )}
-            </div>
+        {form.lineItems.length === 0 ? (
+          <div className="p-8 text-center rounded-xl border-2 border-dashed border-slate-300 dark:border-gray-700 bg-slate-50/50 dark:bg-gray-900/40 space-y-3">
+            <p className="text-sm font-medium text-slate-600 dark:text-gray-300">No line items added yet.</p>
+            <button
+              type="button"
+              onClick={handleAddLineItem}
+              className="btn btn-primary btn-sm font-bold inline-flex items-center gap-1.5"
+            >
+              <Plus size={14} /> Add First Line Item
+            </button>
           </div>
+        ) : (
+          <div
+            ref={lineItemsTableContainerRef}
+            data-testid="line-items-scroll-container"
+            className="max-h-[340px] overflow-y-auto overflow-x-visible border border-slate-200 dark:border-gray-800 rounded-lg"
+          >
+            <table className="w-full table-fixed text-left text-xs">
+              <colgroup>
+                <col className="w-[24%]" />
+                <col className="w-[20%]" />
+                <col className="w-[9%]" />
+                <col className="w-[9%]" />
+                <col className="w-[16%]" />
+                <col className="w-[16%]" />
+                <col className="w-[6%]" />
+              </colgroup>
+              <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-gray-950 text-[10px] uppercase tracking-wide text-slate-500 dark:text-gray-400 border-b border-slate-200 dark:border-gray-800">
+                <tr>
+                  <th className="px-2 py-2.5 font-bold">{MODAL.colItem}<RequiredMarker /></th>
+                  <th className="px-2 py-2.5 font-bold">{MODAL.colSpecs}<RequiredMarker /></th>
+                  <th className="px-2 py-2.5 font-bold">{MODAL.colQty}<RequiredMarker /></th>
+                  <th className="px-2 py-2.5 font-bold">{MODAL.colUnit}<RequiredMarker /></th>
+                  <th className="px-2 py-2.5 font-bold">{MODAL.colMajor}<RequiredMarker /></th>
+                  <th className="px-2 py-2.5 font-bold">{MODAL.colMinor}<RequiredMarker /></th>
+                  <th className="px-2 py-2.5 text-center font-bold">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-gray-800">
+                {form.lineItems.map((item) => {
+                  const errors = lineItemErrors[item.id] || {};
+                  return (
+                    <tr key={item.id} className="hover:bg-slate-50/50 dark:hover:bg-gray-800/40 transition-colors">
+                      {/* Item Name */}
+                      <td className="px-2 py-2 align-top">
+                        <ExpandableCellInput
+                          label={MODAL.colItem}
+                          value={item.itemName}
+                          onChange={(val) => patchItem(item.id, { itemName: val })}
+                          placeholder={MODAL.itemPlaceholder}
+                          className="w-full min-w-0 box-border px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 font-medium focus:ring-2 focus:ring-indigo-500"
+                        />
+                        <FieldError message={errors.itemName} />
+                      </td>
 
-          <FieldError message={formErrors.lineItems} />
+                      {/* Specs */}
+                      <td className="px-2 py-2 align-top">
+                        <ExpandableCellInput
+                          label={MODAL.colSpecs}
+                          required
+                          invalid={!!errors.technicalSpecs}
+                          value={item.technicalSpecs}
+                          onChange={(val) => patchItem(item.id, { technicalSpecs: val })}
+                          placeholder={MODAL.specsPlaceholder}
+                          className="w-full min-w-0 box-border px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 focus:ring-2 focus:ring-indigo-500"
+                        />
+                        <FieldError message={errors.technicalSpecs} />
+                      </td>
 
-          {form.lineItems.length === 0 ? (
-            <div className="p-8 text-center rounded-2xl border-2 border-dashed border-slate-300 dark:border-gray-700 bg-slate-50/50 dark:bg-gray-900/40 space-y-3">
-              <p className="text-sm font-medium text-slate-600 dark:text-gray-300">No line items added yet.</p>
-              <button
-                onClick={() => setForm(addManualRFQLineItem(form))}
-                className="btn btn-primary btn-sm font-bold inline-flex items-center gap-1.5"
-              >
-                <Plus size={14} /> Add First Line Item
-              </button>
-            </div>
-          ) : (
-            <div className="overflow-x-auto lg:overflow-visible rounded-xl border border-slate-200 dark:border-gray-800">
-              <table className="w-full text-left min-w-[1080px] text-xs">
-                <thead className="bg-slate-50 dark:bg-gray-950/60 text-[10px] uppercase tracking-wide text-slate-500 dark:text-gray-400 border-b border-slate-200 dark:border-gray-800">
-                  <tr>
-                    <th className="px-3 py-2.5 font-bold">{MODAL.colItem}<RequiredMarker /></th>
-                    <th className="px-3 py-2.5 font-bold">{MODAL.colSpecs}<RequiredMarker /></th>
-                    <th className="px-3 py-2.5 font-bold">{MODAL.colQty}<RequiredMarker /></th>
-                    <th className="px-3 py-2.5 font-bold">{MODAL.colUnit}<RequiredMarker /></th>
-                    <th className="px-3 py-2.5 font-bold">{MODAL.colMajor}<RequiredMarker /></th>
-                    <th className="px-3 py-2.5 font-bold">{MODAL.colMinor}<RequiredMarker /></th>
-                    <th className="px-3 py-2.5 text-center font-bold">Action</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-gray-800">
-                  {form.lineItems.map((item) => {
-                    const errors = lineItemErrors[item.id] || {};
-                    return (
-                      <tr key={item.id} className="hover:bg-slate-50/50 dark:hover:bg-gray-800/40 transition-colors">
-                        {/* Item Name */}
-                        <td className="px-3 py-2.5 align-top">
-                          <ExpandableCellInput
-                            label={MODAL.colItem}
-                            value={item.itemName}
-                            onChange={(val) => patchItem(item.id, { itemName: val })}
-                            placeholder={MODAL.itemPlaceholder}
-                            className="w-56 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 font-medium focus:ring-2 focus:ring-indigo-500"
-                          />
-                          <FieldError message={errors.itemName} />
-                        </td>
+                      {/* Quantity */}
+                      <td className="px-2 py-2 align-top">
+                        <input
+                          type="number"
+                          min={1}
+                          aria-label={MODAL.colQty}
+                          value={item.quantity ?? ''}
+                          onChange={(e) => {
+                            const qtyVal = e.target.value === '' ? null : Number(e.target.value);
+                            patchItem(item.id, {
+                              quantity: qtyVal,
+                              ...(qtyVal !== null && qtyVal > 0 && !item.unit ? { unit: 'Nos' } : {}),
+                            });
+                          }}
+                          placeholder={MODAL.qtyPlaceholder}
+                          className="w-full min-w-0 box-border px-2 py-1.5 rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 mono font-semibold focus:ring-2 focus:ring-indigo-500"
+                        />
+                        <FieldError message={errors.quantity} />
+                      </td>
 
-                        {/* Specs */}
-                        <td className="px-3 py-2.5 align-top">
-                          <ExpandableCellInput
-                            label={MODAL.colSpecs}
-                            required
-                            invalid={!!errors.technicalSpecs}
-                            value={item.technicalSpecs}
-                            onChange={(val) => patchItem(item.id, { technicalSpecs: val })}
-                            placeholder={MODAL.specsPlaceholder}
-                            className="w-48 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 focus:ring-2 focus:ring-indigo-500"
-                          />
-                          <FieldError message={errors.technicalSpecs} />
-                        </td>
+                      {/* Unit */}
+                      <td className="px-2 py-2 align-top">
+                        <input
+                          type="text"
+                          aria-label={MODAL.colUnit}
+                          aria-invalid={!!errors.unit}
+                          title={`Allowed units: ${getAllowedUnitsForCategory(item.majorCategory, item.minorCategory).join(', ')}`}
+                          value={item.unit}
+                          onChange={(e) => patchItem(item.id, { unit: e.target.value })}
+                          placeholder={MODAL.unitPlaceholder}
+                          className="w-full min-w-0 box-border px-2 py-1.5 rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 font-medium focus:ring-2 focus:ring-indigo-500"
+                        />
+                        <FieldError message={errors.unit} />
+                      </td>
 
-                        {/* Quantity */}
-                        <td className="px-3 py-2.5 align-top">
-                          <input
-                            type="number"
-                            min={1}
-                            aria-label={MODAL.colQty}
-                            value={item.quantity ?? ''}
-                            onChange={(e) => {
-                              const qtyVal = e.target.value === '' ? null : Number(e.target.value);
-                              patchItem(item.id, {
-                                quantity: qtyVal,
-                                ...(qtyVal !== null && qtyVal > 0 && !item.unit ? { unit: 'Nos' } : {}),
-                              });
-                            }}
-                            placeholder={MODAL.qtyPlaceholder}
-                            className="w-24 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 mono font-semibold focus:ring-2 focus:ring-indigo-500"
-                          />
-                          <FieldError message={errors.quantity} />
-                        </td>
+                      {/* Major Category */}
+                      <td className="px-2 py-2 align-top">
+                        <select
+                          aria-label={MODAL.colMajor}
+                          aria-required
+                          aria-invalid={!!errors.majorCategory}
+                          value={item.majorCategory}
+                          onChange={(e) => {
+                            const newMajor = e.target.value;
+                            const keepMinor = newMajor && hasMinorCategory(newMajor, item.minorCategory) ? item.minorCategory : '';
+                            patchItem(item.id, { majorCategory: newMajor, minorCategory: keepMinor });
+                          }}
+                          className="w-full min-w-0 box-border px-2 py-1.5 rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 font-medium focus:ring-2 focus:ring-indigo-500"
+                        >
+                          <option value="">{MODAL.selectPlaceholder}</option>
+                          <option value={ALL_CATEGORIES_OPTION}>All Categories</option>
+                          {withStoredValue(taxonomyMajors(), item.majorCategory).map((major) => (
+                            <option key={major} value={major}>
+                              {major}
+                            </option>
+                          ))}
+                        </select>
+                        <FieldError message={errors.majorCategory} />
+                      </td>
 
-                        {/* Unit */}
-                        <td className="px-3 py-2.5 align-top">
-                          <input
-                            type="text"
-                            aria-label={MODAL.colUnit}
-                            aria-invalid={!!errors.unit}
-                            title={`Allowed units: ${getAllowedUnitsForCategory(item.majorCategory, item.minorCategory).join(', ')}`}
-                            value={item.unit}
-                            onChange={(e) => patchItem(item.id, { unit: e.target.value })}
-                            placeholder={MODAL.unitPlaceholder}
-                            className="w-24 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 font-medium focus:ring-2 focus:ring-indigo-500"
-                          />
-                          <FieldError message={errors.unit} />
-                        </td>
-
-                        {/* Major Category */}
-                        <td className="px-3 py-2.5 align-top">
-                          <select
-                            aria-label={MODAL.colMajor}
-                            aria-required
-                            aria-invalid={!!errors.majorCategory}
-                            value={item.majorCategory}
-                            onChange={(e) => {
-                              const newMajor = e.target.value;
-                              const keepMinor = newMajor && hasMinorCategory(newMajor, item.minorCategory) ? item.minorCategory : '';
-                              patchItem(item.id, { majorCategory: newMajor, minorCategory: keepMinor });
-                            }}
-                            className="w-44 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 font-medium focus:ring-2 focus:ring-indigo-500"
-                          >
-                            <option value="">{MODAL.selectPlaceholder}</option>
-                            <option value={ALL_CATEGORIES_OPTION}>All Categories</option>
-                            {withStoredValue(taxonomyMajors(), item.majorCategory).map((major) => (
-                              <option key={major} value={major}>
-                                {major}
-                              </option>
-                            ))}
-                          </select>
-                          <FieldError message={errors.majorCategory} />
-                        </td>
-
-                        {/* Category: a search field that lists the matching categories of the chosen division */}
-                        <td className="px-3 py-2.5 align-top">
+                      {/* Category */}
+                      <td className="px-2 py-2 align-top">
+                        <div className="w-full min-w-0 box-border">
                           <CategorySearchInput
                             label={MODAL.colMinor}
                             invalid={!!errors.minorCategory}
@@ -2354,130 +2470,128 @@ export default function IngestionWizard({
                             onChange={(minor) => patchItem(item.id, { minorCategory: minor })}
                             disabled={!item.majorCategory || item.majorCategory === ALL_CATEGORIES_OPTION}
                             placeholder={categoryFieldPlaceholder(item.majorCategory)}
+                            className="w-full min-w-0"
                           />
-                          <FieldError message={errors.minorCategory} />
-                        </td>
+                        </div>
+                        <FieldError message={errors.minorCategory} />
+                      </td>
 
-                        {/* Delete */}
-                        <td className="px-3 py-2.5 align-top text-center">
-                          <button
-                            onClick={() => setForm(removeManualRFQLineItem(form, item.id))}
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors"
-                            title="Remove line item"
-                          >
-                            <Trash2 size={15} />
-                          </button>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
+                      {/* Delete */}
+                      <td className="px-2 py-2 align-top text-center">
+                        <button
+                          type="button"
+                          onClick={() => setForm(removeManualRFQLineItem(form, item.id))}
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors"
+                          title="Remove line item"
+                        >
+                          <Trash2 size={15} />
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
 
-          {/* ── When 5+ items exist, place Add Line Item at bottom-right ── */}
-          {form.lineItems.length >= 5 && (
-            <div className="flex justify-end pt-1">
-              <button
-                onClick={() => setForm(addManualRFQLineItem(form))}
-                className="btn btn-primary btn-sm font-bold flex items-center gap-1 shadow-xs"
-              >
-                <Plus size={14} /> Add Line Item
-              </button>
-            </div>
-          )}
+      </section>
+
+      {/* ═══════════════════════════════════════════════════════════════ */}
+      {/* ROW 4 (100% FULL WIDTH): SOURCING MODE & INLINE VENDOR ROSTER   */}
+      {/* ═══════════════════════════════════════════════════════════════ */}
+      {/* Bottom-Right Card: 3. Select Sourcing Mode (2x2 Equal Rectangular Matrix) */}
+      <section className="glass-panel p-4 rounded-xl space-y-3 border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80 shadow-xs">
+        <div className="border-b border-slate-100 dark:border-gray-800 pb-2.5">
+          <h2 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+            <CheckCircle2 size={16} className="text-indigo-600 dark:text-indigo-400" />
+            3. Select Sourcing Mode
+          </h2>
         </div>
 
-        {/* ── Section 3: Sourcing Mode Selection ── */}
-        <div className="pt-6 border-t border-slate-200 dark:border-slate-800 space-y-4">
-          <div className="border-b border-slate-100 dark:border-gray-800 pb-3">
-            <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
-              <CheckCircle2 size={18} className="text-indigo-600 dark:text-indigo-400" />
-              3. Select Sourcing Mode
-            </h2>
-          </div>
-
-          <div className="space-y-3">
-            <label htmlFor="sourcing-mode-select" className="block text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-gray-300">
-              Select Sourcing Version
-            </label>
-
-            {/* Accessible Native Select for Screen Readers / Automated Test Querying */}
-            <select
-              id="sourcing-mode-select"
-              data-testid="sourcing-mode-select"
-              aria-label="Sourcing Mode"
-              value={form.sourcingMode ?? ''}
-              onChange={(e) => {
-                const target = e.target.value as SourcingMode;
-                if (!entitledModes.includes(target)) {
-                  setUpgradeModalTargetMode(target);
-                  setIsUpgradeModalOpen(true);
-                  return;
-                }
-                patchForm('sourcingMode', target);
-              }}
-              className="sr-only"
-              tabIndex={-1}
-            >
-              <option value="" disabled>
-                {MODAL.sourcingModePlaceholder}
+        <div className="space-y-2.5">
+          {/* Accessible Native Select for Screen Readers / Automated Test Querying */}
+          <select
+            id="sourcing-mode-select"
+            data-testid="sourcing-mode-select"
+            aria-label="Sourcing Mode"
+            value={form.sourcingMode ?? ''}
+            onChange={(e) => {
+              const target = e.target.value as SourcingMode;
+              if (!entitledModes.includes(target)) {
+                setUpgradeModalTargetMode(target);
+                setIsUpgradeModalOpen(true);
+                return;
+              }
+              patchForm('sourcingMode', target);
+            }}
+            className="sr-only"
+            tabIndex={-1}
+          >
+            <option value="" disabled>
+              {MODAL.sourcingModePlaceholder}
+            </option>
+            {SOURCING_MODES.map((mode) => (
+              <option
+                key={mode.id}
+                value={mode.id}
+                data-testid={`mode-option-${mode.id}`}
+              >
+                {SOURCING_VERSION_LABELS[mode.id] || mode.shortLabel}
+                {mode.id === 'mode_3' && !ENABLE_MODE_3 ? ` (${UI_STRINGS.sourcingModeVersions.comingSoonBadge})` : ''}
               </option>
-              {SOURCING_MODES.map((mode) => (
-                <option
+            ))}
+          </select>
+
+          {/* 2x2 Equal Rectangular Matrix (No Descriptive Sub-Text) */}
+          <div
+            role="radiogroup"
+            aria-label="Select Sourcing Version"
+            className={`grid gap-2.5 ${(form.sourcingMode === 'mode_1' || form.sourcingMode === 'mode_2' || (form.sourcingMode === 'mode_3' && ENABLE_MODE_3)) ? 'grid-cols-1 lg:grid-cols-4' : 'grid-cols-2'}`}
+          >
+            {SOURCING_MODES.map((mode) => {
+              const isSelected = form.sourcingMode === mode.id;
+              const isEntitled = entitledModes.includes(mode.id as SourcingMode);
+              const label = SOURCING_VERSION_LABELS[mode.id] || mode.shortLabel;
+
+              return (
+                <button
                   key={mode.id}
-                  value={mode.id}
-                  data-testid={`mode-option-${mode.id}`}
+                  type="button"
+                  role="radio"
+                  aria-checked={isSelected}
+                  data-testid={`sourcing-mode-btn-${mode.id}`}
+                  onClick={() => {
+                    if (!isEntitled) {
+                      setUpgradeModalTargetMode(mode.id as SourcingMode);
+                      setIsUpgradeModalOpen(true);
+                      return;
+                    }
+                    patchForm('sourcingMode', mode.id as SourcingMode);
+                  }}
+                  className={`min-h-[68px] p-2.5 rounded-xl text-left text-[11px] leading-snug font-semibold tracking-tight transition-all duration-150 flex items-start gap-2 border cursor-pointer select-none ${isSelected
+                    ? 'bg-indigo-50/80 dark:bg-indigo-950/40 text-indigo-950 dark:text-white border-indigo-600 ring-1 ring-indigo-600/30 shadow-xs'
+                    : !isEntitled
+                      ? 'bg-slate-50 dark:bg-gray-800/60 text-slate-500 dark:text-gray-400 border-dashed border-slate-300 dark:border-gray-700 hover:border-amber-400 hover:text-amber-600 dark:hover:text-amber-400'
+                      : 'bg-white dark:bg-gray-800 text-slate-700 dark:text-gray-300 border-slate-200 dark:border-gray-700 hover:bg-slate-50 dark:hover:bg-gray-700/60 hover:border-slate-300 dark:hover:border-gray-600'
+                    }`}
                 >
-                  {SOURCING_VERSION_LABELS[mode.id] || mode.shortLabel}
-                  {mode.id === 'mode_3' && !ENABLE_MODE_3 ? ` (${UI_STRINGS.sourcingModeVersions.comingSoonBadge})` : ''}
-                </option>
-              ))}
-            </select>
-
-            {/* Horizontal Compact Sourcing Mode Selection Buttons */}
-            <div
-              role="radiogroup"
-              aria-label="Select Sourcing Version"
-              className="flex items-center gap-2 overflow-x-auto pb-1 sm:pb-0 flex-wrap sm:flex-nowrap"
-            >
-              {SOURCING_MODES.map((mode) => {
-                const isSelected = form.sourcingMode === mode.id;
-                const isEntitled = entitledModes.includes(mode.id as SourcingMode);
-                const label = SOURCING_VERSION_LABELS[mode.id] || mode.shortLabel;
-
-                return (
-                  <button
-                    key={mode.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={isSelected}
-                    data-testid={`sourcing-mode-btn-${mode.id}`}
-                    onClick={() => {
-                      if (!isEntitled) {
-                        setUpgradeModalTargetMode(mode.id as SourcingMode);
-                        setIsUpgradeModalOpen(true);
-                        return;
-                      }
-                      patchForm('sourcingMode', mode.id as SourcingMode);
-                    }}
-                    className={`h-9 px-3.5 py-1.5 rounded-xl text-xs font-semibold tracking-tight transition-all duration-150 shrink-0 flex items-center justify-center gap-1.5 border cursor-pointer select-none ${isSelected
-                      ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs shadow-indigo-600/20'
-                      : !isEntitled
-                        ? 'bg-slate-50 dark:bg-gray-800/60 text-slate-500 dark:text-gray-400 border-dashed border-slate-300 dark:border-gray-700 hover:border-amber-400 hover:text-amber-600 dark:hover:text-amber-400'
-                        : 'bg-white dark:bg-gray-800 text-slate-700 dark:text-gray-300 border-slate-200 dark:border-gray-700 hover:bg-slate-50 dark:hover:bg-gray-700/60 hover:border-slate-300 dark:hover:border-gray-600'
-                      }`}
-                  >
-                    <span data-testid={`mode-${mode.id}`} aria-hidden="true" className="contents">
-                      {isSelected && <Check size={13} className="shrink-0 stroke-[2.5]" />}
-                      <span>{label}</span>
+                  <span data-testid={`mode-${mode.id}`} aria-hidden="true" className="contents">
+                    <span
+                      className={`mt-0.5 w-3.5 h-3.5 rounded-full border shrink-0 flex items-center justify-center ${isSelected
+                        ? 'border-indigo-600 bg-white dark:bg-gray-900'
+                        : 'border-slate-300 dark:border-gray-600 bg-white dark:bg-gray-900'
+                        }`}
+                    >
+                      {isSelected && <span className="w-1.5 h-1.5 rounded-full bg-indigo-600" />}
+                    </span>
+                    <span className="flex flex-col items-start gap-1 min-w-0">
+                      <span className="break-words">{label}</span>
                       {mode.id === 'mode_3' && !ENABLE_MODE_3 ? (
                         <span
                           data-testid="mode-3-coming-soon-badge"
-                          className="badge badge-amber text-[9px] font-bold px-1.5 py-0.5 rounded-full inline-flex items-center gap-0.5 ml-1"
+                          className="badge badge-amber text-[9px] font-bold px-1.5 py-0.5 rounded-full inline-flex items-center gap-0.5 uppercase"
                         >
-                          <Clock size={9} />
                           {UI_STRINGS.sourcingModeVersions.comingSoonBadge}
                         </span>
                       ) : !isEntitled ? (
@@ -2487,129 +2601,524 @@ export default function IngestionWizard({
                         </span>
                       ) : null}
                     </span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-
-
-          <FieldError message={formErrors.sourcingMode} />
-
-          {/* ── Mode 1: Private Approved Vendor Roster Preview ── */}
-          {form.sourcingMode === 'mode_1' && (
-            <div className="mt-5 rounded-2xl border border-blue-200 dark:border-blue-900/60 bg-blue-50/40 dark:bg-blue-950/20 p-5 space-y-4 animate-fade-in shadow-xs">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-blue-100 dark:border-blue-900/40 pb-3">
-                <div className="flex items-center gap-2">
-                  <div className="p-1.5 rounded-lg bg-blue-600 text-white shadow-xs">
-                    <Building2 size={16} />
-                  </div>
-                  <div>
-                    <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                      <span>Mode 1: Buyer&apos;s Approved Vendor Roster</span>
-                      <span className="badge badge-blue text-[10px] font-bold">
-                        {activeReconciledVendors.filter((v) => isBuyerUploaded(v)).length} Suppliers Found
-                      </span>
-                    </h3>
-                    <p className="text-[11px] text-slate-500 dark:text-gray-400 mt-0.5">
-                      This RFQ will strictly be dispatched to your private, pre-approved supplier network below.
-                    </p>
-                  </div>
-                </div>
-                <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap shrink-0">
-                  <input
-                    type="text"
-                    placeholder="Filter vendors..."
-                    value={mode1VendorSearch}
-                    onChange={(e) => setMode1VendorSearch(e.target.value)}
-                    className="text-xs px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-slate-800 dark:text-gray-200 w-36 sm:w-44 focus:outline-none focus:ring-1 focus:ring-blue-500"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      resetAddVendorForm();
-                      setIsAddVendorModalOpen(true);
-                    }}
-                    className="btn btn-primary btn-xs py-1.5 px-3 font-bold flex items-center gap-1 shrink-0 cursor-pointer shadow-xs"
-                  >
-                    <Plus size={13} />
-                    <span>Add Vendor</span>
-                  </button>
-                  <span className="text-[10px] font-bold text-blue-700 dark:text-blue-300 bg-blue-100/70 dark:bg-blue-900/50 px-2.5 py-1.5 rounded-full border border-blue-200 dark:border-blue-800 shrink-0">
-                    🔒 Private Roster Only
                   </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <FieldError message={formErrors.sourcingMode} />
+        {/* ── Mode 1: Private Approved Vendor Roster Preview ── */}
+        {form.sourcingMode === 'mode_1' && (
+          <div className="mt-5 rounded-2xl border border-blue-200 dark:border-blue-900/60 bg-blue-50/40 dark:bg-blue-950/20 p-5 space-y-4 animate-fade-in shadow-xs">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-blue-100 dark:border-blue-900/40 pb-3">
+              <div className="flex items-center gap-2">
+                <div className="p-1.5 rounded-lg bg-blue-600 text-white shadow-xs">
+                  <Building2 size={16} />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                    <span>Mode 1: Buyer&apos;s Approved Vendor Roster</span>
+                    <span className="badge badge-blue text-[10px] font-bold">
+                      {activeReconciledVendors.filter((v) => isBuyerUploaded(v)).length} Suppliers Found
+                    </span>
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-gray-400 mt-0.5">
+                    This RFQ will strictly be dispatched to your private, pre-approved supplier network below.
+                  </p>
                 </div>
               </div>
+              <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap shrink-0">
+                <input
+                  type="text"
+                  placeholder="Filter vendors..."
+                  value={mode1VendorSearch}
+                  onChange={(e) => setMode1VendorSearch(e.target.value)}
+                  className="text-xs px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-slate-800 dark:text-gray-200 w-36 sm:w-44 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    resetAddVendorForm();
+                    setIsAddVendorModalOpen(true);
+                  }}
+                  className="btn btn-primary btn-xs py-1.5 px-3 font-bold flex items-center gap-1 shrink-0 cursor-pointer shadow-xs"
+                >
+                  <Plus size={13} />
+                  <span>Add Vendor</span>
+                </button>
+                <span className="text-[10px] font-bold text-blue-700 dark:text-blue-300 bg-blue-100/70 dark:bg-blue-900/50 px-2.5 py-1.5 rounded-full border border-blue-200 dark:border-blue-800 shrink-0">
+                  🔒 Private Roster Only
+                </span>
+              </div>
+            </div>
 
-              {(() => {
-                const allMyVendors = activeReconciledVendors.filter((v) => isBuyerUploaded(v));
-                if (allMyVendors.length === 0) {
-                  return (
-                    <div className="p-6 text-center rounded-xl bg-white dark:bg-gray-900/60 border border-slate-200 dark:border-gray-800 space-y-2">
-                      <Users size={28} className="mx-auto text-slate-400 opacity-60" />
-                      <p className="text-xs font-bold text-slate-700 dark:text-gray-300">No Private Vendors Uploaded Yet</p>
-                      <p className="text-[11px] text-slate-500 dark:text-gray-400 max-w-md mx-auto">
-                        Please ingest your 1–3 Year Pre-Purchase Orders or add approved vendors in the Vendor Directory to auto-dispatch in Mode 1.
-                      </p>
-                    </div>
-                  );
-                }
-
-                const { signals: mode1Signals, rawSignals: mode1RawSignals, minorOnly: mode1MinorOnly } = extractRfqCategorySignals(form);
-                const matchingVendors = (mode1Signals.length > 0 || mode1RawSignals.length > 0)
-                  ? allMyVendors.filter((v) =>
-                    checkVendorRfqCategoryMatch(v, {
-                      signals: mode1Signals,
-                      rawSignals: mode1RawSignals,
-                      minorOnly: mode1MinorOnly,
-                      majorCategory: form.majorCategory,
-                      minorCategory: form.minorCategory,
-                    }).isMatch
-                  )
-                  : allMyVendors;
-                const mismatchedVendors = (mode1Signals.length > 0 || mode1RawSignals.length > 0)
-                  ? allMyVendors.filter((v) =>
-                    !checkVendorRfqCategoryMatch(v, {
-                      signals: mode1Signals,
-                      rawSignals: mode1RawSignals,
-                      minorOnly: mode1MinorOnly,
-                      majorCategory: form.majorCategory,
-                      minorCategory: form.minorCategory,
-                    }).isMatch
-                  )
-                  : [];
-
-                let pool = allMyVendors;
-                if (vendorCategoryFilterTab === 'matched') {
-                  pool = matchingVendors;
-                } else if (vendorCategoryFilterTab === 'mismatched') {
-                  pool = mismatchedVendors;
-                }
-
-                const myVendors = mode1VendorSearch.trim()
-                  ? pool.filter((v) =>
-                    v.name.toLowerCase().includes(mode1VendorSearch.toLowerCase()) ||
-                    v.email?.toLowerCase().includes(mode1VendorSearch.toLowerCase()) ||
-                    v.majorCategory?.toLowerCase().includes(mode1VendorSearch.toLowerCase())
-                  )
-                  : pool;
-
-                const allIds = myVendors.map((v) => v.id).filter(Boolean);
-                const allSelected = allIds.length > 0 && allIds.every((id) => selectedVendorIds.includes(id));
-                const defaultSelectedIds = matchingVendors.map((v) => v.id).filter(Boolean);
-
+            {(() => {
+              const allMyVendors = activeReconciledVendors.filter((v) => isBuyerUploaded(v));
+              if (allMyVendors.length === 0) {
                 return (
+                  <div className="p-6 text-center rounded-xl bg-white dark:bg-gray-900/60 border border-slate-200 dark:border-gray-800 space-y-2">
+                    <Users size={28} className="mx-auto text-slate-400 opacity-60" />
+                    <p className="text-xs font-bold text-slate-700 dark:text-gray-300">No Private Vendors Uploaded Yet</p>
+                    <p className="text-[11px] text-slate-500 dark:text-gray-400 max-w-md mx-auto">
+                      Please ingest your 1–3 Year Pre-Purchase Orders or add approved vendors in the Vendor Directory to auto-dispatch in Mode 1.
+                    </p>
+                  </div>
+                );
+              }
+
+              const { signals: mode1Signals, rawSignals: mode1RawSignals, minorOnly: mode1MinorOnly } = extractRfqCategorySignals(form);
+              const matchingVendors = (mode1Signals.length > 0 || mode1RawSignals.length > 0)
+                ? allMyVendors.filter((v) =>
+                  checkVendorRfqCategoryMatch(v, {
+                    signals: mode1Signals,
+                    rawSignals: mode1RawSignals,
+                    minorOnly: mode1MinorOnly,
+                    majorCategory: form.majorCategory,
+                    minorCategory: form.minorCategory,
+                  }).isMatch
+                )
+                : allMyVendors;
+              const mismatchedVendors = (mode1Signals.length > 0 || mode1RawSignals.length > 0)
+                ? allMyVendors.filter((v) =>
+                  !checkVendorRfqCategoryMatch(v, {
+                    signals: mode1Signals,
+                    rawSignals: mode1RawSignals,
+                    minorOnly: mode1MinorOnly,
+                    majorCategory: form.majorCategory,
+                    minorCategory: form.minorCategory,
+                  }).isMatch
+                )
+                : [];
+
+              let pool = allMyVendors;
+              if (vendorCategoryFilterTab === 'matched') {
+                pool = matchingVendors;
+              } else if (vendorCategoryFilterTab === 'mismatched') {
+                pool = mismatchedVendors;
+              }
+
+              const myVendors = mode1VendorSearch.trim()
+                ? pool.filter((v) =>
+                  v.name.toLowerCase().includes(mode1VendorSearch.toLowerCase()) ||
+                  v.email?.toLowerCase().includes(mode1VendorSearch.toLowerCase()) ||
+                  v.majorCategory?.toLowerCase().includes(mode1VendorSearch.toLowerCase())
+                )
+                : pool;
+
+              const allIds = myVendors.map((v) => v.id).filter(Boolean);
+              const allSelected = allIds.length > 0 && allIds.every((id) => selectedVendorIds.includes(id));
+              const defaultSelectedIds = matchingVendors.map((v) => v.id).filter(Boolean);
+
+              return (
+                <div className="space-y-2.5">
+                  {/* Category Filter Tabs & Toolbar */}
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-200/60 dark:border-gray-800 pb-2">
+                    {mode1Signals.length > 0 && (
+                      <div className="flex items-center gap-1 bg-slate-100 dark:bg-gray-800 p-0.5 rounded-lg text-[10px] font-semibold">
+                        <button
+                          type="button"
+                          onClick={() => setVendorCategoryFilterTab('all')}
+                          className={`px-2.5 py-1 rounded-md transition-all ${vendorCategoryFilterTab === 'all'
+                            ? 'bg-white dark:bg-gray-900 text-blue-700 dark:text-blue-300 shadow-2xs font-bold'
+                            : 'text-slate-600 dark:text-gray-400 hover:text-slate-900'
+                            }`}
+                        >
+                          All ({allMyVendors.length})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setVendorCategoryFilterTab('matched')}
+                          className={`px-2.5 py-1 rounded-md transition-all ${vendorCategoryFilterTab === 'matched'
+                            ? 'bg-white dark:bg-gray-900 text-emerald-700 dark:text-emerald-300 shadow-2xs font-bold'
+                            : 'text-slate-600 dark:text-gray-400 hover:text-slate-900'
+                            }`}
+                        >
+                          Matched ({matchingVendors.length})
+                        </button>
+                        {mismatchedVendors.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setVendorCategoryFilterTab('mismatched')}
+                            className={`px-2.5 py-1 rounded-md transition-all flex items-center gap-1 ${vendorCategoryFilterTab === 'mismatched'
+                              ? 'bg-white dark:bg-gray-900 text-amber-700 dark:text-amber-300 shadow-2xs font-bold'
+                              : 'text-slate-600 dark:text-gray-400 hover:text-slate-900'
+                              }`}
+                          >
+                            <span>⚠️ Category Mismatch ({mismatchedVendors.length})</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
+
+                    <div className="flex items-center justify-between sm:justify-end gap-2 flex-1 text-[11px]">
+                      <div className="text-slate-500 dark:text-gray-400">
+                        {renderRosterSelectionSummary(allMyVendors, matchingVendors, 'text-blue-600 dark:text-blue-400')}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const selectableIds = myVendors.filter((v) => {
+                            if (mode1Signals.length === 0 && mode1RawSignals.length === 0) return true;
+                            return checkVendorRfqCategoryMatch(v, {
+                              signals: mode1Signals,
+                              rawSignals: mode1RawSignals,
+                              minorOnly: mode1MinorOnly,
+                              majorCategory: form.majorCategory,
+                              minorCategory: form.minorCategory,
+                            }).isMatch;
+                          }).map((v) => v.id).filter(Boolean);
+
+                          setHasExplicitVendorSelection(true);
+                          if (allSelected) {
+                            setSelectedVendorIds([]);
+                          } else {
+                            setSelectedVendorIds(Array.from(new Set([...selectedVendorIds, ...selectableIds])));
+                          }
+                        }}
+                        className="text-[11px] font-bold text-blue-600 dark:text-blue-400 hover:underline inline-flex items-center gap-1"
+                      >
+                        {allSelected ? <CheckSquare size={13} /> : <Square size={13} />}
+                        <span>{allSelected ? 'Deselect All' : 'Select All Matched'}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {myVendors.length === 0 ? (
+                    <div className="p-6 text-center rounded-xl bg-white dark:bg-gray-900 border border-dashed border-slate-300 dark:border-gray-700 space-y-2">
+                      <Users size={24} className="mx-auto text-slate-400 opacity-60" />
+                      <p className="text-xs font-bold text-slate-700 dark:text-gray-300">
+                        {vendorCategoryFilterTab === 'matched'
+                          ? 'No Category-Matched Vendors in Roster'
+                          : 'No Vendors Found'}
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-gray-400 max-w-sm mx-auto">
+                        {vendorCategoryFilterTab === 'matched'
+                          ? `No vendors in your approved roster match the RFQ category (${mode1Signals.join(', ') || 'selected'}). Switch to "All" or add a new vendor.`
+                          : 'No vendors match your search or filter criteria.'}
+                      </p>
+                      {vendorCategoryFilterTab === 'matched' && allMyVendors.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setVendorCategoryFilterTab('all')}
+                          className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline inline-block mt-1"
+                        >
+                          View all {allMyVendors.length} private vendors →
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 max-h-72 overflow-y-auto pr-1">
+                      {myVendors.map((vendor, idx) => {
+                        const rawMinor = vendor.minorCategories as string | string[] | undefined;
+                        const minorList: string[] = Array.isArray(rawMinor)
+                          ? rawMinor
+                          : typeof rawMinor === 'string'
+                            ? (rawMinor as string).split(',').map((s: string) => s.trim()).filter(Boolean)
+                            : Array.isArray(vendor.vendorSelectedCategories)
+                              ? vendor.vendorSelectedCategories
+                              : [];
+
+                        const matchResult = (mode1Signals.length > 0 || mode1RawSignals.length > 0)
+                          ? checkVendorRfqCategoryMatch(vendor, {
+                            signals: mode1Signals,
+                            rawSignals: mode1RawSignals,
+                            minorOnly: mode1MinorOnly,
+                            majorCategory: form.majorCategory,
+                            minorCategory: form.minorCategory,
+                          })
+                          : { isMatch: true };
+                        const isCategoryMismatch = (mode1Signals.length > 0 || mode1RawSignals.length > 0) && !matchResult.isMatch;
+
+                        const isSelectable = isRosterVendorSelectable(vendor, isCategoryMismatch);
+                        const isSelected = isRosterVendorSelected({
+                          vendor,
+                          isCategoryMismatch,
+                          hasExplicitSelection: hasExplicitVendorSelection,
+                          selectedVendorIds,
+                          defaultSelectedIds,
+                        });
+                        const { cardClass, checkboxClass } = getRosterVendorCardClasses({
+                          isSelected,
+                          isCategoryMismatch,
+                          isSelectable,
+                          accent: 'blue',
+                        });
+
+                        return (
+                          <div
+                            key={vendor.id || idx}
+                            onClick={() => toggleRosterVendorSelection(vendor, isCategoryMismatch, defaultSelectedIds)}
+                            className={`rounded-xl border p-3.5 space-y-2 transition-all ${cardClass}`}
+                          >
+                            <div className="flex items-start justify-between gap-1.5">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <RosterVendorCheckbox
+                                  isSelectable={isSelectable}
+                                  isSelected={isSelected}
+                                  checkboxClass={checkboxClass}
+                                />
+                                <span className="text-xs font-bold text-slate-900 dark:text-white truncate" title={vendor.name}>
+                                  {vendor.name}
+                                </span>
+                              </div>
+                              {isCategoryMismatch ? (
+                                <span className="px-2 py-0.5 rounded text-[9px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-900/60 dark:text-amber-300 border border-amber-300 dark:border-amber-700 shrink-0">
+                                  ⚠️ Category Mismatch
+                                </span>
+                              ) : (
+                                <span className="badge badge-emerald text-[9px] font-bold shrink-0">
+                                  Preferred
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="space-y-1 text-[11px] text-slate-600 dark:text-gray-300">
+                              {vendor.contactPerson && (
+                                <div className="flex items-center gap-1.5 text-slate-700 dark:text-gray-300">
+                                  <Users size={11} className="text-slate-400 shrink-0" />
+                                  <span className="truncate">{vendor.contactPerson}</span>
+                                </div>
+                              )}
+                              {vendor.email && (
+                                <div className="flex items-center gap-1.5 text-slate-500 dark:text-gray-400">
+                                  <Mail size={11} className="text-blue-500 shrink-0" />
+                                  <span className="font-mono text-[10px] truncate">{vendor.email}</span>
+                                </div>
+                              )}
+                              {vendor.phone && (
+                                <div className="flex items-center gap-1.5 text-slate-500 dark:text-gray-400">
+                                  <Phone size={11} className="text-emerald-500 shrink-0" />
+                                  <span className="font-mono text-[10px]">{vendor.phone}</span>
+                                </div>
+                              )}
+                            </div>
+
+                            {/* Category Mismatch Warning & Update Button */}
+                            {isCategoryMismatch ? (
+                              <div className="pt-2 border-t border-amber-200/60 dark:border-amber-900/40 space-y-1.5">
+                                <div className="text-[10px] text-amber-800 dark:text-amber-300 bg-amber-100/70 dark:bg-amber-950/40 p-2 rounded-lg border border-amber-200 dark:border-amber-900/50 space-y-0.5">
+                                  <p className="font-bold flex items-center justify-between">
+                                    <span>Registered Category:</span>
+                                    <span className="text-amber-900 dark:text-amber-200">{vendor.majorCategory || 'None'}</span>
+                                  </p>
+                                  <p className="text-[9px] text-amber-700 dark:text-amber-400">
+                                    Excluded from RFQ shortlist until details updated & verified.
+                                  </p>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleSendCategoryUpdateEmail(vendor, mode1Signals);
+                                  }}
+                                  disabled={sendingCategoryEmailVendors.includes(vendor.id || vendor.email)}
+                                  className="w-full py-1.5 px-2.5 rounded-lg text-[10px] font-bold bg-amber-600 hover:bg-amber-700 active:bg-amber-800 text-white flex items-center justify-center gap-1.5 transition-all shadow-xs cursor-pointer disabled:opacity-50"
+                                  title="Send email requesting vendor to update their category"
+                                >
+                                  {sendingCategoryEmailVendors.includes(vendor.id || vendor.email) ? (
+                                    <>
+                                      <Loader2 size={11} className="animate-spin" />
+                                      <span>{UI_STRINGS.vendorCategoryUpdate.sendingButton}</span>
+                                    </>
+                                  ) : completedCategoryEmailVendors.includes(vendor.id || vendor.email) ? (
+                                    <>
+                                      <CheckCircle2 size={11} />
+                                      <span>{UI_STRINGS.vendorCategoryUpdate.completedButton}</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Mail size={11} />
+                                      <span>Send Email to Update Category</span>
+                                    </>
+                                  )}
+                                </button>
+                              </div>
+                            ) : (
+                              /* Category & Rating */
+                              <div className="pt-2 border-t border-slate-100 dark:border-gray-800 space-y-1.5">
+                                <div className="flex items-center justify-between text-[10px]">
+                                  <span className="font-semibold text-blue-700 dark:text-blue-300 truncate max-w-[150px]">
+                                    {vendor.majorCategory || 'General Industrial'}
+                                  </span>
+                                  <span className="text-amber-500 font-bold flex items-center gap-0.5 shrink-0">
+                                    <Star size={10} className="fill-amber-400 text-amber-400" />
+                                    <span>{vendor.rating || 4.5}</span>
+                                  </span>
+                                </div>
+                                {minorList.length > 0 && (
+                                  <div className="flex flex-wrap gap-1">
+                                    {minorList.slice(0, 2).map((cat: string, ci: number) => (
+                                      <span
+                                        key={ci}
+                                        className="inline-flex items-center px-1.5 py-0.5 rounded text-[8px] font-medium bg-slate-100 dark:bg-gray-800 text-slate-600 dark:text-gray-300 border border-slate-200/60 dark:border-gray-700/60 truncate max-w-[120px]"
+                                        title={cat}
+                                      >
+                                        {cat}
+                                      </span>
+                                    ))}
+                                    {minorList.length > 2 && (
+                                      <span className="text-[8px] font-bold text-slate-400 dark:text-gray-500 self-center">
+                                        +{minorList.length - 2}
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+          </div>
+        )}
+
+        {/* ── Mode 2: Hybrid Sourcing Pool (Private Roster + AI Routing) ── */}
+        {form.sourcingMode === 'mode_2' && (
+          <div className="mt-5 rounded-2xl border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/40 dark:bg-emerald-950/20 p-5 space-y-4 animate-fade-in shadow-xs">
+            {(() => {
+              const allMyVendors = activeReconciledVendors.filter((v) => isBuyerUploaded(v));
+              if (allMyVendors.length === 0) {
+                return (
+                  <div className="p-6 text-center rounded-xl bg-white dark:bg-gray-900/60 border border-slate-200 dark:border-gray-800 space-y-2">
+                    <Users size={28} className="mx-auto text-slate-400 opacity-60" />
+                    <p className="text-xs font-bold text-slate-700 dark:text-gray-300">No Approved Vendors Found</p>
+                    <p className="text-[11px] text-slate-500 dark:text-gray-400 max-w-md mx-auto">
+                      Please ingest your approved vendor directory or add vendors in the Vendor Directory to dispatch in Mode 2.
+                    </p>
+                  </div>
+                );
+              }
+
+              const categorySignalSet = extractRfqCategorySignals(form);
+              const { signals: rfqSignals, rawSignals: rfqRawSignals, minorOnly: rfqMinorOnly } = categorySignalSet;
+              const matchingVendors = (rfqSignals.length > 0 || rfqRawSignals.length > 0)
+                ? allMyVendors.filter((v) =>
+                  checkVendorRfqCategoryMatch(v, {
+                    signals: rfqSignals,
+                    rawSignals: rfqRawSignals,
+                    minorOnly: rfqMinorOnly,
+                    majorCategory: form.majorCategory,
+                    minorCategory: form.minorCategory,
+                  }).isMatch
+                )
+                : allMyVendors;
+              const mismatchedVendors = (rfqSignals.length > 0 || rfqRawSignals.length > 0)
+                ? allMyVendors.filter((v) =>
+                  !checkVendorRfqCategoryMatch(v, {
+                    signals: rfqSignals,
+                    rawSignals: rfqRawSignals,
+                    minorOnly: rfqMinorOnly,
+                    majorCategory: form.majorCategory,
+                    minorCategory: form.minorCategory,
+                  }).isMatch
+                )
+                : [];
+
+              let pool = allMyVendors;
+              if (mode2VendorCategoryFilterTab === 'matched') {
+                pool = matchingVendors;
+              } else if (mode2VendorCategoryFilterTab === 'mismatched') {
+                pool = mismatchedVendors;
+              }
+
+              const myVendors = mode2VendorSearch.trim()
+                ? pool.filter((v) =>
+                  v.name.toLowerCase().includes(mode2VendorSearch.toLowerCase()) ||
+                  v.email?.toLowerCase().includes(mode2VendorSearch.toLowerCase()) ||
+                  v.majorCategory?.toLowerCase().includes(mode2VendorSearch.toLowerCase()) ||
+                  (v.contactPerson || '').toLowerCase().includes(mode2VendorSearch.toLowerCase())
+                )
+                : pool;
+
+              const allIds = myVendors.map((v) => v.id).filter(Boolean);
+              const allSelected = allIds.length > 0 && allIds.every((id) => selectedVendorIds.includes(id));
+              const defaultSelectedIds = matchingVendors.map((v) => v.id).filter(Boolean);
+
+              return (
+                <>
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-emerald-100 dark:border-emerald-900/40 pb-3">
+                    <div className="flex items-center gap-2">
+                      <div className="p-1.5 rounded-lg bg-emerald-600 text-white shadow-xs">
+                        <Sparkles size={16} />
+                      </div>
+                      <div>
+                        <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                          <span>Mode 2: Hybrid Sourcing Pool</span>
+                          <span className="badge badge-emerald text-[10px] font-bold">
+                            {matchingVendors.length} Hybrid Suppliers Matched
+                          </span>
+                        </h3>
+                        <p className="text-[11px] text-slate-500 dark:text-gray-400 mt-0.5">
+                          Dispatches to your approved internal roster below + automatically matched Procucev verified network suppliers in the background.
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setShowAiInfo(!showAiInfo)}
+                        className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 hover:text-emerald-900 dark:hover:text-emerald-100 bg-emerald-100/80 dark:bg-emerald-900/60 px-3 py-1 rounded-full border border-emerald-200 dark:border-emerald-800 transition-colors cursor-pointer"
+                        title="Learn how AI categorizes and matches suppliers"
+                      >
+                        <Info size={13} />
+                        <span>AI Matching Criteria</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* AI Matching Info Panel */}
+                  {showAiInfo && (
+                    <div className="p-4 rounded-xl bg-white dark:bg-gray-900 border border-emerald-200 dark:border-emerald-800/60 text-slate-800 dark:text-gray-200 space-y-3 animate-fade-in shadow-xs">
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center gap-2 font-bold text-xs text-emerald-800 dark:text-emerald-200">
+                          <Sparkles size={15} className="text-emerald-600 dark:text-emerald-400" />
+                          <span>How QUA AI Categorizes Line Items & Matches Suppliers</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setShowAiInfo(false)}
+                          className="text-[10px] font-bold text-slate-400 hover:text-slate-600 dark:hover:text-slate-300"
+                        >
+                          ✕ Close
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-[11px] leading-relaxed">
+                        <div className="p-2.5 rounded-lg bg-emerald-50/60 dark:bg-emerald-950/40 border border-emerald-100 dark:border-emerald-900/40">
+                          <strong className="text-emerald-800 dark:text-emerald-300 block mb-1">1. BOQ & Line-Item Classification</strong>
+                          Extracts items and maps keywords against our 280+ standard industrial category taxonomy.
+                        </div>
+                        <div className="p-2.5 rounded-lg bg-emerald-50/60 dark:bg-emerald-950/40 border border-emerald-100 dark:border-emerald-900/40">
+                          <strong className="text-emerald-800 dark:text-emerald-300 block mb-1">2. Multi-Signal Supplier Scoring</strong>
+                          Matches vendor primary capabilities, registered categories, and historical PO delivery records.
+                        </div>
+                        <div className="p-2.5 rounded-lg bg-emerald-50/60 dark:bg-emerald-950/40 border border-emerald-100 dark:border-emerald-900/40">
+                          <strong className="text-emerald-800 dark:text-emerald-300 block mb-1">3. ≥80% Relevance Threshold</strong>
+                          Ensures only verified suppliers with direct capability overlap receive RFQ invitations.
+                        </div>
+                        <div className="p-2.5 rounded-lg bg-emerald-50/60 dark:bg-emerald-950/40 border border-emerald-100 dark:border-emerald-900/40">
+                          <strong className="text-emerald-800 dark:text-emerald-300 block mb-1">4. Category Benchmarking</strong>
+                          Evaluates vendor reliability ratings, location proximity, and verified product specifications.
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Category Filter Tabs & Toolbar */}
                   <div className="space-y-2.5">
-                    {/* Category Filter Tabs & Toolbar */}
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-200/60 dark:border-gray-800 pb-2">
-                      {mode1Signals.length > 0 && (
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-emerald-100 dark:border-emerald-900/40 pb-2">
+                      {rfqSignals.length > 0 && (
                         <div className="flex items-center gap-1 bg-slate-100 dark:bg-gray-800 p-0.5 rounded-lg text-[10px] font-semibold">
                           <button
                             type="button"
-                            onClick={() => setVendorCategoryFilterTab('all')}
-                            className={`px-2.5 py-1 rounded-md transition-all ${vendorCategoryFilterTab === 'all'
-                              ? 'bg-white dark:bg-gray-900 text-blue-700 dark:text-blue-300 shadow-2xs font-bold'
+                            onClick={() => setMode2VendorCategoryFilterTab('all')}
+                            className={`px-2.5 py-1 rounded-md transition-all ${mode2VendorCategoryFilterTab === 'all'
+                              ? 'bg-white dark:bg-gray-900 text-emerald-700 dark:text-emerald-300 shadow-2xs font-bold'
                               : 'text-slate-600 dark:text-gray-400 hover:text-slate-900'
                               }`}
                           >
@@ -2617,8 +3126,8 @@ export default function IngestionWizard({
                           </button>
                           <button
                             type="button"
-                            onClick={() => setVendorCategoryFilterTab('matched')}
-                            className={`px-2.5 py-1 rounded-md transition-all ${vendorCategoryFilterTab === 'matched'
+                            onClick={() => setMode2VendorCategoryFilterTab('matched')}
+                            className={`px-2.5 py-1 rounded-md transition-all ${mode2VendorCategoryFilterTab === 'matched'
                               ? 'bg-white dark:bg-gray-900 text-emerald-700 dark:text-emerald-300 shadow-2xs font-bold'
                               : 'text-slate-600 dark:text-gray-400 hover:text-slate-900'
                               }`}
@@ -2628,8 +3137,8 @@ export default function IngestionWizard({
                           {mismatchedVendors.length > 0 && (
                             <button
                               type="button"
-                              onClick={() => setVendorCategoryFilterTab('mismatched')}
-                              className={`px-2.5 py-1 rounded-md transition-all flex items-center gap-1 ${vendorCategoryFilterTab === 'mismatched'
+                              onClick={() => setMode2VendorCategoryFilterTab('mismatched')}
+                              className={`px-2.5 py-1 rounded-md transition-all flex items-center gap-1 ${mode2VendorCategoryFilterTab === 'mismatched'
                                 ? 'bg-white dark:bg-gray-900 text-amber-700 dark:text-amber-300 shadow-2xs font-bold'
                                 : 'text-slate-600 dark:text-gray-400 hover:text-slate-900'
                                 }`}
@@ -2642,17 +3151,17 @@ export default function IngestionWizard({
 
                       <div className="flex items-center justify-between sm:justify-end gap-2 flex-1 text-[11px]">
                         <div className="text-slate-500 dark:text-gray-400">
-                          {renderRosterSelectionSummary(allMyVendors, matchingVendors, 'text-blue-600 dark:text-blue-400')}
+                          {renderRosterSelectionSummary(allMyVendors, matchingVendors, 'text-emerald-600 dark:text-emerald-400')}
                         </div>
                         <button
                           type="button"
                           onClick={() => {
                             const selectableIds = myVendors.filter((v) => {
-                              if (mode1Signals.length === 0 && mode1RawSignals.length === 0) return true;
+                              if (rfqSignals.length === 0 && rfqRawSignals.length === 0) return true;
                               return checkVendorRfqCategoryMatch(v, {
-                                signals: mode1Signals,
-                                rawSignals: mode1RawSignals,
-                                minorOnly: mode1MinorOnly,
+                                signals: rfqSignals,
+                                rawSignals: rfqRawSignals,
+                                minorOnly: rfqMinorOnly,
                                 majorCategory: form.majorCategory,
                                 minorCategory: form.minorCategory,
                               }).isMatch;
@@ -2665,7 +3174,7 @@ export default function IngestionWizard({
                               setSelectedVendorIds(Array.from(new Set([...selectedVendorIds, ...selectableIds])));
                             }
                           }}
-                          className="text-[11px] font-bold text-blue-600 dark:text-blue-400 hover:underline inline-flex items-center gap-1"
+                          className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 hover:underline inline-flex items-center gap-1 cursor-pointer"
                         >
                           {allSelected ? <CheckSquare size={13} /> : <Square size={13} />}
                           <span>{allSelected ? 'Deselect All' : 'Select All Matched'}</span>
@@ -2673,28 +3182,21 @@ export default function IngestionWizard({
                       </div>
                     </div>
 
+                    {/* Search Bar */}
+                    <div className="relative">
+                      <Search size={14} className="absolute left-3 top-2.5 text-slate-400" />
+                      <input
+                        type="search"
+                        value={mode2VendorSearch}
+                        onChange={(e) => setMode2VendorSearch(e.target.value)}
+                        placeholder="Search private suppliers by name, category, or contact info..."
+                        className="w-full text-xs pl-8 pr-3 py-1.5 rounded-lg border border-slate-200 dark:border-gray-800 bg-white dark:bg-gray-900 text-slate-900 dark:text-white"
+                      />
+                    </div>
+
                     {myVendors.length === 0 ? (
-                      <div className="p-6 text-center rounded-xl bg-white dark:bg-gray-900 border border-dashed border-slate-300 dark:border-gray-700 space-y-2">
-                        <Users size={24} className="mx-auto text-slate-400 opacity-60" />
-                        <p className="text-xs font-bold text-slate-700 dark:text-gray-300">
-                          {vendorCategoryFilterTab === 'matched'
-                            ? 'No Category-Matched Vendors in Roster'
-                            : 'No Vendors Found'}
-                        </p>
-                        <p className="text-[11px] text-slate-500 dark:text-gray-400 max-w-sm mx-auto">
-                          {vendorCategoryFilterTab === 'matched'
-                            ? `No vendors in your approved roster match the RFQ category (${mode1Signals.join(', ') || 'selected'}). Switch to "All" or add a new vendor.`
-                            : 'No vendors match your search or filter criteria.'}
-                        </p>
-                        {vendorCategoryFilterTab === 'matched' && allMyVendors.length > 0 && (
-                          <button
-                            type="button"
-                            onClick={() => setVendorCategoryFilterTab('all')}
-                            className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline inline-block mt-1"
-                          >
-                            View all {allMyVendors.length} private vendors →
-                          </button>
-                        )}
+                      <div className="p-4 text-center rounded-xl bg-white dark:bg-gray-900/60 border border-slate-200 dark:border-gray-800 text-[11px] text-slate-500">
+                        No vendors match the search or filter criteria.
                       </div>
                     ) : (
                       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 max-h-72 overflow-y-auto pr-1">
@@ -2708,16 +3210,16 @@ export default function IngestionWizard({
                                 ? vendor.vendorSelectedCategories
                                 : [];
 
-                          const matchResult = (mode1Signals.length > 0 || mode1RawSignals.length > 0)
+                          const matchResult = (rfqSignals.length > 0 || rfqRawSignals.length > 0)
                             ? checkVendorRfqCategoryMatch(vendor, {
-                              signals: mode1Signals,
-                              rawSignals: mode1RawSignals,
-                              minorOnly: mode1MinorOnly,
+                              signals: rfqSignals,
+                              rawSignals: rfqRawSignals,
+                              minorOnly: rfqMinorOnly,
                               majorCategory: form.majorCategory,
                               minorCategory: form.minorCategory,
                             })
                             : { isMatch: true };
-                          const isCategoryMismatch = (mode1Signals.length > 0 || mode1RawSignals.length > 0) && !matchResult.isMatch;
+                          const isCategoryMismatch = (rfqSignals.length > 0 || rfqRawSignals.length > 0) && !matchResult.isMatch;
 
                           const isSelectable = isRosterVendorSelectable(vendor, isCategoryMismatch);
                           const isSelected = isRosterVendorSelected({
@@ -2731,7 +3233,7 @@ export default function IngestionWizard({
                             isSelected,
                             isCategoryMismatch,
                             isSelectable,
-                            accent: 'blue',
+                            accent: 'emerald',
                           });
 
                           return (
@@ -2751,15 +3253,26 @@ export default function IngestionWizard({
                                     {vendor.name}
                                   </span>
                                 </div>
-                                {isCategoryMismatch ? (
-                                  <span className="px-2 py-0.5 rounded text-[9px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-900/60 dark:text-amber-300 border border-amber-300 dark:border-amber-700 shrink-0">
-                                    ⚠️ Category Mismatch
-                                  </span>
-                                ) : (
-                                  <span className="badge badge-emerald text-[9px] font-bold shrink-0">
-                                    Preferred
-                                  </span>
-                                )}
+                                <div className="flex items-center gap-1 shrink-0">
+                                  {isBuyerUploaded(vendor) ? (
+                                    <span className="px-1.5 py-0.5 rounded text-[8px] font-bold bg-slate-100 text-slate-700 dark:bg-gray-800 dark:text-gray-300 border border-slate-200 dark:border-gray-700">
+                                      📁 Internal
+                                    </span>
+                                  ) : (
+                                    <span className="px-1.5 py-0.5 rounded text-[8px] font-bold bg-sky-100 text-sky-800 dark:bg-sky-900/40 dark:text-sky-300 border border-sky-300 dark:border-sky-700">
+                                      ✨ Procucev Vetted
+                                    </span>
+                                  )}
+                                  {isCategoryMismatch ? (
+                                    <span className="px-2 py-0.5 rounded text-[9px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-900/60 dark:text-amber-300 border border-amber-300 dark:border-amber-700 shrink-0">
+                                      ⚠️ Category Mismatch
+                                    </span>
+                                  ) : (
+                                    <span className="badge badge-emerald text-[9px] font-bold shrink-0">
+                                      Preferred
+                                    </span>
+                                  )}
+                                </div>
                               </div>
 
                               <div className="space-y-1 text-[11px] text-slate-600 dark:text-gray-300">
@@ -2799,7 +3312,7 @@ export default function IngestionWizard({
                                     type="button"
                                     onClick={(e) => {
                                       e.stopPropagation();
-                                      handleSendCategoryUpdateEmail(vendor, mode1Signals);
+                                      handleSendCategoryUpdateEmail(vendor, rfqSignals);
                                     }}
                                     disabled={sendingCategoryEmailVendors.includes(vendor.id || vendor.email)}
                                     className="w-full py-1.5 px-2.5 rounded-lg text-[10px] font-bold bg-amber-600 hover:bg-amber-700 active:bg-amber-800 text-white flex items-center justify-center gap-1.5 transition-all shadow-xs cursor-pointer disabled:opacity-50"
@@ -2827,7 +3340,7 @@ export default function IngestionWizard({
                                 /* Category & Rating */
                                 <div className="pt-2 border-t border-slate-100 dark:border-gray-800 space-y-1.5">
                                   <div className="flex items-center justify-between text-[10px]">
-                                    <span className="font-semibold text-blue-700 dark:text-blue-300 truncate max-w-[150px]">
+                                    <span className="font-semibold text-emerald-700 dark:text-emerald-300 truncate max-w-[150px]">
                                       {vendor.majorCategory || 'General Industrial'}
                                     </span>
                                     <span className="text-amber-500 font-bold flex items-center gap-0.5 shrink-0">
@@ -2861,481 +3374,69 @@ export default function IngestionWizard({
                       </div>
                     )}
                   </div>
-                );
-              })()}
+                </>
+              );
+            })()}
+          </div>
+        )}
+
+        {/* ── Mode 3: Coming Soon State (When Feature Flag Disabled) ── */}
+        {form.sourcingMode === 'mode_3' && !ENABLE_MODE_3 && (
+          <div
+            data-testid="mode-3-coming-soon-panel"
+            className="mt-5 rounded-2xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/50 dark:bg-amber-950/20 p-6 text-center space-y-3 animate-fade-in shadow-xs"
+          >
+            <div className="mx-auto w-12 h-12 rounded-2xl bg-amber-100 dark:bg-amber-900/40 text-amber-600 dark:text-amber-400 flex items-center justify-center shadow-xs">
+              <Clock size={24} />
             </div>
-          )}
+            <div className="space-y-1">
+              <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                {UI_STRINGS.sourcingModeVersions.mode3ComingSoonTitle}
+              </h3>
+              <p className="text-xs text-slate-600 dark:text-gray-300 max-w-lg mx-auto">
+                {UI_STRINGS.sourcingModeVersions.mode3ComingSoonDescription}
+              </p>
+            </div>
+            <div className="pt-1 flex items-center justify-center gap-2">
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-200 border border-amber-300 dark:border-amber-700">
+                <Sparkles size={13} />
+                {UI_STRINGS.sourcingModeVersions.mode3ComingSoonTag}
+              </span>
+            </div>
+          </div>
+        )}
 
-          {/* ── Mode 2: Hybrid Sourcing Pool (Private Roster + AI Routing) ── */}
-          {form.sourcingMode === 'mode_2' && (
-            <div className="mt-5 rounded-2xl border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/40 dark:bg-emerald-950/20 p-5 space-y-4 animate-fade-in shadow-xs">
-              {(() => {
-                const allMyVendors = activeReconciledVendors.filter((v) => isBuyerUploaded(v));
-                if (allMyVendors.length === 0) {
-                  return (
-                    <div className="p-6 text-center rounded-xl bg-white dark:bg-gray-900/60 border border-slate-200 dark:border-gray-800 space-y-2">
-                      <Users size={28} className="mx-auto text-slate-400 opacity-60" />
-                      <p className="text-xs font-bold text-slate-700 dark:text-gray-300">No Approved Vendors Found</p>
-                      <p className="text-[11px] text-slate-500 dark:text-gray-400 max-w-md mx-auto">
-                        Please ingest your approved vendor directory or add vendors in the Vendor Directory to dispatch in Mode 2.
-                      </p>
-                    </div>
-                  );
-                }
+        {/* ── Mode 3: Autonomous Sourcing & Double-Blind Verification Protocol (Version 3) ── */}
+        {form.sourcingMode === 'mode_3' && ENABLE_MODE_3 && (
+          <div className="mt-5 rounded-2xl border border-indigo-200 dark:border-indigo-900/60 bg-indigo-50/40 dark:bg-indigo-950/20 p-5 space-y-4 animate-fade-in shadow-xs">
+            {(() => {
+              const allMyVendors = activeReconciledVendors.filter(isBuyerUploaded);
+              const categorySignalSet = extractRfqCategorySignals(form);
+              const { signals: rfqSignals, rawSignals: rfqRawSignals, minorOnly: rfqMinorOnly } = categorySignalSet;
+              const lineItemMinors = Array.from(
+                new Set(
+                  (form.lineItems || [])
+                    .map((it) => it.minorCategory?.trim())
 
-                const categorySignalSet = extractRfqCategorySignals(form);
-                const { signals: rfqSignals, rawSignals: rfqRawSignals, minorOnly: rfqMinorOnly } = categorySignalSet;
-                const matchingVendors = (rfqSignals.length > 0 || rfqRawSignals.length > 0)
-                  ? allMyVendors.filter((v) =>
+                    .filter(Boolean) as string[]
+                )
+              );
+
+              let myVendors = allMyVendors;
+              if (lineItemMinors.length > 0) {
+                const minorMatched = allMyVendors.filter((v) =>
+                  lineItemMinors.some((m) =>
                     checkVendorRfqCategoryMatch(v, {
-                      signals: rfqSignals,
-                      rawSignals: rfqRawSignals,
-                      minorOnly: rfqMinorOnly,
+                      signals: [m],
+                      rawSignals: [m, form.majorCategory, form.minorCategory].filter(Boolean) as string[],
+                      minorOnly: true,
                       majorCategory: form.majorCategory,
-                      minorCategory: form.minorCategory,
+                      minorCategory: m,
                     }).isMatch
                   )
-                  : allMyVendors;
-                const mismatchedVendors = (rfqSignals.length > 0 || rfqRawSignals.length > 0)
-                  ? allMyVendors.filter((v) =>
-                    !checkVendorRfqCategoryMatch(v, {
-                      signals: rfqSignals,
-                      rawSignals: rfqRawSignals,
-                      minorOnly: rfqMinorOnly,
-                      majorCategory: form.majorCategory,
-                      minorCategory: form.minorCategory,
-                    }).isMatch
-                  )
-                  : [];
-
-                let pool = allMyVendors;
-                if (mode2VendorCategoryFilterTab === 'matched') {
-                  pool = matchingVendors;
-                } else if (mode2VendorCategoryFilterTab === 'mismatched') {
-                  pool = mismatchedVendors;
-                }
-
-                const myVendors = mode2VendorSearch.trim()
-                  ? pool.filter((v) =>
-                    v.name.toLowerCase().includes(mode2VendorSearch.toLowerCase()) ||
-                    v.email?.toLowerCase().includes(mode2VendorSearch.toLowerCase()) ||
-                    v.majorCategory?.toLowerCase().includes(mode2VendorSearch.toLowerCase()) ||
-                    (v.contactPerson || '').toLowerCase().includes(mode2VendorSearch.toLowerCase())
-                  )
-                  : pool;
-
-                const allIds = myVendors.map((v) => v.id).filter(Boolean);
-                const allSelected = allIds.length > 0 && allIds.every((id) => selectedVendorIds.includes(id));
-                const defaultSelectedIds = matchingVendors.map((v) => v.id).filter(Boolean);
-
-                return (
-                  <>
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-emerald-100 dark:border-emerald-900/40 pb-3">
-                      <div className="flex items-center gap-2">
-                        <div className="p-1.5 rounded-lg bg-emerald-600 text-white shadow-xs">
-                          <Sparkles size={16} />
-                        </div>
-                        <div>
-                          <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                            <span>Mode 2: Hybrid Sourcing Pool</span>
-                            <span className="badge badge-emerald text-[10px] font-bold">
-                              {matchingVendors.length} Hybrid Suppliers Matched
-                            </span>
-                          </h3>
-                          <p className="text-[11px] text-slate-500 dark:text-gray-400 mt-0.5">
-                            Dispatches to your approved internal roster below + automatically matched Procucev verified network suppliers in the background.
-                          </p>
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-2 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => setShowAiInfo(!showAiInfo)}
-                          className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 hover:text-emerald-900 dark:hover:text-emerald-100 bg-emerald-100/80 dark:bg-emerald-900/60 px-3 py-1 rounded-full border border-emerald-200 dark:border-emerald-800 transition-colors cursor-pointer"
-                          title="Learn how AI categorizes and matches suppliers"
-                        >
-                          <Info size={13} />
-                          <span>AI Matching Criteria</span>
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* AI Matching Info Panel */}
-                    {showAiInfo && (
-                      <div className="p-4 rounded-xl bg-white dark:bg-gray-900 border border-emerald-200 dark:border-emerald-800/60 text-slate-800 dark:text-gray-200 space-y-3 animate-fade-in shadow-xs">
-                        <div className="flex items-center justify-between">
-                          <div className="flex items-center gap-2 font-bold text-xs text-emerald-800 dark:text-emerald-200">
-                            <Sparkles size={15} className="text-emerald-600 dark:text-emerald-400" />
-                            <span>How QUA AI Categorizes Line Items & Matches Suppliers</span>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => setShowAiInfo(false)}
-                            className="text-[10px] font-bold text-slate-400 hover:text-slate-600 dark:hover:text-slate-300"
-                          >
-                            ✕ Close
-                          </button>
-                        </div>
-                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-[11px] leading-relaxed">
-                          <div className="p-2.5 rounded-lg bg-emerald-50/60 dark:bg-emerald-950/40 border border-emerald-100 dark:border-emerald-900/40">
-                            <strong className="text-emerald-800 dark:text-emerald-300 block mb-1">1. BOQ & Line-Item Classification</strong>
-                            Extracts items and maps keywords against our 280+ standard industrial category taxonomy.
-                          </div>
-                          <div className="p-2.5 rounded-lg bg-emerald-50/60 dark:bg-emerald-950/40 border border-emerald-100 dark:border-emerald-900/40">
-                            <strong className="text-emerald-800 dark:text-emerald-300 block mb-1">2. Multi-Signal Supplier Scoring</strong>
-                            Matches vendor primary capabilities, registered categories, and historical PO delivery records.
-                          </div>
-                          <div className="p-2.5 rounded-lg bg-emerald-50/60 dark:bg-emerald-950/40 border border-emerald-100 dark:border-emerald-900/40">
-                            <strong className="text-emerald-800 dark:text-emerald-300 block mb-1">3. ≥80% Relevance Threshold</strong>
-                            Ensures only verified suppliers with direct capability overlap receive RFQ invitations.
-                          </div>
-                          <div className="p-2.5 rounded-lg bg-emerald-50/60 dark:bg-emerald-950/40 border border-emerald-100 dark:border-emerald-900/40">
-                            <strong className="text-emerald-800 dark:text-emerald-300 block mb-1">4. Category Benchmarking</strong>
-                            Evaluates vendor reliability ratings, location proximity, and verified product specifications.
-                          </div>
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Category Filter Tabs & Toolbar */}
-                    <div className="space-y-2.5">
-                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-emerald-100 dark:border-emerald-900/40 pb-2">
-                        {rfqSignals.length > 0 && (
-                          <div className="flex items-center gap-1 bg-slate-100 dark:bg-gray-800 p-0.5 rounded-lg text-[10px] font-semibold">
-                            <button
-                              type="button"
-                              onClick={() => setMode2VendorCategoryFilterTab('all')}
-                              className={`px-2.5 py-1 rounded-md transition-all ${mode2VendorCategoryFilterTab === 'all'
-                                ? 'bg-white dark:bg-gray-900 text-emerald-700 dark:text-emerald-300 shadow-2xs font-bold'
-                                : 'text-slate-600 dark:text-gray-400 hover:text-slate-900'
-                                }`}
-                            >
-                              All ({allMyVendors.length})
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setMode2VendorCategoryFilterTab('matched')}
-                              className={`px-2.5 py-1 rounded-md transition-all ${mode2VendorCategoryFilterTab === 'matched'
-                                ? 'bg-white dark:bg-gray-900 text-emerald-700 dark:text-emerald-300 shadow-2xs font-bold'
-                                : 'text-slate-600 dark:text-gray-400 hover:text-slate-900'
-                                }`}
-                            >
-                              Matched ({matchingVendors.length})
-                            </button>
-                            {mismatchedVendors.length > 0 && (
-                              <button
-                                type="button"
-                                onClick={() => setMode2VendorCategoryFilterTab('mismatched')}
-                                className={`px-2.5 py-1 rounded-md transition-all flex items-center gap-1 ${mode2VendorCategoryFilterTab === 'mismatched'
-                                  ? 'bg-white dark:bg-gray-900 text-amber-700 dark:text-amber-300 shadow-2xs font-bold'
-                                  : 'text-slate-600 dark:text-gray-400 hover:text-slate-900'
-                                  }`}
-                              >
-                                <span>⚠️ Category Mismatch ({mismatchedVendors.length})</span>
-                              </button>
-                            )}
-                          </div>
-                        )}
-
-                        <div className="flex items-center justify-between sm:justify-end gap-2 flex-1 text-[11px]">
-                          <div className="text-slate-500 dark:text-gray-400">
-                            {renderRosterSelectionSummary(allMyVendors, matchingVendors, 'text-emerald-600 dark:text-emerald-400')}
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const selectableIds = myVendors.filter((v) => {
-                                if (rfqSignals.length === 0 && rfqRawSignals.length === 0) return true;
-                                return checkVendorRfqCategoryMatch(v, {
-                                  signals: rfqSignals,
-                                  rawSignals: rfqRawSignals,
-                                  minorOnly: rfqMinorOnly,
-                                  majorCategory: form.majorCategory,
-                                  minorCategory: form.minorCategory,
-                                }).isMatch;
-                              }).map((v) => v.id).filter(Boolean);
-
-                              setHasExplicitVendorSelection(true);
-                              if (allSelected) {
-                                setSelectedVendorIds([]);
-                              } else {
-                                setSelectedVendorIds(Array.from(new Set([...selectedVendorIds, ...selectableIds])));
-                              }
-                            }}
-                            className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 hover:underline inline-flex items-center gap-1 cursor-pointer"
-                          >
-                            {allSelected ? <CheckSquare size={13} /> : <Square size={13} />}
-                            <span>{allSelected ? 'Deselect All' : 'Select All Matched'}</span>
-                          </button>
-                        </div>
-                      </div>
-
-                      {/* Search Bar */}
-                      <div className="relative">
-                        <Search size={14} className="absolute left-3 top-2.5 text-slate-400" />
-                        <input
-                          type="search"
-                          value={mode2VendorSearch}
-                          onChange={(e) => setMode2VendorSearch(e.target.value)}
-                          placeholder="Search private suppliers by name, category, or contact info..."
-                          className="w-full text-xs pl-8 pr-3 py-1.5 rounded-lg border border-slate-200 dark:border-gray-800 bg-white dark:bg-gray-900 text-slate-900 dark:text-white"
-                        />
-                      </div>
-
-                      {myVendors.length === 0 ? (
-                        <div className="p-4 text-center rounded-xl bg-white dark:bg-gray-900/60 border border-slate-200 dark:border-gray-800 text-[11px] text-slate-500">
-                          No vendors match the search or filter criteria.
-                        </div>
-                      ) : (
-                        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 max-h-72 overflow-y-auto pr-1">
-                          {myVendors.map((vendor, idx) => {
-                            const rawMinor = vendor.minorCategories as string | string[] | undefined;
-                            const minorList: string[] = Array.isArray(rawMinor)
-                              ? rawMinor
-                              : typeof rawMinor === 'string'
-                                ? (rawMinor as string).split(',').map((s: string) => s.trim()).filter(Boolean)
-                                : Array.isArray(vendor.vendorSelectedCategories)
-                                  ? vendor.vendorSelectedCategories
-                                  : [];
-
-                            const matchResult = (rfqSignals.length > 0 || rfqRawSignals.length > 0)
-                              ? checkVendorRfqCategoryMatch(vendor, {
-                                signals: rfqSignals,
-                                rawSignals: rfqRawSignals,
-                                minorOnly: rfqMinorOnly,
-                                majorCategory: form.majorCategory,
-                                minorCategory: form.minorCategory,
-                              })
-                              : { isMatch: true };
-                            const isCategoryMismatch = (rfqSignals.length > 0 || rfqRawSignals.length > 0) && !matchResult.isMatch;
-
-                            const isSelectable = isRosterVendorSelectable(vendor, isCategoryMismatch);
-                            const isSelected = isRosterVendorSelected({
-                              vendor,
-                              isCategoryMismatch,
-                              hasExplicitSelection: hasExplicitVendorSelection,
-                              selectedVendorIds,
-                              defaultSelectedIds,
-                            });
-                            const { cardClass, checkboxClass } = getRosterVendorCardClasses({
-                              isSelected,
-                              isCategoryMismatch,
-                              isSelectable,
-                              accent: 'emerald',
-                            });
-
-                            return (
-                              <div
-                                key={vendor.id || idx}
-                                onClick={() => toggleRosterVendorSelection(vendor, isCategoryMismatch, defaultSelectedIds)}
-                                className={`rounded-xl border p-3.5 space-y-2 transition-all ${cardClass}`}
-                              >
-                                <div className="flex items-start justify-between gap-1.5">
-                                  <div className="flex items-center gap-2 min-w-0">
-                                    <RosterVendorCheckbox
-                                      isSelectable={isSelectable}
-                                      isSelected={isSelected}
-                                      checkboxClass={checkboxClass}
-                                    />
-                                    <span className="text-xs font-bold text-slate-900 dark:text-white truncate" title={vendor.name}>
-                                      {vendor.name}
-                                    </span>
-                                  </div>
-                                  <div className="flex items-center gap-1 shrink-0">
-                                    {isBuyerUploaded(vendor) ? (
-                                      <span className="px-1.5 py-0.5 rounded text-[8px] font-bold bg-slate-100 text-slate-700 dark:bg-gray-800 dark:text-gray-300 border border-slate-200 dark:border-gray-700">
-                                        📁 Internal
-                                      </span>
-                                    ) : (
-                                      <span className="px-1.5 py-0.5 rounded text-[8px] font-bold bg-sky-100 text-sky-800 dark:bg-sky-900/40 dark:text-sky-300 border border-sky-300 dark:border-sky-700">
-                                        ✨ Procucev Vetted
-                                      </span>
-                                    )}
-                                    {isCategoryMismatch ? (
-                                      <span className="px-2 py-0.5 rounded text-[9px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-900/60 dark:text-amber-300 border border-amber-300 dark:border-amber-700 shrink-0">
-                                        ⚠️ Category Mismatch
-                                      </span>
-                                    ) : (
-                                      <span className="badge badge-emerald text-[9px] font-bold shrink-0">
-                                        Preferred
-                                      </span>
-                                    )}
-                                  </div>
-                                </div>
-
-                                <div className="space-y-1 text-[11px] text-slate-600 dark:text-gray-300">
-                                  {vendor.contactPerson && (
-                                    <div className="flex items-center gap-1.5 text-slate-700 dark:text-gray-300">
-                                      <Users size={11} className="text-slate-400 shrink-0" />
-                                      <span className="truncate">{vendor.contactPerson}</span>
-                                    </div>
-                                  )}
-                                  {vendor.email && (
-                                    <div className="flex items-center gap-1.5 text-slate-500 dark:text-gray-400">
-                                      <Mail size={11} className="text-blue-500 shrink-0" />
-                                      <span className="font-mono text-[10px] truncate">{vendor.email}</span>
-                                    </div>
-                                  )}
-                                  {vendor.phone && (
-                                    <div className="flex items-center gap-1.5 text-slate-500 dark:text-gray-400">
-                                      <Phone size={11} className="text-emerald-500 shrink-0" />
-                                      <span className="font-mono text-[10px]">{vendor.phone}</span>
-                                    </div>
-                                  )}
-                                </div>
-
-                                {/* Category Mismatch Warning & Update Button */}
-                                {isCategoryMismatch ? (
-                                  <div className="pt-2 border-t border-amber-200/60 dark:border-amber-900/40 space-y-1.5">
-                                    <div className="text-[10px] text-amber-800 dark:text-amber-300 bg-amber-100/70 dark:bg-amber-950/40 p-2 rounded-lg border border-amber-200 dark:border-amber-900/50 space-y-0.5">
-                                      <p className="font-bold flex items-center justify-between">
-                                        <span>Registered Category:</span>
-                                        <span className="text-amber-900 dark:text-amber-200">{vendor.majorCategory || 'None'}</span>
-                                      </p>
-                                      <p className="text-[9px] text-amber-700 dark:text-amber-400">
-                                        Excluded from RFQ shortlist until details updated & verified.
-                                      </p>
-                                    </div>
-                                    <button
-                                      type="button"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        handleSendCategoryUpdateEmail(vendor, rfqSignals);
-                                      }}
-                                      disabled={sendingCategoryEmailVendors.includes(vendor.id || vendor.email)}
-                                      className="w-full py-1.5 px-2.5 rounded-lg text-[10px] font-bold bg-amber-600 hover:bg-amber-700 active:bg-amber-800 text-white flex items-center justify-center gap-1.5 transition-all shadow-xs cursor-pointer disabled:opacity-50"
-                                      title="Send email requesting vendor to update their category"
-                                    >
-                                      {sendingCategoryEmailVendors.includes(vendor.id || vendor.email) ? (
-                                        <>
-                                          <Loader2 size={11} className="animate-spin" />
-                                          <span>{UI_STRINGS.vendorCategoryUpdate.sendingButton}</span>
-                                        </>
-                                      ) : completedCategoryEmailVendors.includes(vendor.id || vendor.email) ? (
-                                        <>
-                                          <CheckCircle2 size={11} />
-                                          <span>{UI_STRINGS.vendorCategoryUpdate.completedButton}</span>
-                                        </>
-                                      ) : (
-                                        <>
-                                          <Mail size={11} />
-                                          <span>Send Email to Update Category</span>
-                                        </>
-                                      )}
-                                    </button>
-                                  </div>
-                                ) : (
-                                  /* Category & Rating */
-                                  <div className="pt-2 border-t border-slate-100 dark:border-gray-800 space-y-1.5">
-                                    <div className="flex items-center justify-between text-[10px]">
-                                      <span className="font-semibold text-emerald-700 dark:text-emerald-300 truncate max-w-[150px]">
-                                        {vendor.majorCategory || 'General Industrial'}
-                                      </span>
-                                      <span className="text-amber-500 font-bold flex items-center gap-0.5 shrink-0">
-                                        <Star size={10} className="fill-amber-400 text-amber-400" />
-                                        <span>{vendor.rating || 4.5}</span>
-                                      </span>
-                                    </div>
-                                    {minorList.length > 0 && (
-                                      <div className="flex flex-wrap gap-1">
-                                        {minorList.slice(0, 2).map((cat: string, ci: number) => (
-                                          <span
-                                            key={ci}
-                                            className="inline-flex items-center px-1.5 py-0.5 rounded text-[8px] font-medium bg-slate-100 dark:bg-gray-800 text-slate-600 dark:text-gray-300 border border-slate-200/60 dark:border-gray-700/60 truncate max-w-[120px]"
-                                            title={cat}
-                                          >
-                                            {cat}
-                                          </span>
-                                        ))}
-                                        {minorList.length > 2 && (
-                                          <span className="text-[8px] font-bold text-slate-400 dark:text-gray-500 self-center">
-                                            +{minorList.length - 2}
-                                          </span>
-                                        )}
-                                      </div>
-                                    )}
-                                  </div>
-                                )}
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-                  </>
                 );
-              })()}
-            </div>
-          )}
-
-          {/* ── Mode 3: Coming Soon State (When Feature Flag Disabled) ── */}
-          {form.sourcingMode === 'mode_3' && !ENABLE_MODE_3 && (
-            <div
-              data-testid="mode-3-coming-soon-panel"
-              className="mt-5 rounded-2xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/50 dark:bg-amber-950/20 p-6 text-center space-y-3 animate-fade-in shadow-xs"
-            >
-              <div className="mx-auto w-12 h-12 rounded-2xl bg-amber-100 dark:bg-amber-900/40 text-amber-600 dark:text-amber-400 flex items-center justify-center shadow-xs">
-                <Clock size={24} />
-              </div>
-              <div className="space-y-1">
-                <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                  {UI_STRINGS.sourcingModeVersions.mode3ComingSoonTitle}
-                </h3>
-                <p className="text-xs text-slate-600 dark:text-gray-300 max-w-lg mx-auto">
-                  {UI_STRINGS.sourcingModeVersions.mode3ComingSoonDescription}
-                </p>
-              </div>
-              <div className="pt-1 flex items-center justify-center gap-2">
-                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-200 border border-amber-300 dark:border-amber-700">
-                  <Sparkles size={13} />
-                  {UI_STRINGS.sourcingModeVersions.mode3ComingSoonTag}
-                </span>
-              </div>
-            </div>
-          )}
-
-          {/* ── Mode 3: Autonomous Sourcing & Double-Blind Verification Protocol (Version 3) ── */}
-          {form.sourcingMode === 'mode_3' && ENABLE_MODE_3 && (
-            <div className="mt-5 rounded-2xl border border-indigo-200 dark:border-indigo-900/60 bg-indigo-50/40 dark:bg-indigo-950/20 p-5 space-y-4 animate-fade-in shadow-xs">
-              {(() => {
-                const allMyVendors = activeReconciledVendors.filter(isBuyerUploaded);
-                const categorySignalSet = extractRfqCategorySignals(form);
-                const { signals: rfqSignals, rawSignals: rfqRawSignals, minorOnly: rfqMinorOnly } = categorySignalSet;
-                const lineItemMinors = Array.from(
-                  new Set(
-                    (form.lineItems || [])
-                      .map((it) => it.minorCategory?.trim())
-
-                      .filter(Boolean) as string[]
-                  )
-                );
-
-                let myVendors = allMyVendors;
-                if (lineItemMinors.length > 0) {
-                  const minorMatched = allMyVendors.filter((v) =>
-                    lineItemMinors.some((m) =>
-                      checkVendorRfqCategoryMatch(v, {
-                        signals: [m],
-                        rawSignals: [m, form.majorCategory, form.minorCategory].filter(Boolean) as string[],
-                        minorOnly: true,
-                        majorCategory: form.majorCategory,
-                        minorCategory: m,
-                      }).isMatch
-                    )
-                  );
-                  if (minorMatched.length > 0) {
-                    myVendors = minorMatched;
-                  } else if (rfqSignals.length > 0 || rfqRawSignals.length > 0) {
-                    myVendors = allMyVendors.filter((v) =>
-                      checkVendorRfqCategoryMatch(v, {
-                        signals: rfqSignals,
-                        rawSignals: rfqRawSignals,
-                        minorOnly: rfqMinorOnly,
-                        majorCategory: form.majorCategory,
-                        minorCategory: form.minorCategory,
-                      }).isMatch
-                    );
-                  }
+                if (minorMatched.length > 0) {
+                  myVendors = minorMatched;
                 } else if (rfqSignals.length > 0 || rfqRawSignals.length > 0) {
                   myVendors = allMyVendors.filter((v) =>
                     checkVendorRfqCategoryMatch(v, {
@@ -3347,342 +3448,317 @@ export default function IngestionWizard({
                     }).isMatch
                   );
                 }
+              } else if (rfqSignals.length > 0 || rfqRawSignals.length > 0) {
+                myVendors = allMyVendors.filter((v) =>
+                  checkVendorRfqCategoryMatch(v, {
+                    signals: rfqSignals,
+                    rawSignals: rfqRawSignals,
+                    minorOnly: rfqMinorOnly,
+                    majorCategory: form.majorCategory,
+                    minorCategory: form.minorCategory,
+                  }).isMatch
+                );
+              }
 
-                return (
-                  <>
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-indigo-100 dark:border-indigo-900/40 pb-3">
-                      <div className="flex items-center gap-2">
-                        <div className="p-1.5 rounded-lg bg-indigo-600 text-white shadow-xs">
-                          <ShieldCheck size={16} />
-                        </div>
-                        <div>
-                          <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                            <span>Mode 3: Autonomous Sourcing & Double-Blind Verification Protocol</span>
-                            <span className="badge badge-indigo text-[10px] font-bold">
-                              {myVendors.length} Private Suppliers
-                            </span>
-                          </h3>
-                          <p className="text-[11px] text-slate-500 dark:text-gray-400 mt-0.5">
-                            Autonomous AI sourcing and evaluation protocol. Your corporate identity remains 100% confidential.
-                          </p>
-                        </div>
+              return (
+                <>
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-indigo-100 dark:border-indigo-900/40 pb-3">
+                    <div className="flex items-center gap-2">
+                      <div className="p-1.5 rounded-lg bg-indigo-600 text-white shadow-xs">
+                        <ShieldCheck size={16} />
                       </div>
-                      <div className="flex items-center gap-2 shrink-0">
+                      <div>
+                        <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                          <span>Mode 3: Autonomous Sourcing & Double-Blind Verification Protocol</span>
+                          <span className="badge badge-indigo text-[10px] font-bold">
+                            {myVendors.length} Private Suppliers
+                          </span>
+                        </h3>
+                        <p className="text-[11px] text-slate-500 dark:text-gray-400 mt-0.5">
+                          Autonomous AI sourcing and evaluation protocol. Your corporate identity remains 100% confidential.
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setShowAiInfo(!showAiInfo)}
+                        className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-indigo-700 dark:text-indigo-300 hover:text-indigo-900 dark:hover:text-indigo-100 bg-indigo-100/80 dark:bg-indigo-900/60 px-3 py-1 rounded-full border border-indigo-200 dark:border-indigo-800 transition-colors cursor-pointer"
+                        title="Learn how AI categorizes and matches suppliers"
+                      >
+                        <Info size={13} />
+                        <span>AI Matching Criteria</span>
+                      </button>
+                      <span className="text-[10px] font-bold text-indigo-700 dark:text-indigo-300 bg-indigo-100/70 dark:bg-indigo-900/50 px-2.5 py-1 rounded-full border border-indigo-200 dark:border-indigo-800 shrink-0">
+                        🛡️ Double-Blind Active
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* AI Matching Info Panel */}
+                  {showAiInfo && (
+                    <div className="p-4 rounded-xl bg-white dark:bg-gray-900 border border-indigo-200 dark:border-indigo-800/60 text-slate-800 dark:text-gray-200 space-y-3 animate-fade-in shadow-xs">
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center gap-2 font-bold text-xs text-indigo-800 dark:text-indigo-200">
+                          <Sparkles size={15} className="text-indigo-600 dark:text-indigo-400" />
+                          <span>How QUA AI Categorizes Line Items & Matches Suppliers for Double-Blind Evaluation</span>
+                        </div>
                         <button
                           type="button"
-                          onClick={() => setShowAiInfo(!showAiInfo)}
-                          className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-indigo-700 dark:text-indigo-300 hover:text-indigo-900 dark:hover:text-indigo-100 bg-indigo-100/80 dark:bg-indigo-900/60 px-3 py-1 rounded-full border border-indigo-200 dark:border-indigo-800 transition-colors cursor-pointer"
-                          title="Learn how AI categorizes and matches suppliers"
+                          onClick={() => setShowAiInfo(false)}
+                          className="text-[10px] font-bold text-slate-400 hover:text-slate-600 dark:hover:text-slate-300"
                         >
-                          <Info size={13} />
-                          <span>AI Matching Criteria</span>
+                          ✕ Close
                         </button>
-                        <span className="text-[10px] font-bold text-indigo-700 dark:text-indigo-300 bg-indigo-100/70 dark:bg-indigo-900/50 px-2.5 py-1 rounded-full border border-indigo-200 dark:border-indigo-800 shrink-0">
-                          🛡️ Double-Blind Active
-                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-[11px] leading-relaxed">
+                        <div className="p-2.5 rounded-lg bg-indigo-50/60 dark:bg-indigo-950/40 border border-indigo-100 dark:border-indigo-900/40">
+                          <strong className="text-indigo-800 dark:text-indigo-300 block mb-1">1. BOQ & Line-Item Classification</strong>
+                          Extracts items and maps keywords against our 280+ standard industrial category taxonomy.
+                        </div>
+                        <div className="p-2.5 rounded-lg bg-indigo-50/60 dark:bg-indigo-950/40 border border-indigo-100 dark:border-indigo-900/40">
+                          <strong className="text-indigo-800 dark:text-indigo-300 block mb-1">2. Multi-Signal Supplier Scoring</strong>
+                          Matches vendor primary capabilities, registered categories, and historical PO delivery records.
+                        </div>
+                        <div className="p-2.5 rounded-lg bg-indigo-50/60 dark:bg-indigo-950/40 border border-indigo-100 dark:border-indigo-900/40">
+                          <strong className="text-indigo-800 dark:text-indigo-300 block mb-1">3. ≥80% Relevance Threshold</strong>
+                          Ensures only verified suppliers with direct capability overlap receive RFQ invitations.
+                        </div>
+                        <div className="p-2.5 rounded-lg bg-indigo-50/60 dark:bg-indigo-950/40 border border-indigo-100 dark:border-indigo-900/40">
+                          <strong className="text-indigo-800 dark:text-indigo-300 block mb-1">4. Double-Blind Confidentiality Protocol</strong>
+                          Supplier capability invites are anonymized; buyer identity is withheld until qualification.
+                        </div>
                       </div>
                     </div>
+                  )}
 
-                    {/* AI Matching Info Panel */}
-                    {showAiInfo && (
-                      <div className="p-4 rounded-xl bg-white dark:bg-gray-900 border border-indigo-200 dark:border-indigo-800/60 text-slate-800 dark:text-gray-200 space-y-3 animate-fade-in shadow-xs">
-                        <div className="flex items-center justify-between">
-                          <div className="flex items-center gap-2 font-bold text-xs text-indigo-800 dark:text-indigo-200">
-                            <Sparkles size={15} className="text-indigo-600 dark:text-indigo-400" />
-                            <span>How QUA AI Categorizes Line Items & Matches Suppliers for Double-Blind Evaluation</span>
+                  {/* Explanatory banner */}
+                  <div className="p-3.5 rounded-xl bg-indigo-100/50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800/60 text-[11px] text-indigo-950 dark:text-indigo-200 space-y-1">
+                    <div className="font-bold flex items-center gap-1.5 text-indigo-900 dark:text-indigo-300">
+                      <ShieldCheck size={14} />
+                      <span>Evaluation-First Protocol Active</span>
+                    </div>
+                    <p>
+                      The RFQ will be routed to your private approved roster. Suppliers will undergo double-blind qualification evaluation while your corporate identity remains 100% confidential.
+                    </p>
+                  </div>
+
+                  {/* Buyer Approved Roster */}
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <h4 className="text-xs font-bold text-slate-800 dark:text-gray-200 flex items-center gap-1.5">
+                        <Users size={13} className="text-indigo-600 dark:text-indigo-400" />
+                        <span>Buyer Approved Suppliers (Double-Blind Protocol)</span>
+                      </h4>
+                      <span className="text-[10px] text-indigo-700 dark:text-indigo-300 font-semibold">
+                        {myVendors.length} Suppliers
+                      </span>
+                    </div>
+
+                    {myVendors.length === 0 ? (
+                      <div className="p-3.5 text-center rounded-xl bg-white dark:bg-gray-900/60 border border-slate-200 dark:border-gray-800 text-[11px] text-slate-500">
+                        No private vendors found — please add vendors in your directory.
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5 max-h-48 overflow-y-auto pr-1">
+                        {myVendors.map((v, i) => (
+                          <div key={v.id || i} className="p-3 rounded-xl bg-white dark:bg-gray-900 border border-indigo-200/70 dark:border-indigo-900/50 space-y-1 shadow-2xs">
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-xs font-bold text-slate-900 dark:text-white truncate">{v.name}</span>
+                              <span className="badge badge-indigo text-[8px] font-bold shrink-0">Private</span>
+                            </div>
+                            <div className="space-y-0.5 text-[10px] text-slate-500 dark:text-gray-400">
+                              {v.contactPerson && (
+                                <div className="flex items-center gap-1.5 text-slate-700 dark:text-gray-300">
+                                  <Users size={10} className="text-slate-400 shrink-0" />
+                                  <span className="truncate">{v.contactPerson}</span>
+                                </div>
+                              )}
+                              {v.email && (
+                                <div className="flex items-center gap-1.5 text-slate-500 dark:text-gray-400">
+                                  <Mail size={10} className="text-blue-500 shrink-0" />
+                                  <span className="font-mono text-[9px] truncate">{v.email}</span>
+                                </div>
+                              )}
+                              {v.phone && (
+                                <div className="flex items-center gap-1.5 text-slate-500 dark:text-gray-400">
+                                  <Phone size={10} className="text-emerald-500 shrink-0" />
+                                  <span className="font-mono text-[9px]">{v.phone}</span>
+                                </div>
+                              )}
+                            </div>
+                            <div className="pt-1 border-t border-indigo-100 dark:border-indigo-900/40 text-[10px] text-slate-500 dark:text-gray-400 flex items-center justify-between">
+                              {(() => {
+                                const vendorMinors = Array.isArray(v.minorCategories) && v.minorCategories.length > 0
+                                  ? v.minorCategories.join(', ')
+                                  : null;
+                                const displayMinor = vendorMinors || lineItemMinors[0] || v.majorCategory || 'General Industrial';
+                                return (
+                                  <span
+                                    className="font-semibold text-indigo-700 dark:text-indigo-300 truncate"
+                                    title={`Category: ${displayMinor} | Division: ${v.majorCategory || 'General Industrial'}`}
+                                  >
+                                    {displayMinor}
+                                  </span>
+                                );
+                              })()}
+                              <span className="truncate">{v.city || v.state || v.location || 'India'}</span>
+                            </div>
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => setShowAiInfo(false)}
-                            className="text-[10px] font-bold text-slate-400 hover:text-slate-600 dark:hover:text-slate-300"
-                          >
-                            ✕ Close
-                          </button>
-                        </div>
-                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-[11px] leading-relaxed">
-                          <div className="p-2.5 rounded-lg bg-indigo-50/60 dark:bg-indigo-950/40 border border-indigo-100 dark:border-indigo-900/40">
-                            <strong className="text-indigo-800 dark:text-indigo-300 block mb-1">1. BOQ & Line-Item Classification</strong>
-                            Extracts items and maps keywords against our 280+ standard industrial category taxonomy.
-                          </div>
-                          <div className="p-2.5 rounded-lg bg-indigo-50/60 dark:bg-indigo-950/40 border border-indigo-100 dark:border-indigo-900/40">
-                            <strong className="text-indigo-800 dark:text-indigo-300 block mb-1">2. Multi-Signal Supplier Scoring</strong>
-                            Matches vendor primary capabilities, registered categories, and historical PO delivery records.
-                          </div>
-                          <div className="p-2.5 rounded-lg bg-indigo-50/60 dark:bg-indigo-950/40 border border-indigo-100 dark:border-indigo-900/40">
-                            <strong className="text-indigo-800 dark:text-indigo-300 block mb-1">3. ≥80% Relevance Threshold</strong>
-                            Ensures only verified suppliers with direct capability overlap receive RFQ invitations.
-                          </div>
-                          <div className="p-2.5 rounded-lg bg-indigo-50/60 dark:bg-indigo-950/40 border border-indigo-100 dark:border-indigo-900/40">
-                            <strong className="text-indigo-800 dark:text-indigo-300 block mb-1">4. Double-Blind Confidentiality Protocol</strong>
-                            Supplier capability invites are anonymized; buyer identity is withheld until qualification.
-                          </div>
-                        </div>
+                        ))}
                       </div>
                     )}
+                  </div>
 
-                    {/* Explanatory banner */}
-                    <div className="p-3.5 rounded-xl bg-indigo-100/50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800/60 text-[11px] text-indigo-950 dark:text-indigo-200 space-y-1">
-                      <div className="font-bold flex items-center gap-1.5 text-indigo-900 dark:text-indigo-300">
-                        <ShieldCheck size={14} />
-                        <span>Evaluation-First Protocol Active</span>
-                      </div>
-                      <p>
-                        The RFQ will be routed to your private approved roster. Suppliers will undergo double-blind qualification evaluation while your corporate identity remains 100% confidential.
-                      </p>
+                  {/* ── Top 10 Procucev Network Vendors (360° category + location ranking) ── */}
+                  <div className="space-y-2 pt-1" data-testid="procucev-v3-panel">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <h4 className="text-xs font-bold text-slate-800 dark:text-gray-200 flex items-center gap-1.5">
+                        <Sparkles size={13} className="text-indigo-600 dark:text-indigo-400" />
+                        <span>Top Procucev Network Vendors</span>
+                        <span className="text-[10px] font-semibold text-slate-500 dark:text-gray-400">
+                          (ranked by category &amp; delivery location)
+                        </span>
+                      </h4>
+                      {procucevV3Ranked.length > 0 && (
+                        <div className="flex items-center gap-3 text-[11px]">
+                          <span className="font-semibold text-indigo-600 dark:text-indigo-400">
+                            {selectedProcucevV3Ids.length} of {procucevV3Ranked.length} selected
+                          </span>
+                          <button
+                            type="button"
+                            data-testid="procucev-v3-select-all"
+                            onClick={toggleAllProcucevV3}
+                            className="font-bold text-indigo-600 dark:text-indigo-400 hover:underline"
+                          >
+                            {procucevV3AllSelected ? 'Deselect all' : 'Select all'}
+                          </button>
+                        </div>
+                      )}
                     </div>
 
-                    {/* Buyer Approved Roster */}
-                    <div className="space-y-2">
-                      <div className="flex items-center justify-between">
-                        <h4 className="text-xs font-bold text-slate-800 dark:text-gray-200 flex items-center gap-1.5">
-                          <Users size={13} className="text-indigo-600 dark:text-indigo-400" />
-                          <span>Buyer Approved Suppliers (Double-Blind Protocol)</span>
-                        </h4>
-                        <span className="text-[10px] text-indigo-700 dark:text-indigo-300 font-semibold">
-                          {myVendors.length} Suppliers
-                        </span>
+                    {procucevV3Loading ? (
+                      <div className="p-3.5 text-center text-[11px] text-slate-400 dark:text-gray-500">
+                        Ranking Procucev network vendors…
                       </div>
-
-                      {myVendors.length === 0 ? (
-                        <div className="p-3.5 text-center rounded-xl bg-white dark:bg-gray-900/60 border border-slate-200 dark:border-gray-800 text-[11px] text-slate-500">
-                          No private vendors found — please add vendors in your directory.
-                        </div>
-                      ) : (
-                        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5 max-h-48 overflow-y-auto pr-1">
-                          {myVendors.map((v, i) => (
-                            <div key={v.id || i} className="p-3 rounded-xl bg-white dark:bg-gray-900 border border-indigo-200/70 dark:border-indigo-900/50 space-y-1 shadow-2xs">
-                              <div className="flex items-center justify-between gap-1">
-                                <span className="text-xs font-bold text-slate-900 dark:text-white truncate">{v.name}</span>
-                                <span className="badge badge-indigo text-[8px] font-bold shrink-0">Private</span>
+                    ) : procucevV3Ranked.length === 0 ? (
+                      <div className="p-3.5 text-center rounded-xl bg-white dark:bg-gray-900/60 border border-slate-200 dark:border-gray-800 text-[11px] text-slate-500">
+                        No Procucev network vendors matched this RFQ&apos;s category yet.
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 max-h-60 overflow-y-auto pr-1">
+                        {procucevV3Ranked.map((r, i) => {
+                          const isSelected = selectedProcucevV3Ids.includes(r.vendor.id);
+                          return (
+                            <button
+                              type="button"
+                              key={r.vendor.id || i}
+                              data-testid="procucev-v3-vendor"
+                              aria-pressed={isSelected}
+                              onClick={() => toggleProcucevV3(r.vendor.id)}
+                              className={`text-left p-3 rounded-xl border space-y-1.5 shadow-2xs transition-colors ${isSelected
+                                ? 'bg-indigo-50 dark:bg-indigo-950/50 border-indigo-400 dark:border-indigo-600'
+                                : 'bg-white dark:bg-gray-900 border-indigo-200/70 dark:border-indigo-900/50 hover:border-indigo-300'
+                                }`}
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="flex items-center gap-1.5 min-w-0">
+                                  <span
+                                    className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 ${isSelected ? 'bg-indigo-600 border-indigo-600 text-white' : 'border-slate-300 dark:border-gray-600'
+                                      }`}
+                                  >
+                                    {isSelected && <Check size={11} />}
+                                  </span>
+                                  {/* Double-blind: the vendor's name and sourcing
+                                    category are shown, not its contact details. */}
+                                  <span className="text-xs font-bold text-slate-900 dark:text-white truncate">{r.vendor.name}</span>
+                                </span>
+                                <span className="badge badge-indigo text-[8px] font-bold shrink-0">#{i + 1}</span>
                               </div>
-                              <div className="space-y-0.5 text-[10px] text-slate-500 dark:text-gray-400">
-                                {v.contactPerson && (
-                                  <div className="flex items-center gap-1.5 text-slate-700 dark:text-gray-300">
-                                    <Users size={10} className="text-slate-400 shrink-0" />
-                                    <span className="truncate">{v.contactPerson}</span>
-                                  </div>
-                                )}
-                                {v.email && (
-                                  <div className="flex items-center gap-1.5 text-slate-500 dark:text-gray-400">
-                                    <Mail size={10} className="text-blue-500 shrink-0" />
-                                    <span className="font-mono text-[9px] truncate">{v.email}</span>
-                                  </div>
-                                )}
-                                {v.phone && (
-                                  <div className="flex items-center gap-1.5 text-slate-500 dark:text-gray-400">
-                                    <Phone size={10} className="text-emerald-500 shrink-0" />
-                                    <span className="font-mono text-[9px]">{v.phone}</span>
-                                  </div>
-                                )}
-                              </div>
-                              <div className="pt-1 border-t border-indigo-100 dark:border-indigo-900/40 text-[10px] text-slate-500 dark:text-gray-400 flex items-center justify-between">
+                              <div className="flex items-center gap-1.5 flex-wrap">
                                 {(() => {
-                                  const vendorMinors = Array.isArray(v.minorCategories) && v.minorCategories.length > 0
-                                    ? v.minorCategories.join(', ')
+                                  const vendorMinors = Array.isArray(r.vendor.minorCategories) && r.vendor.minorCategories.length > 0
+                                    ? r.vendor.minorCategories.join(', ')
                                     : null;
-                                  const displayMinor = vendorMinors || lineItemMinors[0] || v.majorCategory || 'General Industrial';
+                                  const displayCat = r.matchedMinorCategory || vendorMinors || (r.hasMinorMatch ? lineItemMinors[0] : null) || r.vendor.majorCategory || r.matchedCategories[0] || 'General Industrial';
                                   return (
                                     <span
-                                      className="font-semibold text-indigo-700 dark:text-indigo-300 truncate"
-                                      title={`Category: ${displayMinor} | Division: ${v.majorCategory || 'General Industrial'}`}
+                                      data-testid="procucev-v3-vendor-category"
+                                      className="text-[9px] font-semibold px-1.5 py-0.5 rounded bg-indigo-100/70 dark:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-800 truncate max-w-full"
+                                      title={displayCat}
                                     >
-                                      {displayMinor}
+                                      {displayCat}
                                     </span>
                                   );
                                 })()}
-                                <span className="truncate">{v.city || v.state || v.location || 'India'}</span>
                               </div>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-
-                    {/* ── Top 10 Procucev Network Vendors (360° category + location ranking) ── */}
-                    <div className="space-y-2 pt-1" data-testid="procucev-v3-panel">
-                      <div className="flex items-center justify-between gap-2 flex-wrap">
-                        <h4 className="text-xs font-bold text-slate-800 dark:text-gray-200 flex items-center gap-1.5">
-                          <Sparkles size={13} className="text-indigo-600 dark:text-indigo-400" />
-                          <span>Top Procucev Network Vendors</span>
-                          <span className="text-[10px] font-semibold text-slate-500 dark:text-gray-400">
-                            (ranked by category &amp; delivery location)
-                          </span>
-                        </h4>
-                        {procucevV3Ranked.length > 0 && (
-                          <div className="flex items-center gap-3 text-[11px]">
-                            <span className="font-semibold text-indigo-600 dark:text-indigo-400">
-                              {selectedProcucevV3Ids.length} of {procucevV3Ranked.length} selected
-                            </span>
-                            <button
-                              type="button"
-                              data-testid="procucev-v3-select-all"
-                              onClick={toggleAllProcucevV3}
-                              className="font-bold text-indigo-600 dark:text-indigo-400 hover:underline"
-                            >
-                              {procucevV3AllSelected ? 'Deselect all' : 'Select all'}
+                              {canViewVendorContacts && (
+                                <div className="space-y-0.5 text-[10px] text-slate-500 dark:text-gray-400">
+                                  {r.vendor.contactPerson && (
+                                    <div className="flex items-center gap-1 text-slate-700 dark:text-gray-300 truncate">
+                                      <Users size={10} className="text-slate-400 shrink-0" />
+                                      <span className="truncate">{r.vendor.contactPerson}</span>
+                                    </div>
+                                  )}
+                                  {r.vendor.email && (
+                                    <div className="flex items-center gap-1 truncate">
+                                      <Mail size={10} className="text-blue-500 shrink-0" />
+                                      <span className="font-mono truncate">{r.vendor.email}</span>
+                                    </div>
+                                  )}
+                                  {r.vendor.phone && (
+                                    <div className="flex items-center gap-1 truncate">
+                                      <Phone size={10} className="text-emerald-500 shrink-0" />
+                                      <span className="font-mono">{r.vendor.phone}</span>
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+                              <div className="flex items-center gap-2 text-[10px] text-slate-500 dark:text-gray-400">
+                                <span className="font-semibold text-emerald-600 dark:text-emerald-400">
+                                  {r.overallScore}% match
+                                </span>
+                                <span aria-hidden="true">·</span>
+                                <span className="truncate">{r.locationReason}</span>
+                              </div>
                             </button>
-                          </div>
-                        )}
+                          );
+                        })}
                       </div>
-
-                      {procucevV3Loading ? (
-                        <div className="p-3.5 text-center text-[11px] text-slate-400 dark:text-gray-500">
-                          Ranking Procucev network vendors…
-                        </div>
-                      ) : procucevV3Ranked.length === 0 ? (
-                        <div className="p-3.5 text-center rounded-xl bg-white dark:bg-gray-900/60 border border-slate-200 dark:border-gray-800 text-[11px] text-slate-500">
-                          No Procucev network vendors matched this RFQ&apos;s category yet.
-                        </div>
-                      ) : (
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 max-h-60 overflow-y-auto pr-1">
-                          {procucevV3Ranked.map((r, i) => {
-                            const isSelected = selectedProcucevV3Ids.includes(r.vendor.id);
-                            return (
-                              <button
-                                type="button"
-                                key={r.vendor.id || i}
-                                data-testid="procucev-v3-vendor"
-                                aria-pressed={isSelected}
-                                onClick={() => toggleProcucevV3(r.vendor.id)}
-                                className={`text-left p-3 rounded-xl border space-y-1.5 shadow-2xs transition-colors ${isSelected
-                                  ? 'bg-indigo-50 dark:bg-indigo-950/50 border-indigo-400 dark:border-indigo-600'
-                                  : 'bg-white dark:bg-gray-900 border-indigo-200/70 dark:border-indigo-900/50 hover:border-indigo-300'
-                                  }`}
-                              >
-                                <div className="flex items-center justify-between gap-2">
-                                  <span className="flex items-center gap-1.5 min-w-0">
-                                    <span
-                                      className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 ${isSelected ? 'bg-indigo-600 border-indigo-600 text-white' : 'border-slate-300 dark:border-gray-600'
-                                        }`}
-                                    >
-                                      {isSelected && <Check size={11} />}
-                                    </span>
-                                    {/* Double-blind: the vendor's name and sourcing
-                                      category are shown, not its contact details. */}
-                                    <span className="text-xs font-bold text-slate-900 dark:text-white truncate">{r.vendor.name}</span>
-                                  </span>
-                                  <span className="badge badge-indigo text-[8px] font-bold shrink-0">#{i + 1}</span>
-                                </div>
-                                <div className="flex items-center gap-1.5 flex-wrap">
-                                  {(() => {
-                                    const vendorMinors = Array.isArray(r.vendor.minorCategories) && r.vendor.minorCategories.length > 0
-                                      ? r.vendor.minorCategories.join(', ')
-                                      : null;
-                                    const displayCat = r.matchedMinorCategory || vendorMinors || (r.hasMinorMatch ? lineItemMinors[0] : null) || r.vendor.majorCategory || r.matchedCategories[0] || 'General Industrial';
-                                    return (
-                                      <span
-                                        data-testid="procucev-v3-vendor-category"
-                                        className="text-[9px] font-semibold px-1.5 py-0.5 rounded bg-indigo-100/70 dark:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-800 truncate max-w-full"
-                                        title={displayCat}
-                                      >
-                                        {displayCat}
-                                      </span>
-                                    );
-                                  })()}
-                                </div>
-                                {canViewVendorContacts && (
-                                  <div className="space-y-0.5 text-[10px] text-slate-500 dark:text-gray-400">
-                                    {r.vendor.contactPerson && (
-                                      <div className="flex items-center gap-1 text-slate-700 dark:text-gray-300 truncate">
-                                        <Users size={10} className="text-slate-400 shrink-0" />
-                                        <span className="truncate">{r.vendor.contactPerson}</span>
-                                      </div>
-                                    )}
-                                    {r.vendor.email && (
-                                      <div className="flex items-center gap-1 truncate">
-                                        <Mail size={10} className="text-blue-500 shrink-0" />
-                                        <span className="font-mono truncate">{r.vendor.email}</span>
-                                      </div>
-                                    )}
-                                    {r.vendor.phone && (
-                                      <div className="flex items-center gap-1 truncate">
-                                        <Phone size={10} className="text-emerald-500 shrink-0" />
-                                        <span className="font-mono">{r.vendor.phone}</span>
-                                      </div>
-                                    )}
-                                  </div>
-                                )}
-                                <div className="flex items-center gap-2 text-[10px] text-slate-500 dark:text-gray-400">
-                                  <span className="font-semibold text-emerald-600 dark:text-emerald-400">
-                                    {r.overallScore}% match
-                                  </span>
-                                  <span aria-hidden="true">·</span>
-                                  <span className="truncate">{r.locationReason}</span>
-                                </div>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-                  </>
-                );
-              })()}
-            </div>
-          )}
-        </div>
+                    )}
+                  </div>
+                </>
+              );
+            })()}
+          </div>
+        )}
       </section>
 
-      {/* ═══════════════════════════════════════════════════════════════ */}
-      {/* FOOTER ACTIONS & SUBMISSION                                   */}
-      {/* ═══════════════════════════════════════════════════════════════ */}
-      {isQuotaExhausted && (
-        <div className="p-3.5 rounded-xl bg-gradient-to-r from-amber-500/15 via-amber-500/10 to-emerald-500/10 border border-amber-500/30 dark:bg-amber-950/30 dark:border-amber-800 text-amber-900 dark:text-amber-200 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-          <div className="flex items-center gap-2 font-medium flex-wrap">
-            <AlertCircle size={16} className="text-amber-600 shrink-0" />
-            <span>{EXTRACTION.quotaExhaustedMessage}</span>
-            <span className="badge badge-emerald text-[10px] font-bold px-2 py-0.5 rounded-full inline-flex items-center gap-1">
-              <Zap size={10} className="fill-current" />
-              {EXTRACTION.v0FreeBadge}
-            </span>
-          </div>
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => patchForm('sourcingMode', 'mode_0')}
-              className="font-bold text-emerald-700 dark:text-emerald-300 hover:underline text-xs inline-flex items-center gap-1 cursor-pointer"
-            >
-              <Zap size={12} className="fill-current" />
-              <span>{EXTRACTION.useV0Action}</span>
-            </button>
-            <span className="text-slate-300 dark:text-gray-600">|</span>
-            <a href="/buyer/subscription-center" className="font-bold underline hover:text-amber-700 text-xs inline-flex items-center gap-1">
-              <span>{EXTRACTION.upgradePlanAction}</span>
-              <ArrowRight size={13} />
-            </a>
-          </div>
-        </div>
-      )}
-
       {submitError && (
-        <p role="alert" className="flex items-start gap-2 p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900 text-rose-800 dark:text-rose-300 text-xs">
+        <p role="alert" className="flex items-start gap-2 p-3 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900 text-rose-800 dark:text-rose-300 text-xs">
           <AlertCircle size={15} className="mt-0.5 shrink-0" />
           <span>{submitError}</span>
         </p>
       )}
 
-      <div className="flex items-center justify-between gap-4 pt-5 pb-6 border-t border-slate-200 dark:border-slate-800">
-        <div className="flex items-center gap-2.5">
-          <button onClick={onCancel} disabled={isDispatching} type="button" className="btn btn-secondary font-semibold cursor-pointer">
-            Cancel
-          </button>
-          <button
-            onClick={handleClearForm}
-            disabled={isDispatching}
-            type="button"
-            className="btn btn-secondary font-semibold inline-flex items-center gap-1.5 text-slate-600 hover:text-rose-600 dark:text-gray-300 dark:hover:text-rose-400 cursor-pointer"
-          >
-            <RotateCcw size={14} />
-            <span>Clear Form</span>
-          </button>
-        </div>
+      {/* Pinned Bottom Action Bar (No Cancel Button) */}
+      <div className="flex items-center justify-between w-full mt-4 pt-4 border-t border-slate-200 dark:border-slate-800">
+        <button
+          onClick={handleClearForm}
+          disabled={isDispatching}
+          type="button"
+          className="btn btn-secondary font-semibold inline-flex items-center gap-1.5 text-slate-600 hover:text-rose-600 dark:text-gray-300 dark:hover:text-rose-400 cursor-pointer"
+        >
+          <RotateCcw size={14} />
+          <span>Clear Form</span>
+        </button>
 
         {isQuotaExhausted ? (
           <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={() => patchForm('sourcingMode', 'mode_0')}
-              className="btn btn-secondary text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 font-bold inline-flex items-center gap-1.5 px-4 py-2.5 text-xs shadow-xs cursor-pointer"
+              className="btn btn-secondary text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 font-bold inline-flex items-center gap-1.5 px-4 py-2 text-xs shadow-xs cursor-pointer"
             >
               <Zap size={14} className="fill-current" />
               <span>{EXTRACTION.useV0Action}</span>
@@ -3694,7 +3770,7 @@ export default function IngestionWizard({
                 setUpgradeModalTargetMode(form.sourcingMode === null || form.sourcingMode === 'mode_0' ? 'mode_1' : form.sourcingMode);
                 setIsUpgradeModalOpen(true);
               }}
-              className="btn btn-primary font-black flex items-center gap-2 px-6 py-2.5 shadow-md hover:shadow-lg cursor-pointer"
+              className="btn btn-primary font-black flex items-center gap-2 px-5 py-2 shadow-md hover:shadow-lg cursor-pointer"
             >
               <Sparkles size={16} />
               <span>Please Upgrade Your Plan</span>
@@ -3703,6 +3779,7 @@ export default function IngestionWizard({
           </div>
         ) : (
           <button
+            type="button"
             onClick={handleSubmit}
             disabled={isDispatching || (form.sourcingMode === 'mode_3' && !ENABLE_MODE_3)}
             className="btn btn-primary font-black flex items-center gap-2 px-6 py-2.5 shadow-md hover:shadow-lg disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
@@ -3719,14 +3796,62 @@ export default function IngestionWizard({
               </>
             ) : (
               <>
-                <Send size={16} />
-                <span>Create & Dispatch RFQ</span>
+                <span>Create RFQ</span>
                 <ArrowRight size={16} />
               </>
             )}
           </button>
         )}
       </div>
+
+      {/* ── Supporting Document Preview Modal ── */}
+      {previewAttachment && (
+        <div
+          onClick={createBackdropClickHandler(() => closeAttachmentPreview(), null)}
+          className="modal-overlay !z-[1200] fixed inset-0 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4"
+        >
+          <div className="w-full max-w-3xl bg-white dark:bg-gray-900 text-slate-900 dark:text-white rounded-2xl shadow-2xl border border-slate-200 dark:border-gray-800 overflow-hidden flex flex-col max-h-[85vh]">
+            <div className="flex items-center justify-between px-4 py-3 border-b border-slate-200 dark:border-gray-800">
+              <div className="flex items-center gap-2 min-w-0">
+                <FileText size={16} className="text-indigo-600 dark:text-indigo-400 shrink-0" />
+                <span className="text-xs sm:text-sm font-bold truncate">{previewAttachment.file.fileName}</span>
+              </div>
+              <button
+                type="button"
+                onClick={closeAttachmentPreview}
+                aria-label="Close document preview"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-gray-800"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <div className="p-4 flex-1 overflow-auto min-h-[300px] flex items-center justify-center">
+              {previewAttachment.status === 'loading' && (
+                <div className="flex items-center gap-2 text-xs text-slate-500">
+                  <Loader2 size={16} className="animate-spin text-indigo-600" />
+                  <span>Loading document preview...</span>
+                </div>
+              )}
+              {previewAttachment.status === 'error' && (
+                <div className="text-center space-y-2 text-xs text-rose-600 dark:text-rose-400">
+                  <AlertCircle size={24} className="mx-auto" />
+                  <p>{previewAttachment.errorMessage}</p>
+                </div>
+              )}
+              {previewAttachment.status === 'ready' && previewAttachment.objectUrl && (
+                <iframe
+                  title={previewAttachment.file.fileName}
+                  src={previewAttachment.objectUrl}
+                  className="w-full h-[65vh] rounded-lg border border-slate-200 dark:border-gray-700"
+                />
+              )}
+              {previewAttachment.status === 'ready' && !previewAttachment.objectUrl && (
+                <p className="text-xs text-slate-500">Document loaded: {previewAttachment.file.fileName}</p>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* ── Inline Add Vendor Modal for Mode 1 Roster ── */}
       {isAddVendorModalOpen && (

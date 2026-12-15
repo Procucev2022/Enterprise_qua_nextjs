@@ -271,7 +271,7 @@ describe('Buyer Directory & Ingestion Full Coverage Suite', () => {
 
 
     // Click View Profile then Edit Profile on a vendor
-    const viewBtns = screen.getAllByRole('button', { name: /View Profile/i });
+    const viewBtns = screen.getAllByRole('button', { name: /^Profile$/i });
     if (viewBtns.length > 0) {
       fireEvent.click(viewBtns[0]);
       const editProfileBtn = screen.getByRole('button', { name: /Edit Profile/i });
@@ -294,7 +294,7 @@ describe('Buyer Directory & Ingestion Full Coverage Suite', () => {
     }
 
     // View Profile
-    const viewProfileBtns = screen.getAllByRole('button', { name: /View Profile/i });
+    const viewProfileBtns = screen.getAllByRole('button', { name: /^Profile$/i });
     if (viewProfileBtns.length > 0) {
       fireEvent.click(viewProfileBtns[0]);
       const closeBtn = screen.getByRole('button', { name: 'Close' });
@@ -421,7 +421,7 @@ describe('Buyer Directory & Ingestion Full Coverage Suite', () => {
 
     // Submit form. Nothing is preselected, and Mode 0 is the entitled mode on this tier that needs no private roster.
     fireEvent.click(screen.getByTestId('sourcing-mode-btn-mode_0'));
-    const submitBtn = screen.getByRole('button', { name: /Create & Dispatch RFQ/i });
+    const submitBtn = screen.getByRole('button', { name: /Create RFQ/i });
     fireEvent.change(screen.getByPlaceholderText(/Plant, warehouse or site address/i), {
       target: { value: 'Hazira Plant' },
     });

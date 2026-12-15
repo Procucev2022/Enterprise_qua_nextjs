@@ -110,6 +110,26 @@ function isDummyPincode(pincode) {
 const INDIAN_MOBILE_REGEX = /^(?:\+?91[-\s]?|0)?[6-9]\d{9}$/;
 const INDIAN_MOBILE_MESSAGE = 'Enter a valid 10-digit Indian mobile number, for example 9876543210.';
 
+/**
+ * Normalizes a submitted mobile number string to a digits-only 10-digit Indian
+ * number when valid formatting/country prefixes (+91, 91, 0) are present, while
+ * preserving non-digit-only inputs so regex validation can reject them cleanly.
+ */
+function normalize10DigitMobileInput(raw) {
+  if (typeof raw !== 'string') return raw;
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const digits = trimmed.replace(/\D/g, '');
+  if (!digits) return trimmed;
+  if (digits.length === 11 && digits.startsWith('0')) {
+    return digits.slice(1);
+  }
+  if (digits.length === 12 && digits.startsWith('91')) {
+    return digits.slice(2);
+  }
+  return digits;
+}
+
 // Email OTPs are 6 numeric digits, matching the `otp_store.otp` column the Java
 // p2pservices app writes. Kept here rather than derived from IDENTITY_OTP_CONFIG
 // because config/constants.js requires this module, not the other way round.
@@ -1062,9 +1082,26 @@ const VALIDATION_SCHEMAS = {
 
   auditQuery: {
     page: { type: 'number', required: false, min: 1 },
-    limit: { type: 'number', required: false, min: 1, max: 100 },
+    limit: { type: 'number', required: false, min: 1, max: 500 },
     severity: { type: 'string', required: false, enum: ['INFO', 'WARN', 'ERROR', 'CRITICAL'] },
     category: { type: 'string', required: false },
+    startDate: { type: 'string', required: false, maxLength: 64 },
+    endDate: { type: 'string', required: false, maxLength: 64 },
+    actor: { type: 'string', required: false, maxLength: 255 },
+    search: { type: 'string', required: false, maxLength: 200 },
+  },
+
+  loginLogsQuery: {
+    userType: { type: 'string', required: false, maxLength: 64 },
+    role: { type: 'string', required: false, maxLength: 64 },
+    portal: { type: 'string', required: false, maxLength: 64 },
+    status: { type: 'string', required: false, maxLength: 64 },
+    search: { type: 'string', required: false, maxLength: 200 },
+    startDate: { type: 'string', required: false, maxLength: 64 },
+    endDate: { type: 'string', required: false, maxLength: 64 },
+    dateRangePreset: { type: 'string', required: false, maxLength: 64 },
+    page: { type: 'number', required: false, min: 1 },
+    limit: { type: 'number', required: false, min: 1, max: 1000 },
   },
 
   buyerAccount: {
@@ -2242,6 +2279,7 @@ module.exports = {
   UUID_REGEX,
   INDIAN_MOBILE_REGEX,
   INDIAN_MOBILE_MESSAGE,
+  normalize10DigitMobileInput,
   OTP_CODE_REGEX,
   OTP_CODE_MESSAGE,
   PASSWORD_MIN_LENGTH,

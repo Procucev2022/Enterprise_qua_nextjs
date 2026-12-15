@@ -80,6 +80,7 @@ import {
   isPlaceholderVendorCategory,
   normalizeVendorCategoryList,
   isVendorActive,
+  isMode2ProcucevAssignment,
   resolveBuyerSourcingMode,
   resolveVendorDisplayName,
   VENDOR_ACTIVE_STATUSES,
@@ -145,7 +146,8 @@ function buildOpportunityFromRFQ(rfq: RFQItem): VendorOpportunity {
     mode === 'mode_0' ||
     mode === 'v0' ||
     mode === 'version_0' ||
-    Boolean((rfq as any).isPublic);
+    Boolean((rfq as any).isPublic) ||
+    isMode2ProcucevAssignment(rfq);
 
   const isBuyerHidden = Boolean(rfq.buyerDetailsHidden);
 
@@ -154,7 +156,7 @@ function buildOpportunityFromRFQ(rfq: RFQItem): VendorOpportunity {
     rfqNumber: rfq.rfqNumber,
     title: rfq.title,
     buyer: isBuyerHidden
-      ? 'Buyer details protected for 48 hours'
+      ? 'Protected'
       : isNetwork
         ? 'Procucev'
         : (rfq.buyerAccountName || 'Invited Buyer'),
@@ -1602,7 +1604,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
         if (path === '/buyer' || path === '/buyer/dashboard' || path.startsWith('/buyer/command-center')) {
           tasks.push(loaders.ensureRFQs(reload('rfqs')));
-          tasks.push(loaders.ensureAIFeed(reload('aiFeed')));
         } else if (path.startsWith('/buyer/rfq-summary') || path.startsWith('/buyer/rfqs')) {
           tasks.push(loaders.ensureRFQs(reload('rfqs')));
         } else if (path.startsWith('/buyer/quote-matrix')) {

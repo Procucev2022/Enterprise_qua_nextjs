@@ -1324,6 +1324,10 @@ describe('API Route Endpoints', () => {
         .post(`/api/rfqs/${testRfqId}/invite-vendors`)
         .set(authHeader('category_manager'))
         .send({ vendorIds: [vendorRes.body.data.id] });
+      // Mode 2 Procucev/marketplace vendors must download/unlock the RFQ before quoting
+      await request(app)
+        .post(`/api/rfqs/${testRfqId}/download`)
+        .set(authHeader('vendor'));
       const quote = {
         unitPrice: 5200,
         totalPrice: 52000,
@@ -1388,7 +1392,7 @@ describe('API Route Endpoints', () => {
       const vendorAfter = await request(app)
         .get(`/api/vendors/${encodeURIComponent(freeVendorRes.body.data.id)}`)
         .set(header);
-      expect(vendorAfter.body.data.rfqDownloadsUsed || 0).toBe(0);
+      expect(vendorAfter.body.data.rfqDownloadsUsed || 0).toBe(1);
     });
 
     test('GET /api/rfqs/:id/email-preview keeps succeeding for a vendor whose usage counter is already past the old quota', async () => {

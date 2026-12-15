@@ -159,4 +159,17 @@ describe('Vendor Dashboard — Hide Buyer Details for 48 Hours', () => {
     expect(singleRes.body.data.buyerEmail).toBe('');
     expect(singleRes.body.data.buyerPhone).toBe('');
   });
+
+  test('direct buyer-invited RFQs (Mode 1 or buyer-uploaded Mode 2) always expose buyer details', async () => {
+    storeService.rfqs[0].sourcingMode = 'mode_1';
+    storeService.rfqs[0].quotes = [];
+
+    const singleRes = await request(app)
+      .get(`/api/rfqs/${sampleRfq.id}`)
+      .set('Authorization', `Bearer ${vendorToken}`);
+
+    expect(singleRes.status).toBe(200);
+    expect(singleRes.body.data.buyerDetailsHidden).toBe(false);
+    expect(singleRes.body.data.buyerCompany).toBe(sampleRfq.buyerCompany);
+  });
 });

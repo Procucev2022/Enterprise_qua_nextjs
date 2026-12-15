@@ -6,7 +6,8 @@
 // ==============================================================================
 
 const loginLogsQueries = require('../db/loginLogsQueries');
-const { AUTH_MESSAGES } = require('../config/constants');
+const pool = require('../db/pool');
+const { AUTH_MESSAGES, VALIDATION_SCHEMAS, validatePayload } = require('../config/constants');
 const { logger } = require('../services/loggerService');
 
 /**
@@ -14,10 +15,32 @@ const { logger } = require('../services/loggerService');
  */
 async function listLogs(req, res) {
   try {
-    const { userType, status, search, startDate, endDate, dateRangePreset, page, limit } = req.query || {};
+    const query = req.query || {};
+    const { userType, role, portal, status, search, startDate, endDate, dateRangePreset, page, limit } = query;
+    const { isValid, errors } = validatePayload(VALIDATION_SCHEMAS.loginLogsQuery, {
+      userType,
+      role,
+      portal,
+      status,
+      search,
+      startDate,
+      endDate,
+      dateRangePreset,
+      page: page !== undefined ? Number(page) : undefined,
+      limit: limit !== undefined ? Number(limit) : undefined,
+    });
+    if (!isValid) {
+      return res.status(400).json({ success: false, error: Object.values(errors)[0] });
+    }
+
+    const callerRole = String(req.user?.role || '').toLowerCase().trim();
+    const excludeRoles = callerRole === 'category_manager' ? ['admin'] : undefined;
 
     const result = await loginLogsQueries.listLoginLogs({
       userType,
+      role,
+      portal,
+      excludeRoles,
       status,
       search,
       startDate,
@@ -25,6 +48,7 @@ async function listLogs(req, res) {
       dateRangePreset,
       page: page ? parseInt(page, 10) : 1,
       limit: limit ? parseInt(limit, 10) : 50,
+      syncDb: pool.hasStorage(),
     });
 
     return res.json({
@@ -85,11 +109,16 @@ async function recordEvent(req, res) {
       return res.json({ success: true, entry });
     }
 
+    const callerRole = String(req.user?.role || '').toLowerCase().trim();
+    const resolvedRole = loginLogsQueries.normalizeUserType(user.role) || callerRole || null;
     const entry = await loginLogsQueries.recordLoginLog({
       email: user.email,
       userId: userUuid,
       userName: user.fullName || user.name || null,
+      fullName: user.fullName || user.name || null,
       userType: user.role,
+      role: resolvedRole,
+      portal: resolvedRole,
       ipAddress: req.ip || null,
       userAgent: req.headers?.['user-agent'] || null,
     });

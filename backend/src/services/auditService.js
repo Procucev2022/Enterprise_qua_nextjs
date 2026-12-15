@@ -36,7 +36,7 @@ function sealAuditEntry(entry, previousHash = '') {
   return sealedEntry;
 }
 
-function createAuditEntry({ userEmail, action, rfqNumber = null, ipAddress = UNKNOWN_IP_ADDRESS, previousHash = '' }) {
+function createAuditEntry({ user = null, userEmail, userRole = null, action, rfqNumber = null, category = null, ipAddress = UNKNOWN_IP_ADDRESS, previousHash = '' }) {
   const timestamp = new Date().toISOString().replace('T', ' ').substring(0, 19) + ' UTC';
   const id = `log-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
   // An entry with no signed-in actor is attributed to the documented system actor.
@@ -44,9 +44,12 @@ function createAuditEntry({ userEmail, action, rfqNumber = null, ipAddress = UNK
   return sealAuditEntry({
     id,
     timestamp,
+    ...(user ? { user } : {}),
     userEmail: resolvedUserEmail,
+    ...(userRole ? { userRole } : {}),
     action,
     rfqNumber,
+    ...(category ? { category } : {}),
     status: 'TAMPER_CHECK_OK',
     ipAddress: ipAddress || UNKNOWN_IP_ADDRESS,
   }, previousHash);

@@ -990,7 +990,7 @@ describe('D1 migration SQL handling', () => {
     expect(executed.some((s) => s.includes('DROP TRIGGER IF EXISTS vendors_search_fts_insert'))).toBe(true);
     expect(executed.some((s) => s.includes('DROP TABLE IF EXISTS "vendors_search_fts"'))).toBe(true);
     expect(executed.some((s) => s.includes('DROP TABLE IF EXISTS "system_error_logs"'))).toBe(true);
-    expect(executed.some((s) => s.includes('DROP TABLE IF EXISTS "audit_logs"'))).toBe(true);
+    expect(executed.some((s) => s.includes('DROP TABLE IF EXISTS "ai_classification_logs"'))).toBe(true);
   });
 
   test('keeps schema.d1.sql locked to the immutable 0000_schema_baseline checksum', () => {

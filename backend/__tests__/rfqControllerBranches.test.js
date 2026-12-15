@@ -2471,7 +2471,7 @@ describe('rfqController Comprehensive Branch Coverage', () => {
       const oldTime = new Date(Date.now() - 50 * 3600 * 1000).toISOString();
       const rfqOldQuote = {
         id: 'rfq-old-quote',
-        sourcingMode: 'mode_1',
+        sourcingMode: 'mode_2',
         buyerAccountId: 'b-old',
         quotes: [{ id: 'q-old', vendorId: 'v-sig', submittedAt: oldTime }],
       };
@@ -2803,7 +2803,7 @@ describe('rfqController Comprehensive Branch Coverage', () => {
           listRes,
           next
         );
-        expect(syncSpy).toHaveBeenCalledWith(true, 'buyer-sync-1', 200);
+        expect(syncSpy).toHaveBeenCalledWith(true, 'buyer-sync-1', 50);
         expect(listRes.setHeader).toHaveBeenCalledWith('Cache-Control', 'private, no-cache, no-store, must-revalidate');
         expect(listRes.data.data[0].status).toBe('Closed');
 

@@ -3027,7 +3027,7 @@ class StoreService {
    *  - vendor.mappedBuyerIds / vendor.buyerIds includes rfq.buyerAccountId
    *  - or the resolved buyerAccount for the RFQ matches the vendor's buyer fields.
    */
-  isVendorMappedToRfqBuyer(vendor, rfq) {
+  isVendorMappedToRfqBuyer(vendor, rfq, { ignoreInvitations = false } = {}) {
     if (!vendor || !rfq) return false;
 
     const rfqBuyerId = rfq.buyerAccountId ? String(rfq.buyerAccountId).trim().toLowerCase() : null;
@@ -3103,7 +3103,7 @@ class StoreService {
     }
 
     // Direct invitation match: buyer specifically assigned or invited this vendor to this private RFQ
-    if (Array.isArray(rfq.assignedVendors)) {
+    if (!ignoreInvitations && Array.isArray(rfq.assignedVendors)) {
       const isAssigned = rfq.assignedVendors.some((av) => {
         if (!av) return false;
         const avId = av.id ? String(av.id).trim().toLowerCase() : null;
@@ -3114,7 +3114,7 @@ class StoreService {
       if (isAssigned) return true;
     }
 
-    if (rfq.followUpData && Array.isArray(rfq.followUpData.vendors)) {
+    if (!ignoreInvitations && rfq.followUpData && Array.isArray(rfq.followUpData.vendors)) {
       const isInvited = rfq.followUpData.vendors.some((fv) => {
         if (!fv) return false;
         const fvId = (fv.id || fv.vendorId) ? String(fv.id || fv.vendorId).trim().toLowerCase() : null;
@@ -3166,6 +3166,13 @@ class StoreService {
       : undefined;
   }
 
+  _isBuyerMappedForRfq(vendor, rfq) {
+    if (!vendor || !rfq) return false;
+    const mode = String(rfq.sourcingMode || '').trim().toLowerCase();
+    const isMode2 = mode === 'mode_2' || mode === 'v2' || mode === 'version_2';
+    return this.isVendorMappedToRfqBuyer(vendor, rfq, { ignoreInvitations: isMode2 });
+  }
+
   checkVendorQuotationEligibility(vendorOrId, rfq = null) {
     const vendor = typeof vendorOrId === 'string' ? this.getVendorById(vendorOrId, 'all') : vendorOrId;
     if (!vendor) {
@@ -3180,7 +3187,7 @@ class StoreService {
     }
 
     const hasUnlimitedQuotes = hasUnlimitedQuoteAccess(vendor);
-    const isBuyerMapped = Boolean(rfq && this.isVendorMappedToRfqBuyer(vendor, rfq));
+    const isBuyerMapped = Boolean(rfq && this._isBuyerMappedForRfq(vendor, rfq));
 
     const plan = String(vendor.subscriptionPlan || 'premium').toLowerCase();
     const planQuota = this.effectiveVendorPlanQuota(vendor, hasUnlimitedQuotes ? undefined : VENDOR_PLAN_RFQ_QUOTA[plan]);
@@ -3314,8 +3321,9 @@ class StoreService {
     const rfq = this.getRFQById(rfqIdOrNumber);
 
     // Direct buyer-mapped vendors always have access without lock on private (non-public) RFQs
+    // On Mode 2 (Hybrid), ignore invitation lists so procucev_network vendors still require download/unlock.
     const isPublic = this.isPublicRfq(rfq);
-    if (rfq && !isPublic && this.isVendorMappedToRfqBuyer(vendor, rfq)) {
+    if (rfq && !isPublic && this._isBuyerMappedForRfq(vendor, rfq)) {
       return true;
     }
 
@@ -3427,7 +3435,7 @@ class StoreService {
 
     // Check if vendor has permission to access the RFQ
     const isPublicRfq = this.isPublicRfq(rfq);
-    const isBuyerMapped = this.isVendorMappedToRfqBuyer(vendor, rfq);
+    const isBuyerMapped = this._isBuyerMappedForRfq(vendor, rfq);
     const isDirect = !isPublicRfq && isBuyerMapped;
     const unlockedList = Array.isArray(vendor.unlockedRfqIds) ? [...vendor.unlockedRfqIds] : [];
     const normRfqId = String(rfq.id);
@@ -4820,8 +4828,8 @@ class StoreService {
     if (!pool.hasStorage()) return this.getRFQs(buyerAccountId);
     const now = Date.now();
     const effectiveLimit = Number.isInteger(Number(limit)) && Number(limit) > 0
-      ? Math.min(Number(limit), 500)
-      : (buyerAccountId ? 100 : 200);
+      ? Math.min(Number(limit), 100)
+      : 50;
     const cacheKey = buyerAccountId || '__all__';
     const lastSync = buyerAccountId ? this._lastRfqSyncMap.get(cacheKey) : this._lastRfqSyncTime;
     if (!force && lastSync && (now - lastSync < 25000)) {
@@ -4878,7 +4886,7 @@ class StoreService {
 
   async getRFQsPage({
     page = 1,
-    limit = 100,
+    limit = 50,
     search = '',
     status = '',
     buyer = '',
@@ -4886,7 +4894,7 @@ class StoreService {
     endDate = '',
   } = {}) {
     const parsedPage = Math.max(1, parseInt(page, 10) || 1);
-    const parsedLimit = Math.max(1, Math.min(parseInt(limit, 10) || 100, 500));
+    const parsedLimit = Math.max(1, Math.min(parseInt(limit, 10) || 50, 100));
 
     if (pool.hasStorage()) {
       const { rows, total } = await domainQueries.getRFQsPageFromDB({
@@ -5096,31 +5104,51 @@ class StoreService {
       (resolvedBuyer ? resolvedBuyer.corporateEmail : (rfqData.raisedByEmail || rfqData.sourceEmail || null));
 
     const createdAt = rfqData.createdAt || new Date().toISOString().replace('T', ' ').substring(0, 16) + ' UTC';
-    // Closing is creation time plus RFQ_AUTO_CLOSE_AFTER_MS. It is stored here so the buyer screen, the
-    // closure sweep and the one-time extension read the same value. Neither the deadline nor the target
-    // delivery date in the request sets it, because the closure sweep has never used either one.
-    const closingDeadline = new Date(
-      (parseStoredRfqTime(createdAt) ?? Date.now()) + RFQ_AUTO_CLOSE_AFTER_MS
-    ).toISOString();
-
-    const resolvedCity = rfqData.deliveryCity || (resolvedBuyer ? (resolvedBuyer.city || resolvedBuyer.deliveryCity || '') : '');
-    const resolvedState = rfqData.deliveryState || (resolvedBuyer ? (resolvedBuyer.state || resolvedBuyer.deliveryState || '') : '');
-    const resolvedPincode = rfqData.deliveryPincode || (resolvedBuyer ? (resolvedBuyer.pincode || resolvedBuyer.zipCode || resolvedBuyer.deliveryPincode || '') : '');
-    let resolvedLocation = rfqData.deliveryLocation || (resolvedBuyer ? (resolvedBuyer.location || resolvedBuyer.deliveryLocation || resolvedBuyer.primaryPlantLocation || resolvedBuyer.street || resolvedBuyer.address1 || '') : '');
+    const hasExplicitLocation = Boolean(
+      rfqData.hasExplicitLocation ||
+      rfqData.deliveryCity ||
+      rfqData.deliveryState ||
+      rfqData.deliveryPincode ||
+      rfqData.deliveryLocation
+    );
+    const resolvedCity = hasExplicitLocation
+      ? (rfqData.deliveryCity || '')
+      : (resolvedBuyer ? (resolvedBuyer.city || resolvedBuyer.deliveryCity || '') : '');
+    const resolvedState = hasExplicitLocation
+      ? (rfqData.deliveryState || '')
+      : (resolvedBuyer ? (resolvedBuyer.state || resolvedBuyer.deliveryState || '') : '');
+    const resolvedPincode = hasExplicitLocation
+      ? (rfqData.deliveryPincode || '')
+      : (resolvedBuyer ? (resolvedBuyer.pincode || resolvedBuyer.zipCode || resolvedBuyer.deliveryPincode || '') : '');
+    let resolvedLocation = hasExplicitLocation
+      ? (rfqData.deliveryLocation || [resolvedCity, resolvedState, resolvedPincode].filter(Boolean).join(', '))
+      : (resolvedBuyer ? (resolvedBuyer.location || resolvedBuyer.deliveryLocation || resolvedBuyer.primaryPlantLocation || resolvedBuyer.street || resolvedBuyer.address1 || '') : '');
     if (!resolvedLocation && (resolvedCity || resolvedState || resolvedPincode)) {
       resolvedLocation = [resolvedCity, resolvedState, resolvedPincode].filter(Boolean).join(', ');
     }
 
-    const resolvedDeadline = rfqData.deadline
-      ? (new Date(rfqData.deadline) >= new Date() ? rfqData.deadline : rfqIngestionService.ensureFutureDeliveryDate(rfqData.deadline, 5))
-      : (rfqData.targetDeliveryDate
-        ? (new Date(rfqData.targetDeliveryDate) >= new Date() ? rfqData.targetDeliveryDate : rfqIngestionService.ensureFutureDeliveryDate(rfqData.targetDeliveryDate, 5))
-        : rfqIngestionService.ensureFutureDeliveryDate(null, 5));
-    const resolvedTargetDeliveryDate = rfqData.targetDeliveryDate
-      ? (new Date(rfqData.targetDeliveryDate) >= new Date() ? rfqData.targetDeliveryDate : rfqIngestionService.ensureFutureDeliveryDate(rfqData.targetDeliveryDate, 5))
-      : (rfqData.deadline
-        ? (new Date(rfqData.deadline) >= new Date() ? rfqData.deadline : rfqIngestionService.ensureFutureDeliveryDate(rfqData.deadline, 5))
-        : rfqIngestionService.ensureFutureDeliveryDate(null, 5));
+    const resolvedTargetDeliveryDate = rfqIngestionService.ensureFutureDeliveryDate(
+      rfqData.targetDeliveryDate || rfqData.targetDate || rfqData.deadline,
+      5
+    );
+    const resolvedDeadline = rfqIngestionService.ensureFutureDeliveryDate(
+      rfqData.deadline || rfqData.targetDeliveryDate || rfqData.targetDate,
+      5
+    );
+
+    // Closing is creation time plus RFQ_AUTO_CLOSE_AFTER_MS, clamped so it does not exceed targetDeliveryDate.
+    const rawClosingMs = (parseStoredRfqTime(createdAt) ?? Date.now()) + RFQ_AUTO_CLOSE_AFTER_MS;
+    const targetDateStr = String(resolvedTargetDeliveryDate || '').trim().slice(0, 10);
+    let targetEndMs = NaN;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(targetDateStr)) {
+      const [ty, tm, td] = targetDateStr.split('-').map(Number);
+      // 23:59:59.999 IST (UTC+05:30) converted explicitly to UTC milliseconds
+      targetEndMs = Date.UTC(ty, tm - 1, td, 23, 59, 59, 999) - (5 * 60 + 30) * 60 * 1000;
+    }
+    const clampedClosingMs = Number.isFinite(targetEndMs) && rawClosingMs > targetEndMs
+      ? targetEndMs
+      : rawClosingMs;
+    const closingDeadline = new Date(clampedClosingMs).toISOString();
 
     const newRFQ = {
       id,
@@ -11450,17 +11478,77 @@ class StoreService {
     return this.auditLogs.slice(0, 500);
   }
 
-  addAuditLog({ userEmail, action, rfqNumber, ipAddress }) {
+  async getAuditLogsDurably(options = {}) {
+    const { limit = 100, startDate = null, endDate = null, actor = null, search = null } = options || {};
+    const capped = Number.isInteger(Number(limit)) && Number(limit) > 0 ? Math.min(Number(limit), 500) : 100;
+    const hasFilters = Boolean(startDate || endDate || actor || search);
+    if (pool.hasStorage()) {
+      const persisted = await domainQueries.getAuditLogsFromDB(capped, {
+        startDate,
+        endDate,
+        actor,
+        search,
+        fresh: hasFilters,
+      });
+      if (Array.isArray(persisted) && persisted.length > 0) {
+        if (!hasFilters) {
+          this.auditLogs = persisted;
+        }
+        return { source: 'persisted', data: persisted };
+      }
+      if (!hasFilters) {
+        const chainRows = await auditLogQueries.readAuditLogPageInDB(null, capped);
+        const chainEntries = Array.isArray(chainRows)
+          ? chainRows.map((row) => row?.entry).filter(Boolean).slice(0, capped)
+          : [];
+        if (chainEntries.length > 0) {
+          return { source: 'persisted', data: chainEntries };
+        }
+      }
+      if (hasFilters) {
+        return { source: 'persisted', data: [] };
+      }
+    }
+
+    const startBound = startDate ? new Date(`${String(startDate).trim()}T00:00:00.000Z`).toISOString() : null;
+    const endBound = endDate ? new Date(`${String(endDate).trim()}T23:59:59.999Z`).toISOString() : null;
+    const cleanActor = actor ? String(actor).trim().toLowerCase() : null;
+    const cleanSearch = search ? String(search).trim().toLowerCase() : null;
+
+    const filtered = (Array.isArray(this.auditLogs) ? this.auditLogs : []).filter((entry) => {
+      if (!entry) return false;
+      if (cleanActor && String(entry.userEmail || '').trim().toLowerCase() !== cleanActor) return false;
+      if (startBound || endBound) {
+        const ts = String(entry.timestamp || '').replace(/\s+UTC$/i, 'Z').replace(' ', 'T');
+        if (startBound && ts < startBound) return false;
+        if (endBound && ts > endBound) return false;
+      }
+      if (cleanSearch) {
+        const hay = [entry.action, entry.user, entry.userEmail, entry.rfqNumber, entry.shaSignature]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
+        if (!hay.includes(cleanSearch)) return false;
+      }
+      return true;
+    });
+    return {
+      source: this.isHydratedFromDB ? 'persisted' : 'in_memory',
+      data: filtered.slice(0, capped),
+    };
+  }
+
+  addAuditLog({ user = null, userEmail, userRole = null, action, rfqNumber, category = null, ipAddress }) {
     const previousHash = this.auditLogs.length > 0 ? this.auditLogs[0].shaSignature : '';
-    const entry = createAuditEntry({ userEmail, action, rfqNumber, ipAddress, previousHash });
+    const entry = createAuditEntry({ user, userEmail, userRole, action, rfqNumber, category, ipAddress, previousHash });
     this.auditLogs.unshift(entry);
     this._persistAuditLog(entry);
     return entry;
   }
 
-  async addAuditLogDurably({ userEmail, action, rfqNumber, ipAddress }) {
+  async addAuditLogDurably({ user = null, userEmail, userRole = null, action, rfqNumber, category = null, ipAddress }) {
     const previousHash = this.auditLogs.length > 0 ? this.auditLogs[0].shaSignature : '';
-    const entry = createAuditEntry({ userEmail, action, rfqNumber, ipAddress, previousHash });
+    const entry = createAuditEntry({ user, userEmail, userRole, action, rfqNumber, category, ipAddress, previousHash });
     try {
       return await this._queueAuditLogPersistence(entry);
     } catch (error) {

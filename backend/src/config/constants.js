@@ -586,10 +586,15 @@ const DEPRECATED_DATABASE_TABLES = Object.freeze([
   'vendors_search_fts',
   'system_error_logs',
   'ai_classification_logs',
-  'user_login_logs',
-  'audit_logs',
-  'audit_chain_state',
 ]);
+const ADMIN_SESSION_AUDIT_ACTIONS = Object.freeze({
+  LOGIN: 'Admin authenticated to Enterprise Control Plane [{method}]',
+  LOGOUT: 'Admin signed out of Enterprise Control Plane [{reason}]',
+});
+const AUDIT_IMMUTABILITY_CONFIG = Object.freeze({
+  DELETE_FORBIDDEN_MESSAGE: 'Audit logs are immutable and cannot be deleted',
+  DELETE_FORBIDDEN_CODE: 'AUDIT_LOG_IMMUTABLE',
+});
 const GRAPHQL_CONFIG = Object.freeze({
   MAX_BATCH_OPERATIONS: 5,
   MAX_QUERY_LENGTH: 20000,
@@ -680,6 +685,7 @@ const STORE_HYDRATION_CONFIG = Object.freeze({
     '/api/transactional-emails',
     '/api/user-preferences',
     '/api/vendor-ingestion',
+    '/api/vendors/buyer-dashboard-summary',
     '/api/vendors/heartbeat',
     '/api/vendors/kpi-stats',
     '/api/vendors/presence',
@@ -2364,15 +2370,9 @@ const VENDOR_EMAIL_GATEWAY_CONFIG = {
     return String(process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS || '').trim();
   },
   // Dedicated vendor direct quotation mailbox. Read from VENDOR_DIRECT_RFQ_EMAIL_ADDRESS
-  // or legacy VENDOR_EMAIL_GATEWAY_ADDRESS / VENDOR_EMAIL_GATEWAY_USER at access time and
-  // never defaulted. An empty string means the vendor mailbox is not configured.
+  // at access time and never defaulted. An empty string means the vendor mailbox is not configured.
   get GATEWAY_ADDRESS() {
-    return String(
-      process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS ||
-      process.env.VENDOR_EMAIL_GATEWAY_ADDRESS ||
-      process.env.VENDOR_EMAIL_GATEWAY_USER ||
-      ''
-    ).trim();
+    return String(process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS || '').trim();
   },
   DEFAULT_FROM_NAME: 'Procucev Enterprise',
 };
@@ -2382,18 +2382,8 @@ const VENDOR_EMAIL_GATEWAY_CONFIG = {
  */
 function getConfiguredVendorMailboxes(env = process.env) {
   const safeEnv = env || process.env || {};
-  const inviteAddress = String(
-    safeEnv.VENDOR_INVITE_EMAIL_ADDRESS ||
-    safeEnv.VENDOR_INVITE_GMAIL_SENDER_EMAIL ||
-    ''
-  ).trim();
-  const directRfqAddress = String(
-    safeEnv.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS ||
-    safeEnv.VENDOR_DIRECT_RFQ_GMAIL_SENDER_EMAIL ||
-    safeEnv.VENDOR_EMAIL_GATEWAY_ADDRESS ||
-    safeEnv.VENDOR_EMAIL_GATEWAY_USER ||
-    ''
-  ).trim();
+  const inviteAddress = String(safeEnv.VENDOR_INVITE_EMAIL_ADDRESS || '').trim();
+  const directRfqAddress = String(safeEnv.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS || '').trim();
   return {
     inviteAddress,
     directRfqAddress,
@@ -5121,6 +5111,8 @@ module.exports = {
   PUBLIC_VENDOR_MAJOR_LOOKUP_CONFIG,
   PINCODE_LOOKUP_CONFIG,
   DEPRECATED_DATABASE_TABLES,
+  ADMIN_SESSION_AUDIT_ACTIONS,
+  AUDIT_IMMUTABILITY_CONFIG,
   GRAPHQL_CONFIG,
   STORE_HYDRATION_CONFIG,
   CHANNEL_DISPATCH_CONCURRENCY,

@@ -32,12 +32,14 @@ function toNumberOrNull(value) {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
-/** Classifies user types. Category managers/admins are distinctly typed and never classified as buyer or vendor. */
+/** Classifies user types strictly by role (never email domain). Admin and Category Manager stay cleanly separated. */
 function normalizeUserType(value) {
   const normalized = String(value || '').toLowerCase().trim();
+  if (normalized === 'admin' || normalized === 'platform_admin' || normalized === 'super_admin') {
+    return 'admin';
+  }
   if (
     normalized === 'category_manager' ||
-    normalized === 'admin' ||
     normalized === 'staff' ||
     normalized === 'categorymanager' ||
     normalized === 'category_management'
@@ -60,15 +62,21 @@ function parseSafeJson(str) {
 
 function mapRow(row) {
   if (!row) return null;
+  const resolvedType = normalizeUserType(row.role || row.user_type || row.userType);
+  const loginAt = safeIsoDate(row.login_at ?? row.loginAt ?? row.login_ts);
   return {
     id: row.id != null ? String(row.id) : null,
     userId: row.user_id || row.userId || null,
-    userName: row.user_name || row.userName || null,
+    userName: row.user_name || row.userName || row.full_name || null,
+    fullName: row.full_name || row.user_name || row.userName || null,
     email: row.email || null,
     phoneNumber: row.phone_number || row.phoneNumber || null,
     companyName: row.company_name || row.companyName || null,
-    userType: normalizeUserType(row.user_type || row.userType),
-    loginAt: safeIsoDate(row.login_at ?? row.loginAt),
+    userType: resolvedType,
+    role: resolvedType,
+    portal: row.portal || resolvedType,
+    loginAt,
+    loginTs: loginAt,
     logoutAt: safeIsoDate(row.logout_at ?? row.logoutAt),
     durationSeconds: toNumberOrNull(row.duration_seconds ?? row.durationSeconds),
     status: row.status || null,
@@ -109,18 +117,22 @@ function extractBuyerLog(row) {
 function extractVendorLog(row) {
   const raw = parseSafeJson(row.raw);
   const email = row.email || '';
-  const isStaff = email.endsWith('@procucev.com');
+  const resolvedRole = normalizeUserType(raw.role || row.role || raw.userType) || 'vendor';
   const loginAt = safeIsoDate(row.updated_at || row.created_at);
   const duration = 2400;
   return {
     id: `vendor_sess_${row.id}`,
     userId: row.id,
     userName: raw.contactPerson || 'Enterprise Supplier',
+    fullName: raw.contactPerson || 'Enterprise Supplier',
     email,
     phoneNumber: raw.phone || '',
     companyName: raw.name || 'Enterprise Supplier',
-    userType: isStaff ? 'category_manager' : 'vendor',
+    userType: resolvedRole,
+    role: resolvedRole,
+    portal: resolvedRole,
     loginAt,
+    loginTs: loginAt,
     logoutAt: safeIsoDate(new Date(new Date(loginAt).getTime() + duration * 1000)),
     durationSeconds: duration,
     status: 'LOGGED_OUT',
@@ -140,11 +152,14 @@ let lastSyncTimestamp = 0;
 const SYNC_COOLDOWN_MS = 30 * 1000;
 
 /**
- * Syncs real buyer and seller records from the database into inMemoryLogs,
- * ensuring category managers are strictly separated as 'category_manager'.
+ * Syncs persisted login logs and real buyer/seller/staff sessions from the database
+ * into inMemoryLogs, preserving exact DB roles without hardcoded email domain checks.
  */
-async function syncDatabaseLogs(force = false, { userType } = {}) {
-  const normalizedType = userType && userType !== 'all' ? String(userType).toLowerCase() : null;
+async function syncDatabaseLogs(force = false, { userType, role } = {}) {
+  const effectiveFilter = role || userType;
+  const normalizedType = effectiveFilter && effectiveFilter !== 'all'
+    ? (normalizeUserType(effectiveFilter) || String(effectiveFilter).toLowerCase())
+    : null;
   const nowMs = Date.now();
   if (!force && nowMs - lastSyncTimestamp < SYNC_COOLDOWN_MS) {
     return;
@@ -157,33 +172,60 @@ async function syncDatabaseLogs(force = false, { userType } = {}) {
     return;
   }
 
-  const shouldLoadCm = !normalizedType || normalizedType === 'category_manager';
-  const shouldLoadPresence = !normalizedType || normalizedType === 'category_manager' || normalizedType === 'vendor';
+  const shouldLoadStaffSessions = !normalizedType || normalizedType === 'category_manager' || normalizedType === 'admin';
+  const shouldLoadPresence = !normalizedType || normalizedType === 'vendor';
   const shouldLoadBuyers = !normalizedType || normalizedType === 'buyer';
   const shouldLoadVendors = !normalizedType || normalizedType === 'vendor';
 
   try {
     const pool = require('./pool');
 
-    // 1. Category Manager sessions from vendor_directory_sessions
-    if (shouldLoadCm) {
+    // 0. Persisted staff/portal logins from user_login_logs (cross-isolate D1/PG persistence)
+    if (shouldLoadStaffSessions) {
+      try {
+        const persistedSql = normalizedType
+          ? 'SELECT id, user_id, user_name, email, phone_number, company_name, user_type, role, portal, login_at, logout_at, duration_seconds, status, ip_address, user_agent, device_info, location, created_at, updated_at FROM user_login_logs WHERE role = $1 ORDER BY login_at DESC LIMIT 500'
+          : 'SELECT id, user_id, user_name, email, phone_number, company_name, user_type, role, portal, login_at, logout_at, duration_seconds, status, ip_address, user_agent, device_info, location, created_at, updated_at FROM user_login_logs ORDER BY login_at DESC LIMIT 500';
+        const persistedParams = normalizedType ? [normalizedType] : [];
+        const persistedRes = await pool.query(persistedSql, persistedParams, { d1: true });
+        (persistedRes?.rows || []).forEach((row) => {
+          const mapped = mapRow(row);
+          if (mapped?.id && !inMemoryLogs.has(mapped.id)) {
+            inMemoryLogs.set(mapped.id, mapped);
+          }
+        });
+      } catch {
+        // non-critical if table is not yet migrated in minimal test DBs
+      }
+    }
+
+    // 1. Staff sessions from vendor_directory_sessions (preserve exact DB role)
+    if (shouldLoadStaffSessions) {
       try {
         const vdirRes = await pool.query(
           'SELECT id, user_uuid, email, role, login_at, last_activity_at, logout_at, duration_seconds, status, ip_address, user_agent, created_at FROM vendor_directory_sessions ORDER BY login_at DESC LIMIT 500',
           [],
           { d1: true }
         );
-        (vdirRes.rows || []).forEach((row) => {
+        (vdirRes?.rows || []).forEach((row) => {
+          const resolvedRole = normalizeUserType(row.role) || 'category_manager';
+          if (normalizedType && resolvedRole !== normalizedType) return;
           if (!inMemoryLogs.has(row.id)) {
+            const loginAt = safeIsoDate(row.login_at);
+            const fallbackName = String(row.email || '').split('@')[0] || 'Internal User';
             inMemoryLogs.set(row.id, {
               id: row.id,
               userId: row.user_uuid,
-              userName: 'Category Manager',
+              userName: row.full_name || fallbackName,
+              fullName: row.full_name || fallbackName,
               email: row.email,
               phoneNumber: '',
               companyName: 'Procucev Platform Staff',
-              userType: 'category_manager',
-              loginAt: safeIsoDate(row.login_at),
+              userType: resolvedRole,
+              role: resolvedRole,
+              portal: resolvedRole,
+              loginAt,
+              loginTs: loginAt,
               logoutAt: safeIsoDate(row.logout_at),
               durationSeconds: toNumberOrNull(row.duration_seconds) || 0,
               status: row.status === 'ACTIVE' ? 'ACTIVE' : 'LOGGED_OUT',
@@ -209,21 +251,25 @@ async function syncDatabaseLogs(force = false, { userType } = {}) {
           [],
           { d1: true }
         );
-        (presRes.rows || []).forEach((row, idx) => {
+        (presRes?.rows || []).forEach((row, idx) => {
           const id = `presence_${row.vendor_id || idx}_${row.last_active_at}`;
           if (!inMemoryLogs.has(id)) {
             const email = String(row.identifier || '');
-            const isStaff = email.endsWith('@procucev.com');
+            const resolvedRole = normalizeUserType(row.role) || 'vendor';
             const loginAt = safeIsoDate(Number(row.last_active_at) || Date.now());
             inMemoryLogs.set(id, {
               id,
               userId: row.vendor_id || null,
               userName: email.split('@')[0].replace('.', ' '),
+              fullName: email.split('@')[0].replace('.', ' '),
               email,
               phoneNumber: '',
-              companyName: isStaff ? 'Procucev Platform Staff' : 'Enterprise Supplier',
-              userType: isStaff ? 'category_manager' : 'vendor',
+              companyName: resolvedRole === 'vendor' ? 'Enterprise Supplier' : 'Procucev Platform Staff',
+              userType: resolvedRole,
+              role: resolvedRole,
+              portal: resolvedRole,
               loginAt,
+              loginTs: loginAt,
               logoutAt: null,
               durationSeconds: 900,
               status: 'ACTIVE',
@@ -287,17 +333,29 @@ async function syncDatabaseLogs(force = false, { userType } = {}) {
 }
 
 /**
- * List login logs with optional filters for role, status, date range, search, and pagination.
+ * List login logs with optional filters for role, portal, status, date range, search, and pagination.
  */
 async function listLoginLogs(options = {}) {
-  const { userType, status, search, startDate, endDate, dateRangePreset, page = 1, limit = 50, syncDb } = options;
+  const { userType, role, portal, excludeRoles, status, search, startDate, endDate, dateRangePreset, page = 1, limit = 50, syncDb } = options;
 
-  await syncDatabaseLogs(Boolean(syncDb), { userType });
+  const requestedRole = role || portal || userType;
+  const normalizedRequestedRole = requestedRole && String(requestedRole).toLowerCase() !== 'all'
+    ? (normalizeUserType(requestedRole) || String(requestedRole).toLowerCase().trim())
+    : null;
+
+  await syncDatabaseLogs(Boolean(syncDb), { userType: normalizedRequestedRole || userType, role: normalizedRequestedRole });
 
   let items = Array.from(inMemoryLogs.values());
 
-  if (userType && userType !== 'all') {
-    items = items.filter((l) => l.userType === userType.toLowerCase());
+  if (normalizedRequestedRole) {
+    items = items.filter((l) => {
+      const entryRole = l.userType || normalizeUserType(l.role);
+      return entryRole === normalizedRequestedRole;
+    });
+  }
+  if (Array.isArray(excludeRoles) && excludeRoles.length > 0) {
+    const excludedSet = new Set(excludeRoles.map((r) => normalizeUserType(r) || String(r).toLowerCase().trim()));
+    items = items.filter((l) => !excludedSet.has(l.userType || normalizeUserType(l.role)));
   }
   if (status && status !== 'all') {
     items = items.filter((l) => l.status === status);
@@ -429,16 +487,23 @@ async function recordLoginLog(data = {}) {
 
   const id = `log_sess_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
   const now = new Date().toISOString();
+  const resolvedRole = normalizeUserType(data.role || data.userType);
+  const resolvedPortal = data.portal ? String(data.portal).toLowerCase().trim() : resolvedRole;
+  const fullName = data.fullName || data.userName || data.name || null;
 
   const entry = {
     id,
     userId: data.userId || null,
-    userName: data.userName || data.name || null,
+    userName: fullName,
+    fullName,
     email,
     phoneNumber: data.phoneNumber || data.mobile || data.phone || null,
     companyName: data.companyName || data.company || null,
-    userType: normalizeUserType(data.userType || data.role),
+    userType: resolvedRole,
+    role: resolvedRole,
+    portal: resolvedPortal,
     loginAt: now,
+    loginTs: now,
     logoutAt: null,
     durationSeconds: 0,
     status: 'ACTIVE',
@@ -452,9 +517,45 @@ async function recordLoginLog(data = {}) {
 
   inMemoryLogs.set(id, entry);
 
+  try {
+    const pool = require('./pool');
+    if (pool.hasStorage()) {
+      await pool.query(
+        `INSERT INTO user_login_logs
+           (id, user_id, user_name, email, phone_number, company_name, user_type, role, portal,
+            login_at, logout_at, duration_seconds, status, ip_address, user_agent, device_info, location, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)`,
+        [
+          entry.id,
+          entry.userId,
+          entry.userName || entry.email,
+          entry.email,
+          entry.phoneNumber,
+          entry.companyName || '',
+          entry.userType || 'buyer',
+          entry.role || entry.userType || 'buyer',
+          entry.portal || entry.role || 'buyer',
+          entry.loginAt,
+          entry.logoutAt,
+          entry.durationSeconds,
+          entry.status,
+          entry.ipAddress,
+          entry.userAgent,
+          entry.deviceInfo,
+          entry.location,
+          entry.createdAt,
+          entry.updatedAt,
+        ],
+        { d1: true }
+      );
+    }
+  } catch {
+    // non-fatal if table does not exist in minimal unit-test SQLite fixtures
+  }
+
   logger.info(
     `Recorded login event for ${entry.email} (${entry.userType || 'unclassified'})`,
-    { id: entry.id, email: entry.email, userType: entry.userType, ipAddress: entry.ipAddress },
+    { id: entry.id, email: entry.email, userType: entry.userType, role: entry.role, portal: entry.portal, ipAddress: entry.ipAddress },
     'AUTH_LOGIN'
   );
 
@@ -480,6 +581,24 @@ async function recordLogoutLog({ email, userUuid, logoutReason }) {
       entry.updatedAt = nowIso;
       inMemoryLogs.set(id, entry);
 
+      try {
+        const pool = require('./pool');
+        if (pool.hasStorage()) {
+          await pool.query(
+            `UPDATE user_login_logs
+                SET logout_at = $1,
+                    duration_seconds = $2,
+                    status = $3,
+                    updated_at = $1
+              WHERE id = $4`,
+            [entry.logoutAt, entry.durationSeconds, entry.status, entry.id],
+            { d1: true }
+          );
+        }
+      } catch {
+        // non-fatal when DB table is absent in unit-test fixtures
+      }
+
       logger.info(
         `Recorded logout event for ${entry.email} (session duration: ${durationSeconds}s, reason: ${entry.status})`,
         { id: entry.id, email: entry.email, durationSeconds, status: entry.status },
@@ -502,5 +621,6 @@ module.exports = {
   escapeLikeWildcards,
   safeIsoDate,
   mapRow,
+  normalizeUserType,
   inMemoryLogs,
 };

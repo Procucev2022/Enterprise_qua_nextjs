@@ -101,6 +101,7 @@ test('critical access path comparison accepts a composite leftmost prefix and re
     ['buyer_raw_org_name', { table: 'buyer_accounts', columns: ["lower(raw->>'organizationname')"] }],
     ['user_created_ts', { table: 'user', columns: ['created_tsdesc', 'uuidasc'] }],
     ['user_full_name_lower', { table: 'user', columns: ['lower(full_name)'] }],
+    ['audit_logs_actor_created', { table: 'audit_logs', columns: ['lower(user_email)', 'created_atdesc'] }],
   ]);
   const d1Indexes = new Map([
     ['org_name_type', { table: 'organization', columns: ['organization_name', 'org_type_uuid'] }],
@@ -131,6 +132,7 @@ test('critical access path comparison accepts a composite leftmost prefix and re
     ['buyer_raw_org_name', { table: 'buyer_accounts', columns: ["lower(json_extract(raw,'$.organizationname'))"] }],
     ['user_created_ts', { table: 'user', columns: ['created_tsdesc', 'uuidasc'] }],
     ['user_full_name_nocase', { table: 'user', columns: ['full_namecollatenocase'] }],
+    ['audit_logs_actor_created', { table: 'audit_logs', columns: ['user_emailcollatenocase', 'created_atdesc'] }],
   ]);
 
   assert.deepEqual(compareRequiredAccessPaths(postgresIndexes, d1Indexes), { postgres: [], d1: [] });

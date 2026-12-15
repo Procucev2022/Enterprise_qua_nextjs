@@ -144,6 +144,73 @@ export function sanitize10DigitMobile(value: string): string {
 }
 
 /**
+ * Merges pasted clipboard text into an input's current value using its selection range,
+ * avoiding native maxLength truncation before sanitization/trimming runs.
+ */
+export function mergePastedInputText(
+  currentValue: string,
+  selectionStart: number | null | undefined,
+  selectionEnd: number | null | undefined,
+  pastedText: string
+): string {
+  const start = typeof selectionStart === 'number' ? selectionStart : currentValue.length;
+  const end = typeof selectionEnd === 'number' ? selectionEnd : currentValue.length;
+  return currentValue.slice(0, start) + pastedText + currentValue.slice(end);
+}
+
+/**
+ * Handles paste events on text/email/password inputs by trimming leading and trailing whitespace
+ * after merging the pasted text with the current selection.
+ */
+export function applyTrimmedPaste(
+  e: {
+    preventDefault: () => void;
+    clipboardData?: { getData: (type: string) => string } | null;
+    currentTarget: { value: string; selectionStart: number | null; selectionEnd: number | null };
+  },
+  onValue: (nextValue: string) => void
+): void {
+  const pasted = e.clipboardData?.getData('text');
+  if (typeof pasted !== 'string') return;
+  e.preventDefault();
+  onValue(
+    mergePastedInputText(
+      e.currentTarget.value,
+      e.currentTarget.selectionStart,
+      e.currentTarget.selectionEnd,
+      pasted
+    ).trim()
+  );
+}
+
+/**
+ * Handles paste events on 10-digit Indian mobile inputs by stripping non-digits
+ * before applying the 10-digit cap so leading spaces never drop the 10th digit.
+ */
+export function applyMobilePaste(
+  e: {
+    preventDefault: () => void;
+    clipboardData?: { getData: (type: string) => string } | null;
+    currentTarget: { value: string; selectionStart: number | null; selectionEnd: number | null };
+  },
+  onValue: (nextDigits: string) => void
+): void {
+  const pasted = e.clipboardData?.getData('text');
+  if (typeof pasted !== 'string') return;
+  e.preventDefault();
+  onValue(
+    sanitize10DigitMobile(
+      mergePastedInputText(
+        e.currentTarget.value,
+        e.currentTarget.selectionStart,
+        e.currentTarget.selectionEnd,
+        pasted
+      )
+    )
+  );
+}
+
+/**
  * Validates user-entered Indian mobile numbers (accepting formatted inputs like "+91 98765 43210"
  * or "09876543210") without stripping non-numeric alphabetic mistakes, returning normalized 10-digit output.
  */
