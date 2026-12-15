@@ -12915,7 +12915,10 @@ class StoreService {
    * @returns {Promise<null|object>} null when the RFQ does not exist.
    */
   async triggerBatchChaser(rfqId, channels, actor = null, target = null) {
-    const rfq = this.getRFQById(rfqId);
+    let rfq = this.getRFQById(rfqId);
+    if (!rfq) {
+      rfq = await this.getRFQByIdAsync(rfqId);
+    }
     if (!rfq) return null;
 
     // Only the vendors actually invited to this RFQ. Nobody outside the assignment
@@ -12932,12 +12935,13 @@ class StoreService {
       };
     }
 
-    const targetVendorId = target && target.vendorId;
-    const targetVendorName = target && target.vendorName;
-    if (targetVendorId || targetVendorName) {
+    const targetVendorId = target && target.vendorId ? String(target.vendorId).trim() : '';
+    const targetVendorNameLower = target && target.vendorName ? String(target.vendorName).trim().toLowerCase() : '';
+    const customNote = target && target.customNote ? String(target.customNote).trim() : '';
+    if (targetVendorId || targetVendorNameLower) {
       vendors = vendors.filter((v) =>
-        (targetVendorId && v.id === targetVendorId) ||
-        (targetVendorName && v.name === targetVendorName)
+        (targetVendorId && (String(v.id || '') === targetVendorId || String(v.vendorId || '') === targetVendorId)) ||
+        (targetVendorNameLower && String(v.name || v.vendorName || '').trim().toLowerCase() === targetVendorNameLower)
       );
       if (vendors.length === 0) {
         return {
@@ -12951,6 +12955,20 @@ class StoreService {
       }
     }
 
+    const followUpVendors = Array.isArray(rfq.followUpData?.vendors) ? rfq.followUpData.vendors : [];
+    const enrichedVendors = vendors.map((vendor) => {
+      const fupVendor = followUpVendors.find((entry) => entry && (
+        (vendor.id && (entry.id === vendor.id || entry.vendorId === vendor.id)) ||
+        (vendor.name && String(entry.vendorName || entry.name || '').trim().toLowerCase() === String(vendor.name).trim().toLowerCase())
+      ));
+      const rosterVendor = this.vendors.find((candidate) => candidate && (
+        (vendor.id && candidate.id === vendor.id) ||
+        (vendor.vendorId && candidate.id === vendor.vendorId) ||
+        (vendor.name && String(candidate.name || '').trim().toLowerCase() === String(vendor.name).trim().toLowerCase())
+      ));
+      return { ...(rosterVendor || {}), ...(fupVendor || {}), ...vendor };
+    });
+
     const requestedChannels = Array.isArray(channels) ? [...new Set(channels)] : [];
     if (requestedChannels.length === 0) {
       return {
@@ -12963,8 +12981,8 @@ class StoreService {
       };
     }
     const dispatches = [];
-    vendors.forEach((vendor) => {
-      requestedChannels.forEach((channel) => dispatches.push(this._dispatchChaserChannel(rfq, vendor, channel)));
+    enrichedVendors.forEach((vendor) => {
+      requestedChannels.forEach((channel) => dispatches.push(this._dispatchChaserChannel(rfq, vendor, channel, { customNote })));
     });
     const attempts = await Promise.all(dispatches);
 
@@ -13003,7 +13021,7 @@ class StoreService {
    * One vendor on one channel. Never throws: a provider error becomes a failed
    * outcome, so the batch can report every channel.
    */
-  async _dispatchChaserChannel(rfq, vendor, channel) {
+  async _dispatchChaserChannel(rfq, vendor, channel, options = {}) {
     const notAttempted = (status, error) => ({
       vendor,
       channel,
@@ -13014,17 +13032,43 @@ class StoreService {
     if (channel === 'call') {
       return notAttempted(CHASER_OUTCOME_STATUS.NOT_CONFIGURED, CHASER_OUTREACH_MESSAGES.VOICE_NOT_CONFIGURED);
     }
-    if (channel !== 'whatsapp' && channel !== 'sms') {
+    if (channel !== 'whatsapp' && channel !== 'sms' && channel !== 'email') {
       return notAttempted(CHASER_OUTCOME_STATUS.SKIPPED, CHASER_OUTREACH_MESSAGES.UNSUPPORTED_CHANNEL);
     }
+
+    const vendorEmail = vendor.email || vendor.corporateEmail || '';
     const vendorPhone = vendor.phone || vendor.mobile || vendor.mobileNumber;
-    if (!vendorPhone) {
+    if (channel === 'email' && !vendorEmail) {
+      return notAttempted(CHASER_OUTCOME_STATUS.SKIPPED, CHASER_OUTREACH_MESSAGES.NO_EMAIL_ON_RECORD);
+    }
+    if (channel !== 'email' && !vendorPhone) {
       return notAttempted(CHASER_OUTCOME_STATUS.SKIPPED, CHASER_OUTREACH_MESSAGES.NO_PHONE_ON_RECORD);
     }
 
     let sendResult;
     try {
-      if (channel === 'whatsapp') {
+      if (channel === 'email') {
+        const directChannel = VENDOR_MAILBOX_CHANNELS.DIRECT;
+        const directReplyTo = mailerService.vendorGatewayAddress({ channel: directChannel });
+        const rawMailResult = await mailerService.sendRfqInviteEmail(vendorEmail, {
+          rfq,
+          recipientName: vendor.contactPerson || vendor.name,
+          isReminder: true,
+          vendor,
+          isBuyerUploaded: mailerService.isBuyerUploadedVendor(vendor, {}, rfq),
+          customNote: options.customNote || '',
+          inviteChannel: directChannel,
+          mailboxChannel: directChannel,
+          replyToQuoteAllowed: true,
+          from: mailerService.vendorFromAddress({ channel: directChannel }),
+          replyTo: directReplyTo,
+          senderMailbox: directReplyTo,
+          messageId: mailerService.buildRfqInviteMessageId(rfq.rfqNumber || '', vendor.id || 'vendor'),
+        });
+        sendResult = rawMailResult && typeof rawMailResult === 'object'
+          ? { ...rawMailResult, error: rawMailResult.error || rawMailResult.reason }
+          : rawMailResult;
+      } else if (channel === 'whatsapp') {
         sendResult = await whatsAppService.sendRFQInvitationWhatsApp({
           phone: vendorPhone,
           vendorName: vendor.name,
@@ -13063,12 +13107,12 @@ class StoreService {
   }
 
   /**
-   * Writes the real outcome of each attempted WhatsApp or SMS send onto the stored
+   * Writes the real outcome of each attempted WhatsApp, SMS, or Email send onto the stored
    * RFQ: the vendor's status for that channel, and one delivered-count step per
    * message the provider accepted.
    */
   _recordChaserOutcomesOnRfq(rfq, attempts) {
-    const sends = attempts.filter((attempt) => attempt.channel === 'whatsapp' || attempt.channel === 'sms');
+    const sends = attempts.filter((attempt) => attempt.channel === 'whatsapp' || attempt.channel === 'sms' || attempt.channel === 'email');
     if (sends.length === 0) return;
 
     const stored = this.rfqs.find((candidate) => candidate.id === rfq.id || candidate.rfqNumber === rfq.rfqNumber) || rfq;
@@ -13078,6 +13122,23 @@ class StoreService {
 
     const recordedAt = new Date().toISOString();
     sends.forEach(({ vendor, channel, outcome }) => {
+      if (channel === 'email') {
+        if (followUp.emailStats && outcome.success) {
+          followUp.emailStats.sent24h = recordedCount(followUp.emailStats.sent24h) + 1;
+        }
+        const record = this._followUpVendorRecord(followUp, vendor);
+        record.email24h = {
+          ...(record.email24h || {}),
+          status: outcome.status,
+          sent: outcome.success,
+          is24hReminderSent: outcome.success ? true : Boolean(record.email24h && record.email24h.is24hReminderSent),
+          lastAttempt: recordedAt,
+          messageId: outcome.messageId,
+          error: outcome.error,
+        };
+        return;
+      }
+
       const stats = channel === 'whatsapp' ? followUp.whatsappStats : followUp.smsStats;
       if (stats && outcome.success) {
         stats.sent = recordedCount(stats.sent) + 1;

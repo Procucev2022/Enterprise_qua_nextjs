@@ -12207,3 +12207,19 @@ Keep the exact existing UI design, colors, fonts, borders, card styles, sidebar 
 ## 2026-12-14T16:42:00+05:30
 
 create the pr and pass all the coverges and ready to merge in test-v3
+
+
+## 2026-12-15T10:40:59+05:30
+
+Keep the exact existing UI design, colors, fonts, borders, card styles, and layout of the Vendor Follow-Up Details modal using #0B63F6 for primary blue accents, #F4F7FB for soft slate-blue background surfaces, #FFFFFF for white card panels, and #0F172A for dark ink text in Inter heading and body typography:
+
+1. Enable Single-Vendor Email, WhatsApp, and SMS Chasers on the Frontend:
+- In `frontend/lib/store.tsx`, update `triggerChannelChaser(rfqNumber, channel, vendorName, customNote, vendorId)` so `'email'`, `'whatsapp'`, and `'sms'` are no longer blocked on the client or showing the `"Chaser Not Sent — Single-vendor chasers are not connected to the server..."` warning toast.
+- Dispatch a real backend request for `'email'` (as well as `'whatsapp'`, `'sms'`, and `'call'`) targeting the selected vendor (`vendorName` / `vendorId`) for that RFQ, and refresh/update the vendor's channel status and success toast upon confirmation in `MultiChannelChaserModal`.
+
+2. Support Single-Vendor `'email'` Channel on the Backend:
+- In `backend/src/config/constants.js` and `VALIDATION_SCHEMAS.batchChaserChannels`, add `'email'` to the allowed chaser channels alongside `'call'`, `'whatsapp'`, and `'sms'`.
+- In `rfqController.js` (and the chaser dispatch/scheduler service), support dispatching an immediate single-vendor `'email'` chaser when `{ channel: 'email', vendorName, vendorId, customNote }` is sent to the server, while keeping the background 24-hour scheduler (`rfqChaserScheduler.js`) working as before.
+
+3. Preserve Existing UI & Privacy Rules:
+- Keep the `Call`, `WhatsApp`, `SMS`, and `Email` action buttons in the Vendor Follow-Up Details table, show buyer-owned vendor contact popups (`Company Name`, `Email ID`, `Phone Number`) only for buyer-owned vendors, and keep Procucev network vendor contact details hidden.
