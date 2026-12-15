@@ -33,6 +33,7 @@ const {
   RFQ_CHASER_MAX_ATTEMPTS,
   RFQ_CHASER_RETRY_BASE_MS,
   RFQ_CHASER_RETRY_MAX_MS,
+  RFQ_AUTO_CLOSE_MIN_QUOTES,
   RFQ_CHASER_ERROR_MAX_LENGTH,
   RFQ_CHASER_BATCH_UPDATE_SIZE,
   D1_NOTIFICATION_INSERT_BATCH_SIZE,
@@ -2989,7 +2990,7 @@ async function upsertRFQInDB(rfq) {
  * The eligibility predicate and status transition share one statement so concurrent schedulers cannot
  * both dispatch closure side effects.
  */
-async function closeExpiredRFQsInDB(cutoffIso, closedAtIso, closeReason) {
+async function closeExpiredRFQsInDB(cutoffIso, closedAtIso, closeReason, minQuotes = RFQ_AUTO_CLOSE_MIN_QUOTES) {
   if (!pool.hasStorage()) return [];
   const closurePatch = JSON.stringify({
     status: 'Closed',
@@ -3011,8 +3012,12 @@ async function closeExpiredRFQsInDB(cutoffIso, closedAtIso, closeReason) {
            AND replace(substr(raw->>'createdAt', 1, 16), ' ', 'T') <= $3
          )
        )
+       AND GREATEST(
+         CASE WHEN (raw->>'quotesCount') ~ '^\d+$' THEN (raw->>'quotesCount')::int ELSE 0 END,
+         CASE WHEN jsonb_typeof(raw->'quotes') = 'array' THEN jsonb_array_length(raw->'quotes') ELSE 0 END
+       ) >= $4
      RETURNING raw`,
-    [closedAtIso, closurePatch, createdCutoffKey],
+    [closedAtIso, closurePatch, createdCutoffKey, minQuotes],
     {
       d1: true,
       d1Text: `UPDATE rfqs
@@ -3028,10 +3033,80 @@ async function closeExpiredRFQsInDB(cutoffIso, closedAtIso, closeReason) {
              AND replace(substr(json_extract(raw, '$.createdAt'), 1, 16), ' ', 'T') <= $3
            )
          )
+         AND MAX(
+           COALESCE(CAST(json_extract(raw, '$.quotesCount') AS INTEGER), 0),
+           COALESCE(json_array_length(raw, '$.quotes'), 0)
+         ) >= $4
        RETURNING raw`,
     }
   );
   return (result.rows || []).map((row) => parseRaw(row.raw));
+}
+
+/**
+ * Automatically extend open RFQs whose closing time has passed with fewer than
+ * minQuotes quotations received. Leaves manual one-time extension fields
+ * (isExtended, extendedAt, extensionHours) untouched.
+ */
+async function autoExtendExpiredRFQsInDB(cutoffIso, nowIso, newClosingDeadlineIso, minQuotes = RFQ_AUTO_CLOSE_MIN_QUOTES) {
+  if (!pool.hasStorage()) return [];
+  const createdCutoffKey = String(cutoffIso).slice(0, 16);
+  const result = await pool.query(
+    `UPDATE rfqs
+     SET raw = raw || jsonb_build_object(
+       'closingDeadline', $4::text,
+       'autoExtendedCount', (CASE WHEN (raw->>'autoExtendedCount') ~ '^\d+$' THEN (raw->>'autoExtendedCount')::int ELSE 0 END) + 1,
+       'lastAutoExtendedAt', $1::text,
+       'updatedAt', $1::text
+     ), updated_at = now()
+     WHERE COALESCE(raw->>'status', status, '') NOT IN ('Closed', 'PO Generated', 'Expired')
+       AND COALESCE(raw->>'poFinalised', 'false') <> 'true'
+       AND COALESCE(raw->>'poNumber', '') = ''
+       AND (
+         (COALESCE(raw->>'closingDeadline', '') <> '' AND raw->>'closingDeadline' <= $1)
+         OR (
+           COALESCE(raw->>'closingDeadline', '') = ''
+           AND COALESCE(raw->>'createdAt', '') <> ''
+           AND replace(substr(raw->>'createdAt', 1, 16), ' ', 'T') <= $2
+         )
+       )
+       AND GREATEST(
+         CASE WHEN (raw->>'quotesCount') ~ '^\d+$' THEN (raw->>'quotesCount')::int ELSE 0 END,
+         CASE WHEN jsonb_typeof(raw->'quotes') = 'array' THEN jsonb_array_length(raw->'quotes') ELSE 0 END
+       ) < $3
+     RETURNING raw`,
+    [nowIso, createdCutoffKey, minQuotes, newClosingDeadlineIso],
+    {
+      d1: true,
+      d1Text: `UPDATE rfqs
+       SET raw = json_set(
+         raw,
+         '$.closingDeadline', $4,
+         '$.autoExtendedCount', COALESCE(CAST(json_extract(raw, '$.autoExtendedCount') AS INTEGER), 0) + 1,
+         '$.lastAutoExtendedAt', $1,
+         '$.updatedAt', $1
+       ), updated_at = CURRENT_TIMESTAMP
+       WHERE COALESCE(json_extract(raw, '$.status'), status, '') NOT IN ('Closed', 'PO Generated', 'Expired')
+         AND COALESCE(json_extract(raw, '$.poFinalised'), 0) NOT IN (1, 'true')
+         AND COALESCE(json_extract(raw, '$.poNumber'), '') = ''
+         AND (
+           (COALESCE(json_extract(raw, '$.closingDeadline'), '') <> '' AND json_extract(raw, '$.closingDeadline') <= $1)
+           OR (
+             COALESCE(json_extract(raw, '$.closingDeadline'), '') = ''
+             AND COALESCE(json_extract(raw, '$.createdAt'), '') <> ''
+             AND replace(substr(json_extract(raw, '$.createdAt'), 1, 16), ' ', 'T') <= $2
+           )
+         )
+         AND MAX(
+           COALESCE(CAST(json_extract(raw, '$.quotesCount') AS INTEGER), 0),
+           COALESCE(json_array_length(raw, '$.quotes'), 0)
+         ) < $3
+       RETURNING raw`,
+    }
+  );
+  const rows = (result.rows || []).map((row) => parseRaw(row.raw));
+  if (rows.length > 0) queryCache.invalidate('rfqs');
+  return rows;
 }
 
 /**
@@ -5486,6 +5561,7 @@ module.exports = {
   updateRFQIfUnchangedInDB,
   upsertRFQInDB,
   closeExpiredRFQsInDB,
+  autoExtendExpiredRFQsInDB,
   extendRFQOnceInDB,
   deleteRFQInDB,
   recordRfqVendorInviteInDB,

@@ -63,6 +63,7 @@ const {
   EXCLUDED_NOTIFICATION_RECIPIENTS,
   RFQ_MODES,
   RFQ_MODE_MAP,
+  VENDOR_ASSIGNMENT_LIMITS,
   EMAIL_REGEX,
   BUYER_FREE_TRIAL_RFQ_CREDITS,
   PLACEHOLDER_MOBILE_NUMBER,
@@ -3659,6 +3660,128 @@ async function processVendorInviteReply(message, config, { targetRfq, referenced
 }
 
 /**
+ * Apply defaults only when at least one line item in the email RFQ is missing
+ * a valid positive quantity. Complete RFQs are returned untouched.
+ */
+function applyMissingQuantityDefaults(items) {
+  const hasMissingQuantity = items.some(
+    (item) => item && rfqIngestionService.normalizeQuantity(item.quantity ?? item.qty) === null
+  );
+  if (!hasMissingQuantity) return { hasMissingQuantity: false, items };
+
+  const defaultedItems = items.map((item) => {
+    const normalizedQty = rfqIngestionService.normalizeQuantity(item.quantity ?? item.qty);
+    const rawUnit = String(item.unit || item.uom || '').trim();
+    const rawSpecs = String(item.technicalSpecs || item.specifications || '').trim();
+    const itemDesc = String(item.itemDescription || item.description || item.itemName || '').trim();
+    return {
+      ...item,
+      quantity: normalizedQty === null ? 1 : normalizedQty,
+      unit: rawUnit || 'NOS',
+      technicalSpecs: rawSpecs || itemDesc,
+    };
+  });
+
+  return { hasMissingQuantity: true, items: defaultedItems };
+}
+
+/**
+ * Parse buyer confirmation reply fields (Quantity, UOM, Specification) from
+ * the email body and apply them to the RFQ's extractedEntities.
+ */
+function parseBuyerConfirmationReply(message, targetRfq) {
+  const entities = (targetRfq.extractedEntities || []).map((ent) => ({ ...ent }));
+  const body = String(message.bodyText || '').trim();
+  if (!body || entities.length === 0) return entities;
+
+  const qtyMatch = body.match(/(?:quantity|qty)\s*[:=\-]?\s*(\d+(?:\.\d+)?)/i);
+  const uomMatch = body.match(/(?:uom|unit(?:\s+of\s+measure)?)\s*[:=\-]?\s*([a-zA-Z]{1,12})/i);
+  const specMatch = body.match(/(?:specification|specs|technical\s*specs?)\s*[:=\-]\s*([^\r\n]+)/i);
+
+  const parsedQty = qtyMatch ? rfqIngestionService.normalizeQuantity(qtyMatch[1]) : null;
+  const parsedUom = uomMatch ? uomMatch[1].trim().toUpperCase() : '';
+  const parsedSpec = specMatch ? specMatch[1].trim() : '';
+
+  if (parsedQty === null && !parsedUom && !parsedSpec) return entities;
+
+  return entities.map((ent, idx) => (idx > 0 ? ent : {
+    ...ent,
+    ...(parsedQty !== null ? { quantity: parsedQty } : {}),
+    ...(parsedUom ? { unit: parsedUom } : {}),
+    ...(parsedSpec ? { technicalSpecs: parsedSpec } : {}),
+  }));
+}
+
+/**
+ * Handle a buyer's reply to a pending-confirmation email RFQ.
+ * If received within 1 hour, updates the RFQ fields and dispatches to eligible
+ * category & location-matched vendors.
+ */
+async function processBuyerConfirmationReply(message, targetRfq, buyerAccount) {
+  const nowMs = Date.now();
+  const deadlineMs = Date.parse(targetRfq.buyerConfirmationDeadline);
+
+  if (Number.isFinite(deadlineMs) && nowMs > deadlineMs) {
+    const expiredUpdate = {
+      buyerConfirmationStatus: 'expired',
+      updatedAt: new Date(nowMs).toISOString(),
+    };
+    const updated = await storeService.updateRFQDurably(targetRfq.id, expiredUpdate);
+    return {
+      status: INGESTION_OUTCOME.INGESTED,
+      detail: `Buyer confirmation window (1 hour) expired for ${targetRfq.rfqNumber}; awaiting Category Manager review before vendor dispatch.`,
+      message,
+      rfq: updated,
+    };
+  }
+
+  const updatedEntities = parseBuyerConfirmationReply(message, targetRfq);
+  const confirmedAt = new Date(nowMs).toISOString();
+  let updatedRfq = await storeService.updateRFQDurably(targetRfq.id, {
+    extractedEntities: updatedEntities,
+    status: EMAIL_GATEWAY_CONFIG.INGESTED_STATUS,
+    pendingBuyerConfirmation: false,
+    buyerConfirmationStatus: 'confirmed',
+    buyerConfirmedAt: confirmedAt,
+    updatedAt: confirmedAt,
+  });
+
+  if (pool.hasStorage()) {
+    try {
+      updatedRfq = (await storeService.autoAssignVendorsFromDB(updatedRfq, { notifyShortfall: true })) || updatedRfq;
+    } catch (err) {
+      logger.warn('Failed to auto-assign vendors after buyer confirmation', { rfqNumber: updatedRfq.rfqNumber, error: err.message }, 'EMAIL_GATEWAY');
+    }
+  } else {
+    const maxPerCat = VENDOR_ASSIGNMENT_LIMITS.MAX_PROCUCEV_PER_CATEGORY;
+    const targetLocation = {
+      city: updatedRfq.deliveryCity,
+      state: updatedRfq.deliveryState,
+      pincode: updatedRfq.deliveryPincode,
+      location: updatedRfq.deliveryLocation,
+    };
+    const matched = storeService.selectVendorsForRFQ(storeService.vendors, updatedRfq, maxPerCat, targetLocation);
+    if (matched.length > 0) {
+      updatedRfq = await storeService.updateRFQDurably(updatedRfq.id, {
+        assignedVendors: matched,
+        procucevVendorCount: matched.length,
+        vendorInvitationTargets: storeService._buildRFQVendorInviteTargets(updatedRfq, matched),
+        vendorIds: matched.map((v) => v.id),
+      });
+    }
+  }
+
+  storeService.dispatchRFQCreationSideEffects(updatedRfq, buyerAccount);
+
+  return {
+    status: INGESTION_OUTCOME.INGESTED,
+    detail: `Buyer confirmed RFQ ${updatedRfq.rfqNumber}; dispatched to eligible vendors.`,
+    message,
+    rfq: updatedRfq,
+  };
+}
+
+/**
  * Turn one raw message into an RFQ or vendor quote.
  *
  * Resolves to the ledger outcome rather than throwing, so one unusable message
@@ -3774,11 +3897,17 @@ async function processMessage(rawSource, config = resolveConfig()) {
   // If sender is both buyer and vendor, but is the owner/creator of the target RFQ,
   // they are managing their RFQ as a buyer, not quoting on their own requirement.
   const isOwnerOfTargetRfq = Boolean(
-    targetRfq && buyerAccount && (
-      (targetRfq.buyerAccountId && targetRfq.buyerAccountId === buyerAccount.id) ||
-      (targetRfq.buyerEmail && String(targetRfq.buyerEmail).toLowerCase() === String(message.fromAddress).toLowerCase())
+    targetRfq && (
+      (buyerAccount && targetRfq.buyerAccountId && targetRfq.buyerAccountId === buyerAccount.id) ||
+      (targetRfq.buyerEmail && String(targetRfq.buyerEmail).toLowerCase() === String(message.fromAddress || '').toLowerCase()) ||
+      (targetRfq.raisedByEmail && String(targetRfq.raisedByEmail).toLowerCase() === String(message.fromAddress || '').toLowerCase()) ||
+      (targetRfq.sourceEmail && String(targetRfq.sourceEmail).toLowerCase() === String(message.fromAddress || '').toLowerCase())
     )
   );
+
+  if (targetRfq && targetRfq.pendingBuyerConfirmation === true && isOwnerOfTargetRfq) {
+    return await processBuyerConfirmationReply(message, targetRfq, buyerAccount);
+  }
 
   if (targetRfq && vendorRecord && !isOwnerOfTargetRfq) {
     const isV0TargetRfq =
@@ -4081,8 +4210,10 @@ async function processMessage(rawSource, config = resolveConfig()) {
       continue;
     }
 
+    const { hasMissingQuantity, items: normalizedGroupItems } = applyMissingQuantityDefaults(group.items);
+
     const { draft, classification } = await rfqIngestionService.buildRFQDraft({
-      lineItems: group.items,
+      lineItems: normalizedGroupItems,
       category: extraction.category,
       estimatedBudget: extraction.estimatedBudget,
       source: 'email_gateway',
@@ -4102,6 +4233,7 @@ async function processMessage(rawSource, config = resolveConfig()) {
     totalAccepted += classification.accepted;
     totalNeedsReview += classification.needsReview;
 
+    const confirmationWindowMs = EMAIL_GATEWAY_CONFIG.BUYER_CONFIRMATION_WINDOW_MS || 60 * 60 * 1000;
     const rfqData = {
       // The message-group ledger may fail after the RFQ write commits. A
       // stable ID lets a retry find and reuse that record instead of raising
@@ -4114,7 +4246,15 @@ async function processMessage(rawSource, config = resolveConfig()) {
       sourcingMode,
       // The gateway records the same active quote state used by the configured
       // buyer sourcing plan; the create workflow handles routing after save.
-      status: EMAIL_GATEWAY_CONFIG.INGESTED_STATUS,
+      // When quantity was missing, hold in Pending Buyer Confirmation before vendor dispatch.
+      status: hasMissingQuantity
+        ? (EMAIL_GATEWAY_CONFIG.PENDING_BUYER_CONFIRMATION_STATUS || 'Pending Buyer Confirmation')
+        : EMAIL_GATEWAY_CONFIG.INGESTED_STATUS,
+      ...(hasMissingQuantity ? {
+        pendingBuyerConfirmation: true,
+        buyerConfirmationStatus: 'pending',
+        buyerConfirmationDeadline: new Date(Date.now() + confirmationWindowMs).toISOString(),
+      } : {}),
       source: 'email_gateway',
       sourceEmail: effectiveBuyerEmail,
       buyerEmail: attribution.primaryBuyerAccount?.corporateEmail || effectiveBuyerEmail,
@@ -4178,7 +4318,7 @@ async function processMessage(rawSource, config = resolveConfig()) {
       action: `Email-to-RFQ [${attribution.scenario}]: Raised RFQ ${created.rfqNumber} for ${attribution.primaryBuyerAccount?.organizationName || 'Buyer'} (${attribution.primaryBuyerAccount?.corporateEmail}), sender ${message.fromAddress}, CC: [${attribution.ccAddresses.join(', ')}], shared: [${attribution.sharedBuyerEmails.join(', ')}]`,
     });
 
-    if (typeof storeService.autoAssignVendorsFromDB === 'function') {
+    if (!hasMissingQuantity && typeof storeService.autoAssignVendorsFromDB === 'function') {
       try {
         const assignedRFQ = await storeService.autoAssignVendorsFromDB(created, { notifyShortfall: true });
         if (assignedRFQ && typeof assignedRFQ === 'object') {
@@ -4263,6 +4403,7 @@ async function processMessage(rawSource, config = resolveConfig()) {
             deadline: created.deadline,
             suppliersInvited: resolvedSuppliersCount,
             items: normalizedLineItems,
+            ...(hasMissingQuantity ? { pendingBuyerConfirmation: true } : {}),
           };
 
           const ackDedupKey = recipient.isPrimary ? (groupKey || created.id) : (groupKey ? `${groupKey}#${recipient.email}` : `${created.id}#${recipient.email}`);

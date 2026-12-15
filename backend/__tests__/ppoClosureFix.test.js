@@ -70,7 +70,7 @@ describe('PPO Generation and 48-Hour Closure Fix Tests', () => {
     expect(storeService.rfqs[0].status).toBe('Expired');
   });
 
-  test('auto-close closes normal open RFQs older than 48 hours in memory-only mode', async () => {
+  test('auto-close closes normal open RFQs older than 48 hours with at least 3 quotes in memory-only mode', async () => {
     const fiftyHoursAgo = new Date(Date.now() - 50 * 60 * 60 * 1000).toISOString();
     const openRfq = {
       id: 'rfq-open-test-1',
@@ -78,6 +78,8 @@ describe('PPO Generation and 48-Hour Closure Fix Tests', () => {
       title: 'Open Requisition',
       createdAt: fiftyHoursAgo,
       status: 'In Evaluation',
+      quotes: [{ id: 'q1' }, { id: 'q2' }, { id: 'q3' }],
+      quotesCount: 3,
     };
     storeService.rfqs = [openRfq];
 
@@ -116,6 +118,7 @@ describe('PPO Generation and 48-Hour Closure Fix Tests', () => {
     };
     storeService.rfqs = [{ ...dueRfq, id: 'stale-cache-id', status: 'In Evaluation' }];
     pool.hasStorage.mockReturnValue(true);
+    jest.spyOn(domainQueries, 'autoExtendExpiredRFQsInDB').mockResolvedValue([]);
     const closeSpy = jest.spyOn(domainQueries, 'closeExpiredRFQsInDB').mockImplementation(async () => {
       expect(storeService.rfqs[0].status).toBe('In Evaluation');
       expect(storeService.notifyOfRFQClosure).not.toHaveBeenCalled();
@@ -147,6 +150,7 @@ describe('PPO Generation and 48-Hour Closure Fix Tests', () => {
   test('persisted closures absent from cache still notify and notification errors are logged', async () => {
     const dueRfq = { id: 'rfq-not-cached', rfqNumber: 'RFQ-NOT-CACHED', status: 'Closed' };
     pool.hasStorage.mockReturnValue(true);
+    jest.spyOn(domainQueries, 'autoExtendExpiredRFQsInDB').mockResolvedValue([]);
     jest.spyOn(domainQueries, 'closeExpiredRFQsInDB').mockResolvedValue([dueRfq]);
     storeService.notifyOfRFQClosure.mockImplementation(() => { throw new Error('notification failed'); });
 
