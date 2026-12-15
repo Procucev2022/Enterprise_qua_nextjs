@@ -275,8 +275,10 @@ describe('V1 & V2 Vendor Assignment and Outreach Dispatch', () => {
       await rfqController.createRFQ(reqV2, resV2, next);
       const dataV2 = resV2.json.mock.calls[0][0]?.data;
       expect(dataV2).toBeDefined();
-      expect(dataV2.assignedVendors.length).toBeGreaterThan(0);
-      expect(dataV2.assignedVendors.some((v) => v.vendorCategory === 'Procucev Network')).toBe(true);
+      const storedV2 = storeService.getRFQById(dataV2.id);
+      expect(storedV2.assignedVendors.length).toBeGreaterThan(0);
+      expect(storedV2.assignedVendors.some((v) => v.vendorCategory === 'Procucev Network')).toBe(true);
+      expect(dataV2.assignedVendors.some((v) => v.vendorCategory === 'Procucev Network')).toBe(false);
     });
   });
 });

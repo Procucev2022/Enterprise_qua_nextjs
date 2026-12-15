@@ -80,6 +80,32 @@ export function normalizeSourcingMode(mode?: string | null): SourcingMode | null
   return RFQ_MODE_MAP[key] || null;
 }
 
+/** Returns true when a Mode 2 RFQ assignment belongs to a Procucev network vendor rather than the buyer's own directory. */
+export function isMode2ProcucevAssignment(
+  rfqOrOpp?: {
+    sourcingMode?: string | null;
+    viewerAssignment?: { isDirectClient?: boolean; source?: string | null } | null;
+    assignedVendors?: Array<{ source?: string | null } | string> | null;
+  } | null
+): boolean {
+  if (!rfqOrOpp) return false;
+  if (normalizeSourcingMode(rfqOrOpp.sourcingMode) !== RFQ_MODES.MODE_2) return false;
+  const assignment = rfqOrOpp.viewerAssignment;
+  if (assignment) {
+    if (assignment.isDirectClient === false) return true;
+    if (String(assignment.source || '').trim().toLowerCase() === 'procucev_network') return true;
+    if (assignment.isDirectClient === true) return false;
+  }
+  const assigned = Array.isArray(rfqOrOpp.assignedVendors) ? rfqOrOpp.assignedVendors : [];
+  if (
+    assigned.length > 0 &&
+    assigned.some((v) => typeof v === 'object' && v !== null && String(v.source || '').trim().toLowerCase() === 'procucev_network')
+  ) {
+    return true;
+  }
+  return false;
+}
+
 /** Returns true when an RFQ sourcing mode supports "+ Add Vendor" on RFQ Details (Mode 1, 2, or 3). */
 export function isDirectVendorAddSupportedRfqMode(mode?: string | number | null): boolean {
   if (mode === null || mode === undefined || mode === '') return false;
@@ -544,15 +570,6 @@ export const ROLE_SIDEBAR_NAV: Record<UserRole, SidebarNavItem[]> = {
       route: '/buyer/rfq-summary',
     },
     {
-      id: 'vendor_evaluation_summary',
-      screenTag: 'Screen 1.4',
-      label: NAV_ITEMS.buyerEvaluationSummary.label,
-      description: NAV_ITEMS.buyerEvaluationSummary.description,
-      icon: 'FileCheck',
-      group: NAV_GROUPS.buyerEvaluation,
-      route: '/buyer/vendor-evaluation-summary',
-    },
-    {
       id: 'vendor_summary',
       screenTag: 'Screen 1.5',
       label: NAV_ITEMS.vendorDirectory.label,
@@ -560,6 +577,15 @@ export const ROLE_SIDEBAR_NAV: Record<UserRole, SidebarNavItem[]> = {
       icon: 'Building2',
       group: NAV_GROUPS.buyerEvaluation,
       route: '/buyer/vendor-summary',
+    },
+    {
+      id: 'vendor_evaluation_summary',
+      screenTag: 'Screen 1.4',
+      label: NAV_ITEMS.buyerEvaluationSummary.label,
+      description: NAV_ITEMS.buyerEvaluationSummary.description,
+      icon: 'FileCheck',
+      group: NAV_GROUPS.buyerEvaluation,
+      route: '/buyer/vendor-evaluation-summary',
     },
     {
       id: 'subscription_center',
@@ -591,8 +617,6 @@ export const ROLE_SIDEBAR_NAV: Record<UserRole, SidebarNavItem[]> = {
       route: '/buyer/vendor-email-templates',
     },
     */
-    // Temporarily hidden: Buyer Billing History
-    /*
     {
       id: 'buyer_billing_history',
       screenTag: 'Screen 1.9',
@@ -602,7 +626,6 @@ export const ROLE_SIDEBAR_NAV: Record<UserRole, SidebarNavItem[]> = {
       group: NAV_GROUPS.buyerAccount,
       route: '/buyer/billing-history',
     },
-    */
     // Temporarily hidden: Buyer DB Sync
     /*
     {
@@ -3484,6 +3507,7 @@ export const BUYER_VENDOR_DIRECTORY_COLUMNS: ReadonlyArray<TableColumnOption> = 
 
 export const BUYER_RFQ_SUMMARY_COLUMNS: ReadonlyArray<TableColumnOption> = [
   { key: 'rfqNumber', label: 'RFQ Number', visible: true, required: true },
+  { key: 'createdAt', label: 'Date Created', visible: true },
   { key: 'title', label: 'Title', visible: true },
   { key: 'category', label: 'Division', visible: true },
   { key: 'sourcingMode', label: 'Mode', visible: true },
@@ -3995,4 +4019,181 @@ export function resolveFollowUpVendorPhone(vendor?: {
     null
   );
 }
+
+export const BUYER_DASHBOARD_TABS = [
+  { id: 'overview', labelKey: 'overview' },
+  { id: 'quote_intelligence', labelKey: 'quoteIntelligence' },
+  { id: 'suppliers', labelKey: 'suppliers' },
+  { id: 'rfqs', labelKey: 'rfqs' },
+  { id: 'ai_activity', labelKey: 'aiActivity' },
+] as const;
+
+export const BUYER_DASHBOARD_DATE_RANGES = [
+  { id: '7d', label: 'Last 7 days', scaleFactor: 0.35 },
+  { id: '30d', label: 'Last 30 days', scaleFactor: 1 },
+  { id: '90d', label: 'Last 90 days', scaleFactor: 2.4 },
+  { id: 'all', label: 'All time', scaleFactor: 3.1 },
+] as const;
+
+export const BUYER_DASHBOARD_CATEGORIES = [
+  'All categories',
+  'Engineering: mechanical',
+  'IT hardware',
+  'Engineering: electrical',
+  'MRO & consumables',
+] as const;
+
+export const BUYER_DASHBOARD_ACTION_BADGE_CLASSES = {
+  COMPARE: 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800',
+  'STEP IN': 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800',
+  FOLLOWUP: 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800',
+  EXPIRING: 'bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800/80 dark:text-slate-300 dark:border-slate-700',
+} as const;
+
+export const BUYER_DASHBOARD_AGING_TILE_CLASSES = {
+  emerald: 'bg-emerald-50/80 text-emerald-900 border-emerald-200/70 dark:bg-emerald-950/40 dark:text-emerald-200 dark:border-emerald-900/60',
+  slate: 'bg-slate-100/90 text-slate-900 border-slate-200/80 dark:bg-slate-800/70 dark:text-slate-100 dark:border-slate-700/70',
+  amber: 'bg-amber-50/90 text-amber-900 border-amber-200/70 dark:bg-amber-950/40 dark:text-amber-200 dark:border-amber-900/60',
+  rose: 'bg-rose-50/90 text-rose-800 border-rose-200/70 dark:bg-rose-950/40 dark:text-rose-200 dark:border-rose-900/60',
+} as const;
+
+export const BUYER_DASHBOARD_SAMPLE_SNAPSHOT = {
+  activeRfqs: 78,
+  awaitingCount: 41,
+  quotedCount: 24,
+  readyCount: 13,
+  totalSpendLakhs: 1.2,
+  totalQuotations: 18,
+  supplierResponseRate: 38,
+  responseRateDeltaPts: 6,
+  avgQuotesPerRfq: 2.4,
+  timeToFirstQuoteHours: 31,
+  timeToFirstQuoteFasterHours: 9,
+  avgCycleTimeDays: 6.2,
+  needsActionCount: 17,
+  funnelCreatedTotal: 112,
+  funnelStages: [
+    { id: 'created', label: 'Created', count: 112, barClassName: 'bg-[#1E3A8A] dark:bg-blue-700' },
+    { id: 'sent', label: 'Sent to vendors', count: 108, barClassName: 'bg-[#1D4ED8] dark:bg-blue-600' },
+    { id: 'first_quote', label: 'First quote received', count: 71, barClassName: 'bg-[#3B82F6] dark:bg-blue-500' },
+    { id: 'three_plus', label: 'Multiple quotes received', count: 43, barClassName: 'bg-[#60A5FA] dark:bg-blue-400' },
+    { id: 'downloaded', label: 'Comparison downloaded', count: 34, barClassName: 'bg-[#0F766E] dark:bg-teal-500' },
+  ],
+  biggestDropLabel: 'Sent → First quote',
+  biggestDropPercent: 34,
+  noResponseYetCount: 37,
+  actionQueue: [
+    {
+      id: 'act-compare',
+      badge: 'COMPARE' as const,
+      title: '13 RFQs ready to compare',
+      subtitle: '3+ quotes in, report not downloaded',
+      count: 13,
+      targetTab: 'quote_intelligence' as const,
+    },
+    {
+      id: 'act-escalate',
+      badge: 'STEP IN' as const,
+      title: '9 RFQs with zero responses',
+      subtitle: 'Older than 5 days • add Procucev vendors',
+      count: 9,
+      targetTab: 'rfqs' as const,
+    },
+    {
+      id: 'act-weak',
+      badge: 'FOLLOWUP' as const,
+      title: '6 single-quote RFQs',
+      subtitle: 'Only one vendor quoted, little competition',
+      count: 6,
+      targetTab: 'rfqs' as const,
+    },
+    {
+      id: 'act-expiring',
+      badge: 'EXPIRING' as const,
+      title: '4 quotes expire this week',
+      subtitle: 'Quote validity ends within 7 days',
+      count: 4,
+      targetTab: 'quote_intelligence' as const,
+    },
+  ],
+  totalSpreadLakhs: 18.6,
+  spreadAcrossRfqsCount: 43,
+  priceSpreadRows: [
+    {
+      id: 'spread-1',
+      rfqTitle: 'Pentair pressure vessel',
+      rfqNumber: 'RFQ261012684895',
+      createdDate: '12 Oct 2026',
+      quotesCount: 5,
+      l1Quote: 482000,
+      highestQuote: 640000,
+      spreadAmount: 158000,
+      spreadPercent: 33,
+      category: 'Engineering: mechanical',
+    },
+    {
+      id: 'spread-2',
+      rfqTitle: 'Business laptop procurement',
+      rfqNumber: 'RFQ261112808834',
+      createdDate: '18 Nov 2026',
+      quotesCount: 4,
+      l1Quote: 1120000,
+      highestQuote: 1296000,
+      spreadAmount: 176000,
+      spreadPercent: 16,
+      category: 'IT hardware',
+    },
+    {
+      id: 'spread-3',
+      rfqTitle: 'Printers procurement',
+      rfqNumber: 'RFQ261012292043',
+      createdDate: '09 Oct 2026',
+      quotesCount: 3,
+      l1Quote: 214000,
+      highestQuote: 261000,
+      spreadAmount: 47000,
+      spreadPercent: 22,
+      category: 'IT hardware',
+    },
+    {
+      id: 'spread-4',
+      rfqTitle: 'Electrical spares (5 items)',
+      rfqNumber: 'RFQ261012033078',
+      createdDate: '04 Oct 2026',
+      quotesCount: 3,
+      l1Quote: 96500,
+      highestQuote: 108000,
+      spreadAmount: 11500,
+      spreadPercent: 12,
+      category: 'Engineering: electrical',
+    },
+  ],
+  vendorComparison: {
+    yourVendorsResponseRate: 29,
+    procucevNetworkResponseRate: 46,
+    quotesReceivedOwn: 61,
+    quotesReceivedNetwork: 97,
+    timesL1Own: 15,
+    timesL1Network: 28,
+    newVendorsDiscovered: 52,
+    networkLowestSharePercent: 65,
+  },
+  categories: [
+    { id: 'cat-mech', name: 'Engineering: mechanical', count: 29, quotedValueLakhs: 42 },
+    { id: 'cat-it', name: 'IT hardware', count: 21, quotedValueLakhs: 38 },
+    { id: 'cat-elec', name: 'Engineering: electrical', count: 15, quotedValueLakhs: 11 },
+    { id: 'cat-mro', name: 'MRO & consumables', count: 13, quotedValueLakhs: 6 },
+  ],
+  agingBuckets: [
+    { id: 'age-0-3', label: '0-3 days', count: 31, tone: 'emerald' as const },
+    { id: 'age-4-7', label: '4-7 days', count: 24, tone: 'slate' as const },
+    { id: 'age-8-14', label: '8-14 days', count: 14, tone: 'amber' as const },
+    { id: 'age-15-plus', label: '15+ days', count: 9, tone: 'rose' as const },
+  ],
+  deadlinesNext48h: 5,
+  singleSourceRfqs: 6,
+  sameVendorL1Count: 2,
+  aiContactedVendors: 412,
+  aiSavedHours: 64,
+};
 

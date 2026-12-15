@@ -802,7 +802,7 @@ interface MultiChannelChaserModalProps {
   rfqNumber: string;
   vendorName: string;
   vendorPhone?: string;
-  initialChannel?: 'call' | 'whatsapp' | 'sms';
+  initialChannel?: 'call' | 'whatsapp' | 'sms' | 'email';
   hidePhone?: boolean;
 }
 
@@ -816,7 +816,7 @@ export function MultiChannelChaserModal({
   hidePhone = false,
 }: MultiChannelChaserModalProps) {
   const { triggerChannelChaser } = useApp();
-  const [selectedChannel, setSelectedChannel] = useState<'call' | 'whatsapp' | 'sms'>(initialChannel);
+  const [selectedChannel, setSelectedChannel] = useState<'call' | 'whatsapp' | 'sms' | 'email'>(initialChannel);
   const [phone, setPhone] = useState(hidePhone ? '' : vendorPhone || '');
   const [template, setTemplate] = useState('urgent_reminder');
   const [customMsg, setCustomMsg] = useState(() => buildUrgentReminderMessage(vendorName, rfqNumber));
@@ -854,6 +854,8 @@ export function MultiChannelChaserModal({
                   ? 'bg-purple-50 dark:bg-purple-500/20 text-purple-600 dark:text-purple-400 border-purple-200 dark:border-purple-500/30'
                   : selectedChannel === 'whatsapp'
                   ? 'bg-emerald-50 dark:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 border-emerald-200 dark:border-emerald-500/30'
+                  : selectedChannel === 'email'
+                  ? 'bg-blue-50 dark:bg-blue-500/20 text-[#0B63F6] dark:text-blue-400 border-blue-200 dark:border-blue-500/30'
                   : 'bg-sky-50 dark:bg-cyan-500/20 text-sky-600 dark:text-cyan-400 border-sky-200 dark:border-cyan-500/30'
               }`}
             >
@@ -861,6 +863,8 @@ export function MultiChannelChaserModal({
                 <span className="text-base">📞</span>
               ) : selectedChannel === 'whatsapp' ? (
                 <MessageSquare size={18} />
+              ) : selectedChannel === 'email' ? (
+                <span className="text-base">✉️</span>
               ) : (
                 <span className="text-base">📱</span>
               )}
@@ -883,11 +887,11 @@ export function MultiChannelChaserModal({
         </div>
 
         {/* Channel Switcher Tabs */}
-        <div className="grid grid-cols-3 gap-2 my-4 p-1 bg-slate-100 dark:bg-gray-800/80 rounded-xl">
+        <div className="grid grid-cols-4 gap-1.5 my-4 p-1 bg-slate-100 dark:bg-gray-800/80 rounded-xl">
           <button
             type="button"
             onClick={() => setSelectedChannel('call')}
-            className={`py-2 text-xs font-bold rounded-lg flex items-center justify-center gap-1.5 transition-all ${
+            className={`py-2 text-xs font-bold rounded-lg flex items-center justify-center gap-1 transition-all ${
               selectedChannel === 'call'
                 ? 'bg-white dark:bg-gray-900 text-purple-700 dark:text-purple-300 shadow-sm border border-slate-200 dark:border-gray-700'
                 : 'text-slate-600 dark:text-gray-400 hover:text-slate-900 dark:hover:text-gray-200'
@@ -898,7 +902,7 @@ export function MultiChannelChaserModal({
           <button
             type="button"
             onClick={() => setSelectedChannel('whatsapp')}
-            className={`py-2 text-xs font-bold rounded-lg flex items-center justify-center gap-1.5 transition-all ${
+            className={`py-2 text-xs font-bold rounded-lg flex items-center justify-center gap-1 transition-all ${
               selectedChannel === 'whatsapp'
                 ? 'bg-white dark:bg-gray-900 text-emerald-700 dark:text-emerald-300 shadow-sm border border-slate-200 dark:border-gray-700'
                 : 'text-slate-600 dark:text-gray-400 hover:text-slate-900 dark:hover:text-gray-200'
@@ -909,13 +913,24 @@ export function MultiChannelChaserModal({
           <button
             type="button"
             onClick={() => setSelectedChannel('sms')}
-            className={`py-2 text-xs font-bold rounded-lg flex items-center justify-center gap-1.5 transition-all ${
+            className={`py-2 text-xs font-bold rounded-lg flex items-center justify-center gap-1 transition-all ${
               selectedChannel === 'sms'
                 ? 'bg-white dark:bg-gray-900 text-sky-700 dark:text-cyan-300 shadow-sm border border-slate-200 dark:border-gray-700'
                 : 'text-slate-600 dark:text-gray-400 hover:text-slate-900 dark:hover:text-gray-200'
             }`}
           >
             <span>📱</span> SMS Direct
+          </button>
+          <button
+            type="button"
+            onClick={() => setSelectedChannel('email')}
+            className={`py-2 text-xs font-bold rounded-lg flex items-center justify-center gap-1 transition-all ${
+              selectedChannel === 'email'
+                ? 'bg-white dark:bg-gray-900 text-[#0B63F6] dark:text-blue-300 shadow-sm border border-slate-200 dark:border-gray-700'
+                : 'text-slate-600 dark:text-gray-400 hover:text-slate-900 dark:hover:text-gray-200'
+            }`}
+          >
+            <span>✉️</span> Email
           </button>
         </div>
 
@@ -979,7 +994,7 @@ export function MultiChannelChaserModal({
 
               <div>
                 <label className="block text-slate-700 dark:text-gray-300 font-semibold mb-1">
-                  Message Payload Preview ({selectedChannel === 'whatsapp' ? 'WhatsApp Payload' : 'SMS DLT Template'})
+                  Message Payload Preview ({selectedChannel === 'whatsapp' ? 'WhatsApp Payload' : selectedChannel === 'email' ? 'Email Reminder Template' : 'SMS DLT Template'})
                 </label>
                 <div
                   className={`p-3 rounded-xl border text-xs leading-relaxed ${
@@ -1018,6 +1033,8 @@ export function MultiChannelChaserModal({
               <>
                 <Send size={13} /> Send WhatsApp Chaser
               </>
+            ) : selectedChannel === 'email' ? (
+              <>✉️ Send Email Reminder</>
             ) : (
               <>📱 Broadcast SMS Alert</>
             )}
@@ -1265,6 +1282,7 @@ interface RFQFollowUpDeepDiveModalProps {
 export function RFQFollowUpDeepDiveModal({ isOpen, onClose, rfq }: RFQFollowUpDeepDiveModalProps) {
   const {
     rfqs,
+    buyerVendors,
     setSelectedRFQForDeepDive,
     showToast,
     currentRole,
@@ -1276,7 +1294,13 @@ export function RFQFollowUpDeepDiveModal({ isOpen, onClose, rfq }: RFQFollowUpDe
   const [activeVendorModal, setActiveVendorModal] = useState<{
     vendorName: string;
     vendorPhone?: string;
-    channel: 'call' | 'whatsapp' | 'sms';
+    vendorType?: 'procucev' | 'buyer';
+    channel: 'call' | 'whatsapp' | 'sms' | 'email';
+  } | null>(null);
+  const [contactPopupVendor, setContactPopupVendor] = useState<{
+    companyName: string;
+    email: string;
+    phone: string;
   } | null>(null);
 
   if (!isOpen || !rfq) return null;
@@ -1313,11 +1337,26 @@ export function RFQFollowUpDeepDiveModal({ isOpen, onClose, rfq }: RFQFollowUpDe
             ? rawCompanyName
             : `${UI_STRINGS.modals.followUp.confidentialVendorLabel} #${vendorIdx + 1}`)
         : rawCompanyName;
-    const resolvedVendorEmail = canViewVendorContacts
-      ? resolveFollowUpVendorEmail(vendor) || resolveFollowUpVendorEmail(assignedObj) || null
+    const isOwnVendor = vendorType === 'buyer' && !isAlreadyMaskedName;
+    const matchedRosterVendor = isOwnVendor && Array.isArray(buyerVendors)
+      ? buyerVendors.find((bv) => {
+          const vId = (vendor.vendorId || '').trim().toLowerCase();
+          const vName = rawCompanyName.trim().toLowerCase();
+          return (
+            (vId && bv.id && bv.id.trim().toLowerCase() === vId) ||
+            (vName && bv.name && bv.name.trim().toLowerCase() === vName)
+          );
+        })
+      : undefined;
+    const resolvedVendorEmail = canViewVendorContacts || isOwnVendor
+      ? resolveFollowUpVendorEmail(vendor) ||
+        resolveFollowUpVendorEmail(assignedObj) ||
+        (matchedRosterVendor?.email || null)
       : null;
-    const resolvedVendorPhone = canViewVendorContacts
-      ? resolveFollowUpVendorPhone(vendor) || resolveFollowUpVendorPhone(assignedObj) || null
+    const resolvedVendorPhone = canViewVendorContacts || isOwnVendor
+      ? resolveFollowUpVendorPhone(vendor) ||
+        resolveFollowUpVendorPhone(assignedObj) ||
+        (matchedRosterVendor?.phone || null)
       : null;
     const isQuoted =
       isFollowUpVendorQuoted(vendor) ||
@@ -1737,7 +1776,23 @@ export function RFQFollowUpDeepDiveModal({ isOpen, onClose, rfq }: RFQFollowUpDe
                       {displayIdx + 1}
                     </td>
                     <td className="border border-slate-200 dark:border-gray-700 px-3 py-2 font-semibold text-slate-900 dark:text-white">
-                      {row.displayVendorName}
+                      {row.vendorType === 'buyer' && !row.displayVendorName.startsWith(UI_STRINGS.modals.followUp.confidentialVendorLabel) ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setContactPopupVendor({
+                              companyName: row.displayVendorName,
+                              email: row.resolvedVendorEmail || UI_STRINGS.recordPlaceholders.notRecorded,
+                              phone: row.resolvedVendorPhone || UI_STRINGS.recordPlaceholders.notRecorded,
+                            })
+                          }
+                          className="text-left font-semibold text-[#0F172A] dark:text-white hover:text-[#0B63F6] dark:hover:text-blue-400 underline decoration-slate-300 underline-offset-2 transition-colors"
+                        >
+                          {row.displayVendorName}
+                        </button>
+                      ) : (
+                        <span>{row.displayVendorName}</span>
+                      )}
                     </td>
                     <td className="border border-slate-200 dark:border-gray-700 px-2.5 py-2 w-1 whitespace-nowrap">
                       <span
@@ -1799,13 +1854,14 @@ export function RFQFollowUpDeepDiveModal({ isOpen, onClose, rfq }: RFQFollowUpDe
                       </span>
                     </td>
                     <td className="border border-slate-200 dark:border-gray-700 px-2.5 py-2 whitespace-nowrap">
-                      <div className="flex items-center gap-1">
+                      <div className="flex items-center gap-1 flex-nowrap">
                         <button
                           type="button"
                           onClick={() =>
                             setActiveVendorModal({
                               vendorName: row.displayVendorName,
                               vendorPhone: row.resolvedVendorPhone || undefined,
+                              vendorType: row.vendorType,
                               channel: 'call',
                             })
                           }
@@ -1819,6 +1875,7 @@ export function RFQFollowUpDeepDiveModal({ isOpen, onClose, rfq }: RFQFollowUpDe
                             setActiveVendorModal({
                               vendorName: row.displayVendorName,
                               vendorPhone: row.resolvedVendorPhone || undefined,
+                              vendorType: row.vendorType,
                               channel: 'whatsapp',
                             })
                           }
@@ -1832,12 +1889,27 @@ export function RFQFollowUpDeepDiveModal({ isOpen, onClose, rfq }: RFQFollowUpDe
                             setActiveVendorModal({
                               vendorName: row.displayVendorName,
                               vendorPhone: row.resolvedVendorPhone || undefined,
+                              vendorType: row.vendorType,
                               channel: 'sms',
                             })
                           }
                           className="px-2 py-1 rounded bg-sky-50 dark:bg-cyan-900/40 text-sky-700 dark:text-cyan-300 border border-sky-200 dark:border-cyan-700/50 hover:bg-sky-100 dark:hover:bg-cyan-900/70 font-bold text-[10px] transition-colors"
                         >
                           SMS
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setActiveVendorModal({
+                              vendorName: row.displayVendorName,
+                              vendorPhone: row.resolvedVendorPhone || undefined,
+                              vendorType: row.vendorType,
+                              channel: 'email',
+                            })
+                          }
+                          className="px-2 py-1 rounded bg-blue-50 dark:bg-blue-900/40 text-[#0B63F6] dark:text-blue-300 border border-blue-200 dark:border-blue-700/50 hover:bg-blue-100 dark:hover:bg-blue-900/70 font-bold text-[10px] transition-colors"
+                        >
+                          Email
                         </button>
                       </div>
                     </td>
@@ -1870,6 +1942,56 @@ export function RFQFollowUpDeepDiveModal({ isOpen, onClose, rfq }: RFQFollowUpDe
           hidePhone={!canViewVendorContacts}
           initialChannel={activeVendorModal.channel}
         />
+      )}
+
+      {/* Own-Vendor Contact Details Popup */}
+      {contactPopupVendor && (
+        <div className="modal-overlay !z-[1060]" onClick={() => setContactPopupVendor(null)}>
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Vendor Contact Details"
+            className="modal-content max-w-sm w-full p-5 bg-white dark:bg-gray-900 text-[#0F172A] dark:text-white rounded-xl shadow-2xl border border-slate-200 dark:border-gray-700 animate-fade-in"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-gray-800">
+              <h4 className="text-sm font-bold text-[#0F172A] dark:text-white">
+                Vendor Contact Details
+              </h4>
+              <button
+                type="button"
+                onClick={() => setContactPopupVendor(null)}
+                aria-label="Close Vendor Contact Details"
+                className="text-slate-400 hover:text-slate-800 dark:hover:text-white p-1 rounded-md hover:bg-slate-100 dark:hover:bg-gray-800"
+              >
+                <X size={15} />
+              </button>
+            </div>
+            <div className="space-y-3 py-3 text-xs">
+              <div>
+                <div className="text-[11px] font-medium text-slate-500 dark:text-gray-400">Company Name</div>
+                <div className="font-semibold text-[#0F172A] dark:text-white mt-0.5">{contactPopupVendor.companyName}</div>
+              </div>
+              <div>
+                <div className="text-[11px] font-medium text-slate-500 dark:text-gray-400">Email ID</div>
+                <div className="font-semibold text-[#0F172A] dark:text-white mt-0.5 break-all">{contactPopupVendor.email}</div>
+              </div>
+              <div>
+                <div className="text-[11px] font-medium text-slate-500 dark:text-gray-400">Phone Number</div>
+                <div className="font-semibold text-[#0F172A] dark:text-white mt-0.5">{contactPopupVendor.phone}</div>
+              </div>
+            </div>
+            <div className="flex justify-end pt-2 border-t border-slate-100 dark:border-gray-800">
+              <button
+                type="button"
+                onClick={() => setContactPopupVendor(null)}
+                className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-gray-700 text-xs font-semibold text-slate-700 dark:text-gray-200 hover:bg-slate-50 dark:hover:bg-gray-800"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

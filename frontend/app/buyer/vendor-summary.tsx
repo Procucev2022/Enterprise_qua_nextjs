@@ -343,6 +343,24 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
     BUYER_VENDOR_DIRECTORY_COLUMNS.map((col) => ({ ...col }))
   );
   const [showVendorColumnSettings, setShowVendorColumnSettings] = useState(false);
+  const [submittedRatingRevisions, setSubmittedRatingRevisions] = useState<Record<string, any>>({});
+  const [focusCategoryInView, setFocusCategoryInView] = useState(false);
+  const viewProfileCategoryBtnRef = useRef<HTMLButtonElement | null>(null);
+
+  const DEFAULT_VISIBLE_COLUMN_KEYS = useMemo(
+    () => new Set(['name', 'minorCategories', 'contactPerson', 'phone', 'email', 'source', 'actions']),
+    []
+  );
+  const hasExtraColumnsEnabled = useMemo(
+    () => vendorColumns.some((col) => col.visible && !DEFAULT_VISIBLE_COLUMN_KEYS.has(col.key)),
+    [vendorColumns, DEFAULT_VISIBLE_COLUMN_KEYS]
+  );
+
+  useEffect(() => {
+    if (viewModalOpen && focusCategoryInView) {
+      viewProfileCategoryBtnRef.current?.focus();
+    }
+  }, [viewModalOpen, focusCategoryInView]);
 
   const loadUploadHistory = useCallback(async () => {
     try {
@@ -747,16 +765,20 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
   };
 
   // Open View Profile Modal
-  const handleOpenViewModal = (vendor: any) => {
+  const handleOpenViewModal = (vendor: any, options?: { focusCategory?: boolean }) => {
     const richer =
       mergedVendors.find((v) => (vendor.id && v.id === vendor.id) || (vendor.email && v.email === vendor.email)) ||
       vendor;
+    const resolvedRevision =
+      submittedRatingRevisions[vendor.id] ||
+      submittedRatingRevisions[richer.id] ||
+      (richer as any).latestRatingRevision ||
+      (vendor as any).latestRatingRevision;
     const resolvedRating =
+      normalizeVendorRating(resolvedRevision?.newRating) ??
       normalizeVendorRating(vendor.rating, vendor.score) ??
       normalizeVendorRating(richer.rating, richer.score) ??
-      normalizeVendorRating((richer as any).storeRecord?.rating, (richer as any).storeRecord?.overallScore) ??
-      normalizeVendorRating((richer as any).latestRatingRevision?.newRating) ??
-      normalizeVendorRating((vendor as any).latestRatingRevision?.newRating);
+      normalizeVendorRating((richer as any).storeRecord?.rating, (richer as any).storeRecord?.overallScore);
     const resolvedGstin = String(
       richer.gstin ||
       richer.gst ||
@@ -780,10 +802,12 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
 
     setSelectedVendorForCrud({
       ...richer,
+      ...(resolvedRevision ? { latestRatingRevision: resolvedRevision } : {}),
       ...(resolvedRating !== null ? { rating: resolvedRating } : {}),
       status: resolvedStatus,
       ...(resolvedGstin ? { gstin: resolvedGstin, gst: resolvedGstin } : {}),
     });
+    setFocusCategoryInView(Boolean(options?.focusCategory));
     setViewModalOpen(true);
   };
 
@@ -1104,6 +1128,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
   };
   const closeViewModal = () => {
     setViewModalOpen(false);
+    setFocusCategoryInView(false);
     setSelectedVendorForCrud(null);
   };
   const closeCategoryModal = () => {
@@ -1201,6 +1226,33 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
         selectedVendorForRevision
       );
       if (saved) {
+        const targetId = selectedVendorForRevision.id;
+        const revisionRecord =
+          typeof saved === 'object' && saved !== null
+            ? saved
+            : {
+                timestamp: new Date().toISOString(),
+                qualityScore: Number(qualityScore),
+                costScore: Number(costScore),
+                deliveryScore: Number(deliveryScore),
+                remarks: remarks.trim(),
+                newRating: normalizeVendorRating(selectedVendorForRevision.rating, selectedVendorForRevision.score) ?? 0,
+              };
+        setSubmittedRatingRevisions((prev) => ({
+          ...prev,
+          [targetId]: revisionRecord,
+        }));
+        setSelectedVendorForCrud((prev: any) =>
+          prev && prev.id === targetId
+            ? {
+                ...prev,
+                latestRatingRevision: revisionRecord,
+                ...(typeof (revisionRecord as any).newRating === 'number'
+                  ? { rating: (revisionRecord as any).newRating }
+                  : {}),
+              }
+            : prev
+        );
         setSelectedVendorForRevision(null);
         setRemarks('');
         void refreshFromDB?.();
@@ -1330,7 +1382,16 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
       ...(currentMinors.length > 0 ? { minorCategories: currentMinors } : {}),
     };
   };
-  const mergedVendors = mergeWithEvaluations(reconciledBuyerVendors.map(normalizeBuyerVendorEntry));
+  const mergedVendors = mergeWithEvaluations(reconciledBuyerVendors.map(normalizeBuyerVendorEntry)).map((v) => {
+    const localRev = submittedRatingRevisions[v.id];
+    if (!localRev) return v;
+    return {
+      ...v,
+      latestRatingRevision: localRev,
+      ...(typeof localRev.newRating === 'number' ? { rating: localRev.newRating } : {}),
+      ...(typeof localRev.newCompositeScore === 'number' ? { score: localRev.newCompositeScore } : {}),
+    };
+  });
   const buyerUploadedVendorsList = mergedVendors.filter(isBuyerUploaded);
 
   // Filter categories dynamically (never list empty or placeholder divisions)
@@ -1491,11 +1552,25 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
     return () => el.removeEventListener('wheel', handleShiftWheel);
   }, [hasTableRows]);
 
-  // Vendor Card Renderer
+  // Vendor Table Row Renderer (strict single-line Excel-style row)
   const renderVendorCard = (vendor: any) => {
     const isUploaded = isBuyerUploaded(vendor);
     const canManage = canBuyerManageVendor(vendor, activeBuyerAccount, currentUserSession);
     const originDetails = getVendorOriginDetails(vendor);
+    const sourceKey = String(vendor.source || '').toLowerCase().trim();
+    const sourceBadgeLabel = !isUploaded
+      ? 'Procucev Vendor'
+      : sourceKey === 'buyer_manual' || sourceKey === 'buyer'
+        ? 'Buyer Vendor'
+        : 'Internal Vendor';
+    const sourceBadgeClass = !isUploaded
+      ? 'bg-emerald-50 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/60'
+      : sourceKey === 'buyer_manual' || sourceKey === 'buyer'
+        ? 'bg-sky-50 dark:bg-sky-950/70 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-800/60'
+        : 'bg-indigo-50 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800/60';
+    const inlineRating =
+      normalizeVendorRating(vendor.latestRatingRevision?.newRating) ??
+      normalizeVendorRating(vendor.rating, vendor.score);
 
     // Check if this vendor has submitted a quote in any RFQ
     const vendorNameLower = (vendor.name || '').toLowerCase();
@@ -1548,10 +1623,10 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
     return (
       <tr
         key={vendor.id}
-        className={`hover:bg-slate-50/80 dark:hover:bg-gray-800/40 transition-colors border-b border-slate-100 dark:border-gray-800/60 ${isSelected ? 'bg-indigo-50/30 dark:bg-indigo-950/20' : ''} ${vendorInactive ? 'opacity-75 bg-slate-50/60 dark:bg-gray-900/40' : ''}`}
+        className={`h-10 hover:bg-slate-50/80 dark:hover:bg-gray-800/40 transition-colors whitespace-nowrap ${isSelected ? 'bg-indigo-50/30 dark:bg-indigo-950/20' : ''} ${vendorInactive ? 'opacity-75 bg-slate-50/60 dark:bg-gray-900/40' : ''}`}
       >
         {/* Selection Checkbox */}
-        <td className="py-1.5 px-2.5 w-10 min-w-[40px] text-center align-middle">
+        <td className="py-1.5 px-2 w-9 text-center align-middle border border-slate-200 dark:border-gray-800 whitespace-nowrap">
           <input
             type="checkbox"
             checked={isSelected}
@@ -1562,122 +1637,69 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
           />
         </td>
 
-        {/* 1. Supplier Name */}
-        <td className={getTableColumnClass(vendorColumns, 'name', 'py-1.5 px-2.5 min-w-[260px] max-w-[320px] align-middle')}>
-          <div className="space-y-0.5">
-            <h3
-              className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5 max-w-[240px]"
+        {/* 1. Supplier Name (strictly single-line; inline star pill only, no multi-line revision card) */}
+        <td className={getTableColumnClass(vendorColumns, 'name', 'py-1.5 px-2 align-middle border border-slate-200 dark:border-gray-800 whitespace-nowrap')}>
+          <h3 className="text-xs font-semibold text-slate-900 dark:text-white flex items-center gap-1.5 whitespace-nowrap" title={vendor.name}>
+            <span
+              className="truncate max-w-[165px]"
               title={vendor.name}
             >
-              <span className="truncate block" title={vendor.name}>
-                {vendor.name}
+              {vendor.name}
+            </span>
+            {inlineRating !== null && (
+              <span
+                data-testid={`vendor-rating-pill-${vendor.id}`}
+                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border border-amber-200/80 dark:border-amber-800/60 text-[10px] font-bold tabular-nums shrink-0"
+                title={`Rating: ${inlineRating.toFixed(1)} / 5.0`}
+              >
+                <span>{inlineRating.toFixed(1)}</span>
+                <Star size={10} className="fill-amber-500 text-amber-500 shrink-0" />
               </span>
-              {showEvaluation && hasCompletedEvaluation && typeof vendor.score === 'number' && vendor.score >= 80 && (
-                <ShieldCheck className="text-emerald-500 shrink-0" size={14} />
-              )}
-            </h3>
-
-            {/* Performance Rating Revision Badge / History Line */}
-            {vendor.latestRatingRevision && (
-              <div className="mt-1.5 p-2 rounded-lg bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-900/50 text-[10px] space-y-1 w-full max-w-[280px] shadow-xs">
-                <div className="flex items-center justify-between gap-1 flex-wrap">
-                  <div className="flex items-center gap-1 font-bold text-amber-900 dark:text-amber-300">
-                    <Star size={11} className="fill-amber-500 text-amber-500 shrink-0" />
-                    <span>Buyer Rating Revision: {vendor.latestRatingRevision.newRating} ★</span>
-                    <span className="text-[9.5px] font-semibold text-amber-700 dark:text-amber-400">
-                      ({vendor.latestRatingRevision.newCompositeScore}%)
-                    </span>
-                  </div>
-                  <span
-                    className="text-[9px] font-medium text-slate-500 dark:text-gray-400 truncate max-w-[120px]"
-                    title={vendor.latestRatingRevision.buyerCompany}
-                  >
-                    by {vendor.latestRatingRevision.buyerCompany}
-                  </span>
-                </div>
-
-                <div className="text-[9px] text-slate-500 dark:text-gray-400">
-                  {(() => {
-                    const rawTs = String(vendor.latestRatingRevision.timestamp || '');
-                    const datePart = rawTs.includes('T') ? rawTs.split('T')[0] : rawTs.split(' ')[0];
-                    return datePart || rawTs;
-                  })()}
-                </div>
-
-                {vendor.latestRatingRevision.remarks && (
-                  <p
-                    className="text-slate-600 dark:text-gray-300 italic text-[9.5px] line-clamp-2 leading-tight break-words"
-                    title={vendor.latestRatingRevision.remarks}
-                  >
-                    &ldquo;{vendor.latestRatingRevision.remarks}&rdquo;
-                  </p>
-                )}
-
-                <div className="flex items-center justify-between gap-1 pt-1 border-t border-amber-200/60 dark:border-amber-800/40 text-[9px] flex-wrap">
-                  <span className="text-slate-600 dark:text-gray-400 font-medium">
-                    Quality: {vendor.latestRatingRevision.qualityScore}, Cost: {vendor.latestRatingRevision.costScore}, Delivery: {vendor.latestRatingRevision.deliveryScore}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      vendor.latestRatingRevision && openRatingRevisionEmailModal(vendor.latestRatingRevision)
-                    }
-                    className="font-bold text-indigo-600 dark:text-indigo-400 hover:underline inline-flex items-center gap-0.5 shrink-0"
-                  >
-                    <Mail size={10} /> View Dispatched Email Notice
-                  </button>
-                </div>
-              </div>
             )}
-          </div>
+            {showEvaluation && hasCompletedEvaluation && typeof vendor.score === 'number' && vendor.score >= 80 && (
+              <ShieldCheck className="text-emerald-500 shrink-0" size={14} />
+            )}
+          </h3>
         </td>
 
-        {/* 2. Category (Minor Categories) */}
-        <td className={getTableColumnClass(vendorColumns, 'minorCategories', 'py-1.5 px-2.5 min-w-[160px] align-middle')}>
+        {/* 2. Category (single-line primary category + compact +N pill, or + Add Category opening View Profile) */}
+        <td className={getTableColumnClass(vendorColumns, 'minorCategories', 'py-1.5 px-2 align-middle border border-slate-200 dark:border-gray-800 whitespace-nowrap')}>
           {(() => {
             const normalizedRowMinors = normalizeVendorCategoryList(vendor.minorCategories);
+            const allCategoriesTooltip = normalizedRowMinors.join(', ');
             return (
-              <div className="flex items-center gap-1 flex-wrap max-w-[200px]">
+              <div className="flex items-center gap-1 whitespace-nowrap">
                 {normalizedRowMinors.length > 0 ? (
                   <>
-                    <span className="text-[9px] text-slate-400 font-semibold">{UI_STRINGS.vendorCategorySelect.categoryBadgePrefix}</span>
-                    {normalizedRowMinors.map((m: string) => (
-                      <span
-                        key={m}
-                        title={m}
-                        className="px-1.5 py-0.5 rounded text-[9px] font-semibold bg-indigo-50 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 border border-indigo-200/40 truncate max-w-[110px] inline-block align-middle"
-                      >
-                        {m}
-                      </span>
-                    ))}
-                  </>
-                ) : (
-                  <div className="space-y-0.5">
-                    <span className="text-[10px] text-slate-400 italic">None</span>
-                    <span className="block text-[9px] text-amber-600 dark:text-amber-400 font-semibold">
-                      Category Not Assigned
+                    <span
+                      title={allCategoriesTooltip}
+                      className="px-2 py-0.5 rounded text-[10px] font-semibold bg-indigo-50 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 border border-indigo-200/60 dark:border-indigo-800/50 truncate max-w-[120px] inline-block align-middle"
+                    >
+                      {normalizedRowMinors[0]}
                     </span>
-                  </div>
-                )}
-                {isUploaded && (
+                    {normalizedRowMinors.length > 1 && (
+                      <span
+                        title={allCategoriesTooltip}
+                        data-testid={`vendor-category-extra-${vendor.id}`}
+                        className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-slate-100 dark:bg-gray-800 text-slate-600 dark:text-gray-300 border border-slate-200 dark:border-gray-700 shrink-0"
+                      >
+                        +{normalizedRowMinors.length - 1}
+                      </span>
+                    )}
+                  </>
+                ) : isUploaded || canManage ? (
                   <button
                     type="button"
-                    onClick={() => handleOpenCategoryModal(vendor)}
-                    data-testid={
-                      normalizedRowMinors.length > 0
-                        ? `edit-category-vendor-${vendor.id}`
-                        : `add-category-vendor-${vendor.id}`
-                    }
-                    className={`inline-flex items-center gap-1 text-[10px] font-bold rounded-md px-1.5 py-0.5 transition-colors ${normalizedRowMinors.length === 0
-                      ? 'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 hover:bg-amber-100'
-                      : 'text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/50'
-                      }`}
+                    data-testid={`add-category-vendor-${vendor.id}`}
+                    onClick={() => handleOpenViewModal(vendor, { focusCategory: true })}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 hover:bg-amber-100 dark:hover:bg-amber-900/60 transition-colors whitespace-nowrap cursor-pointer"
+                    title="Assign category in View Profile"
                   >
                     <Tag size={10} />
-                    {normalizedRowMinors.length > 0
-                      ? UI_STRINGS.vendorCategoryEditor.editCategoryButton
-                      : UI_STRINGS.vendorCategoryEditor.addCategoryButton}
+                    <span>+ Add Category</span>
                   </button>
+                ) : (
+                  <span className="text-[11px] text-slate-400 italic whitespace-nowrap">Unassigned</span>
                 )}
               </div>
             );
@@ -1685,59 +1707,51 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
         </td>
 
         {/* 3. Contact Person */}
-        <td className={getTableColumnClass(vendorColumns, 'contactPerson', 'py-1.5 px-2.5 min-w-[150px] max-w-[180px] align-middle text-[11px] text-slate-600 dark:text-gray-300')}>
+        <td className={getTableColumnClass(vendorColumns, 'contactPerson', 'py-1.5 px-2 align-middle text-xs text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-gray-800 whitespace-nowrap')}>
           <div
-            className="truncate font-medium text-slate-700 dark:text-slate-200 max-w-[150px]"
-            title={vendor.contactPerson ? `Contact: ${vendor.contactPerson}` : undefined}
+            className="truncate font-medium max-w-[115px]"
+            title={vendor.contactPerson || undefined}
           >
-            👤 Contact: {vendor.contactPerson}
+            {vendor.contactPerson || '—'}
           </div>
         </td>
 
         {/* 4. Phone */}
-        <td className={getTableColumnClass(vendorColumns, 'phone', 'py-1.5 px-2.5 min-w-[130px] whitespace-nowrap align-middle text-[11px]')}>
+        <td className={getTableColumnClass(vendorColumns, 'phone', 'py-1.5 px-2 align-middle text-xs border border-slate-200 dark:border-gray-800 whitespace-nowrap')}>
           <div
-            className="truncate text-slate-500 dark:text-gray-400 max-w-[140px]"
-            title={vendor.phone}
+            className="truncate tabular-nums text-slate-600 dark:text-gray-300 max-w-[115px]"
+            title={vendor.phone || undefined}
           >
-            📞 {vendor.phone}
+            {vendor.phone || '—'}
           </div>
         </td>
 
         {/* 5. Email */}
-        <td className={getTableColumnClass(vendorColumns, 'email', 'py-1.5 px-2.5 min-w-[190px] max-w-[220px] align-middle text-[11px]')}>
+        <td className={getTableColumnClass(vendorColumns, 'email', 'py-1.5 px-2 align-middle text-xs border border-slate-200 dark:border-gray-800 whitespace-nowrap')}>
           <div
-            className="truncate text-slate-500 dark:text-gray-400 max-w-[180px]"
-            title={vendor.email}
+            className="truncate text-slate-600 dark:text-gray-300 max-w-[165px]"
+            title={vendor.email || undefined}
           >
-            ✉️ {vendor.email}
+            {vendor.email || '—'}
           </div>
         </td>
 
         {/* 6. Primary Source Badge */}
-        <td className={getTableColumnClass(vendorColumns, 'source', 'py-1.5 px-2.5 min-w-[130px] whitespace-nowrap align-middle')}>
-          {isUploaded ? (
-            <span className="px-2 py-0.5 rounded-full text-[9px] font-bold bg-indigo-50 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800/60 inline-flex items-center gap-1 shadow-xs">
-              <UploadCloud size={10} className="text-indigo-600 dark:text-indigo-400" />
-              Internal Vendor
-            </span>
-          ) : (
-            <span className="px-2 py-0.5 rounded-full text-[9px] font-bold bg-emerald-50 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/60 inline-flex items-center gap-1 shadow-xs">
-              <ShieldCheck size={10} className="text-emerald-600 dark:text-emerald-400" />
-              Procucev Vendor
-            </span>
-          )}
+        <td className={getTableColumnClass(vendorColumns, 'source', 'py-1.5 px-2 align-middle border border-slate-200 dark:border-gray-800 whitespace-nowrap')}>
+          <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border inline-flex items-center gap-1 whitespace-nowrap ${sourceBadgeClass}`}>
+            {sourceBadgeLabel}
+          </span>
         </td>
 
         {/* 7. Vendor Code */}
-        <td className={getTableColumnClass(vendorColumns, 'vendorCode', 'py-1.5 px-2.5 min-w-[110px] whitespace-nowrap align-middle font-mono text-[11px] text-slate-600 dark:text-gray-300')}>
+        <td className={getTableColumnClass(vendorColumns, 'vendorCode', 'py-1.5 px-2.5 min-w-[110px] whitespace-nowrap align-middle font-mono text-[11px] text-slate-600 dark:text-gray-300 border border-slate-200 dark:border-gray-800')}>
           <span className="truncate block max-w-[100px]" title={vendor.vendorCode}>
             {vendor.vendorCode}
           </span>
         </td>
 
         {/* 8. Division (Major Category) */}
-        <td className={getTableColumnClass(vendorColumns, 'majorCategory', 'py-1.5 px-2.5 min-w-[140px] max-w-[180px] align-middle')}>
+        <td className={getTableColumnClass(vendorColumns, 'majorCategory', 'py-1.5 px-2.5 min-w-[140px] max-w-[180px] align-middle border border-slate-200 dark:border-gray-800 whitespace-nowrap')}>
           <span
             className={`text-[11px] font-semibold truncate max-w-[160px] inline-block align-middle ${isPlaceholderVendorCategory(vendor.majorCategory)
               ? 'text-amber-600 dark:text-amber-400 italic'
@@ -1756,15 +1770,15 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
         </td>
 
         {/* 9. Secondary Origin Tag */}
-        <td className={getTableColumnClass(vendorColumns, 'origin', 'py-1.5 px-2.5 min-w-[150px] whitespace-nowrap align-middle')}>
+        <td className={getTableColumnClass(vendorColumns, 'origin', 'py-1.5 px-2.5 min-w-[150px] whitespace-nowrap align-middle border border-slate-200 dark:border-gray-800')}>
           <span className={`px-1.5 py-0.5 rounded text-[9px] font-bold border ${originDetails.badgeClass}`}>
             {originDetails.origin}
           </span>
         </td>
 
         {/* 10. RFQ Engagement */}
-        <td className={getTableColumnClass(vendorColumns, 'engagement', 'py-1.5 px-2.5 min-w-[150px] whitespace-nowrap align-middle')}>
-          <div className="flex items-center gap-1 flex-wrap">
+        <td className={getTableColumnClass(vendorColumns, 'engagement', 'py-1.5 px-2.5 min-w-[150px] whitespace-nowrap align-middle border border-slate-200 dark:border-gray-800')}>
+          <div className="flex items-center gap-1 whitespace-nowrap">
             {/* The badge text counts the buyer's RFQs, so it shows a spinner until they have loaded. */}
             {engagement.isEngaged ? (
               <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-900/50 inline-flex items-center gap-0.5">
@@ -1793,7 +1807,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
         </td>
 
         {/* 11. Location */}
-        <td className={getTableColumnClass(vendorColumns, 'location', 'py-1.5 px-2.5 min-w-[160px] max-w-[200px] align-middle text-[11px]')}>
+        <td className={getTableColumnClass(vendorColumns, 'location', 'py-1.5 px-2.5 min-w-[160px] max-w-[200px] align-middle text-[11px] border border-slate-200 dark:border-gray-800 whitespace-nowrap')}>
           {(() => {
             const vendorAddress = vendor.location || `${vendor.city || ''}${vendor.city && vendor.state ? ', ' : ''}${vendor.state || ''}`;
             return (
@@ -1809,40 +1823,34 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
         </td>
 
         {/* 12. AI Score */}
-        <td className={getTableColumnClass(vendorColumns, 'score', 'py-1.5 px-2.5 min-w-[120px] whitespace-nowrap text-center align-middle')}>
+        <td className={getTableColumnClass(vendorColumns, 'score', 'py-1.5 px-2.5 min-w-[120px] whitespace-nowrap text-center align-middle border border-slate-200 dark:border-gray-800')}>
           {showEvaluation && hasCompletedEvaluation && typeof vendor.score === 'number' ? (
-            <div className="space-y-0.5">
-              <div className="text-[9px] uppercase font-bold text-slate-400">Mode 3 AI Score</div>
-              <div className="text-sm font-mono font-black text-indigo-600 dark:text-indigo-400">
-                {vendor.score}%
-              </div>
-            </div>
+            <span className="text-xs font-mono font-black text-indigo-600 dark:text-indigo-400">
+              {vendor.score}%
+            </span>
           ) : (
-            <div className="space-y-0.5">
-              <div className="text-[9px] uppercase font-bold text-slate-400">Mode 3 AI Score</div>
-              <div className="text-[11px] font-semibold text-slate-400 italic">
-                {currentMode === 'mode_1' && !isUploaded
-                  ? 'Hidden (V1 Restriction)'
-                  : isLockedForProcucevV2
-                    ? (
-                      <LoadingValue loading={isRFQListLoading} size={11} label={UI_STRINGS.loadingStates.messages.rfqs}>
-                        Locked (Awaiting Quote)
-                      </LoadingValue>
-                    )
-                    : currentMode === 'mode_2' && isUploaded && !(vendor as any).overlap
-                      ? 'Locked (Buyer Roster Only)'
-                      : 'Not Evaluated'}
-              </div>
-            </div>
+            <span className="text-[11px] font-semibold text-slate-400 italic">
+              {currentMode === 'mode_1' && !isUploaded
+                ? 'Hidden (V1 Restriction)'
+                : isLockedForProcucevV2
+                  ? (
+                    <LoadingValue loading={isRFQListLoading} size={11} label={UI_STRINGS.loadingStates.messages.rfqs}>
+                      Locked (Awaiting Quote)
+                    </LoadingValue>
+                  )
+                  : currentMode === 'mode_2' && isUploaded && !(vendor as any).overlap
+                    ? 'Locked (Buyer Roster Only)'
+                    : 'Not Evaluated'}
+            </span>
           )}
         </td>
 
         {/* 13. Rating */}
-        <td className={getTableColumnClass(vendorColumns, 'rating', 'py-1.5 px-2.5 min-w-[120px] whitespace-nowrap text-center align-middle')}>
+        <td className={getTableColumnClass(vendorColumns, 'rating', 'py-1.5 px-2.5 min-w-[120px] whitespace-nowrap text-center align-middle border border-slate-200 dark:border-gray-800')}>
           {(() => {
             const displayRating = normalizeVendorRating(vendor.rating, vendor.score);
             return displayRating !== null ? (
-              <div className="text-[10px] font-bold text-amber-600 dark:text-amber-400 inline-flex items-center justify-center gap-0.5">
+              <div className="text-[10px] font-bold text-amber-600 dark:text-amber-400 inline-flex items-center justify-center gap-0.5 tabular-nums">
                 <Star size={10} className="fill-amber-500 text-amber-500" /> {displayRating.toFixed(1)} / 5.0
               </div>
             ) : null;
@@ -1850,7 +1858,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
         </td>
 
         {/* 14. Status - Only show ACTIVE or INACTIVE */}
-        <td className={getTableColumnClass(vendorColumns, 'status', 'py-1.5 px-2.5 min-w-[140px] whitespace-nowrap text-center align-middle')}>
+        <td className={getTableColumnClass(vendorColumns, 'status', 'py-1.5 px-2.5 min-w-[140px] whitespace-nowrap text-center align-middle border border-slate-200 dark:border-gray-800')}>
           {vendorInactive ? (
             <span
               data-testid={`status-badge-inactive-${vendor.id}`}
@@ -1872,17 +1880,17 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
           )}
         </td>
 
-        {/* Action Buttons Toolbar (CRUD + Evaluation + Revision) */}
-        <td className={getTableColumnClass(vendorColumns, 'actions', 'py-1.5 px-2.5 min-w-[200px] text-right align-middle whitespace-nowrap')}>
-          <div className="flex items-center gap-1.5 flex-wrap justify-end">
+        {/* Action Buttons Toolbar (Single-line horizontal buttons) */}
+        <td className={getTableColumnClass(vendorColumns, 'actions', 'py-1.5 px-2 text-right align-middle whitespace-nowrap border border-slate-200 dark:border-gray-800')}>
+          <div className="flex items-center gap-1 flex-nowrap justify-end whitespace-nowrap">
             {/* View Profile Modal Button */}
             <button
               type="button"
               onClick={() => handleOpenViewModal(vendor)}
               className="btn btn-secondary btn-xs font-semibold flex items-center gap-1 shadow-xs"
-              title="View complete supplier profile, commercial details, and contact scorecard"
+              title="View Profile"
             >
-              <Eye size={11} className="text-indigo-600 dark:text-indigo-400" /> View Profile
+              <Eye size={11} className="text-indigo-600 dark:text-indigo-400" /> Profile
             </button>
 
             {/* Mark Inactive / Reactivate Button - Only for buyer-owned vendors */}
@@ -2078,8 +2086,8 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
       </div>
 
       {/* Multi-Selection Controls Bar */}
-      <div className="flex items-center justify-between gap-2.5 flex-wrap bg-slate-50 dark:bg-gray-900/60 p-2 sm:p-2.5 rounded-xl border border-slate-200 dark:border-gray-800">
-        <div className="flex items-center gap-2.5">
+      <div className="flex items-center justify-between gap-2.5 bg-slate-50 dark:bg-gray-900/60 p-2 sm:p-2.5 rounded-xl border border-slate-200 dark:border-gray-800">
+        <div className="flex items-center gap-2.5 flex-wrap min-w-0">
           <label className="flex items-center gap-2 text-xs font-bold text-slate-700 dark:text-gray-300 cursor-pointer">
             <input
               type="checkbox"
@@ -2098,70 +2106,69 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
               {selectedVendorIds.length} Selected
             </span>
           )}
-          <button
-            type="button"
-            onClick={createBooleanSetterHandler(setShowVendorColumnSettings, true)}
-            data-testid="vendor-directory-column-settings-btn"
-            aria-label="Column Settings"
-            title="Column Settings"
-            className="btn btn-secondary btn-xs inline-flex items-center gap-1 font-semibold"
-          >
-            <Settings size={12} />
-            <span>Column Settings</span>
-          </button>
+          {selectedVendorIds.length > 0 && (
+            <div className="flex items-center gap-2 flex-wrap">
+              <button
+                type="button"
+                onClick={handleClearSelection}
+                className="btn btn-ghost btn-xs text-slate-500 hover:text-slate-700 dark:text-gray-400 dark:hover:text-gray-200"
+              >
+                Clear Selection
+              </button>
+              <button
+                type="button"
+                onClick={handleExportSelectedCsv}
+                className="btn btn-secondary btn-xs font-semibold"
+              >
+                Export Selected ({selectedVendorIds.length})
+              </button>
+              {(() => {
+                const selectedSet = new Set(selectedVendorIds);
+                const selectedRecords = buyerUploadedVendorsList.filter((v) => selectedSet.has(v.id));
+                const inactiveSelectedCount = selectedRecords.filter((v) => isVendorInactive(v)).length;
+                const activeSelectedCount = Math.max(0, selectedVendorIds.length - inactiveSelectedCount);
+                return (
+                  <>
+                    {activeSelectedCount > 0 && (
+                      <button
+                        type="button"
+                        data-testid="bulk-disable-vendors-button"
+                        onClick={() => handleOpenBulkStatusModal(false)}
+                        className="btn btn-xs font-bold flex items-center gap-1.5 shadow-xs bg-amber-600 hover:bg-amber-700 text-white px-2.5 py-1 rounded-lg transition-colors cursor-pointer"
+                        title={UI_STRINGS.vendorStatusControl.markInactiveTitle}
+                      >
+                        <PowerOff size={12} />
+                        {formatString(UI_STRINGS.vendorStatusControl.bulkDisableButton, { count: activeSelectedCount })}
+                      </button>
+                    )}
+                    {inactiveSelectedCount > 0 && (
+                      <button
+                        type="button"
+                        data-testid="bulk-enable-vendors-button"
+                        onClick={() => handleOpenBulkStatusModal(true)}
+                        className="btn btn-xs font-bold flex items-center gap-1.5 shadow-xs bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 py-1 rounded-lg transition-colors cursor-pointer"
+                        title={UI_STRINGS.vendorStatusControl.markActiveTitle}
+                      >
+                        <Power size={12} />
+                        {formatString(UI_STRINGS.vendorStatusControl.bulkEnableButton, { count: inactiveSelectedCount })}
+                      </button>
+                    )}
+                  </>
+                );
+              })()}
+            </div>
+          )}
         </div>
-        {selectedVendorIds.length > 0 && (
-          <div className="flex items-center gap-2 flex-wrap">
-            <button
-              type="button"
-              onClick={handleClearSelection}
-              className="btn btn-ghost btn-xs text-slate-500 hover:text-slate-700 dark:text-gray-400 dark:hover:text-gray-200"
-            >
-              Clear Selection
-            </button>
-            <button
-              type="button"
-              onClick={handleExportSelectedCsv}
-              className="btn btn-secondary btn-xs font-semibold"
-            >
-              Export Selected ({selectedVendorIds.length})
-            </button>
-            {(() => {
-              const selectedSet = new Set(selectedVendorIds);
-              const selectedRecords = buyerUploadedVendorsList.filter((v) => selectedSet.has(v.id));
-              const inactiveSelectedCount = selectedRecords.filter((v) => isVendorInactive(v)).length;
-              const activeSelectedCount = Math.max(0, selectedVendorIds.length - inactiveSelectedCount);
-              return (
-                <>
-                  {activeSelectedCount > 0 && (
-                    <button
-                      type="button"
-                      data-testid="bulk-disable-vendors-button"
-                      onClick={() => handleOpenBulkStatusModal(false)}
-                      className="btn btn-xs font-bold flex items-center gap-1.5 shadow-xs bg-amber-600 hover:bg-amber-700 text-white px-2.5 py-1 rounded-lg transition-colors cursor-pointer"
-                      title={UI_STRINGS.vendorStatusControl.markInactiveTitle}
-                    >
-                      <PowerOff size={12} />
-                      {formatString(UI_STRINGS.vendorStatusControl.bulkDisableButton, { count: activeSelectedCount })}
-                    </button>
-                  )}
-                  {inactiveSelectedCount > 0 && (
-                    <button
-                      type="button"
-                      data-testid="bulk-enable-vendors-button"
-                      onClick={() => handleOpenBulkStatusModal(true)}
-                      className="btn btn-xs font-bold flex items-center gap-1.5 shadow-xs bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 py-1 rounded-lg transition-colors cursor-pointer"
-                      title={UI_STRINGS.vendorStatusControl.markActiveTitle}
-                    >
-                      <Power size={12} />
-                      {formatString(UI_STRINGS.vendorStatusControl.bulkEnableButton, { count: inactiveSelectedCount })}
-                    </button>
-                  )}
-                </>
-              );
-            })()}
-          </div>
-        )}
+        <button
+          type="button"
+          onClick={createBooleanSetterHandler(setShowVendorColumnSettings, true)}
+          data-testid="vendor-directory-column-settings-btn"
+          aria-label="Column Settings"
+          title="Column Settings"
+          className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-gray-700 shadow-xs transition-colors shrink-0 cursor-pointer"
+        >
+          <Settings size={16} strokeWidth={2} aria-hidden="true" />
+        </button>
       </div>
 
       <ColumnSettingsPopup
@@ -2177,49 +2184,51 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
       <div className="space-y-2.5">
         {buyerFilteredVendors.length > 0 && (
           <div className="rounded-2xl bg-white dark:bg-gray-900/80 border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden flex flex-col">
-            {/* Top horizontal scroller for immediate horizontal scroll without scrolling down */}
-            <div className="flex items-stretch w-full border-b border-slate-200 dark:border-gray-800 bg-slate-50/50 dark:bg-gray-800/50">
-              <div
-                ref={topScrollRef}
-                data-testid="vendor-directory-top-scroller"
-                onScroll={handleTopScroll}
-                className="w-full flex-1 min-w-0 overflow-x-auto overflow-y-hidden vendor-directory-table-scroll focus:outline-none"
-                style={{ height: '14px' }}
-                tabIndex={-1}
-                aria-hidden="true"
-              >
-                <div style={{ width: `${Math.max(tableScrollWidth, 2260)}px`, height: '1px' }} />
-              </div>
-              {hasVerticalOverflow && (
+            {/* Top horizontal scroller (only shown when extra columns beyond the default set are enabled) */}
+            {hasExtraColumnsEnabled && (
+              <div className="flex items-stretch w-full border-b border-slate-200 dark:border-gray-800 bg-slate-50/50 dark:bg-gray-800/50">
                 <div
-                  className="w-[14px] shrink-0 border-l border-slate-200 dark:border-gray-800 vendor-directory-firefox-corner"
+                  ref={topScrollRef}
+                  data-testid="vendor-directory-top-scroller"
+                  onScroll={handleTopScroll}
+                  className="w-full flex-1 min-w-0 overflow-x-auto overflow-y-hidden vendor-directory-table-scroll focus:outline-none"
                   style={{ height: '14px' }}
+                  tabIndex={-1}
                   aria-hidden="true"
-                />
-              )}
-            </div>
+                >
+                  <div style={{ width: `${Math.max(tableScrollWidth, 0)}px`, height: '1px' }} />
+                </div>
+                {hasVerticalOverflow && (
+                  <div
+                    className="w-[14px] shrink-0 border-l border-slate-200 dark:border-gray-800 vendor-directory-firefox-corner"
+                    style={{ height: '14px' }}
+                    aria-hidden="true"
+                  />
+                )}
+              </div>
+            )}
 
             <div className="flex items-stretch w-full">
               <div
                 ref={tableContainerRef}
                 onScroll={handleTableScroll}
                 data-testid="vendor-directory-table-container"
-                className="w-full flex-1 min-w-0 max-w-full overflow-x-auto max-h-[calc(100vh-280px)] overflow-y-auto vendor-directory-table-scroll vendor-directory-main-scroll focus:outline-none"
+                className={`w-full flex-1 min-w-0 max-w-full max-h-[calc(100vh-280px)] overflow-y-auto vendor-directory-table-scroll vendor-directory-main-scroll focus:outline-none ${hasExtraColumnsEnabled ? 'overflow-x-auto' : 'overflow-x-hidden'}`}
                 tabIndex={0}
                 role="region"
                 aria-label="Vendor Directory Table"
               >
-              <table className="w-full text-left text-xs border-collapse min-w-[2260px]">
+              <table className="w-full text-left text-xs border-collapse">
                 <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-gray-800 shadow-xs">
-                  <tr className="bg-slate-50 dark:bg-gray-800/90 border-b border-slate-200 dark:border-gray-800 text-slate-500 dark:text-gray-400 font-bold uppercase tracking-wider text-[10px]">
-                    <th className="py-2 px-2.5 w-10 min-w-[40px] text-center">
+                  <tr className="bg-slate-50 dark:bg-gray-800/90 text-slate-500 dark:text-gray-400 font-bold uppercase tracking-wider text-[10px]">
+                    <th className="py-2 px-2 w-9 text-center border border-slate-200 dark:border-gray-800">
                       <span className="sr-only">Select</span>
                     </th>
                     {/* 1. Supplier Name */}
                     <th
                       onClick={createColumnSortClickHandler('name', setVendorTableSort)}
                       aria-sort={getTableAriaSort(vendorTableSort, 'name')}
-                      className={getTableColumnClass(vendorColumns, 'name', 'py-2 px-2.5 min-w-[260px] cursor-pointer select-none whitespace-nowrap hover:bg-slate-100 dark:hover:bg-gray-800')}
+                      className={getTableColumnClass(vendorColumns, 'name', 'py-2 px-2 cursor-pointer select-none whitespace-nowrap border border-slate-200 dark:border-gray-800 hover:bg-slate-100 dark:hover:bg-gray-800')}
                     >
                       <span className="inline-flex items-center gap-1">Supplier Name <span aria-hidden="true">{getSortIndicatorSymbol(vendorTableSort, 'name')}</span></span>
                     </th>
@@ -2227,23 +2236,23 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
                     <th
                       onClick={createColumnSortClickHandler('minorCategories', setVendorTableSort)}
                       aria-sort={getTableAriaSort(vendorTableSort, 'minorCategories')}
-                      className={getTableColumnClass(vendorColumns, 'minorCategories', 'py-2 px-2.5 min-w-[160px] cursor-pointer select-none whitespace-nowrap hover:bg-slate-100 dark:hover:bg-gray-800')}
+                      className={getTableColumnClass(vendorColumns, 'minorCategories', 'py-2 px-2 cursor-pointer select-none whitespace-nowrap border border-slate-200 dark:border-gray-800 hover:bg-slate-100 dark:hover:bg-gray-800')}
                     >
                       <span className="inline-flex items-center gap-1">{UI_STRINGS.vendorCategorySelect.categoryHeader} <span aria-hidden="true">{getSortIndicatorSymbol(vendorTableSort, 'minorCategories')}</span></span>
                     </th>
-                    {/* 3. Contact Person Name */}
+                    {/* 3. Contact Person */}
                     <th
                       onClick={createColumnSortClickHandler('contactPerson', setVendorTableSort)}
                       aria-sort={getTableAriaSort(vendorTableSort, 'contactPerson')}
-                      className={getTableColumnClass(vendorColumns, 'contactPerson', 'py-2 px-2.5 min-w-[150px] cursor-pointer select-none whitespace-nowrap hover:bg-slate-100 dark:hover:bg-gray-800')}
+                      className={getTableColumnClass(vendorColumns, 'contactPerson', 'py-2 px-2 cursor-pointer select-none whitespace-nowrap border border-slate-200 dark:border-gray-800 hover:bg-slate-100 dark:hover:bg-gray-800')}
                     >
-                      <span className="inline-flex items-center gap-1">Contact Person Name <span aria-hidden="true">{getSortIndicatorSymbol(vendorTableSort, 'contactPerson')}</span></span>
+                      <span className="inline-flex items-center gap-1">Contact Person <span aria-hidden="true">{getSortIndicatorSymbol(vendorTableSort, 'contactPerson')}</span></span>
                     </th>
                     {/* 4. Phone */}
                     <th
                       onClick={createColumnSortClickHandler('phone', setVendorTableSort)}
                       aria-sort={getTableAriaSort(vendorTableSort, 'phone')}
-                      className={getTableColumnClass(vendorColumns, 'phone', 'py-2 px-2.5 min-w-[130px] cursor-pointer select-none whitespace-nowrap hover:bg-slate-100 dark:hover:bg-gray-800')}
+                      className={getTableColumnClass(vendorColumns, 'phone', 'py-2 px-2 cursor-pointer select-none whitespace-nowrap border border-slate-200 dark:border-gray-800 hover:bg-slate-100 dark:hover:bg-gray-800')}
                     >
                       <span className="inline-flex items-center gap-1">Phone <span aria-hidden="true">{getSortIndicatorSymbol(vendorTableSort, 'phone')}</span></span>
                     </th>
@@ -2251,7 +2260,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
                     <th
                       onClick={createColumnSortClickHandler('email', setVendorTableSort)}
                       aria-sort={getTableAriaSort(vendorTableSort, 'email')}
-                      className={getTableColumnClass(vendorColumns, 'email', 'py-2 px-2.5 min-w-[190px] cursor-pointer select-none whitespace-nowrap hover:bg-slate-100 dark:hover:bg-gray-800')}
+                      className={getTableColumnClass(vendorColumns, 'email', 'py-2 px-2 cursor-pointer select-none whitespace-nowrap border border-slate-200 dark:border-gray-800 hover:bg-slate-100 dark:hover:bg-gray-800')}
                     >
                       <span className="inline-flex items-center gap-1">Email <span aria-hidden="true">{getSortIndicatorSymbol(vendorTableSort, 'email')}</span></span>
                     </th>
@@ -2259,7 +2268,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
                     <th
                       onClick={createColumnSortClickHandler('source', setVendorTableSort)}
                       aria-sort={getTableAriaSort(vendorTableSort, 'source')}
-                      className={getTableColumnClass(vendorColumns, 'source', 'py-2 px-2.5 min-w-[130px] cursor-pointer select-none whitespace-nowrap hover:bg-slate-100 dark:hover:bg-gray-800')}
+                      className={getTableColumnClass(vendorColumns, 'source', 'py-2 px-2 cursor-pointer select-none whitespace-nowrap border border-slate-200 dark:border-gray-800 hover:bg-slate-100 dark:hover:bg-gray-800')}
                     >
                       <span className="inline-flex items-center gap-1">Source <span aria-hidden="true">{getSortIndicatorSymbol(vendorTableSort, 'source')}</span></span>
                     </th>
@@ -2267,7 +2276,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
                     <th
                       onClick={createColumnSortClickHandler('vendorCode', setVendorTableSort)}
                       aria-sort={getTableAriaSort(vendorTableSort, 'vendorCode')}
-                      className={getTableColumnClass(vendorColumns, 'vendorCode', 'py-2 px-2.5 min-w-[110px] cursor-pointer select-none whitespace-nowrap hover:bg-slate-100 dark:hover:bg-gray-800')}
+                      className={getTableColumnClass(vendorColumns, 'vendorCode', 'py-2 px-2.5 min-w-[110px] cursor-pointer select-none whitespace-nowrap border border-slate-200 dark:border-gray-800 hover:bg-slate-100 dark:hover:bg-gray-800')}
                     >
                       <span className="inline-flex items-center gap-1">Vendor Code <span aria-hidden="true">{getSortIndicatorSymbol(vendorTableSort, 'vendorCode')}</span></span>
                     </th>
@@ -2275,7 +2284,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
                     <th
                       onClick={createColumnSortClickHandler('majorCategory', setVendorTableSort)}
                       aria-sort={getTableAriaSort(vendorTableSort, 'majorCategory')}
-                      className={getTableColumnClass(vendorColumns, 'majorCategory', 'py-2 px-2.5 min-w-[140px] cursor-pointer select-none whitespace-nowrap hover:bg-slate-100 dark:hover:bg-gray-800')}
+                      className={getTableColumnClass(vendorColumns, 'majorCategory', 'py-2 px-2.5 min-w-[140px] cursor-pointer select-none whitespace-nowrap border border-slate-200 dark:border-gray-800 hover:bg-slate-100 dark:hover:bg-gray-800')}
                     >
                       <span className="inline-flex items-center gap-1">Division <span aria-hidden="true">{getSortIndicatorSymbol(vendorTableSort, 'majorCategory')}</span></span>
                     </th>
@@ -2283,7 +2292,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
                     <th
                       onClick={createColumnSortClickHandler('origin', setVendorTableSort)}
                       aria-sort={getTableAriaSort(vendorTableSort, 'origin')}
-                      className={getTableColumnClass(vendorColumns, 'origin', 'py-2 px-2.5 min-w-[150px] cursor-pointer select-none whitespace-nowrap hover:bg-slate-100 dark:hover:bg-gray-800')}
+                      className={getTableColumnClass(vendorColumns, 'origin', 'py-2 px-2.5 min-w-[150px] cursor-pointer select-none whitespace-nowrap border border-slate-200 dark:border-gray-800 hover:bg-slate-100 dark:hover:bg-gray-800')}
                     >
                       <span className="inline-flex items-center gap-1">Origin <span aria-hidden="true">{getSortIndicatorSymbol(vendorTableSort, 'origin')}</span></span>
                     </th>
@@ -2291,7 +2300,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
                     <th
                       onClick={createColumnSortClickHandler('engagement', setVendorTableSort)}
                       aria-sort={getTableAriaSort(vendorTableSort, 'engagement')}
-                      className={getTableColumnClass(vendorColumns, 'engagement', 'py-2 px-2.5 min-w-[150px] cursor-pointer select-none whitespace-nowrap hover:bg-slate-100 dark:hover:bg-gray-800')}
+                      className={getTableColumnClass(vendorColumns, 'engagement', 'py-2 px-2.5 min-w-[150px] cursor-pointer select-none whitespace-nowrap border border-slate-200 dark:border-gray-800 hover:bg-slate-100 dark:hover:bg-gray-800')}
                     >
                       <span className="inline-flex items-center gap-1">RFQ Engagement <span aria-hidden="true">{getSortIndicatorSymbol(vendorTableSort, 'engagement')}</span></span>
                     </th>
@@ -2299,7 +2308,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
                     <th
                       onClick={createColumnSortClickHandler('location', setVendorTableSort)}
                       aria-sort={getTableAriaSort(vendorTableSort, 'location')}
-                      className={getTableColumnClass(vendorColumns, 'location', 'py-2 px-2.5 min-w-[160px] cursor-pointer select-none whitespace-nowrap hover:bg-slate-100 dark:hover:bg-gray-800')}
+                      className={getTableColumnClass(vendorColumns, 'location', 'py-2 px-2.5 min-w-[160px] cursor-pointer select-none whitespace-nowrap border border-slate-200 dark:border-gray-800 hover:bg-slate-100 dark:hover:bg-gray-800')}
                     >
                       <span className="inline-flex items-center gap-1">Location <span aria-hidden="true">{getSortIndicatorSymbol(vendorTableSort, 'location')}</span></span>
                     </th>
@@ -2307,7 +2316,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
                     <th
                       onClick={createColumnSortClickHandler('score', setVendorTableSort)}
                       aria-sort={getTableAriaSort(vendorTableSort, 'score')}
-                      className={getTableColumnClass(vendorColumns, 'score', 'py-2 px-2.5 min-w-[120px] text-center cursor-pointer select-none whitespace-nowrap hover:bg-slate-100 dark:hover:bg-gray-800')}
+                      className={getTableColumnClass(vendorColumns, 'score', 'py-2 px-2.5 min-w-[120px] text-center cursor-pointer select-none whitespace-nowrap border border-slate-200 dark:border-gray-800 hover:bg-slate-100 dark:hover:bg-gray-800')}
                     >
                       <span className="inline-flex items-center justify-center gap-1">AI Score <span aria-hidden="true">{getSortIndicatorSymbol(vendorTableSort, 'score')}</span></span>
                     </th>
@@ -2315,7 +2324,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
                     <th
                       onClick={createColumnSortClickHandler('rating', setVendorTableSort)}
                       aria-sort={getTableAriaSort(vendorTableSort, 'rating')}
-                      className={getTableColumnClass(vendorColumns, 'rating', 'py-2 px-2.5 min-w-[120px] text-center cursor-pointer select-none whitespace-nowrap hover:bg-slate-100 dark:hover:bg-gray-800')}
+                      className={getTableColumnClass(vendorColumns, 'rating', 'py-2 px-2.5 min-w-[120px] text-center cursor-pointer select-none whitespace-nowrap border border-slate-200 dark:border-gray-800 hover:bg-slate-100 dark:hover:bg-gray-800')}
                     >
                       <span className="inline-flex items-center justify-center gap-1">Rating <span aria-hidden="true">{getSortIndicatorSymbol(vendorTableSort, 'rating')}</span></span>
                     </th>
@@ -2323,12 +2332,12 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
                     <th
                       onClick={createColumnSortClickHandler('status', setVendorTableSort)}
                       aria-sort={getTableAriaSort(vendorTableSort, 'status')}
-                      className={getTableColumnClass(vendorColumns, 'status', 'py-2 px-2.5 min-w-[140px] text-center cursor-pointer select-none whitespace-nowrap hover:bg-slate-100 dark:hover:bg-gray-800')}
+                      className={getTableColumnClass(vendorColumns, 'status', 'py-2 px-2.5 min-w-[140px] text-center cursor-pointer select-none whitespace-nowrap border border-slate-200 dark:border-gray-800 hover:bg-slate-100 dark:hover:bg-gray-800')}
                     >
                       <span className="inline-flex items-center justify-center gap-1">Status <span aria-hidden="true">{getSortIndicatorSymbol(vendorTableSort, 'status')}</span></span>
                     </th>
                     {/* 15. Action */}
-                    <th className={getTableColumnClass(vendorColumns, 'actions', 'py-2 px-2.5 min-w-[200px] text-right whitespace-nowrap')}>Action</th>
+                    <th className={getTableColumnClass(vendorColumns, 'actions', 'py-2 px-2.5 min-w-[220px] text-right whitespace-nowrap border border-slate-200 dark:border-gray-800')}>Action</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-gray-800/60">
@@ -2713,94 +2722,169 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
       {/* ========================================================================= */}
       {/* VIEW VENDOR DETAILS / PROFILE MODAL */}
       {/* ========================================================================= */}
-      {viewModalOpen && selectedVendorForCrud && (
+      {viewModalOpen && selectedVendorForCrud && (() => {
+        const viewDisplayRating =
+          normalizeVendorRating(selectedVendorForCrud.latestRatingRevision?.newRating) ??
+          normalizeVendorRating(selectedVendorForCrud.rating, selectedVendorForCrud.score) ??
+          normalizeVendorRating(selectedVendorForCrud.storeRecord?.rating, selectedVendorForCrud.storeRecord?.overallScore) ??
+          (typeof (selectedVendorForCrud as any).actualRating === 'number' ? (selectedVendorForCrud as any).actualRating : null);
+        const viewInactive = isVendorInactive(selectedVendorForCrud);
+        const viewCanManage = canBuyerManageVendor(selectedVendorForCrud, activeBuyerAccount, currentUserSession);
+        const viewAddress =
+          selectedVendorForCrud.location ||
+          `${selectedVendorForCrud.city || ''}${selectedVendorForCrud.city && selectedVendorForCrud.state ? ', ' : ''}${selectedVendorForCrud.state || ''} ${selectedVendorForCrud.country || 'India'}`.trim();
+
+        return (
         <div
           className="modal-overlay !z-[1100]"
           data-testid="view-vendor-modal-backdrop"
           onClick={handleBackdropClick(closeViewModal)}
         >
-          <div className="modal-content max-w-2xl p-6 bg-white dark:bg-gray-900 text-slate-900 dark:text-white rounded-2xl shadow-2xl border border-indigo-200 dark:border-indigo-800 animate-fade-in max-h-[92vh] flex flex-col">
-            {/* Modal Header */}
-            <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-gray-800 shrink-0">
-              <div className="flex items-center gap-2.5">
-                <div className="p-2.5 rounded-xl bg-indigo-50 dark:bg-indigo-950 text-indigo-600 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-800/60">
-                  <Building2 size={24} />
+          <div className="modal-content max-w-5xl w-[92vw] p-6 bg-white dark:bg-gray-900 text-slate-900 dark:text-white rounded-2xl shadow-2xl border border-indigo-200 dark:border-indigo-800 animate-fade-in max-h-[92vh] flex flex-col">
+            {/* Compact Single-Row Top Header */}
+            <div className="flex items-center justify-between gap-3 pb-3.5 border-b border-slate-200 dark:border-gray-800 shrink-0">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="p-2 rounded-xl bg-indigo-50 dark:bg-indigo-950 text-indigo-600 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-800/60 shrink-0">
+                  <Building2 size={20} />
                 </div>
-                <div>
-                  <h3 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                    {selectedVendorForCrud.name}
-                    {isVendorInactive(selectedVendorForCrud) && (
-                      <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800">
-                        {UI_STRINGS.vendorStatusControl.inactiveBadge}
-                      </span>
-                    )}
-                  </h3>
-                  <p className="text-xs text-slate-500 dark:text-gray-400">
-                    Comprehensive supplier registration, compliance, and taxonomy profile.
-                  </p>
-                </div>
+                <h3 className="text-base font-bold text-slate-900 dark:text-white truncate" title={selectedVendorForCrud.name}>
+                  {selectedVendorForCrud.name}
+                </h3>
+                <span
+                  data-testid="view-profile-header-rating"
+                  className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800/60 shrink-0 tabular-nums whitespace-nowrap"
+                >
+                  <Star size={12} className="fill-amber-500 text-amber-500 shrink-0" />
+                  {viewDisplayRating !== null ? `${viewDisplayRating.toFixed(1)} / 5.0` : '—'}
+                </span>
+                <span
+                  data-testid="view-profile-header-status"
+                  className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border shrink-0 whitespace-nowrap ${
+                    viewInactive
+                      ? 'bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800'
+                      : 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                  }`}
+                >
+                  {viewInactive ? UI_STRINGS.vendorStatusControl.inactiveBadge : UI_STRINGS.vendorStatusControl.activeBadge}
+                </span>
               </div>
               <button
                 type="button"
                 onClick={closeViewModal}
-                className="text-slate-400 hover:text-slate-900 dark:hover:text-white p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-gray-800"
+                className="text-slate-400 hover:text-slate-900 dark:hover:text-white p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-gray-800 shrink-0"
               >
                 <X size={20} />
               </button>
             </div>
 
-            {/* Modal Body */}
-            <div className="overflow-y-auto my-3 space-y-4 pr-1 text-xs">
-              {/* Score & Key Highlights Bar */}
-              <div className="p-4 rounded-xl bg-gradient-to-r from-indigo-50 to-purple-50/50 dark:from-indigo-950/40 dark:to-purple-950/30 border border-indigo-200/60 dark:border-indigo-800/50 grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-center">
-                <div className="p-2 bg-white dark:bg-gray-900 rounded-lg border border-slate-200 dark:border-gray-800">
-                  <span className="text-[10px] text-slate-400 uppercase font-bold block">Rating</span>
-                  <div className="font-extrabold text-amber-600 text-sm mt-0.5 flex items-center justify-center gap-1">
-                    <Star size={13} className="fill-amber-500 text-amber-500" />
-                    {(() => {
-                      const displayRating =
-                        normalizeVendorRating(selectedVendorForCrud.rating, selectedVendorForCrud.score) ??
-                        normalizeVendorRating(selectedVendorForCrud.latestRatingRevision?.newRating) ??
-                        normalizeVendorRating(selectedVendorForCrud.storeRecord?.rating, selectedVendorForCrud.storeRecord?.overallScore) ??
-                        (typeof (selectedVendorForCrud as any).actualRating === 'number' ? (selectedVendorForCrud as any).actualRating : null);
-                      return displayRating !== null ? `${displayRating.toFixed(1)} / 5.0` : '—';
-                    })()}
+            {/* Modal Body: 4 Full-Width Stacked Rows */}
+            <div className="overflow-y-auto my-3.5 space-y-3 pr-1 text-xs">
+              {/* Row 1: CONTACT & FACILITY INFORMATION (Single 4-Column Row, Single-Line Labels & Values) */}
+              <div className="p-4 rounded-xl bg-slate-50/70 dark:bg-gray-950 border border-slate-200 dark:border-gray-800 space-y-2.5">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-700 dark:text-gray-300 flex items-center gap-1.5">
+                  <MapPin size={13} className="text-indigo-600" /> Contact &amp; Facility Information
+                </span>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-[1fr_1.6fr_0.95fr_1.25fr] gap-5 text-slate-700 dark:text-gray-300">
+                  <div className="min-w-0">
+                    <span className="text-slate-400 block text-[10px] font-semibold whitespace-nowrap">Primary Contact Person:</span>
+                    <span
+                      className="font-semibold text-slate-900 dark:text-white block whitespace-nowrap truncate"
+                      title={
+                        selectedVendorForCrud.contactDesignation
+                          ? `${selectedVendorForCrud.contactPerson || '—'} (${selectedVendorForCrud.contactDesignation})`
+                          : selectedVendorForCrud.contactPerson || '—'
+                      }
+                    >
+                      {selectedVendorForCrud.contactPerson || '—'}
+                    </span>
                   </div>
-                </div>
-
-                {/* Status card - Only show ACTIVE/INACTIVE */}
-                <div className="p-2 bg-white dark:bg-gray-900 rounded-lg border border-slate-200 dark:border-gray-800">
-                  <span className="text-[10px] text-slate-400 uppercase font-bold block">Status</span>
-                  <div
-                    className={`font-bold text-[10.5px] mt-0.5 truncate ${
-                      isVendorInactive(selectedVendorForCrud)
-                        ? 'text-rose-600 dark:text-rose-400'
-                        : 'text-emerald-600 dark:text-emerald-400'
-                    }`}
-                  >
-                    {isVendorInactive(selectedVendorForCrud)
-                      ? UI_STRINGS.vendorStatusControl.inactiveBadge
-                      : UI_STRINGS.vendorStatusControl.activeBadge}
+                  <div className="min-w-0">
+                    <span className="text-slate-400 block text-[10px] font-semibold whitespace-nowrap">Official Email:</span>
+                    <span
+                      className="font-mono text-indigo-600 dark:text-indigo-400 block whitespace-nowrap truncate"
+                      title={selectedVendorForCrud.email || undefined}
+                    >
+                      {selectedVendorForCrud.email || '—'}
+                    </span>
+                  </div>
+                  <div className="min-w-0">
+                    <span className="text-slate-400 block text-[10px] font-semibold whitespace-nowrap">Phone / Mobile:</span>
+                    <span
+                      className="tabular-nums block whitespace-nowrap truncate"
+                      title={selectedVendorForCrud.phone || undefined}
+                    >
+                      {selectedVendorForCrud.phone || '—'}
+                    </span>
+                  </div>
+                  <div className="min-w-0">
+                    <span className="text-slate-400 block text-[10px] font-semibold whitespace-nowrap">Location / Address:</span>
+                    <span
+                      className="block whitespace-nowrap truncate"
+                      title={viewAddress || undefined}
+                    >
+                      {viewAddress || '—'}
+                    </span>
                   </div>
                 </div>
               </div>
 
-              {/* Taxonomy Details */}
-              <div className="p-4 rounded-xl bg-slate-50 dark:bg-gray-950 border border-slate-200 dark:border-gray-800 space-y-2">
+              {/* Row 2: STATUTORY & FINANCIAL REGISTRATION (Single 4-Column Row) */}
+              <div className="p-4 rounded-xl bg-slate-50/70 dark:bg-gray-950 border border-slate-200 dark:border-gray-800 space-y-2.5">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-700 dark:text-gray-300 flex items-center gap-1.5">
+                  <FileCheck size={13} className="text-indigo-600 dark:text-indigo-400" /> {UI_STRINGS.vendorStatutory.viewHeading}
+                </span>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5 text-slate-700 dark:text-gray-300 font-mono text-[11px]">
+                  <div className="min-w-0">
+                    <span className="text-slate-400 font-sans block text-[10px] font-semibold whitespace-nowrap">{UI_STRINGS.vendorStatutory.gstLabel}</span>
+                    <strong data-testid="view-statutory-gstin" className="block whitespace-nowrap truncate">
+                      {statutoryText(
+                        selectedVendorForCrud.gstin ||
+                        selectedVendorForCrud.gst ||
+                        (selectedVendorForCrud as any).gstNumber ||
+                        (selectedVendorForCrud as any).raw?.gstin ||
+                        (selectedVendorForCrud as any).raw?.gstNumber ||
+                        (selectedVendorForCrud as any).storeRecord?.gstin
+                      )}
+                    </strong>
+                  </div>
+                  <div className="min-w-0">
+                    <span className="text-slate-400 font-sans block text-[10px] font-semibold whitespace-nowrap">{UI_STRINGS.vendorStatutory.panLabel}</span>
+                    <strong data-testid="view-statutory-pan" className="block whitespace-nowrap truncate">{statutoryText(usablePan(selectedVendorForCrud.pan))}</strong>
+                  </div>
+                  <div className="min-w-0">
+                    <span className="text-slate-400 font-sans block text-[10px] font-semibold whitespace-nowrap">{UI_STRINGS.vendorStatutory.msmeLabel}</span>
+                    <span data-testid="view-statutory-msme" className="block whitespace-nowrap truncate">{statutoryText(selectedVendorForCrud.msme)}</span>
+                  </div>
+                  <div className="min-w-0">
+                    <span className="text-slate-400 font-sans block text-[10px] font-semibold whitespace-nowrap">{UI_STRINGS.vendorStatutory.turnoverLabel}</span>
+                    <span className="font-sans font-semibold block whitespace-nowrap truncate" data-testid="view-statutory-turnover">{statutoryText(selectedVendorForCrud.annualTurnover)}</span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Row 3: PROCUREMENT TAXONOMY & PRODUCTS */}
+              <div
+                data-testid="view-profile-taxonomy-row"
+                className={`p-4 rounded-xl bg-slate-50/70 dark:bg-gray-950 border border-slate-200 dark:border-gray-800 space-y-2.5 ${
+                  focusCategoryInView ? 'ring-2 ring-amber-400/80' : ''
+                }`}
+              >
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[11px] font-bold uppercase tracking-wider text-slate-700 dark:text-gray-300 flex items-center gap-1.5">
                     <Layers size={13} className="text-indigo-600" /> Procurement Taxonomy &amp; Products
                   </span>
-                  {canBuyerManageVendor(selectedVendorForCrud, activeBuyerAccount, currentUserSession) && (
+                  {viewCanManage && (
                     <button
+                      ref={viewProfileCategoryBtnRef}
                       type="button"
                       data-testid="view-profile-edit-category-button"
                       onClick={() => {
                         const vendor = selectedVendorForCrud;
                         setViewModalOpen(false);
+                        setFocusCategoryInView(false);
                         handleOpenCategoryModal(vendor);
                       }}
-                      className="btn btn-secondary btn-xs font-semibold flex items-center gap-1"
+                      className="btn btn-secondary btn-xs font-semibold flex items-center gap-1 shrink-0"
                     >
                       <Tag size={11} />
                       {normalizeVendorCategoryList(selectedVendorForCrud.minorCategories).length > 0
@@ -2809,7 +2893,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
                     </button>
                   )}
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-slate-700 dark:text-gray-300">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-slate-700 dark:text-gray-300">
                   <div>
                     <span className="text-slate-400 block text-[10px] font-semibold">{UI_STRINGS.vendorCategorySelect.divisionViewPrefix}</span>
                     <strong className={isPlaceholderVendorCategory(selectedVendorForCrud.majorCategory) ? 'text-amber-600 dark:text-amber-400 italic' : 'text-slate-900 dark:text-white'}>
@@ -2820,7 +2904,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
                   </div>
                   <div>
                     <span className="text-slate-400 block text-[10px] font-semibold">Categories:</span>
-                    <div className="flex flex-wrap gap-1 mt-1">
+                    <div className="flex flex-wrap gap-1.5 mt-1">
                       {(() => {
                         const viewMinors = normalizeVendorCategoryList(selectedVendorForCrud.minorCategories);
                         return viewMinors.length > 0 ? (
@@ -2841,100 +2925,86 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
                 </div>
               </div>
 
-              {/* Contact & Facility Address */}
-              <div className="p-4 rounded-xl bg-slate-50 dark:bg-gray-950 border border-slate-200 dark:border-gray-800 space-y-2">
-                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-700 dark:text-gray-300 block flex items-center gap-1.5">
-                  <MapPin size={13} className="text-indigo-600" /> Contact &amp; Facility Information
-                </span>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-slate-700 dark:text-gray-300">
-                  <div>
-                    <span className="text-slate-400 block text-[10px] font-semibold">Primary Contact Person:</span>
-                    <span className="font-semibold text-slate-900 dark:text-white">
-                      {selectedVendorForCrud.contactPerson || '—'}
-                    </span>
-                    {selectedVendorForCrud.contactDesignation && (
-                      <span className="block text-[10px] text-slate-500">
-                        ({selectedVendorForCrud.contactDesignation})
-                      </span>
-                    )}
-                  </div>
-                  <div>
-                    <span className="text-slate-400 block text-[10px] font-semibold">Official Email:</span>
-                    <span className="font-mono text-indigo-600 dark:text-indigo-400">
-                      {selectedVendorForCrud.email}
-                    </span>
-                  </div>
-                  <div>
-                    <span className="text-slate-400 block text-[10px] font-semibold">Phone / Mobile:</span>
-                    <span>{selectedVendorForCrud.phone || '—'}</span>
-                  </div>
-                  <div>
-                    <span className="text-slate-400 block text-[10px] font-semibold">Location / Address:</span>
-                    <span>
-                      {selectedVendorForCrud.location ||
-                        `${selectedVendorForCrud.city || ''}, ${selectedVendorForCrud.state || ''} ${selectedVendorForCrud.country || 'India'
-                        }`}
-                    </span>
-                  </div>
-                </div>
-              </div>
-
-              {/* Statutory & Financial Compliance: read-only, from the supplier's registration */}
-              <div className="p-4 rounded-xl bg-slate-50 dark:bg-gray-950 border border-slate-200 dark:border-gray-800 space-y-2">
-                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-700 dark:text-gray-300 flex items-center gap-1.5">
-                  <FileCheck size={13} className="text-indigo-600 dark:text-indigo-400" /> {UI_STRINGS.vendorStatutory.viewHeading}
-                </span>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-slate-700 dark:text-gray-300 font-mono text-[11px]">
-                  <div>
-                    <span className="text-slate-400 font-sans block text-[10px] font-semibold">{UI_STRINGS.vendorStatutory.gstLabel}</span>
-                    <strong data-testid="view-statutory-gstin">
-                      {statutoryText(
-                        selectedVendorForCrud.gstin ||
-                        selectedVendorForCrud.gst ||
-                        (selectedVendorForCrud as any).gstNumber ||
-                        (selectedVendorForCrud as any).raw?.gstin ||
-                        (selectedVendorForCrud as any).raw?.gstNumber ||
-                        (selectedVendorForCrud as any).storeRecord?.gstin
-                      )}
-                    </strong>
-                  </div>
-                  <div>
-                    <span className="text-slate-400 font-sans block text-[10px] font-semibold">{UI_STRINGS.vendorStatutory.panLabel}</span>
-                    <strong data-testid="view-statutory-pan">{statutoryText(usablePan(selectedVendorForCrud.pan))}</strong>
-                  </div>
-                  <div>
-                    <span className="text-slate-400 font-sans block text-[10px] font-semibold">{UI_STRINGS.vendorStatutory.msmeLabel}</span>
-                    <span data-testid="view-statutory-msme">{statutoryText(selectedVendorForCrud.msme)}</span>
-                  </div>
-                  <div>
-                    <span className="text-slate-400 font-sans block text-[10px] font-semibold">{UI_STRINGS.vendorStatutory.turnoverLabel}</span>
-                    <span className="font-sans font-semibold" data-testid="view-statutory-turnover">{statutoryText(selectedVendorForCrud.annualTurnover)}</span>
-                  </div>
-                </div>
-              </div>
-
-              {/* Latest Rating Revision History if any */}
-              {selectedVendorForCrud.latestRatingRevision && (
-                <div className="p-4 rounded-xl bg-amber-50/70 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/50 space-y-1.5">
-                  <div className="flex items-center justify-between text-amber-900 dark:text-amber-300 font-bold">
+              {/* Row 4: Rating & Review (Latest Rating Revision) */}
+              {selectedVendorForCrud.latestRatingRevision ? (
+                <div
+                  data-testid="view-profile-rating-revision-card"
+                  className="p-4 rounded-xl bg-amber-50/70 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/50 space-y-1.5"
+                >
+                  <div className="flex items-center justify-between gap-2 text-amber-900 dark:text-amber-300 font-bold">
                     <span className="flex items-center gap-1.5">
                       <Star size={13} className="fill-amber-500 text-amber-500" /> Latest Rating Revision
                     </span>
-                    <span className="text-[10px] font-normal text-slate-500">
+                    <span className="text-[10px] font-normal text-slate-500 dark:text-gray-400 tabular-nums">
                       {selectedVendorForCrud.latestRatingRevision.timestamp}
                     </span>
                   </div>
-                  <p className="italic text-slate-700 dark:text-gray-300">
-                    &ldquo;{selectedVendorForCrud.latestRatingRevision.remarks}&rdquo;
-                  </p>
-                  <div className="flex items-center gap-3 text-[10px] text-slate-600 dark:text-gray-400 pt-1">
-                    <span>Quality: {selectedVendorForCrud.latestRatingRevision.qualityScore}</span>
-                    <span>Cost: {selectedVendorForCrud.latestRatingRevision.costScore}</span>
-                    <span>Delivery: {selectedVendorForCrud.latestRatingRevision.deliveryScore}</span>
-                    <span className="font-bold text-amber-700 dark:text-amber-400">
-                      → Rating: {selectedVendorForCrud.latestRatingRevision.newRating} ★
+                  {selectedVendorForCrud.latestRatingRevision.remarks && (
+                    <p className="italic text-slate-700 dark:text-gray-300">
+                      &ldquo;{selectedVendorForCrud.latestRatingRevision.remarks}&rdquo;
+                    </p>
+                  )}
+                  <div className="flex items-center justify-between gap-3 flex-wrap pt-1 text-[11px] text-slate-600 dark:text-gray-400">
+                    <div className="flex items-center gap-3 flex-wrap">
+                      <span>Quality: {selectedVendorForCrud.latestRatingRevision.qualityScore}</span>
+                      <span>Cost: {selectedVendorForCrud.latestRatingRevision.costScore}</span>
+                      <span>Delivery: {selectedVendorForCrud.latestRatingRevision.deliveryScore}</span>
+                      <span className="font-bold text-amber-700 dark:text-amber-400">
+                        → Rating: {selectedVendorForCrud.latestRatingRevision.newRating} ★
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          selectedVendorForCrud.latestRatingRevision &&
+                          openRatingRevisionEmailModal(selectedVendorForCrud.latestRatingRevision)
+                        }
+                        className="font-bold text-indigo-600 dark:text-indigo-400 hover:underline inline-flex items-center gap-1"
+                      >
+                        <Mail size={11} /> View Dispatched Email Notice
+                      </button>
+                      {ENABLE_VENDOR_RATING && viewCanManage && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const target = selectedVendorForCrud;
+                            setViewModalOpen(false);
+                            openRevisionModal(target);
+                          }}
+                          className="btn btn-amber btn-xs font-bold flex items-center gap-1"
+                        >
+                          <Star size={11} className="fill-current" /> Revise Rating
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div
+                  data-testid="view-profile-rating-revision-card"
+                  className="p-4 rounded-xl bg-amber-50/40 dark:bg-amber-950/20 border border-amber-200/70 dark:border-amber-900/40 flex items-center justify-between gap-3"
+                >
+                  <div className="flex items-center gap-2 text-amber-900 dark:text-amber-300 font-bold">
+                    <Star size={13} className="fill-amber-500 text-amber-500" />
+                    <span>Latest Rating Revision</span>
+                    <span className="text-[11px] font-normal text-slate-500 dark:text-gray-400">
+                      — No rating revisions recorded yet.
                     </span>
                   </div>
+                  {ENABLE_VENDOR_RATING && viewCanManage && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const target = selectedVendorForCrud;
+                        setViewModalOpen(false);
+                        openRevisionModal(target);
+                      }}
+                      className="btn btn-amber btn-xs font-bold flex items-center gap-1 shrink-0"
+                    >
+                      <Star size={11} className="fill-current" /> Revise Rating
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -3010,7 +3080,8 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* ========================================================================= */}
       {/* ASSIGN / UPDATE VENDOR CATEGORY MODAL */}

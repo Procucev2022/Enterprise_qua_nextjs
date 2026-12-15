@@ -22,6 +22,7 @@ import {
   extendRFQ,
   fetchVendorRfqCredits,
   downloadAndUnlockRFQ,
+  fetchBuyerDashboardVendorSummary,
 } from '@/lib/rfqClient';
 import { authClient } from '@/lib/authClient';
 import { logger } from '@/lib/logger';
@@ -2858,6 +2859,54 @@ describe('rfqClient.requestVendorCategoryUpdateEmail', () => {
       });
       await fetchAllVendors({ page: 1, pageSize: 20 });
       expect((global.fetch as jest.Mock).mock.calls[0][1].signal).toBeUndefined();
+    });
+  });
+
+  describe('rfqClient.fetchBuyerDashboardVendorSummary', () => {
+    test('returns vendor counts and category distribution on 200 OK', async () => {
+      jest.spyOn(authClient, 'getToken').mockReturnValue('tok-123');
+      global.fetch = jest.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          yourVendorsCount: 11,
+          procucevNetworkVendorsCount: 2032,
+          networkCategoryCounts: { pipes: 120 },
+          snapshotCutoffDate: '2026-12-13T00:00:00.000Z',
+        }),
+      });
+
+      const res = await fetchBuyerDashboardVendorSummary();
+      expect(res).toEqual({
+        yourVendorsCount: 11,
+        procucevNetworkVendorsCount: 2032,
+        networkCategoryCounts: { pipes: 120 },
+        snapshotCutoffDate: '2026-12-13T00:00:00.000Z',
+      });
+    });
+
+    test('returns null on non-OK HTTP response or network failure', async () => {
+      jest.spyOn(authClient, 'getToken').mockReturnValue(null);
+      global.fetch = jest.fn().mockResolvedValue({ ok: false, status: 500 });
+      expect(await fetchBuyerDashboardVendorSummary()).toBeNull();
+
+      global.fetch = jest.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({}),
+      });
+      expect(await fetchBuyerDashboardVendorSummary()).toEqual({
+        yourVendorsCount: 0,
+        procucevNetworkVendorsCount: 0,
+        networkCategoryCounts: {},
+        snapshotCutoffDate: null,
+      });
+
+      const abortErr = new Error('aborted');
+      abortErr.name = 'AbortError';
+      global.fetch = jest.fn().mockRejectedValue(abortErr);
+      expect(await fetchBuyerDashboardVendorSummary()).toBeNull();
+
+      global.fetch = jest.fn().mockRejectedValue(new Error('Network down'));
+      expect(await fetchBuyerDashboardVendorSummary()).toBeNull();
     });
   });
 });

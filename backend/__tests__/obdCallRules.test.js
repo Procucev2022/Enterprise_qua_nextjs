@@ -229,4 +229,71 @@ describe('obdCallRules', () => {
     expect(obdCallRules.firstCallDelayMinutes(rules, 'auto_matched_network')).toBe(360);
     expect(obdCallRules.firstCallDelayMinutes([], 'auto_matched_network')).toBeNull();
   });
+
+  describe('one call per vendor per day', () => {
+    // 2026-12-09 14:00 IST
+    const now = new Date('2026-12-09T08:30:00.000Z');
+    const nextDay = '2026-12-09T18:30:00.000Z'; // 2026-12-10 00:00 IST
+    const at = (minutesAgo) => new Date(now.getTime() - minutesAgo * 60000).toISOString();
+
+    test('the day starts at local (IST) midnight', () => {
+      expect(obdCallRules.startOfCallDay(now).toISOString()).toBe('2026-12-08T18:30:00.000Z');
+      expect(obdCallRules.startOfCallDay(new Date('2026-12-09T19:00:00.000Z')).toISOString()).toBe('2026-12-09T18:30:00.000Z');
+      expect(obdCallRules.startOfCallDay(now, 0).toISOString()).toBe('2026-12-09T00:00:00.000Z');
+    });
+
+    test('the daily limit defaults to 2 and is read from OBD_MAX_CALLS_PER_VENDOR_PER_DAY', () => {
+      expect(obdCallRules.getMaxCallsPerVendorPerDay()).toBe(2);
+      process.env.OBD_MAX_CALLS_PER_VENDOR_PER_DAY = '1';
+      expect(obdCallRules.getMaxCallsPerVendorPerDay()).toBe(1);
+      process.env.OBD_MAX_CALLS_PER_VENDOR_PER_DAY = '0';
+      expect(obdCallRules.getMaxCallsPerVendorPerDay()).toBe(2);
+      process.env.OBD_MAX_CALLS_PER_VENDOR_PER_DAY = '50';
+      expect(obdCallRules.getMaxCallsPerVendorPerDay()).toBe(10);
+    });
+
+    test('the first call of the day goes out', () => {
+      expect(obdCallRules.decideDailyVendorCall([], { now })).toEqual({ action: 'call' });
+      expect(obdCallRules.decideDailyVendorCall(undefined, { now })).toEqual({ action: 'call' });
+    });
+
+    test('one more call only when the earlier call was not picked up', () => {
+      for (const status of ['no_answer', 'busy', 'failed', 'ringing']) {
+        expect(obdCallRules.decideDailyVendorCall([{ status, created_at: at(40) }], { now, maxPerDay: 2 })).toEqual({ action: 'call' });
+      }
+    });
+
+    test('a vendor who picked up is not called again that day', () => {
+      expect(obdCallRules.decideDailyVendorCall([{ status: 'answered', created_at: at(40) }], { now, maxPerDay: 2 }))
+        .toEqual({ action: 'defer', reason: 'vendor_answered_today', fireAt: new Date(nextDay) });
+      // even when a later call went unanswered
+      expect(obdCallRules.decideDailyVendorCall([
+        { status: 'no_answer', created_at: at(10) }, { status: 'answered', created_at: at(200) },
+      ], { now, maxPerDay: 5 }).reason).toBe('vendor_answered_today');
+    });
+
+    test('no more than the daily limit', () => {
+      const two = [{ status: 'no_answer', created_at: at(200) }, { status: 'no_answer', created_at: at(100) }];
+      expect(obdCallRules.decideDailyVendorCall(two, { now, maxPerDay: 2 }))
+        .toEqual({ action: 'defer', reason: 'vendor_daily_call_limit', fireAt: new Date(nextDay) });
+      expect(obdCallRules.decideDailyVendorCall([{ status: 'no_answer', created_at: at(40) }], { now, maxPerDay: 1 }).reason)
+        .toBe('vendor_daily_call_limit');
+    });
+
+    test('waits for the result of a recent call, then gives up for the day', () => {
+      expect(obdCallRules.decideDailyVendorCall([{ status: 'queued', created_at: at(20) }], { now }))
+        .toEqual({ action: 'defer', reason: 'waiting_for_previous_call_result', fireAt: new Date(now.getTime() + 30 * 60000) });
+      expect(obdCallRules.decideDailyVendorCall([{ status: 'sent', created_at: at(119) }], { now }).reason).toBe('waiting_for_previous_call_result');
+      expect(obdCallRules.decideDailyVendorCall([{ status: 'initiated', created_at: at(5) }], { now }).reason).toBe('waiting_for_previous_call_result');
+      expect(obdCallRules.decideDailyVendorCall([{ status: 'initiated', created_at: at(130) }], { now }).reason).toBe('previous_call_result_unknown');
+      expect(obdCallRules.decideDailyVendorCall([{ status: 'queued', created_at: at(150) }], { now }))
+        .toEqual({ action: 'defer', reason: 'previous_call_result_unknown', fireAt: new Date(nextDay) });
+      expect(obdCallRules.decideDailyVendorCall([{ status: 'queued' }], { now }).reason).toBe('previous_call_result_unknown');
+    });
+
+    test('an unclear result waits for the next day', () => {
+      expect(obdCallRules.decideDailyVendorCall([{ status: 'completed', created_at: at(60) }], { now }).reason).toBe('previous_call_completed');
+      expect(obdCallRules.decideDailyVendorCall([{ created_at: at(60) }, null], { now }).reason).toBe('previous_call_unknown');
+    });
+  });
 });

@@ -815,6 +815,7 @@ describe('Qua AI Transactional Email Templates Suite', () => {
       expect(result.html).toContain('user-select: all');
       expect(result.html).toContain('>vendor@supplier.com</code>');
       expect(result.html).toContain('>Temp@1234</code>');
+      expect(result.html).toContain('>9876543210</code>');
     });
   });
 });

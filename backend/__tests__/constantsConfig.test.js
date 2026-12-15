@@ -938,7 +938,7 @@ describe('config/constants.js environment-only configuration', () => {
       CREDIT_APPROVER_EMAIL: 'credit@corp.test',
       DAILY_RFQ_REPORT_EMAILS: 'ops@corp.test, lead@corp.test',
       EMAIL_GATEWAY_ADDRESS: 'buyer-intake@corp.test',
-      VENDOR_EMAIL_GATEWAY_ADDRESS: 'vendor-intake@corp.test',
+      VENDOR_DIRECT_RFQ_EMAIL_ADDRESS: 'vendor-intake@corp.test',
     });
     expect(constants.APPROVER_CONFIG.map((approver) => approver.email)).toEqual(['director@corp.test', 'management@corp.test', 'manager@corp.test']);
     expect(constants.CREDIT_APPROVAL_APPROVERS).toEqual(['Srinu Sir', 'Rao Sir', 'Sudheer Sir']);
@@ -1050,8 +1050,6 @@ describe('free trial credits, moved message objects and ticket constants', () =>
     expect(duplicates).toEqual([]);
     expect(rawWrangler).toContain('quateam@procucev.com');
     expect(rawWrangler).toContain('sudheer.kangala@procucev.com');
-    expect(rawWrangler).not.toContain('anshul.goel@procucev.com');
-    expect(rawWrangler).not.toContain('gmtrfq@procucev.com');
     expect(constantsSource).toContain('EXCLUDED_DAILY_REPORT_RECIPIENTS');
 
     expect(wrangler.triggers?.crons).toContain('* * * * *');
@@ -1065,6 +1063,14 @@ describe('free trial credits, moved message objects and ticket constants', () =>
     expect(prodVars.GMAIL_SENDER_EMAIL).toBe('rfq@procucev.com');
     expect(prodVars.EMAIL_GATEWAY_AUTO_REGISTER).toBe('true');
     expect(prodVars.EMAIL_GATEWAY_TRUSTED_FORWARDERS).toBe('invitations@procucev.com,invitations@procucev.store');
+    expect(prodVars.DAILY_RFQ_REPORT_EMAILS).not.toContain('gmtrfq@procucev.com');
+    expect(prodVars.DAILY_RFQ_REPORT_EMAILS).not.toContain('anshul.goel@procucev.com');
+    expect(prodVars.VENDOR_INVITE_GATEWAY_ENABLED).toBe('true');
+    expect(prodVars.VENDOR_DIRECT_RFQ_GATEWAY_ENABLED).toBe('true');
+    expect(prodVars.VENDOR_INVITE_EMAIL_ADDRESS).toBe('invitations@procucev.com');
+    expect(prodVars.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS).toBe('gmtrfq@procucev.com');
+    expect(prodVars.VENDOR_EMAIL_GATEWAY_ENABLED).toBeUndefined();
+    expect(prodVars.VENDOR_SMTP_USER).toBeUndefined();
 
     const productionVars = wrangler.env?.production?.vars || {};
     expect(productionVars.EMAIL_GATEWAY_ENABLED).toBe('true');
@@ -1077,6 +1083,7 @@ describe('free trial credits, moved message objects and ticket constants', () =>
     expect(wrangler.env?.production?.r2_buckets?.[0]?.bucket_name).toBe('procucev-prod');
 
     const testVars = wrangler.env?.test?.vars || {};
+    expect(testVars.DAILY_RFQ_REPORT_EMAILS).not.toContain('anshul.goel@procucev.com');
     expect(testVars.EMAIL_GATEWAY_ENABLED).toBe('true');
     expect(testVars.EMAIL_GATEWAY_POLL_MS).toBe('60000');
     expect(testVars.EMAIL_GATEWAY_AUTO_REGISTER).toBe('true');
@@ -1086,17 +1093,20 @@ describe('free trial credits, moved message objects and ticket constants', () =>
     expect(testVars.OTP_GMAIL_SENDER_EMAIL).toBe('notificationsprocucev@gmail.com');
     expect(testVars.SMTP_USER).toBe('notificationsprocucev@gmail.com');
     expect(testVars.SMTP_FROM).toBe('notificationsprocucev@gmail.com');
-    expect(testVars.VENDOR_EMAIL_GATEWAY_ENABLED).toBe('true');
     expect(testVars.VENDOR_INVITE_GATEWAY_ENABLED).toBe('true');
     expect(testVars.VENDOR_DIRECT_RFQ_GATEWAY_ENABLED).toBe('true');
     expect(testVars.VENDOR_INVITE_EMAIL_ADDRESS).toBe('invitationsprocucev@gmail.com');
-    expect(testVars.VENDOR_INVITE_GMAIL_SENDER_EMAIL).toBe('invitationsprocucev@gmail.com');
     expect(testVars.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS).toBe('gmtrfqprocucev@gmail.com');
-    expect(testVars.VENDOR_DIRECT_RFQ_GMAIL_SENDER_EMAIL).toBe('gmtrfqprocucev@gmail.com');
-    expect(testVars.VENDOR_EMAIL_GATEWAY_USER).toBe('gmtrfqprocucev@gmail.com');
-    expect(testVars.VENDOR_EMAIL_GATEWAY_ADDRESS).toBe('gmtrfqprocucev@gmail.com');
-    expect(testVars.VENDOR_GMAIL_SENDER_EMAIL).toBe('gmtrfqprocucev@gmail.com');
-    expect(testVars.VENDOR_SMTP_USER).toBe('gmtrfqprocucev@gmail.com');
+    expect(testVars.RFQ_MINOR_SHORTFALL_ALERT_EMAILS).toBe(
+      'gmtrfqprocucev@gmail.com,anshul.goel@procucev.com,veerababu.v@procucev.com'
+    );
+    expect(testVars.VENDOR_EMAIL_GATEWAY_ENABLED).toBeUndefined();
+    expect(testVars.VENDOR_INVITE_GMAIL_SENDER_EMAIL).toBeUndefined();
+    expect(testVars.VENDOR_DIRECT_RFQ_GMAIL_SENDER_EMAIL).toBeUndefined();
+    expect(testVars.VENDOR_EMAIL_GATEWAY_USER).toBeUndefined();
+    expect(testVars.VENDOR_EMAIL_GATEWAY_ADDRESS).toBeUndefined();
+    expect(testVars.VENDOR_GMAIL_SENDER_EMAIL).toBeUndefined();
+    expect(testVars.VENDOR_SMTP_USER).toBeUndefined();
   });
 
   test('QUOTE_FAILURE_ALERT and VENDOR_QUOTE_SUPPORT_CC exclude quateam@procucev.com and default to gmtrfq, anshul, veerababu', () => {

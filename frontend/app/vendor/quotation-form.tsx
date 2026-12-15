@@ -4,7 +4,7 @@ import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react'
 import { useRouter } from 'next/navigation';
 import { useApp } from '@/lib/store';
 import { authClient } from '@/lib/authClient';
-import { createBackdropClickHandler, formatFileSize, registerOutsideClickClose } from '@/lib/constants';
+import { createBackdropClickHandler, formatFileSize, isMode2ProcucevAssignment, normalizeSourcingMode, registerOutsideClickClose, RFQ_MODES } from '@/lib/constants';
 import { submitRFQInquiry } from '@/lib/rfqClient';
 import { downloadVendorQuotationExcel } from '@/lib/bidComparisonExport';
 import { fetchSubscriptionPricing, type SubscriptionPricingResponse } from '@/lib/subscriptionPaymentClient';
@@ -621,12 +621,18 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
     const rfqRecord = rfqs.find((r) => r.rfqNumber === rfqNumber);
     if (!rfq && !rfqRecord) return false;
 
+    const mode = String(rfq?.sourcingMode || rfqRecord?.sourcingMode || '').toLowerCase().trim();
+    const isMode2 = normalizeSourcingMode(mode) === RFQ_MODES.MODE_2;
+
+    if (isMode2 && (isMode2ProcucevAssignment(rfq) || isMode2ProcucevAssignment(rfqRecord))) {
+      return false;
+    }
+
     // If RFQ's minor category matches vendor's category AND pincode matches, display in My Enquiries
-    if (checkCategoryAndPincodeMatch(rfqNumber)) {
+    if (!isMode2 && checkCategoryAndPincodeMatch(rfqNumber)) {
       return true;
     }
 
-    const mode = String(rfq?.sourcingMode || rfqRecord?.sourcingMode || '').toLowerCase().trim();
     const isV0 = mode === 'mode_0' || mode === 'v0' || mode === 'version_0';
     if (isV0) {
       return false;
@@ -1963,7 +1969,7 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                     
                     const isQuoteSubmitted = !!quote || opp.status === 'submitted';
                     const quoteSubmittedAt = quote?.submittedAt || null;
-                    const isWithin48h = isQuoteSubmitted && quoteSubmittedAt && (Date.now() - new Date(quoteSubmittedAt).getTime() < 48 * 60 * 60 * 1000);
+                    const isWithin48h = !isDirectBuyer && isQuoteSubmitted && quoteSubmittedAt && (Date.now() - new Date(quoteSubmittedAt).getTime() < 48 * 60 * 60 * 1000);
                     const isBuyerProtected48h = Boolean(isWithin48h) || Boolean(opp.buyerDetailsHidden) || Boolean((rfqRecord as { buyerDetailsHidden?: boolean } | undefined)?.buyerDetailsHidden);
                     const canViewBuyerDetails = !isBuyerProtected48h && (isDirectBuyer || (isQuoteSubmitted && !isWithin48h));
 
@@ -2067,10 +2073,16 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                             </div>
                           ) : isBuyerProtected48h ? (
                             <div className="flex items-center gap-1.5 text-amber-600 dark:text-amber-400">
-                              <span className="font-semibold text-xs text-slate-500 dark:text-gray-400 italic">Protected (48h privacy)</span>
+                              <span className="font-semibold text-xs text-slate-500 dark:text-gray-400 italic">
+                                Protected
+                              </span>
                               <span
                                 className="p-1 rounded-md bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 cursor-help inline-flex items-center"
-                                title="Buyer details remain confidential for 48 hours following quotation submission in accordance with procurement privacy rules."
+                                title={
+                                  isWithin48h
+                                    ? 'Buyer details remain confidential for 48 hours following quotation submission in accordance with procurement privacy rules.'
+                                    : 'Buyer details are protected until you submit a quotation.'
+                                }
                               >
                                 <Lock size={11} />
                               </span>
@@ -2144,7 +2156,7 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                                 Latest reply: {latestInquiry.reply}
                               </span>
                             )}
-                            {!isLocked && opp.status !== 'Closed' && opp.status !== 'Expired' && (
+                            {opp.status !== 'Closed' && opp.status !== 'Expired' && (
                               <button
                                 type="button"
                                 onClick={() => openInquiryModal(opp)}

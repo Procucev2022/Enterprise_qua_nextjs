@@ -228,7 +228,7 @@ function renderWizard(overrides: Partial<WizardProps> = {}) {
   return { props, ...view };
 }
 
-const dispatchButton = () => screen.getByRole('button', { name: /Create & Dispatch RFQ/i });
+const dispatchButton = () => screen.getByRole('button', { name: /Create RFQ/i });
 
 /** A far-future target date, so the date field stays valid whenever the suite runs. */
 const FUTURE_TARGET_DATE = '2099-12-01';
@@ -1541,12 +1541,12 @@ describe('IngestionWizard coverage: dispatch confirmation dialog', () => {
 
 describe('IngestionWizard coverage: free-quota controls', () => {
   it.each([
-    ['quota notice under the form', 1],
-    ['footer action bar', 2],
+    ['top quota banner', 0],
+    ['footer action bar', 1],
   ])('switches to Mode 0 from the %s', (_label, position) => {
     renderWizard({ forceSubscription: 'free_trial', forceRemainingFreeRFQs: 0 });
     const switchButtons = screen.getAllByRole('button', { name: EXTRACTION.useV0Action });
-    expect(switchButtons).toHaveLength(3);
+    expect(switchButtons).toHaveLength(2);
 
     fireEvent.click(switchButtons[position]);
 

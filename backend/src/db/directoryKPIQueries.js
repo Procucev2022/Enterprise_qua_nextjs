@@ -18,6 +18,20 @@ const KPI_R2_KEYS = Object.freeze({
 });
 const inFlightKpiQueries = new Map();
 
+async function invalidateDirectoryKpiCache() {
+  inFlightKpiQueries.clear();
+  const binding = r2Client.getBinding();
+  if (binding && typeof binding.delete === 'function') {
+    for (const key of Object.values(KPI_R2_KEYS)) {
+      try {
+        await binding.delete(key);
+      } catch {
+        // Non-fatal R2 cache invalidation
+      }
+    }
+  }
+}
+
 /**
  * Reads cached directory KPI counts from the native Workers R2 binding when fresh.
  * Returns null when R2 is unbound (Node/tests), missing, expired, or unreadable.
@@ -162,6 +176,14 @@ async function getBuyerDirectoryKPIStatsFromDB() {
   if (!pool.hasStorage()) {
     return computeBuyerKPIStatsFromAccounts(storeService.getBuyerAccounts() || []);
   }
+  const excludeVendorUsersClause = `
+    NOT EXISTS (
+      SELECT 1 FROM "user" u
+      JOIN role r ON r.uuid = u.role_uuid
+      WHERE u.uuid = buyer_accounts.id
+        AND lower(r.role_name) IN ('vendor', 'vendorpartner', 'partialvendor', 'registration')
+    )
+  `;
   const pgSql = `
     SELECT 
       COUNT(*)::int AS total_buyers,
@@ -172,6 +194,7 @@ async function getBuyerDirectoryKPIStatsFromDB() {
       COUNT(CASE WHEN raw->>'sourcingMode' = 'Mode_2' THEN 1 END)::int AS mode_2,
       COUNT(CASE WHEN raw->>'sourcingMode' = 'Mode_3' THEN 1 END)::int AS mode_3
     FROM buyer_accounts
+    WHERE ${excludeVendorUsersClause}
   `;
   const d1Sql = `
     SELECT 
@@ -183,6 +206,7 @@ async function getBuyerDirectoryKPIStatsFromDB() {
       CAST(COUNT(CASE WHEN json_extract(raw, '$.sourcingMode') = 'Mode_2' THEN 1 END) AS INTEGER) AS mode_2,
       CAST(COUNT(CASE WHEN json_extract(raw, '$.sourcingMode') = 'Mode_3' THEN 1 END) AS INTEGER) AS mode_3
     FROM buyer_accounts
+    WHERE ${excludeVendorUsersClause}
   `;
   try {
     const counts = await getCachedKpiCounts(KPI_R2_KEYS.BUYER, async () => {
@@ -284,4 +308,5 @@ module.exports = {
   computeSellerKPIStatsFromVendors,
   getBuyerDirectoryKPIStatsFromDB,
   getSellerDirectoryKPIStatsFromDB,
+  invalidateDirectoryKpiCache,
 };

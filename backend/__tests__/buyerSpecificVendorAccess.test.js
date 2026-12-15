@@ -581,7 +581,7 @@ Lead Time: 25 days
 
     test('vendor uses 1 credit quoting V0/V2/V3 RFQ, and gets 403 upgradeRequired when credits are 0', async () => {
       vendorX.freeQuotationCredits = 1;
-      vendorX.unlockedRfqIds = [rfqV0.id];
+      vendorX.unlockedRfqIds = [rfqV0.id, rfqV2.id];
 
       const quoteRes1 = await request(app)
         .post(`/api/rfqs/${rfqV0.id}/quotes`)

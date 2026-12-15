@@ -102,6 +102,46 @@ describe('obdCallQueries', () => {
     expect(await obdCallQueries.getOpenCallCampaignsForPhone('9876543210', 'x')).toEqual([]);
   });
 
+  test('lists every call of one ICS campaign, old and per-phone keys', async () => {
+    pool.query.mockResolvedValueOnce({ rows: [{ campaign_id: 'C9:9876543210' }, { campaign_id: 'C9:9876543211' }] });
+    expect(await obdCallQueries.getCallsForCampaign('C9')).toHaveLength(2);
+    const [sql, params] = pool.query.mock.calls[0];
+    expect(sql).toMatch(/campaign_id = \$1 OR campaign_id LIKE \$2/);
+    expect(params).toEqual(['C9', 'C9:%']);
+    pool.query.mockResolvedValueOnce(undefined);
+    expect(await obdCallQueries.getCallsForCampaign('C9')).toEqual([]);
+    expect(await obdCallQueries.getCallsForCampaign('')).toEqual([]);
+    pool.hasStorage.mockReturnValue(false);
+    expect(await obdCallQueries.getCallsForCampaign('C9')).toEqual([]);
+  });
+
+  test('lists every call to a phone since a time', async () => {
+    pool.query.mockResolvedValueOnce({ rows: [{ campaign_id: 'A' }] });
+    expect(await obdCallQueries.getCallsForPhoneSince(9100000001, '2026-12-08T18:30:00.000Z')).toEqual([{ campaign_id: 'A' }]);
+    const [sql, params] = pool.query.mock.calls[0];
+    expect(sql).toMatch(/WHERE phone = \$1 AND created_at >= \$2/);
+    expect(sql).not.toMatch(/status =/i);
+    expect(params).toEqual(['9100000001', '2026-12-08T18:30:00.000Z']);
+    pool.query.mockResolvedValueOnce(undefined);
+    expect(await obdCallQueries.getCallsForPhoneSince('9100000001', 'x')).toEqual([]);
+    expect(await obdCallQueries.getCallsForPhoneSince('', 'x')).toEqual([]);
+    expect(await obdCallQueries.getCallsForPhoneSince('9100000001', '')).toEqual([]);
+    pool.hasStorage.mockReturnValue(false);
+    expect(await obdCallQueries.getCallsForPhoneSince('9100000001', 'x')).toEqual([]);
+  });
+
+  test('lists the calls created since a time', async () => {
+    pool.query.mockResolvedValueOnce({ rows: [{ campaign_id: 'A' }] });
+    expect(await obdCallQueries.getCallsCreatedSince('2026-12-09T07:00:00.000Z')).toEqual([{ campaign_id: 'A' }]);
+    expect(pool.query.mock.calls[0][0]).toMatch(/WHERE created_at >= /);
+    expect(pool.query.mock.calls[0][1]).toEqual(['2026-12-09T07:00:00.000Z']);
+    pool.query.mockResolvedValueOnce(undefined);
+    expect(await obdCallQueries.getCallsCreatedSince('x')).toEqual([]);
+    expect(await obdCallQueries.getCallsCreatedSince('')).toEqual([]);
+    pool.hasStorage.mockReturnValue(false);
+    expect(await obdCallQueries.getCallsCreatedSince('x')).toEqual([]);
+  });
+
   test('completes a campaign, rounding duration and trimming fields', async () => {
     expect(await obdCallQueries.completeCallCampaign('C', { status: 'answered', duration: '12.6', dtmf: 1 })).toBe(true);
     expect(pool.query.mock.calls[0][1].slice(0, 4)).toEqual(['C', 'answered', 13, '1']);

@@ -29,7 +29,6 @@ import {
   Mail,
   UploadCloud,
   Pencil,
-  Layers,
   Users,
   Wallet,
   Clock,
@@ -50,8 +49,24 @@ const RFQ = UI_STRINGS.rfqSummary;
 const EDIT = UI_STRINGS.rfqEdit;
 
 /** Page sizes offered by the portfolio table. */
-const PAGE_SIZE_OPTIONS = [5, 10, 20, 50] as const;
-const DEFAULT_PAGE_SIZE = 10;
+const PAGE_SIZE_OPTIONS = [10, 20, 50, 100] as const;
+const DEFAULT_PAGE_SIZE = 100;
+
+/**
+ * Builds compact page number buttons with ellipsis (e.g. [1, 2, 3, 4, 5, 'ellipsis', 100]).
+ */
+export function getPaginationItems(currentPage: number, totalPages: number): Array<number | 'ellipsis'> {
+  if (totalPages <= 7) {
+    return Array.from({ length: totalPages }, (_, i) => i + 1);
+  }
+  if (currentPage <= 4) {
+    return [1, 2, 3, 4, 5, 'ellipsis', totalPages];
+  }
+  if (currentPage >= totalPages - 3) {
+    return [1, 'ellipsis', totalPages - 4, totalPages - 3, totalPages - 2, totalPages - 1, totalPages];
+  }
+  return [1, 'ellipsis', currentPage - 1, currentPage, currentPage + 1, 'ellipsis', totalPages];
+}
 
 /** Sentinel meaning "no filter applied" for the dropdown filters. */
 const ALL = 'all';
@@ -205,6 +220,8 @@ export default function RFQSummary({ onViewQuotes, onCreateRFQ, onViewDetails }:
   );
   const [showColumnSettings, setShowColumnSettings] = useState(false);
 
+  const tableContainerRef = useRef<HTMLDivElement | null>(null);
+
   const sortedRFQs = useMemo(() => sortTableRows(filteredRFQs, tableSort), [filteredRFQs, tableSort]);
 
   // Clamp the page so removing rows via a filter can never leave a blank page.
@@ -212,6 +229,11 @@ export default function RFQSummary({ onViewQuotes, onCreateRFQ, onViewDetails }:
   const currentPage = Math.min(page, totalPages);
   const startIndex = (currentPage - 1) * pageSize;
   const visibleRFQs = sortedRFQs.slice(startIndex, startIndex + pageSize);
+
+  const paginationItems = useMemo(
+    () => getPaginationItems(currentPage, totalPages),
+    [currentPage, totalPages]
+  );
 
   const resetToFirstPage = () => setPage(1);
 
@@ -271,7 +293,7 @@ export default function RFQSummary({ onViewQuotes, onCreateRFQ, onViewDetails }:
       },
       ai_extraction: {
         icon: <Sparkles size={10} />,
-        label: RFQ.sourceAiExtraction || 'AI Extraction',
+        label: RFQ.sourceAiExtraction,
         tone: 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800',
       },
     };
@@ -326,7 +348,7 @@ export default function RFQSummary({ onViewQuotes, onCreateRFQ, onViewDetails }:
   ];
 
   return (
-    <div className="space-y-2.5 animate-fade-in pb-4">
+    <div className="w-full max-w-full min-w-0 px-3 py-2 box-border overflow-x-hidden flex flex-col min-h-[calc(100vh-88px)] gap-2 animate-fade-in">
       {/* ── Top Action Bar ── */}
       <div className="flex items-center justify-end">
         <button onClick={onCreateRFQ} className="btn btn-primary btn-sm font-bold flex items-center gap-1.5 shrink-0 shadow-sm">
@@ -335,17 +357,17 @@ export default function RFQSummary({ onViewQuotes, onCreateRFQ, onViewDetails }:
       </div>
 
       {/* ── KPI strip ── */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
         {kpiCards.map((card) => (
           <div
             key={card.key}
-            className="glass-panel p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80"
+            className="min-w-0 glass-panel px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80"
           >
             <div className="flex items-center justify-between">
               <span className="text-[10px] uppercase font-bold text-slate-450 dark:text-gray-450">{card.label}</span>
-              <div className={`p-1.5 rounded-lg ${card.tone}`}>{card.icon}</div>
+              <div className={`p-1 rounded-lg ${card.tone}`}>{card.icon}</div>
             </div>
-            <div className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white mt-1 mono">
+            <div className="text-lg sm:text-xl font-black text-slate-900 dark:text-white mt-0.5 mono">
               <LoadingValue loading={isRFQListLoading} size={20}>{card.value}</LoadingValue>
             </div>
           </div>
@@ -353,19 +375,15 @@ export default function RFQSummary({ onViewQuotes, onCreateRFQ, onViewDetails }:
       </div>
 
       {/* ── Sourcing mode distribution ── */}
-      <div className="glass-panel p-2.5 sm:p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80 space-y-2">
-        <h2 className="text-xs font-bold text-slate-800 dark:text-gray-200 flex items-center gap-1.5">
-          <Layers size={14} className="text-indigo-600 dark:text-indigo-400" />
-          {RFQ.modeDistributionTitle}
-        </h2>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-2.5 text-xs">
+      <div className="glass-panel p-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-xs">
           {SOURCING_MODES.map((mode) => {
             const count = summary.bySourcingMode[mode.id] || 0;
             const share = summary.totalRFQs === 0 ? 0 : Math.round((count / summary.totalRFQs) * 100);
             return (
               <div
                 key={mode.id}
-                className="p-2 sm:p-2.5 rounded-lg bg-slate-50 dark:bg-gray-950 border border-slate-200 dark:border-gray-800 space-y-1 flex flex-col justify-between"
+                className="p-2 rounded-lg bg-slate-50 dark:bg-gray-950 border border-slate-200 dark:border-gray-800 space-y-1 flex flex-col justify-between"
               >
                 <div className="flex items-center justify-between">
                   {modeBadge(mode.id)}
@@ -395,11 +413,11 @@ export default function RFQSummary({ onViewQuotes, onCreateRFQ, onViewDetails }:
       </div>
 
       {/* ── Filters ── */}
-      <div className="glass-panel p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80 space-y-2.5">
-        <div className="flex flex-col lg:flex-row lg:items-end gap-2.5">
-          <div className="flex-1 space-y-1">
+      <div className="w-full max-w-full min-w-0 glass-panel py-2.5 px-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80">
+        <div className="flex flex-col lg:flex-row lg:flex-wrap lg:items-end gap-2.5 min-w-0">
+          <div className="flex-1 min-w-[200px] space-y-1">
             <label htmlFor="rfq-search" className="text-[10px] uppercase font-bold text-slate-450 dark:text-gray-450">
-              {RFQ.searchLabel}
+              {formatString(RFQ.searchLabel, { shown: filteredRFQs.length, total: summary.totalRFQs })}
             </label>
             <div className="relative">
               <Search
@@ -458,7 +476,7 @@ export default function RFQSummary({ onViewQuotes, onCreateRFQ, onViewDetails }:
               <option value={ALL}>{RFQ.allModes}</option>
               {SOURCING_MODES.map((mode) => (
                 <option key={mode.id} value={mode.id}>
-                  {mode.code} — {mode.shortLabel}
+                  {mode.code}
                 </option>
               ))}
             </select>
@@ -479,7 +497,7 @@ export default function RFQSummary({ onViewQuotes, onCreateRFQ, onViewDetails }:
             >
               {/* All Sources is always first and resets the filter. */}
               <option value={ALL}>{RFQ.allSources}</option>
-              {/* Static options: AI RFQ Create, Email Gateway, Manual Entry.
+              {/* Static options: Email, Upload RFQ, Manual RFQ.
                   Always rendered so buyers can filter by source even before
                   any RFQs of that type exist in the portfolio. */}
               {intakeSourceOptions.map((opt) => (
@@ -489,24 +507,16 @@ export default function RFQSummary({ onViewQuotes, onCreateRFQ, onViewDetails }:
               ))}
             </select>
           </div>
-        </div>
 
-        <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-gray-400">
-          <span>
-            <LoadingValue loading={isRFQListLoading} size={11}>
-              {formatString(RFQ.resultCount, { shown: filteredRFQs.length, total: summary.totalRFQs })}
-            </LoadingValue>
-          </span>
           <button
             type="button"
             onClick={createBooleanSetterHandler(setShowColumnSettings, true)}
             data-testid="rfq-summary-column-settings-btn"
             aria-label={RFQ.columnSettings}
             title={RFQ.columnSettings}
-            className="btn btn-secondary btn-xs inline-flex items-center gap-1 font-semibold"
+            className="h-9 w-9 p-0 inline-flex items-center justify-center rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-gray-700 shadow-xs shrink-0 cursor-pointer"
           >
-            <Settings size={12} />
-            <span>{RFQ.columnSettings}</span>
+            <Settings size={16} strokeWidth={2} className="text-slate-700 dark:text-slate-200 shrink-0" />
           </button>
         </div>
       </div>
@@ -535,9 +545,13 @@ export default function RFQSummary({ onViewQuotes, onCreateRFQ, onViewDetails }:
           </button>
         </div>
       ) : (
-        <div className="glass-panel rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80 overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs min-w-[980px] border-collapse">
+        <div className="flex-1 flex flex-col min-h-0 min-w-0 glass-panel rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80 overflow-hidden w-full max-w-full">
+          <div
+            ref={tableContainerRef}
+            data-testid="rfq-summary-table-container"
+            className="flex-1 min-h-[360px] max-h-[calc(100vh-300px)] overflow-auto no-scrollbar w-full max-w-full min-w-0"
+          >
+            <table className="w-full text-left text-xs border-collapse">
               <caption className="sr-only">{RFQ.tableCaption}</caption>
               <thead className="sticky top-0 z-10 bg-slate-100 dark:bg-gray-950 text-slate-700 dark:text-gray-300 text-[10px] uppercase tracking-wider font-bold border-b border-slate-200 dark:border-gray-800">
                 <tr>
@@ -545,15 +559,23 @@ export default function RFQSummary({ onViewQuotes, onCreateRFQ, onViewDetails }:
                     scope="col"
                     onClick={createColumnSortClickHandler('rfqNumber', setTableSort)}
                     aria-sort={getTableAriaSort(tableSort, 'rfqNumber')}
-                    className={getTableColumnClass(columns, 'rfqNumber', 'px-2.5 py-2 cursor-pointer select-none whitespace-nowrap hover:bg-slate-200/60 dark:hover:bg-gray-800')}
+                    className={getTableColumnClass(columns, 'rfqNumber', 'px-2.5 py-2 cursor-pointer select-none whitespace-nowrap border-r border-slate-200 dark:border-gray-800 hover:bg-slate-200/60 dark:hover:bg-gray-800')}
                   >
                     <span className="inline-flex items-center gap-1">{RFQ.colRfqNumber} <span aria-hidden="true">{getSortIndicatorSymbol(tableSort, 'rfqNumber')}</span></span>
                   </th>
                   <th
                     scope="col"
+                    onClick={createColumnSortClickHandler('createdAt', setTableSort)}
+                    aria-sort={getTableAriaSort(tableSort, 'createdAt')}
+                    className={getTableColumnClass(columns, 'createdAt', 'px-2.5 py-2 cursor-pointer select-none whitespace-nowrap border-r border-slate-200 dark:border-gray-800 hover:bg-slate-200/60 dark:hover:bg-gray-800')}
+                  >
+                    <span className="inline-flex items-center gap-1">{RFQ.colDateCreated} <span aria-hidden="true">{getSortIndicatorSymbol(tableSort, 'createdAt')}</span></span>
+                  </th>
+                  <th
+                    scope="col"
                     onClick={createColumnSortClickHandler('title', setTableSort)}
                     aria-sort={getTableAriaSort(tableSort, 'title')}
-                    className={getTableColumnClass(columns, 'title', 'px-2.5 py-2 cursor-pointer select-none whitespace-nowrap hover:bg-slate-200/60 dark:hover:bg-gray-800')}
+                    className={getTableColumnClass(columns, 'title', 'px-2.5 py-2 cursor-pointer select-none whitespace-nowrap border-r border-slate-200 dark:border-gray-800 hover:bg-slate-200/60 dark:hover:bg-gray-800')}
                   >
                     <span className="inline-flex items-center gap-1">{RFQ.colTitle} <span aria-hidden="true">{getSortIndicatorSymbol(tableSort, 'title')}</span></span>
                   </th>
@@ -561,7 +583,7 @@ export default function RFQSummary({ onViewQuotes, onCreateRFQ, onViewDetails }:
                     scope="col"
                     onClick={createColumnSortClickHandler('category', setTableSort)}
                     aria-sort={getTableAriaSort(tableSort, 'category')}
-                    className={getTableColumnClass(columns, 'category', 'px-2.5 py-2 cursor-pointer select-none whitespace-nowrap hover:bg-slate-200/60 dark:hover:bg-gray-800')}
+                    className={getTableColumnClass(columns, 'category', 'px-2.5 py-2 cursor-pointer select-none whitespace-nowrap border-r border-slate-200 dark:border-gray-800 hover:bg-slate-200/60 dark:hover:bg-gray-800')}
                   >
                     <span className="inline-flex items-center gap-1">{RFQ.colCategory} <span aria-hidden="true">{getSortIndicatorSymbol(tableSort, 'category')}</span></span>
                   </th>
@@ -569,7 +591,7 @@ export default function RFQSummary({ onViewQuotes, onCreateRFQ, onViewDetails }:
                     scope="col"
                     onClick={createColumnSortClickHandler('sourcingMode', setTableSort)}
                     aria-sort={getTableAriaSort(tableSort, 'sourcingMode')}
-                    className={getTableColumnClass(columns, 'sourcingMode', 'px-2.5 py-2 cursor-pointer select-none whitespace-nowrap hover:bg-slate-200/60 dark:hover:bg-gray-800')}
+                    className={getTableColumnClass(columns, 'sourcingMode', 'px-2.5 py-2 cursor-pointer select-none whitespace-nowrap border-r border-slate-200 dark:border-gray-800 hover:bg-slate-200/60 dark:hover:bg-gray-800')}
                   >
                     <span className="inline-flex items-center gap-1">{RFQ.colMode} <span aria-hidden="true">{getSortIndicatorSymbol(tableSort, 'sourcingMode')}</span></span>
                   </th>
@@ -577,7 +599,7 @@ export default function RFQSummary({ onViewQuotes, onCreateRFQ, onViewDetails }:
                     scope="col"
                     onClick={createColumnSortClickHandler('source', setTableSort)}
                     aria-sort={getTableAriaSort(tableSort, 'source')}
-                    className={getTableColumnClass(columns, 'source', 'px-2.5 py-2 cursor-pointer select-none whitespace-nowrap hover:bg-slate-200/60 dark:hover:bg-gray-800')}
+                    className={getTableColumnClass(columns, 'source', 'px-2.5 py-2 cursor-pointer select-none whitespace-nowrap border-r border-slate-200 dark:border-gray-800 hover:bg-slate-200/60 dark:hover:bg-gray-800')}
                   >
                     <span className="inline-flex items-center gap-1">{RFQ.colSource} <span aria-hidden="true">{getSortIndicatorSymbol(tableSort, 'source')}</span></span>
                   </th>
@@ -585,7 +607,7 @@ export default function RFQSummary({ onViewQuotes, onCreateRFQ, onViewDetails }:
                     scope="col"
                     onClick={createColumnSortClickHandler('status', setTableSort)}
                     aria-sort={getTableAriaSort(tableSort, 'status')}
-                    className={getTableColumnClass(columns, 'status', 'px-2.5 py-2 cursor-pointer select-none whitespace-nowrap hover:bg-slate-200/60 dark:hover:bg-gray-800')}
+                    className={getTableColumnClass(columns, 'status', 'px-2.5 py-2 cursor-pointer select-none whitespace-nowrap border-r border-slate-200 dark:border-gray-800 hover:bg-slate-200/60 dark:hover:bg-gray-800')}
                   >
                     <span className="inline-flex items-center gap-1">{RFQ.colStatus} <span aria-hidden="true">{getSortIndicatorSymbol(tableSort, 'status')}</span></span>
                   </th>
@@ -593,7 +615,7 @@ export default function RFQSummary({ onViewQuotes, onCreateRFQ, onViewDetails }:
                     scope="col"
                     onClick={createColumnSortClickHandler('items', setTableSort)}
                     aria-sort={getTableAriaSort(tableSort, 'items')}
-                    className={getTableColumnClass(columns, 'items', 'px-2.5 py-2 text-center cursor-pointer select-none whitespace-nowrap hover:bg-slate-200/60 dark:hover:bg-gray-800')}
+                    className={getTableColumnClass(columns, 'items', 'px-2 py-2 text-center cursor-pointer select-none whitespace-nowrap border-r border-slate-200 dark:border-gray-800 hover:bg-slate-200/60 dark:hover:bg-gray-800')}
                   >
                     <span className="inline-flex items-center justify-center gap-1">{RFQ.colItems} <span aria-hidden="true">{getSortIndicatorSymbol(tableSort, 'items')}</span></span>
                   </th>
@@ -601,7 +623,7 @@ export default function RFQSummary({ onViewQuotes, onCreateRFQ, onViewDetails }:
                     scope="col"
                     onClick={createColumnSortClickHandler('quotes', setTableSort)}
                     aria-sort={getTableAriaSort(tableSort, 'quotes')}
-                    className={getTableColumnClass(columns, 'quotes', 'px-2.5 py-2 text-center cursor-pointer select-none whitespace-nowrap hover:bg-slate-200/60 dark:hover:bg-gray-800')}
+                    className={getTableColumnClass(columns, 'quotes', 'px-2 py-2 text-center cursor-pointer select-none whitespace-nowrap border-r border-slate-200 dark:border-gray-800 hover:bg-slate-200/60 dark:hover:bg-gray-800')}
                   >
                     <span className="inline-flex items-center justify-center gap-1">{RFQ.colQuotes} <span aria-hidden="true">{getSortIndicatorSymbol(tableSort, 'quotes')}</span></span>
                   </th>
@@ -609,7 +631,7 @@ export default function RFQSummary({ onViewQuotes, onCreateRFQ, onViewDetails }:
                     scope="col"
                     onClick={createColumnSortClickHandler('budget', setTableSort)}
                     aria-sort={getTableAriaSort(tableSort, 'budget')}
-                    className={getTableColumnClass(columns, 'budget', 'px-2.5 py-2 text-right cursor-pointer select-none whitespace-nowrap hover:bg-slate-200/60 dark:hover:bg-gray-800')}
+                    className={getTableColumnClass(columns, 'budget', 'px-2.5 py-2 text-right cursor-pointer select-none whitespace-nowrap border-r border-slate-200 dark:border-gray-800 hover:bg-slate-200/60 dark:hover:bg-gray-800')}
                   >
                     <span className="inline-flex items-center justify-end gap-1">{RFQ.colBudget} <span aria-hidden="true">{getSortIndicatorSymbol(tableSort, 'budget')}</span></span>
                   </th>
@@ -617,7 +639,7 @@ export default function RFQSummary({ onViewQuotes, onCreateRFQ, onViewDetails }:
                     scope="col"
                     onClick={createColumnSortClickHandler('delivery', setTableSort)}
                     aria-sort={getTableAriaSort(tableSort, 'delivery')}
-                    className={getTableColumnClass(columns, 'delivery', 'px-2.5 py-2 cursor-pointer select-none whitespace-nowrap hover:bg-slate-200/60 dark:hover:bg-gray-800')}
+                    className={getTableColumnClass(columns, 'delivery', 'px-2.5 py-2 cursor-pointer select-none whitespace-nowrap border-r border-slate-200 dark:border-gray-800 hover:bg-slate-200/60 dark:hover:bg-gray-800')}
                   >
                     <span className="inline-flex items-center gap-1">{RFQ.colDelivery} <span aria-hidden="true">{getSortIndicatorSymbol(tableSort, 'delivery')}</span></span>
                   </th>
@@ -629,54 +651,57 @@ export default function RFQSummary({ onViewQuotes, onCreateRFQ, onViewDetails }:
               <tbody className="divide-y divide-slate-200 dark:divide-gray-800 text-slate-800 dark:text-gray-200">
                 {visibleRFQs.map((rfq) => (
                   <tr key={rfq.id} className="hover:bg-indigo-50/40 dark:hover:bg-indigo-950/20 transition-colors">
-                    <td className={getTableColumnClass(columns, 'rfqNumber', 'px-2.5 py-2 align-middle whitespace-nowrap')}>
-                      <span className="mono font-bold text-indigo-700 dark:text-indigo-300">{rfq.rfqNumber}</span>
+                    <td className={getTableColumnClass(columns, 'rfqNumber', 'px-2.5 py-1.5 align-middle whitespace-nowrap border-r border-slate-100 dark:border-gray-800/60')}>
+                      <span className="mono text-[11px] font-bold text-indigo-700 dark:text-indigo-300" title={rfq.rfqNumber}>{rfq.rfqNumber}</span>
                     </td>
-                    <td className={getTableColumnClass(columns, 'title', 'px-2.5 py-2 align-middle max-w-[220px]')}>
+                    <td className={getTableColumnClass(columns, 'createdAt', 'px-2.5 py-1.5 align-middle mono tabular-nums whitespace-nowrap text-[11px] border-r border-slate-100 dark:border-gray-800/60')}>
+                      {formatIndianDate(rfq.createdAt) || RFQ.deliveryDateUnset}
+                    </td>
+                    <td className={getTableColumnClass(columns, 'title', 'px-2.5 py-1.5 align-middle max-w-[220px] border-r border-slate-100 dark:border-gray-800/60')}>
                       <span className="block truncate font-bold text-slate-900 dark:text-white" title={rfq.title}>
                         {rfq.title}
                       </span>
                     </td>
-                    <td className={getTableColumnClass(columns, 'category', 'px-2.5 py-2 align-middle max-w-[160px]')}>
+                    <td className={getTableColumnClass(columns, 'category', 'px-2.5 py-1.5 align-middle max-w-[180px] border-r border-slate-100 dark:border-gray-800/60')}>
                       <span className="block truncate text-[11px] text-slate-600 dark:text-gray-300" title={rfq.category}>
                         {rfq.category}
                       </span>
                     </td>
-                    <td className={getTableColumnClass(columns, 'sourcingMode', 'px-2.5 py-2 align-middle whitespace-nowrap')}>
+                    <td className={getTableColumnClass(columns, 'sourcingMode', 'px-2.5 py-1.5 align-middle whitespace-nowrap border-r border-slate-100 dark:border-gray-800/60')}>
                       {modeBadge(rfq.sourcingMode)}
                     </td>
-                    <td className={getTableColumnClass(columns, 'source', 'px-2.5 py-2 align-middle whitespace-nowrap')}>
+                    <td className={getTableColumnClass(columns, 'source', 'px-2.5 py-1.5 align-middle whitespace-nowrap border-r border-slate-100 dark:border-gray-800/60')}>
                       {sourceBadge(rfq.source)}
                     </td>
-                    <td className={getTableColumnClass(columns, 'status', 'px-2.5 py-2 align-middle whitespace-nowrap')}>
+                    <td className={getTableColumnClass(columns, 'status', 'px-2.5 py-1.5 align-middle whitespace-nowrap border-r border-slate-100 dark:border-gray-800/60')}>
                       {statusBadge(rfq.status)}
                     </td>
-                    <td className={getTableColumnClass(columns, 'items', 'px-2.5 py-2 align-middle text-center whitespace-nowrap')}>
+                    <td className={getTableColumnClass(columns, 'items', 'px-2 py-1.5 align-middle text-center whitespace-nowrap border-r border-slate-100 dark:border-gray-800/60')}>
                       <span className="mono font-bold text-slate-900 dark:text-white tabular-nums">
                         {(rfq.extractedEntities || []).length}
                       </span>
                     </td>
-                    <td className={getTableColumnClass(columns, 'quotes', 'px-2.5 py-2 align-middle text-center whitespace-nowrap')}>
+                    <td className={getTableColumnClass(columns, 'quotes', 'px-2 py-1.5 align-middle text-center whitespace-nowrap border-r border-slate-100 dark:border-gray-800/60')}>
                       <span className="text-[11px] text-slate-600 dark:text-gray-300">
                         {formatString(RFQ.quotesReceivedLabel, { count: rfq.quotesCount || 0 })}
                       </span>
                     </td>
-                    <td className={getTableColumnClass(columns, 'budget', 'px-2.5 py-2 align-middle text-right mono font-semibold tabular-nums whitespace-nowrap')}>
+                    <td className={getTableColumnClass(columns, 'budget', 'px-2.5 py-1.5 align-middle text-right mono font-semibold tabular-nums whitespace-nowrap border-r border-slate-100 dark:border-gray-800/60')}>
                       {rfq.budget > 0 ? (
                         formatCurrency(rfq.budget)
                       ) : (
                         <span className="text-slate-400 dark:text-gray-500 font-normal">{RFQ.budgetUnset}</span>
                       )}
                     </td>
-                    <td className={getTableColumnClass(columns, 'delivery', 'px-2.5 py-2 align-middle mono tabular-nums whitespace-nowrap')}>
+                    <td className={getTableColumnClass(columns, 'delivery', 'px-2.5 py-1.5 align-middle mono tabular-nums whitespace-nowrap text-[11px] border-r border-slate-100 dark:border-gray-800/60')}>
                       {formatIndianDate(rfq.targetDeliveryDate) || RFQ.deliveryDateUnset}
                     </td>
-                    <td className={getTableColumnClass(columns, 'actions', 'px-2.5 py-2 align-middle whitespace-nowrap')}>
+                    <td className={getTableColumnClass(columns, 'actions', 'px-2.5 py-1.5 align-middle whitespace-nowrap')}>
                       <div className="flex items-center justify-end gap-1">
                         <button
                           type="button"
                           onClick={() => onViewDetails(rfq)}
-                          className="btn btn-secondary btn-xs font-bold flex items-center gap-1"
+                          className="btn btn-secondary btn-xs font-bold flex items-center gap-1 px-2 py-1"
                           aria-label={formatString(RFQ.viewDetailsAria, { rfqNumber: rfq.rfqNumber })}
                         >
                           <FileText size={11} /> {RFQ.detailsAction}
@@ -684,7 +709,7 @@ export default function RFQSummary({ onViewQuotes, onCreateRFQ, onViewDetails }:
                         <button
                           type="button"
                           onClick={() => handleViewQuotes(rfq)}
-                          className="btn btn-primary btn-xs font-bold flex items-center gap-1"
+                          className="btn btn-primary btn-xs font-bold flex items-center gap-1 px-2 py-1"
                           aria-label={formatString(RFQ.viewQuotesAria, { rfqNumber: rfq.rfqNumber })}
                         >
                           {RFQ.quotesAction} <ArrowRight size={11} />
@@ -692,7 +717,7 @@ export default function RFQSummary({ onViewQuotes, onCreateRFQ, onViewDetails }:
                         <button
                           type="button"
                           onClick={() => openRFQDeepDive(rfq)}
-                          className="p-1.5 rounded-lg text-slate-400 hover:text-indigo-700 dark:hover:text-indigo-300 hover:bg-slate-100 dark:hover:bg-gray-800"
+                          className="p-1 rounded-lg text-slate-400 hover:text-indigo-700 dark:hover:text-indigo-300 hover:bg-slate-100 dark:hover:bg-gray-800"
                           aria-label={formatString(RFQ.viewFollowUpsAria, { rfqNumber: rfq.rfqNumber })}
                           title={RFQ.followUpsAction}
                         >
@@ -705,7 +730,7 @@ export default function RFQSummary({ onViewQuotes, onCreateRFQ, onViewDetails }:
 
                 {isLoadingRFQs && filteredRFQs.length === 0 && (
                   <tr>
-                    <td colSpan={11} className="p-10 text-center text-slate-400 dark:text-gray-500">
+                    <td colSpan={12} className="p-10 text-center text-slate-400 dark:text-gray-500">
                       <div className="flex items-center justify-center gap-2">
                         <Loader2 size={16} className="animate-spin text-indigo-600 dark:text-indigo-400" />
                         <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">Loading procurement RFQs...</span>
@@ -716,7 +741,7 @@ export default function RFQSummary({ onViewQuotes, onCreateRFQ, onViewDetails }:
 
                 {!isLoadingRFQs && filteredRFQs.length === 0 && (
                   <tr>
-                    <td colSpan={11} className="p-8 text-center text-slate-400 dark:text-gray-500">
+                    <td colSpan={12} className="p-8 text-center text-slate-400 dark:text-gray-500">
                       {RFQ.noMatchesMessage}
                     </td>
                   </tr>
@@ -725,31 +750,10 @@ export default function RFQSummary({ onViewQuotes, onCreateRFQ, onViewDetails }:
             </table>
           </div>
 
-          {/* ── Pagination ── */}
+          {/* ── Pinned Full-Width Pagination Bar ── */}
           {filteredRFQs.length > 0 && (
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 border-t border-slate-200 dark:border-gray-800 text-xs">
-              <div className="flex items-center gap-2">
-                <label htmlFor="rfq-page-size" className="text-slate-500 dark:text-gray-400">
-                  {RFQ.rowsPerPageLabel}
-                </label>
-                <select
-                  id="rfq-page-size"
-                  value={pageSize}
-                  onChange={(e) => {
-                    setPageSize(Number(e.target.value));
-                    resetToFirstPage();
-                  }}
-                  className="text-xs font-semibold !py-1 !px-2 w-auto"
-                >
-                  {PAGE_SIZE_OPTIONS.map((size) => (
-                    <option key={size} value={size}>
-                      {size}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="flex items-center gap-3">
+            <div className="shrink-0 flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-4 py-2 border-t border-slate-200 dark:border-gray-800 bg-slate-50/70 dark:bg-gray-950/60 text-xs">
+              <div className="flex items-center gap-3 flex-wrap">
                 <span className="text-slate-500 dark:text-gray-400 mono">
                   {formatString(RFQ.pageRange, {
                     from: startIndex + 1,
@@ -757,29 +761,68 @@ export default function RFQSummary({ onViewQuotes, onCreateRFQ, onViewDetails }:
                     total: filteredRFQs.length,
                   })}
                 </span>
-                <div className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={() => setPage(currentPage - 1)}
-                    disabled={currentPage <= 1}
-                    className="btn btn-secondary btn-xs disabled:opacity-40 disabled:cursor-not-allowed"
-                    aria-label={RFQ.previousPageAria}
+                <div className="flex items-center gap-1.5">
+                  <label htmlFor="rfq-page-size" className="text-slate-500 dark:text-gray-400">
+                    {RFQ.rowsPerPageLabel}
+                  </label>
+                  <select
+                    id="rfq-page-size"
+                    value={pageSize}
+                    onChange={(e) => {
+                      setPageSize(Number(e.target.value));
+                      resetToFirstPage();
+                    }}
+                    className="text-xs font-semibold !py-1 !px-2 w-auto"
                   >
-                    <ChevronLeft size={13} />
-                  </button>
-                  <span className="mono font-bold text-slate-700 dark:text-gray-300 px-1">
-                    {formatString(RFQ.pageIndicator, { current: currentPage, total: totalPages })}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setPage(currentPage + 1)}
-                    disabled={currentPage >= totalPages}
-                    className="btn btn-secondary btn-xs disabled:opacity-40 disabled:cursor-not-allowed"
-                    aria-label={RFQ.nextPageAria}
-                  >
-                    <ChevronRight size={13} />
-                  </button>
+                    {PAGE_SIZE_OPTIONS.map((size) => (
+                      <option key={size} value={size}>
+                        {size}
+                      </option>
+                    ))}
+                  </select>
                 </div>
+              </div>
+
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setPage(currentPage - 1)}
+                  disabled={currentPage <= 1}
+                  className="btn btn-secondary btn-xs disabled:opacity-40 disabled:cursor-not-allowed"
+                  aria-label={RFQ.previousPageAria}
+                >
+                  <ChevronLeft size={13} />
+                </button>
+                {paginationItems.map((item, idx) =>
+                  item === 'ellipsis' ? (
+                    <span key={`ellipsis-${idx}`} className="px-1.5 text-slate-400 select-none">
+                      …
+                    </span>
+                  ) : (
+                    <button
+                      key={item}
+                      type="button"
+                      onClick={() => setPage(item)}
+                      aria-current={item === currentPage ? 'page' : undefined}
+                      className={`min-w-[26px] h-[26px] px-1.5 rounded-md text-xs font-bold mono border transition-colors ${
+                        item === currentPage
+                          ? 'bg-indigo-600 text-white border-indigo-600'
+                          : 'bg-white dark:bg-gray-900 text-slate-700 dark:text-gray-300 border-slate-200 dark:border-gray-700 hover:bg-slate-100 dark:hover:bg-gray-800'
+                      }`}
+                    >
+                      {item}
+                    </button>
+                  )
+                )}
+                <button
+                  type="button"
+                  onClick={() => setPage(currentPage + 1)}
+                  disabled={currentPage >= totalPages}
+                  className="btn btn-secondary btn-xs disabled:opacity-40 disabled:cursor-not-allowed"
+                  aria-label={RFQ.nextPageAria}
+                >
+                  <ChevronRight size={13} />
+                </button>
               </div>
             </div>
           )}

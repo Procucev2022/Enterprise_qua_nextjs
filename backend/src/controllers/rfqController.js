@@ -223,9 +223,10 @@ function canVendorViewRfq(vendor, rfq) {
   const isV2 = mode === 'mode_2' || mode === 'v2' || mode === 'version_2';
   const isV3 = mode === 'mode_3' || mode === 'v3' || mode === 'version_3';
 
-  // Mode 0 RFQs are public enquiries: visible to all vendors in public enquiries,
+  // Mode 0, Mode 2, and Mode 3 RFQs are open-network enquiries: visible to every vendor,
   // even if the RFQ category does not match their registered categories.
-  if (isV0) {
+  // Mode 1 remains strictly visible only to the buyer's own uploaded / invited vendors.
+  if (isV0 || isV2 || isV3) {
     return true;
   }
 
@@ -237,20 +238,12 @@ function canVendorViewRfq(vendor, rfq) {
   // For RFQs with an explicit assigned vendors list, only invited vendors may view it in private modes
   const hasExplicitAssigned = Array.isArray(rfq.assignedVendors) && rfq.assignedVendors.length > 0;
   if (hasExplicitAssigned) {
-    if (isV2 || isV3) {
-      if (storeService._vendorCoversRFQCategories(vendor, rfq)) return true;
-    }
     return false;
   }
 
   // Buyer-specific vendor access rule fallback when no explicit assignedVendors list exists:
   if (storeService.isVendorMappedToRfqBuyer(vendor, rfq)) {
     return true;
-  }
-
-  // RFQ details visible across network modes (V2, V3) for category-matched vendors
-  if (isV2 || isV3) {
-    if (storeService._vendorCoversRFQCategories(vendor, rfq)) return true;
   }
 
   return false;
@@ -633,6 +626,11 @@ async function hydrateVendorMasterMapForRfqs(rfqOrList, user) {
   return dbVendorMap.size > 0 ? dbVendorMap : null;
 }
 
+function isMode2Rfq(rfq) {
+  const mode = String((rfq && rfq.sourcingMode) || '').trim().toLowerCase();
+  return mode === 'mode_2' || mode === 'v2' || mode === 'version_2';
+}
+
 function isBuyerOwnedVendorEntry(entry, rfq, master) {
   if (entry && typeof entry === 'object') {
     const cat = String(entry.vendorCategory || entry.category || '').trim().toLowerCase();
@@ -884,18 +882,28 @@ function applyBuyerVendorContactVisibility(rfq, user, dbVendorMap = null) {
     return label;
   };
 
+  const isMode2 = isMode2Rfq(rfq);
   const redactedAssigned = Array.isArray(rfq.assignedVendors)
-    ? rfq.assignedVendors.map((av, idx) => {
+    ? rfq.assignedVendors.reduce((acc, av, idx) => {
         const master = resolveVendorMasterRecord(av, dbVendorMap);
         if (isBuyerOwnedVendorEntry(av, rfq, master)) {
-          return av;
+          acc.push(av);
+          return acc;
+        }
+        // Mode 2 (Hybrid Sourcing): omit Procucev network vendors from buyer-facing assignedVendors.
+        if (isMode2) {
+          return acc;
         }
         const maskedLabel = getMaskedLabel(av, idx);
         if (typeof av === 'string') {
-          return { id: (master && master.id) || av, name: maskedLabel, companyName: maskedLabel, email: null, phone: null, contactPerson: null, vendorCategory: 'Procucev Network' };
+          acc.push({ id: (master && master.id) || av, name: maskedLabel, companyName: maskedLabel, email: null, phone: null, contactPerson: null, vendorCategory: 'Procucev Network' });
+          return acc;
         }
-        if (!av || typeof av !== 'object') return av;
-        return {
+        if (!av || typeof av !== 'object') {
+          acc.push(av);
+          return acc;
+        }
+        acc.push({
           ...av,
           name: maskedLabel,
           vendorName: maskedLabel,
@@ -905,8 +913,9 @@ function applyBuyerVendorContactVisibility(rfq, user, dbVendorMap = null) {
           mobile: null,
           mobileNumber: null,
           contactPerson: null,
-        };
-      })
+        });
+        return acc;
+      }, [])
     : rfq.assignedVendors;
 
   const redactedFollowUp = rfq.followUpData && typeof rfq.followUpData === 'object'
@@ -915,12 +924,18 @@ function applyBuyerVendorContactVisibility(rfq, user, dbVendorMap = null) {
         scheduledTimes,
         ...(Array.isArray(rfq.followUpData.vendors)
           ? {
-              vendors: rfq.followUpData.vendors.map((v, idx) => {
-                if (!v || typeof v !== 'object') return v;
+              vendors: rfq.followUpData.vendors.reduce((acc, v, idx) => {
+                if (!v || typeof v !== 'object') {
+                  acc.push(v);
+                  return acc;
+                }
                 const inlineMatch = lookupVendorInMap(v, inlineMap);
                 const master = resolveVendorMasterRecord(v, dbVendorMap);
                 const isQuoted = isFollowUpVendorQuoted(v, rfq, inlineMatch, master);
                 const isOwn = isBuyerOwnedVendorEntry(v, rfq, master);
+                if (isMode2 && !isOwn) {
+                  return acc;
+                }
                 const hasChannelEmailObj = Boolean(v.email && typeof v.email === 'object');
                 const nextEmail24h = v.email24h
                   ? sanitizeChannelObj(v.email24h)
@@ -947,8 +962,9 @@ function applyBuyerVendorContactVisibility(rfq, user, dbVendorMap = null) {
                   ...(v.sms && typeof v.sms === 'object' ? { sms: sanitizeChannelObj(v.sms) } : {}),
                   ...(nextEmail24h ? { email24h: nextEmail24h } : {}),
                 };
-                return applyQuotedStoppedChannels(redactedRow, isQuoted);
-              }),
+                acc.push(applyQuotedStoppedChannels(redactedRow, isQuoted));
+                return acc;
+              }, []),
             }
           : {}),
       }
@@ -1136,10 +1152,25 @@ function stripCompetitorDataForVendor(rfq, vendorRecord) {
   if (Array.isArray(rfq.broadcasts)) {
     visible.broadcasts = broadcastsForVendor(rfq.broadcasts, rfq.buyerDetailsHidden === true);
   }
-  visible.viewerAssignment = {
+  const matchedEntry = roster.find(isRosterEntryForViewer);
+  const viewerAssignment = {
     hasAssignedVendors: roster.length > 0,
-    isAssigned: roster.some(isRosterEntryForViewer),
+    isAssigned: Boolean(matchedEntry),
   };
+  if (isMode2Rfq(rfq)) {
+    const isBuyerMapped = Boolean(
+      vendorRecord && storeService.isVendorMappedToRfqBuyer(vendorRecord, rfq, { ignoreInvitations: true })
+    );
+    const isDirectClient = matchedEntry
+      ? isBuyerOwnedVendorEntry(matchedEntry, rfq, vendorRecord) || isBuyerMapped
+      : isBuyerMapped;
+    const assignedSource =
+      (matchedEntry && typeof matchedEntry === 'object' && matchedEntry.source) ||
+      (isDirectClient ? 'buyer_uploaded' : (vendorRecord && vendorRecord.source) || 'procucev_network');
+    viewerAssignment.isDirectClient = Boolean(isDirectClient);
+    viewerAssignment.source = assignedSource;
+  }
+  visible.viewerAssignment = viewerAssignment;
   return visible;
 }
 
@@ -1153,8 +1184,36 @@ function applyVendorBuyerPrivacy(rfq, vendorRecord) {
   return stripCompetitorDataForVendor(applyVendorBuyerContactPrivacy(rfq, vendorRecord), vendorRecord);
 }
 
+function isDirectBuyerRfqForVendor(rfq, vendorRecord) {
+  if (!rfq || !vendorRecord) return false;
+  const mode = String(rfq.sourcingMode || '').trim().toLowerCase();
+  const isPublic =
+    mode === 'mode_0' || mode === 'v0' || mode === 'version_0' ||
+    mode === 'mode_3' || mode === 'v3' || mode === 'version_3' ||
+    Boolean(rfq.isPublic);
+  if (isPublic) return false;
+  if (mode === 'mode_1' || mode === 'v1' || mode === 'version_1') return true;
+
+  const viewer = vendorViewerIdentity(vendorRecord);
+  const roster = (Array.isArray(rfq.assignedVendors) ? rfq.assignedVendors : null) ||
+    (Array.isArray(rfq.followUpData?.vendors) ? rfq.followUpData.vendors : []);
+  const matchedEntry = roster.find((entry) =>
+    isViewerVendorEntry(entry, viewer) ||
+    Boolean(viewer.name && entry && typeof entry === 'object' && normalizeVendorIdentity(entry.name) === viewer.name)
+  );
+  const isBuyerMapped = Boolean(
+    typeof storeService.isVendorMappedToRfqBuyer === 'function' &&
+    storeService.isVendorMappedToRfqBuyer(vendorRecord, rfq, { ignoreInvitations: true })
+  );
+  if (matchedEntry) {
+    return isBuyerOwnedVendorEntry(matchedEntry, rfq, vendorRecord) || isBuyerMapped;
+  }
+  return isBuyerMapped;
+}
+
 /**
  * Vendor Dashboard — Two-Way Buyer Privacy (50-Hour Post-Submission Window).
+ * - Direct buyer-invited RFQs (Mode 1 or Mode 2 buyer-roster vendors): buyer details remain visible.
  * - Before submitting a non-draft quote: strip buyer identity/contact fields (buyerDetailsHidden: true).
  * - Upon submission: expose buyer details (buyerDetailsHidden: false) for 50 hours from earliest submitted quote.
  * - After 50 hours have elapsed: re-strip buyer identity/contact fields (buyerDetailsHidden: true).
@@ -1191,11 +1250,12 @@ function applyVendorBuyerContactPrivacy(rfq, vendorRecord) {
     };
   }
 
+  const isDirectBuyer = isDirectBuyerRfqForVendor(rfq, vendorRecord);
   const submittedQuotes = vendorQuotes.filter(
     (q) => !q.isDraft && String(q.status || '').toLowerCase().trim() !== 'draft'
   );
 
-  if (submittedQuotes.length === 0) {
+  if (!isDirectBuyer && submittedQuotes.length === 0) {
     return {
       ...rfq,
       quotes: vendorQuotes,
@@ -1216,7 +1276,7 @@ function applyVendorBuyerContactPrivacy(rfq, vendorRecord) {
   const hasElapsed50h =
     firstSubmittedAt > 0 && Date.now() >= firstSubmittedAt + VENDOR_BUYER_VISIBILITY_WINDOW_MS;
 
-  if (hasElapsed50h) {
+  if (!isDirectBuyer && hasElapsed50h) {
     return {
       ...rfq,
       quotes: vendorQuotes,
@@ -1338,13 +1398,44 @@ function pickUpdatableRfqFields(body) {
  * unauthenticated route. That is what put one buyer's RFQs on another
  * buyer's dashboard.
  */
+function stripHeavyRfqListFields(rfq) {
+  if (!rfq || typeof rfq !== 'object') return rfq;
+  const stripAttachmentContent = (att) => {
+    if (!att || typeof att !== 'object') return att;
+    const { content, data, dataUrl, base64, raw, ...rest } = att;
+    return rest;
+  };
+  const {
+    raw: _raw,
+    extractedText: _extractedText,
+    documentText: _documentText,
+    rawBodyText: _rawBodyText,
+    bodyHtml: _bodyHtml,
+    ...rest
+  } = rfq;
+  if (Array.isArray(rest.attachments)) {
+    rest.attachments = rest.attachments.map(stripAttachmentContent);
+  }
+  if (Array.isArray(rest.quotes)) {
+    rest.quotes = rest.quotes.map((q) => {
+      if (!q || typeof q !== 'object') return q;
+      const { raw: _qRaw, extractedText: _qExt, rawBodyText: _qBody, ...qRest } = q;
+      if (Array.isArray(qRest.attachments)) {
+        qRest.attachments = qRest.attachments.map(stripAttachmentContent);
+      }
+      return qRest;
+    });
+  }
+  return rest;
+}
+
 async function getRFQs(req, res, next) {
   try {
     const scope = await resolveRfqReadScope(req);
     const limit = (req.query && req.query.limit && Number.isInteger(Number(req.query.limit)) && Number(req.query.limit) > 0)
-      ? Math.min(Number(req.query.limit), 500)
-      : 200;
-    const syncLimit = (scope.restricted && scope.role === 'vendor') ? 200 : limit;
+      ? Math.min(Number(req.query.limit), 100)
+      : 50;
+    const syncLimit = limit;
     if (scope.restricted && scope.role === 'buyer' && scope.buyerAccountId) {
       await storeService.syncRFQsFromDB(true, scope.buyerAccountId, limit);
     } else {
@@ -1378,7 +1469,7 @@ async function getRFQs(req, res, next) {
           buyerAccountId: r.buyerAccountId,
           buyerAccountName: r.buyerAccountName,
         }))
-      : rfqs;
+      : rfqs.map(stripHeavyRfqListFields);
     logger.info('Fetching RFQs list', { role: scope.role, restricted: scope.restricted, count: data.length, summaryOnly }, 'RFQ_CONTROLLER');
     if (typeof res.setHeader === 'function') {
       res.setHeader('Cache-Control', 'private, no-cache, no-store, must-revalidate');
@@ -1407,8 +1498,8 @@ async function getAllRFQs(req, res, next) {
     // records on every console load without changing the response.
     const page = Math.max(1, parseInt(req.query?.page, 10) || 1);
     const limit = (req.query && req.query.limit && Number.isInteger(Number(req.query.limit)) && Number(req.query.limit) > 0)
-      ? Math.min(Number(req.query.limit), 500)
-      : 100;
+      ? Math.min(Number(req.query.limit), 100)
+      : 50;
     const search = typeof req.query?.search === 'string' ? req.query.search : '';
     const status = typeof req.query?.status === 'string' ? req.query.status : '';
     const buyer = typeof req.query?.buyer === 'string' ? req.query.buyer : '';
@@ -1491,13 +1582,13 @@ async function getAllRFQs(req, res, next) {
     } else {
       const dbVendorMap = await hydrateVendorMasterMapForRfqs(pageResult.rows, req.user || null);
       data = pageResult.rows.map((r) => {
-        if (!Array.isArray(r?.followUpData?.vendors)) return r;
+        if (!Array.isArray(r?.followUpData?.vendors)) return stripHeavyRfqListFields(r);
         const visibilityApplied = applyBuyerVendorContactVisibility(
           { followUpData: r.followUpData, sourcingMode: r.sourcingMode, assignedVendors: r.assignedVendors, quotes: r.quotes, createdAt: r.createdAt },
           req.user || null,
           dbVendorMap
         );
-        return { ...r, followUpData: visibilityApplied.followUpData };
+        return stripHeavyRfqListFields({ ...r, followUpData: visibilityApplied.followUpData });
       });
     }
 
@@ -3133,7 +3224,18 @@ async function addQuote(req, res, next) {
     const isPublic = storeService.isPublicRfq(targetRfq);
     const isUnlimitedVendor = hasUnlimitedQuoteAccess(vendorRecord) || hasUnlimitedQuoteAccess(req.user);
     const isUnlocked = storeService.isRfqUnlockedForVendor(vendorRecord.id, targetRfq.id);
-    if (isPublic && !isUnlocked && !isUnlimitedVendor) {
+    let requiresMode2NetworkDownload = false;
+    if (!isPublic && isMode2Rfq(targetRfq)) {
+      const viewer = vendorViewerIdentity(vendorRecord);
+      const assignedList = Array.isArray(targetRfq.assignedVendors) ? targetRfq.assignedVendors : [];
+      const matchedEntry = assignedList.find((entry) => isViewerVendorEntry(entry, viewer));
+      const isBuyerMapped = storeService.isVendorMappedToRfqBuyer(vendorRecord, targetRfq, { ignoreInvitations: true });
+      const isDirectClient = matchedEntry
+        ? isBuyerOwnedVendorEntry(matchedEntry, targetRfq, vendorRecord) || isBuyerMapped
+        : isBuyerMapped;
+      requiresMode2NetworkDownload = !isDirectClient;
+    }
+    if ((isPublic || requiresMode2NetworkDownload) && !isUnlocked && !isUnlimitedVendor) {
       logger.warn(
         `Vendor ${vendorRecord.name} (${vendorRecord.id}) attempted to quote RFQ ${id} without downloading/unlocking it first`,
         { id, vendorId: vendorRecord.id },
@@ -3394,25 +3496,34 @@ async function generateEmailPreview(req, res, next) {
 
 /**
  * Places the voice calls of a batch chaser. The store reports every 'call' row
- * as not configured; when the OBD gateway is configured, each of those vendors
- * is called here, the row is updated with the real outcome, and every attempt
- * (with its campaign ID) is written onto the RFQ so call results can be matched.
+ * as not configured; when the OBD gateway is configured, those vendors are
+ * called here, grouped into as few ICS campaigns as possible (one per voice
+ * file), each row is updated with the real outcome, and every attempt (with its
+ * campaign ID) is written onto the RFQ so call results can be matched.
  */
 async function dispatchBatchCalls(rfq, result) {
   const obdVoiceService = require('../services/obdVoiceService');
   if (!obdVoiceService.isConfigured()) return;
   const attempts = [];
-  for (const row of result.results || []) {
-    if (row.channel !== 'call' || row.status !== CHASER_OUTCOME_STATUS.NOT_CONFIGURED) continue;
-    const vendor = findVendorOnRfq(rfq, { vendorId: row.vendorId, vendorName: row.vendorName })
-      || { id: row.vendorId, name: row.vendorName };
-    let callRes;
-    try {
-      callRes = await obdVoiceService.dispatchVendorCall({ rfq, vendor, source: 'batch' });
-    } catch (callErr) {
-      logger.error('[RFQ_CONTROLLER] Error sending voice reminder in batch chaser', callErr, 'RFQ_CONTROLLER');
-      callRes = { success: false, status: 'failed', error: callErr.message || 'Call failed' };
-    }
+  const callRows = (result.results || [])
+    .filter((row) => row.channel === 'call' && row.status === CHASER_OUTCOME_STATUS.NOT_CONFIGURED);
+  if (callRows.length === 0) return;
+  const vendors = callRows.map((row) => findVendorOnRfq(rfq, { vendorId: row.vendorId, vendorName: row.vendorName })
+    || { id: row.vendorId, name: row.vendorName });
+  let rawResults;
+  try {
+    rawResults = await obdVoiceService.dispatchVendorCallsGrouped(vendors.map((vendor) => ({ rfq, vendor })), { source: 'batch' });
+  } catch (callErr) {
+    logger.error('[RFQ_CONTROLLER] Error sending voice reminders in batch chaser', callErr, 'RFQ_CONTROLLER');
+    rawResults = vendors.map(() => ({ success: false, status: 'failed', error: callErr.message || 'Call failed' }));
+  }
+  // One outcome object per row, whatever came back, so the loop below cannot
+  // throw after calls were placed and leave them unrecorded on the RFQ.
+  const callResults = obdVoiceService.normalizeCallResults(rawResults, callRows.length, 'Call failed');
+  for (let i = 0; i < callRows.length; i += 1) {
+    const row = callRows[i];
+    const vendor = vendors[i];
+    const callRes = callResults[i];
     if (callRes.success) {
       row.status = CHASER_OUTCOME_STATUS.SENT;
       row.success = true;
@@ -3430,7 +3541,19 @@ async function dispatchBatchCalls(rfq, result) {
   if (attempts.length === 0) return;
   try {
     await storeService.applyRfqCallUpdate(rfq.id || rfq.rfqNumber, (stored) => {
-      attempts.forEach(({ vendor, callRes }) => obdVoiceService.recordCallAttempt(stored, vendor, callRes));
+      // Each attempt is recorded on its own, so one bad record cannot drop the
+      // campaign IDs of the others (callbacks match on them).
+      attempts.forEach(({ vendor, callRes }) => {
+        try {
+          obdVoiceService.recordCallAttempt(stored, vendor, callRes);
+        } catch (recordErr) {
+          logger.error(
+            '[RFQ_CONTROLLER] Could not record one batch voice call on the RFQ',
+            recordErr,
+            'RFQ_CONTROLLER'
+          );
+        }
+      });
     });
   } catch (persistErr) {
     logger.error('[RFQ_CONTROLLER] Batch voice calls placed but not recorded on the RFQ', persistErr, 'RFQ_CONTROLLER');
@@ -3852,7 +3975,7 @@ async function handleCallWebhook(req, res, next) {
     let matchedVendor = null;
     const updatedRfq = await storeService.applyRfqCallUpdate(campaign.rfq_id, (rfq) => {
       matchedVendor = obdVoiceService.recordCallOutcome(rfq, {
-        campaignId: campaign.campaign_id,
+        campaignId: obdVoiceService.icsCampaignIdOf(campaign.campaign_id),
         vendorId: campaign.vendor_id,
         vendorName: campaign.vendor_name,
         phone: campaign.phone,

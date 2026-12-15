@@ -1424,4 +1424,33 @@ describe('Identity queries (Neon PostgreSQL)', () => {
       }
     });
   });
+
+  describe('Shared Email & 10-Digit Phone Deduplication Helpers', () => {
+    test('normalizeEmail trims and lowercases input safely', () => {
+      expect(identityQueries.normalizeEmail('  Buyer@Example.COM  ')).toBe('buyer@example.com');
+      expect(identityQueries.normalizeEmail(null)).toBe('');
+      expect(identityQueries.normalizeEmail(undefined)).toBe('');
+    });
+
+    test('canonicalPhoneDigits10 resolves Indian phone variants to identical 10-digit suffixes', () => {
+      expect(identityQueries.canonicalPhoneDigits10('9773750485')).toBe('9773750485');
+      expect(identityQueries.canonicalPhoneDigits10('+919773750485')).toBe('9773750485');
+      expect(identityQueries.canonicalPhoneDigits10('+91919773750485')).toBe('9773750485');
+      expect(identityQueries.canonicalPhoneDigits10('0009773750485')).toBe('9773750485');
+      expect(identityQueries.canonicalPhoneDigits10('12345')).toBe('12345');
+      expect(identityQueries.canonicalPhoneDigits10('')).toBe('');
+      expect(identityQueries.canonicalPhoneDigits10(null)).toBe('');
+    });
+
+    test('buildPhoneMatchVariants builds all canonical forms and handles empty values', () => {
+      const variants = identityQueries.buildPhoneMatchVariants('+91 97737 50485');
+      expect(variants).toEqual(expect.arrayContaining([
+        '+919773750485',
+        '9773750485',
+        '919773750485',
+        '+91919773750485',
+      ]));
+      expect(identityQueries.buildPhoneMatchVariants('')).toEqual([]);
+    });
+  });
 });

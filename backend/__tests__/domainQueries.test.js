@@ -2674,6 +2674,7 @@ describe('Domain queries (vendors + RFQs, Neon PostgreSQL)', () => {
       await expect(domainQueries.rescheduleChaserJobInDB('job-1', '2026-12-04T03:30:00.000Z')).resolves.toBe(true);
       expect(pool.pool.query).toHaveBeenCalledWith(expect.stringContaining("status IN ('processing', 'dispatching')"), ['job-1', '2026-12-04T03:30:00.000Z']);
       expect(pool.pool.query.mock.calls[0][0]).toContain("SET status = 'queued'");
+      expect(pool.pool.query.mock.calls[0][0]).toContain('attempts = 0');
 
       pool.pool.query.mockResolvedValue({ rows: [] });
       await expect(domainQueries.rescheduleChaserJobInDB('job-1', 'x')).resolves.toBe(false);
@@ -3773,6 +3774,82 @@ describe('additional domainQueries branch coverage', () => {
 
       expect(res.rows.length).toBe(1);
       expect(querySpy).toHaveBeenCalled();
+    });
+
+    test('getVendorsPageFromDB and getBuyerAccountsFromDB deduplicate composite (email, 10-digit phone) variants', async () => {
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+      pool.queryCache.clear();
+
+      // Vendor duplicate check with phone variants (+919773750485 vs 9773750485)
+      const querySpy = jest.spyOn(pool, 'query').mockResolvedValueOnce({
+        rows: [
+          {
+            raw: JSON.stringify({
+              id: 'vnd-1',
+              email: 'dup-vendor@example.test',
+              phone: '9773750485',
+              status: 'ACTIVE',
+            }),
+            created_at: '2026-12-02T00:00:00Z',
+          },
+          {
+            raw: JSON.stringify({
+              id: 'vnd-2',
+              email: 'DUP-VENDOR@example.test',
+              mobile: '+91919773750485',
+              status: 'ACTIVE',
+            }),
+            created_at: '2026-12-01T00:00:00Z',
+          },
+          { raw: null },
+        ],
+      }).mockResolvedValueOnce({
+        rows: [
+          {
+            id: 'buyer-inactive',
+            is_active: false,
+            raw: JSON.stringify({
+              id: 'buyer-inactive',
+              corporateEmail: 'dup-buyer@example.test',
+              mobileNumber: '9773750485',
+              status: 'INACTIVE',
+            }),
+          },
+          {
+            id: 'buyer-active',
+            is_active: true,
+            raw: JSON.stringify({
+              id: 'buyer-active',
+              corporateEmail: 'DUP-BUYER@example.test',
+              phone: '+919773750485',
+              status: 'ACTIVE',
+            }),
+          },
+          {
+            id: 'buyer-same-email-diff-phone',
+            is_active: true,
+            raw: JSON.stringify({
+              id: 'buyer-same-email-diff-phone',
+              corporateEmail: 'dup-buyer@example.test',
+              mobile: '9888877777',
+              status: 'ACTIVE',
+            }),
+          },
+          {
+            id: 'buyer-invalid-raw',
+            is_active: false,
+            raw: null,
+          },
+        ],
+      });
+
+      const vendorRes = await domainQueries.getVendorsPageFromDB({ limit: 10, offset: 0, skipCount: true });
+      expect(vendorRes.rows.map((r) => r.id)).toEqual(['vnd-1']);
+
+      const buyerRes = await domainQueries.getBuyerAccountsFromDB(50);
+      expect(buyerRes.activeId).toBe('buyer-active');
+      expect(buyerRes.accounts.map((r) => r.id)).toEqual(['buyer-active', 'buyer-same-email-diff-phone']);
+      expect(querySpy).toHaveBeenCalledTimes(2);
     });
   });
 });

@@ -46,7 +46,13 @@ import {
   MapPin,
   LayoutGrid,
 } from 'lucide-react';
-import { formatCurrency, LOADING_INDICATOR_SIZES } from '@/lib/constants';
+import {
+  formatCurrency,
+  isMode2ProcucevAssignment,
+  LOADING_INDICATOR_SIZES,
+  normalizeSourcingMode,
+  RFQ_MODES,
+} from '@/lib/constants';
 import { getAllUniqueMinorCategories } from '@/lib/categoryTaxonomy';
 
 interface OpportunityFeedProps {
@@ -683,16 +689,21 @@ export default function OpportunityFeed({
   }, [rfqs, myMajorCategory, myMinorCategories, myVendorRecord, currentUserSession, myPincode]);
 
   const isOwnBuyerRfq = React.useCallback((opp: VendorOpportunity) => {
+    const sessionEmail = (currentUserSession?.email || '').toLowerCase().trim();
+    const rfqRecord = rfqs?.find((r) => r.rfqNumber === opp.rfqNumber);
+    const mode = String(opp.sourcingMode || rfqRecord?.sourcingMode || '').toLowerCase().trim();
+    const isMode2 = normalizeSourcingMode(mode) === RFQ_MODES.MODE_2;
+
+    if (isMode2 && (isMode2ProcucevAssignment(opp) || isMode2ProcucevAssignment(rfqRecord))) {
+      return false;
+    }
+
     // If minor category matches vendor's category AND pincode matches vendor's pincode, it belongs in My Enquiries as well
-    if (checkCategoryAndPincodeMatch(opp)) {
+    if (!isMode2 && checkCategoryAndPincodeMatch(opp)) {
       return true;
     }
 
-    const sessionEmail = (currentUserSession?.email || '').toLowerCase().trim();
-    const rfqRecord = rfqs?.find((r) => r.rfqNumber === opp.rfqNumber);
-
     // Mode 0 RFQs without category + pincode match are public network opportunities
-    const mode = String(opp.sourcingMode || rfqRecord?.sourcingMode || '').toLowerCase().trim();
     const isV0 = mode === 'mode_0' || mode === 'v0' || mode === 'version_0';
     if (isV0) return false;
 
@@ -884,12 +895,13 @@ export default function OpportunityFeed({
     const isDirect = isDirectOpportunity(opp);
     const rfqRecord = rfqs?.find((r) => r.rfqNumber === opp.rfqNumber);
     const mode = String(opp.sourcingMode || rfqRecord?.sourcingMode || '').toLowerCase().trim();
+    const isMode2 = normalizeSourcingMode(mode) === RFQ_MODES.MODE_2;
     const isPublicMode = mode === 'mode_0' || mode === 'v0' || mode === 'version_0' || mode === 'mode_3' || mode === 'v3' || mode === 'version_3' || Boolean((opp as any)?.isPublic) || Boolean((rfqRecord as any)?.isPublic);
     const isDirectClient = isDirect && !isPublicMode;
     const isSubmitted = submittedBids.some((b) => b.rfqNumber === opp.rfqNumber);
     const quote = (rfqRecord?.quotes || []).find(isMyQuote);
     const quoteSubmittedAt = quote?.submittedAt || (quote as any)?.createdAt;
-    const isWithin48h = isSubmitted && quoteSubmittedAt && (Date.now() - new Date(quoteSubmittedAt).getTime() < 48 * 60 * 60 * 1000);
+    const isWithin48h = !isDirectClient && isSubmitted && quoteSubmittedAt && (Date.now() - new Date(quoteSubmittedAt).getTime() < 48 * 60 * 60 * 1000);
     const isBuyerHidden = Boolean(opp.buyerDetailsHidden) || Boolean((rfqRecord as any)?.buyerDetailsHidden) || Boolean(isWithin48h);
     const canView = !isBuyerHidden && (isDirectClient || (isSubmitted && !isWithin48h));
     const displayBuyer = isBuyerHidden ? 'buyer details protected' : canView ? (opp.buyer || '') : 'procucev';
@@ -915,12 +927,17 @@ export default function OpportunityFeed({
   };
 
   const isDirectOpportunity = React.useCallback((opp: VendorOpportunity) => {
-    if (checkCategoryAndPincodeMatch(opp)) return true;
+    const rfqRecord = rfqs?.find((r) => r.rfqNumber === opp.rfqNumber);
+    const isMode2 = normalizeSourcingMode(opp.sourcingMode || rfqRecord?.sourcingMode) === RFQ_MODES.MODE_2;
+    if (isMode2 && (isMode2ProcucevAssignment(opp) || isMode2ProcucevAssignment(rfqRecord))) {
+      return false;
+    }
+    if (!isMode2 && checkCategoryAndPincodeMatch(opp)) return true;
     if (typeof process !== 'undefined' && process.env.NODE_ENV === 'test') {
       return opp.type === 'direct_invitation';
     }
     return isOwnBuyerRfq(opp);
-  }, [checkCategoryAndPincodeMatch, isOwnBuyerRfq]);
+  }, [rfqs, checkCategoryAndPincodeMatch, isOwnBuyerRfq]);
 
   const isPublicOpportunity = React.useCallback((opp: VendorOpportunity) => {
     const rfqRecord = rfqs?.find((r) => r.rfqNumber === opp.rfqNumber);
@@ -1153,7 +1170,7 @@ export default function OpportunityFeed({
         const oSubmitted = submittedBids.some((b) => b.rfqNumber === o.rfqNumber);
         const oQuote = (oRfq?.quotes || []).find(isMyQuote);
         const oQuoteTime = oQuote?.submittedAt || (oQuote as any)?.createdAt;
-        const oWithin48h = oSubmitted && oQuoteTime && (Date.now() - new Date(oQuoteTime).getTime() < 48 * 60 * 60 * 1000);
+        const oWithin48h = !isODirect && oSubmitted && oQuoteTime && (Date.now() - new Date(oQuoteTime).getTime() < 48 * 60 * 60 * 1000);
         const oHidden = Boolean(o.buyerDetailsHidden) || Boolean((oRfq as any)?.buyerDetailsHidden) || Boolean(oWithin48h);
         const canView = !oHidden && (isODirect || (oSubmitted && !oWithin48h));
         const buyer = oHidden ? 'protected (48h)' : canView ? (o.buyer || '').toLowerCase() : 'procucev';
@@ -1265,17 +1282,18 @@ export default function OpportunityFeed({
     });
     const isAlreadyUnlocked = isUnlockedInStore || isUnlockedLocally;
     const mode = String(opp.sourcingMode || rfqRecord?.sourcingMode || '').toLowerCase().trim();
+    const isMode2 = normalizeSourcingMode(mode) === RFQ_MODES.MODE_2;
     const isPublicMode = mode === 'mode_0' || mode === 'v0' || mode === 'version_0' || mode === 'mode_3' || mode === 'v3' || mode === 'version_3' || Boolean((opp as any)?.isPublic) || Boolean((rfqRecord as any)?.isPublic);
     const isDirectClient = isDirect && !isPublicMode;
 
     const quote = (rfqRecord?.quotes || []).find(isMyQuote);
     const quoteSubmittedAt = quote?.submittedAt || (quote as any)?.createdAt;
-    const isWithin48h = isSubmitted && quoteSubmittedAt && (Date.now() - new Date(quoteSubmittedAt).getTime() < 48 * 60 * 60 * 1000);
+    const isWithin48h = !isDirectClient && isSubmitted && quoteSubmittedAt && (Date.now() - new Date(quoteSubmittedAt).getTime() < 48 * 60 * 60 * 1000);
     const isBuyerHidden = Boolean(opp.buyerDetailsHidden) || Boolean((rfqRecord as any)?.buyerDetailsHidden) || Boolean(isWithin48h);
     const canViewBuyer = !isBuyerHidden && (isDirectClient || (isSubmitted && !isWithin48h));
 
     const buyerCompanyName = isBuyerHidden
-      ? 'Buyer details protected for 48 hours'
+      ? 'Protected'
       : canViewBuyer
       ? (opp.buyer || (rfqRecord as any)?.buyerAccountName || 'Invited Buyer')
       : 'Procucev';
@@ -1283,8 +1301,8 @@ export default function OpportunityFeed({
     // For public RFQs, require download. For direct RFQs, download is not required.
     // isDownloaded should only be true if: (1) it's direct (no download needed), (2) it's already unlocked, or (3) already submitted
     const isDownloaded = isDirectClient || isUnlockedInStore || isUnlockedLocally || isSubmitted;
-    // requiresDownload gate: Public RFQs need download, direct RFQs don't require it
-    const requiresDownload = isPublicMode && !isUnlockedInStore && !isUnlockedLocally && !isSubmitted;
+    // requiresDownload gate: Public RFQs and Mode 2 Procucev network RFQs need download; direct buyer RFQs don't require it
+    const requiresDownload = (isPublicMode || (isMode2 && !isDirect)) && !isUnlockedInStore && !isUnlockedLocally && !isSubmitted;
     // isLocked should be TRUE only when:
     // 1. NOT a paid/unlimited vendor AND
     // 2. NOT an own buyer RFQ AND
@@ -2973,10 +2991,10 @@ export default function OpportunityFeed({
                               const isModalSubmitted = submittedBids.some((b) => b.rfqNumber === opp.rfqNumber);
                               const modalQuote = (modalRfq?.quotes || []).find(isMyQuote);
                               const modalQuoteTime = modalQuote?.submittedAt || (modalQuote as any)?.createdAt;
-                              const isModalWithin48h = isModalSubmitted && modalQuoteTime && (Date.now() - new Date(modalQuoteTime).getTime() < 48 * 60 * 60 * 1000);
+                              const isModalWithin48h = !isModalDirect && isModalSubmitted && modalQuoteTime && (Date.now() - new Date(modalQuoteTime).getTime() < 48 * 60 * 60 * 1000);
                               const isModalHidden = Boolean(opp.buyerDetailsHidden) || Boolean((modalRfq as any)?.buyerDetailsHidden) || Boolean(isModalWithin48h);
                               const canView = !isModalHidden && (isModalDirect || (isModalSubmitted && !isModalWithin48h));
-                              return isModalHidden ? 'Protected (48h)' : canView ? (opp.buyer || 'Procurement Team') : 'Procucev';
+                              return isModalHidden ? 'Protected' : canView ? (opp.buyer || 'Procurement Team') : 'Procucev';
                             })()}
                           </td>
                           <td className="py-3 px-3 text-slate-600 dark:text-gray-400">

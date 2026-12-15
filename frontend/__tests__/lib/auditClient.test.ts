@@ -1,6 +1,6 @@
 import { authClient } from '@/lib/authClient';
 import { logger } from '@/lib/logger';
-import { buildAuditCsvDataUrl, fetchAuditVerification } from '@/lib/auditClient';
+import { buildAuditCsvDataUrl, fetchAuditLogs, fetchAuditVerification } from '@/lib/auditClient';
 import { UI_STRINGS } from '@/lib/uiStrings';
 import type { AuditVerificationReport } from '@/lib/types';
 
@@ -149,5 +149,44 @@ describe('auditClient', () => {
     const csv = decodeURIComponent(url.split(',')[1]);
 
     expect(csv).toContain('"entry-2","2026-11-05 UTC","","","Reviewed a record","","' + 'b'.repeat(64) + '","",""');
+  });
+
+  test('fetchAuditLogs sends query filters and surfaces auth/server/JSON errors cleanly', async () => {
+    jest.spyOn(authClient, 'getToken').mockReturnValue('admin-token');
+    global.fetch = jest.fn().mockResolvedValueOnce(response({
+      success: true,
+      source: 'persisted',
+      data: [{ id: 'a-1', timestamp: '2026-12-01 UTC', action: 'Login', shaSignature: 'c'.repeat(64) }],
+    }));
+
+    const result = await fetchAuditLogs({
+      limit: 50,
+      startDate: '2026-12-01',
+      endDate: '2026-12-05',
+      actor: 'adm@enterprise.org',
+      search: 'Login',
+    });
+    expect(result.source).toBe('persisted');
+    expect(result.logs).toHaveLength(1);
+    expect(global.fetch).toHaveBeenCalledWith(
+      '/api/audit?limit=50&startDate=2026-12-01&endDate=2026-12-05&actor=adm%40enterprise.org&search=Login',
+      { headers: { Authorization: 'Bearer admin-token' } }
+    );
+
+    jest.spyOn(authClient, 'getToken').mockReturnValue(null);
+    global.fetch = jest.fn().mockResolvedValueOnce(response({ success: true, data: 'invalid' }));
+    const fallbackRes = await fetchAuditLogs();
+    expect(fallbackRes).toEqual({ logs: [], source: 'in_memory' });
+
+    global.fetch = jest.fn()
+      .mockResolvedValueOnce(response({}, { ok: false, status: 401 }))
+      .mockResolvedValueOnce(response({}, { ok: false, status: 403 }))
+      .mockResolvedValueOnce(response({ error: 'Audit read failed' }, { ok: false, status: 500 }))
+      .mockResolvedValueOnce({ ok: false, status: 502, json: async () => { throw new Error('bad'); } });
+
+    await expect(fetchAuditLogs()).rejects.toThrow(UI_STRINGS.screens.auditLogs.sessionExpired);
+    await expect(fetchAuditLogs()).rejects.toThrow(UI_STRINGS.screens.auditLogs.permissionDenied);
+    await expect(fetchAuditLogs()).rejects.toThrow('Audit read failed');
+    await expect(fetchAuditLogs()).rejects.toThrow(UI_STRINGS.auth.serverErrorFallback);
   });
 });

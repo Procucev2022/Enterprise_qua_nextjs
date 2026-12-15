@@ -1,953 +1,1408 @@
 'use client';
 
-import React, { useState, useMemo } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '@/lib/store';
 import {
-  SOURCING_MODES,
-  COMPACT_STATUS_PILL_BASE_CLASS,
-  RFQ_VENDOR_BREAKDOWN_PILL_CLASSES,
-  formatIndianDateTime,
-  isBuyerUploadedVendor,
+  BUYER_DASHBOARD_ACTION_BADGE_CLASSES,
+  BUYER_DASHBOARD_AGING_TILE_CLASSES,
+  BUYER_DASHBOARD_CATEGORIES,
+  BUYER_DASHBOARD_DATE_RANGES,
+  BUYER_DASHBOARD_TABS,
   isBuyerQuotesSealed,
-  normalizeSourcingMode,
 } from '@/lib/constants';
-import { computeRFQFollowUpMetrics, getRfqVendorBreakdown, resolveOutreachTotalInvited } from '@/lib/followUpSchedule';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
-import { RFQItem } from '@/lib/types';
+import type {
+  BuyerDashboardCategoryPieSlice,
+  BuyerDashboardDateRange,
+  BuyerDashboardTab,
+  BuyerDashboardVendorSummaryResponse,
+  RFQItem,
+} from '@/lib/types';
 import {
-  RFQFollowUpDeepDiveModal,
-  ActivePipelineModal,
-  IntakeSourcesModal,
-  SupplierQuotesModal,
-  LiveOutreachModal,
-} from '@/app/components/Modals';
-import { LoadingState, LoadingValue, SyncingIndicator } from '@/app/components/LoadingIndicators';
+  buildBuyerDashboardSnapshot,
+  buildBuyerSuppliersDashboardMetrics,
+  buildMergedAiOutreachFeed,
+  formatInrAmount,
+} from '@/app/buyer/buyerDashboardAnalytics';
+import { fetchBuyerDashboardVendorSummary } from '@/lib/rfqClient';
+import { RFQFollowUpDeepDiveModal } from '@/app/components/Modals';
+import { SyncingIndicator } from '@/app/components/LoadingIndicators';
 import {
-  FileText,
-  Clock,
-  Plus,
-  Sparkles,
   Bot,
-  Layers,
   ChevronRight,
+  Plus,
   Search,
-  MessageSquare,
-  Phone,
-  Smartphone,
-  Mail,
-  FileSpreadsheet,
   X,
 } from 'lucide-react';
 
 interface CommandCenterProps {
   onNavigateToWizard: () => void;
-  onNavigateToMatrix: (rfq: RFQItem) => void;
+  onNavigateToMatrix: (rfq?: RFQItem) => void;
   onNavigateToSubscription?: () => void;
   onNavigateToDirectory?: () => void;
 }
 
-export default function CommandCenter({ onNavigateToWizard, onNavigateToMatrix, onNavigateToSubscription, onNavigateToDirectory }: CommandCenterProps) {
+export default function CommandCenter({
+  onNavigateToWizard,
+  onNavigateToMatrix,
+}: CommandCenterProps) {
   const {
-    rfqs: allRfqs,
+    rfqs,
     aiFeed,
-    currentMode,
     setSelectedRFQForMatrix,
-    showToast,
     selectedRFQForDeepDive,
     setSelectedRFQForDeepDive,
     deepDiveModalOpen,
     setDeepDiveModalOpen,
     openRFQDeepDive,
-    activeBuyerAccount,
-    buyerVendors,
-    currentUserSession,
-    setInitialSetupModalOpen,
-    initialSetupCompleted,
     isLoadingRFQs,
     isLoadingAIFeed,
+    ensureAIFeed,
   } = useApp();
 
-  const hasCompletedVendorSetup = Boolean(
-    initialSetupCompleted ||
-    currentUserSession?.vendorMasterUploaded === true ||
-    activeBuyerAccount?.initialSetupCompleted === true ||
-    (Array.isArray(buyerVendors) && buyerVendors.some((v) => isBuyerUploadedVendor(v)))
+  const [activeTab, setActiveTab] = useState<BuyerDashboardTab>('overview');
+  const [dateRange, setDateRange] = useState<BuyerDashboardDateRange>('7d');
+  const [selectedCategory, setSelectedCategory] = useState<string>('All categories');
+  const [rfqSearchTerm, setRfqSearchTerm] = useState<string>('');
+  const [rfqSourceFilter, setRfqSourceFilter] = useState<
+    'all' | 'email_gateway' | 'web_portal' | 'manual_entry'
+  >('all');
+  const [feedChannelFilter, setFeedChannelFilter] = useState<
+    'all' | 'call' | 'whatsapp' | 'sms' | 'email'
+  >('all');
+  const [vendorSummary, setVendorSummary] = useState<BuyerDashboardVendorSummaryResponse | null>(null);
+  const vendorSummaryFetchedAtRef = useRef<number>(0);
+  const [invitedPopupOpen, setInvitedPopupOpen] = useState<boolean>(false);
+  const [supplierCategoryMode, setSupplierCategoryMode] = useState<'available' | 'invited'>('available');
+  const [selectedPiePopup, setSelectedPiePopup] = useState<{
+    slice: BuyerDashboardCategoryPieSlice;
+    valueLabel: string;
+  } | null>(null);
+
+  const strings = UI_STRINGS.buyerDashboard;
+  const activeRangeLabel =
+    BUYER_DASHBOARD_DATE_RANGES.find((r) => r.id === dateRange)?.label ||
+    BUYER_DASHBOARD_DATE_RANGES[0].label;
+
+  const snapshot = useMemo(
+    () =>
+      buildBuyerDashboardSnapshot({
+        rfqs,
+        aiFeed,
+        dateRange,
+        selectedCategory,
+        useLiveData: true,
+      }),
+    [rfqs, aiFeed, dateRange, selectedCategory]
   );
 
-  const [feedChannelFilter, setFeedChannelFilter] = useState<'all' | 'call' | 'whatsapp' | 'sms' | 'email' | 'system'>('all');
-  const [rfqSourceFilter, setRfqSourceFilter] = useState<'all' | 'email_gateway' | 'web_portal' | 'manual_entry' | 'ai_extraction'>('all');
-  const [rfqSearchTerm, setRfqSearchTerm] = useState('');
-  const [activePipelineModalOpen, setActivePipelineModalOpen] = useState(false);
-  const [intakeSourcesModalOpen, setIntakeSourcesModalOpen] = useState(false);
-  const [supplierQuotesModalOpen, setSupplierQuotesModalOpen] = useState(false);
-  const [liveOutreachModalOpen, setLiveOutreachModalOpen] = useState(false);
+  const categoryOptions = useMemo(() => {
+    const dynamicCategories = rfqs
+      .map((r) => r.category)
+      .filter((c): c is string => Boolean(c && c.trim()));
+    return Array.from(new Set([...BUYER_DASHBOARD_CATEGORIES, ...dynamicCategories]));
+  }, [rfqs]);
 
-  // GET /api/rfqs is itself scoped to the signed-in buyer's own account now
-  // (server-side, via the same buyer_accounts record RFQs are stamped with —
-  // see rfqController.js's resolveRfqReadScope), so allRfqs already contains
-  // only this buyer's own RFQs. Re-filtering here by activeBuyerAccount.id
-  // was comparing against the wrong identity system: activeBuyerAccount
-  // resolves from the shared MySQL identity schema's organizationId, a
-  // different id space than buyer_accounts' Neon-generated id that
-  // r.buyerAccountId actually holds — the two never matched, silently
-  // zeroing out a real, correctly-scoped list.
-  const rfqs = allRfqs;
-
-  // Until the first RFQ fetch returns, an empty list is not yet "no RFQs", so every figure
-  // derived from it shows a spinner. RFQs already on screen stay visible during a refresh.
-  const isRFQListLoading = Boolean(isLoadingRFQs) && rfqs.length === 0;
-
-  // The KPI modals read an empty list as "no RFQs", so while the first fetch is in flight a
-  // click says the RFQs are still loading instead of opening an empty modal.
-  const openWhenRFQsLoaded = (open: () => void) => () => {
-    if (isRFQListLoading) {
-      showToast(UI_STRINGS.loadingStates.messages.rfqs, UI_STRINGS.loadingStates.fetching, 'info');
-      return;
-    }
-    open();
-  };
-
-  const totalActiveRFQs = rfqs.length;
-  const totalPendingQuotes = rfqs.reduce(
-    (acc, r) => {
-      if (isBuyerQuotesSealed(r, 'buyer')) return acc;
-      return acc + (Array.isArray(r.quotes) ? r.quotes.length : (r.quotesCount || 0));
-    },
-    0
-  );
-  const inEvaluationCount = rfqs.filter((r) => r.status === 'In Evaluation').length;
-
-  const isEmailRfqSource = (src?: string | null) => {
-    if (!src) return false;
-    return src === 'email_gateway' || src === 'email_upload';
-  };
-
-  // Intake Source Counts
-const emailGatewayRFQs = rfqs.filter((r) => isEmailRfqSource(r.source));
-  const webPortalRFQs = rfqs.filter((r) => !isEmailRfqSource(r.source) && r.source !== 'manual_entry');
-  const manualRFQs = rfqs.filter((r) => r.source === 'manual_entry');
-
-  // Outreach totals count only messages the server reported in followUpData.
-  // A missing stats block means "no data", so the cards show a dash, not zero.
-  const hasOutreachStats = rfqs.some(
-    (r) => Boolean(r.followUpData?.whatsappStats || r.followUpData?.smsStats || r.followUpData?.emailStats)
-  );
-  const totalWhatsApp = rfqs.reduce((acc, r) => acc + (r.followUpData?.whatsappStats?.total || 0), 0);
-  const totalSMS = rfqs.reduce((acc, r) => acc + (r.followUpData?.smsStats?.total || 0), 0);
-  const totalEmail = rfqs.reduce((acc, r) => acc + (r.followUpData?.emailStats?.total || 0), 0);
-  const totalFollowupsToday = totalWhatsApp + totalSMS + totalEmail;
-
-  const getSourceBadge = (source?: string, autoCirculated?: boolean) => {
-    if (isEmailRfqSource(source)) {
-      return (
-        <span className="px-2 py-0.5 rounded-md text-[9px] font-bold bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 shrink-0">
-          <span>via Email Upload</span>
-        </span>
-      );
-    }
-    if (source === 'manual_entry') {
-      return (
-        <span className="px-2 py-0.5 rounded-md text-[9px] font-bold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 shrink-0">
-          <span>Manual RFQ</span>
-        </span>
-      );
-    }
-    return (
-      <span className="px-2 py-0.5 rounded-md text-[9px] font-bold bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 shrink-0">
-        <span>AI RFQ Create</span>
-      </span>
-    );
-  };
-
-  const filteredRFQs = rfqs.filter((rfq) => {
-if (rfqSourceFilter === 'web_portal' && (isEmailRfqSource(rfq.source) || rfq.source === 'manual_entry')) return false;
-    if (rfqSourceFilter === 'manual_entry' && rfq.source !== 'manual_entry') return false;
-    if (rfqSourceFilter === 'email_gateway' && !isEmailRfqSource(rfq.source)) return false;
-
-    if (!rfqSearchTerm) return true;
-    const term = rfqSearchTerm.trim().toLowerCase();
-    if (!term) return true;
-
-    const searchTarget = [
-      rfq.rfqNumber,
-      rfq.title,
-      rfq.category,
-      rfq.status,
-      rfq.source,
-      rfq.sourcingMode,
-      ...(rfq.extractedEntities || []).flatMap((item) => [item.itemName, item.technicalSpecs, item.category]),
-      ...(rfq.assignedVendors || []).flatMap((v) => [v.name, v.contactPerson, v.email]),
-    ].filter(Boolean).join(' ').toLowerCase();
-
-    return searchTarget.includes(term);
-  });
-
-  const getModeBadge = (modeId: string) => {
-    const normalizedMode = normalizeSourcingMode(modeId);
-    const mode = SOURCING_MODES.find((m) => m.id === (normalizedMode ?? modeId));
-    if (!mode) return null;
-    return (
-      <span
-        className="px-2 py-0.5 rounded text-[10px] font-bold tracking-wide"
-        style={{
-          backgroundColor: `${mode.badgeColor}15`,
-          color: mode.badgeColor,
-          border: `1px solid ${mode.badgeColor}35`,
-        }}
-      >
-        {mode.code}
-      </span>
-    );
-  };
-
-  const getStatusBadge = (status: RFQItem['status']) => {
-    switch (status) {
-      case 'AI Recommended':
-        return <span className="badge badge-emerald">AI Recommended</span>;
-      case 'In Evaluation':
-        return <span className="badge badge-blue">In Evaluation</span>;
-      case 'Quotes Received':
-        return <span className="badge badge-blue">Quotes Received</span>;
-      case 'PO Generated':
-        return <span className="badge badge-purple">PO Generated</span>;
-      case 'Parsing':
-        return <span className="badge badge-amber">OCR Parsing</span>;
-      case 'Closed':
-        return <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-100 dark:bg-gray-800 text-slate-500 border border-slate-200 dark:border-gray-700">Closed</span>;
-      case 'Expired':
-        return <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-900">Expired</span>;
-      default:
-        return <span className="badge badge-blue">{status}</span>;
-    }
-  };
-
-  // The feed is only the events the server returned in aiFeed, limited to the
-  // signed-in buyer's account. Nothing is synthesized from RFQ data.
-  const buyerScopedFeed = useMemo(() => {
-    const rawFeed = (aiFeed || []).filter((item) => {
-      if (activeBuyerAccount?.id && item.buyerAccountId && item.buyerAccountId !== activeBuyerAccount.id) {
+  const filteredRfqs = useMemo(() => {
+    const query = rfqSearchTerm.trim().toLowerCase();
+    return rfqs.filter((r) => {
+      if (
+        selectedCategory !== 'All categories' &&
+        (r.category || '').toLowerCase() !== selectedCategory.toLowerCase()
+      ) {
         return false;
       }
-      return true;
+      if (rfqSourceFilter === 'email_gateway') {
+        if (r.source !== 'email_gateway' && r.source !== 'email_upload') return false;
+      } else if (rfqSourceFilter === 'web_portal') {
+        if (
+          r.source === 'email_gateway' ||
+          r.source === 'email_upload' ||
+          r.source === 'manual_entry'
+        ) {
+          return false;
+        }
+      } else if (rfqSourceFilter === 'manual_entry' && r.source !== 'manual_entry') {
+        return false;
+      }
+
+      if (!query) return true;
+      return (
+        r.rfqNumber.toLowerCase().includes(query) ||
+        r.title.toLowerCase().includes(query) ||
+        (r.category || '').toLowerCase().includes(query)
+      );
     });
+  }, [rfqs, selectedCategory, rfqSourceFilter, rfqSearchTerm]);
 
-    const synthesized: typeof rawFeed = [];
-    const seenEventKeys = new Set(rawFeed.map((f) => `${f.rfqNumber}-${f.recipient}-${f.channel}`));
-
-    rfqs.forEach((rfq) => {
-      const followUp = rfq.followUpData;
-      const vRecords = Array.isArray(followUp?.vendors) ? followUp.vendors : [];
-      vRecords.forEach((v) => {
-        if (!v) return;
-        const vName = v.vendorName || (v as any).name || 'Vendor';
-        const contact = v.contactPerson || vName;
-        if (v.whatsapp && v.whatsapp.status && v.whatsapp.status !== 'not_dispatched') {
-          const key = `${rfq.rfqNumber}-${vName}-whatsapp`;
-          if (!seenEventKeys.has(key)) {
-            seenEventKeys.add(key);
-            synthesized.push({
-              id: `fup-wa-${rfq.rfqNumber}-${v.vendorId || vName}`,
-              timestamp: v.whatsapp.lastAttempt || v.lastInteraction || rfq.createdAt || new Date().toISOString(),
-              timeAgo: 'Recent',
-              type: 'whatsapp',
-              channel: 'whatsapp',
-              title: `WhatsApp Follow-Up: ${vName}`,
-              message: `Multi-channel outreach to ${contact} (${v.phone || 'mobile'}) — Status: ${v.whatsapp.status}. ${v.bidStatus === 'Submitted' ? 'Quotation submitted.' : 'Awaiting quote submission.'}`,
-              recipient: vName,
-              rfqNumber: rfq.rfqNumber,
-              buyerAccountId: rfq.buyerAccountId || undefined,
-              status: v.whatsapp.status as any,
-            });
-          }
-        }
-        if (v.sms && v.sms.status && v.sms.status !== 'not_dispatched') {
-          const key = `${rfq.rfqNumber}-${vName}-sms`;
-          if (!seenEventKeys.has(key)) {
-            seenEventKeys.add(key);
-            synthesized.push({
-              id: `fup-sms-${rfq.rfqNumber}-${v.vendorId || vName}`,
-              timestamp: v.sms.lastAttempt || v.lastInteraction || rfq.createdAt || new Date().toISOString(),
-              timeAgo: 'Recent',
-              type: 'sms',
-              channel: 'sms',
-              title: `SMS Follow-Up: ${vName}`,
-              message: `SMS reminder dispatched to ${contact} (${v.phone || 'mobile'}) — Status: ${v.sms.status}.`,
-              recipient: vName,
-              rfqNumber: rfq.rfqNumber,
-              buyerAccountId: rfq.buyerAccountId || undefined,
-              status: v.sms.status as any,
-            });
-          }
-        }
-        if (v.call && v.call.status && v.call.status !== 'not_dispatched') {
-          const key = `${rfq.rfqNumber}-${vName}-call`;
-          if (!seenEventKeys.has(key)) {
-            seenEventKeys.add(key);
-            synthesized.push({
-              id: `fup-call-${rfq.rfqNumber}-${v.vendorId || vName}`,
-              timestamp: v.call.lastAttempt || v.lastInteraction || rfq.createdAt || new Date().toISOString(),
-              timeAgo: 'Recent',
-              type: 'call',
-              channel: 'call',
-              title: `AI Voice Follow-Up: ${vName}`,
-              message: `Autonomous telephone follow-up with ${contact} — Call ${v.call.status}.`,
-              recipient: vName,
-              rfqNumber: rfq.rfqNumber,
-              buyerAccountId: rfq.buyerAccountId || undefined,
-              status: v.call.status as any,
-            });
-          }
-        }
-      });
-
-      (rfq.assignedVendors || []).forEach((av) => {
-        if (!av) return;
-        const name = typeof av === 'string' ? av : (av.name || (av as any).vendorName || 'Invited Vendor');
-        const id = typeof av === 'string' ? av : (av.id || name);
-        const key = `${rfq.rfqNumber}-${name}-email`;
-        if (!seenEventKeys.has(key)) {
-          seenEventKeys.add(key);
-          synthesized.push({
-            id: `fup-invite-${rfq.rfqNumber}-${id}`,
-            timestamp: rfq.createdAt || new Date().toISOString(),
-            timeAgo: 'Recent',
-            type: 'email',
-            channel: 'email',
-            title: `RFQ Invitation Dispatched: ${name}`,
-            message: `RFQ ${rfq.rfqNumber} ("${rfq.title}") dispatched to ${name}. Follow-up telemetry active.`,
-            recipient: name,
-            rfqNumber: rfq.rfqNumber,
-            buyerAccountId: rfq.buyerAccountId || undefined,
-            status: 'delivered',
-          });
-        }
-      });
-    });
-
-    const combined = [...rawFeed, ...synthesized];
-    combined.sort((a, b) => new Date(b.timestamp || 0).getTime() - new Date(a.timestamp || 0).getTime());
-    return combined;
-  }, [aiFeed, activeBuyerAccount, rfqs]);
-
-  const filteredFeed = buyerScopedFeed.filter((item) => {
-    switch (feedChannelFilter) {
-      case 'whatsapp':
-        return item.type === 'whatsapp' || item.channel === 'whatsapp';
-      case 'sms':
-        return item.type === 'sms' || item.channel === 'sms';
-      case 'email':
-        return item.type === 'email' || item.channel === 'email';
-      case 'system':
-        return item.type === 'scoring' || item.type === 'ingestion' || item.type === 'escalation' || item.type === 'approval';
-      default:
-        return true;
+  useEffect(() => {
+    if (activeTab === 'ai_activity' && typeof ensureAIFeed === 'function') {
+      void ensureAIFeed();
     }
-  });
+  }, [activeTab, ensureAIFeed]);
 
-  // The feed merges the server's aiFeed with events derived from the RFQs, so it is not known to
-  // be empty until both have loaded. Events already on screen stay visible while the rest arrive.
-  const isFeedSourceLoading = Boolean(isLoadingAIFeed) || isRFQListLoading;
+  useEffect(() => {
+    if (activeTab !== 'suppliers') return;
+    const now = Date.now();
+    if (vendorSummary && now - vendorSummaryFetchedAtRef.current < 30_000) {
+      return;
+    }
+    let cancelled = false;
+    void fetchBuyerDashboardVendorSummary().then((summary) => {
+      if (!cancelled && summary) {
+        vendorSummaryFetchedAtRef.current = Date.now();
+        setVendorSummary(summary);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, vendorSummary]);
 
-  const channelFilterTabs = [
-    {
-      key: 'all' as const,
-      label: (
-        <>
-          All (
-          <LoadingValue loading={isFeedSourceLoading && buyerScopedFeed.length === 0} size={10}>
-            {buyerScopedFeed.length}
-          </LoadingValue>
-          )
-        </>
-      ),
-      activeClass: 'bg-slate-800 dark:bg-white text-white dark:text-slate-900',
-    },
-    { key: 'whatsapp' as const, label: 'WA', icon: <MessageSquare size={11} />, activeClass: 'bg-emerald-600 text-white' },
-    { key: 'sms' as const, label: 'SMS', icon: <Smartphone size={11} />, activeClass: 'bg-sky-600 text-white' },
-    { key: 'email' as const, label: 'Email', icon: <Mail size={11} />, activeClass: 'bg-amber-600 text-white' },
-    { key: 'system' as const, label: 'System', activeClass: 'bg-indigo-600 text-white' },
-  ];
+  const suppliersMetrics = useMemo(
+    () =>
+      buildBuyerSuppliersDashboardMetrics({
+        rfqs,
+        vendorSummary,
+        categoryFilter: selectedCategory === 'All categories' ? 'all' : selectedCategory,
+      }),
+    [rfqs, vendorSummary, selectedCategory]
+  );
 
-  const handleCloseModals = () => {
-    setActivePipelineModalOpen(false);
-    setIntakeSourcesModalOpen(false);
-    setSupplierQuotesModalOpen(false);
-    setLiveOutreachModalOpen(false);
-  };
+  const mergedAiFeed = useMemo(() => {
+    if (activeTab !== 'ai_activity') return aiFeed;
+    return buildMergedAiOutreachFeed(aiFeed, rfqs);
+  }, [activeTab, aiFeed, rfqs]);
 
-  const handleOpenDeepDiveFromModal = (rfq: RFQItem) => {
-    handleCloseModals();
-    openRFQDeepDive(rfq);
-  };
+  const filteredFeed = useMemo(() => {
+    if (feedChannelFilter === 'all') return mergedAiFeed;
+    return mergedAiFeed.filter(
+      (item) => String(item.channel || item.type || '').trim().toLowerCase() === feedChannelFilter
+    );
+  }, [mergedAiFeed, feedChannelFilter]);
 
-  const handleNavigateToMatrixFromModal = (rfq: RFQItem) => {
-    handleCloseModals();
-    setSelectedRFQForMatrix(rfq);
-    onNavigateToMatrix(rfq);
-  };
+  const maxFunnelCount = Math.max(1, snapshot.funnelStages[0]?.count || 1);
+  const maxCategoryCount = Math.max(
+    1,
+    ...snapshot.categories.map((c) => c.count)
+  );
 
   return (
-    <div className="space-y-2.5 animate-fade-in pb-4">
+    <div className="w-full min-w-0 space-y-4">
+      {/* Single-Row Header Toolbar: Tabs on Left, Compact Filters & + Create RFQ on Right */}
+      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5 border-b border-slate-200 dark:border-gray-800 pb-2">
+        <div className="flex items-center gap-4 min-w-0">
+          <nav
+            aria-label={strings.pageTitle}
+            className="flex items-center gap-5 overflow-x-auto"
+          >
+            {BUYER_DASHBOARD_TABS.map((tab) => {
+              const isActive = activeTab === tab.id;
+              const label = strings.tabs[tab.labelKey];
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={isActive}
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`pb-1.5 -mb-[9px] text-xs sm:text-[13px] whitespace-nowrap border-b-2 transition-colors ${
+                    isActive
+                      ? 'border-[#0B63F6] text-[#0B63F6] dark:text-blue-400 font-semibold'
+                      : 'border-transparent text-slate-500 hover:text-[#0F172A] dark:text-gray-400 dark:hover:text-gray-200 font-medium'
+                  }`}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </nav>
+          {isLoadingRFQs && <SyncingIndicator active={Boolean(isLoadingRFQs)} />}
+        </div>
 
-      {/* ── Action Header Bar ── */}
-      <div className="flex items-center justify-end gap-1.5 flex-wrap">
+        <div className="flex flex-wrap sm:flex-nowrap items-center gap-1.5 shrink-0">
+          <select
+            aria-label={strings.dateRangeAriaLabel}
+            value={dateRange}
+            onChange={(e) => setDateRange(e.target.value as BuyerDashboardDateRange)}
+            className="h-8 px-2.5 py-1 rounded-md border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-xs leading-tight font-medium text-[#0F172A] dark:text-gray-200 focus:outline-none focus:ring-2 focus:ring-[#0B63F6] whitespace-nowrap"
+          >
+            {BUYER_DASHBOARD_DATE_RANGES.map((range) => (
+              <option key={range.id} value={range.id}>
+                {range.label}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label={strings.categoryFilterAriaLabel}
+            value={selectedCategory}
+            onChange={(e) => setSelectedCategory(e.target.value)}
+            className="h-8 px-2.5 py-1 rounded-md border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-xs leading-tight font-medium text-[#0F172A] dark:text-gray-200 focus:outline-none focus:ring-2 focus:ring-[#0B63F6] whitespace-nowrap max-w-[180px]"
+          >
+            {categoryOptions.map((cat) => (
+              <option key={cat} value={cat}>
+                {cat}
+              </option>
+            ))}
+          </select>
+
+          <button
+            type="button"
+            onClick={onNavigateToWizard}
+            className="h-8 inline-flex items-center gap-1 px-3 rounded-md bg-[#0B63F6] hover:bg-blue-700 text-white text-xs font-semibold shadow-sm transition-colors whitespace-nowrap shrink-0"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>{strings.aiRfqGeneratorBtn.replace(/^\+\s*/, '')}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Top KPI Metric Strip */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3">
+        <div className="rounded-xl border border-slate-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-4 flex flex-col justify-between">
+          <span className="text-[11px] font-medium text-slate-500 dark:text-gray-400">
+            {strings.kpis.activeRfqs}
+          </span>
+          <div className="text-2xl font-bold text-slate-900 dark:text-white mt-1 tabular-nums">
+            {snapshot.activeRfqs}
+          </div>
+          <span className="text-[11px] text-slate-500 dark:text-gray-400 mt-1.5">
+            {formatString(strings.kpis.activeRfqsSubTemplate, {
+              awaiting: snapshot.awaitingCount,
+              quoted: snapshot.quotedCount,
+              ready: snapshot.readyCount,
+            })}
+          </span>
+        </div>
+
+        <div className="rounded-xl border border-slate-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-4 flex flex-col justify-between">
+          <span className="text-[11px] font-medium text-slate-500 dark:text-gray-400">
+            {strings.kpis.supplierResponseRate}
+          </span>
+          <div className="text-2xl font-bold text-slate-900 dark:text-white mt-1 tabular-nums">
+            {formatString(strings.kpis.totalSpendValueTemplate, {
+              lakhs: snapshot.totalSpendLakhs,
+            })}
+          </div>
+          <span className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400 mt-1.5">
+            {formatString(strings.kpis.responseRateDeltaTemplate, {
+              pts: snapshot.responseRateDeltaPts,
+            })}
+          </span>
+        </div>
+
+        <div className="rounded-xl border border-slate-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-4 flex flex-col justify-between">
+          <span className="text-[11px] font-medium text-slate-500 dark:text-gray-400">
+            {strings.kpis.avgQuotesPerRfq}
+          </span>
+          <div className="text-2xl font-bold text-slate-900 dark:text-white mt-1 tabular-nums">
+            {snapshot.totalQuotations}
+          </div>
+          <span className="text-[11px] text-slate-500 dark:text-gray-400 mt-1.5">
+            {strings.kpis.avgQuotesTarget}
+          </span>
+        </div>
+
+        <div className="rounded-xl border border-slate-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-4 flex flex-col justify-between">
+          <span className="text-[11px] font-medium text-slate-500 dark:text-gray-400">
+            {strings.kpis.timeToFirstQuote}
+          </span>
+          <div className="text-2xl font-bold text-slate-900 dark:text-white mt-1 tabular-nums">
+            {formatString(strings.kpis.timeToFirstQuoteSuffix, {
+              hours: snapshot.timeToFirstQuoteHours,
+            })}
+          </div>
+          <span className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400 mt-1.5">
+            {formatString(strings.kpis.timeToFirstQuoteSubTemplate, {
+              hours: snapshot.timeToFirstQuoteFasterHours,
+            })}
+          </span>
+        </div>
+
+        <div className="rounded-xl border border-slate-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-4 flex flex-col justify-between">
+          <span className="text-[11px] font-medium text-slate-500 dark:text-gray-400">
+            {strings.kpis.avgCycleTime}
+          </span>
+          <div className="text-2xl font-bold text-slate-900 dark:text-white mt-1 tabular-nums">
+            {formatString(strings.kpis.avgCycleTimeValueTemplate, {
+              days: snapshot.avgCycleTimeDays,
+            })}
+          </div>
+          <span className="text-[11px] text-slate-500 dark:text-gray-400 mt-1.5">
+            {strings.kpis.avgCycleTimeSub}
+          </span>
+        </div>
+
         <button
-          onClick={() => setInitialSetupModalOpen(true)}
-          className={`btn btn-sm font-bold flex items-center gap-1.5 shadow-sm transition-all ${
-            initialSetupCompleted
-              ? 'btn-secondary text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700 bg-emerald-50/50 dark:bg-emerald-950/30'
-              : 'btn-secondary text-indigo-700 dark:text-indigo-300 border-indigo-300 dark:border-indigo-700 bg-indigo-50/70 dark:bg-indigo-950/40 animate-pulse'
-          }`}
-          title="Upload 1-3 Year Pre-Purchase Orders to extract approved vendors, contact details & categorize into 1st/2nd sets"
+          type="button"
+          onClick={() => setActiveTab('rfqs')}
+          className="text-left rounded-xl bg-[#155EEF] hover:bg-blue-700 text-white p-4 flex flex-col justify-between shadow-sm transition-colors"
         >
-          <FileSpreadsheet size={13} className={initialSetupCompleted ? 'text-emerald-600' : 'text-indigo-600'} />
-          <span>{initialSetupCompleted ? '✓ PO History Ingested' : '⚡ 1-3 Yr Purchase Setup'}</span>
-        </button>
-
-        <button onClick={onNavigateToWizard} className="btn btn-primary btn-sm font-bold shadow-md">
-          <Plus size={14} /> AI RFQ Generator
+          <span className="text-[11px] font-medium text-blue-100">
+            {strings.kpis.needsMyAction}
+          </span>
+          <div className="text-2xl font-bold text-white mt-1 tabular-nums">
+            {snapshot.needsActionCount}
+          </div>
+          <span className="text-[11px] font-semibold text-blue-50 underline underline-offset-2 mt-1.5">
+            {strings.kpis.viewActionQueue}
+          </span>
         </button>
       </div>
 
-      {/* ── KPI Cards (4 Column Grid with RFQ Intake Source Breakdown) ── */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-2.5">
-        {/* Active RFQs */}
-        <div
-          onClick={openWhenRFQsLoaded(() => setActivePipelineModalOpen(true))}
-          className="rounded-xl p-3 bg-white dark:bg-gray-900/80 border border-slate-200 dark:border-slate-800 relative overflow-hidden hover:border-indigo-400 dark:hover:border-indigo-500 cursor-pointer transition-all shadow-xs flex flex-col justify-between min-h-[96px] h-full min-w-0 group"
-          title="Click to view Active Pipeline details"
-        >
-          <div className="flex items-center justify-between gap-1">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-gray-500 group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition-colors truncate">Active Pipeline</span>
-            <div className="flex items-center gap-1 text-[10px] text-indigo-600 dark:text-indigo-400 font-bold shrink-0">
-              <FileText size={15} />
-              <ChevronRight size={11} className="opacity-0 group-hover:opacity-100 transition-opacity" />
-            </div>
-          </div>
-          <div className="flex items-baseline justify-between mt-1.5 flex-wrap gap-1">
-            <div className="flex items-baseline gap-2 flex-wrap">
-              <span className="text-2xl sm:text-3xl font-black text-slate-900 dark:text-white mono">
-                <LoadingValue loading={isRFQListLoading} size={22}>{totalActiveRFQs}</LoadingValue>
-              </span>
-              {!isRFQListLoading && totalActiveRFQs === 0 && (
-                <span className="text-[10px] text-slate-500 dark:text-gray-400 font-bold bg-slate-100 dark:bg-gray-800 px-1.5 py-0.5 rounded-full border border-slate-200 dark:border-gray-700 whitespace-nowrap">
-                  No Active RFQs
-                </span>
-              )}
-            </div>
-          </div>
-          <div className="absolute bottom-0 left-0 right-0 h-1 bg-gradient-to-r from-indigo-500 to-cyan-500" />
-        </div>
+      {/* Tab Content */}
+      {activeTab === 'overview' && (
+        <div className="space-y-4">
+          {/* Row 1: RFQ Funnel + Action Queue */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            {/* RFQ Funnel */}
+            <section className="lg:col-span-7 rounded-xl border border-slate-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-4 sm:p-5 flex flex-col justify-between">
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-4">
+                  <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                    {strings.funnel.title}
+                  </h2>
+                  <span className="text-[11px] text-slate-500 dark:text-gray-400">
+                    {formatString(strings.funnel.metaTemplate, {
+                      range: activeRangeLabel,
+                      count: snapshot.funnelCreatedTotal,
+                    })}
+                  </span>
+                </div>
 
-        {/* Requisitions by Intake Source */}
-        <div
-          onClick={openWhenRFQsLoaded(() => setIntakeSourcesModalOpen(true))}
-          className="rounded-xl p-3 bg-white dark:bg-gray-900/80 border border-amber-200 dark:border-amber-900/50 relative overflow-hidden hover:border-amber-400 dark:hover:border-amber-500 cursor-pointer transition-all shadow-xs flex flex-col justify-between min-h-[96px] h-full min-w-0 group"
-          title="Click to view Intake Sources breakdown"
-        >
-          <div className="flex items-center justify-between gap-1">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-amber-700 dark:text-amber-400 truncate">Intake Sources</span>
-            <div className="flex items-center gap-1 text-[10px] text-amber-600 dark:text-amber-400 font-bold shrink-0">
-              <ChevronRight size={11} className="opacity-0 group-hover:opacity-100 transition-opacity" />
-            </div>
-          </div>
-          <div className="space-y-1 my-1">
-            <div className="flex items-center justify-between text-[11px] gap-2">
-              <span className="text-slate-600 dark:text-gray-400 font-medium truncate">
-                via Email Upload:
-              </span>
-              <span className="font-bold text-amber-700 dark:text-amber-300 font-mono whitespace-nowrap shrink-0">
-                <LoadingValue loading={isRFQListLoading} size={11}>
-                  {emailGatewayRFQs.length} ({totalActiveRFQs > 0 ? Math.round((emailGatewayRFQs.length / totalActiveRFQs) * 100) : 0}%)
-                </LoadingValue>
-              </span>
-            </div>
-            <div className="flex items-center justify-between text-[11px] gap-2">
-              <span className="text-slate-600 dark:text-gray-400 font-medium truncate">
-                AI RFQ Create:
-              </span>
-              <span className="font-bold text-indigo-700 dark:text-indigo-300 font-mono whitespace-nowrap shrink-0">
-                <LoadingValue loading={isRFQListLoading} size={11}>
-                  {webPortalRFQs.length} ({totalActiveRFQs > 0 ? Math.round((webPortalRFQs.length / totalActiveRFQs) * 100) : 0}%)
-                </LoadingValue>
-              </span>
-            </div>
-            <div className="flex items-center justify-between text-[11px] gap-2">
-              <span className="text-slate-600 dark:text-gray-400 font-medium truncate">
-                Manual RFQ:
-              </span>
-              <span className="font-bold text-emerald-700 dark:text-emerald-300 font-mono whitespace-nowrap shrink-0">
-                <LoadingValue loading={isRFQListLoading} size={11}>
-                  {manualRFQs.length} ({totalActiveRFQs > 0 ? Math.round((manualRFQs.length / totalActiveRFQs) * 100) : 0}%)
-                </LoadingValue>
-              </span>
-            </div>
-          </div>
-          <div className="absolute bottom-0 left-0 right-0 h-1 bg-gradient-to-r from-amber-500 via-indigo-500 to-emerald-500" />
-        </div>
-
-        {/* Pending Quotes */}
-        <div
-          onClick={openWhenRFQsLoaded(() => setSupplierQuotesModalOpen(true))}
-          className="rounded-xl p-3 bg-white dark:bg-gray-900/80 border border-slate-200 dark:border-slate-800 relative overflow-hidden hover:border-sky-400 dark:hover:border-sky-500 cursor-pointer transition-all shadow-xs flex flex-col justify-between min-h-[96px] h-full min-w-0 group"
-          title="Click to view Supplier Quotes"
-        >
-          <div className="flex items-center justify-between gap-1">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-gray-500 group-hover:text-sky-600 dark:group-hover:text-cyan-400 transition-colors truncate">Supplier Quotes</span>
-            <div className="flex items-center gap-1 text-[10px] text-sky-600 dark:text-cyan-400 font-bold shrink-0">
-              <Clock size={15} />
-              <ChevronRight size={11} className="opacity-0 group-hover:opacity-100 transition-opacity" />
-            </div>
-          </div>
-          <div className="flex items-baseline justify-between mt-1.5 flex-wrap gap-1">
-            <div className="flex items-baseline gap-2 flex-wrap">
-              <span className="text-2xl sm:text-3xl font-black text-slate-900 dark:text-white mono">
-                <LoadingValue loading={isRFQListLoading} size={22}>{totalPendingQuotes}</LoadingValue>
-              </span>
-              <span className="text-[10px] text-sky-600 dark:text-cyan-400 font-bold bg-sky-50 dark:bg-cyan-950/60 px-1.5 py-0.5 rounded-full border border-sky-200 dark:border-cyan-800 whitespace-nowrap">
-                <LoadingValue loading={isRFQListLoading} size={10}>{inEvaluationCount}</LoadingValue> in evaluation
-              </span>
-            </div>
-          </div>
-          <div className="absolute bottom-0 left-0 right-0 h-1 bg-gradient-to-r from-sky-500 to-blue-500" />
-        </div>
-
-        {/* Live Outreach */}
-        <div
-          onClick={openWhenRFQsLoaded(() => {
-            if (rfqs.length > 0) {
-              setLiveOutreachModalOpen(true);
-            } else {
-              showToast('No Active RFQs', 'Create or ingest an RFQ to view multi-channel follow-up telemetry.', 'info');
-            }
-          })}
-          className="rounded-xl p-3 bg-white dark:bg-gray-900/80 border border-emerald-200 dark:border-emerald-500/30 relative overflow-hidden hover:border-emerald-400 dark:hover:border-emerald-400 cursor-pointer transition-all shadow-xs flex flex-col justify-between min-h-[96px] h-full min-w-0"
-          title="Click to open vendor follow-up details"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-1">
-            <div className="flex items-center gap-1.5">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-gray-500 whitespace-nowrap">Live Outreach</span>
-            </div>
-            <div className="flex items-center gap-1 text-[10px] text-indigo-600 dark:text-indigo-400 font-bold hover:underline whitespace-nowrap shrink-0">
-              <span>Vendor Follow-Up Details</span>
-              <ChevronRight size={11} />
-            </div>
-          </div>
-          <div className="flex items-center justify-between mt-1.5 flex-wrap gap-2">
-            <span className="text-2xl sm:text-3xl font-black text-slate-900 dark:text-white mono shrink-0">
-              <LoadingValue loading={isRFQListLoading} size={22}>{hasOutreachStats ? totalFollowupsToday : '—'}</LoadingValue>
-            </span>
-            <div className="flex items-center gap-1 flex-wrap">
-              <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 flex items-center gap-1 whitespace-nowrap">
-                <MessageSquare size={10} />{' '}
-                <LoadingValue loading={isRFQListLoading} size={10}>{hasOutreachStats ? totalWhatsApp : '—'}</LoadingValue>
-              </span>
-              <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-sky-50 dark:bg-cyan-950/60 text-sky-600 dark:text-cyan-300 border border-sky-200 dark:border-cyan-800 flex items-center gap-1 whitespace-nowrap">
-                <Smartphone size={10} />{' '}
-                <LoadingValue loading={isRFQListLoading} size={10}>{hasOutreachStats ? totalSMS : '—'}</LoadingValue>
-              </span>
-              <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-300 border border-amber-200 dark:border-amber-800 flex items-center gap-1 whitespace-nowrap">
-                <Mail size={10} />{' '}
-                <LoadingValue loading={isRFQListLoading} size={10}>{hasOutreachStats ? totalEmail : '—'}</LoadingValue>
-              </span>
-            </div>
-          </div>
-          <div className="absolute bottom-0 left-0 right-0 h-1 bg-gradient-to-r from-purple-500 via-emerald-500 to-amber-500" />
-        </div>
-      </div>
-
-      {/* ── Main Grid: Pipeline + Vendor Follow Up Status ── */}
-      <div className="grid grid-cols-1 xl:grid-cols-5 gap-3 min-w-0">
-
-        {/* ── Left: Pipeline Table (3 cols) ── */}
-        <div className="xl:col-span-3 rounded-xl bg-white dark:bg-gray-900/80 border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden flex flex-col min-w-0">
-          {/* Table Header & Intake Source Filter Tabs */}
-          <div className="px-3.5 py-2.5 border-b border-slate-100 dark:border-gray-800 space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Layers size={15} className="text-indigo-600 dark:text-indigo-400" />
-                <h2 className="text-xs sm:text-sm font-bold text-slate-800 dark:text-gray-200">Active Procurement Pipeline</h2>
+                <div className="space-y-3">
+                  {snapshot.funnelStages.map((stage) => {
+                    const widthPct = Math.max(
+                      4,
+                      Math.min(100, Math.round((stage.count / maxFunnelCount) * 100))
+                    );
+                    return (
+                      <div
+                        key={stage.id}
+                        className="grid grid-cols-[140px_1fr_36px] sm:grid-cols-[160px_1fr_42px] items-center gap-3"
+                      >
+                        <span className="text-xs text-slate-600 dark:text-gray-300 truncate">
+                          {stage.label}
+                        </span>
+                        <div className="h-4 w-full rounded bg-slate-100 dark:bg-gray-800 overflow-hidden">
+                          <div
+                            className={`h-full rounded ${stage.barClassName} transition-all`}
+                            style={{ width: `${widthPct}%` }}
+                          />
+                        </div>
+                        <span className="text-xs font-semibold text-slate-800 dark:text-gray-200 text-right tabular-nums">
+                          {stage.count}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
-              <span className="text-[10px] font-mono text-slate-400 dark:text-gray-500">
-                <LoadingValue loading={isRFQListLoading} size={10}>{filteredRFQs.length}</LoadingValue> shown
-              </span>
+
+              <div className="mt-4 rounded-lg bg-slate-50 dark:bg-gray-800/70 px-3 py-2 text-[11px] text-slate-600 dark:text-gray-300">
+                {formatString(strings.funnel.biggestDropTemplate, {
+                  stage: snapshot.biggestDropLabel,
+                  percent: snapshot.biggestDropPercent,
+                  noResponse: snapshot.noResponseYetCount,
+                })}
+              </div>
+            </section>
+
+            {/* Action Queue */}
+            <section className="lg:col-span-5 rounded-xl border border-slate-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-4 sm:p-5">
+              <div className="flex items-center justify-between gap-2 mb-3.5">
+                <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                  {strings.actionQueue.title}
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('rfqs')}
+                  className="text-xs font-semibold text-[#155EEF] dark:text-blue-400 hover:underline"
+                >
+                  {formatString(strings.actionQueue.seeAllTemplate, {
+                    count: snapshot.needsActionCount,
+                  })}
+                </button>
+              </div>
+
+              <div className="space-y-2.5">
+                {snapshot.actionQueue.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setActiveTab(item.targetTab)}
+                    className="w-full text-left rounded-lg border border-slate-200 dark:border-gray-800 hover:border-slate-300 dark:hover:border-gray-700 bg-slate-50/40 dark:bg-gray-800/30 px-3 py-2.5 flex items-center gap-3 transition-colors"
+                  >
+                    <span
+                      className={`px-2 py-0.5 rounded text-[10px] font-bold tracking-wide border shrink-0 ${
+                        BUYER_DASHBOARD_ACTION_BADGE_CLASSES[item.badge]
+                      }`}
+                    >
+                      {item.badge}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                        {item.title}
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-gray-400 truncate">
+                        {item.subtitle}
+                      </div>
+                    </div>
+                    <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  </button>
+                ))}
+              </div>
+            </section>
+          </div>
+
+          {/* Row 2: Quote Intelligence Price Spread + Your Vendors vs Procucev Network */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            {/* Quote intelligence: price spread */}
+            <section className="lg:col-span-7 rounded-xl border border-slate-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-4 sm:p-5">
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-3.5">
+                <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                  {strings.priceSpread.title}
+                </h2>
+                <span className="text-[11px] text-slate-500 dark:text-gray-400">
+                  {strings.priceSpread.metaPrefix}{' '}
+                  <strong className="text-emerald-700 dark:text-emerald-400 font-semibold">
+                    {formatString(strings.priceSpread.metaValueTemplate, {
+                      lakhs: snapshot.totalSpreadLakhs,
+                    })}
+                  </strong>{' '}
+                  {formatString(strings.priceSpread.metaSuffixTemplate, {
+                    count: snapshot.spreadAcrossRfqsCount,
+                  })}
+                </span>
+              </div>
+
+              {snapshot.priceSpreadRows.length === 0 ? (
+                <p className="text-xs text-slate-500 dark:text-gray-400 py-6 text-center">
+                  {strings.priceSpread.emptyFiltered}
+                </p>
+              ) : (
+                <div className="w-full overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-slate-200 dark:border-gray-800 text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-gray-400">
+                        <th className="pb-2 pr-3">{strings.priceSpread.columns.rfq}</th>
+                        <th className="pb-2 px-2 whitespace-nowrap">{strings.priceSpread.columns.createdDate}</th>
+                        <th className="pb-2 px-2 text-center">{strings.priceSpread.columns.quotes}</th>
+                        <th className="pb-2 pl-2 text-right">{strings.priceSpread.columns.l1Quote}</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-gray-800/80 text-xs">
+                      {snapshot.priceSpreadRows.map((row) => (
+                        <tr
+                          key={row.id}
+                          className="hover:bg-slate-50/70 dark:hover:bg-gray-800/40 transition-colors"
+                        >
+                          <td className="py-2.5 pr-3">
+                            <div className="font-medium text-slate-900 dark:text-white">
+                              {row.rfqTitle}
+                            </div>
+                            <div className="text-[10px] text-slate-400 dark:text-gray-500 font-mono">
+                              {row.rfqNumber}
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-2 text-slate-600 dark:text-gray-300 whitespace-nowrap tabular-nums">
+                            {row.createdDate}
+                          </td>
+                          <td className="py-2.5 px-2 text-center text-slate-700 dark:text-gray-300 tabular-nums">
+                            {row.quotesCount}
+                          </td>
+                          <td className="py-2.5 pl-2 text-right font-semibold text-emerald-700 dark:text-emerald-400 tabular-nums whitespace-nowrap">
+                            {formatInrAmount(row.l1Quote)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+
+            {/* Your vendors vs Procucev network */}
+            <section className="lg:col-span-5 rounded-xl border border-slate-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-4 sm:p-5 flex flex-col justify-between">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900 dark:text-white mb-3.5">
+                  {strings.vendorComparison.title}
+                </h2>
+
+                <div className="grid grid-cols-2 gap-3 mb-4">
+                  <div className="rounded-lg border border-slate-200 dark:border-gray-800 bg-slate-50/70 dark:bg-gray-800/40 p-3">
+                    <div className="text-[11px] text-slate-500 dark:text-gray-400">
+                      {strings.vendorComparison.yourVendorsLabel}
+                    </div>
+                    <div className="text-xl font-bold text-slate-900 dark:text-white mt-0.5 tabular-nums">
+                      {snapshot.vendorComparison.yourVendorsResponseRate}%
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-gray-400">
+                      {strings.vendorComparison.responseRateSub}
+                    </div>
+                  </div>
+
+                  <div className="rounded-lg border border-emerald-200/80 dark:border-emerald-900/60 bg-emerald-50/70 dark:bg-emerald-950/30 p-3">
+                    <div className="text-[11px] text-emerald-800 dark:text-emerald-300">
+                      {strings.vendorComparison.procucevNetworkLabel}
+                    </div>
+                    <div className="text-xl font-bold text-emerald-800 dark:text-emerald-300 mt-0.5 tabular-nums">
+                      {snapshot.vendorComparison.procucevNetworkResponseRate}%
+                    </div>
+                    <div className="text-[11px] text-emerald-700 dark:text-emerald-400">
+                      {strings.vendorComparison.responseRateSub}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="space-y-2 text-xs">
+                  <div className="flex items-center justify-between py-1 border-b border-slate-100 dark:border-gray-800">
+                    <span className="text-slate-500 dark:text-gray-400">
+                      {strings.vendorComparison.quotesReceivedLabel}
+                    </span>
+                    <span className="font-semibold text-slate-800 dark:text-gray-200 tabular-nums">
+                      {formatString(strings.vendorComparison.quotesReceivedValueTemplate, {
+                        own: snapshot.vendorComparison.quotesReceivedOwn,
+                        network: snapshot.vendorComparison.quotesReceivedNetwork,
+                      })}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between py-1 border-b border-slate-100 dark:border-gray-800">
+                    <span className="text-slate-500 dark:text-gray-400">
+                      {strings.vendorComparison.timesL1Label}
+                    </span>
+                    <span className="font-semibold text-slate-800 dark:text-gray-200 tabular-nums">
+                      {formatString(strings.vendorComparison.timesL1ValueTemplate, {
+                        own: snapshot.vendorComparison.timesL1Own,
+                        network: snapshot.vendorComparison.timesL1Network,
+                      })}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between py-1">
+                    <span className="text-slate-500 dark:text-gray-400">
+                      {strings.vendorComparison.newVendorsLabel}
+                    </span>
+                    <span className="font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
+                      {snapshot.vendorComparison.newVendorsDiscovered}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="mt-4 rounded-lg bg-slate-50 dark:bg-gray-800/70 px-3 py-2 text-[11px] text-slate-600 dark:text-gray-300">
+                {formatString(strings.vendorComparison.calloutTemplate, {
+                  percent: snapshot.vendorComparison.networkLowestSharePercent,
+                })}
+              </div>
+            </section>
+          </div>
+
+          {/* Row 3: RFQs by category + Aging & deadlines */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {/* RFQs by category */}
+            <section className="rounded-xl border border-slate-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-4 sm:p-5 flex flex-col justify-between">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900 dark:text-white mb-4">
+                  {strings.categories.title}
+                </h2>
+                <div className="space-y-3">
+                  {snapshot.categories.map((cat) => {
+                    const widthPct = Math.max(
+                      8,
+                      Math.min(100, Math.round((cat.count / maxCategoryCount) * 100))
+                    );
+                    return (
+                      <div
+                        key={cat.id}
+                        className="grid grid-cols-[150px_1fr_76px] sm:grid-cols-[180px_1fr_84px] items-center gap-3"
+                      >
+                        <span className="text-xs text-slate-700 dark:text-gray-300 truncate">
+                          {cat.name}
+                        </span>
+                        <div className="h-2.5 w-full rounded-full bg-slate-100 dark:bg-gray-800 overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-[#1E40AF] dark:bg-blue-500"
+                            style={{ width: `${widthPct}%` }}
+                          />
+                        </div>
+                        <span className="text-xs font-medium text-slate-700 dark:text-gray-300 text-right tabular-nums whitespace-nowrap">
+                          {formatString(strings.categories.rowValueTemplate, {
+                            count: cat.count,
+                            lakhs: cat.quotedValueLakhs,
+                          })}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <p className="text-[11px] text-slate-400 dark:text-gray-500 mt-4">
+                {strings.categories.footerNote}
+              </p>
+            </section>
+
+            {/* Aging & deadlines */}
+            <section className="rounded-xl border border-slate-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-4 sm:p-5 flex flex-col justify-between">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900 dark:text-white mb-3.5">
+                  {strings.aging.title}
+                </h2>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 mb-4">
+                  {snapshot.agingBuckets.map((bucket) => (
+                    <div
+                      key={bucket.id}
+                      className={`rounded-lg border px-3 py-2.5 text-center ${
+                        BUYER_DASHBOARD_AGING_TILE_CLASSES[bucket.tone]
+                      }`}
+                    >
+                      <div className="text-lg font-bold tabular-nums">{bucket.count}</div>
+                      <div className="text-[11px] opacity-85">{bucket.label}</div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-2 text-xs">
+                <div className="flex items-center justify-between py-1 border-b border-slate-100 dark:border-gray-800">
+                  <span className="text-slate-600 dark:text-gray-300">
+                    {strings.aging.deadlinesNext48h}
+                  </span>
+                  <span className="font-semibold text-slate-900 dark:text-white tabular-nums">
+                    {snapshot.deadlinesNext48h}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between py-1 border-b border-slate-100 dark:border-gray-800">
+                  <span className="text-slate-600 dark:text-gray-300">
+                    {strings.aging.singleSourceRfqs}
+                  </span>
+                  <span className="font-semibold text-slate-900 dark:text-white tabular-nums">
+                    {snapshot.singleSourceRfqs}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between py-1">
+                  <span className="text-slate-600 dark:text-gray-300">
+                    {strings.aging.sameVendorL1}
+                  </span>
+                  <span className="font-semibold text-slate-900 dark:text-white tabular-nums">
+                    {formatString(strings.aging.vendorsCountTemplate, {
+                      count: snapshot.sameVendorL1Count,
+                    })}
+                  </span>
+                </div>
+              </div>
+            </section>
+          </div>
+        </div>
+      )}
+
+      {/* Sub-tab: Quote intelligence */}
+      {activeTab === 'quote_intelligence' && (
+        <section className="rounded-xl border border-slate-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                {strings.priceSpread.title}
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-gray-400">
+                {strings.priceSpread.metaPrefix}{' '}
+                <strong className="text-emerald-700 dark:text-emerald-400">
+                  {formatString(strings.priceSpread.metaValueTemplate, {
+                    lakhs: snapshot.totalSpreadLakhs,
+                  })}
+                </strong>{' '}
+                {formatString(strings.priceSpread.metaSuffixTemplate, {
+                  count: snapshot.spreadAcrossRfqsCount,
+                })}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigateToMatrix()}
+              className="px-3 py-1.5 rounded-lg bg-[#155EEF] hover:bg-blue-700 text-white text-xs font-semibold transition-colors"
+            >
+              {strings.rfqsTab.openMatrix}
+            </button>
+          </div>
+
+          <div className="w-full overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-slate-200 dark:border-gray-800 text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-gray-400">
+                  <th className="pb-2 pr-3">{strings.priceSpread.columns.rfq}</th>
+                  <th className="pb-2 px-2 whitespace-nowrap">{strings.priceSpread.columns.createdDate}</th>
+                  <th className="pb-2 px-2 text-center">{strings.priceSpread.columns.quotes}</th>
+                  <th className="pb-2 pl-2 text-right">{strings.priceSpread.columns.l1Quote}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-gray-800 text-xs">
+                {snapshot.priceSpreadRows.map((row) => (
+                  <tr key={row.id} className="hover:bg-slate-50 dark:hover:bg-gray-800/40">
+                    <td className="py-3 pr-3">
+                      <div className="font-semibold text-slate-900 dark:text-white">
+                        {row.rfqTitle}
+                      </div>
+                      <div className="text-[11px] text-slate-400 font-mono">
+                        {row.rfqNumber}
+                      </div>
+                    </td>
+                    <td className="py-3 px-2 text-slate-600 dark:text-gray-300 whitespace-nowrap tabular-nums">
+                      {row.createdDate}
+                    </td>
+                    <td className="py-3 px-2 text-center tabular-nums">{row.quotesCount}</td>
+                    <td className="py-3 pl-2 text-right font-semibold text-emerald-700 dark:text-emerald-400 tabular-nums">
+                      {formatInrAmount(row.l1Quote)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {/* Sub-tab: Suppliers */}
+      {activeTab === 'suppliers' && (
+        <div className="space-y-4">
+          {/* Row 1: Equal 50/50 Vendor Count Cards (Counts Only, No Response Rate) */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="rounded-xl border border-slate-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-5">
+              <div className="text-sm font-bold text-[#0F172A] dark:text-white">
+                {strings.suppliersTab.yourVendorsHeading}
+              </div>
+              <div className="text-3xl font-bold text-[#0F172A] dark:text-white mt-2 tabular-nums">
+                {suppliersMetrics.yourVendorsCount.toLocaleString('en-IN')}
+              </div>
+              <div className="text-xs text-slate-500 dark:text-gray-400 mt-1.5">
+                {formatString(strings.suppliersTab.yourVendorsSubTemplate, {
+                  quotes: suppliersMetrics.yourQuotesReceived.toLocaleString('en-IN'),
+                })}
+              </div>
             </div>
 
-            {/* Search Input Bar */}
-            <div className="relative w-full">
-              <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+            <div className="rounded-xl border border-slate-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-5">
+              <div className="text-sm font-bold text-[#0F172A] dark:text-white">
+                {strings.suppliersTab.procucevNetworkHeading}
+              </div>
+              <div className="text-3xl font-bold text-[#0F172A] dark:text-white mt-2 tabular-nums">
+                {suppliersMetrics.procucevNetworkVendorsCount.toLocaleString('en-IN')}
+              </div>
+              <div className="text-xs text-slate-500 dark:text-gray-400 mt-1.5">
+                {formatString(strings.suppliersTab.procucevNetworkSubTemplate, {
+                  quotes: suppliersMetrics.procucevQuotesSourced.toLocaleString('en-IN'),
+                })}
+              </div>
+            </div>
+          </div>
+
+          {/* Row 2: Equal 50/50 Clickable Invited Vendor Cards (No Inline Pills or View Breakdown Button) */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <button
+              type="button"
+              onClick={() => setInvitedPopupOpen(true)}
+              className="text-left rounded-xl border border-slate-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-5 hover:border-[#0B63F6] dark:hover:border-blue-500 transition-colors focus:outline-none focus:ring-2 focus:ring-[#0B63F6]"
+            >
+              <div className="text-sm font-bold text-[#0F172A] dark:text-white">
+                {strings.suppliersTab.yourVendorsInvitedHeading}
+              </div>
+              <div className="text-xs text-slate-500 dark:text-gray-400 mt-0.5">
+                {formatString(strings.suppliersTab.invitedAcrossTemplate, {
+                  rfqs: suppliersMetrics.activeRfqsCount,
+                })}
+              </div>
+              <div className="text-3xl font-bold text-[#0F172A] dark:text-white mt-2 tabular-nums">
+                {suppliersMetrics.yourVendorsInvited.toLocaleString('en-IN')}
+              </div>
+              <div className="text-xs text-slate-500 dark:text-gray-400 mt-1">
+                {strings.suppliersTab.invitedTotalSub}
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setInvitedPopupOpen(true)}
+              className="text-left rounded-xl border border-slate-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-5 hover:border-[#0B63F6] dark:hover:border-blue-500 transition-colors focus:outline-none focus:ring-2 focus:ring-[#0B63F6]"
+            >
+              <div className="text-sm font-bold text-[#0F172A] dark:text-white">
+                {strings.suppliersTab.procucevVendorsInvitedHeading}
+              </div>
+              <div className="text-xs text-slate-500 dark:text-gray-400 mt-0.5">
+                {formatString(strings.suppliersTab.invitedAcrossTemplate, {
+                  rfqs: suppliersMetrics.activeRfqsCount,
+                })}
+              </div>
+              <div className="text-3xl font-bold text-[#0F172A] dark:text-white mt-2 tabular-nums">
+                {suppliersMetrics.procucevVendorsInvited.toLocaleString('en-IN')}
+              </div>
+              <div className="text-xs text-slate-500 dark:text-gray-400 mt-1">
+                {strings.suppliersTab.invitedTotalSub}
+              </div>
+            </button>
+          </div>
+
+          {/* Row 3: Two Toggle Buttons & Two Side-by-Side Category Pie Charts */}
+          <section className="rounded-xl border border-slate-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setSupplierCategoryMode('available')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                  supplierCategoryMode === 'available'
+                    ? 'bg-[#0B63F6] text-white'
+                    : 'border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-slate-700 dark:text-gray-300 hover:bg-slate-50 dark:hover:bg-gray-800'
+                }`}
+              >
+                {strings.suppliersTab.toggleAvailable}
+              </button>
+              <button
+                type="button"
+                onClick={() => setSupplierCategoryMode('invited')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                  supplierCategoryMode === 'invited'
+                    ? 'bg-[#0B63F6] text-white'
+                    : 'border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-slate-700 dark:text-gray-300 hover:bg-slate-50 dark:hover:bg-gray-800'
+                }`}
+              >
+                {strings.suppliersTab.toggleInvited}
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              <SupplierCategoryPieChart
+                title={strings.suppliersTab.rfqPieTitle}
+                subtitle={strings.suppliersTab.rfqPieSubtitle}
+                slices={suppliersMetrics.rfqCategoryBreakdown}
+                emptyText={strings.suppliersTab.pieEmpty}
+                onSelectSlice={(slice) =>
+                  setSelectedPiePopup({
+                    slice,
+                    valueLabel: strings.suppliersTab.piePopupRfqLabel,
+                  })
+                }
+              />
+
+              <SupplierCategoryPieChart
+                title={
+                  supplierCategoryMode === 'available'
+                    ? strings.suppliersTab.availableVendorPieTitle
+                    : strings.suppliersTab.invitedVendorPieTitle
+                }
+                subtitle={
+                  supplierCategoryMode === 'available'
+                    ? strings.suppliersTab.availableVendorPieSubtitle
+                    : strings.suppliersTab.invitedVendorPieSubtitle
+                }
+                slices={
+                  supplierCategoryMode === 'available'
+                    ? suppliersMetrics.availableVendorCategories
+                    : suppliersMetrics.invitedVendorCategories
+                }
+                emptyText={strings.suppliersTab.pieEmpty}
+                onSelectSlice={(slice) =>
+                  setSelectedPiePopup({
+                    slice,
+                    valueLabel:
+                      supplierCategoryMode === 'available'
+                        ? strings.suppliersTab.piePopupVendorLabel
+                        : strings.suppliersTab.piePopupInvitedLabel,
+                  })
+                }
+              />
+            </div>
+          </section>
+
+          {/* Shared Floating Popup: Invited Vendors by RFQ */}
+          {invitedPopupOpen && (
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label={strings.suppliersTab.invitedPopupTitle}
+              className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4"
+            >
+              <div className="w-full max-w-lg rounded-xl border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-900 shadow-xl p-5 space-y-3">
+                <div className="flex items-start justify-between gap-3 border-b border-slate-100 dark:border-gray-800 pb-3">
+                  <div>
+                    <h3 className="text-sm font-bold text-[#0F172A] dark:text-white">
+                      {strings.suppliersTab.invitedPopupTitle}
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-gray-400 mt-0.5">
+                      {formatString(strings.suppliersTab.invitedPopupSubtitleTemplate, {
+                        rfqs: suppliersMetrics.activeRfqsCount,
+                      })}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label={strings.suppliersTab.closePopup}
+                    onClick={() => setInvitedPopupOpen(false)}
+                    className="p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-gray-200"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                {suppliersMetrics.rfqInvitedBreakdown.length === 0 ? (
+                  <p className="text-xs text-slate-500 dark:text-gray-400 py-4 text-center">
+                    {strings.suppliersTab.invitedPopupEmpty}
+                  </p>
+                ) : (
+                  <div className="max-h-64 overflow-y-auto divide-y divide-slate-100 dark:divide-gray-800">
+                    {suppliersMetrics.rfqInvitedBreakdown.map((row) => (
+                      <div
+                        key={row.rfqId}
+                        className="py-2 flex items-center justify-between gap-3 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-semibold text-[#0F172A] dark:text-white truncate">
+                            {row.rfqNumber}
+                          </div>
+                          <div className="text-slate-500 dark:text-gray-400 truncate">
+                            {row.title}
+                          </div>
+                        </div>
+                        <div className="shrink-0 font-medium text-slate-700 dark:text-gray-300 tabular-nums">
+                          {formatString(strings.suppliersTab.invitedPopupRowTemplate, {
+                            own: row.yourVendorsInvited.toLocaleString('en-IN'),
+                            network: row.procucevVendorsInvited.toLocaleString('en-IN'),
+                          })}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="flex items-center justify-between gap-3 border-t border-slate-100 dark:border-gray-800 pt-3">
+                  <span className="text-xs font-medium text-slate-600 dark:text-gray-300">
+                    {formatString(strings.suppliersTab.invitedPopupSummaryTemplate, {
+                      own: suppliersMetrics.yourVendorsInvited.toLocaleString('en-IN'),
+                      network: suppliersMetrics.procucevVendorsInvited.toLocaleString('en-IN'),
+                    })}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setInvitedPopupOpen(false)}
+                    className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-gray-700 text-xs font-semibold text-slate-700 dark:text-gray-200 hover:bg-slate-50 dark:hover:bg-gray-800"
+                  >
+                    {strings.suppliersTab.closePopup}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Floating Popup: Category Pie Slice Details */}
+          {selectedPiePopup && (
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label={selectedPiePopup.slice.name}
+              className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4"
+            >
+              <div className="w-full max-w-sm rounded-xl border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-900 shadow-xl p-5 space-y-3">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span
+                      className="w-3 h-3 rounded-full shrink-0"
+                      style={{ backgroundColor: selectedPiePopup.slice.color }}
+                    />
+                    <h3 className="text-sm font-bold text-[#0F172A] dark:text-white truncate">
+                      {selectedPiePopup.slice.name}
+                    </h3>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label={strings.suppliersTab.closePopup}
+                    onClick={() => setSelectedPiePopup(null)}
+                    className="p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-gray-200"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+                <div className="text-xs text-slate-600 dark:text-gray-300 space-y-1">
+                  <div>
+                    {selectedPiePopup.valueLabel}:{' '}
+                    <span className="font-bold text-[#0F172A] dark:text-white tabular-nums">
+                      {selectedPiePopup.slice.count.toLocaleString('en-IN')}
+                    </span>
+                  </div>
+                  <div>
+                    {formatString(strings.suppliersTab.piePopupShareTemplate, {
+                      percent: selectedPiePopup.slice.percent,
+                    })}
+                  </div>
+                </div>
+                <div className="flex justify-end pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedPiePopup(null)}
+                    className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-gray-700 text-xs font-semibold text-slate-700 dark:text-gray-200 hover:bg-slate-50 dark:hover:bg-gray-800"
+                  >
+                    {strings.suppliersTab.closePopup}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Sub-tab: RFQs */}
+      {activeTab === 'rfqs' && (
+        <section className="rounded-xl border border-slate-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-4 sm:p-5 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="relative flex-1 max-w-md">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
                 value={rfqSearchTerm}
                 onChange={(e) => setRfqSearchTerm(e.target.value)}
-                placeholder="Search pipeline by RFQ#, title, item, category, status, vendor..."
-                className="has-leading-icon w-full pr-7 py-1 text-[11px] rounded-lg border border-slate-200 dark:border-gray-700 bg-slate-50/70 dark:bg-gray-800/70 text-slate-800 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                placeholder={strings.rfqsTab.searchPlaceholder}
+                className="w-full h-9 pl-8 pr-3 rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-950 text-xs text-slate-800 dark:text-gray-200 focus:outline-none focus:ring-2 focus:ring-blue-500"
               />
-              {rfqSearchTerm && (
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { id: 'all', label: strings.rfqsTab.allSources },
+                  { id: 'email_gateway', label: strings.rfqsTab.emailUpload },
+                  { id: 'web_portal', label: strings.rfqsTab.aiRfqCreate },
+                  { id: 'manual_entry', label: strings.rfqsTab.manualRfq },
+                ] as const
+              ).map((src) => (
                 <button
+                  key={src.id}
                   type="button"
-                  onClick={() => setRfqSearchTerm('')}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-0.5"
+                  onClick={() => setRfqSourceFilter(src.id)}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-semibold border transition-colors ${
+                    rfqSourceFilter === src.id
+                      ? 'bg-[#155EEF] text-white border-[#155EEF]'
+                      : 'bg-white dark:bg-gray-900 text-slate-600 dark:text-gray-300 border-slate-200 dark:border-gray-700 hover:bg-slate-50'
+                  }`}
                 >
-                  <X size={12} />
+                  {src.label}
                 </button>
+              ))}
+            </div>
+          </div>
+
+          {filteredRfqs.length === 0 ? (
+            <div className="py-10 text-center space-y-1">
+              <p className="text-sm font-semibold text-slate-700 dark:text-gray-200">
+                {strings.rfqsTab.emptyTitle}
+              </p>
+              <p className="text-xs text-slate-500 dark:text-gray-400">
+                {strings.rfqsTab.emptySubtitle}
+              </p>
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-100 dark:divide-gray-800">
+              {filteredRfqs.map((rfq) => {
+                const quoteCount = isBuyerQuotesSealed(rfq, 'buyer')
+                  ? 0
+                  : Array.isArray(rfq.quotes) && rfq.quotes.length > 0
+                    ? rfq.quotes.length
+                    : rfq.quotesCount || 0;
+                return (
+                  <div
+                    key={rfq.id}
+                    className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-xs font-mono font-bold text-slate-900 dark:text-white">
+                          {rfq.rfqNumber}
+                        </span>
+                        <span className="text-[11px] px-2 py-0.5 rounded bg-slate-100 dark:bg-gray-800 text-slate-700 dark:text-gray-300 font-medium">
+                          {rfq.status}
+                        </span>
+                        <span className="text-[11px] text-slate-500 dark:text-gray-400">
+                          {rfq.category}
+                        </span>
+                      </div>
+                      <div className="text-xs font-medium text-slate-800 dark:text-gray-200 truncate mt-0.5">
+                        {rfq.title}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="text-xs text-slate-600 dark:text-gray-300 tabular-nums">
+                        {formatString(strings.rfqsTab.quotesLabelTemplate, {
+                          count: quoteCount,
+                        })}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => openRFQDeepDive(rfq)}
+                        className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-gray-700 text-[11px] font-semibold text-slate-700 dark:text-gray-200 hover:bg-slate-50 dark:hover:bg-gray-800"
+                      >
+                        {strings.rfqsTab.openDeepDive}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedRFQForMatrix(rfq);
+                          onNavigateToMatrix(rfq);
+                        }}
+                        className="px-2.5 py-1 rounded-md bg-[#155EEF] text-white text-[11px] font-semibold hover:bg-blue-700"
+                      >
+                        {strings.rfqsTab.openMatrix}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Sub-tab: AI activity */}
+      {activeTab === 'ai_activity' && (
+        <section className="rounded-xl border border-slate-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-4 sm:p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Bot className="w-4 h-4 text-[#155EEF]" />
+              <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                {strings.aiTab.title}
+              </h2>
+              {isLoadingAIFeed && <SyncingIndicator active={Boolean(isLoadingAIFeed)} />}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(['all', 'call', 'whatsapp', 'sms', 'email'] as const).map(
+                (channel) => (
+                  <button
+                    key={channel}
+                    type="button"
+                    onClick={() => setFeedChannelFilter(channel)}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-semibold border capitalize transition-colors ${
+                      feedChannelFilter === channel
+                        ? 'bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-900'
+                        : 'bg-white dark:bg-gray-900 text-slate-600 dark:text-gray-300 border-slate-200 dark:border-gray-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    {channel === 'all' ? strings.aiTab.allChannels : channel}
+                  </button>
+                )
               )}
             </div>
-
-            {/* Source Filter Tabs */}
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 text-xs">
-              <button
-                onClick={() => setRfqSourceFilter('all')}
-                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all shrink-0 ${
-                  rfqSourceFilter === 'all'
-                    ? 'bg-slate-800 dark:bg-white text-white dark:text-slate-900 shadow-xs'
-                    : 'bg-slate-100 dark:bg-gray-800 text-slate-600 dark:text-gray-400 hover:bg-slate-200'
-                }`}
-              >
-                All Sources (<LoadingValue loading={isRFQListLoading} size={11}>{rfqs.length}</LoadingValue>)
-              </button>
-              <button
-                onClick={() => setRfqSourceFilter('email_gateway')}
-                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all shrink-0 ${
-                  rfqSourceFilter === 'email_gateway'
-                    ? 'bg-amber-600 text-white shadow-xs'
-                    : 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-900/40 hover:bg-amber-100'
-                }`}
-              >
-                via Email Upload (<LoadingValue loading={isRFQListLoading} size={11}>{emailGatewayRFQs.length}</LoadingValue>)
-              </button>
-              <button
-                onClick={() => setRfqSourceFilter('web_portal')}
-                title="AI Extraction RFQs"
-                aria-label="AI Extraction / AI RFQ Create"
-                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all shrink-0 ${
-                  rfqSourceFilter === 'web_portal' || (rfqSourceFilter as string) === 'ai_extraction'
-                    ? 'bg-indigo-600 text-white shadow-xs'
-                    : 'bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-900/40 hover:bg-indigo-100'
-                }`}
-              >
-                AI RFQ Create (<LoadingValue loading={isRFQListLoading} size={11}>{webPortalRFQs.length}</LoadingValue>)
-              </button>
-              <button
-                onClick={() => setRfqSourceFilter('manual_entry')}
-                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all shrink-0 ${
-                  rfqSourceFilter === 'manual_entry'
-                    ? 'bg-emerald-600 text-white shadow-xs'
-                    : 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-900/40 hover:bg-emerald-100'
-                }`}
-              >
-                Manual RFQ (<LoadingValue loading={isRFQListLoading} size={11}>{manualRFQs.length}</LoadingValue>)
-              </button>
-            </div>
           </div>
 
-          {/* Pipeline Cards */}
-          <div className="divide-y divide-slate-100 dark:divide-gray-800/60 overflow-y-auto max-h-[520px]">
-            {isRFQListLoading ? (
-              <LoadingState message={UI_STRINGS.loadingStates.messages.pipeline} />
-            ) : filteredRFQs.length === 0 ? (
-              <div className="p-8 text-center text-slate-400 dark:text-gray-500">
-                <FileText size={30} className="mx-auto mb-2 opacity-40 text-indigo-500" />
-                <p className="text-xs font-semibold text-slate-600 dark:text-gray-400">No active requisitions found</p>
-                <p className="text-[11px] mt-1 text-slate-400">Click &quot;Create / Ingest RFQ&quot; or upload a BOQ to start your procurement pipeline.</p>
-              </div>
-            ) : (
-              filteredRFQs.map((rfq) => {
-                const followUp = rfq.followUpData;
-                const metrics = computeRFQFollowUpMetrics(rfq);
-                const totalInvited = resolveOutreachTotalInvited(metrics);
-                const vendorBreakdown = getRfqVendorBreakdown(rfq, metrics);
-                const vendorBreakdownPills = [
-                  {
-                    key: 'buyer',
-                    testId: 'rfq-buyer-vendors-pill',
-                    className: RFQ_VENDOR_BREAKDOWN_PILL_CLASSES.buyer,
-                    label: formatString(UI_STRINGS.screens.commandCenter.buyerVendorsPill, {
-                      count: vendorBreakdown.buyerVendors,
-                    }),
-                  },
-                  {
-                    key: 'procucev',
-                    testId: 'rfq-procucev-vendors-pill',
-                    className: RFQ_VENDOR_BREAKDOWN_PILL_CLASSES.procucev,
-                    label: formatString(UI_STRINGS.screens.commandCenter.procucevVendorsPill, {
-                      count: vendorBreakdown.procucevVendors,
-                    }),
-                  },
-                ];
-
-                return (
-                <div
-                  key={rfq.id}
-                  className="px-3.5 py-2.5 hover:bg-slate-50/80 dark:hover:bg-gray-800/30 transition-colors cursor-pointer group space-y-1.5"
-                  onClick={() => openRFQDeepDive(rfq)}
-                >
-                  {/* Row 1: RFQ Number + Source Badge + Mode Badge + Vendor Breakdown Pills + Status + Actions */}
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-xs font-bold text-slate-900 dark:text-white mono group-hover:text-indigo-600 dark:group-hover:text-indigo-300 transition-colors">
-                        {rfq.rfqNumber}
-                      </span>
-                      {getSourceBadge(rfq.source)}
-                      {getModeBadge(rfq.sourcingMode)}
-                      {vendorBreakdownPills.map((pill) => (
-                        <span key={pill.key} data-testid={pill.testId} className={pill.className}>
-                          {pill.label}
-                        </span>
-                      ))}
+          {filteredFeed.length === 0 ? (
+            <p className="text-xs text-slate-500 dark:text-gray-400 py-8 text-center">
+              {strings.aiTab.emptyFeed}
+            </p>
+          ) : (
+            <div className="divide-y divide-slate-100 dark:divide-gray-800">
+              {filteredFeed.map((item) => (
+                <div key={item.id} className="py-2.5 flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-slate-900 dark:text-white">
+                      {item.title}
                     </div>
-                    <div className="flex items-center gap-2">
-                      {getStatusBadge(rfq.status)}
-                      {rfq.status === 'AI Recommended' ? (
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setSelectedRFQForMatrix(rfq);
-                            onNavigateToMatrix(rfq);
-                          }}
-                          className="btn btn-emerald text-[10px] px-2 py-1"
-                          style={{ fontSize: '10px', padding: '3px 8px', borderRadius: '6px' }}
-                        >
-                          <Sparkles size={10} /> Matrix
-                        </button>
-                      ) : (
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            openRFQDeepDive(rfq);
-                          }}
-                          className="text-slate-400 dark:text-gray-500 hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors p-1"
-                        >
-                          <ChevronRight size={15} />
-                        </button>
-                      )}
+                    <p className="text-[11px] text-slate-500 dark:text-gray-400 mt-0.5">
+                      {item.message}
+                    </p>
+                    <div className="text-[10px] text-slate-400 mt-0.5">
+                      {item.recipient} • {item.rfqNumber}
                     </div>
                   </div>
-
-                  {/* Row 2: Title, Category & Origin Metadata */}
-                  <div>
-                    <p className="text-xs text-slate-800 dark:text-gray-200 font-bold leading-snug">{rfq.title}</p>
-                    <div className="flex items-center gap-2 text-[10px] text-slate-400 dark:text-gray-500 mt-0.5">
-                      <span>{rfq.category}</span>
-                      <span>•</span>
-                      {rfq.source === 'email_gateway' ? (
-                        <span className="text-amber-600 dark:text-amber-400 font-mono">
-                          Origin: {rfq.sourceEmail || '—'}
-                        </span>
-                      ) : rfq.source === 'email_upload' ? (
-                        <span className="text-purple-600 dark:text-purple-400 font-mono">
-                          File: {rfq.sourceFileName || '—'}
-                        </span>
-                      ) : (
-                        <span className="text-indigo-600 dark:text-indigo-400 font-mono">
-                          Intake: {rfq.sourceFileName || '—'}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Row 3: Channel stats + Quotes */}
-                  <div className="flex items-center justify-between pt-1 border-t border-slate-100/80 dark:border-gray-800/40">
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      {(() => {
-                        const vCount = metrics.totalVendors;
-                        const waTotal = Math.max(metrics.waTotal ?? 0, vCount);
-                        const waRead = metrics.waDelivered ?? 0;
-                        const smsTotal = Math.max(metrics.smsTotal ?? 0, vCount);
-                        const smsDelivered = metrics.smsDelivered ?? 0;
-                        const emailTotal = Math.max(metrics.emailTotal ?? 0, vCount);
-                        const emailDelivered = metrics.emailDelivered ?? 0;
-                        const responded = metrics.responded;
-
-                        if (!followUp && vCount === 0) {
-                          return <span className="text-[10px] text-slate-300 dark:text-gray-600 italic">Queued</span>;
-                        }
-
-                        return (
-                          <>
-                            <span title={`WhatsApp: ${waRead}/${waTotal}`} className={`${COMPACT_STATUS_PILL_BASE_CLASS} bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-300 border border-emerald-100 dark:border-emerald-800 flex items-center gap-1`}>
-                              <MessageSquare size={10} className="shrink-0" />
-                              <span>WA {waRead}/{waTotal}</span>
-                            </span>
-                            <span title={`SMS: ${smsDelivered}/${smsTotal}`} className={`${COMPACT_STATUS_PILL_BASE_CLASS} bg-sky-50 dark:bg-cyan-950/50 text-sky-600 dark:text-cyan-300 border border-sky-100 dark:border-cyan-800 flex items-center gap-1`}>
-                              <Smartphone size={10} className="shrink-0" />
-                              <span>SMS {smsDelivered}/{smsTotal}</span>
-                            </span>
-                            <span title={`Email: ${emailDelivered}/${emailTotal}`} className={`${COMPACT_STATUS_PILL_BASE_CLASS} bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-300 border border-amber-100 dark:border-amber-800 flex items-center gap-1`}>
-                              <Mail size={10} className="shrink-0" />
-                              <span>Email {emailDelivered}/{emailTotal}</span>
-                            </span>
-                            <span className="text-[9px] text-indigo-600 dark:text-indigo-400 font-medium ml-1">
-                              {responded}/{totalInvited} responded
-                            </span>
-                          </>
-                        );
-                      })()}
-                    </div>
-                    <span className="text-[10px] font-bold text-slate-600 dark:text-gray-300 mono bg-slate-100 dark:bg-gray-800 px-2 py-0.5 rounded">
-                      {rfq.quotesCount || (rfq.quotes ? rfq.quotes.length : 0)} quotes
-                    </span>
-                  </div>
+                  <span className="text-[10px] text-slate-400 shrink-0">
+                    {item.timeAgo || item.timestamp}
+                  </span>
                 </div>
-                );
-              })
-            )}
-          </div>
-        </div>
-
-        {/* ── Right: Vendor Follow Up Status (2 cols) ── */}
-        <div className="xl:col-span-2 rounded-xl bg-white dark:bg-gray-900/80 border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col overflow-hidden min-w-0">
-          {/* Header */}
-          <div className="flex items-center justify-between px-3.5 py-2 border-b border-slate-100 dark:border-gray-800">
-            <div className="flex items-center gap-2">
-              <span className="live-dot" style={{ width: 6, height: 6 }} />
-              <h2 className="text-xs sm:text-sm font-bold text-slate-800 dark:text-gray-200">
-                Vendor Follow Up Status
-              </h2>
+              ))}
             </div>
-            <SyncingIndicator active={isFeedSourceLoading && buyerScopedFeed.length > 0} />
-          </div>
+          )}
+        </section>
+      )}
 
-          {/* Channel Filters */}
-          <div className="flex items-center gap-1 px-3 py-1.5 border-b border-slate-50 dark:border-gray-800/60 overflow-x-auto">
-            {channelFilterTabs.map((tab) => (
+      {/* Bottom Qua AI Activity Summary Strip */}
+      <div className="rounded-xl border border-slate-200 dark:border-gray-800 bg-white dark:bg-gray-900 px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+        <p className="text-xs text-slate-600 dark:text-gray-300">
+          {formatString(strings.aiStrip.summaryTemplate, {
+            vendors: snapshot.aiContactedVendors,
+            rfqs: snapshot.activeRfqs,
+            hours: snapshot.aiSavedHours,
+          })}
+        </p>
+        <button
+          type="button"
+          onClick={() => setActiveTab('ai_activity')}
+          className="text-xs font-semibold text-[#155EEF] dark:text-blue-400 hover:underline self-start sm:self-auto whitespace-nowrap"
+        >
+          {strings.aiStrip.viewAiActivity}
+        </button>
+      </div>
+
+      {/* Follow-Up Deep Dive Modal */}
+      {deepDiveModalOpen && selectedRFQForDeepDive && (
+        <RFQFollowUpDeepDiveModal
+          isOpen={deepDiveModalOpen}
+          onClose={() => {
+            setDeepDiveModalOpen(false);
+            setSelectedRFQForDeepDive(null);
+          }}
+          rfq={selectedRFQForDeepDive}
+        />
+      )}
+    </div>
+  );
+}
+
+interface SupplierCategoryPieChartProps {
+  title: string;
+  subtitle: string;
+  slices: BuyerDashboardCategoryPieSlice[];
+  emptyText: string;
+  onSelectSlice: (slice: BuyerDashboardCategoryPieSlice) => void;
+}
+
+function SupplierCategoryPieChart({
+  title,
+  subtitle,
+  slices,
+  emptyText,
+  onSelectSlice,
+}: SupplierCategoryPieChartProps) {
+  const total = slices.reduce((sum, s) => sum + s.count, 0);
+  if (slices.length === 0 || total === 0) {
+    return (
+      <div className="space-y-3">
+        <div>
+          <h3 className="text-sm font-bold text-[#0F172A] dark:text-white">{title}</h3>
+          <p className="text-xs text-slate-500 dark:text-gray-400">{subtitle}</p>
+        </div>
+        <div className="rounded-lg border border-dashed border-slate-200 dark:border-gray-800 py-8 text-center text-xs text-slate-500 dark:text-gray-400">
+          {emptyText}
+        </div>
+      </div>
+    );
+  }
+
+  const cx = 72;
+  const cy = 72;
+  const r = 64;
+
+  const handleSliceKeyDown = (e: React.KeyboardEvent, slice: BuyerDashboardCategoryPieSlice) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      onSelectSlice(slice);
+    }
+  };
+
+  let cumulativeAngle = -Math.PI / 2;
+  const segments = slices.map((slice) => {
+    const ratio = slice.count / total;
+    const sweep = ratio * Math.PI * 2;
+    const startAngle = cumulativeAngle;
+    const endAngle = cumulativeAngle + sweep;
+    cumulativeAngle = endAngle;
+
+    const midAngle = startAngle + sweep / 2;
+    const labelX = cx + r * 0.62 * Math.cos(midAngle);
+    const labelY = cy + r * 0.62 * Math.sin(midAngle);
+
+    const x1 = cx + r * Math.cos(startAngle);
+    const y1 = cy + r * Math.sin(startAngle);
+    const x2 = cx + r * Math.cos(endAngle);
+    const y2 = cy + r * Math.sin(endAngle);
+    const largeArc = sweep > Math.PI ? 1 : 0;
+
+    const pathD =
+      slices.length === 1 || sweep >= Math.PI * 1.999
+        ? ''
+        : `M ${cx} ${cy} L ${x1.toFixed(2)} ${y1.toFixed(2)} A ${r} ${r} 0 ${largeArc} 1 ${x2.toFixed(2)} ${y2.toFixed(2)} Z`;
+
+    return { slice, pathD, labelX, labelY };
+  });
+
+  return (
+    <div className="space-y-3">
+      <div>
+        <h3 className="text-sm font-bold text-[#0F172A] dark:text-white">{title}</h3>
+        <p className="text-xs text-slate-500 dark:text-gray-400">{subtitle}</p>
+      </div>
+
+      <div className="flex flex-col sm:flex-row items-center gap-4">
+        <svg
+          viewBox="0 0 144 144"
+          className="w-36 h-36 shrink-0"
+          role="img"
+          aria-label={title}
+        >
+          {segments.map(({ slice, pathD, labelX, labelY }) => (
+            <g key={slice.id}>
+              {pathD ? (
+                <path
+                  d={pathD}
+                  fill={slice.color}
+                  stroke="#ffffff"
+                  strokeWidth="2"
+                  className="cursor-pointer hover:opacity-90 transition-opacity"
+                  role="button"
+                  tabIndex={0}
+                  aria-label={`${slice.name}: ${slice.count} (${slice.percent}%)`}
+                  onClick={() => onSelectSlice(slice)}
+                  onKeyDown={(e) => handleSliceKeyDown(e, slice)}
+                />
+              ) : (
+                <circle
+                  cx={cx}
+                  cy={cy}
+                  r={r}
+                  fill={slice.color}
+                  stroke="#ffffff"
+                  strokeWidth="2"
+                  className="cursor-pointer hover:opacity-90 transition-opacity"
+                  role="button"
+                  tabIndex={0}
+                  aria-label={`${slice.name}: ${slice.count} (${slice.percent}%)`}
+                  onClick={() => onSelectSlice(slice)}
+                  onKeyDown={(e) => handleSliceKeyDown(e, slice)}
+                />
+              )}
+                {slice.percent >= 8 && (
+                  <text
+                    x={slices.length === 1 ? cx : labelX}
+                    y={slices.length === 1 ? cy : labelY}
+                    textAnchor="middle"
+                    dominantBaseline="central"
+                    className="fill-white text-[9px] font-bold pointer-events-none select-none"
+                  >
+                    {Math.round(slice.percent)}%
+                  </text>
+                )}
+              </g>
+            ))}
+          </svg>
+
+          <div className="flex-1 w-full min-w-0 space-y-1.5">
+            {slices.map((slice) => (
               <button
-                key={tab.key}
-                onClick={() => setFeedChannelFilter(tab.key)}
-                className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-all shrink-0 flex items-center gap-1 ${
-                  feedChannelFilter === tab.key
-                    ? tab.activeClass
-                    : 'bg-slate-100 dark:bg-gray-800 text-slate-500 dark:text-gray-400 hover:text-slate-700 dark:hover:text-gray-300'
-                }`}
+                key={slice.id}
+                type="button"
+                onClick={() => onSelectSlice(slice)}
+                className="w-full flex items-center justify-between gap-2 px-2 py-1 rounded-md text-left text-xs hover:bg-slate-50 dark:hover:bg-gray-800/60 transition-colors"
               >
-                {tab.icon}
-                {tab.label}
+                <span className="flex items-center gap-2 min-w-0">
+                  <span
+                    className="w-2.5 h-2.5 rounded-full shrink-0"
+                    style={{ backgroundColor: slice.color }}
+                  />
+                  <span className="text-slate-700 dark:text-gray-200 truncate">
+                    {slice.name}
+                  </span>
+                </span>
+                <span className="font-semibold text-[#0F172A] dark:text-white tabular-nums shrink-0">
+                  {slice.percent}%
+                </span>
               </button>
             ))}
           </div>
-
-          {/* Feed Stream */}
-          <div className="flex-1 overflow-y-auto max-h-[480px] px-2.5 py-2 space-y-1.5">
-            {isFeedSourceLoading && filteredFeed.length === 0 ? (
-              <LoadingState message={UI_STRINGS.loadingStates.messages.outreachFeed} />
-            ) : filteredFeed.length === 0 ? (
-              <div className="p-6 text-center text-slate-400 dark:text-gray-500">
-                <Bot size={26} className="mx-auto mb-2 opacity-40 text-indigo-500" />
-                <p className="text-xs font-semibold text-slate-600 dark:text-gray-400">No outreach events yet</p>
-                <p className="text-[10px] mt-1 text-slate-400">Outreach events (calls, WhatsApp, SMS) appear here once the server reports them.</p>
-              </div>
-            ) : (
-              filteredFeed.map((item) => (
-                <div
-                  key={item.id}
-                  className="p-2.5 rounded-lg bg-slate-50/80 dark:bg-gray-900/60 border border-slate-100 dark:border-gray-800 hover:border-slate-200 dark:hover:border-gray-700 transition-all group"
-                >
-                  {/* Title + Timestamp */}
-                  <div className="flex items-start justify-between gap-2 mb-1">
-                    <span className="text-[11px] font-bold leading-tight">
-                      {item.type === 'call' || item.channel === 'call' ? (
-                        <span className="text-purple-600 dark:text-purple-400 flex items-center gap-1">
-                          <Phone size={11} /> {item.title}
-                        </span>
-                      ) : item.type === 'whatsapp' || item.channel === 'whatsapp' ? (
-                        <span className="text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
-                          <MessageSquare size={11} /> {item.title}
-                        </span>
-                      ) : item.type === 'sms' || item.channel === 'sms' ? (
-                        <span className="text-sky-600 dark:text-cyan-400 flex items-center gap-1">
-                          <Smartphone size={11} /> {item.title}
-                        </span>
-                      ) : item.type === 'email' || item.channel === 'email' ? (
-                        <span className="text-amber-600 dark:text-amber-400 flex items-center gap-1">
-                          <Mail size={11} /> {item.title}
-                        </span>
-                      ) : (
-                        <span className="text-indigo-700 dark:text-indigo-300 flex items-center gap-1">
-                          <Sparkles size={11} /> {item.title}
-                        </span>
-                      )}
-                    </span>
-                    <span className="mono text-[9px] text-slate-400 dark:text-gray-500 shrink-0">{formatIndianDateTime(item.timestamp) || item.timestamp}</span>
-                  </div>
-
-                  {/* Message */}
-                  <p className="text-[11px] text-slate-600 dark:text-gray-400 leading-relaxed line-clamp-2">{item.message}</p>
-
-                  {/* Call Duration */}
-                  {item.channelDetails?.duration && (
-                    <div className="mt-1.5 text-[9px] text-purple-600 dark:text-purple-300 bg-purple-50 dark:bg-purple-950/40 px-2 py-1 rounded inline-flex items-center gap-1">
-                      ⏱️ <span className="font-bold mono">{item.channelDetails.duration}</span> · Transcript logged
-                    </div>
-                  )}
-
-                  {/* Footer: Target + RFQ link */}
-                  <div className="flex items-center justify-between mt-1.5 text-[9px] text-slate-400 dark:text-gray-500">
-                    {item.recipient && (
-                      <span>
-                        Target: <span className="text-slate-600 dark:text-gray-300 font-medium">{item.recipient}</span>
-                      </span>
-                    )}
-                    {item.rfqNumber && (
-                      <button
-                        onClick={() => {
-                          const targetRfq = rfqs.find((r) => r.rfqNumber === item.rfqNumber);
-                          if (targetRfq) openRFQDeepDive(targetRfq);
-                        }}
-                        className="text-indigo-600 dark:text-indigo-400 font-bold hover:underline mono"
-                      >
-                        {item.rfqNumber} ↗
-                      </button>
-                    )}
-                  </div>
-                </div>
-              ))
-            )}
-          </div>
         </div>
-      </div>
-
-      {/* RFQ Follow-Up Multi-Channel Deep Dive Modal */}
-      <RFQFollowUpDeepDiveModal
-        isOpen={deepDiveModalOpen}
-        onClose={() => setDeepDiveModalOpen(false)}
-        rfq={selectedRFQForDeepDive}
-      />
-
-      {/* Active Pipeline Details Modal */}
-      <ActivePipelineModal
-        isOpen={activePipelineModalOpen}
-        onClose={handleCloseModals}
-        rfqs={rfqs}
-        onOpenDeepDive={handleOpenDeepDiveFromModal}
-        onNavigateToMatrix={handleNavigateToMatrixFromModal}
-      />
-
-      {/* Intake Sources Breakdown Modal */}
-      <IntakeSourcesModal
-        isOpen={intakeSourcesModalOpen}
-        onClose={handleCloseModals}
-        rfqs={rfqs}
-        onOpenDeepDive={handleOpenDeepDiveFromModal}
-        onNavigateToMatrix={handleNavigateToMatrixFromModal}
-      />
-
-      {/* Supplier Quotes Overview Modal */}
-      <SupplierQuotesModal
-        isOpen={supplierQuotesModalOpen}
-        onClose={handleCloseModals}
-        rfqs={rfqs}
-        onNavigateToMatrix={handleNavigateToMatrixFromModal}
-        onOpenDeepDive={handleOpenDeepDiveFromModal}
-      />
-
-      {/* Live Multi-Channel Outreach Overview Modal */}
-      <LiveOutreachModal
-        isOpen={liveOutreachModalOpen}
-        onClose={handleCloseModals}
-        rfqs={rfqs}
-        onOpenDeepDive={handleOpenDeepDiveFromModal}
-        onNavigateToMatrix={handleNavigateToMatrixFromModal}
-      />
     </div>
   );
 }

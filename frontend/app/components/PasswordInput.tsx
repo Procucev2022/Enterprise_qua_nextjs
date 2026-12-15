@@ -23,6 +23,10 @@ interface PasswordInputProps {
   inputClassName?: string;
   /** Hide the leading lock icon for compact forms that already have a heading. */
   showLeadingIcon?: boolean;
+  /** Optional blur handler for trimming or field validation. */
+  onBlur?: React.FocusEventHandler<HTMLInputElement>;
+  /** Optional paste handler for sanitizing pasted credentials. */
+  onPaste?: React.ClipboardEventHandler<HTMLInputElement>;
 }
 
 /**
@@ -46,6 +50,8 @@ export default function PasswordInput({
   labelClassName = 'text-[10px] uppercase font-bold text-slate-450 dark:text-gray-450',
   inputClassName = 'text-xs',
   showLeadingIcon = true,
+  onBlur,
+  onPaste,
 }: PasswordInputProps) {
   const generatedId = useId();
   const fieldId = id || `password-${generatedId}`;
@@ -76,6 +82,8 @@ export default function PasswordInput({
           placeholder={placeholder}
           value={value}
           onChange={(e) => onChange(e.target.value)}
+          onBlur={onBlur}
+          onPaste={onPaste}
           className={`${gutterClasses} ${inputClassName}`}
           required={required}
           minLength={minLength}

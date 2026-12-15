@@ -54,6 +54,7 @@ const REQUIRED_ACCESS_PATHS = Object.freeze({
     { table: 'buyer_accounts', columns: ['lower(raw->>\'organizationName\')'], query: 'vendor dossier associated buyer lookup by organizationName' },
     { table: 'user', columns: ['created_ts DESC', 'uuid ASC'], query: 'admin accounts default newest-first listing' },
     { table: 'user', columns: ['lower(full_name)'], query: 'admin accounts prefix search by full name' },
+    { table: 'audit_logs', columns: ['lower(user_email)', 'created_at DESC'], query: 'admin audit trail actor and date filter' },
   ],
   d1: [
     { table: 'organization', columns: ['organization_name', 'org_type_uuid'], query: 'identity registration organization reuse' },
@@ -84,6 +85,7 @@ const REQUIRED_ACCESS_PATHS = Object.freeze({
     { table: 'buyer_accounts', columns: ['lower(json_extract(raw, \'$.organizationName\'))'], query: 'vendor dossier associated buyer lookup by organizationName' },
     { table: 'user', columns: ['created_ts DESC', 'uuid ASC'], query: 'admin accounts default newest-first listing' },
     { table: 'user', columns: ['full_name COLLATE NOCASE'], query: 'admin accounts prefix search by full name' },
+    { table: 'audit_logs', columns: ['user_email COLLATE NOCASE', 'created_at DESC'], query: 'admin audit trail actor and date filter' },
   ],
 });
 

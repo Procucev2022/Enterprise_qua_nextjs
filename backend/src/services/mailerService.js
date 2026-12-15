@@ -235,13 +235,13 @@ function getLogoUrl() {
 
 /**
  * Lazily builds a Gmail / SMTP transporter for vendor notifications and invites
- * from VENDOR_SMTP_USER/VENDOR_SMTP_PASSWORD.
+ * from VENDOR_DIRECT_RFQ_EMAIL_ADDRESS/VENDOR_SMTP_PASSWORD.
  * Vendor communications NEVER fall back to buyer SMTP.
  */
 function getVendorTransporter() {
   if (vendorTransporter) return vendorTransporter;
 
-  const user = getEnv('VENDOR_SMTP_USER');
+  const user = getEnv('VENDOR_DIRECT_RFQ_EMAIL_ADDRESS');
   const rawPass = getEnv('VENDOR_SMTP_PASSWORD');
   if (!user || !rawPass) return undefined;
 
@@ -347,8 +347,8 @@ function isCmAssignedVendor(vendor, context = {}, rfq = {}) {
 function inferVendorChannelFromAddress(address) {
   const clean = bareVendorAddress(address);
   if (!clean) return null;
-  const inviteAddr = bareVendorAddress(getEnv('VENDOR_INVITE_EMAIL_ADDRESS') || getEnv('VENDOR_INVITE_GMAIL_SENDER_EMAIL'));
-  const directAddr = bareVendorAddress(getEnv('VENDOR_DIRECT_RFQ_EMAIL_ADDRESS') || getEnv('VENDOR_DIRECT_RFQ_GMAIL_SENDER_EMAIL'));
+  const inviteAddr = bareVendorAddress(getEnv('VENDOR_INVITE_EMAIL_ADDRESS'));
+  const directAddr = bareVendorAddress(getEnv('VENDOR_DIRECT_RFQ_EMAIL_ADDRESS'));
   if (inviteAddr && clean === inviteAddr && clean !== directAddr) {
     return VENDOR_MAILBOX_CHANNELS.INVITE;
   }
@@ -361,9 +361,7 @@ function inferVendorChannelFromAddress(address) {
 function hasDualVendorMailboxesConfigured() {
   return Boolean(
     getEnv('VENDOR_INVITE_EMAIL_ADDRESS') ||
-    getEnv('VENDOR_INVITE_GMAIL_SENDER_EMAIL') ||
-    getEnv('VENDOR_DIRECT_RFQ_EMAIL_ADDRESS') ||
-    getEnv('VENDOR_DIRECT_RFQ_GMAIL_SENDER_EMAIL')
+    getEnv('VENDOR_DIRECT_RFQ_EMAIL_ADDRESS')
   );
 }
 
@@ -497,31 +495,12 @@ function vendorFromAddress(options) {
   const channel = normalizeVendorAddressOption(options);
   let user = '';
   if (channel === VENDOR_MAILBOX_CHANNELS.INVITE) {
-    user =
-      getEnv('VENDOR_INVITE_EMAIL_ADDRESS') ||
-      getEnv('VENDOR_INVITE_GMAIL_SENDER_EMAIL') ||
-      getEnv('VENDOR_INVITE_SMTP_FROM') ||
-      getEnv('VENDOR_GMAIL_SENDER_EMAIL') ||
-      getEnv('VENDOR_SMTP_FROM') ||
-      getEnv('VENDOR_SMTP_USER') ||
-      getEnv('VENDOR_EMAIL_GATEWAY_ADDRESS') ||
-      '';
+    user = getEnv('VENDOR_INVITE_EMAIL_ADDRESS') || '';
   } else if (channel === VENDOR_MAILBOX_CHANNELS.DIRECT) {
-    user =
-      getEnv('VENDOR_DIRECT_RFQ_EMAIL_ADDRESS') ||
-      getEnv('VENDOR_DIRECT_RFQ_GMAIL_SENDER_EMAIL') ||
-      getEnv('VENDOR_DIRECT_RFQ_SMTP_FROM') ||
-      getEnv('VENDOR_GMAIL_SENDER_EMAIL') ||
-      getEnv('VENDOR_SMTP_FROM') ||
-      getEnv('VENDOR_SMTP_USER') ||
-      getEnv('VENDOR_EMAIL_GATEWAY_ADDRESS') ||
-      '';
+    user = getEnv('VENDOR_DIRECT_RFQ_EMAIL_ADDRESS') || '';
   } else {
     user =
       getEnv('VENDOR_DIRECT_RFQ_EMAIL_ADDRESS') ||
-      getEnv('VENDOR_GMAIL_SENDER_EMAIL') ||
-      getEnv('VENDOR_SMTP_FROM') ||
-      getEnv('VENDOR_SMTP_USER') ||
       getEnv('VENDOR_INVITE_EMAIL_ADDRESS') ||
       '';
   }
@@ -531,33 +510,13 @@ function vendorFromAddress(options) {
 function vendorGatewayAddress(options) {
   const channel = normalizeVendorAddressOption(options);
   if (channel === VENDOR_MAILBOX_CHANNELS.INVITE) {
-    return (
-      getEnv('VENDOR_INVITE_EMAIL_ADDRESS') ||
-      getEnv('VENDOR_INVITE_GMAIL_SENDER_EMAIL') ||
-      getEnv('VENDOR_EMAIL_GATEWAY_ADDRESS') ||
-      getEnv('VENDOR_GMAIL_SENDER_EMAIL') ||
-      getEnv('VENDOR_EMAIL_GATEWAY_USER') ||
-      getEnv('VENDOR_SMTP_USER') ||
-      ''
-    );
+    return getEnv('VENDOR_INVITE_EMAIL_ADDRESS') || '';
   }
   if (channel === VENDOR_MAILBOX_CHANNELS.DIRECT) {
-    return (
-      getEnv('VENDOR_DIRECT_RFQ_EMAIL_ADDRESS') ||
-      getEnv('VENDOR_DIRECT_RFQ_GMAIL_SENDER_EMAIL') ||
-      getEnv('VENDOR_EMAIL_GATEWAY_ADDRESS') ||
-      getEnv('VENDOR_GMAIL_SENDER_EMAIL') ||
-      getEnv('VENDOR_EMAIL_GATEWAY_USER') ||
-      getEnv('VENDOR_SMTP_USER') ||
-      ''
-    );
+    return getEnv('VENDOR_DIRECT_RFQ_EMAIL_ADDRESS') || '';
   }
   return (
     getEnv('VENDOR_DIRECT_RFQ_EMAIL_ADDRESS') ||
-    getEnv('VENDOR_EMAIL_GATEWAY_ADDRESS') ||
-    getEnv('VENDOR_GMAIL_SENDER_EMAIL') ||
-    getEnv('VENDOR_EMAIL_GATEWAY_USER') ||
-    getEnv('VENDOR_SMTP_USER') ||
     getEnv('VENDOR_INVITE_EMAIL_ADDRESS') ||
     ''
   );
@@ -732,30 +691,43 @@ function tokenFingerprint(token) {
  * the one OAuth app (GMAIL_CLIENT_ID/SECRET); each token is its own mailbox
  * with its own sending quota.
  */
-function getGmailClientId(identityId = null) {
+function resolveGmailClientPair(identityId = null) {
+  const baseClientId = getEnv('GMAIL_CLIENT_ID');
+  const baseClientSecret = getEnv('GMAIL_CLIENT_SECRET');
+  const pairFrom = (idVar, secretVar) => {
+    const dedicatedId = getEnv(idVar);
+    const dedicatedSecret = getEnv(secretVar);
+    return dedicatedId && dedicatedSecret ? { clientId: dedicatedId, clientSecret: dedicatedSecret } : null;
+  };
   if (identityId === 'vendorInvite') {
-    return getEnv('VENDOR_INVITE_GMAIL_CLIENT_ID') || getEnv('VENDOR_GMAIL_CLIENT_ID') || getEnv('GMAIL_CLIENT_ID');
+    return (
+      pairFrom('VENDOR_INVITE_GMAIL_CLIENT_ID', 'VENDOR_INVITE_GMAIL_CLIENT_SECRET') ||
+      pairFrom('VENDOR_GMAIL_CLIENT_ID', 'VENDOR_GMAIL_CLIENT_SECRET') ||
+      { clientId: baseClientId, clientSecret: baseClientSecret }
+    );
   }
   if (identityId === 'vendorDirect' || identityId === 'vendor') {
-    return getEnv('VENDOR_DIRECT_RFQ_GMAIL_CLIENT_ID') || getEnv('VENDOR_GMAIL_CLIENT_ID') || getEnv('GMAIL_CLIENT_ID');
+    return (
+      pairFrom('VENDOR_DIRECT_RFQ_GMAIL_CLIENT_ID', 'VENDOR_DIRECT_RFQ_GMAIL_CLIENT_SECRET') ||
+      pairFrom('VENDOR_GMAIL_CLIENT_ID', 'VENDOR_GMAIL_CLIENT_SECRET') ||
+      { clientId: baseClientId, clientSecret: baseClientSecret }
+    );
   }
   if (identityId === 'notifications') {
-    return getEnv('NOTIFICATIONS_GMAIL_CLIENT_ID') || getEnv('GMAIL_CLIENT_ID');
+    return (
+      pairFrom('NOTIFICATIONS_GMAIL_CLIENT_ID', 'NOTIFICATIONS_GMAIL_CLIENT_SECRET') ||
+      { clientId: baseClientId, clientSecret: baseClientSecret }
+    );
   }
-  return getEnv('GMAIL_CLIENT_ID') || getEnv('VENDOR_GMAIL_CLIENT_ID');
+  return { clientId: baseClientId, clientSecret: baseClientSecret };
+}
+
+function getGmailClientId(identityId = null) {
+  return resolveGmailClientPair(identityId).clientId;
 }
 
 function getGmailClientSecret(identityId = null) {
-  if (identityId === 'vendorInvite') {
-    return getEnv('VENDOR_INVITE_GMAIL_CLIENT_SECRET') || getEnv('VENDOR_GMAIL_CLIENT_SECRET') || getEnv('GMAIL_CLIENT_SECRET');
-  }
-  if (identityId === 'vendorDirect' || identityId === 'vendor') {
-    return getEnv('VENDOR_DIRECT_RFQ_GMAIL_CLIENT_SECRET') || getEnv('VENDOR_GMAIL_CLIENT_SECRET') || getEnv('GMAIL_CLIENT_SECRET');
-  }
-  if (identityId === 'notifications') {
-    return getEnv('NOTIFICATIONS_GMAIL_CLIENT_SECRET') || getEnv('GMAIL_CLIENT_SECRET');
-  }
-  return getEnv('GMAIL_CLIENT_SECRET') || getEnv('VENDOR_GMAIL_CLIENT_SECRET');
+  return resolveGmailClientPair(identityId).clientSecret;
 }
 
 function gmailIdentities() {
@@ -774,23 +746,16 @@ function gmailIdentities() {
     {
       id: 'vendorDirect',
       refreshToken: getEnv('VENDOR_DIRECT_RFQ_GMAIL_REFRESH_TOKEN'),
-      sender: getEnv('VENDOR_DIRECT_RFQ_GMAIL_SENDER_EMAIL') || getEnv('VENDOR_DIRECT_RFQ_EMAIL_ADDRESS'),
+      sender: getEnv('VENDOR_DIRECT_RFQ_EMAIL_ADDRESS'),
       clientId: getGmailClientId('vendorDirect'),
       clientSecret: getGmailClientSecret('vendorDirect'),
     },
     {
       id: 'vendorInvite',
       refreshToken: getEnv('VENDOR_INVITE_GMAIL_REFRESH_TOKEN'),
-      sender: getEnv('VENDOR_INVITE_GMAIL_SENDER_EMAIL') || getEnv('VENDOR_INVITE_EMAIL_ADDRESS'),
+      sender: getEnv('VENDOR_INVITE_EMAIL_ADDRESS'),
       clientId: getGmailClientId('vendorInvite'),
       clientSecret: getGmailClientSecret('vendorInvite'),
-    },
-    {
-      id: 'vendor',
-      refreshToken: getEnv('VENDOR_GMAIL_REFRESH_TOKEN'),
-      sender: getEnv('VENDOR_GMAIL_SENDER_EMAIL'),
-      clientId: getGmailClientId('vendor'),
-      clientSecret: getGmailClientSecret('vendor'),
     },
     { id: 'quoteAlert', refreshToken: getEnv('QUOTE_ALERT_GMAIL_REFRESH_TOKEN'), sender: getEnv('QUOTE_ALERT_GMAIL_SENDER_EMAIL') },
   ];
@@ -875,7 +840,7 @@ function isVendorGmailApiConfigured(channel = null) {
   return (
     Boolean(getGmailClientId('vendorDirect')) &&
     Boolean(getGmailClientSecret('vendorDirect')) &&
-    Boolean(getEnv('VENDOR_DIRECT_RFQ_GMAIL_REFRESH_TOKEN') || getEnv('VENDOR_GMAIL_REFRESH_TOKEN'))
+    Boolean(getEnv('VENDOR_DIRECT_RFQ_GMAIL_REFRESH_TOKEN'))
   );
 }
 
@@ -884,9 +849,7 @@ function getVendorGmailOAuthClient(channel = null) {
     return getVendorInviteGmailOAuthClient();
   }
   const directIdentity = findGmailIdentity('vendorDirect');
-  if (directIdentity) return oauthClientFor(directIdentity);
-  const sharedIdentity = findGmailIdentity('vendor');
-  return sharedIdentity ? oauthClientFor(sharedIdentity) : undefined;
+  return directIdentity ? oauthClientFor(directIdentity) : undefined;
 }
 
 /**
@@ -906,8 +869,8 @@ function buyerReplyAddress() {
 function gmailFromAddress(identity, message) {
   const msgFrom = message && message.from ? String(message.from).trim() : '';
   const msgFromBare = bareVendorAddress(msgFrom);
-  const inviteBare = bareVendorAddress(getEnv('VENDOR_INVITE_EMAIL_ADDRESS') || getEnv('VENDOR_INVITE_GMAIL_SENDER_EMAIL'));
-  const directBare = bareVendorAddress(getEnv('VENDOR_DIRECT_RFQ_EMAIL_ADDRESS') || getEnv('VENDOR_DIRECT_RFQ_GMAIL_SENDER_EMAIL'));
+  const inviteBare = bareVendorAddress(getEnv('VENDOR_INVITE_EMAIL_ADDRESS'));
+  const directBare = bareVendorAddress(getEnv('VENDOR_DIRECT_RFQ_EMAIL_ADDRESS'));
   const isDualVendorSender = Boolean(
     msgFromBare && ((inviteBare && msgFromBare === inviteBare) || (directBare && msgFromBare === directBare))
   );
@@ -993,7 +956,7 @@ function deliveryPlan(channel, critical, vendorChannel = null) {
         }
       : null;
   const vendorSmtpStep = () =>
-    smtpStep('smtp:vendor', 'vendor SMTP', Boolean(getEnv('VENDOR_SMTP_USER') && getEnv('VENDOR_SMTP_PASSWORD')), getVendorTransporter);
+    smtpStep('smtp:vendor', 'vendor SMTP', Boolean(getEnv('VENDOR_DIRECT_RFQ_EMAIL_ADDRESS') && getEnv('VENDOR_SMTP_PASSWORD')), getVendorTransporter);
 
   const route = gmailRouteFor(channel, critical, vendorChannel);
   const gmailSteps = route.map((identity) => ({
@@ -1052,7 +1015,7 @@ function deliveryPlan(channel, critical, vendorChannel = null) {
   if (!mailTransport.isWorkersRuntime()) {
     const step = smtpStep('smtp:buyer', 'SMTP', Boolean(getEnv('SMTP_USER') && getEnv('SMTP_PASSWORD')), getTransporter);
     if (step) steps.push(step);
-    if (channel === DELIVERY_CHANNEL.BUYER && !step && Boolean(getEnv('VENDOR_SMTP_USER') && getEnv('VENDOR_SMTP_PASSWORD'))) {
+    if (channel === DELIVERY_CHANNEL.BUYER && !step && Boolean(getEnv('VENDOR_DIRECT_RFQ_EMAIL_ADDRESS') && getEnv('VENDOR_SMTP_PASSWORD'))) {
       const fallback = smtpStep('smtp:vendor:fallback', 'vendor SMTP (buyer fallback)', true, getVendorTransporter);
       if (fallback) steps.push(fallback);
     }
@@ -1195,7 +1158,7 @@ function getDeliveryHealth() {
     })),
     smtp: {
       buyer: Boolean(getEnv('SMTP_USER') && getEnv('SMTP_PASSWORD')),
-      vendor: Boolean(getEnv('VENDOR_SMTP_USER') && getEnv('VENDOR_SMTP_PASSWORD')),
+      vendor: Boolean(getEnv('VENDOR_DIRECT_RFQ_EMAIL_ADDRESS') && getEnv('VENDOR_SMTP_PASSWORD')),
       usable: !mailTransport.isWorkersRuntime(),
     },
   };
@@ -2784,9 +2747,9 @@ function buildVendorCategoryMappingEmail({
     <table style="width: 100%; border-collapse: collapse; margin: 16px 0; background: #f8fafc;">
       ${row('Buyer', buyer)}
       ${row('Your vendor code', vendorCode)}
-      ${row('Registered Email', to)}
-      ${contactPhone ? row('Mobile Number', escapeHtml(contactPhone)) : ''}
-      ${tempPassword ? row('Temporary Password', tempPassword) : ''}
+      ${row('Registered Email', `<code style="display: inline-block; user-select: all; -webkit-user-select: all; font-family: monospace;">${escapeHtml(String(to || '').trim())}</code>`)}
+      ${contactPhone ? row('Mobile Number', `<code style="display: inline-block; user-select: all; -webkit-user-select: all; font-family: monospace;">${escapeHtml(String(contactPhone).trim())}</code>`) : ''}
+      ${tempPassword ? row('Temporary Password', `<code style="display: inline-block; user-select: all; -webkit-user-select: all; font-family: monospace;">${escapeHtml(String(tempPassword).trim())}</code>`) : ''}
       ${row('Primary category', majorCategory)}
     </table>
     ${
@@ -2835,9 +2798,9 @@ function buildVendorSelfMappingEmail({ to, recipientName, buyerOrganizationName,
     <table style="width: 100%; border-collapse: collapse; margin: 16px 0; background: #f8fafc;">
       ${row('Buyer', buyer)}
       ${row('Your vendor code', vendorCode)}
-      ${row('Registered Email', to)}
-      ${contactPhone ? row('Mobile Number', escapeHtml(contactPhone)) : ''}
-      ${tempPassword ? row('Temporary Password', tempPassword) : ''}
+      ${row('Registered Email', `<code style="display: inline-block; user-select: all; -webkit-user-select: all; font-family: monospace;">${escapeHtml(String(to || '').trim())}</code>`)}
+      ${contactPhone ? row('Mobile Number', `<code style="display: inline-block; user-select: all; -webkit-user-select: all; font-family: monospace;">${escapeHtml(String(contactPhone).trim())}</code>`) : ''}
+      ${tempPassword ? row('Temporary Password', `<code style="display: inline-block; user-select: all; -webkit-user-select: all; font-family: monospace;">${escapeHtml(String(tempPassword).trim())}</code>`) : ''}
       ${row('Action required', 'Select your supply categories')}
     </table>
     <p style="margin: 20px 0;">
@@ -2931,7 +2894,7 @@ function buildVendorOnboardingEmail({
           </tr>
           <tr>
             <td style="padding: 12px 0; color: #64748b; font-size: 13px; font-weight: 600;">Temporary Password</td>
-            <td style="padding: 12px 0; color: #0f172a; font-size: 14px; font-weight: 600;"><code style="display: inline-block; user-select: all; -webkit-user-select: all; background: #fff; padding: 8px 12px; border-radius: 4px; border: 1px solid #cbd5e1; font-family: monospace;">${escapeHtml(tempPassword ? String(tempPassword).trim() : 'Set during first login')}</code></td>
+            <td style="padding: 12px 0; color: #0f172a; font-size: 14px; font-weight: 600;"><span style="display: inline-block; background: #fff; padding: 8px 12px; border-radius: 4px; border: 1px solid #cbd5e1;"><code style="user-select: all; -webkit-user-select: all; font-family: monospace;">${escapeHtml(tempPassword ? String(tempPassword).trim() : 'Set during first login')}</code></span></td>
           </tr>
           <tr>
             <td style="padding: 12px 0; color: #64748b; font-size: 13px; font-weight: 600;">Login URL</td>
@@ -2941,12 +2904,7 @@ function buildVendorOnboardingEmail({
             <td style="padding: 12px 0; color: #64748b; font-size: 13px; font-weight: 600;">Vendor Code</td>
             <td style="padding: 12px 0; color: #0f172a; font-size: 14px; font-weight: 600;">${escapeHtml(vendorCode)}</td>
           </tr>
-          ${contactPhone ? `
-          <tr>
-            <td style="padding: 12px 0; color: #64748b; font-size: 13px; font-weight: 600;">Mobile Number</td>
-            <td style="padding: 12px 0; color: #0f172a; font-size: 14px; font-weight: 600;">${escapeHtml(contactPhone)}</td>
-          </tr>
-          ` : ''}
+          ${contactPhone ? `<tr><td style="padding: 12px 0; color: #64748b; font-size: 13px; font-weight: 600;">Mobile Number</td><td style="padding: 12px 0; color: #0f172a; font-size: 14px; font-weight: 600;"><code style="display: inline-block; user-select: all; -webkit-user-select: all; font-family: monospace;">${escapeHtml(String(contactPhone).trim())}</code></td></tr>` : ''}
         </table>
       </div>
       
@@ -3655,7 +3613,7 @@ function isConfigured() {
 }
 
 function isVendorConfigured() {
-  return isVendorGmailApiConfigured() || Boolean(process.env.VENDOR_SMTP_USER && process.env.VENDOR_SMTP_PASSWORD);
+  return isVendorGmailApiConfigured() || Boolean(process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS && process.env.VENDOR_SMTP_PASSWORD);
 }
 
 module.exports = {

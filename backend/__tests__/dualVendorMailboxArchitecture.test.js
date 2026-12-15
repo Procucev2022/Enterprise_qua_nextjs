@@ -704,7 +704,7 @@ describe('Dual-Mailbox Vendor Email Architecture & CM Vendor Credentials', () =>
       process.env.GMAIL_REFRESH_TOKEN = 'b-ref';
       process.env.VENDOR_GMAIL_CLIENT_ID = 'd-cid';
       process.env.VENDOR_GMAIL_CLIENT_SECRET = 'd-sec';
-      process.env.VENDOR_GMAIL_REFRESH_TOKEN = 'd-ref';
+      process.env.VENDOR_DIRECT_RFQ_GMAIL_REFRESH_TOKEN = 'd-ref';
       process.env.VENDOR_INVITE_GMAIL_CLIENT_ID = 'i-cid';
       process.env.VENDOR_INVITE_GMAIL_CLIENT_SECRET = 'i-sec';
       process.env.VENDOR_INVITE_GMAIL_REFRESH_TOKEN = 'i-ref';
@@ -1853,9 +1853,7 @@ describe('Dual-Mailbox Vendor Email Architecture & CM Vendor Credentials', () =>
 
     test('hydrates missing buyer-owned vendors from D1 in Mode 1, Mode 2, and Mode 3 so invites route via direct mailbox with buyer company name and reply-to-quote enabled', async () => {
       process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS = DIRECT_MAILBOX;
-      process.env.VENDOR_DIRECT_RFQ_GMAIL_SENDER_EMAIL = DIRECT_MAILBOX;
       process.env.VENDOR_INVITE_EMAIL_ADDRESS = INVITE_MAILBOX;
-      process.env.VENDOR_INVITE_GMAIL_SENDER_EMAIL = INVITE_MAILBOX;
 
       jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
       const buyerVendorRecord = {
@@ -2006,7 +2004,6 @@ describe('Dual-Mailbox Vendor Email Architecture & CM Vendor Credentials', () =>
 
     test('_appendRFQAssignmentsDurably hydrates uncached buyer-uploaded vendors from D1 before computing inviteChannel', async () => {
       process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS = DIRECT_MAILBOX;
-      process.env.VENDOR_DIRECT_RFQ_GMAIL_SENDER_EMAIL = DIRECT_MAILBOX;
       jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
 
       const rfqId = 'rfq-append-cold-1';

@@ -913,8 +913,8 @@ describe('storeService comprehensive branch boost tests', () => {
       const duplicateBuyerRequest = storeService.syncRFQsFromDB(true, 'buyer-scope-1');
 
       expect(querySpy).toHaveBeenCalledTimes(2);
-      expect(querySpy).toHaveBeenNthCalledWith(1, null, 200);
-      expect(querySpy).toHaveBeenNthCalledWith(2, 'buyer-scope-1', 100);
+      expect(querySpy).toHaveBeenNthCalledWith(1, null, 50);
+      expect(querySpy).toHaveBeenNthCalledWith(2, 'buyer-scope-1', 50);
 
       resolveAll([{ id: 'rfq-all-scope', createdAt: new Date().toISOString() }]);
       resolveBuyer([{ id: 'rfq-buyer-scope', buyerAccountId: 'buyer-scope-1' }]);
@@ -3091,11 +3091,11 @@ describe('storeService comprehensive branch boost tests', () => {
 
       storeService.rfqs = [rfq1, rfq2, rfq3, rfqNoDate];
 
-      // 1. Default parameters (page 1, limit 100, no filters)
+      // 1. Default parameters (page 1, limit 50, no filters)
       const resDefault = await storeService.getRFQsPage();
       expect(resDefault.total).toBe(4);
       expect(resDefault.page).toBe(1);
-      expect(resDefault.limit).toBe(100);
+      expect(resDefault.limit).toBe(50);
       expect(resDefault.totalPages).toBe(1);
 
       // 2. Filter by status
@@ -3160,7 +3160,7 @@ describe('storeService comprehensive branch boost tests', () => {
         buyer: 'all',
       });
       expect(resEdge.page).toBe(1);
-      expect(resEdge.limit).toBe(100);
+      expect(resEdge.limit).toBe(50);
 
       hasStorageSpy.mockRestore();
     });

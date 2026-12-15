@@ -203,7 +203,7 @@ describe('mailerService remaining branch and function tests', () => {
       jest.spyOn(mailTransport, 'isWorkersRuntime').mockReturnValue(false);
       delete process.env.SMTP_USER;
       delete process.env.SMTP_PASSWORD;
-      process.env.VENDOR_SMTP_USER = 'vendor-user@smtp.com';
+      process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS = 'vendor-user@smtp.com';
       process.env.VENDOR_SMTP_PASSWORD = 'vendor-secret-password';
 
       const res = await mailerService.deliver(
@@ -589,14 +589,14 @@ describe('mailerService remaining branch and function tests', () => {
       const originalNodeEnv = process.env.NODE_ENV;
       const originalSmtpUser = process.env.SMTP_USER;
       const originalSmtpPass = process.env.SMTP_PASSWORD;
-      const originalVendorUser = process.env.VENDOR_SMTP_USER;
+      const originalVendorUser = process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS;
       const originalVendorPass = process.env.VENDOR_SMTP_PASSWORD;
 
       try {
         jest.spyOn(mailTransport, 'isWorkersRuntime').mockReturnValue(false);
         delete process.env.SMTP_USER;
         delete process.env.SMTP_PASSWORD;
-        process.env.VENDOR_SMTP_USER = 'vendor.fallback@smtp.com';
+        process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS = 'vendor.fallback@smtp.com';
         process.env.VENDOR_SMTP_PASSWORD = 'password123';
         process.env.NODE_ENV = 'production';
 
@@ -619,7 +619,7 @@ describe('mailerService remaining branch and function tests', () => {
         process.env.NODE_ENV = originalNodeEnv;
         process.env.SMTP_USER = originalSmtpUser;
         process.env.SMTP_PASSWORD = originalSmtpPass;
-        process.env.VENDOR_SMTP_USER = originalVendorUser;
+        process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS = originalVendorUser;
         process.env.VENDOR_SMTP_PASSWORD = originalVendorPass;
       }
     });

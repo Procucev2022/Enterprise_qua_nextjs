@@ -128,8 +128,11 @@ function rfqInScope(scope, rfq) {
     if (storeService.vendorCoversRFQ(scope.vendor, rfq)) return true;
     if (storeService.isVendorMappedToRfqBuyer(scope.vendor, rfq)) return true;
     const mode = String(rfq.sourcingMode || '').trim().toLowerCase();
-    const isV1 = mode === 'mode_1' || mode === 'v1' || mode === 'version_1';
-    if (!isV1 && storeService._vendorCoversRFQCategories(scope.vendor, rfq)) return true;
+    const isOpenMode =
+      mode === 'mode_0' || mode === 'v0' || mode === 'version_0' ||
+      mode === 'mode_2' || mode === 'v2' || mode === 'version_2' ||
+      mode === 'mode_3' || mode === 'v3' || mode === 'version_3';
+    if (isOpenMode) return true;
     return false;
   }
   return rfq.buyerAccountId === scope.buyerAccountId;

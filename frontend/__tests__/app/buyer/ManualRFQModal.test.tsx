@@ -2357,6 +2357,8 @@ describe('ManualRFQModal: Mode 1 private vendor roster preview', () => {
       await waitFor(() => {
         expect(screen.getByDisplayValue('Custom Robotics Rig')).toBeInTheDocument();
       });
+      expect(screen.getByTestId('manual-extraction-duration-badge')).toHaveTextContent(/^\d+\.\ds$/);
+      expect(screen.getByText(/Successfully extracted/i)).toHaveTextContent(/in \d+\.\ds$/);
 
       // withStoredValue line 91 rendered with the custom category in option list
       expect(screen.getByText('Robotics & Aerial Inspection Specialty')).toBeInTheDocument();

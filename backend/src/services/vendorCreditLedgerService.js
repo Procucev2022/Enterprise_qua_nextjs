@@ -108,7 +108,7 @@ function reconcileVendorCreditLedger(transactions = []) {
     }
 
     const previousBalance = runningBalance;
-    runningBalance += signedAmount;
+    runningBalance = Math.max(0, runningBalance + signedAmount);
 
     return {
       raw: t,

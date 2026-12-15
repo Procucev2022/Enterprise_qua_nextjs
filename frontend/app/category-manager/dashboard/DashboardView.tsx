@@ -86,6 +86,7 @@ export default function DashboardView() {
   const [recordsError, setRecordsError] = useState<string | null>(null);
   const [modalSearch, setModalSearch] = useState<string>('');
   const [sortConfig, setSortConfig] = useState<SortConfig>({ key: 'createdAt', direction: 'desc' });
+  const [hoveredChartPoint, setHoveredChartPoint] = useState<{ chartId: string; index: number } | null>(null);
 
   // Fallback dynamic last 6 months in case charts.months has not loaded yet
   const fallbackMonths = useMemo(() => {
@@ -365,8 +366,9 @@ export default function DashboardView() {
     </div>
   );
 
-  // Scaler helper for SVG line charts
+  // Scaler helper for SVG line charts with interactive cursor hover tooltips
   const renderLineChart = (
+    chartId: string,
     seriesList: { label: string; color: string; values: number[] }[],
     months: string[]
   ) => {
@@ -395,10 +397,51 @@ export default function DashboardView() {
       return height - paddingY - (clamped / maxVal) * chartHeight;
     };
 
+    const activeHoverIndex =
+      hoveredChartPoint?.chartId === chartId &&
+      hoveredChartPoint.index >= 0 &&
+      hoveredChartPoint.index < months.length
+        ? hoveredChartPoint.index
+        : null;
+    const hoveredLeftPct = activeHoverIndex !== null
+      ? Math.min(82, Math.max(18, (getX(activeHoverIndex) / width) * 100))
+      : 50;
+    const slotWidth = months.length > 1 ? chartWidth / (months.length - 1) : chartWidth;
+
     return (
       <div className="w-full flex flex-col">
         {/* SVG Chart */}
-        <div className="w-full h-48">
+        <div
+          className="w-full h-48 relative"
+          onMouseLeave={() => setHoveredChartPoint((prev) => (prev?.chartId === chartId ? null : prev))}
+        >
+          {activeHoverIndex !== null && (
+            <div
+              data-testid={`chart-tooltip-${chartId}`}
+              style={{ left: `${hoveredLeftPct}%` }}
+              className="pointer-events-none absolute top-1 z-20 -translate-x-1/2 rounded-xl bg-slate-900/95 px-3 py-2 text-[11px] text-white shadow-xl border border-slate-700/80 whitespace-nowrap"
+            >
+              <div className="font-bold text-slate-200 mb-1 border-b border-slate-700/70 pb-0.5">
+                {months[activeHoverIndex]}
+              </div>
+              <div className="space-y-0.5">
+                {seriesList.map((series, idx) => (
+                  <div key={idx} className="flex items-center justify-between gap-3">
+                    <span className="flex items-center gap-1.5 text-slate-200">
+                      <span
+                        className="w-2 h-2 rounded-full inline-block"
+                        style={{ backgroundColor: series.color }}
+                      />
+                      <span>{series.label}:</span>
+                    </span>
+                    <span className="font-bold tabular-nums text-white">
+                      {Number(series.values[activeHoverIndex] ?? 0).toLocaleString()}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
           <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-full overflow-visible">
             {/* Horizontal Grid lines */}
             {[0, 0.25, 0.5, 0.75, 1].map((pct, idx) => {
@@ -422,6 +465,19 @@ export default function DashboardView() {
               );
             })}
 
+            {/* Active vertical hover guideline */}
+            {activeHoverIndex !== null && (
+              <line
+                x1={getX(activeHoverIndex)}
+                y1={paddingY}
+                x2={getX(activeHoverIndex)}
+                y2={height - paddingY}
+                stroke="#94A3B8"
+                strokeDasharray="3 3"
+                strokeWidth="1.2"
+              />
+            )}
+
             {/* Series Lines */}
             {seriesList.map((series, sIdx) => {
               const points = series.values.map((v, i) => `${getX(i)},${getY(v)}`).join(' ');
@@ -435,18 +491,44 @@ export default function DashboardView() {
                     strokeLinejoin="round"
                     points={points}
                   />
-                  {series.values.map((v, i) => (
-                    <circle
-                      key={i}
-                      cx={getX(i)}
-                      cy={getY(v)}
-                      r="3"
-                      fill={series.color}
-                      stroke="#FFFFFF"
-                      strokeWidth="1.5"
-                    />
-                  ))}
+                  {series.values.map((v, i) => {
+                    const isPointHovered = activeHoverIndex === i;
+                    return (
+                      <circle
+                        key={i}
+                        cx={getX(i)}
+                        cy={getY(v)}
+                        r={isPointHovered ? '5' : '3'}
+                        fill={series.color}
+                        stroke="#FFFFFF"
+                        strokeWidth={isPointHovered ? '2' : '1.5'}
+                      />
+                    );
+                  })}
                 </g>
+              );
+            })}
+
+            {/* Interactive Hover Columns per Month */}
+            {months.map((m, i) => {
+              const xCenter = getX(i);
+              const rectX = Math.max(0, xCenter - slotWidth / 2);
+              return (
+                <rect
+                  key={`hover-col-${i}`}
+                  data-testid={`chart-hover-col-${chartId}-${i}`}
+                  aria-label={`${m} chart details`}
+                  x={rectX}
+                  y={paddingY}
+                  width={Math.max(slotWidth, 24)}
+                  height={chartHeight}
+                  fill="transparent"
+                  className="cursor-pointer outline-none"
+                  tabIndex={0}
+                  onMouseEnter={() => setHoveredChartPoint({ chartId, index: i })}
+                  onFocus={() => setHoveredChartPoint({ chartId, index: i })}
+                  onBlur={() => setHoveredChartPoint((prev) => (prev?.chartId === chartId && prev.index === i ? null : prev))}
+                />
               );
             })}
 
@@ -457,7 +539,7 @@ export default function DashboardView() {
                 x={getX(i)}
                 y={height - 6}
                 textAnchor="middle"
-                className="text-[10px] fill-slate-500 font-medium"
+                className={`text-[10px] font-medium ${activeHoverIndex === i ? 'fill-slate-900 font-bold' : 'fill-slate-500'}`}
               >
                 {m}
               </text>
@@ -644,6 +726,7 @@ export default function DashboardView() {
         <div className="flex flex-col p-5 bg-white rounded-2xl border border-slate-200/80 shadow-sm">
           <h2 className="text-sm font-semibold text-slate-900 mb-3">{strings.charts.totalRfqsAndSubs}</h2>
           {renderLineChart(
+            'totalRfqsAndSubs',
             [
               {
                 label: strings.charts.rfqs,
@@ -669,6 +752,7 @@ export default function DashboardView() {
         <div className="flex flex-col p-5 bg-white rounded-2xl border border-slate-200/80 shadow-sm">
           <h2 className="text-sm font-semibold text-slate-900 mb-3">{strings.charts.newRegistrations}</h2>
           {renderLineChart(
+            'newRegistrations',
             [
               {
                 label: strings.charts.newBuyers,
@@ -689,6 +773,7 @@ export default function DashboardView() {
         <div className="flex flex-col p-5 bg-white rounded-2xl border border-slate-200/80 shadow-sm">
           <h2 className="text-sm font-semibold text-slate-900 mb-3">{strings.charts.activityRfqsVsQuotes}</h2>
           {renderLineChart(
+            'activityRfqsVsQuotes',
             [
               {
                 label: strings.charts.rfqsRaisedByClients,
