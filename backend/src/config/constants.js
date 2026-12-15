@@ -281,9 +281,10 @@ const CHASER_OUTCOME_STATUS = Object.freeze({
 });
 const CHASER_OUTREACH_MESSAGES = Object.freeze({
   NO_VENDORS_ASSIGNED: 'No vendors are assigned to this RFQ, so there is nobody to chase. Assign vendors first.',
-  NO_CHANNELS_SELECTED: 'No chaser channel was chosen. Choose at least one of call, whatsapp or sms, then retry.',
+  NO_CHANNELS_SELECTED: 'No chaser channel was chosen. Choose at least one of call, whatsapp, sms or email, then retry.',
   VOICE_NOT_CONFIGURED: 'No voice calling provider is connected to this backend, so no call was placed.',
   NO_PHONE_ON_RECORD: 'The vendor has no phone number on record, so no message was sent.',
+  NO_EMAIL_ON_RECORD: 'The vendor has no email address on record, so no email was sent.',
   UNSUPPORTED_CHANNEL: 'This chaser channel is not supported, so nothing was sent.',
   PROVIDER_NOT_ACCEPTED: 'The messaging provider did not accept the message.',
   THROTTLED: 'The message was held back by a send cooldown, so it was not sent.',
@@ -4676,7 +4677,7 @@ const MAILER_NOT_EVALUATED = 'Not evaluated';
 
 // Channels a batch chaser may use for one RFQ. Each channel can be chosen only once, so the
 // list length is also the most channels one request can name.
-const BATCH_CHASER_CHANNELS = Object.freeze(['call', 'whatsapp', 'sms']);
+const BATCH_CHASER_CHANNELS = Object.freeze(['call', 'whatsapp', 'sms', 'email']);
 
 // Ticket API messages. Placeholders such as {id} are filled with formatMessage().
 const TICKET_MESSAGES = Object.freeze({

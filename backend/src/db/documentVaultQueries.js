@@ -304,7 +304,7 @@ async function updateDocument(id, updates = {}) {
     }
 
     fields.push(`updated_at = $${idx++}`);
-    values.push(new Date());
+    values.push(new Date().toISOString());
 
     values.push(id);
     const queryText = `UPDATE document_vault SET ${fields.join(', ')} WHERE id = $${idx} RETURNING id, document_name, file_name, file_size, mime_type, category, file_url, description, uploaded_by, is_active, created_at, updated_at`;

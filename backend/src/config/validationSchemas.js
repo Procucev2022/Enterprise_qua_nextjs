@@ -1675,7 +1675,7 @@ const VALIDATION_SCHEMAS = {
     channels: {
       type: 'array',
       required: true,
-      message: 'Choose at least one chaser channel: call, whatsapp or sms.',
+      message: 'Choose at least one chaser channel: call, whatsapp, sms or email.',
       custom: (value) => {
         const allowed = getBatchChaserChannels();
         if (!Array.isArray(value) || value.length === 0) {
@@ -1696,6 +1696,7 @@ const VALIDATION_SCHEMAS = {
     },
     vendorName: { type: 'string', required: false, maxLength: 250 },
     vendorId: { type: 'string', required: false, maxLength: 100 },
+    customNote: { type: 'string', required: false, maxLength: 5000 },
   },
 
   approvalAction: {
