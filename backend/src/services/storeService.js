@@ -23,6 +23,7 @@ const {
   VENDOR_ASSIGNMENT_LIMITS,
   PERSISTENCE_MESSAGES,
   RFQ_AUTO_CLOSE_AFTER_MS,
+  RFQ_AUTO_CLOSE_MIN_QUOTES,
   RFQ_AUTO_CLOSE_REASON,
   isRfqConcluded,
   resolveRfqBiddingWindowEndMs,
@@ -127,6 +128,13 @@ function rfqClosingMs(rfq) {
   if (stored !== null) return stored;
   const created = parseStoredRfqTime(rfq && rfq.createdAt);
   return created === null ? null : created + RFQ_AUTO_CLOSE_AFTER_MS;
+}
+
+function rfqQuotesCount(rfq) {
+  if (!rfq) return 0;
+  const listCount = Array.isArray(rfq.quotes) ? rfq.quotes.length : 0;
+  const storedCount = Number(rfq.quotesCount);
+  return Math.max(listCount, Number.isFinite(storedCount) && storedCount > 0 ? storedCount : 0);
 }
 
 const MINOR_TO_MAJOR_MAP = new Map();
@@ -4583,7 +4591,9 @@ class StoreService {
     if (!Number.isFinite(nowMs)) throw new TypeError('Closure time must be a valid timestamp.');
     const cutoffIso = new Date(nowMs - RFQ_AUTO_CLOSE_AFTER_MS).toISOString();
     const closedAtIso = new Date(nowMs).toISOString();
+    const newClosingDeadlineIso = new Date(nowMs + RFQ_AUTO_CLOSE_AFTER_MS).toISOString();
     let closedList;
+    let autoExtendedList = [];
 
     if (pool.hasStorage()) {
       try {
@@ -4591,6 +4601,11 @@ class StoreService {
           cutoffIso,
           closedAtIso,
           RFQ_AUTO_CLOSE_REASON
+        );
+        autoExtendedList = await domainQueries.autoExtendExpiredRFQsInDB(
+          cutoffIso,
+          closedAtIso,
+          newClosingDeadlineIso
         );
       } catch (error) {
         logger.error('Durable RFQ closure query failed; cached RFQs were left unchanged', {
@@ -4613,21 +4628,47 @@ class StoreService {
           !rfq.poNumber &&
           rfq.status !== 'Expired'
         ) {
-          const updated = {
-            ...rfq,
-            status: 'Closed',
-            closedAt: closedAtIso,
-            closedReason: RFQ_AUTO_CLOSE_REASON,
-          };
-          this.rfqs[index] = updated;
-          closed.push(updated);
+          if (rfqQuotesCount(rfq) >= RFQ_AUTO_CLOSE_MIN_QUOTES) {
+            const updated = {
+              ...rfq,
+              status: 'Closed',
+              closedAt: closedAtIso,
+              closedReason: RFQ_AUTO_CLOSE_REASON,
+            };
+            this.rfqs[index] = updated;
+            closed.push(updated);
+          } else {
+            const nextClosingIso = new Date(Math.max(closingMs, nowMs) + RFQ_AUTO_CLOSE_AFTER_MS).toISOString();
+            const updated = {
+              ...rfq,
+              closingDeadline: nextClosingIso,
+              autoExtendedCount: (Number(rfq.autoExtendedCount) || 0) + 1,
+              lastAutoExtendedAt: closedAtIso,
+              updatedAt: closedAtIso,
+            };
+            this.rfqs[index] = updated;
+            autoExtendedList.push(updated);
+          }
         }
         return closed;
       }, []);
     }
 
-    if (pool.hasStorage() && closedList.length > 0 && !this.isHydratedFromDB) {
+    if (pool.hasStorage() && (closedList.length > 0 || autoExtendedList.length > 0) && !this.isHydratedFromDB) {
       await this.hydrateFromDB().catch(() => { });
+    }
+
+    for (const updated of autoExtendedList) {
+      const index = this.rfqs.findIndex((rfq) => rfq.id === updated.id || rfq.rfqNumber === updated.rfqNumber);
+      if (index >= 0) this.rfqs[index] = updated;
+    }
+
+    if (autoExtendedList.length > 0) {
+      logger.info('Automatically extended expired RFQs with fewer than minimum quotations', {
+        extendedCount: autoExtendedList.length,
+        minQuotes: RFQ_AUTO_CLOSE_MIN_QUOTES,
+        rfqIds: autoExtendedList.map((rfq) => rfq.id),
+      }, 'STORE_SERVICE');
     }
 
     for (const updated of closedList) {
@@ -5192,6 +5233,11 @@ class StoreService {
       buyerEmail,
       raisedByName: rfqData.raisedByName || null,
       creationAcknowledgementRequested: rfqData.creationAcknowledgementRequested === true,
+      ...(rfqData.pendingBuyerConfirmation === true ? {
+        pendingBuyerConfirmation: true,
+        buyerConfirmationStatus: rfqData.buyerConfirmationStatus || 'pending',
+        buyerConfirmationDeadline: rfqData.buyerConfirmationDeadline || null,
+      } : {}),
       ...(rfqData.vendorPlanPending === true || deferVendorPlan ? { vendorPlanPending: true } : {}),
       ...(rfqData.gatewayNotificationTarget && typeof rfqData.gatewayNotificationTarget === 'object' ? {
         gatewayNotificationTarget: {
@@ -5886,7 +5932,7 @@ class StoreService {
     const created = this.createRFQ(rfqData, requestingBuyerAccount, {
       deferPersistence: true,
       deferSideEffects: true,
-      deferVendorPlan: storageConfigured && this._isDbPlannedRFQ(rfqData),
+      deferVendorPlan: Boolean(rfqData?.pendingBuyerConfirmation) || (storageConfigured && this._isDbPlannedRFQ(rfqData)),
     });
 
     if (storageConfigured && requestingBuyerAccount && requestingBuyerAccount.id) {
@@ -5924,7 +5970,7 @@ class StoreService {
           }
         }
 
-        if (!result.replayed) {
+        if (!result.replayed && !savedRFQ.pendingBuyerConfirmation) {
           try {
             this.dispatchRFQCreationSideEffects(savedRFQ, requestingBuyerAccount);
           } catch (error) {
@@ -5992,13 +6038,15 @@ class StoreService {
       throw error;
     }
 
-    try {
-      this.dispatchRFQCreationSideEffects(created, requestingBuyerAccount);
-    } catch (error) {
-      logger.error('RFQ persisted but post-create dispatch failed', {
-        rfqNumber: created.rfqNumber,
-        error,
-      }, 'STORE_SERVICE');
+    if (!created.pendingBuyerConfirmation) {
+      try {
+        this.dispatchRFQCreationSideEffects(created, requestingBuyerAccount);
+      } catch (error) {
+        logger.error('RFQ persisted but post-create dispatch failed', {
+          rfqNumber: created.rfqNumber,
+          error,
+        }, 'STORE_SERVICE');
+      }
     }
     return normalizeRFQForRead(created);
   }
@@ -10310,7 +10358,7 @@ class StoreService {
    * insert.
    */
   notifyVendorsOfNewRFQ(rfq) {
-    if (!rfq || rfq.needsCategoryManagerAssignment || rfq.categoryNotAvailable) return [];
+    if (!rfq || rfq.needsCategoryManagerAssignment || rfq.categoryNotAvailable || rfq.pendingBuyerConfirmation) return [];
     const matches = this.vendors.filter((v) => !isVendorInactive(v) && this.vendorCoversRFQ(v, rfq));
     if (matches.length === 0) return [];
 
@@ -10823,7 +10871,7 @@ class StoreService {
 
   /** Email a newly-created RFQ to its top matched vendors and assigned vendors. Fired from createRFQ. */
   emailRFQToMatchedVendors(rfq) {
-    if (!rfq || rfq.status === 'Draft') {
+    if (!rfq || rfq.status === 'Draft' || rfq.pendingBuyerConfirmation) {
       return 0;
     }
     const recipients = this.selectVendorsForRFQEmail(rfq);

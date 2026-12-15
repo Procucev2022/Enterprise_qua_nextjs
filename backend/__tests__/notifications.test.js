@@ -326,6 +326,7 @@ describe('notificationController unit coverage for branches', () => {
 
     // Lazy hydration inside closeExpiredRFQsDurably skips idle runs and hydrates only when RFQs close.
     const hydrateSpy = jest.spyOn(storeService, 'hydrateFromDB').mockResolvedValue({ hydrated: true });
+    jest.spyOn(domainQueries, 'autoExtendExpiredRFQsInDB').mockResolvedValue([]);
     jest.spyOn(domainQueries, 'closeExpiredRFQsInDB')
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce([{ id: 'rfq-exp-1', rfqNumber: 'RFQ-EXP-1', status: 'Closed' }]);

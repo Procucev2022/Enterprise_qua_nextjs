@@ -380,6 +380,7 @@ const EVENT_OUTBOX_PURGE_MAX_BATCHES_PER_RUN = 20;
 const D1_NOTIFICATION_INSERT_BATCH_SIZE = 14;
 const EVENT_OUTBOX_NOTIFICATION_BATCH_SIZE = D1_NOTIFICATION_INSERT_BATCH_SIZE;
 const RFQ_AUTO_CLOSE_AFTER_MS = 48 * 60 * 60 * 1000;
+const RFQ_AUTO_CLOSE_MIN_QUOTES = 3;
 const VENDOR_BUYER_VISIBILITY_WINDOW_MS = 50 * 60 * 60 * 1000;
 /**
  * RFQ fields removed from every response to a vendor (rfqController.applyVendorBuyerPrivacy). They
@@ -2315,6 +2316,9 @@ const EMAIL_GATEWAY_CONFIG = {
   ACK_RETRY_CLAIM_LEASE_MS: 5 * 60 * 1000,
   // Inbound requisitions circulate to category-matched vendors upon creation, transitioning to Quotes Pending.
   INGESTED_STATUS: 'Quotes Pending',
+  // Status used when an email RFQ is missing quantity and awaits buyer confirmation before vendor dispatch.
+  PENDING_BUYER_CONFIRMATION_STATUS: 'Pending Buyer Confirmation',
+  BUYER_CONFIRMATION_WINDOW_MS: 60 * 60 * 1000,
   // Default sourcing mode for email-ingested RFQs: Version 2 (Hybrid Sourcing).
   INGESTED_SOURCING_MODE: 'mode_2',
   // Emails have no file name; this stands in wherever one is recorded.
@@ -5272,6 +5276,7 @@ module.exports = {
   D1_NOTIFICATION_INSERT_BATCH_SIZE,
   EVENT_OUTBOX_NOTIFICATION_BATCH_SIZE,
   RFQ_AUTO_CLOSE_AFTER_MS,
+  RFQ_AUTO_CLOSE_MIN_QUOTES,
   VENDOR_BUYER_VISIBILITY_WINDOW_MS,
   VENDOR_RFQ_HIDDEN_FIELDS,
   VENDOR_RFQ_AWARD_FIELDS,
