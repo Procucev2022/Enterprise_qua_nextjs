@@ -2710,5 +2710,49 @@ describe('Dual-Mailbox Vendor Email Architecture & CM Vendor Credentials', () =>
       );
       expect(v0Outcome.status).toBe(INGESTION_OUTCOME.QUOTE_INGESTED);
     });
+
+    test('covers extractNormalizedCcEmails, buildCcReplyRecipients, and resolveVendorAttribution edge branches', async () => {
+      expect(emailGateway.extractNormalizedCcEmails(null)).toEqual([]);
+      expect(
+        emailGateway.extractNormalizedCcEmails(
+          { ccAddresses: ['"Alice" <alice@v.com>', 'not-an-email', 'ALICE@v.com', DIRECT_MAILBOX] },
+          { address: DIRECT_MAILBOX }
+        )
+      ).toEqual(['alice@v.com']);
+
+      expect(
+        emailGateway.buildCcReplyRecipients({
+          fromAddress: '',
+          actualVendorEmail: 'sales@v.com',
+          inboundCc: ['', 'bad-email', 'sales@v.com', DIRECT_MAILBOX, 'mgr@v.com', 'mgr@v.com'],
+          config: { address: DIRECT_MAILBOX },
+        })
+      ).toEqual({ to: 'sales@v.com', ccList: ['mgr@v.com'], cc: 'mgr@v.com' });
+
+      expect(
+        emailGateway.buildCcReplyRecipients({
+          fromAddress: 'sales@v.com',
+          actualVendorEmail: 'sales@v.com',
+          inboundCc: [],
+        })
+      ).toEqual({ to: 'sales@v.com', ccList: [], cc: undefined });
+
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(false);
+      jest.spyOn(storeService, 'getVendorById').mockReturnValue(undefined);
+      jest.spyOn(storeService, 'getVendors').mockResolvedValue([
+        { id: 'v-corp', name: 'Corp Co', email: 'other@corp.com', corporateEmail: 'corp-rep@corp.com' },
+      ]);
+      const corpDirect = await emailGateway.resolveVendorAttribution(
+        { fromAddress: 'corp-rep@corp.com', ccAddresses: [] },
+        { id: 'rfq-corp', assignedVendors: [] }
+      );
+      expect(corpDirect.vendorRecord.id).toBe('v-corp');
+
+      const genericFallback = await emailGateway.resolveVendorAttribution(
+        { fromAddress: 'vendor.owner@gmail.com', ccAddresses: [] },
+        { id: 'rfq-gen', assignedVendors: [{ id: 'v-sole', name: 'Sole Co', email: 'sole@sole.com' }] }
+      );
+      expect(genericFallback.vendorRecord.id).toBe('v-sole');
+    });
   });
 });

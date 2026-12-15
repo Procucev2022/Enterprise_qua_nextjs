@@ -67,6 +67,8 @@ const {
   BUYER_FREE_TRIAL_RFQ_CREDITS,
   PLACEHOLDER_MOBILE_NUMBER,
   resolveAttachmentContentType,
+  getCurrencySymbol,
+  normalizeCurrencyCode,
 } = require('../config/constants');
 
 const { INGESTION_OUTCOME } = emailGatewayQueries;
@@ -2916,10 +2918,7 @@ function getExcludedGatewayAddresses(config = {}) {
     process.env.QUOTE_ALERT_GMAIL_SENDER_EMAIL,
   ]
     .filter(Boolean)
-    .map((addr) => {
-      const m = String(addr).match(/<\s*([^<>]+)\s*>/);
-      return (m ? m[1] : String(addr)).trim().toLowerCase();
-    });
+    .map((addr) => String(addr).replace(/^.*<\s*([^<>]+)\s*>.*$/, '$1').trim().toLowerCase());
 }
 
 function extractNormalizedCcEmails(message, config = {}) {
@@ -2931,8 +2930,7 @@ function extractNormalizedCcEmails(message, config = {}) {
   const result = [];
   for (const item of rawList) {
     for (const part of String(item).split(/[,;]/)) {
-      const m = part.trim().match(/<\s*([^<>]+)\s*>/);
-      const addr = (m ? m[1] : part).trim().toLowerCase();
+      const addr = String(part).replace(/^.*<\s*([^<>]+)\s*>.*$/, '$1').trim().toLowerCase();
       if (!addr || !EMAIL_REGEX.test(addr) || excluded.has(addr) || seen.has(addr)) {
         continue;
       }
@@ -3465,6 +3463,7 @@ async function processVendorQuoteMessage(message, targetRfq, vendorRecord, attri
   }
 
   if (!extraction.unitPrice || isNaN(unitPriceNum) || unitPriceNum <= 0) {
+    const rfqCurrencySymbol = getCurrencySymbol(targetRfq.currency);
     logger.warn(
       `Vendor quote from ${vendorRecord.name} for RFQ ${targetRfq.rfqNumber} failed validation: missing or invalid unit price (${extraction.unitPrice})`,
       { rfqNumber: targetRfq.rfqNumber, vendorId: vendorRecord.id, fromAddress: message.fromAddress },
@@ -3478,9 +3477,10 @@ async function processVendorQuoteMessage(message, targetRfq, vendorRecord, attri
         mailerService.sendQuoteFailureEmail(message.fromAddress, {
           rfqNumber: targetRfq.rfqNumber,
           rfqTitle: targetRfq.title,
+          rfq: targetRfq,
           vendorName: vendorRecord.name,
-          reason: 'Unit Price (₹) is mandatory and must be greater than 0.',
-          missingFields: ['Unit Price (₹)'],
+          reason: `Unit Price (${rfqCurrencySymbol}) is mandatory and must be greater than 0.`,
+          missingFields: [`Unit Price (${rfqCurrencySymbol})`],
           cc: quoteFailureCc,
         }),
       {
@@ -3491,9 +3491,10 @@ async function processVendorQuoteMessage(message, targetRfq, vendorRecord, attri
           payload: {
             rfqNumber: targetRfq.rfqNumber,
             rfqTitle: targetRfq.title,
+            currency: normalizeCurrencyCode(targetRfq.currency),
             vendorName: vendorRecord.name,
-            reason: 'Unit Price (₹) is mandatory and must be greater than 0.',
-            missingFields: ['Unit Price (₹)'],
+            reason: `Unit Price (${rfqCurrencySymbol}) is mandatory and must be greater than 0.`,
+            missingFields: [`Unit Price (${rfqCurrencySymbol})`],
             cc: quoteFailureCc,
           },
         },
@@ -3523,6 +3524,7 @@ async function processVendorQuoteMessage(message, targetRfq, vendorRecord, attri
     vendorId: vendorRecord.id,
     vendorName: vendorRecord.name,
     vendorCategory: vendorRecord.category || 'Client List',
+    currency: normalizeCurrencyCode(extraction.currency || targetRfq.currency),
     unitPrice: extraction.unitPrice,
     totalPrice: extraction.totalPrice ?? null,
     leadTimeDays: extraction.leadTimeDays ?? null,
@@ -4265,6 +4267,12 @@ async function processMessage(rawSource, config = resolveConfig()) {
       lineItems: group.items,
       category: extraction.category,
       estimatedBudget: extraction.estimatedBudget,
+      currency: normalizeCurrencyCode(
+        extraction.currency ||
+        (typeof geminiService.detectCurrencyFromText === 'function'
+          ? geminiService.detectCurrencyFromText(`${message.subject || ''}\n${prepared.extractionInput?.documentText || message.bodyText || ''}`)
+          : null)
+      ),
       source: 'email_gateway',
       sourceEmail: effectiveBuyerEmail,
       deliveryLocation: group.deliveryLocation,
@@ -4302,6 +4310,7 @@ async function processMessage(rawSource, config = resolveConfig()) {
       raisedByEmail: effectiveBuyerEmail,
       ...(attribution.isTrustedForwarder ? { forwardedByEmail: attribution.forwardedByEmail || message.fromAddress } : {}),
       budget: draft.estimatedBudget ?? null,
+      currency: normalizeCurrencyCode(draft.currency || extraction.currency),
       targetDeliveryDate: draft.targetDeliveryDate || group.targetDate || rfqIngestionService.defaultTargetDate(5),
       extractedEntities: draft.extractedEntities,
       hasExplicitLocation: Boolean(group.hasExplicitLocation),
@@ -5504,6 +5513,9 @@ const emailGateway = {
   getOrCreateLabelId,
   clearLabelCache,
   recordRecentError,
+  extractNormalizedCcEmails,
+  buildCcReplyRecipients,
+  resolveVendorAttribution,
 };
 
 module.exports = emailGateway;
