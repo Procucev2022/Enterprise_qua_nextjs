@@ -67,8 +67,6 @@ const {
   BUYER_FREE_TRIAL_RFQ_CREDITS,
   PLACEHOLDER_MOBILE_NUMBER,
   resolveAttachmentContentType,
-  getCurrencySymbol,
-  normalizeCurrencyCode,
 } = require('../config/constants');
 
 const { INGESTION_OUTCOME } = emailGatewayQueries;
@@ -3467,7 +3465,6 @@ async function processVendorQuoteMessage(message, targetRfq, vendorRecord, attri
   }
 
   if (!extraction.unitPrice || isNaN(unitPriceNum) || unitPriceNum <= 0) {
-    const rfqCurrencySymbol = getCurrencySymbol(targetRfq.currency);
     logger.warn(
       `Vendor quote from ${vendorRecord.name} for RFQ ${targetRfq.rfqNumber} failed validation: missing or invalid unit price (${extraction.unitPrice})`,
       { rfqNumber: targetRfq.rfqNumber, vendorId: vendorRecord.id, fromAddress: message.fromAddress },
@@ -3481,10 +3478,9 @@ async function processVendorQuoteMessage(message, targetRfq, vendorRecord, attri
         mailerService.sendQuoteFailureEmail(message.fromAddress, {
           rfqNumber: targetRfq.rfqNumber,
           rfqTitle: targetRfq.title,
-          rfq: targetRfq,
           vendorName: vendorRecord.name,
-          reason: `Unit Price (${rfqCurrencySymbol}) is mandatory and must be greater than 0.`,
-          missingFields: [`Unit Price (${rfqCurrencySymbol})`],
+          reason: 'Unit Price (₹) is mandatory and must be greater than 0.',
+          missingFields: ['Unit Price (₹)'],
           cc: quoteFailureCc,
         }),
       {
@@ -3495,10 +3491,9 @@ async function processVendorQuoteMessage(message, targetRfq, vendorRecord, attri
           payload: {
             rfqNumber: targetRfq.rfqNumber,
             rfqTitle: targetRfq.title,
-            currency: normalizeCurrencyCode(targetRfq.currency),
             vendorName: vendorRecord.name,
-            reason: `Unit Price (${rfqCurrencySymbol}) is mandatory and must be greater than 0.`,
-            missingFields: [`Unit Price (${rfqCurrencySymbol})`],
+            reason: 'Unit Price (₹) is mandatory and must be greater than 0.',
+            missingFields: ['Unit Price (₹)'],
             cc: quoteFailureCc,
           },
         },
@@ -3528,7 +3523,6 @@ async function processVendorQuoteMessage(message, targetRfq, vendorRecord, attri
     vendorId: vendorRecord.id,
     vendorName: vendorRecord.name,
     vendorCategory: vendorRecord.category || 'Client List',
-    currency: normalizeCurrencyCode(extraction.currency || targetRfq.currency),
     unitPrice: extraction.unitPrice,
     totalPrice: extraction.totalPrice ?? null,
     leadTimeDays: extraction.leadTimeDays ?? null,
@@ -4271,12 +4265,6 @@ async function processMessage(rawSource, config = resolveConfig()) {
       lineItems: group.items,
       category: extraction.category,
       estimatedBudget: extraction.estimatedBudget,
-      currency: normalizeCurrencyCode(
-        extraction.currency ||
-        (typeof geminiService.detectCurrencyFromText === 'function'
-          ? geminiService.detectCurrencyFromText(`${message.subject || ''}\n${emailText || ''}`)
-          : null)
-      ),
       source: 'email_gateway',
       sourceEmail: effectiveBuyerEmail,
       deliveryLocation: group.deliveryLocation,
@@ -4314,7 +4302,6 @@ async function processMessage(rawSource, config = resolveConfig()) {
       raisedByEmail: effectiveBuyerEmail,
       ...(attribution.isTrustedForwarder ? { forwardedByEmail: attribution.forwardedByEmail || message.fromAddress } : {}),
       budget: draft.estimatedBudget ?? null,
-      currency: normalizeCurrencyCode(draft.currency || extraction.currency),
       targetDeliveryDate: draft.targetDeliveryDate || group.targetDate || rfqIngestionService.defaultTargetDate(5),
       extractedEntities: draft.extractedEntities,
       hasExplicitLocation: Boolean(group.hasExplicitLocation),
