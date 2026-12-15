@@ -2470,5 +2470,135 @@ describe('Dual-Mailbox Vendor Email Architecture & CM Vendor Credentials', () =>
       expect(creditsSpy.mock.calls[0][1].cc).toContain('sales@cableco.com');
       expect(creditsSpy.mock.calls[0][1].cc).toContain('accounts@cableco.com');
     });
+
+    test('CC single-open-invite fallback deduplicates identical RFQs across CCs and stops when multiple distinct RFQs are open', async () => {
+      process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS = DIRECT_MAILBOX;
+
+      const rfq1 = {
+        id: 'rfq-cc-dup-1',
+        rfqNumber: 'RFQ261512100051',
+        title: 'Gaskets',
+        status: 'Quotes Pending',
+        sourcingMode: 'mode_1',
+        buyerEmail: 'buyer@clientcorp.test',
+        items: [{ description: 'Gasket', quantity: 5 }],
+        assignedVendors: [{ id: 'v-dup-1', name: 'Seal Co', email: 'sales@sealco.com' }],
+        quotes: [],
+      };
+      const rfq2 = { id: 'rfq-cc-dup-2', rfqNumber: 'RFQ261512100052' };
+
+      jest.spyOn(storeService, 'getBuyerAccountByEmail').mockResolvedValue(null);
+      jest.spyOn(storeService, 'getVendorById').mockImplementation((idOrEmail) => {
+        const key = String(idOrEmail || '').toLowerCase();
+        if (key === 'sales@sealco.com') return rfq1.assignedVendors[0];
+        if (key === 'ops@sealco.com') return { id: 'v-dup-2', name: 'Seal Ops', email: 'ops@sealco.com' };
+        return undefined;
+      });
+      // Both CC vendors share rfq1 -> uniqueInviteRfqs.size === 1 (hits duplicate key guard)
+      jest.spyOn(storeService, 'getOpenVendorInvitesWithinWindow').mockResolvedValue([
+        { rfqId: rfq1.id, rfqNumber: rfq1.rfqNumber },
+      ]);
+      jest.spyOn(storeService, 'getRFQByIdAsync').mockResolvedValue(rfq1);
+      jest.spyOn(storeService, 'isVendorInvitedToRfq').mockResolvedValue(true);
+      jest.spyOn(storeService, 'checkVendorQuotationEligibility').mockReturnValue({ eligible: true });
+      jest.spyOn(geminiService, 'extractQuotationFromEmail').mockResolvedValue({
+        success: true,
+        unitPrice: 300,
+        totalPrice: 1500,
+        leadTimeDays: 2,
+      });
+      jest.spyOn(storeService, 'submitVendorQuoteDurably').mockResolvedValue({
+        rfq: rfq1,
+        quote: { id: 'q-dup-1', vendorId: 'v-dup-1', vendorName: 'Seal Co', unitPrice: 300, totalPrice: 1500 },
+        vendorQuoteAcknowledgementQueued: false,
+      });
+      jest.spyOn(mailerService, 'sendQuoteAcknowledgementEmail').mockResolvedValue({ sent: true });
+      jest.spyOn(mailerService, 'sendQuoteReceivedEmail').mockResolvedValue({ sent: true });
+
+      const rawMime = [
+        'From: rep@sealco.com',
+        `To: ${DIRECT_MAILBOX}`,
+        'Cc: sales@sealco.com, ops@sealco.com',
+        'Subject: Quotation attached',
+        'Message-ID: <cc-dup-1@sealco.com>',
+        '',
+        'Unit Price INR 300',
+      ].join('\r\n');
+
+      const res1 = await emailGateway.processMessage(
+        Buffer.from(rawMime, 'utf8'),
+        emailGateway.resolveVendorConfig({
+          VENDOR_DIRECT_RFQ_GATEWAY_ENABLED: 'true',
+          VENDOR_DIRECT_RFQ_EMAIL_ADDRESS: DIRECT_MAILBOX,
+        })
+      );
+      expect(res1.status).toBe(INGESTION_OUTCOME.QUOTE_INGESTED);
+
+      // Ambiguous: two distinct open RFQs -> falls through without creating a quote
+      jest.spyOn(storeService, 'getOpenVendorInvitesWithinWindow').mockResolvedValue([
+        { rfqId: rfq1.id, rfqNumber: rfq1.rfqNumber },
+        { rfqId: rfq2.id, rfqNumber: rfq2.rfqNumber },
+      ]);
+      const res2 = await emailGateway.processMessage(
+        Buffer.from(rawMime.replace('<cc-dup-1@sealco.com>', '<cc-dup-2@sealco.com>'), 'utf8'),
+        emailGateway.resolveVendorConfig({
+          VENDOR_DIRECT_RFQ_GATEWAY_ENABLED: 'true',
+          VENDOR_DIRECT_RFQ_EMAIL_ADDRESS: DIRECT_MAILBOX,
+        })
+      );
+      expect(res2.status).not.toBe(INGESTION_OUTCOME.QUOTE_INGESTED);
+    });
+
+    test('CC-attributed complex RFQ (>10 items) sends portal redirect with To:From and CC:All', async () => {
+      process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS = DIRECT_MAILBOX;
+
+      const items = Array.from({ length: 11 }, (_, idx) => ({ description: `Item ${idx + 1}`, quantity: 2 }));
+      const rfq = {
+        id: 'rfq-cc-complex-1',
+        rfqNumber: 'RFQ261512100066',
+        title: 'Multi-Item Assembly',
+        status: 'Quotes Pending',
+        sourcingMode: 'mode_1',
+        buyerEmail: 'buyer@clientcorp.test',
+        lineItems: items,
+        assignedVendors: [{ id: 'v-cc-complex', name: 'Multi Co', email: 'sales@multico.com' }],
+        quotes: [],
+      };
+
+      jest.spyOn(storeService, 'getBuyerAccountByEmail').mockResolvedValue(null);
+      jest.spyOn(storeService, 'getVendorById').mockImplementation((idOrEmail) => {
+        const key = String(idOrEmail || '').toLowerCase();
+        if (key === 'sales@multico.com') return rfq.assignedVendors[0];
+        return undefined;
+      });
+      jest.spyOn(storeService, 'getRFQByIdAsync').mockResolvedValue(rfq);
+      jest.spyOn(storeService, 'isVendorInvitedToRfq').mockResolvedValue(true);
+      jest.spyOn(storeService, 'checkVendorQuotationEligibility').mockReturnValue({ eligible: true });
+      jest.spyOn(geminiService, 'extractQuotationFromEmail').mockResolvedValue({ success: true, unitPrice: 100 });
+      const redirectSpy = jest.spyOn(mailerService, 'sendComplexRfqPortalRedirectEmail').mockResolvedValue({ sent: true });
+
+      const rawMime = [
+        'From: rep@multico.com',
+        `To: ${DIRECT_MAILBOX}`,
+        'Cc: sales@multico.com, team@multico.com',
+        'Subject: Re: RFQ261512100066 Multi-Item Assembly',
+        'Message-ID: <cc-complex-1@multico.com>',
+        '',
+        'Unit Price INR 100',
+      ].join('\r\n');
+
+      const outcome = await emailGateway.processMessage(
+        Buffer.from(rawMime, 'utf8'),
+        emailGateway.resolveVendorConfig({
+          VENDOR_DIRECT_RFQ_GATEWAY_ENABLED: 'true',
+          VENDOR_DIRECT_RFQ_EMAIL_ADDRESS: DIRECT_MAILBOX,
+        })
+      );
+
+      expect(outcome.status).toBe(INGESTION_OUTCOME.PORTAL_SUBMISSION_REQUIRED);
+      expect(redirectSpy).toHaveBeenCalledTimes(1);
+      expect(redirectSpy.mock.calls[0][1].cc).toContain('sales@multico.com');
+      expect(redirectSpy.mock.calls[0][1].cc).toContain('team@multico.com');
+    });
   });
 });

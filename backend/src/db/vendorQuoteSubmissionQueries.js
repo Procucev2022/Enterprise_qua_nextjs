@@ -66,6 +66,21 @@ function getCreditDecision(vendor, options, existingLedger) {
   };
 }
 
+const CC_EMAIL_PATTERN = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
+
+function sanitizeAcknowledgementCc(rawCc) {
+  if (typeof rawCc !== 'string' || !rawCc.trim()) return null;
+  const seen = new Set();
+  const valid = [];
+  for (const part of rawCc.split(',')) {
+    const email = part.trim().toLowerCase();
+    if (!email || !CC_EMAIL_PATTERN.test(email) || seen.has(email)) continue;
+    seen.add(email);
+    valid.push(email);
+  }
+  return valid.length > 0 ? valid.join(', ') : null;
+}
+
 function makeD1VendorQuoteSubmissionStatements(options) {
   const expectedVendor = parseVendorRaw(options.expectedVendor);
   const { state, alreadyQuoted, creditCharged } = getCreditDecision(expectedVendor, options, null);
@@ -348,7 +363,7 @@ function makeD1VendorQuoteSubmissionStatements(options) {
         options.vendorQuoteAcknowledgementRecipient,
         options.vendorQuoteAcknowledgementRecipientName || null,
         options.vendorQuoteAcknowledgementBuyerEmail || null,
-        options.vendorQuoteAcknowledgementCc || null,
+        sanitizeAcknowledgementCc(options.vendorQuoteAcknowledgementCc),
       ],
     }] : []).concat(options.buyerProfileReminderEventId ? [{
       text: `INSERT OR IGNORE INTO event_outbox
@@ -528,7 +543,7 @@ async function submitVendorQuoteOnPostgres(options) {
             recipientEmail: options.vendorQuoteAcknowledgementRecipient,
             recipientName: options.vendorQuoteAcknowledgementRecipientName || null,
             buyerEmail: options.vendorQuoteAcknowledgementBuyerEmail || null,
-            cc: options.vendorQuoteAcknowledgementCc || null,
+            cc: sanitizeAcknowledgementCc(options.vendorQuoteAcknowledgementCc),
           }),
         ]
       );
