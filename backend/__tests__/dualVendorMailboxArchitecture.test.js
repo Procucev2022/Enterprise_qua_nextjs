@@ -2052,4 +2052,372 @@ describe('Dual-Mailbox Vendor Email Architecture & CM Vendor Credentials', () =>
       await storeService._hydrateAssignedVendorsFromDB(['v-no-storage']);
     });
   });
+
+  describe('Alternate From: with Multiple CC: Vendor Attribution & Single To:From CC:All Acknowledgement', () => {
+    const { INGESTION_OUTCOME } = emailGateway;
+    const originalEnv = { ...process.env };
+
+    beforeEach(() => {
+      emailGateway.resetAutoReplyMemory();
+      jest.spyOn(emailGatewayQueries, 'countRecentOutcomes').mockResolvedValue(0);
+    });
+
+    afterEach(() => {
+      process.env = { ...originalEnv };
+      jest.restoreAllMocks();
+    });
+
+    test('alternate From: with multiple CCs on direct mailbox attributes bid to invited CC vendor and sends one To:From CC:All acknowledgement', async () => {
+      process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS = DIRECT_MAILBOX;
+      process.env.VENDOR_INVITE_EMAIL_ADDRESS = INVITE_MAILBOX;
+
+      const rfq = {
+        id: 'rfq-cc-attr-1',
+        rfqNumber: 'RFQ261512100001',
+        title: 'Industrial Pumps',
+        status: 'Quotes Pending',
+        sourcingMode: 'mode_1',
+        buyerEmail: 'buyer@clientcorp.test',
+        items: [{ description: 'Centrifugal Pump', quantity: 4 }],
+        assignedVendors: [
+          {
+            id: 'v-cc-sales',
+            name: 'Apex Pumps Pvt Ltd',
+            email: 'sales@vendor.com',
+            corporateEmail: 'sales@vendor.com',
+            source: 'buyer_uploaded',
+            buyerId: 'buyer-cc-1',
+          },
+        ],
+        quotes: [],
+      };
+
+      jest.spyOn(storeService, 'getBuyerAccountByEmail').mockResolvedValue(null);
+      jest.spyOn(storeService, 'getVendorById').mockImplementation((idOrEmail) => {
+        const key = String(idOrEmail || '').toLowerCase();
+        if (key === 'sales@vendor.com' || key === 'v-cc-sales') return rfq.assignedVendors[0];
+        return undefined;
+      });
+      jest.spyOn(storeService, 'getRFQByIdAsync').mockResolvedValue(rfq);
+      jest.spyOn(storeService, 'isVendorInvitedToRfq').mockResolvedValue(true);
+      jest.spyOn(storeService, 'checkVendorQuotationEligibility').mockReturnValue({ eligible: true });
+      jest.spyOn(geminiService, 'extractQuotationFromEmail').mockResolvedValue({
+        success: true,
+        unitPrice: 4500,
+        totalPrice: 18000,
+        leadTimeDays: 10,
+      });
+      const submitSpy = jest.spyOn(storeService, 'submitVendorQuoteDurably').mockResolvedValue({
+        rfq,
+        quote: { id: 'q-cc-1', vendorId: 'v-cc-sales', vendorName: 'Apex Pumps Pvt Ltd', unitPrice: 4500, totalPrice: 18000 },
+        vendorQuoteAcknowledgementQueued: false,
+      });
+      const ackSpy = jest.spyOn(mailerService, 'sendQuoteAcknowledgementEmail').mockResolvedValue({ sent: true });
+      jest.spyOn(mailerService, 'sendQuoteReceivedEmail').mockResolvedValue({ sent: true });
+
+      const rawMime = [
+        'From: rep@vendor.com',
+        `To: ${DIRECT_MAILBOX}`,
+        `Cc: sales@vendor.com, manager@vendor.com, accounts@vendor.com, ${DIRECT_MAILBOX}, ${INVITE_MAILBOX}`,
+        'Subject: Re: RFQ261512100001 Industrial Pumps',
+        'Message-ID: <cc-attr-1@vendor.com>',
+        '',
+        'Unit Price: INR 4500, Total: INR 18000, Lead time: 10 days.',
+      ].join('\r\n');
+
+      const outcome = await emailGateway.processMessage(
+        Buffer.from(rawMime, 'utf8'),
+        emailGateway.resolveVendorConfig({
+          VENDOR_DIRECT_RFQ_GATEWAY_ENABLED: 'true',
+          VENDOR_DIRECT_RFQ_EMAIL_ADDRESS: DIRECT_MAILBOX,
+        })
+      );
+
+      expect(outcome.status).toBe(INGESTION_OUTCOME.QUOTE_INGESTED);
+      expect(submitSpy).toHaveBeenCalledTimes(1);
+      const savedQuote = submitSpy.mock.calls[0][1];
+      expect(savedQuote.vendorId).toBe('v-cc-sales');
+      expect(savedQuote.vendorName).toBe('Apex Pumps Pvt Ltd');
+      expect(savedQuote.submittedByEmail).toBe('rep@vendor.com');
+      expect(savedQuote.ccAttributed).toBe(true);
+      expect(savedQuote.actualVendorEmail).toBe('sales@vendor.com');
+      expect(savedQuote.ccRecipients).toEqual(['sales@vendor.com', 'manager@vendor.com', 'accounts@vendor.com']);
+
+      expect(ackSpy).toHaveBeenCalledTimes(1);
+      expect(ackSpy.mock.calls[0][0]).toBe('rep@vendor.com');
+      expect(ackSpy.mock.calls[0][1]).toMatchObject({
+        rfqNumber: 'RFQ261512100001',
+        vendorName: 'Apex Pumps Pvt Ltd',
+        cc: 'sales@vendor.com, manager@vendor.com, accounts@vendor.com',
+      });
+    });
+
+    test('subjectless alternate From: with multiple CCs and RFQ ID in body creates bid and sends single To:From CC:All acknowledgement', async () => {
+      process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS = DIRECT_MAILBOX;
+      process.env.VENDOR_INVITE_EMAIL_ADDRESS = INVITE_MAILBOX;
+
+      const rfq = {
+        id: 'rfq-cc-subj-1',
+        rfqNumber: 'RFQ261512100002',
+        title: 'Control Valves',
+        status: 'Quotes Pending',
+        sourcingMode: 'mode_2',
+        buyerEmail: 'buyer@clientcorp.test',
+        items: [{ description: 'Control Valve', quantity: 2 }],
+        assignedVendors: [
+          {
+            id: 'v-cc-subj',
+            name: 'Valve Tech India',
+            email: 'sales@valvetech.com',
+            corporateEmail: 'sales@valvetech.com',
+            source: 'buyer_uploaded',
+            buyerId: 'buyer-cc-2',
+          },
+        ],
+        quotes: [],
+      };
+
+      jest.spyOn(storeService, 'getBuyerAccountByEmail').mockResolvedValue(null);
+      jest.spyOn(storeService, 'getVendorById').mockImplementation((idOrEmail) => {
+        const key = String(idOrEmail || '').toLowerCase();
+        if (key === 'sales@valvetech.com' || key === 'v-cc-subj') return rfq.assignedVendors[0];
+        return undefined;
+      });
+      jest.spyOn(storeService, 'getRFQByIdAsync').mockResolvedValue(rfq);
+      jest.spyOn(storeService, 'isVendorInvitedToRfq').mockResolvedValue(true);
+      jest.spyOn(storeService, 'checkVendorQuotationEligibility').mockReturnValue({ eligible: true });
+      jest.spyOn(geminiService, 'extractQuotationFromEmail').mockResolvedValue({
+        success: true,
+        unitPrice: 7500,
+        totalPrice: 15000,
+        leadTimeDays: 5,
+      });
+      const submitSpy = jest.spyOn(storeService, 'submitVendorQuoteDurably').mockResolvedValue({
+        rfq,
+        quote: { id: 'q-cc-subj-1', vendorId: 'v-cc-subj', vendorName: 'Valve Tech India', unitPrice: 7500, totalPrice: 15000 },
+        vendorQuoteAcknowledgementQueued: false,
+      });
+      const ackSpy = jest.spyOn(mailerService, 'sendQuoteAcknowledgementEmail').mockResolvedValue({ sent: true });
+      jest.spyOn(mailerService, 'sendQuoteReceivedEmail').mockResolvedValue({ sent: true });
+
+      const rawMime = [
+        'From: rep@valvetech.com',
+        `To: ${DIRECT_MAILBOX}`,
+        'Cc: sales@valvetech.com, manager@valvetech.com, accounts@valvetech.com',
+        'Subject: ',
+        'Message-ID: <cc-subj-empty@valvetech.com>',
+        '',
+        'Quotation for RFQ261512100002: Unit Price INR 7500, Total INR 15000.',
+      ].join('\r\n');
+
+      const outcome = await emailGateway.processMessage(
+        Buffer.from(rawMime, 'utf8'),
+        emailGateway.resolveVendorConfig({
+          VENDOR_DIRECT_RFQ_GATEWAY_ENABLED: 'true',
+          VENDOR_DIRECT_RFQ_EMAIL_ADDRESS: DIRECT_MAILBOX,
+        })
+      );
+
+      expect(outcome.status).toBe(INGESTION_OUTCOME.QUOTE_INGESTED);
+      expect(submitSpy).toHaveBeenCalledTimes(1);
+      expect(submitSpy.mock.calls[0][1]).toMatchObject({
+        vendorId: 'v-cc-subj',
+        submittedByEmail: 'rep@valvetech.com',
+        ccAttributed: true,
+        actualVendorEmail: 'sales@valvetech.com',
+      });
+      expect(ackSpy).toHaveBeenCalledTimes(1);
+      expect(ackSpy.mock.calls[0][0]).toBe('rep@valvetech.com');
+      expect(ackSpy.mock.calls[0][1].cc).toBe('sales@valvetech.com, manager@valvetech.com, accounts@valvetech.com');
+    });
+
+    test('alternate From: with multiple CCs sent to VENDOR_INVITE_EMAIL_ADDRESS redirects to portal without creating a bid', async () => {
+      process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS = DIRECT_MAILBOX;
+      process.env.VENDOR_INVITE_EMAIL_ADDRESS = INVITE_MAILBOX;
+
+      const rfq = {
+        id: 'rfq-cc-inv-1',
+        rfqNumber: 'RFQ261512100003',
+        title: 'Gearboxes',
+        status: 'Quotes Pending',
+        sourcingMode: 'mode_0',
+        assignedVendors: [{ id: 'v-cc-inv', name: 'Gear Co', email: 'sales@gearco.com' }],
+      };
+
+      jest.spyOn(storeService, 'getBuyerAccountByEmail').mockResolvedValue(null);
+      jest.spyOn(storeService, 'getVendorById').mockImplementation((idOrEmail) => {
+        const key = String(idOrEmail || '').toLowerCase();
+        if (key === 'sales@gearco.com' || key === 'v-cc-inv') return rfq.assignedVendors[0];
+        return undefined;
+      });
+      jest.spyOn(storeService, 'getRFQByIdAsync').mockResolvedValue(rfq);
+      jest.spyOn(storeService, 'isVendorInvitedToRfq').mockResolvedValue(true);
+      const submitSpy = jest.spyOn(storeService, 'submitVendorQuoteDurably');
+      const redirectSpy = jest.spyOn(mailerService, 'sendVendorInvitePortalRedirectEmail').mockResolvedValue({ sent: true });
+
+      const rawMime = [
+        'From: rep@gearco.com',
+        `To: ${INVITE_MAILBOX}`,
+        'Cc: sales@gearco.com, manager@gearco.com',
+        'Subject: Re: RFQ261512100003 Gearboxes',
+        'Message-ID: <cc-inv-1@gearco.com>',
+        '',
+        'Unit Price: INR 2500',
+      ].join('\r\n');
+
+      const outcome = await emailGateway.processMessage(
+        Buffer.from(rawMime, 'utf8'),
+        emailGateway.resolveVendorInviteConfig({
+          VENDOR_INVITE_GATEWAY_ENABLED: 'true',
+          VENDOR_INVITE_EMAIL_ADDRESS: INVITE_MAILBOX,
+        })
+      );
+
+      expect(outcome.status).toBe(INGESTION_OUTCOME.PORTAL_SUBMISSION_REQUIRED);
+      expect(submitSpy).not.toHaveBeenCalled();
+      expect(redirectSpy).toHaveBeenCalledTimes(1);
+    });
+
+    test('CC single-open-invite fallback resolves targetRfq when From: is unknown and no RFQ ID is in subject or body', async () => {
+      process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS = DIRECT_MAILBOX;
+
+      const rfq = {
+        id: 'rfq-cc-open-1',
+        rfqNumber: 'RFQ261512100099',
+        title: 'Hydraulic Hose',
+        status: 'Quotes Pending',
+        sourcingMode: 'mode_1',
+        buyerEmail: 'buyer@clientcorp.test',
+        items: [{ description: 'Hose', quantity: 10 }],
+        assignedVendors: [{ id: 'v-open-cc', name: 'HydroFlex', email: 'sales@hydroflex.com' }],
+        quotes: [],
+      };
+
+      jest.spyOn(storeService, 'getBuyerAccountByEmail').mockResolvedValue(null);
+      jest.spyOn(storeService, 'getVendorById').mockImplementation((idOrEmail) => {
+        const key = String(idOrEmail || '').toLowerCase();
+        if (key === 'sales@hydroflex.com' || key === 'v-open-cc') return rfq.assignedVendors[0];
+        return undefined;
+      });
+      jest.spyOn(storeService, 'getOpenVendorInvitesWithinWindow').mockImplementation(async (_v, email) => {
+        if (String(email || '').toLowerCase() === 'sales@hydroflex.com') {
+          return [{ rfqId: rfq.id, rfqNumber: rfq.rfqNumber }];
+        }
+        return [];
+      });
+      jest.spyOn(storeService, 'getRFQByIdAsync').mockResolvedValue(rfq);
+      jest.spyOn(storeService, 'isVendorInvitedToRfq').mockResolvedValue(true);
+      jest.spyOn(storeService, 'checkVendorQuotationEligibility').mockReturnValue({ eligible: true });
+      jest.spyOn(geminiService, 'extractQuotationFromEmail').mockResolvedValue({
+        success: true,
+        unitPrice: 900,
+        totalPrice: 9000,
+        leadTimeDays: 3,
+      });
+      const submitSpy = jest.spyOn(storeService, 'submitVendorQuoteDurably').mockResolvedValue({
+        rfq,
+        quote: { id: 'q-open-cc', vendorId: 'v-open-cc', vendorName: 'HydroFlex', unitPrice: 900, totalPrice: 9000 },
+        vendorQuoteAcknowledgementQueued: true,
+      });
+
+      const rawMime = [
+        'From: rep@hydroflex.com',
+        `To: ${DIRECT_MAILBOX}`,
+        'Cc: unknown@other.com, sales@hydroflex.com, manager@hydroflex.com',
+        'Subject: Quotation attached',
+        'Message-ID: <cc-open-fallback@hydroflex.com>',
+        '',
+        'Unit Price INR 900, Total INR 9000.',
+      ].join('\r\n');
+
+      const outcome = await emailGateway.processMessage(
+        Buffer.from(rawMime, 'utf8'),
+        emailGateway.resolveVendorConfig({
+          VENDOR_DIRECT_RFQ_GATEWAY_ENABLED: 'true',
+          VENDOR_DIRECT_RFQ_EMAIL_ADDRESS: DIRECT_MAILBOX,
+        })
+      );
+
+      expect(outcome.status).toBe(INGESTION_OUTCOME.QUOTE_INGESTED);
+      expect(submitSpy).toHaveBeenCalledTimes(1);
+      expect(submitSpy.mock.calls[0][2].vendorQuoteAcknowledgement).toMatchObject({
+        recipientEmail: 'rep@hydroflex.com',
+        cc: 'sales@hydroflex.com, unknown@other.com, manager@hydroflex.com',
+      });
+    });
+
+    test('CC attribution prefers same-domain invited vendor, skips uninvited CC vendors, and includes CC recipients on validation failure', async () => {
+      process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS = DIRECT_MAILBOX;
+
+      const invitedVendorA = { id: 'v-a', name: 'Other Corp', email: 'sales@othercorp.com' };
+      const invitedVendorB = { id: 'v-b', name: 'Preferred Co', email: 'bids@preferred.com' };
+      const uninvitedVendor = { id: 'v-u', name: 'Uninvited Co', email: 'uninvited@stranger.com' };
+      const rfq = {
+        id: 'rfq-cc-pref-1',
+        rfqNumber: 'RFQ261512100088',
+        title: 'Bearings',
+        status: 'Quotes Pending',
+        sourcingMode: 'mode_1',
+        buyerEmail: 'buyer@clientcorp.test',
+        items: [{ description: 'Bearing', quantity: 5 }],
+        assignedVendors: [invitedVendorA, invitedVendorB],
+        quotes: [],
+      };
+
+      jest.spyOn(storeService, 'getBuyerAccountByEmail').mockResolvedValue(null);
+      jest.spyOn(storeService, 'getVendorById').mockImplementation((idOrEmail) => {
+        const key = String(idOrEmail || '').toLowerCase();
+        if (key === 'uninvited@stranger.com') return uninvitedVendor;
+        if (key === 'sales@othercorp.com') return invitedVendorA;
+        if (key === 'bids@preferred.com') return invitedVendorB;
+        return undefined;
+      });
+      jest.spyOn(storeService, 'getRFQByIdAsync').mockResolvedValue(rfq);
+      jest.spyOn(storeService, 'isVendorInvitedToRfq').mockImplementation(async (_rfq, v) => v.id !== 'v-u');
+      jest.spyOn(storeService, 'checkVendorQuotationEligibility').mockReturnValue({ eligible: true });
+      jest.spyOn(geminiService, 'extractQuotationFromEmail').mockResolvedValue({
+        success: true,
+        unitPrice: 0,
+        totalPrice: 0,
+      });
+      const failMailSpy = jest.spyOn(mailerService, 'sendQuoteFailureEmail').mockResolvedValue({ sent: true });
+
+      const rawMime = [
+        'From: rep@preferred.com',
+        `To: ${DIRECT_MAILBOX}`,
+        'Cc: uninvited@stranger.com, sales@othercorp.com, bids@preferred.com, finance@preferred.com',
+        'Subject: Re: RFQ261512100088 Bearings',
+        'Message-ID: <cc-pref-fail@preferred.com>',
+        '',
+        'Please review our offer.',
+      ].join('\r\n');
+
+      const outcome = await emailGateway.processMessage(
+        Buffer.from(rawMime, 'utf8'),
+        emailGateway.resolveVendorConfig({
+          VENDOR_DIRECT_RFQ_GATEWAY_ENABLED: 'true',
+          VENDOR_DIRECT_RFQ_EMAIL_ADDRESS: DIRECT_MAILBOX,
+        })
+      );
+
+      expect(outcome.status).toBe(INGESTION_OUTCOME.QUOTE_VALIDATION_FAILED);
+      expect(failMailSpy).toHaveBeenCalledTimes(1);
+      expect(failMailSpy.mock.calls[0][0]).toBe('rep@preferred.com');
+      expect(failMailSpy.mock.calls[0][1].cc).toContain('bids@preferred.com');
+      expect(failMailSpy.mock.calls[0][1].cc).toContain('finance@preferred.com');
+    });
+
+    test('resolveVendorFromEmail handles empty fromAddress, semicolon-separated CC list, and non-matching CC fallback cleanly', async () => {
+      process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS = DIRECT_MAILBOX;
+      jest.spyOn(storeService, 'getVendorById').mockReturnValue(undefined);
+      jest.spyOn(storeService, 'getVendors').mockResolvedValue([]);
+
+      expect(await emailGateway.resolveVendorFromEmail('', null)).toBeNull();
+      expect(
+        await emailGateway.resolveVendorFromEmail('rep@unknown.com', null, {
+          cc: `"First" <first@unknown.com>; not-an-email; ${DIRECT_MAILBOX}; first@unknown.com`,
+        })
+      ).toBeNull();
+    });
+  });
 });

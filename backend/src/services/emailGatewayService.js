@@ -1825,6 +1825,37 @@ async function extractRfqReferenceFromEmail(message, { vendorRecord = null, allo
         }
       }
     }
+    // Step C: If From: is unknown, check if any CC: address matches a vendor with totalOpenInvites === 1
+    if (!resolvedVendor) {
+      const ccCandidates = extractNormalizedCcEmails(message);
+      const uniqueInviteRfqs = new Map();
+      for (const ccEmail of ccCandidates) {
+        const ccVendor = await resolveVendorDirectMatch(ccEmail, null);
+        if (!ccVendor) continue;
+        const ccInvites = await storeService.getOpenVendorInvitesWithinWindow(
+          ccVendor,
+          ccEmail,
+          V0_QUOTES_DISPATCH_WINDOW_MS
+        );
+        for (const inv of ccInvites) {
+          const key = String(inv.rfqId || inv.rfqNumber || '').trim();
+          if (key && !uniqueInviteRfqs.has(key)) {
+            uniqueInviteRfqs.set(key, inv);
+          }
+        }
+      }
+      if (uniqueInviteRfqs.size === 1) {
+        const singleInvite = Array.from(uniqueInviteRfqs.values())[0];
+        const fallbackRfq = await storeService.getRFQByIdAsync(singleInvite.rfqId || singleInvite.rfqNumber);
+        if (fallbackRfq) {
+          return {
+            targetRfq: fallbackRfq,
+            referencedNumber: fallbackRfq.rfqNumber || singleInvite.rfqNumber,
+            resolutionMethod: 'cc_single_open_invite_fallback',
+          };
+        }
+      }
+    }
   }
 
   if (!firstReferencedNumber) return { targetRfq: null, referencedNumber: null };
@@ -2500,6 +2531,7 @@ async function retryPendingAcknowledgements({
           vendorName: saved.vendorName || quote.vendorName || 'Vendor',
           quote,
           buyerEmail: saved.buyerEmail || null,
+          ...(saved.cc ? { cc: saved.cc } : {}),
         }), 'Vendor quote acknowledgement retry');
       } else if (saved.deliveryKind === EMAIL_GATEWAY_DELIVERY_KIND.VENDOR_INQUIRY_ACK) {
         const rfq = row.rfq_id ? await domainQueries.getRFQByIdFromDB(row.rfq_id) : null;
@@ -2867,16 +2899,10 @@ async function storeEmailAttachments(message, { saveFn = null, contextLabel = 'R
   return saved;
 }
 
-/**
- * Resolve vendor record from sender email address or vendor directory.
- * Configured internal platform / gateway addresses are NEVER resolved as a vendor.
- */
-async function resolveVendorFromEmail(fromAddress, targetRfq = null) {
-  if (!fromAddress) return null;
-  const email = String(fromAddress).trim().toLowerCase();
-
-  // Only configured gateway addresses are excluded. No personal mailbox is assumed when they are unset.
-  const excludedAddresses = [
+function getExcludedGatewayAddresses(config = {}) {
+  return [
+    config?.address,
+    config?.user,
     process.env.VENDOR_INVITE_EMAIL_ADDRESS,
     process.env.VENDOR_INVITE_GATEWAY_USER,
     process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS,
@@ -2884,30 +2910,69 @@ async function resolveVendorFromEmail(fromAddress, targetRfq = null) {
     process.env.EMAIL_GATEWAY_ADDRESS,
     process.env.EMAIL_GATEWAY_USER,
     process.env.GMAIL_SENDER_EMAIL,
+    process.env.SMTP_USER,
+    process.env.SMTP_FROM,
+    process.env.VENDOR_SMTP_FROM,
+    process.env.QUOTE_ALERT_GMAIL_SENDER_EMAIL,
   ]
     .filter(Boolean)
     .map((addr) => {
       const m = String(addr).match(/<\s*([^<>]+)\s*>/);
       return (m ? m[1] : String(addr)).trim().toLowerCase();
     });
+}
 
-  // Internal gateway accounts can NEVER be a vendor
-  if (excludedAddresses.includes(email)) {
-    return null;
+function extractNormalizedCcEmails(message, config = {}) {
+  if (!message) return [];
+  const rawCc = message.ccAddresses || message.cc;
+  const rawList = Array.isArray(rawCc) ? rawCc : (rawCc ? [rawCc] : []);
+  const excluded = new Set(getExcludedGatewayAddresses(config));
+  const seen = new Set();
+  const result = [];
+  for (const item of rawList) {
+    const parts = String(item || '').split(/[,;]/);
+    for (const part of parts) {
+      const m = part.trim().match(/<\s*([^<>]+)\s*>/);
+      const addr = (m ? m[1] : part).trim().toLowerCase();
+      if (!addr || !EMAIL_REGEX.test(addr) || excluded.has(addr) || seen.has(addr)) {
+        continue;
+      }
+      seen.add(addr);
+      result.push(addr);
+    }
   }
+  return result;
+}
 
-  // 'all': resolving the sender's own vendor identity by email, not a
-  // buyer-scoped list — omitting this silently misses any buyer-uploaded
-  // vendor (one with a buyerId set) emailing in a quote reply.
+function buildCcReplyRecipients({ fromAddress, actualVendorEmail, inboundCc = [], config = {} } = {}) {
+  const fromNorm = String(fromAddress || '').trim().toLowerCase();
+  const actualNorm = String(actualVendorEmail || '').trim().toLowerCase();
+  const excluded = new Set(getExcludedGatewayAddresses(config));
+  const to = fromNorm || actualNorm || '';
+  const seen = new Set();
+  const ccList = [];
+  for (const candidate of [actualNorm, ...(Array.isArray(inboundCc) ? inboundCc : [])]) {
+    const clean = String(candidate || '').trim().toLowerCase();
+    if (!clean || !EMAIL_REGEX.test(clean) || clean === to || excluded.has(clean) || seen.has(clean)) {
+      continue;
+    }
+    seen.add(clean);
+    ccList.push(clean);
+  }
+  return {
+    to,
+    ccList,
+    cc: ccList.length > 0 ? ccList.join(', ') : undefined,
+  };
+}
+
+async function resolveVendorDirectMatch(rawEmail, targetRfq = null) {
+  const email = String(rawEmail || '').trim().toLowerCase();
+  if (!email) return null;
+
   const direct = storeService.getVendorById(email, 'all');
   if (direct) return direct;
 
-  // A bounded single-row lookup, not storeService.getVendors() — that method
-  // re-syncs from the DB with a full unbounded table read on every call (see
-  // its own doc comment), and this runs once per inbound email the gateway
-  // processes, which would multiply that cost by every email received. No DB
-  // configured means there's nothing to bound against, so that in-memory
-  // fallback is still needed in that case (e.g. under test).
   const found = pool.hasStorage()
     ? await domainQueries.getVendorByEmailFromDB(email)
     : (await storeService.getVendors()).find(
@@ -2919,22 +2984,125 @@ async function resolveVendorFromEmail(fromAddress, targetRfq = null) {
     const assigned = Array.isArray(targetRfq.assignedVendors) ? targetRfq.assignedVendors : [];
     const assignedMatch = assigned.find((v) => v.email && v.email.toLowerCase() === email);
     if (assignedMatch) return assignedMatch;
+  }
+  return null;
+}
 
-    // Match vendor by domain if assigned to this RFQ (excluding generic webmail providers)
-    const domain = email.split('@')[1];
-    const genericDomains = ['gmail.com', 'yahoo.com', 'outlook.com', 'hotmail.com', 'icloud.com', 'live.com', 'protonmail.com'];
-    if (domain && !genericDomains.includes(domain)) {
-      const domainMatch = assigned.find((v) => v.email && v.email.toLowerCase().endsWith(`@${domain}`));
-      if (domainMatch) return domainMatch;
+async function resolveVendorAttribution(message, targetRfq = null, config = {}) {
+  const fromEmail = String(message?.fromAddress || '').trim().toLowerCase();
+  const inboundCc = extractNormalizedCcEmails(message, config);
+  if (!fromEmail) {
+    return {
+      vendorRecord: null,
+      isCcAttributed: false,
+      actualVendorEmail: null,
+      submittedByEmail: null,
+      ccRecipients: inboundCc,
+    };
+  }
+
+  const excludedAddresses = getExcludedGatewayAddresses(config);
+  if (excludedAddresses.includes(fromEmail)) {
+    return {
+      vendorRecord: null,
+      isCcAttributed: false,
+      actualVendorEmail: null,
+      submittedByEmail: fromEmail,
+      ccRecipients: inboundCc,
+    };
+  }
+
+  // Step A: Direct From: match
+  const directMatch = await resolveVendorDirectMatch(fromEmail, targetRfq);
+  if (directMatch) {
+    return {
+      vendorRecord: directMatch,
+      isCcAttributed: false,
+      actualVendorEmail: (directMatch.email || directMatch.corporateEmail || fromEmail).trim().toLowerCase(),
+      submittedByEmail: fromEmail,
+      ccRecipients: inboundCc,
+    };
+  }
+
+  // Step B: CC: fallback attribution (scan all CC addresses for invited/eligible vendor)
+  if (inboundCc.length > 0) {
+    const ccMatches = [];
+    for (const ccEmail of inboundCc) {
+      const candidate = await resolveVendorDirectMatch(ccEmail, targetRfq);
+      if (!candidate) continue;
+      if (targetRfq && typeof storeService.isVendorInvitedToRfq === 'function') {
+        const invited = await storeService.isVendorInvitedToRfq(targetRfq, candidate, ccEmail);
+        if (!invited) continue;
+      }
+      ccMatches.push({ vendor: candidate, matchedEmail: ccEmail });
     }
-
-    // If only one vendor was assigned to this RFQ, attribute non-gateway response to that vendor
-    if (assigned.length === 1) {
-      return assigned[0];
+    if (ccMatches.length > 0) {
+      const fromDomain = fromEmail.split('@')[1] || '';
+      const domainPreferred = fromDomain
+        ? ccMatches.find((m) => (m.matchedEmail.split('@')[1] || '') === fromDomain)
+        : null;
+      const chosen = domainPreferred || ccMatches[0];
+      const actualVendorEmail = String(
+        chosen.vendor.email || chosen.vendor.corporateEmail || chosen.matchedEmail
+      ).trim().toLowerCase();
+      return {
+        vendorRecord: chosen.vendor,
+        isCcAttributed: true,
+        actualVendorEmail,
+        submittedByEmail: fromEmail,
+        ccRecipients: inboundCc,
+      };
     }
   }
 
-  return null;
+  // Fallback: domain match or sole assigned vendor on targetRfq
+  if (targetRfq) {
+    const assigned = Array.isArray(targetRfq.assignedVendors) ? targetRfq.assignedVendors : [];
+    const domain = fromEmail.split('@')[1];
+    const genericDomains = ['gmail.com', 'yahoo.com', 'outlook.com', 'hotmail.com', 'icloud.com', 'live.com', 'protonmail.com'];
+    if (domain && !genericDomains.includes(domain)) {
+      const domainMatch = assigned.find((v) => v.email && v.email.toLowerCase().endsWith(`@${domain}`));
+      if (domainMatch) {
+        return {
+          vendorRecord: domainMatch,
+          isCcAttributed: false,
+          actualVendorEmail: String(domainMatch.email || domainMatch.corporateEmail || fromEmail).trim().toLowerCase(),
+          submittedByEmail: fromEmail,
+          ccRecipients: inboundCc,
+        };
+      }
+    }
+    if (assigned.length === 1) {
+      return {
+        vendorRecord: assigned[0],
+        isCcAttributed: false,
+        actualVendorEmail: String(assigned[0].email || assigned[0].corporateEmail || fromEmail).trim().toLowerCase(),
+        submittedByEmail: fromEmail,
+        ccRecipients: inboundCc,
+      };
+    }
+  }
+
+  return {
+    vendorRecord: null,
+    isCcAttributed: false,
+    actualVendorEmail: null,
+    submittedByEmail: fromEmail,
+    ccRecipients: inboundCc,
+  };
+}
+
+/**
+ * Resolve vendor record from sender email address or vendor directory.
+ * Configured internal platform / gateway addresses are NEVER resolved as a vendor.
+ */
+async function resolveVendorFromEmail(fromAddress, targetRfq = null, message = null) {
+  if (!fromAddress) return null;
+  const attribution = await resolveVendorAttribution(
+    message ? { ...message, fromAddress } : { fromAddress },
+    targetRfq
+  );
+  return attribution.vendorRecord;
 }
 
 function isVendorIssueOrQueryMessage(message) {
@@ -2973,17 +3141,35 @@ function isV1OrV3Rfq(rfq) {
 /**
  * Ingests a vendor quotation received via email into the referenced RFQ.
  */
-async function processVendorQuoteMessage(message, targetRfq, vendorRecord) {
+async function processVendorQuoteMessage(message, targetRfq, vendorRecord, attribution = {}) {
+  const isCcAttributed = Boolean(attribution?.isCcAttributed);
+  const actualVendorEmail = attribution?.actualVendorEmail || vendorRecord.email || vendorRecord.corporateEmail || message.fromAddress;
+  const inboundCcEmails = extractNormalizedCcEmails(message);
+  const buyerEmail = storeService.resolveBuyerEmailForRFQ(targetRfq);
+  const buyerNormalized = buyerEmail ? String(buyerEmail).toLowerCase().trim() : null;
+  const replyRecipients = isCcAttributed
+    ? buildCcReplyRecipients({
+        fromAddress: message.fromAddress,
+        actualVendorEmail,
+        inboundCc: inboundCcEmails.filter((addr) => !buyerNormalized || addr !== buyerNormalized),
+      })
+    : { to: message.fromAddress, ccList: [], cc: undefined };
+
   logger.info(
     `Processing inbound vendor quotation email for RFQ ${targetRfq.rfqNumber} from ${vendorRecord.name} (${message.fromAddress})`,
-    { rfqNumber: targetRfq.rfqNumber, vendorId: vendorRecord.id, fromAddress: message.fromAddress },
+    {
+      rfqNumber: targetRfq.rfqNumber,
+      vendorId: vendorRecord.id,
+      fromAddress: message.fromAddress,
+      isCcAttributed,
+      actualVendorEmail: isCcAttributed ? actualVendorEmail : undefined,
+      ccRecipients: replyRecipients.ccList.length > 0 ? replyRecipients.ccList : undefined,
+    },
     'EMAIL_GATEWAY'
   );
 
-  const buyerEmail = storeService.resolveBuyerEmailForRFQ(targetRfq);
   const isV1OrV3 = isV1OrV3Rfq(targetRfq);
   const incomingCc = Array.isArray(message.cc) ? message.cc : (message.cc ? [message.cc] : []);
-  const buyerNormalized = buyerEmail ? String(buyerEmail).toLowerCase().trim() : null;
 
   // Sanitize incoming CC: strip excluded addresses and, if not V1 or V3, exclude buyer from CC
   const sanitizedIncomingCc = incomingCc.filter((c) => {
@@ -3003,6 +3189,7 @@ async function processVendorQuoteMessage(message, targetRfq, vendorRecord) {
   const failureCcList = Array.from(
     new Set([
       isV1OrV3 ? buyerEmail : null,
+      ...(isCcAttributed ? replyRecipients.ccList : []),
       ...sanitizedIncomingCc,
       VENDOR_QUOTE_SUPPORT_CC,
     ].filter(Boolean))
@@ -3010,8 +3197,10 @@ async function processVendorQuoteMessage(message, targetRfq, vendorRecord) {
   const failureCc = failureCcList.length > 0 ? failureCcList.join(', ') : undefined;
 
   // "Action Required – Quotation Could Not Be Processed" goes To the replying sender and CCs only the
-  // active internal alert recipients (ignoring other incoming CCs).
-  const quoteFailureCc = QUOTE_FAILURE_ALERT.CC_RECIPIENTS.join(', ');
+  // active internal alert recipients (plus CC-attributed recipients when applicable).
+  const quoteFailureCc = isCcAttributed
+    ? Array.from(new Set([...QUOTE_FAILURE_ALERT.CC_RECIPIENTS, ...replyRecipients.ccList].filter(Boolean))).join(', ')
+    : QUOTE_FAILURE_ALERT.CC_RECIPIENTS.join(', ');
 
   // Validate vendor quotation eligibility: buyer-mapped vendors get unlimited quotations on their buyer's RFQs;
   // otherwise 5 free quotation credits, then active subscription required
@@ -3367,6 +3556,9 @@ async function processVendorQuoteMessage(message, targetRfq, vendorRecord) {
     source: 'email',
     submissionMethod: 'Email Submission',
     sourceMessageId: message.messageId || null,
+    submittedByEmail: message.fromAddress || null,
+    ...(isCcAttributed ? { ccAttributed: true, actualVendorEmail } : {}),
+    ...(replyRecipients.ccList.length > 0 ? { ccRecipients: replyRecipients.ccList } : {}),
     lineItemQuotes: extraction.lineItemQuotes || [],
     taxes: extraction.taxes ?? null,
     deliveryCharges: extraction.deliveryCharges ?? null,
@@ -3393,9 +3585,10 @@ async function processVendorQuoteMessage(message, targetRfq, vendorRecord) {
     ...(quoteAckDecision.allowed ? {
       vendorQuoteAcknowledgement: {
         idempotencyKey: emailGatewayNoticeKey(message, 'VENDOR_QUOTE_ACK'),
-        recipientEmail: message.fromAddress,
+        recipientEmail: replyRecipients.to || message.fromAddress,
         recipientName: vendorRecord.name,
         buyerEmail,
+        ...(replyRecipients.cc ? { cc: replyRecipients.cc } : {}),
       },
     } : {}),
   });
@@ -3438,13 +3631,13 @@ async function processVendorQuoteMessage(message, targetRfq, vendorRecord) {
       message,
       AUTO_REPLY_KIND.QUOTE_ACK,
       () =>
-        mailerService.sendQuoteAcknowledgementEmail(message.fromAddress, {
+        mailerService.sendQuoteAcknowledgementEmail(replyRecipients.to || message.fromAddress, {
           rfqNumber: targetRfq.rfqNumber,
           rfqTitle: targetRfq.title,
           vendorName: vendorRecord.name,
           quote,
           buyerEmail,
-          cc: undefined,
+          cc: replyRecipients.cc,
         }),
       {
         rfqNumber: targetRfq.rfqNumber,
@@ -3458,6 +3651,7 @@ async function processVendorQuoteMessage(message, targetRfq, vendorRecord) {
             vendorName: vendorRecord.name,
             quoteId: quoteSubmission.quoteId,
             buyerEmail,
+            ...(replyRecipients.cc ? { cc: replyRecipients.cc } : {}),
           },
         } : null,
       }
@@ -3757,9 +3951,8 @@ async function processMessage(rawSource, config = resolveConfig()) {
     vendorRecord: initialVendorRecord,
     allowInviteFallback: Boolean((initialVendorRecord && !isRegisteredBuyer) || config?.isVendorMailbox),
   });
-  const vendorRecord = targetRfq
-    ? ((await resolveVendorFromEmail(message.fromAddress, targetRfq)) || initialVendorRecord)
-    : initialVendorRecord;
+  const vendorAttribution = await resolveVendorAttribution(message, targetRfq || null, config);
+  const vendorRecord = vendorAttribution.vendorRecord || initialVendorRecord;
 
   // Network Invite mailbox (`VENDOR_INVITE_EMAIL_ADDRESS`) is strictly portal-only:
   // never create bids/quotations or fall through to buyer RFQ creation.
@@ -3786,7 +3979,11 @@ async function processMessage(rawSource, config = resolveConfig()) {
       String(targetRfq.sourcingMode || '').toLowerCase() === 'v0' ||
       String(targetRfq.sourcingMode || '').toLowerCase() === 'version_0';
     if (isV0TargetRfq) {
-      const invited = await storeService.isVendorInvitedToRfq(targetRfq, vendorRecord, message.fromAddress);
+      const invited = await storeService.isVendorInvitedToRfq(
+        targetRfq,
+        vendorRecord,
+        vendorAttribution.actualVendorEmail || message.fromAddress
+      );
       if (!invited) {
         return {
           status: INGESTION_OUTCOME.SENDER_NOT_ALLOWED,
@@ -3798,7 +3995,7 @@ async function processMessage(rawSource, config = resolveConfig()) {
         };
       }
     }
-    return await processVendorQuoteMessage(message, targetRfq, vendorRecord);
+    return await processVendorQuoteMessage(message, targetRfq, vendorRecord, vendorAttribution);
   }
 
   // Hole 1 guard: a registered vendor (without a buyer account) whose message did not

@@ -175,6 +175,7 @@ describe('atomic vendor quote submission queries', () => {
       'vendor@example.test',
       'Vendor Org',
       'buyer@example.test',
+      null,
     ]);
   });
 
@@ -395,6 +396,7 @@ describe('atomic vendor quote submission queries', () => {
         recipientEmail: 'vendor@example.test',
         recipientName: 'Vendor Org',
         buyerEmail: 'buyer@example.test',
+        cc: null,
       }),
     ]);
   });

@@ -984,12 +984,14 @@ async function dispatchEvent(job, options = {}) {
         throw error;
       }
 
+      const cc = typeof job.raw?.cc === 'string' && job.raw.cc.trim() ? job.raw.cc.trim() : undefined;
       const delivery = await mailerService.sendQuoteAcknowledgementEmail(recipientEmail, {
         rfqNumber: rfq.rfqNumber,
         rfqTitle: rfq.title,
         vendorName: recipientName || quote.vendorName || 'Vendor',
         quote,
         buyerEmail: buyerEmail || null,
+        ...(cc ? { cc } : {}),
       });
       if (!delivery?.sent) {
         const error = new Error('Vendor quote acknowledgement provider did not accept the message.');

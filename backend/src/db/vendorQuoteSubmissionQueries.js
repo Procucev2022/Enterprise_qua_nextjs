@@ -330,7 +330,7 @@ function makeD1VendorQuoteSubmissionStatements(options) {
     }] : []).concat(options.vendorQuoteAcknowledgementEventId ? [{
       text: `INSERT OR IGNORE INTO event_outbox
         (id, event_type, raw, status, available_at, created_at, updated_at)
-        SELECT $1, $2, json_object('rfqId', $3, 'quoteId', $4, 'recipientEmail', $5, 'recipientName', $6, 'buyerEmail', $7), 'pending',
+        SELECT $1, $2, json_object('rfqId', $3, 'quoteId', $4, 'recipientEmail', $5, 'recipientName', $6, 'buyerEmail', $7, 'cc', $8), 'pending',
           CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
         FROM rfqs r
         WHERE r.id = $3 AND EXISTS (
@@ -348,6 +348,7 @@ function makeD1VendorQuoteSubmissionStatements(options) {
         options.vendorQuoteAcknowledgementRecipient,
         options.vendorQuoteAcknowledgementRecipientName || null,
         options.vendorQuoteAcknowledgementBuyerEmail || null,
+        options.vendorQuoteAcknowledgementCc || null,
       ],
     }] : []).concat(options.buyerProfileReminderEventId ? [{
       text: `INSERT OR IGNORE INTO event_outbox
@@ -527,6 +528,7 @@ async function submitVendorQuoteOnPostgres(options) {
             recipientEmail: options.vendorQuoteAcknowledgementRecipient,
             recipientName: options.vendorQuoteAcknowledgementRecipientName || null,
             buyerEmail: options.vendorQuoteAcknowledgementBuyerEmail || null,
+            cc: options.vendorQuoteAcknowledgementCc || null,
           }),
         ]
       );
