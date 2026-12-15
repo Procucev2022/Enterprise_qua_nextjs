@@ -3106,76 +3106,93 @@ describe('lib/store.tsx - channel chasers and bids', () => {
   });
 
   describe('triggerChannelChaser', () => {
-    // The server has no per-vendor WhatsApp/SMS/email route, so those single-vendor chases are never sent. The record stays as it was.
-    it.each(['whatsapp', 'sms', 'email'] as const)('sends nothing and leaves the record unchanged for a %s chase on one vendor', async (channel) => {
-      const ctx = await mountStore();
-      const before = JSON.stringify(vendorRecord(ctx));
-      let sent: boolean | undefined;
+    const serveBatch = (ok: boolean, status: number, body: Record<string, unknown>, rfq = withTelemetry()) => {
+      mockFetch.mockImplementation((url: string, init?: { method?: string }) => {
+        if (url === '/api/rfqs/RFQ260409000900/batch-chaser' && init?.method === 'POST') {
+          return Promise.resolve({
+            ok,
+            status,
+            json: async () => body,
+          });
+        }
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => (/\/api\/rfqs(\?|$)/.test(String(url)) ? { success: true, data: [rfq] } : { success: true, data: {} }),
+        });
+      });
+    };
 
-      await act(async () => {
-        sent = await ctx().triggerChannelChaser('RFQ260409000900', channel, VENDOR);
+    it.each(['whatsapp', 'sms', 'email'] as const)('dispatches single-vendor %s chaser via POST /batch-chaser and shows success toast', async (channel) => {
+      const ctx = await mountStore();
+      serveBatch(true, 200, {
+        success: true,
+        sentCount: 1,
+        count: 1,
+        results: [{ vendorId: 'v-1', vendorName: VENDOR, channel, status: 'sent', success: true }],
       });
 
-      expect(sent).toBe(false);
-      expect(JSON.stringify(vendorRecord(ctx))).toBe(before);
-      expect(mockFetch.mock.calls.some(([url]) => String(url).includes('/batch-chaser'))).toBe(false);
+      let sent: boolean | undefined;
+      await act(async () => {
+        sent = await ctx().triggerChannelChaser('RFQ260409000900', channel, VENDOR, 'Please share your quote', false, 'v-1');
+      });
+
+      expect(sent).toBe(true);
+      const batchCall = mockFetch.mock.calls.find(([url]) => String(url).includes('/batch-chaser'));
+      expect(batchCall).toBeDefined();
+      const body = JSON.parse(String((batchCall?.[1] as { body?: string })?.body || '{}'));
+      expect(body).toEqual({
+        channels: [channel],
+        vendorName: VENDOR,
+        vendorId: 'v-1',
+        customNote: 'Please share your quote',
+      });
+      expect(ctx().toastMessage?.title).toBe(STORE_MESSAGES.chaserSentTitle);
     });
 
-    // Only the vendor being chased is touched; the rest of the roster is left as it was.
-    it('leaves the other vendors untouched', async () => {
+    it('accepts vendorId passed as the 5th argument and leaves other vendors untouched for calls', async () => {
       const ctx = await mountStore();
       const before = vendorRecord(ctx, OTHER_VENDOR).attemptsCount;
-
-      await act(async () => {
-        ctx().triggerChannelChaser('RFQ260409000900', 'call', VENDOR);
+      serveBatch(true, 200, {
+        success: true,
+        sentCount: 1,
+        count: 1,
+        results: [{ vendorId: 'v-direct-5', vendorName: VENDOR, channel: 'email', status: 'sent', success: true }],
       });
 
+      let sent = false;
+      await act(async () => {
+        await ctx().triggerChannelChaser('RFQ260409000900', 'call', VENDOR);
+        sent = await ctx().triggerChannelChaser('RFQ260409000900', 'email', VENDOR, 'Reminder note', 'v-direct-5');
+      });
+
+      expect(sent).toBe(true);
       expect(vendorRecord(ctx, OTHER_VENDOR).attemptsCount).toBe(before);
+      const emailCall = mockFetch.mock.calls.find(([url]) => String(url).includes('/batch-chaser'));
+      const payload = JSON.parse(String((emailCall?.[1] as { body?: string })?.body || '{}'));
+      expect(payload.vendorId).toBe('v-direct-5');
     });
 
-    // Matched loosely in both directions, so 'Apex' finds 'Apex Supplies Ltd.'
-    it('matches a vendor named only in part', async () => {
+    it('reports server failure toast on non-OK single-vendor chaser response and supports suppressToast', async () => {
       const ctx = await mountStore();
-
-      await act(async () => {
-        ctx().triggerChannelChaser('RFQ260409000900', 'sms', 'Apex');
+      serveBatch(false, 422, {
+        success: false,
+        error: 'The vendor has no email address on record, so no email was sent.',
       });
 
-      expect(vendorRecord(ctx).sms.status).toBe('delivered');
-    });
-
-    it('leaves the channel totals unchanged, because no single-vendor chase is sent', async () => {
-      const ctx = await mountStore();
-      const before = ctx().rfqs[0].followUpData.callStats.total;
-
+      let sent = true;
       await act(async () => {
-        expect(await ctx().triggerChannelChaser('RFQ260409000900', 'sms', VENDOR)).toBe(false);
+        sent = await ctx().triggerChannelChaser('RFQ260409000900', 'email', VENDOR);
       });
-
-      expect(ctx().rfqs[0].followUpData.callStats.total).toBe(before);
-    });
-
-    it('reports that nothing was sent and writes no audit entry', async () => {
-      const ctx = await mountStore();
-      const auditBefore = ctx().auditLogs.length;
-
-      await act(async () => {
-        await ctx().triggerChannelChaser('RFQ260409000900', 'whatsapp', VENDOR);
-      });
-
+      expect(sent).toBe(false);
       expect(ctx().toastMessage?.title).toBe(STORE_MESSAGES.chaserNotSentTitle);
-      expect(ctx().auditLogs.length).toBe(auditBefore);
-    });
+      expect(ctx().toastMessage?.description).toContain('no email address');
 
-    it('accepts a custom note without recording an attempt', async () => {
-      const ctx = await mountStore();
-      const before = vendorRecord(ctx).attemptsCount;
-
+      let silentSent = true;
       await act(async () => {
-        expect(await ctx().triggerChannelChaser('RFQ260409000900', 'whatsapp', VENDOR, 'Chasing the revised price', true)).toBe(false);
+        silentSent = await ctx().triggerChannelChaser('RFQ260409000900', 'whatsapp', VENDOR, 'Hi', true);
       });
-
-      expect(vendorRecord(ctx).attemptsCount).toBe(before);
+      expect(silentSent).toBe(false);
     });
 
     // An RFQ without telemetry has nothing to update, and must not throw.

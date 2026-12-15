@@ -804,6 +804,7 @@ interface MultiChannelChaserModalProps {
   onClose: () => void;
   rfqNumber: string;
   vendorName: string;
+  vendorId?: string;
   vendorPhone?: string;
   initialChannel?: 'call' | 'whatsapp' | 'sms' | 'email';
   hidePhone?: boolean;
@@ -814,6 +815,7 @@ export function MultiChannelChaserModal({
   onClose,
   rfqNumber,
   vendorName,
+  vendorId,
   vendorPhone,
   initialChannel = 'whatsapp',
   hidePhone = false,
@@ -845,7 +847,12 @@ export function MultiChannelChaserModal({
   if (!isOpen) return null;
 
   const handleSend = () => {
-    triggerChannelChaser(rfqNumber, selectedChannel, vendorName, selectedChannel === 'call' ? callScript : customMsg);
+    const message = selectedChannel === 'call' ? callScript : customMsg;
+    if (vendorId) {
+      void triggerChannelChaser(rfqNumber, selectedChannel, vendorName, message, false, vendorId);
+    } else {
+      void triggerChannelChaser(rfqNumber, selectedChannel, vendorName, message);
+    }
     onClose();
   };
 
@@ -1302,6 +1309,7 @@ export function RFQFollowUpDeepDiveModal({ isOpen, onClose, rfq }: RFQFollowUpDe
   const [searchQuery, setSearchQuery] = useState('');
   const [activeVendorModal, setActiveVendorModal] = useState<{
     vendorName: string;
+    vendorId?: string;
     vendorPhone?: string;
     vendorType?: 'procucev' | 'buyer';
     channel: 'call' | 'whatsapp' | 'sms' | 'email';
@@ -1864,69 +1872,39 @@ export function RFQFollowUpDeepDiveModal({ isOpen, onClose, rfq }: RFQFollowUpDe
                     </td>
                     <td className="border border-slate-200 dark:border-gray-700 px-2.5 py-2 whitespace-nowrap">
                       <div className="flex items-center gap-1 flex-nowrap">
-                        {canCallVendors && (
+                        {(
+                          [
+                            { channel: 'call', label: 'Call', className: 'bg-pink-50 dark:bg-purple-900/40 text-pink-700 dark:text-purple-300 border-pink-200 dark:border-purple-700/50 hover:bg-pink-100 dark:hover:bg-purple-900/70' },
+                            { channel: 'whatsapp', label: 'WhatsApp', className: 'bg-emerald-50 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-700/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/70' },
+                            { channel: 'sms', label: 'SMS', className: 'bg-sky-50 dark:bg-cyan-900/40 text-sky-700 dark:text-cyan-300 border-sky-200 dark:border-cyan-700/50 hover:bg-sky-100 dark:hover:bg-cyan-900/70' },
+                            { channel: 'email', label: 'Email', className: 'bg-blue-50 dark:bg-blue-900/40 text-[#0B63F6] dark:text-blue-300 border-blue-200 dark:border-blue-700/50 hover:bg-blue-100 dark:hover:bg-blue-900/70' },
+                          ] as const
+                        )
+                          // The manual Call button is only for buyers and category managers.
+                          .filter((action) => action.channel !== 'call' || canCallVendors)
+                          .map((action) => (
                           <button
+                            key={action.channel}
                             type="button"
                             onClick={() => {
                               // A closed RFQ gets no manual call: say so instead of opening the call form.
-                              if (isRfqClosedForCalls(liveRfq)) {
+                              if (action.channel === 'call' && isRfqClosedForCalls(liveRfq)) {
                                 showToast(STORE_MESSAGES.callNotPlacedTitle, STORE_MESSAGES.callRfqClosed, 'warning');
                                 return;
                               }
                               setActiveVendorModal({
                                 vendorName: row.displayVendorName,
+                                vendorId: row.vendor.vendorId || row.vendor.id || undefined,
                                 vendorPhone: row.resolvedVendorPhone || undefined,
                                 vendorType: row.vendorType,
-                                channel: 'call',
+                                channel: action.channel,
                               });
                             }}
-                            className="px-2 py-1 rounded bg-pink-50 dark:bg-purple-900/40 text-pink-700 dark:text-purple-300 border border-pink-200 dark:border-purple-700/50 hover:bg-pink-100 dark:hover:bg-purple-900/70 font-bold text-[10px] transition-colors"
+                            className={`px-2 py-1 rounded border font-bold text-[10px] transition-colors ${action.className}`}
                           >
-                            Call
+                            {action.label}
                           </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setActiveVendorModal({
-                              vendorName: row.displayVendorName,
-                              vendorPhone: row.resolvedVendorPhone || undefined,
-                              vendorType: row.vendorType,
-                              channel: 'whatsapp',
-                            })
-                          }
-                          className="px-2 py-1 rounded bg-emerald-50 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-700/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/70 font-bold text-[10px] transition-colors"
-                        >
-                          WhatsApp
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setActiveVendorModal({
-                              vendorName: row.displayVendorName,
-                              vendorPhone: row.resolvedVendorPhone || undefined,
-                              vendorType: row.vendorType,
-                              channel: 'sms',
-                            })
-                          }
-                          className="px-2 py-1 rounded bg-sky-50 dark:bg-cyan-900/40 text-sky-700 dark:text-cyan-300 border border-sky-200 dark:border-cyan-700/50 hover:bg-sky-100 dark:hover:bg-cyan-900/70 font-bold text-[10px] transition-colors"
-                        >
-                          SMS
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setActiveVendorModal({
-                              vendorName: row.displayVendorName,
-                              vendorPhone: row.resolvedVendorPhone || undefined,
-                              vendorType: row.vendorType,
-                              channel: 'email',
-                            })
-                          }
-                          className="px-2 py-1 rounded bg-blue-50 dark:bg-blue-900/40 text-[#0B63F6] dark:text-blue-300 border border-blue-200 dark:border-blue-700/50 hover:bg-blue-100 dark:hover:bg-blue-900/70 font-bold text-[10px] transition-colors"
-                        >
-                          Email
-                        </button>
+                        ))}
                       </div>
                     </td>
                   </tr>
@@ -1954,6 +1932,7 @@ export function RFQFollowUpDeepDiveModal({ isOpen, onClose, rfq }: RFQFollowUpDe
           onClose={() => setActiveVendorModal(null)}
           rfqNumber={liveRfq.rfqNumber}
           vendorName={activeVendorModal.vendorName}
+          vendorId={activeVendorModal.vendorId}
           vendorPhone={activeVendorModal.vendorPhone}
           hidePhone={!canViewVendorContacts}
           initialChannel={activeVendorModal.channel}

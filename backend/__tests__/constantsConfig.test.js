@@ -917,7 +917,7 @@ describe('config/constants.js environment-only configuration', () => {
     expect(constants.IDENTITY_PHONE_CONFIG).not.toHaveProperty('PLACEHOLDER_NATIONAL_NUMBER');
     expect(constants.RFQ_CREATION_ERRORS.TITLE_REQUIRED).toContain('title');
     expect(constants.RFQ_CREATION_ERRORS.GATEWAY_ADDRESS_NOT_CONFIGURED).toContain('EMAIL_GATEWAY_ADDRESS');
-    expect(constants.CHASER_OUTREACH_MESSAGES.NO_CHANNELS_SELECTED).toContain('call, whatsapp or sms');
+    expect(constants.CHASER_OUTREACH_MESSAGES.NO_CHANNELS_SELECTED).toContain('call, whatsapp, sms or email');
   });
 
   test('removed fabricated roster, passkey, and initiator exports stay removed', () => {

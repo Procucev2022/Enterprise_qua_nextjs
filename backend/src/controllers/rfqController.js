@@ -3674,7 +3674,7 @@ async function triggerBatchChaser(req, res, next) {
       logger.warn(`Batch chaser call for RFQ ${id} refused: RFQ is closed`, { id, status: rfq.status }, 'RFQ_CONTROLLER');
       return res.status(400).json({ success: false, closed: true, error: MANUAL_CALL_RFQ_CLOSED });
     }
-    const { isValid, errors } = validatePayload(VALIDATION_SCHEMAS.batchChaserChannels, { channels, vendorName, vendorId });
+    const { isValid, errors } = validatePayload(VALIDATION_SCHEMAS.batchChaserChannels, { channels, vendorName, vendorId, customNote });
     if (!isValid) {
       logger.warn(`Batch chaser for RFQ ${id} rejected: payload validation failed`, { id, errors }, 'RFQ_CONTROLLER');
       return res.status(400).json({ success: false, error: Object.values(errors)[0], fieldErrors: errors });

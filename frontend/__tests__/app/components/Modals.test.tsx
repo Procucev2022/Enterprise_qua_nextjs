@@ -3552,7 +3552,9 @@ describe('Modals.tsx', () => {
         'RFQ-MIXED-01',
         'email',
         'Own Roster Co',
-        expect.any(String)
+        expect.any(String),
+        false,
+        'v-own'
       );
     });
   });

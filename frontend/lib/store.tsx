@@ -396,12 +396,11 @@ interface AppContextType {
    * Chases every vendor assigned to the RFQ on the given channels, through POST /api/rfqs/:id/batch-chaser.
    * Resolves true only when the server reports at least one message accepted by a provider.
    */
-  triggerBatchChannelChaser: (rfqNumber: string, channels: ('call' | 'whatsapp' | 'sms')[], suppressToast?: boolean) => Promise<boolean>;
+  triggerBatchChannelChaser: (rfqNumber: string, channels: ('call' | 'whatsapp' | 'sms' | 'email')[], suppressToast?: boolean) => Promise<boolean>;
   /**
-   * Single-vendor chaser. The server has no per-vendor chaser route, so this resolves false without contacting anyone
-   * and tells the user the chaser was not sent.
+   * Dispatches a single-vendor chaser on call (/call-vendor) or whatsapp/sms/email (/batch-chaser with vendor target).
    */
-  triggerChannelChaser: (rfqNumber: string, channel: 'call' | 'whatsapp' | 'sms' | 'email', vendorName?: string, customNote?: string, suppressToast?: boolean) => Promise<boolean>;
+  triggerChannelChaser: (rfqNumber: string, channel: 'call' | 'whatsapp' | 'sms' | 'email', vendorName?: string, customNote?: string, suppressToast?: boolean | string, vendorId?: string) => Promise<boolean>;
   approvePO: (
     rfqNumber: string,
     vendorId: string | null,
@@ -3638,13 +3637,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const findRfqForCall = (rfqNumber: string): RFQItem | undefined =>
     rfqs.find((item) => item.rfqNumber === rfqNumber || item.id === rfqNumber);
 
-  // Sends the chasers through POST /api/rfqs/:id/batch-chaser. The server decides what reached a provider, per
-  // vendor and per channel, and it records the feed and audit entries itself. Nothing here is reported as sent
-  // unless the response counts it as sent.
+  // Sends chasers through POST /api/rfqs/:id/batch-chaser (for all assigned vendors or a targeted vendor).
+  // The server decides what reached a provider per vendor and channel, and records feed & audit entries itself.
   const triggerBatchChannelChaser = async (
     rfqNumber: string,
-    channels: ('call' | 'whatsapp' | 'sms')[],
-    suppressToast = false
+    channels: ('call' | 'whatsapp' | 'sms' | 'email')[],
+    suppressToast = false,
+    target?: { vendorName?: string; vendorId?: string; customNote?: string }
   ): Promise<boolean> => {
     // Only buyers and category managers may place calls, and never on a closed RFQ; in
     // those cases the other channels are still sent.
@@ -3662,12 +3661,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
       return false;
     }
+    const payload: Record<string, unknown> = { channels: requestedChannels };
+    if (target?.vendorName) payload.vendorName = target.vendorName;
+    if (target?.vendorId) payload.vendorId = target.vendorId;
+    if (target?.customNote) payload.customNote = target.customNote;
+
     let res: Response;
     try {
       res = await fetch(`/api/rfqs/${encodeURIComponent(rfqNumber)}/batch-chaser`, {
         method: 'POST',
         headers: authFetchHeaders(),
-        body: JSON.stringify({ channels: requestedChannels }),
+        body: JSON.stringify(payload),
       });
     } catch (e) {
       logger.log('ERROR', 'Batch chaser request could not reach the backend', { error: e, rfqNumber }, 'CHASER');
@@ -3744,16 +3748,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return true;
   };
 
-  // A single-vendor call goes through POST /api/rfqs/:id/call-vendor, which dials the vendor's number on record.
-  // The server has no single-vendor route for WhatsApp, SMS or email, and the batch route contacts every assigned
-  // vendor, so those are never sent from here: they resolve false and tell the user nothing was sent.
+  // Single-vendor call goes through POST /api/rfqs/:id/call-vendor; single-vendor email, whatsapp, and sms
+  // dispatch through POST /api/rfqs/:id/batch-chaser targeting that vendor.
   const triggerChannelChaser = async (
     rfqNumber: string,
     channel: 'call' | 'whatsapp' | 'sms' | 'email',
     vendorName = '',
     customNote?: string,
-    suppressToast = false
+    suppressToastOrVendorId: boolean | string = false,
+    vendorId?: string
   ): Promise<boolean> => {
+    const suppressToast = typeof suppressToastOrVendorId === 'boolean' ? suppressToastOrVendorId : false;
+    const resolvedVendorId =
+      vendorId || (typeof suppressToastOrVendorId === 'string' ? suppressToastOrVendorId : undefined);
     if (channel === 'call') {
       if (!canPlaceManualCalls(currentRole)) {
         if (!suppressToast) showToast(STORE_MESSAGES.callNotPlacedTitle, STORE_MESSAGES.callNotAllowed, 'warning');
@@ -3765,16 +3772,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
       return placeVendorCall(rfqNumber, vendorName, suppressToast);
     }
-    logger.log(
-      'WARN',
-      'Single-vendor chaser requested. No per-vendor chaser route exists, so nothing was sent.',
-      { rfqNumber, channel, vendorName, hasNote: Boolean(customNote) },
-      'CHASER'
-    );
-    if (!suppressToast) {
-      showToast(STORE_MESSAGES.chaserNotSentTitle, STORE_MESSAGES.chaserVendorNotConnected, 'warning');
-    }
-    return false;
+    return triggerBatchChannelChaser(rfqNumber, [channel], suppressToast, {
+      ...(vendorName ? { vendorName } : {}),
+      ...(resolvedVendorId ? { vendorId: resolvedVendorId } : {}),
+      ...(customNote ? { customNote } : {}),
+    });
   };
 
   // Was entirely local-state — the real, already-working POST /:id/approve-po
