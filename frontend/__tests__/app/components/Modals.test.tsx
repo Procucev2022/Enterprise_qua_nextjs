@@ -20,7 +20,7 @@ import {
 } from '@/app/components/Modals';
 import * as storeModule from '@/lib/store';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
-import { VENDOR_QUOTATION_ROUTE } from '@/lib/constants';
+import { VENDOR_QUOTATION_ROUTE, STORE_MESSAGES } from '@/lib/constants';
 import { QuoteComparison, RFQItem, VendorEvaluationRecord } from '@/lib/types';
 
 jest.mock('@/lib/store');
@@ -511,6 +511,8 @@ describe('Modals.tsx', () => {
     });
 
     it('renders and dispatches chasing message with channel selection, templates, and scripts for call, whatsapp, and sms channels', () => {
+      // Buyers and category managers see the call option.
+      (storeModule.useApp as jest.Mock).mockReturnValue({ ...(storeModule.useApp as jest.Mock)(), currentRole: 'category_manager' });
       // Test 1: Start with call
       const { unmount: unmount1 } = render(
         <MultiChannelChaserModal
@@ -680,6 +682,8 @@ describe('Modals.tsx', () => {
     });
 
     it('shows the AI voice script without an invented 4:00 PM deadline', () => {
+      // Buyers and category managers see the call option.
+      (storeModule.useApp as jest.Mock).mockReturnValue({ ...(storeModule.useApp as jest.Mock)(), currentRole: 'category_manager' });
       render(
         <MultiChannelChaserModal
           isOpen={true}
@@ -932,8 +936,9 @@ describe('Modals.tsx', () => {
       const allTab = tabButtons.find((b) => b.textContent?.includes('All Channels ('));
       if (allTab) fireEvent.click(allTab);
 
-      // Click on vendor Call button (which opens submodal with phone hidden)
-      const callTextElements = screen.getAllByText('Call');
+      // No role is signed in here, so the manual Call button is hidden (buyers and category managers only).
+      expect(screen.queryByRole('button', { name: /^Call$/ })).not.toBeInTheDocument();
+      const callTextElements = screen.queryAllByRole('button', { name: /^Call$/ });
       if (callTextElements.length > 0) {
         fireEvent.click(callTextElements[0]);
         expect(screen.getByText(/Dispatch AI Follow-Up/)).toBeInTheDocument();
@@ -3004,6 +3009,26 @@ describe('Modals.tsx', () => {
       fireEvent.click(callButtons[0]);
       expect(screen.getByText('Target Vendor & Phone Number')).toBeInTheDocument();
       expect(screen.getByDisplayValue('+91 98200 11223')).toBeInTheDocument();
+    });
+
+    it('says the RFQ is closed instead of opening the call form when a buyer clicks Call on a closed RFQ', () => {
+      const closedRfq = { ...modeTestRfq, status: 'Closed' as const };
+      const showToast = jest.fn();
+      (storeModule.useApp as jest.Mock).mockReturnValue({
+        currentRole: 'buyer',
+        currentUserSession: { role: 'buyer', email: 'sourcer@procucev.com', emailVerified: true, verificationStatus: 'VERIFIED' },
+        rfqs: [closedRfq],
+        setSelectedRFQForDeepDive: jest.fn(),
+        triggerChannelChaser: jest.fn(),
+        triggerBatchChannelChaser: jest.fn(),
+        showToast,
+      });
+
+      render(<RFQFollowUpDeepDiveModal isOpen={true} onClose={jest.fn()} rfq={closedRfq} />);
+
+      fireEvent.click(screen.getAllByRole('button', { name: /^Call$/i })[0]);
+      expect(showToast).toHaveBeenCalledWith(STORE_MESSAGES.callNotPlacedTitle, STORE_MESSAGES.callRfqClosed, 'warning');
+      expect(screen.queryByText('Target Vendor & Phone Number')).not.toBeInTheDocument();
     });
 
     it('masks Procucev vendor names and hides emails/phones in Deep Dive and Call modal for external buyers', () => {

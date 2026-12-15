@@ -53,6 +53,8 @@ describe('ModalsBooster — branch boost suite for Modals.tsx', () => {
     });
 
     it('handles channel switching (call, whatsapp, sms), template changes, and dispatch', () => {
+      // Only category managers see the call option.
+      (storeModule.useApp as jest.Mock).mockReturnValue({ ...(storeModule.useApp as jest.Mock)(), currentRole: 'category_manager' });
       const { rerender } = render(
         <MultiChannelChaserModal
           isOpen={true}

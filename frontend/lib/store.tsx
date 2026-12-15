@@ -84,6 +84,8 @@ import {
   resolveBuyerSourcingMode,
   resolveVendorDisplayName,
   VENDOR_ACTIVE_STATUSES,
+  canPlaceManualCalls,
+  isRfqClosedForCalls,
 } from './constants';
 
 function logApiResponseFailure(
@@ -3630,6 +3632,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setAiFeed((prev) => [item, ...prev]);
   };
 
+  // The RFQ a call is for, from the loaded list (by RFQ number or id). Undefined when it is not
+  // loaded; the server then makes the closed check on its own.
+  const findRfqForCall = (rfqNumber: string): RFQItem | undefined =>
+    rfqs.find((item) => item.rfqNumber === rfqNumber || item.id === rfqNumber);
+
   // Sends chasers through POST /api/rfqs/:id/batch-chaser (for all assigned vendors or a targeted vendor).
   // The server decides what reached a provider per vendor and channel, and records feed & audit entries itself.
   const triggerBatchChannelChaser = async (
@@ -3638,7 +3645,22 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     suppressToast = false,
     target?: { vendorName?: string; vendorId?: string; customNote?: string }
   ): Promise<boolean> => {
-    const requestedChannels = Array.from(new Set(channels));
+    // Only buyers and category managers may place calls, and never on a closed RFQ; in
+    // those cases the other channels are still sent.
+    const roleMayCall = canPlaceManualCalls(currentRole);
+    const rfqClosed = isRfqClosedForCalls(findRfqForCall(rfqNumber));
+    const callAllowed = roleMayCall && !rfqClosed;
+    const requestedChannels = Array.from(new Set(channels)).filter((c) => callAllowed || c !== 'call');
+    if (requestedChannels.length === 0) {
+      if (!suppressToast) {
+        showToast(
+          STORE_MESSAGES.callNotPlacedTitle,
+          roleMayCall ? STORE_MESSAGES.callRfqClosed : STORE_MESSAGES.callNotAllowed,
+          'warning'
+        );
+      }
+      return false;
+    }
     const payload: Record<string, unknown> = { channels: requestedChannels };
     if (target?.vendorName) payload.vendorName = target.vendorName;
     if (target?.vendorId) payload.vendorId = target.vendorId;
@@ -3740,6 +3762,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const resolvedVendorId =
       vendorId || (typeof suppressToastOrVendorId === 'string' ? suppressToastOrVendorId : undefined);
     if (channel === 'call') {
+      if (!canPlaceManualCalls(currentRole)) {
+        if (!suppressToast) showToast(STORE_MESSAGES.callNotPlacedTitle, STORE_MESSAGES.callNotAllowed, 'warning');
+        return false;
+      }
+      if (isRfqClosedForCalls(findRfqForCall(rfqNumber))) {
+        if (!suppressToast) showToast(STORE_MESSAGES.callNotPlacedTitle, STORE_MESSAGES.callRfqClosed, 'warning');
+        return false;
+      }
       return placeVendorCall(rfqNumber, vendorName, suppressToast);
     }
     return triggerBatchChannelChaser(rfqNumber, [channel], suppressToast, {
