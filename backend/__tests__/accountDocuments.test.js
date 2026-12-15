@@ -33,8 +33,8 @@ function createAccountDocumentStore() {
       description,
       uploaded_by: uploadedBy,
       is_active: isActive,
-      created_at: createdAt.toISOString(),
-      updated_at: updatedAt.toISOString(),
+      created_at: typeof createdAt === 'string' ? createdAt : createdAt.toISOString(),
+      updated_at: typeof updatedAt === 'string' ? updatedAt : updatedAt.toISOString(),
     };
     rows.push(row);
     return { rows: [{ ...row }], rowCount: 1 };

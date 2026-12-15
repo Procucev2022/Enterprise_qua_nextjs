@@ -370,7 +370,7 @@ async function createAccountDocument(payload = {}, actor = {}) {
   if (!pool.hasStorage()) throw persistenceUnavailable('create', null);
 
   const id = 'adoc_' + crypto.randomUUID().replace(/-/g, '').slice(0, 16);
-  const now = new Date();
+  const now = new Date().toISOString();
   // file_url is NOT NULL in the schema. An empty string records "no file location".
   const fileUrl = payload.fileUrl || '';
   const isActive = payload.isActive !== false;
