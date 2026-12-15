@@ -544,4 +544,22 @@ describe('app/buyer/subscription-center.tsx', () => {
     );
     expect(localStorage.getItem('procucev_enterprise_inquiries')).toBe('{"corrupt": true}');
   });
+
+  it('shows Recommended Tier on Gold when on free_trial or Silver, and hides it when Gold, Diamond, or Unlimited is active', async () => {
+    for (const plan of ['free_trial', 'version_1'] as const) {
+      mockStore({ activeSubscription: plan });
+      const { unmount } = render(<SubscriptionCenter />);
+      await screen.findByText('₹4,999');
+      expect(screen.getByText('Recommended Tier')).toBeInTheDocument();
+      unmount();
+    }
+
+    for (const plan of ['version_2', 'version_3', 'unlimited'] as const) {
+      mockStore({ activeSubscription: plan });
+      const { unmount } = render(<SubscriptionCenter />);
+      await screen.findByText('₹4,999');
+      expect(screen.queryByText('Recommended Tier')).not.toBeInTheDocument();
+      unmount();
+    }
+  });
 });
