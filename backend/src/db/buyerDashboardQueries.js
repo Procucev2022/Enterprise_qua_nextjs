@@ -502,7 +502,8 @@ function buildRfqScopeFilter(scope, { excludeCancelled = false, category = '' } 
     }
     const pD1Acct = appendSequentialPlaceholders(d1Params, scope.rfqBuyerIds);
     const pD1Buyer = appendSequentialPlaceholders(d1Params, scope.rfqBuyerIds);
-    const pD1Shared = appendSequentialPlaceholders(d1Params, scope.rfqBuyerIds);
+    d1Params.push(JSON.stringify(scope.rfqBuyerIds));
+    const pD1SharedJson = `$${d1Params.length}`;
     const pPg = appendSequentialPlaceholders(pgParams, scope.rfqBuyerIds);
 
     d1WhereParts.push(
@@ -510,7 +511,7 @@ function buildRfqScopeFilter(scope, { excludeCancelled = false, category = '' } 
         OR json_extract(raw, '$.buyerId') IN (${pD1Buyer})
         OR (json_extract(raw, '$.sharedBuyerAccountIds') IS NOT NULL
           AND json_extract(raw, '$.sharedBuyerAccountIds') > ''
-          AND EXISTS (SELECT 1 FROM json_each(raw, '$.sharedBuyerAccountIds') WHERE json_each.value IN (${pD1Shared}))))`
+          AND EXISTS (SELECT 1 FROM json_each(raw, '$.sharedBuyerAccountIds') WHERE json_each.value IN (SELECT value FROM json_each(${pD1SharedJson})))))`
     );
 
     pgWhereParts.push(
