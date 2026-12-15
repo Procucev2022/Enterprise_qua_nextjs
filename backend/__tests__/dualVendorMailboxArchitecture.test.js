@@ -2600,5 +2600,115 @@ describe('Dual-Mailbox Vendor Email Architecture & CM Vendor Credentials', () =>
       expect(redirectSpy.mock.calls[0][1].cc).toContain('sales@multico.com');
       expect(redirectSpy.mock.calls[0][1].cc).toContain('team@multico.com');
     });
+
+    test('covers mode_2 and roster quote failure CC scoping plus null inquiry and V0 dispatch error handling', async () => {
+      process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS = DIRECT_MAILBOX;
+
+      const makeRfq = (sourcingMode) => ({
+        id: `rfq-branch-${sourcingMode}`,
+        rfqNumber: `RFQ-BR-${sourcingMode}`,
+        title: 'Branch Valve',
+        status: 'Quotes Pending',
+        sourcingMode,
+        buyerEmail: 'buyer@clientcorp.test',
+        lineItems: [{ description: 'Valve', quantity: 2 }],
+        assignedVendors: [{ id: 'v-br', name: 'Branch Co', email: 'sales@branchco.com' }],
+        quotes: [],
+      });
+
+      jest.spyOn(storeService, 'getBuyerAccountByEmail').mockResolvedValue(null);
+      jest.spyOn(storeService, 'getVendorById').mockImplementation((idOrEmail) => (
+        String(idOrEmail || '').toLowerCase() === 'sales@branchco.com'
+          ? { id: 'v-br', name: 'Branch Co', email: 'sales@branchco.com' }
+          : undefined
+      ));
+      jest.spyOn(storeService, 'isVendorInvitedToRfq').mockResolvedValue(true);
+      jest.spyOn(storeService, 'checkVendorQuotationEligibility').mockReturnValue({ eligible: true });
+      jest.spyOn(mailerService, 'sendQuoteFailureEmail').mockResolvedValue({ sent: true });
+      jest.spyOn(geminiService, 'extractQuotationFromEmail').mockResolvedValue({ success: true, unitPrice: 0 });
+
+      jest.spyOn(storeService, 'getRFQByIdAsync').mockResolvedValueOnce(makeRfq('mode_2'));
+      const mode2Fail = await emailGateway.processMessage(
+        Buffer.from([
+          'From: sales@branchco.com',
+          `To: ${DIRECT_MAILBOX}`,
+          'Subject: Re: RFQ-BR-mode_2',
+          'Message-ID: <br-mode2@branchco.com>',
+          '',
+          'Unit price not included',
+        ].join('\r\n'), 'utf8'),
+        emailGateway.resolveVendorConfig({
+          VENDOR_DIRECT_RFQ_GATEWAY_ENABLED: 'true',
+          VENDOR_DIRECT_RFQ_EMAIL_ADDRESS: DIRECT_MAILBOX,
+        })
+      );
+      expect(mode2Fail.status).toBe(INGESTION_OUTCOME.QUOTE_VALIDATION_FAILED);
+
+      jest.spyOn(storeService, 'getRFQByIdAsync').mockResolvedValueOnce(makeRfq('roster_custom'));
+      const rosterFail = await emailGateway.processMessage(
+        Buffer.from([
+          'From: sales@branchco.com',
+          `To: ${DIRECT_MAILBOX}`,
+          'Subject: Re: RFQ-BR-roster_custom',
+          'Message-ID: <br-roster@branchco.com>',
+          '',
+          'Missing price',
+        ].join('\r\n'), 'utf8'),
+        emailGateway.resolveVendorConfig({
+          VENDOR_DIRECT_RFQ_GATEWAY_ENABLED: 'true',
+          VENDOR_DIRECT_RFQ_EMAIL_ADDRESS: DIRECT_MAILBOX,
+        })
+      );
+      expect(rosterFail.status).toBe(INGESTION_OUTCOME.QUOTE_VALIDATION_FAILED);
+
+      jest.spyOn(storeService, 'getRFQByIdAsync').mockResolvedValueOnce(makeRfq('mode_1'));
+      jest.spyOn(geminiService, 'extractQuotationFromEmail').mockResolvedValueOnce({
+        success: true,
+        isInquiry: true,
+        unitPrice: null,
+      });
+      jest.spyOn(storeService, 'addInquiryToRFQ').mockResolvedValueOnce(null);
+      await expect(emailGateway.processMessage(
+        Buffer.from([
+          'From: sales@branchco.com',
+          `To: ${DIRECT_MAILBOX}`,
+          'Subject: Re: RFQ-BR-mode_1',
+          'Message-ID: <br-inq-null@branchco.com>',
+          '',
+          'What is the delivery address?',
+        ].join('\r\n'), 'utf8'),
+        emailGateway.resolveVendorConfig({
+          VENDOR_DIRECT_RFQ_GATEWAY_ENABLED: 'true',
+          VENDOR_DIRECT_RFQ_EMAIL_ADDRESS: DIRECT_MAILBOX,
+        })
+      )).rejects.toThrow('disappeared before its vendor inquiry could be saved');
+
+      jest.spyOn(storeService, 'getRFQByIdAsync').mockResolvedValueOnce(makeRfq('mode_0'));
+      jest.spyOn(geminiService, 'extractQuotationFromEmail').mockResolvedValueOnce({
+        success: true,
+        unitPrice: 250,
+      });
+      jest.spyOn(storeService, 'submitVendorQuoteDurably').mockResolvedValueOnce({
+        rfq: makeRfq('mode_0'),
+        quote: { id: 'q-v0-err', vendorId: 'v-br', totalPrice: 500 },
+        vendorQuoteAcknowledgementQueued: true,
+      });
+      jest.spyOn(storeService, 'checkAndDispatchBuyerQuotations').mockRejectedValueOnce(new Error('dispatch failed'));
+      const v0Outcome = await emailGateway.processMessage(
+        Buffer.from([
+          'From: sales@branchco.com',
+          `To: ${DIRECT_MAILBOX}`,
+          'Subject: Re: RFQ-BR-mode_0',
+          'Message-ID: <br-v0-err@branchco.com>',
+          '',
+          'Unit price 250',
+        ].join('\r\n'), 'utf8'),
+        emailGateway.resolveVendorConfig({
+          VENDOR_DIRECT_RFQ_GATEWAY_ENABLED: 'true',
+          VENDOR_DIRECT_RFQ_EMAIL_ADDRESS: DIRECT_MAILBOX,
+        })
+      );
+      expect(v0Outcome.status).toBe(INGESTION_OUTCOME.QUOTE_INGESTED);
+    });
   });
 });
