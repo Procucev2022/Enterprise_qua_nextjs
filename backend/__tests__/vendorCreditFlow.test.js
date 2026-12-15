@@ -235,7 +235,11 @@ Lead Time: 10 days
           rfqNumber: rfq6.rfqNumber,
           rfqTitle: rfq6.title,
           vendorName: testVendor.name,
-          rfq: rfq6,
+          rfq: expect.objectContaining({
+            id: rfq6.id,
+            rfqNumber: rfq6.rfqNumber,
+            currency: 'INR',
+          }),
         })
       );
 

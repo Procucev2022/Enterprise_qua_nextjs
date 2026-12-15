@@ -156,7 +156,7 @@ describe('Store service durable buyer RFQ creation', () => {
         title: 'Retry payload',
       });
 
-      expect(replay).toEqual(persisted);
+      expect(replay).toEqual({ ...persisted, currency: 'INR' });
       expect(domainQueries.upsertRFQInDB).not.toHaveBeenCalled();
       expect(dispatchSpy).not.toHaveBeenCalled();
       expect(freshStore.rfqs).toEqual([persisted]);
@@ -184,7 +184,7 @@ describe('Store service durable buyer RFQ creation', () => {
 
       const replay = await freshStore.createRFQDurably({ id: persisted.id }, buyer);
 
-      expect(replay).toEqual(persisted);
+      expect(replay).toEqual({ ...persisted, currency: 'INR' });
       expect(domainQueries.createRFQWithCreditInDB).toHaveBeenCalledWith({ rfq: persisted, buyerId: buyer.id });
       expect(freshStore.buyerAccounts).toEqual([refreshedBuyer]);
       expect(buyer.remainingFreeRFQs).toBe(4);
@@ -207,7 +207,7 @@ describe('Store service durable buyer RFQ creation', () => {
       }, true);
       freshStore.rfqs = [persisted];
 
-      await expect(freshStore.createRFQDurably({ id: persisted.id }, buyer)).resolves.toEqual(refreshed);
+      await expect(freshStore.createRFQDurably({ id: persisted.id }, buyer)).resolves.toEqual({ ...refreshed, currency: 'INR' });
 
       expect(freshStore.rfqs).toEqual([refreshed]);
       expect(domainQueries.upsertRFQInDB).not.toHaveBeenCalled();
@@ -307,7 +307,7 @@ describe('Store service durable buyer RFQ creation', () => {
         title: 'Atomic credit',
       }, buyer);
 
-      expect(created).toEqual(persistedRFQ);
+      expect(created).toEqual({ ...persistedRFQ, currency: 'INR' });
       expect(domainQueries.createRFQWithCreditInDB).toHaveBeenCalledWith(expect.objectContaining({
         buyerId: buyer.id,
         rfq: expect.objectContaining({ id: persistedRFQ.id }),
@@ -356,7 +356,7 @@ describe('Store service durable buyer RFQ creation', () => {
       const dispatchSpy = jest.spyOn(freshStore, 'dispatchRFQCreationSideEffects').mockImplementation(() => {});
 
       await expect(freshStore.createRFQDurably({ id: persistedRFQ.id, sourcingMode: 'mode_1', title: 'Replay' }, buyer))
-        .resolves.toEqual(persistedRFQ);
+        .resolves.toEqual({ ...persistedRFQ, currency: 'INR' });
 
       expect(freshStore.buyerAccounts).toEqual([refreshedBuyer]);
       expect(dispatchSpy).not.toHaveBeenCalled();

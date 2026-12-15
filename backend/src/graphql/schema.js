@@ -63,7 +63,14 @@ const schema = buildSchema(`
     id: String!
     vendorId: String!
     vendorName: String!
+    currency: String
     totalPrice: Float!
+    initialQuotedPrice: Float
+    finalNegotiatedPrice: Float
+    initialUnitPrice: Float
+    finalUnitPrice: Float
+    submissionCount: Int
+    hasResubmitted: Boolean
     unitPrice: Float
     leadTimeDays: Int
     status: String
@@ -84,6 +91,7 @@ const schema = buildSchema(`
     buyerCompany: String
     buyerEmail: String
     budget: Float
+    currency: String
     targetSavings: String
     lineItems: [LineItem]
     quotes: [Quote]
@@ -305,6 +313,7 @@ const schema = buildSchema(`
     buyerCompany: String
     buyerEmail: String
     budget: Float
+    currency: String
     deadline: String
     targetSavings: String
   }
@@ -313,6 +322,7 @@ const schema = buildSchema(`
     title: String
     status: String
     budget: Float
+    currency: String
     deadline: String
     targetSavings: String
   }

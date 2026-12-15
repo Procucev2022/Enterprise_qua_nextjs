@@ -352,13 +352,13 @@ export default function VendorDetailsModal({
                 <div>
                   <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Total Quoted</span>
                   <span className="text-sm font-black text-slate-900 dark:text-white mt-0.5 block">
-                    {formatCurrency(resolvedQuote.totalPrice)}
+                    {formatCurrency(resolvedQuote.totalPrice, rfq?.currency || resolvedQuote.currency)}
                   </span>
                 </div>
                 <div>
                   <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Unit Price</span>
                   <span className="text-sm font-bold text-slate-800 dark:text-gray-200 mt-0.5 block">
-                    {formatCurrency(resolvedQuote.unitPrice)}
+                    {formatCurrency(resolvedQuote.unitPrice, rfq?.currency || resolvedQuote.currency)}
                   </span>
                 </div>
                 <div>

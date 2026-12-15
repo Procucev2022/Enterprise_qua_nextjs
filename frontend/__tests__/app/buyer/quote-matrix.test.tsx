@@ -5,7 +5,7 @@ import SharedBidComparisonMatrix from '../../../app/components/SharedBidComparis
 import { useApp } from '../../../lib/store';
 import { formatCurrency, formatIndianDate, formatIndianDateTime, parseRfqTimestamp } from '../../../lib/constants';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { UI_STRINGS } from '../../../lib/uiStrings';
+import { UI_STRINGS, formatString } from '../../../lib/uiStrings';
 import type { RFQItem } from '../../../lib/types';
 
 const mockFetchRFQById = jest.fn().mockResolvedValue({ success: false });
@@ -619,9 +619,9 @@ describe('QuoteMatrix Component Tests', () => {
     const gstRow = screen.getByText(UI_STRINGS.screens.quoteMatrix.rowGstAmount).closest('tr') as HTMLElement;
     const totalRow = screen.getByText(UI_STRINGS.screens.quoteMatrix.rowTotalAmount).closest('tr') as HTMLElement;
 
-    expect(within(basicRow).getByText('200')).toBeInTheDocument();
-    expect(within(discountRow).getByText('40')).toBeInTheDocument();
-    expect(within(gstRow).getByText('29')).toBeInTheDocument();
+    expect(within(basicRow).getByText(formatCurrency(200))).toBeInTheDocument();
+    expect(within(discountRow).getByText(formatCurrency(40))).toBeInTheDocument();
+    expect(within(gstRow).getByText(formatCurrency(29))).toBeInTheDocument();
     expect(within(totalRow).getByText(formatCurrency(189))).toBeInTheDocument();
   });
 
@@ -1068,33 +1068,45 @@ describe('QuoteMatrix Component Tests', () => {
       expect(table).toHaveClass('h-auto');
 
       // Two-tier headers & merged vendor columns
-      expect(screen.getByText(UI_STRINGS.screens.quoteMatrix.colSno)).toBeInTheDocument();
-      expect(screen.getByText(UI_STRINGS.screens.quoteMatrix.colItemDescription)).toBeInTheDocument();
-      expect(screen.getAllByText(UI_STRINGS.screens.quoteMatrix.colRate)).toHaveLength(2);
-      expect(screen.getAllByText(UI_STRINGS.screens.quoteMatrix.colDiscountPercent)).toHaveLength(2);
-      expect(screen.getAllByText(UI_STRINGS.screens.quoteMatrix.colGstPercent)).toHaveLength(2);
-      expect(screen.getAllByText(UI_STRINGS.screens.quoteMatrix.colAmount)).toHaveLength(2);
-      expect(screen.getByText('L2')).toBeInTheDocument();
-      expect(screen.getByText(UI_STRINGS.screens.quoteMatrix.rankL1Badge)).toBeInTheDocument();
+      const qm = UI_STRINGS.screens.quoteMatrix;
+      const expectedInitialUnit = formatString(qm.colInitialUnitPrice, { symbol: '₹' });
+      const expectedFinalUnit = formatString(qm.colFinalUnitPrice, { symbol: '₹' });
+      const expectedInitialTotal = formatString(qm.colInitialTotalAmount, { symbol: '₹' });
+      const expectedFinalTotal = formatString(qm.colFinalTotalAmount, { symbol: '₹' });
 
-      // Sub-header columns appear strictly in Rate (₹) -> Discount (%) -> GST % -> Amount (₹) order under each vendor
+      expect(screen.getByText(qm.colSno)).toBeInTheDocument();
+      expect(screen.getByText(qm.colItemDescription)).toBeInTheDocument();
+      expect(screen.getAllByText(expectedInitialUnit)).toHaveLength(2);
+      expect(screen.getAllByText(expectedFinalUnit)).toHaveLength(2);
+      expect(screen.getAllByText(qm.colDiscountPercent)).toHaveLength(2);
+      expect(screen.getAllByText(qm.colGstPercent)).toHaveLength(2);
+      expect(screen.getAllByText(expectedInitialTotal)).toHaveLength(2);
+      expect(screen.getAllByText(expectedFinalTotal)).toHaveLength(2);
+      expect(screen.getByText('L2')).toBeInTheDocument();
+      expect(screen.getByText(qm.rankL1Badge)).toBeInTheDocument();
+
+      // Sub-header columns appear strictly in Initial Unit Price -> Final Unit Price -> Discount (%) -> GST % -> Initial Total Amount -> Final Total Amount order under each vendor
       const headerRows = within(table).getAllByRole('row').slice(0, 2);
       const subHeaders = within(headerRows[1]).getAllByRole('columnheader').map((cell) => cell.textContent?.trim());
       expect(subHeaders).toEqual([
-        UI_STRINGS.screens.quoteMatrix.colRate,
-        UI_STRINGS.screens.quoteMatrix.colDiscountPercent,
-        UI_STRINGS.screens.quoteMatrix.colGstPercent,
-        UI_STRINGS.screens.quoteMatrix.colAmount,
-        UI_STRINGS.screens.quoteMatrix.colRate,
-        UI_STRINGS.screens.quoteMatrix.colDiscountPercent,
-        UI_STRINGS.screens.quoteMatrix.colGstPercent,
-        UI_STRINGS.screens.quoteMatrix.colAmount,
+        expectedInitialUnit,
+        expectedFinalUnit,
+        qm.colDiscountPercent,
+        qm.colGstPercent,
+        expectedInitialTotal,
+        expectedFinalTotal,
+        expectedInitialUnit,
+        expectedFinalUnit,
+        qm.colDiscountPercent,
+        qm.colGstPercent,
+        expectedInitialTotal,
+        expectedFinalTotal,
       ]);
 
-      // Vendor header cells span 4 sub-columns cleanly, and GST % displays percentage-only (18%)
+      // Vendor header cells span 6 sub-columns cleanly in compact mode, and GST % displays percentage-only (18%)
       const topHeaderCells = within(headerRows[0]).getAllByRole('columnheader');
-      expect(topHeaderCells[4]).toHaveAttribute('colSpan', '4');
-      expect(topHeaderCells[5]).toHaveAttribute('colSpan', '4');
+      expect(topHeaderCells[4]).toHaveAttribute('colSpan', '6');
+      expect(topHeaderCells[5]).toHaveAttribute('colSpan', '6');
       expect(screen.getAllByText('18%')).toHaveLength(2);
 
       // Exact row order in default compact mode: 2 header rows + 1 line item + 10 bottom rows (Warranty + Lead Time + commercial rows) = 13 rows total
@@ -1805,42 +1817,53 @@ describe('QuoteMatrix Component Tests', () => {
         const table = within(screen.getByTestId('bid-comparison-matrix-card')).getByRole('table');
         const rows = within(table).getAllByRole('row');
         const subHeaderLabels = within(rows[1]).getAllByRole('columnheader').map((el) => el.textContent?.trim());
+        const qm = UI_STRINGS.screens.quoteMatrix;
+        const expectedInitUnit = formatString(qm.colInitialUnitPrice, { symbol: '₹' });
+        const expectedFinUnit = formatString(qm.colFinalUnitPrice, { symbol: '₹' });
+        const expectedInitTotal = formatString(qm.colInitialTotalAmount, { symbol: '₹' });
+        const expectedFinTotal = formatString(qm.colFinalTotalAmount, { symbol: '₹' });
         expect(subHeaderLabels).toEqual([
-          UI_STRINGS.screens.quoteMatrix.colRate,
-          UI_STRINGS.screens.quoteMatrix.colDiscountPercent,
-          UI_STRINGS.screens.quoteMatrix.colGstPercent,
-          UI_STRINGS.screens.quoteMatrix.colAmount,
-          UI_STRINGS.screens.quoteMatrix.colRate,
-          UI_STRINGS.screens.quoteMatrix.colDiscountPercent,
-          UI_STRINGS.screens.quoteMatrix.colGstPercent,
-          UI_STRINGS.screens.quoteMatrix.colAmount,
+          expectedInitUnit,
+          expectedFinUnit,
+          qm.colDiscountPercent,
+          qm.colGstPercent,
+          expectedInitTotal,
+          expectedFinTotal,
+          expectedInitUnit,
+          expectedFinUnit,
+          qm.colDiscountPercent,
+          qm.colGstPercent,
+          expectedInitTotal,
+          expectedFinTotal,
         ]);
 
-        // Row 1 (item 1): Alpha 18%, Beta 12.5% (quote-level fallback)
+        // Row 1 (item 1): Alpha Discount/GST at indices 6 & 7; Beta Discount/GST at indices 12 & 13 (single-submission bids show NA)
         const item1Cells = within(rows[2]).getAllByRole('cell');
-        expect(item1Cells[5].textContent?.trim()).toBe(UI_STRINGS.dataLoad.emptyCell);
-        expect(item1Cells[6].textContent?.trim()).toBe('18%');
-        expect(item1Cells[6].textContent).not.toContain('₹');
-        expect(item1Cells[9].textContent?.trim()).toBe(UI_STRINGS.dataLoad.emptyCell);
-        expect(item1Cells[10].textContent?.trim()).toBe('12.5%');
-        expect(item1Cells[10].textContent).not.toContain('₹');
+        expect(item1Cells[5].textContent?.trim()).toBe('NA');
+        expect(item1Cells[6].textContent?.trim()).toBe(UI_STRINGS.dataLoad.emptyCell);
+        expect(item1Cells[7].textContent?.trim()).toBe('18%');
+        expect(item1Cells[7].textContent).not.toContain('₹');
+        expect(item1Cells[9].textContent?.trim()).toBe('NA');
+        expect(item1Cells[12].textContent?.trim()).toBe(UI_STRINGS.dataLoad.emptyCell);
+        expect(item1Cells[13].textContent?.trim()).toBe('12.5%');
+        expect(item1Cells[13].textContent).not.toContain('₹');
 
         // Row 2 (item 2): Alpha derived 2000/9000 = 22.22%, Beta 12.5%
         const item2Cells = within(rows[3]).getAllByRole('cell');
-        expect(item2Cells[6].textContent?.trim()).toBe('22.22%');
-        expect(item2Cells[6].textContent).not.toContain('₹');
-        expect(item2Cells[10].textContent?.trim()).toBe('12.5%');
+        expect(item2Cells[7].textContent?.trim()).toBe('22.22%');
+        expect(item2Cells[7].textContent).not.toContain('₹');
+        expect(item2Cells[13].textContent?.trim()).toBe('12.5%');
 
         // Row 3 (item 3): Alpha unquoted GST (mixed per-line quote) -> '—', Beta unquoted item -> '—'
         const item3Cells = within(rows[4]).getAllByRole('cell');
-        expect(item3Cells[6].textContent?.trim()).toBe(UI_STRINGS.dataLoad.emptyCell);
-        expect(item3Cells[10].textContent?.trim()).toBe(UI_STRINGS.dataLoad.emptyCell);
+        expect(item3Cells[7].textContent?.trim()).toBe(UI_STRINGS.dataLoad.emptyCell);
+        expect(item3Cells[13].textContent?.trim()).toBe(UI_STRINGS.dataLoad.emptyCell);
 
-        // All 9 bottom summary/commercial rows span all 4 sub-columns per vendor
+        // All 9 bottom summary/commercial rows span all 6 sub-columns per vendor
         rows.slice(5).forEach((summaryRow) => {
           const cells = within(summaryRow).getAllByRole('cell');
-          expect(cells[4]).toHaveAttribute('colSpan', '4');
-          expect(cells[5]).toHaveAttribute('colSpan', '4');
+          expect(cells[4]).toHaveAttribute('colSpan', '6');
+          expect(cells[5]).toHaveAttribute('colSpan', '6');
         });
 
         unmount();
@@ -1982,7 +2005,7 @@ describe('QuoteMatrix Component Tests', () => {
         fireEvent.blur(itemCell);
         expect(screen.queryByTestId('spec-hover-tooltip')).not.toBeInTheDocument();
 
-        // Toggle Show Item-wise Warranty & Lead Time ON -> 6 sub-columns & unmounted bottom Warranty/Lead Time rows
+        // Toggle Show Item-wise Warranty & Lead Time ON -> 8 sub-columns & unmounted bottom Warranty/Lead Time rows
         const matrixToggle = screen.getByRole('switch', { name: UI_STRINGS.screens.quoteMatrix.showItemWiseToggle });
         expect(matrixToggle).toHaveAttribute('aria-checked', 'false');
         fireEvent.click(matrixToggle);
@@ -1991,22 +2014,31 @@ describe('QuoteMatrix Component Tests', () => {
         const matrixTable = within(screen.getByTestId('bid-comparison-matrix-card')).getByRole('table');
         const expandedRows = within(matrixTable).getAllByRole('row');
         const vendorTopHeaders = within(expandedRows[0]).getAllByRole('columnheader');
-        expect(vendorTopHeaders[4]).toHaveAttribute('colSpan', '6');
-        expect(vendorTopHeaders[5]).toHaveAttribute('colSpan', '6');
+        expect(vendorTopHeaders[4]).toHaveAttribute('colSpan', '8');
+        expect(vendorTopHeaders[5]).toHaveAttribute('colSpan', '8');
 
+        const qmExpanded = UI_STRINGS.screens.quoteMatrix;
+        const initUnitHdr = formatString(qmExpanded.colInitialUnitPrice, { symbol: '₹' });
+        const finUnitHdr = formatString(qmExpanded.colFinalUnitPrice, { symbol: '₹' });
+        const initTotalHdr = formatString(qmExpanded.colInitialTotalAmount, { symbol: '₹' });
+        const finTotalHdr = formatString(qmExpanded.colFinalTotalAmount, { symbol: '₹' });
         expect(within(expandedRows[1]).getAllByRole('columnheader').map((el) => el.textContent?.trim())).toEqual([
-          UI_STRINGS.screens.quoteMatrix.colRate,
-          UI_STRINGS.screens.quoteMatrix.colDiscShort,
-          UI_STRINGS.screens.quoteMatrix.colGstPercent,
-          UI_STRINGS.screens.quoteMatrix.rowWarranty,
-          UI_STRINGS.screens.quoteMatrix.colLeadTime,
-          UI_STRINGS.screens.quoteMatrix.colAmount,
-          UI_STRINGS.screens.quoteMatrix.colRate,
-          UI_STRINGS.screens.quoteMatrix.colDiscShort,
-          UI_STRINGS.screens.quoteMatrix.colGstPercent,
-          UI_STRINGS.screens.quoteMatrix.rowWarranty,
-          UI_STRINGS.screens.quoteMatrix.colLeadTime,
-          UI_STRINGS.screens.quoteMatrix.colAmount,
+          initUnitHdr,
+          finUnitHdr,
+          qmExpanded.colDiscShort,
+          qmExpanded.colGstPercent,
+          qmExpanded.rowWarranty,
+          qmExpanded.colLeadTime,
+          initTotalHdr,
+          finTotalHdr,
+          initUnitHdr,
+          finUnitHdr,
+          qmExpanded.colDiscShort,
+          qmExpanded.colGstPercent,
+          qmExpanded.rowWarranty,
+          qmExpanded.colLeadTime,
+          initTotalHdr,
+          finTotalHdr,
         ]);
 
         // Per-item Warranty & Lead Time cells visible for item rows, bottom summary rows removed
@@ -2029,6 +2061,100 @@ describe('QuoteMatrix Component Tests', () => {
 
         unmount();
       }
+    });
+
+    it('renders 5-currency symbols dynamically, shows NA on first bid vs resubmission, and keeps Portal Excel item-wise when UI toggle is OFF', () => {
+      const usdRfq = {
+        ...mockRFQs[0],
+        id: 'rfq-usd-matrix',
+        rfqNumber: 'RFQ-USD-555',
+        title: 'Hydraulic Assemblies USD',
+        currency: 'USD' as const,
+        budget: 50000,
+        extractedEntities: [
+          {
+            id: 'usd-1',
+            itemName: 'Precision Manifold',
+            quantity: 2,
+            unit: 'Nos',
+            targetDate: '2027-01-15',
+            technicalSpecs: 'Stainless Steel',
+            confidence: 1,
+            category: 'Mechanical',
+            majorCategory: 'Mechanical',
+            minorCategory: 'Valves',
+          },
+        ],
+        quotes: [
+          {
+            ...mockRFQs[0].quotes[0],
+            vendorId: 'v-single',
+            vendorName: 'SingleBid Supply',
+            submissionCount: 1,
+            hasResubmitted: false,
+            unitPrice: 1000,
+            totalPrice: 2000,
+            lineItemQuotes: [
+              {
+                lineItemId: 'usd-1',
+                itemName: 'Precision Manifold',
+                quantity: 2,
+                unitPrice: 1000,
+                totalPrice: 2000,
+                initialUnitPrice: 1000,
+                initialQuotedPrice: 2000,
+                finalUnitPrice: null,
+                finalNegotiatedPrice: null,
+              },
+            ],
+          },
+          {
+            ...mockRFQs[0].quotes[1],
+            vendorId: 'v-resub',
+            vendorName: 'Resubmit Supply',
+            submissionCount: 2,
+            hasResubmitted: true,
+            unitPrice: 800,
+            totalPrice: 1600,
+            lineItemQuotes: [
+              {
+                lineItemId: 'usd-1',
+                itemName: 'Precision Manifold',
+                quantity: 2,
+                unitPrice: 800,
+                totalPrice: 1600,
+                initialUnitPrice: 950,
+                initialQuotedPrice: 1900,
+                finalUnitPrice: 800,
+                finalNegotiatedPrice: 1600,
+              },
+            ],
+          },
+        ],
+      } as unknown as RFQItem;
+
+      (useApp as jest.Mock).mockReturnValue({
+        currentRole: 'admin',
+        rfqs: [usdRfq],
+        selectedRFQForMatrix: usdRfq,
+        setSelectedRFQForMatrix: mockSetSelectedRFQForMatrix,
+        showToast: mockShowToast,
+      });
+
+      render(<SharedBidComparisonMatrix portal="category_manager" rfq={usdRfq} />);
+      expect(screen.getAllByText('Initial Unit Price ($)')).toHaveLength(2);
+      expect(screen.getAllByText('Final Unit Price ($)')).toHaveLength(2);
+      expect(screen.getAllByText('Initial Total Amount ($)')).toHaveLength(2);
+      expect(screen.getAllByText('Final Total Amount ($)')).toHaveLength(2);
+      // Budget & totals formatted in USD
+      expect(screen.getByText('$50,000')).toBeInTheDocument();
+      // First-submission vendor shows NA in Final Unit Price and Final Total Amount
+      expect(screen.getAllByText('NA')).toHaveLength(2);
+      // Resubmitted vendor displays both initial and final values
+      expect(screen.getByText('950')).toBeInTheDocument();
+      expect(screen.getByText('800')).toBeInTheDocument();
+      expect(screen.getByText('1,900')).toBeInTheDocument();
+      expect(screen.getByText('1,600')).toBeInTheDocument();
     });
   });
 });

@@ -320,6 +320,7 @@ function extractDocumentMetadataFromSheets(sheets, rawText = '') {
     deliveryState: null,
     deliveryPincode: null,
     estimatedBudget: null,
+    currency: null,
     coverLines: [],
   };
 
@@ -372,6 +373,13 @@ function extractDocumentMetadataFromSheets(sheets, rawText = '') {
             metadata.documentTitle = value;
           } else if (metadata.estimatedBudget === null && /^(?:estimated\s*budget|budget\s*ceiling|grand\s*total|total\s*budget|estimated\s*value)$/.test(label)) {
             metadata.estimatedBudget = normalizeAmount(value);
+          } else if (!metadata.currency && /^(?:currency|bidding\s*currency|rfq\s*currency)$/.test(label)) {
+            const cVal = value.toUpperCase();
+            if (/AED|DIRHAM/.test(cVal)) metadata.currency = 'AED';
+            else if (/GBP|£|POUND/.test(cVal)) metadata.currency = 'GBP';
+            else if (/EUR|€|EURO/.test(cVal)) metadata.currency = 'EUR';
+            else if (/USD|\$|DOLLAR/.test(cVal)) metadata.currency = 'USD';
+            else if (/INR|₹|RS\.?|RUPEE/.test(cVal)) metadata.currency = 'INR';
           }
         }
       }

@@ -18,7 +18,12 @@
  *   - duplicate rows within one ingest are collapsed on a composite key
  */
 
-const { RFQ_CATEGORY_CLASSIFICATION, RFQ_INGESTION_CONFIG, DEFAULT_CATEGORY_TAXONOMY } = require('../config/constants');
+const {
+  RFQ_CATEGORY_CLASSIFICATION,
+  RFQ_INGESTION_CONFIG,
+  DEFAULT_CATEGORY_TAXONOMY,
+  normalizeCurrencyCode,
+} = require('../config/constants');
 const buyerProfileQueries = require('../db/buyerProfileQueries');
 const { logger } = require('./loggerService');
 const { normalizeUnit, extractUnitFromText } = require('./unitNormalization');
@@ -1139,6 +1144,7 @@ entity.minorCategory = (declaredMinor && isMinorUnderMajor(entity.majorCategory,
     // Null rather than a placeholder figure: the wizard shows an empty budget
     // field so the buyer supplies the number the document did not state.
     estimatedBudget,
+    currency: normalizeCurrencyCode(payload.currency || payload.currencyCode),
     extractedEntities: entities,
     deliveryLocation:
       (entities.length > 0 && entities[0].deliveryLocation) || payload.deliveryLocation || '',

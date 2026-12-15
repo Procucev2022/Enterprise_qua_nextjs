@@ -21,7 +21,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, Loader2, Paperclip, Plus, Save, Sparkles, Trash2, X } from 'lucide-react';
 import { getMajorCategories, getMinorCategories, hasMajorCategory, hasMinorCategory, isPlaceholderMajor, needsAutoCategorize } from '@/lib/categoryTaxonomy';
-import { CURRENCY, RFQ_STATUSES, createBackdropClickHandler, formatFileSize, formatIndianDateTime } from '@/lib/constants';
+import { CURRENCY, DEFAULT_CURRENCY, RFQ_STATUSES, SUPPORTED_CURRENCIES, createBackdropClickHandler, formatFileSize, formatIndianDateTime, getCurrencySymbol, normalizeCurrencyCode } from '@/lib/constants';
 import { PINCODE_PATTERN, isDummyPincode, validatePincode, PostOfficeDetail, resolveLocationFromPostalResult } from '@/lib/validationSchemas';
 import { uploadRFQAttachment, classifyLineItems } from '@/lib/rfqClient';
 import { isPastDateString, RFQ_TITLE_PATTERN } from '@/lib/manualRfqModel';
@@ -159,6 +159,7 @@ export function toFormState(rfq: RFQItem | any): RFQEditFormState {
     title: rfq.title || '',
     category: rfq.category || '',
     status: rfq.status || 'Parsing',
+    currency: normalizeCurrencyCode(rfq.currency),
     budget: numBudget !== null && numBudget > 0 ? numBudget : null,
     targetDeliveryDate:
       rfq.targetDeliveryDate ||
@@ -271,6 +272,9 @@ export function changedFields(rfq: RFQItem, form: RFQEditFormState): RFQUpdatePa
     }
   }
   if ((form.budget ?? 0) !== (original.budget ?? 0)) changes.budget = form.budget ?? 0;
+  if (normalizeCurrencyCode(form.currency) !== normalizeCurrencyCode(original.currency)) {
+    changes.currency = normalizeCurrencyCode(form.currency);
+  }
   if (form.targetDeliveryDate !== original.targetDeliveryDate) {
     changes.targetDeliveryDate = form.targetDeliveryDate;
   }
@@ -716,8 +720,27 @@ export function RFQEditModal({ rfq, onClose, onSave }: RFQEditModalProps) {
               </div>
 
               <div>
+                <label htmlFor="rfq-edit-currency" className="block font-semibold text-slate-600 dark:text-gray-400 mb-1">
+                  {EDIT.currencyLabel}
+                </label>
+                <select
+                  id="rfq-edit-currency"
+                  aria-label={EDIT.currencyLabel}
+                  value={form.currency || DEFAULT_CURRENCY}
+                  onChange={(e) => patch('currency', normalizeCurrencyCode(e.target.value))}
+                  className="font-semibold"
+                >
+                  {SUPPORTED_CURRENCIES.map((cur) => (
+                    <option key={cur.code} value={cur.code}>
+                      {`${cur.code} (${cur.symbol}) - ${cur.name}`}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
                 <label htmlFor="rfq-edit-budget" className="block font-semibold text-slate-600 dark:text-gray-400 mb-1">
-                  {formatString(EDIT.budgetLabel, { symbol: CURRENCY.SYMBOL })}{' '}
+                  {formatString(EDIT.budgetLabel, { symbol: getCurrencySymbol(form.currency) || CURRENCY.SYMBOL })}{' '}
                   <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">
                     ({EDIT.optionalTag})
                   </span>

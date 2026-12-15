@@ -15,8 +15,11 @@ import {
   formatGstPercentLabel,
   resolveLineItemWarrantyLabel,
   resolveLineItemLeadTimeLabel,
+  resolveLineItemInitialUnitPrice,
+  resolveLineItemFinalUnitPrice,
   resolveLineItemInitialQuotedPrice,
   resolveLineItemFinalNegotiatedPrice,
+  hasQuoteResubmitted,
   resolveQuoteLeadTimeLabel,
   resolveQuoteWarrantyLabel,
   rankComparisonQuotes,
@@ -139,13 +142,13 @@ describe('downloadBidComparisonExcel and buildBidComparisonWorksheet', () => {
 
     expect(XLSX.utils.aoa_to_sheet).toHaveBeenCalledWith([
       ['S.No', 'Item / Vendor Description', 'Qty', 'UOM', 'Acme Co (L1 - Best Price)', '', '', '', '', '', '', ''],
-      ['', '', '', '', 'Rate (₹)', 'Discount (%)', 'GST %', 'Warranty', 'Lead Time', 'Amount (₹)', 'Initial Quoted Price (₹)', 'Final Negotiated Price (₹)'],
-      [1, 'Pump', 2, 'Nos', 500, '', '', '1 Year(s)', '10 Days', 1000, 1000, 1000],
-      [2, 'Valve', 5, 'Nos', 50, '', '', '1 Year(s)', '10 Days', 250, 250, 250],
-      ['', 'Basic Amount', '', '', '', '', '', '', '', 1250, '', ''],
+      ['', '', '', '', 'Initial Unit Price (₹)', 'Final Unit Price (₹)', 'Discount (%)', 'GST %', 'Warranty', 'Lead Time', 'Initial Total Amount (₹)', 'Final Total Amount (₹)'],
+      [1, 'Pump', 2, 'Nos', 500, 'NA', '', '', '1 Year(s)', '10 Days', 1000, 'NA'],
+      [2, 'Valve', 5, 'Nos', 50, 'NA', '', '', '1 Year(s)', '10 Days', 250, 'NA'],
+      ['', 'Basic Amount', '', '', '₹1,250', '', '', '', '', '', '', ''],
       ['', 'Discount Amount', '', '', '', '', '', '', '', '', '', ''],
       ['', 'GST Amount', '', '', '', '', '', '', '', '', '', ''],
-      ['', 'Total Amount', '', '', '', '', '', '', '', 1250, '', ''],
+      ['', 'Total Amount', '', '', '₹1,250', '', '', '', '', '', '', ''],
       ['', 'Payment Terms', '', '', 'Net 30', '', '', '', '', '', '', ''],
       ['', 'Submitted', '', '', UI_STRINGS.dataLoad.emptyCell, '', '', '', '', '', '', ''],
       ['', 'Remarks', '', '', UI_STRINGS.dataLoad.emptyCell, '', '', '', '', '', '', ''],
@@ -175,10 +178,10 @@ describe('downloadBidComparisonExcel and buildBidComparisonWorksheet', () => {
 
     expect(XLSX.utils.aoa_to_sheet).toHaveBeenCalledWith(
       expect.arrayContaining([
-        ['', 'Basic Amount', '', '', '', '', '', '', '', 1400, '', ''],
+        ['', 'Basic Amount', '', '', '₹1,400', '', '', '', '', '', '', ''],
         ['', 'Discount Amount', '', '', '', '', '', '', '', '', '', ''],
-        ['', 'GST Amount', '', '', '', '', '', '', '', 252, '', ''],
-        ['', 'Total Amount', '', '', '', '', '', '', '', 1652, '', ''],
+        ['', 'GST Amount', '', '', '₹252', '', '', '', '', '', '', ''],
+        ['', 'Total Amount', '', '', '₹1,652', '', '', '', '', '', '', ''],
       ])
     );
   });
@@ -201,8 +204,8 @@ describe('downloadBidComparisonExcel and buildBidComparisonWorksheet', () => {
 
     expect(XLSX.utils.aoa_to_sheet).toHaveBeenCalledWith(
       expect.arrayContaining([
-        [1, ' Pump ', 2, 'Nos', 520, '', '', '1 Year(s)', '10 Days', 1040, 1040, 1040],
-        [2, '', 1, 'Nos', 100, '', '', '1 Year(s)', '10 Days', 100, 100, 100],
+        [1, ' Pump ', 2, 'Nos', 520, 'NA', '', '', '1 Year(s)', '10 Days', 1040, 'NA'],
+        [2, '', 1, 'Nos', 100, 'NA', '', '', '1 Year(s)', '10 Days', 100, 'NA'],
       ])
     );
   });
@@ -862,14 +865,14 @@ describe('bidComparisonExport Additional Branch Coverage', () => {
 
     expect(XLSX.utils.aoa_to_sheet).toHaveBeenCalledWith([
       ['S.No', 'Item / Vendor Description', 'Qty', 'UOM', 'Precision Motors (L1 - Best Price)', '', '', '', '', '', '', '', 'Eastern Electricals (L2)', '', '', '', '', '', '', ''],
-      ['', '', '', '', 'Rate (₹)', 'Discount (%)', 'GST %', 'Warranty', 'Lead Time', 'Amount (₹)', 'Initial Quoted Price (₹)', 'Final Negotiated Price (₹)', 'Rate (₹)', 'Discount (%)', 'GST %', 'Warranty', 'Lead Time', 'Amount (₹)', 'Initial Quoted Price (₹)', 'Final Negotiated Price (₹)'],
-      [1, 'Servo Motor\nSpec: 400W Brushless AC\nIP65 Enclosure\n230V Input', 2, 'Nos', 5000, '5%', '18%', '3 Year(s)', '10 Days', 9500, 10000, 9500, 5000, '', '18%', '1 Year(s)', '12 Days', 10000, 10000, 10000],
-      [2, 'Drive Unit', 1, 'Nos', 9000, '', '22.22%', '1 Year(s)', '20 Days', 9000, 9000, 9000, 9000, '', '18%', '1 Year(s)', '12 Days', 9000, 9000, 9000],
-      [3, 'Sensor', 1, 'Nos', 1000, '', '12.5%', '', '', 1000, 1000, 1000, '', '', '', '', '', '', '', ''],
-      ['', 'Basic Amount', '', '', '', '', '', '', '', 20000, '', '', '', '', '', '', '', 19000, '', ''],
-      ['', 'Discount Amount', '', '', '', '', '', '', '', 500, '', '', '', '', '', '', '', '', '', ''],
-      ['', 'GST Amount', '', '', '', '', '', '', '', 2450, '', '', '', '', '', '', '', 3420, '', ''],
-      ['', 'Total Amount', '', '', '', '', '', '', '', 21950, '', '', '', '', '', '', '', 22420, '', ''],
+      ['', '', '', '', 'Initial Unit Price (₹)', 'Final Unit Price (₹)', 'Discount (%)', 'GST %', 'Warranty', 'Lead Time', 'Initial Total Amount (₹)', 'Final Total Amount (₹)', 'Initial Unit Price (₹)', 'Final Unit Price (₹)', 'Discount (%)', 'GST %', 'Warranty', 'Lead Time', 'Initial Total Amount (₹)', 'Final Total Amount (₹)'],
+      [1, 'Servo Motor\nSpec: 400W Brushless AC\nIP65 Enclosure\n230V Input', 2, 'Nos', 5000, 5000, '5%', '18%', '3 Year(s)', '10 Days', 10000, 9500, 5000, 'NA', '', '18%', '1 Year(s)', '12 Days', 10000, 'NA'],
+      [2, 'Drive Unit', 1, 'Nos', 9000, 9000, '', '22.22%', '1 Year(s)', '20 Days', 9000, 9000, 9000, 'NA', '', '18%', '1 Year(s)', '12 Days', 9000, 'NA'],
+      [3, 'Sensor', 1, 'Nos', 1000, 1000, '', '12.5%', '', '', 1000, 1000, '', '', '', '', '', '', '', ''],
+      ['', 'Basic Amount', '', '', '₹20,000', '', '', '', '', '', '', '', '₹19,000', '', '', '', '', '', '', ''],
+      ['', 'Discount Amount', '', '', '₹500', '', '', '', '', '', '', '', '', '', '', '', '', '', '', ''],
+      ['', 'GST Amount', '', '', '₹2,450', '', '', '', '', '', '', '', '₹3,420', '', '', '', '', '', '', ''],
+      ['', 'Total Amount', '', '', '₹21,950', '', '', '', '', '', '', '', '₹22,420', '', '', '', '', '', '', ''],
       ['', 'Payment Terms', '', '', 'Net 30', '', '', '', '', '', '', '', 'Net 30', '', '', '', '', '', '', ''],
       ['', 'Submitted', '', '', UI_STRINGS.dataLoad.emptyCell, '', '', '', '', '', '', '', UI_STRINGS.dataLoad.emptyCell, '', '', '', '', '', '', ''],
       ['', 'Remarks', '', '', UI_STRINGS.dataLoad.emptyCell, '', '', '', '', '', '', '', UI_STRINGS.dataLoad.emptyCell, '', '', '', '', '', '', ''],
@@ -894,7 +897,31 @@ describe('bidComparisonExport Additional Branch Coverage', () => {
     expect(builtWs.C28R0?.s?.border?.left?.style).toBe('medium');
     expect(builtWs.C35R11?.s?.border?.right?.style).toBe('medium');
 
-    // Direct helper edge checks for Initial Quoted Price and Final Negotiated Price fallbacks
+    // Direct helper edge checks for Initial/Final Unit Price & Initial/Final Total Amount
+    expect(hasQuoteResubmitted(makeQuote({ hasResubmitted: false, submissionCount: 1 }))).toBe(false);
+    expect(hasQuoteResubmitted(makeQuote({ hasResubmitted: true, submissionCount: 2 }))).toBe(true);
+    expect(hasQuoteResubmitted(makeQuote({ initialUnitPrice: 500, finalUnitPrice: 450 }))).toBe(true);
+    expect(hasQuoteResubmitted(makeQuote({ lineItemQuotes: [{ initialUnitPrice: 500, finalUnitPrice: 420 } as any] }))).toBe(true);
+
+    expect(
+      resolveLineItemInitialUnitPrice(
+        makeQuote({ initialUnitPrice: 600, lineItemQuotes: [] }),
+        { rate: 600, amount: 1200, matched: undefined }
+      )
+    ).toBe(600);
+    expect(
+      resolveLineItemFinalUnitPrice(
+        makeQuote({ hasResubmitted: false, submissionCount: 1, lineItemQuotes: [] }),
+        { rate: 600, amount: 1200, matched: undefined }
+      )
+    ).toBeNull();
+    expect(
+      resolveLineItemFinalUnitPrice(
+        makeQuote({ hasResubmitted: true, submissionCount: 2, finalUnitPrice: 550, lineItemQuotes: [] }),
+        { rate: 550, amount: 1100, matched: undefined }
+      )
+    ).toBe(550);
+
     expect(
       resolveLineItemInitialQuotedPrice(
         makeQuote({ initialQuotedPrice: 1200, lineItemQuotes: [] }),
@@ -909,16 +936,40 @@ describe('bidComparisonExport Additional Branch Coverage', () => {
     ).toBeNull();
     expect(
       resolveLineItemFinalNegotiatedPrice(
-        makeQuote({ finalNegotiatedPrice: 1100, lineItemQuotes: [] }),
+        makeQuote({ hasResubmitted: true, submissionCount: 2, finalNegotiatedPrice: 1100, lineItemQuotes: [] }),
         { rate: 1100, amount: 1100, matched: undefined }
       )
     ).toBe(1100);
+    expect(
+      resolveLineItemFinalNegotiatedPrice(
+        makeQuote({ hasResubmitted: false, submissionCount: 1, finalNegotiatedPrice: null, lineItemQuotes: [] }),
+        { rate: 1100, amount: 1100, matched: undefined }
+      )
+    ).toBeNull();
     expect(
       resolveLineItemFinalNegotiatedPrice(
         makeQuote(),
         { rate: null, amount: null, matched: undefined }
       )
     ).toBeNull();
+
+    // Verify RFQ-Level (6-column + Overall Warranty/Lead Time) and USD/EUR currency headers
+    jest.clearAllMocks();
+    buildBidComparisonWorksheet(makeRfq({ currency: 'USD' }), [emailQuote], { includeWarrantyAndLeadTime: false });
+    expect(XLSX.utils.aoa_to_sheet).toHaveBeenCalledWith(
+      expect.arrayContaining([
+        ['', '', '', '', 'Initial Unit Price ($)', 'Final Unit Price ($)', 'Discount (%)', 'GST %', 'Initial Total Amount ($)', 'Final Total Amount ($)'],
+        ['', 'Overall Warranty', '', '', '1 Year(s)', '', '', '', '', ''],
+        ['', 'Overall Lead Time', '', '', '12 Days', '', '', '', '', ''],
+      ])
+    );
+
+    jest.clearAllMocks();
+    downloadVendorQuotationExcel('RFQ-EUR-01', [{ id: 'li-1', description: 'Pump', quantity: 2, unit: 'Nos', unitPrice: 0, leadTimeDays: 0, marketBandStatus: 'optimal', paymentTerms: '' }], { 'li-1': '100' }, {}, {}, {}, {}, false, 'EUR');
+    expect(XLSX.utils.json_to_sheet).toHaveBeenCalledWith(
+      [expect.objectContaining({ 'Rate (EUR)': 100, 'Amount (EUR)': 200 })],
+      expect.objectContaining({ header: ['Item', 'Quantity', 'UOM', 'Rate (EUR)', 'Discount (%)', 'GST (%)', 'Amount (EUR)'] })
+    );
 
     // Direct helper edge checks: mixed per-line GST suppresses quote-level average fallback
     const mixedLineQuote = makeQuote({

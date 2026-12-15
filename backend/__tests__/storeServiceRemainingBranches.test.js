@@ -256,7 +256,7 @@ describe('Store Service — remaining branch coverage', () => {
       expect(freshStore.isHydratedFromDB).toBe(true);
       expect(freshStore.vendors).toEqual(dbVendors);
       expect(freshStore.vendorsTotal).toBe(dbVendors.length);
-      expect(freshStore.getRFQs()).toEqual(dbRfqs);
+      expect(freshStore.getRFQs()).toEqual(dbRfqs.map((r) => ({ ...r, currency: 'INR' })));
     });
 
     test('bounds the boot-time vendor read instead of reading the whole table', async () => {
@@ -1817,7 +1817,8 @@ describe('Store Service — remaining branch coverage', () => {
         title: 'Retry payload',
       });
 
-      expect(replay).toEqual(persisted);
+      const normalizedPersisted = { ...persisted, currency: 'INR' };
+      expect(replay).toEqual(normalizedPersisted);
       expect(domainQueries.upsertRFQInDB).not.toHaveBeenCalled();
       expect(dispatchSpy).not.toHaveBeenCalled();
       expect(freshStore.rfqs).toEqual([persisted]);
@@ -1845,7 +1846,7 @@ describe('Store Service — remaining branch coverage', () => {
 
       const replay = await freshStore.createRFQDurably({ id: persisted.id }, buyer);
 
-      expect(replay).toEqual(persisted);
+      expect(replay).toEqual({ ...persisted, currency: 'INR' });
       expect(domainQueries.createRFQWithCreditInDB).toHaveBeenCalledWith({ rfq: persisted, buyerId: buyer.id });
       expect(freshStore.buyerAccounts).toEqual([refreshedBuyer]);
       expect(domainQueries.upsertRFQInDB).not.toHaveBeenCalled();
@@ -1867,7 +1868,8 @@ describe('Store Service — remaining branch coverage', () => {
       }, true);
       freshStore.rfqs = [persisted];
 
-      await expect(freshStore.createRFQDurably({ id: persisted.id }, buyer)).resolves.toEqual(refreshed);
+      const normalizedRefreshed = { ...refreshed, currency: 'INR' };
+      await expect(freshStore.createRFQDurably({ id: persisted.id }, buyer)).resolves.toEqual(normalizedRefreshed);
 
       expect(freshStore.rfqs).toEqual([refreshed]);
       expect(domainQueries.upsertRFQInDB).not.toHaveBeenCalled();
@@ -1968,7 +1970,8 @@ describe('Store Service — remaining branch coverage', () => {
         sourcingMode: 'mode_1',
       }, buyer);
 
-      expect(created).toEqual(persistedRFQ);
+      const normalizedPersistedRFQ = { ...persistedRFQ, currency: 'INR' };
+      expect(created).toEqual(normalizedPersistedRFQ);
       expect(domainQueries.createRFQWithCreditInDB).toHaveBeenCalledWith(expect.objectContaining({
         buyerId: buyer.id,
         rfq: expect.objectContaining({ id: persistedRFQ.id }),
@@ -2016,7 +2019,7 @@ describe('Store Service — remaining branch coverage', () => {
       const dispatchSpy = jest.spyOn(freshStore, 'dispatchRFQCreationSideEffects').mockImplementation(() => {});
 
       await expect(freshStore.createRFQDurably({ id: persistedRFQ.id, title: 'Persisted RFQ', sourcingMode: 'mode_1' }, buyer))
-        .resolves.toEqual(persistedRFQ);
+        .resolves.toEqual({ ...persistedRFQ, currency: 'INR' });
 
       expect(freshStore.buyerAccounts).toEqual([refreshedBuyer]);
       expect(dispatchSpy).not.toHaveBeenCalled();

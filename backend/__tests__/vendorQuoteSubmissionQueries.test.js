@@ -558,7 +558,15 @@ describe('atomic vendor quote submission queries', () => {
 
     await queries.submitVendorQuoteInDB(baseOptions({ updatedRFQ }));
 
-    expect(client.query.mock.calls[4][1]).toEqual([RFQ_ID, null, null, null, null, null, JSON.stringify(updatedRFQ)]);
+    expect(client.query.mock.calls[4][1]).toEqual([
+      RFQ_ID,
+      null,
+      null,
+      null,
+      null,
+      null,
+      JSON.stringify({ ...updatedRFQ, currency: 'INR' }),
+    ]);
   });
 
   test('returns missing and concurrent snapshot outcomes without writes', async () => {

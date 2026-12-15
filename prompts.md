@@ -12223,3 +12223,27 @@ Keep the exact existing UI design, colors, fonts, borders, card styles, and layo
 
 3. Preserve Existing UI & Privacy Rules:
 - Keep the `Call`, `WhatsApp`, `SMS`, and `Email` action buttons in the Vendor Follow-Up Details table, show buyer-owned vendor contact popups (`Company Name`, `Email ID`, `Phone Number`) only for buyer-owned vendors, and keep Procucev network vendor contact details hidden.
+
+
+---
+
+## 2026-12-15T18:15:12+05:30
+
+```text
+# Task: Implement 5-Currency Support (INR Default) & Update Bid Comparison Matrix + Excel Exports (Initial/Final Pricing, NA on 1st Bid, Dual Email Excels)
+
+## Strict Constraints
+1. Strict Codebase Reuse: Reuse existing matrix math helpers, SharedBidComparisonMatrix.tsx, bidComparisonExport.ts, storeService.js, vendorQuoteSubmissionQueries.js, rfqController.js, emailGatewayService.js, mailerService.js, ingestion-wizard.tsx, and ManualRFQModal.tsx. Centralize the 5-currency registry in shared constants rather than duplicating currency maps or export pipelines.
+2. Backward Compatibility: Default all new RFQs, email-extracted RFQs, and existing records missing a currency field to 'INR' (₹). Preserve NA handling for single-submission quotes.
+3. Quality & Test Coverage Gate: Maintain >= 90% per-file test coverage across all four metrics (Statements, Branches, Functions, Lines) on all modified frontend and backend files, and pass tsc --noEmit and next lint.
+
+Part 1: Centralized 5-Currency Registry & Helpers (Backend & Frontend) — DEFAULT_CURRENCY = 'INR', SUPPORTED_CURRENCIES (INR, USD, EUR, GBP, AED), normalizeCurrencyCode, getCurrencySymbol, formatCurrencyValue.
+Part 2: Multi-Currency Across RFQ Creation, Persistence, Vendor Bidding & Email Extraction.
+Part 3: Bid Comparison Matrix & Excel Column Restructuring (Dynamic Currency: Initial Unit Price, Final Unit Price, remove Amount, Initial Total Amount, Final Total Amount).
+Part 4: First Bid (NA) vs. Resubmitted Bid Pricing Logic (Item-Wise & Total Money-Wise).
+Part 5: UI Toggle vs. Portal Excel Download vs. Dual Email Excel Exports (*_ItemWise_Comparison.xlsx and *_RFQLevel_Comparison.xlsx).
+Part 6: Verification Checklist.
+
+change this  in both catgeory manger , Admin and buyer side whenevery is this present
+and create the pr and pass all the coverages
+```

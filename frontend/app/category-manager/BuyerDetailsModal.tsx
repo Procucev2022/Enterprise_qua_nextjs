@@ -723,7 +723,7 @@ export default function BuyerDetailsModal({
               <div className="text-right">
                 <span className="text-[10px] font-bold text-indigo-500 dark:text-indigo-400 uppercase tracking-wider block">Budget Ceiling</span>
                 <span className="font-extrabold text-slate-900 dark:text-white">
-                  {rfq.budget > 0 ? formatCurrency(rfq.budget) : 'Not stated'}
+                  {rfq.budget > 0 ? formatCurrency(rfq.budget, rfq.currency) : 'Not stated'}
                 </span>
               </div>
             </div>

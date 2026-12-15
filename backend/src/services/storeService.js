@@ -65,6 +65,8 @@ const {
   VENDOR_CM_ONBOARDING_NOTIFICATION,
   isVendorInactive,
   STORE_HYDRATION_READ_LIMITS,
+  DEFAULT_CURRENCY,
+  normalizeCurrencyCode,
 } = require('../config/constants');
 const { validatePayload, VALIDATION_SCHEMAS } = require('../config/validationSchemas');
 const crypto = require('crypto');
@@ -295,6 +297,14 @@ function normalizeRFQForRead(rfq) {
   delete normalized.vendorInvitationTargets;
   delete normalized.gatewayNotificationTarget;
   delete normalized.vendorPlanPending;
+  normalized.currency = normalizeCurrencyCode(normalized.currency);
+  if (Array.isArray(normalized.quotes)) {
+    normalized.quotes = normalized.quotes.map((q) => (
+      q && typeof q === 'object'
+        ? { ...q, currency: normalizeCurrencyCode(q.currency || normalized.currency) }
+        : q
+    ));
+  }
   if ((normalized.poFinalised || normalized.poNumber) && normalized.status === 'Closed') {
     normalized.status = 'PO Generated';
     normalized.poFinalised = true;
@@ -5168,6 +5178,7 @@ class StoreService {
       // Budget is optional (VALIDATION_SCHEMAS.createRFQ). An RFQ that states none keeps
       // null, and the UI shows it as not stated. Zero is never stored in its place.
       budget: budgetAmount,
+      currency: normalizeCurrencyCode(rfqData.currency || rfqData.currencyCode),
       // Vendors price freight against these, so they round-trip with the RFQ.
       deliveryLocation: resolvedLocation || '',
       deliveryCity: resolvedCity || '',
@@ -6075,10 +6086,14 @@ class StoreService {
 
     const oldStatus = this.rfqs[idx].status;
     let quotes = updates.quotes ? evaluateQuotes(updates.quotes) : this.rfqs[idx].quotes;
+    const normalizedUpdates = updates && updates.currency !== undefined
+      ? { ...updates, currency: normalizeCurrencyCode(updates.currency) }
+      : updates;
 
     const updated = {
       ...this.rfqs[idx],
-      ...updates,
+      ...normalizedUpdates,
+      currency: normalizeCurrencyCode(normalizedUpdates?.currency ?? this.rfqs[idx].currency),
       quotes,
       quotesCount: quotes.length,
     };
@@ -6099,9 +6114,19 @@ class StoreService {
       if (idx === -1) return null;
       const previous = this.rfqs[idx];
       const resolvedUpdates = resolveUpdates(previous);
+      const normalizedResolved = resolvedUpdates && resolvedUpdates.currency !== undefined
+        ? { ...resolvedUpdates, currency: normalizeCurrencyCode(resolvedUpdates.currency) }
+        : resolvedUpdates;
       const previousQuotes = Array.isArray(previous.quotes) ? previous.quotes : [];
-      const quotes = Array.isArray(resolvedUpdates.quotes) ? evaluateQuotes(resolvedUpdates.quotes) : previousQuotes;
-      const updated = { ...previous, ...resolvedUpdates, id: previous.id, quotes, quotesCount: quotes.length };
+      const quotes = Array.isArray(normalizedResolved.quotes) ? evaluateQuotes(normalizedResolved.quotes) : previousQuotes;
+      const updated = {
+        ...previous,
+        ...normalizedResolved,
+        id: previous.id,
+        currency: normalizeCurrencyCode(normalizedResolved?.currency ?? previous.currency),
+        quotes,
+        quotesCount: quotes.length,
+      };
       const publicUpdated = normalizeRFQForRead(updated);
       this.rfqs[idx] = publicUpdated;
       this._notifyRFQUpdate(publicUpdated, previous.status, resolvedUpdates);
@@ -6121,9 +6146,19 @@ class StoreService {
       for (let attempt = 0; attempt < RFQ_STATE_WRITE_RETRIES; attempt += 1) {
         previous = snapshot.rfq;
         appliedUpdates = resolveUpdates(previous);
+        if (appliedUpdates && appliedUpdates.currency !== undefined) {
+          appliedUpdates = { ...appliedUpdates, currency: normalizeCurrencyCode(appliedUpdates.currency) };
+        }
         const previousQuotes = Array.isArray(previous.quotes) ? previous.quotes : [];
         const quotes = Array.isArray(appliedUpdates.quotes) ? evaluateQuotes(appliedUpdates.quotes) : previousQuotes;
-        const candidate = { ...previous, ...appliedUpdates, id: previous.id, quotes, quotesCount: quotes.length };
+        const candidate = {
+          ...previous,
+          ...appliedUpdates,
+          id: previous.id,
+          currency: normalizeCurrencyCode(appliedUpdates?.currency ?? previous.currency),
+          quotes,
+          quotesCount: quotes.length,
+        };
         if (options.outboxEvent) {
           // eslint-disable-next-line no-await-in-loop
           const atomicResult = await rfqInquiryQueries.updateRFQAndEnqueueInquiryEmailInDB(
@@ -6563,45 +6598,118 @@ class StoreService {
     );
   }
 
-  applyQuoteBidPriceHistory(incomingQuote, existingQuotes) {
-    const numOrNull = (val) => (Number.isFinite(val) ? val : null);
+  applyQuoteBidPriceHistory(incomingQuote, existingQuotes, rfqCurrency = DEFAULT_CURRENCY) {
+    const numOrNull = (val) => (
+      val !== null &&
+      val !== undefined &&
+      val !== '' &&
+      typeof val !== 'boolean' &&
+      Number.isFinite(Number(val))
+        ? Number(val)
+        : null
+    );
     const previousQuote = incomingQuote?.vendorId
       ? existingQuotes.find((q) => q && String(q.vendorId) === String(incomingQuote.vendorId))
       : null;
     const prevLines = Array.isArray(previousQuote?.lineItemQuotes) ? previousQuote.lineItemQuotes : [];
 
+    const prevCount = previousQuote
+      ? (Number.isFinite(Number(previousQuote.submissionCount)) && Number(previousQuote.submissionCount) >= 1
+          ? Math.floor(Number(previousQuote.submissionCount))
+          : 1)
+      : 0;
+    const submissionCount = previousQuote
+      ? prevCount + 1
+      : (Number.isFinite(Number(incomingQuote?.submissionCount)) && Number(incomingQuote.submissionCount) >= 2
+          ? Math.floor(Number(incomingQuote.submissionCount))
+          : 1);
+    const hasResubmitted = previousQuote
+      ? true
+      : (Boolean(incomingQuote?.hasResubmitted) || submissionCount >= 2);
+    const quoteCurrency = normalizeCurrencyCode(incomingQuote?.currency || previousQuote?.currency || rfqCurrency);
+
     const normalizedLines = Array.isArray(incomingQuote?.lineItemQuotes)
       ? incomingQuote.lineItemQuotes.map((li) => {
+          const activeUnitPrice = numOrNull(li?.unitPrice);
           const activeAmount = this._resolveQuoteLineAmount(li);
+          const activeDiscount = numOrNull(li?.discountPercent ?? li?.discount);
+          const activeGst = numOrNull(li?.gstPercent ?? li?.taxRate ?? li?.gstRate ?? li?.taxPercent);
           const prevLi = this._findPreviousLineItem(prevLines, li, incomingQuote.lineItemQuotes.length);
+          const prevInitialUnitPrice = prevLi
+            ? numOrNull(prevLi.initialUnitPrice) ?? numOrNull(prevLi.unitPrice)
+            : (previousQuote && incomingQuote.lineItemQuotes.length === 1
+                ? numOrNull(previousQuote.initialUnitPrice) ?? numOrNull(previousQuote.unitPrice)
+                : null);
           const prevInitial = prevLi
             ? numOrNull(prevLi.initialQuotedPrice) ?? this._resolveQuoteLineAmount(prevLi)
-            : previousQuote && incomingQuote.lineItemQuotes.length === 1
-              ? numOrNull(previousQuote.initialQuotedPrice) ?? numOrNull(previousQuote.totalPrice)
-              : null;
+            : (previousQuote && incomingQuote.lineItemQuotes.length === 1
+                ? numOrNull(previousQuote.initialQuotedPrice) ?? numOrNull(previousQuote.totalPrice)
+                : null);
+          const initialUnitPrice = prevInitialUnitPrice ?? numOrNull(li?.initialUnitPrice) ?? activeUnitPrice;
           const initialQuotedPrice = prevInitial ?? numOrNull(li?.initialQuotedPrice) ?? activeAmount;
-          const finalNegotiatedPrice = numOrNull(li?.finalNegotiatedPrice) ?? activeAmount;
+          const initialDiscountPercent = prevLi
+            ? (numOrNull(prevLi.initialDiscountPercent) ?? numOrNull(prevLi.discountPercent ?? prevLi.discount))
+            : (numOrNull(li?.initialDiscountPercent) ?? activeDiscount);
+          const initialGstPercent = prevLi
+            ? (numOrNull(prevLi.initialGstPercent) ?? numOrNull(prevLi.gstPercent ?? prevLi.taxRate))
+            : (numOrNull(li?.initialGstPercent) ?? activeGst);
+          const finalUnitPrice = hasResubmitted
+            ? (numOrNull(li?.finalUnitPrice) ?? activeUnitPrice)
+            : null;
+          const finalNegotiatedPrice = hasResubmitted
+            ? (numOrNull(li?.finalNegotiatedPrice) ?? activeAmount)
+            : null;
           return {
             ...li,
+            ...(initialUnitPrice !== null ? { initialUnitPrice } : {}),
             ...(initialQuotedPrice !== null ? { initialQuotedPrice } : {}),
-            ...(finalNegotiatedPrice !== null ? { finalNegotiatedPrice } : {}),
+            ...(initialDiscountPercent !== null ? { initialDiscountPercent } : {}),
+            ...(initialGstPercent !== null ? { initialGstPercent } : {}),
+            finalUnitPrice,
+            finalNegotiatedPrice,
           };
         })
       : undefined;
 
-    const quoteActiveTotal = numOrNull(incomingQuote?.totalPrice) ?? numOrNull(incomingQuote?.unitPrice);
+    const lineActiveSum = normalizedLines && normalizedLines.length > 0
+      ? Math.round((normalizedLines.reduce((sum, li) => sum + (this._resolveQuoteLineAmount(li) || 0), 0) + Number.EPSILON) * 100) / 100
+      : null;
+    const lineInitialSum = normalizedLines && normalizedLines.length > 0
+      ? Math.round((normalizedLines.reduce((sum, li) => sum + (numOrNull(li?.initialQuotedPrice) ?? this._resolveQuoteLineAmount(li) ?? 0), 0) + Number.EPSILON) * 100) / 100
+      : null;
+
+    const quoteActiveUnit = numOrNull(incomingQuote?.unitPrice);
+    const quoteActiveTotal =
+      numOrNull(incomingQuote?.totalPrice) ??
+      numOrNull(incomingQuote?.totalAmount) ??
+      lineActiveSum ??
+      quoteActiveUnit;
+    const prevQuoteInitialUnit = previousQuote
+      ? numOrNull(previousQuote.initialUnitPrice) ?? numOrNull(previousQuote.unitPrice)
+      : null;
     const prevQuoteInitial = previousQuote
       ? numOrNull(previousQuote.initialQuotedPrice) ??
         numOrNull(previousQuote.totalPrice) ??
         numOrNull(previousQuote.unitPrice)
       : null;
-    const quoteInitial = prevQuoteInitial ?? numOrNull(incomingQuote?.initialQuotedPrice) ?? quoteActiveTotal;
-    const quoteFinal = numOrNull(incomingQuote?.finalNegotiatedPrice) ?? quoteActiveTotal;
+    const quoteInitialUnit = prevQuoteInitialUnit ?? numOrNull(incomingQuote?.initialUnitPrice) ?? quoteActiveUnit;
+    const quoteInitial = prevQuoteInitial ?? numOrNull(incomingQuote?.initialQuotedPrice) ?? lineInitialSum ?? quoteActiveTotal;
+    const quoteFinalUnit = hasResubmitted
+      ? (numOrNull(incomingQuote?.finalUnitPrice) ?? quoteActiveUnit)
+      : null;
+    const quoteFinal = hasResubmitted
+      ? (numOrNull(incomingQuote?.finalNegotiatedPrice) ?? quoteActiveTotal)
+      : null;
 
     return {
       ...incomingQuote,
+      currency: quoteCurrency,
+      submissionCount,
+      hasResubmitted,
+      ...(quoteInitialUnit !== null ? { initialUnitPrice: quoteInitialUnit } : {}),
       ...(quoteInitial !== null ? { initialQuotedPrice: quoteInitial } : {}),
-      ...(quoteFinal !== null ? { finalNegotiatedPrice: quoteFinal } : {}),
+      finalUnitPrice: quoteFinalUnit,
+      finalNegotiatedPrice: quoteFinal,
       ...(normalizedLines ? { lineItemQuotes: normalizedLines } : {}),
     };
   }
@@ -6613,7 +6721,7 @@ class StoreService {
     // A resubmission from the same vendor replaces their previous quote on
     // this RFQ rather than piling up duplicates, preserving quotation integrity.
     const existingQuotes = rfq.quotes || [];
-    const trackedQuote = this.applyQuoteBidPriceHistory(quote, existingQuotes);
+    const trackedQuote = this.applyQuoteBidPriceHistory(quote, existingQuotes, rfq.currency);
     const quotes = trackedQuote.vendorId
       ? [...existingQuotes.filter((q) => q.vendorId !== trackedQuote.vendorId), trackedQuote]
       : [...existingQuotes, trackedQuote];

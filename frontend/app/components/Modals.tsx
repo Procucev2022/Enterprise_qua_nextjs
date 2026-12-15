@@ -8,9 +8,12 @@ import { RFQItem, VendorEvaluationRecord, QuoteComparison, VendorFollowUpRecord,
 import {
   SOURCING_MODES,
   VENDOR_QUOTATION_ROUTE,
+  formatCurrency,
+  formatCurrencyValue,
   formatIndianDateTime,
   isBuyerQuotesSealed,
   canViewUnmaskedVendorContacts,
+  normalizeCurrencyCode,
   resolveFollowUpVendorEmail,
   resolveFollowUpVendorPhone,
 } from '@/lib/constants';
@@ -139,14 +142,14 @@ export function numberToIndianWords(num: number): string {
 }
 
 /** Quoted amount for display. A quote with no recorded price shows the not-available placeholder, never zero. */
-function formatQuotedPrice(quote: QuoteComparison): string {
+function formatQuotedPrice(quote: QuoteComparison, currency?: unknown): string {
   const amount = quote.totalPrice || quote.unitPrice;
-  return amount ? `₹${amount.toLocaleString()}` : UI_STRINGS.recordPlaceholders.notAvailable;
+  return amount ? formatCurrency(amount, quote.currency || currency) : UI_STRINGS.recordPlaceholders.notAvailable;
 }
 
-/** Rupee amount on the purchase order. An amount the quote does not record shows the not-available placeholder, never zero. */
-function formatPoAmount(amount: number | null): string {
-  return amount === null ? UI_STRINGS.recordPlaceholders.notAvailable : `₹${amount.toLocaleString('en-IN')}`;
+/** Formatted amount on the purchase order. An amount the quote does not record shows the not-available placeholder, never zero. */
+function formatPoAmount(amount: number | null, currency?: unknown): string {
+  return amount === null ? UI_STRINGS.recordPlaceholders.notAvailable : formatCurrencyValue(amount, currency, { maximumFractionDigits: 2 });
 }
 
 /** Follow-up count for display. A count the server did not send shows the not-available placeholder, never zero. */
@@ -352,7 +355,9 @@ export function PurchaseOrderModal({
   const gstAmount: number | null = rawTaxAmount || (gstRate && taxableBase ? (taxableBase * gstRate) / 100 : null);
   const grandTotal: number | null = gstAmount && taxableBase ? taxableBase + gstAmount : (totalAmount || null);
 
-  const grandTotalInWords = grandTotal === null ? '' : numberToIndianWords(grandTotal);
+  const rfqCurrency = normalizeCurrencyCode(rfq?.currency || quote?.currency);
+  const grandTotalInWords =
+    grandTotal === null || rfqCurrency !== 'INR' ? '' : numberToIndianWords(grandTotal);
 
   if (!isOpen) return null;
 
@@ -476,8 +481,8 @@ export function PurchaseOrderModal({
         <th>Item Description & Specification</th>
         <th class="center" style="width: 80px;">Qty</th>
         <th class="center" style="width: 70px;">Unit</th>
-        <th class="right" style="width: 120px;">Unit Rate (INR)</th>
-        <th class="right" style="width: 130px;">Total (INR)</th>
+        <th class="right" style="width: 120px;">Unit Rate (${rfqCurrency})</th>
+        <th class="right" style="width: 130px;">Total (${rfqCurrency})</th>
       </tr>
     </thead>
     <tbody>
@@ -490,8 +495,8 @@ export function PurchaseOrderModal({
           </td>
           <td class="center font-mono">${item.quantity ?? UI_STRINGS.recordPlaceholders.notRecorded}</td>
           <td class="center">${item.unit}</td>
-          <td class="right font-mono">${formatPoAmount(item.unitPrice)}</td>
-          <td class="right font-mono" style="font-weight: 700;">${formatPoAmount(item.totalPrice)}</td>
+          <td class="right font-mono">${formatPoAmount(item.unitPrice, rfqCurrency)}</td>
+          <td class="right font-mono" style="font-weight: 700;">${formatPoAmount(item.totalPrice, rfqCurrency)}</td>
         </tr>
       `).join('')}
     </tbody>
@@ -500,24 +505,24 @@ export function PurchaseOrderModal({
   <table class="totals-table">
     <tr>
       <td style="color: #64748b;">Subtotal (Base Value):</td>
-      <td class="right font-mono" style="font-weight: 600;">${formatPoAmount(subTotal)}</td>
+      <td class="right font-mono" style="font-weight: 600;">${formatPoAmount(subTotal, rfqCurrency)}</td>
     </tr>
     ${discountAmount ? `
     <tr>
       <td style="color: #64748b;">Discount (${discountPercent ? `${discountPercent}%` : ''}):</td>
-      <td class="right font-mono" style="font-weight: 600; color: #d97706;">-₹${discountAmount.toLocaleString('en-IN')}</td>
+      <td class="right font-mono" style="font-weight: 600; color: #d97706;">-${formatPoAmount(discountAmount, rfqCurrency)}</td>
     </tr>
     <tr>
       <td style="color: #64748b;">Final Quote Price (Taxable Base):</td>
-      <td class="right font-mono" style="font-weight: 600;">₹${taxableBase?.toLocaleString('en-IN')}</td>
+      <td class="right font-mono" style="font-weight: 600;">${formatPoAmount(taxableBase, rfqCurrency)}</td>
     </tr>` : ''}
     <tr>
       <td style="color: #64748b;">GST / Taxes (${gstRate !== null ? `${gstRate}%` : UI_STRINGS.recordPlaceholders.notAvailable}):</td>
-      <td class="right font-mono" style="font-weight: 600;">${gstAmount !== null ? `₹${gstAmount.toLocaleString('en-IN')}` : UI_STRINGS.recordPlaceholders.notAvailable}</td>
+      <td class="right font-mono" style="font-weight: 600;">${gstAmount !== null ? formatPoAmount(gstAmount, rfqCurrency) : UI_STRINGS.recordPlaceholders.notAvailable}</td>
     </tr>
     <tr class="grand-total">
-      <td>Grand Total (INR):</td>
-      <td class="right font-mono">${grandTotal !== null ? `₹${grandTotal.toLocaleString('en-IN')}` : UI_STRINGS.recordPlaceholders.notAvailable}</td>
+      <td>Grand Total (${rfqCurrency}):</td>
+      <td class="right font-mono">${grandTotal !== null ? formatPoAmount(grandTotal, rfqCurrency) : UI_STRINGS.recordPlaceholders.notAvailable}</td>
     </tr>
     ${grandTotalInWords ? `
     <tr>
@@ -688,8 +693,8 @@ export function PurchaseOrderModal({
                       </td>
                       <td className="p-2 text-center mono">{item.quantity ?? UI_STRINGS.recordPlaceholders.notRecorded}</td>
                       <td className="p-2 text-center">{item.unit}</td>
-                      <td className="p-2 text-right mono">{formatPoAmount(item.unitPrice)}</td>
-                      <td className="p-2 text-right mono font-bold">{formatPoAmount(item.totalPrice)}</td>
+                      <td className="p-2 text-right mono">{formatPoAmount(item.unitPrice, rfqCurrency)}</td>
+                      <td className="p-2 text-right mono font-bold">{formatPoAmount(item.totalPrice, rfqCurrency)}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -698,27 +703,27 @@ export function PurchaseOrderModal({
             <div className="flex flex-col items-end gap-1 mt-3 text-[11px] pr-2">
               <div className="flex justify-between w-64 text-slate-500 dark:text-gray-400">
                 <span>Subtotal (Base):</span>
-                <span className="font-mono font-semibold text-slate-800 dark:text-gray-200">{formatPoAmount(subTotal)}</span>
+                <span className="font-mono font-semibold text-slate-800 dark:text-gray-200">{formatPoAmount(subTotal, rfqCurrency)}</span>
               </div>
               {Boolean(discountAmount) && (
                 <>
                   <div className="flex justify-between w-64 text-amber-600 dark:text-amber-400">
                     <span>Discount {discountPercent ? `(${discountPercent}%)` : ''}:</span>
-                    <span className="font-mono font-semibold">-₹{discountAmount?.toLocaleString('en-IN')}</span>
+                    <span className="font-mono font-semibold">-{formatPoAmount(discountAmount, rfqCurrency)}</span>
                   </div>
                   <div className="flex justify-between w-64 text-slate-500 dark:text-gray-400">
                     <span>Final Quote Price (Taxable Base):</span>
-                    <span className="font-mono font-semibold text-slate-800 dark:text-gray-200">₹{taxableBase?.toLocaleString('en-IN')}</span>
+                    <span className="font-mono font-semibold text-slate-800 dark:text-gray-200">{formatPoAmount(taxableBase, rfqCurrency)}</span>
                   </div>
                 </>
               )}
               <div className="flex justify-between w-64 text-slate-500 dark:text-gray-400">
                 <span>GST / Taxes ({gstRate !== null ? `${gstRate}%` : UI_STRINGS.recordPlaceholders.notAvailable}):</span>
-                <span className="font-mono font-semibold text-slate-800 dark:text-gray-200">{gstAmount !== null ? `+₹${gstAmount.toLocaleString('en-IN')}` : UI_STRINGS.recordPlaceholders.notAvailable}</span>
+                <span className="font-mono font-semibold text-slate-800 dark:text-gray-200">{gstAmount !== null ? `+${formatPoAmount(gstAmount, rfqCurrency)}` : UI_STRINGS.recordPlaceholders.notAvailable}</span>
               </div>
               <div className="flex justify-between w-64 pt-1 border-t border-slate-200 dark:border-gray-800 font-bold text-sm text-indigo-700 dark:text-indigo-300">
                 <span>Grand Total:</span>
-                <span className="font-mono">{grandTotal !== null ? `₹${grandTotal.toLocaleString('en-IN')}` : UI_STRINGS.recordPlaceholders.notAvailable}</span>
+                <span className="font-mono">{grandTotal !== null ? formatPoAmount(grandTotal, rfqCurrency) : UI_STRINGS.recordPlaceholders.notAvailable}</span>
               </div>
               {grandTotalInWords && (
                 <div className="text-[10px] text-slate-500 dark:text-gray-400 italic text-right mt-0.5">
@@ -2753,7 +2758,7 @@ export function ActivePipelineModal({
                       Target Delivery: <strong className="text-slate-800 dark:text-gray-100">{rfq.targetDeliveryDate || UI_STRINGS.recordPlaceholders.notRecorded}</strong>
                     </div>
                     <div>
-                      Estimated Budget: <strong className="text-slate-800 dark:text-gray-100">{rfq.budget > 0 ? `₹${rfq.budget.toLocaleString()}` : 'Unspecified'}</strong>
+                      Estimated Budget: <strong className="text-slate-800 dark:text-gray-100">{rfq.budget > 0 ? formatCurrency(rfq.budget, rfq.currency) : 'Unspecified'}</strong>
                     </div>
                   </div>
 
@@ -3347,7 +3352,7 @@ export function SupplierQuotesModal({
                     <div className="p-2.5 rounded-lg bg-white dark:bg-gray-900 border border-slate-100 dark:border-gray-800 shadow-2xs">
                       <span className="text-[10px] text-slate-400 uppercase font-bold block">Quoted Price</span>
                       <span className="text-sm font-black text-slate-900 dark:text-white mono">
-                        {formatQuotedPrice(quote)}
+                        {formatQuotedPrice(quote, rfq?.currency)}
                       </span>
                     </div>
 

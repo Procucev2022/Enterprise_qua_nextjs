@@ -688,7 +688,7 @@ export default function RFQSummary({ onViewQuotes, onCreateRFQ, onViewDetails }:
                     </td>
                     <td className={getTableColumnClass(columns, 'budget', 'px-2.5 py-1.5 align-middle text-right mono font-semibold tabular-nums whitespace-nowrap border-r border-slate-100 dark:border-gray-800/60')}>
                       {rfq.budget > 0 ? (
-                        formatCurrency(rfq.budget)
+                        formatCurrency(rfq.budget, rfq.currency)
                       ) : (
                         <span className="text-slate-400 dark:text-gray-500 font-normal">{RFQ.budgetUnset}</span>
                       )}
