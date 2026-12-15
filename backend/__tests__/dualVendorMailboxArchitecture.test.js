@@ -2753,6 +2753,80 @@ describe('Dual-Mailbox Vendor Email Architecture & CM Vendor Credentials', () =>
         { id: 'rfq-gen', assignedVendors: [{ id: 'v-sole', name: 'Sole Co', email: 'sole@sole.com' }] }
       );
       expect(genericFallback.vendorRecord.id).toBe('v-sole');
+
+      const domainFallback = await emailGateway.resolveVendorAttribution(
+        { fromAddress: 'desk@alpha-corp.com', ccAddresses: [] },
+        {
+          id: 'rfq-dom',
+          assignedVendors: [
+            { id: 'v-a', name: 'Alpha', email: 'quotes@alpha-corp.com' },
+            { id: 'v-b', name: 'Beta', email: 'quotes@beta-corp.com' },
+          ],
+        }
+      );
+      expect(domainFallback.vendorRecord.id).toBe('v-a');
+    });
+
+    test('covers non-saved quote attachment branch and missing updatedRFQ persistence error', async () => {
+      process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS = DIRECT_MAILBOX;
+
+      const rfq = {
+        id: 'rfq-pers-err',
+        rfqNumber: 'RFQ-PERS-ERR',
+        title: 'Pump',
+        status: 'Quotes Pending',
+        sourcingMode: 'mode_1',
+        buyerEmail: 'buyer@clientcorp.test',
+        lineItems: [{ description: 'Pump', quantity: 1 }],
+        assignedVendors: [{ id: 'v-pe', name: 'PE Co', email: 'sales@peco.com' }],
+        quotes: [],
+      };
+
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+      jest.spyOn(storeService, 'getBuyerAccountByEmail').mockResolvedValue(null);
+      jest.spyOn(storeService, 'getVendorById').mockImplementation((idOrEmail) => (
+        String(idOrEmail || '').toLowerCase() === 'sales@peco.com'
+          ? { id: 'v-pe', name: 'PE Co', email: 'sales@peco.com' }
+          : undefined
+      ));
+      jest.spyOn(storeService, 'getRFQByIdAsync').mockResolvedValue(rfq);
+      jest.spyOn(storeService, 'isVendorInvitedToRfq').mockResolvedValue(true);
+      jest.spyOn(storeService, 'checkVendorQuotationEligibility').mockReturnValue({ eligible: true });
+      jest.spyOn(geminiService, 'extractQuotationFromEmail').mockResolvedValue({ success: true, unitPrice: 500 });
+      const quoteAttachmentService = require('../src/services/quoteAttachmentService');
+      jest.spyOn(quoteAttachmentService, 'saveQuoteAttachment').mockResolvedValue({ status: 'skipped' });
+      jest.spyOn(storeService, 'submitVendorQuoteDurably').mockResolvedValue({ rfq: null });
+
+      const rawMime = [
+        'From: sales@peco.com',
+        `To: ${DIRECT_MAILBOX}`,
+        'Subject: Re: RFQ-PERS-ERR',
+        'Message-ID: <pers-err@peco.com>',
+        'MIME-Version: 1.0',
+        'Content-Type: multipart/mixed; boundary="b-pers"',
+        '',
+        '--b-pers',
+        'Content-Type: text/plain; charset="utf-8"',
+        '',
+        'Unit Price 500',
+        '--b-pers',
+        'Content-Type: application/pdf; name="quote.pdf"',
+        'Content-Disposition: attachment; filename="quote.pdf"',
+        'Content-Transfer-Encoding: base64',
+        '',
+        Buffer.from('%PDF-1.4 quote').toString('base64'),
+        '--b-pers--',
+      ].join('\r\n');
+
+      await expect(
+        emailGateway.processMessage(
+          Buffer.from(rawMime, 'utf8'),
+          emailGateway.resolveVendorConfig({
+            VENDOR_DIRECT_RFQ_GATEWAY_ENABLED: 'true',
+            VENDOR_DIRECT_RFQ_EMAIL_ADDRESS: DIRECT_MAILBOX,
+          })
+        )
+      ).rejects.toThrow('could not be found in storage while saving its quote');
     });
   });
 });
