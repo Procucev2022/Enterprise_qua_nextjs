@@ -660,9 +660,9 @@ describe('Ticket and batch chaser schema contract', () => {
   describe('batchChaserChannels', () => {
     const schema = VALIDATION_SCHEMAS.batchChaserChannels;
 
-    test('accepts one to three distinct channels from the supported list', () => {
-      expect(BATCH_CHASER_CHANNELS).toEqual(['call', 'whatsapp', 'sms']);
-      for (const channels of [['call'], ['sms', 'whatsapp'], ['whatsapp', 'sms', 'call']]) {
+    test('accepts one to four distinct channels from the supported list', () => {
+      expect(BATCH_CHASER_CHANNELS).toEqual(['call', 'whatsapp', 'sms', 'email']);
+      for (const channels of [['call'], ['email'], ['sms', 'whatsapp'], ['whatsapp', 'sms', 'call', 'email']]) {
         expect(validatePayload(schema, { channels }).isValid).toBe(true);
       }
     });
@@ -672,18 +672,18 @@ describe('Ticket and batch chaser schema contract', () => {
       expect(validatePayload(schema, { channels: [] }).errors.channels).toContain('Choose at least one chaser channel');
     });
 
-    test('names an unsupported channel such as email, which batch chasers do not use', () => {
-      const result = validatePayload(schema, { channels: ['sms', 'email'] });
+    test('names an unsupported channel such as fax', () => {
+      const result = validatePayload(schema, { channels: ['sms', 'fax'] });
       expect(result.isValid).toBe(false);
-      expect(result.errors.channels).toContain('"email" is not supported');
+      expect(result.errors.channels).toContain('"fax" is not supported');
     });
 
     test('rejects a channel listed twice', () => {
       expect(validatePayload(schema, { channels: ['sms', 'sms'] }).errors.channels).toContain('chosen only once');
     });
 
-    test('rejects more than three channels', () => {
-      expect(validatePayload(schema, { channels: ['call', 'sms', 'whatsapp', 'sms'] }).errors.channels).toContain('no more than 3');
+    test('rejects more than four channels', () => {
+      expect(validatePayload(schema, { channels: ['call', 'sms', 'whatsapp', 'email', 'sms'] }).errors.channels).toContain('no more than 4');
     });
 
     test('rejects a value that is not a list', () => {

@@ -1378,7 +1378,12 @@ function buildRfqInviteEmail(to, context = {}) {
     isSubscribed,
     isReminder = false,
     vendor,
+    customNote,
   } = context;
+  const customNoteText = typeof customNote === 'string' ? customNote.trim() : '';
+  const customNoteHtml = customNoteText
+    ? `<p style="padding: 10px 12px; background: #eff6ff; border-left: 3px solid #0b63f6; color: #0f172a; margin: 12px 0;">${escapeHtml(customNoteText)}</p>`
+    : '';
   const isBuyerVendor = isBuyerUploadedVendor(vendor, context, rfq);
   const routing = resolveVendorInviteRouting(vendor, context, rfq);
   const buyerName = rfq.buyerAccountName ? String(rfq.buyerAccountName).trim() : null;
@@ -1565,6 +1570,7 @@ function buildRfqInviteEmail(to, context = {}) {
     <p>Greetings from <strong>Procucev!</strong></p>
     <p>QUA by <strong>Procucev</strong> is a trusted AI B2B marketplace connecting genuine buyers and quality sellers across India.</p>
     <p>${introMessage}</p>
+    ${customNoteHtml}
     <table style="width: 100%; border-collapse: collapse; margin: 16px 0; background: #f8fafc;">
       ${row('RFQ Number', rfq.rfqNumber)}
       ${row('Requirement', rfq.title)}
