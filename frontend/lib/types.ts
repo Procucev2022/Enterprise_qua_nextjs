@@ -4653,11 +4653,28 @@ export interface BuyerDashboardAnalyticsSnapshot {
   aiSavedHours: number;
 }
 
+export interface BuyerDashboardSuppliersRfqMetrics {
+  activeRfqsCount: number;
+  yourQuotesReceived: number;
+  procucevQuotesSourced: number;
+  yourVendorsInvited: number;
+  procucevVendorsInvited: number;
+  rfqInvitedBreakdown: BuyerDashboardSupplierRfqBreakdownRow[];
+  rfqCategoryCounts: Record<string, number>;
+  invitedCategoryCounts: Record<string, number>;
+}
+
 export interface BuyerDashboardVendorSummaryResponse {
   yourVendorsCount: number;
   procucevNetworkVendorsCount: number;
   networkCategoryCounts: Record<string, number>;
   snapshotCutoffDate: string | null;
+  suppliersRfqMetrics?: BuyerDashboardSuppliersRfqMetrics | null;
+}
+
+export interface BuyerDashboardOverviewResponse {
+  snapshot: BuyerDashboardAnalyticsSnapshot;
+  categoryOptions: string[];
 }
 
 export interface BuyerDashboardSupplierRfqBreakdownRow {

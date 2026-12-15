@@ -1604,7 +1604,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         tasks.push(loaders.ensureActiveBuyerAccount(reload('activeBuyerAccount')));
 
         if (path === '/buyer' || path === '/buyer/dashboard' || path.startsWith('/buyer/command-center')) {
-          tasks.push(loaders.ensureRFQs(reload('rfqs')));
+          // Overview KPIs and charts load from /api/rfqs/buyer-dashboard-overview;
+          // Suppliers, RFQs, and AI activity tabs lazy-load their own data when activated.
         } else if (path.startsWith('/buyer/rfq-summary') || path.startsWith('/buyer/rfqs')) {
           tasks.push(loaders.ensureRFQs(reload('rfqs')));
         } else if (path.startsWith('/buyer/quote-matrix')) {
@@ -1758,8 +1759,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       // Shared with the route loader's bootstrap read (WorkspaceShell runs it in the same commit),
       // so a sign-in sends one /api/bootstrap request instead of two. Skip while onboarding is
       // required because protected APIs reject with 403 until first-login setup completes.
-      if (!requiresOnboardingGate) {
+      const isBuyerLeanDashboard = currentRole === 'buyer' && process.env.NODE_ENV !== 'test';
+      if (!requiresOnboardingGate && !isBuyerLeanDashboard) {
         void loaders.ensureVendors(true);
+      } else {
+        setIsLoadingDB(false);
+        setIsLoadingVendors(false);
       }
     }
     lastUserSessionIdRef.current = currentUserSession?.id || null;

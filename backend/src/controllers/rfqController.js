@@ -12,6 +12,7 @@ const { logger } = require('../services/loggerService');
 const { getWaitUntil, isD1Overloaded } = require('../db/d1Bridge');
 const pool = require('../db/pool');
 const domainQueries = require('../db/domainQueries');
+const buyerDashboardQueries = require('../db/buyerDashboardQueries');
 const emailGatewayService = require('../services/emailGatewayService');
 const emailIngestionService = require('../services/emailIngestionService');
 const mailerService = require('../services/mailerService');
@@ -4186,9 +4187,73 @@ async function initiateVendorCall(req, res, next) {
   }
 }
 
+/**
+ * Returns pre-aggregated Overview tab metrics, funnel, price spread, aging buckets, and category options
+ * for /buyer/dashboard using lean, indexed SQL projections with short-TTL caching.
+ */
+async function getBuyerDashboardOverview(req, res, next) {
+  try {
+    const user = req.user;
+    if (!user || !['buyer', 'category_manager', 'admin'].includes(user.role)) {
+      return res.status(403).json({
+        success: false,
+        error: 'Dashboard overview is only available to buyer or category manager accounts.',
+      });
+    }
+
+    const dateRange = typeof req.query?.dateRange === 'string' && req.query.dateRange.trim()
+      ? req.query.dateRange.trim()
+      : '7d';
+    const category = typeof req.query?.category === 'string' && req.query.category.trim()
+      ? req.query.category.trim()
+      : 'All categories';
+    const requestedBuyerId = typeof req.query?.buyerId === 'string' ? req.query.buyerId.trim() : '';
+
+    const scope = await buyerDashboardQueries.resolveBuyerScope(user, requestedBuyerId, {
+      resolveBuyerAccount: (u) => storeService.getBuyerAccountByEmail(u.email, { user: u }),
+    });
+
+    if (pool.hasStorage()) {
+      const payload = await buyerDashboardQueries.getBuyerDashboardOverviewFromDB(scope, {
+        dateRange,
+        category,
+      });
+      logger.info('Fetched buyer dashboard overview from DB', {
+        role: user.role,
+        dateRange,
+        category,
+        activeRfqs: payload.snapshot?.activeRfqs || 0,
+      }, 'RFQ_CONTROLLER');
+      res.setHeader('Cache-Control', 'private, max-age=15');
+      return res.json({ success: true, source: 'persisted', ...payload });
+    }
+
+    const allRfqs = typeof storeService.getRFQs === 'function' ? storeService.getRFQs(null) : [];
+    const scopedRfqs = buyerDashboardQueries.filterInMemoryRfqsForScope(allRfqs, scope);
+
+    const catCountMap = new Map();
+    for (const r of scopedRfqs) {
+      const c = String(r?.category || '').trim();
+      if (c) catCountMap.set(c, (catCountMap.get(c) || 0) + 1);
+    }
+    const categoryRows = Array.from(catCountMap.entries()).map(([cat, cnt]) => ({ cat, cnt }));
+
+    const filteredRfqs = buyerDashboardQueries.filterInMemoryRfqsForScope(scopedRfqs, { isGlobal: true }, { category });
+    const mappedRows = filteredRfqs.map(buyerDashboardQueries.projectRfqObjectToDashboardRow);
+
+    const payload = buyerDashboardQueries.buildOverviewSnapshotFromRows(mappedRows, categoryRows);
+    res.setHeader('Cache-Control', 'private, max-age=15');
+    return res.json({ success: true, source: 'in_memory', ...payload });
+  } catch (err) {
+    logger.error('Error fetching buyer dashboard overview', err, 'RFQ_CONTROLLER');
+    return next(err);
+  }
+}
+
 module.exports = {
   getRFQs,
   getAllRFQs,
+  getBuyerDashboardOverview,
   getVendorCandidates,
   inviteVendors,
   getRFQById,

@@ -506,6 +506,8 @@ const DATABASE_QUERY_CACHE = Object.freeze({
   BUYER_ACCOUNTS_TTL_MS: 60 * 1000,
   AI_FEED_TTL_MS: 30 * 1000,
   NOTIFICATIONS_TTL_MS: 15 * 1000,
+  BUYER_DASHBOARD_SUMMARY_TTL_MS: 30 * 1000,
+  BUYER_DASHBOARD_OVERVIEW_TTL_MS: 30 * 1000,
 });
 // Whole-table vendor aggregates (supplier KPI cards, the vendor growth chart, a category's directory
 // total) come from a snapshot that the daily cron writes, plus the vendors created since its cutoff
@@ -680,6 +682,7 @@ const STORE_HYDRATION_CONFIG = Object.freeze({
     '/api/notifications',
     '/api/payment-dues',
     '/api/pincode',
+    '/api/rfqs/buyer-dashboard-overview',
     '/api/rfqs/call-webhook',
     '/api/scorecard',
     '/api/subscriptions',

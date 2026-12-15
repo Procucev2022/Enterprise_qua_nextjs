@@ -4,6 +4,7 @@ const vendorDossierExtensions = require('./vendorDossierExtensions');
 const storeService = require('../services/storeService');
 const domainQueries = require('../db/domainQueries');
 const vendorStatSnapshotQueries = require('../db/vendorStatSnapshotQueries');
+const buyerDashboardQueries = require('../db/buyerDashboardQueries');
 const pool = require('../db/pool');
 const { isD1Overloaded } = require('../db/d1Bridge');
 const identityQueries = require('../db/identityQueries');
@@ -3680,20 +3681,33 @@ async function authenticateVendorDirectory(req, res, next) {
   }
 }
 
-function tallyNetworkVendorCategories(vendors = [], buyerIds = null) {
+function tallyNetworkVendorCategories(vendors, buyerIds, orgNames) {
   let yourVendorsCount = 0;
   let procucevNetworkVendorsCount = 0;
   const networkCategoryCounts = {};
 
   for (const v of vendors) {
-    if (!v || isVendorInactive(v)) continue;
-    const ownerId = v.buyerId || v.buyerAccountId || '';
-    if (ownerId) {
-      if (!buyerIds || buyerIds.has(String(ownerId).toLowerCase())) {
-        yourVendorsCount += 1;
-      }
+    if (!v) continue;
+    const isNetwork =
+      v.isProcucevNetwork === true ||
+      v.isBuyerUploaded === false ||
+      ['procucev network', 'procucev - ai rec'].includes(String(v.vendorCategory || '').trim().toLowerCase());
+    const ownerId = String(v.buyerId || v.buyerAccountId || v.buyerEmail || '').trim().toLowerCase();
+    const addedBy = String(v.addedByBuyerCompany || '').trim().toLowerCase();
+    const matchesBuyer = Boolean(
+      !isNetwork &&
+      (
+        (!buyerIds && (ownerId || addedBy)) ||
+        (ownerId && (!buyerIds || buyerIds.has(ownerId))) ||
+        (!ownerId && addedBy && orgNames && orgNames.has(addedBy))
+      )
+    );
+
+    if (matchesBuyer) {
+      yourVendorsCount += 1;
       continue;
     }
+    if (ownerId || isVendorInactive(v)) continue;
     procucevNetworkVendorsCount += 1;
     const cat = String(v.majorCategory || v.category || '').trim().toLowerCase();
     if (cat) {
@@ -3705,85 +3719,73 @@ function tallyNetworkVendorCategories(vendors = [], buyerIds = null) {
 }
 
 /**
- * Returns live vendor counts and category distribution for the Buyer Dashboard Suppliers tab.
- * Uses vendor_stat_snapshots + indexed buyer-scoped queries on D1 (never full-table scans).
+ * Returns live vendor counts, RFQ invitation totals, and category distributions for the Buyer Dashboard Suppliers tab.
+ * Uses vendor_stat_snapshots + indexed buyer-scoped aggregates (never hidden pagination caps or full-table scans).
  */
 async function getBuyerDashboardVendorSummary(req, res, next) {
   try {
     const user = req.user;
-    let buyerAccount = null;
-    let buyerId = '';
-    if (user?.role === 'buyer') {
-      buyerAccount = await resolveBuyerAccountForUser(user);
-      buyerId = String(buyerAccount?.id || user.sub || user.email || '');
-    } else if (req.query?.buyerId && req.query.buyerId !== 'all') {
-      buyerId = String(req.query.buyerId).trim();
-    }
+    const dateRange = typeof req.query?.dateRange === 'string' && req.query.dateRange.trim()
+      ? req.query.dateRange.trim()
+      : '7d';
+    const category = typeof req.query?.category === 'string' && req.query.category.trim()
+      ? req.query.category.trim()
+      : 'All categories';
+    const requestedBuyerId = typeof req.query?.buyerId === 'string' ? req.query.buyerId.trim() : '';
+
+    const scope = await buyerDashboardQueries.resolveBuyerScope(user, requestedBuyerId, {
+      resolveBuyerAccount: resolveBuyerAccountForUser,
+    });
 
     let yourVendorsCount = 0;
     let procucevNetworkVendorsCount = 0;
     let networkCategoryCounts = {};
     let snapshotCutoffDate = null;
+    let suppliersRfqMetrics = null;
 
     if (pool.hasStorage()) {
-      const totals = await vendorStatSnapshotQueries.getVendorTotals();
-      const snapshotCategories = await vendorStatSnapshotQueries.getPublicVendorCategoryCounts({ activeOnly: true });
-
-      if (buyerId) {
-        const ownPage = await domainQueries.getVendorsPageFromDB({
-          limit: 1,
-          offset: 0,
-          scopedBuyerId: buyerId,
-          buyerUploadedOnly: true,
-          activeOnly: true,
-        });
-        yourVendorsCount = Number(ownPage?.total) || 0;
-      } else if (totals) {
-        yourVendorsCount = Number(totals.buyerUploaded) || 0;
-      }
-
-      if (totals) {
-        procucevNetworkVendorsCount = Number(totals.publicActive ?? totals.networkSuppliers) || 0;
-        snapshotCutoffDate = totals.cutoffDate || null;
-      } else {
-        const publicPage = await domainQueries.getVendorsPageFromDB({
-          limit: 1,
-          offset: 0,
-          publicOnly: true,
-          activeOnly: true,
-        });
-        procucevNetworkVendorsCount = Number(publicPage?.total) || 0;
-      }
-
-      if (snapshotCategories) {
-        networkCategoryCounts = snapshotCategories;
-      } else if (procucevNetworkVendorsCount <= 5000) {
-        const fallbackVendors = await storeService.getVendors();
-        networkCategoryCounts = tallyNetworkVendorCategories(fallbackVendors).networkCategoryCounts;
-      }
+      const [vendorMetrics, rfqMetrics] = await Promise.all([
+        buyerDashboardQueries.getBuyerVendorSummaryMetricsFromDB(scope),
+        buyerDashboardQueries.getSuppliersRfqMetricsFromDB(scope, { dateRange, category }),
+      ]);
+      yourVendorsCount = Number(vendorMetrics?.yourVendorsCount) || 0;
+      procucevNetworkVendorsCount = Number(vendorMetrics?.procucevNetworkVendorsCount) || 0;
+      networkCategoryCounts = vendorMetrics?.networkCategoryCounts || {};
+      snapshotCutoffDate = vendorMetrics?.snapshotCutoffDate || null;
+      suppliersRfqMetrics = rfqMetrics || null;
     } else {
       const allVendors = await storeService.getVendors();
-      const scopeIds = buyerAccount
-        ? buyerScopeIdsFor(user, buyerAccount)
-        : (buyerId ? [buyerId] : null);
-      const buyerIds = scopeIds ? new Set(scopeIds.map((id) => String(id).toLowerCase())) : null;
+      const buyerIds = scope.isGlobal ? null : new Set(scope.ownerIds);
+      const orgNames = scope.isGlobal ? null : new Set(scope.orgNames);
       ({ yourVendorsCount, procucevNetworkVendorsCount, networkCategoryCounts } =
-        tallyNetworkVendorCategories(allVendors, buyerIds));
+        tallyNetworkVendorCategories(allVendors, buyerIds, orgNames));
+
+      const allRfqs = typeof storeService.getRFQs === 'function' ? storeService.getRFQs(null) : [];
+      const filteredRfqs = buyerDashboardQueries.filterInMemoryRfqsForScope(allRfqs, scope, {
+        excludeCancelled: true,
+        category,
+      });
+      const mappedRows = filteredRfqs.map(buyerDashboardQueries.projectRfqObjectToDashboardRow);
+      suppliersRfqMetrics = buyerDashboardQueries.buildSuppliersRfqMetricsFromRows(mappedRows);
     }
 
     logger.info('Fetched buyer dashboard vendor summary', {
-      hasBuyerScope: Boolean(buyerId),
+      hasBuyerScope: !scope.isGlobal,
       yourVendorsCount,
       procucevNetworkVendorsCount,
       categoryCount: Object.keys(networkCategoryCounts).length,
+      yourVendorsInvited: suppliersRfqMetrics?.yourVendorsInvited ?? 0,
+      procucevVendorsInvited: suppliersRfqMetrics?.procucevVendorsInvited ?? 0,
       role: user && user.role,
     }, 'VENDOR_CONTROLLER');
 
+    res.setHeader('Cache-Control', 'private, max-age=15');
     return res.json({
       yourVendorsCount,
       procucevNetworkVendorsCount,
       networkCategoryCounts,
       snapshotCutoffDate,
+      suppliersRfqMetrics,
     });
   } catch (err) {
     logger.error('Error fetching buyer dashboard vendor summary', err, 'VENDOR_CONTROLLER');

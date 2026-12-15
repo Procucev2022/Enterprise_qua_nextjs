@@ -527,15 +527,50 @@ function buildPieSlices(entries: Array<[string, number]>): BuyerDashboardCategor
   }));
 }
 
-function isBuyerOwnedEntry(entry: { buyerId?: string; buyerAccountId?: string; source?: string; isOwnVendor?: boolean }): boolean {
-  if (entry.isOwnVendor) return true;
-  if (entry.buyerId || entry.buyerAccountId) return true;
-  return entry.source === 'buyer_vendor' || entry.source === 'private_roster';
+function isBuyerOwnedEntry(entry: {
+  buyerId?: string;
+  buyerAccountId?: string;
+  addedByBuyerCompany?: string;
+  source?: string;
+  vendorCategory?: string;
+  isOwnVendor?: boolean;
+  isBuyerUploaded?: boolean;
+  isProcucevNetwork?: boolean;
+}): boolean {
+  const cat = String(entry.vendorCategory || '').trim().toLowerCase();
+  if (cat === 'client list') return true;
+  if (cat === 'procucev network' || cat === 'procucev - ai rec') return false;
+  if (entry.isOwnVendor || entry.isBuyerUploaded) return true;
+  if (entry.isProcucevNetwork || entry.isBuyerUploaded === false) return false;
+  if (entry.buyerId || entry.buyerAccountId || entry.addedByBuyerCompany) return true;
+  const src = String(entry.source || '').trim().toLowerCase();
+  return (
+    src === 'buyer_vendor' ||
+    src === 'private_roster' ||
+    src === 'buyer_uploaded' ||
+    src === 'buyer_manual' ||
+    src === 'buyer_excel' ||
+    src === 'vendor_master_ingestion' ||
+    src === 'historical_purchase_dump'
+  );
+}
+
+interface SupplierVendorEntry {
+  buyerId?: string;
+  buyerAccountId?: string;
+  addedByBuyerCompany?: string;
+  source?: string;
+  vendorCategory?: string;
+  isOwnVendor?: boolean;
+  isBuyerUploaded?: boolean;
+  isProcucevNetwork?: boolean;
 }
 
 interface SupplierExtendedRfq {
   division?: string;
-  invitedVendors?: Array<{ buyerId?: string; buyerAccountId?: string; source?: string; isOwnVendor?: boolean }>;
+  invitedVendors?: SupplierVendorEntry[];
+  assignedVendors?: SupplierVendorEntry[];
+  followUpData?: { vendors?: SupplierVendorEntry[] };
   empanelledVendorsCount?: number;
   vendorIds?: string[];
 }
@@ -549,6 +584,31 @@ export function buildBuyerSuppliersDashboardMetrics(params: {
   categoryFilter?: string;
 }): BuyerDashboardSuppliersMetrics {
   const { rfqs, vendorSummary, categoryFilter = 'all' } = params;
+  const networkCategoryEntries: Array<[string, number]> = Object.entries(
+    vendorSummary?.networkCategoryCounts || {}
+  ).map(([key, count]) => [formatCategoryLabel(key), Number(count) || 0]);
+
+  const dbMetrics = vendorSummary?.suppliersRfqMetrics;
+  if (dbMetrics) {
+    return {
+      yourVendorsCount: Number(vendorSummary?.yourVendorsCount) || 0,
+      procucevNetworkVendorsCount: Number(vendorSummary?.procucevNetworkVendorsCount) || 0,
+      yourQuotesReceived: Number(dbMetrics.yourQuotesReceived) || 0,
+      procucevQuotesSourced: Number(dbMetrics.procucevQuotesSourced) || 0,
+      yourVendorsInvited: Number(dbMetrics.yourVendorsInvited) || 0,
+      procucevVendorsInvited: Number(dbMetrics.procucevVendorsInvited) || 0,
+      activeRfqsCount: Number(dbMetrics.activeRfqsCount) || 0,
+      rfqInvitedBreakdown: Array.isArray(dbMetrics.rfqInvitedBreakdown) ? dbMetrics.rfqInvitedBreakdown : [],
+      rfqCategoryBreakdown: buildPieSlices(
+        Object.entries(dbMetrics.rfqCategoryCounts || {}).map(([k, v]) => [k, Number(v) || 0])
+      ),
+      availableVendorCategories: buildPieSlices(networkCategoryEntries),
+      invitedVendorCategories: buildPieSlices(
+        Object.entries(dbMetrics.invitedCategoryCounts || {}).map(([k, v]) => [k, Number(v) || 0])
+      ),
+    };
+  }
+
   const normalizedCategory = categoryFilter.trim().toLowerCase();
 
   const filteredRfqs = rfqs.filter((rfq) => {
@@ -575,7 +635,7 @@ export function buildBuyerSuppliersDashboardMetrics(params: {
 
     const quotes = Array.isArray(rfq.quotes) ? rfq.quotes : [];
     for (const q of quotes) {
-      const qRec = q as unknown as { buyerId?: string; buyerAccountId?: string; source?: string; isOwnVendor?: boolean };
+      const qRec = q as unknown as SupplierVendorEntry;
       if (isBuyerOwnedEntry(qRec) || rfq.sourcingMode === 'mode_1') {
         yourQuotesReceived += 1;
       } else {
@@ -583,7 +643,11 @@ export function buildBuyerSuppliersDashboardMetrics(params: {
       }
     }
 
-    const invitedList = Array.isArray(ext.invitedVendors) ? ext.invitedVendors : [];
+    const invitedList =
+      (Array.isArray(ext.invitedVendors) && ext.invitedVendors.length > 0 && ext.invitedVendors) ||
+      (Array.isArray(ext.assignedVendors) && ext.assignedVendors.length > 0 && ext.assignedVendors) ||
+      (Array.isArray(ext.followUpData?.vendors) && ext.followUpData.vendors.length > 0 && ext.followUpData.vendors) ||
+      [];
     let rfqOwnInvited = 0;
     let rfqNetworkInvited = 0;
 
@@ -628,10 +692,6 @@ export function buildBuyerSuppliersDashboardMetrics(params: {
   rfqInvitedBreakdown.sort(
     (a, b) => (b.yourVendorsInvited + b.procucevVendorsInvited) - (a.yourVendorsInvited + a.procucevVendorsInvited)
   );
-
-  const networkCategoryEntries: Array<[string, number]> = Object.entries(
-    vendorSummary?.networkCategoryCounts || {}
-  ).map(([key, count]) => [formatCategoryLabel(key), Number(count) || 0]);
 
   return {
     yourVendorsCount: Number(vendorSummary?.yourVendorsCount) || 0,
