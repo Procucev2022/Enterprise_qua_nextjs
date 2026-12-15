@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '@/lib/store';
 import {
   BUYER_DASHBOARD_ACTION_BADGE_CLASSES,
@@ -12,15 +12,19 @@ import {
 } from '@/lib/constants';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import type {
+  BuyerDashboardCategoryPieSlice,
   BuyerDashboardDateRange,
   BuyerDashboardTab,
+  BuyerDashboardVendorSummaryResponse,
   RFQItem,
 } from '@/lib/types';
 import {
   buildBuyerDashboardSnapshot,
+  buildBuyerSuppliersDashboardMetrics,
   buildMergedAiOutreachFeed,
   formatInrAmount,
 } from '@/app/buyer/buyerDashboardAnalytics';
+import { fetchBuyerDashboardVendorSummary } from '@/lib/rfqClient';
 import { RFQFollowUpDeepDiveModal } from '@/app/components/Modals';
 import { SyncingIndicator } from '@/app/components/LoadingIndicators';
 import {
@@ -28,6 +32,7 @@ import {
   ChevronRight,
   Plus,
   Search,
+  X,
 } from 'lucide-react';
 
 interface CommandCenterProps {
@@ -40,7 +45,6 @@ interface CommandCenterProps {
 export default function CommandCenter({
   onNavigateToWizard,
   onNavigateToMatrix,
-  onNavigateToDirectory,
 }: CommandCenterProps) {
   const {
     rfqs,
@@ -53,10 +57,11 @@ export default function CommandCenter({
     openRFQDeepDive,
     isLoadingRFQs,
     isLoadingAIFeed,
+    ensureAIFeed,
   } = useApp();
 
   const [activeTab, setActiveTab] = useState<BuyerDashboardTab>('overview');
-  const [dateRange, setDateRange] = useState<BuyerDashboardDateRange>('30d');
+  const [dateRange, setDateRange] = useState<BuyerDashboardDateRange>('7d');
   const [selectedCategory, setSelectedCategory] = useState<string>('All categories');
   const [rfqSearchTerm, setRfqSearchTerm] = useState<string>('');
   const [rfqSourceFilter, setRfqSourceFilter] = useState<
@@ -65,6 +70,14 @@ export default function CommandCenter({
   const [feedChannelFilter, setFeedChannelFilter] = useState<
     'all' | 'call' | 'whatsapp' | 'sms' | 'email'
   >('all');
+  const [vendorSummary, setVendorSummary] = useState<BuyerDashboardVendorSummaryResponse | null>(null);
+  const vendorSummaryFetchedAtRef = useRef<number>(0);
+  const [invitedPopupOpen, setInvitedPopupOpen] = useState<boolean>(false);
+  const [supplierCategoryMode, setSupplierCategoryMode] = useState<'available' | 'invited'>('available');
+  const [selectedPiePopup, setSelectedPiePopup] = useState<{
+    slice: BuyerDashboardCategoryPieSlice;
+    valueLabel: string;
+  } | null>(null);
 
   const strings = UI_STRINGS.buyerDashboard;
   const activeRangeLabel =
@@ -122,10 +135,44 @@ export default function CommandCenter({
     });
   }, [rfqs, selectedCategory, rfqSourceFilter, rfqSearchTerm]);
 
-  const mergedAiFeed = useMemo(
-    () => buildMergedAiOutreachFeed(aiFeed, rfqs),
-    [aiFeed, rfqs]
+  useEffect(() => {
+    if (activeTab === 'ai_activity' && typeof ensureAIFeed === 'function') {
+      void ensureAIFeed();
+    }
+  }, [activeTab, ensureAIFeed]);
+
+  useEffect(() => {
+    if (activeTab !== 'suppliers') return;
+    const now = Date.now();
+    if (vendorSummary && now - vendorSummaryFetchedAtRef.current < 30_000) {
+      return;
+    }
+    let cancelled = false;
+    void fetchBuyerDashboardVendorSummary().then((summary) => {
+      if (!cancelled && summary) {
+        vendorSummaryFetchedAtRef.current = Date.now();
+        setVendorSummary(summary);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, vendorSummary]);
+
+  const suppliersMetrics = useMemo(
+    () =>
+      buildBuyerSuppliersDashboardMetrics({
+        rfqs,
+        vendorSummary,
+        categoryFilter: selectedCategory === 'All categories' ? 'all' : selectedCategory,
+      }),
+    [rfqs, vendorSummary, selectedCategory]
   );
+
+  const mergedAiFeed = useMemo(() => {
+    if (activeTab !== 'ai_activity') return aiFeed;
+    return buildMergedAiOutreachFeed(aiFeed, rfqs);
+  }, [activeTab, aiFeed, rfqs]);
 
   const filteredFeed = useMemo(() => {
     if (feedChannelFilter === 'all') return mergedAiFeed;
@@ -234,7 +281,9 @@ export default function CommandCenter({
             {strings.kpis.supplierResponseRate}
           </span>
           <div className="text-2xl font-bold text-slate-900 dark:text-white mt-1 tabular-nums">
-            {snapshot.supplierResponseRate}%
+            {formatString(strings.kpis.totalSpendValueTemplate, {
+              lakhs: snapshot.totalSpendLakhs,
+            })}
           </div>
           <span className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400 mt-1.5">
             {formatString(strings.kpis.responseRateDeltaTemplate, {
@@ -248,7 +297,7 @@ export default function CommandCenter({
             {strings.kpis.avgQuotesPerRfq}
           </span>
           <div className="text-2xl font-bold text-slate-900 dark:text-white mt-1 tabular-nums">
-            {snapshot.avgQuotesPerRfq}
+            {snapshot.totalQuotations}
           </div>
           <span className="text-[11px] text-slate-500 dark:text-gray-400 mt-1.5">
             {strings.kpis.avgQuotesTarget}
@@ -440,9 +489,7 @@ export default function CommandCenter({
                         <th className="pb-2 pr-3">{strings.priceSpread.columns.rfq}</th>
                         <th className="pb-2 px-2 whitespace-nowrap">{strings.priceSpread.columns.createdDate}</th>
                         <th className="pb-2 px-2 text-center">{strings.priceSpread.columns.quotes}</th>
-                        <th className="pb-2 px-2 text-right">{strings.priceSpread.columns.l1Quote}</th>
-                        <th className="pb-2 px-2 text-right">{strings.priceSpread.columns.highest}</th>
-                        <th className="pb-2 pl-2 text-right">{strings.priceSpread.columns.spread}</th>
+                        <th className="pb-2 pl-2 text-right">{strings.priceSpread.columns.l1Quote}</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-gray-800/80 text-xs">
@@ -465,17 +512,8 @@ export default function CommandCenter({
                           <td className="py-2.5 px-2 text-center text-slate-700 dark:text-gray-300 tabular-nums">
                             {row.quotesCount}
                           </td>
-                          <td className="py-2.5 px-2 text-right text-slate-700 dark:text-gray-300 tabular-nums">
-                            {formatInrAmount(row.l1Quote)}
-                          </td>
-                          <td className="py-2.5 px-2 text-right text-slate-700 dark:text-gray-300 tabular-nums">
-                            {formatInrAmount(row.highestQuote)}
-                          </td>
                           <td className="py-2.5 pl-2 text-right font-semibold text-emerald-700 dark:text-emerald-400 tabular-nums whitespace-nowrap">
-                            {formatString(strings.priceSpread.spreadCellTemplate, {
-                              amount: formatInrAmount(row.spreadAmount),
-                              percent: row.spreadPercent,
-                            })}
+                            {formatInrAmount(row.l1Quote)}
                           </td>
                         </tr>
                       ))}
@@ -695,9 +733,7 @@ export default function CommandCenter({
                   <th className="pb-2 pr-3">{strings.priceSpread.columns.rfq}</th>
                   <th className="pb-2 px-2 whitespace-nowrap">{strings.priceSpread.columns.createdDate}</th>
                   <th className="pb-2 px-2 text-center">{strings.priceSpread.columns.quotes}</th>
-                  <th className="pb-2 px-2 text-right">{strings.priceSpread.columns.l1Quote}</th>
-                  <th className="pb-2 px-2 text-right">{strings.priceSpread.columns.highest}</th>
-                  <th className="pb-2 pl-2 text-right">{strings.priceSpread.columns.spread}</th>
+                  <th className="pb-2 pl-2 text-right">{strings.priceSpread.columns.l1Quote}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-gray-800 text-xs">
@@ -715,17 +751,8 @@ export default function CommandCenter({
                       {row.createdDate}
                     </td>
                     <td className="py-3 px-2 text-center tabular-nums">{row.quotesCount}</td>
-                    <td className="py-3 px-2 text-right tabular-nums">
-                      {formatInrAmount(row.l1Quote)}
-                    </td>
-                    <td className="py-3 px-2 text-right tabular-nums">
-                      {formatInrAmount(row.highestQuote)}
-                    </td>
                     <td className="py-3 pl-2 text-right font-semibold text-emerald-700 dark:text-emerald-400 tabular-nums">
-                      {formatString(strings.priceSpread.spreadCellTemplate, {
-                        amount: formatInrAmount(row.spreadAmount),
-                        percent: row.spreadPercent,
-                      })}
+                      {formatInrAmount(row.l1Quote)}
                     </td>
                   </tr>
                 ))}
@@ -737,46 +764,287 @@ export default function CommandCenter({
 
       {/* Sub-tab: Suppliers */}
       {activeTab === 'suppliers' && (
-        <section className="rounded-xl border border-slate-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-5 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-base font-bold text-slate-900 dark:text-white">
-              {strings.vendorComparison.title}
-            </h2>
-            {onNavigateToDirectory && (
-              <button
-                type="button"
-                onClick={onNavigateToDirectory}
-                className="text-xs font-semibold text-[#155EEF] dark:text-blue-400 hover:underline"
-              >
-                {strings.vendorComparison.openDirectoryBtn}
-              </button>
-            )}
-          </div>
+        <div className="space-y-4">
+          {/* Row 1: Equal 50/50 Vendor Count Cards (Counts Only, No Response Rate) */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div className="rounded-lg border border-slate-200 dark:border-gray-800 bg-slate-50/70 dark:bg-gray-800/40 p-4">
-              <div className="text-xs text-slate-500 dark:text-gray-400">
-                {strings.vendorComparison.yourVendorsLabel}
+            <div className="rounded-xl border border-slate-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-5">
+              <div className="text-sm font-bold text-[#0F172A] dark:text-white">
+                {strings.suppliersTab.yourVendorsHeading}
               </div>
-              <div className="text-3xl font-bold text-slate-900 dark:text-white mt-1 tabular-nums">
-                {snapshot.vendorComparison.yourVendorsResponseRate}%
+              <div className="text-3xl font-bold text-[#0F172A] dark:text-white mt-2 tabular-nums">
+                {suppliersMetrics.yourVendorsCount.toLocaleString('en-IN')}
+              </div>
+              <div className="text-xs text-slate-500 dark:text-gray-400 mt-1.5">
+                {formatString(strings.suppliersTab.yourVendorsSubTemplate, {
+                  quotes: suppliersMetrics.yourQuotesReceived.toLocaleString('en-IN'),
+                })}
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-slate-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-5">
+              <div className="text-sm font-bold text-[#0F172A] dark:text-white">
+                {strings.suppliersTab.procucevNetworkHeading}
+              </div>
+              <div className="text-3xl font-bold text-[#0F172A] dark:text-white mt-2 tabular-nums">
+                {suppliersMetrics.procucevNetworkVendorsCount.toLocaleString('en-IN')}
+              </div>
+              <div className="text-xs text-slate-500 dark:text-gray-400 mt-1.5">
+                {formatString(strings.suppliersTab.procucevNetworkSubTemplate, {
+                  quotes: suppliersMetrics.procucevQuotesSourced.toLocaleString('en-IN'),
+                })}
+              </div>
+            </div>
+          </div>
+
+          {/* Row 2: Equal 50/50 Clickable Invited Vendor Cards (No Inline Pills or View Breakdown Button) */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <button
+              type="button"
+              onClick={() => setInvitedPopupOpen(true)}
+              className="text-left rounded-xl border border-slate-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-5 hover:border-[#0B63F6] dark:hover:border-blue-500 transition-colors focus:outline-none focus:ring-2 focus:ring-[#0B63F6]"
+            >
+              <div className="text-sm font-bold text-[#0F172A] dark:text-white">
+                {strings.suppliersTab.yourVendorsInvitedHeading}
+              </div>
+              <div className="text-xs text-slate-500 dark:text-gray-400 mt-0.5">
+                {formatString(strings.suppliersTab.invitedAcrossTemplate, {
+                  rfqs: suppliersMetrics.activeRfqsCount,
+                })}
+              </div>
+              <div className="text-3xl font-bold text-[#0F172A] dark:text-white mt-2 tabular-nums">
+                {suppliersMetrics.yourVendorsInvited.toLocaleString('en-IN')}
               </div>
               <div className="text-xs text-slate-500 dark:text-gray-400 mt-1">
-                {strings.vendorComparison.responseRateSub}
+                {strings.suppliersTab.invitedTotalSub}
               </div>
-            </div>
-            <div className="rounded-lg border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/70 dark:bg-emerald-950/30 p-4">
-              <div className="text-xs text-emerald-800 dark:text-emerald-300">
-                {strings.vendorComparison.procucevNetworkLabel}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setInvitedPopupOpen(true)}
+              className="text-left rounded-xl border border-slate-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-5 hover:border-[#0B63F6] dark:hover:border-blue-500 transition-colors focus:outline-none focus:ring-2 focus:ring-[#0B63F6]"
+            >
+              <div className="text-sm font-bold text-[#0F172A] dark:text-white">
+                {strings.suppliersTab.procucevVendorsInvitedHeading}
               </div>
-              <div className="text-3xl font-bold text-emerald-800 dark:text-emerald-300 mt-1 tabular-nums">
-                {snapshot.vendorComparison.procucevNetworkResponseRate}%
+              <div className="text-xs text-slate-500 dark:text-gray-400 mt-0.5">
+                {formatString(strings.suppliersTab.invitedAcrossTemplate, {
+                  rfqs: suppliersMetrics.activeRfqsCount,
+                })}
               </div>
-              <div className="text-xs text-emerald-700 dark:text-emerald-400 mt-1">
-                {strings.vendorComparison.responseRateSub}
+              <div className="text-3xl font-bold text-[#0F172A] dark:text-white mt-2 tabular-nums">
+                {suppliersMetrics.procucevVendorsInvited.toLocaleString('en-IN')}
               </div>
-            </div>
+              <div className="text-xs text-slate-500 dark:text-gray-400 mt-1">
+                {strings.suppliersTab.invitedTotalSub}
+              </div>
+            </button>
           </div>
-        </section>
+
+          {/* Row 3: Two Toggle Buttons & Two Side-by-Side Category Pie Charts */}
+          <section className="rounded-xl border border-slate-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setSupplierCategoryMode('available')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                  supplierCategoryMode === 'available'
+                    ? 'bg-[#0B63F6] text-white'
+                    : 'border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-slate-700 dark:text-gray-300 hover:bg-slate-50 dark:hover:bg-gray-800'
+                }`}
+              >
+                {strings.suppliersTab.toggleAvailable}
+              </button>
+              <button
+                type="button"
+                onClick={() => setSupplierCategoryMode('invited')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                  supplierCategoryMode === 'invited'
+                    ? 'bg-[#0B63F6] text-white'
+                    : 'border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-slate-700 dark:text-gray-300 hover:bg-slate-50 dark:hover:bg-gray-800'
+                }`}
+              >
+                {strings.suppliersTab.toggleInvited}
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              <SupplierCategoryPieChart
+                title={strings.suppliersTab.rfqPieTitle}
+                subtitle={strings.suppliersTab.rfqPieSubtitle}
+                slices={suppliersMetrics.rfqCategoryBreakdown}
+                emptyText={strings.suppliersTab.pieEmpty}
+                onSelectSlice={(slice) =>
+                  setSelectedPiePopup({
+                    slice,
+                    valueLabel: strings.suppliersTab.piePopupRfqLabel,
+                  })
+                }
+              />
+
+              <SupplierCategoryPieChart
+                title={
+                  supplierCategoryMode === 'available'
+                    ? strings.suppliersTab.availableVendorPieTitle
+                    : strings.suppliersTab.invitedVendorPieTitle
+                }
+                subtitle={
+                  supplierCategoryMode === 'available'
+                    ? strings.suppliersTab.availableVendorPieSubtitle
+                    : strings.suppliersTab.invitedVendorPieSubtitle
+                }
+                slices={
+                  supplierCategoryMode === 'available'
+                    ? suppliersMetrics.availableVendorCategories
+                    : suppliersMetrics.invitedVendorCategories
+                }
+                emptyText={strings.suppliersTab.pieEmpty}
+                onSelectSlice={(slice) =>
+                  setSelectedPiePopup({
+                    slice,
+                    valueLabel:
+                      supplierCategoryMode === 'available'
+                        ? strings.suppliersTab.piePopupVendorLabel
+                        : strings.suppliersTab.piePopupInvitedLabel,
+                  })
+                }
+              />
+            </div>
+          </section>
+
+          {/* Shared Floating Popup: Invited Vendors by RFQ */}
+          {invitedPopupOpen && (
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label={strings.suppliersTab.invitedPopupTitle}
+              className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4"
+            >
+              <div className="w-full max-w-lg rounded-xl border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-900 shadow-xl p-5 space-y-3">
+                <div className="flex items-start justify-between gap-3 border-b border-slate-100 dark:border-gray-800 pb-3">
+                  <div>
+                    <h3 className="text-sm font-bold text-[#0F172A] dark:text-white">
+                      {strings.suppliersTab.invitedPopupTitle}
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-gray-400 mt-0.5">
+                      {formatString(strings.suppliersTab.invitedPopupSubtitleTemplate, {
+                        rfqs: suppliersMetrics.activeRfqsCount,
+                      })}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label={strings.suppliersTab.closePopup}
+                    onClick={() => setInvitedPopupOpen(false)}
+                    className="p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-gray-200"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                {suppliersMetrics.rfqInvitedBreakdown.length === 0 ? (
+                  <p className="text-xs text-slate-500 dark:text-gray-400 py-4 text-center">
+                    {strings.suppliersTab.invitedPopupEmpty}
+                  </p>
+                ) : (
+                  <div className="max-h-64 overflow-y-auto divide-y divide-slate-100 dark:divide-gray-800">
+                    {suppliersMetrics.rfqInvitedBreakdown.map((row) => (
+                      <div
+                        key={row.rfqId}
+                        className="py-2 flex items-center justify-between gap-3 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-semibold text-[#0F172A] dark:text-white truncate">
+                            {row.rfqNumber}
+                          </div>
+                          <div className="text-slate-500 dark:text-gray-400 truncate">
+                            {row.title}
+                          </div>
+                        </div>
+                        <div className="shrink-0 font-medium text-slate-700 dark:text-gray-300 tabular-nums">
+                          {formatString(strings.suppliersTab.invitedPopupRowTemplate, {
+                            own: row.yourVendorsInvited.toLocaleString('en-IN'),
+                            network: row.procucevVendorsInvited.toLocaleString('en-IN'),
+                          })}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="flex items-center justify-between gap-3 border-t border-slate-100 dark:border-gray-800 pt-3">
+                  <span className="text-xs font-medium text-slate-600 dark:text-gray-300">
+                    {formatString(strings.suppliersTab.invitedPopupSummaryTemplate, {
+                      own: suppliersMetrics.yourVendorsInvited.toLocaleString('en-IN'),
+                      network: suppliersMetrics.procucevVendorsInvited.toLocaleString('en-IN'),
+                    })}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setInvitedPopupOpen(false)}
+                    className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-gray-700 text-xs font-semibold text-slate-700 dark:text-gray-200 hover:bg-slate-50 dark:hover:bg-gray-800"
+                  >
+                    {strings.suppliersTab.closePopup}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Floating Popup: Category Pie Slice Details */}
+          {selectedPiePopup && (
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label={selectedPiePopup.slice.name}
+              className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4"
+            >
+              <div className="w-full max-w-sm rounded-xl border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-900 shadow-xl p-5 space-y-3">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span
+                      className="w-3 h-3 rounded-full shrink-0"
+                      style={{ backgroundColor: selectedPiePopup.slice.color }}
+                    />
+                    <h3 className="text-sm font-bold text-[#0F172A] dark:text-white truncate">
+                      {selectedPiePopup.slice.name}
+                    </h3>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label={strings.suppliersTab.closePopup}
+                    onClick={() => setSelectedPiePopup(null)}
+                    className="p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-gray-200"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+                <div className="text-xs text-slate-600 dark:text-gray-300 space-y-1">
+                  <div>
+                    {selectedPiePopup.valueLabel}:{' '}
+                    <span className="font-bold text-[#0F172A] dark:text-white tabular-nums">
+                      {selectedPiePopup.slice.count.toLocaleString('en-IN')}
+                    </span>
+                  </div>
+                  <div>
+                    {formatString(strings.suppliersTab.piePopupShareTemplate, {
+                      percent: selectedPiePopup.slice.percent,
+                    })}
+                  </div>
+                </div>
+                <div className="flex justify-end pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedPiePopup(null)}
+                    className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-gray-700 text-xs font-semibold text-slate-700 dark:text-gray-200 hover:bg-slate-50 dark:hover:bg-gray-800"
+                  >
+                    {strings.suppliersTab.closePopup}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
       )}
 
       {/* Sub-tab: RFQs */}
@@ -980,6 +1248,161 @@ export default function CommandCenter({
           rfq={selectedRFQForDeepDive}
         />
       )}
+    </div>
+  );
+}
+
+interface SupplierCategoryPieChartProps {
+  title: string;
+  subtitle: string;
+  slices: BuyerDashboardCategoryPieSlice[];
+  emptyText: string;
+  onSelectSlice: (slice: BuyerDashboardCategoryPieSlice) => void;
+}
+
+function SupplierCategoryPieChart({
+  title,
+  subtitle,
+  slices,
+  emptyText,
+  onSelectSlice,
+}: SupplierCategoryPieChartProps) {
+  const total = slices.reduce((sum, s) => sum + s.count, 0);
+  if (slices.length === 0 || total === 0) {
+    return (
+      <div className="space-y-3">
+        <div>
+          <h3 className="text-sm font-bold text-[#0F172A] dark:text-white">{title}</h3>
+          <p className="text-xs text-slate-500 dark:text-gray-400">{subtitle}</p>
+        </div>
+        <div className="rounded-lg border border-dashed border-slate-200 dark:border-gray-800 py-8 text-center text-xs text-slate-500 dark:text-gray-400">
+          {emptyText}
+        </div>
+      </div>
+    );
+  }
+
+  const cx = 72;
+  const cy = 72;
+  const r = 64;
+
+  const handleSliceKeyDown = (e: React.KeyboardEvent, slice: BuyerDashboardCategoryPieSlice) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      onSelectSlice(slice);
+    }
+  };
+
+  let cumulativeAngle = -Math.PI / 2;
+  const segments = slices.map((slice) => {
+    const ratio = slice.count / total;
+    const sweep = ratio * Math.PI * 2;
+    const startAngle = cumulativeAngle;
+    const endAngle = cumulativeAngle + sweep;
+    cumulativeAngle = endAngle;
+
+    const midAngle = startAngle + sweep / 2;
+    const labelX = cx + r * 0.62 * Math.cos(midAngle);
+    const labelY = cy + r * 0.62 * Math.sin(midAngle);
+
+    const x1 = cx + r * Math.cos(startAngle);
+    const y1 = cy + r * Math.sin(startAngle);
+    const x2 = cx + r * Math.cos(endAngle);
+    const y2 = cy + r * Math.sin(endAngle);
+    const largeArc = sweep > Math.PI ? 1 : 0;
+
+    const pathD =
+      slices.length === 1 || sweep >= Math.PI * 1.999
+        ? ''
+        : `M ${cx} ${cy} L ${x1.toFixed(2)} ${y1.toFixed(2)} A ${r} ${r} 0 ${largeArc} 1 ${x2.toFixed(2)} ${y2.toFixed(2)} Z`;
+
+    return { slice, pathD, labelX, labelY };
+  });
+
+  return (
+    <div className="space-y-3">
+      <div>
+        <h3 className="text-sm font-bold text-[#0F172A] dark:text-white">{title}</h3>
+        <p className="text-xs text-slate-500 dark:text-gray-400">{subtitle}</p>
+      </div>
+
+      <div className="flex flex-col sm:flex-row items-center gap-4">
+        <svg
+          viewBox="0 0 144 144"
+          className="w-36 h-36 shrink-0"
+          role="img"
+          aria-label={title}
+        >
+          {segments.map(({ slice, pathD, labelX, labelY }) => (
+            <g key={slice.id}>
+              {pathD ? (
+                <path
+                  d={pathD}
+                  fill={slice.color}
+                  stroke="#ffffff"
+                  strokeWidth="2"
+                  className="cursor-pointer hover:opacity-90 transition-opacity"
+                  role="button"
+                  tabIndex={0}
+                  aria-label={`${slice.name}: ${slice.count} (${slice.percent}%)`}
+                  onClick={() => onSelectSlice(slice)}
+                  onKeyDown={(e) => handleSliceKeyDown(e, slice)}
+                />
+              ) : (
+                <circle
+                  cx={cx}
+                  cy={cy}
+                  r={r}
+                  fill={slice.color}
+                  stroke="#ffffff"
+                  strokeWidth="2"
+                  className="cursor-pointer hover:opacity-90 transition-opacity"
+                  role="button"
+                  tabIndex={0}
+                  aria-label={`${slice.name}: ${slice.count} (${slice.percent}%)`}
+                  onClick={() => onSelectSlice(slice)}
+                  onKeyDown={(e) => handleSliceKeyDown(e, slice)}
+                />
+              )}
+                {slice.percent >= 8 && (
+                  <text
+                    x={slices.length === 1 ? cx : labelX}
+                    y={slices.length === 1 ? cy : labelY}
+                    textAnchor="middle"
+                    dominantBaseline="central"
+                    className="fill-white text-[9px] font-bold pointer-events-none select-none"
+                  >
+                    {Math.round(slice.percent)}%
+                  </text>
+                )}
+              </g>
+            ))}
+          </svg>
+
+          <div className="flex-1 w-full min-w-0 space-y-1.5">
+            {slices.map((slice) => (
+              <button
+                key={slice.id}
+                type="button"
+                onClick={() => onSelectSlice(slice)}
+                className="w-full flex items-center justify-between gap-2 px-2 py-1 rounded-md text-left text-xs hover:bg-slate-50 dark:hover:bg-gray-800/60 transition-colors"
+              >
+                <span className="flex items-center gap-2 min-w-0">
+                  <span
+                    className="w-2.5 h-2.5 rounded-full shrink-0"
+                    style={{ backgroundColor: slice.color }}
+                  />
+                  <span className="text-slate-700 dark:text-gray-200 truncate">
+                    {slice.name}
+                  </span>
+                </span>
+                <span className="font-semibold text-[#0F172A] dark:text-white tabular-nums shrink-0">
+                  {slice.percent}%
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
     </div>
   );
 }

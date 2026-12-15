@@ -447,7 +447,7 @@ describe('Document Vault Queries', () => {
         '/uploads/renamed.pdf',
         'New pitch description',
         0,
-        expect.any(Date),
+        expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
         'doc_pg_101',
       ]);
       expect(options).toEqual({ d1: true });
@@ -459,7 +459,7 @@ describe('Document Vault Queries', () => {
 
       await documentVaultQueries.updateDocument('doc_pg_101', { fileSize: null });
 
-      expect(querySpy.mock.calls[0][1]).toEqual([null, expect.any(Date), 'doc_pg_101']);
+      expect(querySpy.mock.calls[0][1]).toEqual([null, expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/), 'doc_pg_101']);
     });
 
     it('returns null when no row is updated', async () => {

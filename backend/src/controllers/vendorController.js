@@ -3,6 +3,7 @@ const vendorDossierExtensions = require('./vendorDossierExtensions');
 
 const storeService = require('../services/storeService');
 const domainQueries = require('../db/domainQueries');
+const vendorStatSnapshotQueries = require('../db/vendorStatSnapshotQueries');
 const pool = require('../db/pool');
 const { isD1Overloaded } = require('../db/d1Bridge');
 const identityQueries = require('../db/identityQueries');
@@ -3679,8 +3680,120 @@ async function authenticateVendorDirectory(req, res, next) {
   }
 }
 
+function tallyNetworkVendorCategories(vendors = [], buyerIds = null) {
+  let yourVendorsCount = 0;
+  let procucevNetworkVendorsCount = 0;
+  const networkCategoryCounts = {};
+
+  for (const v of vendors) {
+    if (!v || isVendorInactive(v)) continue;
+    const ownerId = v.buyerId || v.buyerAccountId || '';
+    if (ownerId) {
+      if (!buyerIds || buyerIds.has(String(ownerId).toLowerCase())) {
+        yourVendorsCount += 1;
+      }
+      continue;
+    }
+    procucevNetworkVendorsCount += 1;
+    const cat = String(v.majorCategory || v.category || '').trim().toLowerCase();
+    if (cat) {
+      networkCategoryCounts[cat] = (networkCategoryCounts[cat] || 0) + 1;
+    }
+  }
+
+  return { yourVendorsCount, procucevNetworkVendorsCount, networkCategoryCounts };
+}
+
+/**
+ * Returns live vendor counts and category distribution for the Buyer Dashboard Suppliers tab.
+ * Uses vendor_stat_snapshots + indexed buyer-scoped queries on D1 (never full-table scans).
+ */
+async function getBuyerDashboardVendorSummary(req, res, next) {
+  try {
+    const user = req.user;
+    let buyerAccount = null;
+    let buyerId = '';
+    if (user?.role === 'buyer') {
+      buyerAccount = await resolveBuyerAccountForUser(user);
+      buyerId = String(buyerAccount?.id || user.sub || user.email || '');
+    } else if (req.query?.buyerId && req.query.buyerId !== 'all') {
+      buyerId = String(req.query.buyerId).trim();
+    }
+
+    let yourVendorsCount = 0;
+    let procucevNetworkVendorsCount = 0;
+    let networkCategoryCounts = {};
+    let snapshotCutoffDate = null;
+
+    if (pool.hasStorage()) {
+      const totals = await vendorStatSnapshotQueries.getVendorTotals();
+      const snapshotCategories = await vendorStatSnapshotQueries.getPublicVendorCategoryCounts({ activeOnly: true });
+
+      if (buyerId) {
+        const ownPage = await domainQueries.getVendorsPageFromDB({
+          limit: 1,
+          offset: 0,
+          scopedBuyerId: buyerId,
+          buyerUploadedOnly: true,
+          activeOnly: true,
+        });
+        yourVendorsCount = Number(ownPage?.total) || 0;
+      } else if (totals) {
+        yourVendorsCount = Number(totals.buyerUploaded) || 0;
+      }
+
+      if (totals) {
+        procucevNetworkVendorsCount = Number(totals.publicActive ?? totals.networkSuppliers) || 0;
+        snapshotCutoffDate = totals.cutoffDate || null;
+      } else {
+        const publicPage = await domainQueries.getVendorsPageFromDB({
+          limit: 1,
+          offset: 0,
+          publicOnly: true,
+          activeOnly: true,
+        });
+        procucevNetworkVendorsCount = Number(publicPage?.total) || 0;
+      }
+
+      if (snapshotCategories) {
+        networkCategoryCounts = snapshotCategories;
+      } else if (procucevNetworkVendorsCount <= 5000) {
+        const fallbackVendors = await storeService.getVendors();
+        networkCategoryCounts = tallyNetworkVendorCategories(fallbackVendors).networkCategoryCounts;
+      }
+    } else {
+      const allVendors = await storeService.getVendors();
+      const scopeIds = buyerAccount
+        ? buyerScopeIdsFor(user, buyerAccount)
+        : (buyerId ? [buyerId] : null);
+      const buyerIds = scopeIds ? new Set(scopeIds.map((id) => String(id).toLowerCase())) : null;
+      ({ yourVendorsCount, procucevNetworkVendorsCount, networkCategoryCounts } =
+        tallyNetworkVendorCategories(allVendors, buyerIds));
+    }
+
+    logger.info('Fetched buyer dashboard vendor summary', {
+      hasBuyerScope: Boolean(buyerId),
+      yourVendorsCount,
+      procucevNetworkVendorsCount,
+      categoryCount: Object.keys(networkCategoryCounts).length,
+      role: user && user.role,
+    }, 'VENDOR_CONTROLLER');
+
+    return res.json({
+      yourVendorsCount,
+      procucevNetworkVendorsCount,
+      networkCategoryCounts,
+      snapshotCutoffDate,
+    });
+  } catch (err) {
+    logger.error('Error fetching buyer dashboard vendor summary', err, 'VENDOR_CONTROLLER');
+    return next(err);
+  }
+}
+
 module.exports = {
   getVendors,
+  getBuyerDashboardVendorSummary,
   getVendorById,
   getVendorRfqCredits,
   createVendor,

@@ -2,6 +2,7 @@ const request = require('supertest');
 const app = require('../src/app');
 const rfqController = require('../src/controllers/rfqController');
 const storeService = require('../src/services/storeService');
+const mailerService = require('../src/services/mailerService');
 const whatsAppService = require('../src/services/whatsAppService');
 const smsService = require('../src/services/smsService');
 const { authHeader, TEST_USERS } = require('./testHelpers');
@@ -64,9 +65,10 @@ describe('Batch Chaser & Purchase Order API', () => {
     jest.spyOn(whatsAppService, 'sendRFQInvitationWhatsApp').mockResolvedValue({ success: true, messageId: 'wa-http' });
     jest.spyOn(smsService, 'sendRFQChaserSms').mockResolvedValue({ success: true, messageId: 'sms-http' });
 
+    // A category manager may include the call channel.
     const res = await request(app)
       .post(`/api/rfqs/${chaserRfqId}/batch-chaser`)
-      .set(authHeader('buyer'))
+      .set(authHeader('category_manager'))
       .send({ channels: ['call', 'whatsapp', 'sms'] });
 
     expect(res.statusCode).toBe(200);
@@ -77,6 +79,69 @@ describe('Batch Chaser & Purchase Order API', () => {
     // Two vendors on three channels each: six per-channel rows, the voice calls included.
     expect(res.body.results).toHaveLength(6);
     expect(res.body.results.filter((r) => r.channel === 'call').every((r) => r.status === 'not_configured')).toBe(true);
+  });
+
+  test('a buyer may include the call channel; an admin is refused with 403 when it does', async () => {
+    jest.spyOn(whatsAppService, 'sendRFQInvitationWhatsApp').mockResolvedValue({ success: true, messageId: 'wa-buyer' });
+    jest.spyOn(smsService, 'sendRFQChaserSms').mockResolvedValue({ success: true, messageId: 'sms-buyer' });
+
+    const buyerWithCall = await request(app)
+      .post(`/api/rfqs/${chaserRfqId}/batch-chaser`)
+      .set(authHeader('buyer'))
+      .send({ channels: ['call', 'whatsapp', 'sms'] });
+    expect(buyerWithCall.statusCode).toBe(200);
+    expect(buyerWithCall.body.sentCount).toBe(4);
+
+    whatsAppService.clearWhatsAppThrottleCache();
+    smsService.clearSmsThrottleCache();
+    whatsAppService.sendRFQInvitationWhatsApp.mockClear();
+    const adminWithCall = await request(app)
+      .post(`/api/rfqs/${chaserRfqId}/batch-chaser`)
+      .set(authHeader('admin'))
+      .send({ channels: ['call', 'whatsapp', 'sms'] });
+    expect(adminWithCall.statusCode).toBe(403);
+    expect(adminWithCall.body.error).toBe('Only buyers and category managers can place calls to vendors.');
+    expect(whatsAppService.sendRFQInvitationWhatsApp).not.toHaveBeenCalled();
+  });
+
+  test('a closed RFQ refuses the call channel with 400 closed; WhatsApp and SMS alone are unchanged', async () => {
+    jest.spyOn(whatsAppService, 'sendRFQInvitationWhatsApp').mockResolvedValue({ success: true, messageId: 'wa-closed' });
+    jest.spyOn(smsService, 'sendRFQChaserSms').mockResolvedValue({ success: true, messageId: 'sms-closed' });
+    // The same RFQ, read back as closed.
+    const openRfq = await storeService.getRFQByIdAsync(chaserRfqId);
+    jest.spyOn(storeService, 'getRFQByIdAsync').mockResolvedValue({ ...openRfq, status: 'Closed' });
+    const closed = { id: chaserRfqId };
+
+    const withCall = await request(app)
+      .post(`/api/rfqs/${closed.id}/batch-chaser`)
+      .set(authHeader('buyer'))
+      .send({ channels: ['call', 'whatsapp'] });
+    expect(withCall.statusCode).toBe(400);
+    expect(withCall.body).toMatchObject({ closed: true, error: 'This RFQ is closed, so the vendor was not called.' });
+    expect(whatsAppService.sendRFQInvitationWhatsApp).not.toHaveBeenCalled();
+
+    const callVendor = await request(app)
+      .post(`/api/rfqs/${closed.id}/call-vendor`)
+      .set(authHeader('category_manager'))
+      .send({ vendorName: 'Chaser Target One' });
+    expect(callVendor.statusCode).toBe(400);
+    expect(callVendor.body.closed).toBe(true);
+  });
+
+  test('POST /api/rfqs/:id/call-vendor is refused for an admin', async () => {
+    const res = await request(app)
+      .post(`/api/rfqs/${chaserRfqId}/call-vendor`)
+      .set(authHeader('admin'))
+      .send({ vendorName: 'any' });
+    expect(res.statusCode).toBe(403);
+  });
+
+  test('POST /api/rfqs/:id/call-vendor lets a buyer through the role check', async () => {
+    const res = await request(app)
+      .post(`/api/rfqs/${chaserRfqId}/call-vendor`)
+      .set(authHeader('buyer'))
+      .send({ vendorName: 'any' });
+    expect(res.statusCode).not.toBe(403);
   });
 
   test('triggerBatchChaser invokes WhatsApp and SMS senders for vendors with phones', async () => {
@@ -646,6 +711,112 @@ describe('Batch Chaser & Purchase Order API', () => {
       expect(res.statusCode).toBe(201);
       expect(res.body.success).toBe(true);
       expect(res.body.data.message).toBe('What is the required delivery schedule?');
+    });
+  });
+
+  describe('Single-vendor Email chaser support via /batch-chaser', () => {
+    test('dispatches a targeted single-vendor email reminder with customNote and updates followUpData.email24h', async () => {
+      const rfq = storeService.getRFQById(chaserRfqId);
+      const targetVendor = rfq.assignedVendors[0];
+      const mailSpy = jest
+        .spyOn(mailerService, 'sendRfqInviteEmail')
+        .mockResolvedValue({ sent: true, messageId: 'mail-chaser-1' });
+
+      const builtHtml = mailerService.buildRfqInviteEmail(targetVendor.email, {
+        rfq,
+        vendor: targetVendor,
+        isReminder: true,
+        customNote: 'Urgent quote needed by 5 PM',
+      }).html;
+      expect(builtHtml).toContain('Urgent quote needed by 5 PM');
+
+      const res = await request(app)
+        .post(`/api/rfqs/${chaserRfqId}/batch-chaser`)
+        .set(authHeader('buyer'))
+        .send({
+          channels: ['email'],
+          vendorId: targetVendor.id,
+          vendorName: targetVendor.name,
+          customNote: 'Urgent quote needed by 5 PM',
+        });
+
+      expect(res.statusCode).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(res.body.sentCount).toBe(1);
+      expect(res.body.results).toEqual([
+        expect.objectContaining({
+          vendorId: targetVendor.id,
+          channel: 'email',
+          status: 'sent',
+          success: true,
+          messageId: 'mail-chaser-1',
+        }),
+      ]);
+      expect(mailSpy).toHaveBeenCalledTimes(1);
+      expect(mailSpy).toHaveBeenCalledWith(
+        targetVendor.email,
+        expect.objectContaining({
+          rfq: expect.objectContaining({ id: chaserRfqId }),
+          isReminder: true,
+          customNote: 'Urgent quote needed by 5 PM',
+        })
+      );
+
+      const updated = storeService.getRFQById(chaserRfqId);
+      const fupVendor = updated.followUpData.vendors.find((v) => v.vendorId === targetVendor.id);
+      expect(fupVendor.email24h).toEqual(
+        expect.objectContaining({
+          status: 'sent',
+          sent: true,
+          is24hReminderSent: true,
+          messageId: 'mail-chaser-1',
+        })
+      );
+    });
+
+    test('handles missing vendor email (skipped 422) and mailer throw (failed 503)', async () => {
+      const rfqNoEmail = storeService.createRFQ(
+        {
+          title: 'RFQ vendor missing email',
+          category: 'Engineering Spares - Mechanical',
+          assignedVendors: [{ id: 'v-nomail', name: 'No Mail Vendor', phone: '9000000099' }],
+        },
+        testBuyerAccount
+      );
+
+      const skippedRes = await request(app)
+        .post(`/api/rfqs/${rfqNoEmail.id}/batch-chaser`)
+        .set(authHeader('buyer'))
+        .send({ channels: ['email'], vendorId: 'v-nomail' });
+
+      expect(skippedRes.statusCode).toBe(422);
+      expect(skippedRes.body.results[0].status).toBe('skipped');
+      expect(skippedRes.body.results[0].error).toBe(CHASER_OUTREACH_MESSAGES.NO_EMAIL_ON_RECORD);
+
+      jest.spyOn(mailerService, 'sendRfqInviteEmail').mockRejectedValueOnce(new Error('SMTP timeout'));
+      const rfq = storeService.getRFQById(chaserRfqId);
+      const failedRes = await request(app)
+        .post(`/api/rfqs/${chaserRfqId}/batch-chaser`)
+        .set(authHeader('buyer'))
+        .send({ channels: ['email'], vendorName: rfq.assignedVendors[0].name });
+
+      expect(failedRes.statusCode).toBe(503);
+      expect(failedRes.body.results[0].status).toBe('failed');
+      expect(failedRes.body.results[0].error).toBe('SMTP timeout');
+
+      // Also cover mailer returning { sent: false, reason } + contact fallback from followUpData
+      jest.spyOn(mailerService, 'sendRfqInviteEmail').mockResolvedValueOnce({ sent: false, reason: 'Daily quota reached' });
+      const declinedRes = await request(app)
+        .post(`/api/rfqs/${chaserRfqId}/batch-chaser`)
+        .set(authHeader('buyer'))
+        .send({ channels: ['email'], vendorName: rfq.assignedVendors[0].name });
+      expect(declinedRes.statusCode).toBe(503);
+      expect(declinedRes.body.results[0].error).toBe('Daily quota reached');
+
+      // Cover cold-start getRFQByIdAsync fallback in triggerBatchChaser
+      jest.spyOn(storeService, 'getRFQById').mockReturnValueOnce(null);
+      jest.spyOn(storeService, 'getRFQByIdAsync').mockResolvedValueOnce(null);
+      expect(await storeService.triggerBatchChaser('missing-async-rfq', ['email'])).toBeNull();
     });
   });
 });

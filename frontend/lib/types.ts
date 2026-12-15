@@ -4564,7 +4564,7 @@ export type BuyerDashboardTab = 'overview' | 'quote_intelligence' | 'suppliers' 
 
 export type BuyerDashboardDateRange = '7d' | '30d' | '90d' | 'all';
 
-export type BuyerDashboardActionBadge = 'COMPARE' | 'ESCALATE' | 'WEAK' | 'EXPIRING';
+export type BuyerDashboardActionBadge = 'COMPARE' | 'STEP IN' | 'FOLLOWUP' | 'EXPIRING';
 
 export interface BuyerDashboardFunnelStage {
   id: string;
@@ -4625,6 +4625,8 @@ export interface BuyerDashboardAnalyticsSnapshot {
   awaitingCount: number;
   quotedCount: number;
   readyCount: number;
+  totalSpendLakhs: number;
+  totalQuotations: number;
   supplierResponseRate: number;
   responseRateDeltaPts: number;
   avgQuotesPerRfq: number;
@@ -4649,4 +4651,42 @@ export interface BuyerDashboardAnalyticsSnapshot {
   sameVendorL1Count: number;
   aiContactedVendors: number;
   aiSavedHours: number;
+}
+
+export interface BuyerDashboardVendorSummaryResponse {
+  yourVendorsCount: number;
+  procucevNetworkVendorsCount: number;
+  networkCategoryCounts: Record<string, number>;
+  snapshotCutoffDate: string | null;
+}
+
+export interface BuyerDashboardSupplierRfqBreakdownRow {
+  rfqId: string;
+  rfqNumber: string;
+  title: string;
+  category: string;
+  yourVendorsInvited: number;
+  procucevVendorsInvited: number;
+}
+
+export interface BuyerDashboardCategoryPieSlice {
+  id: string;
+  name: string;
+  count: number;
+  percent: number;
+  color: string;
+}
+
+export interface BuyerDashboardSuppliersMetrics {
+  yourVendorsCount: number;
+  procucevNetworkVendorsCount: number;
+  yourQuotesReceived: number;
+  procucevQuotesSourced: number;
+  yourVendorsInvited: number;
+  procucevVendorsInvited: number;
+  activeRfqsCount: number;
+  rfqInvitedBreakdown: BuyerDashboardSupplierRfqBreakdownRow[];
+  rfqCategoryBreakdown: BuyerDashboardCategoryPieSlice[];
+  availableVendorCategories: BuyerDashboardCategoryPieSlice[];
+  invitedVendorCategories: BuyerDashboardCategoryPieSlice[];
 }

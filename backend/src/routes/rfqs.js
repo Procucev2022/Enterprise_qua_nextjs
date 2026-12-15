@@ -73,7 +73,8 @@ router.post('/:id/batch-chaser', authenticate, rfqController.triggerBatchChaser)
 router.post(
   '/:id/call-vendor',
   authenticate,
-  requireRole('buyer', 'category_manager', 'admin'),
+  // Manual calls are for buyers and category managers (see MANUAL_CALL_ROLES in rfqController).
+  requireRole('buyer', 'category_manager'),
   rfqController.initiateVendorCall
 );
 router.post('/:id/approve-po', authenticate, rfqController.approvePO);
