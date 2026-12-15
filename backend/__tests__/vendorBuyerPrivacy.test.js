@@ -134,8 +134,8 @@ describe('Vendor Dashboard — Hide Buyer Details for 48 Hours', () => {
     expect(singleRes.body.data.buyerPhone).toBe(sampleRfq.buyerPhone);
   });
 
-  test('after 50 hours from earliest bid submission, buyer details are hidden again', async () => {
-    // Add quote submitted 51 hours ago (> 50 hours)
+  test('after 48/50 hours from earliest bid submission, buyer name and company remain visible', async () => {
+    // Add quote submitted 51 hours ago (> 48 hours)
     const fiftyOneHoursAgo = new Date(Date.now() - 51 * 60 * 60 * 1000).toISOString();
     storeService.rfqs[0].quotes = [
       {
@@ -153,11 +153,11 @@ describe('Vendor Dashboard — Hide Buyer Details for 48 Hours', () => {
       .set('Authorization', `Bearer ${vendorToken}`);
 
     expect(singleRes.status).toBe(200);
-    expect(singleRes.body.data.buyerDetailsHidden).toBe(true);
-    expect(singleRes.body.data.buyerName).toBe('');
-    expect(singleRes.body.data.buyerCompany).toBe('');
-    expect(singleRes.body.data.buyerEmail).toBe('');
-    expect(singleRes.body.data.buyerPhone).toBe('');
+    expect(singleRes.body.data.buyerDetailsHidden).toBe(false);
+    expect(singleRes.body.data.buyerName).toBe(sampleRfq.buyerName);
+    expect(singleRes.body.data.buyerCompany).toBe(sampleRfq.buyerCompany);
+    expect(singleRes.body.data.buyerEmail).toBe(sampleRfq.buyerEmail);
+    expect(singleRes.body.data.buyerPhone).toBe(sampleRfq.buyerPhone);
   });
 
   test('direct buyer-invited RFQs (Mode 1 or buyer-uploaded Mode 2) always expose buyer details', async () => {

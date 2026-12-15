@@ -1273,19 +1273,6 @@ function applyVendorBuyerContactPrivacy(rfq, vendorRecord) {
     .filter((t) => t > 0);
 
   const firstSubmittedAt = submissionTimes.length > 0 ? Math.min(...submissionTimes) : 0;
-  const hasElapsed50h =
-    firstSubmittedAt > 0 && Date.now() >= firstSubmittedAt + VENDOR_BUYER_VISIBILITY_WINDOW_MS;
-
-  if (!isDirectBuyer && hasElapsed50h) {
-    return {
-      ...rfq,
-      quotes: vendorQuotes,
-      ...STRIPPED_BUYER_FIELDS,
-      buyerDetailsHidden: true,
-      buyerDetailsHiddenUntil: undefined,
-      buyerDetailsHiddenReason: 'Buyer contact details visibility window (50 hours post-submission) has elapsed.',
-    };
-  }
 
   const buyerAccount =
     rfq.buyerAccountId && typeof storeService.getBuyerAccountById === 'function'

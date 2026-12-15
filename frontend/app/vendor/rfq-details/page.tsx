@@ -77,10 +77,10 @@ function scopeVendorRfq(
     .filter((t) => t > 0);
   const firstSubmittedAt = submissionTimes.length > 0 ? Math.min(...submissionTimes) : 0;
   const isSubmitted = submittedQuotes.length > 0;
-  const hasElapsed50h = Boolean(
-    isSubmitted && firstSubmittedAt > 0 && Date.now() >= firstSubmittedAt + 50 * 60 * 60 * 1000
+  const isWithin48h = Boolean(
+    isSubmitted && firstSubmittedAt > 0 && Date.now() - firstSubmittedAt < 48 * 60 * 60 * 1000
   );
-  const isBuyerHidden = Boolean(rfq.buyerDetailsHidden) || !isSubmitted || hasElapsed50h;
+  const isBuyerHidden = Boolean(rfq.buyerDetailsHidden) || !isSubmitted || isWithin48h;
   const canViewBuyerDetails = !isBuyerHidden;
 
   return {
