@@ -11,6 +11,9 @@ import {
   formatIndianDateTime,
   isBuyerQuotesSealed,
   canViewUnmaskedVendorContacts,
+  canPlaceManualCalls,
+  isRfqClosedForCalls,
+  STORE_MESSAGES,
   resolveFollowUpVendorEmail,
   resolveFollowUpVendorPhone,
 } from '@/lib/constants';
@@ -815,16 +818,19 @@ export function MultiChannelChaserModal({
   initialChannel = 'whatsapp',
   hidePhone = false,
 }: MultiChannelChaserModalProps) {
-  const { triggerChannelChaser } = useApp();
-  const [selectedChannel, setSelectedChannel] = useState<'call' | 'whatsapp' | 'sms' | 'email'>(initialChannel);
+  const { triggerChannelChaser, currentRole } = useApp();
+  // Only buyers and category managers may place calls; for everyone else the call option is hidden.
+  const canCall = canPlaceManualCalls(currentRole);
+  const startChannel = initialChannel === 'call' && !canCall ? 'whatsapp' : initialChannel;
+  const [selectedChannel, setSelectedChannel] = useState<'call' | 'whatsapp' | 'sms' | 'email'>(startChannel);
   const [phone, setPhone] = useState(hidePhone ? '' : vendorPhone || '');
   const [template, setTemplate] = useState('urgent_reminder');
   const [customMsg, setCustomMsg] = useState(() => buildUrgentReminderMessage(vendorName, rfqNumber));
   const [callScript, setCallScript] = useState(() => buildCallScript(rfqNumber));
 
   useEffect(() => {
-    setSelectedChannel(initialChannel);
-  }, [initialChannel]);
+    setSelectedChannel(startChannel);
+  }, [startChannel]);
 
   // Sync phone and message content whenever the modal re-opens for a different vendor
   useEffect(() => {
@@ -887,18 +893,20 @@ export function MultiChannelChaserModal({
         </div>
 
         {/* Channel Switcher Tabs */}
-        <div className="grid grid-cols-4 gap-1.5 my-4 p-1 bg-slate-100 dark:bg-gray-800/80 rounded-xl">
-          <button
-            type="button"
-            onClick={() => setSelectedChannel('call')}
-            className={`py-2 text-xs font-bold rounded-lg flex items-center justify-center gap-1 transition-all ${
-              selectedChannel === 'call'
-                ? 'bg-white dark:bg-gray-900 text-purple-700 dark:text-purple-300 shadow-sm border border-slate-200 dark:border-gray-700'
-                : 'text-slate-600 dark:text-gray-400 hover:text-slate-900 dark:hover:text-gray-200'
-            }`}
-          >
-            <span>📞</span> AI Voice Call
-          </button>
+        <div className={`grid ${canCall ? 'grid-cols-4' : 'grid-cols-3'} gap-1.5 my-4 p-1 bg-slate-100 dark:bg-gray-800/80 rounded-xl`}>
+          {canCall && (
+            <button
+              type="button"
+              onClick={() => setSelectedChannel('call')}
+              className={`py-2 text-xs font-bold rounded-lg flex items-center justify-center gap-1 transition-all ${
+                selectedChannel === 'call'
+                  ? 'bg-white dark:bg-gray-900 text-purple-700 dark:text-purple-300 shadow-sm border border-slate-200 dark:border-gray-700'
+                  : 'text-slate-600 dark:text-gray-400 hover:text-slate-900 dark:hover:text-gray-200'
+              }`}
+            >
+              <span>📞</span> AI Voice Call
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setSelectedChannel('whatsapp')}
@@ -1289,6 +1297,7 @@ export function RFQFollowUpDeepDiveModal({ isOpen, onClose, rfq }: RFQFollowUpDe
     currentUserSession,
   } = useApp();
   const canViewVendorContacts = canViewUnmaskedVendorContacts(currentUserSession, currentRole);
+  const canCallVendors = canPlaceManualCalls(currentRole);
   const [activeChannelTab, setActiveChannelTab] = useState<'all' | 'sms' | 'call' | 'whatsapp' | 'email'>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [activeVendorModal, setActiveVendorModal] = useState<{
@@ -1855,20 +1864,27 @@ export function RFQFollowUpDeepDiveModal({ isOpen, onClose, rfq }: RFQFollowUpDe
                     </td>
                     <td className="border border-slate-200 dark:border-gray-700 px-2.5 py-2 whitespace-nowrap">
                       <div className="flex items-center gap-1 flex-nowrap">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setActiveVendorModal({
-                              vendorName: row.displayVendorName,
-                              vendorPhone: row.resolvedVendorPhone || undefined,
-                              vendorType: row.vendorType,
-                              channel: 'call',
-                            })
-                          }
-                          className="px-2 py-1 rounded bg-pink-50 dark:bg-purple-900/40 text-pink-700 dark:text-purple-300 border border-pink-200 dark:border-purple-700/50 hover:bg-pink-100 dark:hover:bg-purple-900/70 font-bold text-[10px] transition-colors"
-                        >
-                          Call
-                        </button>
+                        {canCallVendors && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              // A closed RFQ gets no manual call: say so instead of opening the call form.
+                              if (isRfqClosedForCalls(liveRfq)) {
+                                showToast(STORE_MESSAGES.callNotPlacedTitle, STORE_MESSAGES.callRfqClosed, 'warning');
+                                return;
+                              }
+                              setActiveVendorModal({
+                                vendorName: row.displayVendorName,
+                                vendorPhone: row.resolvedVendorPhone || undefined,
+                                vendorType: row.vendorType,
+                                channel: 'call',
+                              });
+                            }}
+                            className="px-2 py-1 rounded bg-pink-50 dark:bg-purple-900/40 text-pink-700 dark:text-purple-300 border border-pink-200 dark:border-purple-700/50 hover:bg-pink-100 dark:hover:bg-purple-900/70 font-bold text-[10px] transition-colors"
+                          >
+                            Call
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() =>
