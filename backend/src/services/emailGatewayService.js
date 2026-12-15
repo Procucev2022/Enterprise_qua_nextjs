@@ -2901,8 +2901,8 @@ async function storeEmailAttachments(message, { saveFn = null, contextLabel = 'R
 
 function getExcludedGatewayAddresses(config = {}) {
   return [
-    config?.address,
-    config?.user,
+    config.address,
+    config.user,
     process.env.VENDOR_INVITE_EMAIL_ADDRESS,
     process.env.VENDOR_INVITE_GATEWAY_USER,
     process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS,
@@ -2930,8 +2930,7 @@ function extractNormalizedCcEmails(message, config = {}) {
   const seen = new Set();
   const result = [];
   for (const item of rawList) {
-    const parts = String(item || '').split(/[,;]/);
-    for (const part of parts) {
+    for (const part of String(item).split(/[,;]/)) {
       const m = part.trim().match(/<\s*([^<>]+)\s*>/);
       const addr = (m ? m[1] : part).trim().toLowerCase();
       if (!addr || !EMAIL_REGEX.test(addr) || excluded.has(addr) || seen.has(addr)) {
@@ -2944,15 +2943,15 @@ function extractNormalizedCcEmails(message, config = {}) {
   return result;
 }
 
-function buildCcReplyRecipients({ fromAddress, actualVendorEmail, inboundCc = [], config = {} } = {}) {
-  const fromNorm = String(fromAddress || '').trim().toLowerCase();
-  const actualNorm = String(actualVendorEmail || '').trim().toLowerCase();
+function buildCcReplyRecipients({ fromAddress, actualVendorEmail, inboundCc = [], config = {} }) {
+  const fromNorm = String(fromAddress).trim().toLowerCase();
+  const actualNorm = String(actualVendorEmail).trim().toLowerCase();
   const excluded = new Set(getExcludedGatewayAddresses(config));
-  const to = fromNorm || actualNorm || '';
+  const to = fromNorm || actualNorm;
   const seen = new Set();
   const ccList = [];
-  for (const candidate of [actualNorm, ...(Array.isArray(inboundCc) ? inboundCc : [])]) {
-    const clean = String(candidate || '').trim().toLowerCase();
+  for (const candidate of [actualNorm, ...inboundCc]) {
+    const clean = String(candidate).trim().toLowerCase();
     if (!clean || !EMAIL_REGEX.test(clean) || clean === to || excluded.has(clean) || seen.has(clean)) {
       continue;
     }
@@ -2967,8 +2966,7 @@ function buildCcReplyRecipients({ fromAddress, actualVendorEmail, inboundCc = []
 }
 
 async function resolveVendorDirectMatch(rawEmail, targetRfq = null) {
-  const email = String(rawEmail || '').trim().toLowerCase();
-  if (!email) return null;
+  const email = String(rawEmail).trim().toLowerCase();
 
   const direct = storeService.getVendorById(email, 'all');
   if (direct) return direct;
@@ -2989,28 +2987,19 @@ async function resolveVendorDirectMatch(rawEmail, targetRfq = null) {
 }
 
 async function resolveVendorAttribution(message, targetRfq = null, config = {}) {
-  const fromEmail = String(message?.fromAddress || '').trim().toLowerCase();
+  const fromEmail = String(message.fromAddress || '').trim().toLowerCase();
   const inboundCc = extractNormalizedCcEmails(message, config);
-  if (!fromEmail) {
+  if (!fromEmail || getExcludedGatewayAddresses(config).includes(fromEmail)) {
     return {
       vendorRecord: null,
       isCcAttributed: false,
       actualVendorEmail: null,
-      submittedByEmail: null,
+      submittedByEmail: fromEmail || null,
       ccRecipients: inboundCc,
     };
   }
 
-  const excludedAddresses = getExcludedGatewayAddresses(config);
-  if (excludedAddresses.includes(fromEmail)) {
-    return {
-      vendorRecord: null,
-      isCcAttributed: false,
-      actualVendorEmail: null,
-      submittedByEmail: fromEmail,
-      ccRecipients: inboundCc,
-    };
-  }
+  const emailOf = (v, fallback) => String(v.email || v.corporateEmail || fallback).trim().toLowerCase();
 
   // Step A: Direct From: match
   const directMatch = await resolveVendorDirectMatch(fromEmail, targetRfq);
@@ -3018,7 +3007,7 @@ async function resolveVendorAttribution(message, targetRfq = null, config = {}) 
     return {
       vendorRecord: directMatch,
       isCcAttributed: false,
-      actualVendorEmail: (directMatch.email || directMatch.corporateEmail || fromEmail).trim().toLowerCase(),
+      actualVendorEmail: emailOf(directMatch, fromEmail),
       submittedByEmail: fromEmail,
       ccRecipients: inboundCc,
     };
@@ -3030,25 +3019,19 @@ async function resolveVendorAttribution(message, targetRfq = null, config = {}) 
     for (const ccEmail of inboundCc) {
       const candidate = await resolveVendorDirectMatch(ccEmail, targetRfq);
       if (!candidate) continue;
-      if (targetRfq && typeof storeService.isVendorInvitedToRfq === 'function') {
-        const invited = await storeService.isVendorInvitedToRfq(targetRfq, candidate, ccEmail);
-        if (!invited) continue;
+      if (targetRfq && !(await storeService.isVendorInvitedToRfq(targetRfq, candidate, ccEmail))) {
+        continue;
       }
       ccMatches.push({ vendor: candidate, matchedEmail: ccEmail });
     }
     if (ccMatches.length > 0) {
-      const fromDomain = fromEmail.split('@')[1] || '';
-      const domainPreferred = fromDomain
-        ? ccMatches.find((m) => (m.matchedEmail.split('@')[1] || '') === fromDomain)
-        : null;
+      const fromDomain = fromEmail.split('@')[1];
+      const domainPreferred = ccMatches.find((m) => m.matchedEmail.split('@')[1] === fromDomain);
       const chosen = domainPreferred || ccMatches[0];
-      const actualVendorEmail = String(
-        chosen.vendor.email || chosen.vendor.corporateEmail || chosen.matchedEmail
-      ).trim().toLowerCase();
       return {
         vendorRecord: chosen.vendor,
         isCcAttributed: true,
-        actualVendorEmail,
+        actualVendorEmail: emailOf(chosen.vendor, chosen.matchedEmail),
         submittedByEmail: fromEmail,
         ccRecipients: inboundCc,
       };
@@ -3066,7 +3049,7 @@ async function resolveVendorAttribution(message, targetRfq = null, config = {}) 
         return {
           vendorRecord: domainMatch,
           isCcAttributed: false,
-          actualVendorEmail: String(domainMatch.email || domainMatch.corporateEmail || fromEmail).trim().toLowerCase(),
+          actualVendorEmail: emailOf(domainMatch, fromEmail),
           submittedByEmail: fromEmail,
           ccRecipients: inboundCc,
         };
@@ -3076,7 +3059,7 @@ async function resolveVendorAttribution(message, targetRfq = null, config = {}) 
       return {
         vendorRecord: assigned[0],
         isCcAttributed: false,
-        actualVendorEmail: String(assigned[0].email || assigned[0].corporateEmail || fromEmail).trim().toLowerCase(),
+        actualVendorEmail: emailOf(assigned[0], fromEmail),
         submittedByEmail: fromEmail,
         ccRecipients: inboundCc,
       };

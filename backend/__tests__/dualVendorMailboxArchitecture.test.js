@@ -2419,5 +2419,56 @@ describe('Dual-Mailbox Vendor Email Architecture & CM Vendor Credentials', () =>
         })
       ).toBeNull();
     });
+
+    test('CC-attributed vendor with exhausted credits sends credits-exhausted notice with To:From and CC:All', async () => {
+      process.env.VENDOR_DIRECT_RFQ_EMAIL_ADDRESS = DIRECT_MAILBOX;
+
+      const rfq = {
+        id: 'rfq-cc-cred-1',
+        rfqNumber: 'RFQ261512100077',
+        title: 'Cables',
+        status: 'Quotes Pending',
+        sourcingMode: 'mode_0',
+        buyerEmail: 'buyer@clientcorp.test',
+        items: [{ description: 'Cable', quantity: 100 }],
+        assignedVendors: [{ id: 'v-cc-cred', name: 'Cable Co', corporateEmail: 'sales@cableco.com' }],
+        quotes: [],
+      };
+
+      jest.spyOn(storeService, 'getBuyerAccountByEmail').mockResolvedValue(null);
+      jest.spyOn(storeService, 'getVendorById').mockImplementation((idOrEmail) => {
+        const key = String(idOrEmail || '').toLowerCase();
+        if (key === 'sales@cableco.com') return rfq.assignedVendors[0];
+        return undefined;
+      });
+      jest.spyOn(storeService, 'getRFQByIdAsync').mockResolvedValue(rfq);
+      jest.spyOn(storeService, 'isVendorInvitedToRfq').mockResolvedValue(true);
+      jest.spyOn(storeService, 'checkVendorQuotationEligibility').mockReturnValue({ eligible: false, subscriptionPlan: 'free' });
+      const creditsSpy = jest.spyOn(mailerService, 'sendVendorCreditsExhaustedEmail').mockResolvedValue({ sent: true });
+
+      const rawMime = [
+        'From: rep@cableco.com',
+        `To: ${DIRECT_MAILBOX}`,
+        'Cc: sales@cableco.com, accounts@cableco.com',
+        'Subject: Re: RFQ261512100077 Cables',
+        'Message-ID: <cc-cred-1@cableco.com>',
+        '',
+        'Unit Price INR 120',
+      ].join('\r\n');
+
+      const outcome = await emailGateway.processMessage(
+        Buffer.from(rawMime, 'utf8'),
+        emailGateway.resolveVendorConfig({
+          VENDOR_DIRECT_RFQ_GATEWAY_ENABLED: 'true',
+          VENDOR_DIRECT_RFQ_EMAIL_ADDRESS: DIRECT_MAILBOX,
+        })
+      );
+
+      expect(outcome.status).toBe(INGESTION_OUTCOME.CREDITS_EXHAUSTED);
+      expect(creditsSpy).toHaveBeenCalledTimes(1);
+      expect(creditsSpy.mock.calls[0][0]).toBe('rep@cableco.com');
+      expect(creditsSpy.mock.calls[0][1].cc).toContain('sales@cableco.com');
+      expect(creditsSpy.mock.calls[0][1].cc).toContain('accounts@cableco.com');
+    });
   });
 });
