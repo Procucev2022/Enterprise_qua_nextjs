@@ -46,6 +46,8 @@ describe('GET /api/vendors/buyer-dashboard-summary', () => {
     });
     jest.spyOn(buyerDashboardQueries, 'getBuyerVendorSummaryMetricsFromDB').mockResolvedValue({
       yourVendorsCount: 71,
+      yourVendorsActiveCount: 69,
+      yourVendorsInactiveCount: 2,
       procucevNetworkVendorsCount: 633801,
       networkCategoryCounts: {
         'engineering spares - mechanical': 840,
@@ -71,6 +73,8 @@ describe('GET /api/vendors/buyer-dashboard-summary', () => {
     expect(rfqMetricsSpy).toHaveBeenCalledWith(expect.any(Object), { dateRange: '30d', category: 'Laptops' });
     expect(res.body).toEqual({
       yourVendorsCount: 71,
+      yourVendorsActiveCount: 69,
+      yourVendorsInactiveCount: 2,
       procucevNetworkVendorsCount: 633801,
       networkCategoryCounts: {
         'engineering spares - mechanical': 840,
@@ -185,6 +189,8 @@ describe('GET /api/vendors/buyer-dashboard-summary', () => {
     expect(res.status).toBe(200);
     expect(res.body).toEqual({
       yourVendorsCount: 2,
+      yourVendorsActiveCount: 1,
+      yourVendorsInactiveCount: 1,
       procucevNetworkVendorsCount: 3,
       networkCategoryCounts: {
         'engineering spares - mechanical': 1,

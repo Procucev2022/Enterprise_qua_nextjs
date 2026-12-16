@@ -68,7 +68,7 @@ export interface LineItemBid {
   paymentTerms: string;
 }
 
-export type CurrencyCode = 'INR' | 'USD' | 'EUR' | 'GBP' | 'AED';
+export type CurrencyCode = 'INR' | 'USD' | 'EUR' | 'GBP' | 'AED' | (string & {});
 
 export interface CurrencyConfig {
   code: CurrencyCode;
@@ -76,6 +76,7 @@ export interface CurrencyConfig {
   symbol: string;
   locale: string;
   label: string;
+  isCustom?: boolean;
 }
 
 export interface LineItemQuote {
@@ -109,6 +110,7 @@ export interface QuoteComparison {
   vendorPhone?: string;
   vendorCategory: 'Client List' | 'Procucev - AI Rec' | 'Procucev Network';
   currency?: CurrencyCode;
+  currencyName?: string;
   unitPrice: number;
   totalPrice: number;
   subtotal?: number;
@@ -359,6 +361,7 @@ export interface ManualRFQForm {
   /** `null` while unanswered. Optional for dispatch: a buyer need not publish a ceiling. */
   estimatedBudget: number | null;
   currency?: CurrencyCode;
+  currencyName?: string;
   targetDeliveryDate: string;
   deliveryLocation: string;
   deliveryPincode: string;
@@ -537,6 +540,7 @@ export interface RFQEditFormState {
   status: RFQItem['status'];
   budget: number | null;
   currency?: CurrencyCode;
+  currencyName?: string;
   targetDeliveryDate: string;
   deliveryLocation: string;
   deliveryPincode: string;
@@ -606,6 +610,7 @@ export interface RFQCreatePayload {
   targetGatewayEmail?: string;
   budget: number;
   currency?: CurrencyCode;
+  currencyName?: string;
   targetDeliveryDate: string;
   deliveryLocation: string;
   deliveryPincode: string;
@@ -632,6 +637,7 @@ export type RFQUpdatePayload = Partial<
     | 'status'
     | 'budget'
     | 'currency'
+    | 'currencyName'
     | 'targetDeliveryDate'
     | 'deliveryLocation'
     | 'deliveryPincode'
@@ -734,8 +740,10 @@ export interface RFQItem {
    * fabricated ceiling in front of vendors.
    */
   budget: number;
-  /** 3-letter currency code (INR, USD, EUR, GBP, AED). Defaults to INR. */
+  /** 3-letter currency code (INR, USD, EUR, GBP, AED) or custom currency code. Defaults to INR. */
   currency?: CurrencyCode;
+  /** Custom currency name when non-preset currency is selected. */
+  currencyName?: string;
   /** Where the goods must be delivered, used by vendors to price freight. */
   deliveryLocation?: string;
   /** Postal code for the delivery location. Indian PIN or an international zip. */
@@ -990,6 +998,7 @@ export interface VendorOpportunity {
   type: 'direct_invitation' | 'network_marketplace';
   estimatedValue?: string;
   currency?: CurrencyCode;
+  currencyName?: string;
   deliveryLocation: string;
   deliveryPincode?: string;
   pincode?: string;
@@ -2595,6 +2604,7 @@ export interface RFQIngestionDraft {
    */
   estimatedBudget: number | null;
   currency?: CurrencyCode;
+  currencyName?: string;
   extractedEntities: ExtractedEntity[];
   source: RFQSource;
   sourceFileName?: string;
@@ -2777,7 +2787,14 @@ export interface RFQPortfolioSummary {
   totalRFQs: number;
   activeRFQs: number;
   awaitingQuotes: number;
+  quotedRFQs?: number;
+  readyRFQs?: number;
+  firstQuoteRFQs?: number;
+  multipleQuotesRFQs?: number;
   totalQuotesReceived: number;
+  yourQuotesReceived?: number;
+  procucevQuotesSourced?: number;
+  totalLineItems?: number;
   totalBudget: number;
   averageQuotesPerRFQ: number;
   byStatus: Record<string, number>;
@@ -2894,6 +2911,8 @@ export interface SidebarNavItem {
   icon: SidebarIconKey;
   /** Section heading key the item is grouped under */
   group: string;
+  /** Render directly at the top of the sidebar outside collapsible sections */
+  standalone?: boolean;
   /** Application URL this module is served at, e.g. "/buyer/command-center" */
   route: string;
 }
@@ -4704,6 +4723,8 @@ export interface BuyerDashboardSuppliersRfqMetrics {
 
 export interface BuyerDashboardVendorSummaryResponse {
   yourVendorsCount: number;
+  yourVendorsActiveCount?: number;
+  yourVendorsInactiveCount?: number;
   procucevNetworkVendorsCount: number;
   networkCategoryCounts: Record<string, number>;
   snapshotCutoffDate: string | null;

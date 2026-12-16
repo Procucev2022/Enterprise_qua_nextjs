@@ -2,10 +2,15 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '@/lib/store';
-import { fetchAllVendors } from '@/lib/rfqClient';
+import { fetchAllVendors, fetchBuyerDashboardVendorSummary } from '@/lib/rfqClient';
 import { fetchBuyerProfile } from '@/lib/buyerProfileClient';
 import { fetchVendorUploadHistory } from '@/lib/vendorUploadHistoryClient';
-import { VendorEvaluationRecord, VendorEntry, VendorPageMeta } from '@/lib/types';
+import {
+  BuyerDashboardVendorSummaryResponse,
+  VendorEvaluationRecord,
+  VendorEntry,
+  VendorPageMeta,
+} from '@/lib/types';
 import { getMinorCategories, findMajorForMinor, resolveMinorCategory } from '@/lib/categoryTaxonomy';
 import {
   BUYER_VENDOR_DIRECTORY_COLUMNS,
@@ -210,6 +215,28 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('ALL');
   const [selectedStatus, setSelectedStatus] = useState('ALL');
+  const [serverVendorSummary, setServerVendorSummary] = useState<BuyerDashboardVendorSummaryResponse | null>(null);
+
+  useEffect(() => {
+    if (typeof fetchBuyerDashboardVendorSummary !== 'function') return;
+    const controller = new AbortController();
+    let cancelled = false;
+    void Promise.resolve(
+      fetchBuyerDashboardVendorSummary({
+        dateRange: 'all',
+        category: 'All categories',
+        signal: controller.signal,
+      })
+    ).then((result) => {
+      if (!cancelled && result) {
+        setServerVendorSummary(result);
+      }
+    });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [buyerVendors.length]);
 
   // Buyer's own registered pincode, fetched once — used to rank vendors with
   // a matching pincode first, same relevance-then-pincode rule the backend
@@ -1980,6 +2007,21 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
     );
   };
 
+  const isDirectoryUnfiltered =
+    !searchQuery.trim() && selectedCategory === 'ALL' && selectedStatus === 'ALL';
+  const headlineTotalVendors =
+    isDirectoryUnfiltered && serverVendorSummary
+      ? serverVendorSummary.yourVendorsCount
+      : buyerFilteredVendors.length;
+  const headlineActiveVendors =
+    isDirectoryUnfiltered && serverVendorSummary?.yourVendorsActiveCount !== undefined
+      ? serverVendorSummary.yourVendorsActiveCount
+      : buyerFilteredVendors.filter((v) => isVendorActive(v)).length;
+  const headlineInactiveVendors =
+    isDirectoryUnfiltered && serverVendorSummary?.yourVendorsInactiveCount !== undefined
+      ? serverVendorSummary.yourVendorsInactiveCount
+      : buyerFilteredVendors.filter((v) => isVendorInactive(v)).length;
+
   return (
     <div className="space-y-2.5 animate-fade-in pb-4">
       {/* Top Action Bar */}
@@ -2016,7 +2058,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
             {UI_STRINGS.vendorSummaryStats.totalVendorLabel}
           </div>
           <div className="text-xl sm:text-2xl font-black text-indigo-600 dark:text-indigo-400 mt-0.5">
-            <LoadingValue loading={isVendorListLoading} size={20}>{buyerFilteredVendors.length}</LoadingValue>
+            <LoadingValue loading={isVendorListLoading} size={20}>{headlineTotalVendors}</LoadingValue>
           </div>
         </div>
         <div className="p-2.5 sm:p-3 rounded-xl bg-white dark:bg-gray-900 border border-slate-200 dark:border-gray-800 shadow-sm text-center">
@@ -2025,7 +2067,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
           </div>
           <div className="text-xl sm:text-2xl font-black text-emerald-600 dark:text-emerald-400 mt-0.5">
             <LoadingValue loading={isVendorListLoading} size={20}>
-              {buyerFilteredVendors.filter((v) => isVendorActive(v)).length}
+              {headlineActiveVendors}
             </LoadingValue>
           </div>
         </div>
@@ -2035,7 +2077,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
           </div>
           <div className="text-xl sm:text-2xl font-black text-rose-600 dark:text-rose-400 mt-0.5">
             <LoadingValue loading={isVendorListLoading} size={20}>
-              {buyerFilteredVendors.filter((v) => isVendorInactive(v)).length}
+              {headlineInactiveVendors}
             </LoadingValue>
           </div>
         </div>

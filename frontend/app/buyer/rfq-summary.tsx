@@ -21,6 +21,7 @@ import {
   type TableSortState,
 } from '@/lib/constants';
 import { computeRFQFollowUpMetrics } from '@/lib/followUpSchedule';
+import { fetchBuyerRfqSummary } from '@/lib/rfqClient';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import type { RFQItem, RFQPortfolioSummary, RFQSource, SourcingMode } from '@/lib/types';
 import {
@@ -133,15 +134,41 @@ export default function RFQSummary({ onViewQuotes, onCreateRFQ, onViewDetails }:
   const [sourceFilter, setSourceFilter] = useState<string>(ALL);
   const [pageSize, setPageSize] = useState<number>(DEFAULT_PAGE_SIZE);
   const [page, setPage] = useState(1);
+  const [serverSummary, setServerSummary] = useState<RFQPortfolioSummary | null>(null);
+
+  useEffect(() => {
+    if (typeof fetchBuyerRfqSummary !== 'function') return;
+    const controller = new AbortController();
+    let cancelled = false;
+    void Promise.resolve(fetchBuyerRfqSummary({ dateRange: 'all', signal: controller.signal })).then((result) => {
+      if (!cancelled && result) {
+        setServerSummary(result);
+      }
+    });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [rfqs.length]);
+
+  const getEffectiveQuoteCount = (rfq: RFQItem): number => {
+    const arrLen = Array.isArray(rfq.quotes) ? rfq.quotes.length : 0;
+    const stored = Math.max(0, Number(rfq.quotesCount) || 0);
+    return Math.max(arrLen, stored);
+  };
 
   /**
-   * Portfolio roll-up computed client-side from the hydrated RFQ list. It mirrors
-   * the shape of GET /api/rfqs/summary field for field, so the screen stays
-   * correct whether the figures come from the store or the API.
+   * Authoritative portfolio roll-up: prefers /api/rfqs/summary (shared DB aggregator matching
+   * Dashboard Overview and Suppliers 100%) and falls back to client-side derivation over active
+   * RFQs using identical rules when offline or in unit tests.
    */
-  const summary: RFQPortfolioSummary = useMemo(() => {
+  const clientSummary: RFQPortfolioSummary = useMemo(() => {
+    const activeList = rfqs.filter((r) => {
+      const st = String(r.status || '').toUpperCase();
+      return st !== 'CANCELLED' && st !== 'DELETED';
+    });
     const countBy = (keyFor: (rfq: RFQItem) => string | undefined) =>
-      rfqs.reduce<Record<string, number>>((acc, rfq) => {
+      activeList.reduce<Record<string, number>>((acc, rfq) => {
         const key = keyFor(rfq);
         if (!key) return acc;
         acc[key] = (acc[key] || 0) + 1;
@@ -149,17 +176,17 @@ export default function RFQSummary({ onViewQuotes, onCreateRFQ, onViewDetails }:
       }, {});
 
     const sumChannel = (pick: (rfq: RFQItem) => number | undefined) =>
-      rfqs.reduce((total, rfq) => total + (pick(rfq) || 0), 0);
+      activeList.reduce((total, rfq) => total + (pick(rfq) || 0), 0);
 
-    const totalQuotes = rfqs.reduce((total, rfq) => total + (rfq.quotesCount || 0), 0);
+    const totalQuotes = activeList.reduce((total, rfq) => total + getEffectiveQuoteCount(rfq), 0);
 
     return {
-      totalRFQs: rfqs.length,
-      activeRFQs: rfqs.filter((r) => r.chasingActive).length,
-      awaitingQuotes: rfqs.filter((r) => (r.quotesCount || 0) === 0).length,
+      totalRFQs: activeList.length,
+      activeRFQs: activeList.filter((r) => r.chasingActive).length,
+      awaitingQuotes: activeList.filter((r) => getEffectiveQuoteCount(r) === 0).length,
       totalQuotesReceived: totalQuotes,
-      totalBudget: rfqs.reduce((total, rfq) => total + (rfq.budget || 0), 0),
-      averageQuotesPerRFQ: rfqs.length === 0 ? 0 : Math.round((totalQuotes / rfqs.length) * 10) / 10,
+      totalBudget: activeList.reduce((total, rfq) => total + (rfq.budget || 0), 0),
+      averageQuotesPerRFQ: activeList.length === 0 ? 0 : Math.round((totalQuotes / activeList.length) * 10) / 10,
       byStatus: countBy((r) => r.status),
       bySourcingMode: countBy((r) => r.sourcingMode),
       bySource: countBy((r) => r.source),
@@ -174,6 +201,18 @@ export default function RFQSummary({ onViewQuotes, onCreateRFQ, onViewDetails }:
       },
     };
   }, [rfqs]);
+
+  const summary: RFQPortfolioSummary = useMemo(() => {
+    if (!serverSummary) return clientSummary;
+    return {
+      ...clientSummary,
+      ...serverSummary,
+      followUps: {
+        ...clientSummary.followUps,
+        ...(serverSummary.followUps || {}),
+      },
+    };
+  }, [clientSummary, serverSummary]);
 
   /** Distinct statuses actually present, so the filter never offers a dead option. */
   const availableStatuses = useMemo(() => Object.keys(summary.byStatus).sort(), [summary.byStatus]);
@@ -683,7 +722,7 @@ export default function RFQSummary({ onViewQuotes, onCreateRFQ, onViewDetails }:
                     </td>
                     <td className={getTableColumnClass(columns, 'quotes', 'px-2 py-1.5 align-middle text-center whitespace-nowrap border-r border-slate-100 dark:border-gray-800/60')}>
                       <span className="text-[11px] text-slate-600 dark:text-gray-300">
-                        {formatString(RFQ.quotesReceivedLabel, { count: rfq.quotesCount || 0 })}
+                        {formatString(RFQ.quotesReceivedLabel, { count: getEffectiveQuoteCount(rfq) })}
                       </span>
                     </td>
                     <td className={getTableColumnClass(columns, 'budget', 'px-2.5 py-1.5 align-middle text-right mono font-semibold tabular-nums whitespace-nowrap border-r border-slate-100 dark:border-gray-800/60')}>

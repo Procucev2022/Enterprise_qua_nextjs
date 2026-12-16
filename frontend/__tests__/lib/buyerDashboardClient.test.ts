@@ -1,4 +1,5 @@
 import { authClient } from '@/lib/authClient';
+import { recordApiMutation } from '@/lib/apiMutationTracker';
 import {
   clearBuyerDashboardOverviewCache,
   fetchBuyerDashboardOverview,
@@ -148,5 +149,52 @@ describe('buyerDashboardClient', () => {
       '/api/rfqs/buyer-dashboard-overview?dateRange=7d&category=All+categories',
       expect.objectContaining({ signal: controller.signal })
     );
+  });
+
+  it('invalidates cached overview on API mutations and deduplicates in-flight requests', async () => {
+    (authClient as unknown as { getToken: jest.Mock }).getToken = jest.fn().mockReturnValue('tok-dedupe-1234567890');
+    clearBuyerDashboardOverviewCache();
+
+    let resolveFetch!: (val: unknown) => void;
+    global.fetch = jest.fn().mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveFetch = resolve;
+        })
+    ) as unknown as typeof fetch;
+
+    const p1 = fetchBuyerDashboardOverview({ sourcingMode: 'mode_0', startDate: '2026-12-01', endDate: '2026-12-15' });
+    const p2 = fetchBuyerDashboardOverview({ sourcingMode: 'mode_0', startDate: '2026-12-01', endDate: '2026-12-15' });
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+    expect(global.fetch).toHaveBeenCalledWith(
+      '/api/rfqs/buyer-dashboard-overview?dateRange=7d&category=All+categories&sourcingMode=mode_0&startDate=2026-12-01&endDate=2026-12-15',
+      expect.any(Object)
+    );
+
+    resolveFetch({
+      ok: true,
+      json: async () => ({ snapshot: mockSnapshot, categoryOptions: ['IT'] }),
+    });
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(r1?.snapshot.activeRfqs).toBe(81);
+    expect(r2?.snapshot.activeRfqs).toBe(81);
+
+    // Cache hit before any API mutation settles
+    await fetchBuyerDashboardOverview({ sourcingMode: 'mode_0', startDate: '2026-12-01', endDate: '2026-12-15' });
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+
+    // Settle an API mutation -> busts cache automatically
+    recordApiMutation();
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ snapshot: { ...mockSnapshot, activeRfqs: 82 }, categoryOptions: ['IT'] }),
+    }) as unknown as typeof fetch;
+    const afterMutation = await fetchBuyerDashboardOverview({
+      sourcingMode: 'mode_0',
+      startDate: '2026-12-01',
+      endDate: '2026-12-15',
+    });
+    expect(afterMutation?.snapshot.activeRfqs).toBe(82);
+    expect(global.fetch).toHaveBeenCalledTimes(1);
   });
 });

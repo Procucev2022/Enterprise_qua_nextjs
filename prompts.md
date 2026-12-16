@@ -12264,6 +12264,36 @@ create the pr for this entire offline paymnet mode update and paymnet history an
 
 ## 2026-12-16T12:25:03+05:30
 
+## 2026-12-16T11:11:20+05:30
+
+```text
+Keep the exact existing UI design, colors (#0B63F6, #F4F7FB, #FFFFFF, #0F172A), Inter typography, and 100% full-width workspace across all zoom levels with zero horizontal scrollbars:
+
+1. Permanent Single Source of Truth for All Counts (Never Mismatch or Regress):
+- Every count across `/buyer/dashboard` (`Overview` and `Suppliers` tab), `/buyer/rfq-summary`, and `/buyer/vendor-summary` (`Vendor Directory`) MUST read from one shared, centralized backend aggregation service using identical scope rules (`buyer_id` / `tenant_id`, sourcing mode, category filter, and date filter)—never duplicate, hardcode, or diverge across endpoints or components.
+- Strictly enforce exact count parity across:
+  - Total Quotations / Quotes Received / Quotes Sourced (KPI card, funnel, summary cards, and RFQ rows).
+  - Own Vendors (`Total Buyer Uploaded Vendors`) vs. Procucev Network Vendors (`Total Network Vendors Available`).
+  - First quote received and multiple quotes received counts in the funnel and dashboard.
+  - Invited vendor counts per RFQ and total invited counts across active RFQs.
+- Add automated consistency assertions/tests so a mismatch between any summary count and its underlying DB aggregate fails immediately and never recurs.
+
+2. Sub-5-Second Login & Overview Load + Lazy Tab/Page Loading (<= 2s per Tab/Page):
+- Optimize login, `/buyer/dashboard` (`Overview`), and `Suppliers` SQL queries with composite indexes, parallel query execution, lean projections, and short-TTL caching/pre-aggregation so login and initial Overview load in <= 5 seconds (strictly under 5 seconds).
+- Lazy-load non-active tabs (`Suppliers`, `Quote intelligence`, `RFQs`, `AI activity`) and individual pages (`RFQ Summary`, `Vendor Directory`, `Evaluation Summary`) on demand with per-key caching so each tab/page loads in <= 2 seconds without loading everything at once.
+
+3. Sidebar & Navigation Placement:
+- Keep `Dashboard` as a standalone top-level item above `RFQ MANAGEMENT`, and keep `RFQ MANAGEMENT` containing only `Create RFQ(AI)` and `RFQ Summary` (not `Dashboard`).
+- Keep the single-row sub-navigation/filter bar (`Overview`, `Quote intelligence`, `Suppliers`, `RFQs`, `AI activity` on the left; `Last 7 days` default, `All categories`, `+ Create RFQ` on the right) aligned on one row.
+
+4. Suppliers Tab Layout & Popups:
+- Row 1 (50/50): `Your Vendors` (`Total Buyer Uploaded Vendors`) on the left; `Procucev Network Vendors` (`Total Network Vendors Available`, no response rate) on the right.
+- Row 2 (50/50): `Your Vendors Invited` and `Procucev Vendors Invited` cards without breakdown buttons; clicking either opens the shared RFQ-wise invited count popup for both.
+- Row 3: Two toggle buttons (`1. Category-wise Available Vendors` and `2. Category-wise Invited Vendors per RFQ`) and two side-by-side pie charts (`RFQ Category-wise Breakdown` and `Category-wise Available Vendor Count`) with click popups showing category details and exact vendor counts.
+```
+
+## 2026-12-16T12:25:18+05:30
+
 ```text
 continue
 ```
@@ -12275,12 +12305,20 @@ continue?
 ```
 
 ## 2026-12-16T13:17:48+05:30
+## 2026-12-16T12:58:19+05:30
+
+```text
+create the pr and pass all the coverages pr checks and gemini check and conversations also
+```
+
+## 2026-12-16T13:06:28+05:30
 
 ```text
 continue
 ```
 
 ## 2026-12-16T13:18:01+05:30
+## 2026-12-16T13:30:45+05:30
 
 ```text
 continue
@@ -12296,4 +12334,9 @@ continu
 
 ```text
 continue please completed this very fast
+
+## 2026-12-16T15:51:29+05:30
+
+```text
+continue very fast as soon as ppossible still running from 12 hours
 ```
