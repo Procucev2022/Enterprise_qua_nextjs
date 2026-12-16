@@ -1645,6 +1645,65 @@ describe('Indian address location extraction helpers', () => {
       expect(formatCurrencyNumber(1234.5, 'USD', { minimumFractionDigits: 2 })).toBe('1,234.50');
       expect(formatCurrencyNumber(Number.NaN, 'USD')).toBe('0');
       expect(formatCurrency(Number.NaN, 'USD')).toBe('$0');
+
+      const {
+        isPresetCurrencyCode,
+        normalizeCurrencyName,
+        isValidCustomCurrencyCode,
+        getCurrencyHeaderTag,
+        resolveAttachmentMimeType,
+        getAvailableVendorDivisions,
+        findMajorCategoryForMinor,
+        parseVendorPhoneInput,
+        resolveVendorSubmittedCategories,
+        canPlaceManualCalls,
+        isRfqClosedForCalls,
+      } = require('@/lib/constants');
+
+      expect(isPresetCurrencyCode(null)).toBe(false);
+      expect(isPresetCurrencyCode('usd')).toBe(true);
+      expect(isPresetCurrencyCode('JPY')).toBe(false);
+      expect(normalizeCurrencyName(null)).toBe('');
+      expect(normalizeCurrencyName('  Japanese   Yen  ')).toBe('Japanese Yen');
+      expect(isValidCustomCurrencyCode(null)).toBe(false);
+      expect(isValidCustomCurrencyCode('JPY')).toBe(true);
+      expect(isValidCustomCurrencyCode('UNKNOWN')).toBe(false);
+      expect(normalizeCurrencyCode('JPY')).toBe('JPY');
+      expect(getCurrencyConfig('JPY', 'Japanese Yen')).toMatchObject({
+        code: 'JPY',
+        name: 'Japanese Yen',
+        label: 'Japanese Yen (JPY)',
+        isCustom: true,
+      });
+      expect(getCurrencyConfig('JPY')).toMatchObject({ code: 'JPY', label: 'JPY', isCustom: true });
+      expect(getCurrencyHeaderTag('INR')).toBe('INR, ₹');
+      expect(getCurrencyHeaderTag('AED')).toBe('AED');
+      expect(getCurrencyHeaderTag('JPY', 'Japanese Yen')).toBe('Japanese Yen, JPY');
+      expect(getCurrencyHeaderTag('JPY', 'JPY')).toBe('JPY');
+      expect(getCurrencyHeaderTag('JPY')).toBe('JPY');
+
+      expect(resolveAttachmentMimeType('spec.pdf', 'application/octet-stream')).toBe('application/pdf');
+      expect(resolveAttachmentMimeType('spec.unknown', '')).toBe('application/octet-stream');
+      expect(resolveAttachmentMimeType('data.csv', 'text/csv; charset=utf-8')).toBe('text/csv');
+      expect(resolveAttachmentMimeType(null, null)).toBe('application/octet-stream');
+
+      const tax = [{ majorCategory: 'IT', minorCategories: ['Laptops', 'Monitors'] }, { majorCategory: 'NA', minorCategories: [] }];
+      expect(getAvailableVendorDivisions(tax)).toEqual(['IT']);
+      expect(getAvailableVendorDivisions(null)).toEqual([]);
+      expect(findMajorCategoryForMinor('laptops', tax)).toBe('IT');
+      expect(findMajorCategoryForMinor('', tax)).toBe('');
+      expect(findMajorCategoryForMinor('unknown', tax)).toBe('');
+      expect(parseVendorPhoneInput('+91 9876543210').isInvalid).toBe(false);
+      expect(parseVendorPhoneInput('abc12345').isInvalid).toBe(true);
+      expect(resolveVendorSubmittedCategories({ minorInput: 'NA', minorCategories: [], majorCategory: 'IT', majorCategories: [] }).ok).toBe(false);
+      expect(resolveVendorSubmittedCategories({ minorInput: 'Valves', minorCategories: [], majorCategory: 'NA', majorCategories: [] }).ok).toBe(false);
+      expect(resolveVendorSubmittedCategories({ minorInput: 'Valves', minorCategories: [], majorCategory: '', majorCategories: ['Mechanical'] }).ok).toBe(true);
+      expect(canPlaceManualCalls('buyer')).toBe(true);
+      expect(canPlaceManualCalls(null)).toBe(false);
+      expect(isRfqClosedForCalls(null)).toBe(false);
+      expect(isRfqClosedForCalls({ isDeleted: true })).toBe(true);
+      expect(isRfqClosedForCalls({ status: 'Closed' })).toBe(true);
+      expect(isRfqClosedForCalls({ status: 'Quotes Pending' })).toBe(false);
     });
   });
 });

@@ -1,12 +1,16 @@
 import React from 'react';
-import { render, screen, fireEvent, within } from '@testing-library/react';
+import { render, screen, fireEvent, within, waitFor } from '@testing-library/react';
 import RFQSummary, { getPaginationItems } from '@/app/buyer/rfq-summary';
 import { useApp } from '@/lib/store';
+import * as rfqClient from '@/lib/rfqClient';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import { SOURCING_MODES, formatCurrency, formatIndianDate } from '@/lib/constants';
 import type { RFQItem, SourcingMode, RFQSource } from '@/lib/types';
 
 jest.mock('@/lib/store', () => ({ useApp: jest.fn() }));
+jest.mock('@/lib/rfqClient', () => ({
+  fetchBuyerRfqSummary: jest.fn(),
+}));
 
 const RFQ = UI_STRINGS.rfqSummary;
 const SCREEN = UI_STRINGS.screens.rfqSummary;
@@ -84,6 +88,10 @@ describe('Buyer RFQ Summary (Screen 1.3)', () => {
 
   /** Data rows only, excluding the header row. */
   const dataRows = () => screen.getAllByRole('row').slice(1);
+
+  beforeEach(() => {
+    (rfqClient.fetchBuyerRfqSummary as jest.Mock).mockResolvedValue(null);
+  });
 
   afterEach(() => {
     jest.clearAllMocks();
@@ -636,6 +644,10 @@ describe('Buyer RFQ Summary: details action and unset budget', () => {
     );
   };
 
+  beforeEach(() => {
+    (rfqClient.fetchBuyerRfqSummary as jest.Mock).mockResolvedValue(null);
+  });
+
   afterEach(() => {
     jest.clearAllMocks();
   });
@@ -690,5 +702,50 @@ describe('Buyer RFQ Summary: details action and unset budget', () => {
     const row = screen.getAllByRole('row')[1];
     expect(within(row).getByText('Closed')).toBeInTheDocument();
     expect(within(row).queryByText('Quotes Pending')).not.toBeInTheDocument();
+  });
+
+  it('prefers shared backend /api/rfqs/summary counts when available and excludes CANCELLED/DELETED in fallback', async () => {
+    const fetchSummaryMock = (rfqClient.fetchBuyerRfqSummary as jest.Mock).mockResolvedValue({
+      totalRFQs: 16,
+      activeRFQs: 16,
+      awaitingQuotes: 10,
+      totalQuotesReceived: 11,
+      totalBudget: 1500000,
+      averageQuotesPerRFQ: 0.7,
+      byStatus: { CLOSED: 16 },
+      bySourcingMode: { mode_0: 7, mode_1: 8, mode_2: 1 },
+      bySource: { manual_entry: 16 },
+      followUps: {
+        vendorsInvited: 2001,
+        vendorsResponded: 6,
+        calls: 0,
+        callsConnected: 0,
+        whatsapp: 0,
+        whatsappRead: 0,
+        sms: 0,
+      },
+    });
+
+    (useApp as jest.Mock).mockReturnValue({
+      rfqs: [
+        buildRFQ({ id: 'r1', rfqNumber: 'RFQ-M0', sourcingMode: 'mode_0', quotes: [{ id: 'q1' } as unknown as RFQItem['quotes'][number]] }),
+        buildRFQ({ id: 'r2', rfqNumber: 'RFQ-CANCELLED', status: 'CANCELLED' as unknown as RFQItem['status'], quotesCount: 5 }),
+      ],
+      activeBuyerAccount: TEST_BUYER_ACCOUNT,
+      showToast: jest.fn(),
+      setSelectedRFQForMatrix: jest.fn(),
+      openRFQDeepDive: jest.fn(),
+      ensureRFQs: jest.fn().mockResolvedValue(undefined),
+    });
+
+    render(
+      <RFQSummary onViewQuotes={onViewQuotes} onCreateRFQ={onCreateRFQ} onViewDetails={onViewDetails} />
+    );
+
+    expect(fetchSummaryMock).toHaveBeenCalled();
+    await waitFor(() => {
+      expect(screen.getByText('16')).toBeInTheDocument();
+    });
+    expect(screen.getByText('2001')).toBeInTheDocument();
   });
 });

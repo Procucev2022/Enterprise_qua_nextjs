@@ -172,8 +172,18 @@ async function resolveRfqReadScope(req) {
   if (req && req._resolvedRfqScope) return req._resolvedRfqScope;
   const role = req.user && req.user.role;
   if (role === 'buyer') {
-    const account = await storeService.ensureBuyerAccountForUser(req.user);
-    const scope = { role, restricted: true, buyerAccountId: account ? account.id : null, user: req.user || null };
+    const requestedBuyerId = typeof req?.query?.buyerId === 'string' ? req.query.buyerId.trim() : '';
+    const buyerScope = await buyerDashboardQueries.resolveBuyerScope(req.user, requestedBuyerId, {
+      resolveBuyerAccount: (u) => storeService.ensureBuyerAccountForUser(u),
+    });
+    const account = buyerScope ? buyerScope.buyerAccount : null;
+    const scope = {
+      role,
+      restricted: true,
+      buyerAccountId: account ? account.id : null,
+      buyerScope,
+      user: req.user || null,
+    };
     if (req) req._resolvedRfqScope = scope;
     return scope;
   }
@@ -1330,14 +1340,16 @@ function scopedRfqList(scope) {
       .filter((rfq) => canVendorViewRfq(scope.vendor, rfq))
       .map((rfq) => applyVendorBuyerPrivacy(rfq, scope.vendor));
   } else {
-    const buyerRfqs = all.filter((rfq) => {
-      if (!scope.buyerAccountId) return false;
-      if (rfq.buyerAccountId === scope.buyerAccountId) return true;
-      if (Array.isArray(rfq.sharedBuyerAccountIds) && rfq.sharedBuyerAccountIds.includes(scope.buyerAccountId)) {
-        return true;
-      }
-      return false;
-    });
+    const buyerRfqs = scope.buyerScope
+      ? all.filter((rfq) => buyerDashboardQueries.isBuyerOwnedRfqEntry(rfq, scope.buyerScope))
+      : all.filter((rfq) => {
+          if (!scope.buyerAccountId) return false;
+          if (rfq.buyerAccountId === scope.buyerAccountId) return true;
+          if (Array.isArray(rfq.sharedBuyerAccountIds) && rfq.sharedBuyerAccountIds.includes(scope.buyerAccountId)) {
+            return true;
+          }
+          return false;
+        });
     list = buyerRfqs.map((rfq) => applyQuotesVisibility(rfq, scope.role, scope.user || null));
   }
   return list.slice().sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
@@ -2718,13 +2730,49 @@ async function stageExtractionDocument(req, res, next) {
 async function getRFQSummary(req, res, next) {
   try {
     const scope = await resolveRfqReadScope(req);
+    const role = scope.role || (req.user && req.user.role);
+    const requestedBuyerId = typeof req.query?.buyerId === 'string' ? req.query.buyerId.trim() : '';
+    const dateRange = typeof req.query?.dateRange === 'string' && req.query.dateRange.trim()
+      ? req.query.dateRange.trim()
+      : 'all';
+    const category = typeof req.query?.category === 'string' && req.query.category.trim()
+      ? req.query.category.trim()
+      : 'All categories';
+    const sourcingMode = typeof req.query?.sourcingMode === 'string' ? req.query.sourcingMode.trim() : '';
+    const startDate = typeof req.query?.startDate === 'string' ? req.query.startDate.trim() : '';
+    const endDate = typeof req.query?.endDate === 'string' ? req.query.endDate.trim() : '';
+
+    if (typeof res.setHeader === 'function') {
+      res.setHeader('Cache-Control', 'private, max-age=15');
+    }
+
+    if (pool.hasStorage() && role !== 'vendor') {
+      const aggregationScope = scope.buyerScope || await buyerDashboardQueries.resolveBuyerScope(req.user, requestedBuyerId, {
+        resolveBuyerAccount: (u) => storeService.ensureBuyerAccountForUser(u),
+      });
+      const summary = await buyerDashboardQueries.getBuyerPortfolioSummaryFromDB(aggregationScope, {
+        dateRange,
+        category,
+        sourcingMode,
+        startDate,
+        endDate,
+      });
+      logger.info('Building RFQ portfolio summary from shared DB aggregator', {
+        role: scope.role,
+        restricted: scope.restricted,
+        totalRFQs: summary.totalRFQs,
+        totalQuotesReceived: summary.totalQuotesReceived,
+      }, 'RFQ_CONTROLLER');
+      return res.json({ success: true, source: 'persisted', data: summary });
+    }
+
     await storeService.syncRFQsFromDB(true, scope.buyerAccountId);
     const rfqs = scopedRfqList(scope);
     logger.info('Building RFQ portfolio summary', { role: scope.role, restricted: scope.restricted, count: rfqs.length }, 'RFQ_CONTROLLER');
     if (typeof res.setHeader === 'function') {
       res.setHeader('Cache-Control', 'private, no-cache, no-store, must-revalidate');
     }
-    res.json({ success: true, data: rfqSummaryService.buildPortfolioSummary(rfqs) });
+    return res.json({ success: true, data: rfqSummaryService.buildPortfolioSummary(rfqs) });
   } catch (err) {
     logger.error('Error building RFQ summary', err, 'RFQ_CONTROLLER');
     next(err);
@@ -4224,6 +4272,9 @@ async function getBuyerDashboardOverview(req, res, next) {
     const category = typeof req.query?.category === 'string' && req.query.category.trim()
       ? req.query.category.trim()
       : 'All categories';
+    const sourcingMode = typeof req.query?.sourcingMode === 'string' ? req.query.sourcingMode.trim() : '';
+    const startDate = typeof req.query?.startDate === 'string' ? req.query.startDate.trim() : '';
+    const endDate = typeof req.query?.endDate === 'string' ? req.query.endDate.trim() : '';
     const requestedBuyerId = typeof req.query?.buyerId === 'string' ? req.query.buyerId.trim() : '';
 
     const scope = await buyerDashboardQueries.resolveBuyerScope(user, requestedBuyerId, {
@@ -4234,6 +4285,9 @@ async function getBuyerDashboardOverview(req, res, next) {
       const payload = await buyerDashboardQueries.getBuyerDashboardOverviewFromDB(scope, {
         dateRange,
         category,
+        ...(sourcingMode ? { sourcingMode } : {}),
+        ...(startDate ? { startDate } : {}),
+        ...(endDate ? { endDate } : {}),
       });
       logger.info('Fetched buyer dashboard overview from DB', {
         role: user.role,
@@ -4246,7 +4300,12 @@ async function getBuyerDashboardOverview(req, res, next) {
     }
 
     const allRfqs = typeof storeService.getRFQs === 'function' ? storeService.getRFQs(null) : [];
-    const scopedRfqs = buyerDashboardQueries.filterInMemoryRfqsForScope(allRfqs, scope);
+    const scopedRfqs = buyerDashboardQueries.filterInMemoryRfqsForScope(allRfqs, scope, {
+      excludeCancelled: true,
+      sourcingMode,
+      startDate,
+      endDate,
+    });
 
     const catCountMap = new Map();
     for (const r of scopedRfqs) {
@@ -4255,7 +4314,13 @@ async function getBuyerDashboardOverview(req, res, next) {
     }
     const categoryRows = Array.from(catCountMap.entries()).map(([cat, cnt]) => ({ cat, cnt }));
 
-    const filteredRfqs = buyerDashboardQueries.filterInMemoryRfqsForScope(scopedRfqs, { isGlobal: true }, { category });
+    const filteredRfqs = buyerDashboardQueries.filterInMemoryRfqsForScope(scopedRfqs, { isGlobal: true }, {
+      excludeCancelled: true,
+      category,
+      sourcingMode,
+      startDate,
+      endDate,
+    });
     const mappedRows = filteredRfqs.map(buyerDashboardQueries.projectRfqObjectToDashboardRow);
 
     const payload = buyerDashboardQueries.buildOverviewSnapshotFromRows(mappedRows, categoryRows);

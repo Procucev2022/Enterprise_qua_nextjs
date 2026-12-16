@@ -1,4 +1,5 @@
 import { authClient } from './authClient';
+import { getSettledApiWrites } from './apiMutationTracker';
 import { logger } from './logger';
 import { resolveAttachmentMimeType } from './constants';
 import { UI_STRINGS, formatString } from './uiStrings';
@@ -23,6 +24,7 @@ import type {
   RFQItem,
   RFQListResult,
   RFQMutationResult,
+  RFQPortfolioSummary,
   RFQUpdatePayload,
   RFQExtensionResult,
   RFQExcludedVendor,
@@ -1371,15 +1373,47 @@ export async function downloadAndUnlockRFQ(rfqIdOrNumber: string): Promise<{
   }
 }
 
+const BUYER_SUMMARY_CLIENT_CACHE_TTL_MS = 30_000;
+
+interface CachedClientEntry<T> {
+  fetchedAt: number;
+  settledWrites: number;
+  data: T;
+}
+
+const buyerVendorSummaryCache = new Map<string, CachedClientEntry<BuyerDashboardVendorSummaryResponse>>();
+const inFlightBuyerVendorSummary = new Map<string, Promise<BuyerDashboardVendorSummaryResponse | null>>();
+const buyerRfqSummaryCache = new Map<string, CachedClientEntry<RFQPortfolioSummary>>();
+const inFlightBuyerRfqSummary = new Map<string, Promise<RFQPortfolioSummary | null>>();
+
+export function clearBuyerVendorSummaryCache(): void {
+  buyerVendorSummaryCache.clear();
+  inFlightBuyerVendorSummary.clear();
+}
+
+export function clearBuyerRfqSummaryCache(): void {
+  buyerRfqSummaryCache.clear();
+  inFlightBuyerRfqSummary.clear();
+}
+
+function buildSummaryCacheKey(token: string | null, params: URLSearchParams): string {
+  const tokenPrefix = token ? token.slice(-16) : 'anon';
+  return `${tokenPrefix}|${params.toString()}`;
+}
+
 export interface FetchBuyerDashboardVendorSummaryOptions {
   dateRange?: BuyerDashboardDateRange;
   category?: string;
+  sourcingMode?: string;
+  startDate?: string;
+  endDate?: string;
   signal?: AbortSignal;
+  bypassCache?: boolean;
 }
 
 /**
  * Fetches live database-backed vendor counts, RFQ invitation totals, and category distribution
- * for the Buyer Dashboard Suppliers tab.
+ * for the Buyer Dashboard Suppliers tab and Vendor Directory with 30s mutation-aware caching.
  */
 export async function fetchBuyerDashboardVendorSummary(
   options: FetchBuyerDashboardVendorSummaryOptions = {}
@@ -1392,32 +1426,170 @@ export async function fetchBuyerDashboardVendorSummary(
   if (options.category) {
     params.set('category', options.category);
   }
+  if (options.sourcingMode) {
+    params.set('sourcingMode', options.sourcingMode);
+  }
+  if (options.startDate) {
+    params.set('startDate', options.startDate);
+  }
+  if (options.endDate) {
+    params.set('endDate', options.endDate);
+  }
+
+  const cacheKey = buildSummaryCacheKey(token, params);
+  const currentWrites = getSettledApiWrites();
+  if (!options.bypassCache) {
+    const cached = buyerVendorSummaryCache.get(cacheKey);
+    if (
+      cached &&
+      cached.settledWrites === currentWrites &&
+      Date.now() - cached.fetchedAt < BUYER_SUMMARY_CLIENT_CACHE_TTL_MS
+    ) {
+      return cached.data;
+    }
+    const existing = inFlightBuyerVendorSummary.get(cacheKey);
+    if (existing && !options.signal) {
+      return existing;
+    }
+  }
+
   const qs = params.toString();
   const url = qs ? `/api/vendors/buyer-dashboard-summary?${qs}` : '/api/vendors/buyer-dashboard-summary';
-  try {
-    const res = await fetch(url, {
-      method: 'GET',
-      signal: options.signal,
-      headers: {
-        'Content-Type': 'application/json',
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
-    });
-    if (!res.ok) return null;
-    const body = (await res.json()) as Partial<BuyerDashboardVendorSummaryResponse>;
-    return {
-      yourVendorsCount: Number(body.yourVendorsCount) || 0,
-      procucevNetworkVendorsCount: Number(body.procucevNetworkVendorsCount) || 0,
-      networkCategoryCounts: body.networkCategoryCounts && typeof body.networkCategoryCounts === 'object'
-        ? body.networkCategoryCounts
-        : {},
-      snapshotCutoffDate: body.snapshotCutoffDate ?? null,
-      ...(body.suppliersRfqMetrics ? { suppliersRfqMetrics: body.suppliersRfqMetrics } : {}),
-    };
-  } catch (err: unknown) {
-    if (!isAbortOrPageUnloadError(err)) {
-      logRfqTransportFailure('Buyer dashboard vendor summary fetch failed', err);
+  let requestPromise: Promise<BuyerDashboardVendorSummaryResponse | null> | null = null;
+  requestPromise = (async (): Promise<BuyerDashboardVendorSummaryResponse | null> => {
+    try {
+      const res = await fetch(url, {
+        method: 'GET',
+        signal: options.signal,
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+      });
+      if (!res.ok) return null;
+      const body = (await res.json()) as Partial<BuyerDashboardVendorSummaryResponse>;
+      const yourVendorsCount = Number(body.yourVendorsCount) || 0;
+      const normalized: BuyerDashboardVendorSummaryResponse = {
+        yourVendorsCount,
+        ...(body.yourVendorsActiveCount !== undefined
+          ? { yourVendorsActiveCount: Number(body.yourVendorsActiveCount) || 0 }
+          : {}),
+        ...(body.yourVendorsInactiveCount !== undefined
+          ? { yourVendorsInactiveCount: Number(body.yourVendorsInactiveCount) || 0 }
+          : {}),
+        procucevNetworkVendorsCount: Number(body.procucevNetworkVendorsCount) || 0,
+        networkCategoryCounts: body.networkCategoryCounts && typeof body.networkCategoryCounts === 'object'
+          ? body.networkCategoryCounts
+          : {},
+        snapshotCutoffDate: body.snapshotCutoffDate ?? null,
+        ...(body.suppliersRfqMetrics ? { suppliersRfqMetrics: body.suppliersRfqMetrics } : {}),
+      };
+      buyerVendorSummaryCache.set(cacheKey, {
+        fetchedAt: Date.now(),
+        settledWrites: getSettledApiWrites(),
+        data: normalized,
+      });
+      return normalized;
+    } catch (err: unknown) {
+      if (!isAbortOrPageUnloadError(err)) {
+        logRfqTransportFailure('Buyer dashboard vendor summary fetch failed', err);
+      }
+      return null;
+    } finally {
+      if (inFlightBuyerVendorSummary.get(cacheKey) === requestPromise) {
+        inFlightBuyerVendorSummary.delete(cacheKey);
+      }
     }
-    return null;
+  })();
+
+  if (!options.bypassCache && !options.signal) {
+    inFlightBuyerVendorSummary.set(cacheKey, requestPromise);
   }
+  return requestPromise;
+}
+
+export interface FetchBuyerRfqSummaryOptions {
+  dateRange?: BuyerDashboardDateRange | 'all';
+  category?: string;
+  sourcingMode?: string;
+  startDate?: string;
+  endDate?: string;
+  signal?: AbortSignal;
+  bypassCache?: boolean;
+}
+
+/**
+ * Fetches authoritative RFQ portfolio summary counts from /api/rfqs/summary (Single Source of Truth)
+ * with 30s mutation-aware caching and in-flight deduplication.
+ */
+export async function fetchBuyerRfqSummary(
+  options: FetchBuyerRfqSummaryOptions = {}
+): Promise<RFQPortfolioSummary | null> {
+  const token = authClient.getToken();
+  if (!token) return null;
+
+  const params = new URLSearchParams();
+  if (options.dateRange) params.set('dateRange', options.dateRange);
+  if (options.category) params.set('category', options.category);
+  if (options.sourcingMode) params.set('sourcingMode', options.sourcingMode);
+  if (options.startDate) params.set('startDate', options.startDate);
+  if (options.endDate) params.set('endDate', options.endDate);
+
+  const cacheKey = buildSummaryCacheKey(token, params);
+  const currentWrites = getSettledApiWrites();
+  if (!options.bypassCache) {
+    const cached = buyerRfqSummaryCache.get(cacheKey);
+    if (
+      cached &&
+      cached.settledWrites === currentWrites &&
+      Date.now() - cached.fetchedAt < BUYER_SUMMARY_CLIENT_CACHE_TTL_MS
+    ) {
+      return cached.data;
+    }
+    const existing = inFlightBuyerRfqSummary.get(cacheKey);
+    if (existing && !options.signal) {
+      return existing;
+    }
+  }
+
+  const qs = params.toString();
+  const url = qs ? `/api/rfqs/summary?${qs}` : '/api/rfqs/summary';
+  let requestPromise: Promise<RFQPortfolioSummary | null> | null = null;
+  requestPromise = (async (): Promise<RFQPortfolioSummary | null> => {
+    try {
+      const res = await fetch(url, {
+        method: 'GET',
+        signal: options.signal,
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+      });
+      if (!res.ok) return null;
+      const json = (await res.json()) as { success?: boolean; data?: RFQPortfolioSummary };
+      if (!json || !json.data || typeof json.data !== 'object') {
+        return null;
+      }
+      buyerRfqSummaryCache.set(cacheKey, {
+        fetchedAt: Date.now(),
+        settledWrites: getSettledApiWrites(),
+        data: json.data,
+      });
+      return json.data;
+    } catch (err: unknown) {
+      if (!isAbortOrPageUnloadError(err)) {
+        logRfqTransportFailure('RFQ portfolio summary fetch failed', err);
+      }
+      return null;
+    } finally {
+      if (inFlightBuyerRfqSummary.get(cacheKey) === requestPromise) {
+        inFlightBuyerRfqSummary.delete(cacheKey);
+      }
+    }
+  })();
+
+  if (!options.bypassCache && !options.signal) {
+    inFlightBuyerRfqSummary.set(cacheKey, requestPromise);
+  }
+  return requestPromise;
 }
