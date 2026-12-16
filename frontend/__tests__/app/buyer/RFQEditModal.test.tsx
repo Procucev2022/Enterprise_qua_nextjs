@@ -1545,5 +1545,52 @@ describe('RFQDeleteDialog', () => {
       renderEdit(rfq);
       expect(screen.getByText('AI Extraction')).toBeInTheDocument();
     });
+
+    it('supports Others custom currency (Name + Code only, no Symbol) and pre-fills custom RFQ currency', () => {
+      // Pre-existing custom currency auto-selects Others and pre-fills Name & Code
+      const customRfq = buildRFQ({ currency: 'JPY', currencyName: 'Japanese Yen' });
+      const initialForm = toFormState(customRfq);
+      expect(initialForm.currency).toBe('JPY');
+      expect(initialForm.currencyName).toBe('Japanese Yen');
+
+      renderEdit(customRfq);
+      const select = screen.getByLabelText(EDIT.currencyLabel) as HTMLSelectElement;
+      expect(select.value).toBe('OTHERS');
+      const nameInput = screen.getByLabelText(/Currency Name/i) as HTMLInputElement;
+      const codeInput = screen.getByLabelText(/Currency Code/i) as HTMLInputElement;
+      expect(nameInput.value).toBe('Japanese Yen');
+      expect(codeInput.value).toBe('JPY');
+      expect(screen.queryByLabelText(/Currency Symbol/i)).not.toBeInTheDocument();
+
+      // Switching back to preset EUR clears currencyName
+      fireEvent.change(select, { target: { value: 'EUR' } });
+      expect(screen.queryByLabelText(/Currency Name/i)).not.toBeInTheDocument();
+
+      // Switching to Others exposes only Name & Code, auto-uppercases Code
+      fireEvent.change(select, { target: { value: 'OTHERS' } });
+      const newNameInput = screen.getByLabelText(/Currency Name/i) as HTMLInputElement;
+      const newCodeInput = screen.getByLabelText(/Currency Code/i) as HTMLInputElement;
+      fireEvent.change(newNameInput, { target: { value: 'Singapore Dollar' } });
+      fireEvent.change(newCodeInput, { target: { value: 'sgd' } });
+      expect(newCodeInput.value).toBe('SGD');
+
+      // Validate changedFields for custom -> preset and preset -> custom
+      const presetRfq = buildRFQ({ currency: 'INR' });
+      const toCustomChanges = changedFields(presetRfq, {
+        ...toFormState(presetRfq),
+        currency: 'SGD',
+        currencyName: 'Singapore Dollar',
+      });
+      expect(toCustomChanges.currency).toBe('SGD');
+      expect(toCustomChanges.currencyName).toBe('Singapore Dollar');
+
+      const backToPresetChanges = changedFields(customRfq, {
+        ...initialForm,
+        currency: 'USD',
+        currencyName: '',
+      });
+      expect(backToPresetChanges.currency).toBe('USD');
+      expect(backToPresetChanges.currencyName).toBe('');
+    });
   });
 });

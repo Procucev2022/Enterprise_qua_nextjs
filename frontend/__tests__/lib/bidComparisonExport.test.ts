@@ -142,7 +142,7 @@ describe('downloadBidComparisonExcel and buildBidComparisonWorksheet', () => {
 
     expect(XLSX.utils.aoa_to_sheet).toHaveBeenCalledWith([
       ['S.No', 'Item / Vendor Description', 'Qty', 'UOM', 'Acme Co (L1 - Best Price)', '', '', '', '', '', '', ''],
-      ['', '', '', '', 'Initial Unit Price (₹)', 'Final Unit Price (₹)', 'Discount (%)', 'GST %', 'Warranty', 'Lead Time', 'Initial Total Amount (₹)', 'Final Total Amount (₹)'],
+      ['', '', '', '', 'Initial Unit Price (INR, ₹)', 'Final Unit Price (INR, ₹)', 'Discount (%)', 'GST %', 'Warranty', 'Lead Time', 'Initial Total Amount (INR, ₹)', 'Final Total Amount (INR, ₹)'],
       [1, 'Pump', 2, 'Nos', 500, 'NA', '', '', '1 Year(s)', '10 Days', 1000, 'NA'],
       [2, 'Valve', 5, 'Nos', 50, 'NA', '', '', '1 Year(s)', '10 Days', 250, 'NA'],
       ['', 'Basic Amount', '', '', '₹1,250', '', '', '', '', '', '', ''],
@@ -258,23 +258,41 @@ describe('downloadVendorQuotationExcel', () => {
           Item: 'Pump',
           Quantity: 2,
           UOM: 'Nos',
-          'Rate (INR)': 500,
+          'Unit Price (INR, ₹)': 500,
           'Discount (%)': 10,
           'GST (%)': 18,
-          'Amount (INR)': 1062,
+          'Total Amount (INR, ₹)': 1062,
         },
         {
           Item: 'Valve',
           Quantity: 5,
           UOM: 'Nos',
-          'Rate (INR)': 50,
+          'Unit Price (INR, ₹)': 50,
           'Discount (%)': '',
           'GST (%)': '',
-          'Amount (INR)': 250,
+          'Total Amount (INR, ₹)': 250,
+        },
+        {
+          Item: 'Overall Lead Time (Days)',
+          Quantity: '',
+          UOM: '',
+          'Unit Price (INR, ₹)': '',
+          'Discount (%)': '',
+          'GST (%)': '',
+          'Total Amount (INR, ₹)': '',
+        },
+        {
+          Item: 'Overall Warranty (Years)',
+          Quantity: '',
+          UOM: '',
+          'Unit Price (INR, ₹)': '',
+          'Discount (%)': '',
+          'GST (%)': '',
+          'Total Amount (INR, ₹)': '',
         },
       ],
       {
-        header: ['Item', 'Quantity', 'UOM', 'Rate (INR)', 'Discount (%)', 'GST (%)', 'Amount (INR)'],
+        header: ['Item', 'Quantity', 'UOM', 'Unit Price (INR, ₹)', 'Discount (%)', 'GST (%)', 'Total Amount (INR, ₹)'],
       }
     );
   });
@@ -297,23 +315,23 @@ describe('downloadVendorQuotationExcel', () => {
           Item: 'Pump',
           Quantity: 2,
           UOM: 'Nos',
-          'Rate (INR)': 500,
+          'Unit Price (INR, ₹)': 500,
           'Discount (%)': 10,
           'GST (%)': 18,
           'Warranty (Years)': 2,
           'Lead Time (Days)': 14,
-          'Amount (INR)': 1062,
+          'Total Amount (INR, ₹)': 1062,
         },
         {
           Item: 'Valve',
           Quantity: 5,
           UOM: 'Nos',
-          'Rate (INR)': 50,
+          'Unit Price (INR, ₹)': 50,
           'Discount (%)': '',
           'GST (%)': '',
           'Warranty (Years)': 1,
           'Lead Time (Days)': 7,
-          'Amount (INR)': 250,
+          'Total Amount (INR, ₹)': 250,
         },
       ],
       {
@@ -321,12 +339,12 @@ describe('downloadVendorQuotationExcel', () => {
           'Item',
           'Quantity',
           'UOM',
-          'Rate (INR)',
+          'Unit Price (INR, ₹)',
           'Discount (%)',
           'GST (%)',
           'Warranty (Years)',
           'Lead Time (Days)',
-          'Amount (INR)',
+          'Total Amount (INR, ₹)',
         ],
       }
     );
@@ -339,10 +357,10 @@ describe('downloadVendorQuotationExcel', () => {
       expect.arrayContaining([
         expect.objectContaining({
           Item: 'Valve',
-          'Rate (INR)': '',
+          'Unit Price (INR, ₹)': '',
           'Discount (%)': '',
           'GST (%)': '',
-          'Amount (INR)': '',
+          'Total Amount (INR, ₹)': '',
         }),
       ]),
       expect.anything(),
@@ -354,12 +372,12 @@ describe('downloadVendorQuotationExcel', () => {
       expect.arrayContaining([
         expect.objectContaining({
           Item: 'Valve',
-          'Rate (INR)': '',
+          'Unit Price (INR, ₹)': '',
           'Discount (%)': '',
           'GST (%)': '',
           'Warranty (Years)': '',
           'Lead Time (Days)': '',
-          'Amount (INR)': '',
+          'Total Amount (INR, ₹)': '',
         }),
       ]),
       expect.anything(),
@@ -455,8 +473,8 @@ describe('downloadSingleVendorQuoteExcel', () => {
 
     expect(XLSX.utils.json_to_sheet).toHaveBeenCalledWith(
       expect.arrayContaining([
-        expect.objectContaining({ 'Item Name': 'Pump', 'Unit Price (INR)': 500 }),
-        expect.objectContaining({ 'Item Name': 'TOTAL BID AMOUNT', 'Total Price (INR)': 1000 }),
+        expect.objectContaining({ 'Item Name': 'Pump', 'Unit Price (INR, ₹)': 500 }),
+        expect.objectContaining({ 'Item Name': 'TOTAL BID AMOUNT', 'Total Amount (INR, ₹)': 1000 }),
       ]),
       expect.anything()
     );
@@ -486,7 +504,7 @@ describe('downloadSingleVendorQuoteExcel', () => {
     // The unit is left blank when the RFQ line has none, and the quote total is not copied onto each line.
     expect(XLSX.utils.json_to_sheet).toHaveBeenCalledWith(
       expect.arrayContaining([
-        expect.objectContaining({ 'Item Name': 'Spare Part', 'Unit': '', 'Unit Price (INR)': '', 'Total Price (INR)': '' }),
+        expect.objectContaining({ 'Item Name': 'Spare Part', 'Unit': '', 'Unit Price (INR, ₹)': '', 'Total Amount (INR, ₹)': '' }),
       ]),
       expect.anything()
     );
@@ -865,7 +883,7 @@ describe('bidComparisonExport Additional Branch Coverage', () => {
 
     expect(XLSX.utils.aoa_to_sheet).toHaveBeenCalledWith([
       ['S.No', 'Item / Vendor Description', 'Qty', 'UOM', 'Precision Motors (L1 - Best Price)', '', '', '', '', '', '', '', 'Eastern Electricals (L2)', '', '', '', '', '', '', ''],
-      ['', '', '', '', 'Initial Unit Price (₹)', 'Final Unit Price (₹)', 'Discount (%)', 'GST %', 'Warranty', 'Lead Time', 'Initial Total Amount (₹)', 'Final Total Amount (₹)', 'Initial Unit Price (₹)', 'Final Unit Price (₹)', 'Discount (%)', 'GST %', 'Warranty', 'Lead Time', 'Initial Total Amount (₹)', 'Final Total Amount (₹)'],
+      ['', '', '', '', 'Initial Unit Price (INR, ₹)', 'Final Unit Price (INR, ₹)', 'Discount (%)', 'GST %', 'Warranty', 'Lead Time', 'Initial Total Amount (INR, ₹)', 'Final Total Amount (INR, ₹)', 'Initial Unit Price (INR, ₹)', 'Final Unit Price (INR, ₹)', 'Discount (%)', 'GST %', 'Warranty', 'Lead Time', 'Initial Total Amount (INR, ₹)', 'Final Total Amount (INR, ₹)'],
       [1, 'Servo Motor\nSpec: 400W Brushless AC\nIP65 Enclosure\n230V Input', 2, 'Nos', 5000, 5000, '5%', '18%', '3 Year(s)', '10 Days', 10000, 9500, 5000, 'NA', '', '18%', '1 Year(s)', '12 Days', 10000, 'NA'],
       [2, 'Drive Unit', 1, 'Nos', 9000, 9000, '', '22.22%', '1 Year(s)', '20 Days', 9000, 9000, 9000, 'NA', '', '18%', '1 Year(s)', '12 Days', 9000, 'NA'],
       [3, 'Sensor', 1, 'Nos', 1000, 1000, '', '12.5%', '', '', 1000, 1000, '', '', '', '', '', '', '', ''],
@@ -953,22 +971,34 @@ describe('bidComparisonExport Additional Branch Coverage', () => {
       )
     ).toBeNull();
 
-    // Verify RFQ-Level (6-column + Overall Warranty/Lead Time) and USD/EUR currency headers
+    // Verify RFQ-Level (6-column + Overall Warranty/Lead Time) and USD/EUR/Others currency headers
     jest.clearAllMocks();
     buildBidComparisonWorksheet(makeRfq({ currency: 'USD' }), [emailQuote], { includeWarrantyAndLeadTime: false });
     expect(XLSX.utils.aoa_to_sheet).toHaveBeenCalledWith(
       expect.arrayContaining([
-        ['', '', '', '', 'Initial Unit Price ($)', 'Final Unit Price ($)', 'Discount (%)', 'GST %', 'Initial Total Amount ($)', 'Final Total Amount ($)'],
+        ['', '', '', '', 'Initial Unit Price (USD, $)', 'Final Unit Price (USD, $)', 'Discount (%)', 'GST %', 'Initial Total Amount (USD, $)', 'Final Total Amount (USD, $)'],
         ['', 'Overall Warranty', '', '', '1 Year(s)', '', '', '', '', ''],
         ['', 'Overall Lead Time', '', '', '12 Days', '', '', '', '', ''],
       ])
     );
 
     jest.clearAllMocks();
-    downloadVendorQuotationExcel('RFQ-EUR-01', [{ id: 'li-1', description: 'Pump', quantity: 2, unit: 'Nos', unitPrice: 0, leadTimeDays: 0, marketBandStatus: 'optimal', paymentTerms: '' }], { 'li-1': '100' }, {}, {}, {}, {}, false, 'EUR');
+    buildBidComparisonWorksheet(makeRfq({ currency: 'JPY', currencyName: 'Japanese Yen' }), [emailQuote], { includeWarrantyAndLeadTime: true });
+    expect(XLSX.utils.aoa_to_sheet).toHaveBeenCalledWith(
+      expect.arrayContaining([
+        ['', '', '', '', 'Initial Unit Price (Japanese Yen, JPY)', 'Final Unit Price (Japanese Yen, JPY)', 'Discount (%)', 'GST %', 'Warranty', 'Lead Time', 'Initial Total Amount (Japanese Yen, JPY)', 'Final Total Amount (Japanese Yen, JPY)'],
+      ])
+    );
+
+    jest.clearAllMocks();
+    downloadVendorQuotationExcel('RFQ-EUR-01', [{ id: 'li-1', description: 'Pump', quantity: 2, unit: 'Nos', unitPrice: 0, leadTimeDays: 0, marketBandStatus: 'optimal', paymentTerms: '' }], { 'li-1': '100' }, {}, {}, {}, {}, false, 'EUR', undefined, '14', '2');
     expect(XLSX.utils.json_to_sheet).toHaveBeenCalledWith(
-      [expect.objectContaining({ 'Rate (EUR)': 100, 'Amount (EUR)': 200 })],
-      expect.objectContaining({ header: ['Item', 'Quantity', 'UOM', 'Rate (EUR)', 'Discount (%)', 'GST (%)', 'Amount (EUR)'] })
+      expect.arrayContaining([
+        expect.objectContaining({ 'Unit Price (EUR, €)': 100, 'Total Amount (EUR, €)': 200 }),
+        expect.objectContaining({ Item: 'Overall Lead Time (Days)', Quantity: '14' }),
+        expect.objectContaining({ Item: 'Overall Warranty (Years)', Quantity: '2' }),
+      ]),
+      expect.objectContaining({ header: ['Item', 'Quantity', 'UOM', 'Unit Price (EUR, €)', 'Discount (%)', 'GST (%)', 'Total Amount (EUR, €)'] })
     );
 
     // Direct helper edge checks: mixed per-line GST suppresses quote-level average fallback

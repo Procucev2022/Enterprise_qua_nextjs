@@ -68,6 +68,7 @@ const {
   STORE_HYDRATION_READ_LIMITS,
   DEFAULT_CURRENCY,
   normalizeCurrencyCode,
+  resolveCurrencyNameForCode,
 } = require('../config/constants');
 const { validatePayload, VALIDATION_SCHEMAS } = require('../config/validationSchemas');
 const crypto = require('crypto');
@@ -300,18 +301,44 @@ function vendorMajorKeys(vendor) {
 
 const deferredVendorPlanRfqs = new WeakSet();
 
+function applyUpdatedRfqCurrencyFields(merged, updates, previous = null) {
+  const nextCurrency = normalizeCurrencyCode(updates?.currency ?? previous?.currency ?? merged?.currency);
+  const rawName = updates && updates.currencyName !== undefined
+    ? updates.currencyName
+    : (updates && updates.currency !== undefined ? '' : (previous?.currencyName ?? merged?.currencyName));
+  const nextCurrencyName = resolveCurrencyNameForCode(nextCurrency, rawName);
+  const result = { ...merged, currency: nextCurrency };
+  if (nextCurrencyName) {
+    result.currencyName = nextCurrencyName;
+  } else {
+    delete result.currencyName;
+  }
+  return result;
+}
+
 function normalizeRFQForRead(rfq) {
   const normalized = { ...rfq };
   delete normalized.vendorInvitationTargets;
   delete normalized.gatewayNotificationTarget;
   delete normalized.vendorPlanPending;
   normalized.currency = normalizeCurrencyCode(normalized.currency);
+  const rfqCurrencyName = resolveCurrencyNameForCode(normalized.currency, normalized.currencyName);
+  if (rfqCurrencyName) {
+    normalized.currencyName = rfqCurrencyName;
+  } else {
+    delete normalized.currencyName;
+  }
   if (Array.isArray(normalized.quotes)) {
-    normalized.quotes = normalized.quotes.map((q) => (
-      q && typeof q === 'object'
-        ? { ...q, currency: normalizeCurrencyCode(q.currency || normalized.currency) }
-        : q
-    ));
+    normalized.quotes = normalized.quotes.map((q) => {
+      if (!q || typeof q !== 'object') return q;
+      const quoteCurrency = normalizeCurrencyCode(q.currency || normalized.currency);
+      const quoteCurrencyName = resolveCurrencyNameForCode(quoteCurrency, q.currencyName || rfqCurrencyName);
+      return {
+        ...q,
+        currency: quoteCurrency,
+        ...(quoteCurrencyName ? { currencyName: quoteCurrencyName } : {}),
+      };
+    });
   }
   if ((normalized.poFinalised || normalized.poNumber) && normalized.status === 'Closed') {
     normalized.status = 'PO Generated';
@@ -5220,6 +5247,9 @@ class StoreService {
       // null, and the UI shows it as not stated. Zero is never stored in its place.
       budget: budgetAmount,
       currency: normalizeCurrencyCode(rfqData.currency || rfqData.currencyCode),
+      ...(resolveCurrencyNameForCode(rfqData.currency || rfqData.currencyCode, rfqData.currencyName)
+        ? { currencyName: resolveCurrencyNameForCode(rfqData.currency || rfqData.currencyCode, rfqData.currencyName) }
+        : {}),
       // Vendors price freight against these, so they round-trip with the RFQ.
       deliveryLocation: resolvedLocation || '',
       deliveryCity: resolvedCity || '',
@@ -6134,17 +6164,16 @@ class StoreService {
 
     const oldStatus = this.rfqs[idx].status;
     let quotes = updates.quotes ? evaluateQuotes(updates.quotes) : this.rfqs[idx].quotes;
-    const normalizedUpdates = updates && updates.currency !== undefined
-      ? { ...updates, currency: normalizeCurrencyCode(updates.currency) }
-      : updates;
-
-    const updated = {
-      ...this.rfqs[idx],
-      ...normalizedUpdates,
-      currency: normalizeCurrencyCode(normalizedUpdates?.currency ?? this.rfqs[idx].currency),
-      quotes,
-      quotesCount: quotes.length,
-    };
+    const updated = applyUpdatedRfqCurrencyFields(
+      {
+        ...this.rfqs[idx],
+        ...updates,
+        quotes,
+        quotesCount: quotes.length,
+      },
+      updates,
+      this.rfqs[idx]
+    );
     this.rfqs[idx] = updated;
     this._lastRfqSyncTime = 0;
     this._lastRfqSyncMap.clear();
@@ -6162,19 +6191,19 @@ class StoreService {
       if (idx === -1) return null;
       const previous = this.rfqs[idx];
       const resolvedUpdates = resolveUpdates(previous);
-      const normalizedResolved = resolvedUpdates && resolvedUpdates.currency !== undefined
-        ? { ...resolvedUpdates, currency: normalizeCurrencyCode(resolvedUpdates.currency) }
-        : resolvedUpdates;
       const previousQuotes = Array.isArray(previous.quotes) ? previous.quotes : [];
-      const quotes = Array.isArray(normalizedResolved.quotes) ? evaluateQuotes(normalizedResolved.quotes) : previousQuotes;
-      const updated = {
-        ...previous,
-        ...normalizedResolved,
-        id: previous.id,
-        currency: normalizeCurrencyCode(normalizedResolved?.currency ?? previous.currency),
-        quotes,
-        quotesCount: quotes.length,
-      };
+      const quotes = Array.isArray(resolvedUpdates.quotes) ? evaluateQuotes(resolvedUpdates.quotes) : previousQuotes;
+      const updated = applyUpdatedRfqCurrencyFields(
+        {
+          ...previous,
+          ...resolvedUpdates,
+          id: previous.id,
+          quotes,
+          quotesCount: quotes.length,
+        },
+        resolvedUpdates,
+        previous
+      );
       const publicUpdated = normalizeRFQForRead(updated);
       this.rfqs[idx] = publicUpdated;
       this._notifyRFQUpdate(publicUpdated, previous.status, resolvedUpdates);
@@ -6194,19 +6223,19 @@ class StoreService {
       for (let attempt = 0; attempt < RFQ_STATE_WRITE_RETRIES; attempt += 1) {
         previous = snapshot.rfq;
         appliedUpdates = resolveUpdates(previous);
-        if (appliedUpdates && appliedUpdates.currency !== undefined) {
-          appliedUpdates = { ...appliedUpdates, currency: normalizeCurrencyCode(appliedUpdates.currency) };
-        }
         const previousQuotes = Array.isArray(previous.quotes) ? previous.quotes : [];
         const quotes = Array.isArray(appliedUpdates.quotes) ? evaluateQuotes(appliedUpdates.quotes) : previousQuotes;
-        const candidate = {
-          ...previous,
-          ...appliedUpdates,
-          id: previous.id,
-          currency: normalizeCurrencyCode(appliedUpdates?.currency ?? previous.currency),
-          quotes,
-          quotesCount: quotes.length,
-        };
+        const candidate = applyUpdatedRfqCurrencyFields(
+          {
+            ...previous,
+            ...appliedUpdates,
+            id: previous.id,
+            quotes,
+            quotesCount: quotes.length,
+          },
+          appliedUpdates,
+          previous
+        );
         if (options.outboxEvent) {
           // eslint-disable-next-line no-await-in-loop
           const atomicResult = await rfqInquiryQueries.updateRFQAndEnqueueInquiryEmailInDB(
@@ -6646,7 +6675,7 @@ class StoreService {
     );
   }
 
-  applyQuoteBidPriceHistory(incomingQuote, existingQuotes, rfqCurrency = DEFAULT_CURRENCY) {
+  applyQuoteBidPriceHistory(incomingQuote, existingQuotes, rfqCurrency = DEFAULT_CURRENCY, rfqCurrencyName = '') {
     const numOrNull = (val) => (
       val !== null &&
       val !== undefined &&
@@ -6675,6 +6704,10 @@ class StoreService {
       ? true
       : (Boolean(incomingQuote?.hasResubmitted) || submissionCount >= 2);
     const quoteCurrency = normalizeCurrencyCode(incomingQuote?.currency || previousQuote?.currency || rfqCurrency);
+    const quoteCurrencyName = resolveCurrencyNameForCode(
+      quoteCurrency,
+      incomingQuote?.currencyName || previousQuote?.currencyName || rfqCurrencyName
+    );
 
     const normalizedLines = Array.isArray(incomingQuote?.lineItemQuotes)
       ? incomingQuote.lineItemQuotes.map((li) => {
@@ -6752,6 +6785,7 @@ class StoreService {
     return {
       ...incomingQuote,
       currency: quoteCurrency,
+      ...(quoteCurrencyName ? { currencyName: quoteCurrencyName } : {}),
       submissionCount,
       hasResubmitted,
       ...(quoteInitialUnit !== null ? { initialUnitPrice: quoteInitialUnit } : {}),
@@ -6769,7 +6803,7 @@ class StoreService {
     // A resubmission from the same vendor replaces their previous quote on
     // this RFQ rather than piling up duplicates, preserving quotation integrity.
     const existingQuotes = rfq.quotes || [];
-    const trackedQuote = this.applyQuoteBidPriceHistory(quote, existingQuotes, rfq.currency);
+    const trackedQuote = this.applyQuoteBidPriceHistory(quote, existingQuotes, rfq.currency, rfq.currencyName);
     const quotes = trackedQuote.vendorId
       ? [...existingQuotes.filter((q) => q.vendorId !== trackedQuote.vendorId), trackedQuote]
       : [...existingQuotes, trackedQuote];

@@ -57,6 +57,8 @@ const {
   VENDOR_RFQ_HIDDEN_FIELDS,
   VENDOR_RFQ_AWARD_FIELDS,
   normalizeCurrencyCode,
+  normalizeCurrencyName,
+  resolveCurrencyNameForCode,
 } = require('../config/constants');
 const { validateRFQLineItemsForCreate } = require('../config/validationSchemas');
 
@@ -383,10 +385,13 @@ function enrichQuoteVendorContact(quote, rfq) {
     '';
 
   const normalizedLineItems = normalizeQuoteLineItems(quote);
+  const resolvedCurrency = normalizeCurrencyCode(quote.currency || rfq?.currency);
+  const resolvedCurrencyName = resolveCurrencyNameForCode(resolvedCurrency, quote.currencyName || rfq?.currencyName);
 
   return {
     ...quote,
-    currency: normalizeCurrencyCode(quote.currency || rfq?.currency),
+    currency: resolvedCurrency,
+    ...(resolvedCurrencyName ? { currencyName: resolvedCurrencyName } : {}),
     vendorEmail,
     vendorPhone,
     ...(Array.isArray(normalizedLineItems) ? { lineItemQuotes: normalizedLineItems } : {}),
@@ -1373,6 +1378,7 @@ const RFQ_UPDATABLE_FIELDS = [
   'status',
   'budget',
   'currency',
+  'currencyName',
   'targetDeliveryDate',
   'deliveryLocation',
   'deliveryPincode',
@@ -1388,10 +1394,18 @@ function pickUpdatableRfqFields(body) {
   const updates = {};
   for (const field of RFQ_UPDATABLE_FIELDS) {
     if (Object.prototype.hasOwnProperty.call(body, field)) {
-      updates[field] = field === 'currency' && body[field] !== undefined
-        ? normalizeCurrencyCode(body[field])
-        : body[field];
+      if (field === 'currency' && body[field] !== undefined) {
+        updates[field] = normalizeCurrencyCode(body[field]);
+      } else if (field === 'currencyName' && body[field] !== undefined) {
+        updates[field] = normalizeCurrencyName(body[field]);
+      } else {
+        updates[field] = body[field];
+      }
     }
+  }
+  if (updates.currency !== undefined) {
+    const resolvedName = resolveCurrencyNameForCode(updates.currency, updates.currencyName);
+    updates.currencyName = resolvedName;
   }
   return updates;
 }
@@ -1467,6 +1481,9 @@ async function getRFQs(req, res, next) {
           sourcingMode: r.sourcingMode,
           budget: r.budget,
           currency: normalizeCurrencyCode(r.currency),
+          ...(resolveCurrencyNameForCode(r.currency, r.currencyName)
+            ? { currencyName: resolveCurrencyNameForCode(r.currency, r.currencyName) }
+            : {}),
           createdAt: r.createdAt,
           deadline: r.deadline,
           targetDeliveryDate: r.targetDeliveryDate,
@@ -1534,6 +1551,9 @@ async function getAllRFQs(req, res, next) {
           sourcingMode: r.sourcingMode,
           budget: r.budget,
           currency: normalizeCurrencyCode(r.currency),
+          ...(resolveCurrencyNameForCode(r.currency, r.currencyName)
+            ? { currencyName: resolveCurrencyNameForCode(r.currency, r.currencyName) }
+            : {}),
           createdAt: r.createdAt,
           deadline: r.deadline,
           targetDeliveryDate: r.targetDeliveryDate,
@@ -1562,6 +1582,9 @@ async function getAllRFQs(req, res, next) {
               vendorPhone: enriched.vendorPhone,
               vendorCategory: enriched.vendorCategory,
               currency: normalizeCurrencyCode(enriched.currency || r.currency),
+              ...(resolveCurrencyNameForCode(enriched.currency || r.currency, enriched.currencyName || r.currencyName)
+                ? { currencyName: resolveCurrencyNameForCode(enriched.currency || r.currency, enriched.currencyName || r.currencyName) }
+                : {}),
               unitPrice: enriched.unitPrice,
               totalPrice: enriched.totalPrice || enriched.totalAmount || enriched.unitPrice,
               totalAmount: enriched.totalAmount || enriched.totalPrice || enriched.unitPrice,
@@ -2200,9 +2223,12 @@ async function createRFQ(req, res, next) {
       }
       : null;
     const shouldDeferAckUntilVendorPlan = Boolean(shouldSendBuyerAcknowledgement && pool.hasStorage());
+    const resolvedCreateCurrency = normalizeCurrencyCode(body.currency || body.currencyCode);
+    const resolvedCreateCurrencyName = resolveCurrencyNameForCode(resolvedCreateCurrency, body.currencyName);
     const created = await storeService.createRFQDurably({
       ...body,
-      currency: normalizeCurrencyCode(body.currency || body.currencyCode),
+      currency: resolvedCreateCurrency,
+      ...(resolvedCreateCurrencyName ? { currencyName: resolvedCreateCurrencyName } : {}),
       extractedEntities: lineItems,
       aiSummary,
       ...(buyerAcknowledgementRecipient ? { buyerEmail: buyerAcknowledgementRecipient } : {}),
@@ -2621,6 +2647,7 @@ async function extractRFQFromDocument(req, res, next) {
       minorCategory: extraction.minorCategory,
       estimatedBudget: extraction.estimatedBudget,
       currency: normalizeCurrencyCode(extraction.currency),
+      ...(extraction.currencyName ? { currencyName: extraction.currencyName } : {}),
       targetDeliveryDate: derivedDeliveryDate,
       source: 'ai_extraction',
       allowEmptyDeliveryDate: true,
@@ -3354,6 +3381,11 @@ async function addQuote(req, res, next) {
     const resolvedQuoteWarranty =
       optionalQuoteNumber(warrantyYears) ?? (itemWarranties.length > 0 ? Math.max(...itemWarranties) : null);
 
+    const resolvedQuoteCurrency = normalizeCurrencyCode(req.body?.currency || targetRfq.currency);
+    const resolvedQuoteCurrencyName = resolveCurrencyNameForCode(
+      resolvedQuoteCurrency,
+      req.body?.currencyName || targetRfq.currencyName
+    );
     const rawQuote = {
       id: req.body?.id || `quote-${Date.now()}-${Math.random().toString(36).substr(2, 6)}`,
       vendorId: vendorRecord.id,
@@ -3361,7 +3393,8 @@ async function addQuote(req, res, next) {
       vendorEmail: vendorRecord.email,
       vendorPhone: vendorRecord.phone || vendorRecord.mobile || vendorRecord.mobileNumber || '',
       vendorCategory: vendorCategory || 'Client List',
-      currency: normalizeCurrencyCode(req.body?.currency || targetRfq.currency),
+      currency: resolvedQuoteCurrency,
+      ...(resolvedQuoteCurrencyName ? { currencyName: resolvedQuoteCurrencyName } : {}),
       unitPrice,
       totalPrice: totalPrice || unitPrice,
       totalAmount: totalPrice || unitPrice,

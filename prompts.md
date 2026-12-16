@@ -12294,9 +12294,77 @@ Keep the exact existing UI design, colors (#0B63F6, #F4F7FB, #FFFFFF, #0F172A), 
 
 ## 2026-12-16T12:25:18+05:30
 
+---
+
+## 2026-12-16T04:54:22+05:30
+
 ```text
 continue
 ```
+
+---
+
+## 2026-12-16T05:00:00+05:30
+
+```text
+continue give me the pr
+```
+
+---
+
+## 2026-12-16T05:10:00+05:30
+
+```text
+Why not update run locally the code is not pulled or not merged yet i want to run locally first with update ececl format
+```
+
+---
+
+## 2026-12-16T05:25:00+05:30
+
+```text
+Tell me where is thid currency change option is there
+```
+
+---
+
+## 2026-12-16T10:30:00+05:30
+
+```text
+# Task: Update "Others" Currency to Currency Name + Currency Code (No Symbol), Apply Header Tags, Column Renames, and Dual Excel Formats
+
+## Strict Rules
+1. Preset vs. "Others" Currency Rules:
+   - 5 Presets: INR (₹) (Default), USD ($), EUR (€), GBP (£), AED — use <CODE>, <SYMBOL> in headers (e.g., INR, ₹, EUR, €, or AED).
+   - "Others" (Custom Currency): Ask only for Currency Name and Currency Code — do not show, ask for, or store a Currency Symbol for "Others".
+2. Reuse Existing Code: Update existing files (constants.js, constants.ts, types.ts, ManualRFQModal.tsx, ingestion-wizard.tsx, RFQEditModal.tsx, SharedBidComparisonMatrix.tsx, bidComparisonExport.ts, quotation-form.tsx, rfq-details.tsx, opportunity-feed.tsx, storeService.js, rfqController.js, mailerService.js, transactionalEmailTemplates.js, emailGatewayService.js).
+3. Quality Gate: Pass >= 90% per-file coverage (Statements, Branches, Functions, Lines) on all modified files, tsc --noEmit, and next lint.
+
+1. Currency Selector & "Others" Input Fields (Currency Name + Currency Code Only)
+2. Header Tag Format & Numeric Formatting
+3. Column Renames, NA on 1st Bid, and Dual Excel Formats
+4. Verification
+
+create the pr and pass all the checks
+```
+
+---
+
+## 2026-12-16T12:15:00+05:30
+
+```text
+continue
+```
+
+---
+
+## 2026-12-16T13:17:48+05:30
+
+```text
+is it done
+```
+
+---
 
 ## 2026-12-16T13:06:17+05:30
 
@@ -12304,7 +12372,6 @@ continue
 continue?
 ```
 
-## 2026-12-16T13:17:48+05:30
 ## 2026-12-16T12:58:19+05:30
 
 ```text
@@ -12317,26 +12384,41 @@ create the pr and pass all the coverages pr checks and gemini check and conversa
 continue
 ```
 
+---
+
 ## 2026-12-16T13:18:01+05:30
 ## 2026-12-16T13:30:45+05:30
 
-```text
+\	ext
 continue
-```
-
+\\n
 ## 2026-12-16T15:47:42+05:30
 
-```text
+\	ext
 continu
-```
+\\n
+## 2026-12-16T15:41:07+05:30
 
+\	ext
+if it possible create the new pr and ready to merge in test-v3
+\\n
+## 2026-12-16T15:47:49+05:30
+
+\	ext
+continuw
+\\n
 ## 2026-12-16T18:03:55+05:30
 
-```text
+\	ext
 continue please completed this very fast
-
+\\n
 ## 2026-12-16T15:51:29+05:30
 
-```text
+\	ext
 continue very fast as soon as ppossible still running from 12 hours
-```
+\\n
+## 2026-12-16T18:43:47+05:30
+
+\	ext
+How much time it taken please completed it rasie pr and ready to merge in test-v3
+\\n

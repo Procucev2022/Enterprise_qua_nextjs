@@ -115,6 +115,13 @@ function getCurrencyConfig(code, currencyName) {
   };
 }
 
+/** Resolves stored currencyName: returns '' for presets or normalized name for custom currencies. */
+function resolveCurrencyNameForCode(code, currencyName) {
+  const normalizedCode = normalizeCurrencyCode(code);
+  if (isPresetCurrencyCode(normalizedCode)) return '';
+  return normalizeCurrencyName(currencyName);
+}
+
 /** Returns the display symbol ('₹', '$', '€', '£', 'AED', or custom code) for a currency code. */
 function getCurrencySymbol(code) {
   return getCurrencyConfig(code).symbol;
@@ -5600,6 +5607,7 @@ module.exports = {
   SUPPORTED_CURRENCY_CODES,
   isPresetCurrencyCode,
   normalizeCurrencyName,
+  resolveCurrencyNameForCode,
   normalizeCurrencyCode,
   getCurrencyConfig,
   getCurrencySymbol,

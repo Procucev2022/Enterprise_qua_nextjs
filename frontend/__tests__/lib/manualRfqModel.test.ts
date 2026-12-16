@@ -895,4 +895,29 @@ describe('fromExtractedEntity', () => {
       expect(goodCctv.unit).toBeUndefined();
     });
   });
+
+  describe('Others custom currency validation & payload', () => {
+    it('requires currencyName and valid currency code when Others is selected', () => {
+      const invalidOthers = validateManualRFQForm(completeForm({ currency: 'OTHERS', currencyName: '' }));
+      expect(invalidOthers.isValid).toBe(false);
+      expect(invalidOthers.formErrors.currencyName).toBe(UI_STRINGS.manualRfqModal.currencyNameRequired);
+      expect(invalidOthers.formErrors.currency).toBe(UI_STRINGS.manualRfqModal.currencyCodeRequired);
+
+      const validOthers = validateManualRFQForm(
+        completeForm({ currency: 'JPY', currencyName: 'Japanese Yen' })
+      );
+      expect(validOthers.isValid).toBe(true);
+      const customPayload = toRFQCreatePayload(
+        completeForm({ currency: 'JPY', currencyName: 'Japanese Yen' })
+      );
+      expect(customPayload.currency).toBe('JPY');
+      expect(customPayload.currencyName).toBe('Japanese Yen');
+
+      const presetPayload = toRFQCreatePayload(
+        completeForm({ currency: 'USD', currencyName: 'Should Be Ignored' })
+      );
+      expect(presetPayload.currency).toBe('USD');
+      expect(presetPayload.currencyName).toBeUndefined();
+    });
+  });
 });
