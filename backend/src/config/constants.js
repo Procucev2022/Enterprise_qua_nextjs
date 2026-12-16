@@ -18,13 +18,26 @@ const { logger } = require('../services/loggerService');
  * quotation entry, email extraction, bid comparison, and Excel exports.
  */
 const DEFAULT_CURRENCY = 'INR';
+const CUSTOM_CURRENCY_OPTION = 'OTHERS';
+const CUSTOM_CURRENCY_CODE_PATTERN = /^[A-Z]{2,6}$/;
+const INVALID_CURRENCY_TOKENS = new Set([
+  'UNKNOWN',
+  'INVALID',
+  'NONE',
+  'NULL',
+  'UNDEFINED',
+  'NA',
+  'N/A',
+  'OTHER',
+  'OTHERS',
+]);
 
 const SUPPORTED_CURRENCIES = Object.freeze([
   Object.freeze({ code: 'INR', name: 'Indian Rupee', symbol: '₹', locale: 'en-IN', label: 'INR (₹) - Indian Rupee' }),
   Object.freeze({ code: 'USD', name: 'US Dollar', symbol: '$', locale: 'en-US', label: 'USD ($) - US Dollar' }),
   Object.freeze({ code: 'EUR', name: 'Euro', symbol: '€', locale: 'en-IE', label: 'EUR (€) - Euro' }),
   Object.freeze({ code: 'GBP', name: 'British Pound Sterling', symbol: '£', locale: 'en-GB', label: 'GBP (£) - British Pound Sterling' }),
-  Object.freeze({ code: 'AED', name: 'UAE Dirham', symbol: 'AED', locale: 'en-AE', label: 'AED (AED) - UAE Dirham' }),
+  Object.freeze({ code: 'AED', name: 'UAE Dirham', symbol: 'AED', locale: 'en-AE', label: 'AED - UAE Dirham' }),
 ]);
 
 const SUPPORTED_CURRENCY_MAP = Object.freeze(
@@ -54,9 +67,23 @@ const CURRENCY_SYMBOL_TO_CODE = Object.freeze({
   dirhams: 'AED',
 });
 
+function isPresetCurrencyCode(code) {
+  if (code === null || code === undefined) return false;
+  const raw = String(code).trim();
+  if (!raw) return false;
+  const upper = raw.toUpperCase();
+  if (SUPPORTED_CURRENCY_MAP[upper]) return true;
+  return Boolean(CURRENCY_SYMBOL_TO_CODE[raw.toLowerCase()]);
+}
+
+function normalizeCurrencyName(name) {
+  if (typeof name !== 'string') return '';
+  return name.trim().replace(/\s+/g, ' ').slice(0, 64);
+}
+
 /**
  * Normalizes any currency code or symbol to a supported 3-letter currency code,
- * falling back to DEFAULT_CURRENCY ('INR') when missing or unrecognized.
+ * or valid 2-6 letter custom currency code, falling back to DEFAULT_CURRENCY ('INR').
  */
 function normalizeCurrencyCode(code) {
   if (code === null || code === undefined) return DEFAULT_CURRENCY;
@@ -65,18 +92,45 @@ function normalizeCurrencyCode(code) {
   const upper = raw.toUpperCase();
   if (SUPPORTED_CURRENCY_MAP[upper]) return upper;
   const alias = CURRENCY_SYMBOL_TO_CODE[raw.toLowerCase()];
-  return alias || DEFAULT_CURRENCY;
+  if (alias) return alias;
+  if (!INVALID_CURRENCY_TOKENS.has(upper) && CUSTOM_CURRENCY_CODE_PATTERN.test(upper)) {
+    return upper;
+  }
+  return DEFAULT_CURRENCY;
 }
 
 /** Returns the currency descriptor object for a currency code, defaulting to INR. */
-function getCurrencyConfig(code) {
+function getCurrencyConfig(code, currencyName) {
   const normalized = normalizeCurrencyCode(code);
-  return SUPPORTED_CURRENCY_MAP[normalized] || SUPPORTED_CURRENCY_MAP[DEFAULT_CURRENCY];
+  const preset = SUPPORTED_CURRENCY_MAP[normalized];
+  if (preset) return preset;
+  const cleanName = normalizeCurrencyName(currencyName);
+  return {
+    code: normalized,
+    name: cleanName || normalized,
+    symbol: normalized,
+    locale: 'en-US',
+    label: cleanName ? `${cleanName} (${normalized})` : normalized,
+    isCustom: true,
+  };
 }
 
-/** Returns the display symbol ('₹', '$', '€', '£', or 'AED') for a currency code. */
+/** Returns the display symbol ('₹', '$', '€', '£', 'AED', or custom code) for a currency code. */
 function getCurrencySymbol(code) {
   return getCurrencyConfig(code).symbol;
+}
+
+/** Returns the header tag ('<CODE>, <SYMBOL>', 'AED', or '<Currency Name>, <CODE>' for Others). */
+function getCurrencyHeaderTag(code = DEFAULT_CURRENCY, currencyName) {
+  const cfg = getCurrencyConfig(code, currencyName);
+  if (cfg.isCustom) {
+    const cleanName = normalizeCurrencyName(currencyName);
+    if (cleanName && cleanName.toUpperCase() !== cfg.code) {
+      return `${cleanName}, ${cfg.code}`;
+    }
+    return cfg.code;
+  }
+  return cfg.symbol && cfg.symbol !== cfg.code ? `${cfg.code}, ${cfg.symbol}` : cfg.code;
 }
 
 /** Formats a numeric value using the currency's locale grouping without symbol. */
@@ -116,7 +170,7 @@ function formatCurrencyValue(amount, code = DEFAULT_CURRENCY, options = {}) {
   const cfg = getCurrencyConfig(code);
   const isNegative = num < 0;
   const formatted = formatCurrencyNumber(Math.abs(num), cfg.code, options);
-  const prefix = cfg.code === 'AED' ? `${cfg.symbol} ` : cfg.symbol;
+  const prefix = cfg.isCustom || cfg.code === 'AED' ? `${cfg.code} ` : cfg.symbol;
   return `${isNegative ? '-' : ''}${prefix}${formatted}`;
 }
 
@@ -792,6 +846,7 @@ const STORE_HYDRATION_CONFIG = Object.freeze({
     '/api/pincode',
     '/api/rfqs/buyer-dashboard-overview',
     '/api/rfqs/call-webhook',
+    '/api/rfqs/summary',
     '/api/scorecard',
     '/api/subscriptions',
     '/api/tickets',
@@ -5459,12 +5514,17 @@ module.exports = {
   normalizeSourcingMode,
   isDirectVendorAddSupportedRfqMode,
   DEFAULT_CURRENCY,
+  CUSTOM_CURRENCY_OPTION,
+  CUSTOM_CURRENCY_CODE_PATTERN,
   SUPPORTED_CURRENCIES,
   SUPPORTED_CURRENCY_MAP,
   SUPPORTED_CURRENCY_CODES,
+  isPresetCurrencyCode,
+  normalizeCurrencyName,
   normalizeCurrencyCode,
   getCurrencyConfig,
   getCurrencySymbol,
+  getCurrencyHeaderTag,
   formatCurrencyNumber,
   formatCurrencyValue,
 };

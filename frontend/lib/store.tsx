@@ -50,6 +50,11 @@ import { fetchCategoryTaxonomy } from './buyerProfileClient';
 import { setCategoryTaxonomy, clearCategoryTaxonomy } from './categoryTaxonomy';
 import { UI_STRINGS, formatString } from './uiStrings';
 import {
+  clearBuyerDashboardOverviewCache,
+} from './buyerDashboardClient';
+import {
+  clearBuyerRfqSummaryCache,
+  clearBuyerVendorSummaryCache,
   createRFQ,
   fetchRFQList,
   fetchAllRFQs,
@@ -530,6 +535,9 @@ export function setSessionCache<T>(_key: string, _data: T): void {
 
 export function clearSessionCache(): void {
   clearUserPreferencesCache();
+  clearBuyerDashboardOverviewCache();
+  clearBuyerVendorSummaryCache();
+  clearBuyerRfqSummaryCache();
   if (typeof window === 'undefined') return;
   try {
     const keys = ['vendors', 'evaluations', 'rfqs', 'activeBuyerAccount', 'aiFeed', 'taxonomy'];
@@ -1616,9 +1624,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         } else if (path.startsWith('/buyer/vendor-summary')) {
           tasks.push(loaders.ensureVendors(reload('bootstrap')));
           tasks.push(loaders.ensureVendorEvaluations(reload('bootstrap')));
-          // The directory's RFQ engagement badges are computed from the RFQ list. Without it every
-          // vendor read as "No RFQs" until another screen happened to load the RFQs.
-          tasks.push(loaders.ensureRFQs());
+          // The directory's RFQ engagement badges are computed from the RFQ list.
+          // Respect the 30s mutation-aware freshness window so page switches stay <= 2s.
+          tasks.push(loaders.ensureRFQs(reload('rfqs')));
         } else if (path.startsWith('/buyer/vendor-evaluation-summary')) {
           tasks.push(loaders.ensureVendorEvaluations(reload('bootstrap')));
           tasks.push(loaders.ensureVendors(reload('bootstrap')));
@@ -1773,7 +1781,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
     if (!requiresOnboardingGate) {
       if (currentRole === 'buyer') {
-        void loaders.ensureActiveBuyerAccount(true);
+        void loaders.ensureActiveBuyerAccount();
       }
 
       if (currentRole === 'vendor') {

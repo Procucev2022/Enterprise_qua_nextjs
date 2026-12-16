@@ -48,6 +48,7 @@ jest.mock('@/lib/store', () => ({
 }));
 jest.mock('@/lib/rfqClient', () => ({
   fetchAllVendors: jest.fn(),
+  fetchBuyerDashboardVendorSummary: jest.fn().mockResolvedValue(null),
 }));
 jest.mock('@/lib/buyerProfileClient', () => ({
   fetchBuyerProfile: jest.fn(),
@@ -84,6 +85,7 @@ import { validatePincode } from '@/lib/validationSchemas';
 const mockValidatePincode = validatePincode as jest.Mock;
 
 const mockFetchAllVendors = rfqClient.fetchAllVendors as jest.Mock;
+const mockFetchBuyerDashboardVendorSummary = rfqClient.fetchBuyerDashboardVendorSummary as jest.Mock;
 const mockFetchBuyerProfile = buyerProfileClient.fetchBuyerProfile as jest.Mock;
 
 /** A complete VendorEntry, so classification fixtures carry the real shape. Only the overridden fields differ. */
@@ -6299,6 +6301,54 @@ describe('app/buyer/vendor-summary.tsx', () => {
         />
       );
       expect(screen.getByRole('button', { name: /View 360° Evaluation/i })).toBeInTheDocument();
+    });
+
+    it('uses shared backend vendor summary counts when directory is unfiltered and reverts when filtered', async () => {
+      mockFetchBuyerDashboardVendorSummary.mockResolvedValue({
+        yourVendorsCount: 42,
+        yourVendorsActiveCount: 39,
+        yourVendorsInactiveCount: 3,
+        procucevNetworkVendorsCount: 633801,
+        networkCategoryCounts: {},
+        snapshotCutoffDate: '2026-12-15',
+      });
+
+      (useApp as jest.Mock).mockReturnValue({
+        vendorEvaluations: [],
+        currentMode: 'mode_1',
+        rfqs: [],
+        showToast: mockShowToast,
+        buyerVendors: [statutoryVendor({ id: 'v-only-1', status: 'ACTIVE' })],
+        addBuyerVendor: mockAddBuyerVendor,
+        updateBuyerVendor: mockUpdateBuyerVendor,
+        deleteBuyerVendor: mockDeleteBuyerVendor,
+        setBuyerVendorActiveStatus: mockSetBuyerVendorActiveStatus,
+        categoryTaxonomy: [],
+        reviseVendorRating: mockReviseVendorRating,
+        requestVendorEvaluation: mockRequestVendorEvaluation,
+        openRatingRevisionEmailModal: mockOpenRatingRevisionEmailModal,
+        activeBuyerAccount: { id: 'buyer-current' },
+      });
+
+      render(
+        <VendorSummary
+          onViewEvaluation={mockOnViewEvaluation}
+          onNavigateToWizard={mockOnNavigateToWizard}
+        />
+      );
+
+      await waitFor(() => {
+        expect(screen.getByText('42')).toBeInTheDocument();
+      });
+      expect(screen.getByText('39')).toBeInTheDocument();
+      expect(screen.getByText('3')).toBeInTheDocument();
+
+      const searchInput = screen.getByPlaceholderText(/Search vendors/i);
+      fireEvent.change(searchInput, { target: { value: 'Veera' } });
+      await waitFor(() => {
+        expect(screen.queryByText('42')).not.toBeInTheDocument();
+      });
+      mockFetchBuyerDashboardVendorSummary.mockResolvedValue(null);
     });
   });
 });

@@ -3683,6 +3683,8 @@ async function authenticateVendorDirectory(req, res, next) {
 
 function tallyNetworkVendorCategories(vendors, buyerIds, orgNames) {
   let yourVendorsCount = 0;
+  let yourVendorsActiveCount = 0;
+  let yourVendorsInactiveCount = 0;
   let procucevNetworkVendorsCount = 0;
   const networkCategoryCounts = {};
 
@@ -3705,6 +3707,11 @@ function tallyNetworkVendorCategories(vendors, buyerIds, orgNames) {
 
     if (matchesBuyer) {
       yourVendorsCount += 1;
+      if (isVendorInactive(v)) {
+        yourVendorsInactiveCount += 1;
+      } else {
+        yourVendorsActiveCount += 1;
+      }
       continue;
     }
     if (ownerId || isVendorInactive(v)) continue;
@@ -3715,7 +3722,13 @@ function tallyNetworkVendorCategories(vendors, buyerIds, orgNames) {
     }
   }
 
-  return { yourVendorsCount, procucevNetworkVendorsCount, networkCategoryCounts };
+  return {
+    yourVendorsCount,
+    yourVendorsActiveCount,
+    yourVendorsInactiveCount,
+    procucevNetworkVendorsCount,
+    networkCategoryCounts,
+  };
 }
 
 /**
@@ -3731,6 +3744,9 @@ async function getBuyerDashboardVendorSummary(req, res, next) {
     const category = typeof req.query?.category === 'string' && req.query.category.trim()
       ? req.query.category.trim()
       : 'All categories';
+    const sourcingMode = typeof req.query?.sourcingMode === 'string' ? req.query.sourcingMode.trim() : '';
+    const startDate = typeof req.query?.startDate === 'string' ? req.query.startDate.trim() : '';
+    const endDate = typeof req.query?.endDate === 'string' ? req.query.endDate.trim() : '';
     const requestedBuyerId = typeof req.query?.buyerId === 'string' ? req.query.buyerId.trim() : '';
 
     const scope = await buyerDashboardQueries.resolveBuyerScope(user, requestedBuyerId, {
@@ -3738,6 +3754,8 @@ async function getBuyerDashboardVendorSummary(req, res, next) {
     });
 
     let yourVendorsCount = 0;
+    let yourVendorsActiveCount = 0;
+    let yourVendorsInactiveCount = 0;
     let procucevNetworkVendorsCount = 0;
     let networkCategoryCounts = {};
     let snapshotCutoffDate = null;
@@ -3746,9 +3764,17 @@ async function getBuyerDashboardVendorSummary(req, res, next) {
     if (pool.hasStorage()) {
       const [vendorMetrics, rfqMetrics] = await Promise.all([
         buyerDashboardQueries.getBuyerVendorSummaryMetricsFromDB(scope),
-        buyerDashboardQueries.getSuppliersRfqMetricsFromDB(scope, { dateRange, category }),
+        buyerDashboardQueries.getSuppliersRfqMetricsFromDB(scope, {
+          dateRange,
+          category,
+          ...(sourcingMode ? { sourcingMode } : {}),
+          ...(startDate ? { startDate } : {}),
+          ...(endDate ? { endDate } : {}),
+        }),
       ]);
       yourVendorsCount = Number(vendorMetrics?.yourVendorsCount) || 0;
+      yourVendorsActiveCount = Number(vendorMetrics?.yourVendorsActiveCount) || 0;
+      yourVendorsInactiveCount = Number(vendorMetrics?.yourVendorsInactiveCount) || 0;
       procucevNetworkVendorsCount = Number(vendorMetrics?.procucevNetworkVendorsCount) || 0;
       networkCategoryCounts = vendorMetrics?.networkCategoryCounts || {};
       snapshotCutoffDate = vendorMetrics?.snapshotCutoffDate || null;
@@ -3757,13 +3783,21 @@ async function getBuyerDashboardVendorSummary(req, res, next) {
       const allVendors = await storeService.getVendors();
       const buyerIds = scope.isGlobal ? null : new Set(scope.ownerIds);
       const orgNames = scope.isGlobal ? null : new Set(scope.orgNames);
-      ({ yourVendorsCount, procucevNetworkVendorsCount, networkCategoryCounts } =
-        tallyNetworkVendorCategories(allVendors, buyerIds, orgNames));
+      ({
+        yourVendorsCount,
+        yourVendorsActiveCount,
+        yourVendorsInactiveCount,
+        procucevNetworkVendorsCount,
+        networkCategoryCounts,
+      } = tallyNetworkVendorCategories(allVendors, buyerIds, orgNames));
 
       const allRfqs = typeof storeService.getRFQs === 'function' ? storeService.getRFQs(null) : [];
       const filteredRfqs = buyerDashboardQueries.filterInMemoryRfqsForScope(allRfqs, scope, {
         excludeCancelled: true,
         category,
+        sourcingMode,
+        startDate,
+        endDate,
       });
       const mappedRows = filteredRfqs.map(buyerDashboardQueries.projectRfqObjectToDashboardRow);
       suppliersRfqMetrics = buyerDashboardQueries.buildSuppliersRfqMetricsFromRows(mappedRows);
@@ -3772,6 +3806,8 @@ async function getBuyerDashboardVendorSummary(req, res, next) {
     logger.info('Fetched buyer dashboard vendor summary', {
       hasBuyerScope: !scope.isGlobal,
       yourVendorsCount,
+      yourVendorsActiveCount,
+      yourVendorsInactiveCount,
       procucevNetworkVendorsCount,
       categoryCount: Object.keys(networkCategoryCounts).length,
       yourVendorsInvited: suppliersRfqMetrics?.yourVendorsInvited ?? 0,
@@ -3782,6 +3818,8 @@ async function getBuyerDashboardVendorSummary(req, res, next) {
     res.setHeader('Cache-Control', 'private, max-age=15');
     return res.json({
       yourVendorsCount,
+      yourVendorsActiveCount,
+      yourVendorsInactiveCount,
       procucevNetworkVendorsCount,
       networkCategoryCounts,
       snapshotCutoffDate,

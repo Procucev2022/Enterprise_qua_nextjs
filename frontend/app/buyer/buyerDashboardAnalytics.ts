@@ -235,22 +235,35 @@ export function buildBuyerDashboardSnapshot(params: {
     };
   }
 
-  // Live workspace derivation from real RFQs
-  const filteredRfqs = isAllCategories
-    ? rfqs
-    : rfqs.filter((r) => (r.category || '').toLowerCase() === selectedCategory.toLowerCase());
+  // Live workspace derivation from real RFQs (mirrors backend aggregateBuyerRfqRows rules)
+  const getEffectiveQuoteCount = (r: RFQItem): number => {
+    const arrLen = Array.isArray(r.quotes) ? r.quotes.length : 0;
+    const stored = Math.max(0, Number(r.quotesCount) || 0);
+    return Math.max(arrLen, stored);
+  };
+
+  const filteredRfqs = rfqs.filter((r) => {
+    const st = String(r.status || '').toUpperCase();
+    if (st === 'CANCELLED' || st === 'DELETED') return false;
+    if (isAllCategories) return true;
+    const cat = String((r as { division?: string }).division || r.category || '').trim().toLowerCase();
+    return cat === selectedCategory.toLowerCase();
+  });
 
   const activeRfqs = filteredRfqs.length;
   const readyCount = filteredRfqs.filter(
-    (r) => (r.quotesCount || r.quotes?.length || 0) >= 3
+    (r) => getEffectiveQuoteCount(r) >= 3
   ).length;
   const quotedCount = filteredRfqs.filter((r) => {
-    const q = r.quotesCount || r.quotes?.length || 0;
+    const q = getEffectiveQuoteCount(r);
     return q > 0 && q < 3;
   }).length;
+  const multipleQuotesCount = filteredRfqs.filter(
+    (r) => getEffectiveQuoteCount(r) >= 2
+  ).length;
   const awaitingCount = Math.max(0, activeRfqs - readyCount - quotedCount);
   const totalQuotes = filteredRfqs.reduce(
-    (acc, r) => acc + (Array.isArray(r.quotes) && r.quotes.length > 0 ? r.quotes.length : r.quotesCount || 0),
+    (acc, r) => acc + getEffectiveQuoteCount(r),
     0
   );
   const avgQuotesPerRfq = activeRfqs > 0 ? Number((totalQuotes / activeRfqs).toFixed(1)) : 0;
@@ -259,7 +272,7 @@ export function buildBuyerDashboardSnapshot(params: {
     0
   );
   const totalResponded = filteredRfqs.reduce(
-    (acc, r) => acc + (r.followUpData?.respondedCount || (r.quotesCount || 0)),
+    (acc, r) => acc + (r.followUpData?.respondedCount || getEffectiveQuoteCount(r)),
     0
   );
   const supplierResponseRate =
@@ -295,7 +308,7 @@ export function buildBuyerDashboardSnapshot(params: {
     .slice(0, 4);
 
   const singleSourceRfqs = filteredRfqs.filter(
-    (r) => (r.quotesCount || r.quotes?.length || 0) === 1
+    (r) => getEffectiveQuoteCount(r) === 1
   ).length;
   const needsActionCount = readyCount + awaitingCount + singleSourceRfqs;
 
@@ -420,7 +433,7 @@ export function buildBuyerDashboardSnapshot(params: {
       { id: 'created', label: 'Created', count: activeRfqs, barClassName: 'bg-[#1E3A8A] dark:bg-blue-700' },
       { id: 'sent', label: 'Sent to vendors', count: sentCount, barClassName: 'bg-[#1D4ED8] dark:bg-blue-600' },
       { id: 'first_quote', label: 'First quote received', count: firstQuoteCount, barClassName: 'bg-[#3B82F6] dark:bg-blue-500' },
-      { id: 'three_plus', label: 'Multiple quotes received', count: readyCount, barClassName: 'bg-[#60A5FA] dark:bg-blue-400' },
+      { id: 'three_plus', label: 'Multiple quotes received', count: multipleQuotesCount, barClassName: 'bg-[#60A5FA] dark:bg-blue-400' },
       { id: 'downloaded', label: 'Comparison downloaded', count: poCount, barClassName: 'bg-[#0F766E] dark:bg-teal-500' },
     ],
     biggestDropLabel: 'Sent → First quote',
@@ -612,7 +625,8 @@ export function buildBuyerSuppliersDashboardMetrics(params: {
   const normalizedCategory = categoryFilter.trim().toLowerCase();
 
   const filteredRfqs = rfqs.filter((rfq) => {
-    if (String(rfq.status).toUpperCase() === 'CANCELLED') return false;
+    const st = String(rfq.status || '').toUpperCase();
+    if (st === 'CANCELLED' || st === 'DELETED') return false;
     if (normalizedCategory === 'all' || !normalizedCategory) return true;
     const ext = rfq as RFQItem & SupplierExtendedRfq;
     const cat = String(ext.division || rfq.category || '').trim().toLowerCase();
@@ -634,12 +648,21 @@ export function buildBuyerSuppliersDashboardMetrics(params: {
     rfqCategoryCounts.set(rfqCat, (rfqCategoryCounts.get(rfqCat) || 0) + 1);
 
     const quotes = Array.isArray(rfq.quotes) ? rfq.quotes : [];
+    const effectiveQuotes = Math.max(quotes.length, Math.max(0, Number(rfq.quotesCount) || 0));
     for (const q of quotes) {
       const qRec = q as unknown as SupplierVendorEntry;
       if (isBuyerOwnedEntry(qRec) || rfq.sourcingMode === 'mode_1') {
         yourQuotesReceived += 1;
       } else {
         procucevQuotesSourced += 1;
+      }
+    }
+    const quoteRemainder = effectiveQuotes - quotes.length;
+    if (quoteRemainder > 0) {
+      if (rfq.sourcingMode === 'mode_1') {
+        yourQuotesReceived += quoteRemainder;
+      } else {
+        procucevQuotesSourced += quoteRemainder;
       }
     }
 

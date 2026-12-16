@@ -22,6 +22,10 @@ export function recordApiMutation(): void {
   settledApiWrites += 1;
 }
 
+export function getSettledApiWrites(): number {
+  return settledApiWrites;
+}
+
 /** Whether a request to `url` (a relative `/api/...` path) can change data that pages load. */
 export function isApiMutationRequest(url: string, init?: RequestInit): boolean {
   const method = String(init?.method || 'GET').toUpperCase();

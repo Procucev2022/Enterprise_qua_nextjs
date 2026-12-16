@@ -1,5 +1,6 @@
 import { API_MUTATION_TRACKING_EXEMPT_PATHS, ROUTE_DATA_FRESH_MS } from '@/lib/constants';
 import {
+  getSettledApiWrites,
   isApiMutationRequest,
   isRouteDataFresh,
   recordApiMutation,
@@ -59,6 +60,9 @@ describe('apiMutationTracker', () => {
     });
 
     test('uses the current time by default and checks only the collection asked about', () => {
+      const before = getSettledApiWrites();
+      recordApiMutation();
+      expect(getSettledApiWrites()).toBe(before + 1);
       const loads = { vendorCredits: startRouteDataLoad() };
       expect(isRouteDataFresh(loads, 'vendorCredits')).toBe(true);
       expect(isRouteDataFresh(loads, 'bootstrap')).toBe(false);
