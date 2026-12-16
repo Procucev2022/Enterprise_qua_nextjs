@@ -545,6 +545,23 @@ async function getVendorPaymentHistory(req, res, next) {
       });
     }
 
+    try {
+      const internalTaskQueries = require('../db/internalTaskQueries');
+      const { resolveSellerOfflinePaymentPlan } = require('../config/constants');
+      const offlineTasks = await internalTaskQueries.getOfflinePaymentTasksForAccount('SELLER', [vendor.id, id].filter(Boolean));
+      for (const task of offlineTasks) {
+        payments.push(
+          internalTaskQueries.mapOfflinePaymentTaskToHistoryItem(task, {
+            resolvePlan: resolveSellerOfflinePaymentPlan,
+          })
+        );
+      }
+    } catch (offlineErr) {
+      logger.warn('Failed to load vendor offline payment history', { vendorId: vendor.id, error: offlineErr?.message || offlineErr }, 'VENDOR_CONTROLLER');
+    }
+
+    payments.sort((a, b) => new Date(b.transactionDate || b.date || 0).getTime() - new Date(a.transactionDate || a.date || 0).getTime());
+
     let totalPaid = 0;
     let totalSuccessful = 0;
     let pending = 0;
@@ -552,7 +569,7 @@ async function getVendorPaymentHistory(req, res, next) {
     let refunded = 0;
 
     for (const p of payments) {
-      const st = String(p.status).toUpperCase();
+      const st = String(p.status || '').toUpperCase();
       if (st === 'PAID' || st === 'SUCCESS' || st === 'COMPLETED') {
         totalPaid += p.amount || 0;
         totalSuccessful += 1;
@@ -843,12 +860,13 @@ async function requestCreditApproval(req, res, next) {
       effectiveAmount = days;
       quantity = 1;
     } else if (requestType === 'Offline Payments') {
+      const { formatCurrencyAmount } = require('../config/constants');
       taskCategory = 'PAYMENT';
       taskType = 'Offline Payments';
-      const safeAmount = Number(paymentAmount !== undefined ? paymentAmount : numAmount) || 0;
+      const safeAmount = Math.round((Number(paymentAmount !== undefined ? paymentAmount : numAmount) || 0) * 100) / 100;
       effectiveAmount = safeAmount;
       const ref = transactionId || paymentReference || (paymentType === 'Cash' ? 'Cash' : '');
-      const formattedAmount = safeAmount.toLocaleString('en-IN');
+      const formattedAmount = formatCurrencyAmount(safeAmount);
       title = `Offline Payment Verification: ₹${formattedAmount} for ${vendorLabel}`;
       description = reason || `Offline payment verification (${paymentReference ? `Ref: ${paymentReference}` : (ref ? `Ref: ${ref}` : 'Offline')}) for ${vendorLabel}`;
       valueImpact = `₹${formattedAmount} (${paymentReference ? `Ref: ${paymentReference}` : (paymentType ? `${paymentType}${ref && paymentType !== 'Cash' ? ` • ${ref}` : ''}` : 'Offline Payment')})`;
