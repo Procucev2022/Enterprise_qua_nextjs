@@ -4343,4 +4343,152 @@ describe('IngestionWizard: backend vendor hydration and localStorage isolation',
       }
     });
   });
+
+  describe('IngestionWizard: Mode 3 Evaluation Score Ranking', () => {
+    it('ranks Mode 3 private and network vendors by Vendor Evaluation Report score and displays score badges', async () => {
+      setEnableMode3(true);
+      const realFetch = global.fetch;
+      const tokenSpy = jest.spyOn(authClient, 'getToken').mockReturnValue('test-token');
+      const sessionSpy = jest.spyOn(authClient, 'getSessionUser').mockReturnValue({
+        id: 'usr-buyer-1',
+        email: 'buyer@test.com',
+        name: 'Test Buyer',
+        role: 'buyer',
+        orgId: 'org-1',
+        orgName: 'Test Org',
+      });
+
+      const networkVendors = [
+        {
+          id: 'pub-low',
+          name: 'Network Low Score',
+          source: 'procucev_network',
+          majorCategory: 'Engineering Spares - Mechanical',
+          minorCategories: ['Pumps & Accessories'],
+          status: 'Active',
+          rating: 4.5,
+          evaluationScore: 62,
+        },
+        {
+          id: 'pub-high',
+          name: 'Network High Score',
+          source: 'procucev_network',
+          majorCategory: 'Engineering Spares - Mechanical',
+          minorCategories: ['Pumps & Accessories'],
+          status: 'Active',
+          rating: 4.0,
+          evaluationScore: 95,
+        },
+        {
+          id: 'pub-none',
+          name: 'Network Unrated',
+          source: 'procucev_network',
+          majorCategory: 'Engineering Spares - Mechanical',
+          minorCategories: ['Pumps & Accessories'],
+          status: 'Active',
+          rating: 3.5,
+        },
+      ];
+
+      const privateVendors = [
+        {
+          id: 'priv-low',
+          name: 'Private Low',
+          source: 'buyer_uploaded',
+          status: 'Active',
+          majorCategory: 'Engineering Spares - Mechanical',
+          minorCategories: ['Pumps & Accessories'],
+        },
+        {
+          id: 'priv-high',
+          name: 'Private High',
+          source: 'buyer_uploaded',
+          status: 'Active',
+          majorCategory: 'Engineering Spares - Mechanical',
+          minorCategories: ['Pumps & Accessories'],
+        },
+      ];
+
+      const evalRecords = [
+        { id: 'ev-1', vendorId: 'priv-low', vendorName: 'Private Low', overallScore: 55, submissionDate: '2026-12-01T00:00:00Z' },
+        { id: 'ev-2', vendorId: 'priv-high', vendorName: 'Private High', overallScore: 92, submissionDate: '2026-12-02T00:00:00Z' },
+      ];
+
+      global.fetch = jest.fn((url: RequestInfo | URL, init?: any) => {
+        const u = String(url);
+        if (u.includes('/api/vendors') && u.includes('buyerId=all')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: async () => ({
+              success: true,
+              data: networkVendors,
+              pagination: { page: 1, pageSize: 100, total: networkVendors.length, totalPages: 1 },
+            }),
+          }) as any;
+        }
+        if (u.includes('/api/vendors')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: async () => ({
+              success: true,
+              data: privateVendors,
+            }),
+          }) as any;
+        }
+        if (u.includes('/api/evaluations')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: async () => ({
+              success: true,
+              data: evalRecords,
+            }),
+          }) as any;
+        }
+        if (u.includes('/api/bootstrap')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: async () => ({
+              success: true,
+              data: {
+                vendors: privateVendors,
+                evaluations: evalRecords,
+                rfqs: [],
+                buyerAccounts: [],
+                auditLogs: [],
+                categories: categoriesData,
+              },
+            }),
+          }) as any;
+        }
+        return (realFetch as any)(url, init);
+      }) as any;
+
+      try {
+        renderWizard();
+        fireEvent.click(screen.getByTestId('mode-mode_3'));
+        const row = screen.getByPlaceholderText(MODAL.itemPlaceholder).closest('tr')!;
+        const [majorSelect] = within(row).getAllByRole('combobox') as HTMLSelectElement[];
+        fireEvent.change(majorSelect, { target: { value: 'Engineering Spares - Mechanical' } });
+
+        await waitFor(() => {
+          expect(screen.getByText(/Score: 95%/i)).toBeInTheDocument();
+        });
+        expect(screen.getByText(/Score: 62%/i)).toBeInTheDocument();
+        expect(screen.getByText(/Not Evaluated/i)).toBeInTheDocument();
+
+        const cards = screen.getAllByTestId('procucev-v3-vendor');
+        expect(within(cards[0]).getByText('Network High Score')).toBeInTheDocument();
+        expect(within(cards[1]).getByText('Network Low Score')).toBeInTheDocument();
+        expect(within(cards[2]).getByText('Network Unrated')).toBeInTheDocument();
+      } finally {
+        global.fetch = realFetch;
+        tokenSpy.mockRestore();
+        sessionSpy.mockRestore();
+      }
+    });
+  });
 });

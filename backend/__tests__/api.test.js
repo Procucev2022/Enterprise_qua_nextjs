@@ -1425,7 +1425,8 @@ describe('API Route Endpoints', () => {
       expect(anonymousGet.statusCode).toBe(401);
 
       const vendorGet = await request(app).get('/api/evaluations').set(authHeader('vendor'));
-      expect(vendorGet.statusCode).toBe(403);
+      expect(vendorGet.statusCode).toBe(200);
+      expect(Array.isArray(vendorGet.body.data)).toBe(true);
 
       const getRes = await request(app).get('/api/evaluations').set(authHeader('category_manager'));
       expect(getRes.statusCode).toBe(200);

@@ -11617,7 +11617,39 @@ class StoreService {
     }
 
     const savedEvaluation = persistedEvaluation || newEval;
-    this.evaluations.unshift(savedEvaluation);
+    this.evaluations = [
+      savedEvaluation,
+      ...this.evaluations.filter((e) => e && e.id !== savedEvaluation.id),
+    ];
+
+    // Sync the latest evaluation score back onto the vendor record so Mode 3 ranking
+    // and vendor directories always reflect the latest submitted score.
+    try {
+      const targetVendor =
+        (savedEvaluation.vendorId && this.getVendorById(savedEvaluation.vendorId, 'all')) ||
+        (savedEvaluation.email && this.getVendorById(savedEvaluation.email, 'all')) ||
+        (storageConfigured && savedEvaluation.email && typeof domainQueries.getVendorByEmailFromDB === 'function'
+          ? await domainQueries.getVendorByEmailFromDB(savedEvaluation.email)
+          : null);
+      if (targetVendor) {
+        const updatedVendor = {
+          ...targetVendor,
+          evaluationScore: savedEvaluation.overallScore,
+          evaluationStatus: savedEvaluation.status,
+          evaluationCompleted: true,
+          lastEvaluatedAt: savedEvaluation.submissionDate,
+          ...(String(targetVendor.status || '').toUpperCase() === 'PENDING EVALUATION' ? { status: 'Active' } : {}),
+        };
+        if (storageConfigured && typeof domainQueries.upsertVendorInDB === 'function') {
+          await domainQueries.upsertVendorInDB(updatedVendor);
+        }
+        const vIdx = this.vendors.findIndex((v) => v && v.id === updatedVendor.id);
+        if (vIdx >= 0) this.vendors[vIdx] = updatedVendor;
+      }
+    } catch (syncErr) {
+      logger.warn('Failed to sync evaluation score to vendor record', { error: syncErr.message, vendorId: savedEvaluation.vendorId }, 'STORE_SERVICE');
+    }
+
     this.addAuditLog({
       userEmail: evalData.actorEmail || SYSTEM_ACTOR_EMAIL,
       action: `Executed 360° AI Supplier Audit for ${savedEvaluation.vendorName || savedEvaluation.vendorId}: Score ${savedEvaluation.overallScore}% (${savedEvaluation.status})`,

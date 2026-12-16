@@ -107,10 +107,68 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
     };
   }, [currentUserSession?.email]);
 
+  // Load previously submitted evaluation so the vendor can view and update it.
+  useEffect(() => {
+    let cancelled = false;
+    async function loadExistingEvaluation() {
+      const email = currentUserSession?.email;
+      if (!email) return;
+      try {
+        const token = authClient.getToken();
+        const res = await fetch('/api/evaluations?limit=10', {
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+        });
+        if (!res.ok) return;
+        const json = await res.json();
+        const list: VendorEvaluationRecord[] = Array.isArray(json?.data) ? json.data : [];
+        const latest = list[0];
+        if (cancelled || !latest) return;
+
+        setExistingEvalId(latest.id || null);
+        setPreviousSubmission({
+          submissionDate: latest.submissionDate || '',
+          overallScore: Number(latest.overallScore) || 0,
+          status: latest.status || '',
+        });
+
+        if (Array.isArray(latest.questionBreakdown) && latest.questionBreakdown.length > 0) {
+          const byRef = new Map(latest.questionBreakdown.map((item) => [item.refId, item]));
+          const docsByCriteria = new Map(
+            (latest.documents || []).map((doc) => [doc.type, doc.name === 'Not Provided (Optional)' ? '' : doc.name])
+          );
+          setQState((prev) => {
+            const next = { ...prev };
+            for (const [refId, current] of Object.entries(prev)) {
+              const saved = byRef.get(refId);
+              if (!saved) continue;
+              const restoredAttachment = saved.attachmentName || docsByCriteria.get(current.criteria) || '';
+              next[refId] = {
+                ...current,
+                score: typeof saved.score === 'number' ? saved.score : current.score,
+                weightedScore: typeof saved.weightedScore === 'number' ? saved.weightedScore : current.weightedScore,
+                attachmentName: restoredAttachment,
+                remarks: saved.remarks || '',
+              };
+            }
+            return next;
+          });
+        }
+      } catch {
+        // Leave default form state if no previous evaluation can be fetched.
+      }
+    }
+    loadExistingEvaluation();
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUserSession?.email]);
+
   const [activeTab, setActiveTab] = useState<'M1' | 'M2' | 'M3' | 'M4' | 'M5' | 'M6'>('M1');
   const [viewAllModules, setViewAllModules] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [evaluationResult, setEvaluationResult] = useState<VendorEvaluationRecord | null>(null);
+  const [existingEvalId, setExistingEvalId] = useState<string | null>(null);
+  const [previousSubmission, setPreviousSubmission] = useState<{ submissionDate: string; overallScore: number; status: string } | null>(null);
   const [showDetailedReportModal, setShowDetailedReportModal] = useState(false);
 
   // 24 Detailed Question States with their specific descriptive options
@@ -409,7 +467,7 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
     }));
 
     const record: VendorEvaluationRecord = {
-      id: `eval-${Date.now()}`,
+      id: existingEvalId || `eval-${Date.now()}`,
       vendorId: myVendorRecord?.id || '',
       vendorName: myVendorRecord?.name || currentUserSession?.orgName || currentUserSession?.name || 'Vendor',
       contactPerson: myVendorRecord?.contactPerson || currentUserSession?.name || '',
@@ -467,6 +525,12 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
 
     setVendorSelfEvaluationCompleted(true);
     setVendorSelfEvaluationScore(totalScorePercent);
+    setExistingEvalId(record.id);
+    setPreviousSubmission({
+      submissionDate: record.submissionDate,
+      overallScore: totalScorePercent,
+      status: currentStatus,
+    });
     setEvaluationResult(record);
     onSuccess(record);
 
@@ -503,6 +567,19 @@ export default function VendorQualificationForm({ onBack, onSuccess }: VendorQua
           ← Back to Workspace
         </button>
       </div>
+
+      {/* Previously Submitted Notice */}
+      {previousSubmission && (
+        <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 flex items-center justify-between gap-3 flex-wrap text-xs text-emerald-900 dark:text-emerald-200">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 size={16} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
+            <span>
+              <strong>Previously Submitted Evaluation:</strong> Score <strong>{previousSubmission.overallScore}%</strong> ({previousSubmission.status})
+              {previousSubmission.submissionDate ? ` on ${previousSubmission.submissionDate}` : ''}. You can review, update your responses, and resubmit.
+            </span>
+          </div>
+        </div>
+      )}
 
       {/* Floating Executive Score Bar matching Image 1 */}
       <div className="p-4 rounded-2xl bg-slate-900 dark:bg-gray-950 text-white shadow-xl border border-slate-800 flex flex-col md:flex-row md:items-center justify-between gap-4">

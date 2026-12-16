@@ -88,6 +88,7 @@ import type {
   RFQItem,
   SourcingMode,
   VendorEntry,
+  VendorEvaluationRecord,
 } from '@/lib/types';
 
 const EXTRACTION = UI_STRINGS.rfqExtraction;
@@ -135,6 +136,84 @@ interface ManualRFQModalProps {
   onCreated: (rfq: RFQItem) => void;
 }
 
+/** Resolve a vendor's latest evaluation score (0-100) from evaluation records or vendor metadata. */
+export function getVendorEvaluationScore(
+  vendor: VendorEntry,
+  vendorEvaluations: VendorEvaluationRecord[]
+): number | null {
+  const vId = String(vendor?.id || '').trim().toLowerCase();
+  const vEmail = String(vendor?.email || '').trim().toLowerCase();
+  const vName = String(vendor?.name || '').trim().toLowerCase();
+
+  let matchedEval: VendorEvaluationRecord | undefined;
+  if (Array.isArray(vendorEvaluations) && vendorEvaluations.length > 0) {
+    const matches = vendorEvaluations.filter((ev) => {
+      const evId = String(ev?.vendorId || '').trim().toLowerCase();
+      const evEmail = String(ev?.email || '').trim().toLowerCase();
+      const evName = String(ev?.vendorName || '').trim().toLowerCase();
+      return (
+        (vId !== '' && evId === vId) ||
+        (vEmail !== '' && evEmail === vEmail) ||
+        (vName !== '' && evName === vName)
+      );
+    });
+    if (matches.length > 0) {
+      matchedEval = matches.sort((a, b) => {
+        const aTime = Date.parse(String(a.submissionDate || '')) || 0;
+        const bTime = Date.parse(String(b.submissionDate || '')) || 0;
+        return bTime - aTime;
+      })[0];
+    }
+  }
+
+  if (matchedEval && typeof matchedEval.overallScore === 'number' && Number.isFinite(matchedEval.overallScore)) {
+    return Math.round(matchedEval.overallScore);
+  }
+  const fallbackScore = Number((vendor as { evaluationScore?: unknown })?.evaluationScore);
+  if (Number.isFinite(fallbackScore) && fallbackScore > 0) {
+    return Math.round(fallbackScore);
+  }
+  return null;
+}
+
+/** Rank active vendors for Mode 3 by evaluation score (Top 10), using location/rating/pincode as tiebreakers. */
+export function rankTopMode3Vendors(
+  vendors: VendorEntry[],
+  vendorEvaluations: VendorEvaluationRecord[],
+  destination: { location?: string; pincode?: string },
+  deliveryPincode = '',
+  limit = 10
+): Array<{ vendor: VendorEntry; evalScore: number | null }> {
+  const deduped = new Map<string, VendorEntry>();
+  for (const v of vendors || []) {
+    if (!v || !isVendorActive(v)) continue;
+    const key = String(v.id || v.email || v.name || '').trim().toLowerCase();
+    if (!key || deduped.has(key)) continue;
+    deduped.set(key, v);
+  }
+
+  return Array.from(deduped.values())
+    .map((vendor) => ({
+      vendor,
+      evalScore: getVendorEvaluationScore(vendor, vendorEvaluations),
+    }))
+    .sort((a, b) => {
+      const aHasEval = a.evalScore !== null ? 1 : 0;
+      const bHasEval = b.evalScore !== null ? 1 : 0;
+      if (bHasEval !== aHasEval) return bHasEval - aHasEval;
+      if (a.evalScore !== null && b.evalScore !== null && b.evalScore !== a.evalScore) {
+        return b.evalScore - a.evalScore;
+      }
+      const locDiff =
+        scoreVendorLocation(b.vendor, destination).score - scoreVendorLocation(a.vendor, destination).score;
+      if (locDiff !== 0) return locDiff;
+      const ratingDiff = (Number(b.vendor.rating) || 0) - (Number(a.vendor.rating) || 0);
+      if (ratingDiff !== 0) return ratingDiff;
+      return compareVendorPincodeProximity(a.vendor, b.vendor, deliveryPincode);
+    })
+    .slice(0, limit);
+}
+
 /** A field-level validation message, rendered only once the buyer has submitted. */
 function FieldError({ message }: { message?: string }) {
   if (!message) return null;
@@ -155,7 +234,13 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
     () => (Array.isArray(storeBuyerVendors) ? storeBuyerVendors : []),
     [storeBuyerVendors]
   );
+  const storeVendorEvaluations = store?.vendorEvaluations;
+  const vendorEvaluations: VendorEvaluationRecord[] = useMemo(
+    () => (Array.isArray(storeVendorEvaluations) ? storeVendorEvaluations : []),
+    [storeVendorEvaluations]
+  );
   const ensureVendors = store?.ensureVendors;
+  const ensureVendorEvaluations = store?.ensureVendorEvaluations;
   const activeBuyerAccount = store?.activeBuyerAccount ?? null;
   const hasRequestedVendorsRef = useRef(false);
 
@@ -164,11 +249,16 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
       hasRequestedVendorsRef.current = false;
       return;
     }
-    if (!hasRequestedVendorsRef.current && buyerVendors.length === 0 && typeof ensureVendors === 'function') {
+    if (!hasRequestedVendorsRef.current) {
       hasRequestedVendorsRef.current = true;
-      void ensureVendors();
+      if (buyerVendors.length === 0 && typeof ensureVendors === 'function') {
+        void ensureVendors();
+      }
+      if (vendorEvaluations.length === 0 && typeof ensureVendorEvaluations === 'function') {
+        void ensureVendorEvaluations();
+      }
     }
-  }, [isOpen, buyerVendors.length, ensureVendors]);
+  }, [isOpen, buyerVendors.length, ensureVendors, vendorEvaluations.length, ensureVendorEvaluations]);
 
   // All buyer vendors come exclusively from backend API state (never localStorage).
   const reconciledBuyerVendors = buyerVendors;
@@ -823,24 +913,20 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
       if (form.sourcingMode === 'mode_3' && Array.isArray(fetchedCategoryVendors) && fetchedCategoryVendors.length > 0) {
         const already = new Set((mode1AssignedVendors || []).map((v) => v.id));
         const destination = { location: form.deliveryLocation, pincode: form.deliveryPincode };
-        const procAdditions = fetchedCategoryVendors
-          .filter((v) => isVendorActive(v) && !already.has(v.id))
-          .sort((a, b) => {
-            const locDiff =
-              scoreVendorLocation(b, destination).score - scoreVendorLocation(a, destination).score;
-            if (locDiff !== 0) return locDiff;
-            const ratingDiff = (Number(b.rating) || 0) - (Number(a.rating) || 0);
-            if (ratingDiff !== 0) return ratingDiff;
-            return compareVendorPincodeProximity(a, b, form.deliveryPincode);
-          })
-          .slice(0, 10)
-          .map((v) => ({
-            id: v.id,
-            name: v.name ?? '',
-            email: v.email || null,
-            contactPerson: v.contactPerson || v.name || null,
-            phone: v.phone || (v as any).mobile || (v as any).mobileNumber || null,
-          }));
+        const candidatePool = fetchedCategoryVendors.filter((v) => !already.has(v.id));
+        const procAdditions = rankTopMode3Vendors(
+          candidatePool,
+          vendorEvaluations,
+          destination,
+          form.deliveryPincode,
+          10
+        ).map(({ vendor: v }) => ({
+          id: v.id,
+          name: v.name ?? '',
+          email: v.email || null,
+          contactPerson: v.contactPerson || v.name || null,
+          phone: v.phone || (v as any).mobile || (v as any).mobileNumber || null,
+        }));
         if (procAdditions.length > 0) {
           mode1AssignedVendors = [...(mode1AssignedVendors || []), ...procAdditions];
         }
@@ -2523,7 +2609,17 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
             {form.sourcingMode === 'mode_3' && (
               <div className="mt-4 rounded-xl border border-indigo-200 dark:border-indigo-900/60 bg-indigo-50/40 dark:bg-indigo-950/20 p-4 space-y-3 animate-fade-in shadow-2xs">
                 {(() => {
-                  const myVendors = activeReconciledVendors.filter(isBuyerUploaded);
+                  const combinedMode3Pool = [
+                    ...activeReconciledVendors.filter(isBuyerUploaded),
+                    ...(Array.isArray(fetchedCategoryVendors) ? fetchedCategoryVendors : []),
+                  ];
+                  const topMode3Vendors = rankTopMode3Vendors(
+                    combinedMode3Pool,
+                    vendorEvaluations,
+                    { location: form.deliveryLocation, pincode: form.deliveryPincode },
+                    form.deliveryPincode,
+                    10
+                  );
 
                   return (
                     <>
@@ -2536,11 +2632,11 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
                             <h4 className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-2">
                               <span>Mode 3: Double-Blind Autonomous Sourcing</span>
                               <span className="badge badge-indigo text-[9px] font-bold">
-                                {myVendors.length} Verified Suppliers
+                                Top {topMode3Vendors.length} Verified Suppliers
                               </span>
                             </h4>
                             <p className="text-[10px] text-slate-500 dark:text-gray-400">
-                              Double-blind anonymous evaluation protocol. Buyer identity is shielded until final quote evaluation.
+                              Top 10 vendors ranked by Vendor Evaluation Report scores. Buyer identity is shielded until final quote evaluation.
                             </p>
                           </div>
                         </div>
@@ -2597,22 +2693,31 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
                         </div>
                       )}
 
-                      {myVendors.length === 0 ? (
+                      {topMode3Vendors.length === 0 ? (
                         <div className="p-3 text-center rounded-lg bg-white dark:bg-gray-900/60 border border-slate-200 dark:border-gray-800 text-[10px] text-slate-500 space-y-1">
                           <p className="font-semibold text-slate-600 dark:text-gray-400">No private vendors uploaded yet.</p>
                           <p className="text-[9px] text-slate-400">The RFQ will be routed through autonomous AI category matching once vendors are added.</p>
                         </div>
                       ) : (
                         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-56 overflow-y-auto pr-1">
-                          {myVendors.map((vendor, idx) => (
+                          {topMode3Vendors.map(({ vendor, evalScore }, idx) => (
                             <div
                               key={vendor.id || idx}
                               className="p-2.5 rounded-lg bg-white dark:bg-gray-900 border border-indigo-200/70 dark:border-indigo-900/50 space-y-1.5 shadow-2xs"
                             >
                               <div className="flex items-center justify-between gap-1">
-                                <span className="text-[11px] font-bold text-slate-900 dark:text-white truncate" title={vendor.name}>{vendor.name}</span>
-                                <span className="px-1.5 py-0.5 rounded text-[8px] font-bold bg-indigo-50 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 border border-indigo-200/40 shrink-0">
-                                  Approved
+                                <span className="text-[11px] font-bold text-slate-900 dark:text-white truncate" title={vendor.name}>
+                                  <span className="text-indigo-600 dark:text-indigo-400 mr-1">#{idx + 1}</span>
+                                  {vendor.name}
+                                </span>
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[8px] font-bold border shrink-0 ${
+                                    evalScore !== null
+                                      ? 'bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 border-emerald-200/60'
+                                      : 'bg-slate-50 dark:bg-slate-900 text-slate-500 dark:text-slate-400 border-slate-200/60'
+                                  }`}
+                                >
+                                  {evalScore !== null ? `Score: ${evalScore}%` : 'Not Evaluated'}
                                 </span>
                               </div>
                               <div className="space-y-0.5 text-[10px] text-slate-500 dark:text-gray-400">
