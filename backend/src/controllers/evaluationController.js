@@ -545,6 +545,18 @@ async function getEvaluationRequests(req, res, next) {
   }
 }
 
+async function resolveVendorRecordForUser(email) {
+  if (!email) return null;
+  try {
+    if (typeof storeService.getVendorByIdWithDBFallback === 'function') {
+      return await storeService.getVendorByIdWithDBFallback(email, 'all');
+    }
+  } catch (err) {
+    logger.warn('DB fallback vendor lookup failed; using in-memory lookup', { email, error: err?.message }, 'EVALUATION_CONTROLLER');
+  }
+  return storeService.getVendorById(email, 'all');
+}
+
 async function getEvaluations(req, res, next) {
   try {
     logger.info('Fetching vendor evaluations list', { query: req.query }, 'EVALUATION_CONTROLLER');
@@ -559,7 +571,17 @@ async function getEvaluations(req, res, next) {
     // Read storage directly whenever configured so every worker isolate returns
     // consistent evaluations across all browsers and PCs.
     let evals;
-    if (queryValidation.sanitizedData.vendorId) {
+    if (req.user && req.user.role === 'vendor') {
+      const vendorRecord = await resolveVendorRecordForUser(req.user.email);
+      const vendorId = vendorRecord ? normalizeLower(vendorRecord.id) : '';
+      const userEmail = normalizeLower(req.user.email);
+      const allEvals = pool.hasStorage() && typeof domainQueries.getEvaluationsFromDB === 'function'
+        ? await domainQueries.getEvaluationsFromDB(500)
+        : storeService.getEvaluations(500);
+      evals = (allEvals || [])
+        .filter((ev) => ev && ((vendorId && normalizeLower(ev.vendorId) === vendorId) || (userEmail && normalizeLower(ev.email) === userEmail)))
+        .slice(0, limit);
+    } else if (queryValidation.sanitizedData.vendorId) {
       evals = await storeService.getVendorEvaluationsDurably(queryValidation.sanitizedData.vendorId, limit);
     } else if (pool.hasStorage() && typeof domainQueries.getEvaluationsFromDB === 'function') {
       evals = await domainQueries.getEvaluationsFromDB(limit);
@@ -602,8 +624,9 @@ async function createEvaluation(req, res, next) {
     // 'all': resolving the caller's own vendor identity by session email, not
     // filtering a buyer-scoped list — omitting this silently returns nothing
     // for any buyer-uploaded vendor (one with a buyerId set).
-    const vendorRecord = storeService.getVendorById(req.user.email, 'all');
+    const vendorRecord = await resolveVendorRecordForUser(req.user.email);
     const identity = {
+      ...(typeof body.id === 'string' && body.id.trim() ? { id: body.id.trim() } : {}),
       vendorId: vendorRecord ? vendorRecord.id : undefined,
       vendorName: vendorRecord ? vendorRecord.name : (req.user.orgName || req.user.name || 'Vendor'),
       contactPerson: vendorRecord ? vendorRecord.contactPerson : (req.user.name || ''),

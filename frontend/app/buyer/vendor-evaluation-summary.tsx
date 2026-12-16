@@ -388,7 +388,11 @@ export default function VendorEvaluationSummary({
         : null;
       optionById.set(
         v.id,
-        buildSelectOption(v, toScore(matchedEval?.overallScore ?? eval360Match?.overallScore), buyerAttribution)
+        buildSelectOption(
+          v,
+          toScore(matchedEval?.overallScore ?? eval360Match?.overallScore ?? (v as { evaluationScore?: unknown }).evaluationScore),
+          buyerAttribution
+        )
       );
     });
 
@@ -487,6 +491,14 @@ export default function VendorEvaluationSummary({
       }
     }
   }, [evaluationRecord, companyOptions, selectedVendorId]);
+
+  // Buyer mode: refresh evaluations and buyer vendors from DB on mount when connected so newly submitted vendor evaluations appear immediately.
+  useEffect(() => {
+    if (!isManagementMode && dbConnected && typeof refreshFromDB === 'function') {
+      void refreshFromDB();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isManagementMode]);
 
   // Management mode: fetch live 360° KPI counts + all buyer-uploaded vendors across all buyers + platform vendors
   useEffect(() => {
