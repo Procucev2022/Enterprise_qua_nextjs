@@ -30,6 +30,8 @@ const {
   RFQ_AUTO_CLOSE_AFTER_MS,
 } = require('../config/constants');
 
+const ALLOWED_SOURCING_MODE_FILTER = new Set(['mode_0', 'mode_1', 'mode_2', 'mode_3']);
+
 const BUYER_SOURCE_KEYS = new Set([
   'buyer_uploaded',
   'buyer_manual',
@@ -559,24 +561,24 @@ function buildRfqScopeFilter(scope, { excludeCancelled = false, category = '', s
   if (cleanCat && cleanCat.toLowerCase() !== 'all' && cleanCat.toLowerCase() !== 'all categories') {
     d1Params.push(cleanCat);
     pgParams.push(cleanCat);
-    const pD1 = `$${d1Params.length}`;
-    const pPg = `$${pgParams.length}`;
     d1WhereParts.push(
-      `lower(COALESCE(NULLIF(TRIM(json_extract(raw, '$.division')), ''), NULLIF(TRIM(category), ''), NULLIF(TRIM(json_extract(raw, '$.category')), ''), '')) = lower(${pD1})`
+      `lower(COALESCE(NULLIF(TRIM(json_extract(raw, '$.division')), ''), NULLIF(TRIM(category), ''), NULLIF(TRIM(json_extract(raw, '$.category')), ''), '')) = lower($${d1Params.length})`
     );
     pgWhereParts.push(
-      `lower(COALESCE(NULLIF(TRIM(raw->>'division'), ''), NULLIF(TRIM(category), ''), NULLIF(TRIM(raw->>'category'), ''), '')) = lower(${pPg})`
+      `lower(COALESCE(NULLIF(TRIM(raw->>'division'), ''), NULLIF(TRIM(category), ''), NULLIF(TRIM(raw->>'category'), ''), '')) = lower($${pgParams.length})`
     );
   }
 
   const cleanMode = normalizeLower(sourcingMode);
-  if (cleanMode && cleanMode !== 'all') {
+  if (ALLOWED_SOURCING_MODE_FILTER.has(cleanMode)) {
     d1Params.push(cleanMode);
     pgParams.push(cleanMode);
-    const pD1 = `$${d1Params.length}`;
-    const pPg = `$${pgParams.length}`;
-    d1WhereParts.push(`lower(COALESCE(NULLIF(TRIM(sourcing_mode), ''), NULLIF(TRIM(json_extract(raw, '$.sourcingMode')), ''), '')) = ${pD1}`);
-    pgWhereParts.push(`lower(COALESCE(NULLIF(TRIM(sourcing_mode), ''), NULLIF(TRIM(raw->>'sourcingMode'), ''), '')) = ${pPg}`);
+    d1WhereParts.push(
+      `lower(COALESCE(NULLIF(TRIM(sourcing_mode), ''), NULLIF(TRIM(json_extract(raw, '$.sourcingMode')), ''), '')) = $${d1Params.length}`
+    );
+    pgWhereParts.push(
+      `lower(COALESCE(NULLIF(TRIM(sourcing_mode), ''), NULLIF(TRIM(raw->>'sourcingMode'), ''), '')) = $${pgParams.length}`
+    );
   }
 
   if (startDate) {
@@ -1665,7 +1667,7 @@ function filterInMemoryRfqsForScope(allRfqs = [], scope = { isGlobal: true, rfqB
       const div = String(r.division || r.category || '').trim().toLowerCase();
       if (div !== catFilterLower) return false;
     }
-    if (modeFilterLower && modeFilterLower !== 'all') {
+    if (ALLOWED_SOURCING_MODE_FILTER.has(modeFilterLower)) {
       const mode = String(r.sourcingMode || '').trim().toLowerCase();
       if (mode !== modeFilterLower) return false;
     }

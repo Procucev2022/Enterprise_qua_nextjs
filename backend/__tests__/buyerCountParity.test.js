@@ -203,6 +203,14 @@ describe('verifyBuyerCountParity invariant assertions', () => {
       { excludeCancelled: true, category: 'IT', sourcingMode: 'mode_1', startDate: '2026-12-11', endDate: '2026-12-15' }
     );
     expect(inMem.map((r) => r.id)).toEqual(['2']);
+
+    // Unallowlisted sourcingMode values are safely ignored identically in SQL and memory
+    const inMemUnsafeMode = buyerDashboardQueries.filterInMemoryRfqsForScope(
+      scopedSample,
+      { isGlobal: false, rfqBuyerIds: ['b1'], ownerIds: ['b1'] },
+      { excludeCancelled: true, sourcingMode: 'mode_0; DROP TABLE rfqs' }
+    );
+    expect(inMemUnsafeMode.length).toBe(6);
   });
 });
 
