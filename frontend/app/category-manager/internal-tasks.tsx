@@ -86,6 +86,7 @@ import {
 } from '@/lib/constants';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import { authClient } from '@/lib/authClient';
+import { useOptionalApp } from '@/lib/store';
 import { LoadingValue } from '@/app/components/LoadingIndicators';
 import type {
   UserSession,
@@ -132,6 +133,7 @@ const DEFAULT_TASK_TABLE_COLUMNS: ColumnDef[] = [
 const TASK_COL_PREF_KEY = USER_PREFERENCE_KEYS.INTERNAL_TASK_COLUMNS;
 
 export default function InternalTasksDashboard() {
+  const appContext = useOptionalApp();
   // Data state
   const [tasks, setTasks] = useState<InternalTask[]>([]);
   const [totalTasks, setTotalTasks] = useState<number>(0);
@@ -620,8 +622,11 @@ export default function InternalTasksDashboard() {
       }
       void loadTasks();
       void loadSummary();
+      if (action === 'APPROVE') {
+        void appContext?.refreshFromDB?.();
+      }
     },
-    [loadTasks, loadSummary]
+    [appContext, loadTasks, loadSummary]
   );
 
   useEffect(() => {
@@ -840,6 +845,7 @@ export default function InternalTasksDashboard() {
         loadSummary();
         setCreditApprovalRemarks('');
         showToast(res.message || 'Credit request approved and balances updated.');
+        void appContext?.refreshFromDB?.();
       } else {
         showToast(res.error || 'Failed to approve credit task.');
       }

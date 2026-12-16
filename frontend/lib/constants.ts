@@ -550,7 +550,8 @@ export const ROLE_SIDEBAR_NAV: Record<UserRole, SidebarNavItem[]> = {
       label: NAV_ITEMS.commandCenter.label,
       description: NAV_ITEMS.commandCenter.description,
       icon: 'Layers',
-      group: NAV_GROUPS.buyerSourcing,
+      group: '',
+      standalone: true,
       route: '/buyer/dashboard',
     },
     {

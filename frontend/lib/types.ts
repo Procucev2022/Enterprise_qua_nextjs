@@ -2787,7 +2787,14 @@ export interface RFQPortfolioSummary {
   totalRFQs: number;
   activeRFQs: number;
   awaitingQuotes: number;
+  quotedRFQs?: number;
+  readyRFQs?: number;
+  firstQuoteRFQs?: number;
+  multipleQuotesRFQs?: number;
   totalQuotesReceived: number;
+  yourQuotesReceived?: number;
+  procucevQuotesSourced?: number;
+  totalLineItems?: number;
   totalBudget: number;
   averageQuotesPerRFQ: number;
   byStatus: Record<string, number>;
@@ -2904,6 +2911,8 @@ export interface SidebarNavItem {
   icon: SidebarIconKey;
   /** Section heading key the item is grouped under */
   group: string;
+  /** Render directly at the top of the sidebar outside collapsible sections */
+  standalone?: boolean;
   /** Application URL this module is served at, e.g. "/buyer/command-center" */
   route: string;
 }
@@ -3726,6 +3735,8 @@ export interface BuyerPaymentTransaction {
   date?: string;
   description: string;
   subscriptionPlan: string;
+  sourcingMode?: string | null;
+  approvalStatus?: string;
   amount: number;
   currency: string;
   gateway: string;
@@ -3733,6 +3744,10 @@ export interface BuyerPaymentTransaction {
   status: string;
   gatewayRef?: string;
   receiptUrl?: string;
+  proofFileName?: string | null;
+  initiatedBy?: string | null;
+  approvedBy?: string | null;
+  remarks?: string | null;
 }
 
 export interface AccountDocument {
@@ -3848,6 +3863,8 @@ export interface SupplierPaymentTransaction {
   date?: string;
   description: string;
   subscriptionPlan: string;
+  sourcingMode?: string | null;
+  approvalStatus?: string;
   amount: number;
   currency: string;
   gateway: string;
@@ -3855,6 +3872,10 @@ export interface SupplierPaymentTransaction {
   status: string;
   gatewayRef?: string;
   receiptUrl?: string;
+  proofFileName?: string | null;
+  initiatedBy?: string | null;
+  approvedBy?: string | null;
+  remarks?: string | null;
 }
 
 export interface BuyerUploadedVendorItem {
@@ -4702,6 +4723,8 @@ export interface BuyerDashboardSuppliersRfqMetrics {
 
 export interface BuyerDashboardVendorSummaryResponse {
   yourVendorsCount: number;
+  yourVendorsActiveCount?: number;
+  yourVendorsInactiveCount?: number;
   procucevNetworkVendorsCount: number;
   networkCategoryCounts: Record<string, number>;
   snapshotCutoffDate: string | null;

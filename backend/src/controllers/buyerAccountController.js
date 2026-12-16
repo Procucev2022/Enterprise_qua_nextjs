@@ -1254,14 +1254,16 @@ async function requestCreditApproval(req, res, next) {
       effectiveAmount = days;
       quantity = 1;
     } else if (requestType === 'Offline Payments') {
+      const { formatCurrencyAmount } = require('../config/constants');
       taskCategory = 'PAYMENT';
       taskType = 'Offline Payments';
-      effectiveAmount = paymentAmount !== undefined ? paymentAmount : numAmount;
+      const rawPaymentAmount = paymentAmount !== undefined ? paymentAmount : numAmount;
+      effectiveAmount = Math.round(Number(rawPaymentAmount || 0) * 100) / 100;
+      const formattedAmount = formatCurrencyAmount(effectiveAmount);
       const ref = transactionId || paymentReference || (paymentType === 'Cash' ? 'Cash' : '');
-      const mode = buyerSourceMode || selectedMode || 'Mode 2';
-      title = `Offline Payment Verification: ₹${effectiveAmount.toLocaleString('en-IN')} for ${buyer.organizationName}`;
+      title = `Offline Payment Verification: ₹${formattedAmount} for ${buyer.organizationName}`;
       description = reason || `Offline payment verification (${paymentReference ? `Ref: ${paymentReference}` : (ref ? `Ref: ${ref}` : 'Offline')}) for ${buyer.organizationName}`;
-      valueImpact = `₹${effectiveAmount.toLocaleString('en-IN')} (${paymentReference ? `Ref: ${paymentReference}` : (paymentType ? `${paymentType}${ref && paymentType !== 'Cash' ? ` • ${ref}` : ''}` : 'Offline Payment')})`;
+      valueImpact = `₹${formattedAmount} (${paymentReference ? `Ref: ${paymentReference}` : (paymentType ? `${paymentType}${ref && paymentType !== 'Cash' ? ` • ${ref}` : ''}` : 'Offline Payment')})`;
       quantity = 1;
     }
 
@@ -1839,6 +1841,23 @@ async function getBuyerPaymentHistory(req, res, next) {
         receiptUrl: `/api/buyer-accounts/${buyer.id}/payment-links/${link.id}/invoice`,
       });
     }
+
+    try {
+      const internalTaskQueries = require('../db/internalTaskQueries');
+      const { resolveBuyerOfflinePaymentPlan } = require('../config/constants');
+      const offlineTasks = await internalTaskQueries.getOfflinePaymentTasksForAccount('BUYER', candidateIds);
+      for (const task of offlineTasks) {
+        payments.push(
+          internalTaskQueries.mapOfflinePaymentTaskToHistoryItem(task, {
+            resolvePlan: resolveBuyerOfflinePaymentPlan,
+          })
+        );
+      }
+    } catch (offlineErr) {
+      logger.warn('[buyerAccountController] Failed to load offline payment history:', { error: offlineErr?.message || offlineErr, buyerId: buyer.id }, 'BUYER_ACCOUNT_CONTROLLER');
+    }
+
+    payments.sort((a, b) => new Date(b.transactionDate || b.date || 0).getTime() - new Date(a.transactionDate || a.date || 0).getTime());
 
     // Calculate Payment Summary
     let totalPaid = 0;

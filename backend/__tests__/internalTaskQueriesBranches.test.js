@@ -574,7 +574,101 @@ describe('approveCreditTask fallbacks and deductions on the D1 path', () => {
       lastPaymentStatus: 'VERIFIED',
     }), { persist: false });
 
+    // 4. Buyer Offline Payment Mode 2 upgrades sourcingMode & subscriptionPlan without adding rupees as credits
+    taskRow = baseTaskRow({
+      task_type: 'Offline Payments',
+      credit_account_type: 'BUYER',
+      credit_account_id: 'buyer-1',
+      related_entity_type: 'BUYER',
+      credit_quantity: 8848.82,
+      raw: JSON.stringify({
+        request_type: 'Offline Payments',
+        buyer_source_mode: 'Mode 2',
+        payment_amount: 8848.82,
+        transaction_id: 'UTR-8848',
+      }),
+    });
+    d1Bridge.batchD1.mockClear();
+    d1Bridge.batchD1.mockResolvedValueOnce(committedBatch());
+    await internalTaskQueries.approveCreditTask('task-1', ACTOR, 'Approved Mode 2 payment');
+    const buyerBatchStatements = d1Bridge.batchD1.mock.calls[0][1];
+    expect(buyerBatchStatements[1].params).toEqual(expect.arrayContaining(['mode_2', 'version_2']));
+    expect(buyerBatchStatements[2].params).toContain('OFFLINE_PAYMENT_VERIFIED');
+    expect(buyerBatchStatements[2].params).toContain('UTR-8848');
+    expect(updateSpy).toHaveBeenCalledWith('buyer-1', expect.objectContaining({
+      offlinePaymentStatus: 'VERIFIED',
+      lastPaymentStatus: 'VERIFIED',
+      sourcingMode: 'mode_2',
+      subscriptionPlan: 'version_2',
+    }), { persist: false });
+
+    // 5. Seller Offline Payment Select Model upgrades vendor subscriptionPlan in D1
+    const vendorSpy = jest.spyOn(storeService, 'updateVendor').mockReturnValue({});
+    taskRow = baseTaskRow({
+      task_type: 'Offline Payments',
+      credit_account_type: 'SELLER',
+      credit_account_id: 'vendor-1',
+      related_entity_type: 'SELLER',
+      credit_quantity: 855.55,
+      raw: JSON.stringify({
+        request_type: 'Offline Payments',
+        seller_source_mode: 'Select Model',
+        payment_amount: 855.55,
+      }),
+    });
+    d1Bridge.batchD1.mockClear();
+    d1Bridge.batchD1.mockResolvedValueOnce(committedBatch());
+    await internalTaskQueries.approveCreditTask('task-1', ACTOR, 'Approved Select payment');
+    const sellerBatchStatements = d1Bridge.batchD1.mock.calls[0][1];
+    expect(sellerBatchStatements[1].params).toContain('select');
+    expect(sellerBatchStatements[2].params).toContain('OFFLINE_PAYMENT_VERIFIED');
+    expect(sellerBatchStatements[2].params[2]).toBe(0);
+    expect(vendorSpy).toHaveBeenCalledWith('vendor-1', expect.objectContaining({
+      offlinePaymentStatus: 'VERIFIED',
+      lastPaymentStatus: 'VERIFIED',
+      subscriptionPlan: 'select',
+    }), { persist: false });
+
+    // 6. Seller Offline Payment Premium Model
+    taskRow = baseTaskRow({
+      task_type: 'Offline Payments',
+      credit_account_type: 'SELLER',
+      credit_account_id: 'vendor-1',
+      related_entity_type: 'SELLER',
+      raw: JSON.stringify({
+        request_type: 'Offline Payments',
+        selected_mode: 'Premium Model',
+        payment_amount: 100,
+      }),
+    });
+    d1Bridge.batchD1.mockClear();
+    d1Bridge.batchD1.mockResolvedValueOnce(committedBatch());
+    await internalTaskQueries.approveCreditTask('task-1', ACTOR);
+    expect(vendorSpy).toHaveBeenCalledWith('vendor-1', expect.objectContaining({
+      offlinePaymentStatus: 'VERIFIED',
+      lastPaymentStatus: 'VERIFIED',
+      subscriptionPlan: 'premium',
+    }), { persist: false });
+
+    vendorSpy.mockRestore();
     updateSpy.mockRestore();
+  });
+
+  test('createInternalTask preserves up to 2 decimal places on creditQuantity for offline payments', async () => {
+    pool.query.mockResolvedValue({ rows: [] });
+    await internalTaskQueries.createInternalTask({
+      taskCategory: 'PAYMENT',
+      taskType: 'Offline Payments',
+      title: 'Offline Payment Verification',
+      priority: 'High',
+      status: 'Pending Approval',
+      creditAccountType: 'buyer',
+      creditAccountId: 'buyer-1',
+      creditQuantity: 8848.82,
+    }, ACTOR);
+    const insertCall = pool.query.mock.calls.find(([sql]) => String(sql).includes('INSERT INTO internal_tasks'));
+    expect(insertCall).toBeDefined();
+    expect(insertCall[1]).toContain(8848.82);
   });
 });
 

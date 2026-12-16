@@ -151,6 +151,21 @@ const PASSWORD_MIN_LENGTH = 8;
 const EXTENSION_MIN_DAYS = 1;
 const EXTENSION_MAX_DAYS = 30;
 const EXTENSION_DAYS_MESSAGE = `Extension must be a whole number of days from ${EXTENSION_MIN_DAYS} to ${EXTENSION_MAX_DAYS}.`;
+const DECIMAL_TWO_PLACES_REGEX = /^\d+(?:\.\d{1,2})?$/;
+const PAYMENT_DECIMAL_AMOUNT_MESSAGE = 'Payment amount must be a positive number with up to 2 decimal places.';
+
+/**
+ * True for a finite numeric value strictly greater than 0 whose decimal expansion
+ * contains at most 2 digits after the decimal point (e.g. 855, 855.5, 855.55).
+ */
+function isValidTwoDecimalPositiveAmount(value) {
+  if (value === null || value === undefined || value === '') return false;
+  const rawStr = typeof value === 'string' ? value.trim() : String(value);
+  const num = Number(rawStr);
+  if (!Number.isFinite(num) || num <= 0) return false;
+  return DECIMAL_TWO_PLACES_REGEX.test(rawStr);
+}
+
 /** True for a whole number of days inside the extension range. Blank or non-numeric input is false. */
 function isWholeExtensionDays(value) {
   if (value === null || value === undefined || value === '') return false;
@@ -580,7 +595,7 @@ const VALIDATION_SCHEMAS = {
         if ((data?.requestType === 'Trial Periods' || data?.requestType === 'Trial Period') && data?.durationDays) return null;
         if (data?.requestType === 'Offline Payments' && (data?.paymentAmount !== undefined || val !== undefined)) {
           const amt = data?.paymentAmount !== undefined ? data.paymentAmount : val;
-          if (typeof amt !== 'number' || isNaN(amt) || amt <= 0) return 'Payment amount must be a positive number.';
+          if (!isValidTwoDecimalPositiveAmount(amt)) return PAYMENT_DECIMAL_AMOUNT_MESSAGE;
           return null;
         }
         if (val === undefined || val === null || val === '') return 'Credit amount must be a positive integer.';
@@ -594,6 +609,11 @@ const VALIDATION_SCHEMAS = {
       required: false,
       min: 0,
       max: 100000000,
+      custom: (val) => {
+        if (val === undefined || val === null || val === '') return null;
+        if (!isValidTwoDecimalPositiveAmount(val)) return PAYMENT_DECIMAL_AMOUNT_MESSAGE;
+        return null;
+      },
     },
     paymentDate: {
       type: 'string',
@@ -611,6 +631,11 @@ const VALIDATION_SCHEMAS = {
       maxLength: 100,
     },
     buyerSourceMode: {
+      type: 'string',
+      required: false,
+      maxLength: 50,
+    },
+    sellerSourceMode: {
       type: 'string',
       required: false,
       maxLength: 50,
@@ -2186,7 +2211,7 @@ function validatePayload(schema, data = {}) {
           continue;
         }
         if (rules.custom && typeof rules.custom === 'function') {
-          const customError = rules.custom(str);
+          const customError = rules.custom(str, data);
           if (customError) {
             errors[field] = customError;
             continue;
@@ -2214,7 +2239,7 @@ function validatePayload(schema, data = {}) {
       }
 
       if (rules.custom && typeof rules.custom === 'function' && rules.type !== 'string') {
-        const customError = rules.custom(value);
+        const customError = rules.custom(value, data);
         if (customError) {
           errors[field] = customError;
         }

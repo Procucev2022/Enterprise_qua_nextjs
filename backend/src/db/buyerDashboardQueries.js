@@ -30,6 +30,8 @@ const {
   RFQ_AUTO_CLOSE_AFTER_MS,
 } = require('../config/constants');
 
+const ALLOWED_SOURCING_MODE_FILTER = new Set(['mode_0', 'mode_1', 'mode_2', 'mode_3']);
+
 const BUYER_SOURCE_KEYS = new Set([
   'buyer_uploaded',
   'buyer_manual',
@@ -278,14 +280,25 @@ function buildBuyerVendorsCountStatement(scope) {
 
   if (d1Branches.length === 0) return null;
 
-  const d1Text = `SELECT CAST(COUNT(DISTINCT id) AS INTEGER) AS total
+  const d1InactiveExpr = `(upper(COALESCE(status, json_extract(raw, '$.status'), '')) = 'INACTIVE'
+    OR COALESCE(json_extract(raw, '$.isActive'), 1) IN (0, '0', 'false', 'FALSE')
+    OR COALESCE(json_extract(raw, '$.disabled'), 0) IN (1, '1', 'true', 'TRUE'))`;
+  const pgInactiveExpr = `(upper(COALESCE(status, raw->>'status', '')) = 'INACTIVE'
+    OR lower(COALESCE(raw->>'isActive', 'true')) IN ('0', 'false')
+    OR lower(COALESCE(raw->>'disabled', 'false')) IN ('1', 'true'))`;
+
+  const d1Text = `SELECT
+      CAST(COUNT(DISTINCT id) AS INTEGER) AS total,
+      CAST(COUNT(DISTINCT CASE WHEN ${d1InactiveExpr} THEN id END) AS INTEGER) AS inactive_count
     FROM vendors
     WHERE rowid IN (${d1Branches.join(' UNION ')})
       AND COALESCE(json_extract(raw, '$.isProcucevNetwork'), 0) NOT IN (1, 'true', 'TRUE')
       AND COALESCE(json_extract(raw, '$.isBuyerUploaded'), 1) NOT IN (0, 'false', 'FALSE')
       AND lower(COALESCE(json_extract(raw, '$.vendorCategory'), '')) NOT IN ('procucev network', 'procucev - ai rec')`;
 
-  const pgText = `SELECT COUNT(DISTINCT id)::int AS total
+  const pgText = `SELECT
+      COUNT(DISTINCT id)::int AS total,
+      COUNT(DISTINCT CASE WHEN ${pgInactiveExpr} THEN id END)::int AS inactive_count
     FROM vendors
     WHERE (${pgClauses.join(' OR ')})
       AND COALESCE(raw->>'isProcucevNetwork', 'false') NOT IN ('1', 'true', 'TRUE')
@@ -298,7 +311,9 @@ function buildBuyerVendorsCountStatement(scope) {
 function buildUnpromotedMasterVendorsCountStatement(orgIds) {
   if (!Array.isArray(orgIds) || orgIds.length === 0) return null;
   const placeholders = orgIds.map((_, i) => `$${i + 1}`).join(', ');
-  const d1Text = `SELECT CAST(COUNT(DISTINCT vmr.id) AS INTEGER) AS total
+  const d1Text = `SELECT
+      CAST(COUNT(DISTINCT vmr.id) AS INTEGER) AS total,
+      CAST(COUNT(DISTINCT CASE WHEN upper(COALESCE(json_extract(vmr.raw, '$.status'), '')) = 'INACTIVE' OR COALESCE(json_extract(vmr.raw, '$.isActive'), 1) IN (0, '0', 'false', 'FALSE') OR COALESCE(json_extract(vmr.raw, '$.disabled'), 0) IN (1, '1', 'true', 'TRUE') THEN vmr.id END) AS INTEGER) AS inactive_count
     FROM vendor_master_records vmr
     WHERE vmr.organization_id IN (${placeholders})
       AND EXISTS (
@@ -313,7 +328,9 @@ function buildUnpromotedMasterVendorsCountStatement(orgIds) {
         )
       )`;
 
-  const pgText = `SELECT COUNT(DISTINCT vmr.id)::int AS total
+  const pgText = `SELECT
+      COUNT(DISTINCT vmr.id)::int AS total,
+      COUNT(DISTINCT CASE WHEN upper(COALESCE(vmr.raw->>'status', '')) = 'INACTIVE' OR lower(COALESCE(vmr.raw->>'isActive', 'true')) IN ('0', 'false') OR lower(COALESCE(vmr.raw->>'disabled', 'false')) IN ('1', 'true') THEN vmr.id END)::int AS inactive_count
     FROM vendor_master_records vmr
     WHERE vmr.organization_id IN (${placeholders})
       AND EXISTS (
@@ -350,14 +367,14 @@ async function getBuyerVendorSummaryMetricsFromDB(scope) {
   const cached = queryCache.get(cacheKey, []);
   if (cached) return cached;
 
-  let totalsSnapshot = null;
-  let categorySnapshot = null;
-  if (typeof vendorStatSnapshotQueries.getVendorTotals === 'function') {
-    totalsSnapshot = await vendorStatSnapshotQueries.getVendorTotals();
-  }
-  if (typeof vendorStatSnapshotQueries.getPublicVendorCategoryCounts === 'function') {
-    categorySnapshot = await vendorStatSnapshotQueries.getPublicVendorCategoryCounts({ activeOnly: true });
-  }
+  const [totalsSnapshot, categorySnapshot] = await Promise.all([
+    typeof vendorStatSnapshotQueries.getVendorTotals === 'function'
+      ? vendorStatSnapshotQueries.getVendorTotals()
+      : Promise.resolve(null),
+    typeof vendorStatSnapshotQueries.getPublicVendorCategoryCounts === 'function'
+      ? vendorStatSnapshotQueries.getPublicVendorCategoryCounts({ activeOnly: true })
+      : Promise.resolve(null),
+  ]);
 
   const statements = [];
   const keys = [];
@@ -448,15 +465,23 @@ async function getBuyerVendorSummaryMetricsFromDB(scope) {
   });
 
   let yourVendorsCount = 0;
+  let yourVendorsInactiveCount = 0;
   if (scope.isGlobal) {
     yourVendorsCount = totalsSnapshot
       ? Number(totalsSnapshot.buyerUploaded) || 0
       : Number(byKey.get('globalBuyerUploaded')?.[0]?.total) || 0;
   } else {
-    const ownCount = Number(byKey.get('ownVendors')?.[0]?.total) || 0;
-    const unpromotedCount = Number(byKey.get('unpromotedMaster')?.[0]?.total) || 0;
+    const ownRow = byKey.get('ownVendors')?.[0] || {};
+    const masterRow = byKey.get('unpromotedMaster')?.[0] || {};
+    const ownCount = Number(ownRow.total) || 0;
+    const unpromotedCount = Number(masterRow.total) || 0;
     yourVendorsCount = ownCount + unpromotedCount;
+    yourVendorsInactiveCount = Math.min(
+      yourVendorsCount,
+      (Number(ownRow.inactive_count) || 0) + (Number(masterRow.inactive_count) || 0)
+    );
   }
+  const yourVendorsActiveCount = Math.max(0, yourVendorsCount - yourVendorsInactiveCount);
 
   const procucevNetworkVendorsCount = totalsSnapshot
     ? Number(totalsSnapshot.publicActive ?? totalsSnapshot.networkSuppliers) || 0
@@ -477,6 +502,8 @@ async function getBuyerVendorSummaryMetricsFromDB(scope) {
 
   const payload = {
     yourVendorsCount,
+    yourVendorsActiveCount,
+    yourVendorsInactiveCount,
     procucevNetworkVendorsCount,
     networkCategoryCounts,
     snapshotCutoffDate: totalsSnapshot?.cutoffDate || null,
@@ -490,7 +517,7 @@ async function getBuyerVendorSummaryMetricsFromDB(scope) {
   return payload;
 }
 
-function buildRfqScopeFilter(scope, { excludeCancelled = false, category = '' } = {}) {
+function buildRfqScopeFilter(scope, { excludeCancelled = false, category = '', sourcingMode = '', startDate = '', endDate = '' } = {}) {
   const d1Params = [];
   const pgParams = [];
   const d1WhereParts = [];
@@ -534,14 +561,46 @@ function buildRfqScopeFilter(scope, { excludeCancelled = false, category = '' } 
   if (cleanCat && cleanCat.toLowerCase() !== 'all' && cleanCat.toLowerCase() !== 'all categories') {
     d1Params.push(cleanCat);
     pgParams.push(cleanCat);
-    const pD1 = `$${d1Params.length}`;
-    const pPg = `$${pgParams.length}`;
     d1WhereParts.push(
-      `lower(COALESCE(NULLIF(TRIM(json_extract(raw, '$.division')), ''), NULLIF(TRIM(category), ''), NULLIF(TRIM(json_extract(raw, '$.category')), ''), '')) = lower(${pD1})`
+      `lower(COALESCE(NULLIF(TRIM(json_extract(raw, '$.division')), ''), NULLIF(TRIM(category), ''), NULLIF(TRIM(json_extract(raw, '$.category')), ''), '')) = lower($${d1Params.length})`
     );
     pgWhereParts.push(
-      `lower(COALESCE(NULLIF(TRIM(raw->>'division'), ''), NULLIF(TRIM(category), ''), NULLIF(TRIM(raw->>'category'), ''), '')) = lower(${pPg})`
+      `lower(COALESCE(NULLIF(TRIM(raw->>'division'), ''), NULLIF(TRIM(category), ''), NULLIF(TRIM(raw->>'category'), ''), '')) = lower($${pgParams.length})`
     );
+  }
+
+  const cleanMode = normalizeLower(sourcingMode);
+  if (ALLOWED_SOURCING_MODE_FILTER.has(cleanMode)) {
+    d1Params.push(cleanMode);
+    pgParams.push(cleanMode);
+    d1WhereParts.push(
+      `lower(COALESCE(NULLIF(TRIM(sourcing_mode), ''), NULLIF(TRIM(json_extract(raw, '$.sourcingMode')), ''), '')) = $${d1Params.length}`
+    );
+    pgWhereParts.push(
+      `lower(COALESCE(NULLIF(TRIM(sourcing_mode), ''), NULLIF(TRIM(raw->>'sourcingMode'), ''), '')) = $${pgParams.length}`
+    );
+  }
+
+  if (startDate) {
+    const startMs = new Date(startDate).getTime();
+    if (!Number.isNaN(startMs)) {
+      const startIso = new Date(startMs).toISOString();
+      d1Params.push(startIso);
+      pgParams.push(startIso);
+      d1WhereParts.push(`created_at >= $${d1Params.length}`);
+      pgWhereParts.push(`created_at >= $${pgParams.length}`);
+    }
+  }
+
+  if (endDate) {
+    const endMs = new Date(endDate).getTime();
+    if (!Number.isNaN(endMs)) {
+      const endIso = new Date(endMs).toISOString();
+      d1Params.push(endIso);
+      pgParams.push(endIso);
+      d1WhereParts.push(`created_at <= $${d1Params.length}`);
+      pgWhereParts.push(`created_at <= $${pgParams.length}`);
+    }
   }
 
   const d1Where = d1WhereParts.length > 0 ? `WHERE ${d1WhereParts.join(' AND ')}` : '';
@@ -664,41 +723,156 @@ function computeRowInvitedCounts(row, visibleQuotes) {
   return { yourVendorsInvited, procucevVendorsInvited };
 }
 
-function buildSuppliersRfqMetricsFromRows(rows) {
+/**
+ * Computes authoritative quote counts & own-vs-network attribution for one RFQ row.
+ * Quote counts remain accurate across all sourcing modes (including Mode 0 and 48h-sealed RFQs)
+ * while commercial quote pricing visibility continues to be gated by isRfqQuotesSealedForBuyer.
+ */
+function computeRfqQuoteStats(row) {
+  const parsedQuotes = parseJsonSafe(row.quotes_json, []);
+  const quotes = Array.isArray(parsedQuotes)
+    ? parsedQuotes.filter((q) => q && typeof q === 'object')
+    : [];
+  const storedCount = Math.max(0, Number(row.quotes_count) || 0);
+  const effectiveQuotesCount = Math.max(quotes.length, storedCount);
+  const isOwnMode = normalizeLower(row.sourcing_mode) === 'mode_1';
+
+  let ownQuotes = 0;
+  let networkQuotes = 0;
+  for (const q of quotes) {
+    if (isBuyerOwnedRfqEntry(q, row.sourcing_mode)) {
+      ownQuotes += 1;
+    } else {
+      networkQuotes += 1;
+    }
+  }
+  const remainder = effectiveQuotesCount - quotes.length;
+  if (remainder > 0) {
+    if (isOwnMode) ownQuotes += remainder;
+    else networkQuotes += remainder;
+  }
+
+  return {
+    quotes,
+    effectiveQuotesCount,
+    ownQuotes,
+    networkQuotes,
+    sealed: isRfqQuotesSealedForBuyer(row),
+  };
+}
+
+/**
+ * Shared single-source-of-truth RFQ aggregation over scoped RFQ rows.
+ * Drives Overview KPIs/funnel, Suppliers tab counts/breakdowns, and RFQ Portfolio Summary.
+ */
+function aggregateBuyerRfqRows(rows = []) {
+  const list = Array.isArray(rows) ? rows : [];
   let activeRfqsCount = 0;
+  let chasingActiveCount = 0;
+  let readyCount = 0;
+  let quotedCount = 0;
+  let firstQuoteCount = 0;
+  let multipleQuotesCount = 0;
+  let totalQuotes = 0;
   let yourQuotesReceived = 0;
   let procucevQuotesSourced = 0;
   let yourVendorsInvited = 0;
   let procucevVendorsInvited = 0;
+  let totalInvited = 0;
+  let totalResponded = 0;
+  let sentCount = 0;
+  let poCount = 0;
+  let singleSourceRfqs = 0;
+  let timesL1Own = 0;
+  let timesL1Network = 0;
+  let totalBudget = 0;
+  let totalLineItems = 0;
 
   const rfqCategoryCounts = {};
   const invitedCategoryCounts = {};
   const rfqInvitedBreakdown = [];
+  const byStatus = {};
+  const bySourcingMode = {};
+  const bySource = {};
+  const categoryBuckets = new Map();
+  const distinctCategoryCounts = new Map();
+  const priceSpreadRows = [];
 
-  for (const row of rows) {
+  const nowMs = Date.now();
+  const dayMs = 86400000;
+  let age0to3 = 0;
+  let age4to7 = 0;
+  let age8to14 = 0;
+  let age15Plus = 0;
+  let deadlinesNext48h = 0;
+  let expiringThisWeekCount = 0;
+  let firstQuoteHoursSum = 0;
+  let firstQuoteSamples = 0;
+  let cycleDaysSum = 0;
+  let cycleSamples = 0;
+  let totalSpendAmount = 0;
+  let totalSpreadAmount = 0;
+
+  for (const row of list) {
+    if (!row) continue;
     activeRfqsCount += 1;
+
+    const chasingActive =
+      row.chasing_active === true || row.chasing_active === 1 || row.chasing_active === 'true';
+    if (chasingActive) chasingActiveCount += 1;
+
+    const statusKey = normalizeText(row.status) || 'Unknown';
+    byStatus[statusKey] = (byStatus[statusKey] || 0) + 1;
+
+    const modeKey = normalizeText(row.sourcing_mode) || 'unspecified';
+    bySourcingMode[modeKey] = (bySourcingMode[modeKey] || 0) + 1;
+
+    const sourceKey = normalizeText(row.source) || 'unspecified';
+    bySource[sourceKey] = (bySource[sourceKey] || 0) + 1;
+
+    const rowBudget = Number(row.budget) || 0;
+    totalBudget += rowBudget;
+
+    const lineItemsCount = Number(row.line_items_count);
+    if (Number.isFinite(lineItemsCount) && lineItemsCount >= 0) {
+      totalLineItems += lineItemsCount;
+    }
+
     const rfqCat = normalizeText(row.division) || normalizeText(row.category) || 'Others';
     rfqCategoryCounts[rfqCat] = (rfqCategoryCounts[rfqCat] || 0) + 1;
 
-    const sealed = isRfqQuotesSealedForBuyer(row);
-    const parsedQuotes = sealed ? [] : parseJsonSafe(row.quotes_json, []);
-    const quotes = Array.isArray(parsedQuotes) ? parsedQuotes : [];
-
-    for (const q of quotes) {
-      if (isBuyerOwnedRfqEntry(q, row.sourcing_mode)) {
-        yourQuotesReceived += 1;
-      } else {
-        procucevQuotesSourced += 1;
-      }
+    const rawCat = normalizeText(row.category);
+    if (rawCat) {
+      distinctCategoryCounts.set(rawCat, (distinctCategoryCounts.get(rawCat) || 0) + 1);
     }
 
+    const { quotes, effectiveQuotesCount, ownQuotes, networkQuotes, sealed } = computeRfqQuoteStats(row);
+
+    if (effectiveQuotesCount >= 3) readyCount += 1;
+    else if (effectiveQuotesCount > 0) quotedCount += 1;
+    if (effectiveQuotesCount >= 1) firstQuoteCount += 1;
+    if (effectiveQuotesCount >= 2) multipleQuotesCount += 1;
+    if (effectiveQuotesCount === 1) singleSourceRfqs += 1;
+
+    totalQuotes += effectiveQuotesCount;
+    yourQuotesReceived += ownQuotes;
+    procucevQuotesSourced += networkQuotes;
+
+    if (row.status !== 'Parsing') sentCount += 1;
+    if (row.status === 'PO Generated' || row.status === 'AI Recommended') poCount += 1;
+
+    const visibleQuotes = sealed ? [] : quotes;
     const { yourVendorsInvited: ownInv, procucevVendorsInvited: netInv } = computeRowInvitedCounts(row, quotes);
     yourVendorsInvited += ownInv;
     procucevVendorsInvited += netInv;
 
-    const totalRfqInvited = ownInv + netInv;
-    if (totalRfqInvited > 0) {
-      invitedCategoryCounts[rfqCat] = (invitedCategoryCounts[rfqCat] || 0) + totalRfqInvited;
+    const rowInvitedSum = ownInv + netInv;
+    const rowInvited = rowInvitedSum > 0 ? rowInvitedSum : (Number(row.follow_up_total_invited) || 0);
+    totalInvited += rowInvited;
+    totalResponded += Math.max(Number(row.follow_up_responded_count) || 0, effectiveQuotesCount);
+
+    if (rowInvitedSum > 0) {
+      invitedCategoryCounts[rfqCat] = (invitedCategoryCounts[rfqCat] || 0) + rowInvitedSum;
     }
 
     rfqInvitedBreakdown.push({
@@ -709,21 +883,154 @@ function buildSuppliersRfqMetricsFromRows(rows) {
       yourVendorsInvited: ownInv,
       procucevVendorsInvited: netInv,
     });
+
+    let minQuote = Infinity;
+    let maxQuote = -Infinity;
+    let minQuoteIsOwn = true;
+    let validQuoteAmounts = 0;
+
+    for (const q of visibleQuotes) {
+      const isOwn = isBuyerOwnedRfqEntry(q, row.sourcing_mode);
+      const amt = Number(q.totalPrice ?? q.subtotal ?? q.amount ?? 0);
+      if (Number.isFinite(amt) && amt > 0) {
+        validQuoteAmounts += 1;
+        if (amt < minQuote) {
+          minQuote = amt;
+          minQuoteIsOwn = isOwn;
+        }
+        if (amt > maxQuote) maxQuote = amt;
+      }
+    }
+
+    let l1Amount = null;
+    if (validQuoteAmounts > 0 && Number.isFinite(minQuote)) {
+      l1Amount = minQuote;
+      const spreadAmount = Math.max(0, maxQuote - minQuote);
+      const spreadPercent = maxQuote > 0 ? Math.round((spreadAmount / maxQuote) * 100) : 0;
+      totalSpreadAmount += spreadAmount;
+      if (minQuoteIsOwn) timesL1Own += 1;
+      else timesL1Network += 1;
+
+      priceSpreadRows.push({
+        id: row.id,
+        rfqTitle: normalizeText(row.title) || row.rfq_number || row.id,
+        rfqNumber: row.rfq_number || row.id,
+        createdDate: formatDisplayDate(row.created_at),
+        quotesCount: validQuoteAmounts,
+        l1Quote: minQuote,
+        highestQuote: maxQuote,
+        spreadAmount,
+        spreadPercent,
+        category: normalizeText(row.category) || 'General',
+      });
+    }
+
+    totalSpendAmount += l1Amount !== null ? l1Amount : rowBudget;
+
+    const overviewCatKey = normalizeText(row.category) || 'General';
+    const catBucket = categoryBuckets.get(overviewCatKey) || { count: 0, budgetSum: 0 };
+    catBucket.count += 1;
+    catBucket.budgetSum += rowBudget;
+    categoryBuckets.set(overviewCatKey, catBucket);
+
+    const createdMs = row.created_at ? new Date(row.created_at).getTime() : Number.NaN;
+    if (!Number.isNaN(createdMs)) {
+      const ageDays = Math.max(0, Math.floor((nowMs - createdMs) / dayMs));
+      if (ageDays <= 3) age0to3 += 1;
+      else if (ageDays <= 7) age4to7 += 1;
+      else if (ageDays <= 14) age8to14 += 1;
+      else age15Plus += 1;
+
+      const firstQuoteRaw = visibleQuotes[0];
+      const firstQuoteTs = firstQuoteRaw?.createdAt || firstQuoteRaw?.submittedAt;
+      const firstQuoteAt = firstQuoteTs ? new Date(firstQuoteTs).getTime() : Number.NaN;
+      if (!Number.isNaN(firstQuoteAt) && firstQuoteAt >= createdMs) {
+        firstQuoteHoursSum += (firstQuoteAt - createdMs) / 3600000;
+        firstQuoteSamples += 1;
+      }
+
+      if (row.status === 'PO Generated' || row.status === 'Closed') {
+        const endMs = row.updated_at ? new Date(row.updated_at).getTime() : nowMs;
+        if (!Number.isNaN(endMs) && endMs >= createdMs) {
+          cycleDaysSum += (endMs - createdMs) / dayMs;
+          cycleSamples += 1;
+        }
+      }
+    } else {
+      age0to3 += 1;
+    }
+
+    const deadlineMs = row.target_delivery_date ? new Date(row.target_delivery_date).getTime() : Number.NaN;
+    if (!Number.isNaN(deadlineMs) && deadlineMs >= nowMs) {
+      if (deadlineMs - nowMs <= 2 * dayMs) deadlinesNext48h += 1;
+      if (deadlineMs - nowMs <= 7 * dayMs) expiringThisWeekCount += 1;
+    }
   }
 
   rfqInvitedBreakdown.sort(
     (a, b) => (b.yourVendorsInvited + b.procucevVendorsInvited) - (a.yourVendorsInvited + a.procucevVendorsInvited)
   );
+  priceSpreadRows.sort((a, b) => b.spreadAmount - a.spreadAmount);
+
+  const awaitingCount = Math.max(0, activeRfqsCount - readyCount - quotedCount);
 
   return {
     activeRfqsCount,
+    chasingActiveCount,
+    awaitingCount,
+    quotedCount,
+    readyCount,
+    firstQuoteCount,
+    multipleQuotesCount,
+    totalQuotes,
     yourQuotesReceived,
     procucevQuotesSourced,
     yourVendorsInvited,
     procucevVendorsInvited,
-    rfqInvitedBreakdown,
+    totalInvited,
+    totalResponded,
+    sentCount,
+    poCount,
+    singleSourceRfqs,
+    timesL1Own,
+    timesL1Network,
+    totalBudget,
+    totalLineItems,
     rfqCategoryCounts,
     invitedCategoryCounts,
+    rfqInvitedBreakdown,
+    byStatus,
+    bySourcingMode,
+    bySource,
+    categoryBuckets,
+    distinctCategoryCounts,
+    priceSpreadRows,
+    totalSpreadAmount,
+    totalSpendAmount,
+    age0to3,
+    age4to7,
+    age8to14,
+    age15Plus,
+    deadlinesNext48h,
+    expiringThisWeekCount,
+    firstQuoteHoursSum,
+    firstQuoteSamples,
+    cycleDaysSum,
+    cycleSamples,
+  };
+}
+
+function buildSuppliersRfqMetricsFromRows(rows) {
+  const agg = aggregateBuyerRfqRows(rows);
+  return {
+    activeRfqsCount: agg.activeRfqsCount,
+    yourQuotesReceived: agg.yourQuotesReceived,
+    procucevQuotesSourced: agg.procucevQuotesSourced,
+    yourVendorsInvited: agg.yourVendorsInvited,
+    procucevVendorsInvited: agg.procucevVendorsInvited,
+    rfqInvitedBreakdown: agg.rfqInvitedBreakdown,
+    rfqCategoryCounts: agg.rfqCategoryCounts,
+    invitedCategoryCounts: agg.invitedCategoryCounts,
   };
 }
 
@@ -731,13 +1038,14 @@ function buildSuppliersRfqMetricsFromRows(rows) {
  * Queries the RFQ-backed metrics for the Suppliers tab (invited counts, quotes received/sourced,
  * RFQ-wise invited popup breakdown, and category distributions) with 30s caching.
  */
-async function getSuppliersRfqMetricsFromDB(scope, { dateRange = '7d', category = 'All categories' } = {}) {
+async function getSuppliersRfqMetricsFromDB(scope, { dateRange = '7d', category = 'All categories', sourcingMode = '', startDate = '', endDate = '' } = {}) {
   const catKey = normalizeLower(category) || 'all';
-  const cacheKey = `buyer_dashboard_suppliers_rfq:${scope.scopeKey}:${dateRange}:${catKey}`;
+  const modeKey = normalizeLower(sourcingMode) || 'all';
+  const cacheKey = `buyer_dashboard_suppliers_rfq:${scope.scopeKey}:${dateRange}:${catKey}:${modeKey}:${startDate}:${endDate}`;
   const cached = queryCache.get(cacheKey, []);
   if (cached) return cached;
 
-  const filter = buildRfqScopeFilter(scope, { excludeCancelled: true, category });
+  const filter = buildRfqScopeFilter(scope, { excludeCancelled: true, category, sourcingMode, startDate, endDate });
   if (filter.emptyScope) {
     const empty = buildSuppliersRfqMetricsFromRows([]);
     queryCache.set(cacheKey, [], empty, { tag: 'rfqs', ttlMs: DATABASE_QUERY_CACHE.BUYER_DASHBOARD_SUMMARY_TTL_MS });
@@ -833,172 +1141,27 @@ function formatDisplayDate(dateStr) {
 }
 
 function buildOverviewSnapshotFromRows(rows, categoryRows) {
-  const activeRfqs = rows.length;
-  let readyCount = 0;
-  let quotedCount = 0;
-  let totalQuotes = 0;
-  let totalInvited = 0;
-  let totalResponded = 0;
-  let sentCount = 0;
-  let poCount = 0;
-  let singleSourceRfqs = 0;
-
-  let ownInvitedTotal = 0;
-  let networkInvitedTotal = 0;
-  let ownQuotesTotal = 0;
-  let networkQuotesTotal = 0;
-  let timesL1Own = 0;
-  let timesL1Network = 0;
-
-  const categoryBuckets = new Map();
-  const priceSpreadRows = [];
-
-  const nowMs = Date.now();
-  const dayMs = 86400000;
-  let age0to3 = 0;
-  let age4to7 = 0;
-  let age8to14 = 0;
-  let age15Plus = 0;
-  let deadlinesNext48h = 0;
-  let expiringThisWeekCount = 0;
-  let firstQuoteHoursSum = 0;
-  let firstQuoteSamples = 0;
-  let cycleDaysSum = 0;
-  let cycleSamples = 0;
-  let totalSpendAmount = 0;
-  let totalSpreadAmount = 0;
-
-  for (const row of rows) {
-    const sealed = isRfqQuotesSealedForBuyer(row);
-    const parsedQuotes = sealed ? [] : parseJsonSafe(row.quotes_json, []);
-    const quotes = Array.isArray(parsedQuotes) ? parsedQuotes : [];
-    const effectiveQuotesCount = sealed ? 0 : (quotes.length > 0 ? quotes.length : (Number(row.quotes_count) || 0));
-
-    if (effectiveQuotesCount >= 3) readyCount += 1;
-    else if (effectiveQuotesCount > 0) quotedCount += 1;
-    if (effectiveQuotesCount === 1) singleSourceRfqs += 1;
-
-    totalQuotes += effectiveQuotesCount;
-    if (row.status !== 'Parsing') sentCount += 1;
-    if (row.status === 'PO Generated' || row.status === 'AI Recommended') poCount += 1;
-
-    const { yourVendorsInvited, procucevVendorsInvited } = computeRowInvitedCounts(row, quotes);
-    ownInvitedTotal += yourVendorsInvited;
-    networkInvitedTotal += procucevVendorsInvited;
-    const rowInvited = Number(row.follow_up_total_invited) || (yourVendorsInvited + procucevVendorsInvited);
-    totalInvited += rowInvited;
-    totalResponded += Number(row.follow_up_responded_count) || effectiveQuotesCount;
-
-    let minQuote = Infinity;
-    let maxQuote = -Infinity;
-    let minQuoteIsOwn = true;
-    let validQuoteAmounts = 0;
-
-    for (const q of quotes) {
-      if (!q || typeof q !== 'object') continue;
-      const isOwn = isBuyerOwnedRfqEntry(q, row.sourcing_mode);
-      if (isOwn) ownQuotesTotal += 1;
-      else networkQuotesTotal += 1;
-
-      const amt = Number(q.totalPrice ?? q.subtotal ?? q.amount ?? 0);
-      if (Number.isFinite(amt) && amt > 0) {
-        validQuoteAmounts += 1;
-        if (amt < minQuote) {
-          minQuote = amt;
-          minQuoteIsOwn = isOwn;
-        }
-        if (amt > maxQuote) maxQuote = amt;
-      }
-    }
-
-    let l1Amount = null;
-    if (validQuoteAmounts > 0 && Number.isFinite(minQuote)) {
-      l1Amount = minQuote;
-      const spreadAmount = Math.max(0, maxQuote - minQuote);
-      const spreadPercent = maxQuote > 0 ? Math.round((spreadAmount / maxQuote) * 100) : 0;
-      totalSpreadAmount += spreadAmount;
-      if (minQuoteIsOwn) timesL1Own += 1;
-      else timesL1Network += 1;
-
-      priceSpreadRows.push({
-        id: row.id,
-        rfqTitle: normalizeText(row.title) || row.rfq_number || row.id,
-        rfqNumber: row.rfq_number || row.id,
-        createdDate: formatDisplayDate(row.created_at),
-        quotesCount: validQuoteAmounts,
-        l1Quote: minQuote,
-        highestQuote: maxQuote,
-        spreadAmount,
-        spreadPercent,
-        category: normalizeText(row.category) || 'General',
-      });
-    }
-
-    totalSpendAmount += l1Amount !== null ? l1Amount : (Number(row.budget) || 0);
-
-    const catKey = normalizeText(row.category) || 'General';
-    const catBucket = categoryBuckets.get(catKey) || { count: 0, budgetSum: 0 };
-    catBucket.count += 1;
-    catBucket.budgetSum += Number(row.budget) || 0;
-    categoryBuckets.set(catKey, catBucket);
-
-    const createdMs = row.created_at ? new Date(row.created_at).getTime() : Number.NaN;
-    if (!Number.isNaN(createdMs)) {
-      const ageDays = Math.max(0, Math.floor((nowMs - createdMs) / dayMs));
-      if (ageDays <= 3) age0to3 += 1;
-      else if (ageDays <= 7) age4to7 += 1;
-      else if (ageDays <= 14) age8to14 += 1;
-      else age15Plus += 1;
-
-      const firstQuoteRaw = quotes[0];
-      const firstQuoteTs = firstQuoteRaw?.createdAt || firstQuoteRaw?.submittedAt;
-      const firstQuoteAt = firstQuoteTs ? new Date(firstQuoteTs).getTime() : Number.NaN;
-      if (!Number.isNaN(firstQuoteAt) && firstQuoteAt >= createdMs) {
-        firstQuoteHoursSum += (firstQuoteAt - createdMs) / 3600000;
-        firstQuoteSamples += 1;
-      }
-
-      if (row.status === 'PO Generated' || row.status === 'Closed') {
-        const endMs = row.updated_at ? new Date(row.updated_at).getTime() : nowMs;
-        if (!Number.isNaN(endMs) && endMs >= createdMs) {
-          cycleDaysSum += (endMs - createdMs) / dayMs;
-          cycleSamples += 1;
-        }
-      }
-    } else {
-      age0to3 += 1;
-    }
-
-    const deadlineMs = row.target_delivery_date ? new Date(row.target_delivery_date).getTime() : Number.NaN;
-    if (!Number.isNaN(deadlineMs) && deadlineMs >= nowMs) {
-      if (deadlineMs - nowMs <= 2 * dayMs) deadlinesNext48h += 1;
-      if (deadlineMs - nowMs <= 7 * dayMs) expiringThisWeekCount += 1;
-    }
-  }
-
-  priceSpreadRows.sort((a, b) => b.spreadAmount - a.spreadAmount);
-
-  const awaitingCount = Math.max(0, activeRfqs - readyCount - quotedCount);
-  const firstQuoteCount = readyCount + quotedCount;
-  const avgQuotesPerRfq = activeRfqs > 0 ? Number((totalQuotes / activeRfqs).toFixed(1)) : 0;
-  const supplierResponseRate = totalInvited > 0
-    ? Math.min(100, Math.round((totalResponded / totalInvited) * 100))
+  const agg = aggregateBuyerRfqRows(rows);
+  const activeRfqs = agg.activeRfqsCount;
+  const avgQuotesPerRfq = activeRfqs > 0 ? Number((agg.totalQuotes / activeRfqs).toFixed(1)) : 0;
+  const supplierResponseRate = agg.totalInvited > 0
+    ? Math.min(100, Math.round((agg.totalResponded / agg.totalInvited) * 100))
     : activeRfqs > 0
-      ? Math.min(100, Math.round((firstQuoteCount / activeRfqs) * 100))
+      ? Math.min(100, Math.round((agg.firstQuoteCount / activeRfqs) * 100))
       : 0;
-  const yourVendorsResponseRate = ownInvitedTotal > 0
-    ? Math.min(100, Math.round((ownQuotesTotal / ownInvitedTotal) * 100))
+  const yourVendorsResponseRate = agg.yourVendorsInvited > 0
+    ? Math.min(100, Math.round((agg.yourQuotesReceived / agg.yourVendorsInvited) * 100))
     : supplierResponseRate;
-  const procucevNetworkResponseRate = networkInvitedTotal > 0
-    ? Math.min(100, Math.round((networkQuotesTotal / networkInvitedTotal) * 100))
+  const procucevNetworkResponseRate = agg.procucevVendorsInvited > 0
+    ? Math.min(100, Math.round((agg.procucevQuotesSourced / agg.procucevVendorsInvited) * 100))
     : 0;
 
-  const comparedRfqsCount = timesL1Own + timesL1Network;
+  const comparedRfqsCount = agg.timesL1Own + agg.timesL1Network;
   const networkLowestSharePercent = comparedRfqsCount > 0
-    ? Math.round((timesL1Network / comparedRfqsCount) * 100)
+    ? Math.round((agg.timesL1Network / comparedRfqsCount) * 100)
     : 0;
 
-  const categories = Array.from(categoryBuckets.entries())
+  const categories = Array.from(agg.categoryBuckets.entries())
     .map(([name, info], idx) => ({
       id: `live-cat-${idx}`,
       name,
@@ -1008,26 +1171,33 @@ function buildOverviewSnapshotFromRows(rows, categoryRows) {
     .sort((a, b) => b.count - a.count)
     .slice(0, 4);
 
-  const needsActionCount = readyCount + awaitingCount + singleSourceRfqs;
-  const totalSpendLakhs = Number((totalSpendAmount / 100000).toFixed(1));
-  const totalSpreadLakhs = Number((totalSpreadAmount / 100000).toFixed(1));
-  const timeToFirstQuoteHours = firstQuoteSamples > 0 ? Math.round(firstQuoteHoursSum / firstQuoteSamples) : 0;
-  const avgCycleTimeDays = cycleSamples > 0 ? Number((cycleDaysSum / cycleSamples).toFixed(1)) : 0;
-  const aiContactedVendors = totalInvited;
+  const needsActionCount = agg.readyCount + agg.awaitingCount + agg.singleSourceRfqs;
+  const totalSpendLakhs = Number((agg.totalSpendAmount / 100000).toFixed(1));
+  const totalSpreadLakhs = Number((agg.totalSpreadAmount / 100000).toFixed(1));
+  const timeToFirstQuoteHours = agg.firstQuoteSamples > 0
+    ? Math.round(agg.firstQuoteHoursSum / agg.firstQuoteSamples)
+    : 0;
+  const avgCycleTimeDays = agg.cycleSamples > 0
+    ? Number((agg.cycleDaysSum / agg.cycleSamples).toFixed(1))
+    : 0;
+  const aiContactedVendors = agg.totalInvited;
   const aiSavedHours = aiContactedVendors > 0 ? Math.max(1, Math.round(aiContactedVendors * 0.15)) : 0;
 
-  const dynamicCategoryOptions = (categoryRows || [])
-    .map((r) => normalizeText(r.cat))
-    .filter(Boolean);
+  let dynamicCategoryOptions = [];
+  if (categoryRows === undefined) {
+    dynamicCategoryOptions = Array.from(agg.distinctCategoryCounts.keys());
+  } else if (Array.isArray(categoryRows)) {
+    dynamicCategoryOptions = categoryRows.map((r) => normalizeText(r.cat)).filter(Boolean);
+  }
 
   return {
     snapshot: {
       activeRfqs,
-      awaitingCount,
-      quotedCount,
-      readyCount,
+      awaitingCount: agg.awaitingCount,
+      quotedCount: agg.quotedCount,
+      readyCount: agg.readyCount,
       totalSpendLakhs,
-      totalQuotations: totalQuotes,
+      totalQuotations: agg.totalQuotes,
       supplierResponseRate,
       responseRateDeltaPts: 0,
       avgQuotesPerRfq,
@@ -1038,70 +1208,72 @@ function buildOverviewSnapshotFromRows(rows, categoryRows) {
       funnelCreatedTotal: activeRfqs,
       funnelStages: [
         { id: 'created', label: 'Created', count: activeRfqs, barClassName: 'bg-[#1E3A8A] dark:bg-blue-700' },
-        { id: 'sent', label: 'Sent to vendors', count: sentCount, barClassName: 'bg-[#1D4ED8] dark:bg-blue-600' },
-        { id: 'first_quote', label: 'First quote received', count: firstQuoteCount, barClassName: 'bg-[#3B82F6] dark:bg-blue-500' },
-        { id: 'three_plus', label: 'Multiple quotes received', count: readyCount, barClassName: 'bg-[#60A5FA] dark:bg-blue-400' },
-        { id: 'downloaded', label: 'Comparison downloaded', count: poCount, barClassName: 'bg-[#0F766E] dark:bg-teal-500' },
+        { id: 'sent', label: 'Sent to vendors', count: agg.sentCount, barClassName: 'bg-[#1D4ED8] dark:bg-blue-600' },
+        { id: 'first_quote', label: 'First quote received', count: agg.firstQuoteCount, barClassName: 'bg-[#3B82F6] dark:bg-blue-500' },
+        { id: 'three_plus', label: 'Multiple quotes received', count: agg.multipleQuotesCount, barClassName: 'bg-[#60A5FA] dark:bg-blue-400' },
+        { id: 'downloaded', label: 'Comparison downloaded', count: agg.poCount, barClassName: 'bg-[#0F766E] dark:bg-teal-500' },
       ],
       biggestDropLabel: 'Sent → First quote',
-      biggestDropPercent: sentCount > 0 ? Math.max(0, Math.round(((sentCount - firstQuoteCount) / sentCount) * 100)) : 0,
-      noResponseYetCount: awaitingCount,
+      biggestDropPercent: agg.sentCount > 0
+        ? Math.max(0, Math.round(((agg.sentCount - agg.firstQuoteCount) / agg.sentCount) * 100))
+        : 0,
+      noResponseYetCount: agg.awaitingCount,
       totalSpreadLakhs,
-      spreadAcrossRfqsCount: priceSpreadRows.length,
-      priceSpreadRows: priceSpreadRows.slice(0, 50),
+      spreadAcrossRfqsCount: agg.priceSpreadRows.length,
+      priceSpreadRows: agg.priceSpreadRows.slice(0, 50),
       vendorComparison: {
         yourVendorsResponseRate,
         procucevNetworkResponseRate,
-        quotesReceivedOwn: ownQuotesTotal,
-        quotesReceivedNetwork: networkQuotesTotal,
-        timesL1Own,
-        timesL1Network,
-        newVendorsDiscovered: networkInvitedTotal,
+        quotesReceivedOwn: agg.yourQuotesReceived,
+        quotesReceivedNetwork: agg.procucevQuotesSourced,
+        timesL1Own: agg.timesL1Own,
+        timesL1Network: agg.timesL1Network,
+        newVendorsDiscovered: agg.procucevVendorsInvited,
         networkLowestSharePercent,
       },
       actionQueue: [
         {
           id: 'act-compare',
           badge: 'COMPARE',
-          title: `${readyCount} RFQs ready to compare`,
+          title: `${agg.readyCount} RFQs ready to compare`,
           subtitle: '3+ quotes in, report not downloaded',
-          count: readyCount,
+          count: agg.readyCount,
           targetTab: 'quote_intelligence',
         },
         {
           id: 'act-escalate',
           badge: 'STEP IN',
-          title: `${awaitingCount} RFQs with zero responses`,
+          title: `${agg.awaitingCount} RFQs with zero responses`,
           subtitle: 'Older than 5 days • add Procucev vendors',
-          count: awaitingCount,
+          count: agg.awaitingCount,
           targetTab: 'rfqs',
         },
         {
           id: 'act-weak',
           badge: 'FOLLOWUP',
-          title: `${singleSourceRfqs} single-quote RFQs`,
+          title: `${agg.singleSourceRfqs} single-quote RFQs`,
           subtitle: 'Only one vendor quoted, little competition',
-          count: singleSourceRfqs,
+          count: agg.singleSourceRfqs,
           targetTab: 'rfqs',
         },
         {
           id: 'act-expiring',
           badge: 'EXPIRING',
-          title: `${expiringThisWeekCount} quotes expire this week`,
+          title: `${agg.expiringThisWeekCount} quotes expire this week`,
           subtitle: 'Quote validity ends within 7 days',
-          count: expiringThisWeekCount,
+          count: agg.expiringThisWeekCount,
           targetTab: 'quote_intelligence',
         },
       ],
       categories,
       agingBuckets: [
-        { id: 'age-0-3', label: '0-3 days', count: age0to3, tone: 'emerald' },
-        { id: 'age-4-7', label: '4-7 days', count: age4to7, tone: 'slate' },
-        { id: 'age-8-14', label: '8-14 days', count: age8to14, tone: 'amber' },
-        { id: 'age-15-plus', label: '15+ days', count: age15Plus, tone: 'rose' },
+        { id: 'age-0-3', label: '0-3 days', count: agg.age0to3, tone: 'emerald' },
+        { id: 'age-4-7', label: '4-7 days', count: agg.age4to7, tone: 'slate' },
+        { id: 'age-8-14', label: '8-14 days', count: agg.age8to14, tone: 'amber' },
+        { id: 'age-15-plus', label: '15+ days', count: agg.age15Plus, tone: 'rose' },
       ],
-      deadlinesNext48h,
-      singleSourceRfqs,
+      deadlinesNext48h: agg.deadlinesNext48h,
+      singleSourceRfqs: agg.singleSourceRfqs,
       sameVendorL1Count: 0,
       aiContactedVendors,
       aiSavedHours,
@@ -1110,24 +1282,53 @@ function buildOverviewSnapshotFromRows(rows, categoryRows) {
   };
 }
 
+function buildPortfolioSummaryFromRows(rows) {
+  const agg = aggregateBuyerRfqRows(rows);
+  return {
+    totalRFQs: agg.activeRfqsCount,
+    activeRFQs: agg.chasingActiveCount,
+    awaitingQuotes: agg.awaitingCount,
+    quotedRFQs: agg.quotedCount,
+    readyRFQs: agg.readyCount,
+    firstQuoteRFQs: agg.firstQuoteCount,
+    multipleQuotesRFQs: agg.multipleQuotesCount,
+    totalQuotesReceived: agg.totalQuotes,
+    yourQuotesReceived: agg.yourQuotesReceived,
+    procucevQuotesSourced: agg.procucevQuotesSourced,
+    totalBudget: agg.totalBudget,
+    totalLineItems: agg.totalLineItems,
+    averageQuotesPerRFQ: agg.activeRfqsCount === 0 ? 0 : Number((agg.totalQuotes / agg.activeRfqsCount).toFixed(1)),
+    byStatus: agg.byStatus,
+    bySourcingMode: agg.bySourcingMode,
+    bySource: agg.bySource,
+    followUps: {
+      vendorsInvited: agg.yourVendorsInvited + agg.procucevVendorsInvited,
+      yourVendorsInvited: agg.yourVendorsInvited,
+      procucevVendorsInvited: agg.procucevVendorsInvited,
+      vendorsResponded: agg.totalResponded,
+    },
+  };
+}
+
 /**
  * Fetches the Overview tab KPIs, funnel, price spread, aging, and category options via batched,
  * indexed SQL projections with 30s caching.
  */
-async function getBuyerDashboardOverviewFromDB(scope, { dateRange = '7d', category = 'All categories' } = {}) {
+async function getBuyerDashboardOverviewFromDB(scope, { dateRange = '7d', category = 'All categories', sourcingMode = '', startDate = '', endDate = '' } = {}) {
   const catKey = normalizeLower(category) || 'all';
-  const cacheKey = `buyer_dashboard_overview:${scope.scopeKey}:${dateRange}:${catKey}`;
+  const modeKey = normalizeLower(sourcingMode) || 'all';
+  const cacheKey = `buyer_dashboard_overview:${scope.scopeKey}:${dateRange}:${catKey}:${modeKey}:${startDate}:${endDate}`;
   const cached = queryCache.get(cacheKey, []);
   if (cached) return cached;
 
-  const filter = buildRfqScopeFilter(scope, { excludeCancelled: false, category });
+  const filter = buildRfqScopeFilter(scope, { excludeCancelled: true, category, sourcingMode, startDate, endDate });
   if (filter.emptyScope) {
     const emptyPayload = buildOverviewSnapshotFromRows([], []);
     queryCache.set(cacheKey, [], emptyPayload, { tag: 'rfqs', ttlMs: DATABASE_QUERY_CACHE.BUYER_DASHBOARD_OVERVIEW_TTL_MS });
     return emptyPayload;
   }
 
-  const allCatFilter = buildRfqScopeFilter(scope, { excludeCancelled: false, category: '' });
+  const isAllCategories = !catKey || catKey === 'all' || catKey === 'all categories';
   const limitClause = scope.isGlobal ? 'LIMIT 500' : 'LIMIT 1000';
 
   const overviewStmt = {
@@ -1195,25 +1396,34 @@ async function getBuyerDashboardOverviewFromDB(scope, { dateRange = '7d', catego
     d1Params: filter.d1Params,
   };
 
-  const categoriesStmt = {
-    pgText: `SELECT
-        COALESCE(NULLIF(TRIM(category), ''), NULLIF(TRIM(raw->>'category'), ''), '') AS cat,
-        COUNT(*)::int AS cnt
-      FROM rfqs
-      ${allCatFilter.pgWhere}
-      GROUP BY cat`,
-    pgParams: allCatFilter.pgParams,
-    d1Text: `SELECT
-        COALESCE(NULLIF(TRIM(category), ''), NULLIF(TRIM(json_extract(raw, '$.category')), ''), '') AS cat,
-        CAST(COUNT(*) AS INTEGER) AS cnt
-      FROM rfqs
-      ${allCatFilter.d1Where}
-      GROUP BY cat`,
-    d1Params: allCatFilter.d1Params,
-  };
+  let overviewRes;
+  let categoryRows;
+  if (isAllCategories) {
+    [overviewRes] = await runParallelStatements([overviewStmt]);
+  } else {
+    const allCatFilter = buildRfqScopeFilter(scope, { excludeCancelled: true, category: '', sourcingMode, startDate, endDate });
+    const categoriesStmt = {
+      pgText: `SELECT
+          COALESCE(NULLIF(TRIM(category), ''), NULLIF(TRIM(raw->>'category'), ''), '') AS cat,
+          COUNT(*)::int AS cnt
+        FROM rfqs
+        ${allCatFilter.pgWhere}
+        GROUP BY cat`,
+      pgParams: allCatFilter.pgParams,
+      d1Text: `SELECT
+          COALESCE(NULLIF(TRIM(category), ''), NULLIF(TRIM(json_extract(raw, '$.category')), ''), '') AS cat,
+          CAST(COUNT(*) AS INTEGER) AS cnt
+        FROM rfqs
+        ${allCatFilter.d1Where}
+        GROUP BY cat`,
+      d1Params: allCatFilter.d1Params,
+    };
+    const [ovRes, catRes] = await runParallelStatements([overviewStmt, categoriesStmt]);
+    overviewRes = ovRes;
+    categoryRows = catRes?.rows || [];
+  }
 
-  const [overviewRes, categoriesRes] = await runParallelStatements([overviewStmt, categoriesStmt]);
-  const payload = buildOverviewSnapshotFromRows(overviewRes?.rows || [], categoriesRes?.rows || []);
+  const payload = buildOverviewSnapshotFromRows(overviewRes?.rows || [], categoryRows);
 
   queryCache.set(cacheKey, [], payload, {
     tag: 'rfqs',
@@ -1223,6 +1433,186 @@ async function getBuyerDashboardOverviewFromDB(scope, { dateRange = '7d', catego
   return payload;
 }
 
+/**
+ * Queries the RFQ Portfolio Summary for /api/rfqs/summary from the exact same scoped SQL projection
+ * and shared aggregation helpers used by /buyer/dashboard Overview and Suppliers.
+ */
+async function getBuyerPortfolioSummaryFromDB(scope, { dateRange = 'all', category = 'All categories', sourcingMode = '', startDate = '', endDate = '' } = {}) {
+  const catKey = normalizeLower(category) || 'all';
+  const modeKey = normalizeLower(sourcingMode) || 'all';
+  const cacheKey = `buyer_portfolio_summary:${scope.scopeKey}:${dateRange}:${catKey}:${modeKey}:${startDate}:${endDate}`;
+  const cached = queryCache.get(cacheKey, []);
+  if (cached) return cached;
+
+  const filter = buildRfqScopeFilter(scope, { excludeCancelled: true, category, sourcingMode, startDate, endDate });
+  if (filter.emptyScope) {
+    const empty = buildPortfolioSummaryFromRows([]);
+    queryCache.set(cacheKey, [], empty, { tag: 'rfqs', ttlMs: DATABASE_QUERY_CACHE.BUYER_DASHBOARD_SUMMARY_TTL_MS });
+    return empty;
+  }
+
+  const limitClause = scope.isGlobal ? 'LIMIT 500' : 'LIMIT 1000';
+  const summaryStmt = {
+    pgText: `SELECT
+        id,
+        rfq_number,
+        category,
+        status,
+        sourcing_mode,
+        budget,
+        created_at,
+        updated_at,
+        raw->>'title' AS title,
+        raw->>'division' AS division,
+        raw->>'source' AS source,
+        raw->>'chasingActive' AS chasing_active,
+        CASE WHEN jsonb_typeof(raw->'extractedEntities') = 'array' THEN jsonb_array_length(raw->'extractedEntities') ELSE 0 END AS line_items_count,
+        raw->>'poFinalised' AS po_finalised,
+        raw->>'poNumber' AS po_number,
+        raw->>'closingDeadline' AS closing_deadline,
+        raw->>'quotesHidden' AS quotes_hidden,
+        raw->>'quotesCount' AS quotes_count,
+        raw->'quotes' AS quotes_json,
+        raw->'followUpData'->>'totalInvited' AS follow_up_total_invited,
+        raw->'followUpData'->>'respondedCount' AS follow_up_responded_count,
+        raw->'followUpData'->'vendors' AS follow_up_vendors_json,
+        raw->'assignedVendors' AS assigned_vendors_json,
+        raw->'invitedVendors' AS invited_vendors_json,
+        raw->>'empanelledVendorsCount' AS empanelled_vendors_count,
+        raw->>'procucevVendorCount' AS procucev_vendor_count,
+        raw->'vendorIds' AS vendor_ids_json
+      FROM rfqs
+      ${filter.pgWhere}
+      ORDER BY created_at DESC ${limitClause}`,
+    pgParams: filter.pgParams,
+    d1Text: `SELECT
+        id,
+        rfq_number,
+        category,
+        status,
+        sourcing_mode,
+        budget,
+        created_at,
+        updated_at,
+        json_extract(raw, '$.title') AS title,
+        json_extract(raw, '$.division') AS division,
+        json_extract(raw, '$.source') AS source,
+        json_extract(raw, '$.chasingActive') AS chasing_active,
+        CASE WHEN json_type(raw, '$.extractedEntities') = 'array' THEN json_array_length(raw, '$.extractedEntities') ELSE 0 END AS line_items_count,
+        json_extract(raw, '$.poFinalised') AS po_finalised,
+        json_extract(raw, '$.poNumber') AS po_number,
+        json_extract(raw, '$.closingDeadline') AS closing_deadline,
+        json_extract(raw, '$.quotesHidden') AS quotes_hidden,
+        json_extract(raw, '$.quotesCount') AS quotes_count,
+        json_extract(raw, '$.quotes') AS quotes_json,
+        json_extract(raw, '$.followUpData.totalInvited') AS follow_up_total_invited,
+        json_extract(raw, '$.followUpData.respondedCount') AS follow_up_responded_count,
+        json_extract(raw, '$.followUpData.vendors') AS follow_up_vendors_json,
+        json_extract(raw, '$.assignedVendors') AS assigned_vendors_json,
+        json_extract(raw, '$.invitedVendors') AS invited_vendors_json,
+        json_extract(raw, '$.empanelledVendorsCount') AS empanelled_vendors_count,
+        json_extract(raw, '$.procucevVendorCount') AS procucev_vendor_count,
+        json_extract(raw, '$.vendorIds') AS vendor_ids_json
+      FROM rfqs
+      ${filter.d1Where}
+      ${filter.d1OrderBy} ${limitClause}`,
+    d1Params: filter.d1Params,
+  };
+
+  const result = await pool.query(summaryStmt.pgText, summaryStmt.pgParams, {
+    d1: true,
+    d1Text: summaryStmt.d1Text,
+    ...(summaryStmt.d1Params ? { d1Params: summaryStmt.d1Params } : {}),
+  });
+
+  const summary = buildPortfolioSummaryFromRows(result?.rows || []);
+  queryCache.set(cacheKey, [], summary, {
+    tag: 'rfqs',
+    ttlMs: DATABASE_QUERY_CACHE.BUYER_DASHBOARD_SUMMARY_TTL_MS,
+  });
+  return summary;
+}
+
+/**
+ * Verifies exact mathematical count parity across Overview, Suppliers, RFQ Summary, and Vendor Directory.
+ * Throws immediately when any aggregate count diverges.
+ */
+function verifyBuyerCountParity({ overview = null, suppliers = null, rfqSummary = null, vendorSummary = null } = {}) {
+  const failures = [];
+  const check = (label, a, b) => {
+    if (a !== b) failures.push(`${label}: expected ${a} === ${b}`);
+  };
+
+  const snap = overview?.snapshot || null;
+  const supRfq = suppliers?.suppliersRfqMetrics || null;
+
+  if (snap) {
+    check('Overview awaiting+quoted+ready === activeRfqs', snap.awaitingCount + snap.quotedCount + snap.readyCount, snap.activeRfqs);
+    check(
+      'Overview vendorComparison quotesReceivedOwn+Network === totalQuotations',
+      snap.vendorComparison.quotesReceivedOwn + snap.vendorComparison.quotesReceivedNetwork,
+      snap.totalQuotations
+    );
+    const firstStage = (snap.funnelStages || []).find((s) => s.id === 'first_quote');
+    const multiStage = (snap.funnelStages || []).find((s) => s.id === 'three_plus');
+    if (firstStage) {
+      check('Funnel first_quote === quotedCount+readyCount', firstStage.count, snap.quotedCount + snap.readyCount);
+    }
+    if (multiStage && firstStage && multiStage.count > firstStage.count) {
+      failures.push(`Funnel multiple_quotes (${multiStage.count}) > first_quote (${firstStage.count})`);
+    }
+    if (multiStage && multiStage.count < snap.readyCount) {
+      failures.push(`Funnel multiple_quotes (${multiStage.count}) < readyCount (${snap.readyCount})`);
+    }
+  }
+
+  if (snap && supRfq) {
+    check('Overview activeRfqs === Suppliers activeRfqsCount', snap.activeRfqs, supRfq.activeRfqsCount);
+    check(
+      'Overview totalQuotations === Suppliers yourQuotesReceived+procucevQuotesSourced',
+      snap.totalQuotations,
+      supRfq.yourQuotesReceived + supRfq.procucevQuotesSourced
+    );
+    check('Overview quotesReceivedOwn === Suppliers yourQuotesReceived', snap.vendorComparison.quotesReceivedOwn, supRfq.yourQuotesReceived);
+    check('Overview quotesReceivedNetwork === Suppliers procucevQuotesSourced', snap.vendorComparison.quotesReceivedNetwork, supRfq.procucevQuotesSourced);
+  }
+
+  if (supRfq && Array.isArray(supRfq.rfqInvitedBreakdown)) {
+    const sumOwn = supRfq.rfqInvitedBreakdown.reduce((acc, r) => acc + (Number(r.yourVendorsInvited) || 0), 0);
+    const sumNet = supRfq.rfqInvitedBreakdown.reduce((acc, r) => acc + (Number(r.procucevVendorsInvited) || 0), 0);
+    check('Suppliers popup own sum === yourVendorsInvited', sumOwn, supRfq.yourVendorsInvited);
+    check('Suppliers popup network sum === procucevVendorsInvited', sumNet, supRfq.procucevVendorsInvited);
+  }
+
+  if (rfqSummary && snap) {
+    check('RFQ Summary totalRFQs === Overview activeRfqs', rfqSummary.totalRFQs, snap.activeRfqs);
+    check('RFQ Summary totalQuotesReceived === Overview totalQuotations', rfqSummary.totalQuotesReceived, snap.totalQuotations);
+    check('RFQ Summary awaitingQuotes === Overview awaitingCount', rfqSummary.awaitingQuotes, snap.awaitingCount);
+  }
+
+  if (rfqSummary && supRfq) {
+    check(
+      'RFQ Summary vendorsInvited === Suppliers own+network invited',
+      rfqSummary.followUps?.vendorsInvited ?? 0,
+      supRfq.yourVendorsInvited + supRfq.procucevVendorsInvited
+    );
+  }
+
+  if (suppliers && vendorSummary) {
+    check('Suppliers yourVendorsCount === Vendor Directory yourVendorsCount', suppliers.yourVendorsCount, vendorSummary.yourVendorsCount);
+    check(
+      'Vendor Directory active+inactive === total',
+      (vendorSummary.yourVendorsActiveCount ?? 0) + (vendorSummary.yourVendorsInactiveCount ?? 0),
+      vendorSummary.yourVendorsCount
+    );
+  }
+
+  if (failures.length > 0) {
+    throw new Error(`Buyer count parity assertion failed: ${failures.join('; ')}`);
+  }
+  return true;
+}
+
 function projectRfqObjectToDashboardRow(r) {
   return {
     id: r.id,
@@ -1230,7 +1620,11 @@ function projectRfqObjectToDashboardRow(r) {
     category: r.category || '',
     status: r.status || 'OPEN',
     sourcing_mode: r.sourcingMode || 'mode_2',
+    source: r.source || '',
+    chasing_active: Boolean(r.chasingActive),
+    line_items_count: Array.isArray(r.extractedEntities) ? r.extractedEntities.length : 0,
     created_at: r.createdAt,
+    updated_at: r.updatedAt || null,
     budget: r.budget ?? r.estimatedValue ?? null,
     title: r.title || r.rfqNumber || r.id,
     division: r.division || '',
@@ -1241,6 +1635,7 @@ function projectRfqObjectToDashboardRow(r) {
     quotes_count: r.quotesCount ?? (Array.isArray(r.quotes) ? r.quotes.length : 0),
     quotes_json: Array.isArray(r.quotes) ? r.quotes : [],
     follow_up_total_invited: r.followUpData?.totalInvited ?? null,
+    follow_up_responded_count: r.followUpData?.respondedCount ?? null,
     follow_up_vendors_json: Array.isArray(r.followUpData?.vendors) ? r.followUpData.vendors : [],
     assigned_vendors_json: Array.isArray(r.assignedVendors) ? r.assignedVendors : [],
     invited_vendors_json: Array.isArray(r.invitedVendors) ? r.invitedVendors : [],
@@ -1250,9 +1645,12 @@ function projectRfqObjectToDashboardRow(r) {
   };
 }
 
-function filterInMemoryRfqsForScope(allRfqs = [], scope = { isGlobal: true, rfqBuyerIds: [] }, { excludeCancelled = false, category = '' } = {}) {
+function filterInMemoryRfqsForScope(allRfqs = [], scope = { isGlobal: true, rfqBuyerIds: [] }, { excludeCancelled = false, category = '', sourcingMode = '', startDate = '', endDate = '' } = {}) {
   const scopeIdSet = new Set((scope.rfqBuyerIds || []).map((v) => String(v).toLowerCase()));
   const catFilterLower = normalizeLower(category);
+  const modeFilterLower = normalizeLower(sourcingMode);
+  const startMs = startDate ? new Date(startDate).getTime() : Number.NaN;
+  const endMs = endDate ? new Date(endDate).getTime() : Number.NaN;
   return allRfqs.filter((r) => {
     if (!r) return false;
     if (excludeCancelled && String(r.status || '').toUpperCase() === 'CANCELLED') return false;
@@ -1269,6 +1667,16 @@ function filterInMemoryRfqsForScope(allRfqs = [], scope = { isGlobal: true, rfqB
       const div = String(r.division || r.category || '').trim().toLowerCase();
       if (div !== catFilterLower) return false;
     }
+    if (ALLOWED_SOURCING_MODE_FILTER.has(modeFilterLower)) {
+      const mode = String(r.sourcingMode || '').trim().toLowerCase();
+      if (mode !== modeFilterLower) return false;
+    }
+    if (!Number.isNaN(startMs) || !Number.isNaN(endMs)) {
+      const createdMs = r.createdAt ? new Date(r.createdAt).getTime() : Number.NaN;
+      if (Number.isNaN(createdMs)) return false;
+      if (!Number.isNaN(startMs) && createdMs < startMs) return false;
+      if (!Number.isNaN(endMs) && createdMs > endMs) return false;
+    }
     return true;
   });
 }
@@ -1282,8 +1690,13 @@ module.exports = {
   getBuyerVendorSummaryMetricsFromDB,
   getSuppliersRfqMetricsFromDB,
   getBuyerDashboardOverviewFromDB,
+  getBuyerPortfolioSummaryFromDB,
+  computeRfqQuoteStats,
+  aggregateBuyerRfqRows,
   buildSuppliersRfqMetricsFromRows,
   buildOverviewSnapshotFromRows,
+  buildPortfolioSummaryFromRows,
+  verifyBuyerCountParity,
   projectRfqObjectToDashboardRow,
   filterInMemoryRfqsForScope,
   isBuyerOwnedRfqEntry,

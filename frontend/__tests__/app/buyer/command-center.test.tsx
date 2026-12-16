@@ -982,4 +982,44 @@ describe('app/buyer/command-center.tsx & buyerDashboardAnalytics.ts', () => {
     expect(ownershipBranches.yourQuotesReceived).toBe(1);
     expect(ownershipBranches.procucevQuotesSourced).toBe(1);
   });
+
+  it('shows exact quote counts on RFQs tab even for Mode 0 RFQs and uses >= 2 for Multiple quotes received', () => {
+    const snap = buildBuyerDashboardSnapshot({
+      rfqs: [
+        {
+          id: 'rfq-m0',
+          rfqNumber: 'RFQ-M0-1',
+          title: 'Mode 0 Two Quotes',
+          category: 'Civil Works',
+          sourcingMode: 'mode_0',
+          status: 'CLOSED',
+          quotesCount: 2,
+          quotes: [],
+          budget: 100000,
+          createdAt: '2026-12-10T00:00:00.000Z',
+          extractedEntities: [],
+        } as unknown as RFQItem,
+        {
+          id: 'rfq-canc',
+          rfqNumber: 'RFQ-CANC',
+          title: 'Cancelled RFQ',
+          category: 'Civil Works',
+          sourcingMode: 'mode_1',
+          status: 'CANCELLED',
+          quotesCount: 4,
+          quotes: [],
+          budget: 50000,
+          createdAt: '2026-12-10T00:00:00.000Z',
+          extractedEntities: [],
+        } as unknown as RFQItem,
+      ],
+      aiFeed: [],
+      dateRange: '7d',
+      selectedCategory: 'All categories',
+      useLiveData: true,
+    });
+    expect(snap.activeRfqs).toBe(1);
+    expect(snap.totalQuotations).toBe(2);
+    expect(snap.funnelStages.find((s) => s.id === 'three_plus')?.count).toBe(1);
+  });
 });

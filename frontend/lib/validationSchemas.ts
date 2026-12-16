@@ -1025,11 +1025,38 @@ export const BUYER_CREDIT_APPROVAL_REQUEST_SCHEMA = {
   reason: { maxLength: 1000 },
 } as const;
 
+/** Positive amount with at most 2 digits after the decimal point (e.g. 855, 855.5, 855.55) */
+export const TWO_DECIMAL_AMOUNT_PATTERN = /^\d+(?:\.\d{1,2})?$/;
+
+/** Returns true when value is a finite positive number with up to 2 decimal places. */
+export function isValidTwoDecimalPositiveAmount(value: string | number | null | undefined): boolean {
+  if (value === null || value === undefined) return false;
+  const trimmed = String(value).trim();
+  if (!trimmed) return false;
+  const numeric = Number(trimmed);
+  if (!Number.isFinite(numeric) || numeric <= 0) return false;
+  return TWO_DECIMAL_AMOUNT_PATTERN.test(trimmed);
+}
+
+/** Parses a validated two-decimal amount into a rounded numeric value, or 0 if invalid. */
+export function parseTwoDecimalAmount(value: string | number | null | undefined): number {
+  if (!isValidTwoDecimalPositiveAmount(value)) return 0;
+  return Math.round(Number(String(value).trim()) * 100) / 100;
+}
+
 /** Offline Payment Proof Upload validation schema */
 export const OFFLINE_PAYMENT_UPLOAD_SCHEMA = {
   maxFileSize: 10 * 1024 * 1024, // 10MB
   allowedMimeTypes: ['image/jpeg', 'image/png', 'image/jpg'],
   allowedExtensions: ['.jpg', '.jpeg', '.png'],
+} as const;
+
+/** Offline Payment Amount validation schema */
+export const OFFLINE_PAYMENT_REQUEST_SCHEMA = {
+  minAmount: 0.01,
+  maxAmount: 100000000,
+  maxDecimalPlaces: 2,
+  amountPattern: TWO_DECIMAL_AMOUNT_PATTERN,
 } as const;
 
 /** Request Vendor Evaluation validation schema */

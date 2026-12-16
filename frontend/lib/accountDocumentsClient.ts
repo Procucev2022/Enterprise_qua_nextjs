@@ -304,7 +304,10 @@ export async function requestBuyerCreditApproval(
 
     const json = await res.json();
     if (!res.ok || json?.success !== true) {
-      const errorMsg = json?.error || 'Failed to submit credit approval request.';
+      const detailMessage = json?.details && typeof json.details === 'object'
+        ? Object.values(json.details).find((msg): msg is string => typeof msg === 'string' && msg.trim().length > 0)
+        : undefined;
+      const errorMsg = detailMessage || json?.error || 'Failed to submit credit approval request.';
       logger.error('Credit approval request rejected', { status: res.status, error: errorMsg }, ACCOUNT_DOCS_LOG_CATEGORY);
       return { success: false, error: errorMsg };
     }
@@ -340,7 +343,10 @@ export async function requestSellerQuoteCreditApproval(
 
     const json = await res.json();
     if (!res.ok || json?.success !== true) {
-      const errorMsg = json?.error || 'Failed to submit quote credit approval request.';
+      const detailMessage = json?.details && typeof json.details === 'object'
+        ? Object.values(json.details).find((msg): msg is string => typeof msg === 'string' && msg.trim().length > 0)
+        : undefined;
+      const errorMsg = detailMessage || json?.error || 'Failed to submit quote credit approval request.';
       logger.error('Quote credit approval request rejected', { status: res.status, error: errorMsg }, ACCOUNT_DOCS_LOG_CATEGORY);
       return { success: false, error: errorMsg };
     }

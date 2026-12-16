@@ -1061,7 +1061,10 @@ describe('BuyerDossierDrawer branch coverage', () => {
       // 3. Amount <= 0
       fireEvent.change(amountInput, { target: { value: '0' } });
       fireEvent.submit(form);
-      expect(screen.getByText('Please enter a valid payment amount greater than 0.')).toBeInTheDocument();
+      expect(
+        screen.getAllByText(UI_STRINGS.buyerDirectory.dossier.creditApproval.offlinePaymentWorkflow.validationAmountRequired)
+          .length,
+      ).toBeGreaterThan(0);
       fireEvent.change(amountInput, { target: { value: '25000' } });
 
       // 4. Missing initiator
@@ -2120,7 +2123,10 @@ describe('BuyerDossierDrawer branch coverage', () => {
       const paymentAmountInput = screen.getByLabelText(/Payment Amount/i);
       fireEvent.change(paymentAmountInput, { target: { value: '0' } });
       fireEvent.submit(offlineForm);
-      expect(screen.getByText('Please enter a valid payment amount greater than 0.')).toBeInTheDocument();
+      expect(
+        screen.getAllByText(UI_STRINGS.buyerDirectory.dossier.creditApproval.offlinePaymentWorkflow.validationAmountRequired)
+          .length,
+      ).toBeGreaterThan(0);
       fireEvent.change(paymentAmountInput, { target: { value: '45000' } });
 
       // 5. Submit with empty initiator
