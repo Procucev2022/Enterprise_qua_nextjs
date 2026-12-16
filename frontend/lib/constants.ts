@@ -1909,6 +1909,8 @@ export const STORE_MESSAGES = {
   callPlacedTitle: 'Call Placed',
   callPlacedMessage: 'An automated reminder call to {vendorName} for {rfqNumber} was accepted by the voice gateway.',
   callNotPlacedTitle: 'Call Not Placed',
+  callNotAllowed: 'Only buyers and category managers can place calls to vendors. Nothing was dialled.',
+  callRfqClosed: 'This RFQ is closed, so the vendor was not called.',
   callRequestFailed: 'The server did not place the call. No call was made.',
   rfqCreatedTitle: 'RFQ Saved',
   rfqCreatedMessage: '{rfqNumber} is saved. The server assigned {count} vendor(s).',
@@ -4028,6 +4030,33 @@ export const MASKED_CONFIDENTIAL_VENDOR_PREFIX = 'Procucev Verified Vendor #';
  */
 export function isProcucevCorporateEmail(email?: string | null): boolean {
   return typeof email === 'string' && email.trim().toLowerCase().endsWith(PROCUCEV_CORPORATE_EMAIL_DOMAIN);
+}
+
+/**
+ * Roles that may place a manual vendor call (the "Call" button and the call channel of a
+ * chaser). The backend enforces the same list (MANUAL_CALL_ROLES in rfqController).
+ * Automatic calls from the call rules are not affected.
+ */
+export const MANUAL_CALL_ROLES: readonly string[] = ['buyer', 'category_manager'];
+
+/** True when the given role may place a manual vendor call. */
+export function canPlaceManualCalls(role?: string | null): boolean {
+  return MANUAL_CALL_ROLES.includes(String(role || '').trim().toLowerCase());
+}
+
+/**
+ * RFQ states in which no manual call is placed. The backend refuses the same states
+ * (isRfqStopped in obdCallRules), which also stop the automatic calls.
+ */
+const CALL_CLOSED_RFQ_STATUSES: readonly string[] = ['closed', 'expired', 'po generated', 'cancelled', 'awarded', 'deleted'];
+
+/** True when the RFQ is closed, so a manual vendor call must not be placed. */
+export function isRfqClosedForCalls(
+  rfq?: { status?: string | null; isDeleted?: boolean | null; deletedAt?: string | null } | null
+): boolean {
+  if (!rfq) return false;
+  if (rfq.isDeleted || rfq.deletedAt) return true;
+  return CALL_CLOSED_RFQ_STATUSES.includes(String(rfq.status || '').trim().toLowerCase());
 }
 
 /**

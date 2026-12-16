@@ -12,6 +12,7 @@ const { logger } = require('../services/loggerService');
 const { getWaitUntil, isD1Overloaded } = require('../db/d1Bridge');
 const pool = require('../db/pool');
 const domainQueries = require('../db/domainQueries');
+const buyerDashboardQueries = require('../db/buyerDashboardQueries');
 const emailGatewayService = require('../services/emailGatewayService');
 const emailIngestionService = require('../services/emailIngestionService');
 const mailerService = require('../services/mailerService');
@@ -1275,19 +1276,6 @@ function applyVendorBuyerContactPrivacy(rfq, vendorRecord) {
     .filter((t) => t > 0);
 
   const firstSubmittedAt = submissionTimes.length > 0 ? Math.min(...submissionTimes) : 0;
-  const hasElapsed50h =
-    firstSubmittedAt > 0 && Date.now() >= firstSubmittedAt + VENDOR_BUYER_VISIBILITY_WINDOW_MS;
-
-  if (!isDirectBuyer && hasElapsed50h) {
-    return {
-      ...rfq,
-      quotes: vendorQuotes,
-      ...STRIPPED_BUYER_FIELDS,
-      buyerDetailsHidden: true,
-      buyerDetailsHiddenUntil: undefined,
-      buyerDetailsHiddenReason: 'Buyer contact details visibility window (50 hours post-submission) has elapsed.',
-    };
-  }
 
   const buyerAccount =
     rfq.buyerAccountId && typeof storeService.getBuyerAccountById === 'function'
@@ -3511,6 +3499,40 @@ async function generateEmailPreview(req, res, next) {
   }
 }
 
+// Roles that may place a manual vendor call (the "Call" button, or "call" in a
+// batch chaser). Automatic calls from OBD_CALL_RULES are not affected.
+const MANUAL_CALL_ROLES = Object.freeze(['buyer', 'category_manager']);
+const MANUAL_CALL_FORBIDDEN = 'Only buyers and category managers can place calls to vendors.';
+// A manual call is refused once the RFQ is closed (closed, expired, PO generated,
+// awarded, cancelled or deleted), the same states that stop automatic calls.
+const MANUAL_CALL_RFQ_CLOSED = 'This RFQ is closed, so the vendor was not called.';
+
+/** True when the signed-in user may place a manual vendor call. */
+function canPlaceManualCalls(user) {
+  return Boolean(user) && MANUAL_CALL_ROLES.includes(user.role);
+}
+
+/** True when the RFQ is closed and must not get a manual call. */
+function isRfqClosedForCalls(rfq) {
+  return require('../services/obdCallRules').isRfqStopped(rfq);
+}
+
+// A vendor's phone gets at most one call per day (IST), whatever placed it:
+// a manual call is refused when that phone already has a call today, from any
+// RFQ, manual or automatic.
+const MANUAL_CALL_ALREADY_TODAY = 'This vendor was already called today. The next call can be placed tomorrow.';
+const MANUAL_CALL_LIMIT_UNREADABLE = 'Could not check today\'s calls to this vendor, so no call was placed. Please try again.';
+
+/** True when the vendor's phone already has a call placed today (any RFQ, any source). */
+async function vendorCalledToday(vendor, now = new Date()) {
+  const obdVoiceService = require('../services/obdVoiceService');
+  const obdCallRules = require('../services/obdCallRules');
+  const phone = obdVoiceService.cleanPhoneNumber(vendor?.phone || vendor?.mobile || vendor?.mobileNumber);
+  if (!phone) return false;
+  const calls = await obdVoiceService.getCallsToPhoneSince(phone, obdCallRules.startOfCallDay(now).toISOString());
+  return Array.isArray(calls) && calls.length > 0;
+}
+
 /**
  * Places the voice calls of a batch chaser. The store reports every 'call' row
  * as not configured; when the OBD gateway is configured, those vendors are
@@ -3522,11 +3544,44 @@ async function dispatchBatchCalls(rfq, result) {
   const obdVoiceService = require('../services/obdVoiceService');
   if (!obdVoiceService.isConfigured()) return;
   const attempts = [];
-  const callRows = (result.results || [])
+  const pendingRows = (result.results || [])
     .filter((row) => row.channel === 'call' && row.status === CHASER_OUTCOME_STATUS.NOT_CONFIGURED);
-  if (callRows.length === 0) return;
-  const vendors = callRows.map((row) => findVendorOnRfq(rfq, { vendorId: row.vendorId, vendorName: row.vendorName })
-    || { id: row.vendorId, name: row.vendorName });
+  if (pendingRows.length === 0) return;
+  // One call per vendor phone per day: a vendor already called today (or listed
+  // twice in this batch with the same phone) is skipped, not called again.
+  const callRows = [];
+  const vendors = [];
+  const phonesInBatch = new Set();
+  for (const row of pendingRows) {
+    const vendor = findVendorOnRfq(rfq, { vendorId: row.vendorId, vendorName: row.vendorName })
+      || { id: row.vendorId, name: row.vendorName };
+    const phone = obdVoiceService.cleanPhoneNumber(vendor.phone || vendor.mobile || vendor.mobileNumber);
+    let refusal = null;
+    if (phone && phonesInBatch.has(phone)) {
+      refusal = MANUAL_CALL_ALREADY_TODAY;
+    } else {
+      try {
+        if (await vendorCalledToday(vendor)) refusal = MANUAL_CALL_ALREADY_TODAY;
+      } catch (readErr) {
+        logger.warn(`[RFQ_CONTROLLER] Could not read today's calls for a batch vendor: ${readErr.message}`, {}, 'RFQ_CONTROLLER');
+        refusal = MANUAL_CALL_LIMIT_UNREADABLE;
+      }
+    }
+    if (refusal) {
+      row.status = CHASER_OUTCOME_STATUS.SKIPPED;
+      row.error = refusal;
+      continue;
+    }
+    if (phone) phonesInBatch.add(phone);
+    callRows.push(row);
+    vendors.push(vendor);
+  }
+  if (callRows.length === 0) {
+    // Nothing else went out either: say why, instead of the generic "nothing sent".
+    const refusedToday = pendingRows.some((row) => row.error === MANUAL_CALL_ALREADY_TODAY);
+    if (refusedToday && !(result.sentCount > 0)) result.error = MANUAL_CALL_ALREADY_TODAY;
+    return;
+  }
   let rawResults;
   try {
     rawResults = await obdVoiceService.dispatchVendorCallsGrouped(vendors.map((vendor) => ({ rfq, vendor })), { source: 'batch' });
@@ -3591,7 +3646,10 @@ async function dispatchBatchCalls(rfq, result) {
  * - 503, success:false: a channel was attempted and no provider accepted it. This matches
  *   the 503 the controller returns when a provider does not confirm a vendor email.
  * - 403, success:false: the signed-in role may not chase vendors. Only buyers, category
- *   managers and admins may. Nothing is sent to any provider.
+ *   managers and admins may, and only buyers and category managers may include the "call"
+ *   channel (MANUAL_CALL_ROLES). Nothing is sent to any provider.
+ * - 400, success:false, closed:true: the batch includes "call" and the RFQ is closed.
+ *   Nothing is sent to any provider.
  * - 404, success:false: the RFQ does not exist, or the caller cannot access it. Both return
  *   the same message, so an inaccessible RFQ cannot be told apart from a missing one.
  * - 401, success:false: there is no signed-in user, so the batch cannot be attributed.
@@ -3608,10 +3666,18 @@ async function triggerBatchChaser(req, res, next) {
       logger.warn(`Batch chaser for RFQ ${id} refused for role ${req.user.role}`, { id, role: req.user.role }, 'RFQ_CONTROLLER');
       return res.status(403).json({ success: false, error: 'You do not have permission to send batch chasers to vendors.' });
     }
+    if (Array.isArray(channels) && channels.includes('call') && !canPlaceManualCalls(req.user)) {
+      logger.warn(`Batch chaser call for RFQ ${id} refused for role ${req.user.role}`, { id, role: req.user.role }, 'RFQ_CONTROLLER');
+      return res.status(403).json({ success: false, error: MANUAL_CALL_FORBIDDEN });
+    }
     const rfq = await storeService.getRFQByIdAsync(id);
     if (!rfq || !(await canAccessRfq(req, rfq))) {
       logger.warn(`RFQ not found or out of scope for batch chasers: ${id}`, { id }, 'RFQ_CONTROLLER');
       return res.status(404).json({ success: false, error: `RFQ with ID ${id} not found.` });
+    }
+    if (Array.isArray(channels) && channels.includes('call') && isRfqClosedForCalls(rfq)) {
+      logger.warn(`Batch chaser call for RFQ ${id} refused: RFQ is closed`, { id, status: rfq.status }, 'RFQ_CONTROLLER');
+      return res.status(400).json({ success: false, closed: true, error: MANUAL_CALL_RFQ_CLOSED });
     }
     const { isValid, errors } = validatePayload(VALIDATION_SCHEMAS.batchChaserChannels, { channels, vendorName, vendorId, customNote });
     if (!isValid) {
@@ -4049,6 +4115,10 @@ function findVendorOnRfq(rfq, { vendorId, vendorName }) {
  * Places a reminder call to one vendor on this RFQ. The number dialled is
  * always the vendor's number on record; a phone number in the request body is
  * ignored, so the endpoint cannot be used to call arbitrary numbers.
+ * Only buyers and category managers may place it (MANUAL_CALL_ROLES); every other role
+ * gets 403. A closed RFQ gets 400 with closed:true, and a vendor whose phone was
+ * already called today (any RFQ, manual or automatic) gets 409 with
+ * alreadyCalledToday:true; nothing is dialled in either case.
  */
 async function initiateVendorCall(req, res, next) {
   try {
@@ -4058,13 +4128,17 @@ async function initiateVendorCall(req, res, next) {
     if (!req.user) {
       return res.status(401).json({ success: false, error: AUTH_MESSAGES.NO_SESSION_TOKEN });
     }
-    if (!['buyer', 'category_manager', 'admin'].includes(req.user.role)) {
-      return res.status(403).json({ success: false, error: 'Permission denied to initiate vendor call.' });
+    if (!canPlaceManualCalls(req.user)) {
+      return res.status(403).json({ success: false, error: MANUAL_CALL_FORBIDDEN });
     }
 
     const rfq = await storeService.getRFQByIdAsync(id);
     if (!rfq || !(await canAccessRfq(req, rfq))) {
       return res.status(404).json({ success: false, error: `RFQ with ID ${id} not found.` });
+    }
+    if (isRfqClosedForCalls(rfq)) {
+      logger.warn(`Vendor call for RFQ ${id} refused: RFQ is closed`, { id, status: rfq.status }, 'RFQ_CONTROLLER');
+      return res.status(400).json({ success: false, closed: true, error: MANUAL_CALL_RFQ_CLOSED });
     }
 
     const obdVoiceService = require('../services/obdVoiceService');
@@ -4082,6 +4156,17 @@ async function initiateVendorCall(req, res, next) {
     }
     if (!targetVendor.phone) {
       return res.status(400).json({ success: false, error: 'No phone number on record for this vendor.' });
+    }
+    let calledToday;
+    try {
+      calledToday = await vendorCalledToday(targetVendor);
+    } catch (readErr) {
+      logger.warn(`Vendor call for RFQ ${id} refused: today's calls could not be read: ${readErr.message}`, { id }, 'RFQ_CONTROLLER');
+      return res.status(503).json({ success: false, error: MANUAL_CALL_LIMIT_UNREADABLE });
+    }
+    if (calledToday) {
+      logger.info(`Vendor call for RFQ ${id} refused: vendor already called today`, { id, vendorId: targetVendor.id }, 'RFQ_CONTROLLER');
+      return res.status(409).json({ success: false, alreadyCalledToday: true, error: MANUAL_CALL_ALREADY_TODAY });
     }
 
     const callResult = await obdVoiceService.dispatchVendorCall({
@@ -4119,9 +4204,73 @@ async function initiateVendorCall(req, res, next) {
   }
 }
 
+/**
+ * Returns pre-aggregated Overview tab metrics, funnel, price spread, aging buckets, and category options
+ * for /buyer/dashboard using lean, indexed SQL projections with short-TTL caching.
+ */
+async function getBuyerDashboardOverview(req, res, next) {
+  try {
+    const user = req.user;
+    if (!user || !['buyer', 'category_manager', 'admin'].includes(user.role)) {
+      return res.status(403).json({
+        success: false,
+        error: 'Dashboard overview is only available to buyer or category manager accounts.',
+      });
+    }
+
+    const dateRange = typeof req.query?.dateRange === 'string' && req.query.dateRange.trim()
+      ? req.query.dateRange.trim()
+      : '7d';
+    const category = typeof req.query?.category === 'string' && req.query.category.trim()
+      ? req.query.category.trim()
+      : 'All categories';
+    const requestedBuyerId = typeof req.query?.buyerId === 'string' ? req.query.buyerId.trim() : '';
+
+    const scope = await buyerDashboardQueries.resolveBuyerScope(user, requestedBuyerId, {
+      resolveBuyerAccount: (u) => storeService.getBuyerAccountByEmail(u.email, { user: u }),
+    });
+
+    if (pool.hasStorage()) {
+      const payload = await buyerDashboardQueries.getBuyerDashboardOverviewFromDB(scope, {
+        dateRange,
+        category,
+      });
+      logger.info('Fetched buyer dashboard overview from DB', {
+        role: user.role,
+        dateRange,
+        category,
+        activeRfqs: payload.snapshot?.activeRfqs || 0,
+      }, 'RFQ_CONTROLLER');
+      res.setHeader('Cache-Control', 'private, max-age=15');
+      return res.json({ success: true, source: 'persisted', ...payload });
+    }
+
+    const allRfqs = typeof storeService.getRFQs === 'function' ? storeService.getRFQs(null) : [];
+    const scopedRfqs = buyerDashboardQueries.filterInMemoryRfqsForScope(allRfqs, scope);
+
+    const catCountMap = new Map();
+    for (const r of scopedRfqs) {
+      const c = String(r?.category || '').trim();
+      if (c) catCountMap.set(c, (catCountMap.get(c) || 0) + 1);
+    }
+    const categoryRows = Array.from(catCountMap.entries()).map(([cat, cnt]) => ({ cat, cnt }));
+
+    const filteredRfqs = buyerDashboardQueries.filterInMemoryRfqsForScope(scopedRfqs, { isGlobal: true }, { category });
+    const mappedRows = filteredRfqs.map(buyerDashboardQueries.projectRfqObjectToDashboardRow);
+
+    const payload = buyerDashboardQueries.buildOverviewSnapshotFromRows(mappedRows, categoryRows);
+    res.setHeader('Cache-Control', 'private, max-age=15');
+    return res.json({ success: true, source: 'in_memory', ...payload });
+  } catch (err) {
+    logger.error('Error fetching buyer dashboard overview', err, 'RFQ_CONTROLLER');
+    return next(err);
+  }
+}
+
 module.exports = {
   getRFQs,
   getAllRFQs,
+  getBuyerDashboardOverview,
   getVendorCandidates,
   inviteVendors,
   getRFQById,

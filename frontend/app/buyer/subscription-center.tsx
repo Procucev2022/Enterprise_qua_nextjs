@@ -25,6 +25,15 @@ export const PLAN_LABEL: Record<string, string> = {
   version_3: 'Diamond Plan',
 };
 
+const BUYER_PLAN_RANK: Record<string, number> = {
+  none: 0,
+  free_trial: 0,
+  version_1: 1,
+  version_2: 2,
+  version_3: 3,
+  unlimited: 4,
+};
+
 export default function SubscriptionCenter() {
   const {
     activeSubscription,
@@ -392,7 +401,12 @@ export default function SubscriptionCenter() {
           const isActive = activeSubscription === p.id;
           const priceInfo = getBuyerPlanPrice(pricingConfig, p.id, billingDuration);
           const savingPercent = getTwelveMonthSavingPercent(pricingConfig, p.id);
-          const isRec = p.isRecommended;
+          const activeRank =
+            !isPlanLoading && activeSubscription
+              ? (BUYER_PLAN_RANK[activeSubscription] ?? 0)
+              : null;
+          const planRank = BUYER_PLAN_RANK[p.id] ?? 0;
+          const isRec = Boolean(p.isRecommended) && activeRank !== null && activeRank < planRank;
 
           return (
             <div

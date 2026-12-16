@@ -233,11 +233,42 @@ describe('lib/store.tsx - remaining failure branches', () => {
 
     let sent = true;
     await act(async () => {
-      sent = await app().triggerBatchChannelChaser('RFQ-BR-2', ['call']);
+      sent = await app().triggerBatchChannelChaser('RFQ-BR-2', ['sms']);
     });
 
     expect(sent).toBe(false);
     expect(app().toastMessage?.description).toBe('Voice provider is offline.');
+  });
+
+  test('triggerBatchChannelChaser keeps the call channel for a buyer, drops it for an admin, and sends nothing when only call was asked', async () => {
+    const app = await mountStore();
+    const bodies: string[] = [];
+    mockFetch.mockImplementation((url: string, init?: { method?: string; body?: string }) => {
+      if (url === '/api/rfqs/RFQ-BR-2/batch-chaser' && init?.method === 'POST') {
+        bodies.push(String(init.body));
+        return respond(200, { success: true, sentCount: 1, count: 1, results: [] });
+      }
+      return serveDefaults(url);
+    });
+
+    await act(async () => {
+      await app().triggerBatchChannelChaser('RFQ-BR-2', ['call', 'sms']);
+    });
+    expect(bodies).toEqual([JSON.stringify({ channels: ['call', 'sms'] })]);
+
+    await act(async () => { app().setCurrentRole('admin'); });
+    await act(async () => {
+      await app().triggerBatchChannelChaser('RFQ-BR-2', ['call', 'sms']);
+    });
+    expect(bodies[1]).toBe(JSON.stringify({ channels: ['sms'] }));
+
+    let sent = true;
+    await act(async () => {
+      sent = await app().triggerBatchChannelChaser('RFQ-BR-2', ['call']);
+    });
+    expect(sent).toBe(false);
+    expect(bodies).toHaveLength(2);
+    expect(app().toastMessage?.description).toBe('Only buyers and category managers can place calls to vendors. Nothing was dialled.');
   });
 
   test('addAuditLog writes the event to the frontend log and sends nothing to the server when there is no signed-in session', async () => {

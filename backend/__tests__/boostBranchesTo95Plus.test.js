@@ -2008,12 +2008,12 @@ describe('Full Branch & Function Benchmark Boost (>90%)', () => {
       { name: 'MatchVendorCorp' }
     );
     expect(resNameMatch.buyerDetailsHidden).toBe(false);
-    // Vendor quote >= 50h old -> re-hidden
+    // Vendor quote >= 50h old -> remains visible once quote is submitted
     const resOldMatch = rfqController.applyVendorBuyerPrivacy(
       { id: 'r-quoted', quotes: [{ vendorId: 'v-old', submittedAt: new Date(Date.now() - 50 * 3600 * 1000).toISOString() }] },
       { id: 'v-old' }
     );
-    expect(resOldMatch.buyerDetailsHidden).toBe(true);
+    expect(resOldMatch.buyerDetailsHidden).toBe(false);
     // Vendor quote with no timestamp -> visible
     const resNoTs = rfqController.applyVendorBuyerPrivacy(
       { id: 'r-quoted', quotes: [{ vendorId: 'v-nots' }] },

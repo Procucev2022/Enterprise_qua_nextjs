@@ -137,7 +137,7 @@ describeWithSqlite('rfqs access paths for the per-minute cron and buyer lists (m
   test('without the indexes the close job scans the whole table', async () => {
     useDatabase({ withAccessPaths: false });
 
-    await domainQueries.closeExpiredRFQsInDB(CLOSE_CUTOFF, NOW, 'deadline');
+    await domainQueries.closeExpiredRFQsInDB(CLOSE_CUTOFF, NOW, 'deadline', 0);
 
     expect(fullTableScan(lastPlan())).toBe(true);
   });
@@ -145,7 +145,7 @@ describeWithSqlite('rfqs access paths for the per-minute cron and buyer lists (m
   test('the close job reads only open RFQs through idx_rfqs_open_for_close and closes the same rows', async () => {
     useDatabase({ withAccessPaths: true });
 
-    const closed = await domainQueries.closeExpiredRFQsInDB(CLOSE_CUTOFF, NOW, 'deadline');
+    const closed = await domainQueries.closeExpiredRFQsInDB(CLOSE_CUTOFF, NOW, 'deadline', 0);
 
     expect(closed.map((rfq) => rfq.id).sort()).toEqual(
       ['open-column-closed-raw-open', 'open-deadline-passed', 'open-legacy-old'].sort()

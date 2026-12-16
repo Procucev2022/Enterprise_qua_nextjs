@@ -2907,6 +2907,13 @@ describe('lib/store.tsx - channel chasers and bids', () => {
   });
 
   describe('triggerChannelChaser — single-vendor call', () => {
+    /** Buyers and category managers may place calls; most tests here sign in as a category manager. */
+    async function mountAsCategoryManager() {
+      const ctx = await mountStore();
+      await act(async () => { ctx().setCurrentRole('category_manager'); });
+      return ctx;
+    }
+
     const callRequests = () =>
       mockFetch.mock.calls.filter(([url]) => String(url).includes('/call-vendor'));
 
@@ -2923,7 +2930,7 @@ describe('lib/store.tsx - channel chasers and bids', () => {
     }
 
     it('asks the server to call the named vendor and reports the placed call', async () => {
-      const ctx = await mountStore();
+      const ctx = await mountAsCategoryManager();
       serveCall(withTelemetry(), () => Promise.resolve({
         ok: true, status: 200, json: async () => ({ success: true, campaignId: 'C-1', vendorName: 'Apex Supplies' }),
       }));
@@ -2943,7 +2950,7 @@ describe('lib/store.tsx - channel chasers and bids', () => {
     });
 
     it('names the requested vendor when the server does not echo one, and can stay silent', async () => {
-      const ctx = await mountStore();
+      const ctx = await mountAsCategoryManager();
       serveCall(withTelemetry(), () => Promise.resolve({ ok: true, status: 200, json: async () => ({ success: true }) }));
 
       await act(async () => {
@@ -2959,7 +2966,7 @@ describe('lib/store.tsx - channel chasers and bids', () => {
     });
 
     it('shows the server error when the call is refused', async () => {
-      const ctx = await mountStore();
+      const ctx = await mountAsCategoryManager();
       serveCall(withTelemetry(), () => Promise.resolve({
         ok: false, status: 503, json: async () => ({ success: false, error: 'OBD voice calling gateway is not configured' }),
       }));
@@ -2973,7 +2980,7 @@ describe('lib/store.tsx - channel chasers and bids', () => {
     });
 
     it('falls back to a generic message for an unreadable or unsuccessful reply, and stays silent when asked', async () => {
-      const ctx = await mountStore();
+      const ctx = await mountAsCategoryManager();
       serveCall(withTelemetry(), () => Promise.resolve({ ok: true, status: 200, json: async () => { throw new Error('bad json'); } }));
 
       await act(async () => {
@@ -2989,7 +2996,7 @@ describe('lib/store.tsx - channel chasers and bids', () => {
     });
 
     it('reports an unreachable server', async () => {
-      const ctx = await mountStore();
+      const ctx = await mountAsCategoryManager();
       serveCall(withTelemetry(), () => Promise.reject(new Error('offline')));
 
       await act(async () => {
@@ -3003,6 +3010,98 @@ describe('lib/store.tsx - channel chasers and bids', () => {
         expect(await ctx().triggerChannelChaser('RFQ260409000900', 'call', VENDOR, undefined, true)).toBe(false);
       });
       expect(ctx().toastMessage).toBe(before);
+    });
+
+    it('shows the server message when the vendor was already called today', async () => {
+      const ctx = await mountAsCategoryManager();
+      const message = 'This vendor was already called today. The next call can be placed tomorrow.';
+      serveCall(withTelemetry(), () => Promise.resolve({
+        ok: false, status: 409, json: async () => ({ success: false, alreadyCalledToday: true, error: message }),
+      }));
+      let placed: boolean | undefined;
+
+      await act(async () => {
+        placed = await ctx().triggerChannelChaser('RFQ260409000900', 'call', VENDOR);
+      });
+
+      expect(placed).toBe(false);
+      expect(ctx().toastMessage?.title).toBe(STORE_MESSAGES.callNotPlacedTitle);
+      expect(ctx().toastMessage?.description).toBe(message);
+    });
+
+    it('places the call for a buyer too', async () => {
+      const ctx = await mountStore();
+      serveCall(withTelemetry(), () => Promise.resolve({ ok: true, status: 200, json: async () => ({ success: true }) }));
+      let placed: boolean | undefined;
+
+      await act(async () => {
+        placed = await ctx().triggerChannelChaser('RFQ260409000900', 'call', VENDOR);
+      });
+
+      expect(placed).toBe(true);
+      expect(callRequests()).toHaveLength(1);
+    });
+
+    it('places no call for another role: nothing is sent and the user is told who can call', async () => {
+      const ctx = await mountStore();
+      await act(async () => { ctx().setCurrentRole('admin'); });
+      serveCall(withTelemetry(), () => Promise.resolve({ ok: true, status: 200, json: async () => ({ success: true }) }));
+      let placed: boolean | undefined;
+
+      await act(async () => {
+        placed = await ctx().triggerChannelChaser('RFQ260409000900', 'call', VENDOR);
+      });
+
+      expect(placed).toBe(false);
+      expect(callRequests()).toHaveLength(0);
+      expect(ctx().toastMessage?.title).toBe(STORE_MESSAGES.callNotPlacedTitle);
+      expect(ctx().toastMessage?.description).toBe(STORE_MESSAGES.callNotAllowed);
+    });
+
+    it.each(['Closed', 'Expired', 'PO Generated'])('places no call on a %s RFQ and says the RFQ is closed', async (status) => {
+      const closedRfq = { ...withTelemetry(), status } as RFQItem;
+      const ctx = await mountStore(closedRfq);
+      serveCall(closedRfq, () => Promise.resolve({ ok: true, status: 200, json: async () => ({ success: true }) }));
+      let placed: boolean | undefined;
+
+      await act(async () => {
+        placed = await ctx().triggerChannelChaser('RFQ260409000900', 'call', VENDOR);
+      });
+
+      expect(placed).toBe(false);
+      expect(callRequests()).toHaveLength(0);
+      expect(ctx().toastMessage?.title).toBe(STORE_MESSAGES.callNotPlacedTitle);
+      expect(ctx().toastMessage?.description).toBe(STORE_MESSAGES.callRfqClosed);
+    });
+
+    it('drops the call channel of a batch on a closed RFQ and still sends the others', async () => {
+      const closedRfq = { ...withTelemetry(), status: 'Closed' } as RFQItem;
+      const ctx = await mountStore(closedRfq);
+      const bodies: string[] = [];
+      mockFetch.mockImplementation((url: string, init?: { method?: string; body?: string }) => {
+        if (String(url).includes('/batch-chaser') && init?.method === 'POST') {
+          bodies.push(String(init.body));
+          return Promise.resolve({ ok: true, status: 200, json: async () => ({ success: true, sentCount: 1, count: 1, results: [] }) });
+        }
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => (/\/api\/rfqs(\?|$)/.test(String(url)) ? { success: true, data: [closedRfq] } : { success: true, data: {} }),
+        });
+      });
+
+      await act(async () => {
+        await ctx().triggerBatchChannelChaser('RFQ260409000900', ['call', 'sms']);
+      });
+      expect(bodies).toEqual([JSON.stringify({ channels: ['sms'] })]);
+
+      let sent = true;
+      await act(async () => {
+        sent = await ctx().triggerBatchChannelChaser('RFQ260409000900', ['call']);
+      });
+      expect(sent).toBe(false);
+      expect(bodies).toHaveLength(1);
+      expect(ctx().toastMessage?.description).toBe(STORE_MESSAGES.callRfqClosed);
     });
   });
 

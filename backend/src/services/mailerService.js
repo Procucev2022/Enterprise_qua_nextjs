@@ -3424,6 +3424,27 @@ function buildRfqAcknowledgementEmail(params = {}) {
     rfq_summary_url: rfqSummaryUrl || `${getPublicFrontendUrl()}/buyer/rfq-summary`,
   });
 
+  if (params.pendingBuyerConfirmation) {
+    const noticeText =
+      `\n\nACTION REQUIRED (within 1 hour): Quantity was missing in your email for RFQ ${formattedRfqNumber}. ` +
+      'We have applied default values (Quantity: 1, UOM: NOS if missing, Specification: Item Description if missing) ' +
+      'and have NOT sent this RFQ to vendors yet. Please reply to this email within 1 hour to confirm or update these details so we can dispatch it to eligible vendors.';
+    const noticeHtml =
+      '<div style="background:#fffbeb;border:1px solid #fcd34d;border-radius:8px;padding:14px 16px;margin:16px 0;color:#92400e;">' +
+      '<strong>Action Required (within 1 hour):</strong> Quantity was missing in your email. ' +
+      'We applied default values (<strong>Quantity: 1</strong>, <strong>UOM: NOS</strong> if missing, <strong>Specification: Item Description</strong> if missing) ' +
+      'and have <strong>not yet sent this RFQ to vendors</strong>. Please reply to this email within 1 hour to confirm or update these values.' +
+      '</div>';
+    return {
+      from: fromAddress(),
+      to,
+      replyTo: emailGatewayAddress() || undefined,
+      subject: `[Action Required: Confirm RFQ Details] ${rendered.subject}`,
+      text: `${rendered.text}${noticeText}`,
+      html: rendered.html.replace('</body>', `${noticeHtml}</body>`),
+    };
+  }
+
   return {
     from: fromAddress(),
     to,

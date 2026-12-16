@@ -102,6 +102,9 @@ test('critical access path comparison accepts a composite leftmost prefix and re
     ['user_created_ts', { table: 'user', columns: ['created_tsdesc', 'uuidasc'] }],
     ['user_full_name_lower', { table: 'user', columns: ['lower(full_name)'] }],
     ['audit_logs_actor_created', { table: 'audit_logs', columns: ['lower(user_email)', 'created_atdesc'] }],
+    ['rfqs_buyer_account_created', { table: 'rfqs', columns: ["(raw->>'buyeraccountid')", 'created_atdesc'] }],
+    ['rfqs_buyer_id_created', { table: 'rfqs', columns: ["(raw->>'buyerid')", 'created_atdesc'] }],
+    ['rfqs_buyer_acct_status_cat_created', { table: 'rfqs', columns: ["(raw->>'buyeraccountid')", 'status', 'category', 'created_atdesc'] }],
   ]);
   const d1Indexes = new Map([
     ['org_name_type', { table: 'organization', columns: ['organization_name', 'org_type_uuid'] }],
@@ -133,6 +136,9 @@ test('critical access path comparison accepts a composite leftmost prefix and re
     ['user_created_ts', { table: 'user', columns: ['created_tsdesc', 'uuidasc'] }],
     ['user_full_name_nocase', { table: 'user', columns: ['full_namecollatenocase'] }],
     ['audit_logs_actor_created', { table: 'audit_logs', columns: ['user_emailcollatenocase', 'created_atdesc'] }],
+    ['rfqs_buyer_account_created', { table: 'rfqs', columns: ["json_extract(raw,'$.buyeraccountid')", 'created_atdesc'] }],
+    ['rfqs_buyer_id_created', { table: 'rfqs', columns: ["json_extract(raw,'$.buyerid')", 'created_atdesc'] }],
+    ['rfqs_buyer_acct_status_cat_created', { table: 'rfqs', columns: ["json_extract(raw,'$.buyeraccountid')", 'status', 'category', 'created_atdesc'] }],
   ]);
 
   assert.deepEqual(compareRequiredAccessPaths(postgresIndexes, d1Indexes), { postgres: [], d1: [] });

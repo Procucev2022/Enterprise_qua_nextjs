@@ -65,9 +65,10 @@ describe('Batch Chaser & Purchase Order API', () => {
     jest.spyOn(whatsAppService, 'sendRFQInvitationWhatsApp').mockResolvedValue({ success: true, messageId: 'wa-http' });
     jest.spyOn(smsService, 'sendRFQChaserSms').mockResolvedValue({ success: true, messageId: 'sms-http' });
 
+    // A category manager may include the call channel.
     const res = await request(app)
       .post(`/api/rfqs/${chaserRfqId}/batch-chaser`)
-      .set(authHeader('buyer'))
+      .set(authHeader('category_manager'))
       .send({ channels: ['call', 'whatsapp', 'sms'] });
 
     expect(res.statusCode).toBe(200);
@@ -78,6 +79,69 @@ describe('Batch Chaser & Purchase Order API', () => {
     // Two vendors on three channels each: six per-channel rows, the voice calls included.
     expect(res.body.results).toHaveLength(6);
     expect(res.body.results.filter((r) => r.channel === 'call').every((r) => r.status === 'not_configured')).toBe(true);
+  });
+
+  test('a buyer may include the call channel; an admin is refused with 403 when it does', async () => {
+    jest.spyOn(whatsAppService, 'sendRFQInvitationWhatsApp').mockResolvedValue({ success: true, messageId: 'wa-buyer' });
+    jest.spyOn(smsService, 'sendRFQChaserSms').mockResolvedValue({ success: true, messageId: 'sms-buyer' });
+
+    const buyerWithCall = await request(app)
+      .post(`/api/rfqs/${chaserRfqId}/batch-chaser`)
+      .set(authHeader('buyer'))
+      .send({ channels: ['call', 'whatsapp', 'sms'] });
+    expect(buyerWithCall.statusCode).toBe(200);
+    expect(buyerWithCall.body.sentCount).toBe(4);
+
+    whatsAppService.clearWhatsAppThrottleCache();
+    smsService.clearSmsThrottleCache();
+    whatsAppService.sendRFQInvitationWhatsApp.mockClear();
+    const adminWithCall = await request(app)
+      .post(`/api/rfqs/${chaserRfqId}/batch-chaser`)
+      .set(authHeader('admin'))
+      .send({ channels: ['call', 'whatsapp', 'sms'] });
+    expect(adminWithCall.statusCode).toBe(403);
+    expect(adminWithCall.body.error).toBe('Only buyers and category managers can place calls to vendors.');
+    expect(whatsAppService.sendRFQInvitationWhatsApp).not.toHaveBeenCalled();
+  });
+
+  test('a closed RFQ refuses the call channel with 400 closed; WhatsApp and SMS alone are unchanged', async () => {
+    jest.spyOn(whatsAppService, 'sendRFQInvitationWhatsApp').mockResolvedValue({ success: true, messageId: 'wa-closed' });
+    jest.spyOn(smsService, 'sendRFQChaserSms').mockResolvedValue({ success: true, messageId: 'sms-closed' });
+    // The same RFQ, read back as closed.
+    const openRfq = await storeService.getRFQByIdAsync(chaserRfqId);
+    jest.spyOn(storeService, 'getRFQByIdAsync').mockResolvedValue({ ...openRfq, status: 'Closed' });
+    const closed = { id: chaserRfqId };
+
+    const withCall = await request(app)
+      .post(`/api/rfqs/${closed.id}/batch-chaser`)
+      .set(authHeader('buyer'))
+      .send({ channels: ['call', 'whatsapp'] });
+    expect(withCall.statusCode).toBe(400);
+    expect(withCall.body).toMatchObject({ closed: true, error: 'This RFQ is closed, so the vendor was not called.' });
+    expect(whatsAppService.sendRFQInvitationWhatsApp).not.toHaveBeenCalled();
+
+    const callVendor = await request(app)
+      .post(`/api/rfqs/${closed.id}/call-vendor`)
+      .set(authHeader('category_manager'))
+      .send({ vendorName: 'Chaser Target One' });
+    expect(callVendor.statusCode).toBe(400);
+    expect(callVendor.body.closed).toBe(true);
+  });
+
+  test('POST /api/rfqs/:id/call-vendor is refused for an admin', async () => {
+    const res = await request(app)
+      .post(`/api/rfqs/${chaserRfqId}/call-vendor`)
+      .set(authHeader('admin'))
+      .send({ vendorName: 'any' });
+    expect(res.statusCode).toBe(403);
+  });
+
+  test('POST /api/rfqs/:id/call-vendor lets a buyer through the role check', async () => {
+    const res = await request(app)
+      .post(`/api/rfqs/${chaserRfqId}/call-vendor`)
+      .set(authHeader('buyer'))
+      .send({ vendorName: 'any' });
+    expect(res.statusCode).not.toBe(403);
   });
 
   test('triggerBatchChaser invokes WhatsApp and SMS senders for vendors with phones', async () => {

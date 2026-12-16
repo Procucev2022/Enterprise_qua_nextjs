@@ -140,12 +140,14 @@ describe('RFQ closing deadline', () => {
       expect(storeService.rfqs[0].status).toBe('Quotes Pending');
     });
 
-    test('closes an RFQ once its stored closing time has passed, even when it is younger than 48 hours', async () => {
+    test('closes an RFQ once its stored closing time has passed, even when it is younger than 48 hours, when at least 3 quotes are received', async () => {
       storeService.rfqs = [cachedRfq({
         id: 'rfq-closing-passed',
         rfqNumber: 'RFQ-CLOSING-PASSED',
         createdAt: storedStamp(Date.now() - 30 * HOUR_MS),
         closingDeadline: new Date(Date.now() - HOUR_MS).toISOString(),
+        quotes: [{ id: 'q1' }, { id: 'q2' }, { id: 'q3' }],
+        quotesCount: 3,
       })];
 
       const closed = await storeService.closeExpiredRFQsDurably();
@@ -155,17 +157,75 @@ describe('RFQ closing deadline', () => {
       expect(storeService.rfqs[0].closedReason).toBeDefined();
     });
 
-    test('closes a stored RFQ without a closing time 48 hours after its creation time', async () => {
+    test('closes a stored RFQ without a closing time 48 hours after its creation time when at least 3 quotes are received', async () => {
       storeService.rfqs = [cachedRfq({
         id: 'rfq-legacy-due',
         rfqNumber: 'RFQ-LEGACY-DUE',
         createdAt: storedStamp(Date.now() - 49 * HOUR_MS),
         deadline: FAR_FUTURE_DATE,
+        quotes: [{ id: 'q1' }, { id: 'q2' }, { id: 'q3' }],
+        quotesCount: 3,
       })];
 
       const closed = await storeService.closeExpiredRFQsDurably();
 
       expect(closed.map((rfq) => rfq.id)).toEqual(['rfq-legacy-due']);
+    });
+
+    test('automatically extends by 48 hours repeatedly when fewer than 3 quotes are received, then closes once 3 quotes arrive', async () => {
+      const t0 = Date.parse('2026-11-14T00:00:00.000Z');
+      storeService.rfqs = [cachedRfq({
+        id: 'rfq-auto-extend',
+        rfqNumber: 'RFQ-AUTO-EXT',
+        createdAt: storedStamp(t0),
+        closingDeadline: new Date(t0 + RFQ_AUTO_CLOSE_AFTER_MS).toISOString(),
+        quotes: [{ id: 'q1' }, { id: 'q2' }],
+        quotesCount: 2,
+      })];
+
+      // After initial 48h with 2 quotes: extends by 48h, does not close or notify
+      const firstSweep = await storeService.closeExpiredRFQsDurably(t0 + RFQ_AUTO_CLOSE_AFTER_MS);
+      expect(firstSweep).toEqual([]);
+      expect(storeService.rfqs[0].status).toBe('Quotes Pending');
+      expect(storeService.rfqs[0].closingDeadline).toBe(new Date(t0 + 2 * RFQ_AUTO_CLOSE_AFTER_MS).toISOString());
+      expect(storeService.rfqs[0].autoExtendedCount).toBe(1);
+      expect(storeService.rfqs[0].isExtended).toBeUndefined();
+      expect(storeService.notifyOfRFQClosure).not.toHaveBeenCalled();
+
+      // After second 48h still with 2 quotes: extends by another 48h
+      const secondSweep = await storeService.closeExpiredRFQsDurably(t0 + 2 * RFQ_AUTO_CLOSE_AFTER_MS);
+      expect(secondSweep).toEqual([]);
+      expect(storeService.rfqs[0].status).toBe('Quotes Pending');
+      expect(storeService.rfqs[0].closingDeadline).toBe(new Date(t0 + 3 * RFQ_AUTO_CLOSE_AFTER_MS).toISOString());
+      expect(storeService.rfqs[0].autoExtendedCount).toBe(2);
+
+      // Third quote arrives; after third 48h window, RFQ closes
+      storeService.rfqs[0].quotes.push({ id: 'q3' });
+      storeService.rfqs[0].quotesCount = 3;
+      const thirdSweep = await storeService.closeExpiredRFQsDurably(t0 + 3 * RFQ_AUTO_CLOSE_AFTER_MS);
+      expect(thirdSweep.map((rfq) => rfq.id)).toEqual(['rfq-auto-extend']);
+      expect(storeService.rfqs[0].status).toBe('Closed');
+      expect(storeService.notifyOfRFQClosure).toHaveBeenCalledTimes(1);
+    });
+
+    test('preserves manual one-time extension even after automatic 48h extension', async () => {
+      const t0 = Date.now();
+      storeService.rfqs = [cachedRfq({
+        id: 'rfq-manual-after-auto',
+        rfqNumber: 'RFQ-MANUAL-AFTER-AUTO',
+        createdAt: storedStamp(t0),
+        closingDeadline: new Date(t0 + RFQ_AUTO_CLOSE_AFTER_MS).toISOString(),
+        quotes: [],
+        quotesCount: 0,
+      })];
+
+      await storeService.closeExpiredRFQsDurably(t0 + RFQ_AUTO_CLOSE_AFTER_MS);
+      const autoDeadline = Date.parse(storeService.rfqs[0].closingDeadline);
+
+      const manualResult = storeService.extendRFQ('rfq-manual-after-auto', { days: 2 });
+      expect(manualResult.success).toBe(true);
+      expect(manualResult.rfq.isExtended).toBe(true);
+      expect(Date.parse(manualResult.rfq.closingDeadline)).toBe(autoDeadline + 2 * DAY_MS);
     });
 
     test('keeps a stored RFQ without a closing time open until 48 hours after its creation time', async () => {

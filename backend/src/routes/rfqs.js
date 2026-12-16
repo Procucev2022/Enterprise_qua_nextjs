@@ -10,6 +10,7 @@ const { GEMINI_CONFIG } = require('../config/constants');
 router.get('/', authenticate, rfqController.getRFQs);
 // Registered before '/:id' so 'summary' is not swallowed as an RFQ identifier.
 router.get('/summary', authenticate, rfqController.getRFQSummary);
+router.get('/buyer-dashboard-overview', authenticate, rfqController.getBuyerDashboardOverview);
 // Category-manager "All RFQs" console: the full cross-buyer list. Gated to the
 // oversight roles — a buyer or vendor hitting this gets 403, not a scoped list.
 router.get('/all', authenticate, requireRole('category_manager', 'admin'), rfqController.getAllRFQs);
@@ -73,7 +74,8 @@ router.post('/:id/batch-chaser', authenticate, rfqController.triggerBatchChaser)
 router.post(
   '/:id/call-vendor',
   authenticate,
-  requireRole('buyer', 'category_manager', 'admin'),
+  // Manual calls are for buyers and category managers (see MANUAL_CALL_ROLES in rfqController).
+  requireRole('buyer', 'category_manager'),
   rfqController.initiateVendorCall
 );
 router.post('/:id/approve-po', authenticate, rfqController.approvePO);

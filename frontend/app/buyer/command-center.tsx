@@ -14,6 +14,7 @@ import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import type {
   BuyerDashboardCategoryPieSlice,
   BuyerDashboardDateRange,
+  BuyerDashboardOverviewResponse,
   BuyerDashboardTab,
   BuyerDashboardVendorSummaryResponse,
   RFQItem,
@@ -24,6 +25,7 @@ import {
   buildMergedAiOutreachFeed,
   formatInrAmount,
 } from '@/app/buyer/buyerDashboardAnalytics';
+import { fetchBuyerDashboardOverview } from '@/lib/buyerDashboardClient';
 import { fetchBuyerDashboardVendorSummary } from '@/lib/rfqClient';
 import { RFQFollowUpDeepDiveModal } from '@/app/components/Modals';
 import { SyncingIndicator } from '@/app/components/LoadingIndicators';
@@ -57,6 +59,7 @@ export default function CommandCenter({
     openRFQDeepDive,
     isLoadingRFQs,
     isLoadingAIFeed,
+    ensureRFQs,
     ensureAIFeed,
   } = useApp();
 
@@ -70,8 +73,9 @@ export default function CommandCenter({
   const [feedChannelFilter, setFeedChannelFilter] = useState<
     'all' | 'call' | 'whatsapp' | 'sms' | 'email'
   >('all');
+  const [overviewData, setOverviewData] = useState<BuyerDashboardOverviewResponse | null>(null);
   const [vendorSummary, setVendorSummary] = useState<BuyerDashboardVendorSummaryResponse | null>(null);
-  const vendorSummaryFetchedAtRef = useRef<number>(0);
+  const vendorSummaryCacheRef = useRef<Map<string, { data: BuyerDashboardVendorSummaryResponse; fetchedAt: number }>>(new Map());
   const [invitedPopupOpen, setInvitedPopupOpen] = useState<boolean>(false);
   const [supplierCategoryMode, setSupplierCategoryMode] = useState<'available' | 'invited'>('available');
   const [selectedPiePopup, setSelectedPiePopup] = useState<{
@@ -84,7 +88,7 @@ export default function CommandCenter({
     BUYER_DASHBOARD_DATE_RANGES.find((r) => r.id === dateRange)?.label ||
     BUYER_DASHBOARD_DATE_RANGES[0].label;
 
-  const snapshot = useMemo(
+  const fallbackSnapshot = useMemo(
     () =>
       buildBuyerDashboardSnapshot({
         rfqs,
@@ -96,12 +100,34 @@ export default function CommandCenter({
     [rfqs, aiFeed, dateRange, selectedCategory]
   );
 
+  const snapshot = overviewData?.snapshot ?? fallbackSnapshot;
+
   const categoryOptions = useMemo(() => {
+    const serverCategories = Array.isArray(overviewData?.categoryOptions) ? overviewData.categoryOptions : [];
     const dynamicCategories = rfqs
       .map((r) => r.category)
       .filter((c): c is string => Boolean(c && c.trim()));
-    return Array.from(new Set([...BUYER_DASHBOARD_CATEGORIES, ...dynamicCategories]));
-  }, [rfqs]);
+    return Array.from(new Set([...BUYER_DASHBOARD_CATEGORIES, ...serverCategories, ...dynamicCategories]));
+  }, [overviewData, rfqs]);
+
+  useEffect(() => {
+    if (typeof fetchBuyerDashboardOverview !== 'function') return;
+    const controller = new AbortController();
+    let cancelled = false;
+    void fetchBuyerDashboardOverview({
+      dateRange,
+      category: selectedCategory,
+      signal: controller.signal,
+    }).then((res) => {
+      if (!cancelled && res) {
+        setOverviewData(res);
+      }
+    });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [dateRange, selectedCategory]);
 
   const filteredRfqs = useMemo(() => {
     const query = rfqSearchTerm.trim().toLowerCase();
@@ -136,28 +162,46 @@ export default function CommandCenter({
   }, [rfqs, selectedCategory, rfqSourceFilter, rfqSearchTerm]);
 
   useEffect(() => {
-    if (activeTab === 'ai_activity' && typeof ensureAIFeed === 'function') {
-      void ensureAIFeed();
+    if (activeTab === 'rfqs' && typeof ensureRFQs === 'function') {
+      void ensureRFQs();
+    } else if (activeTab === 'ai_activity') {
+      if (typeof ensureAIFeed === 'function') {
+        void ensureAIFeed();
+      }
+      if (typeof ensureRFQs === 'function') {
+        void ensureRFQs();
+      }
     }
-  }, [activeTab, ensureAIFeed]);
+  }, [activeTab, ensureAIFeed, ensureRFQs]);
 
   useEffect(() => {
     if (activeTab !== 'suppliers') return;
-    const now = Date.now();
-    if (vendorSummary && now - vendorSummaryFetchedAtRef.current < 30_000) {
+    const cacheKey = `${dateRange}|${selectedCategory.trim().toLowerCase()}`;
+    const cached = vendorSummaryCacheRef.current.get(cacheKey);
+    if (cached && Date.now() - cached.fetchedAt < 30_000) {
+      setVendorSummary(cached.data);
       return;
     }
+    const controller = new AbortController();
     let cancelled = false;
-    void fetchBuyerDashboardVendorSummary().then((summary) => {
+    void fetchBuyerDashboardVendorSummary({
+      dateRange,
+      category: selectedCategory,
+      signal: controller.signal,
+    }).then((summary) => {
       if (!cancelled && summary) {
-        vendorSummaryFetchedAtRef.current = Date.now();
+        vendorSummaryCacheRef.current.set(cacheKey, {
+          data: summary,
+          fetchedAt: Date.now(),
+        });
         setVendorSummary(summary);
       }
     });
     return () => {
       cancelled = true;
+      controller.abort();
     };
-  }, [activeTab, vendorSummary]);
+  }, [activeTab, dateRange, selectedCategory]);
 
   const suppliersMetrics = useMemo(
     () =>

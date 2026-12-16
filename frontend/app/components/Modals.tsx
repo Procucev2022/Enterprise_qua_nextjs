@@ -14,6 +14,9 @@ import {
   isBuyerQuotesSealed,
   canViewUnmaskedVendorContacts,
   normalizeCurrencyCode,
+  canPlaceManualCalls,
+  isRfqClosedForCalls,
+  STORE_MESSAGES,
   resolveFollowUpVendorEmail,
   resolveFollowUpVendorPhone,
 } from '@/lib/constants';
@@ -822,16 +825,19 @@ export function MultiChannelChaserModal({
   initialChannel = 'whatsapp',
   hidePhone = false,
 }: MultiChannelChaserModalProps) {
-  const { triggerChannelChaser } = useApp();
-  const [selectedChannel, setSelectedChannel] = useState<'call' | 'whatsapp' | 'sms' | 'email'>(initialChannel);
+  const { triggerChannelChaser, currentRole } = useApp();
+  // Only buyers and category managers may place calls; for everyone else the call option is hidden.
+  const canCall = canPlaceManualCalls(currentRole);
+  const startChannel = initialChannel === 'call' && !canCall ? 'whatsapp' : initialChannel;
+  const [selectedChannel, setSelectedChannel] = useState<'call' | 'whatsapp' | 'sms' | 'email'>(startChannel);
   const [phone, setPhone] = useState(hidePhone ? '' : vendorPhone || '');
   const [template, setTemplate] = useState('urgent_reminder');
   const [customMsg, setCustomMsg] = useState(() => buildUrgentReminderMessage(vendorName, rfqNumber));
   const [callScript, setCallScript] = useState(() => buildCallScript(rfqNumber));
 
   useEffect(() => {
-    setSelectedChannel(initialChannel);
-  }, [initialChannel]);
+    setSelectedChannel(startChannel);
+  }, [startChannel]);
 
   // Sync phone and message content whenever the modal re-opens for a different vendor
   useEffect(() => {
@@ -899,18 +905,20 @@ export function MultiChannelChaserModal({
         </div>
 
         {/* Channel Switcher Tabs */}
-        <div className="grid grid-cols-4 gap-1.5 my-4 p-1 bg-slate-100 dark:bg-gray-800/80 rounded-xl">
-          <button
-            type="button"
-            onClick={() => setSelectedChannel('call')}
-            className={`py-2 text-xs font-bold rounded-lg flex items-center justify-center gap-1 transition-all ${
-              selectedChannel === 'call'
-                ? 'bg-white dark:bg-gray-900 text-purple-700 dark:text-purple-300 shadow-sm border border-slate-200 dark:border-gray-700'
-                : 'text-slate-600 dark:text-gray-400 hover:text-slate-900 dark:hover:text-gray-200'
-            }`}
-          >
-            <span>📞</span> AI Voice Call
-          </button>
+        <div className={`grid ${canCall ? 'grid-cols-4' : 'grid-cols-3'} gap-1.5 my-4 p-1 bg-slate-100 dark:bg-gray-800/80 rounded-xl`}>
+          {canCall && (
+            <button
+              type="button"
+              onClick={() => setSelectedChannel('call')}
+              className={`py-2 text-xs font-bold rounded-lg flex items-center justify-center gap-1 transition-all ${
+                selectedChannel === 'call'
+                  ? 'bg-white dark:bg-gray-900 text-purple-700 dark:text-purple-300 shadow-sm border border-slate-200 dark:border-gray-700'
+                  : 'text-slate-600 dark:text-gray-400 hover:text-slate-900 dark:hover:text-gray-200'
+              }`}
+            >
+              <span>📞</span> AI Voice Call
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setSelectedChannel('whatsapp')}
@@ -1301,6 +1309,7 @@ export function RFQFollowUpDeepDiveModal({ isOpen, onClose, rfq }: RFQFollowUpDe
     currentUserSession,
   } = useApp();
   const canViewVendorContacts = canViewUnmaskedVendorContacts(currentUserSession, currentRole);
+  const canCallVendors = canPlaceManualCalls(currentRole);
   const [activeChannelTab, setActiveChannelTab] = useState<'all' | 'sms' | 'call' | 'whatsapp' | 'email'>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [activeVendorModal, setActiveVendorModal] = useState<{
@@ -1875,19 +1884,27 @@ export function RFQFollowUpDeepDiveModal({ isOpen, onClose, rfq }: RFQFollowUpDe
                             { channel: 'sms', label: 'SMS', className: 'bg-sky-50 dark:bg-cyan-900/40 text-sky-700 dark:text-cyan-300 border-sky-200 dark:border-cyan-700/50 hover:bg-sky-100 dark:hover:bg-cyan-900/70' },
                             { channel: 'email', label: 'Email', className: 'bg-blue-50 dark:bg-blue-900/40 text-[#0B63F6] dark:text-blue-300 border-blue-200 dark:border-blue-700/50 hover:bg-blue-100 dark:hover:bg-blue-900/70' },
                           ] as const
-                        ).map((action) => (
+                        )
+                          // The manual Call button is only for buyers and category managers.
+                          .filter((action) => action.channel !== 'call' || canCallVendors)
+                          .map((action) => (
                           <button
                             key={action.channel}
                             type="button"
-                            onClick={() =>
+                            onClick={() => {
+                              // A closed RFQ gets no manual call: say so instead of opening the call form.
+                              if (action.channel === 'call' && isRfqClosedForCalls(liveRfq)) {
+                                showToast(STORE_MESSAGES.callNotPlacedTitle, STORE_MESSAGES.callRfqClosed, 'warning');
+                                return;
+                              }
                               setActiveVendorModal({
                                 vendorName: row.displayVendorName,
                                 vendorId: row.vendor.vendorId || row.vendor.id || undefined,
                                 vendorPhone: row.resolvedVendorPhone || undefined,
                                 vendorType: row.vendorType,
                                 channel: action.channel,
-                              })
-                            }
+                              });
+                            }}
                             className={`px-2 py-1 rounded border font-bold text-[10px] transition-colors ${action.className}`}
                           >
                             {action.label}

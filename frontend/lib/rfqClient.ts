@@ -6,6 +6,7 @@ import { VENDOR_DIRECTORY_QUERY_SCHEMA } from './validationSchemas';
 import { getPendingVendorFetchSignal, withVendorFetchSignal } from './vendorFetchSignal';
 import { isAbortOrPageUnloadError } from './errorUtils';
 import type {
+  BuyerDashboardDateRange,
   BuyerDashboardVendorSummaryResponse,
   ExtractedEntity,
   FetchAllVendorsOptions,
@@ -1370,14 +1371,33 @@ export async function downloadAndUnlockRFQ(rfqIdOrNumber: string): Promise<{
   }
 }
 
+export interface FetchBuyerDashboardVendorSummaryOptions {
+  dateRange?: BuyerDashboardDateRange;
+  category?: string;
+  signal?: AbortSignal;
+}
+
 /**
- * Fetches live database-backed vendor counts and category distribution for the Buyer Dashboard Suppliers tab.
+ * Fetches live database-backed vendor counts, RFQ invitation totals, and category distribution
+ * for the Buyer Dashboard Suppliers tab.
  */
-export async function fetchBuyerDashboardVendorSummary(): Promise<BuyerDashboardVendorSummaryResponse | null> {
+export async function fetchBuyerDashboardVendorSummary(
+  options: FetchBuyerDashboardVendorSummaryOptions = {}
+): Promise<BuyerDashboardVendorSummaryResponse | null> {
   const token = authClient.getToken();
+  const params = new URLSearchParams();
+  if (options.dateRange) {
+    params.set('dateRange', options.dateRange);
+  }
+  if (options.category) {
+    params.set('category', options.category);
+  }
+  const qs = params.toString();
+  const url = qs ? `/api/vendors/buyer-dashboard-summary?${qs}` : '/api/vendors/buyer-dashboard-summary';
   try {
-    const res = await fetch('/api/vendors/buyer-dashboard-summary', {
+    const res = await fetch(url, {
       method: 'GET',
+      signal: options.signal,
       headers: {
         'Content-Type': 'application/json',
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
@@ -1392,6 +1412,7 @@ export async function fetchBuyerDashboardVendorSummary(): Promise<BuyerDashboard
         ? body.networkCategoryCounts
         : {},
       snapshotCutoffDate: body.snapshotCutoffDate ?? null,
+      ...(body.suppliersRfqMetrics ? { suppliersRfqMetrics: body.suppliersRfqMetrics } : {}),
     };
   } catch (err: unknown) {
     if (!isAbortOrPageUnloadError(err)) {
