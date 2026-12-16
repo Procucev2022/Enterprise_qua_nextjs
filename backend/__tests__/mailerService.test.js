@@ -555,7 +555,7 @@ describe('mailerService', () => {
         rfqTitle: 'Pumps Procurement',
         vendorName: 'Test Supplier Co',
         reason: 'Unit price must be > 0',
-        missingFields: ['Unit Price (₹)'],
+        missingFields: ['Unit Price (INR, ₹)'],
         cc: 'buyer@example.com',
       });
 
@@ -563,7 +563,7 @@ describe('mailerService', () => {
       expect(msg.cc).toBe('buyer@example.com');
       expect(msg.subject).toBe('Action Required – Quotation Could Not Be Processed for RFQ RFQ-2026-00100');
       expect(msg.html).toContain('Unit price must be > 0');
-      expect(msg.html).toContain('Unit Price (₹)*');
+      expect(msg.html).toContain('Unit Price (INR, ₹)*');
     });
 
     test('builds bare failure email and supports object parameter signature', async () => {
@@ -803,13 +803,13 @@ describe('mailerService', () => {
       expect(tenItemMessage.html).toContain('Specs');
       expect(tenItemMessage.html).toContain('Qty');
       expect(tenItemMessage.html).toContain('UOM');
-      expect(tenItemMessage.html).toContain('Unit Rate (₹)*');
+      expect(tenItemMessage.html).toContain('Unit Price (INR, ₹)*');
       expect(tenItemMessage.html).toContain('Discount (%)');
       expect(tenItemMessage.html).toContain('GST (%)*');
-      expect(tenItemMessage.html).toContain('Amount (₹)');
+      expect(tenItemMessage.html).toContain('Total Amount (INR, ₹)');
       expect(tenItemMessage.html).toContain('Commercial Terms');
       expect(tenItemMessage.html).toContain('Industrial part 10');
-      expect(tenItemMessage.text).toContain('S.No | Item Description | Specs | Qty | UOM | Unit Rate (₹)* | Discount (%) | GST (%)* | Amount (₹)');
+      expect(tenItemMessage.text).toContain('S.No | Item Description | Specs | Qty | UOM | Unit Price (INR, ₹)* | Discount (%) | GST (%)* | Total Amount (INR, ₹)');
       expect(tenItemMessage.text).toContain('10 | Industrial part 10 | - | 1 | pcs | [Enter Rate] | [0] | [18] | [Amount]');
       expect(elevenItemMessage.html).toContain('Email bids are not accepted for RFQs with more than 10 items');
       expect(elevenItemMessage.html).toContain('download the RFQ Excel file');
@@ -828,10 +828,10 @@ describe('mailerService', () => {
       const msg = mailerService.buildRfqInviteEmail('vendor@example.com', { rfq: rfqSingle });
       expect(msg.html).toContain('CNC Milling Bit');
       expect(msg.html).toContain('10mm Carbide');
-      expect(msg.html).toContain('Unit Rate (₹)*');
+      expect(msg.html).toContain('Unit Price (INR, ₹)*');
       expect(msg.html).toContain('Discount (%)');
       expect(msg.html).toContain('GST (%)*');
-      expect(msg.html).toContain('Amount (₹)');
+      expect(msg.html).toContain('Total Amount (INR, ₹)');
       expect(msg.html).toContain('[Enter Rate]');
       expect(msg.html).toContain('[0]');
       expect(msg.html).toContain('[18]');
@@ -852,7 +852,7 @@ describe('mailerService', () => {
       };
       const msg = mailerService.buildRfqInviteEmail('vendor@example.com', { rfq: rfqEmpty });
       expect(msg.html).toContain('General Enquiry');
-      expect(msg.html).toContain('Unit Rate (₹)*');
+      expect(msg.html).toContain('Unit Price (INR, ₹)*');
       expect(msg.html).toContain('[Enter Rate]');
       expect(msg.html).toContain('[Amount]');
       expect(msg.html).toContain('Commercial Terms');

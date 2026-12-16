@@ -5,12 +5,16 @@ import {
   RFQ_MODE_MAP,
   rfqVersionLabel,
   CURRENCY,
+  CUSTOM_CURRENCY_OPTION,
   DEFAULT_CURRENCY,
   SUPPORTED_CURRENCIES,
   SUPPORTED_CURRENCY_CODES,
+  isPresetCurrencyCode,
+  normalizeCurrencyName,
   normalizeCurrencyCode,
   getCurrencyConfig,
   getCurrencySymbol,
+  getCurrencyHeaderTag,
   formatCurrencyNumber,
   formatCurrencyValue,
   formatCurrency,
@@ -1646,11 +1650,34 @@ describe('Indian address location extraction helpers', () => {
       expect(formatCurrencyNumber(Number.NaN, 'USD')).toBe('0');
       expect(formatCurrency(Number.NaN, 'USD')).toBe('$0');
 
+      expect(CUSTOM_CURRENCY_OPTION).toBe('OTHERS');
+      expect(isPresetCurrencyCode('INR')).toBe(true);
+      expect(isPresetCurrencyCode('usd')).toBe(true);
+      expect(isPresetCurrencyCode(null)).toBe(false);
+      expect(isPresetCurrencyCode('JPY')).toBe(false);
+      expect(normalizeCurrencyName('  Japanese   Yen  ')).toBe('Japanese Yen');
+      expect(normalizeCurrencyName(null)).toBe('');
+      expect(normalizeCurrencyCode('jpy')).toBe('JPY');
+      expect(normalizeCurrencyCode('OTHERS')).toBe('INR');
+      expect(getCurrencyConfig('JPY', 'Japanese Yen')).toMatchObject({
+        code: 'JPY',
+        name: 'Japanese Yen',
+        label: 'Japanese Yen (JPY)',
+        isCustom: true,
+      });
+      expect(getCurrencyConfig('JPY')).toMatchObject({ code: 'JPY', label: 'JPY', isCustom: true });
+      expect(getCurrencyHeaderTag('INR')).toBe('INR, ₹');
+      expect(getCurrencyHeaderTag('USD')).toBe('USD, $');
+      expect(getCurrencyHeaderTag('EUR')).toBe('EUR, €');
+      expect(getCurrencyHeaderTag('GBP')).toBe('GBP, £');
+      expect(getCurrencyHeaderTag('AED')).toBe('AED');
+      expect(getCurrencyHeaderTag('JPY', 'Japanese Yen')).toBe('Japanese Yen, JPY');
+      expect(getCurrencyHeaderTag('JPY', 'JPY')).toBe('JPY');
+      expect(getCurrencyHeaderTag('JPY')).toBe('JPY');
+      expect(formatCurrencyValue(10000, 'JPY')).toBe('JPY 10,000');
+
       const {
-        isPresetCurrencyCode,
-        normalizeCurrencyName,
         isValidCustomCurrencyCode,
-        getCurrencyHeaderTag,
         resolveAttachmentMimeType,
         getAvailableVendorDivisions,
         findMajorCategoryForMinor,
@@ -1660,27 +1687,9 @@ describe('Indian address location extraction helpers', () => {
         isRfqClosedForCalls,
       } = require('@/lib/constants');
 
-      expect(isPresetCurrencyCode(null)).toBe(false);
-      expect(isPresetCurrencyCode('usd')).toBe(true);
-      expect(isPresetCurrencyCode('JPY')).toBe(false);
-      expect(normalizeCurrencyName(null)).toBe('');
-      expect(normalizeCurrencyName('  Japanese   Yen  ')).toBe('Japanese Yen');
       expect(isValidCustomCurrencyCode(null)).toBe(false);
       expect(isValidCustomCurrencyCode('JPY')).toBe(true);
       expect(isValidCustomCurrencyCode('UNKNOWN')).toBe(false);
-      expect(normalizeCurrencyCode('JPY')).toBe('JPY');
-      expect(getCurrencyConfig('JPY', 'Japanese Yen')).toMatchObject({
-        code: 'JPY',
-        name: 'Japanese Yen',
-        label: 'Japanese Yen (JPY)',
-        isCustom: true,
-      });
-      expect(getCurrencyConfig('JPY')).toMatchObject({ code: 'JPY', label: 'JPY', isCustom: true });
-      expect(getCurrencyHeaderTag('INR')).toBe('INR, ₹');
-      expect(getCurrencyHeaderTag('AED')).toBe('AED');
-      expect(getCurrencyHeaderTag('JPY', 'Japanese Yen')).toBe('Japanese Yen, JPY');
-      expect(getCurrencyHeaderTag('JPY', 'JPY')).toBe('JPY');
-      expect(getCurrencyHeaderTag('JPY')).toBe('JPY');
 
       expect(resolveAttachmentMimeType('spec.pdf', 'application/octet-stream')).toBe('application/pdf');
       expect(resolveAttachmentMimeType('spec.unknown', '')).toBe('application/octet-stream');

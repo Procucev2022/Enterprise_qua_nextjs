@@ -422,7 +422,7 @@ Remarks: Post-upgrade quotation
       expect(email.to).toBe(vendorEmail);
       expect(email.subject).toContain('Free Quotation Credits Exhausted');
       expect(email.html).toContain(testRfqs[0].rfqNumber);
-      expect(email.html).toContain('Unit Price (₹)*');
+      expect(email.html).toContain('Unit Price (INR, ₹)*');
       expect(email.html).toContain('Click Here to Go to Portal and Upgrade Plan');
       expect(email.html).toContain(mailerService.vendorUpgradeUrl());
     });

@@ -6,7 +6,6 @@ import {
   AlertCircle,
   ArrowLeft,
   Clock,
-  Download,
   Globe,
   Layers,
   Lock,
@@ -25,7 +24,7 @@ import {
   formatIndianDate,
   formatIndianNumber,
   formatIndianSlashDate,
-  getCurrencySymbol,
+  getCurrencyHeaderTag,
   isBuyerQuotesSealed,
   normalizeCurrencyCode,
   resolveQuotesUnsealIso,
@@ -41,6 +40,7 @@ import type {
 } from '@/lib/types';
 import { PurchaseOrderModal, RFQFollowUpDeepDiveModal } from '@/app/components/Modals';
 import QuoteAttachmentLink from '@/app/components/QuoteAttachmentLink';
+import DualExcelDownloadMenu from '@/app/components/DualExcelDownloadMenu';
 import { fetchRFQById } from '@/lib/rfqClient';
 import {
   computeQuoteSummary,
@@ -329,11 +329,11 @@ export default function SharedBidComparisonMatrix({
 
   const vendorColSpan = showItemWiseWarrantyLeadTime ? 8 : 6;
   const rfqCurrencyCode = normalizeCurrencyCode(currentRFQ?.currency);
-  const rfqCurrencySymbol = getCurrencySymbol(rfqCurrencyCode);
-  const colInitialUnitHeader = formatString(QM.colInitialUnitPrice, { symbol: rfqCurrencySymbol });
-  const colFinalUnitHeader = formatString(QM.colFinalUnitPrice, { symbol: rfqCurrencySymbol });
-  const colInitialTotalHeader = formatString(QM.colInitialTotalAmount, { symbol: rfqCurrencySymbol });
-  const colFinalTotalHeader = formatString(QM.colFinalTotalAmount, { symbol: rfqCurrencySymbol });
+  const rfqCurrencyTag = getCurrencyHeaderTag(rfqCurrencyCode, currentRFQ?.currencyName);
+  const colInitialUnitHeader = formatString(QM.colInitialUnitPrice, { tag: rfqCurrencyTag });
+  const colFinalUnitHeader = formatString(QM.colFinalUnitPrice, { tag: rfqCurrencyTag });
+  const colInitialTotalHeader = formatString(QM.colInitialTotalAmount, { tag: rfqCurrencyTag });
+  const colFinalTotalHeader = formatString(QM.colFinalTotalAmount, { tag: rfqCurrencyTag });
 
   const poMetaRfq = currentRFQ as RFQItem & { poNumber?: string; poFinalised?: boolean };
 
@@ -623,14 +623,14 @@ export default function SharedBidComparisonMatrix({
                 </button>
                 <span>{QM.showItemWiseToggle}</span>
               </label>
-              <button
-                type="button"
-                onClick={() => downloadFullQuotesExcel(currentRFQ, quotes)}
-                className="btn btn-emerald btn-sm text-xs px-3 py-1.5 flex items-center gap-1.5 shadow-xs font-semibold"
-                title={QM.downloadFullQuotesTitle}
-              >
-                <Download size={13} /> {QM.downloadFullQuotesExcel}
-              </button>
+              <DualExcelDownloadMenu
+                buttonLabel={QM.downloadFullQuotesExcel}
+                buttonTitle={QM.downloadFullQuotesTitle}
+                itemWiseLabel={QM.downloadExcelItemWise}
+                rfqLevelLabel={QM.downloadExcelRfqLevel}
+                onSelectItemWise={() => downloadFullQuotesExcel(currentRFQ, quotes, true)}
+                onSelectRfqLevel={() => downloadFullQuotesExcel(currentRFQ, quotes, false)}
+              />
             </div>
           </div>
 

@@ -1,11 +1,16 @@
 const zlib = require('zlib');
 const {
   DEFAULT_CURRENCY,
+  CUSTOM_CURRENCY_OPTION,
   SUPPORTED_CURRENCIES,
   SUPPORTED_CURRENCY_CODES,
+  isPresetCurrencyCode,
+  normalizeCurrencyName,
+  resolveCurrencyNameForCode,
   normalizeCurrencyCode,
   getCurrencyConfig,
   getCurrencySymbol,
+  getCurrencyHeaderTag,
   formatCurrencyNumber,
   formatCurrencyValue,
 } = require('../src/config/constants');
@@ -89,6 +94,30 @@ describe('5-Currency Registry & Helpers (Backend)', () => {
     expect(formatCurrencyValue(100000, 'INR')).toBe('₹1,00,000');
     expect(formatCurrencyNumber(1250.5, 'USD', { minimumFractionDigits: 2 })).toBe('1,250.50');
     expect(formatCurrencyNumber(Number.NaN, 'USD')).toBe('0');
+  });
+
+  test('supports Others custom currency (Name + Code, no symbol) and header tag formatting', () => {
+    expect(CUSTOM_CURRENCY_OPTION).toBe('OTHERS');
+    expect(isPresetCurrencyCode('INR')).toBe(true);
+    expect(isPresetCurrencyCode('usd')).toBe(true);
+    expect(isPresetCurrencyCode('JPY')).toBe(false);
+    expect(isPresetCurrencyCode('OTHERS')).toBe(false);
+    expect(normalizeCurrencyName('  Japanese   Yen  ')).toBe('Japanese Yen');
+    expect(normalizeCurrencyName(null)).toBe('');
+
+    expect(normalizeCurrencyCode('jpy')).toBe('JPY');
+    expect(normalizeCurrencyCode('OTHERS')).toBe('INR');
+
+    expect(getCurrencyHeaderTag('INR')).toBe('INR, ₹');
+    expect(getCurrencyHeaderTag('USD')).toBe('USD, $');
+    expect(getCurrencyHeaderTag('EUR')).toBe('EUR, €');
+    expect(getCurrencyHeaderTag('GBP')).toBe('GBP, £');
+    expect(getCurrencyHeaderTag('AED')).toBe('AED');
+    expect(getCurrencyHeaderTag('JPY', 'Japanese Yen')).toBe('Japanese Yen, JPY');
+    expect(getCurrencyHeaderTag('JPY', 'JPY')).toBe('JPY');
+    expect(getCurrencyHeaderTag('JPY')).toBe('JPY');
+
+    expect(formatCurrencyValue(10000, 'JPY')).toBe('JPY 10,000');
   });
 });
 
@@ -230,14 +259,14 @@ describe('Bid Comparison Excel Generator (Item-Wise & RFQ-Level Dual Exports)', 
 
     const iwHeader2 = itemWiseModel.rows[1].map((c) => c.value);
     expect(iwHeader2.slice(4, 12)).toEqual([
-      'Initial Unit Price ($)',
-      'Final Unit Price ($)',
+      'Initial Unit Price (USD, $)',
+      'Final Unit Price (USD, $)',
       'Discount (%)',
       'GST %',
       'Warranty',
       'Lead Time',
-      'Initial Total Amount ($)',
-      'Final Total Amount ($)',
+      'Initial Total Amount (USD, $)',
+      'Final Total Amount (USD, $)',
     ]);
     expect(iwHeader2.join(' | ')).not.toMatch(/^Amount \(/i);
 
@@ -308,11 +337,20 @@ describe('Bid Comparison Excel Generator (Item-Wise & RFQ-Level Dual Exports)', 
     expect(itemWiseZip['xl/workbook.xml']).toContain('Item-Wise Comparison');
     expect(rfqLevelZip['xl/workbook.xml']).toContain('RFQ-Level Comparison');
     expect(itemWiseZip['xl/styles.xml']).toContain('€');
-    expect(itemWiseZip['xl/worksheets/sheet1.xml']).toContain('Initial Unit Price (€)');
-    expect(itemWiseZip['xl/worksheets/sheet1.xml']).toContain('Final Unit Price (€)');
+    expect(itemWiseZip['xl/worksheets/sheet1.xml']).toContain('Initial Unit Price (EUR, €)');
+    expect(itemWiseZip['xl/worksheets/sheet1.xml']).toContain('Final Unit Price (EUR, €)');
     expect(itemWiseZip['xl/worksheets/sheet1.xml']).toContain('>NA<');
     expect(rfqLevelZip['xl/worksheets/sheet1.xml']).toContain('Overall Warranty');
     expect(rfqLevelZip['xl/worksheets/sheet1.xml']).toContain('Overall Lead Time');
+
+    const jpyAttachments = bidComparisonExcelService.buildComparisonExcelAttachments(
+      { ...sampleRfq, currency: 'JPY', currencyName: 'Japanese Yen' },
+      [singleBidVendor]
+    );
+    const jpyZip = extractZipFileEntries(Buffer.from(jpyAttachments[0].content, 'base64'));
+    expect(jpyZip['xl/styles.xml']).toContain('&quot;JPY &quot;#,##0.00');
+    expect(jpyZip['xl/worksheets/sheet1.xml']).toContain('Initial Unit Price (Japanese Yen, JPY)');
+    expect(jpyZip['xl/worksheets/sheet1.xml']).toContain('Final Total Amount (Japanese Yen, JPY)');
 
     expect(bidComparisonExcelService.buildComparisonExcelAttachments(sampleRfq, [])).toEqual([]);
 
@@ -339,8 +377,23 @@ describe('Bid Comparison Excel Generator (Item-Wise & RFQ-Level Dual Exports)', 
         extractedEntities: [{ itemName: 'Chiller', quantity: 1, unit: 'Nos' }],
       },
     });
-    expect(invite.html).toContain('Unit Rate (AED)*');
+    expect(invite.html).toContain('Unit Price (AED)*');
+    expect(invite.html).toContain('Total Amount (AED)');
     expect(invite.html).toContain('AED 120,000');
+
+    const jpyInvite = mailerService.buildRfqInviteEmail('vendor@acme.com', {
+      rfq: {
+        rfqNumber: 'RFQ-JPY-99',
+        title: 'Precision Bearing',
+        currency: 'JPY',
+        currencyName: 'Japanese Yen',
+        budget: 500000,
+        extractedEntities: [{ itemName: 'Bearing', quantity: 2, unit: 'Nos' }],
+      },
+    });
+    expect(jpyInvite.html).toContain('Unit Price (Japanese Yen, JPY)*');
+    expect(jpyInvite.html).toContain('Total Amount (Japanese Yen, JPY)');
+    expect(jpyInvite.html).toContain('JPY 500,000');
 
     const ack = mailerService.buildQuoteAcknowledgementEmail('vendor@acme.com', {
       rfqNumber: 'RFQ-USD-10',
@@ -355,7 +408,7 @@ describe('Bid Comparison Excel Generator (Item-Wise & RFQ-Level Dual Exports)', 
       currency: 'EUR',
       reason: 'Missing price',
     });
-    expect(fail.html).toContain('Unit Price (€)*');
+    expect(fail.html).toContain('Unit Price (EUR, €)*');
   });
 
   test('handles edge branches: 4+ vendors (L1-L4+, col > 26), legacy fallbacks, warrantyMonths, and empty items', () => {
@@ -663,8 +716,8 @@ describe('Email Gateway Multi-Currency Integration', () => {
       vendor.email,
       expect.objectContaining({
         currency: 'USD',
-        reason: 'Unit Price ($) is mandatory and must be greater than 0.',
-        missingFields: ['Unit Price ($)'],
+        reason: 'Unit Price (USD, $) is mandatory and must be greater than 0.',
+        missingFields: ['Unit Price (USD, $)'],
       })
     );
 
@@ -696,5 +749,142 @@ describe('Email Gateway Multi-Currency Integration', () => {
     const quoteRes = await emailGatewayService.processMessage(eurQuoteEmail, vendorCfg);
     expect(quoteRes.status).toBe(emailGatewayQueries.INGESTION_OUTCOME.QUOTE_INGESTED);
     expect(storeService.getRFQById(eurRfq.id).quotes[0].currency).toBe('EUR');
+  });
+
+  test('persists, updates, and clears currencyName cleanly across constants, ingestion draft, and storeService', async () => {
+    expect(resolveCurrencyNameForCode('JPY', '  Japanese   Yen  ')).toBe('Japanese Yen');
+    expect(resolveCurrencyNameForCode('INR', 'Indian Rupee')).toBe('');
+    expect(resolveCurrencyNameForCode('USD', 'US Dollar')).toBe('');
+
+    const jpyDraft = await rfqIngestionService.buildRFQDraft({
+      title: 'Precision Gears',
+      currency: 'JPY',
+      currencyName: 'Japanese Yen',
+      lineItems: [{ itemName: 'Helical Gear', quantity: 5, unit: 'Nos' }],
+    });
+    expect(jpyDraft.draft.currency).toBe('JPY');
+    expect(jpyDraft.draft.currencyName).toBe('Japanese Yen');
+
+    const createdJpy = storeService.createRFQ({
+      title: 'Custom Currency RFQ',
+      category: 'Packaging & Printing',
+      currency: 'JPY',
+      currencyName: 'Japanese Yen',
+      deliveryLocation: 'Chennai',
+      deliveryPincode: '600001',
+      targetDeliveryDate: '2026-12-30',
+      extractedEntities: [{ itemName: 'Carton Box', quantity: 50, unit: 'Nos' }],
+    }, { persist: false });
+    expect(createdJpy.currency).toBe('JPY');
+    expect(createdJpy.currencyName).toBe('Japanese Yen');
+
+    storeService.addQuoteToRFQ(createdJpy.id, {
+      vendorId: 'v-jpy-1',
+      vendorName: 'Tokyo Pack',
+      unitPrice: 400,
+      totalPrice: 20000,
+    }, { persist: false, notify: false });
+    expect(storeService.getRFQById(createdJpy.id).quotes[0].currency).toBe('JPY');
+    expect(storeService.getRFQById(createdJpy.id).quotes[0].currencyName).toBe('Japanese Yen');
+
+    const titleOnlyUpdate = storeService.updateRFQ(createdJpy.id, { title: 'Custom Currency RFQ v2' }, { persist: false, notify: false });
+    expect(titleOnlyUpdate.currency).toBe('JPY');
+    expect(titleOnlyUpdate.currencyName).toBe('Japanese Yen');
+
+    const durableUpdate = await storeService.updateRFQDurably(createdJpy.id, { currency: 'SGD', currencyName: 'Singapore Dollar' });
+    expect(durableUpdate.currency).toBe('SGD');
+    expect(durableUpdate.currencyName).toBe('Singapore Dollar');
+
+    const resetToPreset = storeService.updateRFQ(createdJpy.id, { currency: 'INR', currencyName: 'Stale Name' }, { persist: false, notify: false });
+    expect(resetToPreset.currency).toBe('INR');
+    expect(resetToPreset.currencyName).toBeUndefined();
+  });
+
+  test('email gateway preserves custom currencyName across RFQ extraction, quote validation failure, and vendor quote ingestion', async () => {
+    const buyer = {
+      id: 'buyer-mc-jpy',
+      organizationName: 'Tokyo Mills',
+      corporateEmail: 'buyer.jpy@tokyomills.test',
+      subscriptionPlan: 'version_1',
+      city: 'Chennai',
+      state: 'Tamil Nadu',
+      pincode: '600001',
+    };
+    storeService.buyerAccounts.push(buyer);
+    const vendor = storeService.addVendor({
+      name: 'Osaka Bearings KK',
+      email: 'sales@osakabearings.test',
+      category: 'Industrial Machinery',
+    });
+
+    const buyerCfg = emailGatewayService.resolveConfig({
+      EMAIL_GATEWAY_ENABLED: 'true',
+      EMAIL_GATEWAY_USER: 'rfq@procucev.com',
+      EMAIL_GATEWAY_ADDRESS: 'rfq@procucev.com',
+    });
+
+    jest.spyOn(geminiService, 'extractLineItems').mockResolvedValueOnce({
+      status: geminiService.EXTRACTION_STATUS.SUCCESS,
+      model: 'gemini-test',
+      documentTitle: 'JPY Servo Drives',
+      currency: 'JPY',
+      currencyName: 'Japanese Yen',
+      estimatedBudget: 350000,
+      category: 'Industrial Machinery',
+      lineItems: [{ itemName: 'AC Servo Drive', quantity: 5, unit: 'Nos', deliveryLocation: 'Chennai', deliveryPincode: '600001' }],
+    });
+    jest.spyOn(mailerService, 'sendRfqAcknowledgementEmail').mockResolvedValue({ sent: true });
+
+    const rawRfq = Buffer.from(
+      `From: ${buyer.corporateEmail}\r\nTo: rfq@procucev.com\r\nSubject: JPY Servo Drives\r\nMessage-ID: <jpy-rfq-gateway@test>\r\nContent-Type: text/plain\r\n\r\n5 AC Servo Drives`,
+      'utf8'
+    );
+    const createdRes = await emailGatewayService.processMessage(rawRfq, buyerCfg);
+    expect(createdRes.status).toBe(emailGatewayQueries.INGESTION_OUTCOME.INGESTED);
+    const jpyRfq = storeService.rfqs.find((r) => r.currency === 'JPY' && r.currencyName === 'Japanese Yen');
+    expect(jpyRfq).toBeTruthy();
+
+    // Missing price triggers failure email with (Japanese Yen, JPY)
+    const failSpy = jest.spyOn(mailerService, 'sendQuoteFailureEmail').mockResolvedValue({ sent: true });
+    jest.spyOn(geminiService, 'extractQuotationFromEmail').mockResolvedValueOnce({ unitPrice: 0, leadTimeDays: 12 });
+    const badQuote = Buffer.from(
+      `From: ${vendor.email}\r\nTo: vendor-intake@procucev.com\r\nSubject: Re: ${jpyRfq.rfqNumber}\r\nMessage-ID: <jpy-bad-quote@test>\r\nContent-Type: text/plain\r\n\r\nLead time 12 days`,
+      'utf8'
+    );
+    const badRes = await emailGatewayService.processMessage(badQuote, vendorCfg);
+    expect(badRes.status).toBe(emailGatewayQueries.INGESTION_OUTCOME.QUOTE_VALIDATION_FAILED);
+    expect(failSpy).toHaveBeenCalledWith(
+      vendor.email,
+      expect.objectContaining({
+        currency: 'JPY',
+        currencyName: 'Japanese Yen',
+        reason: 'Unit Price (Japanese Yen, JPY) is mandatory and must be greater than 0.',
+      })
+    );
+
+    // Valid quote inherits JPY + Japanese Yen and optional discount/gst/warranty fields
+    jest.spyOn(mailerService, 'sendQuoteAcknowledgementEmail').mockResolvedValue({ sent: true });
+    jest.spyOn(mailerService, 'sendQuoteReceivedEmail').mockResolvedValue({ sent: true });
+    jest.spyOn(geminiService, 'extractQuotationFromEmail').mockResolvedValueOnce({
+      unitPrice: 70000,
+      totalPrice: 350000,
+      leadTimeDays: 10,
+      warranty: '2 Years',
+      discountPercent: 5,
+      gstPercent: 18,
+      lineItemQuotes: [{ itemName: 'AC Servo Drive', quantity: 5, unitPrice: 70000, totalPrice: 350000 }],
+    });
+    const okQuote = Buffer.from(
+      `From: ${vendor.email}\r\nTo: vendor-intake@procucev.com\r\nSubject: Re: Quote ${jpyRfq.rfqNumber}\r\nMessage-ID: <jpy-ok-quote@test>\r\nContent-Type: text/plain\r\n\r\nJPY 70000 per unit`,
+      'utf8'
+    );
+    const okRes = await emailGatewayService.processMessage(okQuote, vendorCfg);
+    expect(okRes.status).toBe(emailGatewayQueries.INGESTION_OUTCOME.QUOTE_INGESTED);
+    const storedQuote = storeService.getRFQById(jpyRfq.id).quotes.find((q) => q.vendorId === vendor.id);
+    expect(storedQuote.currency).toBe('JPY');
+    expect(storedQuote.currencyName).toBe('Japanese Yen');
+    expect(storedQuote.warranty).toBe('2 Years');
+    expect(storedQuote.discountPercent).toBe(5);
+    expect(storedQuote.gstPercent).toBe(18);
   });
 });

@@ -9,11 +9,13 @@ import {
   RFQ_MODES,
   RFQ_MODE_LABELS,
   CURRENCY,
+  CUSTOM_CURRENCY_OPTION,
   DEFAULT_CURRENCY,
-  SUPPORTED_CURRENCIES,
   formatCurrency,
   getCurrencySymbol,
   normalizeCurrencyCode,
+  normalizeCurrencyName,
+  isPresetCurrencyCode,
   formatFileSize,
   RFQ_DOCUMENT_LIMITS,
   VENDOR_ASSIGNMENT_LIMITS,
@@ -63,6 +65,7 @@ import {
 } from '@/lib/vendorMatching';
 import RfqUpgradePlanModal from './RfqUpgradePlanModal';
 import RequiredMarker from '@/app/components/RequiredMarker';
+import CurrencySelectorFields from '@/app/components/CurrencySelectorFields';
 import CategorySearchInput from '@/app/components/CategorySearchInput';
 import type {
   ManualRFQForm,
@@ -1227,6 +1230,10 @@ export default function IngestionWizard({
         const derivedTitle = result.data.title || '';
         const derivedBudget = result.data.estimatedBudget ?? null;
         const derivedCurrency = result.data.currency ? normalizeCurrencyCode(result.data.currency) : null;
+        const derivedCurrencyName =
+          derivedCurrency && !isPresetCurrencyCode(derivedCurrency)
+            ? normalizeCurrencyName(result.data.currencyName)
+            : '';
         // Derive the RFQ header major from the dominant category across the
         // extracted line items (not just the first row), and only when the
         // document actually provided one — never a guess.
@@ -1260,6 +1267,7 @@ export default function IngestionWizard({
           ...prev,
           title: prev.title || derivedTitle,
           currency: prev.currency === DEFAULT_CURRENCY && derivedCurrency ? derivedCurrency : prev.currency,
+          currencyName: prev.currency === DEFAULT_CURRENCY && derivedCurrency ? derivedCurrencyName : prev.currencyName,
           estimatedBudget: prev.estimatedBudget ?? derivedBudget,
           majorCategory: prev.majorCategory || extractedMajor,
           minorCategory: prev.minorCategory || extractedMinor,
@@ -1523,6 +1531,8 @@ export default function IngestionWizard({
       const missing: string[] = [];
       if (validation.formErrors.sourcingMode) missing.push(MODAL.sourcingModeLabel);
       if (validation.formErrors.title) missing.push(MODAL.titleLabel);
+      if (validation.formErrors.currencyName) missing.push(MODAL.currencyNameLabel);
+      if (validation.formErrors.currency) missing.push(MODAL.currencyCodeLabel);
       if (validation.formErrors.deliveryLocation || !form.deliveryLocation.trim()) missing.push('Delivery Location');
       if (validation.formErrors.deliveryPincode || pincodeError) missing.push('Valid Delivery Pincode');
       if (validation.formErrors.targetDeliveryDate) missing.push(MODAL.targetDateMissingLabel);
@@ -2099,28 +2109,32 @@ export default function IngestionWizard({
                 <FieldError message={formErrors.title} />
               </div>
 
-              <div>
-                <label htmlFor="rfq-currency" className="block font-semibold text-slate-700 dark:text-gray-300 mb-1">
-                  {MODAL.currencyLabel}
-                </label>
-                <select
-                  id="rfq-currency"
-                  aria-label={MODAL.currencyLabel}
-                  value={form.currency || DEFAULT_CURRENCY}
-                  onChange={(e) => patchForm('currency', normalizeCurrencyCode(e.target.value))}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-slate-900 dark:text-white font-semibold focus:ring-2 focus:ring-indigo-500"
-                >
-                  {SUPPORTED_CURRENCIES.map((cur) => (
-                    <option key={cur.code} value={cur.code}>
-                      {`${cur.code} (${cur.symbol}) - ${cur.name}`}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              <CurrencySelectorFields
+                selectId="rfq-currency"
+                currency={form.currency || DEFAULT_CURRENCY}
+                currencyName={form.currencyName}
+                label={MODAL.currencyLabel}
+                othersOptionLabel={MODAL.currencyOptionOthers}
+                nameLabel={MODAL.currencyNameLabel}
+                namePlaceholder={MODAL.currencyNamePlaceholder}
+                codeLabel={MODAL.currencyCodeLabel}
+                codePlaceholder={MODAL.currencyCodePlaceholder}
+                currencyError={formErrors.currency}
+                currencyNameError={formErrors.currencyName}
+                labelClassName="block font-semibold text-slate-700 dark:text-gray-300 mb-1"
+                selectClassName="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-slate-900 dark:text-white font-semibold focus:ring-2 focus:ring-indigo-500"
+                onCurrencyChange={(nextCode) => patchForm('currency', nextCode)}
+                onCurrencyNameChange={(nextName) => patchForm('currencyName', nextName)}
+              />
 
               <div>
                 <label htmlFor="rfq-budget" className="block font-semibold text-slate-700 dark:text-gray-300 mb-1">
-                  {formatString(MODAL.budgetLabel, { symbol: getCurrencySymbol(form.currency) || CURRENCY.SYMBOL })}{' '}
+                  {formatString(MODAL.budgetLabel, {
+                    symbol:
+                      form.currency === CUSTOM_CURRENCY_OPTION
+                        ? CURRENCY.SYMBOL
+                        : getCurrencySymbol(form.currency) || CURRENCY.SYMBOL,
+                  })}{' '}
                   <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">({MODAL.optionalTag})</span>
                 </label>
                 <input

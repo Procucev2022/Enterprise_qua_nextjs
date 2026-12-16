@@ -23,6 +23,7 @@ const {
   RFQ_INGESTION_CONFIG,
   DEFAULT_CATEGORY_TAXONOMY,
   normalizeCurrencyCode,
+  resolveCurrencyNameForCode,
 } = require('../config/constants');
 const buyerProfileQueries = require('../db/buyerProfileQueries');
 const { logger } = require('./loggerService');
@@ -1145,6 +1146,9 @@ entity.minorCategory = (declaredMinor && isMinorUnderMajor(entity.majorCategory,
     // field so the buyer supplies the number the document did not state.
     estimatedBudget,
     currency: normalizeCurrencyCode(payload.currency || payload.currencyCode),
+    ...(resolveCurrencyNameForCode(payload.currency || payload.currencyCode, payload.currencyName)
+      ? { currencyName: resolveCurrencyNameForCode(payload.currency || payload.currencyCode, payload.currencyName) }
+      : {}),
     extractedEntities: entities,
     deliveryLocation:
       (entities.length > 0 && entities[0].deliveryLocation) || payload.deliveryLocation || '',
