@@ -170,12 +170,16 @@ describe('atomic vendor quote submission queries', () => {
     expect(event.params).toEqual([
       'outbox-vendor-ack-1',
       'rfq_vendor_quote_ack_email',
+      JSON.stringify({
+        rfqId: RFQ_ID,
+        quoteId: 'quote-vendor-ack-1',
+        recipientEmail: 'vendor@example.test',
+        recipientName: 'Vendor Org',
+        buyerEmail: 'buyer@example.test',
+        cc: null,
+      }),
       RFQ_ID,
       'quote-vendor-ack-1',
-      'vendor@example.test',
-      'Vendor Org',
-      'buyer@example.test',
-      null,
     ]);
   });
 

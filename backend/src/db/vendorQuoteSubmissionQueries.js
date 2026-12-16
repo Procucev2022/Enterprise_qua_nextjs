@@ -345,25 +345,29 @@ function makeD1VendorQuoteSubmissionStatements(options) {
     }] : []).concat(options.vendorQuoteAcknowledgementEventId ? [{
       text: `INSERT OR IGNORE INTO event_outbox
         (id, event_type, raw, status, available_at, created_at, updated_at)
-        SELECT $1, $2, json_object('rfqId', $3, 'quoteId', $4, 'recipientEmail', $5, 'recipientName', $6, 'buyerEmail', $7, 'cc', $8), 'pending',
+        SELECT $1, $2, json($3), 'pending',
           CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
         FROM rfqs r
-        WHERE r.id = $3 AND EXISTS (
+        WHERE r.id = $4 AND EXISTS (
           SELECT 1 FROM json_each(CASE
             WHEN json_type(r.raw, '$.quotes') = 'array' THEN json_extract(r.raw, '$.quotes')
             ELSE '[]'
           END) AS submitted_quote
-          WHERE CAST(json_extract(submitted_quote.value, '$.id') AS TEXT) = CAST($4 AS TEXT)
+          WHERE CAST(json_extract(submitted_quote.value, '$.id') AS TEXT) = CAST($5 AS TEXT)
         )`,
       params: [
         options.vendorQuoteAcknowledgementEventId,
         EVENT_OUTBOX_TYPES.RFQ_VENDOR_QUOTE_ACK_EMAIL,
+        JSON.stringify({
+          rfqId: options.rfqId,
+          quoteId: options.quoteId,
+          recipientEmail: options.vendorQuoteAcknowledgementRecipient,
+          recipientName: options.vendorQuoteAcknowledgementRecipientName || null,
+          buyerEmail: options.vendorQuoteAcknowledgementBuyerEmail || null,
+          cc: sanitizeAcknowledgementCc(options.vendorQuoteAcknowledgementCc),
+        }),
         options.rfqId,
         options.quoteId,
-        options.vendorQuoteAcknowledgementRecipient,
-        options.vendorQuoteAcknowledgementRecipientName || null,
-        options.vendorQuoteAcknowledgementBuyerEmail || null,
-        sanitizeAcknowledgementCc(options.vendorQuoteAcknowledgementCc),
       ],
     }] : []).concat(options.buyerProfileReminderEventId ? [{
       text: `INSERT OR IGNORE INTO event_outbox
