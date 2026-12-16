@@ -1409,9 +1409,9 @@ export default function VendorConsole({ onNavigateToMatrix, onNavigateToEvaluati
                                   </span>
                                 </div>
                                 <div className="flex items-center gap-3 text-[10px] text-slate-450 dark:text-gray-500 mt-1">
-                                  <span>Sourced Spend: <strong>{formatCurrency(rfq.budget)}</strong></span>
+                                  <span>Sourced Spend: <strong>{formatCurrency(rfq.budget, rfq.currency)}</strong></span>
                                   <span>Line Items: <strong>{rfq.extractedEntities?.length || 0}</strong></span>
-                                  <span>Total Quote Value: <strong className="text-emerald-600">{formatCurrency(matchingQuote.totalPrice)}</strong></span>
+                                  <span>Total Quote Value: <strong className="text-emerald-600">{formatCurrency(matchingQuote.totalPrice, rfq.currency || matchingQuote.currency)}</strong></span>
                                 </div>
                               </div>
                             </div>
@@ -1439,11 +1439,11 @@ export default function VendorConsole({ onNavigateToMatrix, onNavigateToEvaluati
                                   <div className="space-y-1.5 text-[11px]">
                                     <div className="flex justify-between">
                                       <span className="text-slate-500">Unit Sourced Price:</span>
-                                      <span className="font-bold text-slate-900 dark:text-white">{formatCurrency(matchingQuote.unitPrice)}</span>
+                                      <span className="font-bold text-slate-900 dark:text-white">{formatCurrency(matchingQuote.unitPrice, rfq.currency || matchingQuote.currency)}</span>
                                     </div>
                                     <div className="flex justify-between">
                                       <span className="text-slate-500">Total Bidded Price:</span>
-                                      <span className="font-bold text-emerald-600 dark:text-emerald-450 font-mono">{formatCurrency(matchingQuote.totalPrice)}</span>
+                                      <span className="font-bold text-emerald-600 dark:text-emerald-450 font-mono">{formatCurrency(matchingQuote.totalPrice, rfq.currency || matchingQuote.currency)}</span>
                                     </div>
                                     <div className="flex justify-between">
                                       <span className="text-slate-500">Payment Terms:</span>

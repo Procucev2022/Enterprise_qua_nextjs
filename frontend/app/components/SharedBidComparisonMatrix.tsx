@@ -21,10 +21,13 @@ import { useWorkspaceBasePath } from '@/lib/useWorkspaceBasePath';
 import {
   BID_COMPARISON_DEFAULT_UOM,
   formatCurrency,
+  formatCurrencyNumber,
   formatIndianDate,
   formatIndianNumber,
   formatIndianSlashDate,
+  getCurrencySymbol,
   isBuyerQuotesSealed,
+  normalizeCurrencyCode,
   resolveQuotesUnsealIso,
 } from '@/lib/constants';
 import { computeRFQFollowUpMetrics } from '@/lib/followUpSchedule';
@@ -46,9 +49,14 @@ import {
   formatGstPercentLabel,
   getDistinctItemSubtitle,
   getRfqLineItems,
+  hasQuoteResubmitted,
   rankComparisonQuotes,
   resolveLineItemDiscountPercent,
+  resolveLineItemFinalNegotiatedPrice,
+  resolveLineItemFinalUnitPrice,
   resolveLineItemGstPercent,
+  resolveLineItemInitialQuotedPrice,
+  resolveLineItemInitialUnitPrice,
   resolveLineItemLeadTimeLabel,
   resolveLineItemPricing,
   resolveLineItemWarrantyLabel,
@@ -319,7 +327,13 @@ export default function SharedBidComparisonMatrix({
       .join(', ') ||
     QM.untitledRfq;
 
-  const vendorColSpan = showItemWiseWarrantyLeadTime ? 6 : 4;
+  const vendorColSpan = showItemWiseWarrantyLeadTime ? 8 : 6;
+  const rfqCurrencyCode = normalizeCurrencyCode(currentRFQ?.currency);
+  const rfqCurrencySymbol = getCurrencySymbol(rfqCurrencyCode);
+  const colInitialUnitHeader = formatString(QM.colInitialUnitPrice, { symbol: rfqCurrencySymbol });
+  const colFinalUnitHeader = formatString(QM.colFinalUnitPrice, { symbol: rfqCurrencySymbol });
+  const colInitialTotalHeader = formatString(QM.colInitialTotalAmount, { symbol: rfqCurrencySymbol });
+  const colFinalTotalHeader = formatString(QM.colFinalTotalAmount, { symbol: rfqCurrencySymbol });
 
   const poMetaRfq = currentRFQ as RFQItem & { poNumber?: string; poFinalised?: boolean };
 
@@ -463,7 +477,7 @@ export default function SharedBidComparisonMatrix({
             <div>
               <span className="text-[10px] text-slate-400 dark:text-gray-400 block uppercase">{QM.labelEstimatedBudget}</span>
               <span className="font-bold text-emerald-600 dark:text-emerald-400 mono">
-                {formatCurrency(currentRFQ.budget)}
+                {formatCurrency(currentRFQ.budget, rfqCurrencyCode)}
               </span>
             </div>
             <div>
@@ -664,7 +678,7 @@ export default function SharedBidComparisonMatrix({
                         colSpan={vendorColSpan}
                         scope="colgroup"
                         className={`border border-slate-300 dark:border-gray-700 px-3 py-2 text-center ${
-                          showItemWiseWarrantyLeadTime ? 'min-w-[490px]' : 'min-w-[360px]'
+                          showItemWiseWarrantyLeadTime ? 'min-w-[680px]' : 'min-w-[540px]'
                         } align-middle ${
                           isL1 ? 'bg-emerald-50/80 dark:bg-emerald-950/35' : ''
                         }`}
@@ -701,9 +715,15 @@ export default function SharedBidComparisonMatrix({
                       <React.Fragment key={quote.vendorId || qIdx}>
                         <th
                           scope="col"
-                          className={`border border-slate-300 dark:border-gray-700 px-2.5 py-1.5 text-center min-w-[95px] ${subHeaderBg}`}
+                          className={`border border-slate-300 dark:border-gray-700 px-2.5 py-1.5 text-center min-w-[110px] ${subHeaderBg}`}
                         >
-                          {QM.colRate}
+                          {colInitialUnitHeader}
+                        </th>
+                        <th
+                          scope="col"
+                          className={`border border-slate-300 dark:border-gray-700 px-2.5 py-1.5 text-center min-w-[110px] ${subHeaderBg}`}
+                        >
+                          {colFinalUnitHeader}
                         </th>
                         <th
                           scope="col"
@@ -739,9 +759,15 @@ export default function SharedBidComparisonMatrix({
                         )}
                         <th
                           scope="col"
-                          className={`border border-slate-300 dark:border-gray-700 px-2.5 py-1.5 text-center min-w-[105px] ${subHeaderBg}`}
+                          className={`border border-slate-300 dark:border-gray-700 px-2.5 py-1.5 text-center min-w-[115px] ${subHeaderBg}`}
                         >
-                          {QM.colAmount}
+                          {colInitialTotalHeader}
+                        </th>
+                        <th
+                          scope="col"
+                          className={`border border-slate-300 dark:border-gray-700 px-2.5 py-1.5 text-center min-w-[115px] ${subHeaderBg}`}
+                        >
+                          {colFinalTotalHeader}
                         </th>
                       </React.Fragment>
                     );
@@ -801,30 +827,49 @@ export default function SharedBidComparisonMatrix({
                         {item.unit || BID_COMPARISON_DEFAULT_UOM}
                       </td>
                       {rowPricings.map((pricing, qIdx) => {
-                        const rankInfo = vendorRankMap.get(quotes[qIdx].vendorId || `idx-${qIdx}`);
-                        const isL1Col = rankInfo ? rankInfo.rank === 1 : Boolean(quotes[qIdx].isBestPrice);
+                        const quoteItem = quotes[qIdx];
+                        const rankInfo = vendorRankMap.get(quoteItem.vendorId || `idx-${qIdx}`);
+                        const isL1Col = rankInfo ? rankInfo.rank === 1 : Boolean(quoteItem.isBestPrice);
                         const isLowestCell =
                           lowestRate !== null && typeof pricing.rate === 'number' && pricing.rate === lowestRate;
-                        const hasRate = typeof pricing.rate === 'number' && pricing.rate > 0;
-                        const hasAmount = typeof pricing.amount === 'number' && pricing.amount > 0;
+                        const resubmitted = hasQuoteResubmitted(quoteItem);
+                        const initialUnitPrice = resolveLineItemInitialUnitPrice(quoteItem, pricing);
+                        const finalUnitPrice = resolveLineItemFinalUnitPrice(quoteItem, pricing);
+                        const initialTotalAmount = resolveLineItemInitialQuotedPrice(quoteItem, pricing);
+                        const finalTotalAmount = resolveLineItemFinalNegotiatedPrice(quoteItem, pricing);
+                        const hasInitialRate = typeof initialUnitPrice === 'number' && initialUnitPrice > 0;
+                        const hasFinalRate = typeof finalUnitPrice === 'number' && finalUnitPrice > 0;
+                        const hasInitialAmount = typeof initialTotalAmount === 'number' && initialTotalAmount > 0;
+                        const hasFinalAmount = typeof finalTotalAmount === 'number' && finalTotalAmount > 0;
                         const discountPercent = resolveLineItemDiscountPercent(
-                          quotes[qIdx],
+                          quoteItem,
                           pricing,
                           quoteSummaries[qIdx]
                         );
-                        const gstPercent = resolveLineItemGstPercent(quotes[qIdx], pricing, quoteSummaries[qIdx]);
+                        const gstPercent = resolveLineItemGstPercent(quoteItem, pricing, quoteSummaries[qIdx]);
                         const colTint = isL1Col ? 'bg-emerald-50/25 dark:bg-emerald-950/10' : '';
 
                         return (
-                          <React.Fragment key={quotes[qIdx].vendorId || qIdx}>
+                          <React.Fragment key={quoteItem.vendorId || qIdx}>
                             <td
                               className={`border border-slate-300 dark:border-gray-700 px-3 py-2 text-right mono tabular-nums ${
-                                isLowestCell
+                                isLowestCell && !resubmitted
                                   ? 'bg-emerald-100/75 dark:bg-emerald-950/50 text-emerald-900 dark:text-emerald-200 font-bold'
                                   : `${colTint} text-slate-800 dark:text-gray-200`
                               }`}
                             >
-                              {hasRate ? formatIndianNumber(pricing.rate as number) : EMPTY_CELL}
+                              {hasInitialRate ? formatCurrencyNumber(initialUnitPrice as number, rfqCurrencyCode) : EMPTY_CELL}
+                            </td>
+                            <td
+                              className={`border border-slate-300 dark:border-gray-700 px-3 py-2 text-right mono tabular-nums ${
+                                isLowestCell && resubmitted
+                                  ? 'bg-emerald-100/75 dark:bg-emerald-950/50 text-emerald-900 dark:text-emerald-200 font-bold'
+                                  : `${colTint} ${hasFinalRate ? 'text-slate-800 dark:text-gray-200' : 'text-slate-400 dark:text-gray-500 text-center font-medium'}`
+                              }`}
+                            >
+                              {hasFinalRate
+                                ? formatCurrencyNumber(finalUnitPrice as number, rfqCurrencyCode)
+                                : (hasInitialRate ? QM.naValue : EMPTY_CELL)}
                             </td>
                             <td
                               className={`border border-slate-300 dark:border-gray-700 px-2.5 py-2 text-center mono tabular-nums text-slate-700 dark:text-gray-300 ${colTint}`}
@@ -841,12 +886,12 @@ export default function SharedBidComparisonMatrix({
                                 <td
                                   className={`border border-slate-300 dark:border-gray-700 px-2.5 py-2 text-center text-slate-700 dark:text-gray-300 ${colTint}`}
                                 >
-                                  {resolveLineItemWarrantyLabel(quotes[qIdx], pricing)}
+                                  {resolveLineItemWarrantyLabel(quoteItem, pricing)}
                                 </td>
                                 <td
                                   className={`border border-slate-300 dark:border-gray-700 px-2.5 py-2 text-center mono tabular-nums text-slate-700 dark:text-gray-300 ${colTint}`}
                                 >
-                                  {resolveLineItemLeadTimeLabel(quotes[qIdx], pricing)}
+                                  {resolveLineItemLeadTimeLabel(quoteItem, pricing)}
                                 </td>
                               </>
                             )}
@@ -857,7 +902,22 @@ export default function SharedBidComparisonMatrix({
                                   : 'bg-slate-100/80 dark:bg-gray-800/40'
                               }`}
                             >
-                              {hasAmount ? formatIndianNumber(pricing.amount as number) : EMPTY_CELL}
+                              {hasInitialAmount ? formatCurrencyNumber(initialTotalAmount as number, rfqCurrencyCode) : EMPTY_CELL}
+                            </td>
+                            <td
+                              className={`border border-slate-300 dark:border-gray-700 px-3 py-2 text-right mono tabular-nums ${
+                                hasFinalAmount
+                                  ? 'text-slate-900 dark:text-white font-semibold'
+                                  : 'text-slate-400 dark:text-gray-500 text-center font-medium'
+                              } ${
+                                isL1Col
+                                  ? 'bg-emerald-50/40 dark:bg-emerald-950/20'
+                                  : 'bg-slate-100/80 dark:bg-gray-800/40'
+                              }`}
+                            >
+                              {hasFinalAmount
+                                ? formatCurrencyNumber(finalTotalAmount as number, rfqCurrencyCode)
+                                : (hasInitialAmount ? QM.naValue : EMPTY_CELL)}
                             </td>
                           </React.Fragment>
                         );
@@ -882,7 +942,7 @@ export default function SharedBidComparisonMatrix({
                         colSpan={vendorColSpan}
                         className="border border-slate-300 dark:border-gray-700 px-3 py-2 text-right mono tabular-nums font-semibold text-slate-800 dark:text-gray-200"
                       >
-                        {summary.basicAmount !== null ? formatIndianNumber(summary.basicAmount) : EMPTY_CELL}
+                        {summary.basicAmount !== null ? formatCurrency(summary.basicAmount, rfqCurrencyCode) : EMPTY_CELL}
                       </td>
                     );
                   })}
@@ -905,7 +965,7 @@ export default function SharedBidComparisonMatrix({
                         className="border border-slate-300 dark:border-gray-700 px-3 py-2 text-right mono tabular-nums text-slate-800 dark:text-gray-200"
                       >
                         {summary.discountAmount !== null && summary.discountAmount > 0
-                          ? formatIndianNumber(summary.discountAmount)
+                          ? formatCurrency(summary.discountAmount, rfqCurrencyCode)
                           : EMPTY_CELL}
                       </td>
                     );
@@ -928,7 +988,7 @@ export default function SharedBidComparisonMatrix({
                         colSpan={vendorColSpan}
                         className="border border-slate-300 dark:border-gray-700 px-3 py-2 text-right mono tabular-nums text-slate-800 dark:text-gray-200"
                       >
-                        {summary.gstAmount !== null ? formatIndianNumber(summary.gstAmount) : EMPTY_CELL}
+                        {summary.gstAmount !== null ? formatCurrency(summary.gstAmount, rfqCurrencyCode) : EMPTY_CELL}
                       </td>
                     );
                   })}
@@ -956,7 +1016,7 @@ export default function SharedBidComparisonMatrix({
                             : 'text-slate-900 dark:text-white'
                         }`}
                       >
-                        {summary.totalAmount !== null ? formatCurrency(summary.totalAmount) : EMPTY_CELL}
+                        {summary.totalAmount !== null ? formatCurrency(summary.totalAmount, rfqCurrencyCode) : EMPTY_CELL}
                       </td>
                     );
                   })}

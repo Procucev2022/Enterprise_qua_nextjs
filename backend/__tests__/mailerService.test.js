@@ -325,7 +325,7 @@ describe('mailerService', () => {
       });
       expect(msg.subject).toBe('New quote on RFQ-2026-00500 from Pumps R Us');
       expect(msg.html).toContain('Pumps R Us');
-      expect(msg.html).toContain('5200');
+      expect(msg.html).toContain('5,200');
       expect(msg.html).toContain('Net 30');
       expect(msg.html).not.toContain('Warranty');
     });
@@ -515,8 +515,8 @@ describe('mailerService', () => {
       expect(msg.cc).toBe('buyer@example.com, support@procucev.com');
       expect(msg.subject).toBe('Quotation Received – RFQ RFQ-2026-00100');
       expect(msg.html).toContain('Dear <strong>Test Supplier Co</strong>');
-      expect(msg.html).toContain('₹5000');
-      expect(msg.html).toContain('₹10000');
+      expect(msg.html).toContain('₹5,000');
+      expect(msg.html).toContain('₹10,000');
       expect(msg.html).toContain('14 days');
       expect(msg.html).toContain('2 year(s)');
       expect(msg.html).toContain('Net 30');

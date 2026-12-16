@@ -21,6 +21,9 @@ const {
   GEMINI_CONFIG,
   SPREADSHEET_EXTRACTION_CONFIG,
   GEMINI_INLINE_MIME_TYPES,
+  DEFAULT_CURRENCY,
+  SUPPORTED_CURRENCY_MAP,
+  normalizeCurrencyCode,
 } = require('../config/constants');
 const { sanitizeTextForModel } = require('./documentTextSanitizer');
 const quoteDocumentExtractor = require('./quoteDocumentExtractor');
@@ -117,6 +120,7 @@ Return a SINGLE JSON object with this shape and no surrounding prose or markdown
   "deliveryState": "Optional destination state if stated",
   "deliveryPincode": "Optional postal code if stated",
   "estimatedBudget": 500000,
+  "currency": "Optional 3-letter ISO currency code if explicitly stated (one of INR, USD, EUR, GBP, AED). Default INR.",
   "requirementImageNames": ["Optional array of image filenames from which requirement line items were extracted"],
   "items": [
     ["itemDescription", quantity, "unit", "specification", unitPrice, totalPrice, "minorCategory"]
@@ -157,6 +161,7 @@ const EXTRACTION_RESPONSE_SCHEMA = Object.freeze({
     deliveryState: { type: 'STRING', nullable: true },
     deliveryPincode: { type: 'STRING', nullable: true },
     estimatedBudget: { type: 'NUMBER', nullable: true },
+    currency: { type: 'STRING', nullable: true },
     requirementImageNames: {
       type: 'ARRAY',
       items: { type: 'STRING' },
@@ -1468,6 +1473,31 @@ async function callModel(
  * Shared across deterministic spreadsheet, AI schema-mapped spreadsheet, chunked text,
  * and standard multimodal Gemini extraction paths.
  */
+function resolveExplicitCurrency(value) {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim().toUpperCase();
+  if (!trimmed) return null;
+  if (Object.prototype.hasOwnProperty.call(SUPPORTED_CURRENCY_MAP, trimmed)) {
+    return trimmed;
+  }
+  if (/^(?:₹|RS\.?|RUPEES?)$/.test(trimmed)) return 'INR';
+  if (/^(?:\$|US\$|US\s*DOLLARS?|DOLLARS?)$/.test(trimmed)) return 'USD';
+  if (/^(?:€|EUROS?)$/.test(trimmed)) return 'EUR';
+  if (/^(?:£|POUNDS?(?:\s+STERLING)?)$/.test(trimmed)) return 'GBP';
+  if (/^(?:UAE\s*DIRHAMS?|DIRHAMS?)$/.test(trimmed)) return 'AED';
+  return null;
+}
+
+function detectCurrencyFromText(text) {
+  if (!text || typeof text !== 'string') return null;
+  if (/\bAED\b|\bUAE\s*Dirhams?\b/i.test(text)) return 'AED';
+  if (/£|\bGBP\b|\bPounds?\s+Sterling\b/i.test(text)) return 'GBP';
+  if (/€|\bEUR\b/i.test(text)) return 'EUR';
+  if (/[$]\s*[\d,]|[(]\s*\$\s*[)]|\bUSD\b|\bUS\s*Dollars?\b/i.test(text)) return 'USD';
+  if (/₹|\bINR\b|\bRs\.?\s*[\d,]/i.test(text)) return 'INR';
+  return null;
+}
+
 function finalizeExtractionResponse(parsed, lineItems, meta) {
   const safeParsed = parsed || {};
   let rawMajor = typeof safeParsed.majorCategory === 'string' && safeParsed.majorCategory.trim() ? safeParsed.majorCategory.trim() : null;
@@ -1537,6 +1567,9 @@ function finalizeExtractionResponse(parsed, lineItems, meta) {
     deliveryState: docState,
     deliveryPincode: docPincode,
     estimatedBudget: normalizeAmount(safeParsed.estimatedBudget),
+    currency: resolveExplicitCurrency(safeParsed.currency)
+      || detectCurrencyFromText(meta?.sourceText || '')
+      || DEFAULT_CURRENCY,
     requirementImageNames: Array.isArray(safeParsed.requirementImageNames)
       ? safeParsed.requirementImageNames.map((n) => String(n || '').trim()).filter(Boolean)
       : [],
@@ -1559,6 +1592,7 @@ function mergeSpreadsheetMetadata(detMeta, aiMeta) {
     deliveryState: str(ai.deliveryState, detMeta.deliveryState),
     deliveryPincode: str(ai.deliveryPincode, detMeta.deliveryPincode),
     estimatedBudget: normalizeAmount(ai.estimatedBudget) ?? detMeta.estimatedBudget ?? null,
+    currency: resolveExplicitCurrency(ai.currency) || detMeta.currency || null,
     requirementImageNames: [],
   };
 }
@@ -1623,6 +1657,7 @@ async function tryHybridSpreadsheetExtraction({
       extractionMethod: isAiOk ? deterministicMethod : `${deterministicMethod}_fallback`,
       durationMs: Date.now() - startedAt,
       fallbackDeliveryDate: det.metadata.deliveryDate,
+      sourceText: det.sheets.map((s) => s.rows.slice(0, 20).map((r) => r.join(' ')).join('\n')).join('\n'),
     });
   }
 
@@ -1659,6 +1694,7 @@ async function tryHybridSpreadsheetExtraction({
           extractionMethod: schemaMappedMethod,
           durationMs: Date.now() - startedAt,
           fallbackDeliveryDate: mergedMeta.deliveryDate,
+          sourceText: det.sheets.map((s) => s.rows.slice(0, 20).map((r) => r.join(' ')).join('\n')).join('\n'),
         });
       }
     }
@@ -1684,6 +1720,7 @@ function mergeBatchMetadata(batchResults = []) {
     'deliveryState',
     'deliveryPincode',
     'estimatedBudget',
+    'currency',
   ];
   for (const res of batchResults) {
     const parsed = res && res.parsed;
@@ -1806,6 +1843,7 @@ async function extractLineItems(input = {}) {
     category: null,
     deliveryDate: null,
     estimatedBudget: null,
+    currency: DEFAULT_CURRENCY,
     requirementImageNames: [],
     error: null,
   };
@@ -2101,6 +2139,7 @@ async function extractLineItems(input = {}) {
           model: succeeded[0].model,
           extractionMethod: 'gemini_chunked',
           durationMs: Date.now() - startedAt,
+          sourceText: sanitizedDocument.text,
         });
       }
     }
@@ -2199,6 +2238,7 @@ async function extractLineItems(input = {}) {
         model,
         extractionMethod: hasInline ? 'gemini_multimodal' : 'gemini_text',
         durationMs: Date.now() - startedAt,
+        sourceText: sanitizedDocument.text,
       });
     } catch (err) {
       failures.push(`${model}: ${err.message}`);
@@ -2565,7 +2605,7 @@ function parseTableNumericCell(rawCell) {
     if (!/^\d+(?:\.\d+)?$/.test(inner)) return null;
     return Number(inner);
   }
-  const cleaned = text.replace(/[₹,\s%]/g, '').replace(/^(?:INR|Rs\.?)\s*/i, '');
+  const cleaned = text.replace(/[₹$€£,\s%]/g, '').replace(/^(?:INR|USD|EUR|GBP|AED|Rs\.?)\s*/i, '');
   if (!cleaned || !/^-?\d+(?:\.\d+)?$/.test(cleaned)) return null;
   const parsed = Number(cleaned);
   return Number.isFinite(parsed) ? parsed : null;
@@ -2602,7 +2642,7 @@ function extractHtmlTableRows(html) {
 function normalizeHeaderLabel(label) {
   return String(label || '')
     .toLowerCase()
-    .replace(/[*₹()%]/g, '')
+    .replace(/[*₹$€£()%]/g, '')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -2617,7 +2657,7 @@ function normalizeHeaderLabel(label) {
  * @param {Array} rfqItems
  * @returns {object|null}
  */
-function parseTemplateATableReply(input = {}, rfqItems = []) {
+function parseTemplateATableReply(input = {}, rfqItems = [], rfqContext = {}) {
   const html = String(input.bodyHtml || input.htmlBody || input.html || '');
   const text = cleanEmailText(input.bodyText || input.text || '');
 
@@ -2774,8 +2814,10 @@ function parseTemplateATableReply(input = {}, rfqItems = []) {
   ) / 100;
   const first = lineItemQuotes[0];
 
+  const detectedCurrency = detectCurrencyFromText(`${input.subject || ''}\n${text}`) || normalizeCurrencyCode(rfqContext?.currency);
   return {
     success: true,
+    currency: detectedCurrency,
     unitPrice: first.unitRate,
     unitRate: first.unitRate,
     totalPrice,
@@ -2812,7 +2854,7 @@ async function extractQuotationFromEmail(input = {}, rfqContext = {}) {
   const text = input.bodyText || input.text || '';
   const rfqItems = rfqContext.extractedEntities || rfqContext.lineItems || [];
 
-  const templateATableResult = parseTemplateATableReply(input, rfqItems);
+  const templateATableResult = parseTemplateATableReply(input, rfqItems, rfqContext);
   if (templateATableResult) {
     return templateATableResult;
   }
@@ -2974,6 +3016,7 @@ Do NOT include markdown fences, prose or explanation outside the JSON object.`;
 
     return {
       success: true,
+      currency: normalizeCurrencyCode(rfqContext.currency),
       unitPrice,
       totalPrice,
       leadTimeDays,
@@ -3028,6 +3071,8 @@ module.exports = {
   parseTemplateATableReply,
   computeLineItemAmount,
   extractSpreadsheetLineItems,
+  detectCurrencyFromText,
+  resolveExplicitCurrency,
   parseValidQuantity,
   matchHeaderField,
   normalizeUnit,

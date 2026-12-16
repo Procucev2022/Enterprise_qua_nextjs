@@ -432,11 +432,24 @@ describe('RFQ ingestion service (AI line-item classification)', () => {
     });
   });
 
+  const expectedIstIso = (daysAhead) => {
+    const parts = {};
+    for (const p of new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Kolkata',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(new Date())) {
+      parts[p.type] = p.value;
+    }
+    return new Date(Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day) + daysAhead))
+      .toISOString()
+      .slice(0, 10);
+  };
+
   test('defaultTargetDate returns an ISO date the configured number of days out', () => {
-    const expected = new Date();
-    expected.setDate(expected.getDate() + RFQ_INGESTION_CONFIG.DELIVERY_DATE_OFFSET_DAYS);
-    expect(ingestion.defaultTargetDate()).toBe(expected.toISOString().slice(0, 10));
-    expect(ingestion.defaultTargetDate(0)).toBe(new Date().toISOString().slice(0, 10));
+    expect(ingestion.defaultTargetDate()).toBe(expectedIstIso(RFQ_INGESTION_CONFIG.DELIVERY_DATE_OFFSET_DAYS));
+    expect(ingestion.defaultTargetDate(0)).toBe(expectedIstIso(0));
   });
 
   test('buildDeduplicationKey is case and whitespace insensitive', () => {
@@ -1370,19 +1383,29 @@ describe('RFQ ingestion & summary HTTP routes', () => {
   });
 
   describe('ensureFutureDeliveryDate', () => {
+    const expectedIstIso = (daysAhead) => {
+      const parts = {};
+      for (const p of new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Kolkata',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).formatToParts(new Date())) {
+        parts[p.type] = p.value;
+      }
+      return new Date(Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day) + daysAhead))
+        .toISOString()
+        .slice(0, 10);
+    };
+
     test('enforces current date + 5 days fallback when date is past', () => {
       const pastDate = '2020-01-01';
       const result = ingestion.ensureFutureDeliveryDate(pastDate, 5);
-      const expected = new Date();
-      expected.setDate(expected.getDate() + 5);
-      const expectedIso = expected.toISOString().slice(0, 10);
-      expect(result).toBe(expectedIso);
+      expect(result).toBe(expectedIstIso(5));
     });
 
     test('enforces current date + 5 days fallback when date is missing, empty or invalid', () => {
-      const expected = new Date();
-      expected.setDate(expected.getDate() + 5);
-      const expectedIso = expected.toISOString().slice(0, 10);
+      const expectedIso = expectedIstIso(5);
 
       expect(ingestion.ensureFutureDeliveryDate(null, 5)).toBe(expectedIso);
       expect(ingestion.ensureFutureDeliveryDate('', 5)).toBe(expectedIso);
@@ -1391,9 +1414,7 @@ describe('RFQ ingestion & summary HTTP routes', () => {
     });
 
     test('preserves valid future date without modification', () => {
-      const future = new Date();
-      future.setDate(future.getDate() + 25);
-      const futureIso = future.toISOString().slice(0, 10);
+      const futureIso = expectedIstIso(25);
 
       const result = ingestion.ensureFutureDeliveryDate(futureIso, 5);
       expect(result).toBe(futureIso);
@@ -1401,9 +1422,7 @@ describe('RFQ ingestion & summary HTTP routes', () => {
   
     test('covers all normalizeDeliveryDate edge cases and branches', () => {
       const today = new Date();
-      const expectedFallback = new Date();
-      expectedFallback.setDate(expectedFallback.getDate() + 5);
-      const fallbackIso = expectedFallback.toISOString().slice(0, 10);
+      const fallbackIso = expectedIstIso(5);
 
       // 1. Invalid ISO day/month (e.g. Feb 31)
       expect(ingestion.ensureFutureDeliveryDate('2026-02-31', 5)).toBe(fallbackIso);

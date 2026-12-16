@@ -12224,45 +12224,26 @@ Keep the exact existing UI design, colors, fonts, borders, card styles, and layo
 3. Preserve Existing UI & Privacy Rules:
 - Keep the `Call`, `WhatsApp`, `SMS`, and `Email` action buttons in the Vendor Follow-Up Details table, show buyer-owned vendor contact popups (`Company Name`, `Email ID`, `Phone Number`) only for buyer-owned vendors, and keep Procucev network vendor contact details hidden.
 
-## 2026-12-15T10:51:38+05:30
 
-Keep the exact existing UI design, colors (#0B63F6, #F4F7FB, #FFFFFF, #0F172A), Inter typography, and 100% full-width workspace with zero horizontal scrollbars:
+---
 
-1. Rewrite & Optimize Display SQL Queries for <= 5s Render Time:
-- Audit and replace slow or unindexed display SQL queries used on login, `/buyer/dashboard` (`Overview`), and the `Suppliers` tab so total query + display render time is strictly <= 5 seconds.
-- Use `COUNT(*)` / `COUNT(DISTINCT ...)` aggregate queries with proper `WHERE` predicates and composite indexes on foreign keys, `buyer_id` / `tenant_id`, `status`, `category`, and `created_at` instead of `SELECT *`, multi-level unindexed subqueries, `SELECT DISTINCT` over wide joins, or full table scans.
-- Run independent display queries in parallel (`Promise.all` / concurrent queries) and only select the exact columns needed for KPIs, vendor totals, invited counts, and category slices.
-- Add short-TTL caching (e.g., 15–60s keyed by buyer/org, date range, and category) and lazy-load non-active tabs (`Suppliers`, `Quote intelligence`, `RFQs`, `AI activity`) so initial login/Overview renders in <= 5s and individual tabs/pages load in <= 2s.
+## 2026-12-15T18:15:12+05:30
 
-2. Fix Vendor & Invited Count SQL Logic to Match DB Truth:
-- Ensure the `Suppliers` tab SQL query for `Your Vendors` (`Total Buyer Uploaded Vendors`) counts all buyer-uploaded vendors for the buyer without hidden pagination caps or mismatched status/source filters so it matches the full database total (e.g., `71` when 71 exist, rather than `9`).
-- Align `Procucev Network Vendors`, `Your Vendors Invited`, `Procucev Vendors Invited` (with the shared RFQ-wise popup on click), and the two category pie charts (`RFQ Category-wise Breakdown` and `Category-wise Available Vendor Count` with click popups) to the same consistent aggregate queries.
+```text
+# Task: Implement 5-Currency Support (INR Default) & Update Bid Comparison Matrix + Excel Exports (Initial/Final Pricing, NA on 1st Bid, Dual Email Excels)
 
-## 2026-12-15T12:19:26+05:30
+## Strict Constraints
+1. Strict Codebase Reuse: Reuse existing matrix math helpers, SharedBidComparisonMatrix.tsx, bidComparisonExport.ts, storeService.js, vendorQuoteSubmissionQueries.js, rfqController.js, emailGatewayService.js, mailerService.js, ingestion-wizard.tsx, and ManualRFQModal.tsx. Centralize the 5-currency registry in shared constants rather than duplicating currency maps or export pipelines.
+2. Backward Compatibility: Default all new RFQs, email-extracted RFQs, and existing records missing a currency field to 'INR' (₹). Preserve NA handling for single-submission quotes.
+3. Quality & Test Coverage Gate: Maintain >= 90% per-file test coverage across all four metrics (Statements, Branches, Functions, Lines) on all modified frontend and backend files, and pass tsc --noEmit and next lint.
 
-run locally
+Part 1: Centralized 5-Currency Registry & Helpers (Backend & Frontend) — DEFAULT_CURRENCY = 'INR', SUPPORTED_CURRENCIES (INR, USD, EUR, GBP, AED), normalizeCurrencyCode, getCurrencySymbol, formatCurrencyValue.
+Part 2: Multi-Currency Across RFQ Creation, Persistence, Vendor Bidding & Email Extraction.
+Part 3: Bid Comparison Matrix & Excel Column Restructuring (Dynamic Currency: Initial Unit Price, Final Unit Price, remove Amount, Initial Total Amount, Final Total Amount).
+Part 4: First Bid (NA) vs. Resubmitted Bid Pricing Logic (Item-Wise & Total Money-Wise).
+Part 5: UI Toggle vs. Portal Excel Download vs. Dual Email Excel Exports (*_ItemWise_Comparison.xlsx and *_RFQLevel_Comparison.xlsx).
+Part 6: Verification Checklist.
 
-## 2026-12-15T12:31:47+05:30
-
-Create the pr and pass all the coverages and ready to merge in test-v3
-
-## 2026-12-15T12:38:16+05:30
-
-continue
-
-## 2026-12-15T15:26:00+05:30
-
-it is  still running from 12 hr please do it fast
-
-## 2026-12-15T16:43:58+05:30
-
-continue
-
-## 2026-12-15T18:57:03+05:30
-
-contineu
-
-## 2026-12-15T20:41:52+05:30
-
-continue
-
+change this  in both catgeory manger , Admin and buyer side whenevery is this present
+and create the pr and pass all the coverages
+```

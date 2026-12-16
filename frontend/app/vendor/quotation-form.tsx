@@ -4,7 +4,19 @@ import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react'
 import { useRouter } from 'next/navigation';
 import { useApp } from '@/lib/store';
 import { authClient } from '@/lib/authClient';
-import { createBackdropClickHandler, formatFileSize, isMode2ProcucevAssignment, normalizeSourcingMode, registerOutsideClickClose, RFQ_MODES } from '@/lib/constants';
+import {
+  createBackdropClickHandler,
+  formatCurrency,
+  formatCurrencyNumber,
+  formatCurrencyValue,
+  formatFileSize,
+  getCurrencySymbol,
+  isMode2ProcucevAssignment,
+  normalizeCurrencyCode,
+  normalizeSourcingMode,
+  registerOutsideClickClose,
+  RFQ_MODES,
+} from '@/lib/constants';
 import { submitRFQInquiry } from '@/lib/rfqClient';
 import { downloadVendorQuotationExcel } from '@/lib/bidComparisonExport';
 import { fetchSubscriptionPricing, type SubscriptionPricingResponse } from '@/lib/subscriptionPaymentClient';
@@ -985,7 +997,18 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
 
         jsonRows.forEach((row) => {
           const rawItem = String(row['Item'] || row['Item Name'] || row['Description'] || row['Item Description'] || '').trim().toLowerCase();
-          const rawRate = row['Rate (INR)'] ?? row['Rate'] ?? row['Unit Price (INR)'] ?? row['Unit Price'] ?? row['Price'];
+          const dynamicRateKey = Object.keys(row || {}).find((k) => /^(?:rate|unit\s*price)(?:\s*\([^)]*\))?$/i.test(k.trim()));
+          const rawRate =
+            row['Rate (INR)'] ??
+            row['Rate (USD)'] ??
+            row['Rate (EUR)'] ??
+            row['Rate (GBP)'] ??
+            row['Rate (AED)'] ??
+            row['Rate'] ??
+            row['Unit Price (INR)'] ??
+            row['Unit Price'] ??
+            row['Price'] ??
+            (dynamicRateKey ? row[dynamicRateKey] : undefined);
           const rateVal = Number(rawRate);
           const rawDisc = row['Discount (%)'] ?? row['Discount'] ?? row['Discount %'];
           const hasDisc = rawDisc !== undefined && rawDisc !== null && String(rawDisc).trim() !== '';
@@ -1366,6 +1389,7 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
         method: 'POST',
         headers: authHeaders(),
         body: JSON.stringify({
+          currency: normalizeCurrencyCode(biddingOn.currency),
           unitPrice,
           totalPrice,
           ...(subtotal !== undefined && subtotal > 0 && (discountPercent > 0 || taxRate > 0) ? { subtotal } : {}),
@@ -2119,7 +2143,7 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                           {quote ? (
                             <div className="space-y-1">
                               <span className="font-bold text-slate-800 dark:text-gray-200">
-                                {quote.totalPrice !== null ? `₹${quote.totalPrice.toLocaleString('en-IN')}` : '—'}
+                                {quote.totalPrice !== null ? formatCurrency(quote.totalPrice, rfqRecord?.currency || quote.currency) : '—'}
                               </span>
                               <span className="mt-0.5 block text-[10px] text-slate-500 dark:text-gray-400">
                                 {quote.submissionMethod} · {quote.submittedDate}
@@ -2701,7 +2725,8 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                                 bidLineItemGst,
                                 bidLineItemWarranties,
                                 bidLineItemLeadTimes,
-                                itemWiseWarrantyLeadTime
+                                itemWiseWarrantyLeadTime,
+                                biddingOn.currency
                               )
                             }
                             className="text-[10px] font-bold text-indigo-700 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/50 hover:bg-indigo-100 px-2 py-1 rounded border border-indigo-200 dark:border-indigo-800 flex items-center gap-1 transition-colors"
@@ -2729,7 +2754,7 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                                 {UI_STRINGS.vendorQuotationPage.colUom}
                               </th>
                               <th className="px-2 py-2 text-[10px] uppercase font-bold min-w-[6.25rem]">
-                                {UI_STRINGS.vendorQuotationPage.colRate}
+                                {formatString(UI_STRINGS.vendorQuotationPage.colRate, { symbol: getCurrencySymbol(biddingOn.currency) })}
                               </th>
                               <th className="px-2 py-2 text-[10px] uppercase font-bold min-w-[4.75rem]">
                                 {UI_STRINGS.vendorQuotationPage.colDiscount}
@@ -2748,7 +2773,7 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                                 </>
                               )}
                               <th className="px-2 py-2 text-[10px] uppercase font-bold text-right min-w-[6.5rem]">
-                                {UI_STRINGS.vendorQuotationPage.colAmount}
+                                {formatString(UI_STRINGS.vendorQuotationPage.colAmount, { symbol: getCurrencySymbol(biddingOn.currency) })}
                               </th>
                             </tr>
                           </thead>
@@ -2910,7 +2935,7 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                                           Subtotal (Base):
                                         </td>
                                         <td className="px-2.5 py-1 text-right mono font-semibold text-slate-800 dark:text-gray-200">
-                                          ₹{subtotal.toLocaleString('en-IN', { maximumFractionDigits: 2 })}
+                                          {formatCurrencyValue(subtotal, biddingOn.currency, { maximumFractionDigits: 2 })}
                                         </td>
                                       </tr>
                                       {totalDisc > 0 && (
@@ -2919,7 +2944,7 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                                             Discount:
                                           </td>
                                           <td className="px-2.5 py-1 text-right mono font-semibold">
-                                            -₹{totalDisc.toLocaleString('en-IN', { maximumFractionDigits: 2 })}
+                                            -{formatCurrencyValue(totalDisc, biddingOn.currency, { maximumFractionDigits: 2 })}
                                           </td>
                                         </tr>
                                       )}
@@ -2928,7 +2953,7 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                                           Final Quote Price (Taxable Base):
                                         </td>
                                         <td className="px-2.5 py-1 text-right mono font-semibold text-slate-800 dark:text-gray-200">
-                                          ₹{taxable.toLocaleString('en-IN', { maximumFractionDigits: 2 })}
+                                          {formatCurrencyValue(taxable, biddingOn.currency, { maximumFractionDigits: 2 })}
                                         </td>
                                       </tr>
                                       {totalGst > 0 && (
@@ -2937,7 +2962,7 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                                             GST Amount:
                                           </td>
                                           <td className="px-2.5 py-1 text-right mono font-semibold">
-                                            +₹{totalGst.toLocaleString('en-IN', { maximumFractionDigits: 2 })}
+                                            +{formatCurrencyValue(totalGst, biddingOn.currency, { maximumFractionDigits: 2 })}
                                           </td>
                                         </tr>
                                       )}
@@ -2948,7 +2973,7 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                                       Total
                                     </td>
                                     <td className="px-2.5 py-2 text-right mono font-black text-slate-900 dark:text-white">
-                                      {grandTotal.toLocaleString('en-IN', { maximumFractionDigits: 2 })}
+                                      {formatCurrencyNumber(grandTotal, biddingOn.currency, { maximumFractionDigits: 2 })}
                                     </td>
                                   </tr>
                                 </>
@@ -3003,9 +3028,17 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                     <div className="space-y-3">
                       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                         <div>
-                          <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block mb-1">Quote Price (₹) *</label>
+                          <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block mb-1">
+                            {`Quote Price (${getCurrencySymbol(biddingOn.currency)}) *`}
+                          </label>
                           <div className="relative">
-                            <IndianRupee size={12} className="absolute left-3 top-2.5 text-slate-400" />
+                            {normalizeCurrencyCode(biddingOn.currency) === 'INR' ? (
+                              <IndianRupee size={12} className="absolute left-3 top-2.5 text-slate-400" />
+                            ) : (
+                              <span className="absolute left-2.5 top-2 text-[11px] font-bold text-slate-400">
+                                {getCurrencySymbol(biddingOn.currency)}
+                              </span>
+                            )}
                             <input
                               type="number"
                               min={0}
@@ -3013,7 +3046,7 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                               onChange={(e) => setBidUnitPrice(e.target.value)}
                               disabled={isSubmittingQuote || biddingOn.status === 'Closed' || biddingOn.status === 'Expired'}
                               placeholder="e.g. 25000"
-                              className="w-full pl-8 pr-3 py-2 rounded-xl border border-slate-200 dark:border-gray-800 text-xs font-mono font-bold bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white"
+                              className={`w-full ${normalizeCurrencyCode(biddingOn.currency) === 'AED' ? 'pl-11' : 'pl-8'} pr-3 py-2 rounded-xl border border-slate-200 dark:border-gray-800 text-xs font-mono font-bold bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white`}
                             />
                           </div>
                         </div>
@@ -3054,40 +3087,44 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                         <div className="mt-3 p-3 rounded-xl bg-slate-50 dark:bg-gray-950/60 border border-slate-200 dark:border-gray-800 text-xs space-y-1">
                           <div className="flex justify-between text-slate-500 dark:text-gray-400">
                             <span>Quote Price:</span>
-                            <span className="mono font-semibold">₹{Number(bidUnitPrice).toLocaleString('en-IN')}</span>
+                            <span className="mono font-semibold">{formatCurrencyValue(Number(bidUnitPrice), biddingOn.currency, { maximumFractionDigits: 2 })}</span>
                           </div>
                           {Number(bidDiscountPercent) > 0 && (
                             <div className="flex justify-between text-amber-600 dark:text-amber-400">
                               <span>Discount ({bidDiscountPercent}%):</span>
-                              <span className="mono font-semibold">-₹{((Number(bidUnitPrice) * Number(bidDiscountPercent)) / 100).toLocaleString('en-IN', { maximumFractionDigits: 2 })}</span>
+                              <span className="mono font-semibold">-{formatCurrencyValue((Number(bidUnitPrice) * Number(bidDiscountPercent)) / 100, biddingOn.currency, { maximumFractionDigits: 2 })}</span>
                             </div>
                           )}
                           <div className="flex justify-between text-slate-600 dark:text-gray-300">
                             <span>Final Quote Price (Taxable):</span>
                             <span className="mono font-semibold">
-                              ₹{(Number(bidUnitPrice) * (1 - (Number(bidDiscountPercent) || 0) / 100)).toLocaleString('en-IN', { maximumFractionDigits: 2 })}
+                              {formatCurrencyValue(Number(bidUnitPrice) * (1 - (Number(bidDiscountPercent) || 0) / 100), biddingOn.currency, { maximumFractionDigits: 2 })}
                             </span>
                           </div>
                           {Number(bidGstPercent) > 0 && (
                             <div className="flex justify-between text-slate-600 dark:text-gray-300">
                               <span>GST ({bidGstPercent}%):</span>
                               <span className="mono font-semibold">
-                                +₹{(
+                                +{formatCurrencyValue(
                                   Number(bidUnitPrice) *
-                                  (1 - (Number(bidDiscountPercent) || 0) / 100) *
-                                  ((Number(bidGstPercent) || 0) / 100)
-                                ).toLocaleString('en-IN', { maximumFractionDigits: 2 })}
+                                    (1 - (Number(bidDiscountPercent) || 0) / 100) *
+                                    ((Number(bidGstPercent) || 0) / 100),
+                                  biddingOn.currency,
+                                  { maximumFractionDigits: 2 }
+                                )}
                               </span>
                             </div>
                           )}
                           <div className="flex justify-between font-bold text-indigo-700 dark:text-indigo-300 pt-1 border-t border-slate-200 dark:border-gray-800">
                             <span>Total Price:</span>
                             <span className="mono text-sm">
-                              ₹{(
+                              {formatCurrencyValue(
                                 Number(bidUnitPrice) *
-                                (1 - (Number(bidDiscountPercent) || 0) / 100) *
-                                (1 + (Number(bidGstPercent) || 0) / 100)
-                              ).toLocaleString('en-IN', { maximumFractionDigits: 2 })}
+                                  (1 - (Number(bidDiscountPercent) || 0) / 100) *
+                                  (1 + (Number(bidGstPercent) || 0) / 100),
+                                biddingOn.currency,
+                                { maximumFractionDigits: 2 }
+                              )}
                             </span>
                           </div>
                         </div>

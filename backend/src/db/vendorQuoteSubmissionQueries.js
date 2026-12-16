@@ -8,6 +8,7 @@ const {
   VENDOR_PLAN_RFQ_QUOTA,
   EVENT_OUTBOX_TYPES,
   EVENT_OUTBOX_DEFERRED_STATUS,
+  normalizeCurrencyCode,
 } = require('../config/constants');
 const {
   quoteCreditState,
@@ -345,6 +346,7 @@ function makeD1VendorQuoteSubmissionStatements(options) {
     }] : []).concat(options.vendorQuoteAcknowledgementEventId ? [{
       text: `INSERT OR IGNORE INTO event_outbox
         (id, event_type, raw, status, available_at, created_at, updated_at)
+        SELECT $1, $2, json_object('rfqId', $3, 'quoteId', $4, 'recipientEmail', $5, 'recipientName', $6, 'buyerEmail', $7, 'cc', $8), 'pending',
         SELECT $1, $2, json($3), 'pending',
           CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
         FROM rfqs r
@@ -368,6 +370,10 @@ function makeD1VendorQuoteSubmissionStatements(options) {
         }),
         options.rfqId,
         options.quoteId,
+        options.vendorQuoteAcknowledgementRecipient,
+        options.vendorQuoteAcknowledgementRecipientName || null,
+        options.vendorQuoteAcknowledgementBuyerEmail || null,
+        sanitizeAcknowledgementCc(options.vendorQuoteAcknowledgementCc),
       ],
     }] : []).concat(options.buyerProfileReminderEventId ? [{
       text: `INSERT OR IGNORE INTO event_outbox
@@ -653,13 +659,33 @@ async function submitVendorQuoteInDB(options) {
     throw error;
   }
 
+  const normalizedCurrency = normalizeCurrencyCode(options.updatedRFQ?.currency);
+  const normalizedUpdatedRFQ = options.updatedRFQ && typeof options.updatedRFQ === 'object'
+    ? {
+        ...options.updatedRFQ,
+        currency: normalizedCurrency,
+        ...(Array.isArray(options.updatedRFQ.quotes)
+          ? {
+              quotes: options.updatedRFQ.quotes.map((q) => (
+                q && typeof q === 'object'
+                  ? { ...q, currency: normalizeCurrencyCode(q.currency || normalizedCurrency) }
+                  : q
+              )),
+            }
+          : {}),
+      }
+    : options.updatedRFQ;
+  const scopedOptions = normalizedUpdatedRFQ !== options.updatedRFQ
+    ? { ...options, updatedRFQ: normalizedUpdatedRFQ }
+    : options;
+
   const binding = d1Bridge.getD1Binding();
   try {
     const result = binding
-      ? await submitVendorQuoteOnD1(options, binding)
+      ? await submitVendorQuoteOnD1(scopedOptions, binding)
       : d1Bridge.getD1HttpClient()
         ? (() => { throw Object.assign(new Error('Vendor quote submission requires PostgreSQL transactions or a Workers D1 atomic batch.'), { statusCode: 503, code: 'ATOMIC_PERSISTENCE_REQUIRED' }); })()
-        : await submitVendorQuoteOnPostgres(options);
+        : await submitVendorQuoteOnPostgres(scopedOptions);
     if (result && !result.conflict && !result.creditsExhausted && !result.notFound) {
       queryCache.invalidate('vendors');
       queryCache.invalidate('vendor_credits');

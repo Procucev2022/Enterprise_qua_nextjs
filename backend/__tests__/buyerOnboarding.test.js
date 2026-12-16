@@ -220,12 +220,25 @@ describe('Automatic Unregistered Buyer Onboarding and Email-Based RFQ Creation',
   });
 
   describe('Scenario 9, 10, 11: Future-only delivery dates enforcement', () => {
+    const expectedIstIso = (daysAhead) => {
+      const parts = {};
+      for (const p of new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Kolkata',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).formatToParts(new Date())) {
+        parts[p.type] = p.value;
+      }
+      return new Date(Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day) + daysAhead))
+        .toISOString()
+        .slice(0, 10);
+    };
+
     test('converts past delivery date to current date + 5 days', () => {
       const pastDate = '2021-05-10';
       const normalized = rfqIngestionService.ensureFutureDeliveryDate(pastDate, 5);
-      const expected = new Date();
-      expected.setDate(expected.getDate() + 5);
-      expect(normalized).toBe(expected.toISOString().slice(0, 10));
+      expect(normalized).toBe(expectedIstIso(5));
     });
 
     test('preserves valid future delivery date', () => {
@@ -236,9 +249,7 @@ describe('Automatic Unregistered Buyer Onboarding and Email-Based RFQ Creation',
     });
 
     test('replaces missing or invalid delivery date with current date + 5 days', () => {
-      const expected = new Date();
-      expected.setDate(expected.getDate() + 5);
-      const expectedIso = expected.toISOString().slice(0, 10);
+      const expectedIso = expectedIstIso(5);
       expect(rfqIngestionService.ensureFutureDeliveryDate(null, 5)).toBe(expectedIso);
       expect(rfqIngestionService.ensureFutureDeliveryDate('invalid-date', 5)).toBe(expectedIso);
     });

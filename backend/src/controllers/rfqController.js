@@ -56,6 +56,7 @@ const {
   MASKED_CONFIDENTIAL_VENDOR_PREFIX,
   VENDOR_RFQ_HIDDEN_FIELDS,
   VENDOR_RFQ_AWARD_FIELDS,
+  normalizeCurrencyCode,
 } = require('../config/constants');
 const { validateRFQLineItemsForCreate } = require('../config/validationSchemas');
 
@@ -375,6 +376,7 @@ function enrichQuoteVendorContact(quote, rfq) {
 
   return {
     ...quote,
+    currency: normalizeCurrencyCode(quote.currency || rfq?.currency),
     vendorEmail,
     vendorPhone,
     ...(Array.isArray(normalizedLineItems) ? { lineItemQuotes: normalizedLineItems } : {}),
@@ -1358,6 +1360,7 @@ const RFQ_UPDATABLE_FIELDS = [
   'sourcingMode',
   'status',
   'budget',
+  'currency',
   'targetDeliveryDate',
   'deliveryLocation',
   'deliveryPincode',
@@ -1373,7 +1376,9 @@ function pickUpdatableRfqFields(body) {
   const updates = {};
   for (const field of RFQ_UPDATABLE_FIELDS) {
     if (Object.prototype.hasOwnProperty.call(body, field)) {
-      updates[field] = body[field];
+      updates[field] = field === 'currency' && body[field] !== undefined
+        ? normalizeCurrencyCode(body[field])
+        : body[field];
     }
   }
   return updates;
@@ -1449,6 +1454,7 @@ async function getRFQs(req, res, next) {
           status: r.status,
           sourcingMode: r.sourcingMode,
           budget: r.budget,
+          currency: normalizeCurrencyCode(r.currency),
           createdAt: r.createdAt,
           deadline: r.deadline,
           targetDeliveryDate: r.targetDeliveryDate,
@@ -1515,6 +1521,7 @@ async function getAllRFQs(req, res, next) {
           status: r.status,
           sourcingMode: r.sourcingMode,
           budget: r.budget,
+          currency: normalizeCurrencyCode(r.currency),
           createdAt: r.createdAt,
           deadline: r.deadline,
           targetDeliveryDate: r.targetDeliveryDate,
@@ -1542,9 +1549,16 @@ async function getAllRFQs(req, res, next) {
               vendorEmail: enriched.vendorEmail,
               vendorPhone: enriched.vendorPhone,
               vendorCategory: enriched.vendorCategory,
+              currency: normalizeCurrencyCode(enriched.currency || r.currency),
               unitPrice: enriched.unitPrice,
               totalPrice: enriched.totalPrice || enriched.totalAmount || enriched.unitPrice,
               totalAmount: enriched.totalAmount || enriched.totalPrice || enriched.unitPrice,
+              initialUnitPrice: enriched.initialUnitPrice,
+              finalUnitPrice: enriched.finalUnitPrice,
+              initialQuotedPrice: enriched.initialQuotedPrice,
+              finalNegotiatedPrice: enriched.finalNegotiatedPrice,
+              submissionCount: enriched.submissionCount,
+              hasResubmitted: enriched.hasResubmitted,
               subtotal: enriched.subtotal,
               discountPercent: enriched.discountPercent,
               discountAmount: enriched.discountAmount,
@@ -2176,6 +2190,7 @@ async function createRFQ(req, res, next) {
     const shouldDeferAckUntilVendorPlan = Boolean(shouldSendBuyerAcknowledgement && pool.hasStorage());
     const created = await storeService.createRFQDurably({
       ...body,
+      currency: normalizeCurrencyCode(body.currency || body.currencyCode),
       extractedEntities: lineItems,
       aiSummary,
       ...(buyerAcknowledgementRecipient ? { buyerEmail: buyerAcknowledgementRecipient } : {}),
@@ -2593,6 +2608,7 @@ async function extractRFQFromDocument(req, res, next) {
       majorCategory: extraction.majorCategory,
       minorCategory: extraction.minorCategory,
       estimatedBudget: extraction.estimatedBudget,
+      currency: normalizeCurrencyCode(extraction.currency),
       targetDeliveryDate: derivedDeliveryDate,
       source: 'ai_extraction',
       allowEmptyDeliveryDate: true,
@@ -3297,6 +3313,7 @@ async function addQuote(req, res, next) {
       vendorEmail: vendorRecord.email,
       vendorPhone: vendorRecord.phone || vendorRecord.mobile || vendorRecord.mobileNumber || '',
       vendorCategory: vendorCategory || 'Client List',
+      currency: normalizeCurrencyCode(req.body?.currency || targetRfq.currency),
       unitPrice,
       totalPrice: totalPrice || unitPrice,
       totalAmount: totalPrice || unitPrice,

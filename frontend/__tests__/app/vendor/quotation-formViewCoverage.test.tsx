@@ -1096,7 +1096,8 @@ describe('bid form', () => {
       {},
       {},
       {},
-      false
+      false,
+      undefined
     );
 
     // Toggling Item-wise Warranty & Lead Time ON switches Excel export flag to true
@@ -1110,7 +1111,8 @@ describe('bid form', () => {
       {},
       {},
       {},
-      true
+      true,
+      undefined
     );
   });
 

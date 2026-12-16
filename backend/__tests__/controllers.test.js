@@ -538,6 +538,8 @@ describe('Controllers Error & Edge-Case Coverage', () => {
     expect(res.json).toHaveBeenCalled();
     const storedRFQ = res.json.mock.calls[0][0].data;
     expect(storedRFQ.quotes).toHaveLength(1);
+    expect(storedRFQ.quotes[0].hasResubmitted).toBe(false);
+    expect(storedRFQ.quotes[0].submissionCount).toBe(1);
     expect(storedRFQ.quotes[0].lineItemQuotes).toEqual([
       {
         lineItemId: 'li-1',
@@ -545,8 +547,10 @@ describe('Controllers Error & Edge-Case Coverage', () => {
         quantity: 2,
         unitPrice: 200,
         totalPrice: 400,
+        initialUnitPrice: 200,
         initialQuotedPrice: 400,
-        finalNegotiatedPrice: 400,
+        finalUnitPrice: null,
+        finalNegotiatedPrice: null,
       },
       {
         lineItemId: 'li-2',
@@ -554,8 +558,10 @@ describe('Controllers Error & Edge-Case Coverage', () => {
         quantity: 5,
         unitPrice: 100,
         totalPrice: 500,
+        initialUnitPrice: 100,
         initialQuotedPrice: 500,
-        finalNegotiatedPrice: 500,
+        finalUnitPrice: null,
+        finalNegotiatedPrice: null,
       },
     ]);
   });
@@ -600,10 +606,16 @@ describe('Controllers Error & Edge-Case Coverage', () => {
     );
 
     const firstQuote = firstRes.json.mock.calls[0][0].data.quotes[0];
+    expect(firstQuote.submissionCount).toBe(1);
+    expect(firstQuote.hasResubmitted).toBe(false);
+    expect(firstQuote.initialUnitPrice).toBe(8500);
     expect(firstQuote.initialQuotedPrice).toBe(85110.42);
-    expect(firstQuote.finalNegotiatedPrice).toBe(85110.42);
+    expect(firstQuote.finalUnitPrice).toBeNull();
+    expect(firstQuote.finalNegotiatedPrice).toBeNull();
+    expect(firstQuote.lineItemQuotes[0].initialUnitPrice).toBe(8500);
     expect(firstQuote.lineItemQuotes[0].initialQuotedPrice).toBe(85110.42);
-    expect(firstQuote.lineItemQuotes[0].finalNegotiatedPrice).toBe(85110.42);
+    expect(firstQuote.lineItemQuotes[0].finalUnitPrice).toBeNull();
+    expect(firstQuote.lineItemQuotes[0].finalNegotiatedPrice).toBeNull();
 
     const resubRes = mockRes();
     await rfqController.addQuote(
@@ -626,12 +638,18 @@ describe('Controllers Error & Edge-Case Coverage', () => {
 
     const resubQuotes = resubRes.json.mock.calls[0][0].data.quotes;
     expect(resubQuotes).toHaveLength(1);
+    expect(resubQuotes[0].submissionCount).toBe(2);
+    expect(resubQuotes[0].hasResubmitted).toBe(true);
+    expect(resubQuotes[0].initialUnitPrice).toBe(8500);
     expect(resubQuotes[0].initialQuotedPrice).toBe(85110.42);
+    expect(resubQuotes[0].finalUnitPrice).toBe(8000);
     expect(resubQuotes[0].finalNegotiatedPrice).toBe(80000);
     expect(resubQuotes[0].lineItemQuotes[0]).toMatchObject({
       lineItemId: 'li-1',
       totalPrice: 80000,
+      initialUnitPrice: 8500,
       initialQuotedPrice: 85110.42,
+      finalUnitPrice: 8000,
       finalNegotiatedPrice: 80000,
     });
 
@@ -653,8 +671,11 @@ describe('Controllers Error & Edge-Case Coverage', () => {
       totalPrice: 900,
       lineItemQuotes: [{ itemName: ' gear box ', quantity: 2, unitPrice: 450, totalPrice: 900 }],
     });
+    expect(resubByName.quotes[0].hasResubmitted).toBe(true);
     expect(resubByName.quotes[0].lineItemQuotes[0]).toMatchObject({
+      initialUnitPrice: 500,
       initialQuotedPrice: 1000,
+      finalUnitPrice: 450,
       finalNegotiatedPrice: 900,
     });
   });

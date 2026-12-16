@@ -533,7 +533,7 @@ export default function AllRFQsConsole({ onNavigateToMatrix, onViewDetails }: Al
         [S.colQuotes]: rfq.quotes?.length || rfq.quotesCount || 0,
         [S.colInvitedVendors]: invitedVendorNames || S.colInvitedVendorsNone,
         [S.colVendors]: quotedVendorNames || S.colVendorsNone,
-        [S.colBudget]: rfq.budget > 0 ? formatCurrency(rfq.budget) : S.budgetUnset,
+        [S.colBudget]: rfq.budget > 0 ? formatCurrency(rfq.budget, rfq.currency) : S.budgetUnset,
         [S.colCreated]: rfq.createdAt ? new Date(rfq.createdAt).toLocaleDateString() : EMPTY_VALUE,
         [S.colLatestQuote]: latestQuote ? formatIndianDateTime(latestQuote) : S.latestQuoteNone,
         [S.colDeliveryLocation]: rfq.deliveryLocation || EMPTY_VALUE,
@@ -1011,7 +1011,7 @@ export default function AllRFQsConsole({ onNavigateToMatrix, onViewDetails }: Al
                     </td>
 
                     <td className={getTableColumnClass(allRfqsColumns, 'budget', 'px-3 py-1.5 text-right font-mono text-xs text-slate-700 dark:text-gray-300 whitespace-nowrap')}>
-                      {rfq.budget > 0 ? formatCurrency(rfq.budget) : <span className="text-slate-400">{S.budgetUnset}</span>}
+                      {rfq.budget > 0 ? formatCurrency(rfq.budget, rfq.currency) : <span className="text-slate-400">{S.budgetUnset}</span>}
                     </td>
                     <td className={getTableColumnClass(allRfqsColumns, 'createdAt', 'whitespace-nowrap px-3 py-1.5 text-[11px] text-slate-500 dark:text-gray-450')}>
                       {rfq.createdAt ? new Date(rfq.createdAt).toLocaleDateString() : '—'}
@@ -1260,7 +1260,7 @@ export default function AllRFQsConsole({ onNavigateToMatrix, onViewDetails }: Al
                           )}
                         </div>
                         <div className="flex items-center gap-3 text-xs text-slate-500 dark:text-gray-450 mt-1">
-                          <span>Total: <strong className="text-slate-800 dark:text-gray-200">{formatCurrency(q.totalPrice)}</strong></span>
+                          <span>Total: <strong className="text-slate-800 dark:text-gray-200">{formatCurrency(q.totalPrice, vendorListModalData.rfq?.currency)}</strong></span>
                           <span>Lead: <strong>{q.leadTimeDays != null ? `${q.leadTimeDays}d` : EMPTY_VALUE}</strong></span>
                           <span>Warranty: <strong>{q.warrantyYears != null ? `${q.warrantyYears}y` : EMPTY_VALUE}</strong></span>
                         </div>
