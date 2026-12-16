@@ -6986,6 +6986,7 @@ class StoreService {
             vendorQuoteAcknowledgementRecipient: vendorQuoteAcknowledgement.recipientEmail,
             vendorQuoteAcknowledgementRecipientName: vendorQuoteAcknowledgement.recipientName || quote.vendorName || null,
             vendorQuoteAcknowledgementBuyerEmail: vendorQuoteAcknowledgement.buyerEmail || null,
+            vendorQuoteAcknowledgementCc: vendorQuoteAcknowledgement.cc || null,
           } : {}),
           autoClosureEmailEventId,
           ...(autoClosureEmailEventId ? {

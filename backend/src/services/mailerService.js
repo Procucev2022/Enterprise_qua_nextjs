@@ -1760,9 +1760,21 @@ function buildQuoteAcknowledgementEmail(toOrParams, maybeContext) {
   const { to, context } = normalizeToAndContext(toOrParams, maybeContext);
   const { rfqNumber, rfqTitle, vendorName, quote = {}, cc, buyerEmail } = context;
   const buyerNormalized = buyerEmail ? String(buyerEmail).toLowerCase().trim() : null;
+  const toNormalized = to ? String(to).toLowerCase().trim() : null;
   let resolvedCc = cc;
-  if (resolvedCc && buyerNormalized) {
-    const list = String(resolvedCc).split(',').map((s) => s.trim()).filter((s) => s.toLowerCase() !== buyerNormalized);
+  if (resolvedCc) {
+    const rawList = Array.isArray(resolvedCc) ? resolvedCc : String(resolvedCc).split(',');
+    const seen = new Set();
+    const list = [];
+    for (const entry of rawList) {
+      const trimmed = String(entry || '').trim();
+      const lower = trimmed.toLowerCase();
+      if (!trimmed || (buyerNormalized && lower === buyerNormalized) || (toNormalized && lower === toNormalized) || seen.has(lower)) {
+        continue;
+      }
+      seen.add(lower);
+      list.push(trimmed);
+    }
     resolvedCc = list.length > 0 ? list.join(', ') : undefined;
   }
   const subject = `Quotation Received – RFQ ${rfqNumber}`;

@@ -170,11 +170,16 @@ describe('atomic vendor quote submission queries', () => {
     expect(event.params).toEqual([
       'outbox-vendor-ack-1',
       'rfq_vendor_quote_ack_email',
+      JSON.stringify({
+        rfqId: RFQ_ID,
+        quoteId: 'quote-vendor-ack-1',
+        recipientEmail: 'vendor@example.test',
+        recipientName: 'Vendor Org',
+        buyerEmail: 'buyer@example.test',
+        cc: null,
+      }),
       RFQ_ID,
       'quote-vendor-ack-1',
-      'vendor@example.test',
-      'Vendor Org',
-      'buyer@example.test',
     ]);
   });
 
@@ -395,8 +400,38 @@ describe('atomic vendor quote submission queries', () => {
         recipientEmail: 'vendor@example.test',
         recipientName: 'Vendor Org',
         buyerEmail: 'buyer@example.test',
+        cc: null,
       }),
     ]);
+  });
+
+  test('sanitizes, deduplicates, and filters malformed vendor quote acknowledgement CC entries', async () => {
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+    jest.spyOn(d1Bridge, 'getD1Binding').mockReturnValue(null);
+    jest.spyOn(d1Bridge, 'getD1HttpClient').mockReturnValue(null);
+    const savedVendor = vendor({ freeQuotationCredits: 1, freeRfqDownloadCredits: 1 });
+    const savedRFQ = rfq({ status: 'In Evaluation', quotes: [{ id: 'quote-vendor-ack-cc-sanitize', vendorId: VENDOR_ID }] });
+    const client = { query: jest.fn()
+      .mockResolvedValueOnce({ rows: [{ raw: vendor() }] })
+      .mockResolvedValueOnce({ rows: [{ raw: rfq() }] })
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [{ raw: savedVendor }] })
+      .mockResolvedValueOnce({ rows: [{ raw: savedRFQ }] })
+      .mockResolvedValueOnce({ rows: [{ id: 'tx-vendor-ack-cc-sanitize', amount: -1 }] })
+      .mockResolvedValueOnce({ rows: [] }) };
+    jest.spyOn(pool, 'withTransaction').mockImplementation((callback) => callback(client));
+
+    await queries.submitVendorQuoteInDB(baseOptions({
+      quoteId: 'quote-vendor-ack-cc-sanitize',
+      updatedRFQ: savedRFQ,
+      vendorQuoteAcknowledgementEventId: 'outbox-vendor-ack-cc-sanitize',
+      vendorQuoteAcknowledgementRecipient: 'vendor@example.test',
+      vendorQuoteAcknowledgementRecipientName: 'Vendor Org',
+      vendorQuoteAcknowledgementBuyerEmail: 'buyer@example.test',
+      vendorQuoteAcknowledgementCc: ' Sales@Vendor.test , , invalid-email, sales@vendor.test, manager@vendor.test ',
+    }));
+
+    expect(JSON.parse(client.query.mock.calls[6][1][2]).cc).toBe('sales@vendor.test, manager@vendor.test');
   });
 
   test('queues a buyer profile reminder in the same PostgreSQL quote transaction', async () => {

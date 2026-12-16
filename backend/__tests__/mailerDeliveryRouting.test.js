@@ -625,4 +625,25 @@ describe('mailerService delivery routing', () => {
     expect(unsetMsg.from).toBe('"Procucev Enterprise" <fallback@procucev.com>');
     expect(unsetMsg.replyTo).toBeUndefined();
   });
+
+  test('sendQuoteAcknowledgementEmail sends single To:From CC:All email deduplicated case-insensitively and excluding To and buyerEmail', async () => {
+    const { mailer, sends } = loadMailer({
+      VENDOR_DIRECT_RFQ_GMAIL_REFRESH_TOKEN: 'vendor-direct',
+      VENDOR_DIRECT_RFQ_EMAIL_ADDRESS: 'gmtrfq@procucev.com',
+    });
+
+    const res = await mailer.sendQuoteAcknowledgementEmail('rep@vendor.com', {
+      rfqNumber: 'RFQ261512100001',
+      rfqTitle: 'Industrial Pumps',
+      vendorName: 'Apex Pumps Pvt Ltd',
+      quote: { unitPrice: 4500, totalPrice: 18000, leadTimeDays: 10 },
+      buyerEmail: 'buyer@clientcorp.test',
+      cc: 'sales@vendor.com, REP@VENDOR.COM, manager@vendor.com, Sales@Vendor.com, accounts@vendor.com, buyer@clientcorp.test',
+    });
+
+    expect(res).toMatchObject({ sent: true, status: 'sent' });
+    expect(sends).toHaveLength(1);
+    expect(sends[0].raw).toContain('To: rep@vendor.com');
+    expect(sends[0].raw).toContain('Cc: sales@vendor.com, manager@vendor.com, accounts@vendor.com');
+  });
 });
