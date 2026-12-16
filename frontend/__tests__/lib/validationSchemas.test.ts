@@ -43,6 +43,9 @@ import {
   ACCOUNT_DOCUMENT_UPLOAD_SCHEMA,
   SELLER_ADD_QUOTE_CREDITS_SCHEMA,
   BUYER_CREDIT_APPROVAL_REQUEST_SCHEMA,
+  OFFLINE_PAYMENT_REQUEST_SCHEMA,
+  isValidTwoDecimalPositiveAmount,
+  parseTwoDecimalAmount,
   findMissingPoDumpFields,
   findMissingPoDumpHeaders,
 } from '../../lib/validationSchemas';
@@ -1045,5 +1048,25 @@ describe('validateGstin & isGstValid', () => {
     );
     expect(preventB).toHaveBeenCalledTimes(1);
     expect(onMobile).toHaveBeenCalledWith('9381877098');
+  });
+
+  test('validates and parses two-decimal offline payment amounts accurately', () => {
+    expect(OFFLINE_PAYMENT_REQUEST_SCHEMA.maxDecimalPlaces).toBe(2);
+    expect(isValidTwoDecimalPositiveAmount('855.55')).toBe(true);
+    expect(isValidTwoDecimalPositiveAmount('8848.82')).toBe(true);
+    expect(isValidTwoDecimalPositiveAmount('855.5')).toBe(true);
+    expect(isValidTwoDecimalPositiveAmount('0.55')).toBe(true);
+    expect(isValidTwoDecimalPositiveAmount(25000)).toBe(true);
+
+    expect(isValidTwoDecimalPositiveAmount('855.555')).toBe(false);
+    expect(isValidTwoDecimalPositiveAmount('0')).toBe(false);
+    expect(isValidTwoDecimalPositiveAmount('-10.50')).toBe(false);
+    expect(isValidTwoDecimalPositiveAmount('')).toBe(false);
+    expect(isValidTwoDecimalPositiveAmount(null)).toBe(false);
+    expect(isValidTwoDecimalPositiveAmount('abc')).toBe(false);
+
+    expect(parseTwoDecimalAmount('8848.82')).toBe(8848.82);
+    expect(parseTwoDecimalAmount('855.55')).toBe(855.55);
+    expect(parseTwoDecimalAmount('855.555')).toBe(0);
   });
 });

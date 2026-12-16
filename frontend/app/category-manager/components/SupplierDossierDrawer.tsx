@@ -62,6 +62,7 @@ import type {
 } from '@/lib/types';
 import {
   formatCurrency,
+  formatCurrencyValue,
   formatIndianDateTime,
   CALL_OUTCOMES,
   FOLLOWUP_PRIORITIES,
@@ -84,7 +85,12 @@ import {
 } from '@/lib/constants';
 import { LoadingState, LoadingValue, SyncingIndicator } from '@/app/components/LoadingIndicators';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
-import { usablePan, OFFLINE_PAYMENT_UPLOAD_SCHEMA } from '@/lib/validationSchemas';
+import {
+  usablePan,
+  OFFLINE_PAYMENT_UPLOAD_SCHEMA,
+  isValidTwoDecimalPositiveAmount,
+  parseTwoDecimalAmount,
+} from '@/lib/validationSchemas';
 import { fetchSubscriptionPricing, type SubscriptionPricingResponse } from '@/lib/subscriptionPaymentClient';
 import {
   fetchSupplierCreditHistory,
@@ -381,7 +387,7 @@ export default function SupplierDossierDrawer({
   const [offlinePaymentDate, setOfflinePaymentDate] = useState<string>('');
   const [offlinePaymentType, setOfflinePaymentType] = useState<OfflinePaymentType>('NEFT / RTGS');
   const [offlineTransactionId, setOfflineTransactionId] = useState<string>('');
-  const [offlinePaymentAmount, setOfflinePaymentAmount] = useState<number>(0);
+  const [offlinePaymentAmount, setOfflinePaymentAmount] = useState<string>('');
   const [offlineSellerSourceMode, setOfflineSellerSourceMode] = useState<string>('Connect Model');
   const [offlineRemarks, setOfflineRemarks] = useState<string>('');
   const [offlineProofFile, setOfflineProofFile] = useState<File | null>(null);
@@ -393,6 +399,17 @@ export default function SupplierDossierDrawer({
   const offlineFileInputRef = useRef<HTMLInputElement>(null);
   const [offlineInitiatorName, setOfflineInitiatorName] = useState<string>('');
   const [offlineApproverName, setOfflineApproverName] = useState<string>('Srinu Sir');
+  const [offlinePaymentRefreshCount, setOfflinePaymentRefreshCount] = useState<number>(0);
+
+  const formatPaymentCurrency = useCallback((amount: number | null | undefined, currency?: string) => {
+    if (typeof amount !== 'number' || !Number.isFinite(amount)) return '—';
+    const rounded = Math.round(amount * 100) / 100;
+    const isWhole = Math.abs(rounded - Math.trunc(rounded)) < 1e-9;
+    return formatCurrencyValue(rounded, currency || 'INR', {
+      minimumFractionDigits: isWhole ? 0 : 2,
+      maximumFractionDigits: 2,
+    });
+  }, []);
 
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
@@ -808,10 +825,11 @@ export default function SupplierDossierDrawer({
       );
       return;
     }
-    if (offlinePaymentAmount <= 0) {
+    if (!isValidTwoDecimalPositiveAmount(offlinePaymentAmount)) {
       showToast(offlinePaymentStrings.validationAmountRequired, 'error');
       return;
     }
+    const parsedPaymentAmount = parseTwoDecimalAmount(offlinePaymentAmount);
     const effectiveInitiator = offlineInitiatorName.trim();
     if (!effectiveInitiator) {
       showToast(offlinePaymentStrings.validationInitiatorRequired, 'error');
@@ -828,7 +846,7 @@ export default function SupplierDossierDrawer({
       seller.id,
       seller.name,
       'Offline Payments',
-      offlinePaymentAmount,
+      parsedPaymentAmount,
       offlinePaymentDate,
       offlinePaymentType,
       offlineTransactionId,
@@ -845,8 +863,8 @@ export default function SupplierDossierDrawer({
     try {
       const payload: RequestSellerQuoteCreditApprovalPayload = {
         requestType: 'Offline Payments',
-        amount: offlinePaymentAmount,
-        paymentAmount: offlinePaymentAmount,
+        amount: parsedPaymentAmount,
+        paymentAmount: parsedPaymentAmount,
         paymentDate: offlinePaymentDate,
         paymentType: offlinePaymentType,
         transactionId: offlinePaymentType !== 'Cash' ? offlineTransactionId.trim() : undefined,
@@ -876,10 +894,11 @@ export default function SupplierDossierDrawer({
         );
         setIsAddCreditModalOpen(false);
         setIsAddQuoteCreditsModalOpen(false);
-        setOfflinePaymentAmount(0);
+        setOfflinePaymentAmount('');
         setOfflineTransactionId('');
         handleRemoveOfflineProof();
         setOfflineRemarks('');
+        setOfflinePaymentRefreshCount((prev) => prev + 1);
       } else {
         showToast(
           res.error || offlinePaymentStrings.toastError,
@@ -1305,19 +1324,19 @@ export default function SupplierDossierDrawer({
   }, [seller.id]);
 
   useEffect(() => {
-    if (dossierTab === 'payments') {
+    if (dossierTab === 'payments' || offlinePaymentRefreshCount > 0) {
       loadPaymentHistory();
     }
-  }, [dossierTab, loadPaymentHistory]);
+  }, [dossierTab, loadPaymentHistory, offlinePaymentRefreshCount]);
 
   const filteredPayments = useMemo(() => {
     const q = paymentSearch.toLowerCase();
     return payments.filter((p) => {
       const matchSearch =
         !q ||
-        p.invoiceNo.toLowerCase().includes(q) ||
+        (p.invoiceNo || '').toLowerCase().includes(q) ||
         (p.description ? p.description.toLowerCase().includes(q) : false);
-      const matchStatus = paymentStatusFilter === 'all' || p.status.toUpperCase() === paymentStatusFilter.toUpperCase();
+      const matchStatus = paymentStatusFilter === 'all' || (p.status || '').toUpperCase() === paymentStatusFilter.toUpperCase();
       return matchSearch && matchStatus;
     });
   }, [payments, paymentSearch, paymentStatusFilter]);
@@ -1466,7 +1485,7 @@ export default function SupplierDossierDrawer({
                               setOfflinePaymentDate('');
                               setOfflinePaymentType('NEFT / RTGS');
                               setOfflineTransactionId('');
-                              setOfflinePaymentAmount(0);
+                              setOfflinePaymentAmount('');
                               setOfflineSellerSourceMode('Connect Model');
                               handleRemoveOfflineProof();
                               setOfflineRemarks('');
@@ -2219,7 +2238,7 @@ export default function SupplierDossierDrawer({
                 <span className="text-xs text-slate-400 font-medium">{strings.payments.totalPaid}</span>
                 <div className="text-2xl font-bold text-slate-900 dark:text-white mt-1">
                   <LoadingValue loading={isPaymentSummaryFirstLoad} size={FIGURE_SPINNER_SIZE}>
-                    {paymentSummary?.totalAmountPaid != null ? formatCurrency(paymentSummary.totalAmountPaid) : EMPTY_VALUE}
+                    {paymentSummary?.totalAmountPaid != null ? formatPaymentCurrency(paymentSummary.totalAmountPaid) : EMPTY_VALUE}
                   </LoadingValue>
                 </div>
                 
@@ -2347,10 +2366,11 @@ export default function SupplierDossierDrawer({
                             {p.description}
                           </td>
                           <td className="px-3.5 py-2.5 font-bold text-slate-900 dark:text-white">
-                            {formatCurrency(p.amount)}
+                            {formatPaymentCurrency(p.amount, p.currency)}
                           </td>
                           <td className="px-3.5 py-2.5 text-slate-600 dark:text-slate-400">
-                            {p.gateway}
+                            <span>{p.gateway}</span>
+                            {p.paymentMethod && <span className="block text-[10px] text-slate-400">{p.paymentMethod}</span>}
                           </td>
                           <td className="px-3.5 py-2.5">
                             <span
@@ -4183,17 +4203,19 @@ export default function SupplierDossierDrawer({
                         <input
                           id="offline-payment-amount"
                           type="number"
-                          min="1"
-                          step="any"
-                          value={offlinePaymentAmount || ''}
-                          onChange={(e) => {
-                            const val = parseFloat(e.target.value);
-                            setOfflinePaymentAmount(isNaN(val) ? 0 : val);
-                          }}
+                          min="0.01"
+                          step="0.01"
+                          value={offlinePaymentAmount}
+                          onChange={(e) => setOfflinePaymentAmount(e.target.value)}
                           placeholder={offlinePaymentStrings.paymentAmountPlaceholder}
                           className="w-full px-3 py-1.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white font-bold focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 text-xs"
                           required
                         />
+                        {offlinePaymentAmount.trim() !== '' && !isValidTwoDecimalPositiveAmount(offlinePaymentAmount) && (
+                          <p className="mt-1 text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                            {offlinePaymentStrings.validationAmountRequired}
+                          </p>
+                        )}
                       </div>
                     </div>
 

@@ -12248,6 +12248,21 @@ change this  in both catgeory manger , Admin and buyer side whenevery is this pr
 and create the pr and pass all the coverages
 ```
 
+## 2026-12-16T10:12:21+05:30
+
+```text
+in action center in offline paymnet they enter the price in decimanl like 855.55 after point only 2 digits it is showing invalid  and after approval mode  2 or mode1 paymnet the buyer /vendor account not change the subscription mode?
+```
+
+## 2026-12-16T11:24:33+05:30
+
+```text
+After or before approve the paymnet deatils are not showing while uplaod in offline payment the details should show in payments section in buyer/vendor Dossar
+
+create the pr for this entire offline paymnet mode update and paymnet history and pass all the covergaes
+```
+
+## 2026-12-16T12:25:03+05:30
 
 ## 2026-12-16T11:11:20+05:30
 
@@ -12283,6 +12298,13 @@ Keep the exact existing UI design, colors (#0B63F6, #F4F7FB, #FFFFFF, #0F172A), 
 continue
 ```
 
+## 2026-12-16T13:06:17+05:30
+
+```text
+continue?
+```
+
+## 2026-12-16T13:17:48+05:30
 ## 2026-12-16T12:58:19+05:30
 
 ```text
@@ -12295,12 +12317,23 @@ create the pr and pass all the coverages pr checks and gemini check and conversa
 continue
 ```
 
+## 2026-12-16T13:18:01+05:30
 ## 2026-12-16T13:30:45+05:30
 
 ```text
 continue
 ```
 
+## 2026-12-16T15:47:42+05:30
+
+```text
+continu
+```
+
+## 2026-12-16T18:03:55+05:30
+
+```text
+continue please completed this very fast
 
 ## 2026-12-16T15:51:29+05:30
 

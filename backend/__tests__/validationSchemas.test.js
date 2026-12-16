@@ -849,5 +849,85 @@ describe('Ticket and batch chaser schema contract', () => {
       expect(tooLongRes.isValid).toBe(false);
       expect(tooLongRes.errors.search).toContain(String(VENDOR_DIRECTORY_SEARCH_MAX_LENGTH));
     });
+
+    test('accepts up to 2 decimal places for Offline Payments and rejects >2 decimals or non-positive values', () => {
+      for (const validAmt of [855.55, 8848.82, 855.5, 0.55, 25000]) {
+        const res = validatePayload(VALIDATION_SCHEMAS.buyerCreditApprovalRequest, {
+          requestType: 'Offline Payments',
+          amount: validAmt,
+          paymentAmount: validAmt,
+          approverName: 'Sudheer Sir',
+        });
+        expect(res.isValid).toBe(true);
+      }
+
+      const amountOnlyRes = validatePayload(VALIDATION_SCHEMAS.buyerCreditApprovalRequest, {
+        requestType: 'Offline Payments',
+        amount: 855.55,
+        approverName: 'Sudheer Sir',
+      });
+      expect(amountOnlyRes.isValid).toBe(true);
+
+      const paymentOnlyRes = validatePayload(VALIDATION_SCHEMAS.buyerCreditApprovalRequest, {
+        requestType: 'Offline Payments',
+        paymentAmount: 8848.82,
+        approverName: 'Sudheer Sir',
+      });
+      expect(paymentOnlyRes.isValid).toBe(true);
+
+      for (const badAmt of [855.555, 0]) {
+        const res = validatePayload(VALIDATION_SCHEMAS.buyerCreditApprovalRequest, {
+          requestType: 'Offline Payments',
+          amount: badAmt,
+          paymentAmount: badAmt,
+          approverName: 'Sudheer Sir',
+        });
+        expect(res.isValid).toBe(false);
+        expect(res.errors.paymentAmount || res.errors.amount).toContain('up to 2 decimal places');
+      }
+
+      const negRes = validatePayload(VALIDATION_SCHEMAS.buyerCreditApprovalRequest, {
+        requestType: 'Offline Payments',
+        amount: -5.25,
+        paymentAmount: -5.25,
+        approverName: 'Sudheer Sir',
+      });
+      expect(negRes.isValid).toBe(false);
+      expect(negRes.errors.paymentAmount || negRes.errors.amount).toBeDefined();
+
+      const creditDecimalRes = validatePayload(VALIDATION_SCHEMAS.buyerCreditApprovalRequest, {
+        requestType: 'Buyer Credit Addition',
+        amount: 855.55,
+        approverName: 'Sudheer Sir',
+      });
+      expect(creditDecimalRes.isValid).toBe(false);
+      expect(creditDecimalRes.errors.amount).toBe('Credit amount must be a positive integer.');
+    });
+
+    test('resolves buyer and seller offline payment plans and formats decimal INR amounts', () => {
+      const {
+        resolveBuyerOfflinePaymentPlan,
+        resolveSellerOfflinePaymentPlan,
+        formatCurrencyAmount,
+      } = require('../src/config/constants');
+
+      expect(resolveBuyerOfflinePaymentPlan('Mode 1')).toEqual({ sourcingMode: 'mode_1', subscriptionPlan: 'version_1' });
+      expect(resolveBuyerOfflinePaymentPlan('Mode 2')).toEqual({ sourcingMode: 'mode_2', subscriptionPlan: 'version_2' });
+      expect(resolveBuyerOfflinePaymentPlan('mode_3')).toEqual({ sourcingMode: 'mode_3', subscriptionPlan: 'version_3' });
+      expect(resolveBuyerOfflinePaymentPlan('Mode 0')).toEqual({ sourcingMode: 'mode_0', subscriptionPlan: 'free_trial' });
+      expect(resolveBuyerOfflinePaymentPlan('v2')).toEqual({ sourcingMode: 'mode_2', subscriptionPlan: 'version_2' });
+      expect(resolveBuyerOfflinePaymentPlan('')).toBeNull();
+
+      expect(resolveSellerOfflinePaymentPlan('Connect Model')).toBe('connect');
+      expect(resolveSellerOfflinePaymentPlan('Select Model')).toBe('select');
+      expect(resolveSellerOfflinePaymentPlan('Mode 2')).toBe('select');
+      expect(resolveSellerOfflinePaymentPlan('Premium Model')).toBe('premium');
+      expect(resolveSellerOfflinePaymentPlan('')).toBeNull();
+
+      expect(formatCurrencyAmount(8848.82)).toBe('8,848.82');
+      expect(formatCurrencyAmount(855.5)).toBe('855.50');
+      expect(formatCurrencyAmount(25000)).toBe('25,000');
+      expect(formatCurrencyAmount('invalid')).toBe('0');
+    });
   });
 });

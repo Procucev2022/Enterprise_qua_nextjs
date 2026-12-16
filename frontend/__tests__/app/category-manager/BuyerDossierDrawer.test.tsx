@@ -2344,6 +2344,14 @@ test('Payments tab renders exactly 4 summary cards and removes refund summary ca
       fireEvent.click(screen.getByTestId('request-type-dropdown-btn'));
       fireEvent.click(screen.getByRole('menuitem', { name: 'Offline Payments' }));
       signInAndChooseApprover();
+      const offlineInitSelect = document.getElementById('offline-initiator-select') as HTMLSelectElement;
+      if (offlineInitSelect) {
+        fireEvent.change(offlineInitSelect, { target: { value: 'Other' } });
+        const customInit = document.getElementById('offline-initiator-select-custom') as HTMLInputElement;
+        if (customInit) {
+          fireEvent.change(customInit, { target: { value: 'Sudheer' } });
+        }
+      }
 
       expect(screen.getByText('Request Offline Payment Approval')).toBeInTheDocument();
       const dateInput = document.getElementById('offline-payment-date') as HTMLInputElement;
@@ -2379,6 +2387,134 @@ test('Payments tab renders exactly 4 summary cards and removes refund summary ca
           })
         );
       });
+    });
+
+    test('accepts 2-decimal amounts (e.g. 8848.82) and shows validation feedback for >2 decimals in Offline Payments', async () => {
+      render(
+        <BuyerDossierDrawer
+          buyer={mockBuyer}
+          onClose={onCloseMock}
+          onSelectRFQ={onSelectRFQMock}
+          buyerRfqs={mockRfqs}
+        />
+      );
+
+      fireEvent.click(screen.getByTestId('request-type-dropdown-btn'));
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Offline Payments' }));
+      signInAndChooseApprover();
+      const offlineInitSelect = document.getElementById('offline-initiator-select') as HTMLSelectElement;
+      if (offlineInitSelect) {
+        fireEvent.change(offlineInitSelect, { target: { value: 'Other' } });
+        const customInit = document.getElementById('offline-initiator-select-custom') as HTMLInputElement;
+        if (customInit) {
+          fireEvent.change(customInit, { target: { value: 'Sudheer' } });
+        }
+      }
+
+      fireEvent.change(document.getElementById('offline-payment-date') as HTMLInputElement, {
+        target: { value: '2026-12-01' },
+      });
+      fireEvent.change(document.getElementById('offline-transaction-id') as HTMLInputElement, {
+        target: { value: 'UTR-884882' },
+      });
+
+      const amountInput = document.getElementById('offline-payment-amount') as HTMLInputElement;
+      const submitBtn = screen.getByRole('button', { name: /Submit for Approval/i });
+
+      // >2 decimals rejected with inline error and toast
+      fireEvent.change(amountInput, { target: { value: '855.555' } });
+      expect(screen.getByText(/up to 2 decimal places/i)).toBeInTheDocument();
+      expect(submitBtn).toBeDisabled();
+      fireEvent.submit(submitBtn.closest('form') as HTMLFormElement);
+      expect(accountDocsClient.requestBuyerCreditApproval).not.toHaveBeenCalled();
+
+      // Exact 2 decimals accepted cleanly
+      fireEvent.change(amountInput, { target: { value: '8848.82' } });
+      expect(submitBtn).toBeEnabled();
+      fireEvent.submit(submitBtn.closest('form') as HTMLFormElement);
+
+      await waitFor(() => {
+        expect(accountDocsClient.requestBuyerCreditApproval).toHaveBeenCalledWith(
+          'buyer-acc-1789811073812-ux3',
+          expect.objectContaining({
+            requestType: 'Offline Payments',
+            amount: 8848.82,
+            paymentAmount: 8848.82,
+            transactionId: 'UTR-884882',
+          })
+        );
+      });
+
+      // Uploading/submitting an offline payment triggers payment history refresh
+      await waitFor(() => {
+        expect(buyerProfileClient.fetchBuyerPaymentHistory).toHaveBeenCalledWith('buyer-acc-1789811073812-ux3');
+      });
+    });
+
+    test('displays pending and approved offline payment records with decimal amounts in Payments tab and Details modal', async () => {
+      (buyerProfileClient.fetchBuyerPaymentHistory as jest.Mock).mockResolvedValueOnce({
+        success: true,
+        summary: {
+          totalAmountPaid: 8848.82,
+          totalSuccessfulPayments: 1,
+          pendingPayments: 1,
+          failedPayments: 0,
+          totalRefundedAmount: 0,
+        },
+        payments: [
+          {
+            id: 'tsk-off-paid',
+            paymentId: 'tsk-off-paid',
+            invoiceNo: 'UTR-PAID-8848',
+            transactionDate: '2026-12-16',
+            description: 'Offline Payment (Mode 2)',
+            subscriptionPlan: 'version_2',
+            sourcingMode: 'Mode 2',
+            amount: 8848.82,
+            currency: 'INR',
+            gateway: 'Offline Payment',
+            paymentMethod: 'NEFT / RTGS',
+            status: 'PAID',
+            initiatedBy: 'Sudheer',
+            approvedBy: 'Sudheer Sir',
+          },
+          {
+            id: 'tsk-off-pend',
+            paymentId: 'tsk-off-pend',
+            invoiceNo: 'UTR-PEND-855',
+            transactionDate: '2026-12-15',
+            description: 'Offline Payment (Mode 1)',
+            subscriptionPlan: 'version_1',
+            sourcingMode: 'Mode 1',
+            amount: 855.55,
+            currency: 'INR',
+            gateway: 'Offline Payment',
+            paymentMethod: 'UPI',
+            status: 'PENDING',
+          },
+        ],
+      });
+
+      render(
+        <BuyerDossierDrawer
+          buyer={mockBuyer}
+          initialTab="payments"
+          onClose={onCloseMock}
+          onSelectRFQ={onSelectRFQMock}
+          buyerRfqs={mockRfqs}
+        />
+      );
+
+      expect(await screen.findByText('UTR-PAID-8848')).toBeInTheDocument();
+      expect(screen.getByText('UTR-PEND-855')).toBeInTheDocument();
+      expect(screen.getAllByText('₹8,848.82').length).toBeGreaterThanOrEqual(2);
+      expect(screen.getByText('₹855.55')).toBeInTheDocument();
+
+      const detailsBtns = screen.getAllByRole('button', { name: 'Details' });
+      fireEvent.click(detailsBtns[0]);
+      expect(await screen.findByText('Mode 2')).toBeInTheDocument();
+      expect(screen.getByText('Sudheer')).toBeInTheDocument();
+      expect(screen.getByText('Sudheer Sir')).toBeInTheDocument();
     });
 
     test('popup does not close when interacting with inputs, dropdowns, and buttons inside it; closes on backdrop click, X button, or Escape', () => {
@@ -2693,6 +2829,209 @@ test('Payments tab renders exactly 4 summary cards and removes refund summary ca
 
       expect(screen.queryByText(/Update Failed/i)).toBeNull();
       expect(screen.queryByText(/You do not have permission to modify buyer accounts/i)).toBeNull();
+    });
+  });
+
+  describe('Offline payments decimal validation, Cash flow & payment history branch coverage', () => {
+    it('supports Cash offline payment with 2 decimals, flags 3 decimals inline, and refreshes payments history', async () => {
+      (buyerProfileClient.fetchBuyerPaymentHistory as jest.Mock).mockResolvedValue({
+        success: true,
+        summary: {
+          totalAmountPaid: 0,
+          totalSuccessfulPayments: 0,
+          pendingPayments: 1,
+          failedPayments: 0,
+          totalRefundedAmount: 0,
+        },
+        payments: [],
+      });
+
+      render(
+        <BuyerDossierDrawer
+          buyer={mockBuyer}
+          onClose={onCloseMock}
+          onSelectRFQ={onSelectRFQMock}
+          initialTab="payments"
+        />
+      );
+
+      await waitFor(() => {
+        expect(buyerProfileClient.fetchBuyerPaymentHistory).toHaveBeenCalledTimes(1);
+      });
+
+      fireEvent.click(screen.getByTestId('request-type-dropdown-btn'));
+      fireEvent.click(screen.getByRole('menuitem', { name: /Offline Payments/i }));
+
+      const amountInput = screen.getByLabelText(/Payment Amount/i);
+      fireEvent.change(amountInput, { target: { value: '855.555' } });
+      expect(
+        screen.getByText(UI_STRINGS.buyerDirectory.dossier.creditApproval.offlinePaymentWorkflow.validationAmountRequired)
+      ).toBeInTheDocument();
+
+      // Switch to Cash so transaction ID is not required
+      fireEvent.change(screen.getByLabelText(/Payment Type/i), { target: { value: 'Cash' } });
+      fireEvent.change(amountInput, { target: { value: '855.55' } });
+
+      // Exercise offline proof upload button and file guards via data-testid
+      fireEvent.click(screen.getByRole('button', { name: /Upload Payment Proof/i }));
+      const fileInput = screen.getByTestId('offline-proof-file-input');
+      fireEvent.change(fileInput, { target: { files: [] } });
+      fireEvent.change(fileInput, {
+        target: { files: [new File(['bad'], 'receipt.txt', { type: 'text/plain' })] },
+      });
+      const bigPng = new File(['x'], 'big.png', { type: 'image/png' });
+      Object.defineProperty(bigPng, 'size', { value: 11 * 1024 * 1024 });
+      fireEvent.change(fileInput, { target: { files: [bigPng] } });
+      fireEvent.change(fileInput, {
+        target: { files: [new File(['img'], 'slip.jpg', { type: '' })] },
+      });
+
+      // Select initiator and approver
+      const initiatorSelect = screen.getByLabelText(/Initiated By/i);
+      fireEvent.change(initiatorSelect, { target: { value: '__other__' } });
+      fireEvent.change(screen.getByPlaceholderText(/Enter initiator name/i), { target: { value: 'Sudheer' } });
+
+      const approverSelect = screen.getByLabelText(/Assigned Approver/i);
+      fireEvent.change(approverSelect, { target: { value: 'Sudheer Sir' } });
+
+      // First test { success: false } without error property (fallback message)
+      (accountDocsClient.requestBuyerCreditApproval as jest.Mock).mockResolvedValueOnce({
+        success: false,
+      });
+      fireEvent.click(screen.getByRole('button', { name: /Submit for Approval/i }));
+      await waitFor(() => {
+        expect(screen.getByText(UI_STRINGS.buyerDirectory.dossier.creditApproval.offlinePaymentWorkflow.toastError)).toBeInTheDocument();
+      });
+
+      (accountDocsClient.requestBuyerCreditApproval as jest.Mock).mockResolvedValueOnce({
+        success: true,
+      });
+
+      fireEvent.click(screen.getByRole('button', { name: /Submit for Approval/i }));
+
+      await waitFor(() => {
+        expect(accountDocsClient.requestBuyerCreditApproval).toHaveBeenCalledWith(
+          mockBuyer.id,
+          expect.objectContaining({
+            requestType: 'Offline Payments',
+            amount: 855.55,
+            paymentAmount: 855.55,
+            paymentType: 'Cash',
+            transactionId: undefined,
+            paymentReference: undefined,
+          })
+        );
+      });
+
+      // Triggers auto-refresh of payment history after submission
+      await waitFor(() => {
+        expect((buyerProfileClient.fetchBuyerPaymentHistory as jest.Mock).mock.calls.length).toBeGreaterThanOrEqual(2);
+      });
+    });
+
+    it('filters offline payment rows with nullable fields and renders PENDING/FAILED details modal without receipt', async () => {
+      (buyerProfileClient.fetchBuyerPaymentHistory as jest.Mock).mockResolvedValueOnce({
+        success: true,
+        summary: {
+          totalAmountPaid: 0,
+          totalSuccessfulPayments: 0,
+          pendingPayments: 1,
+          failedPayments: 1,
+          totalRefundedAmount: 0,
+        },
+        payments: [
+          {
+            id: 'off-pending-1',
+            paymentId: null as any,
+            invoiceNo: null as any,
+            description: 'Offline Payment • Mode 2 (NEFT / RTGS)',
+            subscriptionPlan: 'Version_2',
+            sourcingMode: 'Mode 2',
+            amount: 8848.82,
+            currency: 'INR',
+            status: 'PENDING',
+            gateway: 'Offline Payment',
+            paymentMethod: 'NEFT / RTGS',
+            initiatedBy: 'Sudheer',
+            approvedBy: 'Sudheer Sir',
+            receiptUrl: null,
+            transactionDate: '2026-12-15T10:00:00Z',
+          },
+          {
+            id: 'off-failed-2',
+            paymentId: undefined as any,
+            invoiceNo: undefined as any,
+            description: '',
+            subscriptionPlan: null as any,
+            amount: null,
+            currency: 'INR',
+            status: '' as any,
+            gateway: 'Offline Payment',
+            paymentMethod: '',
+            receiptUrl: null,
+            transactionDate: null,
+          },
+        ],
+      });
+
+      render(
+        <BuyerDossierDrawer
+          buyer={mockBuyer}
+          onClose={onCloseMock}
+          onSelectRFQ={onSelectRFQMock}
+          initialTab="payments"
+        />
+      );
+
+      await waitFor(() => {
+        expect(screen.getByText('Offline Payment • Mode 2 (NEFT / RTGS)')).toBeInTheDocument();
+      });
+
+      // Search filters across null invoiceNo/paymentId/description safely
+      const searchInput = screen.getByPlaceholderText(/Search payments by invoice or description/i);
+      fireEvent.change(searchInput, { target: { value: 'nonexistent-query' } });
+      expect(screen.queryByText('Offline Payment • Mode 2 (NEFT / RTGS)')).toBeNull();
+      fireEvent.change(searchInput, { target: { value: '' } });
+
+      // Status filter & sort toggle
+      fireEvent.change(screen.getByLabelText('Filter payments by status'), { target: { value: 'PENDING' } });
+      expect(screen.getByText('Offline Payment • Mode 2 (NEFT / RTGS)')).toBeInTheDocument();
+      fireEvent.change(screen.getByLabelText('Filter payments by status'), { target: { value: 'all' } });
+      fireEvent.click(screen.getByRole('button', { name: /Newest First/i }));
+      fireEvent.click(screen.getByRole('button', { name: /Oldest First/i }));
+
+      // View PENDING offline payment details modal and close via outer backdrop click
+      const detailButtons = screen.getAllByRole('button', { name: 'Details' });
+      fireEvent.click(detailButtons[0]);
+      expect(screen.getByText('Payment Record Details')).toBeInTheDocument();
+      expect(screen.getByText('Mode 2')).toBeInTheDocument();
+      expect(screen.getByText('Sudheer')).toBeInTheDocument();
+      expect(screen.getByText('Sudheer Sir')).toBeInTheDocument();
+      expect(screen.queryByText('Download Invoice')).toBeNull();
+
+      const modalOverlay = screen.getByText('Payment Record Details').closest('[role="dialog"]');
+      if (modalOverlay) fireEvent.click(modalOverlay);
+      expect(screen.queryByText('Payment Record Details')).toBeNull();
+    });
+
+    it('renders active trial quota subtext when trialActive is enabled on profile tab', async () => {
+      const futureEnd = new Date(Date.now() + 36 * 60 * 60 * 1000).toISOString();
+      render(
+        <BuyerDossierDrawer
+          buyer={{
+            ...mockBuyer,
+            trialActive: true,
+            trialEndDate: futureEnd,
+          }}
+          onClose={onCloseMock}
+          onSelectRFQ={onSelectRFQMock}
+          initialTab="profile"
+        />
+      );
+
+      await waitFor(() => {
+        expect(screen.getByText(/Available Quota/i)).toBeInTheDocument();
+      });
     });
   });
 

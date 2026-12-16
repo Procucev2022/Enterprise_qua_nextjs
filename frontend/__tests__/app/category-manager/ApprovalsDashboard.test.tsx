@@ -1207,7 +1207,7 @@ describe('ApprovalsDashboard', () => {
           payment_date: '2026-11-15',
           payment_type: 'NEFT',
           transaction_id: 'TXN-OFFLINE-999',
-          payment_amount: 50000,
+          payment_amount: 50000.75,
           proof_file_name: 'receipt.pdf',
           proof_file_url: 'https://example.com/receipt.pdf',
         },
@@ -1318,6 +1318,7 @@ describe('ApprovalsDashboard', () => {
     expect(screen.getByText('NEFT')).toBeInTheDocument();
     expect(screen.getByText('TXN-OFFLINE-999')).toBeInTheDocument();
     expect(screen.getByText('receipt.pdf')).toBeInTheDocument();
+    expect(screen.getByText('₹50,000.75')).toBeInTheDocument();
     expect(screen.getByText('View / Download')).toHaveAttribute('href', 'https://example.com/receipt.pdf');
     fireEvent.click(screen.getByRole('button', { name: strings.closeDetails }));
 

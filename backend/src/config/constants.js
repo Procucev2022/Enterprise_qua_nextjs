@@ -215,6 +215,85 @@ const RFQ_MODE_MAP = Object.freeze({
  * Normalizes any sourcing mode value or alias (e.g. '0', 'mode_0', 'Mode 1')
  * to one of the canonical RFQ_MODES values, or null when unrecognized.
  */
+const BUYER_MODE_TO_SUBSCRIPTION_PLAN = Object.freeze({
+  [RFQ_MODES.MODE_0]: 'free_trial',
+  [RFQ_MODES.MODE_1]: 'version_1',
+  [RFQ_MODES.MODE_2]: 'version_2',
+  [RFQ_MODES.MODE_3]: 'version_3',
+});
+
+const BUYER_PLAN_ALIAS_MAP = Object.freeze({
+  free_trial: { sourcingMode: RFQ_MODES.MODE_0, subscriptionPlan: 'free_trial' },
+  'free trial': { sourcingMode: RFQ_MODES.MODE_0, subscriptionPlan: 'free_trial' },
+  v0: { sourcingMode: RFQ_MODES.MODE_0, subscriptionPlan: 'free_trial' },
+  v1: { sourcingMode: RFQ_MODES.MODE_1, subscriptionPlan: 'version_1' },
+  v2: { sourcingMode: RFQ_MODES.MODE_2, subscriptionPlan: 'version_2' },
+  v3: { sourcingMode: RFQ_MODES.MODE_3, subscriptionPlan: 'version_3' },
+});
+
+/**
+ * Resolves a buyer offline-payment mode label or identifier (e.g. 'Mode 2',
+ * 'mode_1', 'version_2') into canonical { sourcingMode, subscriptionPlan }.
+ */
+function resolveBuyerOfflinePaymentPlan(mode) {
+  if (mode === null || mode === undefined || mode === '') return null;
+  const normalizedMode = normalizeSourcingMode(mode);
+  if (normalizedMode && BUYER_MODE_TO_SUBSCRIPTION_PLAN[normalizedMode]) {
+    return {
+      sourcingMode: normalizedMode,
+      subscriptionPlan: BUYER_MODE_TO_SUBSCRIPTION_PLAN[normalizedMode],
+    };
+  }
+  const key = String(mode).trim().toLowerCase();
+  return BUYER_PLAN_ALIAS_MAP[key] || null;
+}
+
+const SELLER_MODE_TO_SUBSCRIPTION_PLAN = Object.freeze({
+  'connect model': 'connect',
+  connect: 'connect',
+  [RFQ_MODES.MODE_1]: 'connect',
+  'mode 1': 'connect',
+  version_1: 'connect',
+  v1: 'connect',
+  'select model': 'select',
+  select: 'select',
+  [RFQ_MODES.MODE_2]: 'select',
+  'mode 2': 'select',
+  version_2: 'select',
+  v2: 'select',
+  'premium model': 'premium',
+  premium: 'premium',
+  [RFQ_MODES.MODE_0]: 'premium',
+  'mode 0': 'premium',
+  free: 'premium',
+  free_trial: 'premium',
+});
+
+/**
+ * Resolves a seller offline-payment mode label (e.g. 'Connect Model', 'Select Model',
+ * 'Mode 1', 'Mode 2') into the canonical vendor subscriptionPlan ID, or null.
+ */
+function resolveSellerOfflinePaymentPlan(mode) {
+  if (mode === null || mode === undefined || mode === '') return null;
+  const key = String(mode).trim().toLowerCase();
+  return SELLER_MODE_TO_SUBSCRIPTION_PLAN[key] || null;
+}
+
+/**
+ * Formats an INR currency amount in en-IN locale while preserving fractional rupees
+ * up to 2 decimal places (e.g. 8848.82 -> "8,848.82", 855.5 -> "855.50", 25000 -> "25,000").
+ */
+function formatCurrencyAmount(value) {
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric)) return '0';
+  const rounded = Math.round(numeric * 100) / 100;
+  const isWhole = Math.abs(rounded - Math.trunc(rounded)) < 1e-9;
+  return rounded.toLocaleString('en-IN', {
+    minimumFractionDigits: isWhole ? 0 : 2,
+    maximumFractionDigits: 2,
+  });
+}
+
 function normalizeSourcingMode(mode) {
   if (mode === null || mode === undefined || mode === '') return null;
   const key = String(mode).trim().toLowerCase();
@@ -5527,5 +5606,10 @@ module.exports = {
   getCurrencyHeaderTag,
   formatCurrencyNumber,
   formatCurrencyValue,
+  BUYER_MODE_TO_SUBSCRIPTION_PLAN,
+  SELLER_MODE_TO_SUBSCRIPTION_PLAN,
+  resolveBuyerOfflinePaymentPlan,
+  resolveSellerOfflinePaymentPlan,
+  formatCurrencyAmount,
 };
 

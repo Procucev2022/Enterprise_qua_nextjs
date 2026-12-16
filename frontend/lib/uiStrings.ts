@@ -499,7 +499,7 @@ export const UI_STRINGS = {
           validationPaymentDateRequired: 'Payment date is mandatory.',
           validationPaymentTypeRequired: 'Payment type is mandatory.',
           validationTransactionIdRequired: 'Transaction ID is mandatory for {paymentType}.',
-          validationAmountRequired: 'Please enter a valid payment amount greater than 0.',
+          validationAmountRequired: 'Please enter a valid payment amount greater than 0 (up to 2 decimal places).',
           validationInitiatorRequired: 'Initiated by user is mandatory.',
           validationApproverRequired: 'Assigned approver is mandatory.',
           validationProofFormat: 'Please upload an image file in JPG, JPEG, or PNG format.',

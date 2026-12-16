@@ -1249,4 +1249,89 @@ describe('SupplierDossierDrawer - Seller Request Management Workflows', () => {
 
     unmount();
   });
+
+  it('Scenario 24: Validates 2-decimal offline payment amounts, submits Select Model offline payment, and shows offline history in Payments tab', async () => {
+    const supplierClient = jest.requireMock('@/lib/supplierProfileClient');
+    (supplierClient.fetchSupplierPaymentHistory as jest.Mock).mockResolvedValue({
+      success: true,
+      summary: {
+        totalAmountPaid: 0,
+        totalSuccessfulPayments: 0,
+        pendingPayments: 1,
+        failedPayments: 0,
+        totalRefundedAmount: 0,
+      },
+      payments: [
+        {
+          id: 'task-off-s1',
+          paymentId: 'task-off-s1',
+          invoiceNo: 'UTR-SELL-85555',
+          transactionDate: '2026-12-01',
+          description: 'Offline Payment (Select Model)',
+          subscriptionPlan: 'select',
+          amount: 855.55,
+          currency: 'INR',
+          gateway: 'Offline Payment',
+          paymentMethod: 'NEFT / RTGS',
+          status: 'PENDING',
+        },
+      ],
+    });
+
+    const { unmount } = render(<SupplierDossierDrawer seller={mockSeller} initialTab="profile" onClose={jest.fn()} />);
+
+    fireEvent.click(screen.getByTestId('request-type-dropdown-btn'));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Offline Payments' }));
+
+    fireEvent.change(document.getElementById('offline-payment-date') as HTMLInputElement, {
+      target: { value: '2026-12-01' },
+    });
+    fireEvent.change(document.getElementById('offline-transaction-id') as HTMLInputElement, {
+      target: { value: 'UTR-SELL-85555' },
+    });
+    fireEvent.change(document.getElementById('offline-sourcing-mode-select') as HTMLSelectElement, {
+      target: { value: 'Select Model' },
+    });
+    fireEvent.change(document.getElementById('offline-initiator') as HTMLSelectElement, {
+      target: { value: 'Other' },
+    });
+    fireEvent.change(document.getElementById('offline-initiator-custom') as HTMLInputElement, {
+      target: { value: 'Sudheer' },
+    });
+    fireEvent.change(document.getElementById('offline-approver') as HTMLSelectElement, {
+      target: { value: 'Sudheer Sir' },
+    });
+
+    const amountInput = document.getElementById('offline-payment-amount') as HTMLInputElement;
+    const submitBtn = screen.getByRole('button', { name: /Submit for Approval/i });
+
+    // >2 decimals rejected
+    fireEvent.change(amountInput, { target: { value: '855.555' } });
+    expect(screen.getByText(/up to 2 decimal places/i)).toBeInTheDocument();
+    fireEvent.submit(submitBtn.closest('form') as HTMLFormElement);
+    expect(requestSellerQuoteCreditApproval).not.toHaveBeenCalled();
+
+    // Valid 2-decimal amount submitted
+    fireEvent.change(amountInput, { target: { value: '855.55' } });
+    fireEvent.submit(submitBtn.closest('form') as HTMLFormElement);
+
+    await waitFor(() => {
+      expect(requestSellerQuoteCreditApproval).toHaveBeenCalledWith(
+        'vendor-seller-101',
+        expect.objectContaining({
+          requestType: 'Offline Payments',
+          amount: 855.55,
+          paymentAmount: 855.55,
+          sellerSourceMode: 'Select Model',
+        })
+      );
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Payments/i }));
+    expect(await screen.findByText('UTR-SELL-85555')).toBeInTheDocument();
+    expect(screen.getByText('₹855.55')).toBeInTheDocument();
+    expect(screen.getByText('NEFT / RTGS')).toBeInTheDocument();
+
+    unmount();
+  });
 });

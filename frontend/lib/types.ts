@@ -3735,6 +3735,8 @@ export interface BuyerPaymentTransaction {
   date?: string;
   description: string;
   subscriptionPlan: string;
+  sourcingMode?: string | null;
+  approvalStatus?: string;
   amount: number;
   currency: string;
   gateway: string;
@@ -3742,6 +3744,10 @@ export interface BuyerPaymentTransaction {
   status: string;
   gatewayRef?: string;
   receiptUrl?: string;
+  proofFileName?: string | null;
+  initiatedBy?: string | null;
+  approvedBy?: string | null;
+  remarks?: string | null;
 }
 
 export interface AccountDocument {
@@ -3857,6 +3863,8 @@ export interface SupplierPaymentTransaction {
   date?: string;
   description: string;
   subscriptionPlan: string;
+  sourcingMode?: string | null;
+  approvalStatus?: string;
   amount: number;
   currency: string;
   gateway: string;
@@ -3864,6 +3872,10 @@ export interface SupplierPaymentTransaction {
   status: string;
   gatewayRef?: string;
   receiptUrl?: string;
+  proofFileName?: string | null;
+  initiatedBy?: string | null;
+  approvedBy?: string | null;
+  remarks?: string | null;
 }
 
 export interface BuyerUploadedVendorItem {
