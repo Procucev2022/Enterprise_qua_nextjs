@@ -11,10 +11,15 @@ import {
   formatInrAmount,
 } from '@/app/buyer/buyerDashboardAnalytics';
 import { fetchBuyerDashboardVendorSummary } from '@/lib/rfqClient';
+import { fetchBuyerDashboardOverview } from '@/lib/buyerDashboardClient';
 import type { AIBotFeedItem, RFQItem } from '@/lib/types';
 
 jest.mock('@/lib/store', () => ({
   useApp: jest.fn(),
+}));
+
+jest.mock('@/lib/buyerDashboardClient', () => ({
+  fetchBuyerDashboardOverview: jest.fn().mockResolvedValue(null),
 }));
 
 jest.mock('@/lib/rfqClient', () => ({
@@ -801,7 +806,180 @@ describe('app/buyer/command-center.tsx & buyerDashboardAnalytics.ts', () => {
     );
     const tabs = screen.getAllByRole('tab', { name: strings.tabs.suppliers });
     fireEvent.click(tabs[1]);
+    await waitFor(() => expect(fetchBuyerDashboardVendorSummary).toHaveBeenCalled());
     fireEvent.click(screen.getAllByText(strings.suppliersTab.yourVendorsInvitedHeading)[1]);
     expect(screen.getByText(strings.suppliersTab.invitedPopupEmpty)).toBeInTheDocument();
+  });
+
+  it('uses DB-backed overview response when available, uses suppliersRfqMetrics on Suppliers tab, and lazy-loads ensureRFQs on RFQs tab', async () => {
+    const mockEnsureRFQs = jest.fn();
+    const overviewSnap = buildBuyerDashboardSnapshot({
+      rfqs: mockRfqs,
+      aiFeed: mockAiFeed,
+      dateRange: '7d',
+      selectedCategory: 'All categories',
+      useLiveData: true,
+    });
+    overviewSnap.activeRfqs = 81;
+
+    (fetchBuyerDashboardOverview as jest.Mock).mockResolvedValueOnce({
+      snapshot: overviewSnap,
+      categoryOptions: ['Valves', 'Motors'],
+    });
+    (fetchBuyerDashboardVendorSummary as jest.Mock).mockResolvedValueOnce({
+      yourVendorsCount: 71,
+      procucevNetworkVendorsCount: 633801,
+      networkCategoryCounts: { valves: 200 },
+      snapshotCutoffDate: '2026-12-15',
+      suppliersRfqMetrics: {
+        activeRfqsCount: 81,
+        yourQuotesReceived: 12,
+        procucevQuotesSourced: 24,
+        yourVendorsInvited: 31,
+        procucevVendorsInvited: 45,
+        rfqInvitedBreakdown: [
+          {
+            rfqId: 'rfq-81',
+            rfqNumber: 'RFQ-81',
+            title: 'Valves Bulk Order',
+            category: 'Valves',
+            yourVendorsInvited: 3,
+            procucevVendorsInvited: 4,
+          },
+        ],
+        rfqCategoryCounts: { Valves: 40 },
+        invitedCategoryCounts: { Valves: 76 },
+      },
+    });
+
+    (useApp as jest.Mock).mockReturnValue({
+      rfqs: [],
+      aiFeed: [],
+      setSelectedRFQForMatrix: mockSetSelectedRFQForMatrix,
+      selectedRFQForDeepDive: null,
+      setSelectedRFQForDeepDive: mockSetSelectedRFQForDeepDive,
+      deepDiveModalOpen: false,
+      setDeepDiveModalOpen: mockSetDeepDiveModalOpen,
+      openRFQDeepDive: mockOpenRFQDeepDive,
+      isLoadingRFQs: false,
+      isLoadingAIFeed: false,
+      ensureRFQs: mockEnsureRFQs,
+      ensureAIFeed: mockEnsureAIFeed,
+    });
+
+    render(
+      <CommandCenter
+        onNavigateToWizard={mockNavigateToWizard}
+        onNavigateToMatrix={mockNavigateToMatrix}
+      />
+    );
+
+    await waitFor(() => expect(screen.getByText('81')).toBeInTheDocument());
+    expect(screen.getByRole('option', { name: 'Valves' })).toBeInTheDocument();
+    expect(mockEnsureRFQs).not.toHaveBeenCalled();
+
+    // Activate Suppliers tab -> lazy loads vendor summary with 71 buyer vendors & DB RFQ counts
+    fireEvent.click(screen.getByRole('tab', { name: strings.tabs.suppliers }));
+    await waitFor(() => expect(screen.getByText('71')).toBeInTheDocument());
+    expect(screen.getByText('31')).toBeInTheDocument();
+    expect(screen.getByText('45')).toBeInTheDocument();
+
+    // Activate RFQs tab -> lazy loads ensureRFQs, then switch back to Suppliers (cache hit)
+    fireEvent.click(screen.getByRole('tab', { name: strings.tabs.rfqs }));
+    expect(mockEnsureRFQs).toHaveBeenCalledTimes(1);
+    const callCountBeforeCacheHit = (fetchBuyerDashboardVendorSummary as jest.Mock).mock.calls.length;
+    fireEvent.click(screen.getByRole('tab', { name: strings.tabs.suppliers }));
+    expect((fetchBuyerDashboardVendorSummary as jest.Mock).mock.calls.length).toBe(callCountBeforeCacheHit);
+
+    // Fallback metrics also classify assignedVendors and followUpData.vendors cleanly
+    const assignedFallbackMetrics = buildBuyerSuppliersDashboardMetrics({
+      rfqs: [
+        {
+          id: 'rfq-assigned',
+          rfqNumber: 'RFQ-A1',
+          title: 'Assigned Vendors Test',
+          category: 'Pipes',
+          status: 'ACTIVE',
+          sourcingMode: 'mode_2',
+          assignedVendors: [
+            { id: 'v-own', buyerAccountId: 'ba-1', vendorCategory: 'Client List' },
+            { id: 'v-net', vendorCategory: 'Procucev Network' },
+          ],
+          quotes: [],
+        } as unknown as RFQItem,
+        {
+          id: 'rfq-followup',
+          rfqNumber: 'RFQ-F1',
+          title: 'FollowUp Vendors Test',
+          category: 'Pipes',
+          status: 'ACTIVE',
+          sourcingMode: 'mode_2',
+          followUpData: {
+            vendors: [{ id: 'v-fu-own', addedByBuyerCompany: 'Acme', source: 'buyer_uploaded' }],
+          },
+          quotes: [],
+        } as unknown as RFQItem,
+      ],
+      vendorSummary: null,
+    });
+    expect(assignedFallbackMetrics.yourVendorsInvited).toBe(2);
+    expect(assignedFallbackMetrics.procucevVendorsInvited).toBe(1);
+
+    // Cover optional dbMetrics arrays/fields & full isBuyerOwnedEntry branches (procucev network / isBuyerUploaded / source variants)
+    const minimalDbMetrics = buildBuyerSuppliersDashboardMetrics({
+      rfqs: [],
+      vendorSummary: {
+        yourVendorsCount: 5,
+        procucevNetworkVendorsCount: 100,
+        networkCategoryCounts: { valves: 10, pumps: 5, cables: 4, pipes: 3, bolts: 2, others: 1, empty: 0 },
+        snapshotCutoffDate: null,
+        suppliersRfqMetrics: {
+          activeRfqsCount: 0,
+          yourQuotesReceived: 0,
+          procucevQuotesSourced: 0,
+          yourVendorsInvited: 0,
+          procucevVendorsInvited: 0,
+          rfqInvitedBreakdown: undefined as unknown as [],
+          rfqCategoryCounts: undefined as unknown as Record<string, number>,
+          invitedCategoryCounts: undefined as unknown as Record<string, number>,
+        },
+      },
+    });
+    expect(minimalDbMetrics.rfqInvitedBreakdown).toEqual([]);
+    expect(minimalDbMetrics.availableVendorCategories.length).toBe(6);
+
+    const ownershipBranches = buildBuyerSuppliersDashboardMetrics({
+      rfqs: [
+        {
+          id: 'rfq-own-branches',
+          rfqNumber: 'RFQ-OB',
+          title: 'Branch Ownership',
+          category: 'Pipes',
+          status: 'ACTIVE',
+          sourcingMode: 'mode_2',
+          assignedVendors: [
+            { id: 'v-up-true', isBuyerUploaded: true },
+            { id: 'v-up-false', isBuyerUploaded: false },
+            { id: 'v-net-cat', vendorCategory: 'Procucev - AI Rec' },
+            { id: 'v-src-bv', source: 'buyer_vendor' },
+            { id: 'v-src-net', source: 'procucev_network' },
+          ],
+          quotes: [
+            { vendorId: 'q-own', isBuyerUploaded: true, totalPrice: 100 },
+            { vendorId: 'q-net', isProcucevNetwork: true, totalPrice: 90 },
+          ],
+        } as unknown as RFQItem,
+      ],
+      vendorSummary: {
+        yourVendorsCount: 0,
+        procucevNetworkVendorsCount: 0,
+        networkCategoryCounts: { valves: 1, pumps: 1, cables: 1, pipes: 1, bolts: 1, seals: 1, motors: 1 },
+        snapshotCutoffDate: null,
+      },
+    });
+    expect(ownershipBranches.yourVendorsInvited).toBe(2);
+    expect(ownershipBranches.procucevVendorsInvited).toBe(3);
+    expect(ownershipBranches.yourQuotesReceived).toBe(1);
+    expect(ownershipBranches.procucevQuotesSourced).toBe(1);
   });
 });

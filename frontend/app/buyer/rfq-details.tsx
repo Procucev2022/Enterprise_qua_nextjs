@@ -2275,7 +2275,7 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
               </div>
               <p className="text-emerald-800/90 dark:text-emerald-300/90 text-xs mt-0.5">
                 Awarded to <span className="font-bold">{activeRfq.awardedVendor || 'Awarded Vendor'}</span>
-                {activeRfq.awardedAmount ? ` for ₹${Number(activeRfq.awardedAmount).toLocaleString()}` : ''}
+                {activeRfq.awardedAmount ? ` for ${formatCurrency(Number(activeRfq.awardedAmount), activeRfq.currency)}` : ''}
                 {(activeRfq as any).poIssueDate ? ` on ${(activeRfq as any).poIssueDate}` : ''}.
               </p>
             </div>
@@ -2388,7 +2388,7 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
           </Row>
           <Row label={DETAILS.budgetLabel}>
             {activeRfq.budget > 0 ? (
-              <span className="mono">{formatCurrency(activeRfq.budget)}</span>
+              <span className="mono">{formatCurrency(activeRfq.budget, activeRfq.currency)}</span>
             ) : (
               <span className="text-slate-400 dark:text-gray-500 font-normal">{DETAILS.unsetValue}</span>
             )}
@@ -3358,8 +3358,8 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
                           <td className="px-4 py-2.5 text-slate-700 dark:text-gray-300">
                             <span className="mono">{quote.vendorPhone || DETAILS.unsetValue}</span>
                           </td>
-                          <td className="px-4 py-2.5 text-right mono">{formatCurrency(quote.unitPrice)}</td>
-                          <td className="px-4 py-2.5 text-right mono font-bold">{formatCurrency(quote.totalPrice)}</td>
+                          <td className="px-4 py-2.5 text-right mono">{formatCurrency(quote.unitPrice, activeRfq.currency)}</td>
+                          <td className="px-4 py-2.5 text-right mono font-bold">{formatCurrency(quote.totalPrice, activeRfq.currency)}</td>
                           <td className="px-4 py-2.5">{formatString(DETAILS.leadTimeDays, { days: quote.leadTimeDays })}</td>
                           <td className="px-4 py-2.5 text-slate-500 dark:text-gray-400">{quote.complianceStatus}</td>
                           <td className="px-4 py-2.5 text-center mono font-bold text-emerald-700 dark:text-emerald-400">
@@ -3428,10 +3428,10 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
                                             {li.quantity.toLocaleString('en-IN')} {li.unit || ''}
                                           </td>
                                           <td className="py-1.5 px-2.5 text-right text-slate-800 dark:text-gray-200 mono font-medium">
-                                            {formatCurrency(li.unitPrice)}
+                                            {formatCurrency(li.unitPrice, activeRfq.currency)}
                                           </td>
                                           <td className="py-1.5 px-2.5 text-right text-slate-900 dark:text-white mono font-bold">
-                                            {formatCurrency(li.totalPrice)}
+                                            {formatCurrency(li.totalPrice, activeRfq.currency)}
                                           </td>
                                         </tr>
                                       ))}
@@ -3475,10 +3475,10 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
                       <span className="mono">{quote.vendorPhone || DETAILS.unsetValue}</span>
                     </CardField>
                     <CardField label={DETAILS.colUnitPrice}>
-                      <span className="mono">{formatCurrency(quote.unitPrice)}</span>
+                      <span className="mono">{formatCurrency(quote.unitPrice, activeRfq.currency)}</span>
                     </CardField>
                     <CardField label={DETAILS.colTotalPrice}>
-                      <span className="mono">{formatCurrency(quote.totalPrice)}</span>
+                      <span className="mono">{formatCurrency(quote.totalPrice, activeRfq.currency)}</span>
                     </CardField>
                     <CardField label={DETAILS.colLeadTime}>
                       {formatString(DETAILS.leadTimeDays, { days: quote.leadTimeDays })}
@@ -3527,11 +3527,11 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
                                 <div className="truncate">
                                   <div className="font-semibold text-slate-800 dark:text-gray-200 truncate">{li.itemName}</div>
                                   <div className="text-slate-500 dark:text-gray-400 mono">
-                                    {li.quantity.toLocaleString('en-IN')} {li.unit || ''} × {formatCurrency(li.unitPrice)}
+                                    {li.quantity.toLocaleString('en-IN')} {li.unit || ''} × {formatCurrency(li.unitPrice, activeRfq.currency)}
                                   </div>
                                 </div>
                                 <div className="font-bold text-slate-900 dark:text-white mono shrink-0">
-                                  {formatCurrency(li.totalPrice)}
+                                  {formatCurrency(li.totalPrice, activeRfq.currency)}
                                 </div>
                               </div>
                             ))}
@@ -4491,13 +4491,13 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
                 <div className="p-3 rounded-xl bg-slate-50 dark:bg-gray-800/60 border border-slate-200 dark:border-gray-700">
                   <span className="text-[10px] text-slate-400 block uppercase font-bold">Unit Price</span>
                   <span className="font-mono font-bold text-slate-900 dark:text-white text-sm mt-0.5 block">
-                    {formatCurrency(myQuote.unitPrice)}
+                    {formatCurrency(myQuote.unitPrice, activeRfq.currency)}
                   </span>
                 </div>
                 <div className="p-3 rounded-xl bg-emerald-50/50 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-800/40">
                   <span className="text-[10px] text-emerald-600 dark:text-emerald-400 block uppercase font-bold">Total Quote Price</span>
                   <span className="font-mono font-black text-emerald-700 dark:text-emerald-300 text-base mt-0.5 block">
-                    {formatCurrency(myQuote.totalPrice)}
+                    {formatCurrency(myQuote.totalPrice, activeRfq.currency)}
                   </span>
                 </div>
                 <div className="p-3 rounded-xl bg-slate-50 dark:bg-gray-800/60 border border-slate-200 dark:border-gray-700">
@@ -4553,8 +4553,8 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
                         {myQuote.lineItemQuotes.map((li: any, lIdx: number) => (
                           <tr key={li.lineItemId || lIdx}>
                             <td className="px-3 py-2 font-medium text-slate-800 dark:text-gray-200">{li.itemName || `Item ${lIdx + 1}`}</td>
-                            <td className="px-3 py-2 text-right font-mono text-slate-900 dark:text-white">{formatCurrency(li.unitPrice)}</td>
-                            <td className="px-3 py-2 text-right font-mono font-bold text-slate-900 dark:text-white">{formatCurrency(li.totalPrice || li.unitPrice)}</td>
+                            <td className="px-3 py-2 text-right font-mono text-slate-900 dark:text-white">{formatCurrency(li.unitPrice, activeRfq.currency)}</td>
+                            <td className="px-3 py-2 text-right font-mono font-bold text-slate-900 dark:text-white">{formatCurrency(li.totalPrice || li.unitPrice, activeRfq.currency)}</td>
                           </tr>
                         ))}
                       </tbody>

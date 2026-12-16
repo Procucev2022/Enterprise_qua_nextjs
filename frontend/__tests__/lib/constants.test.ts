@@ -5,6 +5,14 @@ import {
   RFQ_MODE_MAP,
   rfqVersionLabel,
   CURRENCY,
+  DEFAULT_CURRENCY,
+  SUPPORTED_CURRENCIES,
+  SUPPORTED_CURRENCY_CODES,
+  normalizeCurrencyCode,
+  getCurrencyConfig,
+  getCurrencySymbol,
+  formatCurrencyNumber,
+  formatCurrencyValue,
   formatCurrency,
   formatIndianNumber,
   formatIndianSlashDate,
@@ -1601,6 +1609,42 @@ describe('Indian address location extraction helpers', () => {
       expect(resolveFollowUpVendorPhone({ mobile: ' 9800011111 ' })).toBe('9800011111');
       expect(resolveFollowUpVendorPhone({ mobileNumber: ' 9800022222 ' })).toBe('9800022222');
       expect(resolveFollowUpVendorPhone({ phone: 'Not recorded', vendorPhone: '   ' })).toBeNull();
+    });
+  });
+
+  describe('5-currency registry and helpers', () => {
+    it('supports INR default plus USD, EUR, GBP, and AED with symbols and locale formatting', () => {
+      expect(DEFAULT_CURRENCY).toBe('INR');
+      expect(SUPPORTED_CURRENCY_CODES).toEqual(['INR', 'USD', 'EUR', 'GBP', 'AED']);
+      expect(SUPPORTED_CURRENCIES).toHaveLength(5);
+
+      expect(getCurrencySymbol('INR')).toBe('₹');
+      expect(getCurrencySymbol('USD')).toBe('$');
+      expect(getCurrencySymbol('EUR')).toBe('€');
+      expect(getCurrencySymbol('GBP')).toBe('£');
+      expect(getCurrencySymbol('AED')).toBe('AED');
+      expect(getCurrencyConfig('USD').locale).toBe('en-US');
+
+      expect(normalizeCurrencyCode(undefined)).toBe('INR');
+      expect(normalizeCurrencyCode(null)).toBe('INR');
+      expect(normalizeCurrencyCode('')).toBe('INR');
+      expect(normalizeCurrencyCode('UNKNOWN')).toBe('INR');
+      expect(normalizeCurrencyCode('eur')).toBe('EUR');
+      expect(normalizeCurrencyCode('$')).toBe('USD');
+      expect(normalizeCurrencyCode('£')).toBe('GBP');
+      expect(normalizeCurrencyCode(' aed ')).toBe('AED');
+
+      expect(formatCurrencyValue('NA', 'USD')).toBe('NA');
+      expect(formatCurrencyValue('—', 'EUR')).toBe('—');
+      expect(formatCurrencyValue('', 'INR')).toBe('—');
+      expect(formatCurrencyValue('not-num', 'GBP')).toBe('not-num');
+      expect(formatCurrencyValue(null, 'USD')).toBe('—');
+      expect(formatCurrencyValue('1,500', 'USD')).toBe('$1,500');
+      expect(formatCurrencyValue(-250, 'GBP')).toBe('-£250');
+      expect(formatCurrencyValue(3000, 'AED')).toBe('AED 3,000');
+      expect(formatCurrencyNumber(1234.5, 'USD', { minimumFractionDigits: 2 })).toBe('1,234.50');
+      expect(formatCurrencyNumber(Number.NaN, 'USD')).toBe('0');
+      expect(formatCurrency(Number.NaN, 'USD')).toBe('$0');
     });
   });
 });

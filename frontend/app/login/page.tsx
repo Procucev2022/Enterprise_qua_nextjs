@@ -255,9 +255,15 @@ function LoginPageContent() {
     const requiresFirstLoginOnboarding =
       (user.role === 'vendor' && Boolean(user.passwordChangeRequired)) ||
       (user.role === 'buyer' && Boolean(user.passwordChangeRequired || user.onboardingRequired));
-    // Deduped in store.tsx via dedupeRequest('bootstrap') so it coalesces with WorkspaceShell.
-    // Skip while mandatory first-login onboarding is active so /api/bootstrap is not fetched prematurely.
-    if (!requiresFirstLoginOnboarding && typeof refreshFromDB === 'function') {
+    const targetRoute =
+      redirectParam && redirectParam.startsWith('/')
+        ? redirectParam
+        : ROLE_LANDING_ROUTE[user.role] || ROLE_LANDING_ROUTE.buyer;
+    const isBuyerDashboardLanding =
+      user.role === 'buyer' && (targetRoute === '/buyer/dashboard' || targetRoute === '/buyer');
+    // Skip eager /api/bootstrap during first-login onboarding or lean /buyer/dashboard landing;
+    // WorkspaceShell + CommandCenter lazy-load dashboard overview and sub-tabs on demand.
+    if (!requiresFirstLoginOnboarding && !isBuyerDashboardLanding && typeof refreshFromDB === 'function') {
       void refreshFromDB();
     }
     showToast(
@@ -269,10 +275,6 @@ function LoginPageContent() {
       }),
       'success'
     );
-    const targetRoute =
-      redirectParam && redirectParam.startsWith('/')
-        ? redirectParam
-        : ROLE_LANDING_ROUTE[user.role] || ROLE_LANDING_ROUTE.buyer;
 
     router.replace(
       user.role === 'vendor' && user.passwordChangeRequired

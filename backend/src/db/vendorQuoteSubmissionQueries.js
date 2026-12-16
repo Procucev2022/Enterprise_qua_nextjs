@@ -8,6 +8,7 @@ const {
   VENDOR_PLAN_RFQ_QUOTA,
   EVENT_OUTBOX_TYPES,
   EVENT_OUTBOX_DEFERRED_STATUS,
+  normalizeCurrencyCode,
 } = require('../config/constants');
 const {
   quoteCreditState,
@@ -64,6 +65,21 @@ function getCreditDecision(vendor, options, existingLedger) {
     state,
     creditCharged: shouldCharge ? 1 : 0,
   };
+}
+
+const CC_EMAIL_PATTERN = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
+
+function sanitizeAcknowledgementCc(rawCc) {
+  if (typeof rawCc !== 'string' || !rawCc.trim()) return null;
+  const seen = new Set();
+  const valid = [];
+  for (const part of rawCc.split(',')) {
+    const email = part.trim().toLowerCase();
+    if (!email || !CC_EMAIL_PATTERN.test(email) || seen.has(email)) continue;
+    seen.add(email);
+    valid.push(email);
+  }
+  return valid.length > 0 ? valid.join(', ') : null;
 }
 
 function makeD1VendorQuoteSubmissionStatements(options) {
@@ -330,24 +346,34 @@ function makeD1VendorQuoteSubmissionStatements(options) {
     }] : []).concat(options.vendorQuoteAcknowledgementEventId ? [{
       text: `INSERT OR IGNORE INTO event_outbox
         (id, event_type, raw, status, available_at, created_at, updated_at)
-        SELECT $1, $2, json_object('rfqId', $3, 'quoteId', $4, 'recipientEmail', $5, 'recipientName', $6, 'buyerEmail', $7), 'pending',
+        SELECT $1, $2, json_object('rfqId', $3, 'quoteId', $4, 'recipientEmail', $5, 'recipientName', $6, 'buyerEmail', $7, 'cc', $8), 'pending',
+        SELECT $1, $2, json($3), 'pending',
           CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
         FROM rfqs r
-        WHERE r.id = $3 AND EXISTS (
+        WHERE r.id = $4 AND EXISTS (
           SELECT 1 FROM json_each(CASE
             WHEN json_type(r.raw, '$.quotes') = 'array' THEN json_extract(r.raw, '$.quotes')
             ELSE '[]'
           END) AS submitted_quote
-          WHERE CAST(json_extract(submitted_quote.value, '$.id') AS TEXT) = CAST($4 AS TEXT)
+          WHERE CAST(json_extract(submitted_quote.value, '$.id') AS TEXT) = CAST($5 AS TEXT)
         )`,
       params: [
         options.vendorQuoteAcknowledgementEventId,
         EVENT_OUTBOX_TYPES.RFQ_VENDOR_QUOTE_ACK_EMAIL,
+        JSON.stringify({
+          rfqId: options.rfqId,
+          quoteId: options.quoteId,
+          recipientEmail: options.vendorQuoteAcknowledgementRecipient,
+          recipientName: options.vendorQuoteAcknowledgementRecipientName || null,
+          buyerEmail: options.vendorQuoteAcknowledgementBuyerEmail || null,
+          cc: sanitizeAcknowledgementCc(options.vendorQuoteAcknowledgementCc),
+        }),
         options.rfqId,
         options.quoteId,
         options.vendorQuoteAcknowledgementRecipient,
         options.vendorQuoteAcknowledgementRecipientName || null,
         options.vendorQuoteAcknowledgementBuyerEmail || null,
+        sanitizeAcknowledgementCc(options.vendorQuoteAcknowledgementCc),
       ],
     }] : []).concat(options.buyerProfileReminderEventId ? [{
       text: `INSERT OR IGNORE INTO event_outbox
@@ -527,6 +553,7 @@ async function submitVendorQuoteOnPostgres(options) {
             recipientEmail: options.vendorQuoteAcknowledgementRecipient,
             recipientName: options.vendorQuoteAcknowledgementRecipientName || null,
             buyerEmail: options.vendorQuoteAcknowledgementBuyerEmail || null,
+            cc: sanitizeAcknowledgementCc(options.vendorQuoteAcknowledgementCc),
           }),
         ]
       );
@@ -632,13 +659,33 @@ async function submitVendorQuoteInDB(options) {
     throw error;
   }
 
+  const normalizedCurrency = normalizeCurrencyCode(options.updatedRFQ?.currency);
+  const normalizedUpdatedRFQ = options.updatedRFQ && typeof options.updatedRFQ === 'object'
+    ? {
+        ...options.updatedRFQ,
+        currency: normalizedCurrency,
+        ...(Array.isArray(options.updatedRFQ.quotes)
+          ? {
+              quotes: options.updatedRFQ.quotes.map((q) => (
+                q && typeof q === 'object'
+                  ? { ...q, currency: normalizeCurrencyCode(q.currency || normalizedCurrency) }
+                  : q
+              )),
+            }
+          : {}),
+      }
+    : options.updatedRFQ;
+  const scopedOptions = normalizedUpdatedRFQ !== options.updatedRFQ
+    ? { ...options, updatedRFQ: normalizedUpdatedRFQ }
+    : options;
+
   const binding = d1Bridge.getD1Binding();
   try {
     const result = binding
-      ? await submitVendorQuoteOnD1(options, binding)
+      ? await submitVendorQuoteOnD1(scopedOptions, binding)
       : d1Bridge.getD1HttpClient()
         ? (() => { throw Object.assign(new Error('Vendor quote submission requires PostgreSQL transactions or a Workers D1 atomic batch.'), { statusCode: 503, code: 'ATOMIC_PERSISTENCE_REQUIRED' }); })()
-        : await submitVendorQuoteOnPostgres(options);
+        : await submitVendorQuoteOnPostgres(scopedOptions);
     if (result && !result.conflict && !result.creditsExhausted && !result.notFound) {
       queryCache.invalidate('vendors');
       queryCache.invalidate('vendor_credits');

@@ -34,6 +34,7 @@ import {
   type PostOfficeDetail,
 } from './validationSchemas';
 import { UI_STRINGS, formatString } from './uiStrings';
+import { DEFAULT_CURRENCY, normalizeCurrencyCode } from './constants';
 import type {
   ExtractedEntity,
   ManualRFQForm,
@@ -213,6 +214,7 @@ export function createEmptyManualRFQForm(): ManualRFQForm {
     title: '',
     majorCategory: '',
     minorCategory: '',
+    currency: DEFAULT_CURRENCY,
     estimatedBudget: null,
     targetDeliveryDate: '',
     deliveryLocation: '',
@@ -546,6 +548,7 @@ export function toRFQCreatePayload(
     // Zero rather than null: the column is NOT NULL, and zero is rendered as
     // "not set" rather than as a real ceiling of nothing.
     budget: form.estimatedBudget === null ? 0 : Number(form.estimatedBudget),
+    currency: normalizeCurrencyCode(form.currency),
     targetDeliveryDate: clean(form.targetDeliveryDate),
     deliveryLocation: clean(form.deliveryLocation),
     deliveryPincode: clean(form.deliveryPincode),

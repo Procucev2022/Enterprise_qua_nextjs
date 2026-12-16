@@ -55,6 +55,9 @@ const REQUIRED_ACCESS_PATHS = Object.freeze({
     { table: 'user', columns: ['created_ts DESC', 'uuid ASC'], query: 'admin accounts default newest-first listing' },
     { table: 'user', columns: ['lower(full_name)'], query: 'admin accounts prefix search by full name' },
     { table: 'audit_logs', columns: ['lower(user_email)', 'created_at DESC'], query: 'admin audit trail actor and date filter' },
+    { table: 'rfqs', columns: ['(raw->>\'buyerAccountId\')', 'created_at DESC'], query: 'buyer dashboard display queries by buyerAccountId and created_at' },
+    { table: 'rfqs', columns: ['(raw->>\'buyerId\')', 'created_at DESC'], query: 'buyer dashboard display queries by buyerId and created_at' },
+    { table: 'rfqs', columns: ['(raw->>\'buyerAccountId\')', 'status', 'category', 'created_at DESC'], query: 'buyer dashboard display queries by buyerAccountId, status, category, and created_at' },
   ],
   d1: [
     { table: 'organization', columns: ['organization_name', 'org_type_uuid'], query: 'identity registration organization reuse' },
@@ -86,6 +89,9 @@ const REQUIRED_ACCESS_PATHS = Object.freeze({
     { table: 'user', columns: ['created_ts DESC', 'uuid ASC'], query: 'admin accounts default newest-first listing' },
     { table: 'user', columns: ['full_name COLLATE NOCASE'], query: 'admin accounts prefix search by full name' },
     { table: 'audit_logs', columns: ['user_email COLLATE NOCASE', 'created_at DESC'], query: 'admin audit trail actor and date filter' },
+    { table: 'rfqs', columns: ['json_extract(raw, \'$.buyerAccountId\')', 'created_at DESC'], query: 'buyer dashboard display queries by buyerAccountId and created_at' },
+    { table: 'rfqs', columns: ['json_extract(raw, \'$.buyerId\')', 'created_at DESC'], query: 'buyer dashboard display queries by buyerId and created_at' },
+    { table: 'rfqs', columns: ['json_extract(raw, \'$.buyerAccountId\')', 'status', 'category', 'created_at DESC'], query: 'buyer dashboard display queries by buyerAccountId, status, category, and created_at' },
   ],
 });
 

@@ -13,6 +13,7 @@
  * @property {string} creationDate
  * @property {string} targetDeliveryDate
  * @property {number} budget optional ceiling; 0 means the buyer stated none
+ * @property {string} [currency] 3-letter currency code (INR, USD, EUR, GBP, AED); defaults to INR
  * @property {string} [deliveryLocation] where the goods must be delivered
  * @property {string} [deliveryPincode] postal code for the delivery location
  * @property {number} quotesCount
@@ -91,6 +92,8 @@ const DOMAIN_TYPES = {
     'general',
   ],
   RFQ_STATUSES: ['Ingested', 'Dispatched', 'In Evaluation', 'Quotes Pending', 'PO Awarded'],
+  DEFAULT_CURRENCY: 'INR',
+  SUPPORTED_CURRENCIES: ['INR', 'USD', 'EUR', 'GBP', 'AED'],
   VENDOR_ACTIVE_STATUSES: ['ACTIVE', 'INACTIVE'],
   SOURCING_MODES: ['mode_0', 'mode_1', 'mode_2', 'mode_3'],
   SEVERITY_LEVELS: ['INFO', 'WARN', 'ERROR', 'CRITICAL'],

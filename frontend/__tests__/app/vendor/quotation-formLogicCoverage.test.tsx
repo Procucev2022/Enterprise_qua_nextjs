@@ -1180,6 +1180,7 @@ describe('quote submission', () => {
       const [quoteCall] = callsTo('quote');
       expect(quoteCall[0]).toBe('/api/rfqs/RFQ-100/quotes');
       expect(bodyOf(quoteCall)).toEqual({
+        currency: 'INR',
         unitPrice: 1500,
         totalPrice: 3000,
         lineItemQuotes: [

@@ -16,6 +16,8 @@ import type {
   VendorSubmittedCategoriesResult,
   VendorUploadHistoryBatch,
   MajorMinorCategory,
+  CurrencyCode,
+  CurrencyConfig,
 } from './types';
 import { UI_STRINGS, formatString } from './uiStrings';
 import {
@@ -1072,6 +1074,109 @@ export const ORGANIZATION_TYPE_OPTIONS: OrganizationType[] = [
  * together: pairing a rupee symbol with en-US grouping, or the reverse, is the
  * inconsistency this constant exists to prevent.
  */
+export const DEFAULT_CURRENCY: CurrencyCode = 'INR';
+
+export const SUPPORTED_CURRENCIES: readonly CurrencyConfig[] = [
+  { code: 'INR', name: 'Indian Rupee', symbol: '₹', locale: 'en-IN', label: 'INR (₹) - Indian Rupee' },
+  { code: 'USD', name: 'US Dollar', symbol: '$', locale: 'en-US', label: 'USD ($) - US Dollar' },
+  { code: 'EUR', name: 'Euro', symbol: '€', locale: 'en-IE', label: 'EUR (€) - Euro' },
+  { code: 'GBP', name: 'British Pound Sterling', symbol: '£', locale: 'en-GB', label: 'GBP (£) - British Pound Sterling' },
+  { code: 'AED', name: 'UAE Dirham', symbol: 'AED', locale: 'en-AE', label: 'AED (AED) - UAE Dirham' },
+] as const;
+
+export const SUPPORTED_CURRENCY_CODES: readonly CurrencyCode[] = SUPPORTED_CURRENCIES.map((c) => c.code);
+
+export const SUPPORTED_CURRENCY_MAP: Readonly<Record<CurrencyCode, CurrencyConfig>> = {
+  INR: SUPPORTED_CURRENCIES[0],
+  USD: SUPPORTED_CURRENCIES[1],
+  EUR: SUPPORTED_CURRENCIES[2],
+  GBP: SUPPORTED_CURRENCIES[3],
+  AED: SUPPORTED_CURRENCIES[4],
+};
+
+const CURRENCY_ALIASES: Readonly<Record<string, CurrencyCode>> = {
+  INR: 'INR',
+  '₹': 'INR',
+  RS: 'INR',
+  'RS.': 'INR',
+  RUPEE: 'INR',
+  RUPEES: 'INR',
+  USD: 'USD',
+  $: 'USD',
+  US$: 'USD',
+  DOLLAR: 'USD',
+  DOLLARS: 'USD',
+  EUR: 'EUR',
+  '€': 'EUR',
+  EURO: 'EUR',
+  EUROS: 'EUR',
+  GBP: 'GBP',
+  '£': 'GBP',
+  POUND: 'GBP',
+  POUNDS: 'GBP',
+  AED: 'AED',
+  DIRHAM: 'AED',
+  DIRHAMS: 'AED',
+};
+
+export function normalizeCurrencyCode(code?: unknown): CurrencyCode {
+  if (typeof code !== 'string') return DEFAULT_CURRENCY;
+  const trimmed = code.trim().toUpperCase();
+  if (!trimmed) return DEFAULT_CURRENCY;
+  if (trimmed in CURRENCY_ALIASES) {
+    return CURRENCY_ALIASES[trimmed];
+  }
+  return DEFAULT_CURRENCY;
+}
+
+export function getCurrencyConfig(code?: unknown): CurrencyConfig {
+  return SUPPORTED_CURRENCY_MAP[normalizeCurrencyCode(code)];
+}
+
+export function getCurrencySymbol(code?: unknown): string {
+  return getCurrencyConfig(code).symbol;
+}
+
+export function formatCurrencyNumber(
+  amount: number,
+  code?: unknown,
+  options?: Intl.NumberFormatOptions,
+): string {
+  const cfg = getCurrencyConfig(code);
+  const safe = Number.isFinite(amount) ? amount : 0;
+  return safe.toLocaleString(cfg.locale, options);
+}
+
+export function formatCurrencyValue(
+  amount: number | string | null | undefined,
+  code?: unknown,
+  options?: Intl.NumberFormatOptions,
+): string {
+  if (typeof amount === 'string') {
+    const trimmed = amount.trim();
+    if (!trimmed) return '—';
+    if (trimmed === 'NA' || trimmed === 'N/A' || trimmed === '—' || trimmed === '-') {
+      return trimmed;
+    }
+    const parsed = Number(trimmed.replace(/,/g, ''));
+    if (!Number.isFinite(parsed)) {
+      return trimmed;
+    }
+    amount = parsed;
+  }
+  if (amount === null || amount === undefined || !Number.isFinite(amount)) {
+    return '—';
+  }
+  const cfg = getCurrencyConfig(code);
+  const isNegative = amount < 0;
+  const absVal = Math.abs(amount);
+  const formattedNumber = options
+    ? absVal.toLocaleString(cfg.locale, options)
+    : Math.round(absVal).toLocaleString(cfg.locale);
+  const prefix = cfg.symbol === 'AED' ? `${cfg.symbol} ` : cfg.symbol;
+  return `${isNegative ? '-' : ''}${prefix}${formattedNumber}`;
+}
+
 export const CURRENCY = {
   SYMBOL: '₹',
   CODE: 'INR',
@@ -1098,9 +1203,9 @@ export const RFQ_STATUSES = [
  * Fractional paise are dropped because every amount the platform shows is a
  * budget, quote or purchase-order total quoted in whole rupees.
  */
-export function formatCurrency(amount: number): string {
+export function formatCurrency(amount: number, code?: unknown): string {
   const safe = Number.isFinite(amount) ? amount : 0;
-  return `${CURRENCY.SYMBOL}${Math.round(safe).toLocaleString(CURRENCY.LOCALE)}`;
+  return formatCurrencyValue(safe, code);
 }
 
 /**

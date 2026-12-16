@@ -941,7 +941,7 @@ export default function BuyerConsole({ onNavigateToMatrix, onNavigateToEvaluatio
                             </span>
                           </div>
                           <div className="flex items-center gap-3 text-[10px] text-slate-450 dark:text-gray-500 mt-1">
-                            <span>Sourced Spend: <strong>{formatCurrency(rfq.budget)}</strong></span>
+                            <span>Sourced Spend: <strong>{formatCurrency(rfq.budget, rfq.currency)}</strong></span>
                             <span>Line Items: <strong>{lineItems.length}</strong></span>
                             <span>Quotes Recd: <strong>{rfq.quotesCount}</strong></span>
                           </div>

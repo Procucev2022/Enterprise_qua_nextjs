@@ -2882,6 +2882,39 @@ describe('rfqClient.requestVendorCategoryUpdateEmail', () => {
         networkCategoryCounts: { pipes: 120 },
         snapshotCutoffDate: '2026-12-13T00:00:00.000Z',
       });
+
+      const controller = new AbortController();
+      const metricsPayload = {
+        activeRfqsCount: 81,
+        yourQuotesReceived: 8,
+        procucevQuotesSourced: 15,
+        yourVendorsInvited: 18,
+        procucevVendorsInvited: 24,
+        rfqInvitedBreakdown: [],
+        rfqCategoryCounts: {},
+        invitedCategoryCounts: {},
+      };
+      global.fetch = jest.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          yourVendorsCount: 71,
+          procucevNetworkVendorsCount: 633801,
+          networkCategoryCounts: { pipes: 120 },
+          snapshotCutoffDate: '2026-12-15',
+          suppliersRfqMetrics: metricsPayload,
+        }),
+      });
+      const withFilters = await fetchBuyerDashboardVendorSummary({
+        dateRange: '30d',
+        category: 'Laptops',
+        signal: controller.signal,
+      });
+      expect(withFilters?.yourVendorsCount).toBe(71);
+      expect(withFilters?.suppliersRfqMetrics).toEqual(metricsPayload);
+      expect(global.fetch).toHaveBeenCalledWith(
+        '/api/vendors/buyer-dashboard-summary?dateRange=30d&category=Laptops',
+        expect.objectContaining({ signal: controller.signal })
+      );
     });
 
     test('returns null on non-OK HTTP response or network failure', async () => {

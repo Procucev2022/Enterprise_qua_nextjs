@@ -2565,7 +2565,7 @@ export default function OpportunityFeed({
                         </span>
                       </td>
                       <td className="px-3 py-3 font-mono font-bold text-slate-900 dark:text-white text-right whitespace-nowrap">
-                        {bid.submittedQuoteAmount != null ? formatCurrency(bid.submittedQuoteAmount) : '—'}
+                        {bid.submittedQuoteAmount != null ? formatCurrency(bid.submittedQuoteAmount, bid.rfq?.currency || bid.quote?.currency) : '—'}
                       </td>
                       <td className="px-3 py-3 text-slate-500 dark:text-gray-400 text-[11px] whitespace-nowrap">{bid.submissionDate}</td>
                       <td className="px-3 py-3 whitespace-nowrap">
@@ -2763,7 +2763,7 @@ export default function OpportunityFeed({
                 <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-gray-800/50 border border-slate-100 dark:border-gray-800">
                   <span className="text-[10px] text-slate-400 block uppercase font-bold">Submitted Total</span>
                   <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400 text-sm mt-0.5 block">
-                    {selectedSubmittedBid.submittedQuoteAmount != null ? formatCurrency(selectedSubmittedBid.submittedQuoteAmount) : '—'}
+                    {selectedSubmittedBid.submittedQuoteAmount != null ? formatCurrency(selectedSubmittedBid.submittedQuoteAmount, selectedSubmittedBid.rfq?.currency || selectedSubmittedBid.quote?.currency) : '—'}
                   </span>
                 </div>
               </div>

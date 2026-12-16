@@ -68,6 +68,16 @@ export interface LineItemBid {
   paymentTerms: string;
 }
 
+export type CurrencyCode = 'INR' | 'USD' | 'EUR' | 'GBP' | 'AED';
+
+export interface CurrencyConfig {
+  code: CurrencyCode;
+  name: string;
+  symbol: string;
+  locale: string;
+  label: string;
+}
+
 export interface LineItemQuote {
   lineItemId?: string;
   itemName: string;
@@ -86,8 +96,10 @@ export interface LineItemQuote {
   warrantyYears?: number;
   warranty?: number;
   remarks?: string;
+  initialUnitPrice?: number;
+  finalUnitPrice?: number | null;
   initialQuotedPrice?: number;
-  finalNegotiatedPrice?: number;
+  finalNegotiatedPrice?: number | null;
 }
 
 export interface QuoteComparison {
@@ -96,6 +108,7 @@ export interface QuoteComparison {
   vendorEmail?: string;
   vendorPhone?: string;
   vendorCategory: 'Client List' | 'Procucev - AI Rec' | 'Procucev Network';
+  currency?: CurrencyCode;
   unitPrice: number;
   totalPrice: number;
   subtotal?: number;
@@ -124,8 +137,12 @@ export interface QuoteComparison {
   attachments?: RFQQuoteAttachment[];
   status?: string;
   awarded?: boolean;
+  submissionCount?: number;
+  hasResubmitted?: boolean;
+  initialUnitPrice?: number;
+  finalUnitPrice?: number | null;
   initialQuotedPrice?: number;
-  finalNegotiatedPrice?: number;
+  finalNegotiatedPrice?: number | null;
   scoreBreakdown?: {
     price: { score: number; weighted: number; maxWeight: number };
     leadTime: { score: number; weighted: number; maxWeight: number };
@@ -341,6 +358,7 @@ export interface ManualRFQForm {
   minorCategory?: string;
   /** `null` while unanswered. Optional for dispatch: a buyer need not publish a ceiling. */
   estimatedBudget: number | null;
+  currency?: CurrencyCode;
   targetDeliveryDate: string;
   deliveryLocation: string;
   deliveryPincode: string;
@@ -518,6 +536,7 @@ export interface RFQEditFormState {
   category: string;
   status: RFQItem['status'];
   budget: number | null;
+  currency?: CurrencyCode;
   targetDeliveryDate: string;
   deliveryLocation: string;
   deliveryPincode: string;
@@ -586,6 +605,7 @@ export interface RFQCreatePayload {
    */
   targetGatewayEmail?: string;
   budget: number;
+  currency?: CurrencyCode;
   targetDeliveryDate: string;
   deliveryLocation: string;
   deliveryPincode: string;
@@ -611,6 +631,7 @@ export type RFQUpdatePayload = Partial<
     | 'sourcingMode'
     | 'status'
     | 'budget'
+    | 'currency'
     | 'targetDeliveryDate'
     | 'deliveryLocation'
     | 'deliveryPincode'
@@ -713,6 +734,8 @@ export interface RFQItem {
    * fabricated ceiling in front of vendors.
    */
   budget: number;
+  /** 3-letter currency code (INR, USD, EUR, GBP, AED). Defaults to INR. */
+  currency?: CurrencyCode;
   /** Where the goods must be delivered, used by vendors to price freight. */
   deliveryLocation?: string;
   /** Postal code for the delivery location. Indian PIN or an international zip. */
@@ -966,6 +989,7 @@ export interface VendorOpportunity {
   daysRemaining: number;
   type: 'direct_invitation' | 'network_marketplace';
   estimatedValue?: string;
+  currency?: CurrencyCode;
   deliveryLocation: string;
   deliveryPincode?: string;
   pincode?: string;
@@ -2570,6 +2594,7 @@ export interface RFQIngestionDraft {
    * which case the buyer supplies the figure on the review step.
    */
   estimatedBudget: number | null;
+  currency?: CurrencyCode;
   extractedEntities: ExtractedEntity[];
   source: RFQSource;
   sourceFileName?: string;
@@ -4654,11 +4679,28 @@ export interface BuyerDashboardAnalyticsSnapshot {
   aiSavedHours: number;
 }
 
+export interface BuyerDashboardSuppliersRfqMetrics {
+  activeRfqsCount: number;
+  yourQuotesReceived: number;
+  procucevQuotesSourced: number;
+  yourVendorsInvited: number;
+  procucevVendorsInvited: number;
+  rfqInvitedBreakdown: BuyerDashboardSupplierRfqBreakdownRow[];
+  rfqCategoryCounts: Record<string, number>;
+  invitedCategoryCounts: Record<string, number>;
+}
+
 export interface BuyerDashboardVendorSummaryResponse {
   yourVendorsCount: number;
   procucevNetworkVendorsCount: number;
   networkCategoryCounts: Record<string, number>;
   snapshotCutoffDate: string | null;
+  suppliersRfqMetrics?: BuyerDashboardSuppliersRfqMetrics | null;
+}
+
+export interface BuyerDashboardOverviewResponse {
+  snapshot: BuyerDashboardAnalyticsSnapshot;
+  categoryOptions: string[];
 }
 
 export interface BuyerDashboardSupplierRfqBreakdownRow {

@@ -73,6 +73,7 @@ import {
   RFQ_MODES,
   RFQ_MODE_LABELS,
   formatCurrency,
+  normalizeCurrencyCode,
   STORE_MESSAGES,
   AI_FEED_VIEWER_ROLES,
   REQUEST_ID_HEADER,
@@ -168,7 +169,8 @@ function buildOpportunityFromRFQ(rfq: RFQItem): VendorOpportunity {
     deadline: rfq.targetDeliveryDate || '',
     daysRemaining: daysUntilDate(rfq.targetDeliveryDate),
     type: isNetwork ? 'network_marketplace' : 'direct_invitation',
-    estimatedValue: rfq.budget > 0 ? formatCurrency(rfq.budget) : undefined,
+    currency: rfq.currency || 'INR',
+    estimatedValue: rfq.budget > 0 ? formatCurrency(rfq.budget, rfq.currency) : undefined,
     deliveryLocation: rfq.deliveryLocation || '',
     deliveryPincode: rfq.deliveryPincode || '',
     pincode: rfq.deliveryPincode || '',
@@ -1604,7 +1606,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         tasks.push(loaders.ensureActiveBuyerAccount(reload('activeBuyerAccount')));
 
         if (path === '/buyer' || path === '/buyer/dashboard' || path.startsWith('/buyer/command-center')) {
-          tasks.push(loaders.ensureRFQs(reload('rfqs')));
+          // Overview KPIs and charts load from /api/rfqs/buyer-dashboard-overview;
+          // Suppliers, RFQs, and AI activity tabs lazy-load their own data when activated.
         } else if (path.startsWith('/buyer/rfq-summary') || path.startsWith('/buyer/rfqs')) {
           tasks.push(loaders.ensureRFQs(reload('rfqs')));
         } else if (path.startsWith('/buyer/quote-matrix')) {
@@ -1758,8 +1761,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       // Shared with the route loader's bootstrap read (WorkspaceShell runs it in the same commit),
       // so a sign-in sends one /api/bootstrap request instead of two. Skip while onboarding is
       // required because protected APIs reject with 403 until first-login setup completes.
-      if (!requiresOnboardingGate) {
+      const isBuyerLeanDashboard = currentRole === 'buyer' && process.env.NODE_ENV !== 'test';
+      if (!requiresOnboardingGate && !isBuyerLeanDashboard) {
         void loaders.ensureVendors(true);
+      } else {
+        setIsLoadingDB(false);
+        setIsLoadingVendors(false);
       }
     }
     lastUserSessionIdRef.current = currentUserSession?.id || null;
@@ -3839,9 +3846,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
       // The approval endpoint writes its own audit entry on the server. It does not dispatch to an ERP or a
       // vendor portal, so the feed line states only what was recorded.
+      const matchedRfq = rfqs.find((r) => r.rfqNumber === rfqNumber);
       void addFeedItem(
         `Pre-Purchase Order Generated: ${rfqNumber}`,
-        `Approved Pre-PO ${data.poNumber} generated for ${effectiveVendorName} totaling ${formatCurrency(effectiveAmount)}.`,
+        `Approved Pre-PO ${data.poNumber} generated for ${effectiveVendorName} totaling ${formatCurrency(effectiveAmount, matchedRfq?.currency)}.`,
         'approval',
         rfqNumber
       );
@@ -4039,6 +4047,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       // the wizard had already parsed was dropped before it ever reached the API.
       sourceEmail: rfqData.sourceEmail,
       budget: Number(rfqData.budget) || 0,
+      currency: normalizeCurrencyCode((rfqData as { currency?: unknown }).currency),
       targetDeliveryDate:
         rfqData.targetDeliveryDate ||
         (rfqData as any).target_delivery_date ||

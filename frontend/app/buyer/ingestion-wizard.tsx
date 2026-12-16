@@ -9,6 +9,11 @@ import {
   RFQ_MODES,
   RFQ_MODE_LABELS,
   CURRENCY,
+  DEFAULT_CURRENCY,
+  SUPPORTED_CURRENCIES,
+  formatCurrency,
+  getCurrencySymbol,
+  normalizeCurrencyCode,
   formatFileSize,
   RFQ_DOCUMENT_LIMITS,
   VENDOR_ASSIGNMENT_LIMITS,
@@ -1221,6 +1226,7 @@ export default function IngestionWizard({
         const extracted = result.data.extractedEntities.map(fromExtractedEntity);
         const derivedTitle = result.data.title || '';
         const derivedBudget = result.data.estimatedBudget ?? null;
+        const derivedCurrency = result.data.currency ? normalizeCurrencyCode(result.data.currency) : null;
         // Derive the RFQ header major from the dominant category across the
         // extracted line items (not just the first row), and only when the
         // document actually provided one — never a guess.
@@ -1253,6 +1259,7 @@ export default function IngestionWizard({
         setForm((prev) => ({
           ...prev,
           title: prev.title || derivedTitle,
+          currency: prev.currency === DEFAULT_CURRENCY && derivedCurrency ? derivedCurrency : prev.currency,
           estimatedBudget: prev.estimatedBudget ?? derivedBudget,
           majorCategory: prev.majorCategory || extractedMajor,
           minorCategory: prev.minorCategory || extractedMinor,
@@ -2070,8 +2077,8 @@ export default function IngestionWizard({
               </button>
             </div>
 
-            {/* Row 1: 75% / 25% Split — RFQ Title & Estimated Budget */}
-            <div className="grid grid-cols-1 md:grid-cols-[3fr_1fr] gap-4 text-xs">
+            {/* Row 1: RFQ Title, Currency & Estimated Budget */}
+            <div className="grid grid-cols-1 md:grid-cols-[2fr_1fr_1fr] gap-4 text-xs">
               <div>
                 <label htmlFor="rfq-title" className="block font-semibold text-slate-700 dark:text-gray-300 mb-1">
                   {MODAL.titleLabel}
@@ -2093,8 +2100,27 @@ export default function IngestionWizard({
               </div>
 
               <div>
+                <label htmlFor="rfq-currency" className="block font-semibold text-slate-700 dark:text-gray-300 mb-1">
+                  {MODAL.currencyLabel}
+                </label>
+                <select
+                  id="rfq-currency"
+                  aria-label={MODAL.currencyLabel}
+                  value={form.currency || DEFAULT_CURRENCY}
+                  onChange={(e) => patchForm('currency', normalizeCurrencyCode(e.target.value))}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-slate-900 dark:text-white font-semibold focus:ring-2 focus:ring-indigo-500"
+                >
+                  {SUPPORTED_CURRENCIES.map((cur) => (
+                    <option key={cur.code} value={cur.code}>
+                      {`${cur.code} (${cur.symbol}) - ${cur.name}`}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
                 <label htmlFor="rfq-budget" className="block font-semibold text-slate-700 dark:text-gray-300 mb-1">
-                  {formatString(MODAL.budgetLabel, { symbol: CURRENCY.SYMBOL })}{' '}
+                  {formatString(MODAL.budgetLabel, { symbol: getCurrencySymbol(form.currency) || CURRENCY.SYMBOL })}{' '}
                   <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">({MODAL.optionalTag})</span>
                 </label>
                 <input
@@ -4141,7 +4167,7 @@ export default function IngestionWizard({
               <div className="p-3 bg-slate-50 dark:bg-gray-800/60 rounded-xl border border-slate-200/60 dark:border-gray-800">
                 <span className="text-[10px] font-semibold text-slate-400 block uppercase tracking-wider">Items / Budget</span>
                 <span className="text-xs font-bold text-slate-800 dark:text-gray-200">
-                  {confirmationRfq.extractedEntities?.length || 1} items {confirmationRfq.budget ? `· ₹${confirmationRfq.budget.toLocaleString()}` : ''}
+                  {confirmationRfq.extractedEntities?.length || 1} items {confirmationRfq.budget ? `· ${formatCurrency(confirmationRfq.budget, confirmationRfq.currency)}` : ''}
                 </span>
               </div>
               <div className="p-3 bg-slate-50 dark:bg-gray-800/60 rounded-xl border border-slate-200/60 dark:border-gray-800">

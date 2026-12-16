@@ -806,6 +806,7 @@ const VALIDATION_SCHEMAS = {
     // Optional. A document that prices nothing yields no budget, and requiring
     // one forced the buyer to invent a ceiling vendors would then quote against.
     budget: { type: 'number', required: false, min: 0 },
+    currency: { type: 'string', required: false, maxLength: 16 },
     // Required, unlike budget. Vendors rate freight on the destination and its
     // pincode, so a quote raised without them cannot be compared against one
     // that has them. Enforced here as well as in the wizard so an RFQ posted
@@ -878,6 +879,7 @@ const VALIDATION_SCHEMAS = {
     status: { type: 'string', required: false, minLength: 2, maxLength: 40 },
     sourcingMode: { type: 'string', required: false, minLength: 2, maxLength: 20 },
     budget: { type: 'number', required: false, min: 0 },
+    currency: { type: 'string', required: false, maxLength: 16 },
     deliveryLocation: {
       type: 'string',
       required: false,
