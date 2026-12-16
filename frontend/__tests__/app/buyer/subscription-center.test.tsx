@@ -562,4 +562,43 @@ describe('app/buyer/subscription-center.tsx', () => {
       unmount();
     }
   });
+
+  it('marks only the purchased billing cycle as Active and shows duration + validity in Thank You message', async () => {
+    mockStore({
+      activeSubscription: 'version_3',
+      activeBuyerAccount: {
+        id: 'buyer-6m',
+        subscriptionPlan: 'version_3',
+        billingDuration: '6_months',
+        remainingFreeRFQs: 0,
+      },
+    });
+    const { unmount } = render(<SubscriptionCenter />);
+    await screen.findByText('₹10,499');
+
+    expect(screen.getByText(/Your 6-month subscription is now active/i)).toBeInTheDocument();
+    expect(screen.getByTestId('subscribe-btn-version_3')).toHaveTextContent('Active Subscription');
+
+    fireEvent.click(screen.getByRole('button', { name: /12 Months/i }));
+    expect(screen.getByTestId('subscribe-btn-version_3')).toHaveTextContent('Subscribe Now');
+    unmount();
+
+    mockStore({
+      activeSubscription: 'version_3',
+      activeBuyerAccount: {
+        id: 'buyer-12m',
+        subscriptionPlan: 'version_3',
+        billingDuration: '12_months',
+        remainingFreeRFQs: 0,
+      },
+    });
+    render(<SubscriptionCenter />);
+    await screen.findByText('₹9,999');
+
+    expect(screen.getByText(/Your 12-month subscription is now active/i)).toBeInTheDocument();
+    expect(screen.getByTestId('subscribe-btn-version_3')).toHaveTextContent('Active Subscription');
+
+    fireEvent.click(screen.getByRole('button', { name: /6 Months/i }));
+    expect(screen.getByTestId('subscribe-btn-version_3')).toHaveTextContent('Subscribe Now');
+  });
 });
