@@ -12247,3 +12247,105 @@ Part 6: Verification Checklist.
 change this  in both catgeory manger , Admin and buyer side whenevery is this present
 and create the pr and pass all the coverages
 ```
+
+---
+
+## 2026-12-16T04:54:22+05:30
+
+```text
+continue
+```
+
+---
+
+## 2026-12-16T05:00:00+05:30
+
+```text
+continue give me the pr
+```
+
+---
+
+## 2026-12-16T05:10:00+05:30
+
+```text
+Why not update run locally the code is not pulled or not merged yet i want to run locally first with update ececl format
+```
+
+---
+
+## 2026-12-16T05:25:00+05:30
+
+```text
+Tell me where is thid currency change option is there
+```
+
+---
+
+## 2026-12-16T10:30:00+05:30
+
+```text
+# Task: Update "Others" Currency to Currency Name + Currency Code (No Symbol), Apply Header Tags, Column Renames, and Dual Excel Formats
+
+## Strict Rules
+1. Preset vs. "Others" Currency Rules:
+   - 5 Presets: INR (₹) (Default), USD ($), EUR (€), GBP (£), AED — use <CODE>, <SYMBOL> in headers (e.g., INR, ₹, EUR, €, or AED).
+   - "Others" (Custom Currency): Ask only for Currency Name and Currency Code — do not show, ask for, or store a Currency Symbol for "Others".
+2. Reuse Existing Code: Update existing files (constants.js, constants.ts, types.ts, ManualRFQModal.tsx, ingestion-wizard.tsx, RFQEditModal.tsx, SharedBidComparisonMatrix.tsx, bidComparisonExport.ts, quotation-form.tsx, rfq-details.tsx, opportunity-feed.tsx, storeService.js, rfqController.js, mailerService.js, transactionalEmailTemplates.js, emailGatewayService.js).
+3. Quality Gate: Pass >= 90% per-file coverage (Statements, Branches, Functions, Lines) on all modified files, tsc --noEmit, and next lint.
+
+1. Currency Selector & "Others" Input Fields (Currency Name + Currency Code Only)
+2. Header Tag Format & Numeric Formatting
+3. Column Renames, NA on 1st Bid, and Dual Excel Formats
+4. Verification
+
+create the pr and pass all the checks
+```
+
+---
+
+## 2026-12-16T12:15:00+05:30
+
+```text
+continue
+```
+
+---
+
+## 2026-12-16T13:17:48+05:30
+
+```text
+is it done
+```
+
+---
+
+## 2026-12-16T14:30:00+05:30
+
+```text
+continue
+```
+
+---
+
+## 2026-12-16T15:41:07+05:30
+
+```text
+if it possible create the new pr and ready to merge in test-v3
+```
+
+---
+
+## 2026-12-16T15:47:49+05:30
+
+```text
+continuw
+```
+
+---
+
+## 2026-12-16T18:43:47+05:30
+
+```text
+How much time it taken please completed it rasie pr and ready to merge in test-v3
+```

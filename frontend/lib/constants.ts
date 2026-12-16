@@ -1075,18 +1075,31 @@ export const ORGANIZATION_TYPE_OPTIONS: OrganizationType[] = [
  * inconsistency this constant exists to prevent.
  */
 export const DEFAULT_CURRENCY: CurrencyCode = 'INR';
+export const CUSTOM_CURRENCY_OPTION = 'OTHERS' as const;
+export const CUSTOM_CURRENCY_CODE_PATTERN = /^[A-Z]{2,6}$/;
+const INVALID_CURRENCY_TOKENS = new Set([
+  'UNKNOWN',
+  'INVALID',
+  'NONE',
+  'NULL',
+  'UNDEFINED',
+  'NA',
+  'N/A',
+  'OTHER',
+  'OTHERS',
+]);
 
 export const SUPPORTED_CURRENCIES: readonly CurrencyConfig[] = [
   { code: 'INR', name: 'Indian Rupee', symbol: '₹', locale: 'en-IN', label: 'INR (₹) - Indian Rupee' },
   { code: 'USD', name: 'US Dollar', symbol: '$', locale: 'en-US', label: 'USD ($) - US Dollar' },
   { code: 'EUR', name: 'Euro', symbol: '€', locale: 'en-IE', label: 'EUR (€) - Euro' },
   { code: 'GBP', name: 'British Pound Sterling', symbol: '£', locale: 'en-GB', label: 'GBP (£) - British Pound Sterling' },
-  { code: 'AED', name: 'UAE Dirham', symbol: 'AED', locale: 'en-AE', label: 'AED (AED) - UAE Dirham' },
+  { code: 'AED', name: 'UAE Dirham', symbol: 'AED', locale: 'en-AE', label: 'AED - UAE Dirham' },
 ] as const;
 
 export const SUPPORTED_CURRENCY_CODES: readonly CurrencyCode[] = SUPPORTED_CURRENCIES.map((c) => c.code);
 
-export const SUPPORTED_CURRENCY_MAP: Readonly<Record<CurrencyCode, CurrencyConfig>> = {
+export const SUPPORTED_CURRENCY_MAP: Readonly<Record<string, CurrencyConfig>> = {
   INR: SUPPORTED_CURRENCIES[0],
   USD: SUPPORTED_CURRENCIES[1],
   EUR: SUPPORTED_CURRENCIES[2],
@@ -1119,6 +1132,23 @@ const CURRENCY_ALIASES: Readonly<Record<string, CurrencyCode>> = {
   DIRHAMS: 'AED',
 };
 
+export function isPresetCurrencyCode(code?: unknown): boolean {
+  if (typeof code !== 'string') return false;
+  const trimmed = code.trim().toUpperCase();
+  return Boolean(trimmed && trimmed in CURRENCY_ALIASES);
+}
+
+export function normalizeCurrencyName(name?: unknown): string {
+  if (typeof name !== 'string') return '';
+  return name.trim().replace(/\s+/g, ' ').slice(0, 64);
+}
+
+export function isValidCustomCurrencyCode(code?: unknown): boolean {
+  if (typeof code !== 'string') return false;
+  const trimmed = code.trim().toUpperCase();
+  return Boolean(trimmed && !INVALID_CURRENCY_TOKENS.has(trimmed) && CUSTOM_CURRENCY_CODE_PATTERN.test(trimmed));
+}
+
 export function normalizeCurrencyCode(code?: unknown): CurrencyCode {
   if (typeof code !== 'string') return DEFAULT_CURRENCY;
   const trimmed = code.trim().toUpperCase();
@@ -1126,15 +1156,43 @@ export function normalizeCurrencyCode(code?: unknown): CurrencyCode {
   if (trimmed in CURRENCY_ALIASES) {
     return CURRENCY_ALIASES[trimmed];
   }
+  if (isValidCustomCurrencyCode(trimmed)) {
+    return trimmed;
+  }
   return DEFAULT_CURRENCY;
 }
 
-export function getCurrencyConfig(code?: unknown): CurrencyConfig {
-  return SUPPORTED_CURRENCY_MAP[normalizeCurrencyCode(code)];
+export function getCurrencyConfig(code?: unknown, currencyName?: unknown): CurrencyConfig {
+  const normalized = normalizeCurrencyCode(code);
+  const preset = SUPPORTED_CURRENCY_MAP[normalized];
+  if (preset) {
+    return preset;
+  }
+  const cleanName = normalizeCurrencyName(currencyName);
+  return {
+    code: normalized,
+    name: cleanName || normalized,
+    symbol: normalized,
+    locale: 'en-US',
+    label: cleanName ? `${cleanName} (${normalized})` : normalized,
+    isCustom: true,
+  };
 }
 
 export function getCurrencySymbol(code?: unknown): string {
   return getCurrencyConfig(code).symbol;
+}
+
+export function getCurrencyHeaderTag(code?: unknown, currencyName?: unknown): string {
+  const cfg = getCurrencyConfig(code, currencyName);
+  if (cfg.isCustom) {
+    const cleanName = normalizeCurrencyName(currencyName);
+    if (cleanName && cleanName.toUpperCase() !== cfg.code) {
+      return `${cleanName}, ${cfg.code}`;
+    }
+    return cfg.code;
+  }
+  return cfg.symbol && cfg.symbol !== cfg.code ? `${cfg.code}, ${cfg.symbol}` : cfg.code;
 }
 
 export function formatCurrencyNumber(
@@ -1173,7 +1231,7 @@ export function formatCurrencyValue(
   const formattedNumber = options
     ? absVal.toLocaleString(cfg.locale, options)
     : Math.round(absVal).toLocaleString(cfg.locale);
-  const prefix = cfg.symbol === 'AED' ? `${cfg.symbol} ` : cfg.symbol;
+  const prefix = cfg.isCustom || cfg.code === 'AED' ? `${cfg.code} ` : cfg.symbol;
   return `${isNegative ? '-' : ''}${prefix}${formattedNumber}`;
 }
 

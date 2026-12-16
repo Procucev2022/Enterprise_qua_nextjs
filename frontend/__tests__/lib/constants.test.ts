@@ -5,12 +5,16 @@ import {
   RFQ_MODE_MAP,
   rfqVersionLabel,
   CURRENCY,
+  CUSTOM_CURRENCY_OPTION,
   DEFAULT_CURRENCY,
   SUPPORTED_CURRENCIES,
   SUPPORTED_CURRENCY_CODES,
+  isPresetCurrencyCode,
+  normalizeCurrencyName,
   normalizeCurrencyCode,
   getCurrencyConfig,
   getCurrencySymbol,
+  getCurrencyHeaderTag,
   formatCurrencyNumber,
   formatCurrencyValue,
   formatCurrency,
@@ -1645,6 +1649,22 @@ describe('Indian address location extraction helpers', () => {
       expect(formatCurrencyNumber(1234.5, 'USD', { minimumFractionDigits: 2 })).toBe('1,234.50');
       expect(formatCurrencyNumber(Number.NaN, 'USD')).toBe('0');
       expect(formatCurrency(Number.NaN, 'USD')).toBe('$0');
+
+      expect(CUSTOM_CURRENCY_OPTION).toBe('OTHERS');
+      expect(isPresetCurrencyCode('INR')).toBe(true);
+      expect(isPresetCurrencyCode('JPY')).toBe(false);
+      expect(normalizeCurrencyName('  Japanese   Yen  ')).toBe('Japanese Yen');
+      expect(normalizeCurrencyName(null)).toBe('');
+      expect(normalizeCurrencyCode('jpy')).toBe('JPY');
+      expect(normalizeCurrencyCode('OTHERS')).toBe('INR');
+      expect(getCurrencyHeaderTag('INR')).toBe('INR, ₹');
+      expect(getCurrencyHeaderTag('USD')).toBe('USD, $');
+      expect(getCurrencyHeaderTag('EUR')).toBe('EUR, €');
+      expect(getCurrencyHeaderTag('GBP')).toBe('GBP, £');
+      expect(getCurrencyHeaderTag('AED')).toBe('AED');
+      expect(getCurrencyHeaderTag('JPY', 'Japanese Yen')).toBe('Japanese Yen, JPY');
+      expect(getCurrencyHeaderTag('JPY', 'JPY')).toBe('JPY');
+      expect(formatCurrencyValue(10000, 'JPY')).toBe('JPY 10,000');
     });
   });
 });

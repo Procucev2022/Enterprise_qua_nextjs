@@ -10,8 +10,10 @@ import {
   formatCurrencyNumber,
   formatCurrencyValue,
   formatFileSize,
+  getCurrencyHeaderTag,
   getCurrencySymbol,
   isMode2ProcucevAssignment,
+  isPresetCurrencyCode,
   normalizeCurrencyCode,
   normalizeSourcingMode,
   registerOutsideClickClose,
@@ -22,6 +24,7 @@ import { downloadVendorQuotationExcel } from '@/lib/bidComparisonExport';
 import { fetchSubscriptionPricing, type SubscriptionPricingResponse } from '@/lib/subscriptionPaymentClient';
 import { SubscriptionPaymentModal } from '@/app/components/Modals';
 import QuoteAttachmentLink from '@/app/components/QuoteAttachmentLink';
+import DualExcelDownloadMenu from '@/app/components/DualExcelDownloadMenu';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import type { LineItemBid, LineItemQuote, QuoteComparison, RFQItem, RFQQuoteAttachment, VendorOpportunity } from '@/lib/types';
 import {
@@ -119,9 +122,6 @@ function applyBoundedPercentInput(rawValue: string, assign: (next: string) => vo
 
 /** Ensures an opportunity carries line items from its backing RFQ record when available. */
 function resolveOpportunityForBid(opp: VendorOpportunity, rfqs: RFQItem[]): VendorOpportunity {
-  if (Array.isArray(opp.lineItems) && opp.lineItems.length > 0) {
-    return opp;
-  }
   const strippedId = opp.id ? opp.id.replace(/^opp-/, '') : '';
   const rfqRecord = rfqs.find(
     (r) =>
@@ -129,16 +129,22 @@ function resolveOpportunityForBid(opp: VendorOpportunity, rfqs: RFQItem[]): Vend
       (Boolean(opp.id) && (r.id === opp.id || (Boolean(strippedId) && r.id === strippedId)))
   );
   if (!rfqRecord) return opp;
+  const mergedOpp: VendorOpportunity = {
+    ...opp,
+    currency: normalizeCurrencyCode(opp.currency || rfqRecord.currency),
+    currencyName: opp.currencyName ?? rfqRecord.currencyName,
+  };
+  if (Array.isArray(opp.lineItems) && opp.lineItems.length > 0) {
+    return mergedOpp;
+  }
   const rawEntities: RawLineEntity[] = rfqRecord.extractedEntities?.length
     ? rfqRecord.extractedEntities
     : Array.isArray(rfqRecord.lineItems)
     ? (rfqRecord.lineItems as RawLineEntity[])
     : [];
-  if (rawEntities.length === 0) return opp;
-  return {
-    ...opp,
-    lineItems: mapEntitiesToLineItems(rawEntities, opp.title),
-  };
+  return rawEntities.length === 0
+    ? mergedOpp
+    : { ...mergedOpp, lineItems: mapEntitiesToLineItems(rawEntities, opp.title) };
 }
 
 /** Pre-fills per-line-item rates when reopening an existing quotation for resubmission. */
@@ -994,10 +1000,26 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
         const newWarranties: Record<string, string> = { ...bidLineItemWarranties };
         const newLeadTimes: Record<string, string> = { ...bidLineItemLeadTimes };
         let matchedCount = 0;
+        let importedLeadTimeDays: string | null = null;
+        let importedWarrantyYears: string | null = null;
 
         jsonRows.forEach((row) => {
           const rawItem = String(row['Item'] || row['Item Name'] || row['Description'] || row['Item Description'] || '').trim().toLowerCase();
-          const dynamicRateKey = Object.keys(row || {}).find((k) => /^(?:rate|unit\s*price)(?:\s*\([^)]*\))?$/i.test(k.trim()));
+          if (rawItem.startsWith('overall lead time')) {
+            const rawVal = row['Quantity'];
+            if (rawVal !== undefined && rawVal !== '' && Number.isFinite(Number(rawVal)) && Number(rawVal) >= 0) {
+              importedLeadTimeDays = String(Number(rawVal));
+            }
+            return;
+          }
+          if (rawItem.startsWith('overall warranty')) {
+            const rawVal = row['Quantity'];
+            if (rawVal !== undefined && rawVal !== '' && Number.isFinite(Number(rawVal)) && Number(rawVal) >= 0) {
+              importedWarrantyYears = String(Number(rawVal));
+            }
+            return;
+          }
+          const dynamicRateKey = Object.keys(row || {}).find((k) => /^(?:rate|unit\s*price|unit\s*rate)(?:\s*\([^)]*\))?$/i.test(k.trim()));
           const rawRate =
             row['Rate (INR)'] ??
             row['Rate (USD)'] ??
@@ -1053,6 +1075,8 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
         setBidLineItemGst(newGst);
         setBidLineItemWarranties(newWarranties);
         setBidLineItemLeadTimes(newLeadTimes);
+        if (importedLeadTimeDays !== null) setBidLeadTimeDays(importedLeadTimeDays);
+        if (importedWarrantyYears !== null) setBidWarrantyYears(importedWarrantyYears);
         showToast('Excel Imported', `Successfully imported pricing for ${matchedCount} item(s).`, 'success');
       } catch (err: unknown) {
         showToast(
@@ -2714,9 +2738,14 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                           >
                             <Upload size={11} /> Upload Priced Excel
                           </button>
-                          <button
-                            type="button"
-                            onClick={() =>
+                          <DualExcelDownloadMenu
+                            buttonLabel="Export as Excel (Download RFQ)"
+                            buttonTitle="Download pre-filled RFQ Excel sheet (Item-wise or Entire-RFQ)"
+                            buttonClassName="text-[10px] font-bold text-indigo-700 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/50 hover:bg-indigo-100 px-2 py-1 rounded border border-indigo-200 dark:border-indigo-800 flex items-center gap-1 transition-colors"
+                            iconSize={11}
+                            itemWiseLabel={UI_STRINGS.vendorQuotationPage.exportExcelItemWise}
+                            rfqLevelLabel={UI_STRINGS.vendorQuotationPage.exportExcelRfqLevel}
+                            onSelectItemWise={() =>
                               downloadVendorQuotationExcel(
                                 biddingOn.rfqNumber,
                                 biddingOn.lineItems || [],
@@ -2725,15 +2754,30 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                                 bidLineItemGst,
                                 bidLineItemWarranties,
                                 bidLineItemLeadTimes,
-                                itemWiseWarrantyLeadTime,
-                                biddingOn.currency
+                                true,
+                                biddingOn.currency,
+                                biddingOn.currencyName,
+                                bidLeadTimeDays,
+                                bidWarrantyYears
                               )
                             }
-                            className="text-[10px] font-bold text-indigo-700 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/50 hover:bg-indigo-100 px-2 py-1 rounded border border-indigo-200 dark:border-indigo-800 flex items-center gap-1 transition-colors"
-                            title="Download pre-filled RFQ Excel sheet"
-                          >
-                            <Download size={11} /> Export as Excel (Download RFQ)
-                          </button>
+                            onSelectRfqLevel={() =>
+                              downloadVendorQuotationExcel(
+                                biddingOn.rfqNumber,
+                                biddingOn.lineItems || [],
+                                bidLineItemPrices,
+                                bidLineItemDiscounts,
+                                bidLineItemGst,
+                                bidLineItemWarranties,
+                                bidLineItemLeadTimes,
+                                false,
+                                biddingOn.currency,
+                                biddingOn.currencyName,
+                                bidLeadTimeDays,
+                                bidWarrantyYears
+                              )
+                            }
+                          />
                         </div>
                       </div>
                       <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-gray-800">
@@ -2754,7 +2798,9 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                                 {UI_STRINGS.vendorQuotationPage.colUom}
                               </th>
                               <th className="px-2 py-2 text-[10px] uppercase font-bold min-w-[6.25rem]">
-                                {formatString(UI_STRINGS.vendorQuotationPage.colRate, { symbol: getCurrencySymbol(biddingOn.currency) })}
+                                {formatString(UI_STRINGS.vendorQuotationPage.colRate, {
+                                  tag: getCurrencyHeaderTag(biddingOn.currency, biddingOn.currencyName),
+                                })}
                               </th>
                               <th className="px-2 py-2 text-[10px] uppercase font-bold min-w-[4.75rem]">
                                 {UI_STRINGS.vendorQuotationPage.colDiscount}
@@ -2773,7 +2819,9 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                                 </>
                               )}
                               <th className="px-2 py-2 text-[10px] uppercase font-bold text-right min-w-[6.5rem]">
-                                {formatString(UI_STRINGS.vendorQuotationPage.colAmount, { symbol: getCurrencySymbol(biddingOn.currency) })}
+                                {formatString(UI_STRINGS.vendorQuotationPage.colAmount, {
+                                  tag: getCurrencyHeaderTag(biddingOn.currency, biddingOn.currencyName),
+                                })}
                               </th>
                             </tr>
                           </thead>
@@ -2888,7 +2936,7 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                                   <td className="px-2 py-1.5 text-right mono font-bold text-slate-900 dark:text-white">
                                     {lineTotal > 0 ? (
                                       <div>
-                                        <div>{lineTotal.toLocaleString('en-IN', { maximumFractionDigits: 2 })}</div>
+                                        <div>{formatCurrencyNumber(lineTotal, biddingOn.currency, { maximumFractionDigits: 2 })}</div>
                                         {(disc > 0 || gst > 0) && (
                                           <div className="text-[9px] text-slate-400 font-normal">
                                             {disc > 0 && <span className="text-amber-600 dark:text-amber-400">-{disc}%</span>}
@@ -3029,7 +3077,7 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                         <div>
                           <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block mb-1">
-                            {`Quote Price (${getCurrencySymbol(biddingOn.currency)}) *`}
+                            {`Unit Price (${getCurrencyHeaderTag(biddingOn.currency, biddingOn.currencyName)}) *`}
                           </label>
                           <div className="relative">
                             {normalizeCurrencyCode(biddingOn.currency) === 'INR' ? (
@@ -3046,7 +3094,7 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                               onChange={(e) => setBidUnitPrice(e.target.value)}
                               disabled={isSubmittingQuote || biddingOn.status === 'Closed' || biddingOn.status === 'Expired'}
                               placeholder="e.g. 25000"
-                              className={`w-full ${normalizeCurrencyCode(biddingOn.currency) === 'AED' ? 'pl-11' : 'pl-8'} pr-3 py-2 rounded-xl border border-slate-200 dark:border-gray-800 text-xs font-mono font-bold bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white`}
+                              className={`w-full ${!isPresetCurrencyCode(biddingOn.currency) || normalizeCurrencyCode(biddingOn.currency) === 'AED' ? 'pl-14' : 'pl-8'} pr-3 py-2 rounded-xl border border-slate-200 dark:border-gray-800 text-xs font-mono font-bold bg-slate-50 dark:bg-gray-950 text-slate-900 dark:text-white`}
                             />
                           </div>
                         </div>

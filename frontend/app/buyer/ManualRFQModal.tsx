@@ -48,11 +48,13 @@ import { getMajorCategories, getMinorCategories, dominantMajorCategory, hasMajor
 import {
   createBackdropClickHandler,
   CURRENCY,
+  CUSTOM_CURRENCY_OPTION,
   DEFAULT_CURRENCY,
-  SUPPORTED_CURRENCIES,
   formatCurrency,
   getCurrencySymbol,
   normalizeCurrencyCode,
+  normalizeCurrencyName,
+  isPresetCurrencyCode,
   SOURCING_MODES,
   RFQ_MODES,
   RFQ_MODE_LABELS,
@@ -66,6 +68,7 @@ import { buildExtractionRequest } from '@/lib/documentExtraction';
 import RfqUpgradePlanModal from './RfqUpgradePlanModal';
 import RequiredMarker from '@/app/components/RequiredMarker';
 import CategorySearchInput from '@/app/components/CategorySearchInput';
+import CurrencySelectorFields from '@/app/components/CurrencySelectorFields';
 import ExpandableCellInput from '@/app/components/ExpandableCellInput';
 import {
   addManualRFQLineItem,
@@ -611,6 +614,7 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
     let derivedTitle = '';
     let derivedBudget: number | null = null;
     let derivedCurrency = DEFAULT_CURRENCY;
+    let derivedCurrencyName = '';
     let hasDerivedCurrency = false;
     let derivedDate = '';
 
@@ -621,6 +625,7 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
       title?: string;
       budget?: number | null;
       currency?: string;
+      currencyName?: string;
       date?: string;
       failure?: string;
     }> = new Array(files.length);
@@ -662,6 +667,7 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
           title: result.data.title || '',
           budget: result.data.estimatedBudget ?? null,
           currency: result.data.currency,
+          currencyName: result.data.currencyName,
           date: isPastDateString(rawDate) ? '' : rawDate,
         };
       }
@@ -679,6 +685,9 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
       if (derivedBudget === null && outcome.budget) derivedBudget = outcome.budget;
       if (!hasDerivedCurrency && outcome.currency) {
         derivedCurrency = normalizeCurrencyCode(outcome.currency);
+        derivedCurrencyName = !isPresetCurrencyCode(derivedCurrency)
+          ? normalizeCurrencyName(outcome.currencyName)
+          : '';
         hasDerivedCurrency = true;
       }
       if (!derivedDate && outcome.date) derivedDate = outcome.date;
@@ -701,6 +710,7 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
       ...prev,
       title: prev.title || derivedTitle,
       currency: prev.currency === DEFAULT_CURRENCY && hasDerivedCurrency ? derivedCurrency : prev.currency,
+      currencyName: prev.currency === DEFAULT_CURRENCY && hasDerivedCurrency ? derivedCurrencyName : prev.currencyName,
       estimatedBudget: prev.estimatedBudget ?? derivedBudget,
       majorCategory: prev.majorCategory || headerMajor,
       targetDeliveryDate: prev.targetDeliveryDate || derivedDate,
@@ -1256,28 +1266,30 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
               <FieldError message={formErrors.title} />
             </div>
 
-            <div>
-              <label htmlFor="manual-rfq-currency" className="block font-semibold text-slate-600 dark:text-gray-400 mb-1">
-                {MODAL.currencyLabel}
-              </label>
-              <select
-                id="manual-rfq-currency"
-                aria-label={MODAL.currencyLabel}
-                value={form.currency || DEFAULT_CURRENCY}
-                onChange={(e) => patchForm('currency', normalizeCurrencyCode(e.target.value))}
-                className="font-semibold"
-              >
-                {SUPPORTED_CURRENCIES.map((cur) => (
-                  <option key={cur.code} value={cur.code}>
-                    {`${cur.code} (${cur.symbol}) - ${cur.name}`}
-                  </option>
-                ))}
-              </select>
-            </div>
+            <CurrencySelectorFields
+              selectId="manual-rfq-currency"
+              currency={form.currency || DEFAULT_CURRENCY}
+              currencyName={form.currencyName}
+              label={MODAL.currencyLabel}
+              othersOptionLabel={MODAL.currencyOptionOthers}
+              nameLabel={MODAL.currencyNameLabel}
+              namePlaceholder={MODAL.currencyNamePlaceholder}
+              codeLabel={MODAL.currencyCodeLabel}
+              codePlaceholder={MODAL.currencyCodePlaceholder}
+              currencyError={formErrors.currency}
+              currencyNameError={formErrors.currencyName}
+              onCurrencyChange={(nextCode) => patchForm('currency', nextCode)}
+              onCurrencyNameChange={(nextName) => patchForm('currencyName', nextName)}
+            />
 
             <div>
               <label htmlFor="manual-rfq-budget" className="block font-semibold text-slate-600 dark:text-gray-400 mb-1">
-                {formatString(MODAL.budgetLabel, { symbol: getCurrencySymbol(form.currency) || CURRENCY.SYMBOL })}{' '}
+                {formatString(MODAL.budgetLabel, {
+                  symbol:
+                    form.currency === CUSTOM_CURRENCY_OPTION
+                      ? CURRENCY.SYMBOL
+                      : getCurrencySymbol(form.currency) || CURRENCY.SYMBOL,
+                })}{' '}
                 <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">
                   ({MODAL.optionalTag})
                 </span>

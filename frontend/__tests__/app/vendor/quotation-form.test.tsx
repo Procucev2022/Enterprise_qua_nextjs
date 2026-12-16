@@ -767,13 +767,17 @@ describe("QuotationForm Comprehensive Suite", () => {
     // Standalone bottom Warranty/Lead Time inputs are removed for line-item RFQs
     expect(screen.queryByText(/^Warranty \(Years\)$/i)).not.toBeInTheDocument();
 
-    // Export as Excel — downloads the line items exactly as currently entered.
+    // Export as Excel — menu exposes both Format 1 (Item-Wise) & Format 2 (Entire-RFQ) regardless of toggle state.
     const createObjectURLSpy = jest.fn(() => "blob:mock-quotation");
     const revokeObjectURLSpy = jest.fn();
     global.URL.createObjectURL = createObjectURLSpy;
     global.URL.revokeObjectURL = revokeObjectURLSpy;
-    fireEvent.click(screen.getByText(/Export as Excel/i));
-    expect(createObjectURLSpy).toHaveBeenCalled();
+    const exportMenuBtn = screen.getByRole("button", { name: /Export as Excel/i });
+    fireEvent.click(exportMenuBtn);
+    fireEvent.click(screen.getByRole("menuitem", { name: UI_STRINGS.vendorQuotationPage.exportExcelItemWise }));
+    fireEvent.click(exportMenuBtn);
+    fireEvent.click(screen.getByRole("menuitem", { name: UI_STRINGS.vendorQuotationPage.exportExcelRfqLevel }));
+    expect(createObjectURLSpy).toHaveBeenCalledTimes(2);
 
     const submitQuotationBtn = screen.getByRole("button", { name: /Submit Quotation/i });
     await act(async () => {
@@ -829,8 +833,10 @@ describe("QuotationForm Comprehensive Suite", () => {
     expect(itemWiseSwitch).toHaveAttribute("aria-checked", "true");
 
     const worksheet7Col = XLSX.utils.json_to_sheet([
-      { Item: "Centrifugal Pump 15HP", Quantity: 2, UOM: "Nos", "Rate (INR)": 900, "Discount (%)": 0, "GST (%)": 18 },
-      { Item: "Mounting Base Plate", Quantity: 4, UOM: "Nos", "Rate (INR)": 150, "Discount (%)": 0, "GST (%)": 18 },
+      { Item: "Centrifugal Pump 15HP", Quantity: 2, UOM: "Nos", "Unit Price (INR, ₹)": 900, "Discount (%)": 0, "GST (%)": 18, "Total Amount (INR, ₹)": 2124 },
+      { Item: "Mounting Base Plate", Quantity: 4, UOM: "Nos", "Unit Price (INR, ₹)": 150, "Discount (%)": 0, "GST (%)": 18, "Total Amount (INR, ₹)": 708 },
+      { Item: "Overall Lead Time (Days)", Quantity: 21 },
+      { Item: "Overall Warranty (Years)", Quantity: 3 },
     ]);
     const workbook7Col = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(workbook7Col, worksheet7Col, "Priced RFQ");
@@ -844,8 +850,8 @@ describe("QuotationForm Comprehensive Suite", () => {
 
     await waitFor(() => expect(screen.getByLabelText("Rate for Centrifugal Pump 15HP")).toHaveValue(900));
     expect(itemWiseSwitch).toHaveAttribute("aria-checked", "false");
-    expect(screen.getByLabelText(/Lead Time \(Days\)/i)).toBeInTheDocument();
-    expect(screen.getByLabelText(/Warranty \(Years\)/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/Lead Time \(Days\)/i)).toHaveValue(21);
+    expect(screen.getByLabelText(/Warranty \(Years\)/i)).toHaveValue(3);
   });
 
   test("reuses the line-item pricing details UI for a single line item RFQ", async () => {
@@ -1884,5 +1890,38 @@ describe("QuotationForm Comprehensive Suite", () => {
         typeof u === "string" && /\/(download|email-preview)/.test(u),
       ),
     ).toBe(false);
+  });
+
+  test("renders Others custom currency header tag and padding on single-item bid form", async () => {
+    const customCurrencyRfq = {
+      ...DEFAULT_RFQ,
+      currency: "JPY",
+      currencyName: "Japanese Yen",
+      lineItems: [],
+      extractedEntities: [],
+    };
+    (global.fetch as jest.Mock).mockImplementation((url: string, options: any = {}) => {
+      const method = options.method || "GET";
+      if (/\/api\/rfqs(\?|$)/.test(url) && method === "GET") {
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({ success: true, data: [customCurrencyRfq] }),
+        });
+      }
+      return defaultMockFetchImpl(url, options);
+    });
+
+    renderWithProvider(
+      <QuotationFormCustomWrapper onBack={jest.fn()} withSession customSubscription="select" />,
+    );
+
+    const submitBtns = await waitFor(() => {
+      const btns = screen.getAllByRole("button", { name: /Submit Quote$/i });
+      expect(btns.length).toBeGreaterThan(0);
+      return btns;
+    });
+    fireEvent.click(submitBtns[0]);
+
+    expect(await screen.findByText(/Unit Price \(Japanese Yen, JPY\) \*/i)).toBeInTheDocument();
   });
 });

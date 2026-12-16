@@ -24,6 +24,7 @@ import {
   formatFileSize,
   formatIndianDate,
   formatIndianDateTime,
+  getCurrencyHeaderTag,
   isBuyerQuotesSealed,
   resolveQuotesUnsealIso,
   createBackdropClickHandler,
@@ -706,7 +707,7 @@ export function generateRfqSpecHtml(rfq: RFQItem): string {
       <td style="padding: 8px; border: 1px solid #cbd5e1;"><strong>${item.itemName || (item as any).description || ''}</strong>${item.technicalSpecs ? `<br><small style="color: #64748b;">${item.technicalSpecs}</small>` : ''}</td>
       <td style="padding: 8px; border: 1px solid #cbd5e1;">${item.category || item.minorCategory || ''}</td>
       <td style="padding: 8px; border: 1px solid #cbd5e1;">${item.quantity || ''} ${item.unit || ''}</td>
-      <td style="padding: 8px; border: 1px solid #cbd5e1;">${(item as any).targetPrice ? `₹${(item as any).targetPrice.toLocaleString('en-IN')}` : 'Not provided'}</td>
+      <td style="padding: 8px; border: 1px solid #cbd5e1;">${(item as any).targetPrice ? formatCurrency(Number((item as any).targetPrice), rfq.currency) : 'Not provided'}</td>
     </tr>`
     )
     .join('');
@@ -3416,8 +3417,8 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
                                       <tr>
                                         <th className="py-1.5 px-2.5">Item Name</th>
                                         <th className="py-1.5 px-2.5 text-right">Quantity</th>
-                                        <th className="py-1.5 px-2.5 text-right">Unit Price</th>
-                                        <th className="py-1.5 px-2.5 text-right">Total Price</th>
+                                        <th className="py-1.5 px-2.5 text-right">{`Unit Price (${getCurrencyHeaderTag(activeRfq.currency, activeRfq.currencyName)})`}</th>
+                                        <th className="py-1.5 px-2.5 text-right">{`Total Amount (${getCurrencyHeaderTag(activeRfq.currency, activeRfq.currencyName)})`}</th>
                                       </tr>
                                     </thead>
                                     <tbody className="divide-y divide-slate-100 dark:divide-gray-800/60">
@@ -4545,8 +4546,8 @@ export default function RFQDetails({ rfq, onBack, onEdit, onDelete, onUpdate, is
                       <thead className="bg-slate-50 dark:bg-gray-950 text-[10px] uppercase text-slate-500 font-bold">
                         <tr>
                           <th className="px-3 py-2">Item Name</th>
-                          <th className="px-3 py-2 text-right">Unit Rate</th>
-                          <th className="px-3 py-2 text-right">Line Total</th>
+                          <th className="px-3 py-2 text-right">{`Unit Price (${getCurrencyHeaderTag(activeRfq.currency, activeRfq.currencyName)})`}</th>
+                          <th className="px-3 py-2 text-right">{`Total Amount (${getCurrencyHeaderTag(activeRfq.currency, activeRfq.currencyName)})`}</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100 dark:divide-gray-800">

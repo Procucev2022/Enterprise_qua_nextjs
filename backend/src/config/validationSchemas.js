@@ -807,6 +807,7 @@ const VALIDATION_SCHEMAS = {
     // one forced the buyer to invent a ceiling vendors would then quote against.
     budget: { type: 'number', required: false, min: 0 },
     currency: { type: 'string', required: false, maxLength: 16 },
+    currencyName: { type: 'string', required: false, maxLength: 64 },
     // Required, unlike budget. Vendors rate freight on the destination and its
     // pincode, so a quote raised without them cannot be compared against one
     // that has them. Enforced here as well as in the wizard so an RFQ posted
@@ -880,6 +881,7 @@ const VALIDATION_SCHEMAS = {
     sourcingMode: { type: 'string', required: false, minLength: 2, maxLength: 20 },
     budget: { type: 'number', required: false, min: 0 },
     currency: { type: 'string', required: false, maxLength: 16 },
+    currencyName: { type: 'string', required: false, maxLength: 64 },
     deliveryLocation: {
       type: 'string',
       required: false,
@@ -947,6 +949,8 @@ const VALIDATION_SCHEMAS = {
     // Overall value stated on the document. Optional because most BOQs price only
     // the individual lines, which the ingestion service sums instead.
     estimatedBudget: { type: 'number', required: false, min: 0 },
+    currency: { type: 'string', required: false, maxLength: 16 },
+    currencyName: { type: 'string', required: false, maxLength: 64 },
     source: {
       type: 'string',
       required: false,

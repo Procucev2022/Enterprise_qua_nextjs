@@ -2955,5 +2955,65 @@ describe('rfqController Comprehensive Branch Coverage', () => {
 
       storeService.getRFQByIdAsync.mockRestore();
     });
+
+    test('preserves custom currencyName in summary listings, createRFQ, and updateRFQ', async () => {
+      const customRfq = {
+        id: 'rfq-ctrl-jpy-1',
+        rfqNumber: 'RFQ-CTRL-JPY-01',
+        title: 'Custom Yen Precision Tooling',
+        category: 'Engineering Spares - Mechanical',
+        status: 'Open',
+        sourcingMode: 'mode_0',
+        budget: 500000,
+        currency: 'JPY',
+        currencyName: 'Japanese Yen',
+        buyerEmail: 'admin@test.com',
+        assignedVendors: [],
+        quotes: [
+          {
+            id: 'q-jpy-1',
+            vendorId: 'v-jpy',
+            vendorName: 'Tokyo Works',
+            currency: 'JPY',
+            currencyName: 'Japanese Yen',
+            unitPrice: 1000,
+            totalPrice: 50000,
+          },
+        ],
+        createdAt: new Date().toISOString(),
+      };
+
+      jest.spyOn(storeService, 'syncRFQsFromDB').mockResolvedValue();
+      jest.spyOn(storeService, 'getRFQs').mockReturnValue([customRfq]);
+      const summaryReq = { query: { summary: 'true' }, user: { role: 'admin', email: 'admin@test.com' } };
+      const summaryRes = mockRes();
+      await rfqController.getRFQs(summaryReq, summaryRes, jest.fn());
+      expect(summaryRes.data.data[0].currency).toBe('JPY');
+      expect(summaryRes.data.data[0].currencyName).toBe('Japanese Yen');
+
+      jest.spyOn(storeService, 'getRFQsPage').mockResolvedValue({ rows: [customRfq], total: 1 });
+      const allReq = { query: { summary: 'true' }, user: { role: 'admin', email: 'admin@test.com' } };
+      const allRes = mockRes();
+      await rfqController.getAllRFQs(allReq, allRes, jest.fn());
+      expect(allRes.data.data[0].currencyName).toBe('Japanese Yen');
+      expect(allRes.data.data[0].quotes[0].currencyName).toBe('Japanese Yen');
+
+      const updateSpy = jest.spyOn(storeService, 'updateRFQDurably').mockResolvedValue({ ...customRfq, currency: 'INR' });
+      jest.spyOn(storeService, 'getRFQByIdAsync').mockResolvedValue(customRfq);
+      const updRes = mockRes();
+      await rfqController.updateRFQ(
+        {
+          params: { id: customRfq.id },
+          body: { currency: 'SGD', currencyName: '  Singapore   Dollar ' },
+          user: { role: 'admin', email: 'admin@test.com' },
+        },
+        updRes,
+        jest.fn()
+      );
+      expect(updateSpy).toHaveBeenCalledWith(
+        customRfq.id,
+        expect.objectContaining({ currency: 'SGD', currencyName: 'Singapore Dollar' })
+      );
+    });
   });
 });

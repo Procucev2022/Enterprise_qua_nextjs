@@ -12,6 +12,7 @@ const {
   normalizeCurrencyCode,
   getCurrencyConfig,
   getCurrencySymbol,
+  getCurrencyHeaderTag,
   formatCurrencyValue,
 } = require('../config/constants');
 
@@ -269,28 +270,29 @@ function buildComparisonWorksheetRows(rfq, quotes, options = {}) {
   const includeItemWiseWarrantyLeadTime = options.includeItemWiseWarrantyLeadTime !== false;
   const currencyCode = normalizeCurrencyCode(rfq?.currency || DEFAULT_CURRENCY);
   const currencySymbol = getCurrencySymbol(currencyCode);
+  const currencyTag = getCurrencyHeaderTag(currencyCode, rfq?.currencyName);
   const rfqItems = normalizeRfqItemsForMatrix(rfq, quotes);
   const rankedVendors = buildRankedQuotes(quotes, rfqItems);
 
   const perVendorCols = includeItemWiseWarrantyLeadTime ? 8 : 6;
   const colHeaders = includeItemWiseWarrantyLeadTime
     ? [
-        `Initial Unit Price (${currencySymbol})`,
-        `Final Unit Price (${currencySymbol})`,
+        `Initial Unit Price (${currencyTag})`,
+        `Final Unit Price (${currencyTag})`,
         'Discount (%)',
         'GST %',
         'Warranty',
         'Lead Time',
-        `Initial Total Amount (${currencySymbol})`,
-        `Final Total Amount (${currencySymbol})`,
+        `Initial Total Amount (${currencyTag})`,
+        `Final Total Amount (${currencyTag})`,
       ]
     : [
-        `Initial Unit Price (${currencySymbol})`,
-        `Final Unit Price (${currencySymbol})`,
+        `Initial Unit Price (${currencyTag})`,
+        `Final Unit Price (${currencyTag})`,
         'Discount (%)',
         'GST %',
-        `Initial Total Amount (${currencySymbol})`,
-        `Final Total Amount (${currencySymbol})`,
+        `Initial Total Amount (${currencyTag})`,
+        `Final Total Amount (${currencyTag})`,
       ];
 
   const merges = [
@@ -460,6 +462,7 @@ function buildComparisonWorksheetRows(rfq, quotes, options = {}) {
   return {
     currencyCode,
     currencySymbol,
+    currencyTag,
     rows,
     merges,
     colWidths,
@@ -489,7 +492,7 @@ function colLetter(colIdx) {
 
 function currencyExcelNumFmt(currencyCode) {
   const cfg = getCurrencyConfig(currencyCode);
-  if (cfg.code === 'AED') return '"AED "#,##0.00';
+  if (cfg.isCustom || cfg.code === 'AED') return `"${cfg.code} "#,##0.00`;
   return `"${cfg.symbol}"#,##0.00`;
 }
 

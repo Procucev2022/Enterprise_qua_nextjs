@@ -21,12 +21,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, Loader2, Paperclip, Plus, Save, Sparkles, Trash2, X } from 'lucide-react';
 import { getMajorCategories, getMinorCategories, hasMajorCategory, hasMinorCategory, isPlaceholderMajor, needsAutoCategorize } from '@/lib/categoryTaxonomy';
-import { CURRENCY, DEFAULT_CURRENCY, RFQ_STATUSES, SUPPORTED_CURRENCIES, createBackdropClickHandler, formatFileSize, formatIndianDateTime, getCurrencySymbol, normalizeCurrencyCode } from '@/lib/constants';
+import { CURRENCY, CUSTOM_CURRENCY_OPTION, DEFAULT_CURRENCY, RFQ_STATUSES, createBackdropClickHandler, formatFileSize, formatIndianDateTime, getCurrencySymbol, isPresetCurrencyCode, normalizeCurrencyCode, normalizeCurrencyName } from '@/lib/constants';
 import { PINCODE_PATTERN, isDummyPincode, validatePincode, PostOfficeDetail, resolveLocationFromPostalResult } from '@/lib/validationSchemas';
 import { uploadRFQAttachment, classifyLineItems } from '@/lib/rfqClient';
-import { isPastDateString, RFQ_TITLE_PATTERN } from '@/lib/manualRfqModel';
+import { isPastDateString, RFQ_TITLE_PATTERN, validateCustomCurrencyFields } from '@/lib/manualRfqModel';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import CategorySearchInput from '@/app/components/CategorySearchInput';
+import CurrencySelectorFields from '@/app/components/CurrencySelectorFields';
 import type {
   ExtractedEntity,
   RFQAttachment,
@@ -155,11 +156,13 @@ export function toFormState(rfq: RFQItem | any): RFQEditFormState {
       ? Number(rawBudget)
       : null;
 
+  const normalizedCurrency = normalizeCurrencyCode(rfq.currency);
   return {
     title: rfq.title || '',
     category: rfq.category || '',
     status: rfq.status || 'Parsing',
-    currency: normalizeCurrencyCode(rfq.currency),
+    currency: normalizedCurrency,
+    currencyName: isPresetCurrencyCode(normalizedCurrency) ? '' : normalizeCurrencyName(rfq.currencyName),
     budget: numBudget !== null && numBudget > 0 ? numBudget : null,
     targetDeliveryDate:
       rfq.targetDeliveryDate ||
@@ -188,6 +191,9 @@ export function validateRFQEdit(form: RFQEditFormState, apiPincodeError?: string
   }
   if (form.category.trim() === '') errors.category = EDIT.categoryRequired;
   if (form.budget !== null && form.budget < 0) errors.budget = EDIT.budgetNegative;
+  const currencyErrors = validateCustomCurrencyFields(form.currency, form.currencyName);
+  if (currencyErrors.currencyName) errors.currencyName = currencyErrors.currencyName;
+  if (currencyErrors.currency) errors.currency = currencyErrors.currency;
   if (form.targetDeliveryDate && isPastDateString(form.targetDeliveryDate)) {
     errors.targetDeliveryDate = EDIT.targetDateCannotBePast;
   }
@@ -272,8 +278,15 @@ export function changedFields(rfq: RFQItem, form: RFQEditFormState): RFQUpdatePa
     }
   }
   if ((form.budget ?? 0) !== (original.budget ?? 0)) changes.budget = form.budget ?? 0;
-  if (normalizeCurrencyCode(form.currency) !== normalizeCurrencyCode(original.currency)) {
-    changes.currency = normalizeCurrencyCode(form.currency);
+  const nextCurrency = normalizeCurrencyCode(form.currency);
+  const prevCurrency = normalizeCurrencyCode(original.currency);
+  const nextCurrencyName = isPresetCurrencyCode(nextCurrency) ? '' : normalizeCurrencyName(form.currencyName);
+  const prevCurrencyName = isPresetCurrencyCode(prevCurrency) ? '' : normalizeCurrencyName(original.currencyName);
+  if (nextCurrency !== prevCurrency) {
+    changes.currency = nextCurrency;
+  }
+  if (nextCurrencyName !== prevCurrencyName) {
+    changes.currencyName = nextCurrencyName;
   }
   if (form.targetDeliveryDate !== original.targetDeliveryDate) {
     changes.targetDeliveryDate = form.targetDeliveryDate;
@@ -719,28 +732,30 @@ export function RFQEditModal({ rfq, onClose, onSave }: RFQEditModalProps) {
                 )}
               </div>
 
-              <div>
-                <label htmlFor="rfq-edit-currency" className="block font-semibold text-slate-600 dark:text-gray-400 mb-1">
-                  {EDIT.currencyLabel}
-                </label>
-                <select
-                  id="rfq-edit-currency"
-                  aria-label={EDIT.currencyLabel}
-                  value={form.currency || DEFAULT_CURRENCY}
-                  onChange={(e) => patch('currency', normalizeCurrencyCode(e.target.value))}
-                  className="font-semibold"
-                >
-                  {SUPPORTED_CURRENCIES.map((cur) => (
-                    <option key={cur.code} value={cur.code}>
-                      {`${cur.code} (${cur.symbol}) - ${cur.name}`}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              <CurrencySelectorFields
+                selectId="rfq-edit-currency"
+                currency={form.currency || DEFAULT_CURRENCY}
+                currencyName={form.currencyName}
+                label={EDIT.currencyLabel}
+                othersOptionLabel={EDIT.currencyOptionOthers}
+                nameLabel={EDIT.currencyNameLabel}
+                namePlaceholder={EDIT.currencyNamePlaceholder}
+                codeLabel={EDIT.currencyCodeLabel}
+                codePlaceholder={EDIT.currencyCodePlaceholder}
+                currencyError={errors.currency}
+                currencyNameError={errors.currencyName}
+                onCurrencyChange={(nextCode) => patch('currency', nextCode)}
+                onCurrencyNameChange={(nextName) => patch('currencyName', nextName)}
+              />
 
               <div>
                 <label htmlFor="rfq-edit-budget" className="block font-semibold text-slate-600 dark:text-gray-400 mb-1">
-                  {formatString(EDIT.budgetLabel, { symbol: getCurrencySymbol(form.currency) || CURRENCY.SYMBOL })}{' '}
+                  {formatString(EDIT.budgetLabel, {
+                    symbol:
+                      form.currency === CUSTOM_CURRENCY_OPTION
+                        ? CURRENCY.SYMBOL
+                        : getCurrencySymbol(form.currency) || CURRENCY.SYMBOL,
+                  })}{' '}
                   <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">
                     ({EDIT.optionalTag})
                   </span>
