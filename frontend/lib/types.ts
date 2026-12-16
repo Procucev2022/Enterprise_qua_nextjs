@@ -2383,6 +2383,7 @@ export interface BuyerAccount {
   industrySector: string;
   sourcingMode: SourcingMode;
   subscriptionPlan: 'free_trial' | 'version_1' | 'version_2' | 'version_3' | 'unlimited';
+  billingDuration?: '6_months' | '12_months' | string | null;
   subscriptionTier?: string;
   remainingFreeRFQs: number;
   creditBalance?: number;

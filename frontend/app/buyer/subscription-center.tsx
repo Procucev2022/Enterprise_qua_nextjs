@@ -53,6 +53,22 @@ export default function SubscriptionCenter() {
   const isPlanLoading = Boolean(isLoadingActiveBuyerAccount);
 
   const [billingDuration, setBillingDuration] = useState<BillingDuration>('12_months');
+  const hasUserSelectedDurationRef = useRef(false);
+
+  const rawActiveDuration = activeBuyerAccount?.billingDuration;
+  const isPaidActive = Boolean(activeSubscription && activeSubscription !== 'free_trial' && activeSubscription !== 'none');
+  const activeBillingDuration: BillingDuration | null =
+    rawActiveDuration === '6_months' || rawActiveDuration === '12_months'
+      ? rawActiveDuration
+      : isPaidActive
+        ? '12_months'
+        : null;
+
+  useEffect(() => {
+    if (!hasUserSelectedDurationRef.current && activeBillingDuration) {
+      setBillingDuration(activeBillingDuration);
+    }
+  }, [activeBillingDuration]);
   // Prices come only from GET /api/subscriptions/pricing. Until that answers,
   // and when it cannot answer, no plan shows a price and no checkout can open.
   const [pricingConfig, setPricingConfig] = useState<SubscriptionPricingResponse | null>(null);
@@ -330,9 +346,10 @@ export default function SubscriptionCenter() {
           <div className="space-y-0.5">
             <span className="font-extrabold block text-sm">
               ✅ Active Premium Plan: {activeSubscription === 'unlimited' ? 'Unlimited Plan' : activeSubscription === 'version_1' ? 'Silver Plan' : activeSubscription === 'version_2' ? 'Gold Plan' : 'Diamond Plan'}
+              {activeBillingDuration ? ` (${activeBillingDuration === '6_months' ? '6 Months' : '12 Months'})` : ''}
             </span>
             <p className="text-xs text-emerald-700/90 dark:text-emerald-300/90">
-              Thank you for subscribing! Your platform Sourcing Mode is now active. All dispatches, follow-up chasers, and evaluation matrices associated with this plan are unlocked.
+              Thank you for subscribing! Your {activeBillingDuration === '6_months' ? '6-month' : '12-month'} subscription is now active (Billing cycle: {activeBillingDuration === '6_months' ? '6 Months' : '12 Months'}, validity: {activeBillingDuration === '6_months' ? '6 Months' : '12 Months'}). All dispatches, follow-up chasers, and evaluation matrices associated with this plan are unlocked.
             </p>
           </div>
         </div>
@@ -367,7 +384,10 @@ export default function SubscriptionCenter() {
         >
           <button
             type="button"
-            onClick={() => setBillingDuration('6_months')}
+            onClick={() => {
+              hasUserSelectedDurationRef.current = true;
+              setBillingDuration('6_months');
+            }}
             className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all ${
               billingDuration === '6_months'
                 ? 'bg-white dark:bg-gray-900 text-slate-900 dark:text-white shadow-sm'
@@ -378,7 +398,10 @@ export default function SubscriptionCenter() {
           </button>
           <button
             type="button"
-            onClick={() => setBillingDuration('12_months')}
+            onClick={() => {
+              hasUserSelectedDurationRef.current = true;
+              setBillingDuration('12_months');
+            }}
             className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
               billingDuration === '12_months'
                 ? 'bg-white dark:bg-gray-900 text-indigo-600 dark:text-indigo-400 shadow-sm'
@@ -398,7 +421,7 @@ export default function SubscriptionCenter() {
       {/* ═══════════════════════════════════════════════════════════════ */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         {plans.map((p) => {
-          const isActive = activeSubscription === p.id;
+          const isActive = activeSubscription === p.id && activeBillingDuration === billingDuration;
           const priceInfo = getBuyerPlanPrice(pricingConfig, p.id, billingDuration);
           const savingPercent = getTwelveMonthSavingPercent(pricingConfig, p.id);
           const activeRank =
