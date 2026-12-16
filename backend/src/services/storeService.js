@@ -4879,7 +4879,7 @@ class StoreService {
     if (!pool.hasStorage()) return this.getRFQs(buyerAccountId);
     const now = Date.now();
     const effectiveLimit = Number.isInteger(Number(limit)) && Number(limit) > 0
-      ? Math.min(Number(limit), 1000)
+      ? Math.min(Number(limit), 100)
       : 50;
     const cacheKey = buyerAccountId || '__all__';
     const lastSync = buyerAccountId ? this._lastRfqSyncMap.get(cacheKey) : this._lastRfqSyncTime;

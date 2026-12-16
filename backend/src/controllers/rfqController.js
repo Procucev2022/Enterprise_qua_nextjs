@@ -1438,7 +1438,7 @@ async function getRFQs(req, res, next) {
   try {
     const scope = await resolveRfqReadScope(req);
     const limit = (req.query && req.query.limit && Number.isInteger(Number(req.query.limit)) && Number(req.query.limit) > 0)
-      ? Math.min(Number(req.query.limit), 1000)
+      ? Math.min(Number(req.query.limit), 100)
       : 50;
     const syncLimit = limit;
     if (scope.restricted && scope.role === 'buyer' && scope.buyerAccountId) {
@@ -1504,7 +1504,7 @@ async function getAllRFQs(req, res, next) {
     // records on every console load without changing the response.
     const page = Math.max(1, parseInt(req.query?.page, 10) || 1);
     const limit = (req.query && req.query.limit && Number.isInteger(Number(req.query.limit)) && Number(req.query.limit) > 0)
-      ? Math.min(Number(req.query.limit), 1000)
+      ? Math.min(Number(req.query.limit), 100)
       : 50;
     const search = typeof req.query?.search === 'string' ? req.query.search : '';
     const status = typeof req.query?.status === 'string' ? req.query.status : '';
