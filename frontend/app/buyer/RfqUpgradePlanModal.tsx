@@ -118,11 +118,11 @@ export default function RfqUpgradePlanModal({
     <div
       data-testid="rfq-upgrade-plan-modal"
       onClick={createBackdropClickHandler(onClose, undefined, isRedirecting)}
-      className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/70 dark:bg-black/80 backdrop-blur-sm p-4 overflow-y-auto animate-fade-in"
+      className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/70 dark:bg-black/80 backdrop-blur-sm p-4 animate-fade-in"
     >
-      <div className="relative w-full max-w-xl bg-white dark:bg-gray-900 rounded-3xl shadow-2xl border border-slate-200 dark:border-gray-800 overflow-hidden text-slate-900 dark:text-white my-8">
+      <div className="relative flex flex-col w-full max-w-xl max-h-[calc(100vh-2rem)] bg-white dark:bg-gray-900 rounded-3xl shadow-2xl border border-slate-200 dark:border-gray-800 overflow-hidden text-slate-900 dark:text-white">
         {/* Top Header Banner */}
-        <div className="relative px-6 py-5 bg-gradient-to-r from-amber-500/10 via-indigo-500/10 to-emerald-500/10 border-b border-slate-200 dark:border-gray-800">
+        <div className="relative shrink-0 px-6 py-4 bg-gradient-to-r from-amber-500/10 via-indigo-500/10 to-emerald-500/10 border-b border-slate-200 dark:border-gray-800">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2.5">
               <div className="p-2.5 rounded-2xl bg-amber-500/20 text-amber-600 dark:text-amber-400 border border-amber-500/30 shadow-xs">
@@ -155,7 +155,7 @@ export default function RfqUpgradePlanModal({
         </div>
 
         {/* Modal Body */}
-        <div className="p-6 space-y-5 text-xs">
+        <div className="flex-1 min-h-0 overflow-y-auto p-5 sm:p-6 space-y-4 text-xs">
           {/* Exact required warning banner */}
           <div
             data-testid="rfq-upgrade-warning-banner"
@@ -221,9 +221,9 @@ export default function RfqUpgradePlanModal({
                   {PLAN_LABEL[currentPlanId]} &bull; {modeInfo.modeTitle}
                 </h4>
               </div>
-              <div className="text-right">
+              <div className="text-right shrink-0">
                 {selectedPlanPricing ? (
-                  <div className="text-base font-black text-slate-900 dark:text-white">
+                  <div className="text-base font-black text-slate-900 dark:text-white whitespace-nowrap">
                     {selectedPlanPricing.price}{' '}
                     <span className="text-[10px] font-normal text-slate-500 dark:text-gray-400">/ month</span>
                   </div>
@@ -332,7 +332,7 @@ export default function RfqUpgradePlanModal({
         </div>
 
         {/* Modal Footer Controls */}
-        <div className="px-6 py-4 bg-slate-50 dark:bg-gray-800/50 border-t border-slate-200 dark:border-gray-800 flex flex-col sm:flex-row items-center justify-between gap-3">
+        <div className="shrink-0 px-6 py-4 bg-slate-50 dark:bg-gray-800/50 border-t border-slate-200 dark:border-gray-800 flex flex-col sm:flex-row items-center justify-between gap-3">
           <button
             type="button"
             onClick={onClose}
