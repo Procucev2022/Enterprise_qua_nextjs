@@ -1134,7 +1134,34 @@ maybeDescribe('End-to-End Offline Payment Mode Activation & Sub-Account Propagat
     expect(failingPrepDb.batch).not.toHaveBeenCalled();
     globalThis.__CF_ENV__ = prevEnvBinding;
 
-    // Summary & list with default/filter arguments hit defensive branches cleanly
+    // Cover seedQueries null/empty branches & #683 approval_previous_balance / approval_updated_balance branches
+    db.prepare(`INSERT OR REPLACE INTO vendors (id, email, status, raw) VALUES ('vnd-empty-seed', '   ', 'PENDING', '{}')`).run();
+    const emptySeedTargets = await internalTaskQueries.resolveD1SubscriptionPropagationTargets(globalThis.__CF_ENV__.DB, {
+      accountType: 'SELLER',
+      accountId: 'vnd-empty-seed',
+      primaryRaw: { corporateEmail: '   ', orgId: 'org-cov-1' },
+    });
+    expect(emptySeedTargets.orgIds).toEqual(expect.arrayContaining(['vnd-empty-seed', 'org-cov-1']));
+
+    const taskWithBalMeta = await internalTaskQueries.createInternalTask(
+      {
+        taskCategory: 'PAYMENT',
+        taskType: 'Offline Payments',
+        priority: 'Medium',
+        title: 'Task carrying approval balance snapshot',
+        creditAccountType: 'BUYER',
+        creditAccountId: 'buyer-cov-missing',
+        raw: { approval_previous_balance: 12, approval_updated_balance: 18 },
+      },
+      { id: cmUserId, name: 'Category Manager' }
+    );
+    expect(taskWithBalMeta.approval_previous_balance).toBe(12);
+    expect(taskWithBalMeta.approval_updated_balance).toBe(18);
+    const hydratedBalMeta = await internalTaskQueries.getInternalTaskById(taskWithBalMeta.id);
+    expect(hydratedBalMeta.approval_previous_balance).toBe(12);
+    expect(hydratedBalMeta.approval_updated_balance).toBe(18);
+
+    // Non-string & empty search filters hit defensive branches cleanly
     const sumRes = await internalTaskQueries.getInternalTaskSummary();
     expect(sumRes.total).toBeGreaterThanOrEqual(1);
     const sumAllRes = await internalTaskQueries.getInternalTaskSummary({ assignedTo: 'all', taskCategory: 'all' });
