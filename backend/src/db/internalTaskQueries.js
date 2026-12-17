@@ -1625,7 +1625,7 @@ async function approveCreditTaskInD1(d1, task, actorId, actorName, approvalRemar
   const creditDelta = isDeduct ? -creditQty : creditQty;
   const vendorLedgerOrRawBalance = `(CASE
     WHEN EXISTS (SELECT 1 FROM vendor_credit_transactions WHERE vendor_id = $2)
-      THEN MAX(0, COALESCE((SELECT SUM(amount) FROM vendor_credit_transactions WHERE vendor_id = $2), 0))
+      THEN (SELECT MAX(0, COALESCE(SUM(amount), 0)) FROM vendor_credit_transactions WHERE vendor_id = $2)
     ELSE CAST(COALESCE(json_extract(raw, '$.freeQuotationCredits'), json_extract(raw, '$.freeRfqDownloadCredits'), json_extract(raw, '$.credits'), 0) AS INTEGER)
   END)`;
   const currentBalanceExpr = buyerAccount

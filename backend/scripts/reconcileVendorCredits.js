@@ -132,12 +132,42 @@ async function runReconciliation({ pool, apply = false, vendorId = null, logger 
           transactionsUpdated += 1;
         }
         if (plan.vendorNeedsUpdate) {
+          const targetBalance = Math.max(0, Math.trunc(Number(plan.targetBalance) || 0));
+          const targetAllocated = Math.max(0, Math.trunc(Number(plan.targetAllocated) || 0));
+          const targetUsed = Math.max(0, Math.trunc(Number(plan.targetUsed) || 0));
           await db.query(
-            'UPDATE vendors SET credits = $1, raw = $2::jsonb, updated_at = now() WHERE id = $3',
-            [plan.targetBalance, JSON.stringify(plan.nextRaw), plan.vendorId],
+            `UPDATE vendors
+             SET credits = $1,
+                 raw = jsonb_set(
+                   jsonb_set(
+                     jsonb_set(
+                       jsonb_set(
+                         jsonb_set(COALESCE(raw, '{}'::jsonb), '{freeQuotationCredits}', to_jsonb($1::integer)),
+                         '{freeRfqDownloadCredits}', to_jsonb($1::integer)
+                       ),
+                       '{credits}', to_jsonb($1::integer)
+                     ),
+                     '{freeCreditsAllocated}', to_jsonb($2::integer)
+                   ),
+                   '{freeCreditsUsed}', to_jsonb($3::integer)
+                 ),
+                 updated_at = now()
+             WHERE id = $4`,
+            [targetBalance, targetAllocated, targetUsed, plan.vendorId],
             {
               d1: true,
-              d1Text: 'UPDATE vendors SET credits = $1, raw = $2, updated_at = CURRENT_TIMESTAMP WHERE id = $3',
+              d1Text: `UPDATE vendors
+                SET credits = $1,
+                    raw = json_set(
+                      COALESCE(raw, '{}'),
+                      '$.freeQuotationCredits', $1,
+                      '$.freeRfqDownloadCredits', $1,
+                      '$.credits', $1,
+                      '$.freeCreditsAllocated', $2,
+                      '$.freeCreditsUsed', $3
+                    ),
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE id = $4`,
             }
           );
           vendorsUpdated += 1;
