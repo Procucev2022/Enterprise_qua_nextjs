@@ -90,6 +90,7 @@ import {
   OFFLINE_PAYMENT_UPLOAD_SCHEMA,
   isValidTwoDecimalPositiveAmount,
   parseTwoDecimalAmount,
+  resolveOfflineTargetMode,
 } from '@/lib/validationSchemas';
 import { fetchSubscriptionPricing, type SubscriptionPricingResponse } from '@/lib/subscriptionPaymentClient';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
@@ -998,6 +999,15 @@ export default function BuyerDossierDrawer({
       showToast(offlinePaymentStrings?.validationAmountRequired || 'Please enter a valid positive payment amount with up to 2 decimal places.', 'error');
       return;
     }
+    const resolvedTargetMode = resolveOfflineTargetMode(offlineBuyerSourceMode);
+    if (!resolvedTargetMode) {
+      showToast(
+        offlinePaymentStrings?.validationTargetModeRequired ||
+          'Target subscription mode is mandatory (select a valid plan mode).',
+        'error'
+      );
+      return;
+    }
     const parsedPaymentAmount = parseTwoDecimalAmount(offlinePaymentAmount);
     if (!offlineInitiatorName.trim()) {
       showToast(offlinePaymentStrings?.validationInitiatorRequired || 'Initiated by user is mandatory.', 'error');
@@ -1017,7 +1027,7 @@ export default function BuyerDossierDrawer({
       offlinePaymentDate,
       offlinePaymentType,
       offlineTransactionId,
-      offlineBuyerSourceMode,
+      resolvedTargetMode.targetMode,
       offlineProofFileName,
       offlineRemarks,
       offlineApproverName,
@@ -1036,7 +1046,11 @@ export default function BuyerDossierDrawer({
         paymentType: offlinePaymentType,
         transactionId: offlinePaymentType !== 'Cash' ? offlineTransactionId.trim() : undefined,
         paymentReference: offlinePaymentType !== 'Cash' ? offlineTransactionId.trim() : undefined,
-        buyerSourceMode: offlineBuyerSourceMode,
+        buyerSourceMode: resolvedTargetMode.targetMode,
+        targetMode: resolvedTargetMode.targetMode,
+        subscriptionMode: resolvedTargetMode.subscriptionMode,
+        selectedMode: resolvedTargetMode.targetMode,
+        mode: resolvedTargetMode.targetMode,
         proofFileName: offlineProofFileName || undefined,
         proofFileUrl: offlineProofFileDataUrl || undefined,
         proofFileType: offlineProofFileType || undefined,

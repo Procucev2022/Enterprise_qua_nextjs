@@ -328,17 +328,64 @@ async function getSession(req, res, next) {
               sessionUser.emailVerified === true;
           }
 
+          const { parseCanonicalSubscriptionMode } = require('../config/constants');
+          let liveMode = freshUser.mode || null;
+          let liveSubscriptionMode = freshUser.subscriptionMode || null;
+          let liveSourcingMode = null;
+          let liveSubscriptionPlan = null;
+
+          const effectiveRole = freshUser.role || sessionUser.role;
+          if (!liveSubscriptionMode && effectiveRole === 'buyer' && freshUser.email) {
+            try {
+              const storeService = require('../services/storeService');
+              const buyerAcc = await storeService.getBuyerAccountByEmail?.(freshUser.email, {
+                user: { id: subjectId, orgId: freshUser.orgId, email: freshUser.email },
+              });
+              if (buyerAcc) {
+                liveMode = liveMode || buyerAcc.mode || buyerAcc.sourcingMode || null;
+                liveSubscriptionMode = liveSubscriptionMode || buyerAcc.subscriptionMode || buyerAcc.sourcingMode || null;
+                liveSubscriptionPlan = buyerAcc.subscriptionPlan || null;
+              }
+            } catch {
+              // Best-effort buyer account fallback when user/org mode columns are unset
+            }
+          } else if (effectiveRole === 'vendor' && freshUser.email) {
+            try {
+              const storeService = require('../services/storeService');
+              const vendorAcc = await storeService.getVendorByIdWithDBFallback?.(freshUser.email, 'all', { fresh: true });
+              if (vendorAcc) {
+                liveMode = vendorAcc.mode || liveMode || vendorAcc.subscriptionPlan || null;
+                liveSubscriptionMode = vendorAcc.subscriptionMode || liveSubscriptionMode || vendorAcc.subscriptionPlan || null;
+                liveSubscriptionPlan = vendorAcc.subscriptionPlan || null;
+              }
+            } catch {
+              // Best-effort vendor record fallback
+            }
+          }
+
+          const parsedLiveMode = parseCanonicalSubscriptionMode(liveSubscriptionMode || liveMode);
+          if (parsedLiveMode) {
+            liveMode = parsedLiveMode.mode;
+            liveSubscriptionMode = parsedLiveMode.subscriptionMode;
+            liveSourcingMode = parsedLiveMode.sourcingMode;
+            liveSubscriptionPlan = liveSubscriptionPlan || (effectiveRole === 'vendor' ? parsedLiveMode.sellerPlan : parsedLiveMode.buyerPlan);
+          }
+
           sessionUser = {
             ...sessionUser,
             id: freshUser.id || sessionUser.id || subjectId,
             email: refreshedEmail,
             name: freshUser.name || sessionUser.name,
-            role: freshUser.role || sessionUser.role,
+            role: effectiveRole,
             orgId: freshUser.orgId ?? sessionUser.orgId,
             orgName: freshUser.orgName || sessionUser.orgName,
             mobile: freshUser.mobile || sessionUser.mobile,
             passwordChangeRequired: freshUser.resetPasswordRequired === true,
             vendorMasterUploaded: freshUser.vendorMasterUploaded === true || sessionUser.vendorMasterUploaded === true,
+            mode: liveMode || null,
+            subscriptionMode: liveSubscriptionMode || null,
+            ...(liveSourcingMode ? { sourcingMode: liveSourcingMode } : {}),
+            ...(liveSubscriptionPlan ? { subscriptionPlan: liveSubscriptionPlan } : {}),
             ...(freshUser.verificationStatus ? { verificationStatus: freshUser.verificationStatus } : {}),
             ...(typeof resolvedEmailVerified === 'boolean' ? { emailVerified: resolvedEmailVerified } : {}),
           };

@@ -218,10 +218,12 @@ function mapRowToUser(row) {
     verificationStatus: row.verification_status || null,
     // Set on the organization once it stores a vendor master. A timestamp in PostgreSQL, text in D1.
     vendorMasterUploaded: Boolean(row.vendor_master_uploaded_at),
+    mode: row.user_mode || row.org_mode || row.mode || null,
+    subscriptionMode: row.user_subscription_mode || row.org_subscription_mode || row.subscription_mode || null,
   };
 }
 
-const USER_SELECT = `
+const LEGACY_USER_SELECT = `
   select u.uuid, u.username, u.email, u.password, u.full_name, u.first_name,
          u.phone, u.is_active, u.is_approved, u.self_client, u.reset_password, u.verification_status,
          u.org_uuid, r.role_name, o.organization_name, o.vendor_master_uploaded_at
@@ -229,6 +231,35 @@ const USER_SELECT = `
     left join role r on r.uuid = u.role_uuid
     left join organization o on o.uuid = u.org_uuid
 `;
+
+const USER_SELECT = `
+  select u.uuid, u.username, u.email, u.password, u.full_name, u.first_name,
+         u.phone, u.is_active, u.is_approved, u.self_client, u.reset_password, u.verification_status,
+         u.org_uuid, u.mode as user_mode, u.subscription_mode as user_subscription_mode,
+         r.role_name, o.organization_name, o.vendor_master_uploaded_at,
+         o.mode as org_mode, o.subscription_mode as org_subscription_mode
+    from "user" u
+    left join role r on r.uuid = u.role_uuid
+    left join organization o on o.uuid = u.org_uuid
+`;
+
+async function queryUsersWithFallback(whereSuffix, params, options = {}) {
+  const buildSql = (baseSelect) => `${baseSelect} ${whereSuffix}`;
+  try {
+    return await pool.rows(buildSql(USER_SELECT), params, {
+      ...options,
+      d1Text: options.d1Text ? options.d1Text.replace(USER_SELECT, USER_SELECT) : buildSql(USER_SELECT),
+    });
+  } catch (err) {
+    if (!isMissingD1ColumnError(err)) throw err;
+    const legacyD1 = options.d1Text ? options.d1Text.replace(USER_SELECT, LEGACY_USER_SELECT) : buildSql(LEGACY_USER_SELECT);
+    return pool.rows(buildSql(LEGACY_USER_SELECT), params, {
+      ...options,
+      d1Text: legacyD1,
+      useCache: false,
+    });
+  }
+}
 
 /**
  * Look up a single account by login email.
@@ -240,12 +271,11 @@ const USER_SELECT = `
 async function findUserByEmail(email) {
   if (!email) return null;
   const cleanEmail = String(email).trim().toLowerCase();
-  const result = await pool.rows(
-    `${USER_SELECT} where lower(u.username) = $1 order by u.is_active desc, u.created_ts desc limit 1`,
+  const result = await queryUsersWithFallback(
+    'where lower(u.username) = $1 order by u.is_active desc, u.created_ts desc limit 1',
     [cleanEmail],
     {
       d1: true,
-      d1Text: `${USER_SELECT} where lower(u.username) = $1 order by u.is_active desc, u.created_ts desc limit 1`,
       useCache: true,
       tag: 'user',
       ttlMs: 60000,
@@ -382,12 +412,11 @@ async function findExistingUserForAccount(email, normalizedPhone) {
  */
 async function findUserByUuid(uuid) {
   if (!uuid) return null;
-  const result = await pool.rows(
-    `${USER_SELECT} where u.uuid = $1 limit 1`,
+  const result = await queryUsersWithFallback(
+    'where u.uuid = $1 limit 1',
     [String(uuid)],
     {
       d1: true,
-      d1Text: `${USER_SELECT} where u.uuid = $1 limit 1`,
       useCache: true,
       tag: 'user',
       ttlMs: 60000,

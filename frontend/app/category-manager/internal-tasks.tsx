@@ -623,7 +623,14 @@ export default function InternalTasksDashboard() {
       void loadTasks();
       void loadSummary();
       if (action === 'APPROVE') {
+        void appContext?.refreshActiveBuyerAccount?.();
+        void appContext?.refreshVendorCredits?.();
         void appContext?.refreshFromDB?.();
+        void authClient.getSession?.().then((freshUser) => {
+          if (freshUser) {
+            appContext?.setCurrentUserSession?.(freshUser);
+          }
+        });
       }
     },
     [appContext, loadTasks, loadSummary]
@@ -845,7 +852,14 @@ export default function InternalTasksDashboard() {
         loadSummary();
         setCreditApprovalRemarks('');
         showToast(res.message || 'Credit request approved and balances updated.');
+        void appContext?.refreshActiveBuyerAccount?.();
+        void appContext?.refreshVendorCredits?.();
         void appContext?.refreshFromDB?.();
+        void authClient.getSession?.().then((freshUser) => {
+          if (freshUser) {
+            appContext?.setCurrentUserSession?.(freshUser);
+          }
+        });
       } else {
         showToast(res.error || 'Failed to approve credit task.');
       }

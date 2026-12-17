@@ -910,6 +910,13 @@ describe('BuyerDossierDrawer branch coverage', () => {
       fireEvent.change(approverInput, { target: { value: 'Srinu Sir' } });
       fireEvent.change(remarksTextarea, { target: { value: 'Direct cash deposit at counter' } });
 
+      // Invalid target mode blocks submission before API call
+      const modeSelect = document.getElementById('offline-sourcing-mode-select') as HTMLSelectElement;
+      fireEvent.change(modeSelect, { target: { value: '' } });
+      fireEvent.submit(form);
+      expect(screen.getByText(/Target subscription mode is mandatory/i)).toBeInTheDocument();
+      fireEvent.change(modeSelect, { target: { value: 'Mode 3' } });
+
       // Mock API error response
       (accountDocsClient.requestBuyerCreditApproval as jest.Mock).mockResolvedValueOnce({
         success: false,

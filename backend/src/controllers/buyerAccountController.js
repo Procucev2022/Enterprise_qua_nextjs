@@ -1167,6 +1167,9 @@ async function requestCreditApproval(req, res, next) {
       paymentType,
       transactionId,
       buyerSourceMode,
+      targetMode,
+      subscriptionMode,
+      mode,
       paymentAmount,
       proofFileName,
       proofFileUrl,
@@ -1185,6 +1188,23 @@ async function requestCreditApproval(req, res, next) {
       gstAmount,
       finalPayableAmount,
     } = validation.sanitizedData;
+
+    const { parseCanonicalSubscriptionMode, formatCurrencyAmount } = require('../config/constants');
+    const resolvedOfflineMode =
+      requestType === 'Offline Payments'
+        ? parseCanonicalSubscriptionMode(
+            targetMode || subscriptionMode || buyerSourceMode || selectedMode || mode
+          )
+        : null;
+    if (requestType === 'Offline Payments' && !resolvedOfflineMode) {
+      return res.status(400).json({
+        success: false,
+        error: 'Validation failed on credit approval request.',
+        details: {
+          targetMode: 'Select a valid target subscription mode (Mode 1, Mode 2, Mode 3, Connect Model, or Select Model).',
+        },
+      });
+    }
 
     // The maker is the signed-in account, not a name typed into the form.
     const makerEmail = req.user.email;
@@ -1254,7 +1274,6 @@ async function requestCreditApproval(req, res, next) {
       effectiveAmount = days;
       quantity = 1;
     } else if (requestType === 'Offline Payments') {
-      const { formatCurrencyAmount } = require('../config/constants');
       taskCategory = 'PAYMENT';
       taskType = 'Offline Payments';
       const rawPaymentAmount = paymentAmount !== undefined ? paymentAmount : numAmount;
@@ -1325,13 +1344,16 @@ async function requestCreditApproval(req, res, next) {
           payment_date: paymentDate,
           payment_type: paymentType,
           transaction_id: transactionId || paymentReference,
-          buyer_source_mode: buyerSourceMode || selectedMode,
+          buyer_source_mode: resolvedOfflineMode ? resolvedOfflineMode.mode : (buyerSourceMode || selectedMode),
+          target_mode: resolvedOfflineMode ? resolvedOfflineMode.mode : (targetMode || buyerSourceMode || selectedMode),
+          subscription_mode: resolvedOfflineMode ? resolvedOfflineMode.subscriptionMode : subscriptionMode,
+          ...(requestType === 'Offline Payments' ? { require_mode_activation: true } : {}),
           payment_amount: effectiveAmount,
           proof_file_name: proofFileName,
           proof_file_url: proofFileUrl,
           proof_file_type: proofFileType,
           proof_file_size: proofFileSize,
-          selected_mode: selectedMode,
+          selected_mode: selectedMode || (resolvedOfflineMode ? resolvedOfflineMode.mode : undefined),
           billing_duration: billingDuration,
           original_price: originalPrice,
           discount_amount: discountAmount,
@@ -1369,7 +1391,7 @@ async function requestCreditApproval(req, res, next) {
         details: requestType === 'Offline Payments'
           ? [
               reason,
-              `[${buyerSourceMode || selectedMode || 'Mode 2'} • ${paymentType || 'Offline'}${paymentType !== 'Cash' && (transactionId || paymentReference) ? ` • Txn ID: ${transactionId || paymentReference}` : ''}${paymentDate ? ` • Date: ${paymentDate}` : ''}${proofFileName ? ` • Proof: ${proofFileName}` : ''}]`,
+              `[${resolvedOfflineMode ? resolvedOfflineMode.mode : (buyerSourceMode || selectedMode || 'Mode 2')} • ${paymentType || 'Offline'}${paymentType !== 'Cash' && (transactionId || paymentReference) ? ` • Txn ID: ${transactionId || paymentReference}` : ''}${paymentDate ? ` • Date: ${paymentDate}` : ''}${proofFileName ? ` • Proof: ${proofFileName}` : ''}]`,
             ].filter(Boolean).join(' ')
           : requestType === 'Trial Periods'
           ? [
@@ -1414,13 +1436,16 @@ async function requestCreditApproval(req, res, next) {
           payment_date: paymentDate,
           payment_type: paymentType,
           transaction_id: transactionId || paymentReference,
-          buyer_source_mode: buyerSourceMode || selectedMode,
+          buyer_source_mode: resolvedOfflineMode ? resolvedOfflineMode.mode : (buyerSourceMode || selectedMode),
+          target_mode: resolvedOfflineMode ? resolvedOfflineMode.mode : (targetMode || buyerSourceMode || selectedMode),
+          subscription_mode: resolvedOfflineMode ? resolvedOfflineMode.subscriptionMode : subscriptionMode,
+          ...(requestType === 'Offline Payments' ? { require_mode_activation: true } : {}),
           payment_amount: effectiveAmount,
           proof_file_name: proofFileName,
           proof_file_url: proofFileUrl,
           proof_file_type: proofFileType,
           proof_file_size: proofFileSize,
-          selected_mode: selectedMode,
+          selected_mode: selectedMode || (resolvedOfflineMode ? resolvedOfflineMode.mode : undefined),
           billing_duration: billingDuration,
           original_price: originalPrice,
           discount_amount: discountAmount,

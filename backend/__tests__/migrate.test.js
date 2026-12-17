@@ -397,6 +397,7 @@ describe('PostgreSQL migration runner', () => {
         '0057_d1_admin_accounts_access_paths',
         '0058_restore_audit_and_login_logs_and_dedup_accounts',
         '0059_buyer_dashboard_display_indexes',
+        '0060_account_subscription_mode_columns',
       ]);
     } finally {
       fs.rmSync(directory, { recursive: true, force: true });

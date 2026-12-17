@@ -569,6 +569,21 @@ const VALIDATION_SCHEMAS = {
         'Trial Period',
         'Offline Payments',
       ],
+      custom: (val, data) => {
+        if (val !== 'Offline Payments') return null;
+        const { parseCanonicalSubscriptionMode } = require('./constants');
+        const candidate =
+          data?.targetMode ??
+          data?.subscriptionMode ??
+          data?.buyerSourceMode ??
+          data?.sellerSourceMode ??
+          data?.selectedMode ??
+          data?.mode;
+        if (!candidate || !String(candidate).trim() || !parseCanonicalSubscriptionMode(candidate)) {
+          return 'Select a valid target subscription mode (Mode 1, Mode 2, Mode 3, Connect Model, or Select Model).';
+        }
+        return null;
+      },
     },
     approverId: {
       type: 'string',
@@ -636,6 +651,37 @@ const VALIDATION_SCHEMAS = {
       maxLength: 50,
     },
     sellerSourceMode: {
+      type: 'string',
+      required: false,
+      maxLength: 50,
+    },
+    targetMode: {
+      type: 'string',
+      required: false,
+      maxLength: 50,
+      custom: (val, data) => {
+        if (data?.requestType !== 'Offline Payments') return null;
+        const { parseCanonicalSubscriptionMode } = require('./constants');
+        if (!parseCanonicalSubscriptionMode(val)) {
+          return 'Select a valid target subscription mode (Mode 1, Mode 2, Mode 3, Connect Model, or Select Model).';
+        }
+        return null;
+      },
+    },
+    subscriptionMode: {
+      type: 'string',
+      required: false,
+      maxLength: 50,
+      custom: (val, data) => {
+        if (data?.requestType !== 'Offline Payments') return null;
+        const { parseCanonicalSubscriptionMode } = require('./constants');
+        if (!parseCanonicalSubscriptionMode(val)) {
+          return 'Select a valid target subscription mode (Mode 1, Mode 2, Mode 3, Connect Model, or Select Model).';
+        }
+        return null;
+      },
+    },
+    mode: {
       type: 'string',
       required: false,
       maxLength: 50,

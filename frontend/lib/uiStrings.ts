@@ -502,6 +502,7 @@ export const UI_STRINGS = {
           validationAmountRequired: 'Please enter a valid payment amount greater than 0 (up to 2 decimal places).',
           validationInitiatorRequired: 'Initiated by user is mandatory.',
           validationApproverRequired: 'Assigned approver is mandatory.',
+          validationTargetModeRequired: 'Target subscription mode is mandatory (select a valid plan mode).',
           validationProofFormat: 'Please upload an image file in JPG, JPEG, or PNG format.',
           validationProofSize: 'Payment proof file must be smaller than 10MB.',
           toastSuccess: 'Offline payment request submitted for approval to {approverName}. Status: Pending Approval.',

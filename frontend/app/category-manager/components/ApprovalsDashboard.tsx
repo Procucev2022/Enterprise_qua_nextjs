@@ -50,6 +50,7 @@ import {
 } from '@/lib/constants';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import { deleteUserPreference, getUserPreference, saveUserPreference } from '@/lib/userPreferencesClient';
+import { useOptionalApp } from '@/lib/store';
 import { LoadingValue } from '@/app/components/LoadingIndicators';
 import ActionCenterSummaryPopupModal from './ActionCenterSummaryPopupModal';
 
@@ -61,6 +62,7 @@ export interface ApprovalsDashboardProps {
 
 export function ApprovalsDashboard({ onApprovalDecision }: ApprovalsDashboardProps = {}) {
   const strings = UI_STRINGS.actionCenter.approvals;
+  const appContext = useOptionalApp();
 
   // Primary Data State
   const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
@@ -426,6 +428,18 @@ export function ApprovalsDashboard({ onApprovalDecision }: ApprovalsDashboardPro
       }
       void loadSummary();
       void loadApprovals();
+      if (pendingAction === 'APPROVE') {
+        void appContext?.refreshActiveBuyerAccount?.();
+        void appContext?.refreshVendorCredits?.();
+        void appContext?.refreshFromDB?.();
+        if (typeof authClient.getSession === 'function') {
+          void authClient.getSession().then((freshUser) => {
+            if (freshUser) {
+              appContext?.setCurrentUserSession?.(freshUser);
+            }
+          });
+        }
+      }
     } else {
       setPasswordError(res.error || strings.invalidPasswordError);
       showToast(res.error || strings.databaseSyncError);

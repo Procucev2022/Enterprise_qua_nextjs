@@ -58,6 +58,9 @@ export interface RequestBuyerCreditApprovalPayload {
   paymentType?: string;
   transactionId?: string;
   buyerSourceMode?: string;
+  targetMode?: string;
+  subscriptionMode?: string;
+  mode?: string;
   paymentAmount?: number;
   proofFileName?: string;
   proofFileUrl?: string;
@@ -91,6 +94,9 @@ export interface RequestSellerQuoteCreditApprovalPayload {
   transactionId?: string;
   sellerSourceMode?: string;
   buyerSourceMode?: string;
+  targetMode?: string;
+  subscriptionMode?: string;
+  mode?: string;
   paymentAmount?: number;
   proofFileName?: string;
   proofFileUrl?: string;

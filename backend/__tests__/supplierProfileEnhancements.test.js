@@ -954,7 +954,7 @@ describe('supplierProfileEnhancements & vendorDossierExtensions', () => {
       const reqOffline = {
         user: cmUser,
         params: { id: 'v-test-1' },
-        body: { requestType: 'Offline Payments', paymentAmount: 5000, amount: 5000, paymentReference: 'REF123', approverName: 'Srinu Sir' },
+        body: { requestType: 'Offline Payments', paymentAmount: 5000, amount: 5000, paymentReference: 'REF123', sellerSourceMode: 'Connect Model', approverName: 'Srinu Sir' },
       };
       const resOffline = { status: jest.fn().mockReturnThis(), json: jest.fn() };
       await vendorDossierExtensions.requestCreditApproval(reqOffline, resOffline, jest.fn());
@@ -969,7 +969,7 @@ describe('supplierProfileEnhancements & vendorDossierExtensions', () => {
       const reqCash = {
         user: cmUser,
         params: { id: 'v-test-1' },
-        body: { requestType: 'Offline Payments', paymentAmount: 3000, amount: 3000, paymentType: 'Cash', approverName: 'Srinu Sir' },
+        body: { requestType: 'Offline Payments', paymentAmount: 3000, amount: 3000, paymentType: 'Cash', sellerSourceMode: 'Select Model', approverName: 'Srinu Sir' },
       };
       const resCash = { status: jest.fn().mockReturnThis(), json: jest.fn() };
       await vendorDossierExtensions.requestCreditApproval(reqCash, resCash, jest.fn());

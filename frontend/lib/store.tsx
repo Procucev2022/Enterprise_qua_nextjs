@@ -37,6 +37,7 @@ import { logger } from './logger';
 import { installApiFetchPatch } from './apiFetchPatch';
 import { isRouteDataFresh, startRouteDataLoad } from './apiMutationTracker';
 import { isAbortOrPageUnloadError } from './errorUtils';
+import { resolveBuyerPlanFromSubscriptionMode } from './validationSchemas';
 
 installApiFetchPatch();
 
@@ -861,6 +862,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           setVendorFreeCreditsAllocated(typeof res.data.freeCreditsAllocated === 'number' ? res.data.freeCreditsAllocated : null);
           setVendorFreeCreditsUsed(typeof res.data.freeCreditsUsed === 'number' ? res.data.freeCreditsUsed : null);
           setVendorUnlockedRfqIds(res.data.unlockedRfqIds || []);
+          const planFromCredits = (res.data as { subscriptionPlan?: string | null }).subscriptionPlan;
+          if (planFromCredits === 'connect' || planFromCredits === 'select' || planFromCredits === 'premium') {
+            setVendorSubscription(planFromCredits);
+          }
           loadedEntitiesRef.current.vendorCredits = true;
           routeDataLoadsRef.current.vendorCredits = load;
         } else {
@@ -1813,8 +1818,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       activeBuyerAccount.unlimitedAccess ||
       activeBuyerAccount.subscriptionPlan === 'unlimited'
     );
+    const mappedPlanFromMode = resolveBuyerPlanFromSubscriptionMode(
+      activeBuyerAccount.subscriptionMode || activeBuyerAccount.mode
+    );
     if (hasUnlimited) {
       setActiveSubscription('unlimited');
+    } else if (mappedPlanFromMode) {
+      setActiveSubscription(mappedPlanFromMode);
     } else if (activeBuyerAccount.subscriptionPlan) {
       setActiveSubscription(activeBuyerAccount.subscriptionPlan);
     }
