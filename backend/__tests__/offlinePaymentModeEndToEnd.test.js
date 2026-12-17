@@ -581,10 +581,18 @@ maybeDescribe('End-to-End Offline Payment Mode Activation & Sub-Account Propagat
     }
 
     // Verify D1 query plans never perform full-table SCAN on 630k-row vendors table
+    // and never emit nested SCANs inside batchD1 UPDATE propagation statements
     const vendorScanStatements = statements.filter((s) =>
       s.plan.some((line) => /\bSCAN\b.*\bvendors\b/i.test(line))
     );
     expect(vendorScanStatements).toEqual([]);
+    const propagationUpdates = statements.filter((s) =>
+      /^UPDATE\s+(organization|"user"|buyer_accounts|vendors)\s+SET\s+mode\s*=/i.test(s.sql.trim())
+    );
+    expect(propagationUpdates.length).toBeGreaterThan(0);
+    for (const stmt of propagationUpdates) {
+      expect(stmt.plan.some((line) => /\bSCAN\b/i.test(line))).toBe(false);
+    }
   });
 
   test('unwraps legacy nested raw.raw offline payment task + justification [Mode 3 • ...] on approval and fails closed on invalid mode-bearing tasks', async () => {
@@ -689,6 +697,52 @@ maybeDescribe('End-to-End Offline Payment Mode Activation & Sub-Account Propagat
 
   test('applySubscriptionModeToAllAccounts & buildD1SubscriptionPropagationStatements validate inputs and propagate via PostgreSQL tx client', async () => {
     expect(internalTaskQueries.buildD1SubscriptionPropagationStatements({ canonicalModeInfo: null })).toEqual([]);
+    await expect(internalTaskQueries.resolveD1SubscriptionPropagationTargets(null, { accountId: 'b-1' })).resolves.toEqual({
+      orgIds: ['b-1'],
+      userIds: ['b-1'],
+      buyerIds: [],
+      vendorIds: [],
+    });
+    await expect(internalTaskQueries.resolveD1SubscriptionPropagationTargets({}, { accountId: '' })).resolves.toEqual({
+      orgIds: [],
+      userIds: [],
+      buyerIds: [],
+      vendorIds: [],
+    });
+    const d1Binding = globalThis.__CF_ENV__.DB;
+    // Exercise email -> newly discovered org -> sibling sub-account resolution path
+    seedIdentityAndAccounts(db, {
+      orgId: 'org-hop-1',
+      orgName: 'Hop Org',
+      primaryUserId: 'user-hop-parent',
+      primaryEmail: 'hop@example.com',
+      contactName: 'Hop Parent',
+      primaryRole: 'buyer',
+      buyerAccountId: 'buyer-hop-1',
+      subAccount: { userId: 'user-hop-sub', email: 'hopsub@example.com', name: 'Hop Sub' },
+    });
+    const discovered = await internalTaskQueries.resolveD1SubscriptionPropagationTargets(d1Binding, {
+      accountType: 'BUYER',
+      accountId: 'buyer-only-email',
+      primaryRaw: { corporateEmail: 'hop@example.com' },
+    });
+    expect(discovered.orgIds).toEqual(expect.arrayContaining(['org-hop-1']));
+    expect(discovered.userIds).toEqual(expect.arrayContaining(['user-hop-parent', 'user-hop-sub']));
+    expect(discovered.buyerIds).toEqual(expect.arrayContaining(['buyer-hop-1']));
+    const explicitStmts = internalTaskQueries.buildD1SubscriptionPropagationStatements({
+      canonicalModeInfo: parseCanonicalSubscriptionMode('Mode 2'),
+      accountType: 'BUYER',
+      accountId: 'b-1',
+      idempotencyKey: 'idem-1',
+      ledgerTable: 'buyer_credit_transactions',
+      orgIds: ['org-1'],
+      userIds: ['usr-1'],
+      buyerIds: ['b-1', 'b-2'],
+      vendorIds: ['v-1'],
+    });
+    expect(explicitStmts).toHaveLength(4);
+    expect(explicitStmts[2].params).not.toContain('b-1');
+    expect(explicitStmts[2].params).toContain('b-2');
     await expect(
       internalTaskQueries.applySubscriptionModeToAllAccounts({ client: null, canonicalModeInfo: null })
     ).rejects.toThrow(/without resolved canonical mode/i);
@@ -1006,6 +1060,123 @@ maybeDescribe('End-to-End Offline Payment Mode Activation & Sub-Account Propagat
     const approvedNoMode = await internalTaskQueries.approveCreditTask(noModeTask.id, { id: cmUserId, name: 'Sudheer Sir' }, 'Legacy');
     expect(approvedNoMode.approval_status).toBe('APPROVED');
 
+    // Completed internal task creation with explicit completion metadata & idempotent approvalData
+    const completedWithMeta = await internalTaskQueries.createInternalTask(
+      {
+        taskCategory: 'PAYMENT',
+        taskType: 'Offline Payments',
+        priority: 'Low',
+        title: 'Pre-completed task with explicit completion metadata',
+        status: 'Closed',
+        completedAt: '2026-12-17T01:00:00Z',
+        completedByUserId: cmUserId,
+        completedByName: 'CM Meta',
+        completionRemarks: 'Done already',
+        creditQuantity: 0,
+        notes: 'Note',
+      },
+      { id: cmUserId, name: 'CM Meta' }
+    );
+    expect(completedWithMeta.status).toBe('Closed');
+    expect(completedWithMeta.completed_by_name).toBe('CM Meta');
+
+    // Exercises SELLER primary self-exclusion on resolveD1SubscriptionPropagationTargets & buildD1SubscriptionPropagationStatements
+    const sellerTargets = await internalTaskQueries.resolveD1SubscriptionPropagationTargets(globalThis.__CF_ENV__.DB, {
+      accountType: 'SELLER',
+      accountId: 'vnd-cov-1',
+      primaryRaw: { org_uuid: 'org-cov-1', user_id: 'user-cov-seller-1', buyerEmail: 'covseller@example.com' },
+    });
+    expect(sellerTargets.vendorIds).not.toContain('vnd-cov-1');
+    const sellerStmts = internalTaskQueries.buildD1SubscriptionPropagationStatements({
+      canonicalModeInfo: parseCanonicalSubscriptionMode('Mode 3'),
+      accountType: 'SELLER',
+      accountId: 'vnd-cov-1',
+      idempotencyKey: 'idem-seller-1',
+      ledgerTable: 'vendor_credit_transactions',
+      orgIds: ['org-cov-1'],
+      userIds: ['user-cov-seller-1'],
+      buyerIds: ['b-link-1'],
+      vendorIds: ['vnd-cov-1', 'vnd-link-2'],
+    });
+    expect(sellerStmts).toHaveLength(4);
+    expect(sellerStmts[3].params).not.toContain('vnd-cov-1');
+    expect(sellerStmts[3].params).toContain('vnd-link-2');
+
+    // Verify D1 pre-resolution rejection fails closed before ledger commit and logs structured error
+    const failTask = await internalTaskQueries.createInternalTask(
+      {
+        taskCategory: 'PAYMENT',
+        taskType: 'Offline Payments',
+        priority: 'High',
+        title: 'Fail pre-resolution task',
+        status: 'Pending Approval',
+        approvalStatus: 'PENDING',
+        creditAccountType: 'BUYER',
+        creditAccountId: 'buyer-cov-missing',
+        raw: { request_type: 'Offline Payments', target_mode: 'Mode 3' },
+      },
+      { id: cmUserId, name: 'Category Manager' }
+    );
+    const prevEnvBinding = globalThis.__CF_ENV__;
+    const failingPrepDb = {
+      prepare: jest.fn((sql) => {
+        if (String(sql).includes('FROM buyer_accounts WHERE id =')) {
+          throw new Error('D1 read pre-resolution failed');
+        }
+        return prevEnvBinding.DB.prepare(sql);
+      }),
+      batch: jest.fn(),
+    };
+    globalThis.__CF_ENV__ = { DB: failingPrepDb };
+    await expect(
+      internalTaskQueries.approveCreditTask(failTask.id, { id: cmUserId, name: 'Sudheer Sir' }, 'Should fail cleanly')
+    ).rejects.toThrow(/D1 read pre-resolution failed/);
+    expect(failingPrepDb.batch).not.toHaveBeenCalled();
+    globalThis.__CF_ENV__ = prevEnvBinding;
+
+    // Cover seedQueries null/empty branches & #683 approval_previous_balance / approval_updated_balance branches
+    db.prepare(`INSERT OR REPLACE INTO vendors (id, email, status, raw) VALUES ('vnd-empty-seed', '   ', 'PENDING', '{}')`).run();
+    const emptySeedTargets = await internalTaskQueries.resolveD1SubscriptionPropagationTargets(globalThis.__CF_ENV__.DB, {
+      accountType: 'SELLER',
+      accountId: 'vnd-empty-seed',
+      primaryRaw: { corporateEmail: '   ', orgId: 'org-cov-1' },
+    });
+    expect(emptySeedTargets.orgIds).toEqual(expect.arrayContaining(['vnd-empty-seed', 'org-cov-1']));
+
+    const taskWithBalMeta = await internalTaskQueries.createInternalTask(
+      {
+        taskCategory: 'PAYMENT',
+        taskType: 'Offline Payments',
+        priority: 'Medium',
+        title: 'Task carrying approval balance snapshot',
+        creditAccountType: 'BUYER',
+        creditAccountId: 'buyer-cov-missing',
+        raw: { approval_previous_balance: 12, approval_updated_balance: 18 },
+      },
+      { id: cmUserId, name: 'Category Manager' }
+    );
+    expect(taskWithBalMeta.approval_previous_balance).toBe(12);
+    expect(taskWithBalMeta.approval_updated_balance).toBe(18);
+    const hydratedBalMeta = await internalTaskQueries.getInternalTaskById(taskWithBalMeta.id);
+    expect(hydratedBalMeta.approval_previous_balance).toBe(12);
+    expect(hydratedBalMeta.approval_updated_balance).toBe(18);
+
+    // Non-string & empty search filters hit defensive branches cleanly
+    const sumRes = await internalTaskQueries.getInternalTaskSummary();
+    expect(sumRes.total).toBeGreaterThanOrEqual(1);
+    const sumAllRes = await internalTaskQueries.getInternalTaskSummary({ assignedTo: 'all', taskCategory: 'all' });
+    expect(sumAllRes.total).toBeGreaterThanOrEqual(1);
+    const listRes = await internalTaskQueries.getInternalTasks({
+      taskCategory: 'all',
+      status: 'all',
+      priority: 'all',
+      assignedTo: 'all',
+      createdBy: 'all',
+      dueFrom: '2026-01-01',
+      dueTo: '2026-12-31',
+    });
+    expect(Array.isArray(listRes.rows)).toBe(true);
+
     // Direct PG applySubscriptionModeToAllAccounts call with primaryRaw orgId/org_uuid/user_id/email variants
     const mockPgClient = {
       query: jest.fn(async (sql) => {
@@ -1024,5 +1195,42 @@ maybeDescribe('End-to-End Offline Payment Mode Activation & Sub-Account Propagat
     });
     expect(pgProp.subscriptionMode).toBe('mode_2');
     expect(pgProp.propagatedUserCount).toBeGreaterThanOrEqual(2);
+
+    // Bounded D1 UNION statement parameter split: >80 targets split into multiple <=80-param D1 queries
+    const bulkOrgId = 'org-bulk-union-1';
+    db.prepare(
+      `INSERT OR REPLACE INTO organization (uuid, organization_name, org_type_uuid, client_status_uuid, email, contact_person)
+       VALUES (?, 'Bulk Union Org', 'orgtype-client-e2e', 'status-active-e2e', 'bulkorg@corp.test', 'Bulk Lead')`
+    ).run(bulkOrgId);
+    for (let i = 0; i < 45; i += 1) {
+      db.prepare(
+        `INSERT OR REPLACE INTO "user" (uuid, username, email, password, full_name, phone, org_uuid, role_uuid, client_status_uuid, is_active, is_approved, reset_password)
+         VALUES (?, ?, ?, 'hashed-pass', ?, ?, ?, 'role-buyer-e2e', 'status-active-e2e', 1, 1, 0)`
+      ).run(`usr-bulk-${i}`, `bulk${i}@corp.test`, `bulk${i}@corp.test`, `Bulk User ${i}`, `+91980000${String(i).padStart(4, '0')}`, bulkOrgId);
+    }
+    const recordedParamsCounts = [];
+    const origPrepare = globalThis.__CF_ENV__.DB.prepare.bind(globalThis.__CF_ENV__.DB);
+    const instrumentedDb = {
+      prepare: (sql) => {
+        const stmt = origPrepare(sql);
+        return {
+          bind: (...args) => {
+            recordedParamsCounts.push(args.length);
+            return stmt.bind(...args);
+          },
+          all: () => stmt.all(),
+          run: () => stmt.run(),
+          first: (col) => stmt.first(col),
+        };
+      },
+      batch: (stmts) => globalThis.__CF_ENV__.DB.batch(stmts),
+    };
+    const bulkTargets = await internalTaskQueries.resolveD1SubscriptionPropagationTargets(instrumentedDb, {
+      accountType: 'BUYER',
+      accountId: 'buyer-bulk-1',
+      primaryRaw: { organizationId: bulkOrgId },
+    });
+    expect(bulkTargets.userIds.length).toBeGreaterThanOrEqual(45);
+    expect(Math.max(...recordedParamsCounts)).toBeLessThanOrEqual(80);
   });
 });
