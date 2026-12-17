@@ -1212,6 +1212,60 @@ export const OFFLINE_PAYMENT_REQUEST_SCHEMA = {
   amountPattern: TWO_DECIMAL_AMOUNT_PATTERN,
 } as const;
 
+const OFFLINE_PAYMENT_MODE_MAP: Record<string, { targetMode: string; subscriptionMode: string }> = {
+  'mode 1': { targetMode: 'Mode 1', subscriptionMode: 'mode_1' },
+  mode_1: { targetMode: 'Mode 1', subscriptionMode: 'mode_1' },
+  version_1: { targetMode: 'Mode 1', subscriptionMode: 'mode_1' },
+  v1: { targetMode: 'Mode 1', subscriptionMode: 'mode_1' },
+  'mode 2': { targetMode: 'Mode 2', subscriptionMode: 'mode_2' },
+  mode_2: { targetMode: 'Mode 2', subscriptionMode: 'mode_2' },
+  version_2: { targetMode: 'Mode 2', subscriptionMode: 'mode_2' },
+  v2: { targetMode: 'Mode 2', subscriptionMode: 'mode_2' },
+  'mode 3': { targetMode: 'Mode 3', subscriptionMode: 'mode_3' },
+  mode_3: { targetMode: 'Mode 3', subscriptionMode: 'mode_3' },
+  version_3: { targetMode: 'Mode 3', subscriptionMode: 'mode_3' },
+  v3: { targetMode: 'Mode 3', subscriptionMode: 'mode_3' },
+  'connect model': { targetMode: 'Connect Model', subscriptionMode: 'connect' },
+  connect: { targetMode: 'Connect Model', subscriptionMode: 'connect' },
+  'select model': { targetMode: 'Select Model', subscriptionMode: 'select' },
+  select: { targetMode: 'Select Model', subscriptionMode: 'select' },
+};
+
+/**
+ * Resolves a UI target mode selection into canonical `{ targetMode, subscriptionMode }`
+ * or null when missing/invalid.
+ */
+export function resolveOfflineTargetMode(
+  rawMode?: string | null
+): { targetMode: string; subscriptionMode: string } | null {
+  if (!rawMode) return null;
+  const key = rawMode.trim().toLowerCase().replace(/\s+/g, ' ');
+  return OFFLINE_PAYMENT_MODE_MAP[key] || null;
+}
+
+const BUYER_PLAN_BY_SUBSCRIPTION_MODE: Record<string, 'free_trial' | 'version_1' | 'version_2' | 'version_3'> = {
+  mode_0: 'free_trial',
+  mode_1: 'version_1',
+  mode_2: 'version_2',
+  mode_3: 'version_3',
+};
+
+/**
+ * Maps a canonical subscriptionMode/mode string ('mode_3', 'Mode 3', 'version_3', etc.)
+ * to a buyer subscriptionPlan identifier, or null when not a recognized mode.
+ */
+export function resolveBuyerPlanFromSubscriptionMode(
+  rawMode?: string | null
+): 'free_trial' | 'version_1' | 'version_2' | 'version_3' | null {
+  if (!rawMode) return null;
+  const key = rawMode.trim().toLowerCase().replace(/\s+/g, ' ');
+  if (key === 'free_trial' || key === 'mode 0' || key === 'mode_0') return BUYER_PLAN_BY_SUBSCRIPTION_MODE.mode_0;
+  if (key === 'version_1' || key === 'mode 1' || key === 'mode_1') return BUYER_PLAN_BY_SUBSCRIPTION_MODE.mode_1;
+  if (key === 'version_2' || key === 'mode 2' || key === 'mode_2') return BUYER_PLAN_BY_SUBSCRIPTION_MODE.mode_2;
+  if (key === 'version_3' || key === 'mode 3' || key === 'mode_3') return BUYER_PLAN_BY_SUBSCRIPTION_MODE.mode_3;
+  return null;
+}
+
 /** Request Vendor Evaluation validation schema */
 export const REQUEST_VENDOR_EVALUATION_SCHEMA = {
   notes: { maxLength: 1000 },

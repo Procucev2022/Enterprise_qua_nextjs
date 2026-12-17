@@ -268,6 +268,10 @@ const SELLER_MODE_TO_SUBSCRIPTION_PLAN = Object.freeze({
   'mode 2': 'select',
   version_2: 'select',
   v2: 'select',
+  [RFQ_MODES.MODE_3]: 'select',
+  'mode 3': 'select',
+  version_3: 'select',
+  v3: 'select',
   'premium model': 'premium',
   premium: 'premium',
   [RFQ_MODES.MODE_0]: 'premium',
@@ -278,12 +282,253 @@ const SELLER_MODE_TO_SUBSCRIPTION_PLAN = Object.freeze({
 
 /**
  * Resolves a seller offline-payment mode label (e.g. 'Connect Model', 'Select Model',
- * 'Mode 1', 'Mode 2') into the canonical vendor subscriptionPlan ID, or null.
+ * 'Mode 1', 'Mode 2', 'Mode 3') into the canonical vendor subscriptionPlan ID, or null.
  */
 function resolveSellerOfflinePaymentPlan(mode) {
   if (mode === null || mode === undefined || mode === '') return null;
   const key = String(mode).trim().toLowerCase();
   return SELLER_MODE_TO_SUBSCRIPTION_PLAN[key] || null;
+}
+
+const CANONICAL_SUBSCRIPTION_MODES = Object.freeze({
+  mode_0: Object.freeze({
+    mode: RFQ_MODE_LABELS[RFQ_MODES.MODE_0],
+    subscriptionMode: RFQ_MODES.MODE_0,
+    sourcingMode: RFQ_MODES.MODE_0,
+    buyerPlan: 'free_trial',
+    sellerPlan: 'premium',
+  }),
+  mode_1: Object.freeze({
+    mode: RFQ_MODE_LABELS[RFQ_MODES.MODE_1],
+    subscriptionMode: RFQ_MODES.MODE_1,
+    sourcingMode: RFQ_MODES.MODE_1,
+    buyerPlan: 'version_1',
+    sellerPlan: 'connect',
+  }),
+  mode_2: Object.freeze({
+    mode: RFQ_MODE_LABELS[RFQ_MODES.MODE_2],
+    subscriptionMode: RFQ_MODES.MODE_2,
+    sourcingMode: RFQ_MODES.MODE_2,
+    buyerPlan: 'version_2',
+    sellerPlan: 'select',
+  }),
+  mode_3: Object.freeze({
+    mode: RFQ_MODE_LABELS[RFQ_MODES.MODE_3],
+    subscriptionMode: RFQ_MODES.MODE_3,
+    sourcingMode: RFQ_MODES.MODE_3,
+    buyerPlan: 'version_3',
+    sellerPlan: 'select',
+  }),
+  connect: Object.freeze({
+    mode: 'Connect Model',
+    subscriptionMode: 'connect',
+    sourcingMode: RFQ_MODES.MODE_1,
+    buyerPlan: 'version_1',
+    sellerPlan: 'connect',
+  }),
+  select: Object.freeze({
+    mode: 'Select Model',
+    subscriptionMode: 'select',
+    sourcingMode: RFQ_MODES.MODE_2,
+    buyerPlan: 'version_2',
+    sellerPlan: 'select',
+  }),
+  premium: Object.freeze({
+    mode: 'Premium Model',
+    subscriptionMode: 'premium',
+    sourcingMode: RFQ_MODES.MODE_0,
+    buyerPlan: 'free_trial',
+    sellerPlan: 'premium',
+  }),
+});
+
+const CANONICAL_SUBSCRIPTION_MODE_ALIASES = Object.freeze({
+  '0': 'mode_0',
+  v0: 'mode_0',
+  version_0: 'mode_0',
+  free_trial: 'mode_0',
+  'free trial': 'mode_0',
+  free: 'mode_0',
+  'mode 0': 'mode_0',
+  mode_0: 'mode_0',
+  mode0: 'mode_0',
+  '1': 'mode_1',
+  v1: 'mode_1',
+  version_1: 'mode_1',
+  'mode 1': 'mode_1',
+  mode_1: 'mode_1',
+  mode1: 'mode_1',
+  '2': 'mode_2',
+  v2: 'mode_2',
+  version_2: 'mode_2',
+  'mode 2': 'mode_2',
+  mode_2: 'mode_2',
+  mode2: 'mode_2',
+  '3': 'mode_3',
+  v3: 'mode_3',
+  version_3: 'mode_3',
+  'mode 3': 'mode_3',
+  mode_3: 'mode_3',
+  mode3: 'mode_3',
+  'connect model': 'connect',
+  connect: 'connect',
+  'select model': 'select',
+  select: 'select',
+  'premium model': 'premium',
+  premium: 'premium',
+});
+
+/**
+ * Parses any mode or plan label/key into canonical descriptor
+ * `{ rawMode, mode, subscriptionMode, sourcingMode, buyerPlan, sellerPlan, source }`,
+ * or null when unrecognized.
+ */
+function parseCanonicalSubscriptionMode(value, source = 'structured') {
+  if (value === null || value === undefined) return null;
+  const trimmed = String(value).trim();
+  if (!trimmed) return null;
+  const normalizedKey = trimmed.toLowerCase().replace(/\s+/g, ' ');
+  const canonicalKey = CANONICAL_SUBSCRIPTION_MODE_ALIASES[normalizedKey];
+  if (!canonicalKey || !CANONICAL_SUBSCRIPTION_MODES[canonicalKey]) {
+    return null;
+  }
+  return {
+    rawMode: trimmed,
+    ...CANONICAL_SUBSCRIPTION_MODES[canonicalKey],
+    source,
+  };
+}
+
+/**
+ * Extracts canonical subscription mode details from a task/approval record.
+ * Structured fields (`target_mode`, `subscription_mode`, `buyer_source_mode`,
+ * `seller_source_mode`, `selected_mode`, `mode`, including legacy nested `raw.raw`)
+ * always take priority; bracketed or inline `[Mode X • ...]` justification text is
+ * used as fallback.
+ */
+function resolveCanonicalSubscriptionMode(task) {
+  if (!task || typeof task !== 'object') return null;
+  const raw = task.raw && typeof task.raw === 'object' ? task.raw : {};
+  const nestedRaw = raw.raw && typeof raw.raw === 'object' ? raw.raw : {};
+
+  const structuredCandidates = [
+    raw.target_mode,
+    raw.targetMode,
+    task.target_mode,
+    task.targetMode,
+    raw.subscription_mode,
+    raw.subscriptionMode,
+    task.subscription_mode,
+    task.subscriptionMode,
+    raw.buyer_source_mode,
+    raw.buyerSourceMode,
+    task.buyer_source_mode,
+    task.buyerSourceMode,
+    raw.seller_source_mode,
+    raw.sellerSourceMode,
+    task.seller_source_mode,
+    task.sellerSourceMode,
+    raw.selected_mode,
+    raw.selectedMode,
+    task.selected_mode,
+    task.selectedMode,
+    raw.mode,
+    task.mode,
+    nestedRaw.target_mode,
+    nestedRaw.targetMode,
+    nestedRaw.subscription_mode,
+    nestedRaw.subscriptionMode,
+    nestedRaw.buyer_source_mode,
+    nestedRaw.buyerSourceMode,
+    nestedRaw.seller_source_mode,
+    nestedRaw.sellerSourceMode,
+    nestedRaw.selected_mode,
+    nestedRaw.selectedMode,
+    nestedRaw.mode,
+  ];
+
+  for (const candidate of structuredCandidates) {
+    const parsed = parseCanonicalSubscriptionMode(candidate, 'structured');
+    if (parsed) return parsed;
+  }
+
+  const textCandidates = [
+    task.details,
+    task.description,
+    task.credit_reason,
+    task.reason,
+    task.notes,
+    raw.details,
+    raw.reason,
+    raw.value_impact,
+    nestedRaw.details,
+    nestedRaw.reason,
+    nestedRaw.value_impact,
+  ];
+
+  const tokenPattern = /\b(Mode\s*[0-3]|Connect\s+Model|Select\s+Model|Premium\s+Model|mode_[0-3]|version_[0-3]|free_trial)\b/i;
+  for (const text of textCandidates) {
+    if (typeof text !== 'string' || !text.trim()) continue;
+    const bracketed = text.match(/\[([^\]]+)\]/);
+    if (bracketed && bracketed[1]) {
+      const bracketMatch = bracketed[1].match(tokenPattern);
+      if (bracketMatch && bracketMatch[1]) {
+        const parsed = parseCanonicalSubscriptionMode(bracketMatch[1], 'justification');
+        if (parsed) return parsed;
+      }
+      const headSegment = bracketed[1].split('•')[0].trim();
+      const parsedHead = parseCanonicalSubscriptionMode(headSegment, 'justification');
+      if (parsedHead) return parsedHead;
+    }
+    const inlineMatch = text.match(tokenPattern);
+    if (inlineMatch && inlineMatch[1]) {
+      const parsed = parseCanonicalSubscriptionMode(inlineMatch[1], 'justification');
+      if (parsed) return parsed;
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Returns true if the task carries explicit mode/plan metadata or a bracketed/mode hint
+ * (used to fail closed when a mode-bearing offline payment cannot be resolved).
+ */
+function hasExplicitSubscriptionModeHint(task) {
+  if (!task || typeof task !== 'object') return false;
+  const raw = task.raw && typeof task.raw === 'object' ? task.raw : {};
+  const nestedRaw = raw.raw && typeof raw.raw === 'object' ? raw.raw : {};
+  if (raw.require_mode_activation === true || nestedRaw.require_mode_activation === true) {
+    return true;
+  }
+  const structuredCandidates = [
+    raw.target_mode,
+    raw.targetMode,
+    task.target_mode,
+    task.targetMode,
+    raw.subscription_mode,
+    raw.subscriptionMode,
+    task.subscription_mode,
+    task.subscriptionMode,
+    raw.buyer_source_mode,
+    raw.buyerSourceMode,
+    raw.seller_source_mode,
+    raw.sellerSourceMode,
+    raw.selected_mode,
+    raw.selectedMode,
+    raw.mode,
+    nestedRaw.target_mode,
+    nestedRaw.subscription_mode,
+    nestedRaw.buyer_source_mode,
+    nestedRaw.seller_source_mode,
+    nestedRaw.selected_mode,
+    nestedRaw.mode,
+  ];
+  if (structuredCandidates.some((v) => v !== null && v !== undefined && String(v).trim() !== '')) {
+    return true;
+  }
+  const textCandidates = [task.details, task.description, task.credit_reason, task.reason, raw.details, raw.reason];
+  return textCandidates.some((t) => typeof t === 'string' && /\[[^\]]+\]|\bMode\s+\w+|\b(?:Connect|Select|Premium)\s+Model\b/i.test(t));
 }
 
 /**
@@ -2894,7 +3139,8 @@ function hasUnlimitedQuoteAccess(vendor) {
     data.unlimitedQuoteSubmissions === true ||
     data.unlimitedQuotes === true ||
     data.unlimitedAccess === true ||
-    data.isUnlimited === true
+    data.isUnlimited === true ||
+    String(data.subscriptionPlan || '').trim().toLowerCase() === 'unlimited'
   );
 }
 
@@ -2909,7 +3155,8 @@ function hasUnlimitedDownloadAccess(vendor) {
     data.unlimitedRfqDownloads === true ||
     data.unlimitedDownloads === true ||
     data.unlimitedAccess === true ||
-    data.isUnlimited === true
+    data.isUnlimited === true ||
+    String(data.subscriptionPlan || '').trim().toLowerCase() === 'unlimited'
   );
 }
 
@@ -5616,6 +5863,10 @@ module.exports = {
   formatCurrencyValue,
   BUYER_MODE_TO_SUBSCRIPTION_PLAN,
   SELLER_MODE_TO_SUBSCRIPTION_PLAN,
+  CANONICAL_SUBSCRIPTION_MODES,
+  parseCanonicalSubscriptionMode,
+  resolveCanonicalSubscriptionMode,
+  hasExplicitSubscriptionModeHint,
   resolveBuyerOfflinePaymentPlan,
   resolveSellerOfflinePaymentPlan,
   formatCurrencyAmount,

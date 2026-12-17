@@ -167,6 +167,9 @@ export default function VendorBillingHistory() {
     const handleRfqDownloaded = () => {
       lastSilentRefreshAtRef.current = Date.now();
       void loadCreditHistory({ silent: true });
+      if (typeof refreshVendorCredits === 'function') {
+        void refreshVendorCredits();
+      }
     };
 
     window.addEventListener('focus', handleFocus);
@@ -178,7 +181,7 @@ export default function VendorBillingHistory() {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('rfq-downloaded', handleRfqDownloaded);
     };
-  }, [loadCreditHistory]);
+  }, [loadCreditHistory, refreshVendorCredits]);
 
   // Switch tab and sync with browser URL
   const handleTabChange = (tab: 'credits' | 'invoices') => {
@@ -288,10 +291,14 @@ export default function VendorBillingHistory() {
   }
 
   // Use the authoritative credit-history API summary for all metrics
+  const isUnlimitedPlan = Boolean(
+    creditSummary?.isUnlimited ||
+    String(creditSummary?.subscriptionPlan || myVendor.subscriptionPlan || '').trim().toLowerCase() === 'unlimited'
+  );
   const totalAllocated = creditSummary?.totalCreditsAllocated ?? null;
   const totalConsumed = creditSummary?.totalCreditsConsumed ?? null;
   const liveRemaining = creditSummary?.currentCreditBalance ?? null;
-  const isExhausted = liveRemaining !== null && liveRemaining <= 0;
+  const isExhausted = !isUnlimitedPlan && liveRemaining !== null && liveRemaining <= 0;
   // The summary has not arrived yet, so its figures show a spinner. A refresh keeps the summary already
   // shown, and a figure the loaded summary lacks shows "—".
   const isCreditSummaryLoading = loadingCredits && creditSummary === null;
@@ -522,7 +529,12 @@ export default function VendorBillingHistory() {
               </button>
               <button
                 type="button"
-                onClick={() => void loadCreditHistory()}
+                onClick={() => {
+                  void loadCreditHistory();
+                  if (typeof refreshVendorCredits === 'function') {
+                    void refreshVendorCredits();
+                  }
+                }}
                 className="btn btn-ghost btn-sm text-xs font-semibold text-slate-700 dark:text-gray-300 inline-flex items-center gap-1.5"
                 title="Refresh credit history"
               >

@@ -12466,3 +12466,99 @@ ok, i would propose, first existing solution "postalpincode.in" api , then as a 
 ```
 
 ---
+## 2026-12-16T21:53:20+05:30
+
+```text
+Fix the post-deploy offline payment mode activation bug on branch fix/offline-payment-mode-and-history across ALL account types (Buyer, Seller/Vendor, Dual/Hybrid accounts, and Organization parent + sub-accounts/team members), and enforce an end-to-end upload-to-approval pipeline so EVERY future offline payment upload and approval automatically updates both `mode` and `subscription_mode` (`subscriptionMode`).
+
+Currently, uploading and approving an offline payment (e.g., ₹49,999.99 for Mode 3) records `PAID` in Billing History and shows `Mode 3` in the approval modal, but the account's `mode` and `subscription_mode` remain stuck on `Mode 1` ("Active Plan: Mode 1" on the dashboard).
+
+1. Upload / Submission Contract (Future Offline Payments):
+   - Inspect offline payment submission endpoints, `validationSchemas.js`, `BuyerDossierDrawer.tsx`, and `SupplierDossierDrawer.tsx`.
+   - Ensure every future offline payment upload saves the selected target mode (`Mode 1`, `Mode 2`, `Mode 3`) as a validated, first-class structured field (`target_mode` / `subscription_mode`) on the approval task record in addition to the `[Mode X • ...]` justification metadata.
+   - Reject offline payment uploads at submission time if the target mode is missing or invalid.
+
+2. Unified Approval & Multi-Account Activation (`internalTaskQueries.js`, `buyerAccountController.js`, `vendorDossierExtensions.js`, `constants.js`):
+   - Inspect `approveCreditTaskInD1`, all supplier/vendor approval queries, and all profile/dashboard/auth endpoints.
+   - Create one canonical mode resolver `resolveCanonicalSubscriptionMode(task)` that reads structured task fields (`subscription_mode`, `target_mode`, `mode`) first and falls back to parsing `[Mode X • ...]` from the justification string.
+   - Create one shared atomic activation helper `applySubscriptionModeToAllAccounts(...)` executed inside the SAME DB transaction/batch that inserts the `PAID` ledger transaction (`buyer_credit_transactions` / supplier ledger) and updates balance:
+     a) Buyer accounts: update BOTH `mode` and `subscription_mode` (+ `updated_at`) on `buyers`, linked `users`, `organizations`/`companies`, and `subscriptions`.
+     b) Seller / Vendor / Supplier accounts: update BOTH `mode` and `subscription_mode` (+ `updated_at`) on `vendors`/`suppliers`, linked `users`, `organizations`/`companies`, and `subscriptions`.
+     c) Dual / Hybrid accounts: update the targeted role record and linked organization/user subscription state consistently.
+     d) Organization / Company sub-accounts: propagate `mode` and `subscription_mode` to all child `users` / member accounts under the approved `organization_id` / `company_id`.
+   - Fail the approval transaction if a mode-bearing offline payment cannot resolve or persist the target mode—never allow a `PAID` ledger row to commit while leaving `mode` or `subscription_mode` unchanged.
+   - Run `check:db-schema-parity` and `test:db-schema-parity` to verify D1 and PostgreSQL column parity across all account tables.
+
+3. Live API Serialization & Frontend Cache Refresh:
+   - Ensure `/auth/me`, `/buyer/profile`, `/vendor/profile`, `/buyer/dashboard`, and `/vendor/dashboard` read `mode` and `subscriptionMode` from live DB columns (not stale JWT/session claims) and return synchronized values.
+   - Update the top navbar `Active Plan` pill, `BuyerDossierDrawer.tsx`, `SupplierDossierDrawer.tsx`, `ApprovalsDashboard.tsx`, and `internal-tasks.tsx` so approving an offline payment invalidates cached account/profile state and immediately displays the new plan mode across Buyer, Seller, Dual, and Sub-account views without requiring re-login.
+
+4. End-to-End Regression Tests for Future Uploads & All Account Types:
+   - Add parameterized unit and integration tests covering the full future workflow (`upload offline payment` -> `pending task with structured target_mode` -> `approve` -> `DB & API & UI verification`) across Buyer, Seller/Vendor, Dual/Hybrid, and Organization + Sub-account users, including sequential upgrades (Mode 1 -> Mode 2 -> Mode 3) and 2-decimal amounts (e.g., 49999.99).
+   - Assert in every test that: (a) Billing History shows `PAID`, (b) BOTH `mode` and `subscription_mode` update to the uploaded target mode across all relevant DB tables, (c) `/auth/me`, profile, and dashboard APIs return the updated `subscriptionMode` and `mode` for parent and sub-accounts, and (d) the UI `Active Plan` badge renders the new mode.
+
+
+After all done create the pr and pass all the coverages and ready to merge in test-v3
+```
+
+---
+
+### Prompt 531
+
+**Timestamp**: 2026-12-17T13:14:45+05:30
+
+```text
+why it is showing DB Error please fix in 5 minutes because approve the credits are working?
+**Timestamp**: 2026-12-17T10:30:37+05:30
+
+```text
+identify the root cause of this issue first 
+Inspect the entire RFQ credit, billing, subscription tier, and credit-approval codebase (frontend components/hooks, backend APIs/services, database tables/migrations, and ledger/transaction logic) to find why vendor RFQ credit counts are out of sync (`1081` in navbar vs. `1078` in billing/usage summary, `83` balance after a `100` credit top-up, `22 USED` vs. visible ledger entries, stale `Current Available Balance` in credit approval tasks, and credit consumption on an `UNLIMITED` plan tier).
+
+Fix the root causes cleanly, reconcile existing records safely, and add strict safeguards so this issue cannot recur.
+
+### 1. Root-Cause Audit & Single Source of Truth
+- Trace every place where vendor RFQ credits are stored, read, credited, debited, or displayed:
+  - Top navigation bar credit badge (`RFQ Credits`)
+  - Vendor Billing & RFQ Credit History page (`/vendor/billing-history?tab=credits`, `Available RFQ Credits`, `Total Credits Allocated`, `Credits Consumed`, and transaction table)
+  - Credit Management approval/task drawers (`Current Available Balance` and `Projected Post-Approval Balance`)
+  - Quotation unlock / submission / top-up handlers
+- Identify why top-ups, deductions, and summary counters diverge (e.g., direct balance column mutations not wrapped in a transaction with ledger inserts, duplicate/missing ledger entries, stale cached responses, or differing formulas between `allocated - consumed` and `availableBalance`).
+
+### 2. Fix Credit Accounting, Ledger Integrity & Unlimited Plan Behavior
+- **Atomic Ledger + Balance Updates:** Wrap all credit top-ups, reversals, and consumption deductions in a single database transaction that writes an immutable ledger entry (with `balanceBefore`, `delta`, `balanceAfter`, `idempotencyKey` / `taskId` / `referenceId`, and `status`) and updates the account balance atomically.
+- **Idempotency & Concurrency Protection:** Prevent duplicate credit additions or double deductions from retries, double-clicks, or concurrent approval task executions using unique idempotency/transaction keys and row-level locking (`SELECT ... FOR UPDATE` or atomic conditional updates).
+- **Consistent Read Model:** Ensure the top navbar badge, Billing & RFQ Credit History cards (`Available RFQ Credits`, `Total Credits Allocated`, `Credits Consumed`), and Credit Management approval tasks read from the same authoritative reconciled source (and invalidate/refetch relevant client caches immediately after top-up approval or credit consumption).
+- **Verify `UNLIMITED` Plan Tier Rules:** Check how `UNLIMITED` (`Open Marketplace`) tier entitlements are supposed to behave—either bypass credit deductions/0-credit blocking when the account/plan is truly unlimited, or clarify/enforce plan tier vs. credit quota rules consistently across backend and UI.
+
+### 3. Safe Reconciliation & Automated Regression Tests
+- Provide a safe, idempotent reconciliation/backfill script or migration check (with dry-run support) to audit and reconcile inconsistent ledger/balance entries without corrupting valid `COMPLETED` transactions.
+- Add unit and integration tests covering:
+  - Top-up (`+100`, `+1000`) and deduction (`-1`, `0`) transactions keeping navbar, billing summary, ledger `balanceAfter`, and approval task balances strictly equal.
+  - Retry/duplicate top-up or unlock requests remaining idempotent.
+  - `UNLIMITED` tier accounts not getting stuck at `0` credits or unexpectedly losing credits.
+- Run type-checking, linting, and test suites, and summarize every root cause found, every file changed, and how future drift is prevented.
+
+
+Create the pr and pass all the coverages
+```
+
+---
+
+### Prompt 532
+
+**Timestamp**: 2026-12-17T13:08:56+05:30
+
+```text
+pass all the covergaes very fast in 10minutes only
+```
+
+---
+
+### Prompt 533
+
+**Timestamp**: 2026-12-17T13:23:28+05:30
+
+```text
+Solve gemini pr check and conversation resolve also pass all the coverages in 10 minutes
+```

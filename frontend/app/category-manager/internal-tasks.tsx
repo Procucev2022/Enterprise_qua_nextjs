@@ -623,7 +623,14 @@ export default function InternalTasksDashboard() {
       void loadTasks();
       void loadSummary();
       if (action === 'APPROVE') {
+        void appContext?.refreshActiveBuyerAccount?.();
+        void appContext?.refreshVendorCredits?.();
         void appContext?.refreshFromDB?.();
+        void authClient.getSession?.().then((freshUser) => {
+          if (freshUser) {
+            appContext?.setCurrentUserSession?.(freshUser);
+          }
+        });
       }
     },
     [appContext, loadTasks, loadSummary]
@@ -845,7 +852,14 @@ export default function InternalTasksDashboard() {
         loadSummary();
         setCreditApprovalRemarks('');
         showToast(res.message || 'Credit request approved and balances updated.');
+        void appContext?.refreshActiveBuyerAccount?.();
+        void appContext?.refreshVendorCredits?.();
         void appContext?.refreshFromDB?.();
+        void authClient.getSession?.().then((freshUser) => {
+          if (freshUser) {
+            appContext?.setCurrentUserSession?.(freshUser);
+          }
+        });
       } else {
         showToast(res.error || 'Failed to approve credit task.');
       }
@@ -2734,40 +2748,70 @@ export default function InternalTasksDashboard() {
                           </div>
                         )}
 
-                        {/* Live and Projected Balances */}
+                        {/* Live and Projected Balances (or Recorded Snapshot for Approved Tasks) */}
                         <div className="grid grid-cols-2 gap-2 text-[11px] p-2 bg-white/80 dark:bg-slate-900/80 rounded-lg border border-amber-200/60 dark:border-amber-800/50">
-                          <div>
-                            <span className="text-slate-400 block font-semibold">{UI_STRINGS.actionCenter.tasks.currentCreditsLabel}:</span>
-                            <span className="font-bold text-slate-800 dark:text-slate-200" data-testid="drawer-current-credits">
-                              {selectedTaskDetails.current_account_credits !== undefined
-                                ? `${selectedTaskDetails.current_account_credits} Credits`
-                                : '—'}
-                            </span>
-                          </div>
-                          <div>
-                            <span className="text-slate-400 block font-semibold">{UI_STRINGS.actionCenter.tasks.projectedCreditsLabel}:</span>
-                            {(() => {
-                              const curr = selectedTaskDetails.current_account_credits;
-                              const isDeduct =
-                                selectedTaskDetails.task_type_code === 'itt_delete_credits' ||
-                                (selectedTaskDetails.task_type || '').toLowerCase().includes('delete') ||
-                                (selectedTaskDetails.task_type || '').toLowerCase().includes('deduct');
-                              const qty = selectedTaskDetails.credit_quantity || 0;
-                              const projected = curr !== undefined ? curr + (isDeduct ? -qty : qty) : null;
+                          {(() => {
+                            const isApprovedTask = selectedTaskDetails.approval_status === 'APPROVED';
+                            const rawPre = selectedTaskDetails.approval_previous_balance ??
+                              (typeof selectedTaskDetails.raw?.approval_previous_balance === 'number'
+                                ? selectedTaskDetails.raw.approval_previous_balance
+                                : undefined);
+                            const rawPost = selectedTaskDetails.approval_updated_balance ??
+                              (typeof selectedTaskDetails.raw?.approval_updated_balance === 'number'
+                                ? selectedTaskDetails.raw.approval_updated_balance
+                                : undefined);
+                            const hasApprovalSnapshot = isApprovedTask && rawPre !== undefined && rawPost !== undefined;
+                            if (hasApprovalSnapshot) {
                               return (
-                                <span
-                                  className={`font-bold ${
-                                    projected !== null && projected < 0
-                                      ? 'text-rose-600'
-                                      : 'text-emerald-700 dark:text-emerald-400'
-                                  }`}
-                                  data-testid="drawer-projected-credits"
-                                >
-                                  {projected !== null ? `${projected} Credits` : '—'}
-                                </span>
+                                <>
+                                  <div>
+                                    <span className="text-slate-400 block font-semibold">{UI_STRINGS.actionCenter.tasks.preApprovalCreditsLabel}:</span>
+                                    <span className="font-bold text-slate-800 dark:text-slate-200" data-testid="drawer-current-credits">
+                                      {`${rawPre} Credits`}
+                                    </span>
+                                  </div>
+                                  <div>
+                                    <span className="text-slate-400 block font-semibold">{UI_STRINGS.actionCenter.tasks.postApprovalCreditsLabel}:</span>
+                                    <span className="font-bold text-emerald-700 dark:text-emerald-400" data-testid="drawer-projected-credits">
+                                      {`${rawPost} Credits`}
+                                    </span>
+                                  </div>
+                                </>
                               );
-                            })()}
-                          </div>
+                            }
+                            const curr = selectedTaskDetails.current_account_credits;
+                            const isDeduct =
+                              selectedTaskDetails.task_type_code === 'itt_delete_credits' ||
+                              (selectedTaskDetails.task_type || '').toLowerCase().includes('delete') ||
+                              (selectedTaskDetails.task_type || '').toLowerCase().includes('deduct');
+                            const qty = selectedTaskDetails.credit_quantity || 0;
+                            const projected = curr !== undefined ? curr + (isDeduct ? -qty : qty) : null;
+                            return (
+                              <>
+                                <div>
+                                  <span className="text-slate-400 block font-semibold">{UI_STRINGS.actionCenter.tasks.currentCreditsLabel}:</span>
+                                  <span className="font-bold text-slate-800 dark:text-slate-200" data-testid="drawer-current-credits">
+                                    {curr !== undefined ? `${curr} Credits` : '—'}
+                                  </span>
+                                </div>
+                                <div>
+                                  <span className="text-slate-400 block font-semibold">{UI_STRINGS.actionCenter.tasks.projectedCreditsLabel}:</span>
+                                  <span
+                                    className={`font-bold ${
+                                      projected !== null && projected < 0
+                                        ? 'text-rose-600'
+                                        : 'text-emerald-700 dark:text-emerald-400'
+                                    }`}
+                                    data-testid="drawer-projected-credits"
+                                  >
+                                    {isApprovedTask
+                                      ? (curr !== undefined ? `${curr} Credits` : '—')
+                                      : (projected !== null ? `${projected} Credits` : '—')}
+                                  </span>
+                                </div>
+                              </>
+                            );
+                          })()}
                         </div>
 
                         {/* Offline Payment Information (when task_type is Offline Payments) */}

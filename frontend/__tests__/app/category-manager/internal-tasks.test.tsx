@@ -2444,6 +2444,63 @@ describe('Action Center & Internal Tasks Redesign', () => {
     fireEvent.click(screen.getByTestId('task-details-close-x'));
   });
 
+  test('renders recorded pre/post approval balances for approved credit tasks without recomputing live + quantity', async () => {
+    const approvedWithRawSnapshot: internalTaskClient.InternalTask = {
+      ...mockTasks[0],
+      id: 'tsk_cred_app_raw',
+      task_number: 'TASK-APP-RAW',
+      task_category: 'CREDIT_MANAGEMENT',
+      task_type: 'Add Credits',
+      status: 'Closed',
+      approval_status: 'APPROVED',
+      credit_account_type: 'SELLER',
+      credit_account_name: 'Procucev Supplier Network',
+      credit_quantity: 1000,
+      current_account_credits: 1081,
+      raw: { approval_previous_balance: 81, approval_updated_balance: 1081 },
+    };
+    const approvedLegacyNoSnapshot: internalTaskClient.InternalTask = {
+      ...mockTasks[0],
+      id: 'tsk_cred_app_legacy',
+      task_number: 'TASK-APP-LEG',
+      task_category: 'CREDIT_MANAGEMENT',
+      task_type: 'Add Credits',
+      status: 'Closed',
+      approval_status: 'APPROVED',
+      credit_account_type: 'SELLER',
+      credit_account_name: 'Legacy Vendor',
+      credit_quantity: 100,
+      current_account_credits: 1081,
+      raw: {},
+    };
+
+    (internalTaskClient.fetchInternalTasks as jest.Mock).mockResolvedValue({
+      tasks: [approvedWithRawSnapshot, approvedLegacyNoSnapshot],
+      total: 2,
+    });
+    (internalTaskClient.fetchTaskById as jest.Mock).mockResolvedValue(null);
+
+    render(<InternalTasksDashboard />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('task-row-tsk_cred_app_raw')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByTestId('task-row-tsk_cred_app_raw'));
+    await waitFor(() => {
+      expect(screen.getByTestId('drawer-current-credits')).toHaveTextContent('81 Credits');
+      expect(screen.getByTestId('drawer-projected-credits')).toHaveTextContent('1081 Credits');
+    });
+    fireEvent.click(screen.getByTestId('task-details-close-x'));
+
+    fireEvent.click(screen.getByTestId('task-row-tsk_cred_app_legacy'));
+    await waitFor(() => {
+      expect(screen.getByTestId('drawer-current-credits')).toHaveTextContent('1081 Credits');
+      expect(screen.getByTestId('drawer-projected-credits')).toHaveTextContent('1081 Credits');
+    });
+    fireEvent.click(screen.getByTestId('task-details-close-x'));
+  });
+
   test('handles communication suite: phone call logging, outcome selection, tel link, and failure/error branches', async () => {
     const commTask: internalTaskClient.InternalTask = {
       ...mockTasks[0],

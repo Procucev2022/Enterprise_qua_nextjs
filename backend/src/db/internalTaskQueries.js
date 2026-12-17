@@ -6,7 +6,7 @@
 
 const pool = require('./pool');
 const crypto = require('crypto');
-const { getD1Binding, getD1HttpClient, batchD1 } = require('./d1Bridge');
+const { getD1Binding, getD1HttpClient, queryD1, batchD1 } = require('./d1Bridge');
 const { logger } = require('../services/loggerService');
 const {
   IDENTITY_ROLE_MAP,
@@ -14,6 +14,8 @@ const {
   VENDOR_PLAN_RFQ_QUOTA,
   resolveBuyerOfflinePaymentPlan,
   resolveSellerOfflinePaymentPlan,
+  resolveCanonicalSubscriptionMode,
+  hasExplicitSubscriptionModeHint,
   formatCurrencyAmount,
 } = require('../config/constants');
 
@@ -230,7 +232,14 @@ async function createTaskType({ name, code, defaultModule = 'GENERAL', descripti
  */
 function hydrateTaskRow(row) {
   if (!row) return null;
-  const raw = parseJsonSafe(row.raw, {});
+  const parsedRaw = parseJsonSafe(row.raw, {});
+  // Unwrap any legacy double-nested `raw.raw` payloads written before createInternalTask flattening
+  const raw = parsedRaw && typeof parsedRaw.raw === 'object' && parsedRaw.raw !== null
+    ? { ...parsedRaw.raw, ...parsedRaw }
+    : parsedRaw;
+  if (raw && Object.prototype.hasOwnProperty.call(raw, 'raw')) {
+    delete raw.raw;
+  }
   const resolvedApprovalStatus = row.approval_status !== undefined && row.approval_status !== null
     ? row.approval_status
     : (raw.approvalStatus || raw.approval_status || null);
@@ -586,8 +595,19 @@ async function getInternalTaskById(id) {
             ) AS credits FROM vendors WHERE id = $1`,
           }
         );
-        if (vRes && vRes.rows && vRes.rows[0]) {
-          task.current_account_credits = Number(vRes.rows[0].credits || 0);
+        const ledgerRes = await pool.query(
+          'SELECT COUNT(*) AS ledger_count, COALESCE(SUM(amount), 0) AS ledger_balance FROM vendor_credit_transactions WHERE vendor_id = $1',
+          [task.credit_account_id],
+          {
+            d1: true,
+            d1Text: 'SELECT COUNT(*) AS ledger_count, COALESCE(SUM(amount), 0) AS ledger_balance FROM vendor_credit_transactions WHERE vendor_id = $1',
+          }
+        ).catch(() => null);
+        const ledgerRow = ledgerRes?.rows?.[0];
+        if (Number(ledgerRow?.ledger_count) > 0) {
+          task.current_account_credits = Math.max(0, Number(ledgerRow.ledger_balance) || 0);
+        } else if (vRes?.rows?.[0]) {
+          task.current_account_credits = Number(vRes.rows[0].credits) || 0;
         }
       } else {
         const bRes = await pool.query(
@@ -605,6 +625,12 @@ async function getInternalTaskById(id) {
         if (bRes && bRes.rows && bRes.rows[0]) {
           task.current_account_credits = Number(bRes.rows[0].available_credits || 0);
         }
+      }
+      if (task.raw && task.raw.approval_previous_balance !== undefined && task.raw.approval_previous_balance !== null) {
+        task.approval_previous_balance = Number(task.raw.approval_previous_balance);
+      }
+      if (task.raw && task.raw.approval_updated_balance !== undefined && task.raw.approval_updated_balance !== null) {
+        task.approval_updated_balance = Number(task.raw.approval_updated_balance);
       }
     } catch (error) {
       logger.error('Could not enrich internal task with the current credit balance', {
@@ -680,8 +706,11 @@ async function createInternalTask(data = {}, actor = {}, options = {}) {
   const completedByName = isNowCompleted ? (data.completed_by_name || data.completedByName || createdByName) : null;
   const completionRemarks = isNowCompleted ? (data.completion_remarks || data.completionRemarks || data.notes || '') : null;
 
+  const nestedRaw = data.raw && typeof data.raw === 'object' ? data.raw : {};
+  const { raw: _discardRaw, ...restData } = data || {};
   const rawObj = {
-    ...data,
+    ...nestedRaw,
+    ...restData,
     taskCategory,
     taskType,
     dueTime,
@@ -847,6 +876,12 @@ async function createInternalTask(data = {}, actor = {}, options = {}) {
           }
         });
       }
+      if (task.raw && task.raw.approval_previous_balance !== undefined && task.raw.approval_previous_balance !== null) {
+        task.approval_previous_balance = Number(task.raw.approval_previous_balance);
+      }
+      if (task.raw && task.raw.approval_updated_balance !== undefined && task.raw.approval_updated_balance !== null) {
+        task.approval_updated_balance = Number(task.raw.approval_updated_balance);
+      }
     } catch (error) {
       if (idempotencyFingerprint && isUniqueConstraintViolation(error)) {
         try {
@@ -894,6 +929,12 @@ async function createInternalTask(data = {}, actor = {}, options = {}) {
       pool.queryCache.invalidate('internal_tasks');
       pool.queryCache.invalidate('internal_task_activities');
       pool.queryCache.invalidate('approvals');
+      if (task.raw && task.raw.approval_previous_balance !== undefined && task.raw.approval_previous_balance !== null) {
+        task.approval_previous_balance = Number(task.raw.approval_previous_balance);
+      }
+      if (task.raw && task.raw.approval_updated_balance !== undefined && task.raw.approval_updated_balance !== null) {
+        task.approval_updated_balance = Number(task.raw.approval_updated_balance);
+      }
     } catch (error) {
       logger.warn('Credit approval request committed but query-cache invalidation failed', {
         error,
@@ -1198,6 +1239,462 @@ async function updateInternalTask(id, updates = {}, actor = {}) {
   return getInternalTaskById(existing.id);
 }
 
+function buildSequentialPlaceholders(count, startIndex) {
+  const tokens = [];
+  for (let i = 0; i < count; i += 1) {
+    tokens.push(`$${startIndex + i}`);
+  }
+  return tokens.join(', ');
+}
+
+function chunkList(items, chunkSize) {
+  const chunks = [];
+  for (let i = 0; i < items.length; i += chunkSize) {
+    chunks.push(items.slice(i, i + chunkSize));
+  }
+  return chunks;
+}
+
+const MAX_D1_UNION_BATCH_SIZE = 40;
+const MAX_D1_STATEMENT_PARAMS = 80;
+
+function appendUnionArms(armSpecs, values, templateFn) {
+  for (const batch of chunkList(values, MAX_D1_UNION_BATCH_SIZE)) {
+    armSpecs.push({ batch, templateFn });
+  }
+}
+
+/**
+ * Resolves exact organization, user (parent + sub-accounts), sibling buyer_accounts,
+ * and linked vendor IDs using only small, flat, indexed D1 read queries so the atomic
+ * `batchD1` write emits simple primary-key `IN ($...)` updates without nested UNIONs
+ * or table scans (which otherwise trigger D1 resource-overload / complexity failures).
+ */
+async function resolveD1SubscriptionPropagationTargets(d1, {
+  accountType,
+  accountId,
+  primaryRaw,
+}) {
+  if (!d1 || typeof d1.prepare !== 'function' || !accountId) {
+    return {
+      orgIds: accountId ? [String(accountId)] : [],
+      userIds: accountId ? [String(accountId)] : [],
+      buyerIds: [],
+      vendorIds: [],
+    };
+  }
+  const normalizedType = String(accountType || '').toUpperCase();
+  const isBuyerPrimary = normalizedType === 'BUYER' || normalizedType === 'BUYER_ACCOUNT';
+  const orgIds = new Set([String(accountId)]);
+  const userIds = new Set([String(accountId)]);
+  const emails = new Set();
+
+  if (primaryRaw && typeof primaryRaw === 'object') {
+    for (const orgVal of [primaryRaw.organizationId, primaryRaw.orgId, primaryRaw.org_uuid]) {
+      if (orgVal) orgIds.add(String(orgVal));
+    }
+    for (const usrVal of [primaryRaw.userId, primaryRaw.user_id]) {
+      if (usrVal) userIds.add(String(usrVal));
+    }
+    for (const em of [primaryRaw.corporateEmail, primaryRaw.email, primaryRaw.buyerEmail]) {
+      if (typeof em === 'string' && em.trim()) {
+        emails.add(em.trim().toLowerCase());
+      }
+    }
+  }
+
+  const seedQueries = [
+    `SELECT CAST(corporate_email AS TEXT) AS email,
+            CAST(NULL AS TEXT) AS alt_email,
+            CAST(COALESCE(json_extract(raw, '$.organizationId'), json_extract(raw, '$.orgId')) AS TEXT) AS org_id,
+            CAST(json_extract(raw, '$.userId') AS TEXT) AS user_id
+       FROM buyer_accounts WHERE id = $1`,
+    `SELECT CAST(email AS TEXT) AS email,
+            CAST(json_extract(raw, '$.corporateEmail') AS TEXT) AS alt_email,
+            CAST(COALESCE(json_extract(raw, '$.organizationId'), json_extract(raw, '$.orgId')) AS TEXT) AS org_id,
+            CAST(json_extract(raw, '$.userId') AS TEXT) AS user_id
+       FROM vendors WHERE id = $1`,
+    `SELECT CAST(username AS TEXT) AS email,
+            CAST(email AS TEXT) AS alt_email,
+            CAST(org_uuid AS TEXT) AS org_id,
+            CAST(uuid AS TEXT) AS user_id
+       FROM "user" WHERE uuid = $1`,
+  ];
+  for (const seedSql of seedQueries) {
+    const seedRes = await queryD1(d1, seedSql, [String(accountId)]);
+    for (const row of seedRes.rows) {
+      if (row.org_id) orgIds.add(String(row.org_id));
+      if (row.user_id) userIds.add(String(row.user_id));
+      if (row.email && row.email.trim()) emails.add(row.email.trim().toLowerCase());
+      if (row.alt_email && row.alt_email.trim()) emails.add(row.alt_email.trim().toLowerCase());
+    }
+  }
+
+  const runChunkedUnion = async (buildArmSpecs) => {
+    const armSpecs = [];
+    buildArmSpecs(armSpecs);
+    const groups = [];
+    let currentArms = [];
+    let currentParams = [];
+    for (const { batch, templateFn } of armSpecs) {
+      if (currentParams.length > 0 && currentParams.length + batch.length > MAX_D1_STATEMENT_PARAMS) {
+        groups.push({ sql: currentArms.join(' UNION '), params: currentParams });
+        currentArms = [];
+        currentParams = [];
+      }
+      const start = currentParams.length + 1;
+      currentParams.push(...batch);
+      currentArms.push(templateFn(buildSequentialPlaceholders(batch.length, start)));
+    }
+    if (currentArms.length > 0) {
+      groups.push({ sql: currentArms.join(' UNION '), params: currentParams });
+    }
+    const rows = [];
+    for (const group of groups) {
+      const res = await queryD1(d1, group.sql, group.params);
+      rows.push(...res.rows);
+    }
+    return rows;
+  };
+
+  const prevOrgSnapshot = new Set(orgIds);
+  const firstUsers = await runChunkedUnion((armSpecs) => {
+    appendUnionArms(armSpecs, [...userIds], (ph) => `SELECT uuid, org_uuid, username, email FROM "user" WHERE uuid IN (${ph})`);
+    appendUnionArms(armSpecs, [...orgIds], (ph) => `SELECT uuid, org_uuid, username, email FROM "user" WHERE org_uuid IN (${ph})`);
+    appendUnionArms(armSpecs, [...emails], (ph) => `SELECT uuid, org_uuid, username, email FROM "user" WHERE lower(username) IN (${ph})`);
+    appendUnionArms(armSpecs, [...emails], (ph) => `SELECT uuid, org_uuid, username, email FROM "user" WHERE email COLLATE NOCASE IN (${ph})`);
+  });
+  const newlyDiscoveredOrgs = [];
+  const collectUserIdentity = (row, trackNewOrgs) => {
+    if (row.uuid) userIds.add(String(row.uuid));
+    if (trackNewOrgs && row.org_uuid) {
+      const oid = String(row.org_uuid);
+      if (!prevOrgSnapshot.has(oid)) newlyDiscoveredOrgs.push(oid);
+      orgIds.add(oid);
+    }
+    if (row.username && row.username.trim()) emails.add(row.username.trim().toLowerCase());
+    if (row.email && row.email.trim()) emails.add(row.email.trim().toLowerCase());
+  };
+  for (const row of firstUsers) collectUserIdentity(row, true);
+  if (newlyDiscoveredOrgs.length > 0) {
+    const childUsers = await runChunkedUnion((armSpecs) => {
+      appendUnionArms(armSpecs, newlyDiscoveredOrgs, (ph) => `SELECT uuid, org_uuid, username, email FROM "user" WHERE org_uuid IN (${ph})`);
+    });
+    for (const row of childUsers) collectUserIdentity(row, false);
+  }
+
+  const orgList = [...orgIds];
+  const userList = [...userIds];
+  const emailList = [...emails];
+
+  const buyerRows = await runChunkedUnion((armSpecs) => {
+    appendUnionArms(armSpecs, orgList, (ph) => `SELECT id FROM buyer_accounts WHERE json_extract(raw, '$.organizationId') IN (${ph}) AND json_extract(raw, '$.organizationId') IS NOT NULL`);
+    appendUnionArms(armSpecs, userList, (ph) => `SELECT id FROM buyer_accounts WHERE json_extract(raw, '$.userId') IN (${ph}) AND json_extract(raw, '$.userId') IS NOT NULL`);
+    appendUnionArms(armSpecs, emailList, (ph) => `SELECT id FROM buyer_accounts WHERE lower(corporate_email) IN (${ph})`);
+  });
+  const buyerIds = [...new Set(
+    buyerRows
+      .map((r) => String(r.id))
+      .filter((bid) => !(isBuyerPrimary && bid === String(accountId)))
+  )];
+
+  const vendorRows = await runChunkedUnion((armSpecs) => {
+    appendUnionArms(armSpecs, userList, (ph) => `SELECT id FROM vendors WHERE id IN (${ph})`);
+    appendUnionArms(armSpecs, emailList, (ph) => `SELECT id FROM vendors WHERE email COLLATE NOCASE IN (${ph})`);
+  });
+  const vendorIds = [...new Set(
+    vendorRows
+      .map((r) => String(r.id))
+      .filter((vid) => !(!isBuyerPrimary && vid === String(accountId)))
+  )];
+
+  return { orgIds: orgList, userIds: userList, buyerIds, vendorIds };
+}
+
+/**
+ * Builds atomic D1 statements that propagate canonical `mode` & `subscription_mode`
+ * across resolved sibling buyer_accounts, linked/dual vendors, organization records,
+ * and all parent + sub-account `"user"` rows using flat primary-key `IN ($...)` filters.
+ *
+ * Every statement is gated on `EXISTS (SELECT 1 FROM <ledgerTable> WHERE idempotency_key = $1)`
+ * so propagation executes in the same atomic D1 batch and commits if and only if
+ * the PAID verification ledger row was committed.
+ */
+function buildD1SubscriptionPropagationStatements({
+  canonicalModeInfo,
+  accountType,
+  accountId,
+  idempotencyKey,
+  ledgerTable,
+  orgIds,
+  userIds,
+  buyerIds,
+  vendorIds,
+}) {
+  if (!canonicalModeInfo || !accountId || !ledgerTable || !idempotencyKey) {
+    return [];
+  }
+  const normalizedType = String(accountType || '').toUpperCase();
+  const isBuyerPrimary = normalizedType === 'BUYER' || normalizedType === 'BUYER_ACCOUNT';
+  const modeLabel = canonicalModeInfo.mode;
+  const subMode = canonicalModeInfo.subscriptionMode;
+  const sourcingMode = canonicalModeInfo.sourcingMode;
+  const buyerPlan = canonicalModeInfo.buyerPlan;
+  const sellerPlan = canonicalModeInfo.sellerPlan;
+
+  const targetOrgIds = Array.isArray(orgIds) ? orgIds.filter(Boolean).map(String) : [String(accountId)];
+  const targetUserIds = Array.isArray(userIds) ? userIds.filter(Boolean).map(String) : [String(accountId)];
+  const targetBuyerIds = Array.isArray(buyerIds)
+    ? buyerIds.filter((bid) => !(isBuyerPrimary && String(bid) === String(accountId))).map(String)
+    : [];
+  const targetVendorIds = Array.isArray(vendorIds)
+    ? vendorIds.filter((vid) => !(!isBuyerPrimary && String(vid) === String(accountId))).map(String)
+    : [];
+
+  const ledgerGuard = `EXISTS (SELECT 1 FROM ${ledgerTable} WHERE idempotency_key = $1)`;
+  const statements = [];
+
+  for (const batch of chunkList(targetOrgIds, 50)) {
+    const placeholders = buildSequentialPlaceholders(batch.length, 4);
+    statements.push({
+      text: `UPDATE organization
+        SET mode = $2,
+            subscription_mode = $3,
+            last_modified_ts = CURRENT_TIMESTAMP
+        WHERE ${ledgerGuard}
+          AND uuid IN (${placeholders})`,
+      params: [idempotencyKey, modeLabel, subMode, ...batch],
+    });
+  }
+
+  for (const batch of chunkList(targetUserIds, 50)) {
+    const placeholders = buildSequentialPlaceholders(batch.length, 4);
+    statements.push({
+      text: `UPDATE "user"
+        SET mode = $2,
+            subscription_mode = $3,
+            last_modified_ts = CURRENT_TIMESTAMP
+        WHERE ${ledgerGuard}
+          AND uuid IN (${placeholders})`,
+      params: [idempotencyKey, modeLabel, subMode, ...batch],
+    });
+  }
+
+  for (const batch of chunkList(targetBuyerIds, 50)) {
+    const placeholders = buildSequentialPlaceholders(batch.length, 6);
+    statements.push({
+      text: `UPDATE buyer_accounts
+        SET mode = $2,
+            subscription_mode = $3,
+            raw = json_set(
+              COALESCE(raw, '{}'),
+              '$.mode', $2,
+              '$.subscriptionMode', $3,
+              '$.sourcingMode', $4,
+              '$.subscriptionPlan', $5,
+              '$.offlinePaymentStatus', 'VERIFIED',
+              '$.lastPaymentStatus', 'VERIFIED'
+            ),
+            updated_at = CURRENT_TIMESTAMP
+        WHERE ${ledgerGuard}
+          AND id IN (${placeholders})`,
+      params: [idempotencyKey, modeLabel, subMode, sourcingMode, buyerPlan, ...batch],
+    });
+  }
+
+  for (const batch of chunkList(targetVendorIds, 50)) {
+    const placeholders = buildSequentialPlaceholders(batch.length, 5);
+    statements.push({
+      text: `UPDATE vendors
+        SET mode = $2,
+            subscription_mode = $3,
+            raw = json_set(
+              COALESCE(raw, '{}'),
+              '$.mode', $2,
+              '$.subscriptionMode', $3,
+              '$.subscriptionPlan', $4,
+              '$.offlinePaymentStatus', 'VERIFIED',
+              '$.lastPaymentStatus', 'VERIFIED'
+            ),
+            updated_at = CURRENT_TIMESTAMP
+        WHERE ${ledgerGuard}
+          AND id IN (${placeholders})`,
+      params: [idempotencyKey, modeLabel, subMode, sellerPlan, ...batch],
+    });
+  }
+
+  return statements;
+}
+
+/**
+ * Shared atomic helper that resolves & propagates canonical `mode` and
+ * `subscription_mode` across primary/sibling buyer_accounts, vendors,
+ * organization records, and all parent + sub-account `"user"` rows inside an
+ * active PostgreSQL transaction client (or via D1 batch statements).
+ */
+async function applySubscriptionModeToAllAccounts({
+  client,
+  canonicalModeInfo,
+  accountType,
+  accountId,
+  extraAccountIds = [],
+  primaryRaw = {},
+}) {
+  if (!canonicalModeInfo) {
+    throw new Error('Cannot apply subscription mode without resolved canonical mode metadata.');
+  }
+  if (!client || typeof client.query !== 'function') {
+    throw new Error('Active database transaction client is required to apply subscription mode.');
+  }
+
+  const normalizedType = String(accountType || '').toUpperCase();
+  const isBuyerPrimary = normalizedType === 'BUYER' || normalizedType === 'BUYER_ACCOUNT';
+  const modeLabel = canonicalModeInfo.mode;
+  const subMode = canonicalModeInfo.subscriptionMode;
+  const sourcingMode = canonicalModeInfo.sourcingMode || 'mode_1';
+  const buyerPlan = canonicalModeInfo.buyerPlan || 'version_1';
+  const sellerPlan = canonicalModeInfo.sellerPlan || 'connect';
+
+  const seedIds = [...new Set([accountId, ...extraAccountIds].filter(Boolean).map(String))];
+  const orgIds = new Set(seedIds);
+  const userIds = new Set(seedIds);
+  const emails = new Set();
+
+  if (primaryRaw && typeof primaryRaw === 'object') {
+    if (primaryRaw.organizationId) orgIds.add(String(primaryRaw.organizationId));
+    if (primaryRaw.orgId) orgIds.add(String(primaryRaw.orgId));
+    if (primaryRaw.org_uuid) orgIds.add(String(primaryRaw.org_uuid));
+    if (primaryRaw.userId) userIds.add(String(primaryRaw.userId));
+    if (primaryRaw.user_id) userIds.add(String(primaryRaw.user_id));
+    for (const em of [primaryRaw.corporateEmail, primaryRaw.email, primaryRaw.buyerEmail]) {
+      if (typeof em === 'string' && em.trim()) {
+        emails.add(em.trim().toLowerCase());
+      }
+    }
+  }
+
+  // Collect linked organization / user / email identifiers for propagation
+  const seedBuyerMeta = await client.query(
+    `SELECT id, corporate_email, raw->>'organizationId' AS org_id, raw->>'userId' AS user_id
+       FROM buyer_accounts
+      WHERE id = ANY($1::text[])`,
+    [seedIds]
+  );
+  for (const row of seedBuyerMeta?.rows || []) {
+    if (row.org_id) orgIds.add(String(row.org_id));
+    if (row.user_id) userIds.add(String(row.user_id));
+    if (row.corporate_email) emails.add(String(row.corporate_email).trim().toLowerCase());
+  }
+
+  const seedVendorMeta = await client.query(
+    `SELECT id, email, raw->>'organizationId' AS org_id, raw->>'userId' AS user_id
+       FROM vendors
+      WHERE id = ANY($1::text[])`,
+    [seedIds]
+  );
+  for (const row of seedVendorMeta?.rows || []) {
+    if (row.org_id) orgIds.add(String(row.org_id));
+    if (row.user_id) userIds.add(String(row.user_id));
+    if (row.email) emails.add(String(row.email).trim().toLowerCase());
+  }
+
+  const emailList = [...emails];
+  const userMetaRes = await client.query(
+    `SELECT uuid, org_uuid, username, email
+       FROM "user"
+      WHERE uuid = ANY($1::text[])
+         OR ($2::text[] <> '{}'::text[] AND org_uuid = ANY($2::text[]))
+         OR ($3::text[] <> '{}'::text[] AND lower(username) = ANY($3::text[]))`,
+    [[...userIds], [...orgIds], emailList]
+  );
+  for (const row of userMetaRes?.rows || []) {
+    if (row.uuid) userIds.add(String(row.uuid));
+    if (row.org_uuid) orgIds.add(String(row.org_uuid));
+    if (row.username) emails.add(String(row.username).trim().toLowerCase());
+    if (row.email) emails.add(String(row.email).trim().toLowerCase());
+  }
+
+  const finalOrgIds = [...orgIds];
+  const finalUserIds = [...userIds];
+  const finalEmails = [...emails];
+
+  if (finalOrgIds.length > 0) {
+    await client.query(
+      `UPDATE organization
+          SET mode = $1,
+              subscription_mode = $2,
+              last_modified_ts = now()
+        WHERE uuid = ANY($3::text[])`,
+      [modeLabel, subMode, finalOrgIds]
+    );
+  }
+
+  if (finalUserIds.length > 0 || finalOrgIds.length > 0 || finalEmails.length > 0) {
+    await client.query(
+      `UPDATE "user"
+          SET mode = $1,
+              subscription_mode = $2,
+              last_modified_ts = now()
+        WHERE uuid = ANY($3::text[])
+           OR ($4::text[] <> '{}'::text[] AND org_uuid = ANY($4::text[]))
+           OR ($5::text[] <> '{}'::text[] AND lower(username) = ANY($5::text[]))`,
+      [modeLabel, subMode, finalUserIds, finalOrgIds, finalEmails]
+    );
+  }
+
+  const buyerPatch = JSON.stringify({
+    mode: modeLabel,
+    subscriptionMode: subMode,
+    sourcingMode,
+    subscriptionPlan: buyerPlan,
+    offlinePaymentStatus: 'VERIFIED',
+    lastPaymentStatus: 'VERIFIED',
+  });
+  await client.query(
+    `UPDATE buyer_accounts
+        SET mode = $1,
+            subscription_mode = $2,
+            raw = COALESCE(raw, '{}'::jsonb) || $3::jsonb,
+            updated_at = now()
+      WHERE (${isBuyerPrimary ? 'id <> $4 AND ' : ''} (
+              ($5::text[] <> '{}'::text[] AND raw->>'organizationId' = ANY($5::text[]))
+           OR ($6::text[] <> '{}'::text[] AND raw->>'userId' = ANY($6::text[]))
+           OR ($7::text[] <> '{}'::text[] AND lower(corporate_email) = ANY($7::text[]))
+         ))`,
+    [modeLabel, subMode, buyerPatch, accountId || '', finalOrgIds, finalUserIds, finalEmails]
+  );
+
+  const vendorPatch = JSON.stringify({
+    mode: modeLabel,
+    subscriptionMode: subMode,
+    subscriptionPlan: sellerPlan,
+    offlinePaymentStatus: 'VERIFIED',
+    lastPaymentStatus: 'VERIFIED',
+  });
+  await client.query(
+    `UPDATE vendors
+        SET mode = $1,
+            subscription_mode = $2,
+            raw = COALESCE(raw, '{}'::jsonb) || $3::jsonb,
+            updated_at = now()
+      WHERE (${isBuyerPrimary ? '' : 'id <> $4 AND '} (
+              id = ANY($5::text[])
+           OR ($6::text[] <> '{}'::text[] AND lower(email) = ANY($6::text[]))
+         ))`,
+    [modeLabel, subMode, vendorPatch, accountId || '', finalUserIds, finalEmails]
+  );
+
+  return {
+    mode: modeLabel,
+    subscriptionMode: subMode,
+    sourcingMode,
+    buyerPlan,
+    sellerPlan,
+    propagatedOrgCount: finalOrgIds.length,
+    propagatedUserCount: finalUserIds.length,
+  };
+}
+
 async function approveCreditTaskInD1(d1, task, actorId, actorName, approvalRemarks, isDeduct, creditQty, accountType, accountId) {
   const buyerAccount = accountType === 'BUYER' || accountType === 'BUYER_ACCOUNT';
   const vendorAccount = accountType === 'SELLER' || accountType === 'VENDOR';
@@ -1223,12 +1720,27 @@ async function approveCreditTaskInD1(d1, task, actorId, actorName, approvalRemar
     (task.task_type || '') === 'Offline Payment' ||
     task.raw?.request_type === 'Offline Payments' ||
     task.raw?.request_type === 'Offline Payment';
+  const canonicalModeInfo = isOfflinePayment ? resolveCanonicalSubscriptionMode(task) : null;
+  if (isOfflinePayment && !canonicalModeInfo && hasExplicitSubscriptionModeHint(task)) {
+    const modeErr = new Error(
+      `Offline payment task ${task.task_number || task.id} carries a subscription mode hint that could not be resolved. No ledger entry or plan update was committed.`
+    );
+    modeErr.code = 'OFFLINE_PAYMENT_MODE_UNRESOLVED';
+    modeErr.statusCode = 400;
+    throw modeErr;
+  }
   const buyerPlanInfo = buyerAccount && isOfflinePayment
-    ? resolveBuyerOfflinePaymentPlan(task.raw?.buyer_source_mode || task.raw?.selected_mode)
+    ? (canonicalModeInfo
+        ? { sourcingMode: canonicalModeInfo.sourcingMode, subscriptionPlan: canonicalModeInfo.buyerPlan }
+        : resolveBuyerOfflinePaymentPlan(task.raw?.buyer_source_mode || task.raw?.selected_mode))
     : null;
   const sellerPlan = vendorAccount && isOfflinePayment
-    ? resolveSellerOfflinePaymentPlan(task.raw?.seller_source_mode || task.raw?.selected_mode || task.raw?.buyer_source_mode)
+    ? (canonicalModeInfo
+        ? canonicalModeInfo.sellerPlan
+        : resolveSellerOfflinePaymentPlan(task.raw?.seller_source_mode || task.raw?.selected_mode || task.raw?.buyer_source_mode))
     : null;
+  const resolvedModeLabel = canonicalModeInfo?.mode || null;
+  const resolvedSubMode = canonicalModeInfo?.subscriptionMode || null;
   const offlinePaymentAmount = Math.round((Number(task.raw?.payment_amount ?? task.credit_quantity ?? 0) || 0) * 100) / 100;
   const offlinePaymentRef = task.raw?.transaction_id || task.raw?.payment_reference || null;
   const offlineDescription = `Offline payment ₹${formatCurrencyAmount(offlinePaymentAmount)} verified${
@@ -1238,30 +1750,41 @@ async function approveCreditTaskInD1(d1, task, actorId, actorName, approvalRemar
   const trialStartDate = task.raw?.start_date || new Date().toISOString();
   const trialEndDate = task.raw?.end_date || new Date(new Date(trialStartDate).getTime() + trialDays * 24 * 60 * 60 * 1000).toISOString();
   const creditDelta = isDeduct ? -creditQty : creditQty;
+  const vendorLedgerOrRawBalance = `(CASE
+    WHEN EXISTS (SELECT 1 FROM vendor_credit_transactions WHERE vendor_id = $2)
+      THEN (SELECT MAX(0, COALESCE(SUM(amount), 0)) FROM vendor_credit_transactions WHERE vendor_id = $2)
+    ELSE CAST(COALESCE(json_extract(raw, '$.freeQuotationCredits'), json_extract(raw, '$.freeRfqDownloadCredits'), json_extract(raw, '$.credits'), 0) AS INTEGER)
+  END)`;
   const currentBalanceExpr = buyerAccount
     ? `CAST(COALESCE(json_extract(raw, '$.creditBalance'), json_extract(raw, '$.available_credits'), json_extract(raw, '$.remainingFreeRFQs'), 0) AS INTEGER)`
-    : `CAST(COALESCE(json_extract(raw, '$.freeQuotationCredits'), json_extract(raw, '$.freeRfqDownloadCredits'), json_extract(raw, '$.credits'), 0) AS INTEGER)`;
+    : vendorLedgerOrRawBalance;
   const updatedBalanceExpr = `MAX(0, ${currentBalanceExpr} + $1)`;
   const previousBalanceFromTask = `CAST(json_extract(t.raw, '$.__creditApprovalPreviousBalance') AS INTEGER)`;
   const updatedBuyerBalance = `CAST(COALESCE(json_extract(b.raw, '$.creditBalance'), json_extract(b.raw, '$.remainingFreeRFQs'), 0) AS INTEGER)`;
   const updatedVendorBalance = `CAST(COALESCE(json_extract(v.raw, '$.freeQuotationCredits'), 0) AS INTEGER)`;
   const previousBalanceExpr = buyerAccount
     ? `CAST(COALESCE(json_extract(raw, '$.creditBalance'), json_extract(raw, '$.available_credits'), json_extract(raw, '$.remainingFreeRFQs'), 0) AS INTEGER)`
-    : `CAST(COALESCE(json_extract(raw, '$.freeQuotationCredits'), json_extract(raw, '$.freeRfqDownloadCredits'), json_extract(raw, '$.credits'), 0) AS INTEGER)`;
+    : vendorLedgerOrRawBalance;
   const taskRawWithPreviousBalance = `json_set(COALESCE(raw, '{}'), '$.__creditApprovalPreviousBalance', (SELECT ${previousBalanceExpr} FROM ${accountTable} WHERE id = $2))`;
 
   let accountJsonSetExpr;
+  let accountColumnSetSql = '';
   let accountUpdateParams = [isTrial || isOfflinePayment ? 0 : creditDelta, accountId, task.id, idempotencyKey];
 
   if (isOfflinePayment && buyerAccount) {
     if (buyerPlanInfo) {
-      accountJsonSetExpr = `json_set(raw, '$.offlinePaymentStatus', 'VERIFIED', '$.lastPaymentStatus', 'VERIFIED', '$.sourcingMode', $5, '$.subscriptionPlan', $6)`;
-      accountUpdateParams = [0, accountId, task.id, idempotencyKey, buyerPlanInfo.sourcingMode, buyerPlanInfo.subscriptionPlan];
+      const effectiveModeLabel = resolvedModeLabel || buyerPlanInfo.sourcingMode;
+      const effectiveSubMode = resolvedSubMode || buyerPlanInfo.sourcingMode;
+      accountJsonSetExpr = `json_set(COALESCE(raw, '{}'), '$.offlinePaymentStatus', 'VERIFIED', '$.lastPaymentStatus', 'VERIFIED', '$.sourcingMode', $5, '$.subscriptionPlan', $6, '$.mode', $7, '$.subscriptionMode', $8)`;
+      accountColumnSetSql = ', mode = $7, subscription_mode = $8';
+      accountUpdateParams = [0, accountId, task.id, idempotencyKey, buyerPlanInfo.sourcingMode, buyerPlanInfo.subscriptionPlan, effectiveModeLabel, effectiveSubMode];
     } else {
-      accountJsonSetExpr = `json_set(raw, '$.offlinePaymentStatus', 'VERIFIED', '$.lastPaymentStatus', 'VERIFIED')`;
+      accountJsonSetExpr = `json_set(COALESCE(raw, '{}'), '$.offlinePaymentStatus', 'VERIFIED', '$.lastPaymentStatus', 'VERIFIED')`;
     }
   } else if (isOfflinePayment && vendorAccount) {
     if (sellerPlan && VENDOR_PLAN_RFQ_QUOTA[sellerPlan] !== undefined) {
+      const effectiveModeLabel = resolvedModeLabel || sellerPlan;
+      const effectiveSubMode = resolvedSubMode || sellerPlan;
       const isUpgradeFromConnectSql = `($5 = 'select' AND lower(COALESCE(json_extract(raw, '$.subscriptionPlan'), '')) = 'connect')`;
       const rfqDownloadsUsedExpr = `CASE
         WHEN ${isUpgradeFromConnectSql}
@@ -1280,13 +1803,17 @@ async function approveCreditTaskInD1(d1, task, actorId, actorName, approvalRemar
           THEN MAX(0, ${VENDOR_PLAN_RFQ_QUOTA.connect} + COALESCE(CAST(json_extract(raw, '$.bonusRfqCredits') AS INTEGER), 0) - COALESCE(CAST(json_extract(raw, '$.rfqDownloadsUsed') AS INTEGER), 0))
         ELSE 0
       END`;
-      accountJsonSetExpr = `json_set(raw, '$.offlinePaymentStatus', 'VERIFIED', '$.lastPaymentStatus', 'VERIFIED', '$.subscriptionPlan', $5, '$.rfqDownloadsUsed', ${rfqDownloadsUsedExpr}, '$.bonusRfqCredits', ${carryoverExpr})`;
-      accountUpdateParams = [0, accountId, task.id, idempotencyKey, sellerPlan];
+      accountJsonSetExpr = `json_set(COALESCE(raw, '{}'), '$.offlinePaymentStatus', 'VERIFIED', '$.lastPaymentStatus', 'VERIFIED', '$.subscriptionPlan', $5, '$.mode', $6, '$.subscriptionMode', $7, '$.rfqDownloadsUsed', ${rfqDownloadsUsedExpr}, '$.bonusRfqCredits', ${carryoverExpr})`;
+      accountColumnSetSql = ', mode = $6, subscription_mode = $7';
+      accountUpdateParams = [0, accountId, task.id, idempotencyKey, sellerPlan, effectiveModeLabel, effectiveSubMode];
     } else if (sellerPlan) {
-      accountJsonSetExpr = `json_set(raw, '$.offlinePaymentStatus', 'VERIFIED', '$.lastPaymentStatus', 'VERIFIED', '$.subscriptionPlan', $5)`;
-      accountUpdateParams = [0, accountId, task.id, idempotencyKey, sellerPlan];
+      const effectiveModeLabel = resolvedModeLabel || sellerPlan;
+      const effectiveSubMode = resolvedSubMode || sellerPlan;
+      accountJsonSetExpr = `json_set(COALESCE(raw, '{}'), '$.offlinePaymentStatus', 'VERIFIED', '$.lastPaymentStatus', 'VERIFIED', '$.subscriptionPlan', $5, '$.mode', $6, '$.subscriptionMode', $7)`;
+      accountColumnSetSql = ', mode = $6, subscription_mode = $7';
+      accountUpdateParams = [0, accountId, task.id, idempotencyKey, sellerPlan, effectiveModeLabel, effectiveSubMode];
     } else {
-      accountJsonSetExpr = `json_set(raw, '$.offlinePaymentStatus', 'VERIFIED', '$.lastPaymentStatus', 'VERIFIED')`;
+      accountJsonSetExpr = `json_set(COALESCE(raw, '{}'), '$.offlinePaymentStatus', 'VERIFIED', '$.lastPaymentStatus', 'VERIFIED')`;
     }
   } else if (isTrial && buyerAccount) {
     accountJsonSetExpr = `json_set(raw, '$.trialActive', json('true'), '$.trialDays', ${trialDays}, '$.trialStartDate', '${trialStartDate}', '$.trialEndDate', '${trialEndDate}')`;
@@ -1294,6 +1821,26 @@ async function approveCreditTaskInD1(d1, task, actorId, actorName, approvalRemar
     accountJsonSetExpr = `json_set(raw, '$.creditBalance', ${updatedBalanceExpr}, '$.available_credits', ${updatedBalanceExpr}, '$.remainingFreeRFQs', ${updatedBalanceExpr})`;
   } else {
     accountJsonSetExpr = `json_set(raw, '$.freeQuotationCredits', ${updatedBalanceExpr}, '$.freeRfqDownloadCredits', ${updatedBalanceExpr}, '$.credits', ${updatedBalanceExpr})`;
+    accountColumnSetSql = `, credits = ${updatedBalanceExpr}`;
+  }
+
+  let propagationTargets = null;
+  if (canonicalModeInfo) {
+    try {
+      propagationTargets = await resolveD1SubscriptionPropagationTargets(d1, {
+        accountType,
+        accountId,
+        primaryRaw: task.raw,
+      });
+    } catch (resolveErr) {
+      logger.error('Failed to resolve D1 subscription propagation targets before batch write', {
+        error: resolveErr,
+        operation: 'approveCreditTask',
+        taskId: task.id,
+        accountId,
+      }, 'INTERNAL_TASK_CREDIT_APPROVAL');
+      throw resolveErr;
+    }
   }
 
   const statements = [
@@ -1311,7 +1858,7 @@ async function approveCreditTaskInD1(d1, task, actorId, actorName, approvalRemar
     },
     {
       text: `UPDATE ${accountTable}
-        SET raw = ${accountJsonSetExpr},
+        SET raw = ${accountJsonSetExpr}${accountColumnSetSql},
             updated_at = CURRENT_TIMESTAMP
         WHERE id = $2
           AND EXISTS (SELECT 1 FROM internal_tasks WHERE id = $3 AND approval_status = 'PROCESSING')
@@ -1369,7 +1916,7 @@ async function approveCreditTaskInD1(d1, task, actorId, actorName, approvalRemar
         params: [
           transactionId,
           isOfflinePayment ? 'OFFLINE_PAYMENT_VERIFIED' : (isDeduct ? 'CREDIT_DEDUCTION' : 'CREDIT_GRANT'),
-          isOfflinePayment ? 0 : creditQty,
+          isOfflinePayment ? 0 : (isDeduct ? -creditQty : creditQty),
           idempotencyKey,
           task.id,
           accountId,
@@ -1406,7 +1953,16 @@ async function approveCreditTaskInD1(d1, task, actorId, actorName, approvalRemar
           completed_by_user_id = $1,
           completed_by_name = $2,
           completion_remarks = $3,
-          raw = json_remove(raw, '$.__creditApprovalPreviousBalance'),
+          raw = json_remove(
+            json_set(
+              COALESCE(raw, '{}'),
+              '$.approval_previous_balance', CAST(json_extract(COALESCE(raw, '{}'), '$.__creditApprovalPreviousBalance') AS INTEGER),
+              '$.approval_updated_balance', ${buyerAccount
+                ? `COALESCE((SELECT updated_balance FROM buyer_credit_transactions WHERE idempotency_key = $5 LIMIT 1), CAST(json_extract(COALESCE(raw, '{}'), '$.__creditApprovalPreviousBalance') AS INTEGER))`
+                : `COALESCE((SELECT balance_after FROM vendor_credit_transactions WHERE idempotency_key = $5 LIMIT 1), CAST(json_extract(COALESCE(raw, '{}'), '$.__creditApprovalPreviousBalance') AS INTEGER))`}
+            ),
+            '$.__creditApprovalPreviousBalance'
+          ),
           updated_at = CURRENT_TIMESTAMP
         WHERE id = $4
           AND approval_status = 'PROCESSING'
@@ -1425,6 +1981,14 @@ async function approveCreditTaskInD1(d1, task, actorId, actorName, approvalRemar
         RETURNING id`,
       params: [task.approval_status || null, task.id, idempotencyKey],
     },
+    ...buildD1SubscriptionPropagationStatements({
+      canonicalModeInfo,
+      accountType,
+      accountId,
+      idempotencyKey,
+      ledgerTable,
+      ...(propagationTargets || {}),
+    }),
   ];
 
   let results;
@@ -1475,7 +2039,9 @@ async function approveCreditTaskInD1(d1, task, actorId, actorName, approvalRemar
 
   pool.queryCache.invalidate('internal_tasks');
   pool.queryCache.invalidate(buyerAccount ? 'buyer_credits' : 'vendor_credits');
-  pool.queryCache.invalidate(buyerAccount ? 'buyer_accounts' : 'vendors');
+  pool.queryCache.invalidate('buyer_accounts');
+  pool.queryCache.invalidate('vendors');
+  pool.queryCache.invalidate('user');
 
   const storeService = require('../services/storeService');
   const updatedTask = await getInternalTaskById(task.id);
@@ -1528,6 +2094,8 @@ async function approveCreditTaskInD1(d1, task, actorId, actorName, approvalRemar
         ...(buyerPlanInfo ? {
           sourcingMode: buyerPlanInfo.sourcingMode,
           subscriptionPlan: buyerPlanInfo.subscriptionPlan,
+          mode: resolvedModeLabel || buyerPlanInfo.sourcingMode,
+          subscriptionMode: resolvedSubMode || buyerPlanInfo.sourcingMode,
         } : {}),
       }, { persist: false });
     }
@@ -1552,7 +2120,11 @@ async function approveCreditTaskInD1(d1, task, actorId, actorName, approvalRemar
       storeService.updateVendor(accountId, {
         offlinePaymentStatus: 'VERIFIED',
         lastPaymentStatus: 'VERIFIED',
-        ...(sellerPlan ? { subscriptionPlan: sellerPlan } : {}),
+        ...(sellerPlan ? {
+          subscriptionPlan: sellerPlan,
+          mode: resolvedModeLabel || sellerPlan,
+          subscriptionMode: resolvedSubMode || sellerPlan,
+        } : {}),
       }, { persist: false });
     }
   }
@@ -1596,11 +2168,16 @@ async function approveCreditTask(id, actor = {}, remarks = '') {
   const creditQty = isOfflinePayment ? 0 : (Number.isFinite(rawQty) && rawQty > 0 ? Math.floor(rawQty) : 0);
   const accountType = (task.credit_account_type || task.related_entity_type || 'BUYER').toUpperCase();
   const accountId = task.credit_account_id || task.related_entity_id;
+  const canonicalModeInfo = isOfflinePayment ? resolveCanonicalSubscriptionMode(task) : null;
   const buyerPlanInfo = (accountType === 'BUYER' || accountType === 'BUYER_ACCOUNT') && isOfflinePayment
-    ? resolveBuyerOfflinePaymentPlan(task.raw?.buyer_source_mode || task.raw?.selected_mode)
+    ? (canonicalModeInfo
+        ? { sourcingMode: canonicalModeInfo.sourcingMode, subscriptionPlan: canonicalModeInfo.buyerPlan }
+        : resolveBuyerOfflinePaymentPlan(task.raw?.buyer_source_mode || task.raw?.selected_mode))
     : null;
   const sellerPlan = (accountType === 'SELLER' || accountType === 'VENDOR') && isOfflinePayment
-    ? resolveSellerOfflinePaymentPlan(task.raw?.seller_source_mode || task.raw?.selected_mode || task.raw?.buyer_source_mode)
+    ? (canonicalModeInfo
+        ? canonicalModeInfo.sellerPlan
+        : resolveSellerOfflinePaymentPlan(task.raw?.seller_source_mode || task.raw?.selected_mode || task.raw?.buyer_source_mode))
     : null;
   const offlinePaymentAmount = Math.round((Number(task.raw?.payment_amount ?? task.credit_quantity ?? 0) || 0) * 100) / 100;
 
@@ -1620,6 +2197,15 @@ async function approveCreditTask(id, actor = {}, remarks = '') {
       accountType,
       accountId
     );
+  }
+
+  if (isOfflinePayment && !canonicalModeInfo && hasExplicitSubscriptionModeHint(task)) {
+    const modeErr = new Error(
+      `Offline payment task ${task.task_number || task.id} carries a subscription mode hint that could not be resolved. No ledger entry or plan update was committed.`
+    );
+    modeErr.code = 'OFFLINE_PAYMENT_MODE_UNRESOLVED';
+    modeErr.statusCode = 400;
+    throw modeErr;
   }
 
   let updatedBuyerInfo = null;
@@ -1696,7 +2282,7 @@ async function approveCreditTask(id, actor = {}, remarks = '') {
               queryClient: client,
             });
           }
-          updatedBuyerInfo = { buyerId: targetBuyerId, updatedBal: prevBal };
+          updatedBuyerInfo = { buyerId: targetBuyerId, prevBal, updatedBal: prevBal };
         } else if (isOfflinePayment) {
           const nextBuyerRaw = {
             ...bRaw,
@@ -1705,12 +2291,26 @@ async function approveCreditTask(id, actor = {}, remarks = '') {
             ...(buyerPlanInfo ? {
               sourcingMode: buyerPlanInfo.sourcingMode,
               subscriptionPlan: buyerPlanInfo.subscriptionPlan,
+              mode: canonicalModeInfo?.mode || buyerPlanInfo.sourcingMode,
+              subscriptionMode: canonicalModeInfo?.subscriptionMode || buyerPlanInfo.sourcingMode,
             } : {}),
           };
+          const primaryModeLabel = canonicalModeInfo?.mode || buyerPlanInfo?.sourcingMode || null;
+          const primarySubMode = canonicalModeInfo?.subscriptionMode || buyerPlanInfo?.sourcingMode || null;
           await client.query(
-            'UPDATE buyer_accounts SET raw = $1::jsonb, updated_at = now() WHERE id = $2',
-            [JSON.stringify(nextBuyerRaw), targetBuyerId]
+            'UPDATE buyer_accounts SET raw = $1::jsonb, mode = COALESCE($3, mode), subscription_mode = COALESCE($4, subscription_mode), updated_at = now() WHERE id = $2',
+            [JSON.stringify(nextBuyerRaw), targetBuyerId, primaryModeLabel, primarySubMode]
           );
+          if (canonicalModeInfo) {
+            await applySubscriptionModeToAllAccounts({
+              client,
+              canonicalModeInfo,
+              accountType,
+              accountId: targetBuyerId,
+              extraAccountIds: accountId && accountId !== targetBuyerId ? [accountId] : [],
+              primaryRaw: bRaw,
+            });
+          }
 
           if (domainQueries.recordBuyerCreditTransactionInDB) {
             const txId = `ctx-offline-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
@@ -1733,10 +2333,13 @@ async function approveCreditTask(id, actor = {}, remarks = '') {
           }
           updatedBuyerInfo = {
             buyerId: targetBuyerId,
+            prevBal,
             updatedBal: prevBal,
             ...(buyerPlanInfo ? {
               sourcingMode: buyerPlanInfo.sourcingMode,
               subscriptionPlan: buyerPlanInfo.subscriptionPlan,
+              mode: canonicalModeInfo?.mode || buyerPlanInfo.sourcingMode,
+              subscriptionMode: canonicalModeInfo?.subscriptionMode || buyerPlanInfo.sourcingMode,
             } : {}),
           };
         } else {
@@ -1762,7 +2365,7 @@ async function approveCreditTask(id, actor = {}, remarks = '') {
               queryClient: client,
             });
           }
-          updatedBuyerInfo = { buyerId: targetBuyerId, updatedBal };
+          updatedBuyerInfo = { buyerId: targetBuyerId, prevBal, updatedBal };
         }
       } else if (accountType === 'SELLER' || accountType === 'VENDOR') {
         const dbVendorRes = await client.query(
@@ -1774,13 +2377,24 @@ async function approveCreditTask(id, actor = {}, remarks = '') {
         const targetVendorId = vRow.id;
         const { VENDOR_PLAN_RFQ_QUOTA } = require('../config/constants');
         const creditInfo = storeService.getVendorRfqCredits(targetVendorId, vRaw);
-        const prevBal = creditInfo.freeCreditsRemaining ?? requireRecordedBalance(vRaw.freeQuotationCredits ?? vRaw.freeRfqDownloadCredits ?? vRaw.credits, task, accountId);
+        const ledgerRes = await client.query(
+          'SELECT COUNT(*) AS ledger_count, COALESCE(SUM(amount), 0) AS ledger_balance FROM vendor_credit_transactions WHERE vendor_id = $1',
+          [targetVendorId]
+        ).catch(() => null);
+        const ledgerRow = ledgerRes?.rows?.[0];
+        const prevBal = Number(ledgerRow?.ledger_count) > 0
+          ? Math.max(0, Number(ledgerRow.ledger_balance) || 0)
+          : (creditInfo.freeCreditsRemaining ?? requireRecordedBalance(vRaw.freeQuotationCredits ?? vRaw.freeRfqDownloadCredits ?? vRaw.credits, task, accountId));
 
         if (isOfflinePayment) {
           const nextVendorRaw = {
             ...vRaw,
             offlinePaymentStatus: 'VERIFIED',
             lastPaymentStatus: 'VERIFIED',
+            ...(canonicalModeInfo ? {
+              mode: canonicalModeInfo.mode,
+              subscriptionMode: canonicalModeInfo.subscriptionMode,
+            } : {}),
           };
           let nextDownloadsUsed = vRaw.rfqDownloadsUsed;
           let nextBonusCredits = vRaw.bonusRfqCredits;
@@ -1803,10 +2417,22 @@ async function approveCreditTask(id, actor = {}, remarks = '') {
               nextVendorRaw.bonusRfqCredits = nextBonusCredits;
             }
           }
+          const primaryVendorMode = canonicalModeInfo?.mode || sellerPlan || null;
+          const primaryVendorSubMode = canonicalModeInfo?.subscriptionMode || sellerPlan || null;
           await client.query(
-            'UPDATE vendors SET raw = $1::jsonb, updated_at = now() WHERE id = $2',
-            [JSON.stringify(nextVendorRaw), targetVendorId]
+            'UPDATE vendors SET raw = $1::jsonb, mode = COALESCE($3, mode), subscription_mode = COALESCE($4, subscription_mode), updated_at = now() WHERE id = $2',
+            [JSON.stringify(nextVendorRaw), targetVendorId, primaryVendorMode, primaryVendorSubMode]
           );
+          if (canonicalModeInfo) {
+            await applySubscriptionModeToAllAccounts({
+              client,
+              canonicalModeInfo,
+              accountType,
+              accountId: targetVendorId,
+              extraAccountIds: accountId && accountId !== targetVendorId ? [accountId] : [],
+              primaryRaw: vRaw,
+            });
+          }
           if (domainQueries.recordCreditTransactionInDB) {
             const txId = `vtx-offline-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
             await domainQueries.recordCreditTransactionInDB({
@@ -1822,8 +2448,10 @@ async function approveCreditTask(id, actor = {}, remarks = '') {
           }
           updatedVendorInfo = {
             vendorId: targetVendorId,
+            prevBal,
             updatedBal: prevBal,
             ...(sellerPlan ? { subscriptionPlan: sellerPlan } : {}),
+            ...(canonicalModeInfo ? { mode: canonicalModeInfo.mode, subscriptionMode: canonicalModeInfo.subscriptionMode } : {}),
             ...(nextDownloadsUsed !== undefined ? { rfqDownloadsUsed: nextDownloadsUsed } : {}),
             ...(nextBonusCredits !== undefined ? { bonusRfqCredits: nextBonusCredits } : {}),
           };
@@ -1842,6 +2470,7 @@ async function approveCreditTask(id, actor = {}, remarks = '') {
 
           const vSql = `
             UPDATE vendors SET 
+              credits = $1,
               raw = jsonb_set(
                 jsonb_set(
                   jsonb_set(
@@ -1870,11 +2499,16 @@ async function approveCreditTask(id, actor = {}, remarks = '') {
               queryClient: client,
             });
           }
-          updatedVendorInfo = { vendorId: targetVendorId, updatedBal, rfqDownloadsUsed: newDownloadsUsed };
+          updatedVendorInfo = { vendorId: targetVendorId, prevBal, updatedBal, rfqDownloadsUsed: newDownloadsUsed };
         }
       }
 
       // Update task status and approval details in database
+      const approvalBalMeta = updatedBuyerInfo
+        ? { approval_previous_balance: updatedBuyerInfo.prevBal, approval_updated_balance: updatedBuyerInfo.updatedBal }
+        : (updatedVendorInfo
+          ? { approval_previous_balance: updatedVendorInfo.prevBal, approval_updated_balance: updatedVendorInfo.updatedBal }
+          : {});
       const updateSql = `
         UPDATE internal_tasks SET
           status = 'Closed',
@@ -1887,10 +2521,11 @@ async function approveCreditTask(id, actor = {}, remarks = '') {
           completed_by_user_id = $1,
           completed_by_name = $2,
           completion_remarks = $3,
+          raw = COALESCE(raw, '{}'::jsonb) || $5::jsonb,
           updated_at = CURRENT_TIMESTAMP
         WHERE id = $4
       `;
-      await client.query(updateSql, [actorId, actorName, approvalRemarks, task.id]);
+      await client.query(updateSql, [actorId, actorName, approvalRemarks, task.id, JSON.stringify(approvalBalMeta)]);
 
       try {
         await client.query(linkedApprovalDecisionStatement('Approved').pg, [actorName, approvalRemarks, task.id]);
@@ -1955,6 +2590,7 @@ async function approveCreditTask(id, actor = {}, remarks = '') {
   }
   pool.queryCache?.invalidate('buyer_accounts');
   pool.queryCache?.invalidate('buyer_credits');
+  pool.queryCache?.invalidate('user');
   if ((accountType === 'BUYER' || accountType === 'BUYER_ACCOUNT') && storeService.updateBuyerAccount) {
     if (task.task_type === 'Discounts' || task.task_type === 'Discount' || task.raw?.request_type === 'Discounts' || task.raw?.request_type === 'Discount') {
       const discountPct = Number(task.raw?.discount_percentage || task.credit_quantity || 0);
@@ -1991,6 +2627,8 @@ async function approveCreditTask(id, actor = {}, remarks = '') {
         ...(buyerPlanInfo ? {
           sourcingMode: buyerPlanInfo.sourcingMode,
           subscriptionPlan: buyerPlanInfo.subscriptionPlan,
+          mode: canonicalModeInfo?.mode || buyerPlanInfo.sourcingMode,
+          subscriptionMode: canonicalModeInfo?.subscriptionMode || buyerPlanInfo.sourcingMode,
         } : {}),
       };
       storeService.updateBuyerAccount(accountId, buyerOfflinePatch, { persist: false });
@@ -2031,7 +2669,11 @@ async function approveCreditTask(id, actor = {}, remarks = '') {
       storeService.updateVendor(accountId, {
         offlinePaymentStatus: 'VERIFIED',
         lastPaymentStatus: 'VERIFIED',
-        ...(sellerPlan ? { subscriptionPlan: sellerPlan } : {}),
+        ...(sellerPlan ? {
+          subscriptionPlan: sellerPlan,
+          mode: canonicalModeInfo?.mode || sellerPlan,
+          subscriptionMode: canonicalModeInfo?.subscriptionMode || sellerPlan,
+        } : {}),
         ...(updatedVendorInfo?.rfqDownloadsUsed !== undefined ? { rfqDownloadsUsed: updatedVendorInfo.rfqDownloadsUsed } : {}),
         ...(updatedVendorInfo?.bonusRfqCredits !== undefined ? { bonusRfqCredits: updatedVendorInfo.bonusRfqCredits } : {}),
       }, { persist: false });
@@ -2836,7 +3478,14 @@ async function autoCompleteTasksForScenario(entityType, entityId, scenarioId, ac
     const amount = Number.isFinite(numericAmount) && numericAmount > 0
       ? Math.round(numericAmount * 100) / 100
       : null;
-    const rawMode = raw.buyer_source_mode || raw.seller_source_mode || raw.selected_mode || null;
+    const canonicalMode = resolveCanonicalSubscriptionMode(task);
+    const rawMode =
+      raw.target_mode ||
+      raw.buyer_source_mode ||
+      raw.seller_source_mode ||
+      raw.selected_mode ||
+      canonicalMode?.mode ||
+      null;
     const resolvedPlan = typeof resolvePlan === 'function' ? resolvePlan(rawMode) : null;
     const subscriptionPlan = resolvedPlan
       ? (typeof resolvedPlan === 'string' ? resolvedPlan : resolvedPlan.subscriptionPlan)
@@ -2857,6 +3506,8 @@ async function autoCompleteTasksForScenario(entityType, entityId, scenarioId, ac
         : (task?.title || 'Offline Payment Verification'),
       subscriptionPlan,
       sourcingMode: rawMode,
+      mode: canonicalMode?.mode || rawMode,
+      subscriptionMode: canonicalMode?.subscriptionMode || raw.subscription_mode || null,
       amount,
       currency: 'INR',
       gateway: 'Offline Payment',
@@ -2889,6 +3540,9 @@ async function autoCompleteTasksForScenario(entityType, entityId, scenarioId, ac
   searchRelatedEntities,
   approveCreditTask,
   rejectCreditTask,
+  applySubscriptionModeToAllAccounts,
+  resolveD1SubscriptionPropagationTargets,
+  buildD1SubscriptionPropagationStatements,
   addTaskActivity,
   getOverdueAndUpcomingTasks,
   hydrateTaskRow,

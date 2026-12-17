@@ -23,7 +23,9 @@ const { logger } = require('./loggerService');
 const {
   BUYER_ACCOUNT_RESOLUTION,
   BUYER_FREE_TRIAL_RFQ_CREDITS,
+  RFQ_MODE_LABELS,
   resolveBuyerSourcingMode,
+  parseCanonicalSubscriptionMode,
 } = require('../config/constants');
 const { derivePanFromGstin, parsePrimaryPlantLocation, isDummyPan } = require('../config/validationSchemas');
 
@@ -53,7 +55,7 @@ async function mapProfileToBuyerAccount(profile, extras = {}) {
   );
   const legacyAccount = await storeService.getBuyerAccountByEmail(
     profile.contactEmail,
-    userIdentity ? { user: userIdentity } : undefined
+    userIdentity ? { fresh: true, user: userIdentity } : { fresh: true }
   );
   const parsedPlant = parsePrimaryPlantLocation(legacyAccount?.primaryPlantLocation);
   const resolvedGst = (
@@ -90,9 +92,18 @@ async function mapProfileToBuyerAccount(profile, extras = {}) {
       legacyAccount?.isUnlimited ||
       legacyAccount?.subscriptionPlan === 'unlimited'
   );
+  const liveModeCandidate =
+    profile?.subscriptionMode ||
+    profile?.mode ||
+    legacyAccount?.subscriptionMode ||
+    legacyAccount?.mode ||
+    legacyAccount?.sourcingMode ||
+    legacyAccount?.subscriptionPlan ||
+    null;
+  const parsedLiveMode = parseCanonicalSubscriptionMode(liveModeCandidate);
   const subscriptionPlan = unlimitedRfqAccess
     ? 'unlimited'
-    : (legacyAccount?.subscriptionPlan || 'free_trial');
+    : (parsedLiveMode?.buyerPlan || legacyAccount?.subscriptionPlan || 'free_trial');
   const remainingFreeRFQs =
     legacyAccount?.remainingFreeRFQs !== undefined
       ? legacyAccount.remainingFreeRFQs
@@ -102,10 +113,22 @@ async function mapProfileToBuyerAccount(profile, extras = {}) {
       subscriptionPlan,
       remainingFreeRFQs,
       unlimitedRfqAccess,
-      sourcingMode: legacyAccount?.sourcingMode,
+      sourcingMode: parsedLiveMode?.sourcingMode || legacyAccount?.sourcingMode,
     },
-    legacyAccount?.sourcingMode
+    parsedLiveMode?.sourcingMode || legacyAccount?.sourcingMode
   );
+  const resolvedMode =
+    parsedLiveMode?.mode ||
+    RFQ_MODE_LABELS[sourcingMode] ||
+    legacyAccount?.mode ||
+    profile?.mode ||
+    null;
+  const resolvedSubscriptionMode =
+    parsedLiveMode?.subscriptionMode ||
+    sourcingMode ||
+    legacyAccount?.subscriptionMode ||
+    profile?.subscriptionMode ||
+    null;
 
   return {
     id: profile.organizationId,
@@ -149,6 +172,8 @@ async function mapProfileToBuyerAccount(profile, extras = {}) {
     remainingFreeRFQs,
     unlimitedRfqAccess,
     sourcingMode,
+    mode: resolvedMode,
+    subscriptionMode: resolvedSubscriptionMode,
   };
 }
 

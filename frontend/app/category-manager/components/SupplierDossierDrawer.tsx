@@ -90,6 +90,7 @@ import {
   OFFLINE_PAYMENT_UPLOAD_SCHEMA,
   isValidTwoDecimalPositiveAmount,
   parseTwoDecimalAmount,
+  resolveOfflineTargetMode,
 } from '@/lib/validationSchemas';
 import { fetchSubscriptionPricing, type SubscriptionPricingResponse } from '@/lib/subscriptionPaymentClient';
 import {
@@ -829,6 +830,15 @@ export default function SupplierDossierDrawer({
       showToast(offlinePaymentStrings.validationAmountRequired, 'error');
       return;
     }
+    const resolvedTargetMode = resolveOfflineTargetMode(offlineSellerSourceMode);
+    if (!resolvedTargetMode) {
+      showToast(
+        offlinePaymentStrings.validationTargetModeRequired ||
+          'Target subscription mode is mandatory (select a valid plan mode).',
+        'error'
+      );
+      return;
+    }
     const parsedPaymentAmount = parseTwoDecimalAmount(offlinePaymentAmount);
     const effectiveInitiator = offlineInitiatorName.trim();
     if (!effectiveInitiator) {
@@ -850,7 +860,7 @@ export default function SupplierDossierDrawer({
       offlinePaymentDate,
       offlinePaymentType,
       offlineTransactionId,
-      offlineSellerSourceMode,
+      resolvedTargetMode.targetMode,
       offlineProofFileName,
       offlineRemarks,
       effectiveApprover,
@@ -869,8 +879,11 @@ export default function SupplierDossierDrawer({
         paymentType: offlinePaymentType,
         transactionId: offlinePaymentType !== 'Cash' ? offlineTransactionId.trim() : undefined,
         paymentReference: offlinePaymentType !== 'Cash' ? offlineTransactionId.trim() : undefined,
-        sellerSourceMode: offlineSellerSourceMode,
-        selectedMode: offlineSellerSourceMode,
+        sellerSourceMode: resolvedTargetMode.targetMode,
+        targetMode: resolvedTargetMode.targetMode,
+        subscriptionMode: resolvedTargetMode.subscriptionMode,
+        selectedMode: resolvedTargetMode.targetMode,
+        mode: resolvedTargetMode.targetMode,
         proofFileName: offlineProofFileName || undefined,
         proofFileUrl: offlineProofFileDataUrl || undefined,
         proofFileType: offlineProofFileType || undefined,
