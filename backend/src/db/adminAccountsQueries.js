@@ -528,8 +528,8 @@ async function invalidateAccountCaches() {
     if (typeof directoryKPIQueries.invalidateDirectoryKpiCache === 'function') {
       await directoryKPIQueries.invalidateDirectoryKpiCache();
     }
-  } catch {
-    // Non-fatal cache clear fallback
+  } catch (err) {
+    logger.warn('Failed to invalidate directory KPI cache during account mutation', { error: err }, 'ADMIN_ACCOUNTS');
   }
 }
 

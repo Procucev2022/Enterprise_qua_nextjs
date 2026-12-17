@@ -1267,6 +1267,8 @@ describe('Admin Accounts Control Plane (/api/admin/accounts)', () => {
       expect(db.prepare('SELECT id FROM vendors WHERE id = ?').get('legacy-vendor-t1')).toBeUndefined();
       expect(db.prepare('SELECT id FROM vendors WHERE id = ?').get('usr-other-v')).toBeTruthy();
 
+      const directoryKPIQueries = require('../src/db/directoryKPIQueries');
+      jest.spyOn(directoryKPIQueries, 'invalidateDirectoryKpiCache').mockRejectedValueOnce(new Error('R2 delete down'));
       await adminAccountsQueries.deleteAdminAccount({ account: { id: 'usr-noemail', email: '', phone: '' } });
     });
   });
