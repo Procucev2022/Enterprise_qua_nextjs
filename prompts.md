@@ -12456,3 +12456,13 @@ Currently, uploading and approving an offline payment (e.g., ₹49,999.99 for Mo
 
 After all done create the pr and pass all the coverages and ready to merge in test-v3
 ```
+
+---
+
+### Prompt 531
+
+**Timestamp**: 2026-12-17T13:14:45+05:30
+
+```text
+why it is showing DB Error please fix in 5 minutes because approve the credits are working?
+```

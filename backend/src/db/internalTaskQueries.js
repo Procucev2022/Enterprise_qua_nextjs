@@ -6,7 +6,7 @@
 
 const pool = require('./pool');
 const crypto = require('crypto');
-const { getD1Binding, getD1HttpClient, batchD1 } = require('./d1Bridge');
+const { getD1Binding, getD1HttpClient, queryD1, batchD1 } = require('./d1Bridge');
 const { logger } = require('../services/loggerService');
 const {
   IDENTITY_ROLE_MAP,
@@ -1210,12 +1210,163 @@ async function updateInternalTask(id, updates = {}, actor = {}) {
   return getInternalTaskById(existing.id);
 }
 
+function buildSequentialPlaceholders(count, startIndex) {
+  const tokens = [];
+  for (let i = 0; i < count; i += 1) {
+    tokens.push(`$${startIndex + i}`);
+  }
+  return tokens.join(', ');
+}
+
+function chunkList(items, chunkSize) {
+  const chunks = [];
+  for (let i = 0; i < items.length; i += chunkSize) {
+    chunks.push(items.slice(i, i + chunkSize));
+  }
+  return chunks;
+}
+
+function appendUnionArms(arms, params, values, templateFn) {
+  for (const batch of chunkList(values, 40)) {
+    const start = params.length + 1;
+    params.push(...batch);
+    arms.push(templateFn(buildSequentialPlaceholders(batch.length, start)));
+  }
+}
+
 /**
- * Builds D1 SQL statements that propagate canonical `mode` and `subscription_mode`
- * across sibling buyer_accounts, linked/dual vendors, organization records, and all
- * parent + sub-account `"user"` rows belonging to the approved account or organization.
+ * Resolves exact organization, user (parent + sub-accounts), sibling buyer_accounts,
+ * and linked vendor IDs using only small, flat, indexed D1 read queries so the atomic
+ * `batchD1` write emits simple primary-key `IN ($...)` updates without nested UNIONs
+ * or table scans (which otherwise trigger D1 resource-overload / complexity failures).
+ */
+async function resolveD1SubscriptionPropagationTargets(d1, {
+  accountType,
+  accountId,
+  primaryRaw,
+}) {
+  if (!d1 || typeof d1.prepare !== 'function' || !accountId) {
+    return {
+      orgIds: accountId ? [String(accountId)] : [],
+      userIds: accountId ? [String(accountId)] : [],
+      buyerIds: [],
+      vendorIds: [],
+    };
+  }
+  const normalizedType = String(accountType || '').toUpperCase();
+  const isBuyerPrimary = normalizedType === 'BUYER' || normalizedType === 'BUYER_ACCOUNT';
+  const orgIds = new Set([String(accountId)]);
+  const userIds = new Set([String(accountId)]);
+  const emails = new Set();
+
+  if (primaryRaw && typeof primaryRaw === 'object') {
+    for (const orgVal of [primaryRaw.organizationId, primaryRaw.orgId, primaryRaw.org_uuid]) {
+      if (orgVal) orgIds.add(String(orgVal));
+    }
+    for (const usrVal of [primaryRaw.userId, primaryRaw.user_id]) {
+      if (usrVal) userIds.add(String(usrVal));
+    }
+    for (const em of [primaryRaw.corporateEmail, primaryRaw.email, primaryRaw.buyerEmail]) {
+      if (typeof em === 'string' && em.trim()) {
+        emails.add(em.trim().toLowerCase());
+      }
+    }
+  }
+
+  const seedRes = await queryD1(
+    d1,
+    `SELECT corporate_email AS email, NULL AS alt_email,
+            COALESCE(json_extract(raw, '$.organizationId'), json_extract(raw, '$.orgId')) AS org_id,
+            json_extract(raw, '$.userId') AS user_id
+       FROM buyer_accounts WHERE id = $1
+     UNION ALL
+     SELECT email AS email, json_extract(raw, '$.corporateEmail') AS alt_email,
+            COALESCE(json_extract(raw, '$.organizationId'), json_extract(raw, '$.orgId')) AS org_id,
+            json_extract(raw, '$.userId') AS user_id
+       FROM vendors WHERE id = $1
+     UNION ALL
+     SELECT username AS email, email AS alt_email,
+            org_uuid AS org_id, uuid AS user_id
+       FROM "user" WHERE uuid = $1`,
+    [String(accountId)]
+  );
+  for (const row of seedRes.rows) {
+    if (row.org_id) orgIds.add(String(row.org_id));
+    if (row.user_id) userIds.add(String(row.user_id));
+    if (row.email && row.email.trim()) emails.add(row.email.trim().toLowerCase());
+    if (row.alt_email && row.alt_email.trim()) emails.add(row.alt_email.trim().toLowerCase());
+  }
+
+  const runChunkedUnion = async (buildArms) => {
+    const arms = [];
+    const params = [];
+    buildArms(arms, params);
+    const rows = [];
+    const res = await queryD1(d1, arms.join(' UNION '), params);
+    rows.push(...res.rows);
+    return rows;
+  };
+
+  const prevOrgSnapshot = new Set(orgIds);
+  const firstUsers = await runChunkedUnion((arms, params) => {
+    appendUnionArms(arms, params, [...userIds], (ph) => `SELECT uuid, org_uuid, username, email FROM "user" WHERE uuid IN (${ph})`);
+    appendUnionArms(arms, params, [...orgIds], (ph) => `SELECT uuid, org_uuid, username, email FROM "user" WHERE org_uuid IN (${ph})`);
+    appendUnionArms(arms, params, [...emails], (ph) => `SELECT uuid, org_uuid, username, email FROM "user" WHERE lower(username) IN (${ph})`);
+    appendUnionArms(arms, params, [...emails], (ph) => `SELECT uuid, org_uuid, username, email FROM "user" WHERE email COLLATE NOCASE IN (${ph})`);
+  });
+  const newlyDiscoveredOrgs = [];
+  const collectUserIdentity = (row, trackNewOrgs) => {
+    if (row.uuid) userIds.add(String(row.uuid));
+    if (trackNewOrgs && row.org_uuid) {
+      const oid = String(row.org_uuid);
+      if (!prevOrgSnapshot.has(oid)) newlyDiscoveredOrgs.push(oid);
+      orgIds.add(oid);
+    }
+    if (row.username && row.username.trim()) emails.add(row.username.trim().toLowerCase());
+    if (row.email && row.email.trim()) emails.add(row.email.trim().toLowerCase());
+  };
+  for (const row of firstUsers) collectUserIdentity(row, true);
+  if (newlyDiscoveredOrgs.length > 0) {
+    const childUsers = await runChunkedUnion((arms, params) => {
+      appendUnionArms(arms, params, newlyDiscoveredOrgs, (ph) => `SELECT uuid, org_uuid, username, email FROM "user" WHERE org_uuid IN (${ph})`);
+    });
+    for (const row of childUsers) collectUserIdentity(row, false);
+  }
+
+  const orgList = [...orgIds];
+  const userList = [...userIds];
+  const emailList = [...emails];
+
+  const buyerRows = await runChunkedUnion((arms, params) => {
+    appendUnionArms(arms, params, orgList, (ph) => `SELECT id FROM buyer_accounts WHERE json_extract(raw, '$.organizationId') IN (${ph}) AND json_extract(raw, '$.organizationId') IS NOT NULL`);
+    appendUnionArms(arms, params, userList, (ph) => `SELECT id FROM buyer_accounts WHERE json_extract(raw, '$.userId') IN (${ph}) AND json_extract(raw, '$.userId') IS NOT NULL`);
+    appendUnionArms(arms, params, emailList, (ph) => `SELECT id FROM buyer_accounts WHERE lower(corporate_email) IN (${ph})`);
+  });
+  const buyerIds = [...new Set(
+    buyerRows
+      .map((r) => String(r.id))
+      .filter((bid) => !(isBuyerPrimary && bid === String(accountId)))
+  )];
+
+  const vendorRows = await runChunkedUnion((arms, params) => {
+    appendUnionArms(arms, params, userList, (ph) => `SELECT id FROM vendors WHERE id IN (${ph})`);
+    appendUnionArms(arms, params, emailList, (ph) => `SELECT id FROM vendors WHERE email COLLATE NOCASE IN (${ph})`);
+  });
+  const vendorIds = [...new Set(
+    vendorRows
+      .map((r) => String(r.id))
+      .filter((vid) => !(!isBuyerPrimary && vid === String(accountId)))
+  )];
+
+  return { orgIds: orgList, userIds: userList, buyerIds, vendorIds };
+}
+
+/**
+ * Builds atomic D1 statements that propagate canonical `mode` & `subscription_mode`
+ * across resolved sibling buyer_accounts, linked/dual vendors, organization records,
+ * and all parent + sub-account `"user"` rows using flat primary-key `IN ($...)` filters.
  *
- * Every statement is gated on `EXISTS (SELECT 1 FROM <ledgerTable> WHERE idempotency_key = $N)`
+ * Every statement is gated on `EXISTS (SELECT 1 FROM <ledgerTable> WHERE idempotency_key = $1)`
  * so propagation executes in the same atomic D1 batch and commits if and only if
  * the PAID verification ledger row was committed.
  */
@@ -1225,148 +1376,103 @@ function buildD1SubscriptionPropagationStatements({
   accountId,
   idempotencyKey,
   ledgerTable,
+  orgIds,
+  userIds,
+  buyerIds,
+  vendorIds,
 }) {
   if (!canonicalModeInfo || !accountId || !ledgerTable || !idempotencyKey) {
     return [];
   }
   const normalizedType = String(accountType || '').toUpperCase();
   const isBuyerPrimary = normalizedType === 'BUYER' || normalizedType === 'BUYER_ACCOUNT';
-  const accountTable = isBuyerPrimary ? 'buyer_accounts' : 'vendors';
   const modeLabel = canonicalModeInfo.mode;
   const subMode = canonicalModeInfo.subscriptionMode;
   const sourcingMode = canonicalModeInfo.sourcingMode;
   const buyerPlan = canonicalModeInfo.buyerPlan;
   const sellerPlan = canonicalModeInfo.sellerPlan;
 
-  const matchedOrgSubquery = `
-    SELECT $1 AS org_uuid
-    UNION
-    SELECT json_extract(b.raw, '$.organizationId') FROM buyer_accounts b WHERE b.id = $1 AND json_extract(b.raw, '$.organizationId') IS NOT NULL
-    UNION
-    SELECT json_extract(b.raw, '$.orgId') FROM buyer_accounts b WHERE b.id = $1 AND json_extract(b.raw, '$.orgId') IS NOT NULL
-    UNION
-    SELECT json_extract(v.raw, '$.organizationId') FROM vendors v WHERE v.id = $1 AND json_extract(v.raw, '$.organizationId') IS NOT NULL
-    UNION
-    SELECT json_extract(v.raw, '$.orgId') FROM vendors v WHERE v.id = $1 AND json_extract(v.raw, '$.orgId') IS NOT NULL
-    UNION
-    SELECT u.org_uuid FROM "user" u WHERE u.uuid = $1 AND u.org_uuid IS NOT NULL
-  `;
+  const targetOrgIds = Array.isArray(orgIds) ? orgIds.filter(Boolean).map(String) : [String(accountId)];
+  const targetUserIds = Array.isArray(userIds) ? userIds.filter(Boolean).map(String) : [String(accountId)];
+  const targetBuyerIds = Array.isArray(buyerIds)
+    ? buyerIds.filter((bid) => !(isBuyerPrimary && String(bid) === String(accountId))).map(String)
+    : [];
+  const targetVendorIds = Array.isArray(vendorIds)
+    ? vendorIds.filter((vid) => !(!isBuyerPrimary && String(vid) === String(accountId))).map(String)
+    : [];
 
-  const matchedEmailSubquery = `
-    SELECT lower(b.corporate_email) AS email FROM buyer_accounts b WHERE b.id = $1 AND coalesce(trim(b.corporate_email), '') <> ''
-    UNION
-    SELECT lower(v.email) AS email FROM vendors v WHERE v.id = $1 AND coalesce(trim(v.email), '') <> ''
-    UNION
-    SELECT lower(u.username) AS email FROM "user" u WHERE u.uuid = $1 AND coalesce(trim(u.username), '') <> ''
-    UNION
-    SELECT lower(u.email) AS email FROM "user" u WHERE u.uuid = $1 AND coalesce(trim(u.email), '') <> ''
-  `;
+  const ledgerGuard = `EXISTS (SELECT 1 FROM ${ledgerTable} WHERE idempotency_key = $1)`;
+  const statements = [];
 
-  const matchedUserIdSubquery = `
-    SELECT $1 AS uid
-    UNION
-    SELECT json_extract(b.raw, '$.userId') FROM buyer_accounts b WHERE b.id = $1 AND json_extract(b.raw, '$.userId') IS NOT NULL
-    UNION
-    SELECT json_extract(v.raw, '$.userId') FROM vendors v WHERE v.id = $1 AND json_extract(v.raw, '$.userId') IS NOT NULL
-    UNION
-    SELECT u.uuid FROM "user" u WHERE u.org_uuid IN (${matchedOrgSubquery})
-  `;
-
-  const ledgerGuard = `EXISTS (SELECT 1 FROM ${ledgerTable} WHERE idempotency_key = $2)`;
-
-  const statements = [
-    // 1. Update parent organization record(s)
-    {
+  for (const batch of chunkList(targetOrgIds, 50)) {
+    const placeholders = buildSequentialPlaceholders(batch.length, 4);
+    statements.push({
       text: `UPDATE organization
-        SET mode = $3,
-            subscription_mode = $4,
+        SET mode = $2,
+            subscription_mode = $3,
             last_modified_ts = CURRENT_TIMESTAMP
         WHERE ${ledgerGuard}
-          AND uuid IN (${matchedOrgSubquery})`,
-      params: [accountId, idempotencyKey, modeLabel, subMode],
-    },
-    // 2. Update primary user + ALL sub-account / team member users sharing the organization or email
-    {
+          AND uuid IN (${placeholders})`,
+      params: [idempotencyKey, modeLabel, subMode, ...batch],
+    });
+  }
+
+  for (const batch of chunkList(targetUserIds, 50)) {
+    const placeholders = buildSequentialPlaceholders(batch.length, 4);
+    statements.push({
       text: `UPDATE "user"
-        SET mode = $3,
-            subscription_mode = $4,
+        SET mode = $2,
+            subscription_mode = $3,
             last_modified_ts = CURRENT_TIMESTAMP
         WHERE ${ledgerGuard}
-          AND uuid IN (
-            SELECT u2.uuid FROM "user" u2 WHERE u2.uuid IN (${matchedUserIdSubquery})
-            UNION
-            SELECT u3.uuid FROM "user" u3 WHERE u3.org_uuid IN (${matchedOrgSubquery})
-            UNION
-            SELECT u4.uuid FROM "user" u4 WHERE lower(u4.username) IN (${matchedEmailSubquery})
-          )`,
-      params: [accountId, idempotencyKey, modeLabel, subMode],
-    },
-    // 3. Propagate across sibling/dual buyer_accounts (by org, userId, or lower(corporate_email))
-    {
+          AND uuid IN (${placeholders})`,
+      params: [idempotencyKey, modeLabel, subMode, ...batch],
+    });
+  }
+
+  for (const batch of chunkList(targetBuyerIds, 50)) {
+    const placeholders = buildSequentialPlaceholders(batch.length, 6);
+    statements.push({
       text: `UPDATE buyer_accounts
-        SET mode = $3,
-            subscription_mode = $4,
+        SET mode = $2,
+            subscription_mode = $3,
             raw = json_set(
               COALESCE(raw, '{}'),
-              '$.mode', $3,
-              '$.subscriptionMode', $4,
-              '$.sourcingMode', $5,
-              '$.subscriptionPlan', $6,
-              '$.offlinePaymentStatus', 'VERIFIED',
-              '$.lastPaymentStatus', 'VERIFIED'
-            ),
-            updated_at = CURRENT_TIMESTAMP
-        WHERE ${ledgerGuard}
-          ${isBuyerPrimary ? 'AND id != $1' : ''}
-          AND id IN (
-            SELECT b2.id FROM buyer_accounts b2 WHERE json_extract(b2.raw, '$.organizationId') IN (${matchedOrgSubquery}) AND json_extract(b2.raw, '$.organizationId') IS NOT NULL
-            UNION
-            SELECT b3.id FROM buyer_accounts b3 WHERE json_extract(b3.raw, '$.userId') IN (${matchedUserIdSubquery}) AND json_extract(b3.raw, '$.userId') IS NOT NULL
-            UNION
-            SELECT b4.id FROM buyer_accounts b4 WHERE lower(b4.corporate_email) IN (${matchedEmailSubquery})
-          )`,
-      params: [
-        accountId,
-        idempotencyKey,
-        modeLabel,
-        subMode,
-        sourcingMode || 'mode_1',
-        buyerPlan || 'version_1',
-      ],
-    },
-    // 4. Propagate across dual/linked vendor rows using ONLY indexed PK and NOCASE email UNION lookups
-    {
-      text: `UPDATE vendors
-        SET mode = $3,
-            subscription_mode = $4,
-            raw = json_set(
-              COALESCE(raw, '{}'),
-              '$.mode', $3,
-              '$.subscriptionMode', $4,
+              '$.mode', $2,
+              '$.subscriptionMode', $3,
+              '$.sourcingMode', $4,
               '$.subscriptionPlan', $5,
               '$.offlinePaymentStatus', 'VERIFIED',
               '$.lastPaymentStatus', 'VERIFIED'
             ),
             updated_at = CURRENT_TIMESTAMP
         WHERE ${ledgerGuard}
-          ${isBuyerPrimary ? '' : 'AND id != $1'}
-          AND id IN (
-            SELECT v2.id FROM vendors v2 WHERE v2.id IN (${matchedUserIdSubquery})
-            UNION
-            SELECT v3.id FROM vendors v3 WHERE v3.email COLLATE NOCASE IN (${matchedEmailSubquery})
-          )`,
-      params: [
-        accountId,
-        idempotencyKey,
-        modeLabel,
-        subMode,
-        sellerPlan || 'connect',
-      ],
-    },
-  ];
+          AND id IN (${placeholders})`,
+      params: [idempotencyKey, modeLabel, subMode, sourcingMode, buyerPlan, ...batch],
+    });
+  }
 
-  // Ensure primary record also carries canonical mode columns even if no sibling exists
-  void accountTable;
+  for (const batch of chunkList(targetVendorIds, 50)) {
+    const placeholders = buildSequentialPlaceholders(batch.length, 5);
+    statements.push({
+      text: `UPDATE vendors
+        SET mode = $2,
+            subscription_mode = $3,
+            raw = json_set(
+              COALESCE(raw, '{}'),
+              '$.mode', $2,
+              '$.subscriptionMode', $3,
+              '$.subscriptionPlan', $4,
+              '$.offlinePaymentStatus', 'VERIFIED',
+              '$.lastPaymentStatus', 'VERIFIED'
+            ),
+            updated_at = CURRENT_TIMESTAMP
+        WHERE ${ledgerGuard}
+          AND id IN (${placeholders})`,
+      params: [idempotencyKey, modeLabel, subMode, sellerPlan, ...batch],
+    });
+  }
+
   return statements;
 }
 
@@ -1614,11 +1720,11 @@ async function approveCreditTaskInD1(d1, task, actorId, actorName, approvalRemar
     if (buyerPlanInfo) {
       const effectiveModeLabel = resolvedModeLabel || buyerPlanInfo.sourcingMode;
       const effectiveSubMode = resolvedSubMode || buyerPlanInfo.sourcingMode;
-      accountJsonSetExpr = `json_set(raw, '$.offlinePaymentStatus', 'VERIFIED', '$.lastPaymentStatus', 'VERIFIED', '$.sourcingMode', $5, '$.subscriptionPlan', $6, '$.mode', $7, '$.subscriptionMode', $8)`;
+      accountJsonSetExpr = `json_set(COALESCE(raw, '{}'), '$.offlinePaymentStatus', 'VERIFIED', '$.lastPaymentStatus', 'VERIFIED', '$.sourcingMode', $5, '$.subscriptionPlan', $6, '$.mode', $7, '$.subscriptionMode', $8)`;
       accountColumnSetSql = ', mode = $7, subscription_mode = $8';
       accountUpdateParams = [0, accountId, task.id, idempotencyKey, buyerPlanInfo.sourcingMode, buyerPlanInfo.subscriptionPlan, effectiveModeLabel, effectiveSubMode];
     } else {
-      accountJsonSetExpr = `json_set(raw, '$.offlinePaymentStatus', 'VERIFIED', '$.lastPaymentStatus', 'VERIFIED')`;
+      accountJsonSetExpr = `json_set(COALESCE(raw, '{}'), '$.offlinePaymentStatus', 'VERIFIED', '$.lastPaymentStatus', 'VERIFIED')`;
     }
   } else if (isOfflinePayment && vendorAccount) {
     if (sellerPlan && VENDOR_PLAN_RFQ_QUOTA[sellerPlan] !== undefined) {
@@ -1642,17 +1748,17 @@ async function approveCreditTaskInD1(d1, task, actorId, actorName, approvalRemar
           THEN MAX(0, ${VENDOR_PLAN_RFQ_QUOTA.connect} + COALESCE(CAST(json_extract(raw, '$.bonusRfqCredits') AS INTEGER), 0) - COALESCE(CAST(json_extract(raw, '$.rfqDownloadsUsed') AS INTEGER), 0))
         ELSE 0
       END`;
-      accountJsonSetExpr = `json_set(raw, '$.offlinePaymentStatus', 'VERIFIED', '$.lastPaymentStatus', 'VERIFIED', '$.subscriptionPlan', $5, '$.mode', $6, '$.subscriptionMode', $7, '$.rfqDownloadsUsed', ${rfqDownloadsUsedExpr}, '$.bonusRfqCredits', ${carryoverExpr})`;
+      accountJsonSetExpr = `json_set(COALESCE(raw, '{}'), '$.offlinePaymentStatus', 'VERIFIED', '$.lastPaymentStatus', 'VERIFIED', '$.subscriptionPlan', $5, '$.mode', $6, '$.subscriptionMode', $7, '$.rfqDownloadsUsed', ${rfqDownloadsUsedExpr}, '$.bonusRfqCredits', ${carryoverExpr})`;
       accountColumnSetSql = ', mode = $6, subscription_mode = $7';
       accountUpdateParams = [0, accountId, task.id, idempotencyKey, sellerPlan, effectiveModeLabel, effectiveSubMode];
     } else if (sellerPlan) {
       const effectiveModeLabel = resolvedModeLabel || sellerPlan;
       const effectiveSubMode = resolvedSubMode || sellerPlan;
-      accountJsonSetExpr = `json_set(raw, '$.offlinePaymentStatus', 'VERIFIED', '$.lastPaymentStatus', 'VERIFIED', '$.subscriptionPlan', $5, '$.mode', $6, '$.subscriptionMode', $7)`;
+      accountJsonSetExpr = `json_set(COALESCE(raw, '{}'), '$.offlinePaymentStatus', 'VERIFIED', '$.lastPaymentStatus', 'VERIFIED', '$.subscriptionPlan', $5, '$.mode', $6, '$.subscriptionMode', $7)`;
       accountColumnSetSql = ', mode = $6, subscription_mode = $7';
       accountUpdateParams = [0, accountId, task.id, idempotencyKey, sellerPlan, effectiveModeLabel, effectiveSubMode];
     } else {
-      accountJsonSetExpr = `json_set(raw, '$.offlinePaymentStatus', 'VERIFIED', '$.lastPaymentStatus', 'VERIFIED')`;
+      accountJsonSetExpr = `json_set(COALESCE(raw, '{}'), '$.offlinePaymentStatus', 'VERIFIED', '$.lastPaymentStatus', 'VERIFIED')`;
     }
   } else if (isTrial && buyerAccount) {
     accountJsonSetExpr = `json_set(raw, '$.trialActive', json('true'), '$.trialDays', ${trialDays}, '$.trialStartDate', '${trialStartDate}', '$.trialEndDate', '${trialEndDate}')`;
@@ -1661,6 +1767,14 @@ async function approveCreditTaskInD1(d1, task, actorId, actorName, approvalRemar
   } else {
     accountJsonSetExpr = `json_set(raw, '$.freeQuotationCredits', ${updatedBalanceExpr}, '$.freeRfqDownloadCredits', ${updatedBalanceExpr}, '$.credits', ${updatedBalanceExpr})`;
   }
+
+  const propagationTargets = canonicalModeInfo
+    ? await resolveD1SubscriptionPropagationTargets(d1, {
+        accountType,
+        accountId,
+        primaryRaw: task.raw,
+      })
+    : null;
 
   const statements = [
     {
@@ -1797,6 +1911,7 @@ async function approveCreditTaskInD1(d1, task, actorId, actorName, approvalRemar
       accountId,
       idempotencyKey,
       ledgerTable,
+      ...(propagationTargets || {}),
     }),
   ];
 
@@ -3334,6 +3449,7 @@ async function autoCompleteTasksForScenario(entityType, entityId, scenarioId, ac
   approveCreditTask,
   rejectCreditTask,
   applySubscriptionModeToAllAccounts,
+  resolveD1SubscriptionPropagationTargets,
   buildD1SubscriptionPropagationStatements,
   addTaskActivity,
   getOverdueAndUpcomingTasks,

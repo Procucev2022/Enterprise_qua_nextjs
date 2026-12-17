@@ -581,10 +581,18 @@ maybeDescribe('End-to-End Offline Payment Mode Activation & Sub-Account Propagat
     }
 
     // Verify D1 query plans never perform full-table SCAN on 630k-row vendors table
+    // and never emit nested SCANs inside batchD1 UPDATE propagation statements
     const vendorScanStatements = statements.filter((s) =>
       s.plan.some((line) => /\bSCAN\b.*\bvendors\b/i.test(line))
     );
     expect(vendorScanStatements).toEqual([]);
+    const propagationUpdates = statements.filter((s) =>
+      /^UPDATE\s+(organization|"user"|buyer_accounts|vendors)\s+SET\s+mode\s*=/i.test(s.sql.trim())
+    );
+    expect(propagationUpdates.length).toBeGreaterThan(0);
+    for (const stmt of propagationUpdates) {
+      expect(stmt.plan.some((line) => /\bSCAN\b/i.test(line))).toBe(false);
+    }
   });
 
   test('unwraps legacy nested raw.raw offline payment task + justification [Mode 3 • ...] on approval and fails closed on invalid mode-bearing tasks', async () => {
@@ -689,6 +697,52 @@ maybeDescribe('End-to-End Offline Payment Mode Activation & Sub-Account Propagat
 
   test('applySubscriptionModeToAllAccounts & buildD1SubscriptionPropagationStatements validate inputs and propagate via PostgreSQL tx client', async () => {
     expect(internalTaskQueries.buildD1SubscriptionPropagationStatements({ canonicalModeInfo: null })).toEqual([]);
+    await expect(internalTaskQueries.resolveD1SubscriptionPropagationTargets(null, { accountId: 'b-1' })).resolves.toEqual({
+      orgIds: ['b-1'],
+      userIds: ['b-1'],
+      buyerIds: [],
+      vendorIds: [],
+    });
+    await expect(internalTaskQueries.resolveD1SubscriptionPropagationTargets({}, { accountId: '' })).resolves.toEqual({
+      orgIds: [],
+      userIds: [],
+      buyerIds: [],
+      vendorIds: [],
+    });
+    const d1Binding = globalThis.__CF_ENV__.DB;
+    // Exercise email -> newly discovered org -> sibling sub-account resolution path
+    seedIdentityAndAccounts(db, {
+      orgId: 'org-hop-1',
+      orgName: 'Hop Org',
+      primaryUserId: 'user-hop-parent',
+      primaryEmail: 'hop@example.com',
+      contactName: 'Hop Parent',
+      primaryRole: 'buyer',
+      buyerAccountId: 'buyer-hop-1',
+      subAccount: { userId: 'user-hop-sub', email: 'hopsub@example.com', name: 'Hop Sub' },
+    });
+    const discovered = await internalTaskQueries.resolveD1SubscriptionPropagationTargets(d1Binding, {
+      accountType: 'BUYER',
+      accountId: 'buyer-only-email',
+      primaryRaw: { corporateEmail: 'hop@example.com' },
+    });
+    expect(discovered.orgIds).toEqual(expect.arrayContaining(['org-hop-1']));
+    expect(discovered.userIds).toEqual(expect.arrayContaining(['user-hop-parent', 'user-hop-sub']));
+    expect(discovered.buyerIds).toEqual(expect.arrayContaining(['buyer-hop-1']));
+    const explicitStmts = internalTaskQueries.buildD1SubscriptionPropagationStatements({
+      canonicalModeInfo: parseCanonicalSubscriptionMode('Mode 2'),
+      accountType: 'BUYER',
+      accountId: 'b-1',
+      idempotencyKey: 'idem-1',
+      ledgerTable: 'buyer_credit_transactions',
+      orgIds: ['org-1'],
+      userIds: ['usr-1'],
+      buyerIds: ['b-1', 'b-2'],
+      vendorIds: ['v-1'],
+    });
+    expect(explicitStmts).toHaveLength(4);
+    expect(explicitStmts[2].params).not.toContain('b-1');
+    expect(explicitStmts[2].params).toContain('b-2');
     await expect(
       internalTaskQueries.applySubscriptionModeToAllAccounts({ client: null, canonicalModeInfo: null })
     ).rejects.toThrow(/without resolved canonical mode/i);
@@ -1005,6 +1059,64 @@ maybeDescribe('End-to-End Offline Payment Mode Activation & Sub-Account Propagat
     );
     const approvedNoMode = await internalTaskQueries.approveCreditTask(noModeTask.id, { id: cmUserId, name: 'Sudheer Sir' }, 'Legacy');
     expect(approvedNoMode.approval_status).toBe('APPROVED');
+
+    // Completed internal task creation with explicit completion metadata & idempotent approvalData
+    const completedWithMeta = await internalTaskQueries.createInternalTask(
+      {
+        taskCategory: 'PAYMENT',
+        taskType: 'Offline Payments',
+        priority: 'Low',
+        title: 'Pre-completed task with explicit completion metadata',
+        status: 'Closed',
+        completedAt: '2026-12-17T01:00:00Z',
+        completedByUserId: cmUserId,
+        completedByName: 'CM Meta',
+        completionRemarks: 'Done already',
+        creditQuantity: 0,
+        notes: 'Note',
+      },
+      { id: cmUserId, name: 'CM Meta' }
+    );
+    expect(completedWithMeta.status).toBe('Closed');
+    expect(completedWithMeta.completed_by_name).toBe('CM Meta');
+
+    // Exercises SELLER primary self-exclusion on resolveD1SubscriptionPropagationTargets & buildD1SubscriptionPropagationStatements
+    const sellerTargets = await internalTaskQueries.resolveD1SubscriptionPropagationTargets(globalThis.__CF_ENV__.DB, {
+      accountType: 'SELLER',
+      accountId: 'vnd-cov-1',
+      primaryRaw: { org_uuid: 'org-cov-1', user_id: 'user-cov-seller-1', buyerEmail: 'covseller@example.com' },
+    });
+    expect(sellerTargets.vendorIds).not.toContain('vnd-cov-1');
+    const sellerStmts = internalTaskQueries.buildD1SubscriptionPropagationStatements({
+      canonicalModeInfo: parseCanonicalSubscriptionMode('Mode 3'),
+      accountType: 'SELLER',
+      accountId: 'vnd-cov-1',
+      idempotencyKey: 'idem-seller-1',
+      ledgerTable: 'vendor_credit_transactions',
+      orgIds: ['org-cov-1'],
+      userIds: ['user-cov-seller-1'],
+      buyerIds: ['b-link-1'],
+      vendorIds: ['vnd-cov-1', 'vnd-link-2'],
+    });
+    expect(sellerStmts).toHaveLength(4);
+    expect(sellerStmts[3].params).not.toContain('vnd-cov-1');
+    expect(sellerStmts[3].params).toContain('vnd-link-2');
+
+    // Summary & list with default/filter arguments hit defensive branches cleanly
+    const sumRes = await internalTaskQueries.getInternalTaskSummary();
+    expect(sumRes.total).toBeGreaterThanOrEqual(1);
+    const sumAllRes = await internalTaskQueries.getInternalTaskSummary({ assignedTo: 'all', taskCategory: 'all' });
+    expect(sumAllRes.total).toBeGreaterThanOrEqual(1);
+    const listRes = await internalTaskQueries.getInternalTasks({
+      taskCategory: 'all',
+      status: 'all',
+      priority: 'all',
+      assignedTo: 'all',
+      createdBy: 'all',
+      dueFrom: '2026-01-01',
+      dueTo: '2026-12-31',
+    });
+    expect(Array.isArray(listRes.rows)).toBe(true);
 
     // Direct PG applySubscriptionModeToAllAccounts call with primaryRaw orgId/org_uuid/user_id/email variants
     const mockPgClient = {
