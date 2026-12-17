@@ -12432,3 +12432,8 @@ We don't need to store any Frontend logs if any especially in the database. Add 
 Don't we have any frontend env file setuped in this code for localhost running?
 ```
 ---
+## 2026-12-17T13:27:22+05:30
+```text
+Too many unnecessary API call hits are happening, Can you please check & optimize
+```
+---

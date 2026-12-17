@@ -235,7 +235,33 @@ export default function InfraControl({ onNavigateToAuditLog }: { onNavigateToAud
   const [deleteTarget, setDeleteTarget] = useState<AdminAccountRecord | null>(null);
   const [isDeleting, setIsDeleting] = useState<boolean>(false);
 
-  const isFirstFilterRunRef = useRef(true);
+  // The filter re-query below runs only when the role filter, search text or sort changes. It reads
+  // the loaded accounts and the store's loader through this ref instead of listing them as effect
+  // dependencies: as dependencies, every load (new counts, a new loader identity on each store
+  // render) re-ran the effect, which cancelled the request in flight and sent another, so
+  // GET /api/admin/accounts repeated about once a second while the page was open.
+  const accountFilters = { role: roleFilter, search: searchQuery.trim(), sortBy: sortField, sortOrder };
+  const accountsSnapshotRef = useRef({
+    adminAccountsHasMore,
+    adminAccountsCounts,
+    loadedAccountsCount: adminAccounts.length,
+    refreshAdminAccounts,
+    accountFilters,
+  });
+  // No dependency list: the ref holds the latest values before the re-query effect below reads them.
+  useEffect(() => {
+    accountsSnapshotRef.current = {
+      adminAccountsHasMore,
+      adminAccountsCounts,
+      loadedAccountsCount: adminAccounts.length,
+      refreshAdminAccounts,
+      accountFilters,
+    };
+  });
+  // Trimmed, so typing a space does not cancel a pending search.
+  const filterQueryKey = `${accountFilters.role}|${accountFilters.search}|${accountFilters.sortBy}|${accountFilters.sortOrder}`;
+  // Starts at the first render's key, so mounting (and React's development re-mount) sends nothing.
+  const lastFilterQueryKeyRef = useRef(filterQueryKey);
 
   const loadDatabaseStatus = useCallback(async (userInitiated = false): Promise<boolean> => {
     try {
@@ -298,34 +324,28 @@ export default function InfraControl({ onNavigateToAuditLog }: { onNavigateToAud
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Re-query server when working with large paginated datasets on filter/sort changes
+  // Re-query the server when the user changes a filter or the sort and not every account is loaded.
   useEffect(() => {
-    if (isFirstFilterRunRef.current) {
-      isFirstFilterRunRef.current = false;
-      return;
-    }
-    if (!adminAccountsHasMore && (!adminAccountsCounts || adminAccountsCounts.allAccountsCount === adminAccounts.length)) {
-      return;
-    }
-    const trimmedSearch = searchQuery.trim();
-    if (trimmedSearch.length > 0 && trimmedSearch.length < ADMIN_ACCOUNTS_MIN_SEARCH_LENGTH) {
+    if (lastFilterQueryKeyRef.current === filterQueryKey) return;
+    lastFilterQueryKeyRef.current = filterQueryKey;
+    const { accountFilters: filters, ...snapshot } = accountsSnapshotRef.current;
+    const everyAccountLoaded =
+      !snapshot.adminAccountsHasMore &&
+      (!snapshot.adminAccountsCounts || snapshot.adminAccountsCounts.allAccountsCount === snapshot.loadedAccountsCount);
+    // With every account loaded, the table filters and sorts them in the browser.
+    if (everyAccountLoaded) return;
+    if (filters.search.length > 0 && filters.search.length < ADMIN_ACCOUNTS_MIN_SEARCH_LENGTH) {
       return;
     }
     const controller = new AbortController();
     const timer = setTimeout(() => {
-      void refreshAdminAccounts({
-        role: roleFilter,
-        search: trimmedSearch,
-        sortBy: sortField,
-        sortOrder,
-        signal: controller.signal,
-      });
+      void accountsSnapshotRef.current.refreshAdminAccounts({ ...filters, signal: controller.signal });
     }, ADMIN_ACCOUNTS_SEARCH_DEBOUNCE_MS);
     return () => {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [roleFilter, searchQuery, sortField, sortOrder, adminAccountsHasMore, adminAccountsCounts, adminAccounts.length, refreshAdminAccounts]);
+  }, [filterQueryKey]);
 
   const handleSortClick = useCallback((field: AdminAccountSortField) => {
     setSortField((prev) => {

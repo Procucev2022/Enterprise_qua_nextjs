@@ -736,6 +736,73 @@ describe('Admin InfraControl Excel-Style Single-Row Control Plane', () => {
     }
   });
 
+  test('does not re-request accounts on its own, and sends one search per filter change', async () => {
+    jest.useFakeTimers();
+    try {
+      (global.fetch as jest.Mock).mockImplementation(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/api/db/status')) {
+          return { ok: true, status: 200, json: async () => ({ success: true, isConfigured: true, isConnected: true, providerLabel: 'Cloudflare D1', latencyMs: 5 }) };
+        }
+        if (url.includes('/api/admin/accounts')) {
+          // More accounts exist than are loaded, so filter changes are answered by the server.
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              success: true,
+              accounts: BASE_ACCOUNTS,
+              counts: { allAccountsCount: 10, buyersCount: 5, vendorsCount: 5, rfqsCount: 14 },
+              totalMatching: 10,
+              hasMore: true,
+            }),
+          };
+        }
+        return { ok: true, status: 200, json: async () => ({ success: true, data: {} }) };
+      });
+      const accountRequests = () =>
+        (global.fetch as jest.Mock).mock.calls.map(([u]) => String(u)).filter((u) => u.includes('/api/admin/accounts'));
+
+      render(
+        <AppProvider>
+          <InfraControl />
+        </AppProvider>
+      );
+      await act(async () => {
+        await Promise.resolve();
+      });
+      const afterMount = accountRequests().length;
+      expect(afterMount).toBeGreaterThanOrEqual(1);
+
+      // Store updates (loading flags, new counts, the 15 s status poll) used to restart the re-query
+      // effect, which cancelled each request and sent another about once a second.
+      for (let second = 0; second < 20; second += 1) {
+        await act(async () => {
+          jest.advanceTimersByTime(1000);
+          await Promise.resolve();
+        });
+      }
+      expect(accountRequests()).toHaveLength(afterMount);
+
+      fireEvent.change(screen.getByTestId('accounts-search-input'), { target: { value: 'Apex' } });
+      await act(async () => {
+        jest.advanceTimersByTime(450);
+        await Promise.resolve();
+      });
+      for (let second = 0; second < 10; second += 1) {
+        await act(async () => {
+          jest.advanceTimersByTime(1000);
+          await Promise.resolve();
+        });
+      }
+      const searches = accountRequests().slice(afterMount);
+      expect(searches).toHaveLength(1);
+      expect(searches[0]).toContain('search=Apex');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   test('displays retry state when accounts endpoint fails', async () => {
     (global.fetch as jest.Mock).mockImplementation(async (url: string) => {
       if (url.includes('/api/admin/accounts')) {
