@@ -474,7 +474,7 @@ async function revertFailedOfflinePaymentApproval(approvalId) {
     SET status = 'Pending', approver_name = NULL, approver_remarks = NULL, updated_at = $1
     WHERE id = $2`;
   await pool.query(revertSql, [new Date().toISOString(), approvalId], { d1: true, d1Text: revertSql }).catch(() => {});
-  pool.queryCache.invalidate('approvals');
+  await pool.queryCache.invalidate('approvals');
 }
 
 /**
