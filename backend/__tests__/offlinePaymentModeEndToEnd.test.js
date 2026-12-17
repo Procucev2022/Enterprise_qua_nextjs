@@ -1195,5 +1195,42 @@ maybeDescribe('End-to-End Offline Payment Mode Activation & Sub-Account Propagat
     });
     expect(pgProp.subscriptionMode).toBe('mode_2');
     expect(pgProp.propagatedUserCount).toBeGreaterThanOrEqual(2);
+
+    // Bounded D1 UNION statement parameter split: >80 targets split into multiple <=80-param D1 queries
+    const bulkOrgId = 'org-bulk-union-1';
+    db.prepare(
+      `INSERT OR REPLACE INTO organization (uuid, organization_name, org_type_uuid, client_status_uuid, email, contact_person)
+       VALUES (?, 'Bulk Union Org', 'orgtype-client-e2e', 'status-active-e2e', 'bulkorg@corp.test', 'Bulk Lead')`
+    ).run(bulkOrgId);
+    for (let i = 0; i < 45; i += 1) {
+      db.prepare(
+        `INSERT OR REPLACE INTO "user" (uuid, username, email, password, full_name, phone, org_uuid, role_uuid, client_status_uuid, is_active, is_approved, reset_password)
+         VALUES (?, ?, ?, 'hashed-pass', ?, ?, ?, 'role-buyer-e2e', 'status-active-e2e', 1, 1, 0)`
+      ).run(`usr-bulk-${i}`, `bulk${i}@corp.test`, `bulk${i}@corp.test`, `Bulk User ${i}`, `+91980000${String(i).padStart(4, '0')}`, bulkOrgId);
+    }
+    const recordedParamsCounts = [];
+    const origPrepare = globalThis.__CF_ENV__.DB.prepare.bind(globalThis.__CF_ENV__.DB);
+    const instrumentedDb = {
+      prepare: (sql) => {
+        const stmt = origPrepare(sql);
+        return {
+          bind: (...args) => {
+            recordedParamsCounts.push(args.length);
+            return stmt.bind(...args);
+          },
+          all: () => stmt.all(),
+          run: () => stmt.run(),
+          first: (col) => stmt.first(col),
+        };
+      },
+      batch: (stmts) => globalThis.__CF_ENV__.DB.batch(stmts),
+    };
+    const bulkTargets = await internalTaskQueries.resolveD1SubscriptionPropagationTargets(instrumentedDb, {
+      accountType: 'BUYER',
+      accountId: 'buyer-bulk-1',
+      primaryRaw: { organizationId: bulkOrgId },
+    });
+    expect(bulkTargets.userIds.length).toBeGreaterThanOrEqual(45);
+    expect(Math.max(...recordedParamsCounts)).toBeLessThanOrEqual(80);
   });
 });

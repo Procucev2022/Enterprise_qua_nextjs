@@ -1255,11 +1255,12 @@ function chunkList(items, chunkSize) {
   return chunks;
 }
 
-function appendUnionArms(arms, params, values, templateFn) {
-  for (const batch of chunkList(values, 40)) {
-    const start = params.length + 1;
-    params.push(...batch);
-    arms.push(templateFn(buildSequentialPlaceholders(batch.length, start)));
+const MAX_D1_UNION_BATCH_SIZE = 40;
+const MAX_D1_STATEMENT_PARAMS = 80;
+
+function appendUnionArms(armSpecs, values, templateFn) {
+  for (const batch of chunkList(values, MAX_D1_UNION_BATCH_SIZE)) {
+    armSpecs.push({ batch, templateFn });
   }
 }
 
@@ -1329,22 +1330,39 @@ async function resolveD1SubscriptionPropagationTargets(d1, {
     }
   }
 
-  const runChunkedUnion = async (buildArms) => {
-    const arms = [];
-    const params = [];
-    buildArms(arms, params);
+  const runChunkedUnion = async (buildArmSpecs) => {
+    const armSpecs = [];
+    buildArmSpecs(armSpecs);
+    const groups = [];
+    let currentArms = [];
+    let currentParams = [];
+    for (const { batch, templateFn } of armSpecs) {
+      if (currentParams.length > 0 && currentParams.length + batch.length > MAX_D1_STATEMENT_PARAMS) {
+        groups.push({ sql: currentArms.join(' UNION '), params: currentParams });
+        currentArms = [];
+        currentParams = [];
+      }
+      const start = currentParams.length + 1;
+      currentParams.push(...batch);
+      currentArms.push(templateFn(buildSequentialPlaceholders(batch.length, start)));
+    }
+    if (currentArms.length > 0) {
+      groups.push({ sql: currentArms.join(' UNION '), params: currentParams });
+    }
     const rows = [];
-    const res = await queryD1(d1, arms.join(' UNION '), params);
-    rows.push(...res.rows);
+    for (const group of groups) {
+      const res = await queryD1(d1, group.sql, group.params);
+      rows.push(...res.rows);
+    }
     return rows;
   };
 
   const prevOrgSnapshot = new Set(orgIds);
-  const firstUsers = await runChunkedUnion((arms, params) => {
-    appendUnionArms(arms, params, [...userIds], (ph) => `SELECT uuid, org_uuid, username, email FROM "user" WHERE uuid IN (${ph})`);
-    appendUnionArms(arms, params, [...orgIds], (ph) => `SELECT uuid, org_uuid, username, email FROM "user" WHERE org_uuid IN (${ph})`);
-    appendUnionArms(arms, params, [...emails], (ph) => `SELECT uuid, org_uuid, username, email FROM "user" WHERE lower(username) IN (${ph})`);
-    appendUnionArms(arms, params, [...emails], (ph) => `SELECT uuid, org_uuid, username, email FROM "user" WHERE email COLLATE NOCASE IN (${ph})`);
+  const firstUsers = await runChunkedUnion((armSpecs) => {
+    appendUnionArms(armSpecs, [...userIds], (ph) => `SELECT uuid, org_uuid, username, email FROM "user" WHERE uuid IN (${ph})`);
+    appendUnionArms(armSpecs, [...orgIds], (ph) => `SELECT uuid, org_uuid, username, email FROM "user" WHERE org_uuid IN (${ph})`);
+    appendUnionArms(armSpecs, [...emails], (ph) => `SELECT uuid, org_uuid, username, email FROM "user" WHERE lower(username) IN (${ph})`);
+    appendUnionArms(armSpecs, [...emails], (ph) => `SELECT uuid, org_uuid, username, email FROM "user" WHERE email COLLATE NOCASE IN (${ph})`);
   });
   const newlyDiscoveredOrgs = [];
   const collectUserIdentity = (row, trackNewOrgs) => {
@@ -1359,8 +1377,8 @@ async function resolveD1SubscriptionPropagationTargets(d1, {
   };
   for (const row of firstUsers) collectUserIdentity(row, true);
   if (newlyDiscoveredOrgs.length > 0) {
-    const childUsers = await runChunkedUnion((arms, params) => {
-      appendUnionArms(arms, params, newlyDiscoveredOrgs, (ph) => `SELECT uuid, org_uuid, username, email FROM "user" WHERE org_uuid IN (${ph})`);
+    const childUsers = await runChunkedUnion((armSpecs) => {
+      appendUnionArms(armSpecs, newlyDiscoveredOrgs, (ph) => `SELECT uuid, org_uuid, username, email FROM "user" WHERE org_uuid IN (${ph})`);
     });
     for (const row of childUsers) collectUserIdentity(row, false);
   }
@@ -1369,10 +1387,10 @@ async function resolveD1SubscriptionPropagationTargets(d1, {
   const userList = [...userIds];
   const emailList = [...emails];
 
-  const buyerRows = await runChunkedUnion((arms, params) => {
-    appendUnionArms(arms, params, orgList, (ph) => `SELECT id FROM buyer_accounts WHERE json_extract(raw, '$.organizationId') IN (${ph}) AND json_extract(raw, '$.organizationId') IS NOT NULL`);
-    appendUnionArms(arms, params, userList, (ph) => `SELECT id FROM buyer_accounts WHERE json_extract(raw, '$.userId') IN (${ph}) AND json_extract(raw, '$.userId') IS NOT NULL`);
-    appendUnionArms(arms, params, emailList, (ph) => `SELECT id FROM buyer_accounts WHERE lower(corporate_email) IN (${ph})`);
+  const buyerRows = await runChunkedUnion((armSpecs) => {
+    appendUnionArms(armSpecs, orgList, (ph) => `SELECT id FROM buyer_accounts WHERE json_extract(raw, '$.organizationId') IN (${ph}) AND json_extract(raw, '$.organizationId') IS NOT NULL`);
+    appendUnionArms(armSpecs, userList, (ph) => `SELECT id FROM buyer_accounts WHERE json_extract(raw, '$.userId') IN (${ph}) AND json_extract(raw, '$.userId') IS NOT NULL`);
+    appendUnionArms(armSpecs, emailList, (ph) => `SELECT id FROM buyer_accounts WHERE lower(corporate_email) IN (${ph})`);
   });
   const buyerIds = [...new Set(
     buyerRows
@@ -1380,9 +1398,9 @@ async function resolveD1SubscriptionPropagationTargets(d1, {
       .filter((bid) => !(isBuyerPrimary && bid === String(accountId)))
   )];
 
-  const vendorRows = await runChunkedUnion((arms, params) => {
-    appendUnionArms(arms, params, userList, (ph) => `SELECT id FROM vendors WHERE id IN (${ph})`);
-    appendUnionArms(arms, params, emailList, (ph) => `SELECT id FROM vendors WHERE email COLLATE NOCASE IN (${ph})`);
+  const vendorRows = await runChunkedUnion((armSpecs) => {
+    appendUnionArms(armSpecs, userList, (ph) => `SELECT id FROM vendors WHERE id IN (${ph})`);
+    appendUnionArms(armSpecs, emailList, (ph) => `SELECT id FROM vendors WHERE email COLLATE NOCASE IN (${ph})`);
   });
   const vendorIds = [...new Set(
     vendorRows
