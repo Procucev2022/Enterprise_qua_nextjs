@@ -1768,13 +1768,24 @@ async function approveCreditTaskInD1(d1, task, actorId, actorName, approvalRemar
     accountJsonSetExpr = `json_set(raw, '$.freeQuotationCredits', ${updatedBalanceExpr}, '$.freeRfqDownloadCredits', ${updatedBalanceExpr}, '$.credits', ${updatedBalanceExpr})`;
   }
 
-  const propagationTargets = canonicalModeInfo
-    ? await resolveD1SubscriptionPropagationTargets(d1, {
+  let propagationTargets = null;
+  if (canonicalModeInfo) {
+    try {
+      propagationTargets = await resolveD1SubscriptionPropagationTargets(d1, {
         accountType,
         accountId,
         primaryRaw: task.raw,
-      })
-    : null;
+      });
+    } catch (resolveErr) {
+      logger.error('Failed to resolve D1 subscription propagation targets before batch write', {
+        error: resolveErr,
+        operation: 'approveCreditTask',
+        taskId: task.id,
+        accountId,
+      }, 'INTERNAL_TASK_CREDIT_APPROVAL');
+      throw resolveErr;
+    }
+  }
 
   const statements = [
     {

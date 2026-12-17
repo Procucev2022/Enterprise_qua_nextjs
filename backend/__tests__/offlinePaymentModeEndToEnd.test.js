@@ -1102,6 +1102,38 @@ maybeDescribe('End-to-End Offline Payment Mode Activation & Sub-Account Propagat
     expect(sellerStmts[3].params).not.toContain('vnd-cov-1');
     expect(sellerStmts[3].params).toContain('vnd-link-2');
 
+    // Verify D1 pre-resolution rejection fails closed before ledger commit and logs structured error
+    const failTask = await internalTaskQueries.createInternalTask(
+      {
+        taskCategory: 'PAYMENT',
+        taskType: 'Offline Payments',
+        priority: 'High',
+        title: 'Fail pre-resolution task',
+        status: 'Pending Approval',
+        approvalStatus: 'PENDING',
+        creditAccountType: 'BUYER',
+        creditAccountId: 'buyer-cov-missing',
+        raw: { request_type: 'Offline Payments', target_mode: 'Mode 3' },
+      },
+      { id: cmUserId, name: 'Category Manager' }
+    );
+    const prevEnvBinding = globalThis.__CF_ENV__;
+    const failingPrepDb = {
+      prepare: jest.fn((sql) => {
+        if (String(sql).includes('UNION ALL')) {
+          throw new Error('D1 read pre-resolution failed');
+        }
+        return prevEnvBinding.DB.prepare(sql);
+      }),
+      batch: jest.fn(),
+    };
+    globalThis.__CF_ENV__ = { DB: failingPrepDb };
+    await expect(
+      internalTaskQueries.approveCreditTask(failTask.id, { id: cmUserId, name: 'Sudheer Sir' }, 'Should fail cleanly')
+    ).rejects.toThrow(/D1 read pre-resolution failed/);
+    expect(failingPrepDb.batch).not.toHaveBeenCalled();
+    globalThis.__CF_ENV__ = prevEnvBinding;
+
     // Summary & list with default/filter arguments hit defensive branches cleanly
     const sumRes = await internalTaskQueries.getInternalTaskSummary();
     expect(sumRes.total).toBeGreaterThanOrEqual(1);
