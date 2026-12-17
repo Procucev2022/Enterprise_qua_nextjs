@@ -1,9 +1,12 @@
 /**
  * Enterprise Structured Frontend Logger
- * Provides persistent in-memory buffering, formatted console debugging, and API stream syncing.
+ * Keeps a short in-memory buffer for the page session (never persisted), prints to the browser
+ * console, and sends each entry to POST /api/logs. The backend writes those entries to its console
+ * only, so Cloudflare Workers Logs is the one place frontend logs are stored.
  */
 
 import { authClient } from './authClient';
+import type { FrontendLogOptions } from './types';
 
 export type LogLevel = 'DEBUG' | 'INFO' | 'WARN' | 'ERROR' | 'AUDIT';
 
@@ -40,6 +43,8 @@ export class ClientLogger {
   public isRemoteSyncEnabled: boolean = true;
   private lastRemoteSyncFailureAt: number = 0;
   private suppressedRemoteSyncFailures: number = 0;
+  private remoteSyncPausedUntil: number = 0;
+  private remoteSyncPauseReason: string = '';
 
   constructor(maxBufferSize: number = 200) {
     this.maxBufferSize = maxBufferSize;
@@ -53,11 +58,14 @@ export class ClientLogger {
     level: LogLevel,
     message: string,
     metadata: Record<string, any> = {},
-    category: string = 'UI_ACTION'
+    category: string = 'UI_ACTION',
+    options: FrontendLogOptions = {}
   ): FrontendLogEntry {
     const timestamp = this.formatTimestamp();
-    const id = nextLogEntryId(Date.now());
+    const now = Date.now();
+    const id = nextLogEntryId(now);
     const url = typeof window !== 'undefined' && window.location ? window.location.pathname : '/app';
+    const localOnlyReason = this.getLocalOnlyReason(options, category, now);
 
     const stackTrace = metadata.error instanceof Error ? metadata.error.stack : undefined;
     const identifiedUserEmail = typeof metadata.userEmail === 'string' ? metadata.userEmail.trim() : undefined;
@@ -83,7 +91,8 @@ export class ClientLogger {
 
     // Formatted Console output in non-test mode
     if (process.env.NODE_ENV !== 'test') {
-      const prefix = `[${timestamp}] [${level}] [${category}]`;
+      const localOnlyTag = localOnlyReason === null ? '' : ` [not sent to backend: ${localOnlyReason}]`;
+      const prefix = `[${timestamp}] [${level}] [${category}]${localOnlyTag}`;
       if (level === 'ERROR') {
         console.error(prefix, message, metadata);
       } else if (level === 'WARN') {
@@ -94,7 +103,7 @@ export class ClientLogger {
     }
 
     // Asynchronous non-blocking post to backend logs endpoint
-    if (this.isRemoteSyncEnabled && typeof fetch === 'function') {
+    if (this.isRemoteSyncEnabled && localOnlyReason === null && typeof fetch === 'function') {
       try {
         const token = authClient.getToken();
         const remoteMetadata: Record<string, unknown> = { ...safeMetadata, url, id };
@@ -174,6 +183,24 @@ export class ClientLogger {
 
   public clearLogs(): void {
     this.buffer = [];
+  }
+
+  /**
+   * Keeps entries logged during the next `durationMs` in the browser console and buffer instead of
+   * sending them to the backend. `reason` is shown next to each of those entries in the console.
+   * A later pause can extend the current one but never shortens it.
+   */
+  public pauseRemoteSync(durationMs: number, reason: string): void {
+    const until = Date.now() + durationMs;
+    if (until <= this.remoteSyncPausedUntil) return;
+    this.remoteSyncPausedUntil = until;
+    this.remoteSyncPauseReason = reason;
+  }
+
+  /** Why an entry stays in the browser, or null when it is sent to the backend. */
+  private getLocalOnlyReason(options: FrontendLogOptions, category: string, now: number): string | null {
+    if (options.localOnly) return category;
+    return now < this.remoteSyncPausedUntil ? this.remoteSyncPauseReason : null;
   }
 
   private recordRemoteSyncFailure(metadata: Record<string, number | string>): void {

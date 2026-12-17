@@ -72,7 +72,7 @@ describe('logsController.createLog actor attribution', () => {
   });
 
   test('stamps the verified session email onto authenticated log lines', () => {
-    const logSpy = jest.spyOn(logger, 'log').mockReturnValue({});
+    const logSpy = jest.spyOn(logger, 'logToConsoleOnly').mockReturnValue({});
     const res = mockRes();
 
     logsController.createLog({
@@ -90,7 +90,7 @@ describe('logsController.createLog actor attribution', () => {
   });
 
   test('leaves the actor off unauthenticated client-error lines', () => {
-    const logSpy = jest.spyOn(logger, 'log').mockReturnValue({});
+    const logSpy = jest.spyOn(logger, 'logToConsoleOnly').mockReturnValue({});
 
     logsController.createLog({
       body: { level: 'error', message: 'Boot failed', metadata: {} },

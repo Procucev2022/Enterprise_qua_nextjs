@@ -1,0 +1,2985 @@
+{
+    "format": 1,
+    "dataVersion": "2025.10.03",
+    "districts": [
+        "New Delhi",
+        "Central",
+        "South",
+        "South East",
+        "North",
+        "North West",
+        "West",
+        "Budaun",
+        "Shahdara",
+        "East",
+        "South West",
+        "North East"
+    ],
+    "states": [
+        "Delhi",
+        "Uttar Pradesh"
+    ],
+    "pins": {
+        "110001": [
+            [
+                "New Delhi",
+                0,
+                0
+            ],
+            [
+                "Sansad Marg",
+                0,
+                0
+            ],
+            [
+                "Baroda House",
+                0,
+                0
+            ],
+            [
+                "Bengali Market",
+                0,
+                0
+            ],
+            [
+                "Bhagat Singh Market",
+                0,
+                0
+            ],
+            [
+                "CAT EXTENSION COUNTER",
+                0,
+                0
+            ],
+            [
+                "Connaught Place",
+                0,
+                0
+            ],
+            [
+                "Election Commission",
+                0,
+                0
+            ],
+            [
+                "Janpath",
+                0,
+                0
+            ],
+            [
+                "Krishi Bhawan",
+                0,
+                0
+            ],
+            [
+                "Lady Harding Medical College",
+                0,
+                0
+            ],
+            [
+                "NGT EXTENSION COUNTER",
+                0,
+                0
+            ],
+            [
+                "North Avenue",
+                0,
+                0
+            ],
+            [
+                "Parliament House",
+                0,
+                0
+            ],
+            [
+                "Patiala House",
+                0,
+                0
+            ],
+            [
+                "Pragati Maidan",
+                0,
+                0
+            ],
+            [
+                "RML EXTN COUNTER NDHO",
+                0,
+                0
+            ],
+            [
+                "Rail Bhawan",
+                0,
+                0
+            ],
+            [
+                "Sansadiya Soudh",
+                0,
+                0
+            ],
+            [
+                "Secretariat North",
+                0,
+                0
+            ],
+            [
+                "Shastri Bhawan",
+                0,
+                0
+            ],
+            [
+                "South Avenue",
+                0,
+                0
+            ],
+            [
+                "Supreme Court",
+                0,
+                0
+            ]
+        ],
+        "110002": [
+            [
+                "Indraprastha",
+                1,
+                0
+            ],
+            [
+                "AGCR",
+                1,
+                0
+            ],
+            [
+                "Ajmeri Gate Extn",
+                1,
+                0
+            ],
+            [
+                "Civic Centre",
+                1,
+                0
+            ],
+            [
+                "Darya Ganj",
+                1,
+                0
+            ],
+            [
+                "Gandhi Smarak Nidhi",
+                1,
+                0
+            ],
+            [
+                "IPEstate",
+                1,
+                0
+            ],
+            [
+                "Minto Road",
+                1,
+                0
+            ],
+            [
+                "Rouse Avenue Extension Counter",
+                1,
+                0
+            ]
+        ],
+        "110003": [
+            [
+                "Lodi Road",
+                2,
+                0
+            ],
+            [
+                "Aliganj SO South Delhi",
+                3,
+                0
+            ],
+            [
+                "C G O Complex",
+                3,
+                0
+            ],
+            [
+                "Delhi High Court Extension Counter",
+                0,
+                0
+            ],
+            [
+                "Delhi High Court",
+                0,
+                0
+            ],
+            [
+                "Golf Links",
+                3,
+                0
+            ],
+            [
+                "Kasturba Nagar SO South Delhi",
+                3,
+                0
+            ],
+            [
+                "Pandara Road",
+                0,
+                0
+            ],
+            [
+                "Pragati Vihar",
+                3,
+                0
+            ],
+            [
+                "Safdarjung Air Port",
+                3,
+                0
+            ]
+        ],
+        "110004": [
+            [
+                "Rashtrapati Bhawan",
+                0,
+                0
+            ]
+        ],
+        "110005": [
+            [
+                "Anand Parbat Indl Area",
+                1,
+                0
+            ],
+            [
+                "Anand Parbat",
+                1,
+                0
+            ],
+            [
+                "Bank Street SO Central Delhi",
+                1,
+                0
+            ],
+            [
+                "Desh Bandhu Gupta Road",
+                1,
+                0
+            ],
+            [
+                "Guru Gobind Singh Marg",
+                1,
+                0
+            ],
+            [
+                "Karol Bagh",
+                1,
+                0
+            ],
+            [
+                "Master Prithvi Nath Marg",
+                1,
+                0
+            ],
+            [
+                "Sat Nagar",
+                1,
+                0
+            ]
+        ],
+        "110006": [
+            [
+                "Delhi",
+                4,
+                0
+            ],
+            [
+                "Baratooti",
+                4,
+                0
+            ],
+            [
+                "Chandni Chowk",
+                4,
+                0
+            ],
+            [
+                "Chawri Bazar",
+                4,
+                0
+            ],
+            [
+                "Dareeba",
+                4,
+                0
+            ],
+            [
+                "Delhi Sadar Bazar",
+                4,
+                0
+            ],
+            [
+                "Hauz Qazi",
+                4,
+                0
+            ],
+            [
+                "Jama Masjid",
+                4,
+                0
+            ]
+        ],
+        "110007": [
+            [
+                "Delhi University",
+                4,
+                0
+            ],
+            [
+                "Gulabi Bagh",
+                5,
+                0
+            ],
+            [
+                "Jawahar Nagar SO North Delhi",
+                4,
+                0
+            ],
+            [
+                "Malka Ganj",
+                1,
+                0
+            ],
+            [
+                "Padam Nagar SO North Delhi",
+                4,
+                0
+            ],
+            [
+                "RCAO",
+                4,
+                0
+            ],
+            [
+                "Rana Pratap Bagh",
+                4,
+                0
+            ],
+            [
+                "Roshan Ara Road",
+                4,
+                0
+            ],
+            [
+                "Shakti Nagar SO North Delhi",
+                4,
+                0
+            ]
+        ],
+        "110008": [
+            [
+                "Dada Ghosh Bhawan",
+                6,
+                0
+            ],
+            [
+                "Patel Nagar East",
+                6,
+                0
+            ],
+            [
+                "Patel Nagar SO Central Delhi",
+                6,
+                0
+            ],
+            [
+                "Patel Nagar South",
+                6,
+                0
+            ],
+            [
+                "Patel Nagar West",
+                6,
+                0
+            ]
+        ],
+        "110009": [
+            [
+                "DrMukerjee Nagar",
+                4,
+                0
+            ],
+            [
+                "G T B Nagar extension",
+                4,
+                0
+            ],
+            [
+                "GTB Nagar",
+                4,
+                0
+            ],
+            [
+                "Gujranwala Colony",
+                5,
+                0
+            ],
+            [
+                "Model Town II",
+                4,
+                0
+            ],
+            [
+                "Model Town III",
+                4,
+                0
+            ],
+            [
+                "Nirankari Colony",
+                4,
+                0
+            ]
+        ],
+        "110010": [
+            [
+                "A F Palam",
+                0,
+                0
+            ],
+            [
+                "COD SO South West Delhi",
+                0,
+                0
+            ],
+            [
+                "CVD",
+                0,
+                0
+            ],
+            [
+                "Delhi Cantt",
+                0,
+                0
+            ],
+            [
+                "Dhaula Kuan",
+                0,
+                0
+            ],
+            [
+                "Kirby Place",
+                0,
+                0
+            ],
+            [
+                "Pinto Park",
+                0,
+                0
+            ],
+            [
+                "R R Hospital",
+                0,
+                0
+            ],
+            [
+                "Station Road SO South West Delhi",
+                0,
+                0
+            ],
+            [
+                "Subroto Park",
+                0,
+                0
+            ],
+            [
+                "Aps Colony",
+                0,
+                0
+            ]
+        ],
+        "110011": [
+            [
+                "Nirman Bhawan",
+                0,
+                0
+            ],
+            [
+                "Udyog Bhawan",
+                0,
+                0
+            ]
+        ],
+        "110012": [
+            [
+                "IARI",
+                6,
+                0
+            ],
+            [
+                "Inderpuri",
+                6,
+                0
+            ],
+            [
+                "National Physical Laboratory",
+                6,
+                0
+            ]
+        ],
+        "110013": [
+            [
+                "Dargah Sharif",
+                3,
+                0
+            ],
+            [
+                "Hazrat Nizamuddin",
+                2,
+                0
+            ]
+        ],
+        "110014": [
+            [
+                "Hari Nagar Ashram",
+                3,
+                0
+            ],
+            [
+                "Jungpura",
+                2,
+                0
+            ],
+            [
+                "Pratap Market",
+                3,
+                0
+            ],
+            [
+                "Jeevan Nagar",
+                2,
+                0
+            ]
+        ],
+        "110015": [
+            [
+                "Ramesh Nagar",
+                6,
+                0
+            ],
+            [
+                "ESI",
+                6,
+                0
+            ],
+            [
+                "Karam Pura",
+                6,
+                0
+            ],
+            [
+                "L. M. Nagar Indl. Area",
+                6,
+                0
+            ],
+            [
+                "Mansarover Garden",
+                6,
+                0
+            ],
+            [
+                "Moti Nagar",
+                6,
+                0
+            ],
+            [
+                "Zakhira",
+                6,
+                0
+            ]
+        ],
+        "110016": [
+            [
+                "Green Park Market",
+                2,
+                0
+            ],
+            [
+                "Hauz Khas Market",
+                2,
+                0
+            ],
+            [
+                "Hauz Khas",
+                2,
+                0
+            ],
+            [
+                "IT Hauz Khas",
+                2,
+                0
+            ],
+            [
+                "NIE Campus",
+                2,
+                0
+            ],
+            [
+                "Technology Bhawan",
+                2,
+                0
+            ]
+        ],
+        "110017": [
+            [
+                "Distt Court Complex Saket",
+                2,
+                0
+            ],
+            [
+                "MMTCSTC Colony",
+                2,
+                0
+            ],
+            [
+                "Malviya Nagar SO South Delhi",
+                2,
+                0
+            ],
+            [
+                "Panchsheel Enclave",
+                2,
+                0
+            ],
+            [
+                "Pushp Vihar",
+                2,
+                0
+            ],
+            [
+                "Saket SO South Delhi",
+                2,
+                0
+            ],
+            [
+                "Sarvodya Enclave",
+                2,
+                0
+            ],
+            [
+                "South Malviya Nagar",
+                2,
+                0
+            ]
+        ],
+        "110018": [
+            [
+                "Ashok Nagar S.O (West Delhi)",
+                6,
+                0
+            ],
+            [
+                "Chand Nagar",
+                6,
+                0
+            ],
+            [
+                "Fateh Nagar",
+                6,
+                0
+            ],
+            [
+                "Khyala Phase I",
+                6,
+                0
+            ],
+            [
+                "Khyala Phase II",
+                6,
+                0
+            ],
+            [
+                "M.B.S. Nagar",
+                6,
+                0
+            ],
+            [
+                "Mahabir Nagar",
+                6,
+                0
+            ],
+            [
+                "NDC TILAK NAGAR",
+                6,
+                0
+            ],
+            [
+                "Tilak Nagar East",
+                6,
+                0
+            ],
+            [
+                "Tilak Nagar S.O (West Delhi)",
+                6,
+                0
+            ],
+            [
+                "Vikas Puri",
+                6,
+                0
+            ],
+            [
+                "Vishnu Garden",
+                6,
+                0
+            ],
+            [
+                "Chaukhandi",
+                6,
+                0
+            ]
+        ],
+        "110019": [
+            [
+                "Kalkaji",
+                2,
+                0
+            ],
+            [
+                "Alaknanda",
+                3,
+                0
+            ],
+            [
+                "Chittranjan Park",
+                3,
+                0
+            ],
+            [
+                "Nehru Place",
+                3,
+                0
+            ]
+        ],
+        "110020": [
+            [
+                "C R R I SO South Delhi",
+                3,
+                0
+            ],
+            [
+                "F F C Okhla",
+                3,
+                0
+            ],
+            [
+                "Okhla Industrial Area Phasei",
+                3,
+                0
+            ],
+            [
+                "Okhla Industrial Estate",
+                2,
+                0
+            ],
+            [
+                "Tehkhand",
+                2,
+                0
+            ]
+        ],
+        "110021": [
+            [
+                "Anand Niketan",
+                0,
+                0
+            ],
+            [
+                "Chanakya Puri",
+                0,
+                0
+            ],
+            [
+                "Malcha Marg",
+                0,
+                0
+            ],
+            [
+                "Moti Bagh",
+                0,
+                0
+            ],
+            [
+                "Nanak Pura",
+                0,
+                0
+            ],
+            [
+                "South Delhi Campus",
+                0,
+                0
+            ]
+        ],
+        "110022": [
+            [
+                "R K Puram Sect1",
+                0,
+                0
+            ],
+            [
+                "R K Puram Sect12",
+                0,
+                0
+            ],
+            [
+                "R K Puram Sect3",
+                0,
+                0
+            ],
+            [
+                "R K Puram Sect4",
+                0,
+                0
+            ],
+            [
+                "R K Puram Sect5",
+                0,
+                0
+            ],
+            [
+                "R K Puram Sect7",
+                0,
+                0
+            ],
+            [
+                "R K Puram Sect8",
+                0,
+                0
+            ],
+            [
+                "R K Puram Sector 6 Postal SB",
+                0,
+                0
+            ]
+        ],
+        "110023": [
+            [
+                "Sarojini Nagar",
+                0,
+                0
+            ],
+            [
+                "Kidwai Nagar East",
+                0,
+                0
+            ],
+            [
+                "Kidwai Nagar West",
+                0,
+                0
+            ],
+            [
+                "Laxmi Bai Nagar",
+                0,
+                0
+            ],
+            [
+                "Netaji Nagar SO South West Delhi",
+                0,
+                0
+            ]
+        ],
+        "110024": [
+            [
+                "Amar Colony",
+                3,
+                0
+            ],
+            [
+                "Defence Colony SO South Delhi",
+                3,
+                0
+            ],
+            [
+                "Krishna Market",
+                3,
+                0
+            ],
+            [
+                "Lajpat Nagar South Delhi",
+                2,
+                0
+            ]
+        ],
+        "110025": [
+            [
+                "Abul Fazal EnclaveI",
+                7,
+                1
+            ],
+            [
+                "Jamia Nagar",
+                3,
+                0
+            ],
+            [
+                "New Friends Colony",
+                2,
+                0
+            ],
+            [
+                "Sukhdev Vihar",
+                3,
+                0
+            ],
+            [
+                "Zakir Nagar",
+                3,
+                0
+            ]
+        ],
+        "110026": [
+            [
+                "Ashoka Park Extn.",
+                6,
+                0
+            ],
+            [
+                "Punjabi Bagh",
+                6,
+                0
+            ],
+            [
+                "Punjabi Bagh Sec III",
+                6,
+                0
+            ],
+            [
+                "Shivaji Park S.O (West Delhi)",
+                6,
+                0
+            ]
+        ],
+        "110027": [
+            [
+                "Janta Market",
+                6,
+                0
+            ],
+            [
+                "Rajouri Garden J 6",
+                6,
+                0
+            ],
+            [
+                "Rajouri Market",
+                6,
+                0
+            ],
+            [
+                "Subhash Nagar S.O (West Delhi)",
+                6,
+                0
+            ],
+            [
+                "Subhash Nagar West",
+                6,
+                0
+            ],
+            [
+                "Tagore Garden",
+                6,
+                0
+            ]
+        ],
+        "110028": [
+            [
+                "Naraina Industrial Estate",
+                0,
+                0
+            ],
+            [
+                "Naraina Village",
+                0,
+                0
+            ]
+        ],
+        "110029": [
+            [
+                "Ansari Nagar",
+                2,
+                0
+            ],
+            [
+                "Safdarjung Enclave",
+                2,
+                0
+            ]
+        ],
+        "110030": [
+            [
+                "Mehrauli",
+                2,
+                0
+            ],
+            [
+                "Paryavaran Complex",
+                2,
+                0
+            ],
+            [
+                "T B Hospital",
+                2,
+                0
+            ],
+            [
+                "Gadaipur",
+                2,
+                0
+            ],
+            [
+                "Ghitorni",
+                2,
+                0
+            ],
+            [
+                "Lado Sarai",
+                2,
+                0
+            ],
+            [
+                "Sultanpur",
+                2,
+                0
+            ]
+        ],
+        "110031": [
+            [
+                "Gandhi Nagar Bazar",
+                8,
+                0
+            ],
+            [
+                "Gandhi Nagar SO East Delhi",
+                8,
+                0
+            ],
+            [
+                "Geeta Colony",
+                8,
+                0
+            ],
+            [
+                "Kailash Nagar",
+                8,
+                0
+            ],
+            [
+                "Rajgarh Colony",
+                9,
+                0
+            ],
+            [
+                "Shastri Nagar SO East Delhi",
+                9,
+                0
+            ]
+        ],
+        "110032": [
+            [
+                "Babarpur SO North East Delhi",
+                8,
+                0
+            ],
+            [
+                "Balbir Nagar",
+                8,
+                0
+            ],
+            [
+                "Bhola Nath Nagar",
+                8,
+                0
+            ],
+            [
+                "Distt Court KKD",
+                8,
+                0
+            ],
+            [
+                "Loni Road",
+                8,
+                0
+            ],
+            [
+                "Man Sarovar Park",
+                8,
+                0
+            ],
+            [
+                "Rohtash Nagar",
+                8,
+                0
+            ],
+            [
+                "Shahdara Mandi",
+                8,
+                0
+            ],
+            [
+                "Shahdara",
+                8,
+                0
+            ],
+            [
+                "Shivaji Park SO East Delhi",
+                8,
+                0
+            ],
+            [
+                "Vishwas Nagar",
+                8,
+                0
+            ]
+        ],
+        "110033": [
+            [
+                "Adrash Nagar",
+                4,
+                0
+            ],
+            [
+                "Jahangir Puri A Block",
+                4,
+                0
+            ],
+            [
+                "Jahangir Puri D Block",
+                4,
+                0
+            ],
+            [
+                "Jahangir Puri H Block",
+                4,
+                0
+            ],
+            [
+                "NSMandi",
+                4,
+                0
+            ],
+            [
+                "Bhalaswa",
+                4,
+                0
+            ]
+        ],
+        "110034": [
+            [
+                "Anandvas Shakurpur",
+                5,
+                0
+            ],
+            [
+                "Maurya Enclave",
+                5,
+                0
+            ],
+            [
+                "Rani Bagh",
+                5,
+                0
+            ],
+            [
+                "Saraswati Vihar",
+                5,
+                0
+            ],
+            [
+                "Shakur Pur I Block",
+                5,
+                0
+            ],
+            [
+                "Shakurbasti Rs",
+                5,
+                0
+            ],
+            [
+                "Sri Nagar Colony",
+                5,
+                0
+            ]
+        ],
+        "110035": [
+            [
+                "C4 Keshav Puram SO North West Delhi",
+                5,
+                0
+            ],
+            [
+                "Ganeshpura",
+                5,
+                0
+            ],
+            [
+                "Keshavpuram",
+                5,
+                0
+            ],
+            [
+                "Power House",
+                5,
+                0
+            ],
+            [
+                "Sarai Rohilla",
+                5,
+                0
+            ],
+            [
+                "Rampura",
+                5,
+                0
+            ]
+        ],
+        "110036": [
+            [
+                "Alipur",
+                4,
+                0
+            ],
+            [
+                "Bakhtawar Pur",
+                4,
+                0
+            ],
+            [
+                "Bakoli",
+                4,
+                0
+            ],
+            [
+                "Hiranki",
+                4,
+                0
+            ],
+            [
+                "Kadipur",
+                4,
+                0
+            ],
+            [
+                "Khampur",
+                4,
+                0
+            ],
+            [
+                "Mukhmelpur",
+                4,
+                0
+            ],
+            [
+                "Nangal Poona",
+                4,
+                0
+            ],
+            [
+                "Palla",
+                4,
+                0
+            ]
+        ],
+        "110037": [
+            [
+                "Gurgaon Road",
+                0,
+                0
+            ],
+            [
+                "IGI Airport",
+                0,
+                0
+            ],
+            [
+                "Palam Airport",
+                0,
+                0
+            ],
+            [
+                "Mahipalpur",
+                0,
+                0
+            ],
+            [
+                "Nangal Dewat",
+                0,
+                0
+            ]
+        ],
+        "110038": [
+            [
+                "A F Rajokari",
+                0,
+                0
+            ],
+            [
+                "Rajokari",
+                0,
+                0
+            ]
+        ],
+        "110039": [
+            [
+                "Bawana",
+                4,
+                0
+            ],
+            [
+                "Auchandi",
+                4,
+                0
+            ],
+            [
+                "Barwala",
+                4,
+                0
+            ],
+            [
+                "Ghoga",
+                4,
+                0
+            ],
+            [
+                "Hareveli",
+                4,
+                0
+            ],
+            [
+                "Jat Khore",
+                4,
+                0
+            ],
+            [
+                "Katewara",
+                4,
+                0
+            ],
+            [
+                "Mungeshpur",
+                4,
+                0
+            ],
+            [
+                "Nangal Thakran",
+                4,
+                0
+            ],
+            [
+                "Pooth Khurd",
+                4,
+                0
+            ],
+            [
+                "Qutabagarh",
+                5,
+                0
+            ]
+        ],
+        "110040": [
+            [
+                "NARELA TOWN",
+                4,
+                0
+            ],
+            [
+                "Narela",
+                4,
+                0
+            ],
+            [
+                "Sannoth",
+                4,
+                0
+            ],
+            [
+                "Tikri Khurd",
+                4,
+                0
+            ],
+            [
+                "Bankner",
+                4,
+                0
+            ],
+            [
+                "Bhorgarh",
+                4,
+                0
+            ],
+            [
+                "Kanya Gurukul",
+                4,
+                0
+            ],
+            [
+                "Lampur",
+                4,
+                0
+            ],
+            [
+                "Singhu",
+                4,
+                0
+            ]
+        ],
+        "110041": [
+            [
+                "Kunwar Singh Nagar",
+                6,
+                0
+            ],
+            [
+                "Mundka",
+                6,
+                0
+            ],
+            [
+                "Nangloi III",
+                6,
+                0
+            ],
+            [
+                "Nangloi",
+                6,
+                0
+            ],
+            [
+                "Bakkarwala",
+                6,
+                0
+            ],
+            [
+                "Hirankudna",
+                6,
+                0
+            ],
+            [
+                "Nangloi II",
+                6,
+                0
+            ],
+            [
+                "Neelwal",
+                6,
+                0
+            ],
+            [
+                "Nilothi",
+                6,
+                0
+            ],
+            [
+                "Ranhola",
+                6,
+                0
+            ],
+            [
+                "Tikri Kalan",
+                6,
+                0
+            ]
+        ],
+        "110042": [
+            [
+                "Badli SO North West Delhi",
+                5,
+                0
+            ],
+            [
+                "Delhi Engg College",
+                5,
+                0
+            ],
+            [
+                "Samai Pur",
+                4,
+                0
+            ],
+            [
+                "Shahbad Dairy",
+                4,
+                0
+            ],
+            [
+                "Mukundpur Village",
+                4,
+                0
+            ],
+            [
+                "Pehlad Pur",
+                4,
+                0
+            ],
+            [
+                "Siraspur",
+                4,
+                0
+            ]
+        ],
+        "110043": [
+            [
+                "Arjun Park",
+                6,
+                0
+            ],
+            [
+                "Chanchal Park",
+                6,
+                0
+            ],
+            [
+                "Durga Park",
+                6,
+                0
+            ],
+            [
+                "Gopal Nagar",
+                6,
+                0
+            ],
+            [
+                "Najafgarh",
+                6,
+                0
+            ],
+            [
+                "SHYAM VIHAR",
+                6,
+                0
+            ],
+            [
+                "Baprola",
+                6,
+                0
+            ],
+            [
+                "Daulatpur",
+                6,
+                0
+            ],
+            [
+                "Dichaun Kalan",
+                6,
+                0
+            ],
+            [
+                "Dindarpur",
+                6,
+                0
+            ],
+            [
+                "Jhatikara",
+                6,
+                0
+            ],
+            [
+                "Kair",
+                6,
+                0
+            ],
+            [
+                "Khaira",
+                6,
+                0
+            ],
+            [
+                "Mitraon",
+                6,
+                0
+            ],
+            [
+                "Pandwala Kalan",
+                6,
+                0
+            ],
+            [
+                "Papravat",
+                6,
+                0
+            ],
+            [
+                "Rewla Khanpur",
+                6,
+                0
+            ],
+            [
+                "Surehra",
+                6,
+                0
+            ],
+            [
+                "Tilangpur Kotla",
+                6,
+                0
+            ]
+        ],
+        "110044": [
+            [
+                "Badarpur SO South Delhi",
+                2,
+                0
+            ],
+            [
+                "Jaitpur SO South Delhi",
+                3,
+                0
+            ],
+            [
+                "Meethapur",
+                3,
+                0
+            ],
+            [
+                "Tugalkabad Railway Colony",
+                3,
+                0
+            ],
+            [
+                "Jaitpur",
+                2,
+                0
+            ],
+            [
+                "Lal Kuan",
+                2,
+                0
+            ],
+            [
+                "Molarband",
+                2,
+                0
+            ],
+            [
+                "Pul Pahladpur",
+                2,
+                0
+            ],
+            [
+                "Village Tugalkabad",
+                2,
+                0
+            ]
+        ],
+        "110045": [
+            [
+                "Palam Village",
+                10,
+                0
+            ],
+            [
+                "Dabri",
+                10,
+                0
+            ],
+            [
+                "Indira Park",
+                10,
+                0
+            ],
+            [
+                "Nasirpur",
+                10,
+                0
+            ]
+        ],
+        "110046": [
+            [
+                "Nangal Raya",
+                0,
+                0
+            ],
+            [
+                "Sagarpur",
+                0,
+                0
+            ]
+        ],
+        "110047": [
+            [
+                "Arjungarh",
+                2,
+                0
+            ],
+            [
+                "Aya Nagar",
+                2,
+                0
+            ],
+            [
+                "Jaunapur",
+                2,
+                0
+            ],
+            [
+                "Mandi",
+                2,
+                0
+            ]
+        ],
+        "110048": [
+            [
+                "Greater Kailash",
+                2,
+                0
+            ],
+            [
+                "Kailash Colony",
+                3,
+                0
+            ],
+            [
+                "Masjid Moth",
+                3,
+                0
+            ]
+        ],
+        "110049": [
+            [
+                "Andrewsganj",
+                2,
+                0
+            ],
+            [
+                "Gautam Nagar",
+                3,
+                0
+            ],
+            [
+                "Gulmohar Park",
+                3,
+                0
+            ],
+            [
+                "New Delhi South ExtII",
+                3,
+                0
+            ],
+            [
+                "Sadiq Nagar",
+                3,
+                0
+            ],
+            [
+                "Sahpurjat",
+                2,
+                0
+            ]
+        ],
+        "110051": [
+            [
+                "Krishna Nagar",
+                8,
+                0
+            ],
+            [
+                "Azad Nagar SO East Delhi",
+                8,
+                0
+            ],
+            [
+                "Govind Pura",
+                9,
+                0
+            ],
+            [
+                "Ram Nagar SO East Delhi",
+                9,
+                0
+            ]
+        ],
+        "110052": [
+            [
+                "Ashok Vihar",
+                4,
+                0
+            ],
+            [
+                "Nimri",
+                5,
+                0
+            ],
+            [
+                "Satyawati Nagar",
+                4,
+                0
+            ],
+            [
+                "Wazir Pur III",
+                4,
+                0
+            ]
+        ],
+        "110053": [
+            [
+                "Bhajan Pura",
+                11,
+                0
+            ],
+            [
+                "Brahampuri",
+                11,
+                0
+            ],
+            [
+                "Jagjit Nagar",
+                11,
+                0
+            ],
+            [
+                "Maujpur",
+                11,
+                0
+            ],
+            [
+                "Seelampur",
+                11,
+                0
+            ],
+            [
+                "Yamuna Vihar",
+                11,
+                0
+            ],
+            [
+                "Garhi Mandu",
+                11,
+                0
+            ],
+            [
+                "New Usmanpur",
+                11,
+                0
+            ]
+        ],
+        "110054": [
+            [
+                "Aruna Nagar",
+                1,
+                0
+            ],
+            [
+                "Civil Lines SO North Delhi",
+                1,
+                0
+            ],
+            [
+                "District Courts SO North Delhi",
+                1,
+                0
+            ],
+            [
+                "Patrachar Vidyalay",
+                1,
+                0
+            ],
+            [
+                "Timarpur",
+                1,
+                0
+            ]
+        ],
+        "110055": [
+            [
+                "AKMarket",
+                1,
+                0
+            ],
+            [
+                "Multani Dhanda",
+                6,
+                0
+            ],
+            [
+                "Pahar Ganj",
+                1,
+                0
+            ],
+            [
+                "SRT NAGAR EXTENSION COUNTER",
+                1,
+                0
+            ],
+            [
+                "Swami Ram Tirth Nagar",
+                1,
+                0
+            ]
+        ],
+        "110056": [
+            [
+                "Shakur Basti Depot",
+                5,
+                0
+            ]
+        ],
+        "110057": [
+            [
+                "Vasant Vihar1",
+                0,
+                0
+            ],
+            [
+                "Vasant Vihar2",
+                0,
+                0
+            ]
+        ],
+        "110058": [
+            [
+                "D.E.S.U. Colony",
+                6,
+                0
+            ],
+            [
+                "Jail Road S.O (West Delhi)",
+                6,
+                0
+            ],
+            [
+                "Janakpuri A 3",
+                6,
+                0
+            ],
+            [
+                "Janakpuri B 1",
+                6,
+                0
+            ],
+            [
+                "Janakpuri C 4",
+                6,
+                0
+            ]
+        ],
+        "110059": [
+            [
+                "D. K. Mohan Garden",
+                6,
+                0
+            ],
+            [
+                "K5 Extn. Mohan Garden",
+                6,
+                0
+            ],
+            [
+                "Sanjay Enclave",
+                6,
+                0
+            ],
+            [
+                "Uttam Nagar",
+                6,
+                0
+            ],
+            [
+                "Hastal Village",
+                6,
+                0
+            ],
+            [
+                "Jeevan Park",
+                6,
+                0
+            ],
+            [
+                "Matiala",
+                6,
+                0
+            ]
+        ],
+        "110060": [
+            [
+                "Rajender Nagar",
+                1,
+                0
+            ]
+        ],
+        "110061": [
+            [
+                "Bijwasan",
+                10,
+                0
+            ],
+            [
+                "Shahbad Mohammadpur",
+                0,
+                0
+            ]
+        ],
+        "110062": [
+            [
+                "Dakshinpuri PhaseI",
+                2,
+                0
+            ],
+            [
+                "Dakshinpuri PhaseII",
+                2,
+                0
+            ],
+            [
+                "Dakshinpuri PhaseIII",
+                2,
+                0
+            ],
+            [
+                "Dr Ambedkar Nagar SO South Delhi",
+                2,
+                0
+            ],
+            [
+                "Hamdard Nagar",
+                2,
+                0
+            ],
+            [
+                "Pushpa Bhawan",
+                2,
+                0
+            ]
+        ],
+        "110063": [
+            [
+                "Madipur Slum Quarter",
+                6,
+                0
+            ],
+            [
+                "Madipur Village",
+                6,
+                0
+            ],
+            [
+                "Paschim Vihar B Block",
+                6,
+                0
+            ],
+            [
+                "Paschim Vihar",
+                6,
+                0
+            ],
+            [
+                "Jawala Heri",
+                6,
+                0
+            ]
+        ],
+        "110064": [
+            [
+                "Hari Nagar BE Block",
+                6,
+                0
+            ],
+            [
+                "Hari Nagar Dadb Block",
+                6,
+                0
+            ],
+            [
+                "Hari Nagar S.O (West Delhi)",
+                6,
+                0
+            ],
+            [
+                "Maya Puri",
+                6,
+                0
+            ],
+            [
+                "Mayapuri Shopping Centre",
+                6,
+                0
+            ]
+        ],
+        "110065": [
+            [
+                "East Of Kailash PhaseI",
+                3,
+                0
+            ],
+            [
+                "East Of Kailash",
+                3,
+                0
+            ],
+            [
+                "Nehru Nagar SO South Delhi",
+                3,
+                0
+            ],
+            [
+                "Sant Nagar SO South Delhi",
+                3,
+                0
+            ],
+            [
+                "Sriniwaspuri",
+                2,
+                0
+            ]
+        ],
+        "110066": [
+            [
+                "R K Puram Main",
+                0,
+                0
+            ],
+            [
+                "R K Puram West",
+                0,
+                0
+            ]
+        ],
+        "110067": [
+            [
+                "JNU New Campus",
+                0,
+                0
+            ],
+            [
+                "JNU",
+                0,
+                0
+            ],
+            [
+                "Munirka",
+                0,
+                0
+            ]
+        ],
+        "110068": [
+            [
+                "Ignou",
+                2,
+                0
+            ],
+            [
+                "Maidan Garhi",
+                2,
+                0
+            ]
+        ],
+        "110069": [
+            [
+                "Union Public Service Commission",
+                0,
+                0
+            ]
+        ],
+        "110070": [
+            [
+                "Vasant Kunj PktA",
+                0,
+                0
+            ],
+            [
+                "Vasant Kunj",
+                0,
+                0
+            ],
+            [
+                "Masood Pur",
+                0,
+                0
+            ]
+        ],
+        "110071": [
+            [
+                "Chhawla",
+                10,
+                0
+            ],
+            [
+                "Qutub Vihar",
+                10,
+                0
+            ],
+            [
+                "Badusarai",
+                10,
+                0
+            ],
+            [
+                "Kangan Heri",
+                10,
+                0
+            ]
+        ],
+        "110072": [
+            [
+                "CRPF Jharoda Kalan",
+                10,
+                0
+            ],
+            [
+                "Jharoda Kalan",
+                10,
+                0
+            ]
+        ],
+        "110073": [
+            [
+                "Dhansa",
+                10,
+                0
+            ],
+            [
+                "Ujwa",
+                10,
+                0
+            ],
+            [
+                "Galib Pur",
+                10,
+                0
+            ],
+            [
+                "Ghuman Hera",
+                10,
+                0
+            ],
+            [
+                "Issapur",
+                10,
+                0
+            ],
+            [
+                "Jafarpur",
+                10,
+                0
+            ],
+            [
+                "Khera Dabur",
+                10,
+                0
+            ],
+            [
+                "Malik Pur",
+                10,
+                0
+            ],
+            [
+                "Mundela Kalan",
+                10,
+                0
+            ],
+            [
+                "Quazipur",
+                10,
+                0
+            ],
+            [
+                "Raota",
+                10,
+                0
+            ]
+        ],
+        "110074": [
+            [
+                "Chattarpur",
+                2,
+                0
+            ],
+            [
+                "Fatehpur Beri",
+                2,
+                0
+            ],
+            [
+                "BHATI VILLAGE",
+                2,
+                0
+            ],
+            [
+                "CSKM School",
+                2,
+                0
+            ],
+            [
+                "Chandanhoola",
+                2,
+                0
+            ],
+            [
+                "Dera",
+                2,
+                0
+            ],
+            [
+                "Sanjay Colony Bhati Mines",
+                2,
+                0
+            ],
+            [
+                "Satbari",
+                2,
+                0
+            ]
+        ],
+        "110075": [
+            [
+                "District Court Complex Dwarka",
+                10,
+                0
+            ],
+            [
+                "Dwarka Sec-6",
+                10,
+                0
+            ],
+            [
+                "NDC DWARKA SEC-6",
+                10,
+                0
+            ],
+            [
+                "Amberhai",
+                10,
+                0
+            ]
+        ],
+        "110076": [
+            [
+                "Sarita Vihar",
+                2,
+                0
+            ],
+            [
+                "Ali",
+                2,
+                0
+            ],
+            [
+                "Madanpur Khadar",
+                2,
+                0
+            ]
+        ],
+        "110077": [
+            [
+                "Palam Extn (Harijan Basti)",
+                10,
+                0
+            ],
+            [
+                "Raj Nagar II",
+                10,
+                0
+            ],
+            [
+                "Bagdola",
+                0,
+                0
+            ],
+            [
+                "Barthal",
+                10,
+                0
+            ],
+            [
+                "Dhulsiras",
+                10,
+                0
+            ]
+        ],
+        "110078": [
+            [
+                "GGSIP University",
+                10,
+                0
+            ],
+            [
+                "N.S.I.T. Dwarka",
+                10,
+                0
+            ],
+            [
+                "Kakrola",
+                10,
+                0
+            ]
+        ],
+        "110080": [
+            [
+                "Air Force Station Tugalkabad",
+                2,
+                0
+            ],
+            [
+                "BSF Camp Tigri",
+                2,
+                0
+            ],
+            [
+                "Khanpur SO South Delhi",
+                2,
+                0
+            ],
+            [
+                "Sangam Vihar",
+                2,
+                0
+            ],
+            [
+                "Talimabad",
+                2,
+                0
+            ],
+            [
+                "Deoli",
+                2,
+                0
+            ]
+        ],
+        "110081": [
+            [
+                "Kanjhawla",
+                5,
+                0
+            ],
+            [
+                "Chand Pur",
+                5,
+                0
+            ],
+            [
+                "Gheora",
+                5,
+                0
+            ],
+            [
+                "Jaunti",
+                5,
+                0
+            ],
+            [
+                "Karala",
+                5,
+                0
+            ],
+            [
+                "Lad Pur",
+                5,
+                0
+            ],
+            [
+                "Majra Dabas",
+                5,
+                0
+            ],
+            [
+                "Mubarak Pur Dabas",
+                5,
+                0
+            ],
+            [
+                "Nizampur",
+                5,
+                0
+            ],
+            [
+                "Punjab Khor",
+                5,
+                0
+            ],
+            [
+                "Rani Khera",
+                5,
+                0
+            ]
+        ],
+        "110082": [
+            [
+                "Khera Kalan",
+                4,
+                0
+            ],
+            [
+                "Holambi Kalan",
+                4,
+                0
+            ],
+            [
+                "Khera Khurd",
+                4,
+                0
+            ],
+            [
+                "Naya Bans",
+                4,
+                0
+            ]
+        ],
+        "110083": [
+            [
+                "Mangolpuri A Block",
+                5,
+                0
+            ],
+            [
+                "Mangolpuri I Block",
+                5,
+                0
+            ],
+            [
+                "Mangolpuri N Block",
+                5,
+                0
+            ],
+            [
+                "Mangolpuri S Block",
+                5,
+                0
+            ]
+        ],
+        "110084": [
+            [
+                "Burari",
+                1,
+                0
+            ],
+            [
+                "Nathupura Village",
+                1,
+                0
+            ],
+            [
+                "Sant Nagar",
+                1,
+                0
+            ],
+            [
+                "Wazirabad Village",
+                1,
+                0
+            ],
+            [
+                "Jagatpur",
+                4,
+                0
+            ],
+            [
+                "Jharoda Majraa",
+                4,
+                0
+            ]
+        ],
+        "110085": [
+            [
+                "Avantika",
+                5,
+                0
+            ],
+            [
+                "Prashant Vihar",
+                5,
+                0
+            ],
+            [
+                "Rohini Courts",
+                5,
+                0
+            ],
+            [
+                "Rohini Sector 16",
+                5,
+                0
+            ],
+            [
+                "Rohini Sector 5",
+                5,
+                0
+            ],
+            [
+                "Rohini Sector7",
+                5,
+                0
+            ],
+            [
+                "Rohini sec11",
+                5,
+                0
+            ],
+            [
+                "Rithala",
+                5,
+                0
+            ]
+        ],
+        "110086": [
+            [
+                "KIRARI SULEMAN NAGAR",
+                5,
+                0
+            ],
+            [
+                "Sultanpuri B Block",
+                5,
+                0
+            ],
+            [
+                "Sultanpuri C Block",
+                5,
+                0
+            ],
+            [
+                "Sultanpuri F Block",
+                5,
+                0
+            ],
+            [
+                "Begumpur",
+                5,
+                0
+            ],
+            [
+                "Budh Vihar",
+                5,
+                0
+            ],
+            [
+                "Pooth Kalan",
+                5,
+                0
+            ],
+            [
+                "Prem Nagar",
+                5,
+                0
+            ]
+        ],
+        "110087": [
+            [
+                "Jwala Puri",
+                6,
+                0
+            ],
+            [
+                "Sunder Vihar",
+                6,
+                0
+            ],
+            [
+                "Peeragarhi",
+                6,
+                0
+            ]
+        ],
+        "110088": [
+            [
+                "Haiderpur",
+                4,
+                0
+            ],
+            [
+                "Shalimar Bagh SO North West Delhi",
+                4,
+                0
+            ],
+            [
+                "Shalamar",
+                4,
+                0
+            ]
+        ],
+        "110089": [
+            [
+                "Rohini Sector 15",
+                5,
+                0
+            ]
+        ],
+        "110090": [
+            [
+                "Karawal Nagar",
+                11,
+                0
+            ],
+            [
+                "Shaheed Bhagat Singh Colony",
+                11,
+                0
+            ],
+            [
+                "Sonia Vihar",
+                11,
+                0
+            ],
+            [
+                "Badarpur Khadar",
+                11,
+                0
+            ],
+            [
+                "Khajoori Khas",
+                11,
+                0
+            ],
+            [
+                "Sabhapur",
+                11,
+                0
+            ]
+        ],
+        "110091": [
+            [
+                "CHILLA",
+                9,
+                0
+            ],
+            [
+                "Himmatpuri",
+                9,
+                0
+            ],
+            [
+                "Kalyanpuri",
+                9,
+                0
+            ],
+            [
+                "Kalyanvas",
+                9,
+                0
+            ],
+            [
+                "Mayur Vihar PhI",
+                9,
+                0
+            ],
+            [
+                "Patparganj",
+                9,
+                0
+            ],
+            [
+                "Trilok Puri",
+                9,
+                0
+            ]
+        ],
+        "110092": [
+            [
+                "Anand Vihar",
+                9,
+                0
+            ],
+            [
+                "IP Extension",
+                9,
+                0
+            ],
+            [
+                "Laxmi Nagar Extension",
+                9,
+                0
+            ],
+            [
+                "Laxmi Nagar SO East Delhi",
+                9,
+                0
+            ],
+            [
+                "Mandawali Fazalpur",
+                9,
+                0
+            ],
+            [
+                "Nirman Vihar",
+                9,
+                0
+            ],
+            [
+                "Shakarpur",
+                9,
+                0
+            ],
+            [
+                "Surajmal Vihar",
+                8,
+                0
+            ],
+            [
+                "Yozna Vihar",
+                9,
+                0
+            ]
+        ],
+        "110093": [
+            [
+                "Harsh Vihar",
+                11,
+                0
+            ],
+            [
+                "Housing Complex Loni Road",
+                11,
+                0
+            ],
+            [
+                "Nand Nagri C",
+                11,
+                0
+            ],
+            [
+                "Mandoli Saboli",
+                11,
+                0
+            ]
+        ],
+        "110094": [
+            [
+                "Gokal Puri",
+                11,
+                0
+            ],
+            [
+                "Dayalpur",
+                11,
+                0
+            ],
+            [
+                "Johripur",
+                11,
+                0
+            ]
+        ],
+        "110095": [
+            [
+                "Jhilmil",
+                8,
+                0
+            ],
+            [
+                "Dilshad Garden",
+                8,
+                0
+            ],
+            [
+                "GTB Hospital",
+                8,
+                0
+            ],
+            [
+                "New Seemapuri",
+                8,
+                0
+            ],
+            [
+                "Old Seemapuri",
+                8,
+                0
+            ],
+            [
+                "Vishwakarma Nagar",
+                8,
+                0
+            ],
+            [
+                "Vivek Vihar",
+                8,
+                0
+            ],
+            [
+                "Jhilmil Tahirpur",
+                8,
+                0
+            ]
+        ],
+        "110096": [
+            [
+                "Mayur Vihar PhIII",
+                9,
+                0
+            ],
+            [
+                "New Ashok Nagar",
+                9,
+                0
+            ],
+            [
+                "Vasundhra Enclave",
+                9,
+                0
+            ],
+            [
+                "Ghazipur",
+                9,
+                0
+            ]
+        ],
+        "110097": [
+            [
+                "Kapashera",
+                10,
+                0
+            ]
+        ],
+        "110099": [
+            [
+                "ROHINI SECTOR 23",
+                5,
+                0
+            ]
+        ],
+        "110102": [
+            [
+                "NDC NDHO",
+                0,
+                0
+            ]
+        ],
+        "110106": [
+            [
+                "DELHI GPO NDC",
+                4,
+                0
+            ]
+        ],
+        "110110": [
+            [
+                "Nodal Delivery Centre(Parcel) Rohini",
+                5,
+                0
+            ]
+        ],
+        "110119": [
+            [
+                "KALKAJI NDC",
+                3,
+                0
+            ]
+        ],
+        "110124": [
+            [
+                "LAJPAT NAGAR NDC",
+                2,
+                0
+            ]
+        ],
+        "110151": [
+            [
+                "KRISHNA NAGAR NDC",
+                8,
+                0
+            ]
+        ],
+        "110195": [
+            [
+                "JHILMIL NDC",
+                8,
+                0
+            ]
+        ]
+    }
+}

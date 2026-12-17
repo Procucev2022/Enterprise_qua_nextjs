@@ -11,7 +11,8 @@
 - Store ONLY user-provided prompts with timestamps and prompt text. Do NOT record AI-generated output.
 
 4. Structured Centralized Logging & Logs Storage
-- Store persistent logs in `backend/logs/` (`app.log`, `error.log`, `audit.log`) with auto-purging and searchability.
+- Store persistent backend logs in `backend/logs/` (`app.log`, `error.log`, `audit.log`) with auto-purging and searchability.
+- Frontend log entries (`POST /api/logs`) go to the backend console only, which Cloudflare Workers Logs keeps. Never store them in D1, `backend/logs/` or the backend's in-memory log buffer.
 - Apply detailed structured logging across all backend and frontend layers.
 
 5. Database Optimization & Query Efficiency Standard (Cloudflare D1)

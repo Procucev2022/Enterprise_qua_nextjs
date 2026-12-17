@@ -46,7 +46,9 @@ function createLog(req, res, next) {
       // frontend strips userEmail from the body, so audit lines would otherwise lose it.
       ...(req.user && req.user.email ? { actorEmail: req.user.email } : {}),
     };
-    const logEntry = logger.log(level || 'INFO', message, logMetadata, category || 'FRONTEND');
+    // Frontend entries go to the console only, which Cloudflare Workers Logs stores. They are never
+    // written to the database, the local log files or the in-memory buffer that GET /api/logs reads.
+    const logEntry = logger.logToConsoleOnly(level || 'INFO', message, logMetadata, category || 'FRONTEND');
     res.status(201).json({ success: true, data: logEntry });
   } catch (err) {
     next(err);

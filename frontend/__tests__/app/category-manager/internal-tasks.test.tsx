@@ -374,6 +374,44 @@ describe('Action Center & Internal Tasks Redesign', () => {
     });
   });
 
+  test('Apply Filters and Reset each load the list once, and the summary only when the assignee or category changes', async () => {
+    render(<InternalTasksDashboard />);
+    await waitFor(() => {
+      expect(screen.getByText('Audit Mechanical Spares RFQ Quotes')).toBeInTheDocument();
+    });
+    const listCalls = () => (internalTaskClient.fetchInternalTasks as jest.Mock).mock.calls.length;
+    const summaryCalls = () => (internalTaskClient.fetchTaskSummary as jest.Mock).mock.calls.length;
+
+    // Priority alone: one list request, and the summary (assignee and category only) is not re-read.
+    let listBefore = listCalls();
+    let summaryBefore = summaryCalls();
+    fireEvent.click(screen.getByTestId('toolbar-filter-btn'));
+    fireEvent.change(screen.getByTestId('drawer-filter-priority'), { target: { value: 'High' } });
+    fireEvent.click(screen.getByTestId('drawer-apply-filters-btn'));
+    await waitFor(() => expect(listCalls()).toBe(listBefore + 1));
+    expect(internalTaskClient.fetchInternalTasks).toHaveBeenLastCalledWith(expect.objectContaining({ priority: 'High', offset: 0 }));
+    expect(summaryCalls()).toBe(summaryBefore);
+
+    // A category change re-reads the summary once.
+    listBefore = listCalls();
+    summaryBefore = summaryCalls();
+    fireEvent.click(screen.getByTestId('toolbar-filter-btn'));
+    fireEvent.change(screen.getByTestId('drawer-filter-category'), { target: { value: 'CALL_TASK' } });
+    fireEvent.click(screen.getByTestId('drawer-apply-filters-btn'));
+    await waitFor(() => expect(summaryCalls()).toBe(summaryBefore + 1));
+    expect(listCalls()).toBe(listBefore + 1);
+    expect(internalTaskClient.fetchTaskSummary).toHaveBeenLastCalledWith(expect.objectContaining({ taskCategory: 'CALL_TASK' }));
+
+    // Reset: one list request with the cleared filters, one summary request for the cleared category.
+    listBefore = listCalls();
+    summaryBefore = summaryCalls();
+    fireEvent.click(screen.getByTestId('toolbar-filter-btn'));
+    fireEvent.click(screen.getByTestId('drawer-reset-filters-btn'));
+    await waitFor(() => expect(listCalls()).toBe(listBefore + 1));
+    expect(internalTaskClient.fetchInternalTasks).toHaveBeenLastCalledWith(expect.objectContaining({ priority: 'all', status: 'all' }));
+    expect(summaryCalls()).toBe(summaryBefore + 1);
+  });
+
   test('opens right-side filter drawer, configures all filters, applies and resets them', async () => {
     render(<InternalTasksDashboard />);
 

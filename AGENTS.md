@@ -45,7 +45,8 @@ Whenever making any code changes or adding new features:
 
 ## 5. Structured Centralized Logging & Logs Storage
 - Implement and maintain a structured, centralized logging system for persistence, searchability, and automatic purging to manage storage and compliance.
-- When running locally, all logs must be persisted in the file system under `backend/logs/` (e.g. `app.log`, `error.log`, `audit.log`) for future reference and debugging.
+- When running locally, all backend logs must be persisted in the file system under `backend/logs/` (e.g. `app.log`, `error.log`, `audit.log`) for future reference and debugging.
+- **Frontend logs are stored only by Cloudflare**: entries the browser logger (`frontend/lib/logger.ts`) sends to `POST /api/logs` and `POST /api/logs/client-error` are written to the backend console only (`logger.logToConsoleOnly`), which Cloudflare Workers Logs keeps. Never write them to D1, `backend/logs/` or the backend's in-memory log buffer; the log purge (`purgeExpiredLogs`) deletes any stored copy.
 - Implement automatic purging with retention policies (e.g. max age, max size) to manage disk space and compliance.
 
 ---

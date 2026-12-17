@@ -1117,21 +1117,13 @@ export default function InternalTasksDashboard() {
     setIsFilterDrawerOpen(true);
   };
 
+  // Setting the filters is enough: the loadTasks effect reloads the list for the new filters, and the
+  // loadSummary effect reloads the summary when the assignee or category changed. Fetching here as well
+  // sent each request twice.
   const handleApplyFilters = () => {
-    const nextFilters = { ...draftFilters };
-    setActiveFilters(nextFilters);
+    setActiveFilters({ ...draftFilters });
     setCurrentPage(1);
     setIsFilterDrawerOpen(false);
-    void fetchInternalTasks({
-      search: searchQuery,
-      ...nextFilters,
-      limit: pageSize,
-      offset: 0,
-    }).then((res) => {
-      setTasks(res.tasks);
-      setTotalTasks(res.total);
-    });
-    void loadSummary(nextFilters.assignedTo, nextFilters.taskCategory);
   };
 
   const handleResetFilters = () => {
@@ -1151,16 +1143,6 @@ export default function InternalTasksDashboard() {
     setActiveFilters(cleared);
     setCurrentPage(1);
     setIsFilterDrawerOpen(false);
-    void fetchInternalTasks({
-      search: searchQuery,
-      ...cleared,
-      limit: pageSize,
-      offset: 0,
-    }).then((res) => {
-      setTasks(res.tasks);
-      setTotalTasks(res.total);
-    });
-    void loadSummary('', 'all');
   };
 
   // Open Create Modal with clean blank values

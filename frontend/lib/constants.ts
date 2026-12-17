@@ -18,6 +18,7 @@ import type {
   MajorMinorCategory,
   CurrencyCode,
   CurrencyConfig,
+  MockDbOverloadOperation,
 } from './types';
 import { UI_STRINGS, formatString } from './uiStrings';
 import {
@@ -1762,6 +1763,61 @@ export const ADMIN_ACCOUNTS_DEFAULT_FETCH_LIMIT = 250;
 export const ADMIN_ACCOUNTS_SEARCH_DEBOUNCE_MS = 450;
 /** Minimum characters required before triggering a server-side admin account search. */
 export const ADMIN_ACCOUNTS_MIN_SEARCH_LENGTH = 2;
+
+/**
+ * Database overload experiment (lib/mockDbOverload.ts). The mocked reply copies what the backend sends
+ * when Cloudflare D1 is overloaded: backend/src/middleware/errorHandler.js with D1_OVERLOAD_CONFIG.
+ */
+export const MOCK_DB_OVERLOAD_CONFIG = Object.freeze({
+  /** Query parameter that overrides the MOCK_DB_OVERLOAD build variable for the browser tab. */
+  QUERY_PARAM: 'MOCK_DB_OVERLOAD',
+  /** sessionStorage key that keeps the tab's override ('true' or 'false') across page changes. */
+  SESSION_STORAGE_KEY: 'procucev_mock_db_overload',
+  /** How long a covered request waits before it fails (ms). */
+  RESPONSE_DELAY_MS: 3 * 1000,
+  RESPONSE_STATUS: 503,
+  RESPONSE_STATUS_TEXT: 'Service Unavailable',
+  /** Same value as the backend's D1_OVERLOAD_CONFIG.RETRY_AFTER_SECONDS. */
+  RETRY_AFTER_SECONDS: 15,
+  /** Marks a mocked reply. The backend never sends this header. */
+  RESPONSE_HEADER: 'X-Mock-Db-Overload',
+  /**
+   * How long after a mocked reply frontend log entries stay in the browser instead of going to the
+   * backend (ms). The caller's error handling, which may log the failure, runs right after the reply.
+   */
+  LOCAL_LOG_WINDOW_MS: 5 * 1000,
+  LOG_CATEGORY: 'MOCK_DB_OVERLOAD',
+});
+/** Signed-in roles the database overload experiment applies to. Buyer and vendor sessions are never affected. */
+export const MOCK_DB_OVERLOAD_ROLES: readonly UserRole[] = Object.freeze(['admin', 'category_manager']);
+const MOCK_DB_OVERLOAD_OFFLINE_PAYMENT_REQUEST_TYPE: ApprovalRequestType = 'Offline Payments';
+/**
+ * The only requests that get the mocked reply while the experiment is on. Every other request is sent.
+ * Credit additions, deletions, discounts and trials share the offline payment endpoints, so those
+ * entries also match the body's `requestType`.
+ */
+export const MOCK_DB_OVERLOAD_OPERATIONS: readonly MockDbOverloadOperation[] = Object.freeze([
+  // Admin Infra Control: "Create Account" for a buyer or vendor.
+  { id: 'ADMIN_ACCOUNT_CREATE', method: 'POST', pathPattern: /^\/api\/admin\/accounts\/?$/ },
+  // Admin Infra Control: "Switch to Vendor" / "Switch to Buyer".
+  { id: 'ADMIN_ACCOUNT_CONVERT_ROLE', method: 'PATCH', pathPattern: /^\/api\/admin\/accounts\/[^/]+\/convert-role\/?$/ },
+  // Admin Infra Control: "Delete Account".
+  { id: 'ADMIN_ACCOUNT_DELETE', method: 'DELETE', pathPattern: /^\/api\/admin\/accounts\/[^/]+\/?$/ },
+  // Buyer dossier: Offline Payments proof, payment type and mode, submitted for approval.
+  {
+    id: 'BUYER_OFFLINE_PAYMENT_SUBMIT',
+    method: 'POST',
+    pathPattern: /^\/api\/buyer-accounts\/[^/]+\/request-credit-approval\/?$/,
+    requestType: MOCK_DB_OVERLOAD_OFFLINE_PAYMENT_REQUEST_TYPE,
+  },
+  // Seller dossier: Offline Payments proof, payment type and model, submitted for approval.
+  {
+    id: 'SELLER_OFFLINE_PAYMENT_SUBMIT',
+    method: 'POST',
+    pathPattern: /^\/api\/vendors\/[^/]+\/request-credit-approval\/?$/,
+    requestType: MOCK_DB_OVERLOAD_OFFLINE_PAYMENT_REQUEST_TYPE,
+  },
+]);
 /** Support chat endpoint (POST). It answers only when a support service is connected. */
 export const SUPPORT_CHAT_ENDPOINT = '/api/support-chat';
 /** How long the support chat widget shows the copied confirmation (ms). */

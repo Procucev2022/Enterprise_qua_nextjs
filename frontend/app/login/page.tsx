@@ -22,6 +22,7 @@ import {
   isDummyPincode,
 } from '@/lib/validationSchemas';
 import PasswordInput from '@/app/components/PasswordInput';
+import PincodeNotice from '@/app/components/PincodeNotice';
 import type { OtpDeliveryReport, UserSession } from '@/lib/types';
 import {
   Building2,
@@ -165,11 +166,14 @@ function LoginPageContent() {
   const [regPincodeError, setRegPincodeError] = useState<string | null>(null);
   const [regPincodeValidating, setRegPincodeValidating] = useState(false);
   const [regPincodePostOffices, setRegPincodePostOffices] = useState<PostOfficeDetail[]>([]);
+  // Set when the postal records service could not check the PIN. A notice, not an error: it does not block registration.
+  const [regPincodeNotice, setRegPincodeNotice] = useState<string | null>(null);
   const regPincodeDebounceRef = useRef<NodeJS.Timeout | null>(null);
 
   useEffect(() => {
     const raw = regPincode.trim();
     if (regPincodeDebounceRef.current) clearTimeout(regPincodeDebounceRef.current);
+    setRegPincodeNotice(null);
     if (!raw) {
       setRegPincodeError(null);
       setRegPincodeValidating(false);
@@ -193,7 +197,12 @@ function LoginPageContent() {
       regPincodeDebounceRef.current = setTimeout(async () => {
         try {
           const res = await validatePincode(raw);
-          if (!res.isValid) {
+          if (res.unverified) {
+            // Not checked by the postal service: City and State stay as typed, and registration is not blocked.
+            setRegPincodeError(null);
+            setRegPincodePostOffices([]);
+            setRegPincodeNotice(res.message || UI_STRINGS.pincodeVerification.unverified);
+          } else if (!res.isValid) {
             setRegPincodeError(res.message || 'Invalid PIN code');
             setRegPincodePostOffices([]);
           } else {
@@ -1202,6 +1211,7 @@ function LoginPageContent() {
                             {regPincodeError && regPincode.trim().length >= 6 && (
                               <p className="text-[11px] text-rose-500 font-medium mt-1.5">{regPincodeError}</p>
                             )}
+                            <PincodeNotice message={regPincodeError ? null : regPincodeNotice} />
                           </div>
                           <div>
                             <div className="flex items-center min-h-[20px]">

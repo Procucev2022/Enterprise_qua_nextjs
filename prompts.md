@@ -12422,6 +12422,50 @@ continue very fast as soon as ppossible still running from 12 hours
 \	ext
 How much time it taken please completed it rasie pr and ready to merge in test-v3
 \\n
+## 2026-12-17T12:20:44+05:30
+```text
+We don't need to store any Frontend logs if any especially in the database. Add this feature to delete frontend logs from anywhere in the application to be deleted. Logs should only be stored in cloudflare default logs
+```
+---
+## 2026-12-17T13:15:18+05:30
+```text
+Don't we have any frontend env file setuped in this code for localhost running?
+```
+---
+## 2026-12-17T13:27:22+05:30
+```text
+Too many unnecessary API call hits are happening, Can you please check & optimize
+```
+---
+## 2026-12-17T14:08:31+05:30
+```text
+Some error in searching the pincode, Can you check logs & fix it [screenshot: RFQ Details & Delivery Terms, Pincode / Zipcode "251002" marked Invalid with "Could not verify this PIN code with the postal records service. Check your connection and try again."]
+```
+---
+
+## 2026-12-17T15:00:31+05:30
+
+```text
+Can we integrate or access this API without SSL certifcate as well. Any work around if possible
+```
+
+---
+
+## 2026-12-17T15:09:07+05:30
+
+```text
+Any other workaround we have?
+```
+
+---
+
+## 2026-12-17T15:40:20+05:30
+
+```text
+ok, i would propose, first existing solution "postalpincode.in" api , then as a backup, option 1 , then one more backup as option 3.
+```
+
+---
 ## 2026-12-16T21:53:20+05:30
 
 ```text

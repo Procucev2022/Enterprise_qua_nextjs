@@ -4340,6 +4340,54 @@ export interface PincodeAutoFillFieldProps {
   notice: string | null;
 }
 
+/** Props for PincodeNotice, the note shown when the postal records service could not check a PIN code. */
+export interface PincodeNoticeProps {
+  /** The notice text; nothing is rendered when it is empty. */
+  message?: string | null;
+}
+
+/** One post office in a bundled PIN directory file: [office name, district index, state index]. */
+export type PincodeDirectoryOfficeEntry = [string, number, number];
+
+/**
+ * One file of the India Post PIN directory bundled with the frontend (public/pincodes): every PIN that
+ * starts with the same three digits. Built by scripts/generate-pincode-directory.cjs.
+ */
+export interface PincodeDirectoryShard {
+  /** File layout version; a reader ignores a file in a layout it does not know. */
+  format: number;
+  /** Date of the India Post data snapshot (YYYY.MM.DD). */
+  dataVersion: string;
+  /** District names, referenced by index from the office entries. */
+  districts: string[];
+  /** State names, referenced by index from the office entries. */
+  states: string[];
+  /** PIN -> its post offices. An index of -1 marks a district or state the source data does not give. */
+  pins: Record<string, PincodeDirectoryOfficeEntry[]>;
+}
+
+/** The parts of a live postal service record (api.postalpincode.in answers with an array of them) the PIN check reads. */
+export interface PostalServiceRecord {
+  Status?: string;
+  PostOffice?: unknown[] | null;
+}
+
+/** A PIN code lookup source that answered; its result goes to the form. */
+export interface PincodeLookupSourceAnswered<TResult> {
+  answered: true;
+  result: TResult;
+}
+
+/** A PIN code lookup source that could not answer, and why (for the logs). */
+export interface PincodeLookupSourceFailure {
+  answered: false;
+  reason: string;
+  details?: Record<string, unknown>;
+}
+
+/** How one PIN code lookup source (the live postal service or the bundled directory) answered. */
+export type PincodeLookupSourceAnswer<TResult> = PincodeLookupSourceAnswered<TResult> | PincodeLookupSourceFailure;
+
 /** Props for the shared Division multi-select and 3-character Category search selector component. */
 export interface VendorDivisionCategorySelectorProps {
   idPrefix: string;
@@ -4772,4 +4820,34 @@ export interface BuyerDashboardSuppliersMetrics {
   rfqCategoryBreakdown: BuyerDashboardCategoryPieSlice[];
   availableVendorCategories: BuyerDashboardCategoryPieSlice[];
   invitedVendorCategories: BuyerDashboardCategoryPieSlice[];
+}
+
+/** A request that the database overload experiment answers with a mocked reply (see lib/mockDbOverload.ts). */
+export type MockDbOverloadOperationId =
+  | 'ADMIN_ACCOUNT_CREATE'
+  | 'ADMIN_ACCOUNT_CONVERT_ROLE'
+  | 'ADMIN_ACCOUNT_DELETE'
+  | 'BUYER_OFFLINE_PAYMENT_SUBMIT'
+  | 'SELLER_OFFLINE_PAYMENT_SUBMIT';
+
+export interface MockDbOverloadOperation {
+  id: MockDbOverloadOperationId;
+  method: 'POST' | 'PATCH' | 'DELETE';
+  /** Tested against the request path without its query string. */
+  pathPattern: RegExp;
+  /** When set, only requests whose JSON body carries this `requestType` match. */
+  requestType?: string;
+}
+
+/** Body of the mocked reply: the shape the backend sends when Cloudflare D1 is overloaded. */
+export interface MockDbOverloadResponseBody {
+  success: false;
+  error: string;
+  retryable: true;
+}
+
+/** Per-entry options for the frontend logger. */
+export interface FrontendLogOptions {
+  /** Keep the entry in the browser console and log buffer; never send it to the backend. */
+  localOnly?: boolean;
 }

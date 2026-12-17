@@ -35,6 +35,7 @@ export function isDummyBuyerPan(pan: unknown): boolean {
 }
 import { logger } from '@/lib/logger';
 import AccountSecurityPanel from '@/app/components/AccountSecurityPanel';
+import PincodeNotice from '@/app/components/PincodeNotice';
 import { LoadingState, LoadingValue } from '@/app/components/LoadingIndicators';
 import type { BuyerProfileUpdatePayload, MajorMinorCategory, OrganizationType } from '@/lib/types';
 import {
@@ -105,12 +106,15 @@ export default function BuyerProfilePage() {
   const [pincodeError, setPincodeError] = useState<string | null>(null);
   const [pincodeValidating, setPincodeValidating] = useState(false);
   const [pincodePostOffices, setPincodePostOffices] = useState<PostOfficeDetail[]>([]);
+  // Set when the postal records service could not check the PIN. A notice, not an error: it does not block saving.
+  const [pincodeNotice, setPincodeNotice] = useState<string | null>(null);
   const pincodeDebounceRef = useRef<NodeJS.Timeout | null>(null);
 
   useEffect(() => {
     let isCurrentValidation = true;
     const raw = pincode.trim();
     if (pincodeDebounceRef.current) clearTimeout(pincodeDebounceRef.current);
+    setPincodeNotice(null);
     if (!raw) {
       setPincodeError(null);
       setPincodeValidating(false);
@@ -135,7 +139,12 @@ export default function BuyerProfilePage() {
         try {
           const res = await validatePincode(raw);
           if (!isCurrentValidation) return;
-          if (!res.isValid) {
+          if (res.unverified) {
+            // Not checked by the postal service: City and State stay as typed, and saving is not blocked.
+            setPincodeError(null);
+            setPincodePostOffices([]);
+            setPincodeNotice(res.message || UI_STRINGS.pincodeVerification.unverified);
+          } else if (!res.isValid) {
             setPincodeError(res.message || 'Invalid PIN code');
             setPincodePostOffices([]);
           } else {
@@ -980,6 +989,7 @@ export default function BuyerProfilePage() {
                     {pincodeError && pincode.trim().length >= 6 && (
                       <p className="text-[10px] text-rose-500 mt-0.5 font-medium">{pincodeError}</p>
                     )}
+                    <PincodeNotice message={pincodeError ? null : pincodeNotice} />
                   </div>
                   <div>
                     <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Country</label>

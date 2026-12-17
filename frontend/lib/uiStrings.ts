@@ -3970,6 +3970,8 @@ export const UI_STRINGS = {
     documentFileRequired: 'Choose a file, or enter its file name, before recording this document.',
     notConfirmed: 'The server did not confirm that the change was saved. Refresh the list and check before trying again.',
     requestFailedWithStatus: 'The request failed (HTTP {status}). Try again in a moment.',
+    // Same text as the backend's D1_OVERLOAD_CONFIG.MESSAGE. The database overload experiment shows it too.
+    databaseBusy: 'The database is busy handling other requests. Please retry in a few seconds.',
     inviteCountMissing: 'The server did not report how many vendors were invited. Refresh the RFQ to see the current invitations before trying again.',
     categoryUpdateNotConfirmed: 'The server did not confirm that the category update email was sent or queued.',
     whatsAppLinkOnly: 'WhatsApp was not sent by a provider. Open the link to send the message from your own WhatsApp.',
@@ -4006,7 +4008,10 @@ export const UI_STRINGS = {
 
   /** PIN code checks against the postal records service. */
   pincodeVerification: {
-    unverified: 'Could not verify this PIN code with the postal records service. Check your connection and try again.',
+    unverified:
+      'The postal records service is not responding, so this PIN code could not be checked and the location was not filled in. You can continue: enter the location by hand.',
+    unverifiedOffline:
+      'You appear to be offline, so this PIN code could not be checked. Check your connection, or continue and enter the location by hand.',
     unverifiedFillManually:
       'Could not verify this PIN code, so City and State were not filled in. Enter them by hand, or check your connection and try again.',
     checking: 'Checking',

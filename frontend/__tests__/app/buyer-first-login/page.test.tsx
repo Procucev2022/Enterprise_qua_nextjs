@@ -703,6 +703,57 @@ describe('BuyerFirstLoginPage', () => {
       }, { timeout: 5000 });
     });
 
+    // The postal records service could not be used (for example its TLS certificate expired): the PIN is
+    // neither confirmed nor rejected, so the buyer sees a notice, types City and State and can finish.
+    it.each([
+      ['the message the validator returned', UI_STRINGS.pincodeVerification.unverifiedOffline, UI_STRINGS.pincodeVerification.unverifiedOffline],
+      ['the default notice when the validator returned none', undefined, UI_STRINGS.pincodeVerification.unverified],
+    ])('shows %s when the postal service cannot check the PIN, with no Valid badge and no error', async (_case, message, expectedNotice) => {
+      (validatePincode as jest.Mock).mockResolvedValue({ isValid: false, unverified: true, message });
+
+      render(<BuyerFirstLoginPage />);
+      fireEvent.change(screen.getByPlaceholderText(UI_STRINGS.auth.buyerOnboarding.pincodePlaceholder), {
+        target: { value: '251002' },
+      });
+
+      expect(await screen.findByText(expectedNotice)).toHaveAttribute('role', 'status');
+      expect(screen.queryByText('Valid')).not.toBeInTheDocument();
+      expect(screen.queryByText('Invalid PIN code')).not.toBeInTheDocument();
+      expect(screen.getByPlaceholderText(UI_STRINGS.auth.buyerOnboarding.cityPlaceholder)).toHaveValue('');
+    });
+
+    it('completes onboarding with a PIN the postal service could not check and the location typed by hand', async () => {
+      (validatePincode as jest.Mock).mockResolvedValue({
+        isValid: false,
+        unverified: true,
+        message: UI_STRINGS.pincodeVerification.unverified,
+      });
+      (authClient.completeBuyerOnboarding as jest.Mock).mockResolvedValue({
+        success: true,
+        user: {
+          email: 'buyer@example.com',
+          role: 'buyer',
+          onboardingRequired: false,
+          passwordChangeRequired: false,
+          name: 'John Buyer',
+          orgName: 'Test Buyer Ltd',
+        },
+        token: 'new-jwt-token',
+      });
+
+      render(<BuyerFirstLoginPage />);
+      fillValidForm();
+      expect(await screen.findByText(UI_STRINGS.pincodeVerification.unverified)).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: UI_STRINGS.auth.buyerOnboarding.submitBtn }));
+
+      await waitFor(() =>
+        expect(authClient.completeBuyerOnboarding).toHaveBeenCalledWith(
+          expect.objectContaining({ pincode: '411001', city: 'Pune', state: 'Maharashtra' })
+        )
+      );
+    });
+
     it('successfully submits onboarding payload and redirects to buyer dashboard', async () => {
       const updatedUser = {
         email: 'buyer@example.com',

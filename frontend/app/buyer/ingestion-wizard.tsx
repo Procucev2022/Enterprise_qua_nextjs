@@ -40,6 +40,7 @@ import { withVendorFetchSignal } from '@/lib/vendorFetchSignal';
 import { useDebouncedValue } from '@/lib/useDebouncedValue';
 import { buildExtractionRequest } from '@/lib/documentExtraction';
 import ExpandableCellInput from '@/app/components/ExpandableCellInput';
+import PincodeNotice from '@/app/components/PincodeNotice';
 import {
   addManualRFQLineItem,
   createEmptyManualRFQForm,
@@ -509,11 +510,13 @@ export default function IngestionWizard({
   const [vendorFormPincodeError, setVendorFormPincodeError] = useState<string | null>(null);
   const [vendorFormPincodeValidating, setVendorFormPincodeValidating] = useState(false);
   const [vendorFormPincodePostOffices, setVendorFormPincodePostOffices] = useState<PostOfficeDetail[]>([]);
+  const [vendorFormPincodeNotice, setVendorFormPincodeNotice] = useState<string | null>(null);
   const vendorFormPincodeDebounceRef = useRef<NodeJS.Timeout | null>(null);
 
   useEffect(() => {
     const raw = vendorFormPincode.trim();
     if (vendorFormPincodeDebounceRef.current) clearTimeout(vendorFormPincodeDebounceRef.current);
+    setVendorFormPincodeNotice(null);
     if (!raw) {
       setVendorFormPincodeError(null);
       setVendorFormPincodeValidating(false);
@@ -537,7 +540,12 @@ export default function IngestionWizard({
       vendorFormPincodeDebounceRef.current = setTimeout(async () => {
         try {
           const res = await validatePincode(raw);
-          if (!res.isValid) {
+          if (res.unverified) {
+            // Not checked by the postal service: a notice, so adding the vendor is not blocked.
+            setVendorFormPincodeError(null);
+            setVendorFormPincodePostOffices([]);
+            setVendorFormPincodeNotice(res.message || UI_STRINGS.pincodeVerification.unverified);
+          } else if (!res.isValid) {
             setVendorFormPincodeError(res.message || 'Invalid PIN code');
             setVendorFormPincodePostOffices([]);
           } else {
@@ -1030,6 +1038,8 @@ export default function IngestionWizard({
   const [pincodeError, setPincodeError] = useState<string | null>(null);
   const [pincodeValidating, setPincodeValidating] = useState(false);
   const [pincodePostOffices, setPincodePostOffices] = useState<PostOfficeDetail[]>([]);
+  // Set when the postal records service could not check the PIN. A notice, not an error: it does not block the RFQ.
+  const [pincodeNotice, setPincodeNotice] = useState<string | null>(null);
   const pincodeDebounceRef = useRef<NodeJS.Timeout | null>(null);
   const lineItemsSectionRef = useRef<HTMLElement | null>(null);
   const lineItemsTableContainerRef = useRef<HTMLDivElement | null>(null);
@@ -1062,6 +1072,7 @@ export default function IngestionWizard({
     if (pincodeDebounceRef.current) {
       clearTimeout(pincodeDebounceRef.current);
     }
+    setPincodeNotice(null);
     if (!raw) {
       setPincodeError(null);
       setPincodeValidating(false);
@@ -1090,7 +1101,13 @@ export default function IngestionWizard({
       pincodeDebounceRef.current = setTimeout(async () => {
         try {
           const res = await validatePincode(raw);
-          if (!res.isValid) {
+          if (res.unverified) {
+            // The postal service could not check the PIN. It passed the format checks, so the buyer
+            // continues and types the delivery location; the PIN is not shown as valid and fills nothing.
+            setPincodeError(null);
+            setPincodePostOffices([]);
+            setPincodeNotice(res.message || UI_STRINGS.pincodeVerification.unverified);
+          } else if (!res.isValid) {
             setPincodeError(res.message || UI_STRINGS.manualRfq.deliveryPincodeInvalid);
             setPincodePostOffices([]);
             setForm((prev) => ({
@@ -1133,7 +1150,11 @@ export default function IngestionWizard({
     if (/^\d{6}$/.test(raw)) {
       try {
         const res = await validatePincode(raw);
-        if (res.isValid) {
+        if (res.unverified) {
+          setPincodeError(null);
+          setPincodePostOffices([]);
+          setPincodeNotice(res.message || UI_STRINGS.pincodeVerification.unverified);
+        } else if (res.isValid) {
           setPincodeError(null);
           const offices = res.postOffices || [];
           setPincodePostOffices(offices);
@@ -1775,6 +1796,7 @@ export default function IngestionWizard({
     setSelectedVendorIds([]);
     setHasExplicitVendorSelection(false);
     setPincodeError(null);
+    setPincodeNotice(null);
     setPincodePostOffices([]);
     if (fileInputRef.current) fileInputRef.current.value = '';
     if (supportingDocsInputRef.current) supportingDocsInputRef.current.value = '';
@@ -2205,6 +2227,7 @@ export default function IngestionWizard({
                   </div>
                 </div>
                 <FieldError message={formErrors.deliveryPincode || pincodeError || undefined} />
+                <PincodeNotice message={formErrors.deliveryPincode || pincodeError ? null : pincodeNotice} />
               </div>
 
               <div>
@@ -4085,6 +4108,7 @@ export default function IngestionWizard({
                   {vendorFormPincodeError && vendorFormPincode.trim().length >= 6 && (
                     <p className="text-[10px] text-rose-500 mt-0.5 font-medium">{vendorFormPincodeError}</p>
                   )}
+                  <PincodeNotice message={vendorFormPincodeError ? null : vendorFormPincodeNotice} />
                 </div>
               </div>
 

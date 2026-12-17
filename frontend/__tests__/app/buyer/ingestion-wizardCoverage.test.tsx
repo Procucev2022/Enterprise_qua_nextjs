@@ -724,6 +724,36 @@ describe('IngestionWizard coverage: add-vendor dialog', () => {
     );
   });
 
+  it.each([
+    ['the message the validator returned', UI_STRINGS.pincodeVerification.unverifiedOffline, UI_STRINGS.pincodeVerification.unverifiedOffline],
+    ['the default notice when the validator returned none', undefined, UI_STRINGS.pincodeVerification.unverified],
+  ])(
+    'shows %s when the postal service cannot check the vendor pincode, and still saves the vendor',
+    async (_case, message, expectedNotice) => {
+      const store = setupStore({ currentMode: 'mode_1' });
+      mockValidatePincode.mockResolvedValue({ isValid: false, unverified: true, message });
+      renderWizard();
+      const dialog = openAddVendorDialog();
+      fillVendorForm(dialog);
+
+      await act(async () => {
+        jest.advanceTimersByTime(400);
+      });
+
+      expect(within(dialog).getByText(expectedNotice)).toHaveAttribute('role', 'status');
+      expect(within(dialog).queryByText('Invalid')).not.toBeInTheDocument();
+      expect(within(dialog).queryByText('Valid')).not.toBeInTheDocument();
+
+      fireEvent.click(submitButton(dialog));
+      await waitFor(() =>
+        expect(store.addBuyerVendor).toHaveBeenCalledWith(
+          expect.objectContaining({ pincode: '411001', location: 'Pune, Maharashtra' })
+        )
+      );
+      expect(store.showToast).not.toHaveBeenCalledWith('Invalid Pincode', expect.anything(), 'warning');
+    }
+  );
+
   it('defaults the new vendor major category to IT when the taxonomy lists no majors', async () => {
     const store = setupStore({ currentMode: 'mode_1' });
     mockGetMajorCategories.mockReturnValue([]);
@@ -850,6 +880,81 @@ describe('IngestionWizard coverage: delivery pincode lookups', () => {
 
       expect(mockValidatePincode).toHaveBeenCalledWith('991234');
       expect(locationInput()).toHaveValue('Hazira Works');
+    });
+  });
+
+  // The postal records service could not be used (for example its TLS certificate expired): the PIN is
+  // neither confirmed nor rejected, so the buyer sees a notice, types the location and can still dispatch.
+  describe('when the postal service cannot check the PIN', () => {
+    const NOTICE_CASES: Array<[string, string | undefined, string]> = [
+      ['the message the validator returned', UI_STRINGS.pincodeVerification.unverifiedOffline, UI_STRINGS.pincodeVerification.unverifiedOffline],
+      ['the default notice when the validator returned none', undefined, UI_STRINGS.pincodeVerification.unverified],
+    ];
+
+    it.each(NOTICE_CASES)('shows %s after the typing debounce and keeps the typed location', async (_case, message, expectedNotice) => {
+      mockValidatePincode.mockResolvedValue({ isValid: false, unverified: true, message });
+      renderWizard();
+      fireEvent.change(locationInput(), { target: { value: 'Aligarh Works' } });
+      fireEvent.change(pincodeInput(), { target: { value: '251002' } });
+
+      await act(async () => {
+        jest.advanceTimersByTime(400);
+      });
+
+      expect(mockValidatePincode).toHaveBeenCalledWith('251002');
+      expect(screen.getByText(expectedNotice)).toHaveAttribute('role', 'status');
+      expect(screen.queryByText('Invalid')).not.toBeInTheDocument();
+      expect(screen.queryByText('Valid')).not.toBeInTheDocument();
+      expect(locationInput()).toHaveValue('Aligarh Works');
+    });
+
+    it.each(NOTICE_CASES)('shows %s on blur and keeps the typed location', async (_case, message, expectedNotice) => {
+      mockValidatePincode.mockResolvedValue({ isValid: false, unverified: true, message });
+      renderWizard();
+      fireEvent.change(locationInput(), { target: { value: 'Aligarh Works' } });
+      fireEvent.change(pincodeInput(), { target: { value: '251002' } });
+
+      fireEvent.blur(pincodeInput());
+      await flushAsync();
+
+      expect(mockValidatePincode).toHaveBeenCalledTimes(1);
+      expect(screen.getByText(expectedNotice)).toHaveAttribute('role', 'status');
+      expect(screen.queryByText('Invalid')).not.toBeInTheDocument();
+      expect(locationInput()).toHaveValue('Aligarh Works');
+    });
+
+    it('removes the notice once the buyer types a different PIN', async () => {
+      mockValidatePincode.mockResolvedValue({ isValid: false, unverified: true, message: UI_STRINGS.pincodeVerification.unverified });
+      renderWizard();
+      fireEvent.change(pincodeInput(), { target: { value: '251002' } });
+      await act(async () => {
+        jest.advanceTimersByTime(400);
+      });
+      expect(screen.getByText(UI_STRINGS.pincodeVerification.unverified)).toBeInTheDocument();
+
+      fireEvent.change(pincodeInput(), { target: { value: '25100' } });
+
+      expect(screen.queryByText(UI_STRINGS.pincodeVerification.unverified)).not.toBeInTheDocument();
+    });
+
+    it('dispatches the RFQ with the unchecked PIN and the location the buyer typed', async () => {
+      setupStore();
+      mockValidatePincode.mockResolvedValue({ isValid: false, unverified: true, message: UI_STRINGS.pincodeVerification.unverified });
+      renderWizard();
+      chooseSourcingMode('mode_2');
+      fillValidForm();
+      fireEvent.change(locationInput(), { target: { value: 'Aligarh Works' } });
+      fireEvent.change(pincodeInput(), { target: { value: '251002' } });
+      await act(async () => {
+        jest.advanceTimersByTime(400);
+      });
+      expect(screen.getByText(UI_STRINGS.pincodeVerification.unverified)).toBeInTheDocument();
+
+      await dispatchRfq();
+
+      expect(mockCreateRFQ.mock.calls[0][0]).toEqual(
+        expect.objectContaining({ deliveryPincode: '251002', deliveryLocation: 'Aligarh Works' })
+      );
     });
   });
 });
