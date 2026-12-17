@@ -162,6 +162,34 @@ describe('Vendor RFQ Credit Sync, Unlimited Tier, & Reconciliation', () => {
 
     const task = await internalTaskQueries.getInternalTaskById('task-1');
     expect(task.current_account_credits).toBe(1098);
+
+    // Also cover approved task snapshot hydration & empty-ledger fallback in getInternalTaskById
+    jest.spyOn(pool, 'query').mockImplementation(async (sql) => {
+      if (sql.includes('FROM internal_tasks')) {
+        return {
+          rows: [{
+            id: 'task-2',
+            task_number: 'TASK-2',
+            title: 'Add Credits',
+            status: 'Closed',
+            approval_status: 'APPROVED',
+            credit_account_type: 'SELLER',
+            credit_account_id: vendor.id,
+            credit_quantity: 100,
+            raw: JSON.stringify({ approval_previous_balance: 81, approval_updated_balance: 181 }),
+          }],
+        };
+      }
+      if (sql.includes('FROM internal_task_activities')) return { rows: [] };
+      if (sql.includes('FROM vendor_credit_transactions')) return { rows: [{ ledger_count: 0, ledger_balance: 0 }] };
+      if (sql.includes('FROM vendors')) return { rows: [{ credits: 181 }] };
+      return { rows: [] };
+    });
+
+    const approvedTask = await internalTaskQueries.getInternalTaskById('task-2');
+    expect(approvedTask.current_account_credits).toBe(181);
+    expect(approvedTask.approval_previous_balance).toBe(81);
+    expect(approvedTask.approval_updated_balance).toBe(181);
   });
 
   test('reconcileVendorCredits builds safe repair plan for positive-amount deductions and drifted balances', async () => {
