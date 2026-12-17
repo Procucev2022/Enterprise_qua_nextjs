@@ -12465,4 +12465,56 @@ After all done create the pr and pass all the coverages and ready to merge in te
 
 ```text
 why it is showing DB Error please fix in 5 minutes because approve the credits are working?
+**Timestamp**: 2026-12-17T10:30:37+05:30
+
+```text
+identify the root cause of this issue first 
+Inspect the entire RFQ credit, billing, subscription tier, and credit-approval codebase (frontend components/hooks, backend APIs/services, database tables/migrations, and ledger/transaction logic) to find why vendor RFQ credit counts are out of sync (`1081` in navbar vs. `1078` in billing/usage summary, `83` balance after a `100` credit top-up, `22 USED` vs. visible ledger entries, stale `Current Available Balance` in credit approval tasks, and credit consumption on an `UNLIMITED` plan tier).
+
+Fix the root causes cleanly, reconcile existing records safely, and add strict safeguards so this issue cannot recur.
+
+### 1. Root-Cause Audit & Single Source of Truth
+- Trace every place where vendor RFQ credits are stored, read, credited, debited, or displayed:
+  - Top navigation bar credit badge (`RFQ Credits`)
+  - Vendor Billing & RFQ Credit History page (`/vendor/billing-history?tab=credits`, `Available RFQ Credits`, `Total Credits Allocated`, `Credits Consumed`, and transaction table)
+  - Credit Management approval/task drawers (`Current Available Balance` and `Projected Post-Approval Balance`)
+  - Quotation unlock / submission / top-up handlers
+- Identify why top-ups, deductions, and summary counters diverge (e.g., direct balance column mutations not wrapped in a transaction with ledger inserts, duplicate/missing ledger entries, stale cached responses, or differing formulas between `allocated - consumed` and `availableBalance`).
+
+### 2. Fix Credit Accounting, Ledger Integrity & Unlimited Plan Behavior
+- **Atomic Ledger + Balance Updates:** Wrap all credit top-ups, reversals, and consumption deductions in a single database transaction that writes an immutable ledger entry (with `balanceBefore`, `delta`, `balanceAfter`, `idempotencyKey` / `taskId` / `referenceId`, and `status`) and updates the account balance atomically.
+- **Idempotency & Concurrency Protection:** Prevent duplicate credit additions or double deductions from retries, double-clicks, or concurrent approval task executions using unique idempotency/transaction keys and row-level locking (`SELECT ... FOR UPDATE` or atomic conditional updates).
+- **Consistent Read Model:** Ensure the top navbar badge, Billing & RFQ Credit History cards (`Available RFQ Credits`, `Total Credits Allocated`, `Credits Consumed`), and Credit Management approval tasks read from the same authoritative reconciled source (and invalidate/refetch relevant client caches immediately after top-up approval or credit consumption).
+- **Verify `UNLIMITED` Plan Tier Rules:** Check how `UNLIMITED` (`Open Marketplace`) tier entitlements are supposed to behave—either bypass credit deductions/0-credit blocking when the account/plan is truly unlimited, or clarify/enforce plan tier vs. credit quota rules consistently across backend and UI.
+
+### 3. Safe Reconciliation & Automated Regression Tests
+- Provide a safe, idempotent reconciliation/backfill script or migration check (with dry-run support) to audit and reconcile inconsistent ledger/balance entries without corrupting valid `COMPLETED` transactions.
+- Add unit and integration tests covering:
+  - Top-up (`+100`, `+1000`) and deduction (`-1`, `0`) transactions keeping navbar, billing summary, ledger `balanceAfter`, and approval task balances strictly equal.
+  - Retry/duplicate top-up or unlock requests remaining idempotent.
+  - `UNLIMITED` tier accounts not getting stuck at `0` credits or unexpectedly losing credits.
+- Run type-checking, linting, and test suites, and summarize every root cause found, every file changed, and how future drift is prevented.
+
+
+Create the pr and pass all the coverages
+```
+
+---
+
+### Prompt 532
+
+**Timestamp**: 2026-12-17T13:08:56+05:30
+
+```text
+pass all the covergaes very fast in 10minutes only
+```
+
+---
+
+### Prompt 533
+
+**Timestamp**: 2026-12-17T13:23:28+05:30
+
+```text
+Solve gemini pr check and conversation resolve also pass all the coverages in 10 minutes
 ```

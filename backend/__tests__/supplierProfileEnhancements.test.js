@@ -283,7 +283,7 @@ describe('supplierProfileEnhancements & vendorDossierExtensions', () => {
       expect(resPay.json).toHaveBeenCalledWith(expect.objectContaining({ success: true }));
     });
 
-    test('getCreditHistory exercises totalConsumed fallback when transactions have no consumed entries', async () => {
+    test('getCreditHistory uses ledger as single source of truth when ledger rows exist', async () => {
       jest.spyOn(domainQueries, 'getVendorCreditTransactionsFromDB').mockResolvedValue([
         { id: 'tx-no-consume', transaction_type: 'INITIAL_ALLOCATION', amount: 15, balance_after: 15 },
       ]);
@@ -293,7 +293,8 @@ describe('supplierProfileEnhancements & vendorDossierExtensions', () => {
       expect(res.json).toHaveBeenCalledWith(
         expect.objectContaining({
           summary: expect.objectContaining({
-            totalCreditsConsumed: 3,
+            totalCreditsConsumed: 0,
+            currentCreditBalance: 15,
           }),
         })
       );
@@ -873,7 +874,8 @@ describe('supplierProfileEnhancements & vendorDossierExtensions', () => {
         isSubscribed: false,
       });
       jest.spyOn(domainQueries, 'getVendorCreditTransactionsFromDB').mockResolvedValue([
-        { id: 'tx-f1', transaction_type: 'RFQ_UNLOCK', amount: -1, balance_after: 3 },
+        { id: 'tx-init', transaction_type: 'INITIAL_ALLOCATION', amount: 5, balance_after: 5, created_at: '2026-12-01T00:00:00Z' },
+        { id: 'tx-f1', transaction_type: 'RFQ_UNLOCK', amount: -1, balance_after: 4, created_at: '2026-12-02T00:00:00Z' },
       ]);
       const commHistorySpy = jest.spyOn(paymentDuesQueries, 'getCommunicationHistory').mockResolvedValue([]);
 

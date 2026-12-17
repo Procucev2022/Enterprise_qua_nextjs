@@ -96,6 +96,7 @@ export default function Header() {
     remainingFreeRFQs,
     activeSubscription,
     vendorFreeCreditsRemaining,
+    vendorIsUnlimited,
     vendorSubscription,
     isLoadingActiveBuyerAccount,
     isLoadingVendorCredits,
@@ -106,10 +107,16 @@ export default function Header() {
 
   // The balance is unknown until the first read returns. A balance already on screen stays
   // visible while it is refreshed, and a failed read leaves it null, shown as "not reported".
-  const vendorCreditsLoading = Boolean(isLoadingVendorCredits) && vendorFreeCreditsRemaining == null;
+  const isUnlimitedVendorPlan = Boolean(
+    vendorIsUnlimited ||
+    String(vendorSubscription || '').trim().toLowerCase() === 'unlimited'
+  );
+  const vendorCreditsLoading = Boolean(isLoadingVendorCredits) && vendorFreeCreditsRemaining == null && !isUnlimitedVendorPlan;
   // Red only once a real balance of 0 has loaded. A balance still loading is null, so never red.
-  const vendorCreditsExhausted = vendorFreeCreditsRemaining != null && vendorFreeCreditsRemaining <= 0;
-  const vendorCreditsTitle = vendorCreditsLoading
+  const vendorCreditsExhausted = !isUnlimitedVendorPlan && vendorFreeCreditsRemaining != null && vendorFreeCreditsRemaining <= 0;
+  const vendorCreditsTitle = isUnlimitedVendorPlan
+    ? 'RFQ Credits: Unlimited plan active. Click to view credit usage history.'
+    : vendorCreditsLoading
     ? UI_STRINGS.loadingStates.messages.credits
     : vendorFreeCreditsRemaining == null
     ? `RFQ Credits: ${UI_STRINGS.headerNav.creditBalanceUnknown}`
@@ -458,7 +465,7 @@ export default function Header() {
                 }`}
               >
                 <LoadingValue loading={vendorCreditsLoading} size={11} label={UI_STRINGS.loadingStates.messages.credits}>
-                  {vendorFreeCreditsRemaining ?? UI_STRINGS.headerNav.creditBalanceUnknown}
+                  {isUnlimitedVendorPlan ? 'Unlimited' : (vendorFreeCreditsRemaining ?? UI_STRINGS.headerNav.creditBalanceUnknown)}
                 </LoadingValue>
               </span>
             </div>

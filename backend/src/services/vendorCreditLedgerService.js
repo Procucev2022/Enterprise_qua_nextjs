@@ -174,6 +174,16 @@ async function reconcileCreditsSnapshotWithLedger(vendorId, creditsInfo, deps = 
   const pool = deps.pool || require('../db/pool');
   const domainQueries = deps.domainQueries || require('../db/domainQueries');
   const logger = deps.logger || require('./loggerService').logger;
+  const isUnlimited = Boolean(
+    info.isUnlimited ||
+    info.hasUnlimitedDownloads ||
+    String(info.subscriptionPlan || '').trim().toLowerCase() === 'unlimited'
+  );
+  if (isUnlimited) {
+    info.isUnlimited = true;
+    info.hasUnlimitedDownloads = true;
+    info.isSubscribed = true;
+  }
   if (!vendorId || !pool.hasStorage() || typeof domainQueries.getVendorCreditTransactionsFromDB !== 'function') {
     return info;
   }
