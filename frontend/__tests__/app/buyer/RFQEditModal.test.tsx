@@ -13,6 +13,12 @@ jest.mock('@/lib/rfqClient', () => ({
   classifyLineItems: jest.fn(),
 }));
 
+// The real PIN code validator runs (against the mocked fetch); wrapping it lets one test shape its answer.
+jest.mock('@/lib/validationSchemas', () => {
+  const actual = jest.requireActual('@/lib/validationSchemas');
+  return { ...actual, validatePincode: jest.fn(actual.validatePincode) };
+});
+
 const rfqClient = require('@/lib/rfqClient');
 
 const EDIT = UI_STRINGS.rfqEdit;
@@ -625,6 +631,43 @@ describe('RFQEditModal: commercial and delivery', () => {
     expect(fireEvent.keyDown(budgetInput, { key: '₹' })).toBe(false);
     expect(fireEvent.keyDown(budgetInput, { key: '$' })).toBe(false);
     expect(fireEvent.keyDown(budgetInput, { key: '1' })).toBe(true);
+  });
+});
+
+// The postal records service could not be used (for example its TLS certificate expired): the PIN is
+// neither confirmed nor rejected, so the buyer sees a notice and can still save the edit.
+describe('RFQEditModal: a PIN code the postal service cannot check', () => {
+  const originalFetch = global.fetch;
+
+  afterEach(() => {
+    global.fetch = originalFetch;
+    jest.restoreAllMocks();
+  });
+
+  it('shows a notice instead of an error, keeps the location and still saves the new PIN', async () => {
+    // What the browser reports when it refuses the service's certificate.
+    global.fetch = jest.fn().mockRejectedValue(new TypeError('Failed to fetch'));
+    renderEdit();
+
+    fireEvent.change(screen.getByLabelText(EDIT.deliveryPincodeLabel), { target: { value: '251002' } });
+
+    expect(await screen.findByText(UI_STRINGS.pincodeVerification.unverified)).toHaveAttribute('role', 'status');
+    expect(screen.queryByText('Invalid')).not.toBeInTheDocument();
+    expect(screen.queryByText('Valid')).not.toBeInTheDocument();
+    expect(screen.getByLabelText(EDIT.deliveryLocationLabel)).toHaveValue('Navi Mumbai Plant, Gate 3');
+
+    clickSave();
+
+    await waitFor(() => expect(onSave).toHaveBeenCalledWith('RFQ260409000512', { deliveryPincode: '251002' }));
+  });
+
+  it('shows the default notice when the validator returns no message', async () => {
+    jest.mocked(validationSchemas.validatePincode).mockResolvedValueOnce({ isValid: false, unverified: true });
+    renderEdit();
+
+    fireEvent.change(screen.getByLabelText(EDIT.deliveryPincodeLabel), { target: { value: '251002' } });
+
+    expect(await screen.findByText(UI_STRINGS.pincodeVerification.unverified)).toHaveAttribute('role', 'status');
   });
 });
 

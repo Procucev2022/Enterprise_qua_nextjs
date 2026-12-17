@@ -4005,7 +4005,10 @@ export const UI_STRINGS = {
 
   /** PIN code checks against the postal records service. */
   pincodeVerification: {
-    unverified: 'Could not verify this PIN code with the postal records service. Check your connection and try again.',
+    unverified:
+      'The postal records service is not responding, so this PIN code could not be checked and the location was not filled in. You can continue: enter the location by hand.',
+    unverifiedOffline:
+      'You appear to be offline, so this PIN code could not be checked. Check your connection, or continue and enter the location by hand.',
     unverifiedFillManually:
       'Could not verify this PIN code, so City and State were not filled in. Enter them by hand, or check your connection and try again.',
     checking: 'Checking',

@@ -67,6 +67,7 @@ import { createRFQ, extractLineItemsFromDocument, classifyLineItems, fetchAllVen
 import { buildExtractionRequest } from '@/lib/documentExtraction';
 import RfqUpgradePlanModal from './RfqUpgradePlanModal';
 import RequiredMarker from '@/app/components/RequiredMarker';
+import PincodeNotice from '@/app/components/PincodeNotice';
 import CategorySearchInput from '@/app/components/CategorySearchInput';
 import CurrencySelectorFields from '@/app/components/CurrencySelectorFields';
 import ExpandableCellInput from '@/app/components/ExpandableCellInput';
@@ -346,6 +347,8 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
   const [pincodeError, setPincodeError] = useState<string | null>(null);
   const [pincodeValidating, setPincodeValidating] = useState(false);
   const [pincodePostOffices, setPincodePostOffices] = useState<PostOfficeDetail[]>([]);
+  // Set when the postal records service could not check the PIN. A notice, not an error: it does not block the RFQ.
+  const [pincodeNotice, setPincodeNotice] = useState<string | null>(null);
   const pincodeDebounceRef = useRef<NodeJS.Timeout | null>(null);
 
   const validation = useMemo(() => validateManualRFQForm(form, pincodeError, pincodePostOffices), [form, pincodeError, pincodePostOffices]);
@@ -445,6 +448,7 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
     if (pincodeDebounceRef.current) {
       clearTimeout(pincodeDebounceRef.current);
     }
+    setPincodeNotice(null);
     if (!raw) {
       setPincodeError(null);
       setPincodeValidating(false);
@@ -473,7 +477,13 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
       pincodeDebounceRef.current = setTimeout(async () => {
         try {
           const res = await validatePincode(raw);
-          if (!res.isValid) {
+          if (res.unverified) {
+            // The postal service could not check the PIN. It passed the format checks, so the buyer
+            // continues and types the delivery location; the PIN is not shown as valid and fills nothing.
+            setPincodeError(null);
+            setPincodePostOffices([]);
+            setPincodeNotice(res.message || UI_STRINGS.pincodeVerification.unverified);
+          } else if (!res.isValid) {
             setPincodeError(res.message || UI_STRINGS.manualRfq.deliveryPincodeInvalid);
             setPincodePostOffices([]);
             setForm((prev) => ({ ...prev, deliveryLocation: '' }));
@@ -513,7 +523,11 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
     if (/^\d{6}$/.test(raw)) {
       try {
         const res = await validatePincode(raw);
-        if (res.isValid) {
+        if (res.unverified) {
+          setPincodeError(null);
+          setPincodePostOffices([]);
+          setPincodeNotice(res.message || UI_STRINGS.pincodeVerification.unverified);
+        } else if (res.isValid) {
           setPincodeError(null);
           const offices = res.postOffices || [];
           setPincodePostOffices(offices);
@@ -1367,6 +1381,7 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
                 </div>
               </div>
               <FieldError message={formErrors.deliveryPincode || pincodeError || undefined} />
+              <PincodeNotice message={formErrors.deliveryPincode || pincodeError ? null : pincodeNotice} />
             </div>
 
             {/* Delivery Location */}

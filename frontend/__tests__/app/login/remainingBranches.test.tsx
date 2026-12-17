@@ -207,6 +207,31 @@ describe('registration pincode validation', () => {
     await act(async () => { await jest.advanceTimersByTimeAsync(350); });
     expect(validatePincode).toHaveBeenCalledTimes(2);
   });
+
+  // The postal records service could not be used (for example its TLS certificate expired): the PIN is
+  // neither confirmed nor rejected, so registration shows a notice and still sends the verification codes.
+  test.each([
+    ['the message the validator returned', UI_STRINGS.pincodeVerification.unverifiedOffline, UI_STRINGS.pincodeVerification.unverifiedOffline],
+    ['the default notice when the validator returned none', undefined, UI_STRINGS.pincodeVerification.unverified],
+  ])('shows %s and still requests the verification codes when the postal service cannot check the PIN', async (_case, message, expectedNotice) => {
+    jest.useFakeTimers();
+    jest.mocked(validatePincode).mockResolvedValue({ isValid: false, unverified: true, message });
+    jest.mocked(authClient.requestOtp).mockResolvedValue({ success: true });
+    const { container } = render(<LoginPage />);
+    openRegister();
+    fillRegistration();
+    await act(async () => { await jest.advanceTimersByTimeAsync(350); });
+
+    expect(screen.getByText(expectedNotice)).toHaveAttribute('role', 'status');
+    expect(screen.queryByText('Valid')).not.toBeInTheDocument();
+    expect(document.getElementById('reg-pincode')).not.toHaveClass('border-red-400');
+    expect(document.getElementById('reg-city')).toHaveValue('Pune');
+
+    await act(async () => { submit(container); });
+
+    expect(authClient.requestOtp).toHaveBeenCalledWith(SESSION.email, '9876543210', 'buyer', true);
+    expect(showToast).not.toHaveBeenCalledWith(UI_STRINGS.auth.registrationFailedTitle, expect.any(String), 'warning');
+  });
 });
 
 describe('registration validation and OTP retry boundaries', () => {

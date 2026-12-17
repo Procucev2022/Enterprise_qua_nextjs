@@ -4333,6 +4333,12 @@ export interface PincodeAutoFillFieldProps {
   notice: string | null;
 }
 
+/** Props for PincodeNotice, the note shown when the postal records service could not check a PIN code. */
+export interface PincodeNoticeProps {
+  /** The notice text; nothing is rendered when it is empty. */
+  message?: string | null;
+}
+
 /** Props for the shared Division multi-select and 3-character Category search selector component. */
 export interface VendorDivisionCategorySelectorProps {
   idPrefix: string;

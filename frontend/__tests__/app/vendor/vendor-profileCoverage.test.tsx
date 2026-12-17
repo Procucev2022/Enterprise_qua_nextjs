@@ -451,6 +451,26 @@ describe('VendorProfilePage extended coverage (mocked store)', () => {
       expect(mockedValidatePincode).toHaveBeenCalledTimes(1);
       expect(mockedValidatePincode).toHaveBeenCalledWith('400054');
     });
+
+    // The postal records service could not be used (for example its TLS certificate expired): the PIN is
+    // neither confirmed nor rejected, so City and State stay as typed and a notice explains why.
+    it.each([
+      ['the message the validator returned', UI_STRINGS.pincodeVerification.unverifiedOffline, UI_STRINGS.pincodeVerification.unverifiedOffline],
+      ['the default notice when the validator returned none', undefined, UI_STRINGS.pincodeVerification.unverified],
+    ])('shows %s when the postal service cannot check the PIN code, with no error', async (_case, message, expectedNotice) => {
+      mockedValidatePincode.mockResolvedValue({ isValid: false, unverified: true, message });
+      await renderPage();
+      setField(LABEL.city, 'Existing City');
+
+      setField(LABEL.pincode, '251002');
+      await advanceTimers(350);
+
+      expect(screen.getByText(expectedNotice)).toHaveAttribute('role', 'status');
+      expect(screen.queryByText('Invalid')).not.toBeInTheDocument();
+      expect(screen.queryByText('Valid')).not.toBeInTheDocument();
+      expect(inputForLabel(LABEL.pincode)).not.toHaveClass('border-rose-400');
+      expect(inputForLabel(LABEL.city)).toHaveValue('Existing City');
+    });
   });
 
   describe('loading the vendor profile', () => {
@@ -849,6 +869,25 @@ describe('VendorProfilePage extended coverage (mocked store)', () => {
       expect(showToast).toHaveBeenCalledWith('Validation Error', 'Invalid or dummy PIN code', 'warning');
       expect(requestsMatching('PUT', /\/api\/vendors\//)).toHaveLength(0);
       expect(addAuditLog).not.toHaveBeenCalled();
+    });
+
+    it('saves the profile with a PIN code the postal service could not check', async () => {
+      mockedValidatePincode.mockResolvedValue({
+        isValid: false,
+        unverified: true,
+        message: UI_STRINGS.pincodeVerification.unverified,
+      });
+      useAppState({ categoryTaxonomy: ELECTRICAL_ONLY });
+      installVendorApi({ loadProfile: reply({ success: true, data: VENDOR_RECORD }) });
+      await renderPage();
+      setField(LABEL.pincode, '251002');
+      expect(await screen.findByText(UI_STRINGS.pincodeVerification.unverified)).toBeInTheDocument();
+
+      await saveProfile();
+
+      expect(showToast).not.toHaveBeenCalledWith('Validation Error', expect.any(String), 'warning');
+      const [profileUpdate] = requestsMatching('PUT', /\/api\/vendors\/v-100$/);
+      expect(profileUpdate.body).toEqual(expect.objectContaining({ pincode: '251002' }));
     });
 
     it('saves the profile then its categories, and reports the result to the store', async () => {

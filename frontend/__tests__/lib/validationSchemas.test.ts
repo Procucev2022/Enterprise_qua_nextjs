@@ -764,6 +764,130 @@ describe('validatePincode unverified state', () => {
   });
 });
 
+// The browser calls the postal records service directly, so the backend never sees its failures.
+// validatePincode reports them through the frontend logger, at most once a minute.
+describe('validatePincode postal service outage reporting', () => {
+  const POSTAL_SERVICE = 'https://api.postalpincode.in/pincode';
+  const WARNING = 'Postal PIN code service could not be used; the PIN was checked for format only';
+  const originalFetch = global.fetch;
+
+  afterEach(() => {
+    global.fetch = originalFetch;
+    jest.restoreAllMocks();
+  });
+
+  /**
+   * A fresh copy of the validator and its logger, so the once-a-minute throttle starts clear in each
+   * test. The logger keeps its entries local, so no test posts to /api/logs.
+   */
+  function loadFreshValidator() {
+    const fresh: { validate?: typeof validatePincode; warn?: jest.SpyInstance } = {};
+    jest.isolateModules(() => {
+      const { logger } = require('../../lib/logger') as typeof import('../../lib/logger');
+      logger.isRemoteSyncEnabled = false;
+      fresh.warn = jest.spyOn(logger, 'warn');
+      fresh.validate = (require('../../lib/validationSchemas') as typeof import('../../lib/validationSchemas')).validatePincode;
+    });
+    if (!fresh.validate || !fresh.warn) throw new Error('The validator did not load');
+    return { validate: fresh.validate, warn: fresh.warn };
+  }
+
+  test('logs one PINCODE_VERIFICATION warning a minute while the service keeps failing', async () => {
+    const { validate, warn } = loadFreshValidator();
+    // What the browser reports when it refuses the service's expired TLS certificate.
+    global.fetch = jest.fn().mockRejectedValue(new TypeError('Failed to fetch'));
+    const now = jest.spyOn(Date, 'now');
+
+    now.mockReturnValue(1_000_000);
+    const first = await validate('251002');
+    now.mockReturnValue(1_000_000 + 59_999);
+    await validate('251002');
+
+    expect(first).toEqual({ isValid: false, unverified: true, message: UI_STRINGS.pincodeVerification.unverified });
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(
+      WARNING,
+      { reason: 'REQUEST_FAILED', service: POSTAL_SERVICE, errorName: 'TypeError', errorMessage: 'Failed to fetch' },
+      'PINCODE_VERIFICATION'
+    );
+
+    now.mockReturnValue(1_000_000 + 60_000);
+    await validate('251002');
+
+    expect(warn).toHaveBeenCalledTimes(2);
+  });
+
+  test('records the HTTP status when the service answers with an error', async () => {
+    const { validate, warn } = loadFreshValidator();
+    global.fetch = jest.fn().mockResolvedValue({ ok: false, status: 503, json: async () => ({}) } as Response);
+
+    const res = await validate('251002');
+
+    expect(res).toEqual({ isValid: false, unverified: true, message: UI_STRINGS.pincodeVerification.unverified });
+    expect(warn).toHaveBeenCalledWith(
+      WARNING,
+      { reason: 'HTTP_ERROR', service: POSTAL_SERVICE, status: 503 },
+      'PINCODE_VERIFICATION'
+    );
+  });
+
+  test('records an answer that is not a list of postal records', async () => {
+    const { validate, warn } = loadFreshValidator();
+    global.fetch = jest.fn().mockResolvedValue({ ok: true, json: async () => ({ Message: 'Rate limited' }) } as Response);
+
+    const res = await validate('251002');
+
+    expect(res.unverified).toBe(true);
+    expect(warn).toHaveBeenCalledWith(WARNING, { reason: 'UNEXPECTED_RESPONSE', service: POSTAL_SERVICE }, 'PINCODE_VERIFICATION');
+  });
+
+  test('records a failure that is not an Error object', async () => {
+    const { validate, warn } = loadFreshValidator();
+    global.fetch = jest.fn().mockRejectedValue('socket hang up');
+
+    await validate('251002');
+
+    expect(warn).toHaveBeenCalledWith(
+      WARNING,
+      { reason: 'REQUEST_FAILED', service: POSTAL_SERVICE, errorName: 'UnknownError', errorMessage: 'socket hang up' },
+      'PINCODE_VERIFICATION'
+    );
+  });
+
+  test('logs nothing when the service answers, even when the PIN is not in its records', async () => {
+    const { validate, warn } = loadFreshValidator();
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      json: async () => [{ Status: 'Error', PostOffice: null }],
+    } as Response);
+
+    const res = await validate('400799');
+
+    expect(res).toEqual({ isValid: false, message: UI_STRINGS.pincodeVerification.notFound });
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  test('tells a user whose browser is offline to check the connection', async () => {
+    const { validate } = loadFreshValidator();
+    jest.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(false);
+    global.fetch = jest.fn().mockRejectedValue(new TypeError('Failed to fetch'));
+
+    const res = await validate('251002');
+
+    expect(res).toEqual({ isValid: false, unverified: true, message: UI_STRINGS.pincodeVerification.unverifiedOffline });
+  });
+
+  test('uses the service-unavailable notice where the runtime has no navigator', async () => {
+    const { validate } = loadFreshValidator();
+    jest.spyOn(window, 'navigator', 'get').mockReturnValue(undefined as unknown as Navigator);
+    global.fetch = jest.fn().mockRejectedValue(new TypeError('fetch failed'));
+
+    const res = await validate('251002');
+
+    expect(res).toEqual({ isValid: false, unverified: true, message: UI_STRINGS.pincodeVerification.unverified });
+  });
+});
+
 describe('validationSchemas exported boundaries', () => {
   test('pins the account, identity and OTP boundaries', () => {
     expect(PASSWORD_MIN_LENGTH).toBe(8);
@@ -805,7 +929,7 @@ describe('validationSchemas edge branches', () => {
     expect(validateFormData(schema, { flag: 42 })).toEqual({ isValid: true, fieldErrors: {} });
   });
 
-  test('reports the PIN as unverified when the request cannot be set up, and sends nothing', async () => {
+  test('reports the PIN as unverified when the request cannot be set up, and never calls the postal service', async () => {
     const originalAbortController = global.AbortController;
     const originalFetch = global.fetch;
     global.AbortController = (function unavailableAbortController() {
@@ -815,7 +939,11 @@ describe('validationSchemas edge branches', () => {
     try {
       const res = await validatePincode('400701');
       expect(res).toEqual({ isValid: false, unverified: true, message: UI_STRINGS.pincodeVerification.unverified });
-      expect(global.fetch).not.toHaveBeenCalled();
+      // The outage warning may post to /api/logs; nothing may go to the postal service.
+      const postalRequests = (global.fetch as jest.Mock).mock.calls.filter(([url]) =>
+        String(url).startsWith('https://api.postalpincode.in/')
+      );
+      expect(postalRequests).toHaveLength(0);
     } finally {
       global.AbortController = originalAbortController;
       global.fetch = originalFetch;

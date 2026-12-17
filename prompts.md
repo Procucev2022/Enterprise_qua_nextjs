@@ -12437,3 +12437,8 @@ Don't we have any frontend env file setuped in this code for localhost running?
 Too many unnecessary API call hits are happening, Can you please check & optimize
 ```
 ---
+## 2026-12-17T14:08:31+05:30
+```text
+Some error in searching the pincode, Can you check logs & fix it [screenshot: RFQ Details & Delivery Terms, Pincode / Zipcode "251002" marked Invalid with "Could not verify this PIN code with the postal records service. Check your connection and try again."]
+```
+---

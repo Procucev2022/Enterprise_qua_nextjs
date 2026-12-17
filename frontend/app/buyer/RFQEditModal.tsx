@@ -27,6 +27,7 @@ import { uploadRFQAttachment, classifyLineItems } from '@/lib/rfqClient';
 import { isPastDateString, RFQ_TITLE_PATTERN, validateCustomCurrencyFields } from '@/lib/manualRfqModel';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import CategorySearchInput from '@/app/components/CategorySearchInput';
+import PincodeNotice from '@/app/components/PincodeNotice';
 import CurrencySelectorFields from '@/app/components/CurrencySelectorFields';
 import type {
   ExtractedEntity,
@@ -350,10 +351,13 @@ export function RFQEditModal({ rfq, onClose, onSave }: RFQEditModalProps) {
   const [pincodeError, setPincodeError] = useState<string | null>(null);
   const [pincodeValidating, setPincodeValidating] = useState(false);
   const [pincodePostOffices, setPincodePostOffices] = useState<PostOfficeDetail[]>([]);
+  // Set when the postal records service could not check the PIN. A notice, not an error: it does not block saving.
+  const [pincodeNotice, setPincodeNotice] = useState<string | null>(null);
   const [isCategorizing, setIsCategorizing] = useState(false);
   const pincodeDebounceRef = useRef<NodeJS.Timeout | null>(null);
 
   useEffect(() => {
+    setPincodeNotice(null);
     if (!form?.deliveryPincode) {
       setPincodeError(null);
       setPincodeValidating(false);
@@ -385,7 +389,12 @@ export function RFQEditModal({ rfq, onClose, onSave }: RFQEditModalProps) {
       pincodeDebounceRef.current = setTimeout(async () => {
         try {
           const res = await validatePincode(raw);
-          if (!res.isValid) {
+          if (res.unverified) {
+            // Not checked by the postal service: the PIN passed the format checks, so saving is not blocked.
+            setPincodeError(null);
+            setPincodePostOffices([]);
+            setPincodeNotice(res.message || UI_STRINGS.pincodeVerification.unverified);
+          } else if (!res.isValid) {
             setPincodeError(res.message || EDIT.deliveryPincodeInvalid);
             setPincodePostOffices([]);
           } else {
@@ -837,6 +846,7 @@ export function RFQEditModal({ rfq, onClose, onSave }: RFQEditModalProps) {
                   </div>
                 </div>
                 <FieldError message={errors.deliveryPincode} />
+                <PincodeNotice message={errors.deliveryPincode || pincodeError ? null : pincodeNotice} />
               </div>
 
               {/* Delivery Location */}

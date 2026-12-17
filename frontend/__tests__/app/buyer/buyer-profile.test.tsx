@@ -1134,6 +1134,38 @@ describe('app/buyer/buyer-profile.tsx', () => {
     });
   });
 
+  // The postal records service could not be used (for example its TLS certificate expired): the PIN is
+  // neither confirmed nor rejected, so City and State stay as typed and the profile still saves.
+  it.each([
+    ['the message the validator returned', UI_STRINGS.pincodeVerification.unverifiedOffline, UI_STRINGS.pincodeVerification.unverifiedOffline],
+    ['the default notice when the validator returned none', undefined, UI_STRINGS.pincodeVerification.unverified],
+  ])('shows %s when the postal service cannot check the PIN, and still saves', async (_case, message, expectedNotice) => {
+    mockLoad();
+    await renderLoaded();
+
+    const { validatePincode } = jest.requireMock('@/lib/validationSchemas');
+    (validatePincode as jest.Mock).mockResolvedValueOnce({ isValid: false, unverified: true, message });
+
+    const pinInput = screen.getByDisplayValue('400001');
+    jest.useFakeTimers();
+    fireEvent.change(pinInput, { target: { value: '251002' } });
+    await act(async () => {
+      jest.advanceTimersByTime(400);
+    });
+    jest.useRealTimers();
+
+    expect(screen.getByText(expectedNotice)).toHaveAttribute('role', 'status');
+    expect(screen.queryByText('Invalid')).not.toBeInTheDocument();
+    expect(screen.queryByText('Valid')).not.toBeInTheDocument();
+    expect(screen.getByDisplayValue('Mumbai')).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.click(getSaveButton());
+    });
+
+    expect(saveBuyerProfile).toHaveBeenCalledWith(expect.objectContaining({ pincode: '251002', city: 'Mumbai' }));
+  });
+
   it('covers search term no matching categories and taxonomy empty fallback', async () => {
     mockLoad();
     await renderLoaded();

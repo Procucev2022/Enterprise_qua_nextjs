@@ -4,6 +4,7 @@
  */
 
 import { UI_STRINGS, formatString } from './uiStrings';
+import { logger } from './logger';
 
 /**
  * Shortest password accepted when an account holder changes their own password.
@@ -752,12 +753,46 @@ export interface PincodeValidationResult {
   isValid: boolean;
   /**
    * True when the postal records service could not be reached or returned an unusable answer.
-   * The PIN is then neither confirmed nor rejected. `isValid` is false, so it is not accepted,
-   * and `message` asks the user to try again.
+   * The PIN has passed the format and dummy checks but is neither confirmed nor rejected:
+   * `isValid` is false, so no form shows it as verified or fills the location from it. Forms show
+   * `message` as a notice, not an error, and let the user continue with the location entered by
+   * hand, so an outage of that third-party service never blocks an RFQ, a registration or a profile.
    */
   unverified?: boolean;
   message?: string;
   postOffices?: PostOfficeDetail[];
+}
+
+/** The postal records service in the browser: api.postalpincode.in, called directly with a timeout. */
+const POSTAL_PINCODE_LOOKUP = {
+  baseUrl: 'https://api.postalpincode.in/pincode',
+  timeoutMs: 6000,
+  /** At most one warning per interval reaches the logs while the service is failing (ms). */
+  warningIntervalMs: 60 * 1000,
+} as const;
+
+let lastPostalServiceWarningAt = 0;
+
+/**
+ * The result for a PIN the postal service could not check. The warning goes to the frontend logger,
+ * so an outage shows in the logs (the browser calls the service directly; the backend never sees it).
+ */
+function postalServiceUnavailable(reason: string, details: Record<string, unknown> = {}): PincodeValidationResult {
+  const now = Date.now();
+  if (now - lastPostalServiceWarningAt >= POSTAL_PINCODE_LOOKUP.warningIntervalMs) {
+    lastPostalServiceWarningAt = now;
+    logger.warn(
+      'Postal PIN code service could not be used; the PIN was checked for format only',
+      { reason, service: POSTAL_PINCODE_LOOKUP.baseUrl, ...details },
+      'PINCODE_VERIFICATION'
+    );
+  }
+  const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
+  return {
+    isValid: false,
+    unverified: true,
+    message: offline ? UI_STRINGS.pincodeVerification.unverifiedOffline : UI_STRINGS.pincodeVerification.unverified,
+  };
 }
 
 /**
@@ -799,13 +834,13 @@ export async function validatePincode(
   let timeout: ReturnType<typeof setTimeout> | undefined;
   try {
     const controller = new AbortController();
-    timeout = setTimeout(() => controller.abort(), 6000);
-    const response = await fetch(`https://api.postalpincode.in/pincode/${pin}`, {
+    timeout = setTimeout(() => controller.abort(), POSTAL_PINCODE_LOOKUP.timeoutMs);
+    const response = await fetch(`${POSTAL_PINCODE_LOOKUP.baseUrl}/${pin}`, {
       signal: controller.signal,
     });
 
     if (!response.ok) {
-      return { isValid: false, unverified: true, message: UI_STRINGS.pincodeVerification.unverified };
+      return postalServiceUnavailable('HTTP_ERROR', { status: response.status });
     }
 
     const data = await response.json();
@@ -815,7 +850,7 @@ export async function validatePincode(
         postOffices: data[0].PostOffice || [],
       };
     } else if (!Array.isArray(data)) {
-      return { isValid: false, unverified: true, message: UI_STRINGS.pincodeVerification.unverified };
+      return postalServiceUnavailable('UNEXPECTED_RESPONSE');
     } else {
       return {
         isValid: false,
@@ -823,7 +858,12 @@ export async function validatePincode(
       };
     }
   } catch (error) {
-    return { isValid: false, unverified: true, message: UI_STRINGS.pincodeVerification.unverified };
+    // An expired or untrusted TLS certificate, a blocked request, a timeout or no network at all:
+    // the browser reports each of them as a failed fetch.
+    return postalServiceUnavailable('REQUEST_FAILED', {
+      errorName: error instanceof Error ? error.name : 'UnknownError',
+      errorMessage: error instanceof Error ? error.message : String(error),
+    });
   } finally {
     if (timeout) clearTimeout(timeout);
   }
