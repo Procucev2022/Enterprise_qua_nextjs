@@ -1040,7 +1040,7 @@ async function getVendorById(req, res, next) {
     let buyerId = null;
     let vendor = null;
     if (user && user.role === 'vendor') {
-      vendor = await storeService.getVendorByIdWithDBFallback(id, 'all');
+      vendor = await storeService.getVendorByIdWithDBFallback(id, 'all', { fresh: true });
       const requestedEmail = String(user.email || '').trim().toLowerCase();
       const recordEmail = String(vendor?.email || '').trim().toLowerCase();
       if (!requestedEmail || !vendor || recordEmail !== requestedEmail) {
@@ -3391,16 +3391,37 @@ async function getVendorRfqCredits(req, res, next) {
 
     let vendor = null;
     if (id && id !== 'me' && id !== 'current') {
-      vendor = storeService.getVendorById(id, 'all') || (await storeService.getVendorByIdWithDBFallback(id, 'all'));
+      vendor =
+        (typeof storeService.getVendorByIdWithDBFallback === 'function'
+          ? await storeService.getVendorByIdWithDBFallback(id, 'all', { fresh: true }).catch(() => null)
+          : null) || storeService.getVendorById(id, 'all');
     }
     if (!vendor && user.email) {
-      vendor = user.role === 'vendor'
-        ? await storeService.ensureVendorProfileForUser(user)
-        : storeService.getVendorById(user.email, 'all') || (await storeService.getVendorByIdWithDBFallback(user.email, 'all'));
+      vendor =
+        (typeof storeService.getVendorByIdWithDBFallback === 'function'
+          ? await storeService.getVendorByIdWithDBFallback(user.email, 'all', { fresh: true }).catch(() => null)
+          : null) ||
+        (user.role === 'vendor'
+          ? await storeService.ensureVendorProfileForUser(user)
+          : storeService.getVendorById(user.email, 'all'));
+    }
+
+    const { parseCanonicalSubscriptionMode } = require('../config/constants');
+    let liveIdentityMode = null;
+    if (user.sub) {
+      try {
+        const identityQueries = require('../db/identityQueries');
+        const liveUser = await identityQueries.findUserByUuid(user.sub);
+        if (liveUser) {
+          liveIdentityMode = parseCanonicalSubscriptionMode(liveUser.subscriptionMode || liveUser.mode);
+        }
+      } catch {
+        // Optional live identity enrichment for vendor sub-accounts
+      }
     }
 
     if (!vendor) {
-      // If vendor not created yet, return default initial credits structure
+      // If vendor not created yet, return default initial credits structure (plus any live user/org mode)
       return res.json({
         success: true,
         data: {
@@ -3408,8 +3429,12 @@ async function getVendorRfqCredits(req, res, next) {
           freeCreditsAllocated: VENDOR_FREE_CREDITS_LIMIT,
           freeCreditsUsed: 0,
           freeCreditsRemaining: VENDOR_FREE_CREDITS_LIMIT,
-          isSubscribed: false,
-          subscriptionPlan: 'free',
+          isSubscribed: Boolean(liveIdentityMode?.sellerPlan && liveIdentityMode.sellerPlan !== 'premium'),
+          subscriptionPlan: liveIdentityMode?.sellerPlan || 'free',
+          ...(liveIdentityMode ? {
+            mode: liveIdentityMode.mode,
+            subscriptionMode: liveIdentityMode.subscriptionMode,
+          } : {}),
           unlockedRfqIds: [],
         },
       });
@@ -3421,9 +3446,15 @@ async function getVendorRfqCredits(req, res, next) {
       storeService.getVendorRfqCredits(vendor.id, vendor),
       { domainQueries, pool, logger }
     );
+    const resolvedVendorMode = vendor.mode || liveIdentityMode?.mode || null;
+    const resolvedVendorSubMode = vendor.subscriptionMode || liveIdentityMode?.subscriptionMode || null;
     res.json({
       success: true,
-      data: creditsInfo,
+      data: {
+        ...creditsInfo,
+        ...(resolvedVendorMode ? { mode: resolvedVendorMode } : {}),
+        ...(resolvedVendorSubMode ? { subscriptionMode: resolvedVendorSubMode } : {}),
+      },
     });
   } catch (err) {
     logger.error('Error getting vendor RFQ credits', err, 'VENDOR_CONTROLLER');

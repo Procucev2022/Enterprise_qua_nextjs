@@ -12422,3 +12422,37 @@ continue very fast as soon as ppossible still running from 12 hours
 \	ext
 How much time it taken please completed it rasie pr and ready to merge in test-v3
 \\n
+## 2026-12-16T21:53:20+05:30
+
+```text
+Fix the post-deploy offline payment mode activation bug on branch fix/offline-payment-mode-and-history across ALL account types (Buyer, Seller/Vendor, Dual/Hybrid accounts, and Organization parent + sub-accounts/team members), and enforce an end-to-end upload-to-approval pipeline so EVERY future offline payment upload and approval automatically updates both `mode` and `subscription_mode` (`subscriptionMode`).
+
+Currently, uploading and approving an offline payment (e.g., ₹49,999.99 for Mode 3) records `PAID` in Billing History and shows `Mode 3` in the approval modal, but the account's `mode` and `subscription_mode` remain stuck on `Mode 1` ("Active Plan: Mode 1" on the dashboard).
+
+1. Upload / Submission Contract (Future Offline Payments):
+   - Inspect offline payment submission endpoints, `validationSchemas.js`, `BuyerDossierDrawer.tsx`, and `SupplierDossierDrawer.tsx`.
+   - Ensure every future offline payment upload saves the selected target mode (`Mode 1`, `Mode 2`, `Mode 3`) as a validated, first-class structured field (`target_mode` / `subscription_mode`) on the approval task record in addition to the `[Mode X • ...]` justification metadata.
+   - Reject offline payment uploads at submission time if the target mode is missing or invalid.
+
+2. Unified Approval & Multi-Account Activation (`internalTaskQueries.js`, `buyerAccountController.js`, `vendorDossierExtensions.js`, `constants.js`):
+   - Inspect `approveCreditTaskInD1`, all supplier/vendor approval queries, and all profile/dashboard/auth endpoints.
+   - Create one canonical mode resolver `resolveCanonicalSubscriptionMode(task)` that reads structured task fields (`subscription_mode`, `target_mode`, `mode`) first and falls back to parsing `[Mode X • ...]` from the justification string.
+   - Create one shared atomic activation helper `applySubscriptionModeToAllAccounts(...)` executed inside the SAME DB transaction/batch that inserts the `PAID` ledger transaction (`buyer_credit_transactions` / supplier ledger) and updates balance:
+     a) Buyer accounts: update BOTH `mode` and `subscription_mode` (+ `updated_at`) on `buyers`, linked `users`, `organizations`/`companies`, and `subscriptions`.
+     b) Seller / Vendor / Supplier accounts: update BOTH `mode` and `subscription_mode` (+ `updated_at`) on `vendors`/`suppliers`, linked `users`, `organizations`/`companies`, and `subscriptions`.
+     c) Dual / Hybrid accounts: update the targeted role record and linked organization/user subscription state consistently.
+     d) Organization / Company sub-accounts: propagate `mode` and `subscription_mode` to all child `users` / member accounts under the approved `organization_id` / `company_id`.
+   - Fail the approval transaction if a mode-bearing offline payment cannot resolve or persist the target mode—never allow a `PAID` ledger row to commit while leaving `mode` or `subscription_mode` unchanged.
+   - Run `check:db-schema-parity` and `test:db-schema-parity` to verify D1 and PostgreSQL column parity across all account tables.
+
+3. Live API Serialization & Frontend Cache Refresh:
+   - Ensure `/auth/me`, `/buyer/profile`, `/vendor/profile`, `/buyer/dashboard`, and `/vendor/dashboard` read `mode` and `subscriptionMode` from live DB columns (not stale JWT/session claims) and return synchronized values.
+   - Update the top navbar `Active Plan` pill, `BuyerDossierDrawer.tsx`, `SupplierDossierDrawer.tsx`, `ApprovalsDashboard.tsx`, and `internal-tasks.tsx` so approving an offline payment invalidates cached account/profile state and immediately displays the new plan mode across Buyer, Seller, Dual, and Sub-account views without requiring re-login.
+
+4. End-to-End Regression Tests for Future Uploads & All Account Types:
+   - Add parameterized unit and integration tests covering the full future workflow (`upload offline payment` -> `pending task with structured target_mode` -> `approve` -> `DB & API & UI verification`) across Buyer, Seller/Vendor, Dual/Hybrid, and Organization + Sub-account users, including sequential upgrades (Mode 1 -> Mode 2 -> Mode 3) and 2-decimal amounts (e.g., 49999.99).
+   - Assert in every test that: (a) Billing History shows `PAID`, (b) BOTH `mode` and `subscription_mode` update to the uploaded target mode across all relevant DB tables, (c) `/auth/me`, profile, and dashboard APIs return the updated `subscriptionMode` and `mode` for parent and sub-accounts, and (d) the UI `Active Plan` badge renders the new mode.
+
+
+After all done create the pr and pass all the coverages and ready to merge in test-v3
+```

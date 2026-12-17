@@ -886,6 +886,9 @@ describe('Account Documents & Credit Workflows API', () => {
           paymentAmount: 5000,
           paymentType: 'Cash',
           requestType: 'Offline Payments',
+          sellerSourceMode: 'Connect Model',
+          targetMode: 'Connect Model',
+          subscriptionMode: 'connect',
           proofFileName: 'cash_receipt.png',
           proofFileUrl: 'https://cdn.procucev.com/receipt.png',
           proofFileSize: 2048,
@@ -907,6 +910,7 @@ describe('Account Documents & Credit Workflows API', () => {
           paymentType: 'NEFT/RTGS',
           transactionId: 'TXN998877',
           requestType: 'Offline Payments',
+          sellerSourceMode: 'Select Model',
           approverName: 'Sudheer Sir',
           initiatorName: 'Krishna',
         });
@@ -922,6 +926,7 @@ describe('Account Documents & Credit Workflows API', () => {
           paymentReference: 'CHQ-554433',
           paymentType: 'Cheque',
           requestType: 'Offline Payments',
+          sellerSourceMode: 'Connect Model',
           approverName: 'Sudheer Sir',
           initiatorName: 'Krishna',
         });
@@ -936,6 +941,7 @@ describe('Account Documents & Credit Workflows API', () => {
           paymentAmount: 2000,
           paymentType: 'UPI',
           requestType: 'Offline Payments',
+          sellerSourceMode: 'Select Model',
           proofFileName: 'proof.jpg',
           approverName: 'Sudheer Sir',
           initiatorName: 'Krishna',

@@ -179,6 +179,10 @@ function mapRowToProfile(row) {
     contactEmail: text(row.username) || text(row.user_email) || text(row.email),
     contactPhone: text(row.phone) || text(row.organization_phonenumber),
 
+    // Live subscription mode fields (from user or organization row)
+    mode: preferred(row.user_mode, row.org_mode) || null,
+    subscriptionMode: preferred(row.user_subscription_mode, row.org_subscription_mode) || null,
+
     // Populated by loadCategories() — the caller joins them in.
     categories: [],
   };
@@ -191,6 +195,8 @@ const PROFILE_USER_COLUMNS = [
   { col: 'full_name' },
   { col: 'phone' },
   { col: 'org_uuid' },
+  { col: 'mode', alias: 'user_mode' },
+  { col: 'subscription_mode', alias: 'user_subscription_mode' },
 ];
 
 const PROFILE_ORG_COLUMNS = [
@@ -216,6 +222,8 @@ const PROFILE_ORG_COLUMNS = [
   'sub_category',
   'email',
   'organization_phonenumber',
+  { col: 'mode', alias: 'org_mode' },
+  { col: 'subscription_mode', alias: 'org_subscription_mode' },
 ];
 
 function buildD1ProfileSelect(schemaColumns = null) {
@@ -230,9 +238,12 @@ function buildD1ProfileSelect(schemaColumns = null) {
     selectCols.push(alias ? `${expr} as ${alias}` : present ? expr : `null as ${col}`);
   });
 
-  PROFILE_ORG_COLUMNS.forEach((col) => {
+  PROFILE_ORG_COLUMNS.forEach((entry) => {
+    const col = typeof entry === 'string' ? entry : entry.col;
+    const alias = typeof entry === 'string' ? null : entry.alias;
     const present = !orgCols || orgCols.has(col);
-    selectCols.push(present ? `o.${col}` : `null as ${col}`);
+    const expr = present ? `o.${col}` : 'null';
+    selectCols.push(alias ? `${expr} as ${alias}` : present ? expr : `null as ${col}`);
   });
 
   return `
@@ -279,6 +290,8 @@ const PROFILE_SELECT = `
          u.full_name,
          u.phone,
          u.org_uuid,
+         u.mode          as user_mode,
+         u.subscription_mode as user_subscription_mode,
          o.organization_name,
          o.brand_name, o.refference,
          o.type,
@@ -290,7 +303,9 @@ const PROFILE_SELECT = `
          o.contact_person,
          o.contact_designation, o.sub_category,
          o.email,
-         o.organization_phonenumber
+         o.organization_phonenumber,
+         o.mode          as org_mode,
+         o.subscription_mode as org_subscription_mode
     from "user" u
     left join organization o on o.uuid = u.org_uuid
 `;

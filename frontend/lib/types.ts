@@ -2416,6 +2416,8 @@ export interface BuyerAccount {
   industrySector: string;
   sourcingMode: SourcingMode;
   subscriptionPlan: 'free_trial' | 'version_1' | 'version_2' | 'version_3' | 'unlimited';
+  mode?: string | null;
+  subscriptionMode?: string | null;
   billingDuration?: '6_months' | '12_months' | string | null;
   subscriptionTier?: string;
   remainingFreeRFQs: number;
@@ -2553,6 +2555,8 @@ export interface UserSession {
   authMethod?: 'PASSWORD' | 'EMAIL_OTP' | 'TEMP_PASSWORD' | 'INSTANT_DEMO';
   emailVerified?: boolean;
   verificationStatus?: string | null;
+  mode?: string | null;
+  subscriptionMode?: string | null;
 }
 
 export interface BuyerOnboardingPayload {

@@ -850,12 +850,14 @@ describe('Ticket and batch chaser schema contract', () => {
       expect(tooLongRes.errors.search).toContain(String(VENDOR_DIRECTORY_SEARCH_MAX_LENGTH));
     });
 
-    test('accepts up to 2 decimal places for Offline Payments and rejects >2 decimals or non-positive values', () => {
+    test('accepts up to 2 decimal places for Offline Payments and rejects >2 decimals, non-positive values, or invalid target mode', () => {
       for (const validAmt of [855.55, 8848.82, 855.5, 0.55, 25000]) {
         const res = validatePayload(VALIDATION_SCHEMAS.buyerCreditApprovalRequest, {
           requestType: 'Offline Payments',
           amount: validAmt,
           paymentAmount: validAmt,
+          targetMode: 'Mode 2',
+          subscriptionMode: 'mode_2',
           approverName: 'Sudheer Sir',
         });
         expect(res.isValid).toBe(true);
@@ -864,6 +866,7 @@ describe('Ticket and batch chaser schema contract', () => {
       const amountOnlyRes = validatePayload(VALIDATION_SCHEMAS.buyerCreditApprovalRequest, {
         requestType: 'Offline Payments',
         amount: 855.55,
+        buyerSourceMode: 'Mode 3',
         approverName: 'Sudheer Sir',
       });
       expect(amountOnlyRes.isValid).toBe(true);
@@ -871,15 +874,36 @@ describe('Ticket and batch chaser schema contract', () => {
       const paymentOnlyRes = validatePayload(VALIDATION_SCHEMAS.buyerCreditApprovalRequest, {
         requestType: 'Offline Payments',
         paymentAmount: 8848.82,
+        sellerSourceMode: 'Select Model',
         approverName: 'Sudheer Sir',
       });
       expect(paymentOnlyRes.isValid).toBe(true);
+
+      const missingModeRes = validatePayload(VALIDATION_SCHEMAS.buyerCreditApprovalRequest, {
+        requestType: 'Offline Payments',
+        amount: 855.55,
+        approverName: 'Sudheer Sir',
+      });
+      expect(missingModeRes.isValid).toBe(false);
+      expect(missingModeRes.errors.requestType).toContain('target subscription mode');
+
+      const invalidModeRes = validatePayload(VALIDATION_SCHEMAS.buyerCreditApprovalRequest, {
+        requestType: 'Offline Payments',
+        amount: 855.55,
+        targetMode: 'UnknownMode',
+        subscriptionMode: 'invalid_mode',
+        approverName: 'Sudheer Sir',
+      });
+      expect(invalidModeRes.isValid).toBe(false);
+      expect(invalidModeRes.errors.targetMode).toContain('target subscription mode');
+      expect(invalidModeRes.errors.subscriptionMode).toContain('target subscription mode');
 
       for (const badAmt of [855.555, 0]) {
         const res = validatePayload(VALIDATION_SCHEMAS.buyerCreditApprovalRequest, {
           requestType: 'Offline Payments',
           amount: badAmt,
           paymentAmount: badAmt,
+          targetMode: 'Mode 2',
           approverName: 'Sudheer Sir',
         });
         expect(res.isValid).toBe(false);
@@ -890,6 +914,7 @@ describe('Ticket and batch chaser schema contract', () => {
         requestType: 'Offline Payments',
         amount: -5.25,
         paymentAmount: -5.25,
+        targetMode: 'Mode 2',
         approverName: 'Sudheer Sir',
       });
       expect(negRes.isValid).toBe(false);

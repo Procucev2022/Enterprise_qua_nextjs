@@ -606,6 +606,7 @@ describe('buyerAccountController branches', () => {
           requestType: 'Offline Payments',
           amount: 50000,
           paymentReference: 'NEFT-883924',
+          buyerSourceMode: 'Mode 2',
           approverName: APPROVER_NAME,
         },
       }, res, jest.fn());

@@ -5,6 +5,7 @@ import { useApp, clearSessionCache } from '@/lib/store';
 import Link from 'next/link';
 import { useRouter, usePathname } from 'next/navigation';
 import { ROLE_PROFILE_ROUTES, LOGIN_ROUTE, RFQ_MODES, RFQ_MODE_LABELS, registerOutsideClickClose, isBuyerTrialActive, getRemainingTrialDays } from '@/lib/constants';
+import { resolveBuyerPlanFromSubscriptionMode } from '@/lib/validationSchemas';
 import { authClient } from '@/lib/authClient';
 import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import NotificationBell from '@/app/components/NotificationBell';
@@ -370,7 +371,15 @@ export default function Header() {
                   );
                 }
 
-                if (!activeSubscription || activeSubscription === 'free_trial') {
+                const derivedPlanFromLiveMode = resolveBuyerPlanFromSubscriptionMode(
+                  activeBuyerAccount?.subscriptionMode ||
+                    activeBuyerAccount?.mode ||
+                    currentUserSession?.subscriptionMode ||
+                    currentUserSession?.mode
+                );
+                const resolvedActivePlan = derivedPlanFromLiveMode || activeSubscription;
+
+                if (!resolvedActivePlan || resolvedActivePlan === 'free_trial') {
                   return (
                     <div
                       data-testid="header-free-credits-badge"
@@ -389,14 +398,23 @@ export default function Header() {
                   );
                 }
 
+                const activePlanBadgeLabel =
+                  resolvedActivePlan === 'version_1'
+                    ? RFQ_MODE_LABELS[RFQ_MODES.MODE_1]
+                    : resolvedActivePlan === 'version_2'
+                    ? RFQ_MODE_LABELS[RFQ_MODES.MODE_2]
+                    : resolvedActivePlan === 'version_3'
+                    ? RFQ_MODE_LABELS[RFQ_MODES.MODE_3]
+                    : resolvedActivePlan;
+
                 return (
                   <div
                     className="flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 shadow-xs"
-                    title={`Active Plan: ${activeSubscription === 'version_1' ? RFQ_MODE_LABELS[RFQ_MODES.MODE_1] : activeSubscription === 'version_2' ? RFQ_MODE_LABELS[RFQ_MODES.MODE_2] : activeSubscription === 'version_3' ? RFQ_MODE_LABELS[RFQ_MODES.MODE_3] : activeSubscription}`}
+                    title={`Active Plan: ${activePlanBadgeLabel}`}
                   >
                     <span className="text-[11px] font-bold text-emerald-800 dark:text-emerald-300">Active Plan:</span>
                     <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-600 text-white shadow-xs">
-                      {activeSubscription === 'version_1' ? RFQ_MODE_LABELS[RFQ_MODES.MODE_1] : activeSubscription === 'version_2' ? RFQ_MODE_LABELS[RFQ_MODES.MODE_2] : activeSubscription === 'version_3' ? RFQ_MODE_LABELS[RFQ_MODES.MODE_3] : activeSubscription}
+                      {activePlanBadgeLabel}
                     </span>
                   </div>
                 );
