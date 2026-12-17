@@ -3568,6 +3568,8 @@ export const UI_STRINGS = {
       onboardingStageTitle: 'Onboarding Milestone Progress',
       currentCreditsLabel: 'Current Available Balance',
       projectedCreditsLabel: 'Projected Post-Approval Balance',
+      preApprovalCreditsLabel: 'Pre-Approval Balance',
+      postApprovalCreditsLabel: 'Post-Approval Balance',
       addAttachmentBtn: 'Attach Document',
       attachmentNamePlaceholder: 'Document Title (e.g. Specification, NDA)',
       attachmentUrlPlaceholder: 'Document URL (https://...)',

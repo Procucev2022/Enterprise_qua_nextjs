@@ -78,7 +78,8 @@ function buildUpdatedVendor(vendor, { rfqId, rfqNumber, creditCharged, effective
   if (!unlockedRfqIds.some((id) => String(id).toLowerCase() === String(rfqId).toLowerCase())) unlockedRfqIds.push(String(rfqId));
   if (rfqNumber && !unlockedRfqIds.some((id) => String(id).toLowerCase() === String(rfqNumber).toLowerCase())) unlockedRfqIds.push(String(rfqNumber));
 
-  const downloadsUsed = state.downloadsUsed + 1;
+  const shouldIncrementDownloads = Boolean(creditCharged || (!state.unlimited && state.planQuota !== undefined));
+  const downloadsUsed = shouldIncrementDownloads ? state.downloadsUsed + 1 : state.downloadsUsed;
   const updatedVendor = {
     ...vendor,
     unlockedRfqIds,
@@ -224,7 +225,8 @@ const D1_UNLIMITED = `(
   COALESCE(json_extract(raw, '$.unlimitedRfqDownloads'), 0) = 1 OR
   COALESCE(json_extract(raw, '$.unlimitedDownloads'), 0) = 1 OR
   COALESCE(json_extract(raw, '$.unlimitedAccess'), 0) = 1 OR
-  COALESCE(json_extract(raw, '$.isUnlimited'), 0) = 1
+  COALESCE(json_extract(raw, '$.isUnlimited'), 0) = 1 OR
+  lower(COALESCE(json_extract(raw, '$.subscriptionPlan'), '')) = 'unlimited'
 )`;
 const D1_SUBSCRIBED = `(
   lower(COALESCE(json_extract(raw, '$.subscriptionPlan'), '')) IN ('connect', 'select') OR
@@ -271,7 +273,7 @@ function makeD1UnlockStatements(options) {
             '$.freeCreditsUsed', CASE WHEN ${D1_CHARGE} = 1 THEN
               COALESCE(CAST(json_extract(raw, '$.freeCreditsUsed') AS INTEGER), MAX(0, ${VENDOR_FREE_CREDITS_LIMIT} - ${D1_EFFECTIVE_BALANCE})) + 1
               ELSE COALESCE(CAST(json_extract(raw, '$.freeCreditsUsed') AS INTEGER), 0) END,
-            '$.rfqDownloadsUsed', COALESCE(CAST(json_extract(raw, '$.rfqDownloadsUsed') AS INTEGER), 0) + 1,
+            '$.rfqDownloadsUsed', COALESCE(CAST(json_extract(raw, '$.rfqDownloadsUsed') AS INTEGER), 0) + CASE WHEN ${D1_CHARGE} = 1 OR ${D1_HAS_PLAN_QUOTA} THEN 1 ELSE 0 END,
             '$.unlockedRfqIds', json(CASE
               WHEN json_type(raw, '$.unlockedRfqIds') = 'array' THEN (
                 SELECT json_group_array(value) FROM (

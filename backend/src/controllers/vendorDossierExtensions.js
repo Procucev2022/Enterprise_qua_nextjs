@@ -147,19 +147,27 @@ async function getCreditHistory(req, res, next) {
 
     const { reconcileVendorCreditLedger, formatCreditHistoryEntries } = require('../services/vendorCreditLedgerService');
     const ledger = reconcileVendorCreditLedger(transactions);
+    const hasLedgerRows = Array.isArray(transactions) && transactions.length > 0;
+    const isUnlimited = Boolean(
+      creditInfo.hasUnlimitedDownloads ||
+      String(creditInfo.subscriptionPlan || vendor.subscriptionPlan || '').trim().toLowerCase() === 'unlimited'
+    );
     const isSubscribed = Boolean(
       creditInfo.isSubscribed ||
+      isUnlimited ||
       vendor.subscriptionPlan === 'connect' ||
       vendor.subscriptionPlan === 'select'
     );
-    const totalCreditsAllocated = ledger.totalCreditsAllocated > 0
+    const snapshotUsed = Number(creditInfo.freeCreditsUsed || vendor.rfqDownloadsUsed || 0);
+    const totalCreditsAllocated = hasLedgerRows
       ? ledger.totalCreditsAllocated
       : alloc;
-    const snapshotUsed = Number(creditInfo.freeCreditsUsed || vendor.rfqDownloadsUsed || 0);
-    const totalCreditsConsumed = ledger.totalCreditsConsumed > 0
-      ? Math.max(ledger.totalCreditsConsumed, snapshotUsed)
+    const totalCreditsConsumed = hasLedgerRows
+      ? ledger.totalCreditsConsumed
       : snapshotUsed;
-    const availableCredits = Math.max(0, totalCreditsAllocated - totalCreditsConsumed);
+    const availableCredits = hasLedgerRows
+      ? ledger.availableCredits
+      : Math.max(0, totalCreditsAllocated - totalCreditsConsumed);
 
     const summary = {
       totalCreditsAllocated,
@@ -169,6 +177,7 @@ async function getCreditHistory(req, res, next) {
       adjustedCredits: ledger.adjustedCredits,
       currentCreditBalance: availableCredits,
       isSubscribed,
+      isUnlimited,
       subscriptionPlan: creditInfo.subscriptionPlan || vendor.subscriptionPlan || 'Free Tier',
     };
 
