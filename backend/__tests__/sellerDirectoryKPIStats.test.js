@@ -386,7 +386,7 @@ describe('directoryKPIQueries KPI Stats functions', () => {
       let resolveDb;
       const dbPromise = new Promise((resolve) => { resolveDb = resolve; });
       const querySpy = jest.spyOn(pool, 'query').mockImplementation((sql) => {
-        if (String(sql).includes('FROM buyer_accounts')) return dbPromise;
+        if (String(sql).includes('FROM "user" u')) return dbPromise;
         return Promise.resolve({ rows: [] });
       });
 
@@ -407,8 +407,46 @@ describe('directoryKPIQueries KPI Stats functions', () => {
       const [r1, r2] = await Promise.all([p1, p2]);
       expect(r1.totalBuyers).toBe(99);
       expect(r2.totalBuyers).toBe(99);
-      const buyerCountCalls = querySpy.mock.calls.filter(([sql]) => String(sql).includes('FROM buyer_accounts'));
+      const buyerCountCalls = querySpy.mock.calls.filter(([sql]) => String(sql).includes('FROM "user" u'));
       expect(buyerCountCalls).toHaveLength(1);
+    });
+
+    it('returns live totalRfqs, paidRfqs, and freeRfqs and invalidates both R2 and queryCache', async () => {
+      await directoryKPIQueries.invalidateDirectoryKpiCache();
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+      jest.spyOn(r2Client, 'getBinding').mockReturnValue(null);
+      jest.spyOn(pool, 'query')
+        .mockResolvedValueOnce({
+          rows: [{
+            total_buyers: 1921,
+            verified_buyers: 1917,
+            subscription_buyers: 7,
+            mode_0: 1900,
+            mode_1: 15,
+            mode_2: 4,
+            mode_3: 2,
+          }],
+        })
+        .mockResolvedValueOnce({
+          rows: [{
+            total_rfqs: 341,
+            paid_rfqs: 88,
+          }],
+        });
+
+      const stats = await directoryKPIQueries.getBuyerDirectoryKPIStatsFromDB();
+      expect(stats.totalBuyers).toBe(1921);
+      expect(stats.totalRfqs).toBe(341);
+      expect(stats.paidRfqs).toBe(88);
+      expect(stats.freeRfqs).toBe(253);
+
+      const { queryCache } = require('../src/db/queryCache');
+      const invalidateSpy = jest.spyOn(queryCache, 'invalidate');
+      await directoryKPIQueries.invalidateDirectoryKpiCache();
+      expect(invalidateSpy).toHaveBeenCalledWith('user');
+      expect(invalidateSpy).toHaveBeenCalledWith('buyer_accounts');
+      expect(invalidateSpy).toHaveBeenCalledWith('vendors');
+      expect(invalidateSpy).toHaveBeenCalledWith('rfqs');
     });
   });
 });

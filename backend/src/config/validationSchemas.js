@@ -2205,6 +2205,74 @@ const VALIDATION_SCHEMAS = {
       maxLength: 8,
     },
   },
+
+  buyerAccountListQuery: {
+    paged: {
+      type: 'string',
+      required: false,
+      enum: ['0', '1', 'true', 'false'],
+    },
+    search: {
+      type: 'string',
+      required: false,
+      maxLength: 200,
+    },
+    mode: {
+      type: 'string',
+      required: false,
+      maxLength: 40,
+    },
+    status: {
+      type: 'string',
+      required: false,
+      maxLength: 60,
+    },
+    plan: {
+      type: 'string',
+      required: false,
+      maxLength: 60,
+    },
+    source: {
+      type: 'string',
+      required: false,
+      maxLength: 60,
+    },
+    sortBy: {
+      type: 'string',
+      required: false,
+      enum: [
+        'organizationName',
+        'contactPerson',
+        'corporateEmail',
+        'mobileNumber',
+        'city',
+        'sourcingMode',
+        'subscriptionPlan',
+        'totalRFQsCreated',
+        'remainingFreeRFQs',
+        'status',
+        'sourceType',
+        'createdAt',
+      ],
+    },
+    sortOrder: {
+      type: 'string',
+      required: false,
+      enum: ['asc', 'desc'],
+    },
+    limit: {
+      type: 'string',
+      required: false,
+      pattern: /^\d+$/,
+      maxLength: 6,
+    },
+    offset: {
+      type: 'string',
+      required: false,
+      pattern: /^\d+$/,
+      maxLength: 8,
+    },
+  },
 };
 
 

@@ -16,6 +16,7 @@ const {
 } = require('../config/constants');
 const identityQueries = require('../db/identityQueries');
 const domainQueries = require('../db/domainQueries');
+const directoryKPIQueries = require('../db/directoryKPIQueries');
 const buyerProfileQueries = require('../db/buyerProfileQueries');
 const vendorIngestionQueries = require('../db/vendorIngestionQueries');
 const buyerDashboardQueries = require('../db/buyerDashboardQueries');
@@ -289,21 +290,65 @@ async function getBuyerAccounts(req, res, next) {
       });
     }
     logger.info('Fetching buyer accounts', {}, 'BUYER_ACCOUNT_CONTROLLER');
-    const parsedLimit = req.query && req.query.limit ? Number(req.query.limit) : null;
-    const limit = Number.isInteger(parsedLimit) && parsedLimit > 0 ? Math.min(parsedLimit, 500) : 100;
-    let accounts;
+    const isPagedRequest =
+      req.query &&
+      (req.query.paged === '1' ||
+        req.query.paged === 'true' ||
+        typeof req.query.search === 'string' ||
+        typeof req.query.offset !== 'undefined');
+
     if (user.role === 'buyer') {
       const userId = user.sub || user.id;
       let account = userId ? await domainQueries.getBuyerAccountByIdFromDB(userId) : null;
       if (!account && typeof storeService.getBuyerAccountByEmail === 'function') {
         account = await storeService.getBuyerAccountByEmail(user.email, { user });
       }
-      accounts = account ? [account] : [];
-    } else {
-      const persisted = await domainQueries.getBuyerAccountsFromDB(limit);
-      accounts = persisted.accounts;
+      const accounts = account ? [account] : [];
+      return res.json({
+        success: true,
+        source: 'persisted',
+        data: accounts,
+        ...(isPagedRequest ? { totalCount: accounts.length, limit: accounts.length || 1, offset: 0 } : {}),
+      });
     }
-    res.json({ success: true, source: 'persisted', data: accounts });
+
+    if (isPagedRequest) {
+      const validation = validatePayload(VALIDATION_SCHEMAS.buyerAccountListQuery, req.query || {});
+      if (!validation.isValid) {
+        return res.status(400).json({
+          success: false,
+          error: 'Invalid buyer account query parameters.',
+          details: validation.errors,
+        });
+      }
+      const q = validation.sanitizedData;
+      const parsedLimit = q.limit ? Number(q.limit) : 25;
+      const parsedOffset = q.offset ? Number(q.offset) : 0;
+      const page = await domainQueries.getBuyerAccountsPageFromDB({
+        search: q.search || '',
+        mode: q.mode || 'all',
+        status: q.status || 'all',
+        plan: q.plan || 'all',
+        source: q.source || 'all',
+        sortBy: q.sortBy || 'createdAt',
+        sortOrder: q.sortOrder || 'desc',
+        limit: Number.isInteger(parsedLimit) && parsedLimit > 0 ? Math.min(parsedLimit, 200) : 25,
+        offset: Number.isInteger(parsedOffset) && parsedOffset >= 0 ? parsedOffset : 0,
+      });
+      return res.json({
+        success: true,
+        source: 'persisted',
+        data: page.accounts,
+        totalCount: page.totalCount,
+        limit: page.limit,
+        offset: page.offset,
+      });
+    }
+
+    const parsedLimit = req.query && req.query.limit ? Number(req.query.limit) : null;
+    const limit = Number.isInteger(parsedLimit) && parsedLimit > 0 ? Math.min(parsedLimit, 500) : 100;
+    const persisted = await domainQueries.getBuyerAccountsFromDB(limit);
+    res.json({ success: true, source: 'persisted', data: persisted.accounts });
   } catch (err) {
     if (pool.hasStorage()) {
       err.status = 503;
@@ -394,6 +439,7 @@ async function createBuyerAccount(req, res, next) {
       throw createErr;
     }
     await syncOrganizationFromBuyerAccount(created, sessionUserId, sessionEmail || normalizedEmail);
+    await directoryKPIQueries.invalidateDirectoryKpiCache();
     res.status(201).json({ success: true, data: created });
   } catch (err) {
     logger.error('Error creating buyer account', err, 'BUYER_ACCOUNT_CONTROLLER');
@@ -476,6 +522,7 @@ async function updateBuyerAccount(req, res, next) {
       return res.status(404).json({ success: false, error: `Buyer account ${id} not found.` });
     }
     await syncOrganizationFromBuyerAccount(updated, req.user && (req.user.sub || req.user.id), req.user && req.user.email);
+    await directoryKPIQueries.invalidateDirectoryKpiCache();
     res.json({ success: true, data: updated });
   } catch (err) {
     logger.error('Error updating buyer account', err, 'BUYER_ACCOUNT_CONTROLLER');
@@ -493,6 +540,7 @@ async function deleteBuyerAccount(req, res, next) {
       logger.warn(`Buyer account not found for deletion: ${id}`, { id }, 'BUYER_ACCOUNT_CONTROLLER');
       return res.status(404).json({ success: false, error: `Buyer account ${id} not found.` });
     }
+    await directoryKPIQueries.invalidateDirectoryKpiCache();
     res.json({
       success: true,
       message: `Buyer account ${id} deleted successfully.`,
@@ -1116,6 +1164,7 @@ async function addCredit(req, res, next) {
       });
     }
 
+    await directoryKPIQueries.invalidateDirectoryKpiCache();
     return res.json({
       success: true,
       message: `Successfully allocated ${creditAmount} credits to ${buyer.organizationName}.`,

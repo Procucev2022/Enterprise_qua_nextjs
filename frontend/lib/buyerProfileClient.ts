@@ -4,6 +4,7 @@ import { logger } from './logger';
 import { UI_STRINGS, formatString } from './uiStrings';
 import { isAbortOrPageUnloadError } from './errorUtils';
 import type {
+  BuyerAccount,
   BuyerUploadedVendorItem,
   BuyerCreditSummary,
   BuyerCreditTransaction,
@@ -615,6 +616,9 @@ export async function fetchBuyerDirectoryKPIStats(): Promise<{
   totalBuyers: number;
   verifiedBuyers: number;
   subscriptionBuyers: number;
+  totalRfqs?: number;
+  paidRfqs?: number;
+  freeRfqs?: number;
   modeCounts?: Record<string, number>;
   error?: string;
 }> {
@@ -645,6 +649,68 @@ export async function fetchBuyerDirectoryKPIStats(): Promise<{
   }
 }
 
+export interface BuyerAccountsPageParams {
+  search?: string;
+  mode?: string;
+  status?: string;
+  plan?: string;
+  source?: string;
+  sortBy?: string;
+  sortOrder?: 'asc' | 'desc';
+  limit?: number;
+  offset?: number;
+  signal?: AbortSignal;
+}
+
+export async function fetchBuyerAccountsPage(params: BuyerAccountsPageParams = {}): Promise<{
+  success: boolean;
+  data: BuyerAccount[];
+  totalCount?: number;
+  aborted?: boolean;
+  error?: string;
+}> {
+  try {
+    const query = new URLSearchParams({ paged: '1' });
+    if (params.search) query.set('search', params.search);
+    if (params.mode && params.mode !== 'all') query.set('mode', params.mode);
+    if (params.status && params.status !== 'all') query.set('status', params.status);
+    if (params.plan && params.plan !== 'all') query.set('plan', params.plan);
+    if (params.source && params.source !== 'all') query.set('source', params.source);
+    if (params.sortBy) query.set('sortBy', params.sortBy);
+    if (params.sortOrder) query.set('sortOrder', params.sortOrder);
+    if (typeof params.limit === 'number') query.set('limit', String(params.limit));
+    if (typeof params.offset === 'number') query.set('offset', String(params.offset));
+
+    const res = await fetch(`/api/buyer-accounts?${query.toString()}`, {
+      headers: authHeaders(),
+      signal: params.signal,
+    });
+    const body = await res.json();
+    if (!res.ok || !body || !body.success || !Array.isArray(body.data)) {
+      return {
+        success: false,
+        data: [],
+        error: body?.error || 'Failed to fetch buyer accounts page',
+      };
+    }
+    return {
+      success: true,
+      data: body.data as BuyerAccount[],
+      totalCount: typeof body.totalCount === 'number' ? body.totalCount : body.data.length,
+    };
+  } catch (err: unknown) {
+    if (isAbortOrPageUnloadError(err)) {
+      return { success: false, data: [], aborted: true };
+    }
+    logBuyerAccountRequestFailure('Buyer accounts page request failed', err);
+    return {
+      success: false,
+      data: [],
+      error: getRequestErrorMessage(err, 'Failed to fetch buyer accounts page'),
+    };
+  }
+}
+
 const buyerProfileClient = {
   fetchBuyerProfile,
   fetchBuyerProfileCompletion,
@@ -662,6 +728,7 @@ const buyerProfileClient = {
   fetchBuyerPaymentHistory,
   fetchBuyerUploadedVendors,
   fetchBuyerDirectoryKPIStats,
+  fetchBuyerAccountsPage,
 };
 
 export default buyerProfileClient;

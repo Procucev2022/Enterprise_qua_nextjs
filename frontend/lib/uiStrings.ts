@@ -89,7 +89,7 @@ export const UI_STRINGS = {
 
   buyerDirectory: {
     title: 'Buyers Directory',
-    searchPlaceholder: 'Search company, contact person, email, city...',
+    searchPlaceholder: 'Search company, contact person, email, phone, city...',
     allSourcingModes: 'All Sourcing Modes',
     allStatuses: 'All Statuses',
     pendingVerification: 'Pending Verification',
@@ -4425,6 +4425,7 @@ export const UI_STRINGS = {
     convertedToastMessage: 'Switched {email} to {role} and revoked active sessions.',
     deletedToastTitle: 'Account deleted',
     deletedToastMessage: 'Deleted {email} and revoked active sessions.',
+    searchMinLengthHint: 'Type at least {count} characters to search all database accounts.',
     actionFailedToastTitle: 'Account action failed',
     refreshedToastTitle: 'Live snapshot refreshed',
     refreshedToastMessage: 'Reloaded accounts and counts from the live database.',

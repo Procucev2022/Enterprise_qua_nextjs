@@ -3852,6 +3852,260 @@ async function getBuyerAccountsFromDB(limit = null) {
   return mapBuyerAccountRows(result.rows);
 }
 
+function mapPagedBuyerUserRow(row) {
+  const rawAccount = row.raw ? parseRaw(row.raw) : null;
+  const email = (rawAccount?.corporateEmail || row.corporate_email || row.user_email || row.user_username || '').trim();
+  const phone = (rawAccount?.mobileNumber || rawAccount?.phone || row.user_phone || row.org_phone || '').trim();
+  const company = (rawAccount?.organizationName || row.u_org_name || row.o_org_name || email.split('@')[0] || 'Buyer Organization').trim();
+  const contact = (rawAccount?.contactPerson || row.full_name || row.first_name || email.split('@')[0] || 'Primary Contact').trim();
+  const status = rawAccount?.status || row.b_status || (Number(row.user_is_active) === 1 || row.user_is_active === true ? 'ACTIVE_VERIFIED' : 'INACTIVE');
+  const createdAt = rawAccount?.createdAt || row.b_created_at || row.user_created_ts || new Date().toISOString();
+
+  if (rawAccount) {
+    return {
+      ...rawAccount,
+      id: rawAccount.id || row.user_uuid,
+      organizationId: rawAccount.organizationId || row.org_uuid || undefined,
+      organizationName: company,
+      corporateEmail: email,
+      contactPerson: contact,
+      mobileNumber: phone || rawAccount.mobileNumber || '',
+      city: rawAccount.city || row.org_city || '',
+      status,
+      sourcingMode: rawAccount.sourcingMode || 'Mode_0',
+      subscriptionPlan: rawAccount.subscriptionPlan || 'free_trial',
+      sourceType: rawAccount.sourceType || row.user_source_type || 'WEB_APP',
+      createdAt,
+    };
+  }
+
+  return {
+    id: row.user_uuid,
+    userId: row.user_uuid,
+    organizationId: row.org_uuid || undefined,
+    organizationName: company,
+    corporateEmail: email,
+    contactPerson: contact,
+    mobileNumber: phone,
+    city: row.org_city || '',
+    state: row.org_state || '',
+    country: row.org_country || 'India',
+    status,
+    sourcingMode: 'Mode_0',
+    subscriptionPlan: 'free_trial',
+    remainingFreeRFQs: 5,
+    totalRFQsCreated: 0,
+    totalSpend: '₹0',
+    sourceType: row.user_source_type || 'WEB_APP',
+    createdAt,
+    isActiveAccount: false,
+  };
+}
+
+function buildBuyerPageFilters(dialect, opts) {
+  const isD1 = dialect === 'd1';
+  const jsonText = (col, field) => (isD1 ? `json_extract(${col}, '$.${field}')` : `${col}->>'${field}'`);
+  const companyExpr = `lower(coalesce(${jsonText('b.raw', 'organizationName')}, nullif(trim(u.organization_name), ''), o.organization_name, ''))`;
+  const contactExpr = `lower(coalesce(${jsonText('b.raw', 'contactPerson')}, nullif(trim(u.full_name), ''), u.first_name, ''))`;
+  const emailExpr = `lower(coalesce(b.corporate_email, u.email, u.username, ''))`;
+  const phoneExpr = `lower(coalesce(${jsonText('b.raw', 'mobileNumber')}, ${jsonText('b.raw', 'phone')}, u.phone, o.organization_phonenumber, ''))`;
+  const cityExpr = `lower(coalesce(${jsonText('b.raw', 'city')}, o.city, ''))`;
+  const plantExpr = `lower(coalesce(${jsonText('b.raw', 'primaryPlantLocation')}, ''))`;
+  const modeExpr = `coalesce(nullif(${jsonText('b.raw', 'sourcingMode')}, ''), 'Mode_0')`;
+  const planExpr = `lower(coalesce(nullif(${jsonText('b.raw', 'subscriptionPlan')}, ''), 'free_trial'))`;
+  const sourceExpr = `lower(coalesce(${jsonText('b.raw', 'sourceType')}, ${jsonText('b.raw', 'accountSource')}, u.source_type, ''))`;
+  const activeExpr = isD1 ? 'COALESCE(u.is_active, 1) = 1' : 'COALESCE(u.is_active, true) = true';
+  const statusUpperExpr = `upper(coalesce(nullif(trim(b.status), ''), nullif(trim(${jsonText('b.raw', 'status')}), ''), CASE WHEN ${activeExpr} THEN 'ACTIVE_VERIFIED' ELSE 'INACTIVE' END))`;
+  const verUpperExpr = `upper(coalesce(nullif(trim(${jsonText('b.raw', 'verificationStatus')}), ''), ''))`;
+
+  const clauses = [`lower(r.role_name) IN (${identityQueries.BUYER_ROLE_SQL_LIST})`];
+  const params = [];
+
+  const q = String(opts.search || '').trim().toLowerCase();
+  if (q) {
+    const pLike = `$${params.length + 1}`;
+    params.push(`%${q}%`);
+    const searchBranches = [
+      `${companyExpr} LIKE ${pLike}`,
+      `${contactExpr} LIKE ${pLike}`,
+      `${emailExpr} LIKE ${pLike}`,
+      `${phoneExpr} LIKE ${pLike}`,
+      `${cityExpr} LIKE ${pLike}`,
+      `${plantExpr} LIKE ${pLike}`,
+    ];
+    const digitsOnly = q.replace(/\D/g, '');
+    if (digitsOnly.length >= 4) {
+      const pDigits = `$${params.length + 1}`;
+      params.push(`%${digitsOnly}%`);
+      const stripPhoneSql = (rawSql) =>
+        `replace(replace(replace(replace(replace(coalesce(${rawSql}, ''), '+', ''), '-', ''), ' ', ''), '(', ''), ')', '')`;
+      searchBranches.push(`${stripPhoneSql('u.phone')} LIKE ${pDigits}`);
+      searchBranches.push(`${stripPhoneSql(jsonText('b.raw', 'mobileNumber'))} LIKE ${pDigits}`);
+    }
+    clauses.push(`(${searchBranches.join(' OR ')})`);
+  }
+
+  if (opts.mode && opts.mode !== 'all') {
+    const pMode = `$${params.length + 1}`;
+    params.push(opts.mode);
+    clauses.push(`${modeExpr} = ${pMode}`);
+  }
+
+  if (opts.status && opts.status !== 'all') {
+    const pendingCond = `(${statusUpperExpr} LIKE '%PENDING%' OR ${statusUpperExpr} LIKE '%AWAITING%' OR ${statusUpperExpr} = 'NEW' OR ${verUpperExpr} LIKE '%PENDING%' OR ${verUpperExpr} LIKE '%AWAITING%')`;
+    if (opts.status === 'PENDING_VERIFICATION') {
+      clauses.push(pendingCond);
+    } else if (opts.status === 'ACTIVE_VERIFIED') {
+      clauses.push(`(NOT ${pendingCond} AND (${statusUpperExpr} IN ('ACTIVE_VERIFIED', 'ACTIVE', 'VERIFIED') OR ${verUpperExpr} IN ('VERIFIED', 'ACTIVE')))`);
+    } else {
+      const pStatus = `$${params.length + 1}`;
+      params.push(String(opts.status).toUpperCase());
+      clauses.push(`${statusUpperExpr} = ${pStatus}`);
+    }
+  }
+
+  if (opts.plan && opts.plan !== 'all') {
+    if (opts.plan === 'paid') {
+      clauses.push(`${planExpr} NOT IN ('free_trial', 'free_tier', 'free', 'none', '')`);
+    } else {
+      const pPlan = `$${params.length + 1}`;
+      params.push(String(opts.plan).toLowerCase());
+      clauses.push(`${planExpr} = ${pPlan}`);
+    }
+  }
+
+  if (opts.source && opts.source !== 'all') {
+    const s = String(opts.source).toLowerCase();
+    if (s === 'web app') {
+      clauses.push(`(${sourceExpr} = '' OR ${sourceExpr} LIKE '%web%' OR ${sourceExpr} = 'public_system')`);
+    } else if (s === 'whatsapp' || s === 'email') {
+      const pSrc = `$${params.length + 1}`;
+      params.push(`%${s}%`);
+      clauses.push(`${sourceExpr} LIKE ${pSrc}`);
+    } else {
+      const pSrc = `$${params.length + 1}`;
+      params.push(s);
+      clauses.push(`${sourceExpr} = ${pSrc}`);
+    }
+  }
+
+  const sortExprMap = {
+    organizationName: companyExpr,
+    contactPerson: contactExpr,
+    corporateEmail: emailExpr,
+    mobileNumber: phoneExpr,
+    city: cityExpr,
+    sourcingMode: modeExpr,
+    subscriptionPlan: planExpr,
+    totalRFQsCreated: isD1
+      ? `CAST(coalesce(${jsonText('b.raw', 'totalRFQsCreated')}, 0) AS INTEGER)`
+      : `coalesce((${jsonText('b.raw', 'totalRFQsCreated')})::int, 0)`,
+    remainingFreeRFQs: isD1
+      ? `CAST(coalesce(${jsonText('b.raw', 'remainingFreeRFQs')}, 5) AS INTEGER)`
+      : `coalesce((${jsonText('b.raw', 'remainingFreeRFQs')})::int, 5)`,
+    status: statusUpperExpr,
+    sourceType: sourceExpr,
+    createdAt: 'coalesce(b.created_at, u.created_ts)',
+  };
+
+  return {
+    whereSql: clauses.join(' AND '),
+    params,
+    sortExpr: opts.sortBy && sortExprMap[opts.sortBy] ? sortExprMap[opts.sortBy] : 'coalesce(b.created_at, u.created_ts)',
+    sortDir: opts.sortOrder === 'asc' ? 'ASC' : 'DESC',
+  };
+}
+
+async function getBuyerAccountsPageFromDB({
+  search = '',
+  mode = 'all',
+  status = 'all',
+  plan = 'all',
+  source = 'all',
+  sortBy = 'createdAt',
+  sortOrder = 'desc',
+  limit = 25,
+  offset = 0,
+} = {}) {
+  if (!pool.hasStorage()) return { accounts: [], totalCount: 0 };
+
+  const numericLimit = Number(limit);
+  const safeLimit = Number.isInteger(numericLimit) && numericLimit > 0 ? Math.min(numericLimit, 200) : 25;
+  const safeOffset = Math.max(Number(offset) || 0, 0);
+
+  const opts = { search, mode, status, plan, source, sortBy, sortOrder };
+  const pgSpec = buildBuyerPageFilters('pg', opts);
+  const d1Spec = buildBuyerPageFilters('d1', opts);
+  const limitIdx = pgSpec.params.length + 1;
+  const offsetIdx = pgSpec.params.length + 2;
+  const queryParams = [...pgSpec.params, safeLimit, safeOffset];
+
+  const baseSelect = `
+    SELECT u.uuid AS user_uuid,
+           u.org_uuid,
+           u.username AS user_username,
+           u.email AS user_email,
+           u.full_name,
+           u.first_name,
+           u.phone AS user_phone,
+           u.organization_name AS u_org_name,
+           u.source_type AS user_source_type,
+           u.created_ts AS user_created_ts,
+           u.is_active AS user_is_active,
+           o.organization_name AS o_org_name,
+           o.organization_phonenumber AS org_phone,
+           o.city AS org_city,
+           o.state AS org_state,
+           o.country AS org_country,
+           b.corporate_email,
+           b.status AS b_status,
+           b.created_at AS b_created_at,
+           b.raw,
+           COUNT(*) OVER() AS total_count
+      FROM "user" u
+      JOIN role r ON r.uuid = u.role_uuid
+      LEFT JOIN organization o ON o.uuid = u.org_uuid
+      LEFT JOIN buyer_accounts b ON b.id = u.uuid
+  `;
+
+  const pgSql = `${baseSelect}
+      WHERE ${pgSpec.whereSql}
+      ORDER BY ${pgSpec.sortExpr} ${pgSpec.sortDir}, u.uuid ASC
+      LIMIT $${limitIdx} OFFSET $${offsetIdx}`;
+  const d1Sql = `${baseSelect}
+      WHERE ${d1Spec.whereSql}
+      ORDER BY ${d1Spec.sortExpr} ${d1Spec.sortDir}, u.uuid ASC
+      LIMIT $${limitIdx} OFFSET $${offsetIdx}`;
+
+  const result = await pool.query(pgSql, queryParams, {
+    d1: true,
+    d1Text: d1Sql,
+    useCache: !String(search || '').trim(),
+    ...LIST_READ_CACHE.BUYER_ACCOUNTS,
+  });
+
+  const rows = result?.rows || [];
+  let totalCount = rows.length > 0 ? Number(rows[0].total_count ?? rows.length) : 0;
+  if (rows.length === 0 && safeOffset > 0) {
+    const countRes = await pool.query(
+      `SELECT COUNT(*)::int AS total_count FROM "user" u JOIN role r ON r.uuid = u.role_uuid LEFT JOIN organization o ON o.uuid = u.org_uuid LEFT JOIN buyer_accounts b ON b.id = u.uuid WHERE ${pgSpec.whereSql}`,
+      pgSpec.params,
+      {
+        d1: true,
+        d1Text: `SELECT CAST(COUNT(*) AS INTEGER) AS total_count FROM "user" u JOIN role r ON r.uuid = u.role_uuid LEFT JOIN organization o ON o.uuid = u.org_uuid LEFT JOIN buyer_accounts b ON b.id = u.uuid WHERE ${d1Spec.whereSql}`,
+      }
+    );
+    totalCount = Number(countRes?.rows?.[0]?.total_count) || 0;
+  }
+
+  return {
+    accounts: rows.map(mapPagedBuyerUserRow),
+    totalCount,
+    limit: safeLimit,
+    offset: safeOffset,
+  };
+}
+
 // Reads straight from Postgres rather than an in-memory cache, so a plan/role
 // change made by any other process (a script, another instance) is visible on
 // the very next request instead of requiring this process to restart.
@@ -5604,6 +5858,7 @@ module.exports = {
   upsertCatalogueProductInDB,
   deleteCatalogueProductInDB,
   getBuyerAccountsFromDB,
+  getBuyerAccountsPageFromDB,
   getBuyerAccountByEmailFromDB,
   getBuyerAccountsByEmailFromDB,
   getBuyerAccountByIdFromDB,
