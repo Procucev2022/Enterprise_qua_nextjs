@@ -3967,6 +3967,8 @@ export const UI_STRINGS = {
     documentFileRequired: 'Choose a file, or enter its file name, before recording this document.',
     notConfirmed: 'The server did not confirm that the change was saved. Refresh the list and check before trying again.',
     requestFailedWithStatus: 'The request failed (HTTP {status}). Try again in a moment.',
+    // Same text as the backend's D1_OVERLOAD_CONFIG.MESSAGE. The database overload experiment shows it too.
+    databaseBusy: 'The database is busy handling other requests. Please retry in a few seconds.',
     inviteCountMissing: 'The server did not report how many vendors were invited. Refresh the RFQ to see the current invitations before trying again.',
     categoryUpdateNotConfirmed: 'The server did not confirm that the category update email was sent or queued.',
     whatsAppLinkOnly: 'WhatsApp was not sent by a provider. Open the link to send the message from your own WhatsApp.',

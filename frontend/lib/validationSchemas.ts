@@ -914,6 +914,15 @@ export const VENDOR_DIRECTORY_QUERY_SCHEMA = {
   pageSize: { min: 1, max: 200 },
 } as const;
 
+/**
+ * Values the database overload experiment accepts from the MOCK_DB_OVERLOAD build variable and the
+ * `?MOCK_DB_OVERLOAD=` query parameter, compared after trimming and lower-casing. Other values are ignored.
+ */
+export const MOCK_DB_OVERLOAD_SWITCH_SCHEMA = {
+  enabledValues: ['true'],
+  disabledValues: ['false'],
+} as const;
+
 /** Indian states list for the public vendor directory state filter. */
 export const INDIAN_STATES: readonly string[] = [
   'Andhra Pradesh', 'Arunachal Pradesh', 'Assam', 'Bihar', 'Chhattisgarh',

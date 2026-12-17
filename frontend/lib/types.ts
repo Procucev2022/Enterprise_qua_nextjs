@@ -4766,3 +4766,33 @@ export interface BuyerDashboardSuppliersMetrics {
   availableVendorCategories: BuyerDashboardCategoryPieSlice[];
   invitedVendorCategories: BuyerDashboardCategoryPieSlice[];
 }
+
+/** A request that the database overload experiment answers with a mocked reply (see lib/mockDbOverload.ts). */
+export type MockDbOverloadOperationId =
+  | 'ADMIN_ACCOUNT_CREATE'
+  | 'ADMIN_ACCOUNT_CONVERT_ROLE'
+  | 'ADMIN_ACCOUNT_DELETE'
+  | 'BUYER_OFFLINE_PAYMENT_SUBMIT'
+  | 'SELLER_OFFLINE_PAYMENT_SUBMIT';
+
+export interface MockDbOverloadOperation {
+  id: MockDbOverloadOperationId;
+  method: 'POST' | 'PATCH' | 'DELETE';
+  /** Tested against the request path without its query string. */
+  pathPattern: RegExp;
+  /** When set, only requests whose JSON body carries this `requestType` match. */
+  requestType?: string;
+}
+
+/** Body of the mocked reply: the shape the backend sends when Cloudflare D1 is overloaded. */
+export interface MockDbOverloadResponseBody {
+  success: false;
+  error: string;
+  retryable: true;
+}
+
+/** Per-entry options for the frontend logger. */
+export interface FrontendLogOptions {
+  /** Keep the entry in the browser console and log buffer; never send it to the backend. */
+  localOnly?: boolean;
+}

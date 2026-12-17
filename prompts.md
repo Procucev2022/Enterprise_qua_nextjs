@@ -12422,3 +12422,13 @@ continue very fast as soon as ppossible still running from 12 hours
 \	ext
 How much time it taken please completed it rasie pr and ready to merge in test-v3
 \\n
+## 2026-12-17T12:20:44+05:30
+```text
+We don't need to store any Frontend logs if any especially in the database. Add this feature to delete frontend logs from anywhere in the application to be deleted. Logs should only be stored in cloudflare default logs
+```
+---
+## 2026-12-17T13:15:18+05:30
+```text
+Don't we have any frontend env file setuped in this code for localhost running?
+```
+---

@@ -1,3 +1,4 @@
+import { authClient } from '@/lib/authClient';
 import { logger, ClientLogger, nextLogEntryId } from '@/lib/logger';
 
 describe('Frontend Client Logger Unit Tests', () => {
@@ -143,6 +144,146 @@ describe('Frontend Client Logger Unit Tests', () => {
     testLogger.isRemoteSyncEnabled = false;
     const entry = testLogger.info('Sync disabled log');
     expect(entry.message).toBe('Sync disabled log');
+  });
+
+  describe('remote sync details', () => {
+    const originalFetch = global.fetch;
+    let mockFetch: jest.Mock;
+
+    beforeEach(() => {
+      mockFetch = jest.fn().mockResolvedValue({ ok: true });
+      global.fetch = mockFetch as unknown as typeof fetch;
+    });
+
+    afterEach(() => {
+      jest.useRealTimers();
+      global.fetch = originalFetch;
+    });
+
+    test('uses the anonymous client-error endpoint when no one is signed in', () => {
+      const session = authClient.getSessionUser();
+      const token = authClient.getToken();
+      authClient.setSession(null, null);
+      try {
+        new ClientLogger(5).error('Signed-out failure');
+        expect(mockFetch).toHaveBeenCalledWith(
+          '/api/logs/client-error',
+          expect.objectContaining({ headers: { 'Content-Type': 'application/json' } })
+        );
+      } finally {
+        authClient.setSession(session, token);
+      }
+    });
+
+    test('reports how many sync failures it held back during the one-minute throttle', async () => {
+      jest.useFakeTimers();
+      jest.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+      mockFetch.mockResolvedValue({ ok: false, status: 500 });
+      const testLogger = new ClientLogger(20);
+
+      testLogger.info('First');
+      testLogger.info('Second');
+      testLogger.info('Third');
+      await jest.advanceTimersByTimeAsync(0);
+      expect(testLogger.getLogs({ category: 'LOG_SYNC' })).toHaveLength(1);
+
+      await jest.advanceTimersByTimeAsync(60_000);
+      testLogger.info('Fourth');
+      await jest.advanceTimersByTimeAsync(0);
+      const failures = testLogger.getLogs({ category: 'LOG_SYNC' });
+      expect(failures).toHaveLength(2);
+      expect(failures[0].metadata).toEqual({ status: 500, suppressedRemoteSyncFailures: 2 });
+    });
+
+    test('keeps the buffer within its limit when it records a sync failure', async () => {
+      mockFetch.mockResolvedValue({ ok: false, status: 502 });
+      const tinyLogger = new ClientLogger(1);
+      tinyLogger.info('Only entry');
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      const entries = tinyLogger.getLogs();
+      expect(entries).toHaveLength(1);
+      expect(entries[0].category).toBe('LOG_SYNC');
+    });
+  });
+
+  describe('entries kept in the browser', () => {
+    const originalFetch = global.fetch;
+    let mockFetch: jest.Mock;
+
+    beforeEach(() => {
+      mockFetch = jest.fn().mockResolvedValue({ ok: true });
+      global.fetch = mockFetch as unknown as typeof fetch;
+    });
+
+    afterEach(() => {
+      jest.useRealTimers();
+      global.fetch = originalFetch;
+    });
+
+    test('a localOnly entry is buffered but never sent to the backend', () => {
+      const testLogger = new ClientLogger(10);
+      const entry = testLogger.log('WARN', 'Kept in the browser', { key: 'value' }, 'LOCAL_TEST', { localOnly: true });
+      expect(entry).toMatchObject({ level: 'WARN', category: 'LOCAL_TEST', metadata: { key: 'value' } });
+      expect(testLogger.getLogs({ category: 'LOCAL_TEST' })).toHaveLength(1);
+      expect(mockFetch).not.toHaveBeenCalled();
+
+      testLogger.info('Sent as usual');
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+    });
+
+    test('pauseRemoteSync keeps entries local until the pause ends, and a shorter pause does not cut it short', () => {
+      jest.useFakeTimers();
+      jest.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+      const testLogger = new ClientLogger(10);
+
+      testLogger.pauseRemoteSync(2000, 'PAUSE_TEST');
+      testLogger.pauseRemoteSync(500, 'SHORTER_PAUSE');
+      testLogger.error('Failure handled during the pause', { status: 503 });
+      jest.advanceTimersByTime(1999);
+      testLogger.warn('Still inside the pause');
+      expect(mockFetch).not.toHaveBeenCalled();
+      expect(testLogger.getLogs()).toHaveLength(2);
+
+      jest.advanceTimersByTime(1);
+      testLogger.info('Sent after the pause');
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+    });
+
+    test('records a remote sync that throws before sending, for Error and non-Error values', () => {
+      global.fetch = jest.fn(() => {
+        throw new TypeError('fetch is blocked');
+      }) as unknown as typeof fetch;
+      const errorLogger = new ClientLogger(10);
+      errorLogger.info('Synchronous transport failure');
+      expect(errorLogger.getLogs({ category: 'LOG_SYNC' })[0].metadata).toEqual({ errorName: 'TypeError' });
+
+      global.fetch = jest.fn(() => {
+        throw 'blocked';
+      }) as unknown as typeof fetch;
+      const valueLogger = new ClientLogger(10);
+      valueLogger.info('Synchronous non-Error failure');
+      expect(valueLogger.getLogs({ category: 'LOG_SYNC' })[0].metadata).toEqual({ errorName: 'UnknownError' });
+    });
+
+    test('the console says why an entry was not sent', () => {
+      const env = process.env as Record<string, string | undefined>;
+      const originalNodeEnv = env.NODE_ENV;
+      env.NODE_ENV = 'development';
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const logSpy = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+      try {
+        const testLogger = new ClientLogger(10);
+        testLogger.log('WARN', 'Local entry', {}, 'LOCAL_TEST', { localOnly: true });
+        expect(String(warnSpy.mock.calls[0][0])).toContain('[not sent to backend: LOCAL_TEST]');
+
+        testLogger.info('Sent entry');
+        expect(String(logSpy.mock.calls[0][0])).not.toContain('not sent to backend');
+      } finally {
+        env.NODE_ENV = originalNodeEnv;
+        warnSpy.mockRestore();
+        logSpy.mockRestore();
+      }
+    });
   });
 
   describe('nextLogEntryId', () => {

@@ -1,4 +1,5 @@
 import { isApiMutationRequest, recordApiMutation } from './apiMutationTracker';
+import { getMockDbOverloadResponse, readMockDbOverloadOverride } from './mockDbOverload';
 
 /**
  * Rewrites relative `/api/*` fetch() calls to an absolute backend origin,
@@ -21,6 +22,9 @@ import { isApiMutationRequest, recordApiMutation } from './apiMutationTracker';
  * backend/src/app.js's `app.use(cors())`). Patching the one global `fetch`
  * here, once, avoids touching the ~20 call sites across lib/*.ts and
  * app/**\/*.tsx that call `fetch('/api/...')` directly.
+ *
+ * The same patch serves the database overload experiment (lib/mockDbOverload.ts):
+ * a covered request gets a mocked HTTP 503 reply and is never sent.
  */
 export function installApiFetchPatch(): void {
   if (typeof window === 'undefined') return;
@@ -29,11 +33,16 @@ export function installApiFetchPatch(): void {
   const win = window as unknown as { __apiFetchPatched?: boolean };
   if (win.__apiFetchPatched) return;
   win.__apiFetchPatched = true;
+  // Store a `?MOCK_DB_OVERLOAD=` override from the first URL before a redirect drops it.
+  readMockDbOverloadOverride();
 
   const originalFetch = window.fetch;
   const normalizedUrl = backendUrl ? backendUrl.replace(/\/+$/, '') : '';
   const patchedFetch = (input: RequestInfo | URL, init?: RequestInit) => {
     if (typeof input === 'string' && input.startsWith('/api/')) {
+      // A mocked reply sends nothing and changes no data, so it is not recorded as a settled write.
+      const mockedResponse = getMockDbOverloadResponse(input, init);
+      if (mockedResponse) return mockedResponse;
       const targetUrl = normalizedUrl ? `${normalizedUrl}${input}` : input;
       const nextInit: RequestInit = init?.cache ? init : { ...init, cache: 'no-store' };
       const request = originalFetch(targetUrl, nextInit);
