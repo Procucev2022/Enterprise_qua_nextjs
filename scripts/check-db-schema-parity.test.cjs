@@ -105,6 +105,8 @@ test('critical access path comparison accepts a composite leftmost prefix and re
     ['rfqs_buyer_account_created', { table: 'rfqs', columns: ["(raw->>'buyeraccountid')", 'created_atdesc'] }],
     ['rfqs_buyer_id_created', { table: 'rfqs', columns: ["(raw->>'buyerid')", 'created_atdesc'] }],
     ['rfqs_buyer_acct_status_cat_created', { table: 'rfqs', columns: ["(raw->>'buyeraccountid')", 'status', 'category', 'created_atdesc'] }],
+    ['vmr_org_session_updated', { table: 'vendor_master_records', columns: ['organization_id', 'session_id', 'updated_atdesc'] }],
+    ['rfqs_buyer_id_status_cat_created', { table: 'rfqs', columns: ["(raw->>'buyerid')", 'status', 'category', 'created_atdesc'] }],
   ]);
   const d1Indexes = new Map([
     ['org_name_type', { table: 'organization', columns: ['organization_name', 'org_type_uuid'] }],
@@ -139,6 +141,8 @@ test('critical access path comparison accepts a composite leftmost prefix and re
     ['rfqs_buyer_account_created', { table: 'rfqs', columns: ["json_extract(raw,'$.buyeraccountid')", 'created_atdesc'] }],
     ['rfqs_buyer_id_created', { table: 'rfqs', columns: ["json_extract(raw,'$.buyerid')", 'created_atdesc'] }],
     ['rfqs_buyer_acct_status_cat_created', { table: 'rfqs', columns: ["json_extract(raw,'$.buyeraccountid')", 'status', 'category', 'created_atdesc'] }],
+    ['vmr_org_session_updated', { table: 'vendor_master_records', columns: ['organization_id', 'session_id', 'updated_atdesc'] }],
+    ['rfqs_buyer_id_status_cat_created', { table: 'rfqs', columns: ["json_extract(raw,'$.buyerid')", 'status', 'category', 'created_atdesc'] }],
   ]);
 
   assert.deepEqual(compareRequiredAccessPaths(postgresIndexes, d1Indexes), { postgres: [], d1: [] });

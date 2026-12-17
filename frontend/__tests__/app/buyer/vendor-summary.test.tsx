@@ -49,6 +49,7 @@ jest.mock('@/lib/store', () => ({
 jest.mock('@/lib/rfqClient', () => ({
   fetchAllVendors: jest.fn(),
   fetchBuyerDashboardVendorSummary: jest.fn().mockResolvedValue(null),
+  getCachedBuyerDashboardVendorSummary: jest.fn().mockReturnValue(null),
 }));
 jest.mock('@/lib/buyerProfileClient', () => ({
   fetchBuyerProfile: jest.fn(),
@@ -86,6 +87,7 @@ const mockValidatePincode = validatePincode as jest.Mock;
 
 const mockFetchAllVendors = rfqClient.fetchAllVendors as jest.Mock;
 const mockFetchBuyerDashboardVendorSummary = rfqClient.fetchBuyerDashboardVendorSummary as jest.Mock;
+const mockGetCachedBuyerDashboardVendorSummary = rfqClient.getCachedBuyerDashboardVendorSummary as jest.Mock;
 const mockFetchBuyerProfile = buyerProfileClient.fetchBuyerProfile as jest.Mock;
 
 /** A complete VendorEntry, so classification fixtures carry the real shape. Only the overridden fields differ. */
@@ -5463,7 +5465,7 @@ describe('app/buyer/vendor-summary.tsx', () => {
       expect(screen.getByRole('button', { name: 'Remove Valves' })).toBeInTheDocument();
     });
 
-    it('renders Total Vendor KPI label and ignores foreign evaluations with conflicting email on same company name', () => {
+    it('renders Total Vendor KPI label and ignores foreign evaluations with conflicting email on same company name', async () => {
       const sameNameNewVendor = vendorRecord({
         id: 'v-new-same-name',
         name: 'Veera Solutions Pvt LTD',
@@ -5526,7 +5528,9 @@ describe('app/buyer/vendor-summary.tsx', () => {
       expect(screen.getByText(UI_STRINGS.vendorSummaryStats.inactiveVendorLabel)).toBeInTheDocument();
 
       const totalLabel = screen.getByText(UI_STRINGS.vendorSummaryStats.totalVendorLabel);
-      expect(totalLabel.parentElement).toHaveTextContent('2');
+      await waitFor(() => {
+        expect(totalLabel.parentElement).toHaveTextContent('2');
+      });
       expect(screen.getByText('84%')).toBeInTheDocument();
     });
 
@@ -6348,6 +6352,118 @@ describe('app/buyer/vendor-summary.tsx', () => {
       await waitFor(() => {
         expect(screen.queryByText('42')).not.toBeInTheDocument();
       });
+      mockFetchBuyerDashboardVendorSummary.mockResolvedValue(null);
+    });
+
+    it('shows loading indicators before initial server summary settles and ignores stale out-of-order responses', async () => {
+      let resolveFirst: (val: unknown) => void = () => undefined;
+      let resolveSecond: (val: unknown) => void = () => undefined;
+      let callCount = 0;
+      mockFetchBuyerDashboardVendorSummary.mockImplementation(() => {
+        callCount += 1;
+        if (callCount === 1) {
+          return new Promise((resolve) => {
+            resolveFirst = resolve;
+          });
+        }
+        return new Promise((resolve) => {
+          resolveSecond = resolve;
+        });
+      });
+
+      const baseStore = {
+        vendorEvaluations: [],
+        currentMode: 'mode_1',
+        rfqs: [],
+        showToast: mockShowToast,
+        buyerVendors: [statutoryVendor({ id: 'v-init-1', status: 'ACTIVE' })],
+        addBuyerVendor: mockAddBuyerVendor,
+        updateBuyerVendor: mockUpdateBuyerVendor,
+        deleteBuyerVendor: mockDeleteBuyerVendor,
+        setBuyerVendorActiveStatus: mockSetBuyerVendorActiveStatus,
+        categoryTaxonomy: [],
+        reviseVendorRating: mockReviseVendorRating,
+        requestVendorEvaluation: mockRequestVendorEvaluation,
+        openRatingRevisionEmailModal: mockOpenRatingRevisionEmailModal,
+        activeBuyerAccount: { id: 'buyer-current' },
+        isLoadingVendors: false,
+      };
+      (useApp as jest.Mock).mockReturnValue(baseStore);
+
+      const { rerender } = render(
+        <VendorSummary
+          onViewEvaluation={mockOnViewEvaluation}
+          onNavigateToWizard={mockOnNavigateToWizard}
+        />
+      );
+
+      // Should not render stale count while first request is pending
+      expect(screen.queryByText('71')).not.toBeInTheDocument();
+
+      // Trigger scope change before first request settles
+      (useApp as jest.Mock).mockReturnValue({
+        ...baseStore,
+        buyerVendors: [
+          statutoryVendor({ id: 'v-init-1', status: 'ACTIVE' }),
+          statutoryVendor({ id: 'v-init-2', status: 'ACTIVE', email: 'v2@procucev.com' }),
+        ],
+      });
+      rerender(
+        <VendorSummary
+          onViewEvaluation={mockOnViewEvaluation}
+          onNavigateToWizard={mockOnNavigateToWizard}
+        />
+      );
+
+      // Newer second response settles with 28 (26 active, 2 inactive)
+      await act(async () => {
+        resolveSecond({
+          yourVendorsCount: 28,
+          yourVendorsActiveCount: 26,
+          yourVendorsInactiveCount: 2,
+          procucevNetworkVendorsCount: 633801,
+          networkCategoryCounts: {},
+          snapshotCutoffDate: '2026-12-17',
+        });
+      });
+
+      await waitFor(() => {
+        expect(screen.getByText('28')).toBeInTheDocument();
+        expect(screen.getByText('Select All (28 suppliers)')).toBeInTheDocument();
+      });
+
+      // Stale first response arrives late with 71 -> MUST BE IGNORED
+      await act(async () => {
+        resolveFirst({
+          yourVendorsCount: 71,
+          yourVendorsActiveCount: 69,
+          yourVendorsInactiveCount: 2,
+          procucevNetworkVendorsCount: 633801,
+          networkCategoryCounts: {},
+          snapshotCutoffDate: '2026-12-17',
+        });
+      });
+
+      expect(screen.getByText('28')).toBeInTheDocument();
+      expect(screen.queryByText('71')).not.toBeInTheDocument();
+
+      // Remount with warm cache renders 28 immediately without showing spinners
+      mockGetCachedBuyerDashboardVendorSummary.mockReturnValue({
+        yourVendorsCount: 28,
+        yourVendorsActiveCount: 26,
+        yourVendorsInactiveCount: 2,
+        procucevNetworkVendorsCount: 633801,
+        networkCategoryCounts: {},
+        snapshotCutoffDate: '2026-12-17',
+      });
+      render(
+        <VendorSummary
+          onViewEvaluation={mockOnViewEvaluation}
+          onNavigateToWizard={mockOnNavigateToWizard}
+        />
+      );
+      expect(screen.getAllByText('28').length).toBeGreaterThanOrEqual(2);
+      mockGetCachedBuyerDashboardVendorSummary.mockReturnValue(null);
       mockFetchBuyerDashboardVendorSummary.mockResolvedValue(null);
     });
   });

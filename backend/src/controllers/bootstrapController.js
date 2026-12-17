@@ -6,6 +6,8 @@ const { buyerScopeIdsFor } = require('../services/buyerVendorScope');
 const vendorIngestionQueries = require('../db/vendorIngestionQueries');
 const vendorUploadHistoryQueries = require('../db/vendorUploadHistoryQueries');
 const buyerProfileQueries = require('../db/buyerProfileQueries');
+const buyerDashboardQueries = require('../db/buyerDashboardQueries');
+const pool = require('../db/pool');
 const {
   resolveVendorLocationFields,
   isPlaceholderVendorCategory,
@@ -40,16 +42,34 @@ async function loadBuyerMasterFallbackVendors({ user, resolvedBuyerAccount, buye
     }
     if (!orgId) return [];
 
+    const isConfirmedSession = (s) =>
+      Boolean(s && s.status !== 'DRAFT' && s.status !== 'VENDOR_MASTER_STORED');
     const session = await vendorIngestionQueries.findLatestSession(orgId);
     const isUnconfirmedSession = Boolean(
-      session && (session.status === 'DRAFT' || session.status === 'VENDOR_MASTER_STORED')
+      session && !isConfirmedSession(session)
     );
     const orgRecords =
       typeof vendorIngestionQueries.findOrganizationVendorMasterRecords === 'function'
         ? await vendorIngestionQueries.findOrganizationVendorMasterRecords(orgId, 500)
         : [];
+    let confirmedSessionIds = null;
+    if (
+      Array.isArray(orgRecords) &&
+      orgRecords.length > 0 &&
+      typeof vendorIngestionQueries.findSessionsByOrganization === 'function'
+    ) {
+      const sessions = await vendorIngestionQueries.findSessionsByOrganization(orgId).catch(() => null);
+      if (Array.isArray(sessions) && sessions.length > 0) {
+        confirmedSessionIds = new Set(sessions.filter(isConfirmedSession).map((s) => s.id));
+      }
+    }
     let masterRecords = Array.isArray(orgRecords) && orgRecords.length > 0
-      ? orgRecords.filter((rec) => !isUnconfirmedSession || !session?.id || rec?.sessionId !== session.id)
+      ? orgRecords.filter((rec) => {
+          if (confirmedSessionIds) {
+            return Boolean(rec?.sessionId && confirmedSessionIds.has(rec.sessionId));
+          }
+          return !isUnconfirmedSession || !session?.id || rec?.sessionId !== session.id;
+        })
       : [];
     if (masterRecords.length === 0) {
       if (isUnconfirmedSession || !session || !session.id) return [];
@@ -280,7 +300,31 @@ async function getBootstrap(req, res, next) {
     const isBuyer = Boolean(user && user.role === 'buyer');
     const sessionEmail = user && String(user.email || '').toLowerCase();
     const existingVendors = Array.isArray(data.vendors) ? data.vendors : [];
-    const fallbackMasterVendors = isBuyer
+    const hasConfiguredStorage = typeof pool.hasStorage === 'function' && pool.hasStorage();
+    let canonicalBuyerRows = null;
+    if (
+      isBuyer &&
+      hasConfiguredStorage &&
+      typeof buyerDashboardQueries.resolveBuyerScope === 'function' &&
+      typeof buyerDashboardQueries.getCanonicalBuyerUploadedVendorsPageFromDB === 'function'
+    ) {
+      try {
+        const canonicalScope = await buyerDashboardQueries.resolveBuyerScope(user, buyerId, {
+          resolveBuyerAccount: async () => resolvedBuyerAccount,
+        });
+        const canonicalPage = await buyerDashboardQueries.getCanonicalBuyerUploadedVendorsPageFromDB(
+          canonicalScope,
+          { limit: 1000, offset: 0, skipCount: true }
+        );
+        canonicalBuyerRows = Array.isArray(canonicalPage?.rows) ? canonicalPage.rows : [];
+      } catch (canonicalErr) {
+        logger.warn('Canonical buyer vendor resolution failed in bootstrap; falling back to ingestion master lookup', {
+          error: canonicalErr,
+          buyerId,
+        }, 'BOOTSTRAP_CONTROLLER');
+      }
+    }
+    const fallbackMasterVendors = isBuyer && canonicalBuyerRows === null
       ? await loadBuyerMasterFallbackVendors({
           user,
           resolvedBuyerAccount,
@@ -288,9 +332,31 @@ async function getBootstrap(req, res, next) {
           existingVendors,
         })
       : [];
-    const rawVendors = fallbackMasterVendors.length > 0
-      ? [...existingVendors, ...fallbackMasterVendors]
-      : existingVendors;
+    let rawVendors;
+    if (canonicalBuyerRows !== null) {
+      const canonicalIds = new Set(canonicalBuyerRows.map((v) => v?.id).filter(Boolean));
+      const canonicalEmails = new Set(
+        canonicalBuyerRows.map((v) => String(v?.email || '').trim().toLowerCase()).filter(Boolean)
+      );
+      const nonBuyerRows = existingVendors
+        .filter((vendor) => {
+          if (!vendor) return false;
+          if (vendor.id && canonicalIds.has(vendor.id)) return false;
+          const vEmail = String(vendor.email || '').trim().toLowerCase();
+          if (vEmail && canonicalEmails.has(vEmail)) return false;
+          return true;
+        })
+        .map((vendor) => ({
+          ...vendor,
+          isProcucevNetwork: true,
+          isBuyerUploaded: false,
+        }));
+      rawVendors = [...canonicalBuyerRows, ...nonBuyerRows];
+    } else {
+      rawVendors = fallbackMasterVendors.length > 0
+        ? [...existingVendors, ...fallbackMasterVendors]
+        : existingVendors;
+    }
     const evaluations = Array.isArray(data.evaluations) ? data.evaluations : [];
     const vendorEvaluations = user && user.role === 'vendor' && sessionEmail
       ? evaluations.filter((evaluation) => String(evaluation.email || '').toLowerCase() === sessionEmail)
@@ -321,91 +387,50 @@ async function getBootstrap(req, res, next) {
       .filter(Boolean)
       .map((value) => String(value).trim().toLowerCase());
 
-    const ownHistoryEmailSet = new Set();
-    const otherBuyerHistoryEmailSet = new Set();
-    const historyFallbackVendors = [];
-    if (isBuyer) {
-      const historyOwnerKeys = Array.from(new Set([
-        buyerId,
-        resolvedBuyerAccount?.id,
-        user.orgId,
-        user.organizationId,
-        user.sub,
-        user.id,
-      ].filter(Boolean).map((v) => String(v).trim())));
-      const historyBuyerIds = Array.from(new Set([
-        buyerId,
-        resolvedBuyerAccount?.id,
-        user.orgId,
-        user.organizationId,
-      ].filter(Boolean).map((v) => String(v).trim())));
-
-      let ownHistoryEntries = [];
-      let recentUploadEmailEntries = [];
+    // Canonical buyer vendor scope excludes network-flagged rows and NEVER resurrects
+    // historical audit batches from vendor_upload_history (`v-hist-*`), guaranteeing 100%
+    // count parity between /api/bootstrap (Vendor Directory) and /api/vendors/buyer-dashboard-summary.
+    // We only inspect lightweight recent email headers across buyers to catch cross-org leaks.
+    const effectiveRawVendors = rawVendors;
+    const ownBuyerUploadedEmails = new Set();
+    const otherBuyerUploadedEmails = new Set();
+    if (isBuyer && typeof vendorUploadHistoryQueries?.listRecentUploadRecordEmails === 'function') {
       try {
-        // Other buyers' batches are needed only for their owner keys and record emails, so they
-        // are read as short email lists rather than as up to 100 full vendor records each.
-        [ownHistoryEntries, recentUploadEmailEntries] = await Promise.all([
-          vendorUploadHistoryQueries.listUploadHistory({ ownerKeys: historyOwnerKeys, buyerIds: historyBuyerIds, limit: 100 }),
-          vendorUploadHistoryQueries.listRecentUploadRecordEmails(200),
-        ]);
-      } catch {
-        ownHistoryEntries = [];
-        recentUploadEmailEntries = [];
-      }
-
-      const existingKeys = new Set();
-      for (const v of rawVendors) {
-        const em = String(v.email || '').trim().toLowerCase();
-        const vid = String(v.id || '').trim().toLowerCase();
-        if (em) existingKeys.add(`email:${em}`);
-        if (vid) existingKeys.add(`id:${vid}`);
-      }
-
-      const orgCompanyName = resolvedBuyerAccount?.organizationName || user.orgName || null;
-      for (const entry of ownHistoryEntries) {
-        if (entry.status === 'FAILED' || entry.status === 'CANCELLED') continue;
-        for (const rec of entry.records || []) {
-          const em = String(rec.email || '').trim().toLowerCase();
-          if (em) ownHistoryEmailSet.add(em);
-          const recId = String(rec.id || '').trim();
-          const alreadyExists = (em && existingKeys.has(`email:${em}`)) || (recId && existingKeys.has(`id:${recId.toLowerCase()}`));
-          if (alreadyExists || (!rec.name && !em)) continue;
-          if (em) existingKeys.add(`email:${em}`);
-          historyFallbackVendors.push({
-            ...rec,
-            id: recId || `v-hist-${entry.id}-${historyFallbackVendors.length + 1}`,
-            name: rec.name || em,
-            minorCategories: Array.isArray(rec.minorCategories) ? rec.minorCategories : [],
-            clientMappedCategories: Array.isArray(rec.minorCategories) ? rec.minorCategories : [],
-            vendorSelectedCategories: [],
-            evaluated: false,
-            hasRecord: true,
-            isExistingInDatabase: true,
-            status: 'NOT EVALUATED',
-            source: 'buyer_excel',
-            isBuyerUploaded: true,
-            buyerId,
-            buyerAccountId: buyerId,
-            buyerEmail: user.email,
-            addedByBuyerCompany: orgCompanyName,
-          });
-        }
-      }
-
-      const ownScopeSet = new Set([...buyerIdentityValues, ...historyOwnerKeys.map((v) => v.toLowerCase())]);
-      for (const entry of recentUploadEmailEntries) {
-        if (entry.role !== 'buyer') continue;
-        if (ownScopeSet.has(entry.ownerKey) || ownScopeSet.has(entry.buyerId)) continue;
-        for (const em of entry.emails) {
-          if (!ownHistoryEmailSet.has(em)) {
-            otherBuyerHistoryEmailSet.add(em);
+        const emailBatches = await vendorUploadHistoryQueries.listRecentUploadRecordEmails({ limit: 100 });
+        for (const batch of Array.isArray(emailBatches) ? emailBatches : []) {
+          const batchOwnerKey = String(batch?.ownerKey || '').trim().toLowerCase();
+          const batchBuyerId = String(batch?.buyerId || '').trim().toLowerCase();
+          const isOwnBatch =
+            (batchOwnerKey && buyerFallbackIdentityValues.includes(batchOwnerKey)) ||
+            (batchBuyerId && buyerFallbackIdentityValues.includes(batchBuyerId));
+          for (const rawEmail of Array.isArray(batch?.emails) ? batch.emails : []) {
+            const normEmail = String(rawEmail || '').trim().toLowerCase();
+            if (!normEmail) continue;
+            if (isOwnBatch) {
+              ownBuyerUploadedEmails.add(normEmail);
+            } else if (String(batch?.role || '').trim().toLowerCase() === 'buyer') {
+              otherBuyerUploadedEmails.add(normEmail);
+            }
           }
         }
+      } catch (err) {
+        logger.warn('Failed to inspect recent upload email batches for tenant isolation; continuing', {
+          error: err,
+        }, 'BOOTSTRAP_CONTROLLER');
       }
     }
 
-    const effectiveRawVendors = [...rawVendors, ...historyFallbackVendors];
+    const isNetworkFlaggedVendor = (vendor) => {
+      if (!vendor || typeof vendor !== 'object') return false;
+      if (vendor.isProcucevNetwork === true || vendor.isProcucevNetwork === 'true' || vendor.isProcucevNetwork === 1) {
+        return true;
+      }
+      if (vendor.isBuyerUploaded === false || vendor.isBuyerUploaded === 'false' || vendor.isBuyerUploaded === 0) {
+        return true;
+      }
+      const vCat = String(vendor.vendorCategory || '').trim().toLowerCase();
+      return vCat === 'procucev network' || vCat === 'procucev - ai rec';
+    };
 
     const belongsToOtherBuyerOrg = (vendor) => {
       const addedByCompany = vendor?.addedByBuyerCompany
@@ -414,11 +439,14 @@ async function getBootstrap(req, res, next) {
       if (addedByCompany && buyerOrgNames.length > 0 && !buyerOrgNames.includes(addedByCompany)) {
         return true;
       }
-      const em = String(vendor?.email || '').trim().toLowerCase();
-      return Boolean(em && otherBuyerHistoryEmailSet.has(em) && !ownHistoryEmailSet.has(em));
+      const vEmail = String(vendor?.email || '').trim().toLowerCase();
+      if (vEmail && otherBuyerUploadedEmails.has(vEmail) && !ownBuyerUploadedEmails.has(vEmail)) {
+        return true;
+      }
+      return false;
     };
     const buyerOwnedVendors = effectiveRawVendors.filter((vendor) => {
-      if (belongsToOtherBuyerOrg(vendor)) {
+      if (isNetworkFlaggedVendor(vendor) || belongsToOtherBuyerOrg(vendor)) {
         return false;
       }
       const explicitOwnerIds = [vendor.buyerId, vendor.buyerAccountId]
@@ -479,6 +507,7 @@ async function getBootstrap(req, res, next) {
       const matchesExplicitOwner = explicitVendorOwnerIds.some((value) => buyerIdentityValues.includes(value));
       const isBuyerOwnedVendor =
         isBuyer &&
+        !isNetworkFlaggedVendor(vendor) &&
         !belongsToOtherBuyerOrg(vendor) &&
         (explicitVendorOwnerIds.length > 0
           ? matchesExplicitOwner
@@ -496,8 +525,8 @@ async function getBootstrap(req, res, next) {
       buyerAccounts: isManagementUser ? data.buyerAccounts : (isBuyer && resolvedBuyerAccount ? [resolvedBuyerAccount] : []),
       activeBuyerAccount: isManagementUser ? data.activeBuyerAccount : (isBuyer ? resolvedBuyerAccount : null),
       vendors,
-      ...(fallbackMasterVendors.length > 0 || historyFallbackVendors.length > 0
-        ? { vendorsTotal: (data.vendorsTotal || existingVendors.length) + fallbackMasterVendors.length + historyFallbackVendors.length }
+      ...(fallbackMasterVendors.length > 0
+        ? { vendorsTotal: (data.vendorsTotal || existingVendors.length) + fallbackMasterVendors.length }
         : {}),
       evaluations: isManagementUser ? evaluations : (isBuyer ? buyerEvaluations : vendorEvaluations),
       auditLogs: isManagementUser ? data.auditLogs : [],

@@ -236,6 +236,20 @@ async function findLatestSession(organizationId) {
   return rows.length > 0 ? mapRowToSession(rows[0]) : null;
 }
 
+/**
+ * All ingestion sessions belonging to an organisation, newest first.
+ */
+async function findSessionsByOrganization(organizationId, limit = 200) {
+  if (!pool.hasStorage() || !organizationId) return [];
+  const safeLimit = Number.isInteger(Number(limit)) && Number(limit) > 0 ? Math.min(Number(limit), 500) : 200;
+  const rows = await pool.rows(
+    `${SESSION_SELECT} where organization_id = $1 order by created_at desc limit $2`,
+    [organizationId, safeLimit],
+    { d1: true }
+  );
+  return rows.map(mapRowToSession);
+}
+
 /** Columns a session update may touch, mapped from API field to column. */
 const SESSION_COLUMN_MAP = [
   { field: 'status', column: 'status' },
@@ -2543,6 +2557,7 @@ module.exports = {
   findSession,
   findSessionById,
   findLatestSession,
+  findSessionsByOrganization,
   updateSession,
   // ingestion jobs
   createIngestionJob,

@@ -5,6 +5,9 @@ const d1Bridge = require('../src/db/d1Bridge');
 const vendorStatSnapshotQueries = require('../src/db/vendorStatSnapshotQueries');
 const buyerDashboardQueries = require('../src/db/buyerDashboardQueries');
 const rfqController = require('../src/controllers/rfqController');
+const vendorController = require('../src/controllers/vendorController');
+const bootstrapController = require('../src/controllers/bootstrapController');
+const buyerAccountController = require('../src/controllers/buyerAccountController');
 const storeService = require('../src/services/storeService');
 const {
   DatabaseSync,
@@ -542,5 +545,267 @@ describe('GET /api/rfqs/summary DB-backed parity controller path', () => {
         endDate: '2026-12-15',
       })
     );
+  });
+});
+
+describeIfSqlite('End-to-end 28-vendor canonical HTTP parity & regression guard', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+    queryCache.invalidate();
+    delete globalThis.__CF_ENV__;
+    d1Bridge.getD1Binding();
+  });
+
+  test('Vendor Directory, Suppliers Summary, Bootstrap, and Buyer Uploaded Vendors return identical 28-vendor count & filtered totals with zero full table scans', async () => {
+    const db = createD1SqliteDatabase();
+    const statements = installD1Binding(db);
+
+    try {
+      db.prepare(
+        `INSERT INTO buyer_accounts (id, corporate_email, status, is_active, raw)
+         VALUES (?, ?, ?, ?, ?)`
+      ).run(
+        'ba-28',
+        'buyer28@acme.test',
+        'ACTIVE',
+        1,
+        JSON.stringify({
+          id: 'ba-28',
+          organizationId: 'org-28',
+          organizationName: 'Acme Procurement Ltd',
+          corporateEmail: 'buyer28@acme.test',
+          status: 'ACTIVE',
+        })
+      );
+
+      const insertVendor = db.prepare(
+        `INSERT INTO vendors (id, major_category, status, source, email, created_at, raw)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      );
+      // 20 buyer vendors in `vendors` (18 active, 2 inactive; mixed Mechanical & IT categories)
+      for (let i = 1; i <= 20; i += 1) {
+        const status = i > 18 ? 'INACTIVE' : 'ACTIVE';
+        const category = i <= 12 ? 'Mechanical' : 'IT';
+        insertVendor.run(
+          `v-28-${i}`,
+          category,
+          status,
+          'buyer_uploaded',
+          `v28-${i}@supplier.test`,
+          `2026-12-${String(i).padStart(2, '0')}T00:00:00.000Z`,
+          JSON.stringify({
+            id: `v-28-${i}`,
+            name: `Buyer Supplier ${i}`,
+            email: `v28-${i}@supplier.test`,
+            majorCategory: category,
+            status,
+            isActive: status === 'ACTIVE',
+            buyerId: 'ba-28',
+            buyerAccountId: 'ba-28',
+            source: 'buyer_uploaded',
+          })
+        );
+      }
+
+      // Noise rows that previously caused 71 / 9 mismatches:
+      // 3 rows owned by buyerAccountId but explicitly flagged as Procucev Network -> MUST NOT count
+      for (let i = 1; i <= 3; i += 1) {
+        insertVendor.run(
+          `v-net-flag-${i}`,
+          'IT',
+          'ACTIVE',
+          'procucev_network',
+          `netflag${i}@supplier.test`,
+          '2026-12-01T00:00:00.000Z',
+          JSON.stringify({
+            id: `v-net-flag-${i}`,
+            name: `Network Flagged ${i}`,
+            email: `netflag${i}@supplier.test`,
+            majorCategory: 'IT',
+            status: 'ACTIVE',
+            buyerAccountId: 'ba-28',
+            isProcucevNetwork: true,
+            isBuyerUploaded: false,
+            vendorCategory: 'Procucev Network',
+          })
+        );
+      }
+      // 2 public network vendors -> MUST NOT count in buyer's 28
+      for (let i = 1; i <= 2; i += 1) {
+        insertVendor.run(
+          `v-pub-${i}`,
+          'Mechanical',
+          'ACTIVE',
+          'procucev_network',
+          `pub${i}@network.test`,
+          '2026-12-01T00:00:00.000Z',
+          JSON.stringify({
+            id: `v-pub-${i}`,
+            name: `Public Vendor ${i}`,
+            email: `pub${i}@network.test`,
+            majorCategory: 'Mechanical',
+            status: 'ACTIVE',
+            source: 'procucev_network',
+          })
+        );
+      }
+
+      // Ingestion sessions: 1 CONFIRMED (8 unpromoted vendors -> 20 + 8 = 28) + 1 DRAFT (4 unpromoted -> MUST EXCLUDE)
+      db.prepare(
+        `INSERT INTO vendor_ingestion_sessions (id, organization_id, status, vendor_master_row_count)
+         VALUES (?, ?, ?, ?)`
+      ).run('sess-confirmed-28', 'org-28', 'CONFIRMED', 8);
+      db.prepare(
+        `INSERT INTO vendor_ingestion_sessions (id, organization_id, status, vendor_master_row_count)
+         VALUES (?, ?, ?, ?)`
+      ).run('sess-draft-noise', 'org-28', 'DRAFT', 4);
+
+      const insertMaster = db.prepare(
+        `INSERT INTO vendor_master_records (id, session_id, organization_id, company_name, email, raw)
+         VALUES (?, ?, ?, ?, ?, ?)`
+      );
+      for (let i = 1; i <= 8; i += 1) {
+        const category = i <= 5 ? 'IT' : 'Civil';
+        insertMaster.run(
+          `vmr-28-${i}`,
+          'sess-confirmed-28',
+          'org-28',
+          `Master Supplier ${i}`,
+          `master28-${i}@supplier.test`,
+          JSON.stringify({ majorCategory: category, status: 'ACTIVE', isActive: true })
+        );
+      }
+      for (let i = 1; i <= 4; i += 1) {
+        insertMaster.run(
+          `vmr-draft-${i}`,
+          'sess-draft-noise',
+          'org-28',
+          `Draft Supplier ${i}`,
+          `draft${i}@supplier.test`,
+          JSON.stringify({ majorCategory: 'IT', status: 'ACTIVE' })
+        );
+      }
+
+      // Historical upload batch -> MUST NEVER inflate 28 into 71
+      db.prepare(
+        `INSERT INTO vendor_upload_history (id, owner_key, buyer_id, buyer_email, role, file_name, status, imported_count, total_count, records_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        'up-hist-28',
+        'org-28',
+        'ba-28',
+        'buyer28@acme.test',
+        'buyer',
+        'old_upload.xlsx',
+        'COMPLETED',
+        43,
+        43,
+        JSON.stringify(
+          Array.from({ length: 43 }, (_, idx) => ({
+            id: `v-old-${idx}`,
+            name: `Old History Vendor ${idx}`,
+            email: `oldhist${idx}@supplier.test`,
+          }))
+        )
+      );
+
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+      jest.spyOn(vendorStatSnapshotQueries, 'getVendorTotals').mockResolvedValue({
+        all: 30,
+        buyerUploaded: 28,
+        procucevNetwork: 2,
+        cutoffDate: '2026-12-17T00:00:00.000Z',
+      });
+      jest.spyOn(vendorStatSnapshotQueries, 'getPublicVendorCategoryCounts').mockResolvedValue({
+        counts: { mechanical: 2 },
+        cutoffDate: '2026-12-17T00:00:00.000Z',
+      });
+
+      const app = express();
+      app.use((req, _res, next) => {
+        req.user = {
+          id: 'u-buyer-28',
+          sub: 'u-buyer-28',
+          role: 'buyer',
+          email: 'buyer28@acme.test',
+          orgId: 'org-28',
+          organizationId: 'org-28',
+          orgName: 'Acme Procurement Ltd',
+        };
+        next();
+      });
+      app.get('/api/vendors/buyer-dashboard-summary', vendorController.getBuyerDashboardVendorSummary);
+      app.get('/api/vendors', vendorController.getVendors);
+      app.get('/api/bootstrap', bootstrapController.getBootstrap);
+      app.get('/api/buyer-accounts/:id/uploaded-vendors', buyerAccountController.getBuyerUploadedVendors);
+
+      const [summaryRes, dirRes, bootstrapRes, uploadedRes] = await Promise.all([
+        request(app).get('/api/vendors/buyer-dashboard-summary?dateRange=all'),
+        request(app).get('/api/vendors?buyerUploadedOnly=true&page=1&pageSize=200'),
+        request(app).get('/api/bootstrap'),
+        request(app).get('/api/buyer-accounts/ba-28/uploaded-vendors'),
+      ]);
+
+      expect(summaryRes.status).toBe(200);
+      expect(summaryRes.body.yourVendorsCount).toBe(28);
+      expect(summaryRes.body.yourVendorsActiveCount).toBe(26);
+      expect(summaryRes.body.yourVendorsInactiveCount).toBe(2);
+
+      expect(dirRes.status).toBe(200);
+      expect(dirRes.body.pagination.total).toBe(28);
+      expect(dirRes.body.data).toHaveLength(28);
+      expect(dirRes.body.counts).toEqual({
+        total: 28,
+        activeCount: 26,
+        inactiveCount: 2,
+      });
+
+      expect(uploadedRes.status).toBe(200);
+      expect(uploadedRes.body.count).toBe(28);
+      expect(uploadedRes.body.data).toHaveLength(28);
+
+      expect(bootstrapRes.status).toBe(200);
+      const bootstrapBuyerVendors = (bootstrapRes.body.data.vendors || []).filter(
+        (v) => v && !v.isProcucevNetwork && v.isBuyerUploaded !== false &&
+          String(v.vendorCategory || '').toLowerCase() !== 'procucev network'
+      );
+      expect(bootstrapBuyerVendors).toHaveLength(28);
+
+      // Filtered parity across summary and directory endpoints (category, status, search)
+      const [itSummary, itDir] = await Promise.all([
+        request(app).get('/api/vendors/buyer-dashboard-summary?dateRange=all&category=IT'),
+        request(app).get('/api/vendors?buyerUploadedOnly=true&category=IT&page=1&pageSize=200'),
+      ]);
+      // 8 in vendors (13..20) + 5 in confirmed master (1..5) = 13 IT vendors
+      expect(itSummary.body.yourVendorsCount).toBe(13);
+      expect(itDir.body.pagination.total).toBe(13);
+      expect(itDir.body.data).toHaveLength(13);
+
+      const [inactiveSummary, inactiveDir] = await Promise.all([
+        request(app).get('/api/vendors/buyer-dashboard-summary?dateRange=all&status=INACTIVE'),
+        request(app).get('/api/vendors?buyerUploadedOnly=true&status=INACTIVE&page=1&pageSize=200'),
+      ]);
+      expect(inactiveSummary.body.yourVendorsCount).toBe(2);
+      expect(inactiveDir.body.pagination.total).toBe(2);
+      expect(inactiveDir.body.data).toHaveLength(2);
+
+      const [searchSummary, searchDir] = await Promise.all([
+        request(app).get('/api/vendors/buyer-dashboard-summary?dateRange=all&search=Master'),
+        request(app).get('/api/vendors?buyerUploadedOnly=true&search=Master&page=1&pageSize=200'),
+      ]);
+      expect(searchSummary.body.yourVendorsCount).toBe(8);
+      expect(searchDir.body.pagination.total).toBe(8);
+      expect(searchDir.body.data).toHaveLength(8);
+
+      // Ensure query plans never fall back to full table scans on large tables (USING INDEX / USING COVERING INDEX allowed for LIMIT walks)
+      for (const stmt of statements) {
+        const sqlLower = String(stmt.sql || '').toLowerCase();
+        if (sqlLower.includes('vendor_ingestion_sessions') || sqlLower.includes('buyer_accounts')) continue;
+        const joined = stmt.plan.join(' | ');
+        expect(joined).not.toMatch(/\bSCAN (vendors|rfqs|vendor_master_records)\b(?!\s+USING\s+(?:COVERING\s+)?INDEX)/i);
+      }
+    } finally {
+      db.close();
+    }
   });
 });

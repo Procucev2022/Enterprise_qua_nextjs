@@ -1678,6 +1678,12 @@ const VALIDATION_SCHEMAS = {
       enum: ['true', 'false', '1', '0'],
       message: 'buyerUploadedOnly must be true, false, 1, or 0.',
     },
+    status: {
+      type: 'string',
+      required: false,
+      enum: ['ALL', 'ACTIVE', 'INACTIVE', 'PREFERRED', 'CONDITIONAL', 'all', 'active', 'inactive', 'preferred', 'conditional'],
+      message: 'status must be one of ALL, ACTIVE, INACTIVE, PREFERRED, or CONDITIONAL.',
+    },
   },
 
   transactionalEmailPreview: {

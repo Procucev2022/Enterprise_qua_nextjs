@@ -3,6 +3,7 @@ import { recordApiMutation } from '@/lib/apiMutationTracker';
 import {
   clearBuyerDashboardOverviewCache,
   fetchBuyerDashboardOverview,
+  getCachedBuyerDashboardOverview,
 } from '@/lib/buyerDashboardClient';
 import type { BuyerDashboardAnalyticsSnapshot } from '@/lib/types';
 
@@ -196,5 +197,15 @@ describe('buyerDashboardClient', () => {
     });
     expect(afterMutation?.snapshot.activeRfqs).toBe(82);
     expect(global.fetch).toHaveBeenCalledTimes(1);
+    expect(
+      getCachedBuyerDashboardOverview({
+        sourcingMode: 'mode_0',
+        startDate: '2026-12-01',
+        endDate: '2026-12-15',
+      })?.snapshot.activeRfqs
+    ).toBe(82);
+    expect(getCachedBuyerDashboardOverview({ dateRange: '90d', category: 'Unknown' })).toBeNull();
+    (authClient as unknown as { getToken: jest.Mock }).getToken = jest.fn().mockReturnValue(null);
+    expect(getCachedBuyerDashboardOverview()).toBeNull();
   });
 });

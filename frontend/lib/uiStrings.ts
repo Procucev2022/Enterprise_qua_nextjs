@@ -4692,6 +4692,8 @@ export const UI_STRINGS = {
     aiRfqGeneratorBtn: '+ Create RFQ',
     dateRangeAriaLabel: 'Filter by date range',
     categoryFilterAriaLabel: 'Filter by category',
+    loadingMetricAriaLabel: 'Loading metrics',
+    loadingCountsAriaLabel: 'Loading supplier counts',
     tabs: {
       overview: 'Overview',
       quoteIntelligence: 'Quote intelligence',
