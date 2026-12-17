@@ -509,11 +509,12 @@ function buildBuyerVendorsCountStatement(scope, rawFilters = {}) {
       FROM vendors
       ${parts.d1Where}`;
 
-    const pgText = `SELECT t1.total, t2.inactive_count
-      FROM (SELECT COUNT(*)::int AS total FROM vendors ${parts.pgWhere}) t1
-      CROSS JOIN (SELECT COUNT(*)::int AS inactive_count FROM vendors ${parts.pgWhere} AND ${PG_VENDOR_INACTIVE_EXPR}) t2`;
+    const pgText = `SELECT
+        CAST(COALESCE(SUM(CASE WHEN ${PG_VENDOR_INACTIVE_EXPR} THEN 1 ELSE 0 END), 0) AS INTEGER) AS inactive_count,
+        COUNT(*)::int AS total FROM vendors
+      ${parts.pgWhere}`;
 
-    return { pgText, pgParams: [...parts.pgParams, ...parts.pgParams], d1Text, d1Params: parts.d1Params };
+    return { pgText, pgParams: parts.pgParams, d1Text, d1Params: parts.d1Params };
   }
 
   const d1Text = `SELECT
