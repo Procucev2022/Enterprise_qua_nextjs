@@ -604,10 +604,10 @@ async function getInternalTaskById(id) {
           }
         ).catch(() => null);
         const ledgerRow = ledgerRes?.rows?.[0];
-        if (ledgerRow && Number(ledgerRow.ledger_count || 0) > 0) {
-          task.current_account_credits = Math.max(0, Number(ledgerRow.ledger_balance || 0));
-        } else if (vRes && vRes.rows && vRes.rows[0]) {
-          task.current_account_credits = Number(vRes.rows[0].credits || 0);
+        if (Number(ledgerRow?.ledger_count) > 0) {
+          task.current_account_credits = Math.max(0, Number(ledgerRow.ledger_balance) || 0);
+        } else if (vRes?.rows?.[0]) {
+          task.current_account_credits = Number(vRes.rows[0].credits) || 0;
         }
       } else {
         const bRes = await pool.query(
@@ -2235,9 +2235,8 @@ async function approveCreditTask(id, actor = {}, remarks = '') {
           [targetVendorId]
         ).catch(() => null);
         const ledgerRow = ledgerRes?.rows?.[0];
-        const hasLedger = Boolean(ledgerRow && Number(ledgerRow.ledger_count || 0) > 0);
-        const prevBal = hasLedger
-          ? Math.max(0, Number(ledgerRow.ledger_balance || 0))
+        const prevBal = Number(ledgerRow?.ledger_count) > 0
+          ? Math.max(0, Number(ledgerRow.ledger_balance) || 0)
           : (creditInfo.freeCreditsRemaining ?? requireRecordedBalance(vRaw.freeQuotationCredits ?? vRaw.freeRfqDownloadCredits ?? vRaw.credits, task, accountId));
 
         if (isOfflinePayment) {

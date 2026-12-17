@@ -190,6 +190,98 @@ describe('Vendor RFQ Credit Sync, Unlimited Tier, & Reconciliation', () => {
     expect(approvedTask.current_account_credits).toBe(181);
     expect(approvedTask.approval_previous_balance).toBe(81);
     expect(approvedTask.approval_updated_balance).toBe(181);
+
+    // Cover ledger query failure fallback in getInternalTaskById
+    jest.spyOn(pool, 'query').mockImplementation(async (sql) => {
+      if (sql.includes('FROM internal_tasks')) {
+        return {
+          rows: [{
+            id: 'task-3',
+            task_number: 'TASK-3',
+            title: 'Add Credits',
+            status: 'New',
+            approval_status: 'PENDING',
+            credit_account_type: 'VENDOR',
+            credit_account_id: vendor.id,
+            credit_quantity: 50,
+            raw: '{}',
+          }],
+        };
+      }
+      if (sql.includes('FROM internal_task_activities')) return { rows: [] };
+      if (sql.includes('FROM vendor_credit_transactions')) throw new Error('ledger table missing');
+      if (sql.includes('FROM vendors')) return { rows: [{ credits: 42 }] };
+      return { rows: [] };
+    });
+    const fallbackTask = await internalTaskQueries.getInternalTaskById('task-3');
+    expect(fallbackTask.current_account_credits).toBe(42);
+  });
+
+  test('approveCreditTask uses vendor ledger balance on Postgres path and falls back if ledger query fails', async () => {
+    const pool = require('../src/db/pool');
+    const d1Bridge = require('../src/db/d1Bridge');
+    const domainQueries = require('../src/db/domainQueries');
+    const storeService = require('../src/services/storeService');
+    const internalTaskQueries = require('../src/db/internalTaskQueries');
+
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+    jest.spyOn(d1Bridge, 'getD1Binding').mockReturnValue(null);
+    jest.spyOn(storeService, 'getVendorRfqCredits').mockReturnValue({ freeCreditsRemaining: 10 });
+    jest.spyOn(storeService, 'updateVendor').mockImplementation(() => {});
+    jest.spyOn(domainQueries, 'recordCreditTransactionInDB').mockResolvedValue({ id: 'vtx-1' });
+
+    const makeClient = (ledgerBehavior) => ({
+      query: jest.fn(async (sql) => {
+        if (sql === 'BEGIN' || sql === 'COMMIT' || sql === 'ROLLBACK') return { rows: [] };
+        if (sql.includes('FROM vendors WHERE id')) {
+          return { rows: [{ id: 'v-pg-1', raw: JSON.stringify({ freeQuotationCredits: 10 }) }] };
+        }
+        if (sql.includes('FROM vendor_credit_transactions')) {
+          if (ledgerBehavior === 'throw') throw new Error('ledger err');
+          return { rows: [{ ledger_count: 2, ledger_balance: 75 }] };
+        }
+        return { rows: [] };
+      }),
+      release: jest.fn(),
+    });
+
+    jest.spyOn(pool, 'query').mockImplementation(async (sql) => {
+      if (sql.includes('FROM internal_tasks')) {
+        return {
+          rows: [{
+            id: 'task-pg-1',
+            task_number: 'TASK-PG-1',
+            title: 'Add Credits',
+            status: 'New',
+            approval_status: 'PENDING',
+            credit_account_type: 'VENDOR',
+            credit_account_id: 'v-pg-1',
+            credit_quantity: 25,
+            raw: '{}',
+          }],
+        };
+      }
+      return { rows: [] };
+    });
+
+    const origPool = pool.pool;
+    try {
+      const clientLedger = makeClient('ok');
+      pool.pool = { connect: jest.fn().mockResolvedValueOnce(clientLedger) };
+      await internalTaskQueries.approveCreditTask('task-pg-1', { id: 'adm-1', name: 'Admin' }, 'ok');
+      expect(domainQueries.recordCreditTransactionInDB).toHaveBeenCalledWith(
+        expect.objectContaining({ balanceAfter: 100 })
+      );
+
+      const clientErr = makeClient('throw');
+      pool.pool = { connect: jest.fn().mockResolvedValueOnce(clientErr) };
+      await internalTaskQueries.approveCreditTask('task-pg-1', { id: 'adm-1', name: 'Admin' }, 'fallback');
+      expect(domainQueries.recordCreditTransactionInDB).toHaveBeenCalledWith(
+        expect.objectContaining({ balanceAfter: 35 })
+      );
+    } finally {
+      pool.pool = origPool;
+    }
   });
 
   test('reconcileVendorCredits builds safe repair plan for positive-amount deductions and drifted balances', async () => {
