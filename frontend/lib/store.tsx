@@ -476,6 +476,7 @@ interface AppContextType {
   vendorFreeCreditsRemaining: number | null;
   vendorFreeCreditsAllocated: number | null;
   vendorFreeCreditsUsed: number | null;
+  vendorIsUnlimited?: boolean;
   vendorUnlockedRfqIds: string[];
   refreshVendorCredits: () => Promise<void>;
   unlockRFQForVendor: (rfqIdOrNumber: string) => Promise<{ success: boolean; error?: string; exhausted?: boolean; alreadyUnlocked?: boolean; data?: unknown }>;
@@ -835,6 +836,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [vendorFreeCreditsRemaining, setVendorFreeCreditsRemaining] = useState<number | null>(null);
   const [vendorFreeCreditsAllocated, setVendorFreeCreditsAllocated] = useState<number | null>(null);
   const [vendorFreeCreditsUsed, setVendorFreeCreditsUsed] = useState<number | null>(null);
+  const [vendorIsUnlimited, setVendorIsUnlimited] = useState<boolean>(false);
   const [vendorUnlockedRfqIds, setVendorUnlockedRfqIds] = useState<string[]>([]);
   // A restored vendor session fetches its balance on mount, so it starts as loading. Set again only
   // while no balance has loaded in this session, so a refresh keeps the figure on screen.
@@ -862,9 +864,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           setVendorFreeCreditsAllocated(typeof res.data.freeCreditsAllocated === 'number' ? res.data.freeCreditsAllocated : null);
           setVendorFreeCreditsUsed(typeof res.data.freeCreditsUsed === 'number' ? res.data.freeCreditsUsed : null);
           setVendorUnlockedRfqIds(res.data.unlockedRfqIds || []);
-          const planFromCredits = (res.data as { subscriptionPlan?: string | null }).subscriptionPlan;
-          if (planFromCredits === 'connect' || planFromCredits === 'select' || planFromCredits === 'premium') {
-            setVendorSubscription(planFromCredits);
+          const creditData = res.data as { subscriptionPlan?: string | null; isUnlimited?: boolean; hasUnlimitedDownloads?: boolean };
+          const planFromCredits = creditData.subscriptionPlan;
+          const unlimitedPlan = Boolean(
+            creditData.isUnlimited ||
+            creditData.hasUnlimitedDownloads ||
+            String(planFromCredits || '').trim().toLowerCase() === 'unlimited'
+          );
+          setVendorIsUnlimited(unlimitedPlan);
+          if (planFromCredits === 'connect' || planFromCredits === 'select' || planFromCredits === 'premium' || planFromCredits === 'unlimited') {
+            setVendorSubscription(planFromCredits as VendorSubscriptionPlan);
           }
           loadedEntitiesRef.current.vendorCredits = true;
           routeDataLoadsRef.current.vendorCredits = load;
@@ -872,11 +881,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           setVendorFreeCreditsRemaining(null);
           setVendorFreeCreditsAllocated(null);
           setVendorFreeCreditsUsed(null);
+          setVendorIsUnlimited(false);
         }
       } catch (err) {
         setVendorFreeCreditsRemaining(null);
         setVendorFreeCreditsAllocated(null);
         setVendorFreeCreditsUsed(null);
+        setVendorIsUnlimited(false);
         logger.log('ERROR', 'Failed to refresh vendor RFQ credits', { error: err }, 'VENDOR_CREDITS');
       } finally {
         setIsLoadingVendorCredits(false);
@@ -4242,6 +4253,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         vendorFreeCreditsRemaining,
         vendorFreeCreditsAllocated,
         vendorFreeCreditsUsed,
+        vendorIsUnlimited,
         vendorUnlockedRfqIds,
         refreshVendorCredits,
         unlockRFQForVendor,

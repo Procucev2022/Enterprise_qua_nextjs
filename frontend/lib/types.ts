@@ -3806,6 +3806,7 @@ export interface SupplierCreditSummary {
   adjustedCredits: number;
   currentCreditBalance: number;
   isSubscribed: boolean;
+  isUnlimited?: boolean;
   subscriptionPlan: string;
 }
 
@@ -4087,6 +4088,8 @@ export interface InternalTask {
   credit_quantity?: number;
   credit_reason?: string;
   current_account_credits?: number;
+  approval_previous_balance?: number | null;
+  approval_updated_balance?: number | null;
   onboarding_stage?: number;
   proposal_value?: number;
   proposal_url?: string;

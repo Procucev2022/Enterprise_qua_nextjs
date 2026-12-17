@@ -3139,7 +3139,8 @@ function hasUnlimitedQuoteAccess(vendor) {
     data.unlimitedQuoteSubmissions === true ||
     data.unlimitedQuotes === true ||
     data.unlimitedAccess === true ||
-    data.isUnlimited === true
+    data.isUnlimited === true ||
+    String(data.subscriptionPlan || '').trim().toLowerCase() === 'unlimited'
   );
 }
 
@@ -3154,7 +3155,8 @@ function hasUnlimitedDownloadAccess(vendor) {
     data.unlimitedRfqDownloads === true ||
     data.unlimitedDownloads === true ||
     data.unlimitedAccess === true ||
-    data.isUnlimited === true
+    data.isUnlimited === true ||
+    String(data.subscriptionPlan || '').trim().toLowerCase() === 'unlimited'
   );
 }
 

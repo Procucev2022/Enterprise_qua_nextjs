@@ -863,6 +863,47 @@ describe('app/vendor/billing-history.tsx', () => {
         expect(availableCard?.textContent).toContain('Active balance');
       });
     });
+
+    it('does not show exhausted warning on UNLIMITED plan tier and syncs navbar on Refresh', async () => {
+      const refreshVendorCredits = jest.fn().mockResolvedValue(undefined);
+      mockStore({
+        buyerVendors: [{ ...MY_VENDOR, subscriptionPlan: 'UNLIMITED' }],
+        vendorFreeCreditsRemaining: 0,
+        refreshVendorCredits,
+      });
+      global.fetch = jest.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          success: true,
+          summary: {
+            ...MOCK_CREDIT_SUMMARY,
+            currentCreditBalance: 0,
+            remainingFreeCredits: 0,
+            subscriptionPlan: 'UNLIMITED',
+            isUnlimited: true,
+          },
+          transactions: [],
+        }),
+      }) as any;
+
+      render(<VendorBillingHistory />);
+      fireEvent.click(screen.getByRole('button', { name: /RFQ Credit Usage History/i }));
+
+      await waitFor(() => {
+        expect(screen.getByText('UNLIMITED')).toBeInTheDocument();
+      });
+      expect(screen.queryByText(/RFQ Credits Balance: 0 remaining/i)).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: /Refresh/i }));
+      await waitFor(() => {
+        expect(refreshVendorCredits).toHaveBeenCalledTimes(2);
+      });
+
+      window.dispatchEvent(new Event('rfq-downloaded'));
+      await waitFor(() => {
+        expect(refreshVendorCredits).toHaveBeenCalledTimes(3);
+      });
+    });
   });
 });
 

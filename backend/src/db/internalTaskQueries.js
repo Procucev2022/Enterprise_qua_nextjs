@@ -595,8 +595,19 @@ async function getInternalTaskById(id) {
             ) AS credits FROM vendors WHERE id = $1`,
           }
         );
-        if (vRes && vRes.rows && vRes.rows[0]) {
-          task.current_account_credits = Number(vRes.rows[0].credits || 0);
+        const ledgerRes = await pool.query(
+          'SELECT COUNT(*) AS ledger_count, COALESCE(SUM(amount), 0) AS ledger_balance FROM vendor_credit_transactions WHERE vendor_id = $1',
+          [task.credit_account_id],
+          {
+            d1: true,
+            d1Text: 'SELECT COUNT(*) AS ledger_count, COALESCE(SUM(amount), 0) AS ledger_balance FROM vendor_credit_transactions WHERE vendor_id = $1',
+          }
+        ).catch(() => null);
+        const ledgerRow = ledgerRes?.rows?.[0];
+        if (Number(ledgerRow?.ledger_count) > 0) {
+          task.current_account_credits = Math.max(0, Number(ledgerRow.ledger_balance) || 0);
+        } else if (vRes?.rows?.[0]) {
+          task.current_account_credits = Number(vRes.rows[0].credits) || 0;
         }
       } else {
         const bRes = await pool.query(
@@ -614,6 +625,12 @@ async function getInternalTaskById(id) {
         if (bRes && bRes.rows && bRes.rows[0]) {
           task.current_account_credits = Number(bRes.rows[0].available_credits || 0);
         }
+      }
+      if (task.raw && task.raw.approval_previous_balance !== undefined && task.raw.approval_previous_balance !== null) {
+        task.approval_previous_balance = Number(task.raw.approval_previous_balance);
+      }
+      if (task.raw && task.raw.approval_updated_balance !== undefined && task.raw.approval_updated_balance !== null) {
+        task.approval_updated_balance = Number(task.raw.approval_updated_balance);
       }
     } catch (error) {
       logger.error('Could not enrich internal task with the current credit balance', {
@@ -859,6 +876,12 @@ async function createInternalTask(data = {}, actor = {}, options = {}) {
           }
         });
       }
+      if (task.raw && task.raw.approval_previous_balance !== undefined && task.raw.approval_previous_balance !== null) {
+        task.approval_previous_balance = Number(task.raw.approval_previous_balance);
+      }
+      if (task.raw && task.raw.approval_updated_balance !== undefined && task.raw.approval_updated_balance !== null) {
+        task.approval_updated_balance = Number(task.raw.approval_updated_balance);
+      }
     } catch (error) {
       if (idempotencyFingerprint && isUniqueConstraintViolation(error)) {
         try {
@@ -906,6 +929,12 @@ async function createInternalTask(data = {}, actor = {}, options = {}) {
       pool.queryCache.invalidate('internal_tasks');
       pool.queryCache.invalidate('internal_task_activities');
       pool.queryCache.invalidate('approvals');
+      if (task.raw && task.raw.approval_previous_balance !== undefined && task.raw.approval_previous_balance !== null) {
+        task.approval_previous_balance = Number(task.raw.approval_previous_balance);
+      }
+      if (task.raw && task.raw.approval_updated_balance !== undefined && task.raw.approval_updated_balance !== null) {
+        task.approval_updated_balance = Number(task.raw.approval_updated_balance);
+      }
     } catch (error) {
       logger.warn('Credit approval request committed but query-cache invalidation failed', {
         error,
@@ -1594,16 +1623,21 @@ async function approveCreditTaskInD1(d1, task, actorId, actorName, approvalRemar
   const trialStartDate = task.raw?.start_date || new Date().toISOString();
   const trialEndDate = task.raw?.end_date || new Date(new Date(trialStartDate).getTime() + trialDays * 24 * 60 * 60 * 1000).toISOString();
   const creditDelta = isDeduct ? -creditQty : creditQty;
+  const vendorLedgerOrRawBalance = `(CASE
+    WHEN EXISTS (SELECT 1 FROM vendor_credit_transactions WHERE vendor_id = $2)
+      THEN (SELECT MAX(0, COALESCE(SUM(amount), 0)) FROM vendor_credit_transactions WHERE vendor_id = $2)
+    ELSE CAST(COALESCE(json_extract(raw, '$.freeQuotationCredits'), json_extract(raw, '$.freeRfqDownloadCredits'), json_extract(raw, '$.credits'), 0) AS INTEGER)
+  END)`;
   const currentBalanceExpr = buyerAccount
     ? `CAST(COALESCE(json_extract(raw, '$.creditBalance'), json_extract(raw, '$.available_credits'), json_extract(raw, '$.remainingFreeRFQs'), 0) AS INTEGER)`
-    : `CAST(COALESCE(json_extract(raw, '$.freeQuotationCredits'), json_extract(raw, '$.freeRfqDownloadCredits'), json_extract(raw, '$.credits'), 0) AS INTEGER)`;
+    : vendorLedgerOrRawBalance;
   const updatedBalanceExpr = `MAX(0, ${currentBalanceExpr} + $1)`;
   const previousBalanceFromTask = `CAST(json_extract(t.raw, '$.__creditApprovalPreviousBalance') AS INTEGER)`;
   const updatedBuyerBalance = `CAST(COALESCE(json_extract(b.raw, '$.creditBalance'), json_extract(b.raw, '$.remainingFreeRFQs'), 0) AS INTEGER)`;
   const updatedVendorBalance = `CAST(COALESCE(json_extract(v.raw, '$.freeQuotationCredits'), 0) AS INTEGER)`;
   const previousBalanceExpr = buyerAccount
     ? `CAST(COALESCE(json_extract(raw, '$.creditBalance'), json_extract(raw, '$.available_credits'), json_extract(raw, '$.remainingFreeRFQs'), 0) AS INTEGER)`
-    : `CAST(COALESCE(json_extract(raw, '$.freeQuotationCredits'), json_extract(raw, '$.freeRfqDownloadCredits'), json_extract(raw, '$.credits'), 0) AS INTEGER)`;
+    : vendorLedgerOrRawBalance;
   const taskRawWithPreviousBalance = `json_set(COALESCE(raw, '{}'), '$.__creditApprovalPreviousBalance', (SELECT ${previousBalanceExpr} FROM ${accountTable} WHERE id = $2))`;
 
   let accountJsonSetExpr;
@@ -1660,6 +1694,7 @@ async function approveCreditTaskInD1(d1, task, actorId, actorName, approvalRemar
     accountJsonSetExpr = `json_set(raw, '$.creditBalance', ${updatedBalanceExpr}, '$.available_credits', ${updatedBalanceExpr}, '$.remainingFreeRFQs', ${updatedBalanceExpr})`;
   } else {
     accountJsonSetExpr = `json_set(raw, '$.freeQuotationCredits', ${updatedBalanceExpr}, '$.freeRfqDownloadCredits', ${updatedBalanceExpr}, '$.credits', ${updatedBalanceExpr})`;
+    accountColumnSetSql = `, credits = ${updatedBalanceExpr}`;
   }
 
   const statements = [
@@ -1735,7 +1770,7 @@ async function approveCreditTaskInD1(d1, task, actorId, actorName, approvalRemar
         params: [
           transactionId,
           isOfflinePayment ? 'OFFLINE_PAYMENT_VERIFIED' : (isDeduct ? 'CREDIT_DEDUCTION' : 'CREDIT_GRANT'),
-          isOfflinePayment ? 0 : creditQty,
+          isOfflinePayment ? 0 : (isDeduct ? -creditQty : creditQty),
           idempotencyKey,
           task.id,
           accountId,
@@ -1772,7 +1807,16 @@ async function approveCreditTaskInD1(d1, task, actorId, actorName, approvalRemar
           completed_by_user_id = $1,
           completed_by_name = $2,
           completion_remarks = $3,
-          raw = json_remove(raw, '$.__creditApprovalPreviousBalance'),
+          raw = json_remove(
+            json_set(
+              COALESCE(raw, '{}'),
+              '$.approval_previous_balance', CAST(json_extract(COALESCE(raw, '{}'), '$.__creditApprovalPreviousBalance') AS INTEGER),
+              '$.approval_updated_balance', ${buyerAccount
+                ? `COALESCE((SELECT updated_balance FROM buyer_credit_transactions WHERE idempotency_key = $5 LIMIT 1), CAST(json_extract(COALESCE(raw, '{}'), '$.__creditApprovalPreviousBalance') AS INTEGER))`
+                : `COALESCE((SELECT balance_after FROM vendor_credit_transactions WHERE idempotency_key = $5 LIMIT 1), CAST(json_extract(COALESCE(raw, '{}'), '$.__creditApprovalPreviousBalance') AS INTEGER))`}
+            ),
+            '$.__creditApprovalPreviousBalance'
+          ),
           updated_at = CURRENT_TIMESTAMP
         WHERE id = $4
           AND approval_status = 'PROCESSING'
@@ -2091,7 +2135,7 @@ async function approveCreditTask(id, actor = {}, remarks = '') {
               queryClient: client,
             });
           }
-          updatedBuyerInfo = { buyerId: targetBuyerId, updatedBal: prevBal };
+          updatedBuyerInfo = { buyerId: targetBuyerId, prevBal, updatedBal: prevBal };
         } else if (isOfflinePayment) {
           const nextBuyerRaw = {
             ...bRaw,
@@ -2142,6 +2186,7 @@ async function approveCreditTask(id, actor = {}, remarks = '') {
           }
           updatedBuyerInfo = {
             buyerId: targetBuyerId,
+            prevBal,
             updatedBal: prevBal,
             ...(buyerPlanInfo ? {
               sourcingMode: buyerPlanInfo.sourcingMode,
@@ -2173,7 +2218,7 @@ async function approveCreditTask(id, actor = {}, remarks = '') {
               queryClient: client,
             });
           }
-          updatedBuyerInfo = { buyerId: targetBuyerId, updatedBal };
+          updatedBuyerInfo = { buyerId: targetBuyerId, prevBal, updatedBal };
         }
       } else if (accountType === 'SELLER' || accountType === 'VENDOR') {
         const dbVendorRes = await client.query(
@@ -2185,7 +2230,14 @@ async function approveCreditTask(id, actor = {}, remarks = '') {
         const targetVendorId = vRow.id;
         const { VENDOR_PLAN_RFQ_QUOTA } = require('../config/constants');
         const creditInfo = storeService.getVendorRfqCredits(targetVendorId, vRaw);
-        const prevBal = creditInfo.freeCreditsRemaining ?? requireRecordedBalance(vRaw.freeQuotationCredits ?? vRaw.freeRfqDownloadCredits ?? vRaw.credits, task, accountId);
+        const ledgerRes = await client.query(
+          'SELECT COUNT(*) AS ledger_count, COALESCE(SUM(amount), 0) AS ledger_balance FROM vendor_credit_transactions WHERE vendor_id = $1',
+          [targetVendorId]
+        ).catch(() => null);
+        const ledgerRow = ledgerRes?.rows?.[0];
+        const prevBal = Number(ledgerRow?.ledger_count) > 0
+          ? Math.max(0, Number(ledgerRow.ledger_balance) || 0)
+          : (creditInfo.freeCreditsRemaining ?? requireRecordedBalance(vRaw.freeQuotationCredits ?? vRaw.freeRfqDownloadCredits ?? vRaw.credits, task, accountId));
 
         if (isOfflinePayment) {
           const nextVendorRaw = {
@@ -2249,6 +2301,7 @@ async function approveCreditTask(id, actor = {}, remarks = '') {
           }
           updatedVendorInfo = {
             vendorId: targetVendorId,
+            prevBal,
             updatedBal: prevBal,
             ...(sellerPlan ? { subscriptionPlan: sellerPlan } : {}),
             ...(canonicalModeInfo ? { mode: canonicalModeInfo.mode, subscriptionMode: canonicalModeInfo.subscriptionMode } : {}),
@@ -2270,6 +2323,7 @@ async function approveCreditTask(id, actor = {}, remarks = '') {
 
           const vSql = `
             UPDATE vendors SET 
+              credits = $1,
               raw = jsonb_set(
                 jsonb_set(
                   jsonb_set(
@@ -2298,11 +2352,16 @@ async function approveCreditTask(id, actor = {}, remarks = '') {
               queryClient: client,
             });
           }
-          updatedVendorInfo = { vendorId: targetVendorId, updatedBal, rfqDownloadsUsed: newDownloadsUsed };
+          updatedVendorInfo = { vendorId: targetVendorId, prevBal, updatedBal, rfqDownloadsUsed: newDownloadsUsed };
         }
       }
 
       // Update task status and approval details in database
+      const approvalBalMeta = updatedBuyerInfo
+        ? { approval_previous_balance: updatedBuyerInfo.prevBal, approval_updated_balance: updatedBuyerInfo.updatedBal }
+        : (updatedVendorInfo
+          ? { approval_previous_balance: updatedVendorInfo.prevBal, approval_updated_balance: updatedVendorInfo.updatedBal }
+          : {});
       const updateSql = `
         UPDATE internal_tasks SET
           status = 'Closed',
@@ -2315,10 +2374,11 @@ async function approveCreditTask(id, actor = {}, remarks = '') {
           completed_by_user_id = $1,
           completed_by_name = $2,
           completion_remarks = $3,
+          raw = COALESCE(raw, '{}'::jsonb) || $5::jsonb,
           updated_at = CURRENT_TIMESTAMP
         WHERE id = $4
       `;
-      await client.query(updateSql, [actorId, actorName, approvalRemarks, task.id]);
+      await client.query(updateSql, [actorId, actorName, approvalRemarks, task.id, JSON.stringify(approvalBalMeta)]);
 
       try {
         await client.query(linkedApprovalDecisionStatement('Approved').pg, [actorName, approvalRemarks, task.id]);

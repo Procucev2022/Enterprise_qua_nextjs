@@ -409,7 +409,7 @@ describe('approveCreditTask fallbacks and deductions on the D1 path', () => {
 
     const [, statements] = d1Bridge.batchD1.mock.calls[0];
     expect(statements[1].params[0]).toBe(-5);
-    expect(statements[2].params.slice(1, 3)).toEqual(['CREDIT_DEDUCTION', 5]);
+    expect(statements[2].params.slice(1, 3)).toEqual(['CREDIT_DEDUCTION', -5]);
   });
 
   test('derives the vendor account from the related entity and treats missing task details as zero credits', async () => {

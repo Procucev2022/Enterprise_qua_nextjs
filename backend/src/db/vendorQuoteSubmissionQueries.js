@@ -94,7 +94,8 @@ function makeD1VendorQuoteSubmissionStatements(options) {
     COALESCE(json_extract(raw, '$.unlimitedQuoteSubmissions'), 0) = 1 OR
     COALESCE(json_extract(raw, '$.unlimitedQuotes'), 0) = 1 OR
     COALESCE(json_extract(raw, '$.unlimitedAccess'), 0) = 1 OR
-    COALESCE(json_extract(raw, '$.isUnlimited'), 0) = 1
+    COALESCE(json_extract(raw, '$.isUnlimited'), 0) = 1 OR
+    lower(COALESCE(json_extract(raw, '$.subscriptionPlan'), '')) = 'unlimited'
   )`;
   const vendorGenericSubscribed = `(
     lower(COALESCE(json_extract(raw, '$.subscriptionPlan'), '')) NOT IN ('connect', 'select') AND (
@@ -221,7 +222,8 @@ function makeD1VendorQuoteSubmissionStatements(options) {
                   COALESCE(json_extract(v.raw, '$.unlimitedQuoteSubmissions'), 0) = 1 OR
                   COALESCE(json_extract(v.raw, '$.unlimitedQuotes'), 0) = 1 OR
                   COALESCE(json_extract(v.raw, '$.unlimitedAccess'), 0) = 1 OR
-                  COALESCE(json_extract(v.raw, '$.isUnlimited'), 0) = 1
+                  COALESCE(json_extract(v.raw, '$.isUnlimited'), 0) = 1 OR
+                  lower(COALESCE(json_extract(v.raw, '$.subscriptionPlan'), '')) = 'unlimited'
                 ) OR EXISTS (
                   SELECT 1 FROM json_each(CASE
                     WHEN json_type(v.raw, '$.quotedRfqIds') = 'array' THEN json_extract(v.raw, '$.quotedRfqIds')

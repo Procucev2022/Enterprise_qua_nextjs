@@ -176,7 +176,8 @@ const D1_UNLIMITED_QUOTES = `(
   COALESCE(json_extract(raw, '$.unlimitedQuoteSubmissions'), 0) = 1 OR
   COALESCE(json_extract(raw, '$.unlimitedQuotes'), 0) = 1 OR
   COALESCE(json_extract(raw, '$.unlimitedAccess'), 0) = 1 OR
-  COALESCE(json_extract(raw, '$.isUnlimited'), 0) = 1
+  COALESCE(json_extract(raw, '$.isUnlimited'), 0) = 1 OR
+  lower(COALESCE(json_extract(raw, '$.subscriptionPlan'), '')) = 'unlimited'
 )`;
 const D1_BALANCE = `CASE
   WHEN lower(COALESCE(json_extract(raw, '$.subscriptionPlan'), '')) = 'select' THEN MAX(0, 100 + COALESCE(CAST(json_extract(raw, '$.bonusRfqCredits') AS INTEGER), 0) - CAST(COALESCE(json_extract(raw, '$.rfqDownloadsUsed'), 0) AS INTEGER))
