@@ -304,11 +304,11 @@ function buildAdminAccountSearchFilter(cleanSearch, params, { useUserSearchText 
     }
 
     const pgLikeIdx = params.length + 1;
-    params.push(`%${last10 || digitsOnly}%`);
+    params.push(`%${identityQueries.escapeSqlLikePattern(last10 || digitsOnly)}%`);
     return {
       hasFilter: true,
       usesUserSearchText: false,
-      pgClause: `(regexp_replace(coalesce(u.phone, ''), '\\D', '', 'g') LIKE $${pgLikeIdx})`,
+      pgClause: `(regexp_replace(coalesce(u.phone, ''), '\\D', '', 'g') LIKE $${pgLikeIdx} ESCAPE '!')`,
       d1Clause: `(${d1PhoneBranches.join(' OR ')})`,
     };
   }
@@ -327,23 +327,24 @@ function buildAdminAccountSearchFilter(cleanSearch, params, { useUserSearchText 
   const startIdx = params.length + 1;
   const endIdx = params.length + 2;
   const likeIdx = params.length + 3;
-  params.push(cleanSearch, `${cleanSearch}\uffff`, `%${cleanSearch}%`);
+  const escapedSearch = identityQueries.escapeSqlLikePattern(cleanSearch);
+  params.push(cleanSearch, `${cleanSearch}\uffff`, `%${escapedSearch}%`);
   if (cleanSearch.includes('@')) {
     return {
       hasFilter: true,
       usesUserSearchText: false,
-      pgClause: `(lower(coalesce(u.email, '')) LIKE $${likeIdx} OR lower(coalesce(u.username, '')) LIKE $${likeIdx})`,
+      pgClause: `(lower(coalesce(u.email, '')) LIKE $${likeIdx} ESCAPE '!' OR lower(coalesce(u.username, '')) LIKE $${likeIdx} ESCAPE '!')`,
       d1Clause: cleanSearch.startsWith('@')
-        ? `(lower(coalesce(u.email, '')) LIKE $${likeIdx} OR lower(coalesce(u.username, '')) LIKE $${likeIdx})`
-        : `((u.email >= $${startIdx} COLLATE NOCASE AND u.email < $${endIdx} COLLATE NOCASE) OR (u.username >= $${startIdx} COLLATE NOCASE AND u.username < $${endIdx} COLLATE NOCASE) OR lower(coalesce(u.email, '')) LIKE $${likeIdx})`,
+        ? `(lower(coalesce(u.email, '')) LIKE $${likeIdx} ESCAPE '!' OR lower(coalesce(u.username, '')) LIKE $${likeIdx} ESCAPE '!')`
+        : `((u.email >= $${startIdx} COLLATE NOCASE AND u.email < $${endIdx} COLLATE NOCASE) OR (u.username >= $${startIdx} COLLATE NOCASE AND u.username < $${endIdx} COLLATE NOCASE) OR lower(coalesce(u.email, '')) LIKE $${likeIdx} ESCAPE '!')`,
     };
   }
 
   return {
     hasFilter: true,
     usesUserSearchText: false,
-    pgClause: `(lower(coalesce(u.email, '')) LIKE $${likeIdx} OR lower(coalesce(u.username, '')) LIKE $${likeIdx} OR lower(coalesce(u.full_name, '')) LIKE $${likeIdx} OR lower(coalesce(u.organization_name, '')) LIKE $${likeIdx} OR lower(coalesce(o.organization_name, '')) LIKE $${likeIdx})`,
-    d1Clause: `(lower(coalesce(u.email, '')) LIKE $${likeIdx} OR lower(coalesce(u.username, '')) LIKE $${likeIdx} OR lower(coalesce(u.full_name, '')) LIKE $${likeIdx} OR lower(coalesce(u.organization_name, '')) LIKE $${likeIdx} OR lower(coalesce(o.organization_name, '')) LIKE $${likeIdx})`,
+    pgClause: `(lower(coalesce(u.email, '')) LIKE $${likeIdx} ESCAPE '!' OR lower(coalesce(u.username, '')) LIKE $${likeIdx} ESCAPE '!' OR lower(coalesce(u.full_name, '')) LIKE $${likeIdx} ESCAPE '!' OR lower(coalesce(u.organization_name, '')) LIKE $${likeIdx} ESCAPE '!' OR lower(coalesce(o.organization_name, '')) LIKE $${likeIdx} ESCAPE '!')`,
+    d1Clause: `(lower(coalesce(u.email, '')) LIKE $${likeIdx} ESCAPE '!' OR lower(coalesce(u.username, '')) LIKE $${likeIdx} ESCAPE '!' OR lower(coalesce(u.full_name, '')) LIKE $${likeIdx} ESCAPE '!' OR lower(coalesce(u.organization_name, '')) LIKE $${likeIdx} ESCAPE '!' OR lower(coalesce(o.organization_name, '')) LIKE $${likeIdx} ESCAPE '!')`,
   };
 }
 

@@ -1837,6 +1837,17 @@ describe('buyerAccountController branches', () => {
 
       jest.spyOn(pool, 'hasStorage').mockReturnValue(false);
       await expect(domainQueries.getBuyerAccountsPageFromDB()).resolves.toEqual({ accounts: [], totalCount: 0 });
+
+      // Escapes LIKE wildcards safely and falls back to COUNT(*) when total_count is absent on rows
+      expect(identityQueries.escapeSqlLikePattern('50%_!test')).toBe('50!%!_!!test');
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+      querySpy.mockClear();
+      querySpy
+        .mockResolvedValueOnce({ rows: [{ user_uuid: 'u-w1', user_email: '50%_!test@corp.com', raw: null }] })
+        .mockResolvedValueOnce({ rows: [{ total_count: 1921 }] });
+      const wildcardPage = await domainQueries.getBuyerAccountsPageFromDB({ search: '50%_!test', limit: 25, offset: 0 });
+      expect(wildcardPage.totalCount).toBe(1921);
+      expect(querySpy.mock.calls[0][1]).toContain('%50!%!_!!test%');
     });
   });
 });

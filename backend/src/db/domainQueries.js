@@ -3923,24 +3923,26 @@ function buildBuyerPageFilters(dialect, opts) {
 
   const q = String(opts.search || '').trim().toLowerCase();
   if (q) {
+    const escapedQuery = identityQueries.escapeSqlLikePattern(q);
     const pLike = `$${params.length + 1}`;
-    params.push(`%${q}%`);
+    params.push(`%${escapedQuery}%`);
     const searchBranches = [
-      `${companyExpr} LIKE ${pLike}`,
-      `${contactExpr} LIKE ${pLike}`,
-      `${emailExpr} LIKE ${pLike}`,
-      `${phoneExpr} LIKE ${pLike}`,
-      `${cityExpr} LIKE ${pLike}`,
-      `${plantExpr} LIKE ${pLike}`,
+      `${companyExpr} LIKE ${pLike} ESCAPE '!'`,
+      `${contactExpr} LIKE ${pLike} ESCAPE '!'`,
+      `${emailExpr} LIKE ${pLike} ESCAPE '!'`,
+      `${phoneExpr} LIKE ${pLike} ESCAPE '!'`,
+      `${cityExpr} LIKE ${pLike} ESCAPE '!'`,
+      `${plantExpr} LIKE ${pLike} ESCAPE '!'`,
     ];
     const digitsOnly = q.replace(/\D/g, '');
     if (digitsOnly.length >= 4) {
+      const escapedDigits = identityQueries.escapeSqlLikePattern(digitsOnly);
       const pDigits = `$${params.length + 1}`;
-      params.push(`%${digitsOnly}%`);
+      params.push(`%${escapedDigits}%`);
       const stripPhoneSql = (rawSql) =>
         `replace(replace(replace(replace(replace(coalesce(${rawSql}, ''), '+', ''), '-', ''), ' ', ''), '(', ''), ')', '')`;
-      searchBranches.push(`${stripPhoneSql('u.phone')} LIKE ${pDigits}`);
-      searchBranches.push(`${stripPhoneSql(jsonText('b.raw', 'mobileNumber'))} LIKE ${pDigits}`);
+      searchBranches.push(`${stripPhoneSql('u.phone')} LIKE ${pDigits} ESCAPE '!'`);
+      searchBranches.push(`${stripPhoneSql(jsonText('b.raw', 'mobileNumber'))} LIKE ${pDigits} ESCAPE '!'`);
     }
     clauses.push(`(${searchBranches.join(' OR ')})`);
   }
@@ -3980,8 +3982,8 @@ function buildBuyerPageFilters(dialect, opts) {
       clauses.push(`(${sourceExpr} = '' OR ${sourceExpr} LIKE '%web%' OR ${sourceExpr} = 'public_system')`);
     } else if (s === 'whatsapp' || s === 'email') {
       const pSrc = `$${params.length + 1}`;
-      params.push(`%${s}%`);
-      clauses.push(`${sourceExpr} LIKE ${pSrc}`);
+      params.push(`%${identityQueries.escapeSqlLikePattern(s)}%`);
+      clauses.push(`${sourceExpr} LIKE ${pSrc} ESCAPE '!'`);
     } else {
       const pSrc = `$${params.length + 1}`;
       params.push(s);
@@ -4085,8 +4087,10 @@ async function getBuyerAccountsPageFromDB({
   });
 
   const rows = result?.rows || [];
-  let totalCount = rows.length > 0 ? Number(rows[0].total_count ?? rows.length) : 0;
-  if (rows.length === 0 && safeOffset > 0) {
+  const hasWindowTotal =
+    rows.length > 0 && rows[0].total_count !== undefined && rows[0].total_count !== null;
+  let totalCount = hasWindowTotal ? Number(rows[0].total_count) : rows.length;
+  if ((!hasWindowTotal && rows.length > 0) || (rows.length === 0 && safeOffset > 0)) {
     const countRes = await pool.query(
       `SELECT COUNT(*)::int AS total_count FROM "user" u JOIN role r ON r.uuid = u.role_uuid LEFT JOIN organization o ON o.uuid = u.org_uuid LEFT JOIN buyer_accounts b ON b.id = u.uuid WHERE ${pgSpec.whereSql}`,
       pgSpec.params,

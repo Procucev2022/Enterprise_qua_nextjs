@@ -169,6 +169,14 @@ function deriveUserPhoneColumns(raw) {
 }
 
 /**
+ * Escape SQL LIKE wildcard characters (`%`, `_`, and escape prefix `!`) for
+ * parameterized `LIKE ... ESCAPE '!'` predicates across D1 SQLite and PostgreSQL.
+ */
+function escapeSqlLikePattern(raw) {
+  return String(raw ?? '').replace(/[!%_]/g, '!$&');
+}
+
+/**
  * Normalise a phone number to the form the `user.phone` column stores, so login
  * lookups match byte-for-byte:
  *   - keep digits only, then strip leading zeros
@@ -1746,6 +1754,7 @@ module.exports = {
   canonicalPhoneDigits10,
   buildPhoneMatchVariants,
   deriveUserPhoneColumns,
+  escapeSqlLikePattern,
   BUYER_ROLE_NAMES,
   VENDOR_ROLE_NAMES,
   ALL_MANAGED_ROLE_NAMES,
