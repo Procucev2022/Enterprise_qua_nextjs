@@ -1292,10 +1292,12 @@ function buildD1SubscriptionPropagationStatements({
             subscription_mode = $4,
             last_modified_ts = CURRENT_TIMESTAMP
         WHERE ${ledgerGuard}
-          AND (
-            uuid IN (${matchedUserIdSubquery})
-            OR org_uuid IN (${matchedOrgSubquery})
-            OR lower(username) IN (${matchedEmailSubquery})
+          AND uuid IN (
+            SELECT u2.uuid FROM "user" u2 WHERE u2.uuid IN (${matchedUserIdSubquery})
+            UNION
+            SELECT u3.uuid FROM "user" u3 WHERE u3.org_uuid IN (${matchedOrgSubquery})
+            UNION
+            SELECT u4.uuid FROM "user" u4 WHERE lower(u4.username) IN (${matchedEmailSubquery})
           )`,
       params: [accountId, idempotencyKey, modeLabel, subMode],
     },
@@ -1317,9 +1319,9 @@ function buildD1SubscriptionPropagationStatements({
         WHERE ${ledgerGuard}
           ${isBuyerPrimary ? 'AND id != $1' : ''}
           AND id IN (
-            SELECT b2.id FROM buyer_accounts b2 WHERE json_extract(b2.raw, '$.organizationId') IN (${matchedOrgSubquery})
+            SELECT b2.id FROM buyer_accounts b2 WHERE json_extract(b2.raw, '$.organizationId') IN (${matchedOrgSubquery}) AND json_extract(b2.raw, '$.organizationId') IS NOT NULL
             UNION
-            SELECT b3.id FROM buyer_accounts b3 WHERE json_extract(b3.raw, '$.userId') IN (${matchedUserIdSubquery})
+            SELECT b3.id FROM buyer_accounts b3 WHERE json_extract(b3.raw, '$.userId') IN (${matchedUserIdSubquery}) AND json_extract(b3.raw, '$.userId') IS NOT NULL
             UNION
             SELECT b4.id FROM buyer_accounts b4 WHERE lower(b4.corporate_email) IN (${matchedEmailSubquery})
           )`,
@@ -1332,7 +1334,7 @@ function buildD1SubscriptionPropagationStatements({
         buyerPlan || 'version_1',
       ],
     },
-    // 4. Propagate across dual/linked vendor rows using ONLY indexed PK and NOCASE email lookups
+    // 4. Propagate across dual/linked vendor rows using ONLY indexed PK and NOCASE email UNION lookups
     {
       text: `UPDATE vendors
         SET mode = $3,
@@ -1348,9 +1350,10 @@ function buildD1SubscriptionPropagationStatements({
             updated_at = CURRENT_TIMESTAMP
         WHERE ${ledgerGuard}
           ${isBuyerPrimary ? '' : 'AND id != $1'}
-          AND (
-            id IN (${matchedUserIdSubquery})
-            OR email COLLATE NOCASE IN (${matchedEmailSubquery})
+          AND id IN (
+            SELECT v2.id FROM vendors v2 WHERE v2.id IN (${matchedUserIdSubquery})
+            UNION
+            SELECT v3.id FROM vendors v3 WHERE v3.email COLLATE NOCASE IN (${matchedEmailSubquery})
           )`,
       params: [
         accountId,
