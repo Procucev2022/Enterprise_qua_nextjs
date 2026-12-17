@@ -199,6 +199,19 @@ describe('sessions and background job persistence', () => {
     expect(await queries[name](...args)).toBeNull();
   });
 
+  test('findSessionsByOrganization validates inputs and returns mapped sessions', async () => {
+    expect(await queries.findSessionsByOrganization(null)).toEqual([]);
+    pool.hasStorage.mockReturnValue(false);
+    expect(await queries.findSessionsByOrganization(ORG)).toEqual([]);
+
+    pool.hasStorage.mockReturnValue(true);
+    pool.rows.mockResolvedValue([RECORD]);
+    const list = await queries.findSessionsByOrganization(ORG, 25);
+    expect(list).toHaveLength(1);
+    expect(list[0]).toMatchObject({ id: RECORD.id, organizationId: ORG });
+    expect(pool.rows.mock.calls[0][1]).toEqual([ORG, 25]);
+  });
+
   test('updates only whitelisted session fields and reads unchanged sessions for an empty patch', async () => {
     expect(await queries.updateSession(SESSION, ORG)).toEqual(queries.mapRowToSession(RECORD));
     expect(pool.query).not.toHaveBeenCalled();

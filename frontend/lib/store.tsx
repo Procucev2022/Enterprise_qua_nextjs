@@ -1803,6 +1803,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       } else {
         setIsLoadingDB(false);
         setIsLoadingVendors(false);
+        if (isBuyerLeanDashboard) {
+          setIsLoadingRFQs(false);
+        }
       }
     }
     lastUserSessionIdRef.current = currentUserSession?.id || null;

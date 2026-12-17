@@ -12562,3 +12562,41 @@ pass all the covergaes very fast in 10minutes only
 ```text
 Solve gemini pr check and conversation resolve also pass all the coverages in 10 minutes
 ```
+
+---
+
+### Prompt 535
+
+**Timestamp**: 2026-12-17T15:15:28+05:30
+
+```text
+Fix the vendor count mismatch (e.g., 71 vs. 9 vs. 28) and initial login count flicker (e.g., flashing 72 before settling to 28) permanently by analyzing and reusing existing database tables only—do NOT create new tables or unnecessary shadow schemas:
+
+1. Reuse Existing DB Tables & Single Canonical Count Query:
+- Audit all backend endpoints and frontend helpers computing `Your Vendors` (`Total Buyer Uploaded Vendors`), Vendor Directory totals, invited vendor counts, quote counts, and category/RFQ breakdowns.
+- Replace separate or diverging queries with one shared, authoritative backend aggregation function querying the existing tables directly, strictly scoped by `buyer_id`/`tenant_id` and identical `status`/`source`/filter rules—no hidden pagination caps or mismatched `Buyer Vendor` vs. `Internal Vendor` filters.
+
+2. Eliminate Count Flickering & Post-Load Swaps:
+- Remove stale cached state, unfiltered fallback renders, and out-of-order request races that flash a wrong count on login before overwriting it later.
+- Show a clean loading skeleton on count cards until the authoritative backend response for the active scope arrives, and ignore stale responses from older request/filter keys.
+
+3. Sub-5s Login/Overview & <= 2s Tab/Page Load:
+- Add targeted composite indexes on existing tables (`buyer_id`/`tenant_id`, `status`, `source`, `category`, `created_at`), run independent queries in parallel with lean projections, and lazy-load non-active tabs (`Suppliers`, `Quote intelligence`, `RFQs`, `AI activity`) and individual pages so login/Overview renders in <= 5s and individual tabs/pages load in <= 2s.
+
+4. Prevent Regressions:
+- Add automated API/integration parity tests verifying that `Vendor Directory` totals and `Suppliers` (`Your Vendors`) return the exact same count for the same buyer and filter scope, and document the single-source-of-truth count contract.
+```
+
+### Prompt 536
+- **Timestamp**: 2026-12-17 15:47:17 IST
+- **User Prompt**:
+```text
+continue onces done run locally
+```
+
+### Prompt 537
+- **Timestamp**: 2026-12-17 16:45:06 IST
+- **User Prompt**:
+```text
+create the pr and pass all the covergaes in 10 min
+```

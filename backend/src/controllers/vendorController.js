@@ -525,7 +525,7 @@ function dedupeCategoryStrings(values) {
 function validateVendorDirectoryQuery(rawQuery) {
   const q = rawQuery && typeof rawQuery === 'object' ? rawQuery : {};
   const normalized = {};
-  for (const key of ['buyerId', 'search', 'email', 'category', 'minor', 'state', 'city']) {
+  for (const key of ['buyerId', 'search', 'email', 'category', 'minor', 'state', 'city', 'status']) {
     if (q[key] !== undefined) normalized[key] = q[key];
   }
   // Pincode / preferredPincode: digits only (spaces stripped, e.g. "560 001"); empty means no filter.
@@ -856,6 +856,47 @@ async function getVendors(req, res, next) {
         const scopedBuyerId = !publicOnly && buyerId && buyerId !== 'all' ? buyerId : '';
         const trimmedSearch = search ? String(search).trim() : '';
         const trimmedEmail = email ? String(email).trim() : '';
+        const statusFilter = cleanQuery.status ? String(cleanQuery.status).trim().toUpperCase() : '';
+        const canUseCanonicalBuyerDirectory = Boolean(
+          buyerUploadedOnly &&
+          !publicOnly &&
+          scopedBuyerId &&
+          minors.length === 0 &&
+          majors.length <= 1 &&
+          !state &&
+          !city &&
+          !pincode &&
+          !trimmedEmail &&
+          !subscriptionOnly
+        );
+        if (canUseCanonicalBuyerDirectory) {
+          const scope = await buyerDashboardQueries.resolveBuyerScope(user, scopedBuyerId, {
+            resolveBuyerAccount: resolveBuyerAccountForUser,
+          });
+          const canonicalPage = await buyerDashboardQueries.getCanonicalBuyerUploadedVendorsPageFromDB(scope, {
+            category: effectiveCategory,
+            status: activeOnly ? 'ACTIVE' : statusFilter,
+            search: trimmedSearch,
+            limit: pageSize,
+            offset: (pageNumber - 1) * pageSize,
+          });
+          return res.json({
+            success: true,
+            source: 'persisted',
+            data: canonicalPage.rows.map((v) => maskVendorResponseForCaller(v, user, { publicOnly: false })),
+            counts: {
+              total: canonicalPage.total,
+              activeCount: canonicalPage.activeCount,
+              inactiveCount: canonicalPage.inactiveCount,
+            },
+            pagination: {
+              page: pageNumber,
+              pageSize,
+              total: canonicalPage.total,
+              totalPages: Math.max(1, Math.ceil(canonicalPage.total / pageSize)),
+            },
+          });
+        }
         const { rows: initialRows, total: initialTotal } = await domainQueries.getVendorsPageFromDB({
           limit: pageSize,
           offset: (pageNumber - 1) * pageSize,
@@ -3775,6 +3816,8 @@ async function getBuyerDashboardVendorSummary(req, res, next) {
     const category = typeof req.query?.category === 'string' && req.query.category.trim()
       ? req.query.category.trim()
       : 'All categories';
+    const status = typeof req.query?.status === 'string' ? req.query.status.trim() : '';
+    const search = typeof req.query?.search === 'string' ? req.query.search.trim() : '';
     const sourcingMode = typeof req.query?.sourcingMode === 'string' ? req.query.sourcingMode.trim() : '';
     const startDate = typeof req.query?.startDate === 'string' ? req.query.startDate.trim() : '';
     const endDate = typeof req.query?.endDate === 'string' ? req.query.endDate.trim() : '';
@@ -3793,8 +3836,13 @@ async function getBuyerDashboardVendorSummary(req, res, next) {
     let suppliersRfqMetrics = null;
 
     if (pool.hasStorage()) {
+      const vendorFilterArgs = {
+        ...(category && category.toLowerCase() !== 'all categories' && category.toLowerCase() !== 'all' ? { category } : {}),
+        ...(status ? { status } : {}),
+        ...(search ? { search } : {}),
+      };
       const [vendorMetrics, rfqMetrics] = await Promise.all([
-        buyerDashboardQueries.getBuyerVendorSummaryMetricsFromDB(scope),
+        buyerDashboardQueries.getBuyerVendorSummaryMetricsFromDB(scope, vendorFilterArgs),
         buyerDashboardQueries.getSuppliersRfqMetricsFromDB(scope, {
           dateRange,
           category,

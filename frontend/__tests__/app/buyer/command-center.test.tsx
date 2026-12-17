@@ -257,7 +257,7 @@ describe('app/buyer/command-center.tsx & buyerDashboardAnalytics.ts', () => {
     expect((categorySelect as HTMLSelectElement).value).toBe('IT hardware');
   });
 
-  it('shows zero live counts when RFQs are empty', () => {
+  it('shows zero live counts when RFQs are empty', async () => {
     setupStore({ rfqs: [], aiFeed: [] });
     render(
       <CommandCenter
@@ -266,7 +266,9 @@ describe('app/buyer/command-center.tsx & buyerDashboardAnalytics.ts', () => {
       />
     );
     expect(screen.getByText(strings.kpis.activeRfqs)).toBeInTheDocument();
-    expect(screen.getByText('0 L')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByText('0 L')).toBeInTheDocument();
+    });
     expect(screen.getAllByText('0%').length).toBeGreaterThan(0);
   });
 
@@ -288,6 +290,7 @@ describe('app/buyer/command-center.tsx & buyerDashboardAnalytics.ts', () => {
     fireEvent.click(screen.getByRole('tab', { name: strings.tabs.suppliers }));
     await waitFor(() => {
       expect(fetchBuyerDashboardVendorSummary).toHaveBeenCalled();
+      expect(screen.getByText('2,032')).toBeInTheDocument();
     });
     expect(screen.getByText(strings.suppliersTab.yourVendorsHeading)).toBeInTheDocument();
     expect(screen.getByText(strings.suppliersTab.procucevNetworkHeading)).toBeInTheDocument();

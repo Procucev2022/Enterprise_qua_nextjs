@@ -43,6 +43,35 @@ export interface FetchBuyerDashboardOverviewOptions {
 }
 
 /**
+ * Synchronously reads a fresh cached Overview response for the active scope/filter key
+ * so initial mounts and tab/filter switches can render immediately without skeleton flicker.
+ */
+export function getCachedBuyerDashboardOverview(
+  options: FetchBuyerDashboardOverviewOptions = {}
+): BuyerDashboardOverviewResponse | null {
+  const dateRange: BuyerDashboardDateRange = options.dateRange || '7d';
+  const category = (options.category || 'All categories').trim() || 'All categories';
+  const sourcingMode = (options.sourcingMode || '').trim();
+  const startDate = (options.startDate || '').trim();
+  const endDate = (options.endDate || '').trim();
+  const token = typeof authClient?.getToken === 'function' ? authClient.getToken() : null;
+  if (!token) {
+    return null;
+  }
+  const cacheKey = buildCacheKey(token, dateRange, category, sourcingMode, startDate, endDate);
+  const currentWrites = getSettledApiWrites();
+  const cached = overviewCache.get(cacheKey);
+  if (
+    cached &&
+    cached.settledWrites === currentWrites &&
+    Date.now() - cached.fetchedAt < OVERVIEW_CLIENT_CACHE_TTL_MS
+  ) {
+    return cached.data;
+  }
+  return null;
+}
+
+/**
  * Fetches pre-aggregated Overview metrics, funnel, price spread, aging buckets, and category options
  * with short-TTL (30s) mutation-aware per-filter client caching and in-flight deduplication.
  */

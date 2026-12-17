@@ -4,16 +4,28 @@
 // Lean, indexed SQL projections and aggregates for:
 //   1. Buyer Dashboard Overview (/api/rfqs/buyer-dashboard-overview)
 //   2. Buyer Dashboard Suppliers (/api/vendors/buyer-dashboard-summary)
+//   3. Buyer Vendor Directory (/api/vendors?buyerUploadedOnly=true & /api/bootstrap)
+//   4. Buyer RFQ Portfolio Summary (/api/rfqs/summary)
 //
-// Designed to stay well inside D1's single-query resource window and sub-5s
-// render budgets:
+// SINGLE-SOURCE-OF-TRUTH COUNT CONTRACT:
+//   - All buyer-owned supplier counts ("Your Vendors" on Suppliers tab,
+//     "TOTAL VENDOR" / "ACTIVE" / "INACTIVE" / "Select All" in Vendor Directory,
+//     and uploaded-vendor totals) MUST flow through `buildCanonicalBuyerVendorSqlFilters`,
+//     `getBuyerVendorSummaryMetricsFromDB`, and `getCanonicalBuyerUploadedVendorsPageFromDB`.
+//   - Canonical buyer-owned supplier scope =
+//       (a) rows in `vendors` owned by `scope.ownerIds` (buyerId, buyerAccountId,
+//           buyerEmail) or `scope.orgNames` (addedByBuyerCompany when buyerId &
+//           buyerAccountId are NULL), excluding network-flagged records
+//           (isProcucevNetwork, isBuyerUploaded=false, vendorCategory in
+//           'procucev network' / 'procucev - ai rec'), PLUS
+//       (b) unpromoted rows in `vendor_master_records` for `scope.orgIds` whose
+//           ingestion session is confirmed (vis.status NOT IN ('DRAFT', 'VENDOR_MASTER_STORED'))
+//           and whose email is not already present in `vendors`.
+//   - `vendor_upload_history` is strictly an audit log and MUST NEVER be mixed into
+//     live vendor counts or directory rows.
 //   - Zero SELECT * or unindexed full-table scans on vendors or rfqs.
-//   - Multi-identifier buyer ownership resolved via indexed UNION on rowid.
 //   - Independent read statements batched in one round trip on D1 (batchD1)
 //     or executed concurrently on PostgreSQL (Promise.all).
-//   - Short-TTL queryCache entries (30s) keyed by buyer scope, dateRange, and
-//     category, tagged by underlying table ('vendors' / 'rfqs') for write
-//     invalidation.
 // ==============================================================================
 
 const pool = require('./pool');
@@ -28,6 +40,10 @@ const {
   isRfqConcluded,
   resolveRfqBiddingWindowEndMs,
   RFQ_AUTO_CLOSE_AFTER_MS,
+  resolveVendorLocationFields,
+  isPlaceholderVendorCategory,
+  normalizeVendorCategoryList,
+  clearDummyPanFields,
 } = require('../config/constants');
 
 const ALLOWED_SOURCING_MODE_FILTER = new Set(['mode_0', 'mode_1', 'mode_2', 'mode_3']);
@@ -235,11 +251,186 @@ function appendSequentialPlaceholders(targetParams, values) {
   return placeholders.join(', ');
 }
 
-function buildBuyerVendorsCountStatement(scope) {
+const D1_VENDOR_INACTIVE_EXPR = `(upper(COALESCE(status, json_extract(raw, '$.status'), '')) = 'INACTIVE'
+    OR COALESCE(json_extract(raw, '$.isActive'), 1) IN (0, '0', 'false', 'FALSE')
+    OR COALESCE(json_extract(raw, '$.disabled'), 0) IN (1, '1', 'true', 'TRUE'))`;
+const PG_VENDOR_INACTIVE_EXPR = `(upper(COALESCE(status, raw->>'status', '')) = 'INACTIVE'
+    OR lower(COALESCE(raw->>'isActive', 'true')) IN ('0', 'false')
+    OR lower(COALESCE(raw->>'disabled', 'false')) IN ('1', 'true'))`;
+
+const D1_MASTER_INACTIVE_EXPR = `(upper(COALESCE(json_extract(vmr.raw, '$.status'), '')) = 'INACTIVE'
+    OR COALESCE(json_extract(vmr.raw, '$.isActive'), 1) IN (0, '0', 'false', 'FALSE')
+    OR COALESCE(json_extract(vmr.raw, '$.disabled'), 0) IN (1, '1', 'true', 'TRUE'))`;
+const PG_MASTER_INACTIVE_EXPR = `(upper(COALESCE(vmr.raw->>'status', '')) = 'INACTIVE'
+    OR lower(COALESCE(vmr.raw->>'isActive', 'true')) IN ('0', 'false')
+    OR lower(COALESCE(vmr.raw->>'disabled', 'false')) IN ('1', 'true'))`;
+
+const GLOBAL_BUYER_UPLOADED_D1_WHERE = `(
+  source IN ('buyer_uploaded', 'buyer_manual', 'buyer_excel', 'vendor_master_ingestion', 'historical_purchase_dump')
+  OR json_extract(raw, '$.source') IN ('buyer_uploaded', 'buyer_manual', 'buyer_excel', 'vendor_master_ingestion', 'historical_purchase_dump')
+  OR COALESCE(json_extract(raw, '$.buyerId'), '') <> ''
+  OR COALESCE(json_extract(raw, '$.buyerAccountId'), '') <> ''
+  OR COALESCE(json_extract(raw, '$.buyerEmail'), '') <> ''
+  OR COALESCE(json_extract(raw, '$.addedByBuyerCompany'), '') <> ''
+)
+  AND COALESCE(json_extract(raw, '$.isProcucevNetwork'), 0) NOT IN (1, 'true', 'TRUE')
+  AND COALESCE(json_extract(raw, '$.isBuyerUploaded'), 1) NOT IN (0, 'false', 'FALSE')
+  AND lower(COALESCE(json_extract(raw, '$.vendorCategory'), '')) NOT IN ('procucev network', 'procucev - ai rec')`;
+
+const GLOBAL_BUYER_UPLOADED_PG_WHERE = `(
+  source IN ('buyer_uploaded', 'buyer_manual', 'buyer_excel', 'vendor_master_ingestion', 'historical_purchase_dump')
+  OR raw->>'source' IN ('buyer_uploaded', 'buyer_manual', 'buyer_excel', 'vendor_master_ingestion', 'historical_purchase_dump')
+  OR COALESCE(raw->>'buyerId', '') <> ''
+  OR COALESCE(raw->>'buyerAccountId', '') <> ''
+  OR COALESCE(raw->>'buyerEmail', '') <> ''
+  OR COALESCE(raw->>'addedByBuyerCompany', '') <> ''
+)
+  AND COALESCE(raw->>'isProcucevNetwork', 'false') NOT IN ('1', 'true', 'TRUE')
+  AND COALESCE(raw->>'isBuyerUploaded', 'true') NOT IN ('0', 'false', 'FALSE')
+  AND lower(COALESCE(raw->>'vendorCategory', '')) NOT IN ('procucev network', 'procucev - ai rec')`;
+
+function normalizeBuyerVendorFilters({ category = '', status = '', search = '' } = {}) {
+  const rawCat = normalizeText(category);
+  const catLower = rawCat.toLowerCase();
+  const cleanCategory =
+    rawCat && catLower !== 'all' && catLower !== 'all categories' ? rawCat : '';
+  const rawStatus = normalizeText(status).toUpperCase();
+  const cleanStatus =
+    rawStatus && rawStatus !== 'ALL' ? rawStatus : '';
+  const cleanSearch = normalizeText(search);
+  return {
+    category: cleanCategory,
+    status: cleanStatus,
+    search: cleanSearch,
+    hasFilters: Boolean(cleanCategory || cleanStatus || cleanSearch),
+  };
+}
+
+function appendVendorSqlFilters({
+  targetType,
+  filters,
+  d1Clauses,
+  d1Params,
+  pgClauses,
+  pgParams,
+}) {
+  const isMaster = targetType === 'master';
+  if (filters.category) {
+    d1Params.push(filters.category);
+    pgParams.push(filters.category);
+    const pD1 = `$${d1Params.length}`;
+    const pPg = `$${pgParams.length}`;
+    if (isMaster) {
+      d1Clauses.push(`lower(TRIM(COALESCE(NULLIF(json_extract(vmr.raw, '$.majorCategory'), ''), ''))) = lower(${pD1})`);
+      pgClauses.push(`lower(TRIM(COALESCE(NULLIF(vmr.raw->>'majorCategory', ''), ''))) = lower(${pPg})`);
+    } else {
+      d1Clauses.push(
+        `lower(TRIM(COALESCE(NULLIF(major_category, ''), NULLIF(json_extract(raw, '$.majorCategory'), ''), NULLIF(json_extract(raw, '$.category'), ''), ''))) = lower(${pD1})`
+      );
+      pgClauses.push(
+        `lower(TRIM(COALESCE(NULLIF(major_category, ''), NULLIF(raw->>'majorCategory', ''), NULLIF(raw->>'category', ''), ''))) = lower(${pPg})`
+      );
+    }
+  }
+
+  if (filters.status) {
+    const inactiveD1 = isMaster ? D1_MASTER_INACTIVE_EXPR : D1_VENDOR_INACTIVE_EXPR;
+    const inactivePg = isMaster ? PG_MASTER_INACTIVE_EXPR : PG_VENDOR_INACTIVE_EXPR;
+    const statusExprD1 = isMaster
+      ? `upper(COALESCE(json_extract(vmr.raw, '$.status'), ''))`
+      : `upper(COALESCE(status, json_extract(raw, '$.status'), ''))`;
+    const statusExprPg = isMaster
+      ? `upper(COALESCE(vmr.raw->>'status', ''))`
+      : `upper(COALESCE(status, raw->>'status', ''))`;
+    if (filters.status === 'ACTIVE') {
+      d1Clauses.push(`NOT ${inactiveD1}`);
+      pgClauses.push(`NOT ${inactivePg}`);
+    } else if (filters.status === 'INACTIVE') {
+      d1Clauses.push(inactiveD1);
+      pgClauses.push(inactivePg);
+    } else if (filters.status === 'PREFERRED') {
+      d1Clauses.push(`${statusExprD1} = 'PREFERRED ENTERPRISE SUPPLIER'`);
+      pgClauses.push(`${statusExprPg} = 'PREFERRED ENTERPRISE SUPPLIER'`);
+    } else if (filters.status === 'CONDITIONAL') {
+      d1Clauses.push(`${statusExprD1} = 'CONDITIONAL / UNDER REVIEW'`);
+      pgClauses.push(`${statusExprPg} = 'CONDITIONAL / UNDER REVIEW'`);
+    }
+  }
+
+  if (filters.search) {
+    const pattern = `%${filters.search.toLowerCase()}%`;
+    d1Params.push(pattern);
+    pgParams.push(pattern);
+    const pD1 = `$${d1Params.length}`;
+    const pPg = `$${pgParams.length}`;
+    if (isMaster) {
+      d1Clauses.push(
+        `(lower(COALESCE(vmr.company_name, '')) LIKE ${pD1}
+          OR lower(COALESCE(vmr.contact_person, '')) LIKE ${pD1}
+          OR lower(COALESCE(vmr.email, '')) LIKE ${pD1}
+          OR lower(vmr.id) LIKE ${pD1}
+          OR lower(COALESCE(json_extract(vmr.raw, '$.majorCategory'), '')) LIKE ${pD1}
+          OR lower(COALESCE(json_extract(vmr.raw, '$.minorCategories'), '')) LIKE ${pD1}
+          OR lower(COALESCE(vmr.address, json_extract(vmr.raw, '$.city'), json_extract(vmr.raw, '$.state'), '')) LIKE ${pD1}
+          OR lower(COALESCE(vmr.gstin, '')) LIKE ${pD1})`
+      );
+      pgClauses.push(
+        `(lower(COALESCE(vmr.company_name, '')) LIKE ${pPg}
+          OR lower(COALESCE(vmr.contact_person, '')) LIKE ${pPg}
+          OR lower(COALESCE(vmr.email, '')) LIKE ${pPg}
+          OR lower(vmr.id) LIKE ${pPg}
+          OR lower(COALESCE(vmr.raw->>'majorCategory', '')) LIKE ${pPg}
+          OR lower(COALESCE((vmr.raw->'minorCategories')::text, '')) LIKE ${pPg}
+          OR lower(COALESCE(vmr.address, vmr.raw->>'city', vmr.raw->>'state', '')) LIKE ${pPg}
+          OR lower(COALESCE(vmr.gstin, '')) LIKE ${pPg})`
+      );
+    } else {
+      d1Clauses.push(
+        `(lower(COALESCE(json_extract(raw, '$.name'), '')) LIKE ${pD1}
+          OR lower(COALESCE(json_extract(raw, '$.contactPerson'), '')) LIKE ${pD1}
+          OR lower(COALESCE(email, json_extract(raw, '$.email'), '')) LIKE ${pD1}
+          OR lower(id) LIKE ${pD1}
+          OR lower(COALESCE(major_category, json_extract(raw, '$.majorCategory'), '')) LIKE ${pD1}
+          OR lower(COALESCE(json_extract(raw, '$.minorCategories'), '')) LIKE ${pD1}
+          OR lower(COALESCE(json_extract(raw, '$.location'), json_extract(raw, '$.city'), json_extract(raw, '$.state'), '')) LIKE ${pD1}
+          OR lower(COALESCE(json_extract(raw, '$.gstin'), json_extract(raw, '$.gst'), '')) LIKE ${pD1})`
+      );
+      pgClauses.push(
+        `(lower(COALESCE(raw->>'name', '')) LIKE ${pPg}
+          OR lower(COALESCE(raw->>'contactPerson', '')) LIKE ${pPg}
+          OR lower(COALESCE(email, raw->>'email', '')) LIKE ${pPg}
+          OR lower(id) LIKE ${pPg}
+          OR lower(COALESCE(major_category, raw->>'majorCategory', '')) LIKE ${pPg}
+          OR lower(COALESCE((raw->'minorCategories')::text, '')) LIKE ${pPg}
+          OR lower(COALESCE(raw->>'location', raw->>'city', raw->>'state', '')) LIKE ${pPg}
+          OR lower(COALESCE(raw->>'gstin', raw->>'gst', '')) LIKE ${pPg})`
+      );
+    }
+  }
+}
+
+function buildBuyerVendorsFilterParts(scope, rawFilters = {}) {
+  const filters = normalizeBuyerVendorFilters(rawFilters);
   const d1Branches = [];
   const d1Params = [];
   const pgClauses = [];
   const pgParams = [];
+
+  if (scope.isGlobal) {
+    const d1Extra = [];
+    const pgExtra = [];
+    appendVendorSqlFilters({
+      targetType: 'vendors',
+      filters,
+      d1Clauses: d1Extra,
+      d1Params,
+      pgClauses: pgExtra,
+      pgParams,
+    });
+    const d1Where = `WHERE ${GLOBAL_BUYER_UPLOADED_D1_WHERE}${d1Extra.length ? ` AND ${d1Extra.join(' AND ')}` : ''}`;
+    const pgWhere = `WHERE ${GLOBAL_BUYER_UPLOADED_PG_WHERE}${pgExtra.length ? ` AND ${pgExtra.join(' AND ')}` : ''}`;
+    return { d1Where, d1Params, pgWhere, pgParams, filters };
+  }
 
   if (scope.ownerIds.length > 0) {
     const p1 = appendSequentialPlaceholders(d1Params, scope.ownerIds);
@@ -280,42 +471,85 @@ function buildBuyerVendorsCountStatement(scope) {
 
   if (d1Branches.length === 0) return null;
 
-  const d1InactiveExpr = `(upper(COALESCE(status, json_extract(raw, '$.status'), '')) = 'INACTIVE'
-    OR COALESCE(json_extract(raw, '$.isActive'), 1) IN (0, '0', 'false', 'FALSE')
-    OR COALESCE(json_extract(raw, '$.disabled'), 0) IN (1, '1', 'true', 'TRUE'))`;
-  const pgInactiveExpr = `(upper(COALESCE(status, raw->>'status', '')) = 'INACTIVE'
-    OR lower(COALESCE(raw->>'isActive', 'true')) IN ('0', 'false')
-    OR lower(COALESCE(raw->>'disabled', 'false')) IN ('1', 'true'))`;
+  const d1Extra = [];
+  const pgExtra = [];
+  appendVendorSqlFilters({
+    targetType: 'vendors',
+    filters,
+    d1Clauses: d1Extra,
+    d1Params,
+    pgClauses: pgExtra,
+    pgParams,
+  });
+
+  const d1Where = `WHERE rowid IN (${d1Branches.join(' UNION ')})
+      AND COALESCE(json_extract(raw, '$.isProcucevNetwork'), 0) NOT IN (1, 'true', 'TRUE')
+      AND COALESCE(json_extract(raw, '$.isBuyerUploaded'), 1) NOT IN (0, 'false', 'FALSE')
+      AND lower(COALESCE(json_extract(raw, '$.vendorCategory'), '')) NOT IN ('procucev network', 'procucev - ai rec')${d1Extra.length ? `\n      AND ${d1Extra.join('\n      AND ')}` : ''}`;
+
+  const pgWhere = `WHERE (${pgClauses.join(' OR ')})
+      AND COALESCE(raw->>'isProcucevNetwork', 'false') NOT IN ('1', 'true', 'TRUE')
+      AND COALESCE(raw->>'isBuyerUploaded', 'true') NOT IN ('0', 'false', 'FALSE')
+      AND lower(COALESCE(raw->>'vendorCategory', '')) NOT IN ('procucev network', 'procucev - ai rec')${pgExtra.length ? `\n      AND ${pgExtra.join('\n      AND ')}` : ''}`;
+
+  return { d1Where, d1Params, pgWhere, pgParams, filters };
+}
+
+function buildBuyerVendorsCountStatement(scope, rawFilters = {}) {
+  const parts = buildBuyerVendorsFilterParts(scope, rawFilters);
+  if (!parts) return null;
+
+  // For global (Admin/CM) scope without buyer-specific UNION filters, `id` is already
+  // the primary key on `vendors`, so COUNT(*) avoids an unnecessary DISTINCT sort and
+  // aligns with whole-table count queries.
+  if (scope.isGlobal && !parts.filters.hasFilters) {
+    const d1Text = `SELECT
+        CAST(COUNT(*) AS INTEGER) AS total,
+        CAST(SUM(CASE WHEN ${D1_VENDOR_INACTIVE_EXPR} THEN 1 ELSE 0 END) AS INTEGER) AS inactive_count
+      FROM vendors
+      ${parts.d1Where}`;
+
+    const pgText = `SELECT
+        CAST(COALESCE(SUM(CASE WHEN ${PG_VENDOR_INACTIVE_EXPR} THEN 1 ELSE 0 END), 0) AS INTEGER) AS inactive_count,
+        COUNT(*)::int AS total FROM vendors
+      ${parts.pgWhere}`;
+
+    return { pgText, pgParams: parts.pgParams, d1Text, d1Params: parts.d1Params };
+  }
 
   const d1Text = `SELECT
       CAST(COUNT(DISTINCT id) AS INTEGER) AS total,
-      CAST(COUNT(DISTINCT CASE WHEN ${d1InactiveExpr} THEN id END) AS INTEGER) AS inactive_count
+      CAST(COUNT(DISTINCT CASE WHEN ${D1_VENDOR_INACTIVE_EXPR} THEN id END) AS INTEGER) AS inactive_count
     FROM vendors
-    WHERE rowid IN (${d1Branches.join(' UNION ')})
-      AND COALESCE(json_extract(raw, '$.isProcucevNetwork'), 0) NOT IN (1, 'true', 'TRUE')
-      AND COALESCE(json_extract(raw, '$.isBuyerUploaded'), 1) NOT IN (0, 'false', 'FALSE')
-      AND lower(COALESCE(json_extract(raw, '$.vendorCategory'), '')) NOT IN ('procucev network', 'procucev - ai rec')`;
+    ${parts.d1Where}`;
 
   const pgText = `SELECT
       COUNT(DISTINCT id)::int AS total,
-      COUNT(DISTINCT CASE WHEN ${pgInactiveExpr} THEN id END)::int AS inactive_count
+      COUNT(DISTINCT CASE WHEN ${PG_VENDOR_INACTIVE_EXPR} THEN id END)::int AS inactive_count
     FROM vendors
-    WHERE (${pgClauses.join(' OR ')})
-      AND COALESCE(raw->>'isProcucevNetwork', 'false') NOT IN ('1', 'true', 'TRUE')
-      AND COALESCE(raw->>'isBuyerUploaded', 'true') NOT IN ('0', 'false', 'FALSE')
-      AND lower(COALESCE(raw->>'vendorCategory', '')) NOT IN ('procucev network', 'procucev - ai rec')`;
+    ${parts.pgWhere}`;
 
-  return { pgText, pgParams, d1Text, d1Params };
+  return { pgText, pgParams: parts.pgParams, d1Text, d1Params: parts.d1Params };
 }
 
-function buildUnpromotedMasterVendorsCountStatement(orgIds) {
+function buildUnpromotedMasterVendorsFilterParts(orgIds, rawFilters = {}) {
   if (!Array.isArray(orgIds) || orgIds.length === 0) return null;
+  const filters = normalizeBuyerVendorFilters(rawFilters);
+  const d1Params = [...orgIds];
+  const pgParams = [...orgIds];
   const placeholders = orgIds.map((_, i) => `$${i + 1}`).join(', ');
-  const d1Text = `SELECT
-      CAST(COUNT(DISTINCT vmr.id) AS INTEGER) AS total,
-      CAST(COUNT(DISTINCT CASE WHEN upper(COALESCE(json_extract(vmr.raw, '$.status'), '')) = 'INACTIVE' OR COALESCE(json_extract(vmr.raw, '$.isActive'), 1) IN (0, '0', 'false', 'FALSE') OR COALESCE(json_extract(vmr.raw, '$.disabled'), 0) IN (1, '1', 'true', 'TRUE') THEN vmr.id END) AS INTEGER) AS inactive_count
-    FROM vendor_master_records vmr
-    WHERE vmr.organization_id IN (${placeholders})
+  const d1Extra = [];
+  const pgExtra = [];
+  appendVendorSqlFilters({
+    targetType: 'master',
+    filters,
+    d1Clauses: d1Extra,
+    d1Params,
+    pgClauses: pgExtra,
+    pgParams,
+  });
+
+  const d1Where = `WHERE vmr.organization_id IN (${placeholders})
       AND EXISTS (
         SELECT 1 FROM vendor_ingestion_sessions vis
         WHERE vis.id = vmr.session_id
@@ -326,13 +560,9 @@ function buildUnpromotedMasterVendorsCountStatement(orgIds) {
         vmr.email IS NULL OR TRIM(vmr.email) = '' OR NOT EXISTS (
           SELECT 1 FROM vendors v WHERE v.email = vmr.email COLLATE NOCASE
         )
-      )`;
+      )${d1Extra.length ? `\n      AND ${d1Extra.join('\n      AND ')}` : ''}`;
 
-  const pgText = `SELECT
-      COUNT(DISTINCT vmr.id)::int AS total,
-      COUNT(DISTINCT CASE WHEN upper(COALESCE(vmr.raw->>'status', '')) = 'INACTIVE' OR lower(COALESCE(vmr.raw->>'isActive', 'true')) IN ('0', 'false') OR lower(COALESCE(vmr.raw->>'disabled', 'false')) IN ('1', 'true') THEN vmr.id END)::int AS inactive_count
-    FROM vendor_master_records vmr
-    WHERE vmr.organization_id IN (${placeholders})
+  const pgWhere = `WHERE vmr.organization_id IN (${placeholders})
       AND EXISTS (
         SELECT 1 FROM vendor_ingestion_sessions vis
         WHERE vis.id = vmr.session_id
@@ -343,9 +573,27 @@ function buildUnpromotedMasterVendorsCountStatement(orgIds) {
         vmr.email IS NULL OR TRIM(vmr.email) = '' OR NOT EXISTS (
           SELECT 1 FROM vendors v WHERE lower(v.email) = lower(vmr.email)
         )
-      )`;
+      )${pgExtra.length ? `\n      AND ${pgExtra.join('\n      AND ')}` : ''}`;
 
-  return { pgText, pgParams: orgIds, d1Text, d1Params: orgIds };
+  return { d1Where, d1Params, pgWhere, pgParams, filters };
+}
+
+function buildUnpromotedMasterVendorsCountStatement(orgIds, rawFilters = {}) {
+  const parts = buildUnpromotedMasterVendorsFilterParts(orgIds, rawFilters);
+  if (!parts) return null;
+  const d1Text = `SELECT
+      CAST(COUNT(DISTINCT vmr.id) AS INTEGER) AS total,
+      CAST(COUNT(DISTINCT CASE WHEN ${D1_MASTER_INACTIVE_EXPR} THEN vmr.id END) AS INTEGER) AS inactive_count
+    FROM vendor_master_records vmr
+    ${parts.d1Where}`;
+
+  const pgText = `SELECT
+      COUNT(DISTINCT vmr.id)::int AS total,
+      COUNT(DISTINCT CASE WHEN ${PG_MASTER_INACTIVE_EXPR} THEN vmr.id END)::int AS inactive_count
+    FROM vendor_master_records vmr
+    ${parts.pgWhere}`;
+
+  return { pgText, pgParams: parts.pgParams, d1Text, d1Params: parts.d1Params };
 }
 
 const PUBLIC_ACTIVE_D1_WHERE = `(source IS NULL OR source NOT IN ('buyer_manual', 'buyer_uploaded', 'buyer_excel', 'historical_purchase_dump'))
@@ -360,10 +608,12 @@ const PUBLIC_ACTIVE_PG_WHERE = `(source IS NULL OR source NOT IN ('buyer_manual'
 
 /**
  * Counts buyer-uploaded vendors + public network vendor totals & category counts using indexed aggregates.
- * Returns { yourVendorsCount, procucevNetworkVendorsCount, networkCategoryCounts, snapshotCutoffDate }.
+ * Returns { yourVendorsCount, yourVendorsActiveCount, yourVendorsInactiveCount, procucevNetworkVendorsCount, networkCategoryCounts, snapshotCutoffDate }.
  */
-async function getBuyerVendorSummaryMetricsFromDB(scope) {
-  const cacheKey = `buyer_dashboard_vendor_counts:${scope.scopeKey}`;
+async function getBuyerVendorSummaryMetricsFromDB(scope, rawFilters = {}) {
+  const filters = normalizeBuyerVendorFilters(rawFilters);
+  const filterKey = `${filters.category.toLowerCase()}|${filters.status}|${filters.search.toLowerCase()}`;
+  const cacheKey = `buyer_dashboard_vendor_counts:${scope.scopeKey}:${filterKey}`;
   const cached = queryCache.get(cacheKey, []);
   if (cached) return cached;
 
@@ -380,32 +630,20 @@ async function getBuyerVendorSummaryMetricsFromDB(scope) {
   const keys = [];
 
   if (scope.isGlobal) {
-    if (!totalsSnapshot) {
-      statements.push({
-        pgText: `SELECT COUNT(*)::int AS total FROM vendors
-          WHERE source IN ('buyer_uploaded', 'buyer_manual', 'buyer_excel', 'vendor_master_ingestion', 'historical_purchase_dump')
-             OR raw->>'source' IN ('buyer_uploaded', 'buyer_manual', 'buyer_excel', 'vendor_master_ingestion', 'historical_purchase_dump')
-             OR COALESCE(raw->>'buyerId', '') <> ''
-             OR COALESCE(raw->>'buyerAccountId', '') <> ''`,
-        pgParams: [],
-        d1Text: `SELECT CAST(COUNT(*) AS INTEGER) AS total FROM vendors
-          WHERE source IN ('buyer_uploaded', 'buyer_manual', 'buyer_excel', 'vendor_master_ingestion', 'historical_purchase_dump')
-             OR json_extract(raw, '$.source') IN ('buyer_uploaded', 'buyer_manual', 'buyer_excel', 'vendor_master_ingestion', 'historical_purchase_dump')
-             OR COALESCE(json_extract(raw, '$.buyerId'), '') <> ''
-             OR COALESCE(json_extract(raw, '$.buyerAccountId'), '') <> ''
-             OR COALESCE(json_extract(raw, '$.buyerEmail'), '') <> ''
-             OR COALESCE(json_extract(raw, '$.addedByBuyerCompany'), '') <> ''`,
-        d1Params: [],
-      });
-      keys.push('globalBuyerUploaded');
+    if (!totalsSnapshot || filters.hasFilters) {
+      const globalStmt = buildBuyerVendorsCountStatement(scope, filters);
+      if (globalStmt) {
+        statements.push(globalStmt);
+        keys.push('globalBuyerUploaded');
+      }
     }
   } else {
-    const ownStmt = buildBuyerVendorsCountStatement(scope);
+    const ownStmt = buildBuyerVendorsCountStatement(scope, filters);
     if (ownStmt) {
       statements.push(ownStmt);
       keys.push('ownVendors');
     }
-    const masterStmt = buildUnpromotedMasterVendorsCountStatement(scope.orgIds);
+    const masterStmt = buildUnpromotedMasterVendorsCountStatement(scope.orgIds, filters);
     if (masterStmt) {
       statements.push(masterStmt);
       keys.push('unpromotedMaster');
@@ -467,9 +705,13 @@ async function getBuyerVendorSummaryMetricsFromDB(scope) {
   let yourVendorsCount = 0;
   let yourVendorsInactiveCount = 0;
   if (scope.isGlobal) {
-    yourVendorsCount = totalsSnapshot
-      ? Number(totalsSnapshot.buyerUploaded) || 0
-      : Number(byKey.get('globalBuyerUploaded')?.[0]?.total) || 0;
+    if (!filters.hasFilters && totalsSnapshot) {
+      yourVendorsCount = Number(totalsSnapshot.buyerUploaded) || 0;
+    } else {
+      const globalRow = byKey.get('globalBuyerUploaded')?.[0] || {};
+      yourVendorsCount = Number(globalRow.total) || 0;
+      yourVendorsInactiveCount = Math.min(yourVendorsCount, Number(globalRow.inactive_count) || 0);
+    }
   } else {
     const ownRow = byKey.get('ownVendors')?.[0] || {};
     const masterRow = byKey.get('unpromotedMaster')?.[0] || {};
@@ -515,6 +757,278 @@ async function getBuyerVendorSummaryMetricsFromDB(scope) {
   });
 
   return payload;
+}
+
+function mapCanonicalMasterRowToVendor(row, scope) {
+  const rawMeta = parseJsonSafe(row.raw, {}) || {};
+  const address = normalizeText(row.address) || normalizeText(rawMeta.address) || normalizeText(rawMeta.location);
+  const loc = typeof resolveVendorLocationFields === 'function'
+    ? resolveVendorLocationFields({
+        address,
+        city: normalizeText(rawMeta.city),
+        state: normalizeText(rawMeta.state),
+        pincode: normalizeText(rawMeta.pincode),
+      })
+    : {
+        location: address,
+        city: normalizeText(rawMeta.city),
+        state: normalizeText(rawMeta.state),
+        pincode: normalizeText(rawMeta.pincode),
+      };
+  const rawMajor = normalizeText(rawMeta.majorCategory);
+  const majorCategory = rawMajor && (!isPlaceholderVendorCategory || !isPlaceholderVendorCategory(rawMajor)) ? rawMajor : '';
+  const rawMinors = Array.isArray(rawMeta.minorCategories)
+    ? rawMeta.minorCategories
+    : Array.isArray(rawMeta.clientMappedCategories)
+      ? rawMeta.clientMappedCategories
+      : [];
+  const minorCategories = typeof normalizeVendorCategoryList === 'function'
+    ? normalizeVendorCategoryList(rawMinors)
+    : rawMinors.filter(Boolean);
+  const gstin = normalizeText(row.gstin || rawMeta.gstin || rawMeta.gstNumber || rawMeta.gst).toUpperCase() || null;
+  const parsedRating = Number(row.rating);
+  const isInactive =
+    String(rawMeta.status || '').trim().toUpperCase() === 'INACTIVE' ||
+    rawMeta.isActive === false ||
+    rawMeta.isActive === 0 ||
+    rawMeta.isActive === '0' ||
+    rawMeta.isActive === 'false' ||
+    rawMeta.disabled === true ||
+    rawMeta.disabled === 1 ||
+    rawMeta.disabled === '1' ||
+    rawMeta.disabled === 'true';
+
+  const attributedBuyerId = scope?.rfqBuyerIds?.[0] || scope?.ownerIds?.[0] || row.organization_id || null;
+  const email = normalizeText(row.email) || null;
+  const companyName = normalizeText(row.company_name) || email || normalizeText(row.vendor_code) || 'Supplier';
+
+  return {
+    id: `v-master-${row.id}`,
+    masterRecordId: row.id,
+    vendorCode: normalizeText(row.vendor_code) || null,
+    name: companyName,
+    companyName,
+    email,
+    contactPerson: normalizeText(row.contact_person) || null,
+    phone: normalizeText(row.phone) || null,
+    location: loc.location || address || null,
+    city: loc.city || null,
+    state: loc.state || null,
+    pincode: loc.pincode || null,
+    gstin,
+    gst: gstin,
+    majorCategory,
+    minorCategories,
+    clientMappedCategories: [...minorCategories],
+    vendorSelectedCategories: [],
+    rating: row.rating !== null && row.rating !== undefined && row.rating !== '' && Number.isFinite(parsedRating)
+      ? parsedRating
+      : null,
+    score: null,
+    evaluated: false,
+    hasRecord: true,
+    isExistingInDatabase: true,
+    status: isInactive
+      ? 'INACTIVE'
+      : rawMeta.evaluationRequested
+        ? (rawMeta.status || 'PENDING EVALUATION')
+        : (rawMeta.status && rawMeta.status !== 'PENDING EVALUATION' && rawMeta.status !== 'REGISTERED / NOT EVALUATED'
+            ? rawMeta.status
+            : 'NOT EVALUATED'),
+    ...(isInactive
+      ? {
+          isActive: false,
+          disabled: true,
+          ...(rawMeta.previousStatus ? { previousStatus: rawMeta.previousStatus } : {}),
+          ...(rawMeta.disabledAt ? { disabledAt: rawMeta.disabledAt } : {}),
+          ...(rawMeta.disabledBy ? { disabledBy: rawMeta.disabledBy } : {}),
+        }
+      : { isActive: true, disabled: false }),
+    source: 'vendor_master_ingestion',
+    isBuyerUploaded: true,
+    buyerId: attributedBuyerId,
+    buyerAccountId: attributedBuyerId,
+    buyerEmail: scope?.buyerAccount?.corporateEmail || null,
+    addedByBuyerCompany: scope?.buyerAccount?.organizationName || scope?.orgNames?.[0] || null,
+    createdAt: row.created_at || null,
+    updatedAt: row.updated_at || null,
+  };
+}
+
+/**
+ * Single canonical DB query returning both the buyer-owned vendor rows AND exact count totals
+ * using the exact same SQL predicates as `getBuyerVendorSummaryMetricsFromDB`.
+ * Ensures Vendor Directory totals, Select All, and Suppliers (`Your Vendors`) are always identical.
+ */
+async function getCanonicalBuyerUploadedVendorsPageFromDB(
+  scope,
+  { category = '', status = '', search = '', limit = 500, offset = 0, skipCount = false } = {}
+) {
+  const filters = normalizeBuyerVendorFilters({ category, status, search });
+  const safeLimit = Number.isInteger(Number(limit)) && Number(limit) > 0 ? Math.min(Number(limit), 1000) : 500;
+  const safeOffset = Number.isInteger(Number(offset)) && Number(offset) >= 0 ? Number(offset) : 0;
+  const maxFetch = Math.min(1000, safeOffset + safeLimit);
+
+  const vendorParts = buildBuyerVendorsFilterParts(scope, filters);
+  const masterParts = !scope.isGlobal
+    ? buildUnpromotedMasterVendorsFilterParts(scope.orgIds, filters)
+    : null;
+
+  if (!vendorParts && !masterParts) {
+    return { rows: [], total: 0, activeCount: 0, inactiveCount: 0 };
+  }
+
+  const statements = [];
+  const keys = [];
+
+  if (!skipCount) {
+    if (vendorParts) {
+      statements.push(buildBuyerVendorsCountStatement(scope, filters));
+      keys.push('ownCount');
+    }
+    if (masterParts) {
+      statements.push(buildUnpromotedMasterVendorsCountStatement(scope.orgIds, filters));
+      keys.push('masterCount');
+    }
+  }
+
+  if (vendorParts) {
+    const d1Params = [...vendorParts.d1Params, maxFetch];
+    const pgParams = [...vendorParts.pgParams, maxFetch];
+    statements.push({
+      d1Text: `SELECT id, status, source, major_category, created_at, updated_at, raw
+        FROM vendors
+        ${vendorParts.d1Where}
+        ORDER BY created_at DESC
+        LIMIT $${d1Params.length}`,
+      d1Params,
+      pgText: `SELECT id, status, source, major_category, created_at, updated_at, raw
+        FROM vendors
+        ${vendorParts.pgWhere}
+        ORDER BY created_at DESC
+        LIMIT $${pgParams.length}`,
+      pgParams,
+    });
+    keys.push('ownRows');
+  }
+
+  if (masterParts) {
+    const d1Params = [...masterParts.d1Params, maxFetch];
+    const pgParams = [...masterParts.pgParams, maxFetch];
+    statements.push({
+      d1Text: `SELECT vmr.id, vmr.session_id, vmr.organization_id, vmr.vendor_code, vmr.company_name,
+          vmr.contact_person, vmr.email, vmr.phone, vmr.address, vmr.gstin, vmr.rating,
+          vmr.created_at, vmr.updated_at, vmr.raw
+        FROM vendor_master_records vmr
+        ${masterParts.d1Where}
+        ORDER BY vmr.updated_at DESC, vmr.source_row_number ASC
+        LIMIT $${d1Params.length}`,
+      d1Params,
+      pgText: `SELECT vmr.id, vmr.session_id, vmr.organization_id, vmr.vendor_code, vmr.company_name,
+          vmr.contact_person, vmr.email, vmr.phone, vmr.address, vmr.gstin, vmr.rating,
+          vmr.created_at, vmr.updated_at, vmr.raw
+        FROM vendor_master_records vmr
+        ${masterParts.pgWhere}
+        ORDER BY vmr.updated_at DESC, vmr.source_row_number ASC NULLS LAST
+        LIMIT $${pgParams.length}`,
+      pgParams,
+    });
+    keys.push('masterRows');
+  }
+
+  let results = [];
+  if (statements.length > 0) {
+    try {
+      results = await runParallelStatements(statements);
+    } catch (err) {
+      const withoutMaster = statements.filter((_, idx) => keys[idx] !== 'masterCount' && keys[idx] !== 'masterRows');
+      const keysWithoutMaster = keys.filter((k) => k !== 'masterCount' && k !== 'masterRows');
+      if (withoutMaster.length < statements.length) {
+        logger.warn('Unpromoted master vendor query skipped; retrying core buyer vendors query', {
+          error: err.message,
+        }, 'BUYER_DASHBOARD_QUERIES');
+        results = withoutMaster.length > 0 ? await runParallelStatements(withoutMaster) : [];
+        keys.length = 0;
+        keys.push(...keysWithoutMaster);
+      } else {
+        throw err;
+      }
+    }
+  }
+
+  const byKey = new Map();
+  keys.forEach((key, idx) => {
+    byKey.set(key, results[idx]?.rows || []);
+  });
+
+  const ownRowsRaw = byKey.get('ownRows') || [];
+  const masterRowsRaw = byKey.get('masterRows') || [];
+
+  const parseVendorFn = typeof domainQueries.parseVendorRaw === 'function'
+    ? domainQueries.parseVendorRaw
+    : (rawVal) => {
+        const parsed = parseJsonSafe(rawVal, null);
+        if (!parsed || typeof parsed !== 'object') return null;
+        delete parsed.tempPassword;
+        return typeof clearDummyPanFields === 'function' ? clearDummyPanFields(parsed) : parsed;
+      };
+
+  const mappedOwn = [];
+  const seenOwnIds = new Set();
+  for (const row of ownRowsRaw) {
+    const parsed = parseVendorFn(row.raw);
+    if (!parsed) continue;
+    const vid = parsed.id || row.id;
+    if (vid) {
+      if (seenOwnIds.has(vid)) continue;
+      seenOwnIds.add(vid);
+      parsed.id = vid;
+    }
+    if (row.status && !parsed.status) parsed.status = row.status;
+    if (row.source && !parsed.source) parsed.source = row.source;
+    if (row.major_category && !parsed.majorCategory) parsed.majorCategory = row.major_category;
+    if (row.created_at && !parsed.created_at) parsed.created_at = row.created_at;
+    if (row.created_at && !parsed.createdAt) parsed.createdAt = row.created_at;
+    if (row.updated_at && !parsed.updated_at) parsed.updated_at = row.updated_at;
+    mappedOwn.push(parsed);
+  }
+
+  const mappedMaster = masterRowsRaw.map((row) => mapCanonicalMasterRowToVendor(row, scope));
+  const combined = [...mappedOwn, ...mappedMaster].sort((a, b) => {
+    const aTs = String(a?.createdAt || a?.created_at || a?.updatedAt || '');
+    const bTs = String(b?.createdAt || b?.created_at || b?.updatedAt || '');
+    if (bTs !== aTs) return bTs > aTs ? 1 : -1;
+    return 0;
+  });
+
+  let total = combined.length;
+  let inactiveCount = 0;
+  if (!skipCount) {
+    const ownCountRow = byKey.get('ownCount')?.[0] || {};
+    const masterCountRow = byKey.get('masterCount')?.[0] || {};
+    total = (Number(ownCountRow.total) || 0) + (Number(masterCountRow.total) || 0);
+    inactiveCount = Math.min(
+      total,
+      (Number(ownCountRow.inactive_count) || 0) + (Number(masterCountRow.inactive_count) || 0)
+    );
+  } else {
+    for (const v of combined) {
+      const inactive =
+        String(v?.status || '').toUpperCase() === 'INACTIVE' ||
+        v?.isActive === false ||
+        v?.disabled === true;
+      if (inactive) inactiveCount += 1;
+    }
+  }
+  const activeCount = Math.max(0, total - inactiveCount);
+  const slicedRows = combined.slice(safeOffset, safeOffset + safeLimit);
+
+  return {
+    rows: slicedRows,
+    total,
+    activeCount,
+    inactiveCount,
+  };
 }
 
 function buildRfqScopeFilter(scope, { excludeCancelled = false, category = '', sourcingMode = '', startDate = '', endDate = '' } = {}) {
@@ -1685,9 +2199,13 @@ module.exports = {
   isD1Runtime,
   resolveBuyerScope,
   runParallelStatements,
+  normalizeBuyerVendorFilters,
+  buildBuyerVendorsFilterParts,
   buildBuyerVendorsCountStatement,
+  buildUnpromotedMasterVendorsFilterParts,
   buildUnpromotedMasterVendorsCountStatement,
   getBuyerVendorSummaryMetricsFromDB,
+  getCanonicalBuyerUploadedVendorsPageFromDB,
   getSuppliersRfqMetricsFromDB,
   getBuyerDashboardOverviewFromDB,
   getBuyerPortfolioSummaryFromDB,

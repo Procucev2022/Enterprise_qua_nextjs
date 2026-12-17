@@ -2,7 +2,13 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '@/lib/store';
-import { fetchAllVendors, fetchBuyerDashboardVendorSummary } from '@/lib/rfqClient';
+import { authClient } from '@/lib/authClient';
+import { getSettledApiWrites } from '@/lib/apiMutationTracker';
+import {
+  fetchAllVendors,
+  fetchBuyerDashboardVendorSummary,
+  getCachedBuyerDashboardVendorSummary,
+} from '@/lib/rfqClient';
 import { fetchBuyerProfile } from '@/lib/buyerProfileClient';
 import { fetchVendorUploadHistory } from '@/lib/vendorUploadHistoryClient';
 import {
@@ -215,12 +221,50 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('ALL');
   const [selectedStatus, setSelectedStatus] = useState('ALL');
-  const [serverVendorSummary, setServerVendorSummary] = useState<BuyerDashboardVendorSummaryResponse | null>(null);
+  const settledApiWrites = getSettledApiWrites();
+  const hasSessionToken = Boolean(
+    typeof authClient?.getToken === 'function' && authClient.getToken()
+  );
+  const summaryScopeKey = `${settledApiWrites}|${buyerVendors.length}`;
+  const [serverVendorSummary, setServerVendorSummary] = useState<BuyerDashboardVendorSummaryResponse | null>(() =>
+    typeof getCachedBuyerDashboardVendorSummary === 'function'
+      ? getCachedBuyerDashboardVendorSummary({ dateRange: 'all', category: 'All categories' })
+      : null
+  );
+  const [loadedSummaryScopeKey, setLoadedSummaryScopeKey] = useState<string | null>(() =>
+    typeof getCachedBuyerDashboardVendorSummary === 'function' &&
+    getCachedBuyerDashboardVendorSummary({ dateRange: 'all', category: 'All categories' })
+      ? summaryScopeKey
+      : null
+  );
+  const [isLoadingServerSummary, setIsLoadingServerSummary] = useState<boolean>(() =>
+    typeof fetchBuyerDashboardVendorSummary === 'function' &&
+    hasSessionToken &&
+    !(
+      typeof getCachedBuyerDashboardVendorSummary === 'function' &&
+      getCachedBuyerDashboardVendorSummary({ dateRange: 'all', category: 'All categories' })
+    )
+  );
+  const summaryRequestIdRef = useRef<number>(0);
 
   useEffect(() => {
     if (typeof fetchBuyerDashboardVendorSummary !== 'function') return;
+    const cached =
+      typeof getCachedBuyerDashboardVendorSummary === 'function'
+        ? getCachedBuyerDashboardVendorSummary({ dateRange: 'all', category: 'All categories' })
+        : null;
+    if (cached) {
+      setServerVendorSummary(cached);
+      setLoadedSummaryScopeKey(summaryScopeKey);
+      setIsLoadingServerSummary(false);
+      return;
+    }
     const controller = new AbortController();
+    const requestId = ++summaryRequestIdRef.current;
     let cancelled = false;
+    if (hasSessionToken) {
+      setIsLoadingServerSummary(true);
+    }
     void Promise.resolve(
       fetchBuyerDashboardVendorSummary({
         dateRange: 'all',
@@ -228,15 +272,18 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
         signal: controller.signal,
       })
     ).then((result) => {
-      if (!cancelled && result) {
+      if (cancelled || requestId !== summaryRequestIdRef.current) return;
+      if (result) {
         setServerVendorSummary(result);
       }
+      setLoadedSummaryScopeKey(summaryScopeKey);
+      setIsLoadingServerSummary(false);
     });
     return () => {
       cancelled = true;
       controller.abort();
     };
-  }, [buyerVendors.length]);
+  }, [buyerVendors.length, hasSessionToken, summaryScopeKey]);
 
   // Buyer's own registered pincode, fetched once — used to rank vendors with
   // a matching pincode first, same relevance-then-pincode rule the backend
@@ -1475,8 +1522,14 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
     sortByPincodeMatch(buyerUploadedVendorsList.filter(filterVendorItem)),
     vendorTableSort
   );
-  // First load of the directory: nothing is listed yet, so the counters show a spinner instead of zeros.
+  // First load of the directory or awaiting canonical server count summary: show spinners instead of flickering stale counts.
   const isVendorListLoading = Boolean(isLoadingVendors) && buyerFilteredVendors.length === 0;
+  const isVendorCountsLoading =
+    isVendorListLoading ||
+    isLoadingServerSummary ||
+    (typeof fetchBuyerDashboardVendorSummary === 'function' &&
+      hasSessionToken &&
+      loadedSummaryScopeKey !== summaryScopeKey);
   const hasUploadedVendors = Boolean(
     initialSetupCompleted ||
     currentUserSession?.vendorMasterUploaded === true ||
@@ -2058,7 +2111,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
             {UI_STRINGS.vendorSummaryStats.totalVendorLabel}
           </div>
           <div className="text-xl sm:text-2xl font-black text-indigo-600 dark:text-indigo-400 mt-0.5">
-            <LoadingValue loading={isVendorListLoading} size={20}>{headlineTotalVendors}</LoadingValue>
+            <LoadingValue loading={isVendorCountsLoading} size={20}>{headlineTotalVendors}</LoadingValue>
           </div>
         </div>
         <div className="p-2.5 sm:p-3 rounded-xl bg-white dark:bg-gray-900 border border-slate-200 dark:border-gray-800 shadow-sm text-center">
@@ -2066,7 +2119,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
             {UI_STRINGS.vendorSummaryStats.activeVendorLabel}
           </div>
           <div className="text-xl sm:text-2xl font-black text-emerald-600 dark:text-emerald-400 mt-0.5">
-            <LoadingValue loading={isVendorListLoading} size={20}>
+            <LoadingValue loading={isVendorCountsLoading} size={20}>
               {headlineActiveVendors}
             </LoadingValue>
           </div>
@@ -2076,7 +2129,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
             {UI_STRINGS.vendorSummaryStats.inactiveVendorLabel}
           </div>
           <div className="text-xl sm:text-2xl font-black text-rose-600 dark:text-rose-400 mt-0.5">
-            <LoadingValue loading={isVendorListLoading} size={20}>
+            <LoadingValue loading={isVendorCountsLoading} size={20}>
               {headlineInactiveVendors}
             </LoadingValue>
           </div>
@@ -2139,7 +2192,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
               className="h-4 w-4 rounded border-slate-300 dark:border-gray-700 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
             />
             <span>
-              Select All (<LoadingValue loading={isVendorListLoading} size={11}>{buyerFilteredVendors.length}</LoadingValue>{' '}
+              Select All (<LoadingValue loading={isVendorCountsLoading} size={11}>{headlineTotalVendors}</LoadingValue>{' '}
               suppliers)
             </span>
           </label>

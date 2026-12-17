@@ -23,6 +23,7 @@ import {
   fetchVendorRfqCredits,
   downloadAndUnlockRFQ,
   fetchBuyerDashboardVendorSummary,
+  getCachedBuyerDashboardVendorSummary,
   fetchBuyerRfqSummary,
   clearBuyerVendorSummaryCache,
   clearBuyerRfqSummaryCache,
@@ -2959,7 +2960,16 @@ describe('rfqClient.requestVendorCategoryUpdateEmail', () => {
           })
       ) as unknown as typeof fetch;
 
-      const opts = { dateRange: '7d' as const, category: 'IT', sourcingMode: 'mode_1', startDate: '2026-12-01', endDate: '2026-12-15' };
+      const opts = {
+        dateRange: '7d' as const,
+        category: 'IT',
+        status: 'ACTIVE',
+        search: 'Apex',
+        sourcingMode: 'mode_1',
+        startDate: '2026-12-01',
+        endDate: '2026-12-15',
+      };
+      expect(getCachedBuyerDashboardVendorSummary(opts)).toBeNull();
       const p1 = fetchBuyerDashboardVendorSummary(opts);
       const p2 = fetchBuyerDashboardVendorSummary(opts);
       expect(global.fetch).toHaveBeenCalledTimes(1);
@@ -2978,6 +2988,7 @@ describe('rfqClient.requestVendorCategoryUpdateEmail', () => {
       expect(res1?.yourVendorsActiveCount).toBe(39);
       expect(res1?.yourVendorsInactiveCount).toBe(3);
       expect(res2?.yourVendorsCount).toBe(42);
+      expect(getCachedBuyerDashboardVendorSummary(opts)?.yourVendorsCount).toBe(42);
 
       // Cached hit within TTL
       await fetchBuyerDashboardVendorSummary(opts);

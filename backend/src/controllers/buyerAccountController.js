@@ -18,6 +18,7 @@ const identityQueries = require('../db/identityQueries');
 const domainQueries = require('../db/domainQueries');
 const buyerProfileQueries = require('../db/buyerProfileQueries');
 const vendorIngestionQueries = require('../db/vendorIngestionQueries');
+const buyerDashboardQueries = require('../db/buyerDashboardQueries');
 const pool = require('../db/pool');
 const d1Bridge = require('../db/d1Bridge');
 const { VALIDATION_SCHEMAS, validatePayload, derivePanFromGstin } = require('../config/validationSchemas');
@@ -1945,15 +1946,57 @@ async function getBuyerUploadedVendors(req, res, next) {
 
     let dbVendors = [];
     if (pool.hasStorage()) {
-      dbVendors = await domainQueries.getVendorsUploadedByBuyerFromDB(
+      const legacyDbVendors = await domainQueries.getVendorsUploadedByBuyerFromDB(
         buyer.id,
         buyer.corporateEmail || buyer.email,
         buyer.organizationName || buyer.companyName
       );
+      let canonicalRows = [];
+      if (typeof buyerDashboardQueries.resolveBuyerScope === 'function' &&
+          typeof buyerDashboardQueries.getCanonicalBuyerUploadedVendorsPageFromDB === 'function') {
+        try {
+          const scope = await buyerDashboardQueries.resolveBuyerScope(
+            {
+              sub: req.user?.sub || req.user?.id || null,
+              role: req.user?.role || 'buyer',
+              email: buyer.corporateEmail || buyer.email || req.user?.email || null,
+              orgId: buyer.organizationId || req.user?.orgId || null,
+              organizationId: buyer.organizationId || req.user?.organizationId || null,
+              orgName: buyer.organizationName || buyer.companyName || req.user?.orgName || null,
+            },
+            buyer.id
+          );
+          const canonicalPage = await buyerDashboardQueries.getCanonicalBuyerUploadedVendorsPageFromDB(scope, {
+            limit: 1000,
+            offset: 0,
+            skipCount: true,
+          });
+          canonicalRows = Array.isArray(canonicalPage?.rows) ? canonicalPage.rows : [];
+        } catch (canonicalErr) {
+          logger.warn('Canonical buyer uploaded vendor lookup failed; falling back to domain query', {
+            error: canonicalErr,
+            buyerId: buyer.id,
+          }, 'BUYER_ACCOUNT_CONTROLLER');
+        }
+      }
+      dbVendors = [...canonicalRows, ...(Array.isArray(legacyDbVendors) ? legacyDbVendors : [])];
     }
 
     const inMemVendors = (storeService.vendors || []).filter((v) => {
       if (!v) return false;
+      const vCategory = String(v.vendorCategory || '').trim().toLowerCase();
+      if (
+        v.isProcucevNetwork === true ||
+        v.isProcucevNetwork === 1 ||
+        String(v.isProcucevNetwork || '').toLowerCase() === 'true' ||
+        v.isBuyerUploaded === false ||
+        v.isBuyerUploaded === 0 ||
+        String(v.isBuyerUploaded || '').toLowerCase() === 'false' ||
+        vCategory === 'procucev network' ||
+        vCategory === 'procucev - ai rec'
+      ) {
+        return false;
+      }
       const bId = String(buyer.id).toLowerCase();
       const bEmail = buyer.corporateEmail ? String(buyer.corporateEmail).toLowerCase() : '';
       const bOrg = buyer.organizationName ? String(buyer.organizationName).toLowerCase() : '';

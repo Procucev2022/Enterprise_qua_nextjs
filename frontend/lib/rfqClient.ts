@@ -1404,6 +1404,8 @@ function buildSummaryCacheKey(token: string | null, params: URLSearchParams): st
 export interface FetchBuyerDashboardVendorSummaryOptions {
   dateRange?: BuyerDashboardDateRange;
   category?: string;
+  status?: string;
+  search?: string;
   sourcingMode?: string;
   startDate?: string;
   endDate?: string;
@@ -1411,20 +1413,19 @@ export interface FetchBuyerDashboardVendorSummaryOptions {
   bypassCache?: boolean;
 }
 
-/**
- * Fetches live database-backed vendor counts, RFQ invitation totals, and category distribution
- * for the Buyer Dashboard Suppliers tab and Vendor Directory with 30s mutation-aware caching.
- */
-export async function fetchBuyerDashboardVendorSummary(
-  options: FetchBuyerDashboardVendorSummaryOptions = {}
-): Promise<BuyerDashboardVendorSummaryResponse | null> {
-  const token = authClient.getToken();
+function buildVendorSummaryParams(options: FetchBuyerDashboardVendorSummaryOptions = {}): URLSearchParams {
   const params = new URLSearchParams();
   if (options.dateRange) {
     params.set('dateRange', options.dateRange);
   }
   if (options.category) {
     params.set('category', options.category);
+  }
+  if (options.status) {
+    params.set('status', options.status);
+  }
+  if (options.search) {
+    params.set('search', options.search);
   }
   if (options.sourcingMode) {
     params.set('sourcingMode', options.sourcingMode);
@@ -1435,6 +1436,40 @@ export async function fetchBuyerDashboardVendorSummary(
   if (options.endDate) {
     params.set('endDate', options.endDate);
   }
+  return params;
+}
+
+/**
+ * Synchronously reads a fresh cached vendor summary for the given scope/filters
+ * so navigation or repeat filter toggles skip redundant loading skeletons.
+ */
+export function getCachedBuyerDashboardVendorSummary(
+  options: FetchBuyerDashboardVendorSummaryOptions = {}
+): BuyerDashboardVendorSummaryResponse | null {
+  const token = authClient.getToken();
+  const params = buildVendorSummaryParams(options);
+  const cacheKey = buildSummaryCacheKey(token, params);
+  const currentWrites = getSettledApiWrites();
+  const cached = buyerVendorSummaryCache.get(cacheKey);
+  if (
+    cached &&
+    cached.settledWrites === currentWrites &&
+    Date.now() - cached.fetchedAt < BUYER_SUMMARY_CLIENT_CACHE_TTL_MS
+  ) {
+    return cached.data;
+  }
+  return null;
+}
+
+/**
+ * Fetches live database-backed vendor counts, RFQ invitation totals, and category distribution
+ * for the Buyer Dashboard Suppliers tab and Vendor Directory with 30s mutation-aware caching.
+ */
+export async function fetchBuyerDashboardVendorSummary(
+  options: FetchBuyerDashboardVendorSummaryOptions = {}
+): Promise<BuyerDashboardVendorSummaryResponse | null> {
+  const token = authClient.getToken();
+  const params = buildVendorSummaryParams(options);
 
   const cacheKey = buildSummaryCacheKey(token, params);
   const currentWrites = getSettledApiWrites();

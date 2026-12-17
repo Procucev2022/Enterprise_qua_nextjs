@@ -636,20 +636,30 @@ function buildVendorsPageQuerySpec({
   }
   if (buyerUploadedOnly && !publicOnly) {
     conditions.push(`(
-      source IN ('buyer_uploaded', 'buyer_manual', 'buyer_excel', 'vendor_master_ingestion', 'historical_purchase_dump')
-      OR raw->>'source' IN ('buyer_uploaded', 'buyer_manual', 'buyer_excel', 'vendor_master_ingestion', 'historical_purchase_dump')
-      OR COALESCE(raw->>'buyerId', '') <> ''
-      OR COALESCE(raw->>'buyerAccountId', '') <> ''
-      OR COALESCE(raw->>'buyerEmail', '') <> ''
-      OR COALESCE(raw->>'addedByBuyerCompany', '') <> ''
+      (
+        source IN ('buyer_uploaded', 'buyer_manual', 'buyer_excel', 'vendor_master_ingestion', 'historical_purchase_dump')
+        OR raw->>'source' IN ('buyer_uploaded', 'buyer_manual', 'buyer_excel', 'vendor_master_ingestion', 'historical_purchase_dump')
+        OR COALESCE(raw->>'buyerId', '') <> ''
+        OR COALESCE(raw->>'buyerAccountId', '') <> ''
+        OR COALESCE(raw->>'buyerEmail', '') <> ''
+        OR COALESCE(raw->>'addedByBuyerCompany', '') <> ''
+      )
+      AND COALESCE(raw->>'isProcucevNetwork', 'false') NOT IN ('1', 'true', 'TRUE')
+      AND COALESCE(raw->>'isBuyerUploaded', 'true') NOT IN ('0', 'false', 'FALSE')
+      AND lower(COALESCE(raw->>'vendorCategory', '')) NOT IN ('procucev network', 'procucev - ai rec')
     )`);
     d1Conditions.push(`(
-      source IN ('buyer_uploaded', 'buyer_manual', 'buyer_excel', 'vendor_master_ingestion', 'historical_purchase_dump')
-      OR json_extract(raw,'$.source') IN ('buyer_uploaded', 'buyer_manual', 'buyer_excel', 'vendor_master_ingestion', 'historical_purchase_dump')
-      OR COALESCE(json_extract(raw,'$.buyerId'), '') <> ''
-      OR COALESCE(json_extract(raw,'$.buyerAccountId'), '') <> ''
-      OR COALESCE(json_extract(raw,'$.buyerEmail'), '') <> ''
-      OR COALESCE(json_extract(raw,'$.addedByBuyerCompany'), '') <> ''
+      (
+        source IN ('buyer_uploaded', 'buyer_manual', 'buyer_excel', 'vendor_master_ingestion', 'historical_purchase_dump')
+        OR json_extract(raw,'$.source') IN ('buyer_uploaded', 'buyer_manual', 'buyer_excel', 'vendor_master_ingestion', 'historical_purchase_dump')
+        OR COALESCE(json_extract(raw,'$.buyerId'), '') <> ''
+        OR COALESCE(json_extract(raw,'$.buyerAccountId'), '') <> ''
+        OR COALESCE(json_extract(raw,'$.buyerEmail'), '') <> ''
+        OR COALESCE(json_extract(raw,'$.addedByBuyerCompany'), '') <> ''
+      )
+      AND COALESCE(json_extract(raw,'$.isProcucevNetwork'), 0) NOT IN (1, 'true', 'TRUE')
+      AND COALESCE(json_extract(raw,'$.isBuyerUploaded'), 1) NOT IN (0, 'false', 'FALSE')
+      AND lower(COALESCE(json_extract(raw,'$.vendorCategory'), '')) NOT IN ('procucev network', 'procucev - ai rec')
     )`);
   }
   const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
@@ -1815,6 +1825,9 @@ async function getVendorsByBuyerFromDB(buyerId, limit, sessionEmail) {
      WHERE (lower(raw->>'buyerId') IN (${placeholders})
         OR lower(raw->>'buyerAccountId') IN (${placeholders})
         OR lower(raw->>'buyerEmail') IN (${placeholders}))
+       AND COALESCE(raw->>'isProcucevNetwork', 'false') NOT IN ('1', 'true', 'TRUE')
+       AND COALESCE(raw->>'isBuyerUploaded', 'true') NOT IN ('0', 'false', 'FALSE')
+       AND lower(COALESCE(raw->>'vendorCategory', '')) NOT IN ('procucev network', 'procucev - ai rec')
      ORDER BY created_at DESC
      LIMIT ${limitPlaceholder}`;
 
@@ -1822,6 +1835,9 @@ async function getVendorsByBuyerFromDB(buyerId, limit, sessionEmail) {
      WHERE (lower(json_extract(raw,'$.buyerId')) IN (${placeholders})
         OR lower(json_extract(raw,'$.buyerAccountId')) IN (${placeholders})
         OR lower(json_extract(raw,'$.buyerEmail')) IN (${placeholders}))
+       AND COALESCE(json_extract(raw,'$.isProcucevNetwork'), 0) NOT IN (1, 'true', 'TRUE')
+       AND COALESCE(json_extract(raw,'$.isBuyerUploaded'), 1) NOT IN (0, 'false', 'FALSE')
+       AND lower(COALESCE(json_extract(raw,'$.vendorCategory'), '')) NOT IN ('procucev network', 'procucev - ai rec')
      ORDER BY created_at DESC
      LIMIT ${limitPlaceholder}`;
 
@@ -1909,6 +1925,9 @@ async function getVendorsUploadedByBuyerFromDB(buyerId, buyerEmail = null, buyer
         OR lower(raw->>'buyerAccountId') IN (${placeholders})
         OR lower(raw->>'buyerEmail') IN (${placeholders})
         OR lower(raw->>'addedByBuyerCompany') IN (${placeholders}))
+       AND COALESCE(raw->>'isProcucevNetwork', 'false') NOT IN ('1', 'true', 'TRUE')
+       AND COALESCE(raw->>'isBuyerUploaded', 'true') NOT IN ('0', 'false', 'FALSE')
+       AND lower(COALESCE(raw->>'vendorCategory', '')) NOT IN ('procucev network', 'procucev - ai rec')
      ORDER BY created_at DESC
      LIMIT ${limitPlaceholder}`;
 
@@ -1917,6 +1936,9 @@ async function getVendorsUploadedByBuyerFromDB(buyerId, buyerEmail = null, buyer
         OR lower(json_extract(raw,'$.buyerAccountId')) IN (${placeholders})
         OR lower(json_extract(raw,'$.buyerEmail')) IN (${placeholders})
         OR (json_extract(raw,'$.addedByBuyerCompany') IS NOT NULL AND lower(json_extract(raw,'$.addedByBuyerCompany')) IN (${placeholders})))
+       AND COALESCE(json_extract(raw,'$.isProcucevNetwork'), 0) NOT IN (1, 'true', 'TRUE')
+       AND COALESCE(json_extract(raw,'$.isBuyerUploaded'), 1) NOT IN (0, 'false', 'FALSE')
+       AND lower(COALESCE(json_extract(raw,'$.vendorCategory'), '')) NOT IN ('procucev network', 'procucev - ai rec')
      ORDER BY created_at DESC
      LIMIT ${limitPlaceholder}`;
 
@@ -5526,6 +5548,7 @@ async function countVendorsCreatedBetween(fromDate, toDate) {
 }
 
 module.exports = {
+  parseVendorRaw,
   getHydrationSnapshotFromDB,
   getVendorsFromDB,
   getVendorsPageFromDB,
