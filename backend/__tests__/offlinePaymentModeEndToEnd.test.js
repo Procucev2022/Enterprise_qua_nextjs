@@ -1120,7 +1120,7 @@ maybeDescribe('End-to-End Offline Payment Mode Activation & Sub-Account Propagat
     const prevEnvBinding = globalThis.__CF_ENV__;
     const failingPrepDb = {
       prepare: jest.fn((sql) => {
-        if (String(sql).includes('UNION ALL')) {
+        if (String(sql).includes('FROM buyer_accounts WHERE id =')) {
           throw new Error('D1 read pre-resolution failed');
         }
         return prevEnvBinding.DB.prepare(sql);

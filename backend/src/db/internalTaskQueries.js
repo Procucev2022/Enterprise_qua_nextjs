@@ -1302,28 +1302,31 @@ async function resolveD1SubscriptionPropagationTargets(d1, {
     }
   }
 
-  const seedRes = await queryD1(
-    d1,
-    `SELECT corporate_email AS email, NULL AS alt_email,
-            COALESCE(json_extract(raw, '$.organizationId'), json_extract(raw, '$.orgId')) AS org_id,
-            json_extract(raw, '$.userId') AS user_id
-       FROM buyer_accounts WHERE id = $1
-     UNION ALL
-     SELECT email AS email, json_extract(raw, '$.corporateEmail') AS alt_email,
-            COALESCE(json_extract(raw, '$.organizationId'), json_extract(raw, '$.orgId')) AS org_id,
-            json_extract(raw, '$.userId') AS user_id
-       FROM vendors WHERE id = $1
-     UNION ALL
-     SELECT username AS email, email AS alt_email,
-            org_uuid AS org_id, uuid AS user_id
+  const seedQueries = [
+    `SELECT CAST(corporate_email AS TEXT) AS email,
+            CAST(NULL AS TEXT) AS alt_email,
+            CAST(COALESCE(json_extract(raw, '$.organizationId'), json_extract(raw, '$.orgId')) AS TEXT) AS org_id,
+            CAST(json_extract(raw, '$.userId') AS TEXT) AS user_id
+       FROM buyer_accounts WHERE id = $1`,
+    `SELECT CAST(email AS TEXT) AS email,
+            CAST(json_extract(raw, '$.corporateEmail') AS TEXT) AS alt_email,
+            CAST(COALESCE(json_extract(raw, '$.organizationId'), json_extract(raw, '$.orgId')) AS TEXT) AS org_id,
+            CAST(json_extract(raw, '$.userId') AS TEXT) AS user_id
+       FROM vendors WHERE id = $1`,
+    `SELECT CAST(username AS TEXT) AS email,
+            CAST(email AS TEXT) AS alt_email,
+            CAST(org_uuid AS TEXT) AS org_id,
+            CAST(uuid AS TEXT) AS user_id
        FROM "user" WHERE uuid = $1`,
-    [String(accountId)]
-  );
-  for (const row of seedRes.rows) {
-    if (row.org_id) orgIds.add(String(row.org_id));
-    if (row.user_id) userIds.add(String(row.user_id));
-    if (row.email && row.email.trim()) emails.add(row.email.trim().toLowerCase());
-    if (row.alt_email && row.alt_email.trim()) emails.add(row.alt_email.trim().toLowerCase());
+  ];
+  for (const seedSql of seedQueries) {
+    const seedRes = await queryD1(d1, seedSql, [String(accountId)]);
+    for (const row of seedRes.rows) {
+      if (row.org_id) orgIds.add(String(row.org_id));
+      if (row.user_id) userIds.add(String(row.user_id));
+      if (row.email && row.email.trim()) emails.add(row.email.trim().toLowerCase());
+      if (row.alt_email && row.alt_email.trim()) emails.add(row.alt_email.trim().toLowerCase());
+    }
   }
 
   const runChunkedUnion = async (buildArms) => {
