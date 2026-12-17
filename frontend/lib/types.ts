@@ -4339,6 +4339,48 @@ export interface PincodeNoticeProps {
   message?: string | null;
 }
 
+/** One post office in a bundled PIN directory file: [office name, district index, state index]. */
+export type PincodeDirectoryOfficeEntry = [string, number, number];
+
+/**
+ * One file of the India Post PIN directory bundled with the frontend (public/pincodes): every PIN that
+ * starts with the same three digits. Built by scripts/generate-pincode-directory.cjs.
+ */
+export interface PincodeDirectoryShard {
+  /** File layout version; a reader ignores a file in a layout it does not know. */
+  format: number;
+  /** Date of the India Post data snapshot (YYYY.MM.DD). */
+  dataVersion: string;
+  /** District names, referenced by index from the office entries. */
+  districts: string[];
+  /** State names, referenced by index from the office entries. */
+  states: string[];
+  /** PIN -> its post offices. An index of -1 marks a district or state the source data does not give. */
+  pins: Record<string, PincodeDirectoryOfficeEntry[]>;
+}
+
+/** The parts of a live postal service record (api.postalpincode.in answers with an array of them) the PIN check reads. */
+export interface PostalServiceRecord {
+  Status?: string;
+  PostOffice?: unknown[] | null;
+}
+
+/** A PIN code lookup source that answered; its result goes to the form. */
+export interface PincodeLookupSourceAnswered<TResult> {
+  answered: true;
+  result: TResult;
+}
+
+/** A PIN code lookup source that could not answer, and why (for the logs). */
+export interface PincodeLookupSourceFailure {
+  answered: false;
+  reason: string;
+  details?: Record<string, unknown>;
+}
+
+/** How one PIN code lookup source (the live postal service or the bundled directory) answered. */
+export type PincodeLookupSourceAnswer<TResult> = PincodeLookupSourceAnswered<TResult> | PincodeLookupSourceFailure;
+
 /** Props for the shared Division multi-select and 3-character Category search selector component. */
 export interface VendorDivisionCategorySelectorProps {
   idPrefix: string;

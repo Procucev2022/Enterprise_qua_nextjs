@@ -48,8 +48,11 @@ import {
   parseTwoDecimalAmount,
   findMissingPoDumpFields,
   findMissingPoDumpHeaders,
+  isPincodeDirectoryShard,
+  readPincodeDirectoryShard,
 } from '../../lib/validationSchemas';
 import type { PostOfficeDetail } from '../../lib/validationSchemas';
+import type { PincodeDirectoryShard } from '../../lib/types';
 import { UI_STRINGS } from '../../lib/uiStrings';
 
 describe('Frontend validationSchemas Unit Tests', () => {
@@ -764,11 +767,22 @@ describe('validatePincode unverified state', () => {
   });
 });
 
-// The browser calls the postal records service directly, so the backend never sees its failures.
-// validatePincode reports them through the frontend logger, at most once a minute.
-describe('validatePincode postal service outage reporting', () => {
+// The browser calls the live postal service directly, so the backend never sees its failures. When that
+// service cannot be used, validatePincode reads the India Post directory bundled with the frontend
+// (/pincodes/<first three digits>.json) and reports the failure through the frontend logger, at most
+// once a minute.
+describe('validatePincode when the live postal service cannot be used', () => {
   const POSTAL_SERVICE = 'https://api.postalpincode.in/pincode';
-  const WARNING = 'Postal PIN code service could not be used; the PIN was checked for format only';
+  const FORMAT_ONLY = 'Postal PIN code service could not be used; the PIN was checked for format only';
+  const FROM_DIRECTORY =
+    'Postal PIN code service could not be used; the PIN was checked against the bundled India Post directory';
+  const DIRECTORY_SHARD = {
+    format: 1,
+    dataVersion: '2025.10.03',
+    districts: ['Muzaffarnagar'],
+    states: ['Uttar Pradesh'],
+    pins: { '251002': [['Khala Par', 0, 0], ['Laddhawala', 0, 0]] },
+  };
   const originalFetch = global.fetch;
 
   afterEach(() => {
@@ -792,9 +806,79 @@ describe('validatePincode postal service outage reporting', () => {
     return { validate: fresh.validate, warn: fresh.warn };
   }
 
-  test('logs one PINCODE_VERIFICATION warning a minute while the service keeps failing', async () => {
+  const jsonReply = (body: unknown, status = 200) =>
+    Promise.resolve({ ok: status < 400, status, json: async () => body } as Response);
+
+  /** The live service fails the way a browser reports its expired certificate; the directory answers with `directory()`. */
+  function liveServiceDown(directory: () => Promise<unknown>): jest.Mock {
+    return jest.fn((url: string) =>
+      String(url).startsWith(POSTAL_SERVICE) ? Promise.reject(new TypeError('Failed to fetch')) : directory()
+    );
+  }
+
+  test('answers from the bundled directory, in the live service shape, when the live service fails', async () => {
     const { validate, warn } = loadFreshValidator();
-    // What the browser reports when it refuses the service's expired TLS certificate.
+    global.fetch = liveServiceDown(() => jsonReply(DIRECTORY_SHARD));
+
+    const res = await validate('251002');
+
+    expect(res).toEqual({
+      isValid: true,
+      postOffices: [
+        { Name: 'Khala Par', District: 'Muzaffarnagar', State: 'Uttar Pradesh', Country: 'India', Pincode: '251002' },
+        { Name: 'Laddhawala', District: 'Muzaffarnagar', State: 'Uttar Pradesh', Country: 'India', Pincode: '251002' },
+      ],
+    });
+    expect(global.fetch).toHaveBeenNthCalledWith(1, `${POSTAL_SERVICE}/251002`, expect.anything());
+    expect(global.fetch).toHaveBeenNthCalledWith(2, '/pincodes/251.json', expect.anything());
+    expect(warn).toHaveBeenCalledWith(
+      FROM_DIRECTORY,
+      {
+        reason: 'REQUEST_FAILED',
+        service: POSTAL_SERVICE,
+        errorName: 'TypeError',
+        errorMessage: 'Failed to fetch',
+        directory: { found: true },
+      },
+      'PINCODE_VERIFICATION'
+    );
+  });
+
+  test('reports "not found" when the bundled directory file does not list the PIN', async () => {
+    const { validate, warn } = loadFreshValidator();
+    global.fetch = liveServiceDown(() => jsonReply(DIRECTORY_SHARD));
+
+    const res = await validate('251999');
+
+    expect(res).toEqual({ isValid: false, message: UI_STRINGS.pincodeVerification.notFound });
+    expect(warn).toHaveBeenCalledWith(FROM_DIRECTORY, expect.objectContaining({ directory: { found: false } }), 'PINCODE_VERIFICATION');
+  });
+
+  test.each<[string, () => Promise<unknown>, Record<string, unknown>]>([
+    ['its file is missing', () => jsonReply('Not Found', 404), { reason: 'HTTP_ERROR', status: 404 }],
+    ['its file is not a directory file', () => jsonReply('<!doctype html>'), { reason: 'UNEXPECTED_RESPONSE' }],
+    ['its file is in another layout', () => jsonReply({ ...DIRECTORY_SHARD, format: 2 }), { reason: 'UNEXPECTED_RESPONSE' }],
+    [
+      'its file cannot be fetched',
+      () => Promise.reject(new TypeError('Failed to fetch')),
+      { reason: 'REQUEST_FAILED', errorName: 'TypeError', errorMessage: 'Failed to fetch' },
+    ],
+  ])('shows the unverified notice when the directory cannot answer because %s', async (_case, directory, failure) => {
+    const { validate, warn } = loadFreshValidator();
+    global.fetch = liveServiceDown(directory);
+
+    const res = await validate('251002');
+
+    expect(res).toEqual({ isValid: false, unverified: true, message: UI_STRINGS.pincodeVerification.unverified });
+    expect(warn).toHaveBeenCalledWith(
+      FORMAT_ONLY,
+      expect.objectContaining({ reason: 'REQUEST_FAILED', directory: failure }),
+      'PINCODE_VERIFICATION'
+    );
+  });
+
+  test('logs one PINCODE_VERIFICATION warning a minute while the live service keeps failing', async () => {
+    const { validate, warn } = loadFreshValidator();
     global.fetch = jest.fn().mockRejectedValue(new TypeError('Failed to fetch'));
     const now = jest.spyOn(Date, 'now');
 
@@ -806,8 +890,14 @@ describe('validatePincode postal service outage reporting', () => {
     expect(first).toEqual({ isValid: false, unverified: true, message: UI_STRINGS.pincodeVerification.unverified });
     expect(warn).toHaveBeenCalledTimes(1);
     expect(warn).toHaveBeenCalledWith(
-      WARNING,
-      { reason: 'REQUEST_FAILED', service: POSTAL_SERVICE, errorName: 'TypeError', errorMessage: 'Failed to fetch' },
+      FORMAT_ONLY,
+      {
+        reason: 'REQUEST_FAILED',
+        service: POSTAL_SERVICE,
+        errorName: 'TypeError',
+        errorMessage: 'Failed to fetch',
+        directory: { reason: 'REQUEST_FAILED', errorName: 'TypeError', errorMessage: 'Failed to fetch' },
+      },
       'PINCODE_VERIFICATION'
     );
 
@@ -817,7 +907,7 @@ describe('validatePincode postal service outage reporting', () => {
     expect(warn).toHaveBeenCalledTimes(2);
   });
 
-  test('records the HTTP status when the service answers with an error', async () => {
+  test('records the HTTP status when the services answer with an error', async () => {
     const { validate, warn } = loadFreshValidator();
     global.fetch = jest.fn().mockResolvedValue({ ok: false, status: 503, json: async () => ({}) } as Response);
 
@@ -825,8 +915,8 @@ describe('validatePincode postal service outage reporting', () => {
 
     expect(res).toEqual({ isValid: false, unverified: true, message: UI_STRINGS.pincodeVerification.unverified });
     expect(warn).toHaveBeenCalledWith(
-      WARNING,
-      { reason: 'HTTP_ERROR', service: POSTAL_SERVICE, status: 503 },
+      FORMAT_ONLY,
+      { reason: 'HTTP_ERROR', service: POSTAL_SERVICE, status: 503, directory: { reason: 'HTTP_ERROR', status: 503 } },
       'PINCODE_VERIFICATION'
     );
   });
@@ -838,7 +928,11 @@ describe('validatePincode postal service outage reporting', () => {
     const res = await validate('251002');
 
     expect(res.unverified).toBe(true);
-    expect(warn).toHaveBeenCalledWith(WARNING, { reason: 'UNEXPECTED_RESPONSE', service: POSTAL_SERVICE }, 'PINCODE_VERIFICATION');
+    expect(warn).toHaveBeenCalledWith(
+      FORMAT_ONLY,
+      { reason: 'UNEXPECTED_RESPONSE', service: POSTAL_SERVICE, directory: { reason: 'UNEXPECTED_RESPONSE' } },
+      'PINCODE_VERIFICATION'
+    );
   });
 
   test('records a failure that is not an Error object', async () => {
@@ -848,22 +942,23 @@ describe('validatePincode postal service outage reporting', () => {
     await validate('251002');
 
     expect(warn).toHaveBeenCalledWith(
-      WARNING,
-      { reason: 'REQUEST_FAILED', service: POSTAL_SERVICE, errorName: 'UnknownError', errorMessage: 'socket hang up' },
+      FORMAT_ONLY,
+      expect.objectContaining({ reason: 'REQUEST_FAILED', errorName: 'UnknownError', errorMessage: 'socket hang up' }),
       'PINCODE_VERIFICATION'
     );
   });
 
-  test('logs nothing when the service answers, even when the PIN is not in its records', async () => {
+  test.each<[string, unknown]>([
+    ['an Error record', [{ Status: 'Error', PostOffice: null }]],
+    ['an empty list', []],
+  ])('trusts the live service when it answers with %s: "not found", no directory read and no warning', async (_case, body) => {
     const { validate, warn } = loadFreshValidator();
-    global.fetch = jest.fn().mockResolvedValue({
-      ok: true,
-      json: async () => [{ Status: 'Error', PostOffice: null }],
-    } as Response);
+    global.fetch = jest.fn().mockResolvedValue({ ok: true, json: async () => body } as Response);
 
     const res = await validate('400799');
 
     expect(res).toEqual({ isValid: false, message: UI_STRINGS.pincodeVerification.notFound });
+    expect(global.fetch).toHaveBeenCalledTimes(1);
     expect(warn).not.toHaveBeenCalled();
   });
 
@@ -885,6 +980,48 @@ describe('validatePincode postal service outage reporting', () => {
     const res = await validate('251002');
 
     expect(res).toEqual({ isValid: false, unverified: true, message: UI_STRINGS.pincodeVerification.unverified });
+  });
+});
+
+describe('bundled PIN directory files', () => {
+  const SHARD = {
+    format: 1,
+    dataVersion: '2025.10.03',
+    districts: ['Shamli'],
+    states: ['Uttar Pradesh'],
+    pins: { '247776': [['Kairana', 0, 0]] },
+  } as PincodeDirectoryShard;
+
+  test('accepts only an object in the layout this code reads', () => {
+    expect(isPincodeDirectoryShard(SHARD)).toBe(true);
+    expect(isPincodeDirectoryShard(null)).toBe(false);
+    expect(isPincodeDirectoryShard('247.json')).toBe(false);
+    expect(isPincodeDirectoryShard({ ...SHARD, format: 2 })).toBe(false);
+    expect(isPincodeDirectoryShard({ ...SHARD, districts: 'Shamli' })).toBe(false);
+    expect(isPincodeDirectoryShard({ ...SHARD, states: undefined })).toBe(false);
+    expect(isPincodeDirectoryShard({ ...SHARD, pins: null })).toBe(false);
+    expect(isPincodeDirectoryShard({ ...SHARD, pins: 'Kairana' })).toBe(false);
+  });
+
+  test('reads the offices of a PIN, leaving unknown districts and states blank and skipping malformed entries', () => {
+    const shard = {
+      ...SHARD,
+      pins: {
+        '247776': [['Kairana', 0, 0], ['Jhinjhana', -1, 5], ['', 0, 0], 'Kandhla', [42, 0, 0], ['Unindexed', '0', null]],
+      },
+    } as unknown as PincodeDirectoryShard;
+
+    expect(readPincodeDirectoryShard(shard, '247776')).toEqual([
+      { Name: 'Kairana', District: 'Shamli', State: 'Uttar Pradesh', Country: 'India', Pincode: '247776' },
+      { Name: 'Jhinjhana', District: '', State: '', Country: 'India', Pincode: '247776' },
+      { Name: 'Unindexed', District: '', State: '', Country: 'India', Pincode: '247776' },
+    ]);
+  });
+
+  test('returns null for a PIN the file does not list', () => {
+    expect(readPincodeDirectoryShard(SHARD, '247777')).toBeNull();
+    expect(readPincodeDirectoryShard(SHARD, 'constructor')).toBeNull();
+    expect(readPincodeDirectoryShard({ ...SHARD, pins: { '247776': 'Kairana' } } as unknown as PincodeDirectoryShard, '247776')).toBeNull();
   });
 });
 

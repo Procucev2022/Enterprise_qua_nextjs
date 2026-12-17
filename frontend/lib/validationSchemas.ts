@@ -5,6 +5,12 @@
 
 import { UI_STRINGS, formatString } from './uiStrings';
 import { logger } from './logger';
+import type {
+  PincodeDirectoryShard,
+  PincodeLookupSourceAnswer,
+  PincodeLookupSourceFailure,
+  PostalServiceRecord,
+} from './types';
 
 /**
  * Shortest password accepted when an account holder changes their own password.
@@ -752,7 +758,7 @@ export interface PostOfficeDetail {
 export interface PincodeValidationResult {
   isValid: boolean;
   /**
-   * True when the postal records service could not be reached or returned an unusable answer.
+   * True when neither the live postal service nor the bundled India Post directory could check the PIN.
    * The PIN has passed the format and dummy checks but is neither confirmed nor rejected:
    * `isValid` is false, so no form shows it as verified or fills the location from it. Forms show
    * `message` as a notice, not an error, and let the user continue with the location entered by
@@ -763,30 +769,158 @@ export interface PincodeValidationResult {
   postOffices?: PostOfficeDetail[];
 }
 
-/** The postal records service in the browser: api.postalpincode.in, called directly with a timeout. */
+/**
+ * Where the browser looks up an Indian PIN code. The live postal service (api.postalpincode.in) answers
+ * first. When it cannot be used, for example while its TLS certificate is expired, the copy of the India
+ * Post directory bundled with the frontend answers instead: public/pincodes, one JSON file per first three
+ * digits, built by scripts/generate-pincode-directory.cjs.
+ */
 const POSTAL_PINCODE_LOOKUP = {
   baseUrl: 'https://api.postalpincode.in/pincode',
   timeoutMs: 6000,
-  /** At most one warning per interval reaches the logs while the service is failing (ms). */
+  /** At most one warning per interval reaches the logs while the live service is failing (ms). */
   warningIntervalMs: 60 * 1000,
+  directoryBaseUrl: '/pincodes',
+  /** Each directory file holds every PIN that starts with the same digits, this many of them. */
+  directoryPrefixLength: 3,
+  /** The directory file layout this code reads (the `format` field of each file). */
+  directoryFormat: 1,
+  directoryTimeoutMs: 5000,
 } as const;
 
 let lastPostalServiceWarningAt = 0;
 
+/** True for a bundled PIN directory file in the layout this code reads. */
+export function isPincodeDirectoryShard(value: unknown): value is PincodeDirectoryShard {
+  if (!value || typeof value !== 'object') return false;
+  const shard = value as Partial<PincodeDirectoryShard>;
+  return (
+    shard.format === POSTAL_PINCODE_LOOKUP.directoryFormat &&
+    Array.isArray(shard.districts) &&
+    Array.isArray(shard.states) &&
+    typeof shard.pins === 'object' &&
+    shard.pins !== null
+  );
+}
+
+/** Entry `index` of a name table in a directory file, or '' for an unknown (-1) or missing entry. */
+function directoryName(table: unknown[], index: unknown): string {
+  const name = typeof index === 'number' ? table[index] : undefined;
+  return typeof name === 'string' ? name : '';
+}
+
 /**
- * The result for a PIN the postal service could not check. The warning goes to the frontend logger,
- * so an outage shows in the logs (the browser calls the service directly; the backend never sees it).
+ * The post offices a bundled directory file lists for `pin`, in the shape the live service returns them,
+ * or null when the file does not list the PIN. Malformed entries are skipped.
  */
-function postalServiceUnavailable(reason: string, details: Record<string, unknown> = {}): PincodeValidationResult {
-  const now = Date.now();
-  if (now - lastPostalServiceWarningAt >= POSTAL_PINCODE_LOOKUP.warningIntervalMs) {
-    lastPostalServiceWarningAt = now;
-    logger.warn(
-      'Postal PIN code service could not be used; the PIN was checked for format only',
-      { reason, service: POSTAL_PINCODE_LOOKUP.baseUrl, ...details },
-      'PINCODE_VERIFICATION'
-    );
+export function readPincodeDirectoryShard(shard: PincodeDirectoryShard, pin: string): PostOfficeDetail[] | null {
+  const entries: unknown = Object.prototype.hasOwnProperty.call(shard.pins, pin) ? shard.pins[pin] : null;
+  if (!Array.isArray(entries)) return null;
+  return entries.flatMap((entry: unknown): PostOfficeDetail[] => {
+    if (!Array.isArray(entry) || typeof entry[0] !== 'string' || !entry[0]) return [];
+    return [
+      {
+        Name: entry[0],
+        District: directoryName(shard.districts, entry[1]),
+        State: directoryName(shard.states, entry[2]),
+        Country: 'India',
+        Pincode: pin,
+      },
+    ];
+  });
+}
+
+/** GETs a JSON document. The time limit covers the request and the body; a failed request throws. */
+async function fetchJsonWithTimeout(url: string, timeoutMs: number): Promise<{ ok: boolean; status: number; data?: unknown }> {
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const controller = new AbortController();
+    timeout = setTimeout(() => controller.abort(), timeoutMs);
+    const response = await fetch(url, { signal: controller.signal });
+    if (!response.ok) return { ok: false, status: response.status };
+    return { ok: true, status: response.status, data: await response.json() };
+  } finally {
+    if (timeout) clearTimeout(timeout);
   }
+}
+
+/** The error name and message of a failed request, for the logs. */
+function requestFailureDetails(error: unknown): Record<string, unknown> {
+  return {
+    errorName: error instanceof Error ? error.name : 'UnknownError',
+    errorMessage: error instanceof Error ? error.message : String(error),
+  };
+}
+
+/** Asks the live postal service. It answers unless it cannot be reached or replies with something unusable. */
+async function lookupLivePostalService(pin: string): Promise<PincodeLookupSourceAnswer<PincodeValidationResult>> {
+  try {
+    const reply = await fetchJsonWithTimeout(`${POSTAL_PINCODE_LOOKUP.baseUrl}/${pin}`, POSTAL_PINCODE_LOOKUP.timeoutMs);
+    if (!reply.ok) return { answered: false, reason: 'HTTP_ERROR', details: { status: reply.status } };
+    if (!Array.isArray(reply.data)) return { answered: false, reason: 'UNEXPECTED_RESPONSE' };
+    const [record] = reply.data as Array<PostalServiceRecord | null>;
+    if (record?.Status === 'Success') {
+      return { answered: true, result: { isValid: true, postOffices: (record.PostOffice || []) as PostOfficeDetail[] } };
+    }
+    return { answered: true, result: { isValid: false, message: UI_STRINGS.pincodeVerification.notFound } };
+  } catch (error) {
+    // An expired or untrusted TLS certificate, a blocked request, a timeout or no network at all:
+    // the browser reports each of them as a failed fetch.
+    return { answered: false, reason: 'REQUEST_FAILED', details: requestFailureDetails(error) };
+  }
+}
+
+/**
+ * Looks the PIN up in the bundled India Post directory. A file that does not list the PIN is a definite
+ * "not found"; a missing or unreadable file decides nothing.
+ */
+async function lookupPincodeDirectory(pin: string): Promise<PincodeLookupSourceAnswer<PincodeValidationResult>> {
+  const fileName = `${pin.slice(0, POSTAL_PINCODE_LOOKUP.directoryPrefixLength)}.json`;
+  try {
+    const reply = await fetchJsonWithTimeout(
+      `${POSTAL_PINCODE_LOOKUP.directoryBaseUrl}/${fileName}`,
+      POSTAL_PINCODE_LOOKUP.directoryTimeoutMs
+    );
+    if (!reply.ok) return { answered: false, reason: 'HTTP_ERROR', details: { status: reply.status } };
+    if (!isPincodeDirectoryShard(reply.data)) return { answered: false, reason: 'UNEXPECTED_RESPONSE' };
+    const postOffices = readPincodeDirectoryShard(reply.data, pin);
+    return postOffices
+      ? { answered: true, result: { isValid: true, postOffices } }
+      : { answered: true, result: { isValid: false, message: UI_STRINGS.pincodeVerification.notFound } };
+  } catch (error) {
+    return { answered: false, reason: 'REQUEST_FAILED', details: requestFailureDetails(error) };
+  }
+}
+
+/**
+ * Logs, at most once a minute, that the live postal service failed and what the bundled directory did
+ * instead. The browser calls the service directly, so the backend never sees these failures.
+ */
+function reportLivePostalServiceFailure(
+  live: PincodeLookupSourceFailure,
+  directory: PincodeLookupSourceAnswer<PincodeValidationResult>
+): void {
+  const now = Date.now();
+  if (now - lastPostalServiceWarningAt < POSTAL_PINCODE_LOOKUP.warningIntervalMs) return;
+  lastPostalServiceWarningAt = now;
+  logger.warn(
+    directory.answered
+      ? 'Postal PIN code service could not be used; the PIN was checked against the bundled India Post directory'
+      : 'Postal PIN code service could not be used; the PIN was checked for format only',
+    {
+      reason: live.reason,
+      service: POSTAL_PINCODE_LOOKUP.baseUrl,
+      ...live.details,
+      directory: directory.answered
+        ? { found: directory.result.isValid }
+        : { reason: directory.reason, ...directory.details },
+    },
+    'PINCODE_VERIFICATION'
+  );
+}
+
+/** The result when no source could check the PIN: forms show it as a notice and let the user continue. */
+function pincodeUnverified(): PincodeValidationResult {
   const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
   return {
     isValid: false,
@@ -796,7 +930,8 @@ function postalServiceUnavailable(reason: string, details: Record<string, unknow
 }
 
 /**
- * Validates Indian PIN code format and performs live postal verification lookup via Postal PIN Code API
+ * Validates an Indian PIN code's format, then looks it up: the live postal service first, and the bundled
+ * India Post directory when that service cannot be used.
  */
 export async function validatePincode(
   pincode: string,
@@ -831,42 +966,11 @@ export async function validatePincode(
     };
   }
 
-  let timeout: ReturnType<typeof setTimeout> | undefined;
-  try {
-    const controller = new AbortController();
-    timeout = setTimeout(() => controller.abort(), POSTAL_PINCODE_LOOKUP.timeoutMs);
-    const response = await fetch(`${POSTAL_PINCODE_LOOKUP.baseUrl}/${pin}`, {
-      signal: controller.signal,
-    });
-
-    if (!response.ok) {
-      return postalServiceUnavailable('HTTP_ERROR', { status: response.status });
-    }
-
-    const data = await response.json();
-    if (Array.isArray(data) && data.length > 0 && data[0].Status === 'Success') {
-      return {
-        isValid: true,
-        postOffices: data[0].PostOffice || [],
-      };
-    } else if (!Array.isArray(data)) {
-      return postalServiceUnavailable('UNEXPECTED_RESPONSE');
-    } else {
-      return {
-        isValid: false,
-        message: UI_STRINGS.pincodeVerification.notFound,
-      };
-    }
-  } catch (error) {
-    // An expired or untrusted TLS certificate, a blocked request, a timeout or no network at all:
-    // the browser reports each of them as a failed fetch.
-    return postalServiceUnavailable('REQUEST_FAILED', {
-      errorName: error instanceof Error ? error.name : 'UnknownError',
-      errorMessage: error instanceof Error ? error.message : String(error),
-    });
-  } finally {
-    if (timeout) clearTimeout(timeout);
-  }
+  const live = await lookupLivePostalService(pin);
+  if (live.answered) return live.result;
+  const directory = await lookupPincodeDirectory(pin);
+  reportLivePostalServiceFailure(live, directory);
+  return directory.answered ? directory.result : pincodeUnverified();
 }
 
 /**

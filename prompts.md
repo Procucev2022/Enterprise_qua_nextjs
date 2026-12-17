@@ -12442,3 +12442,27 @@ Too many unnecessary API call hits are happening, Can you please check & optimiz
 Some error in searching the pincode, Can you check logs & fix it [screenshot: RFQ Details & Delivery Terms, Pincode / Zipcode "251002" marked Invalid with "Could not verify this PIN code with the postal records service. Check your connection and try again."]
 ```
 ---
+
+## 2026-12-17T15:00:31+05:30
+
+```text
+Can we integrate or access this API without SSL certifcate as well. Any work around if possible
+```
+
+---
+
+## 2026-12-17T15:09:07+05:30
+
+```text
+Any other workaround we have?
+```
+
+---
+
+## 2026-12-17T15:40:20+05:30
+
+```text
+ok, i would propose, first existing solution "postalpincode.in" api , then as a backup, option 1 , then one more backup as option 3.
+```
+
+---
