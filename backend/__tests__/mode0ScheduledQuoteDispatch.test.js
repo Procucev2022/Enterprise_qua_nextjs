@@ -246,4 +246,61 @@ describe('Mode 0 Scheduled Quote Email Dispatch via VENDOR_DIRECT_RFQ_EMAIL_ADDR
     expect(retryOk).toEqual({ checked: 1, dispatched: 1, skipped: 0, failed: 0 });
     expect(sendSpy).toHaveBeenCalledTimes(3);
   });
+
+  test('covers DB-backed Mode 0 sweep branches: missing buyerEmail, concurrent claim miss, in-flight guard, and previousSignature rollback', async () => {
+    expect(storeService._buildMode0QuoteDispatchSignature(null)).toBeNull();
+    expect(storeService._buildMode0QuoteDispatchSignature({ quotes: [{}] })).toMatch(/^1:/);
+
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+    const rfqDb = {
+      id: 'rfq-m0-db-1',
+      rfqNumber: 'RFQ-M0-DB-1',
+      title: 'Gears',
+      sourcingMode: 'mode_0',
+      status: 'Quotes Pending',
+      buyerAccountId: 'buyer-acc-1',
+      quotes: [{ id: 'q-db-1', vendorId: 'v-db-1', unitPrice: 200, totalPrice: 400 }],
+      mode0QuoteDispatchSignature: 'old-sig',
+      mode0QuoteDispatchedAt: '2026-12-18T08:00:00Z',
+      mode0QuoteDispatchedCount: 1,
+    };
+
+    storeService._mode0QuoteDispatchInFlight = new Set(['RFQ-M0-INFLIGHT']);
+    jest.spyOn(domainQueries, 'listMode0RfqsWithQuotesFromDB').mockResolvedValueOnce([
+      { rfqNumber: '' },
+      { rfqNumber: 'RFQ-M0-INFLIGHT', sourcingMode: 'mode_0', quotes: [{ id: 'q-inf', unitPrice: 10 }] },
+      rfqDb,
+    ]);
+    // Simulate concurrent claim returning null
+    jest.spyOn(domainQueries, 'claimMode0QuoteEmailDispatchInDB').mockResolvedValueOnce(null);
+    const resMiss = await storeService.dispatchScheduledMode0QuoteEmails(10, { now: '2026-12-18T10:00:00Z' });
+    expect(resMiss).toEqual({ checked: 3, dispatched: 0, skipped: 3, failed: 0 });
+
+    // Missing buyer email releases claim
+    jest.spyOn(domainQueries, 'listMode0RfqsWithQuotesFromDB').mockResolvedValueOnce([
+      { ...rfqDb, buyerAccountId: 'missing-buyer' },
+    ]);
+    jest.spyOn(domainQueries, 'claimMode0QuoteEmailDispatchInDB').mockResolvedValueOnce({
+      ...rfqDb,
+      buyerAccountId: 'missing-buyer',
+    });
+    jest.spyOn(domainQueries, 'getBuyerAccountByIdFromDB').mockResolvedValueOnce(null);
+    const releaseSpy = jest.spyOn(domainQueries, 'releaseMode0QuoteEmailDispatchClaimInDB').mockResolvedValue(true);
+    const resNoBuyer = await storeService.dispatchScheduledMode0QuoteEmails(10, { now: '2026-12-18T10:00:00Z' });
+    expect(resNoBuyer).toEqual({ checked: 1, dispatched: 0, skipped: 1, failed: 0 });
+    expect(releaseSpy).toHaveBeenCalledWith('RFQ-M0-DB-1', expect.objectContaining({ previousSignature: 'old-sig' }));
+
+    // Successful DB lookup via getBuyerAccountByIdFromDB dispatches email
+    jest.spyOn(domainQueries, 'listMode0RfqsWithQuotesFromDB').mockResolvedValueOnce([rfqDb]);
+    jest.spyOn(domainQueries, 'claimMode0QuoteEmailDispatchInDB').mockResolvedValueOnce(rfqDb);
+    jest.spyOn(domainQueries, 'getBuyerAccountByIdFromDB').mockResolvedValueOnce({
+      id: 'buyer-acc-1',
+      corporateEmail: 'db.buyer@client.test',
+      organizationName: 'DB Buyer Org',
+    });
+    const sendSpy = jest.spyOn(mailerService, 'sendRfqFinalComparisonEmail').mockResolvedValueOnce({ sent: true });
+    const resOk = await storeService.dispatchScheduledMode0QuoteEmails(10, { now: '2026-12-18T10:00:00Z' });
+    expect(resOk).toEqual({ checked: 1, dispatched: 1, skipped: 0, failed: 0 });
+    expect(sendSpy).toHaveBeenCalledWith('db.buyer@client.test', expect.objectContaining({ recipientName: 'DB Buyer Org' }));
+  });
 });

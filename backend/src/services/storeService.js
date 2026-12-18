@@ -2046,7 +2046,7 @@ class StoreService {
     );
     if (!vendor) return undefined;
     if (scopedBuyerId === 'all') return vendor;
-    if (!vendor.buyerId && !vendor.buyerAccountId) return vendor;
+    if (!vendor.buyerId && !vendor.buyerAccountId && !vendor.organizationId && !vendor.orgId) return vendor;
     if (!scopedBuyerId) return undefined;
     const candidateIds = Array.isArray(scopedBuyerId)
       ? scopedBuyerId.map((id) => String(id).toLowerCase())
@@ -2055,6 +2055,8 @@ class StoreService {
       (sId) =>
         (vendor.buyerId && String(vendor.buyerId).toLowerCase() === sId) ||
         (vendor.buyerAccountId && String(vendor.buyerAccountId).toLowerCase() === sId) ||
+        (vendor.organizationId && String(vendor.organizationId).toLowerCase() === sId) ||
+        (vendor.orgId && String(vendor.orgId).toLowerCase() === sId) ||
         (vendor.buyerEmail && String(vendor.buyerEmail).toLowerCase() === sId) ||
         (vendor.email && String(vendor.email).toLowerCase() === sId) ||
         (vendor.addedByBuyerCompany && String(vendor.addedByBuyerCompany).toLowerCase() === sId)
@@ -14258,15 +14260,15 @@ class StoreService {
    * unchanged snapshots.
    */
   _buildMode0QuoteDispatchSignature(rfq) {
-    const quotes = Array.isArray(rfq?.quotes) ? rfq.quotes : [];
+    const quotes = Array.isArray(rfq && rfq.quotes) ? rfq.quotes : [];
     if (quotes.length === 0) return null;
     const parts = quotes
       .map((q, idx) => {
-        const vendorKey = String(q?.vendorId || q?.id || idx).trim();
-        const rev = Number.isFinite(Number(q?.revisionCount)) ? Number(q.revisionCount) : 0;
-        const unit = q?.unitPrice != null ? String(q.unitPrice) : '';
-        const total = q?.totalPrice != null ? String(q.totalPrice) : '';
-        const ts = String(q?.updatedAt || q?.submittedAt || '').trim();
+        const vendorKey = String(q.vendorId || q.id || idx).trim();
+        const rev = Number.isFinite(Number(q.revisionCount)) ? Number(q.revisionCount) : 0;
+        const unit = q.unitPrice != null ? String(q.unitPrice) : '';
+        const total = q.totalPrice != null ? String(q.totalPrice) : '';
+        const ts = String(q.updatedAt || q.submittedAt || '').trim();
         return `${vendorKey}:${rev}:${unit}:${total}:${ts}`;
       })
       .sort();
@@ -14284,9 +14286,10 @@ class StoreService {
     const nowDate = now instanceof Date ? now : new Date(now);
     const nowMs = nowDate.getTime();
     const nowIso = nowDate.toISOString();
-    const candidates = pool.hasStorage() && typeof domainQueries.listMode0RfqsWithQuotesFromDB === 'function'
+    const hasStorage = pool.hasStorage();
+    const candidates = hasStorage
       ? await domainQueries.listMode0RfqsWithQuotesFromDB(limit).catch(() => [])
-      : (this.rfqs || []).filter((r) => (
+      : this.rfqs.filter((r) => (
           r &&
           this.isV0SourcingMode(r.sourcingMode) &&
           !['Closed', 'Expired', 'PO Generated'].includes(r.status) &&
@@ -14304,7 +14307,6 @@ class StoreService {
         skipped += 1;
         continue;
       }
-      const quotes = Array.isArray(candidate.quotes) ? candidate.quotes : [];
       const signature = this._buildMode0QuoteDispatchSignature(candidate);
       if (!signature || candidate.mode0QuoteDispatchSignature === signature) {
         skipped += 1;
@@ -14320,6 +14322,7 @@ class StoreService {
         continue;
       }
 
+      const quotes = candidate.quotes;
       const previousSignature = candidate.mode0QuoteDispatchSignature || '';
       const previousDispatchedAt = candidate.mode0QuoteDispatchedAt || null;
       const previousCount = candidate.mode0QuoteDispatchedCount ?? null;
@@ -14327,7 +14330,7 @@ class StoreService {
 
       let claimedRfq = null;
       try {
-        if (pool.hasStorage() && typeof domainQueries.claimMode0QuoteEmailDispatchInDB === 'function') {
+        if (hasStorage) {
           claimedRfq = await domainQueries.claimMode0QuoteEmailDispatchInDB(candidate.rfqNumber, {
             signature,
             dispatchedAtIso: nowIso,
@@ -14352,29 +14355,27 @@ class StoreService {
         }
 
         const releaseMode0Claim = async () => {
-          if (pool.hasStorage() && typeof domainQueries.releaseMode0QuoteEmailDispatchClaimInDB === 'function') {
+          if (hasStorage) {
             await domainQueries.releaseMode0QuoteEmailDispatchClaimInDB(candidate.rfqNumber, {
               previousSignature,
               previousDispatchedAt,
               previousCount,
             }).catch(() => false);
-          } else if (claimedRfq) {
-            if (previousSignature) {
-              claimedRfq.mode0QuoteDispatchSignature = previousSignature;
-              claimedRfq.mode0QuoteDispatchedAt = previousDispatchedAt;
-              claimedRfq.mode0QuoteDispatchedCount = previousCount;
-            } else {
-              delete claimedRfq.mode0QuoteDispatchSignature;
-              delete claimedRfq.mode0QuoteDispatchedAt;
-              delete claimedRfq.mode0QuoteDispatchedCount;
-            }
+          } else if (previousSignature) {
+            claimedRfq.mode0QuoteDispatchSignature = previousSignature;
+            claimedRfq.mode0QuoteDispatchedAt = previousDispatchedAt;
+            claimedRfq.mode0QuoteDispatchedCount = previousCount;
+          } else {
+            delete claimedRfq.mode0QuoteDispatchSignature;
+            delete claimedRfq.mode0QuoteDispatchedAt;
+            delete claimedRfq.mode0QuoteDispatchedCount;
           }
         };
 
         let ownerBuyer = null;
         if (claimedRfq.buyerAccountId) {
           ownerBuyer = this.buyerAccounts.find((b) => b && b.id === claimedRfq.buyerAccountId) || null;
-          if (!ownerBuyer && pool.hasStorage() && typeof domainQueries.getBuyerAccountByIdFromDB === 'function') {
+          if (!ownerBuyer && hasStorage) {
             ownerBuyer = await domainQueries.getBuyerAccountByIdFromDB(claimedRfq.buyerAccountId).catch(() => null);
           }
         }
