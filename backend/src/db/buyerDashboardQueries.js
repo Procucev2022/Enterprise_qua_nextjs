@@ -1149,7 +1149,6 @@ function isBuyerOwnedRfqEntry(entry, rfqSourcingMode = '') {
 
 function isRfqQuotesSealedForBuyer(row) {
   const mode = normalizeLower(row.sourcing_mode || row.sourcingMode);
-  if (mode === 'mode_0' || mode === 'v0' || mode === 'version_0') return true;
   const rfqShape = {
     status: row.status,
     poFinalised: Boolean(row.po_finalised === 1 || row.po_finalised === true || row.po_finalised === 'true'),
@@ -1159,6 +1158,7 @@ function isRfqQuotesSealedForBuyer(row) {
     quotesHidden: row.quotes_hidden === 1 || row.quotes_hidden === true || row.quotes_hidden === 'true',
   };
   if (isRfqConcluded(rfqShape)) return false;
+  if (mode === 'mode_0' || mode === 'v0' || mode === 'version_0') return true;
   const windowEndMs = resolveRfqBiddingWindowEndMs(rfqShape);
   if (windowEndMs > 0) return Date.now() < windowEndMs;
   return rfqShape.quotesHidden;

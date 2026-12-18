@@ -127,6 +127,9 @@ describe('Mode 0 Scheduled Quote Email Dispatch via VENDOR_DIRECT_RFQ_EMAIL_ADDR
     });
     expect(mode0Mail.from).toContain('direct-gateway@procucev.test');
     expect(mode0Mail.replyTo).toBe('buyer-rfq@procucev.test');
+    expect(mode0Mail.attachments).toBeUndefined();
+    expect(mode0Mail.html).not.toContain('Quotation Comparison Matrix');
+    expect(mode0Mail.html).toContain('1 quotation received.');
 
     for (const mode of ['mode_1', 'mode_2', 'mode_3']) {
       const otherMail = mailerService.buildRfqFinalComparisonEmail('buyer@client.test', {
@@ -135,6 +138,8 @@ describe('Mode 0 Scheduled Quote Email Dispatch via VENDOR_DIRECT_RFQ_EMAIL_ADDR
       });
       expect(otherMail.from).toContain('default-buyer@procucev.test');
       expect(otherMail.replyTo).toBeUndefined();
+      expect(otherMail.html).toContain('Quotation Comparison Matrix');
+      expect(otherMail.attachments).toHaveLength(2);
     }
 
     const sendRes = await mailerService.sendRfqFinalComparisonEmail('buyer@client.test', {

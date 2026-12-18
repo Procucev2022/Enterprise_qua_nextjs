@@ -1018,28 +1018,36 @@ function applyQuotesVisibility(rfq, role, user = null, dbVendorMap = null) {
     rfq.sourcingMode === 'mode_0' ||
     rfq.sourcingMode === 'v0' ||
     rfq.sourcingMode === 'version_0';
+  const concluded = isRfqConcluded(rfq);
 
   if (isV0) {
-    // For V0: Quotes are not displayed in the buyer portal.
+    // Mode 0 quotes remain sealed while open and become visible on the buyer portal once closed/concluded.
     // External buyers also have assignedVendors stripped; verified @procucev.com buyers keep enriched vendor contacts.
-    const v0Base = hasUnmaskedContactAccess
-      ? {
-          ...rfq,
-          quotes: [],
-          quotesHidden: false,
-        }
-      : {
-          ...rfq,
-          quotes: [],
-          assignedVendors: [],
-          quotesHidden: false,
-        };
-    return applyBuyerVendorContactVisibility(v0Base, effectiveUser, dbVendorMap);
+    if (!concluded) {
+      return applyBuyerVendorContactVisibility({
+        ...rfq,
+        quotes: [],
+        ...(hasUnmaskedContactAccess ? {} : { assignedVendors: [] }),
+        ...(rfq.aiRecommendation !== undefined ? { aiRecommendation: null } : {}),
+        quotesHidden: true,
+        quotesHiddenReason: RFQ_QUOTES_SEALED_REASON,
+      }, effectiveUser, dbVendorMap);
+    }
+
+    const enrichedV0Quotes = Array.isArray(rfq.quotes)
+      ? rfq.quotes.map((q) => enrichQuoteVendorContact(q, rfq))
+      : rfq.quotes;
+
+    return applyBuyerVendorContactVisibility({
+      ...rfq,
+      ...(Array.isArray(enrichedV0Quotes) ? { quotes: enrichedV0Quotes } : {}),
+      ...(hasUnmaskedContactAccess ? {} : { assignedVendors: [] }),
+      quotesHidden: false,
+    }, effectiveUser, dbVendorMap);
   }
 
   const windowEndMs = resolveRfqBiddingWindowEndMs(rfq);
   const isWithinWindow = windowEndMs > 0 ? Date.now() < windowEndMs : Boolean(rfq.quotesHidden);
-  const concluded = isRfqConcluded(rfq);
 
   if (isWithinWindow && !concluded) {
     const unsealMs = windowEndMs > 0 ? windowEndMs : Date.now() + RFQ_AUTO_CLOSE_AFTER_MS;
@@ -2937,7 +2945,9 @@ async function downloadQuoteAttachment(req, res, next) {
       return res.status(404).json({ success: false, error: 'Document not found.' });
     }
 
-    if (req.user?.role === 'buyer' && storeService.isWithin48HourWindow(rfq)) {
+    const quoteMode = String(rfq.sourcingMode || '').trim().toLowerCase();
+    const isV0Rfq = quoteMode === 'mode_0' || quoteMode === 'v0' || quoteMode === 'version_0';
+    if (req.user?.role === 'buyer' && (isV0Rfq ? !isRfqConcluded(rfq) : storeService.isWithin48HourWindow(rfq))) {
       return res.status(403).json({ success: false, error: 'Bid documents remain sealed during the bidding window.' });
     }
 
