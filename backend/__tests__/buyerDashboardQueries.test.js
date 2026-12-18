@@ -350,6 +350,27 @@ describe('buyerDashboardQueries unit tests', () => {
                 disabledAt: '2026-12-02T00:00:00.000Z',
                 disabledBy: 'buyer@acme.test',
                 gstNumber: '29AABCT1234F1Z5',
+                country: 'India',
+                factoryAddress: 'Plot 12, Peenya',
+                website: 'https://vendor.example.com',
+                contactDesignation: 'Director',
+                products: ['Seamless Pipes'],
+                panNumber: 'AABCT1234F',
+                msme: 'UDYAM-KA-01-0001234',
+                annualTurnover: '₹15 Cr',
+                latestRatingRevision: { newRating: 4.4 },
+              }),
+            },
+            {
+              id: 'vmr-inactive-bare',
+              organization_id: 'org-1',
+              vendor_code: 'VC-002',
+              company_name: 'Bare Inactive Co',
+              email: 'bare@sup.test',
+              created_at: '2026-12-02T00:00:00.000Z',
+              updated_at: '2026-12-02T00:00:00.000Z',
+              raw: JSON.stringify({
+                status: 'INACTIVE',
               }),
             },
             {
@@ -403,9 +424,10 @@ describe('buyerDashboardQueries unit tests', () => {
       };
     });
     const fullPage = await getCanonicalBuyerUploadedVendorsPageFromDB(scope, { limit: 10, offset: 0 });
-    expect(fullPage.rows.length).toBe(4);
+    expect(fullPage.rows.length).toBe(5);
     expect(fullPage.rows.some((r) => r.status === 'PENDING EVALUATION')).toBe(true);
     expect(fullPage.rows.some((r) => r.previousStatus === 'ACTIVE')).toBe(true);
+    expect(fullPage.rows.some((r) => r.website === 'https://vendor.example.com' && r.pan === 'AABCT1234F')).toBe(true);
 
     const globalPage = await getCanonicalBuyerUploadedVendorsPageFromDB(
       { isGlobal: true, ownerIds: [], rfqBuyerIds: [], orgIds: [], orgNames: [], scopeKey: 'global-p' },

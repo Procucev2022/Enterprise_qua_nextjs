@@ -994,6 +994,7 @@ describeIfSqlite('End-to-end 28-vendor canonical HTTP parity & regression guard'
         });
         app.get('/api/vendors/buyer-dashboard-summary', vendorController.getBuyerDashboardVendorSummary);
         app.get('/api/vendors/:id', vendorController.getVendorById);
+        app.put('/api/vendors/:id', express.json(), vendorController.updateVendor);
         app.get('/api/bootstrap', bootstrapController.getBootstrap);
         return app;
       };
@@ -1059,6 +1060,52 @@ describeIfSqlite('End-to-end 28-vendor canonical HTTP parity & regression guard'
 
       // Cross-tenant isolation: Sudheer cannot read Veera's Internal Vendor
       expect(crossRes.status).toBe(404);
+
+      // Additional role, promoted v-master fallback, blank master suffix, and orgId mutation checks
+      db.prepare(
+        `INSERT INTO vendor_master_records (id, session_id, organization_id, company_name, email, phone, contact_person, raw, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        'vmr-promoted-int-1',
+        'vis-veera-shop',
+        'org-veera-shop',
+        'Internal Vendor 1',
+        'internal1@procucev.com',
+        '9966766901',
+        'Internal Contact 1',
+        JSON.stringify({ status: 'ACTIVE' }),
+        '2026-12-01T12:00:00.000Z',
+        '2026-12-01T12:00:00.000Z'
+      );
+      const cmApp = makeApp({ id: 'u-cm', sub: 'u-cm', role: 'category_manager', email: 'cm@procucev.com' });
+      const wrongVendorApp = makeApp({ id: 'u-v-wrong', sub: 'u-v-wrong', role: 'vendor', email: 'other@vendor.in' });
+      const ownVendorApp = makeApp({ id: 'u-v-own', sub: 'u-v-own', role: 'vendor', email: 'internal1@procucev.com' });
+      const [promotedRes, blankMasterRes, missingMasterRes, cmMasterRes, wrongVendorRes, ownVendorRes] = await Promise.all([
+        request(veeraApp).get('/api/vendors/v-master-vmr-promoted-int-1'),
+        request(veeraApp).get('/api/vendors/v-master-%20%20'),
+        request(veeraApp).get('/api/vendors/v-master-nonexistent'),
+        request(cmApp).get('/api/vendors/v-master-vmr-int-11'),
+        request(wrongVendorApp).get('/api/vendors/v-int-1'),
+        request(ownVendorApp).get('/api/vendors/v-int-1'),
+      ]);
+      expect(promotedRes.status).toBe(200);
+      expect(promotedRes.body.data.id).toBe('v-int-1');
+      expect(blankMasterRes.status).toBe(404);
+      expect(missingMasterRes.status).toBe(404);
+      expect(cmMasterRes.status).toBe(200);
+      expect(wrongVendorRes.status).toBe(404);
+      expect(ownVendorRes.status).toBe(200);
+
+      const masterCatUpdate = await request(veeraApp)
+        .put('/api/vendors/v-master-vmr-int-11')
+        .send({ majorCategory: 'IT', minorCategories: ['Laptops'] });
+      expect(masterCatUpdate.status).toBe(200);
+      expect(masterCatUpdate.body.success).toBe(true);
+
+      const masterInvalidEmail = await request(veeraApp)
+        .put('/api/vendors/v-master-vmr-int-11')
+        .send({ majorCategory: 'IT', minorCategories: ['Laptops'], email: 'not-an-email' });
+      expect(masterInvalidEmail.status).toBe(400);
     } finally {
       db.close();
     }

@@ -438,12 +438,15 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
     }
   }, [viewModalOpen, focusCategoryInView]);
 
-  const loadUploadHistory = useCallback(async () => {
+  const lastHistoryScopeRef = useRef<string>('');
+  const loadUploadHistory = useCallback(async (forceResetOnError = false) => {
     try {
       const batches = await fetchVendorUploadHistory();
       setUploadHistoryList(Array.isArray(batches) ? batches : []);
     } catch {
-      setUploadHistoryList([]);
+      if (forceResetOnError) {
+        setUploadHistoryList([]);
+      }
     } finally {
       setHasLoadedUploadHistory(true);
     }
@@ -451,9 +454,16 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
   const isUploadHistoryLoading = !hasLoadedUploadHistory;
 
   useEffect(() => {
-    void loadUploadHistory();
+    const nextScope = `${activeAccountScopeId}|${hasSessionToken ? '1' : '0'}`;
+    if (lastHistoryScopeRef.current && lastHistoryScopeRef.current !== nextScope) {
+      setUploadHistoryList([]);
+      setSelectedHistoryBatch(null);
+      setHasLoadedUploadHistory(false);
+    }
+    lastHistoryScopeRef.current = nextScope;
+    void loadUploadHistory(true);
     const handleHistoryUpdate = () => {
-      void loadUploadHistory();
+      void loadUploadHistory(false);
     };
     if (typeof window !== 'undefined') {
       window.addEventListener('vendor_upload_history_updated', handleHistoryUpdate);
@@ -461,7 +471,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
         window.removeEventListener('vendor_upload_history_updated', handleHistoryUpdate);
       };
     }
-  }, [loadUploadHistory]);
+  }, [activeAccountScopeId, hasSessionToken, loadUploadHistory]);
 
   const handleDownloadBatchCsv = (batch: any) => {
     if (!batch) return;
@@ -1685,8 +1695,8 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
     const canManage = canBuyerManageVendor(vendor, activeBuyerAccount, currentUserSession);
     const originDetails = getVendorOriginDetails(vendor);
     const sourceBadgeLabel = isUploaded
-      ? UI_STRINGS.evaluationSummary.tagBuyerUploaded
-      : UI_STRINGS.evaluationSummary.tagProcucevVendor;
+      ? UI_STRINGS.vendorEvaluationSummary.tagBuyerUploaded
+      : UI_STRINGS.vendorEvaluationSummary.tagProcucevVendor;
     const sourceBadgeClass = isUploaded
       ? 'bg-indigo-50 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800/60'
       : 'bg-emerald-50 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/60';

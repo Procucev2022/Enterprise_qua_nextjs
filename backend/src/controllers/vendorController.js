@@ -166,12 +166,14 @@ function checkVendorOwnershipWithContext(user, vendorOrEmail, buyerContext = nul
         return false;
       }
 
-      // Check buyer source or buyer-prefixed ID or buyer empanelment
+      // Check buyer source or buyer-prefixed ID or buyer empanelment.
+      // Note: vendor_master_ingestion / v-master-* records are only owned when their
+      // organizationId/buyerId matches the caller (handled above by matchesBuyerId) so
+      // unowned shared/platform master records still restrict non-category edits cleanly.
       const isBuyerSource = [
         'buyer_uploaded',
         'buyer_manual',
         'buyer_excel',
-        'vendor_master_ingestion',
         'historical_purchase_dump',
         'buyer',
         'buyer_vendor',
@@ -180,7 +182,6 @@ function checkVendorOwnershipWithContext(user, vendorOrEmail, buyerContext = nul
       ].includes(String(vendorOrEmail.source || vendorOrEmail.uploadSource || '').toLowerCase());
 
       const hasBuyerPrefix = vendorOrEmail.id && (
-        String(vendorOrEmail.id).startsWith('v-master-') ||
         String(vendorOrEmail.id).startsWith('v-hist-') ||
         String(vendorOrEmail.id).startsWith('v-buyer-') ||
         String(vendorOrEmail.id).startsWith('vm-') ||

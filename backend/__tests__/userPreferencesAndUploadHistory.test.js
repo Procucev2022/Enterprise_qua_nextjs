@@ -38,8 +38,13 @@ jest.mock('../src/middleware/auth', () => ({
   requireVendorDirectorySession: (req, res, next) => next(),
 }));
 
+jest.mock('../src/db/buyerDashboardQueries', () => ({
+  resolveBuyerScope: jest.fn(),
+}));
+
 const pool = require('../src/db/pool');
 const storeService = require('../src/services/storeService');
+const buyerDashboardQueries = require('../src/db/buyerDashboardQueries');
 const userPreferencesQueries = require('../src/db/userPreferencesQueries');
 const vendorUploadHistoryQueries = require('../src/db/vendorUploadHistoryQueries');
 const userPreferencesRoutes = require('../src/routes/userPreferences');
@@ -541,5 +546,121 @@ describe('userPreferences & vendorUploadHistory routes/controllers', () => {
     expect((await request(app).post('/api/vendors/upload-history').send({ fileName: 'a.xlsx' })).status).toBe(500);
     pool.query.mockRejectedValueOnce(new Error('del err'));
     expect((await request(app).delete('/api/vendors/upload-history/up-1')).status).toBe(500);
+
+    // Buyer email + missing buyerAccount fallback + expanded buyerDashboardQueries sibling resolution
+    storeService.getBuyerAccountByEmail.mockResolvedValueOnce(null);
+    pool.query.mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({ rows: [] });
+    const emailOnlyBuyer = await request(app)
+      .get('/api/vendors/upload-history')
+      .set('x-test-sub', '')
+      .set('x-test-org', '');
+    expect(emailOnlyBuyer.status).toBe(200);
+
+    // Covers listAllUploadHistory + PG object raw/Date mapping + empty fallback branches
+    pool.hasStorage.mockReturnValueOnce(false);
+    expect(await vendorUploadHistoryQueries.listAllUploadHistory()).toEqual([]);
+    pool.hasStorage.mockReturnValue(true);
+    pool.query.mockResolvedValueOnce({ rows: [{ id: 'up-all-1', file_name: 'all.xlsx', created_at: '2026-12-01' }] });
+    expect((await vendorUploadHistoryQueries.listAllUploadHistory(0)).map((b) => b.id)).toEqual(['up-all-1']);
+
+    pool.query
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            id: 'up-dup-file',
+            file_name: 'dup.xlsx',
+            created_at: new Date('2026-12-05T10:00:00.000Z'),
+            total_count: 1,
+            imported_count: 1,
+            duplicate_count: 0,
+            failed_count: 0,
+            records_json: '[]',
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            id: 'vis-pg-1',
+            organization_id: 'org-1',
+            created_by_email: '',
+            vendor_master_file_name: 'dup.xlsx',
+            vendor_master_row_count: 0,
+            po_file_name: 'po_pg.xlsx',
+            po_row_count: 0,
+            matched_vendor_count: 0,
+            unmatched_vendor_count: 0,
+            created_at: new Date('2026-12-04T10:00:00.000Z'),
+          },
+          {
+            id: 'vis-pg-2',
+            organization_id: 'org-1',
+            created_by_email: 'pg@buyer.test',
+            vendor_master_file_name: 'master_pg.xlsx',
+            vendor_master_row_count: 2,
+            po_file_name: '',
+            po_row_count: 0,
+            created_at: null,
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            vendor_code: 'PG-1',
+            company_name: 'PG Object Co',
+            contact_person: 'PG',
+            email: 'pg@co.test',
+            phone: '9999999999',
+            address: 'BLR',
+            gstin: '',
+            rating: 4,
+            raw: { minorCategories: ['Panels'], city: 'Bengaluru', status: 'ACTIVE' },
+          },
+        ],
+      });
+    const pgList = await vendorUploadHistoryQueries.listUploadHistory({
+      ownerKeys: ['u-1'],
+      buyerIds: ['buyer-1'],
+      orgIds: ['org-1'],
+      limit: null,
+    });
+    expect(pgList.map((b) => b.fileName)).toEqual(['dup.xlsx', 'po_pg.xlsx', 'master_pg.xlsx']);
+
+    // Expanded buyerDashboardQueries scope path (sibling orgIds + corporateEmail) and unauthenticated sub/org/email edge
+    storeService.getBuyerAccountByEmail.mockResolvedValueOnce({
+      id: 'b-expanded',
+      organizationId: 'org-exp',
+      corporateEmail: 'corp@exp.test',
+    });
+    buyerDashboardQueries.resolveBuyerScope.mockImplementationOnce(async (_u, _p, opts) => {
+      if (opts && typeof opts.resolveBuyerAccount === 'function') {
+        await opts.resolveBuyerAccount();
+      }
+      return {
+        buyerAccount: { id: 'b-expanded', organizationId: 'org-exp', corporateEmail: 'corp@exp.test' },
+        ownerIds: ['b-expanded', 'legacy@exp.test'],
+        rfqBuyerIds: ['b-expanded'],
+        orgIds: ['org-exp'],
+      };
+    });
+    pool.query.mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({ rows: [] });
+    const expRes = await request(app).get('/api/vendors/upload-history');
+    expect(expRes.status).toBe(200);
+
+    buyerDashboardQueries.resolveBuyerScope.mockRejectedValueOnce(new Error('scope err'));
+    pool.query.mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({ rows: [] });
+    const rejectedScopeRes = await request(app).get('/api/vendors/upload-history');
+    expect(rejectedScopeRes.status).toBe(200);
+
+    storeService.getBuyerAccountByEmail.mockResolvedValueOnce(null);
+    buyerDashboardQueries.resolveBuyerScope.mockResolvedValueOnce(null);
+    const mockResEmptyBuyer = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+    await vendorUploadHistoryController.getUploadHistory(
+      { user: { email: '', sub: '', orgId: '', role: 'buyer' }, query: {} },
+      mockResEmptyBuyer,
+      jest.fn()
+    );
+    expect(mockResEmptyBuyer.status).toHaveBeenCalledWith(401);
   });
 });

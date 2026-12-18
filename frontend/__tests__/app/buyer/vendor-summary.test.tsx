@@ -6603,6 +6603,101 @@ describe('app/buyer/vendor-summary.tsx', () => {
       }
     });
 
+    it('reloads upload history automatically when buyer account switches or session updates', async () => {
+      const { authClient } = require('@/lib/authClient');
+      const getTokenSpy = jest.spyOn(authClient, 'getToken').mockReturnValue('tok-hist-switch');
+      const mockFetchHistory = vendorUploadHistoryClient.fetchVendorUploadHistory as jest.Mock;
+      mockFetchHistory
+        .mockResolvedValueOnce([
+          {
+            id: 'up-veera-1',
+            fileName: 'veera_master.xlsx',
+            timestamp: '2026-12-17T10:00:00.000Z',
+            total: 11,
+            imported: 11,
+            duplicates: 0,
+            failed: 0,
+            records: [{ name: 'Govardhan Solutions pvt LTD', email: 'govardhan@procucev.com' }],
+          },
+        ])
+        .mockRejectedValueOnce(new Error('temporary glitch'))
+        .mockResolvedValueOnce([
+          {
+            id: 'up-sudheer-1',
+            fileName: 'sudheer_master.xlsx',
+            timestamp: '2026-12-18T10:00:00.000Z',
+            total: 3,
+            imported: 3,
+            duplicates: 0,
+            failed: 0,
+            records: [{ name: 'Chandan Industries', email: 'chandan@industries.in' }],
+          },
+        ]);
+
+      try {
+        mockFetchBuyerDashboardVendorSummary.mockResolvedValue({
+          yourVendorsCount: 11,
+          yourVendorsActiveCount: 11,
+          yourVendorsInactiveCount: 0,
+          procucevNetworkVendorsCount: 633801,
+          networkCategoryCounts: {},
+          snapshotCutoffDate: '2026-12-17',
+        });
+
+        const baseStore = {
+          vendorEvaluations: [],
+          currentMode: 'mode_1',
+          rfqs: [],
+          showToast: mockShowToast,
+          buyerVendors: [statutoryVendor({ id: 'v-veera-1', buyerId: 'buyer-veera' })],
+          addBuyerVendor: mockAddBuyerVendor,
+          updateBuyerVendor: mockUpdateBuyerVendor,
+          deleteBuyerVendor: mockDeleteBuyerVendor,
+          setBuyerVendorActiveStatus: mockSetBuyerVendorActiveStatus,
+          categoryTaxonomy: [],
+          reviseVendorRating: mockReviseVendorRating,
+          requestVendorEvaluation: mockRequestVendorEvaluation,
+          openRatingRevisionEmailModal: mockOpenRatingRevisionEmailModal,
+          activeBuyerAccount: { id: 'buyer-veera', organizationName: 'Veera solutions pvt ltd' },
+          currentUserSession: { id: 'u-veera', role: 'buyer', email: 'veera@veerasolutions.in' },
+          isLoadingVendors: false,
+        };
+        (useApp as jest.Mock).mockReturnValue(baseStore);
+
+        const { rerender } = render(
+          <VendorSummary
+            onViewEvaluation={mockOnViewEvaluation}
+            onNavigateToWizard={mockOnNavigateToWizard}
+          />
+        );
+
+        await waitFor(() => expect(mockFetchHistory).toHaveBeenCalledTimes(1));
+
+        // Open Upload History modal for Veera and verify batch is visible
+        fireEvent.click(screen.getByRole('button', { name: /Upload History/i }));
+        await waitFor(() => expect(screen.getByText('veera_master.xlsx')).toBeInTheDocument());
+
+        // Switch buyer account -> history resets and loads Sudheer's batch cleanly
+        (useApp as jest.Mock).mockReturnValue({
+          ...baseStore,
+          buyerVendors: [statutoryVendor({ id: 'v-sudheer-1', buyerId: 'buyer-sudheer' })],
+          activeBuyerAccount: { id: 'buyer-sudheer', organizationName: 'Procucev' },
+          currentUserSession: { id: 'u-sudheer', role: 'buyer', email: 'sudheer@procucev.com' },
+        });
+        rerender(
+          <VendorSummary
+            onViewEvaluation={mockOnViewEvaluation}
+            onNavigateToWizard={mockOnNavigateToWizard}
+          />
+        );
+
+        await waitFor(() => expect(screen.getByText('sudheer_master.xlsx')).toBeInTheDocument());
+        expect(screen.queryByText('veera_master.xlsx')).not.toBeInTheDocument();
+      } finally {
+        getTokenSpy.mockRestore();
+      }
+    });
+
     it('handles View Profile detail fetch failures, email-only lookups, and stale modal closures gracefully', async () => {
       mockFetchBuyerDashboardVendorSummary.mockReset();
       const { authClient } = require('@/lib/authClient');
