@@ -752,7 +752,7 @@ async function getBuyerVendorSummaryMetricsFromDB(scope, rawFilters = {}) {
   };
 
   queryCache.set(cacheKey, [], payload, {
-    tag: 'vendors',
+    tag: 'buyer_vendors',
     ttlMs: DATABASE_QUERY_CACHE.BUYER_DASHBOARD_SUMMARY_TTL_MS,
   });
 
