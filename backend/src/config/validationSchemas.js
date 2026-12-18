@@ -1678,6 +1678,12 @@ const VALIDATION_SCHEMAS = {
       enum: ['true', 'false', '1', '0'],
       message: 'buyerUploadedOnly must be true, false, 1, or 0.',
     },
+    accountFilter: {
+      type: 'string',
+      required: false,
+      enum: ['all', 'with_login', 'catalog_only'],
+      message: 'accountFilter must be all, with_login, or catalog_only.',
+    },
     status: {
       type: 'string',
       required: false,

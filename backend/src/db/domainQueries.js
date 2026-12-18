@@ -347,6 +347,7 @@ function buildVendorsPageQuerySpec({
   activeOnly,
   subscriptionOnly,
   buyerUploadedOnly,
+  accountFilter = 'all',
   // D1 only: test search tokens against vendor_search_text (alias s) instead of each vendor's raw
   // JSON. getVendorsPageFromDB sets it when the table is complete and the search qualifies.
   d1SearchTable = false,
@@ -662,6 +663,36 @@ function buildVendorsPageQuerySpec({
       AND lower(COALESCE(json_extract(raw,'$.vendorCategory'), '')) NOT IN ('procucev network', 'procucev - ai rec')
     )`);
   }
+  if ((accountFilter === 'with_login' || accountFilter === 'catalog_only') && !publicOnly) {
+    const loginExistsPg = `EXISTS (
+      SELECT 1 FROM "user" u
+      JOIN role r ON r.uuid = u.role_uuid
+      WHERE lower(r.role_name) IN (${identityQueries.VENDOR_ROLE_SQL_LIST})
+        AND (
+          u.uuid = vendors.id
+          OR (vendors.email IS NOT NULL AND trim(vendors.email) <> '' AND lower(u.email) = lower(trim(vendors.email)))
+        )
+    )`;
+    const loginExistsD1 = `(
+      EXISTS (
+        SELECT 1 FROM "user" u
+        JOIN role r ON r.uuid = u.role_uuid
+        WHERE u.uuid = vendors.id
+          AND lower(r.role_name) IN (${identityQueries.VENDOR_ROLE_SQL_LIST})
+      )
+      OR (
+        vendors.email IS NOT NULL AND trim(vendors.email) != ''
+        AND EXISTS (
+          SELECT 1 FROM "user" u
+          JOIN role r ON r.uuid = u.role_uuid
+          WHERE u.email = trim(vendors.email) COLLATE NOCASE
+            AND lower(r.role_name) IN (${identityQueries.VENDOR_ROLE_SQL_LIST})
+        )
+      )
+    )`;
+    conditions.push(accountFilter === 'with_login' ? loginExistsPg : `NOT (${loginExistsPg})`);
+    d1Conditions.push(accountFilter === 'with_login' ? loginExistsD1 : `NOT (${loginExistsD1})`);
+  }
   const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
   const rawD1Where = d1Conditions.length ? `WHERE ${d1Conditions.join(' AND ')}` : '';
   const d1Where = rawD1Where.replace(/__D1_EXTRA_(\d+)__/g, (_, idx) => `$${params.length + 1 + Number(idx)}`);
@@ -734,6 +765,7 @@ async function executeVendorsPageSingleQuery({
   city,
   subscriptionOnly = false,
   buyerUploadedOnly = false,
+  accountFilter = 'all',
 }) {
   const {
     params,
@@ -747,12 +779,12 @@ async function executeVendorsPageSingleQuery({
   // Set when the count query fails: the page is still returned, but the response must not be
   // cached (that would pin a wrong total for the cache TTL) and the total is only an estimate.
   let countFailed = false;
+  const hasAccountFilter = accountFilter === 'with_login' || accountFilter === 'catalog_only';
+  const isD1RuntimeForFilter = Boolean(d1Bridge.getD1Binding() || d1Bridge.getD1HttpClient());
   const isD1SearchWithoutCount = Boolean(
     !skipCount &&
-    searchText &&
-    !String(searchText).includes('@') &&
-    !cleanPincode &&
-    (d1Bridge.getD1Binding() || d1Bridge.getD1HttpClient())
+    isD1RuntimeForFilter &&
+    (hasAccountFilter || (searchText && !String(searchText).includes('@') && !cleanPincode))
   );
   let totalFromSnapshot = false;
   if (!skipCount && !isD1SearchWithoutCount) {
@@ -915,10 +947,13 @@ function mapVendorPageRows(rows, { publicOnly, activeOnly }) {
  * pagination. This does the LIMIT/OFFSET/search filtering in SQL instead, so
  * a page request only ever touches the rows it actually returns.
  */
-async function getVendorsPageFromDB({ limit, offset, search = '', email = '', category = '', minorTerms = [], state = '', city = '', pincode = '', publicOnly = false, scopedBuyerId = '', skipCount = false, activeOnly = false, subscriptionOnly = false, buyerUploadedOnly = false } = {}) {
+async function getVendorsPageFromDB({ limit, offset, search = '', email = '', category = '', minorTerms = [], state = '', city = '', pincode = '', publicOnly = false, scopedBuyerId = '', skipCount = false, activeOnly = false, subscriptionOnly = false, buyerUploadedOnly = false, accountFilter = 'all' } = {}) {
   // Pincode prefix (3–6 digits). Anything else is ignored rather than turned into a LIKE pattern.
   const cleanPincode = /^\d{3,6}$/.test(String(pincode || '').replace(/\s+/g, '')) ? String(pincode).replace(/\s+/g, '') : '';
   if (!pool.hasStorage()) return { rows: [], total: 0 };
+  const cleanAccountFilter = !publicOnly && (accountFilter === 'with_login' || accountFilter === 'catalog_only')
+    ? accountFilter
+    : 'all';
   // Lower-case minor names plus singular/plural stems (storeService.minorSearchTerms).
   const cleanMinorTerms = Array.from(
     new Set((Array.isArray(minorTerms) ? minorTerms : []).map((s) => String(s || '').trim().toLowerCase()).filter(Boolean))
@@ -940,6 +975,7 @@ async function getVendorsPageFromDB({ limit, offset, search = '', email = '', ca
     ...(activeOnly ? ['activeOnly'] : []),
     ...(subscriptionOnly ? ['subscriptionOnly'] : []),
     ...(buyerUploadedOnly && !publicOnly ? ['buyerUploadedOnly'] : []),
+    ...(cleanAccountFilter !== 'all' ? [`accountFilter:${cleanAccountFilter}`] : []),
   ]);
   if (cacheKey) {
     const cached = queryCache.get(cacheKey, []);
@@ -961,6 +997,7 @@ async function getVendorsPageFromDB({ limit, offset, search = '', email = '', ca
     && cleanMinorTerms.length === 0
     && !subscriptionOnly
     && !(buyerUploadedOnly && !publicOnly)
+    && cleanAccountFilter === 'all'
     && await vendorSearchTextQueries.isVendorSearchTextReady();
   const buildSpec = (tokensSubset) => buildVendorsPageQuerySpec({
     searchTokens: tokensSubset,
@@ -975,6 +1012,7 @@ async function getVendorsPageFromDB({ limit, offset, search = '', email = '', ca
     activeOnly,
     subscriptionOnly,
     buyerUploadedOnly,
+    accountFilter: cleanAccountFilter,
     d1SearchTable,
   });
 
@@ -1059,6 +1097,7 @@ async function getVendorsPageFromDB({ limit, offset, search = '', email = '', ca
     city,
     subscriptionOnly,
     buyerUploadedOnly,
+    accountFilter: cleanAccountFilter,
   });
   if (singleResult.fromStaleCache) {
     return { rows: singleResult.rows, total: singleResult.total };
@@ -4047,10 +4086,13 @@ function buildBuyerPageFilters(dialect, opts) {
     if (digitsOnly.length >= 4) {
       const escapedDigits = identityQueries.escapeSqlLikePattern(digitsOnly);
       const pDigits = bindParam(`%${escapedDigits}%`);
-      const stripPhoneSql = (rawSql) =>
-        `replace(replace(replace(replace(replace(coalesce(${rawSql}, ''), '+', ''), '-', ''), ' ', ''), '(', ''), ')', '')`;
-      searchBranches.push(`${stripPhoneSql('u.phone')} LIKE ${pDigits} ESCAPE '!'`);
-      searchBranches.push(`${stripPhoneSql(jsonText('b.raw', 'mobileNumber'))} LIKE ${pDigits} ESCAPE '!'`);
+      const strippedUserPhoneExpr =
+        "replace(replace(replace(replace(replace(coalesce(u.phone, ''), '+', ''), '-', ''), ' ', ''), '(', ''), ')', '')";
+      const strippedMobileExpr = isD1
+        ? "replace(replace(replace(replace(replace(coalesce(json_extract(b.raw, '$.mobileNumber'), ''), '+', ''), '-', ''), ' ', ''), '(', ''), ')', '')"
+        : "replace(replace(replace(replace(replace(coalesce(b.raw->>'mobileNumber', ''), '+', ''), '-', ''), ' ', ''), '(', ''), ')', '')";
+      searchBranches.push(`${strippedUserPhoneExpr} LIKE ${pDigits} ESCAPE '!'`);
+      searchBranches.push(`${strippedMobileExpr} LIKE ${pDigits} ESCAPE '!'`);
     }
     clauses.push(`(${searchBranches.join(' OR ')})`);
   }

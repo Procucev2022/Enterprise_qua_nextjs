@@ -550,6 +550,9 @@ function validateVendorDirectoryQuery(rawQuery) {
       normalized[subKey] = String(q[subKey]).trim().toLowerCase();
     }
   }
+  if (q.accountFilter !== undefined && String(q.accountFilter).trim() !== '') {
+    normalized.accountFilter = String(q.accountFilter).trim().toLowerCase();
+  }
   return validatePayload(VALIDATION_SCHEMAS.vendorDirectoryQuery, normalized);
 }
 
@@ -777,6 +780,7 @@ async function getVendors(req, res, next) {
     const activeOnly = ['true', '1'].includes(String(cleanQuery.activeOnly || '').trim().toLowerCase());
     const subscriptionOnly = ['true', '1'].includes(String(cleanQuery.subscription || cleanQuery.subscriptionOnly || '').trim().toLowerCase());
     const buyerUploadedOnly = !publicOnly && ['true', '1'].includes(String(cleanQuery.buyerUploadedOnly || '').trim().toLowerCase());
+    const accountFilter = !publicOnly ? (cleanQuery.accountFilter || 'all') : 'all';
     const minors = dedupeCategoryStrings([
       ...parseCategoryFilterList(cleanQuery.minors),
       ...parseCategoryFilterList(cleanQuery.minor),
@@ -911,11 +915,13 @@ async function getVendors(req, res, next) {
           ...(activeOnly ? { activeOnly: true } : {}),
           ...(subscriptionOnly ? { subscriptionOnly: true } : {}),
           ...(buyerUploadedOnly ? { buyerUploadedOnly: true } : {}),
+          ...(accountFilter && accountFilter !== 'all' ? { accountFilter } : {}),
           scopedBuyerId,
         });
         const hasNarrowingFilters = Boolean(
           effectiveCategory || minors.length > 0 || state || city || pincode ||
-          publicOnly || subscriptionOnly || buyerUploadedOnly || scopedBuyerId
+          publicOnly || subscriptionOnly || buyerUploadedOnly || scopedBuyerId ||
+          (accountFilter && accountFilter !== 'all')
         );
         const { rows, total } = await ensureMissingVendorAccountsForEmailSearch({
           search: trimmedSearch,
