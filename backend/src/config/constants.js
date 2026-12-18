@@ -2899,6 +2899,13 @@ const NON_BUYER_MAILBOX_BLOCKLIST = Object.freeze([
   'gmtrfq@procucev.com',
 ]);
 const V0_QUOTES_DISPATCH_WINDOW_MS = 48 * 60 * 60 * 1000;
+const MODE_0_QUOTE_EMAIL_INTERVAL_MS =
+  process.env.MODE_0_QUOTE_EMAIL_INTERVAL_MS !== undefined &&
+  process.env.MODE_0_QUOTE_EMAIL_INTERVAL_MS !== '' &&
+  Number.isFinite(Number(process.env.MODE_0_QUOTE_EMAIL_INTERVAL_MS)) &&
+  Number(process.env.MODE_0_QUOTE_EMAIL_INTERVAL_MS) >= 0
+    ? Number(process.env.MODE_0_QUOTE_EMAIL_INTERVAL_MS)
+    : 60 * 60 * 1000;
 
 // ==============================================================================
 // RFQ MULTI-CHANNEL CHASER TIMING (Version 1 / mode_1 flow)
@@ -5790,6 +5797,7 @@ module.exports = {
   STRICT_VENDOR_INVITATION_MAILBOX,
   NON_BUYER_MAILBOX_BLOCKLIST,
   V0_QUOTES_DISPATCH_WINDOW_MS,
+  MODE_0_QUOTE_EMAIL_INTERVAL_MS,
   RFQ_COMPARISON_NOTIFICATION_DELAY_MS,
   RFQ_COMPARISON_RETRY_DELAY_MS,
   RFQ_COMPARISON_MAX_ATTEMPTS,

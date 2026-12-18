@@ -29,6 +29,7 @@ const {
   resolveRfqBiddingWindowEndMs,
   RFQ_CLOSURE_MESSAGES,
   V0_QUOTES_DISPATCH_WINDOW_MS,
+  MODE_0_QUOTE_EMAIL_INTERVAL_MS,
   RFQ_STATE_WRITE_RETRIES,
   PERSISTED_RECORD_WRITE_RETRIES,
   RFQ_NOTIFICATION_MESSAGES,
@@ -14248,6 +14249,182 @@ class StoreService {
         }, 'STORE_SERVICE');
       }
     }
+    return { checked: candidates.length, dispatched, skipped, failed };
+  }
+
+  /**
+   * Build a deterministic signature of all quotes currently on a Mode 0 RFQ so
+   * the scheduler detects new quotes and vendor resubmissions without resending
+   * unchanged snapshots.
+   */
+  _buildMode0QuoteDispatchSignature(rfq) {
+    const quotes = Array.isArray(rfq?.quotes) ? rfq.quotes : [];
+    if (quotes.length === 0) return null;
+    const parts = quotes
+      .map((q, idx) => {
+        const vendorKey = String(q?.vendorId || q?.id || idx).trim();
+        const rev = Number.isFinite(Number(q?.revisionCount)) ? Number(q.revisionCount) : 0;
+        const unit = q?.unitPrice != null ? String(q.unitPrice) : '';
+        const total = q?.totalPrice != null ? String(q.totalPrice) : '';
+        const ts = String(q?.updatedAt || q?.submittedAt || '').trim();
+        return `${vendorKey}:${rev}:${unit}:${total}:${ts}`;
+      })
+      .sort();
+    const digest = crypto.createHash('sha256').update(parts.join('|')).digest('hex').slice(0, 16);
+    return `${quotes.length}:${digest}`;
+  }
+
+  /**
+   * Mode 0 ONLY: Sweep open mode_0 RFQs that have submitted quotes and dispatch
+   * one compiled comparison email per rfqId via VENDOR_DIRECT_RFQ_EMAIL_ADDRESS
+   * when new or resubmitted quotes arrive (throttled by MODE_0_QUOTE_EMAIL_INTERVAL_MS).
+   * Uses targeted D1 queries — never calls hydrateFromDB().
+   */
+  async dispatchScheduledMode0QuoteEmails(limit = 10, { now = new Date() } = {}) {
+    const nowDate = now instanceof Date ? now : new Date(now);
+    const nowMs = nowDate.getTime();
+    const nowIso = nowDate.toISOString();
+    const candidates = pool.hasStorage() && typeof domainQueries.listMode0RfqsWithQuotesFromDB === 'function'
+      ? await domainQueries.listMode0RfqsWithQuotesFromDB(limit).catch(() => [])
+      : (this.rfqs || []).filter((r) => (
+          r &&
+          this.isV0SourcingMode(r.sourcingMode) &&
+          !['Closed', 'Expired', 'PO Generated'].includes(r.status) &&
+          Array.isArray(r.quotes) &&
+          r.quotes.length > 0
+        )).slice(0, limit);
+
+    let dispatched = 0;
+    let skipped = 0;
+    let failed = 0;
+    if (!this._mode0QuoteDispatchInFlight) this._mode0QuoteDispatchInFlight = new Set();
+
+    for (const candidate of candidates) {
+      if (!candidate || !candidate.rfqNumber || !this.isV0SourcingMode(candidate.sourcingMode)) {
+        skipped += 1;
+        continue;
+      }
+      const quotes = Array.isArray(candidate.quotes) ? candidate.quotes : [];
+      const signature = this._buildMode0QuoteDispatchSignature(candidate);
+      if (!signature || candidate.mode0QuoteDispatchSignature === signature) {
+        skipped += 1;
+        continue;
+      }
+      const lastSentMs = candidate.mode0QuoteDispatchedAt ? Date.parse(candidate.mode0QuoteDispatchedAt) : NaN;
+      if (Number.isFinite(lastSentMs) && nowMs - lastSentMs < MODE_0_QUOTE_EMAIL_INTERVAL_MS) {
+        skipped += 1;
+        continue;
+      }
+      if (this._mode0QuoteDispatchInFlight.has(candidate.rfqNumber)) {
+        skipped += 1;
+        continue;
+      }
+
+      const previousSignature = candidate.mode0QuoteDispatchSignature || '';
+      const previousDispatchedAt = candidate.mode0QuoteDispatchedAt || null;
+      const previousCount = candidate.mode0QuoteDispatchedCount ?? null;
+      this._mode0QuoteDispatchInFlight.add(candidate.rfqNumber);
+
+      let claimedRfq = null;
+      try {
+        if (pool.hasStorage() && typeof domainQueries.claimMode0QuoteEmailDispatchInDB === 'function') {
+          claimedRfq = await domainQueries.claimMode0QuoteEmailDispatchInDB(candidate.rfqNumber, {
+            signature,
+            dispatchedAtIso: nowIso,
+            dispatchedCount: quotes.length,
+            expectedPreviousSignature: previousSignature,
+          });
+          if (!claimedRfq) {
+            skipped += 1;
+            continue;
+          }
+        } else {
+          const idx = this.rfqs.findIndex((item) => item && (item.rfqNumber === candidate.rfqNumber || item.id === candidate.id));
+          const liveRfq = idx >= 0 ? this.rfqs[idx] : candidate;
+          if (liveRfq.mode0QuoteDispatchSignature === signature) {
+            skipped += 1;
+            continue;
+          }
+          liveRfq.mode0QuoteDispatchSignature = signature;
+          liveRfq.mode0QuoteDispatchedAt = nowIso;
+          liveRfq.mode0QuoteDispatchedCount = quotes.length;
+          claimedRfq = liveRfq;
+        }
+
+        const releaseMode0Claim = async () => {
+          if (pool.hasStorage() && typeof domainQueries.releaseMode0QuoteEmailDispatchClaimInDB === 'function') {
+            await domainQueries.releaseMode0QuoteEmailDispatchClaimInDB(candidate.rfqNumber, {
+              previousSignature,
+              previousDispatchedAt,
+              previousCount,
+            }).catch(() => false);
+          } else if (claimedRfq) {
+            if (previousSignature) {
+              claimedRfq.mode0QuoteDispatchSignature = previousSignature;
+              claimedRfq.mode0QuoteDispatchedAt = previousDispatchedAt;
+              claimedRfq.mode0QuoteDispatchedCount = previousCount;
+            } else {
+              delete claimedRfq.mode0QuoteDispatchSignature;
+              delete claimedRfq.mode0QuoteDispatchedAt;
+              delete claimedRfq.mode0QuoteDispatchedCount;
+            }
+          }
+        };
+
+        let ownerBuyer = null;
+        if (claimedRfq.buyerAccountId) {
+          ownerBuyer = this.buyerAccounts.find((b) => b && b.id === claimedRfq.buyerAccountId) || null;
+          if (!ownerBuyer && pool.hasStorage() && typeof domainQueries.getBuyerAccountByIdFromDB === 'function') {
+            ownerBuyer = await domainQueries.getBuyerAccountByIdFromDB(claimedRfq.buyerAccountId).catch(() => null);
+          }
+        }
+        const buyerEmail = (ownerBuyer && ownerBuyer.corporateEmail) || this.resolveBuyerEmailForRFQ(claimedRfq);
+        if (!buyerEmail) {
+          await releaseMode0Claim();
+          skipped += 1;
+          continue;
+        }
+
+        const recipientName = (ownerBuyer && ownerBuyer.organizationName) || claimedRfq.buyerAccountName || claimedRfq.buyerName || 'Buyer';
+        const resolvedQuotes = Array.isArray(claimedRfq.quotes) && claimedRfq.quotes.length > 0 ? claimedRfq.quotes : quotes;
+
+        try {
+          const delivery = await mailerService.sendRfqFinalComparisonEmail(buyerEmail, {
+            rfq: claimedRfq,
+            quotes: resolvedQuotes,
+            recipientName,
+          });
+          if (delivery && (delivery.sent === false || delivery.success === false)) {
+            await releaseMode0Claim();
+            skipped += 1;
+            continue;
+          }
+          this.addAuditLog({
+            userEmail: buyerEmail,
+            action: `Scheduled Mode 0 dispatch sent ${resolvedQuotes.length} quotation(s) to ${buyerEmail} for ${claimedRfq.rfqNumber}`,
+            rfqNumber: claimedRfq.rfqNumber,
+          });
+          logger.info('Scheduled Mode 0 buyer quote summary dispatched', {
+            rfqNumber: claimedRfq.rfqNumber,
+            buyerEmail,
+            quotesCount: resolvedQuotes.length,
+            signature,
+          }, 'MODE_0_QUOTE_DISPATCH');
+          dispatched += 1;
+        } catch (sendErr) {
+          await releaseMode0Claim();
+          failed += 1;
+          logger.error('Scheduled Mode 0 buyer quote summary dispatch failed', {
+            rfqNumber: claimedRfq.rfqNumber,
+            buyerEmail,
+            error: sendErr,
+          }, 'MODE_0_QUOTE_DISPATCH');
+        }
+      } finally {
+        this._mode0QuoteDispatchInFlight.delete(candidate.rfqNumber);
+      }
+    }
+
     return { checked: candidates.length, dispatched, skipped, failed };
   }
 

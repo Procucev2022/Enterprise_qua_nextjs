@@ -193,6 +193,9 @@ async function scheduled(controller, workerEnv, ctx) {
       ...(typeof rfqChaserScheduler.dispatchDueV0BuyerQuotationJobs === 'function'
         ? [() => rfqChaserScheduler.dispatchDueV0BuyerQuotationJobs()]
         : []),
+      ...(typeof rfqChaserScheduler.dispatchScheduledMode0QuoteEmailJobs === 'function'
+        ? [() => rfqChaserScheduler.dispatchScheduledMode0QuoteEmailJobs()]
+        : []),
       () => storeService.closeExpiredRFQsDurably(),
       () => emailGatewayService.pollBothInboxesOnce(),
     ]);
@@ -241,6 +244,9 @@ async function scheduled(controller, workerEnv, ctx) {
     () => rfqChaserScheduler.dispatchDueRFQComparisonJobs(),
     ...(typeof rfqChaserScheduler.dispatchDueV0BuyerQuotationJobs === 'function'
       ? [() => rfqChaserScheduler.dispatchDueV0BuyerQuotationJobs()]
+      : []),
+    ...(typeof rfqChaserScheduler.dispatchScheduledMode0QuoteEmailJobs === 'function'
+      ? [() => rfqChaserScheduler.dispatchScheduledMode0QuoteEmailJobs()]
       : []),
     () => eventOutboxService.dispatchScheduledEventOutboxJobs(),
     () => eventOutboxService.purgeExpiredEventOutboxRows(),
