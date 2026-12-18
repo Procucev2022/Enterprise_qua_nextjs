@@ -1581,6 +1581,10 @@ export const UI_STRINGS = {
     noQuotes: 'No vendor quotations have been received yet.',
     noQuotesMessage:
       'Vendor matching and standard RFQ email dispatch are being rebuilt on the new sourcing engine, so this RFQ has not yet been circulated. Quotations will appear here once it goes live.',
+    mode0EmailQuotesTitle: 'Quotes Delivered Directly to Email',
+    mode0EmailQuotesBody:
+      'In the V0 flow, when a matched vendor submits a quote, you will receive the complete quotation details directly in your registered email. Quotes are not displayed in the portal for comparison.',
+    mode0EmailQuotesPill: 'When vendor submits quote, you will receive quote details in your email',
 
     // Attachments
     attachmentsHeading: 'Supporting Documents',
@@ -1770,6 +1774,9 @@ export const UI_STRINGS = {
     noQuotesYetTitle: 'No Quotes Received Yet',
     noQuotesYetMessage:
       'Vendors have not submitted quotations against {rfqNumber} yet. Chasers are still running, so check back shortly.',
+    mode0QuotesDisabledTitle: 'Comparison Matrix Unavailable in Mode 0',
+    mode0QuotesDisabledMessage:
+      'Mode 0 quotations for {rfqNumber} are sent to your registered email and shown in View Details once the RFQ is closed.',
 
     // Pagination
     rowsPerPageLabel: 'Rows per page',

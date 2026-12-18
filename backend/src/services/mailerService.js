@@ -16,6 +16,7 @@ const {
   VENDOR_INVITE_ORIGINS,
   VENDOR_FREE_CREDITS_LIMIT,
   RFQ_MODES,
+  normalizeSourcingMode,
   EMAIL_REGEX,
   isRfqConcluded,
   resolveRfqBiddingWindowEndMs,
@@ -2270,6 +2271,55 @@ function buildRfqFinalComparisonEmail(toOrParams, maybeContext) {
   const rfqCurrencyTag = getCurrencyHeaderTag(rfqCurrency, rfq.currencyName);
   const quotesList = Array.isArray(quotes) && quotes.length > 0 ? quotes : (Array.isArray(rfq.quotes) ? rfq.quotes : []);
   const base = getPublicFrontendUrl();
+  const isMode0 = normalizeSourcingMode(rfq.sourcingMode) === RFQ_MODES.MODE_0;
+  const mode0DirectFrom = isMode0 ? vendorFromAddress({ channel: VENDOR_MAILBOX_CHANNELS.DIRECT }) : '';
+  const mode0BuyerReplyTo = isMode0 ? (emailGatewayAddress() || fromAddress() || undefined) : undefined;
+
+  if (isMode0) {
+    const portalDetailsUrl = `${base}/buyer/rfq-details?rfq=${encodeURIComponent(rfqNumber)}`;
+    const quoteCount = quotesList.length;
+    const mode0Subject = `RFQ Closure & Quotation Summary – RFQ #${rfqNumber}`;
+    const mode0Inner = `
+      <p>${recipientName ? `Dear <strong>${escapeHtml(recipientName)}</strong>,` : 'Hello,'}</p>
+      <p>The bidding window for RFQ <strong>#${escapeHtml(rfqNumber)}</strong> (${escapeHtml(rfqTitle)}) has completed, and the sourcing requisition is officially closed.</p>
+
+      <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 6px; padding: 14px; margin: 16px 0;">
+        <table style="width: 100%; border-collapse: collapse;">
+          ${row('RFQ Number', rfqNumber)}
+          ${row('Requirement', rfqTitle)}
+          ${row('Category', rfq.category || '-')}
+          ${row('Currency', rfqCurrencyTag)}
+          ${row('Delivery Location', rfq.deliveryLocation || '-')}
+          ${row('Status', 'Closed')}
+          ${row('Number of Quotations', `${quoteCount}`)}
+        </table>
+      </div>
+
+      ${quoteCount > 0 ? `
+        <div style="background: #eff6ff; border: 1px solid #bfdbfe; color: #1e3a8a; padding: 14px 16px; border-radius: 6px; margin: 16px 0; font-size: 13px; line-height: 1.5;">
+          <strong>${quoteCount} quotation${quoteCount === 1 ? '' : 's'} received.</strong> Please log in to the Procucev Buyer Portal to see the vendor details.
+        </div>
+      ` : `
+        <div style="background: #fffbeb; border: 1px solid #fef3c7; color: #92400e; padding: 12px; border-radius: 6px; margin: 16px 0;">
+          No vendor quotations were submitted during the bidding window for this RFQ.
+        </div>
+      `}
+
+      <div style="text-align: center; margin: 24px 0;">
+        <a href="${portalDetailsUrl}" style="background: #0284c7; color: #ffffff; padding: 12px 24px; border-radius: 6px; text-decoration: none; font-weight: bold; display: inline-block; font-size: 14px;">Log in to Portal to See Vendor Details</a>
+      </div>
+      <p style="font-size: 12px; color: #64748b; text-align: center;">Please sign in to your Procucev Buyer Portal to view the vendor details for this RFQ.</p>
+    `;
+
+    return {
+      from: mode0DirectFrom || fromAddress(),
+      to,
+      ...(mode0BuyerReplyTo ? { replyTo: mode0BuyerReplyTo } : {}),
+      subject: mode0Subject,
+      html: wrapEmail('PROCUCEV ENTERPRISE', 'RFQ Closure Summary', mode0Inner),
+    };
+  }
+
   const resolvedUrl = comparisonUrl || `${base}/buyer/quote-matrix?rfq=${encodeURIComponent(rfqNumber)}`;
 
   const sortedQuotes = quotesList.slice().sort((a, b) => (Number(a.totalPrice) || Number(a.unitPrice) || 0) - (Number(b.totalPrice) || Number(b.unitPrice) || 0));
@@ -2350,14 +2400,9 @@ function buildRfqFinalComparisonEmail(toOrParams, maybeContext) {
     <p style="font-size: 12px; color: #64748b; text-align: center;">Sign in to your Procucev Buyer Portal to view detailed line-item quotes, audit logs, and approve Pre-Purchase Orders.</p>
   `;
 
-  const isMode0 = String(rfq.sourcingMode || '').trim().toLowerCase() === RFQ_MODES.MODE_0;
-  const mode0DirectFrom = isMode0 ? vendorFromAddress({ channel: VENDOR_MAILBOX_CHANNELS.DIRECT }) : '';
-  const mode0BuyerReplyTo = isMode0 ? (emailGatewayAddress() || fromAddress() || undefined) : undefined;
-
   return {
-    from: mode0DirectFrom || fromAddress(),
+    from: fromAddress(),
     to,
-    ...(mode0BuyerReplyTo ? { replyTo: mode0BuyerReplyTo } : {}),
     subject,
     html: wrapEmail('PROCUCEV ENTERPRISE', 'RFQ Final Comparison & Closure', inner),
     ...(excelAttachments.length > 0 ? { attachments: excelAttachments } : {}),
@@ -2367,7 +2412,7 @@ function buildRfqFinalComparisonEmail(toOrParams, maybeContext) {
 async function sendRfqFinalComparisonEmail(toOrParams, maybeContext) {
   const message = buildRfqFinalComparisonEmail(toOrParams, maybeContext);
   const { context } = normalizeToAndContext(toOrParams, maybeContext);
-  const isMode0 = String(context?.rfq?.sourcingMode || '').trim().toLowerCase() === RFQ_MODES.MODE_0;
+  const isMode0 = normalizeSourcingMode(context?.rfq?.sourcingMode) === RFQ_MODES.MODE_0;
   if (isMode0 && vendorFromAddress({ channel: VENDOR_MAILBOX_CHANNELS.DIRECT })) {
     return deliverVendor(message, 'RFQ final comparison email', {
       vendorChannel: VENDOR_MAILBOX_CHANNELS.DIRECT,

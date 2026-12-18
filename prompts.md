@@ -12664,3 +12664,55 @@ continue
 ```text
 continue
 ```
+
+
+### Prompt 543
+- **Timestamp**: 2026-12-18 15:58:39 IST
+- **User Prompt**:
+```text
+It is in category manager now tell me in mode0 after close  the rfq this details show for buyer side or not?
+```
+
+### Prompt 544
+- **Timestamp**: 2026-12-18 16:12:22 IST
+- **User Prompt**:
+```text
+No mode0 also the details should display like that only remove the AI Match column in mode 0 and downald execl, quote comparsion down quote comparsion not display in mode 0 strictly in mode0 only
+```
+
+### Prompt 545
+- **Timestamp**: 2026-12-18 16:33:11 IST
+- **User Prompt**:
+```text
+continuw
+```
+
+### Prompt 546
+- **Timestamp**: 2026-12-18 16:45:54 IST
+- **User Prompt**:
+```text
+Check in mode 0 rfq if click quotes don't open maintain previous what i there and only display vendor company name , email , phone number ,unit proce ,Total , lead time ,Bid DOcument&Terms
+```
+
+### Prompt 547
+- **Timestamp**: 2026-12-18 17:07:28 IST
+- **User Prompt**:
+```text
+IN mode 0 RFQ comparisom summary not mention Quotation Comparison Matrix
+and attachment and details also in email strictly for mode 0 not change the template to mode 1,2,3 
+number of quotation {n} and please login in portal to see the vendor details
+```
+
+### Prompt 548
+- **Timestamp**: 2026-12-18 17:40:17 IST
+- **User Prompt**:
+```text
+create the pr and pass all the coverages and ready to merge in test-v3
+```
+
+### Prompt 549
+- **Timestamp**: 2026-12-18 18:15:29 IST
+- **User Prompt**:
+```text
+continue
+```
