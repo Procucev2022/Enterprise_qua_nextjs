@@ -932,11 +932,6 @@ export default function CommandCenter({
                   {suppliersMetrics.yourVendorsCount.toLocaleString('en-IN')}
                 </LoadingValue>
               </div>
-              <div className="text-xs text-slate-500 dark:text-gray-400 mt-1.5">
-                {formatString(strings.suppliersTab.yourVendorsSubTemplate, {
-                  quotes: suppliersMetrics.yourQuotesReceived.toLocaleString('en-IN'),
-                })}
-              </div>
             </div>
 
             <div className="rounded-xl border border-slate-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-5">
@@ -947,11 +942,6 @@ export default function CommandCenter({
                 <LoadingValue loading={isSuppliersPending} label={strings.loadingCountsAriaLabel} size={24}>
                   {suppliersMetrics.procucevNetworkVendorsCount.toLocaleString('en-IN')}
                 </LoadingValue>
-              </div>
-              <div className="text-xs text-slate-500 dark:text-gray-400 mt-1.5">
-                {formatString(strings.suppliersTab.procucevNetworkSubTemplate, {
-                  quotes: suppliersMetrics.procucevQuotesSourced.toLocaleString('en-IN'),
-                })}
               </div>
             </div>
           </div>
