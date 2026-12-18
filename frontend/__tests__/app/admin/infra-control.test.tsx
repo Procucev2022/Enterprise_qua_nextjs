@@ -280,13 +280,13 @@ describe('Admin InfraControl Excel-Style Single-Row Control Plane', () => {
 
     expect(await screen.findByText(BASE_ACCOUNTS[0].companyName)).toBeInTheDocument();
     expect(screen.getByText(STRINGS.securityBadge)).toBeInTheDocument();
-    expect(screen.getByTestId('telemetry-buyers-count')).toHaveTextContent('Buyers: 2');
-    expect(screen.getByTestId('telemetry-vendors-count')).toHaveTextContent('Vendors: 2');
+    expect(screen.getByTestId('telemetry-buyers-count')).toHaveTextContent('Buyer Logins: 2');
+    expect(screen.getByTestId('telemetry-vendors-count')).toHaveTextContent('Vendor Logins: 2');
     expect(screen.getByTestId('telemetry-rfqs-count')).toHaveTextContent('RFQs: 14');
 
     expect(screen.getByTestId('role-tab-all')).toHaveTextContent('All Accounts (4)');
-    expect(screen.getByTestId('role-tab-buyer')).toHaveTextContent('Buyers (2)');
-    expect(screen.getByTestId('role-tab-vendor')).toHaveTextContent('Vendors (2)');
+    expect(screen.getByTestId('role-tab-buyer')).toHaveTextContent('Buyer Logins (2)');
+    expect(screen.getByTestId('role-tab-vendor')).toHaveTextContent('Vendor Logins (2)');
 
     // Square icon-only refresh button contains zero visible text
     const refreshBtn = screen.getByTestId('toolbar-refresh-btn');
@@ -500,7 +500,7 @@ describe('Admin InfraControl Excel-Style Single-Row Control Plane', () => {
     fireEvent.click(within(modal).getByTestId('create-account-submit-btn'));
 
     expect(await screen.findByText('Nova Turbines')).toBeInTheDocument();
-    expect(screen.getByTestId('telemetry-vendors-count')).toHaveTextContent('Vendors: 3');
+    expect(screen.getByTestId('telemetry-vendors-count')).toHaveTextContent('Vendor Logins: 3');
     expect(screen.getByTestId('role-tab-all')).toHaveTextContent('All Accounts (5)');
     expect(latestSnap.vendorEmails).toContain('nova@suppliers.com');
 
@@ -509,8 +509,8 @@ describe('Admin InfraControl Excel-Style Single-Row Control Plane', () => {
     fireEvent.click(screen.getByTestId('switch-role-btn-acc-b2'));
 
     await waitFor(() => {
-      expect(screen.getByTestId('telemetry-buyers-count')).toHaveTextContent('Buyers: 1');
-      expect(screen.getByTestId('telemetry-vendors-count')).toHaveTextContent('Vendors: 4');
+      expect(screen.getByTestId('telemetry-buyers-count')).toHaveTextContent('Buyer Logins: 1');
+      expect(screen.getByTestId('telemetry-vendors-count')).toHaveTextContent('Vendor Logins: 4');
     });
     expect(latestSnap.buyerEmails).not.toContain('meera@deltainfra.com');
     expect(latestSnap.vendorEmails).toContain('meera@deltainfra.com');
@@ -522,7 +522,7 @@ describe('Admin InfraControl Excel-Style Single-Row Control Plane', () => {
 
     await waitFor(() => {
       expect(screen.queryByText('Bharat Pumps Limited')).not.toBeInTheDocument();
-      expect(screen.getByTestId('telemetry-vendors-count')).toHaveTextContent('Vendors: 3');
+      expect(screen.getByTestId('telemetry-vendors-count')).toHaveTextContent('Vendor Logins: 3');
     });
     expect(latestSnap.vendorEmails).not.toContain('sales@bharatpumps.com');
 
@@ -531,7 +531,7 @@ describe('Admin InfraControl Excel-Style Single-Row Control Plane', () => {
     expect(buyerDeleteModal).toHaveTextContent('buyer_accounts');
     fireEvent.click(within(buyerDeleteModal).getByTestId('confirm-delete-account-btn'));
     await waitFor(() => {
-      expect(screen.getByTestId('telemetry-buyers-count')).toHaveTextContent('Buyers: 0');
+      expect(screen.getByTestId('telemetry-buyers-count')).toHaveTextContent('Buyer Logins: 0');
     });
 
     // Switch Vendor -> Buyer on created Nova Turbines (now vendor -> buyer)
@@ -540,7 +540,7 @@ describe('Admin InfraControl Excel-Style Single-Row Control Plane', () => {
     );
     if (novaSwitch) fireEvent.click(novaSwitch);
     await waitFor(() => {
-      expect(screen.getByTestId('telemetry-buyers-count')).toHaveTextContent('Buyers: 1');
+      expect(screen.getByTestId('telemetry-buyers-count')).toHaveTextContent('Buyer Logins: 1');
     });
   });
 

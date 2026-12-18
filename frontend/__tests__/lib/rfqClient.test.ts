@@ -1464,6 +1464,17 @@ describe('rfqClient RFQ persistence', () => {
       expect(url.searchParams.get('buyerId')).toBe('all');
     });
 
+    test('forwards accountFilter when requested and omits default all', async () => {
+      global.fetch = reply(200, { success: true, data: [], pagination: { ...pagination, total: 0 } });
+
+      await fetchAllVendors({ page: 1, pageSize: 50, accountFilter: 'with_login' });
+      expect(new URL(lastPath(), 'http://localhost').searchParams.get('accountFilter')).toBe('with_login');
+
+      global.fetch = reply(200, { success: true, data: [], pagination: { ...pagination, total: 0 } });
+      await fetchAllVendors({ page: 1, pageSize: 50, accountFilter: 'all' });
+      expect(new URL(lastPath(), 'http://localhost').searchParams.get('accountFilter')).toBeNull();
+    });
+
     test('attaches the session token when one is held', async () => {
       signIn();
       global.fetch = reply(200, { success: true, data: [], pagination });

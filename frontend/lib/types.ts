@@ -502,6 +502,8 @@ export interface FetchAllVendorsOptions {
   subscriptionOnly?: boolean;
   /** Filter to only buyer-uploaded vendors (across all buyers for CM/Admin; scoped to own for buyer). */
   buyerUploadedOnly?: boolean;
+  /** Filter by login linkage in Sellers Directory. */
+  accountFilter?: 'all' | 'with_login' | 'catalog_only';
 }
 
 /** Outcome of fetching one page of the full (unfiltered-by-category) vendor directory. */
@@ -4172,6 +4174,7 @@ export interface CategoryManagerDashboardKPI {
   vendorSubscriptions: number;
   totalBuyers: number;
   totalVendors: number;
+  vendorLogins?: number;
   buyerRegistration: number;
   vendorRegistration: number;
   totalLogins: number;

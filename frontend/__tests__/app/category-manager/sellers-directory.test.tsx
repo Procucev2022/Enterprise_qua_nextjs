@@ -682,7 +682,7 @@ describe('SellersDirectory Component Suite', () => {
         expect(screen.getByText('Apex Fasteners Ltd')).toBeInTheDocument();
       });
 
-      const totalCard = screen.getByText('Total Suppliers', { selector: 'p' }).closest('[role="group"]');
+      const totalCard = screen.getByText('Total Suppliers (Catalog)', { selector: 'p' }).closest('[role="group"]');
       if (totalCard) {
         fireEvent.click(totalCard);
         const dialog = screen.getByRole('dialog');
@@ -771,13 +771,31 @@ describe('SellersDirectory Component Suite', () => {
       // Close modal
       fireEvent.click(screen.getAllByRole('button', { name: /close/i })[0]);
       expect(screen.queryByText('Free Tier Hardware')).not.toBeInTheDocument();
-      const totalCard = screen.getByText('Total Suppliers', { selector: 'p' }).closest('[role="group"]');
+      const totalCard = screen.getByText('Total Suppliers (Catalog)', { selector: 'p' }).closest('[role="group"]');
       fireEvent.click(totalCard!);
       // Close dialog
       fireEvent.click(screen.getAllByRole('button', { name: /close/i })[0]);
       // Both visible
       expect(screen.getByText('Subscribed Tools Pvt')).toBeInTheDocument();
       expect(screen.getByText('Free Tier Hardware')).toBeInTheDocument();
+    });
+
+    test('filters sellers by account type dropdown and Registered Vendor Accounts KPI card', async () => {
+      render(<SellersDirectory />);
+      await waitFor(() => expect(screen.getByText('Apex Fasteners Ltd')).toBeInTheDocument());
+
+      const loginCard = screen.getByTestId('seller-registered-logins-card');
+      fireEvent.click(loginCard);
+      await waitFor(() => {
+        expect(rfqClient.fetchAllVendors).toHaveBeenCalledWith(expect.objectContaining({ accountFilter: 'with_login' }));
+      });
+      fireEvent.keyDown(loginCard, { key: 'Enter' });
+
+      const accountSelect = screen.getByLabelText('Filter by account type');
+      fireEvent.change(accountSelect, { target: { value: 'catalog_only' } });
+      await waitFor(() => {
+        expect(rfqClient.fetchAllVendors).toHaveBeenCalledWith(expect.objectContaining({ accountFilter: 'catalog_only' }));
+      });
     });
 
     test('opens modal for Network Suppliers, Buyer Uploaded, Avg Score, and Quoted Opportunities with keyboard support', async () => {
