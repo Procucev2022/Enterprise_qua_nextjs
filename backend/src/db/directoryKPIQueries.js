@@ -6,7 +6,7 @@
 
 const pool = require('./pool');
 const { queryCache } = require('./queryCache');
-const { BUYER_ROLE_SQL_LIST } = require('./identityQueries');
+const { BUYER_ROLE_NAMES } = require('./identityQueries');
 const storeService = require('../services/storeService');
 const r2Client = require('../services/r2Client');
 const vendorStatSnapshotQueries = require('./vendorStatSnapshotQueries');
@@ -185,54 +185,54 @@ function buildPaidBuyerAliasSql(dialect, alias) {
   return base.replace(/\braw\b/g, `${alias}.raw`);
 }
 
+const RFQ_PAID_FLAG_VALUE = 'true';
+const RFQ_KPI_PG_SQL = `
+  SELECT
+    COUNT(*)::int AS total_rfqs,
+    COUNT(CASE
+      WHEN rf.raw->>'isPaid' = $1
+        OR rf.raw->>'isPaidPlan' = $1
+        OR rf.raw->>'isPaidRfq' = $1
+        OR EXISTS (
+          SELECT 1 FROM buyer_accounts pb
+          WHERE ${buildPaidBuyerAliasSql('pg', 'pb')}
+            AND (
+              pb.id = rf.raw->>'buyerAccountId'
+              OR (rf.raw->>'raisedByEmail' IS NOT NULL AND lower(trim(pb.corporate_email)) = lower(trim(rf.raw->>'raisedByEmail')))
+              OR (rf.raw->>'buyerAccountName' IS NOT NULL AND lower(trim(pb.raw->>'organizationName')) = lower(trim(rf.raw->>'buyerAccountName')))
+            )
+        )
+      THEN 1
+    END)::int AS paid_rfqs
+  FROM rfqs rf
+`;
+const RFQ_KPI_D1_SQL = `
+  SELECT
+    CAST(COUNT(*) AS INTEGER) AS total_rfqs,
+    CAST(COUNT(CASE
+      WHEN json_extract(rf.raw, '$.isPaid') IN (1, $1)
+        OR json_extract(rf.raw, '$.isPaidPlan') IN (1, $1)
+        OR json_extract(rf.raw, '$.isPaidRfq') IN (1, $1)
+        OR EXISTS (
+          SELECT 1 FROM buyer_accounts pb
+          WHERE ${buildPaidBuyerAliasSql('d1', 'pb')}
+            AND (
+              pb.id = json_extract(rf.raw, '$.buyerAccountId')
+              OR (json_extract(rf.raw, '$.raisedByEmail') IS NOT NULL AND pb.corporate_email = lower(trim(json_extract(rf.raw, '$.raisedByEmail'))) COLLATE NOCASE)
+              OR (json_extract(rf.raw, '$.buyerAccountName') IS NOT NULL AND lower(trim(json_extract(pb.raw, '$.organizationName'))) = lower(trim(json_extract(rf.raw, '$.buyerAccountName'))))
+            )
+        )
+      THEN 1
+    END) AS INTEGER) AS paid_rfqs
+  FROM rfqs rf
+`;
+
 async function getRfqKPIStatsFromDB() {
   if (!pool.hasStorage()) return null;
-  const paidBuyerPg = buildPaidBuyerAliasSql('pg', 'pb');
-  const paidBuyerD1 = buildPaidBuyerAliasSql('d1', 'pb');
-  const pgSql = `
-    SELECT
-      COUNT(*)::int AS total_rfqs,
-      COUNT(CASE
-        WHEN rf.raw->>'isPaid' = 'true'
-          OR rf.raw->>'isPaidPlan' = 'true'
-          OR rf.raw->>'isPaidRfq' = 'true'
-          OR EXISTS (
-            SELECT 1 FROM buyer_accounts pb
-            WHERE ${paidBuyerPg}
-              AND (
-                pb.id = rf.raw->>'buyerAccountId'
-                OR (rf.raw->>'raisedByEmail' IS NOT NULL AND lower(trim(pb.corporate_email)) = lower(trim(rf.raw->>'raisedByEmail')))
-                OR (rf.raw->>'buyerAccountName' IS NOT NULL AND lower(trim(pb.raw->>'organizationName')) = lower(trim(rf.raw->>'buyerAccountName')))
-              )
-          )
-        THEN 1
-      END)::int AS paid_rfqs
-    FROM rfqs rf
-  `;
-  const d1Sql = `
-    SELECT
-      CAST(COUNT(*) AS INTEGER) AS total_rfqs,
-      CAST(COUNT(CASE
-        WHEN json_extract(rf.raw, '$.isPaid') IN (1, 'true')
-          OR json_extract(rf.raw, '$.isPaidPlan') IN (1, 'true')
-          OR json_extract(rf.raw, '$.isPaidRfq') IN (1, 'true')
-          OR EXISTS (
-            SELECT 1 FROM buyer_accounts pb
-            WHERE ${paidBuyerD1}
-              AND (
-                pb.id = json_extract(rf.raw, '$.buyerAccountId')
-                OR (json_extract(rf.raw, '$.raisedByEmail') IS NOT NULL AND pb.corporate_email = lower(trim(json_extract(rf.raw, '$.raisedByEmail'))) COLLATE NOCASE)
-                OR (json_extract(rf.raw, '$.buyerAccountName') IS NOT NULL AND lower(trim(json_extract(pb.raw, '$.organizationName'))) = lower(trim(json_extract(rf.raw, '$.buyerAccountName'))))
-              )
-          )
-        THEN 1
-      END) AS INTEGER) AS paid_rfqs
-    FROM rfqs rf
-  `;
   try {
-    const result = await pool.query(pgSql, [], {
+    const result = await pool.query(RFQ_KPI_PG_SQL, [RFQ_PAID_FLAG_VALUE], {
       d1: true,
-      d1Text: d1Sql,
+      d1Text: RFQ_KPI_D1_SQL,
       useCache: true,
       tag: 'rfqs',
       ttlMs: RFQ_KPI_CACHE_TTL_MS,
@@ -253,55 +253,55 @@ async function getRfqKPIStatsFromDB() {
   }
 }
 
+const BUYER_ROLE_PLACEHOLDERS = BUYER_ROLE_NAMES.map((_, idx) => `$${idx + 1}`).join(', ');
+const BUYER_KPI_PG_SQL = `
+  SELECT
+    COUNT(*)::int AS total_buyers,
+    COUNT(CASE
+      WHEN b.status IN ('ACTIVE_VERIFIED', 'VERIFIED')
+        OR b.raw->>'status' IN ('ACTIVE_VERIFIED', 'VERIFIED')
+        OR (b.id IS NULL AND COALESCE(u.is_active, true) = true)
+      THEN 1
+    END)::int AS verified_buyers,
+    COUNT(CASE WHEN b.id IS NOT NULL AND ${buildPaidBuyerAliasSql('pg', 'b')} THEN 1 END)::int AS subscription_buyers,
+    COUNT(CASE WHEN b.raw->>'sourcingMode' = 'Mode_0' OR b.raw->>'sourcingMode' IS NULL THEN 1 END)::int AS mode_0,
+    COUNT(CASE WHEN b.raw->>'sourcingMode' = 'Mode_1' THEN 1 END)::int AS mode_1,
+    COUNT(CASE WHEN b.raw->>'sourcingMode' = 'Mode_2' THEN 1 END)::int AS mode_2,
+    COUNT(CASE WHEN b.raw->>'sourcingMode' = 'Mode_3' THEN 1 END)::int AS mode_3
+  FROM "user" u
+  JOIN role r ON r.uuid = u.role_uuid
+  LEFT JOIN buyer_accounts b ON b.id = u.uuid
+  WHERE lower(r.role_name) IN (${BUYER_ROLE_PLACEHOLDERS})
+`;
+const BUYER_KPI_D1_SQL = `
+  SELECT
+    CAST(COUNT(*) AS INTEGER) AS total_buyers,
+    CAST(COUNT(CASE
+      WHEN b.status IN ('ACTIVE_VERIFIED', 'VERIFIED')
+        OR json_extract(b.raw, '$.status') IN ('ACTIVE_VERIFIED', 'VERIFIED')
+        OR (b.id IS NULL AND COALESCE(u.is_active, 1) = 1)
+      THEN 1
+    END) AS INTEGER) AS verified_buyers,
+    CAST(COUNT(CASE WHEN b.id IS NOT NULL AND ${buildPaidBuyerAliasSql('d1', 'b')} THEN 1 END) AS INTEGER) AS subscription_buyers,
+    CAST(COUNT(CASE WHEN json_extract(b.raw, '$.sourcingMode') = 'Mode_0' OR json_extract(b.raw, '$.sourcingMode') IS NULL THEN 1 END) AS INTEGER) AS mode_0,
+    CAST(COUNT(CASE WHEN json_extract(b.raw, '$.sourcingMode') = 'Mode_1' THEN 1 END) AS INTEGER) AS mode_1,
+    CAST(COUNT(CASE WHEN json_extract(b.raw, '$.sourcingMode') = 'Mode_2' THEN 1 END) AS INTEGER) AS mode_2,
+    CAST(COUNT(CASE WHEN json_extract(b.raw, '$.sourcingMode') = 'Mode_3' THEN 1 END) AS INTEGER) AS mode_3
+  FROM "user" u
+  JOIN role r ON r.uuid = u.role_uuid
+  LEFT JOIN buyer_accounts b ON b.id = u.uuid
+  WHERE lower(r.role_name) IN (${BUYER_ROLE_PLACEHOLDERS})
+`;
+
 async function getBuyerDirectoryKPIStatsFromDB() {
   if (!pool.hasStorage()) {
     return computeBuyerKPIStatsFromAccounts(storeService.getBuyerAccounts() || []);
   }
-  const paidBuyerPg = buildPaidBuyerAliasSql('pg', 'b');
-  const paidBuyerD1 = buildPaidBuyerAliasSql('d1', 'b');
-  const pgSql = `
-    SELECT
-      COUNT(*)::int AS total_buyers,
-      COUNT(CASE
-        WHEN b.status IN ('ACTIVE_VERIFIED', 'VERIFIED')
-          OR b.raw->>'status' IN ('ACTIVE_VERIFIED', 'VERIFIED')
-          OR (b.id IS NULL AND COALESCE(u.is_active, true) = true)
-        THEN 1
-      END)::int AS verified_buyers,
-      COUNT(CASE WHEN b.id IS NOT NULL AND ${paidBuyerPg} THEN 1 END)::int AS subscription_buyers,
-      COUNT(CASE WHEN b.raw->>'sourcingMode' = 'Mode_0' OR b.raw->>'sourcingMode' IS NULL THEN 1 END)::int AS mode_0,
-      COUNT(CASE WHEN b.raw->>'sourcingMode' = 'Mode_1' THEN 1 END)::int AS mode_1,
-      COUNT(CASE WHEN b.raw->>'sourcingMode' = 'Mode_2' THEN 1 END)::int AS mode_2,
-      COUNT(CASE WHEN b.raw->>'sourcingMode' = 'Mode_3' THEN 1 END)::int AS mode_3
-    FROM "user" u
-    JOIN role r ON r.uuid = u.role_uuid
-    LEFT JOIN buyer_accounts b ON b.id = u.uuid
-    WHERE lower(r.role_name) IN (${BUYER_ROLE_SQL_LIST})
-  `;
-  const d1Sql = `
-    SELECT
-      CAST(COUNT(*) AS INTEGER) AS total_buyers,
-      CAST(COUNT(CASE
-        WHEN b.status IN ('ACTIVE_VERIFIED', 'VERIFIED')
-          OR json_extract(b.raw, '$.status') IN ('ACTIVE_VERIFIED', 'VERIFIED')
-          OR (b.id IS NULL AND COALESCE(u.is_active, 1) = 1)
-        THEN 1
-      END) AS INTEGER) AS verified_buyers,
-      CAST(COUNT(CASE WHEN b.id IS NOT NULL AND ${paidBuyerD1} THEN 1 END) AS INTEGER) AS subscription_buyers,
-      CAST(COUNT(CASE WHEN json_extract(b.raw, '$.sourcingMode') = 'Mode_0' OR json_extract(b.raw, '$.sourcingMode') IS NULL THEN 1 END) AS INTEGER) AS mode_0,
-      CAST(COUNT(CASE WHEN json_extract(b.raw, '$.sourcingMode') = 'Mode_1' THEN 1 END) AS INTEGER) AS mode_1,
-      CAST(COUNT(CASE WHEN json_extract(b.raw, '$.sourcingMode') = 'Mode_2' THEN 1 END) AS INTEGER) AS mode_2,
-      CAST(COUNT(CASE WHEN json_extract(b.raw, '$.sourcingMode') = 'Mode_3' THEN 1 END) AS INTEGER) AS mode_3
-    FROM "user" u
-    JOIN role r ON r.uuid = u.role_uuid
-    LEFT JOIN buyer_accounts b ON b.id = u.uuid
-    WHERE lower(r.role_name) IN (${BUYER_ROLE_SQL_LIST})
-  `;
   try {
     const counts = await getCachedKpiCounts(KPI_R2_KEYS.BUYER, async () => {
-      const result = await pool.query(pgSql, [], {
+      const result = await pool.query(BUYER_KPI_PG_SQL, [...BUYER_ROLE_NAMES], {
         d1: true,
-        d1Text: d1Sql,
+        d1Text: BUYER_KPI_D1_SQL,
         useCache: true,
         tag: 'user',
         ttlMs: KPI_LOCAL_CACHE_TTL_MS,

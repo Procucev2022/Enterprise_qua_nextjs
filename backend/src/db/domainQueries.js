@@ -3920,12 +3920,15 @@ function buildBuyerPageFilters(dialect, opts) {
 
   const clauses = [`lower(r.role_name) IN (${identityQueries.BUYER_ROLE_SQL_LIST})`];
   const params = [];
+  const bindParam = (value) => {
+    params.push(value);
+    return `$${params.length}`;
+  };
 
   const q = String(opts.search || '').trim().toLowerCase();
   if (q) {
     const escapedQuery = identityQueries.escapeSqlLikePattern(q);
-    const pLike = `$${params.length + 1}`;
-    params.push(`%${escapedQuery}%`);
+    const pLike = bindParam(`%${escapedQuery}%`);
     const searchBranches = [
       `${companyExpr} LIKE ${pLike} ESCAPE '!'`,
       `${contactExpr} LIKE ${pLike} ESCAPE '!'`,
@@ -3937,8 +3940,7 @@ function buildBuyerPageFilters(dialect, opts) {
     const digitsOnly = q.replace(/\D/g, '');
     if (digitsOnly.length >= 4) {
       const escapedDigits = identityQueries.escapeSqlLikePattern(digitsOnly);
-      const pDigits = `$${params.length + 1}`;
-      params.push(`%${escapedDigits}%`);
+      const pDigits = bindParam(`%${escapedDigits}%`);
       const stripPhoneSql = (rawSql) =>
         `replace(replace(replace(replace(replace(coalesce(${rawSql}, ''), '+', ''), '-', ''), ' ', ''), '(', ''), ')', '')`;
       searchBranches.push(`${stripPhoneSql('u.phone')} LIKE ${pDigits} ESCAPE '!'`);
@@ -3948,8 +3950,7 @@ function buildBuyerPageFilters(dialect, opts) {
   }
 
   if (opts.mode && opts.mode !== 'all') {
-    const pMode = `$${params.length + 1}`;
-    params.push(opts.mode);
+    const pMode = bindParam(opts.mode);
     clauses.push(`${modeExpr} = ${pMode}`);
   }
 
@@ -3960,8 +3961,7 @@ function buildBuyerPageFilters(dialect, opts) {
     } else if (opts.status === 'ACTIVE_VERIFIED') {
       clauses.push(`(NOT ${pendingCond} AND (${statusUpperExpr} IN ('ACTIVE_VERIFIED', 'ACTIVE', 'VERIFIED') OR ${verUpperExpr} IN ('VERIFIED', 'ACTIVE')))`);
     } else {
-      const pStatus = `$${params.length + 1}`;
-      params.push(String(opts.status).toUpperCase());
+      const pStatus = bindParam(String(opts.status).toUpperCase());
       clauses.push(`${statusUpperExpr} = ${pStatus}`);
     }
   }
@@ -3970,8 +3970,7 @@ function buildBuyerPageFilters(dialect, opts) {
     if (opts.plan === 'paid') {
       clauses.push(`${planExpr} NOT IN ('free_trial', 'free_tier', 'free', 'none', '')`);
     } else {
-      const pPlan = `$${params.length + 1}`;
-      params.push(String(opts.plan).toLowerCase());
+      const pPlan = bindParam(String(opts.plan).toLowerCase());
       clauses.push(`${planExpr} = ${pPlan}`);
     }
   }
@@ -3981,12 +3980,10 @@ function buildBuyerPageFilters(dialect, opts) {
     if (s === 'web app') {
       clauses.push(`(${sourceExpr} = '' OR ${sourceExpr} LIKE '%web%' OR ${sourceExpr} = 'public_system')`);
     } else if (s === 'whatsapp' || s === 'email') {
-      const pSrc = `$${params.length + 1}`;
-      params.push(`%${identityQueries.escapeSqlLikePattern(s)}%`);
+      const pSrc = bindParam(`%${identityQueries.escapeSqlLikePattern(s)}%`);
       clauses.push(`${sourceExpr} LIKE ${pSrc} ESCAPE '!'`);
     } else {
-      const pSrc = `$${params.length + 1}`;
-      params.push(s);
+      const pSrc = bindParam(s);
       clauses.push(`${sourceExpr} = ${pSrc}`);
     }
   }

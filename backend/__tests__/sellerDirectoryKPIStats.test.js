@@ -447,6 +447,18 @@ describe('directoryKPIQueries KPI Stats functions', () => {
       expect(invalidateSpy).toHaveBeenCalledWith('buyer_accounts');
       expect(invalidateSpy).toHaveBeenCalledWith('vendors');
       expect(invalidateSpy).toHaveBeenCalledWith('rfqs');
+
+      // Real D1 SQLite execution check ensuring zero unbound parameter mismatches
+      const { createD1SqliteDatabase, installD1Binding } = require('./fixtures/d1SqliteDatabase');
+      const d1Bridge = require('../src/db/d1Bridge');
+      const db = createD1SqliteDatabase();
+      installD1Binding(db);
+      jest.restoreAllMocks();
+      const rfqKpi = await directoryKPIQueries.getRfqKPIStatsFromDB();
+      expect(rfqKpi).toEqual({ totalRfqs: 0, paidRfqs: 0, freeRfqs: 0 });
+      const buyerKpi = await directoryKPIQueries.getBuyerDirectoryKPIStatsFromDB();
+      expect(buyerKpi.totalBuyers).toBe(0);
+      expect(d1Bridge.getD1Binding()).toBeTruthy();
     });
   });
 });
