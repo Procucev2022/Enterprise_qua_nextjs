@@ -7,6 +7,7 @@ import { LoadingState, LoadingValue } from '@/app/components/LoadingIndicators';
 import ColumnSettingsPopup from '@/app/category-manager/components/ColumnSettingsPopup';
 import {
   BUYER_RFQ_SUMMARY_COLUMNS,
+  RFQ_MODES,
   SOURCING_MODES,
   createBooleanSetterHandler,
   createColumnResetHandler,
@@ -16,6 +17,7 @@ import {
   getSortIndicatorSymbol,
   getTableAriaSort,
   getTableColumnClass,
+  normalizeSourcingMode,
   sortTableRows,
   type TableColumnOption,
   type TableSortState,
@@ -277,6 +279,14 @@ export default function RFQSummary({ onViewQuotes, onCreateRFQ, onViewDetails }:
   const resetToFirstPage = () => setPage(1);
 
   const handleViewQuotes = (rfq: RFQItem) => {
+    if (normalizeSourcingMode(rfq.sourcingMode) === RFQ_MODES.MODE_0) {
+      showToast(
+        RFQ.mode0QuotesDisabledTitle,
+        formatString(RFQ.mode0QuotesDisabledMessage, { rfqNumber: rfq.rfqNumber }),
+        'info'
+      );
+      return;
+    }
     const quoteCount = Math.max(rfq.quotesCount || 0, Array.isArray(rfq.quotes) ? rfq.quotes.length : 0);
     if (quoteCount === 0) {
       showToast(RFQ.noQuotesYetTitle, formatString(RFQ.noQuotesYetMessage, { rfqNumber: rfq.rfqNumber }), 'info');

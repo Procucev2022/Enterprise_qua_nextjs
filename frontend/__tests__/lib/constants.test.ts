@@ -1197,7 +1197,10 @@ describe('Indian address location extraction helpers', () => {
 
     expect(isBuyerQuotesSealed({ status: 'In Evaluation', sourcingMode: 'mode_1', createdAt: twoHoursAgo }, 'buyer')).toBe(true);
     expect(isBuyerQuotesSealed({ status: 'In Evaluation', sourcingMode: 'mode_1', createdAt: twoHoursAgo }, 'admin')).toBe(false);
-    expect(isBuyerQuotesSealed({ status: 'In Evaluation', sourcingMode: 'mode_0', createdAt: twoHoursAgo }, 'buyer')).toBe(false);
+    expect(isBuyerQuotesSealed({ status: 'In Evaluation', sourcingMode: 'mode_0', createdAt: twoHoursAgo }, 'buyer')).toBe(true);
+    expect(isBuyerQuotesSealed({ status: 'In Evaluation', sourcingMode: 'mode_0', createdAt: fiftyHoursAgo }, 'buyer')).toBe(true);
+    expect(isBuyerQuotesSealed({ status: 'Closed', sourcingMode: 'mode_0', createdAt: twoHoursAgo }, 'buyer')).toBe(false);
+    expect(isBuyerQuotesSealed({ status: 'In Evaluation', sourcingMode: 'mode_0', createdAt: twoHoursAgo }, 'category_manager')).toBe(false);
     expect(isBuyerQuotesSealed({ status: 'In Evaluation', sourcingMode: 'mode_2', createdAt: fiftyHoursAgo, closingDeadline: futureClosing }, 'buyer')).toBe(true);
     expect(isBuyerQuotesSealed({ status: 'Closed', sourcingMode: 'mode_1', createdAt: twoHoursAgo }, 'buyer')).toBe(false);
     expect(isBuyerQuotesSealed({ status: 'PO Generated', sourcingMode: 'mode_1', createdAt: twoHoursAgo }, 'buyer')).toBe(false);
@@ -1713,6 +1716,12 @@ describe('Indian address location extraction helpers', () => {
       expect(isRfqClosedForCalls({ isDeleted: true })).toBe(true);
       expect(isRfqClosedForCalls({ status: 'Closed' })).toBe(true);
       expect(isRfqClosedForCalls({ status: 'Quotes Pending' })).toBe(false);
+
+      const { isBuyerUploadedVendor } = require('@/lib/constants');
+      expect(isBuyerUploadedVendor({ id: 'v-master-123' })).toBe(true);
+      expect(isBuyerUploadedVendor({ isOwnVendor: true })).toBe(true);
+      expect(isBuyerUploadedVendor({ source: 'vendor_master_ingestion' })).toBe(true);
+      expect(isBuyerUploadedVendor({ id: 'v-master-123', isProcucevNetwork: true })).toBe(false);
     });
   });
 });

@@ -1496,9 +1496,9 @@ export function isBuyerQuotesSealed(
 ): boolean {
   if (!rfq) return false;
   if (role && role !== 'buyer') return false;
-  const mode = String(rfq.sourcingMode || '').trim().toLowerCase();
-  if (mode === RFQ_MODES.MODE_0 || mode === 'v0' || mode === 'version_0') return false;
   if (isRfqConcluded(rfq)) return false;
+  const mode = String(rfq.sourcingMode || '').trim().toLowerCase();
+  if (mode === RFQ_MODES.MODE_0 || mode === 'v0' || mode === 'version_0') return true;
 
   const created = parseRfqTimestamp(rfq.createdAt);
   const closing = parseRfqTimestamp(rfq.closingDeadline);
@@ -2447,21 +2447,25 @@ export function resolveVendorDisplayName(
 /** Classification helper: Uploaded by Buyer using ownership & ingestion source attributes. */
 export function isBuyerUploadedVendor(v: VendorOwnershipShape | null | undefined): boolean {
   if (!v || v.isProcucevNetwork || v.isBuyerUploaded === false) return false;
-  if (v.isBuyerUploaded === true) return true;
+  if (v.isBuyerUploaded === true || (v as { isOwnVendor?: boolean }).isOwnVendor === true) return true;
   const vendorCategory = String(v.vendorCategory || '').toLowerCase().trim();
   if (vendorCategory === 'procucev network' || vendorCategory === 'procucev - ai rec') return false;
   if (vendorCategory === 'client list') return true;
   const s = String(v.source || '').toLowerCase().trim();
+  const idStr = String((v as { id?: string }).id || '').toLowerCase().trim();
   return (
     s === 'buyer_uploaded' ||
     s === 'vendor_master_ingestion' ||
     s === 'historical_purchase_dump' ||
     s === 'buyer_manual' ||
     s === 'buyer_excel' ||
+    s === 'buyer_vendor' ||
+    s === 'private_roster' ||
     s === 'buyer' ||
     s.includes('buyer') ||
     s.includes('ingestion') ||
     s.includes('purchase_dump') ||
+    idStr.startsWith('v-master-') ||
     Boolean(v.addedByBuyerCompany) ||
     Boolean(v.buyerId) ||
     Boolean(v.buyerAccountId)

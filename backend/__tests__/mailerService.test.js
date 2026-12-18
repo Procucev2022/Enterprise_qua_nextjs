@@ -614,9 +614,9 @@ describe('mailerService', () => {
       expect(email.html).toContain('No vendor quotations were submitted');
     });
 
-    test('lists vendor quote attachments (filename and size) in compiled V0 comparison email', () => {
+    test('lists vendor quote attachments (filename and size) in compiled Mode 1/2/3 comparison email', () => {
       const email = mailerService.buildRfqFinalComparisonEmail('buyer@example.com', {
-        rfq: { rfqNumber: 'RFQ260409000999', title: 'Hydraulic Pumps', sourcingMode: 'mode_0' },
+        rfq: { rfqNumber: 'RFQ260409000999', title: 'Hydraulic Pumps', sourcingMode: 'mode_1' },
         quotes: [
           {
             vendorName: 'Email Quote Supplier',
@@ -636,11 +636,67 @@ describe('mailerService', () => {
           },
         ],
       });
+      expect(email.html).toContain('Quotation Comparison Matrix');
       expect(email.html).toContain('Bid Documents');
       expect(email.html).toContain('pump_quote_sheet.pdf');
       expect(email.html).toContain('20 KB');
       expect(email.html).toContain('iso_certificate.png');
       expect(email.html).toContain('500 KB');
+      expect(email.attachments).toHaveLength(2);
+    });
+
+    test('Mode 0 closure email omits Quotation Comparison Matrix, vendor details, and Excel attachments, showing quote count and portal login prompt only', () => {
+      const emailMulti = mailerService.buildRfqFinalComparisonEmail('buyer@example.com', {
+        rfq: { rfqNumber: 'RFQ261612996772', title: 'GARWARE SUN CONTROL', sourcingMode: 'mode_0', category: 'Civil Works' },
+        quotes: [
+          {
+            vendorName: 'Shri Ram Enterprises',
+            unitPrice: 125,
+            leadTimeDays: 4,
+            warrantyYears: 1,
+            aiMatchScore: 80,
+            complianceStatus: 'Pending Review',
+            attachments: [{ id: 'att-m0', fileName: 'Sales Order_3.pdf', size: 42900 }],
+          },
+          {
+            vendorName: 'Aambaji Tech Enterprise Pvt. Ltd',
+            unitPrice: 182,
+          },
+        ],
+        recipientName: 'LIVSPACE INDIA PRIVATE LIMITED',
+      });
+
+      expect(emailMulti.subject).toBe('RFQ Closure & Quotation Summary – RFQ #RFQ261612996772');
+      expect(emailMulti.attachments).toBeUndefined();
+      expect(emailMulti.html).toContain('LIVSPACE INDIA PRIVATE LIMITED');
+      expect(emailMulti.html).toContain('Number of Quotations');
+      expect(emailMulti.html).toContain('2 quotations received.');
+      expect(emailMulti.html).toContain('Please log in to the Procucev Buyer Portal to see the vendor details.');
+      expect(emailMulti.html).toContain('/buyer/rfq-details?rfq=RFQ261612996772');
+      expect(emailMulti.html).not.toContain('Quotation Comparison Matrix');
+      expect(emailMulti.html).not.toContain('Open Comparison Matrix');
+      expect(emailMulti.html).not.toContain('Attached Comparison Workbooks');
+      expect(emailMulti.html).not.toContain('Lowest Bid (L1)');
+      expect(emailMulti.html).not.toContain('Shri Ram Enterprises');
+      expect(emailMulti.html).not.toContain('Aambaji Tech Enterprise Pvt. Ltd');
+      expect(emailMulti.html).not.toContain('Sales Order_3.pdf');
+      expect(emailMulti.html).not.toContain('₹125');
+
+      const emailSingle = mailerService.buildRfqFinalComparisonEmail('buyer@example.com', {
+        rfq: { rfqNumber: 'RFQ-M0-ONE', title: 'Single Quote', sourcingMode: 'v0' },
+        quotes: [{ vendorName: 'Secret Vendor', unitPrice: 999 }],
+      });
+      expect(emailSingle.html).toContain('1 quotation received.');
+      expect(emailSingle.html).not.toContain('Secret Vendor');
+      expect(emailSingle.attachments).toBeUndefined();
+
+      const emailEmpty = mailerService.buildRfqFinalComparisonEmail('buyer@example.com', {
+        rfq: { rfqNumber: 'RFQ-M0-ZERO', title: 'Zero Quotes', sourcingMode: 'version_0' },
+        quotes: [],
+      });
+      expect(emailEmpty.html).toContain('No vendor quotations were submitted');
+      expect(emailEmpty.html).not.toContain('Quotation Comparison Matrix');
+      expect(emailEmpty.attachments).toBeUndefined();
     });
   });
 

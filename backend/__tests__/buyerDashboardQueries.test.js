@@ -146,6 +146,7 @@ describe('buyerDashboardQueries unit tests', () => {
     expect(isBuyerOwnedRfqEntry({}, 'mode_1')).toBe(true);
 
     expect(isRfqQuotesSealedForBuyer({ sourcing_mode: 'mode_0' })).toBe(true);
+    expect(isRfqQuotesSealedForBuyer({ sourcing_mode: 'mode_0', status: 'Closed' })).toBe(false);
     expect(
       isRfqQuotesSealedForBuyer({
         sourcing_mode: 'mode_2',
