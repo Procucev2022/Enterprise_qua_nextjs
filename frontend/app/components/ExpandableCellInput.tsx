@@ -35,6 +35,7 @@ export default function ExpandableCellInput({
   invalid = false,
 }: ExpandableCellInputProps) {
   const [expanded, setExpanded] = useState(false);
+  const [isDarkMode, setIsDarkMode] = useState(false);
   const anchorRef = useRef<HTMLDivElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -82,6 +83,7 @@ export default function ExpandableCellInput({
 
   useEffect(() => {
     if (!expanded) return;
+    setIsDarkMode(document.documentElement.classList.contains('dark'));
     if (textareaRef.current) {
       const el = textareaRef.current;
       el.focus({ preventScroll: true });
@@ -120,10 +122,6 @@ export default function ExpandableCellInput({
     }
     setExpanded(false);
   };
-
-  const isDarkMode =
-    typeof document !== 'undefined' &&
-    document.documentElement.classList.contains('dark');
 
   const expandedPopover =
     expanded && typeof document !== 'undefined'
