@@ -13,6 +13,7 @@ const d1Bridge = require('./d1Bridge');
 const identityQueries = require('./identityQueries');
 const authSessionQueries = require('./authSessionQueries');
 const userSearchTextQueries = require('./userSearchTextQueries');
+const vendorStatSnapshotQueries = require('./vendorStatSnapshotQueries');
 const { queryCache } = require('./queryCache');
 const { logger } = require('../services/loggerService');
 const {
@@ -546,11 +547,12 @@ function rowMatchesNormalizedPhone(rawText, targetPhone10) {
 async function collectProfileIdsToClean({ accountId, email, phone }) {
   const buyerIds = new Set(accountId ? [String(accountId)] : []);
   const vendorIds = new Set(accountId ? [String(accountId)] : []);
+  const vendorRowById = new Map();
   const cleanEmail = identityQueries.normalizeEmail(email);
   const targetPhone10 = identityQueries.canonicalPhoneDigits10(phone);
 
   if (!pool.hasStorage() || !cleanEmail) {
-    return { buyerIds: Array.from(buyerIds), vendorIds: Array.from(vendorIds) };
+    return { buyerIds: Array.from(buyerIds), vendorIds: Array.from(vendorIds), vendorRowsToClean: [] };
   }
 
   try {
@@ -561,7 +563,7 @@ async function collectProfileIdsToClean({ accountId, email, phone }) {
         { d1: true }
       ),
       pool.query(
-        'SELECT id, raw FROM vendors WHERE id = $1 OR lower(email) = lower($2)',
+        'SELECT id, status, created_at, raw FROM vendors WHERE id = $1 OR lower(email) = lower($2)',
         [String(accountId || ''), cleanEmail],
         { d1: true }
       ),
@@ -578,6 +580,7 @@ async function collectProfileIdsToClean({ accountId, email, phone }) {
     }
     for (const row of vRes?.rows || []) {
       if (!row?.id) continue;
+      vendorRowById.set(String(row.id), row);
       if (String(row.id) === String(accountId)) {
         vendorIds.add(String(row.id));
       } else if (rowMatchesNormalizedPhone(row.raw, targetPhone10)) {
@@ -605,7 +608,29 @@ async function collectProfileIdsToClean({ accountId, email, phone }) {
     // Non-fatal fallback: always still delete the exact accountId row in statements.
   }
 
-  return { buyerIds: Array.from(buyerIds), vendorIds: Array.from(vendorIds) };
+  const finalVendorIds = Array.from(vendorIds);
+  const vendorRowsToClean = finalVendorIds.map((id) => vendorRowById.get(id)).filter(Boolean);
+  return { buyerIds: Array.from(buyerIds), vendorIds: finalVendorIds, vendorRowsToClean };
+}
+
+async function applyRemovedVendorSnapshotDeltas(vendorRows = []) {
+  for (const row of vendorRows) {
+    const parsed = safeParseJson(row?.raw) || {};
+    const plan = String(parsed.subscriptionPlan || parsed.subscribedPlan || parsed.plan || '').toLowerCase().trim();
+    const isSub = parsed.isSubscribed === true || parsed.isSubscribed === 'true' || parsed.isSubscribed === 1
+      || Boolean(plan && !['none', 'free', 'free_tier', 'free_trial', 'premium', ''].includes(plan));
+    const isBuyerUploaded = parsed.source === 'buyer_uploaded' || Boolean(parsed.buyerId || parsed.buyerAccountId);
+    const upperStatus = String(row?.status || parsed.status || '').toUpperCase();
+    const isVerified = upperStatus.includes('ACTIVE') || upperStatus.includes('VERIFIED');
+    await vendorStatSnapshotQueries.adjustVendorTotalsSnapshot({
+      deltaTotal: -1,
+      deltaSubscription: isSub ? -1 : 0,
+      deltaNetwork: isBuyerUploaded ? 0 : -1,
+      deltaBuyerUploaded: isBuyerUploaded ? -1 : 0,
+      deltaVerifiedActive: isVerified ? -1 : 0,
+      createdAt: row?.created_at || parsed.createdAt || null,
+    });
+  }
 }
 
 function buildRoleProfileStatements({
@@ -941,6 +966,9 @@ async function convertAdminAccountRole({ account, targetRole, actorEmail }) {
   );
 
   await executeAtomicStatements('convertAdminAccountRole', statements);
+  if (targetRole === 'buyer' && Array.isArray(idsToClean.vendorRowsToClean) && idsToClean.vendorRowsToClean.length > 0) {
+    await applyRemovedVendorSnapshotDeltas(idsToClean.vendorRowsToClean);
+  }
   authSessionQueries.markUserSessionsRevokedInMemory(account.id, revokedAtMs);
   await invalidateAccountCaches();
 
@@ -992,6 +1020,9 @@ async function deleteAdminAccount({ account }) {
   ];
 
   await executeAtomicStatements('deleteAdminAccount', statements);
+  if (Array.isArray(idsToClean.vendorRowsToClean) && idsToClean.vendorRowsToClean.length > 0) {
+    await applyRemovedVendorSnapshotDeltas(idsToClean.vendorRowsToClean);
+  }
   authSessionQueries.markUserSessionsRevokedInMemory(account.id, revokedAtMs);
   await invalidateAccountCaches();
 

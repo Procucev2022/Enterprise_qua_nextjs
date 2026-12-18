@@ -1270,6 +1270,49 @@ describe('Admin Accounts Control Plane (/api/admin/accounts)', () => {
       const directoryKPIQueries = require('../src/db/directoryKPIQueries');
       jest.spyOn(directoryKPIQueries, 'invalidateDirectoryKpiCache').mockRejectedValueOnce(new Error('R2 delete down'));
       await adminAccountsQueries.deleteAdminAccount({ account: { id: 'usr-noemail', email: '', phone: '' } });
+
+      // Line 474 fallback + deleteAdminAccount snapshot delta for vendor row cleanup
+      await adminAccountsQueries.checkDuplicateEmailOrPhone('nonexistent-dup@procucev.com', '9808494950');
+      const pastCutoff = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString();
+      const todayCutoff = new Date().toISOString().slice(0, 10);
+      db.prepare(`
+        INSERT OR REPLACE INTO vendor_stat_snapshots (snapshot_key, cutoff_date, computed_at, payload)
+        VALUES ('vendor_totals_v1', ?, ?, ?)
+      `).run(todayCutoff, nowIso, JSON.stringify({
+        totalVendors: 5,
+        subscriptionVendors: 2,
+        networkSuppliers: 3,
+        buyerUploaded: 2,
+        verifiedActive: 3,
+        publicActive: 3,
+        monthly: {},
+      }));
+      db.prepare(`
+        INSERT INTO "user" (uuid, username, email, password, full_name, first_name, phone, organization_name, org_uuid, role_uuid, client_status_uuid, is_active, is_approved)
+        VALUES ('usr-del-v', 'delv@co.com', 'delv@co.com', 'Pass123!', 'Del V', 'Del', '+919800001122', 'Del V Co', 'org-shared', 'role-vendor', 'st-active', 1, 1)
+      `).run();
+      db.prepare(`
+        INSERT INTO vendors (id, email, major_category, status, source, created_at, updated_at, raw)
+        VALUES ('usr-del-v', 'delv@co.com', 'Steel', '', 'buyer_uploaded', '', ?, ?)
+      `).run(pastCutoff, JSON.stringify({
+        id: 'usr-del-v',
+        email: 'delv@co.com',
+        source: 'buyer_uploaded',
+        buyerId: 'buyer-1',
+        status: 'VERIFIED',
+        subscriptionPlan: 'select',
+        createdAt: pastCutoff,
+      }));
+      await adminAccountsQueries.deleteAdminAccount({
+        account: { id: 'usr-del-v', email: 'delv@co.com', phone: '+919800001122', role: 'vendor' },
+      });
+      const updatedSnap = JSON.parse(
+        db.prepare(`SELECT payload FROM vendor_stat_snapshots WHERE snapshot_key = 'vendor_totals_v1'`).get().payload
+      );
+      expect(updatedSnap.totalVendors).toBe(4);
+      expect(updatedSnap.subscriptionVendors).toBe(1);
+      expect(updatedSnap.buyerUploaded).toBe(1);
+      expect(updatedSnap.verifiedActive).toBe(2);
     });
   });
 });
