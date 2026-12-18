@@ -295,6 +295,8 @@ describe('app/buyer/command-center.tsx & buyerDashboardAnalytics.ts', () => {
     expect(screen.getByText(strings.suppliersTab.yourVendorsHeading)).toBeInTheDocument();
     expect(screen.getByText(strings.suppliersTab.procucevNetworkHeading)).toBeInTheDocument();
     expect(screen.getByText('2,032')).toBeInTheDocument();
+    expect(screen.queryByText(/Total Buyer Uploaded Vendors/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Total Network Vendors Available/i)).not.toBeInTheDocument();
 
     // Open and close shared Invited Vendors by RFQ popup
     fireEvent.click(screen.getByText(strings.suppliersTab.yourVendorsInvitedHeading));

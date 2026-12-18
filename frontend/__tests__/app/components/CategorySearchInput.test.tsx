@@ -313,4 +313,37 @@ describe('CategorySearchInput', () => {
     rectSpy.mockRestore();
     Object.defineProperty(window, 'innerHeight', { configurable: true, value: originalInnerHeight });
   });
+
+  it('flips dropdown below input near top of viewport and clamps left within viewport bounds', () => {
+    const originalInnerWidth = window.innerWidth;
+    const originalInnerHeight = window.innerHeight;
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 600 });
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 700 });
+
+    const { input } = renderField();
+    const anchor = input.parentElement as HTMLElement;
+    const rectSpy = jest.spyOn(anchor, 'getBoundingClientRect').mockReturnValue({
+      top: 40,
+      bottom: 72,
+      left: 500,
+      right: 580,
+      width: 80,
+      height: 32,
+      x: 500,
+      y: 40,
+      toJSON: () => ({}),
+    });
+
+    fireEvent.click(input);
+
+    const listbox = screen.getByRole('listbox', { name: LABEL });
+    const portalMenu = listbox.parentElement as HTMLElement;
+    expect(portalMenu.style.position).toBe('fixed');
+    expect(portalMenu.style.top).toBe('78px'); // 72 + 6 below input
+    expect(portalMenu.style.left).toBe('332px'); // 600 - 260 - 8
+
+    rectSpy.mockRestore();
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: originalInnerWidth });
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: originalInnerHeight });
+  });
 });
