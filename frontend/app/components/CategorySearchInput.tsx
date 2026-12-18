@@ -47,10 +47,17 @@ export default function CategorySearchInput({
   const [typed, setTyped] = useState('');
   const [open, setOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
-  const [menuPosition, setMenuPosition] = useState<{ bottom: number; left: number; width: number }>({
-    bottom: 0,
-    left: 0,
+  const [menuPosition, setMenuPosition] = useState<{
+    bottom?: number;
+    top?: number;
+    left: number;
+    width: number;
+    maxHeight: number;
+  }>({
+    bottom: 8,
+    left: 8,
     width: 260,
+    maxHeight: 240,
   });
 
   const query = typing ? typed.trim() : '';
@@ -67,10 +74,32 @@ export default function CategorySearchInput({
   const updateMenuPosition = useCallback(() => {
     if (!anchorRef.current || typeof window === 'undefined') return;
     const rect = anchorRef.current.getBoundingClientRect();
+    const margin = 8;
+    const gap = 6;
+    const preferredHeight = 270;
+    const width = Math.min(
+      Math.max(rect.width, 260),
+      Math.max(200, window.innerWidth - margin * 2)
+    );
+    const left = Math.max(margin, Math.min(rect.left, window.innerWidth - width - margin));
+    const spaceAbove = rect.top - margin;
+    const spaceBelow = window.innerHeight - rect.bottom - margin;
+
+    if (spaceAbove >= preferredHeight || spaceAbove >= spaceBelow) {
+      setMenuPosition({
+        bottom: Math.max(margin, window.innerHeight - rect.top + gap),
+        left,
+        width,
+        maxHeight: Math.max(120, Math.min(240, spaceAbove - gap - 32)),
+      });
+      return;
+    }
+
     setMenuPosition({
-      bottom: window.innerHeight - rect.top + 6,
-      left: rect.left,
-      width: Math.max(rect.width, 260),
+      top: Math.max(margin, Math.min(rect.bottom + gap, window.innerHeight - margin - 120)),
+      left,
+      width,
+      maxHeight: Math.max(120, Math.min(240, spaceBelow - gap - 32)),
     });
   }, []);
 
@@ -163,7 +192,8 @@ export default function CategorySearchInput({
             ref={dropdownRef}
             style={{
               position: 'fixed',
-              bottom: menuPosition.bottom,
+              ...(menuPosition.bottom !== undefined ? { bottom: menuPosition.bottom } : {}),
+              ...(menuPosition.top !== undefined ? { top: menuPosition.top } : {}),
               left: menuPosition.left,
               width: menuPosition.width,
               zIndex: 9999,
@@ -181,7 +211,13 @@ export default function CategorySearchInput({
                 <p className="px-2.5 pt-1.5 pb-1 text-[10px] font-bold uppercase tracking-wide text-slate-500 dark:text-gray-400">
                   {describeMatches(shown.length, total, searching)}
                 </p>
-                <div id={listId} role="listbox" aria-label={label} className="max-h-60 overflow-y-auto pb-1">
+                <div
+                  id={listId}
+                  role="listbox"
+                  aria-label={label}
+                  style={{ maxHeight: menuPosition.maxHeight }}
+                  className="overflow-y-auto pb-1"
+                >
                   {shown.map((option, index) => (
                     <div
                       key={option}
@@ -235,7 +271,8 @@ export default function CategorySearchInput({
           onBlur={handleBlur}
           onClick={handleClick}
           onKeyDown={handleKeyDown}
-          className={`w-full pl-2.5 pr-6 py-1.5 rounded-lg border bg-white dark:bg-gray-800 text-xs font-medium text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:opacity-40 disabled:cursor-not-allowed ${
+          style={{ textIndent: '0px' }}
+          className={`w-full pl-2.5 pr-6 py-1.5 rounded-lg border bg-white dark:bg-gray-800 text-xs font-medium text-[#0F172A] dark:text-white caret-[#0F172A] dark:caret-white indent-0 focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:opacity-40 disabled:cursor-not-allowed ${
             invalid ? 'border-rose-400 dark:border-rose-700' : 'border-slate-200 dark:border-gray-700'
           }`}
         />

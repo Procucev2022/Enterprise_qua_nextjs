@@ -1046,14 +1046,6 @@ export default function IngestionWizard({
 
   const handleAddLineItem = useCallback(() => {
     setForm((prev) => addManualRFQLineItem(prev));
-    if (typeof requestAnimationFrame === 'function') {
-      requestAnimationFrame(() => {
-        const container = lineItemsTableContainerRef.current;
-        if (container) {
-          container.scrollTop = container.scrollHeight;
-        }
-      });
-    }
   }, []);
 
   const validation = useMemo(() => validateManualRFQForm(form, pincodeError, pincodePostOffices), [form, pincodeError, pincodePostOffices]);
@@ -2365,7 +2357,7 @@ export default function IngestionWizard({
       {/* ROW 3 (100% FULL WIDTH): LINE ITEMS SPECIFICATION               */}
       {/* ═══════════════════════════════════════════════════════════════ */}
       {/* Card 2: 2. Line Items Specification + Pinned Bottom Action Bar */}
-      <section ref={lineItemsSectionRef} className="glass-panel p-4 rounded-xl space-y-3.5 border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80 shadow-xs min-w-0">
+      <section ref={lineItemsSectionRef} className="glass-panel p-4 rounded-xl space-y-3.5 border border-slate-200 dark:border-slate-800 bg-white dark:bg-gray-900/80 shadow-xs min-w-0 overflow-visible">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 dark:border-gray-800 pb-2.5">
           <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
             <Sparkles size={16} className="text-indigo-600 dark:text-indigo-400" />
@@ -2408,7 +2400,7 @@ export default function IngestionWizard({
           <div
             ref={lineItemsTableContainerRef}
             data-testid="line-items-scroll-container"
-            className="max-h-[340px] overflow-y-auto overflow-x-visible border border-slate-200 dark:border-gray-800 rounded-lg"
+            className="overflow-visible border border-slate-200 dark:border-gray-800 rounded-lg"
           >
             <table className="w-full table-fixed text-left text-xs">
               <colgroup>
@@ -2477,7 +2469,8 @@ export default function IngestionWizard({
                             });
                           }}
                           placeholder={MODAL.qtyPlaceholder}
-                          className="w-full min-w-0 box-border px-2 py-1.5 rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 mono font-semibold focus:ring-2 focus:ring-indigo-500"
+                          style={{ textIndent: '0px' }}
+                          className="w-full min-w-0 box-border px-2 py-1.5 rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-[#0F172A] dark:text-white caret-[#0F172A] dark:caret-white indent-0 mono font-semibold focus:ring-2 focus:ring-indigo-500"
                         />
                         <FieldError message={errors.quantity} />
                       </td>
@@ -2492,7 +2485,8 @@ export default function IngestionWizard({
                           value={item.unit}
                           onChange={(e) => patchItem(item.id, { unit: e.target.value })}
                           placeholder={MODAL.unitPlaceholder}
-                          className="w-full min-w-0 box-border px-2 py-1.5 rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 font-medium focus:ring-2 focus:ring-indigo-500"
+                          style={{ textIndent: '0px' }}
+                          className="w-full min-w-0 box-border px-2 py-1.5 rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-[#0F172A] dark:text-white caret-[#0F172A] dark:caret-white indent-0 font-medium focus:ring-2 focus:ring-indigo-500"
                         />
                         <FieldError message={errors.unit} />
                       </td>

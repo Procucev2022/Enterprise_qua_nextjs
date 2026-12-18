@@ -12677,4 +12677,66 @@ Pass all the conversations and conflicts also
 - **Prompt**:
 ```text
 gemini pr check failed please fix this
+---
+
+### Prompt 538
+
+**Timestamp**: 2026-12-18T11:33:50+05:30
+
+```text
+Keep the exact existing UI design, colors (#0B63F6, #F4F7FB, #FFFFFF, #0F172A), Inter typography, 100% full-width layout with minimal side margins, zero horizontal overflow across zoom levels, sidebar navigation, and existing database query logic:
+
+1. Buyer Dashboard — Suppliers Tab (`/buyer/dashboard`):
+- In both Row 1 vendor count cards (50/50 layout), remove only the subtext line displayed directly below the count:
+  - Under `Your Vendors`, remove `Total Buyer Uploaded Vendors • [N] Quotes Received`.
+  - Under `Procucev Network Vendors`, remove `Total Network Vendors Available • [N] Quotes Sourced`.
+- Keep headings, live numeric counts, card dimensions, top KPI strip, Row 2 invited vendor cards, and Row 3 category pie charts completely unchanged.
+
+2. Create RFQ Page — Line Items Specification (`/buyer/ingestion-wizard`):
+- Remove `max-h-*`, fixed `height`, `overflow-y: auto`, `overflow-y: scroll`, and `overflow: hidden` from the Section 2 ("2. Line Items Specification") card, table wrapper, and tbody/list container so all uploaded line items (49, 50, 100+ rows) render directly in the main page flow with NO inner vertical scrollbar, scrolling naturally down the full browser page to Section 3 ("3. Select Sourcing Mode") and the bottom action bar.
+- Keep `overflow: visible` on the table wrapper and render the expanded `ITEM DESCRIPTION` editor (plus Category/Division dropdowns) via a React portal to `document.body` using `position: fixed`, high `z-index`, and viewport-clamped positioning so the full box and `Done` control are never clipped by row or card borders.
+- Auto-focus the active input/textarea on open, enforce visible `caret-color: #0F172A` with no negative text indent or overlapping backdrop, and display typed text immediately as the buyer types.
+
+
+Create the pr and pass all the covergaes and gemini pr check and Conversation conflicts and run locally and ready to merge in test-v3
+```
+
+---
+
+### Prompt 539
+
+**Timestamp**: 2026-12-18T12:06:04+05:30
+
+```text
+continu
+```
+
+---
+
+### Prompt 540
+
+**Timestamp**: 2026-12-18T12:51:10+05:30
+
+```text
+continue All donr?
+```
+
+---
+
+### Prompt 541
+
+**Timestamp**: 2026-12-18T13:17:11+05:30
+
+```text
+continue
+```
+
+---
+
+### Prompt 542
+
+**Timestamp**: 2026-12-18T13:30:37+05:30
+
+```text
+continue
 ```
