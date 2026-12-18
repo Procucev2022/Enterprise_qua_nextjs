@@ -760,56 +760,66 @@ async function getBuyerVendorSummaryMetricsFromDB(scope, rawFilters = {}) {
 }
 
 function mapCanonicalMasterRowToVendor(row, scope) {
-  const rawMeta = parseJsonSafe(row.raw, {}) || {};
+  const rawParsed = parseJsonSafe(row.raw, {}) || {};
+  const rawMeta = typeof clearDummyPanFields === 'function' ? clearDummyPanFields({ ...rawParsed }) : rawParsed;
   const address = normalizeText(row.address) || normalizeText(rawMeta.address) || normalizeText(rawMeta.location);
   const loc = typeof resolveVendorLocationFields === 'function'
     ? resolveVendorLocationFields({
         address,
-        city: normalizeText(rawMeta.city),
-        state: normalizeText(rawMeta.state),
-        pincode: normalizeText(rawMeta.pincode),
+        city: normalizeText(row.city || rawMeta.city),
+        state: normalizeText(row.state || rawMeta.state),
+        pincode: normalizeText(row.pincode || rawMeta.pincode),
       })
     : {
         location: address,
-        city: normalizeText(rawMeta.city),
-        state: normalizeText(rawMeta.state),
-        pincode: normalizeText(rawMeta.pincode),
+        city: normalizeText(row.city || rawMeta.city),
+        state: normalizeText(row.state || rawMeta.state),
+        pincode: normalizeText(row.pincode || rawMeta.pincode),
       };
-  const rawMajor = normalizeText(rawMeta.majorCategory);
+  const rawMajor = normalizeText(row.majorCategory || rawMeta.majorCategory);
   const majorCategory = rawMajor && (!isPlaceholderVendorCategory || !isPlaceholderVendorCategory(rawMajor)) ? rawMajor : '';
-  const rawMinors = Array.isArray(rawMeta.minorCategories)
-    ? rawMeta.minorCategories
-    : Array.isArray(rawMeta.clientMappedCategories)
-      ? rawMeta.clientMappedCategories
-      : [];
+  const rawMinors = Array.isArray(row.minorCategories)
+    ? row.minorCategories
+    : Array.isArray(rawMeta.minorCategories)
+      ? rawMeta.minorCategories
+      : Array.isArray(row.clientMappedCategories)
+        ? row.clientMappedCategories
+        : Array.isArray(rawMeta.clientMappedCategories)
+          ? rawMeta.clientMappedCategories
+          : [];
   const minorCategories = typeof normalizeVendorCategoryList === 'function'
     ? normalizeVendorCategoryList(rawMinors)
     : rawMinors.filter(Boolean);
   const gstin = normalizeText(row.gstin || rawMeta.gstin || rawMeta.gstNumber || rawMeta.gst).toUpperCase() || null;
   const parsedRating = Number(row.rating);
+  const effectiveStatus = rawMeta.status ?? row.status;
+  const effectiveIsActive = rawMeta.isActive ?? row.isActive;
+  const effectiveDisabled = rawMeta.disabled ?? row.disabled;
   const isInactive =
-    String(rawMeta.status || '').trim().toUpperCase() === 'INACTIVE' ||
-    rawMeta.isActive === false ||
-    rawMeta.isActive === 0 ||
-    rawMeta.isActive === '0' ||
-    rawMeta.isActive === 'false' ||
-    rawMeta.disabled === true ||
-    rawMeta.disabled === 1 ||
-    rawMeta.disabled === '1' ||
-    rawMeta.disabled === 'true';
+    String(effectiveStatus || '').trim().toUpperCase() === 'INACTIVE' ||
+    effectiveIsActive === false ||
+    effectiveIsActive === 0 ||
+    effectiveIsActive === '0' ||
+    effectiveIsActive === 'false' ||
+    effectiveDisabled === true ||
+    effectiveDisabled === 1 ||
+    effectiveDisabled === '1' ||
+    effectiveDisabled === 'true';
 
-  const attributedBuyerId = scope?.rfqBuyerIds?.[0] || scope?.ownerIds?.[0] || row.organization_id || null;
+  const rowOrgId = row.organization_id || row.organizationId || null;
+  const attributedBuyerId = scope?.rfqBuyerIds?.[0] || scope?.ownerIds?.[0] || rowOrgId || null;
   const email = normalizeText(row.email) || null;
-  const companyName = normalizeText(row.company_name) || email || normalizeText(row.vendor_code) || 'Supplier';
+  const vendorCode = normalizeText(row.vendor_code || row.vendorCode) || null;
+  const companyName = normalizeText(row.company_name || row.companyName) || email || vendorCode || 'Supplier';
 
   return {
     id: `v-master-${row.id}`,
     masterRecordId: row.id,
-    vendorCode: normalizeText(row.vendor_code) || null,
+    vendorCode,
     name: companyName,
     companyName,
     email,
-    contactPerson: normalizeText(row.contact_person) || null,
+    contactPerson: normalizeText(row.contact_person || row.contactPerson) || null,
     phone: normalizeText(row.phone) || null,
     location: loc.location || address || null,
     city: loc.city || null,
@@ -831,9 +841,9 @@ function mapCanonicalMasterRowToVendor(row, scope) {
     status: isInactive
       ? 'INACTIVE'
       : rawMeta.evaluationRequested
-        ? (rawMeta.status || 'PENDING EVALUATION')
-        : (rawMeta.status && rawMeta.status !== 'PENDING EVALUATION' && rawMeta.status !== 'REGISTERED / NOT EVALUATED'
-            ? rawMeta.status
+        ? (effectiveStatus || 'PENDING EVALUATION')
+        : (effectiveStatus && effectiveStatus !== 'PENDING EVALUATION' && effectiveStatus !== 'REGISTERED / NOT EVALUATED'
+            ? effectiveStatus
             : 'NOT EVALUATED'),
     ...(isInactive
       ? {
@@ -846,12 +856,24 @@ function mapCanonicalMasterRowToVendor(row, scope) {
       : { isActive: true, disabled: false }),
     source: 'vendor_master_ingestion',
     isBuyerUploaded: true,
+    organizationId: rowOrgId,
     buyerId: attributedBuyerId,
     buyerAccountId: attributedBuyerId,
     buyerEmail: scope?.buyerAccount?.corporateEmail || null,
     addedByBuyerCompany: scope?.buyerAccount?.organizationName || scope?.orgNames?.[0] || null,
-    createdAt: row.created_at || null,
-    updatedAt: row.updated_at || null,
+    ...(normalizeText(rawMeta.country) ? { country: normalizeText(rawMeta.country) } : {}),
+    ...(normalizeText(rawMeta.factoryAddress) ? { factoryAddress: normalizeText(rawMeta.factoryAddress) } : {}),
+    ...(normalizeText(rawMeta.website) ? { website: normalizeText(rawMeta.website) } : {}),
+    ...(normalizeText(rawMeta.contactDesignation) ? { contactDesignation: normalizeText(rawMeta.contactDesignation) } : {}),
+    ...(Array.isArray(rawMeta.products) && rawMeta.products.length > 0 ? { products: rawMeta.products } : {}),
+    ...(normalizeText(rawMeta.pan || rawMeta.panNumber) ? { pan: normalizeText(rawMeta.pan || rawMeta.panNumber) } : {}),
+    ...(normalizeText(rawMeta.msme) ? { msme: normalizeText(rawMeta.msme) } : {}),
+    ...(normalizeText(rawMeta.annualTurnover) ? { annualTurnover: normalizeText(rawMeta.annualTurnover) } : {}),
+    ...(rawMeta.latestRatingRevision && typeof rawMeta.latestRatingRevision === 'object'
+      ? { latestRatingRevision: rawMeta.latestRatingRevision }
+      : {}),
+    createdAt: row.created_at || row.createdAt || null,
+    updatedAt: row.updated_at || row.updatedAt || null,
   };
 }
 
@@ -1149,7 +1171,6 @@ function isBuyerOwnedRfqEntry(entry, rfqSourcingMode = '') {
 
 function isRfqQuotesSealedForBuyer(row) {
   const mode = normalizeLower(row.sourcing_mode || row.sourcingMode);
-  if (mode === 'mode_0' || mode === 'v0' || mode === 'version_0') return true;
   const rfqShape = {
     status: row.status,
     poFinalised: Boolean(row.po_finalised === 1 || row.po_finalised === true || row.po_finalised === 'true'),
@@ -1159,6 +1180,7 @@ function isRfqQuotesSealedForBuyer(row) {
     quotesHidden: row.quotes_hidden === 1 || row.quotes_hidden === true || row.quotes_hidden === 'true',
   };
   if (isRfqConcluded(rfqShape)) return false;
+  if (mode === 'mode_0' || mode === 'v0' || mode === 'version_0') return true;
   const windowEndMs = resolveRfqBiddingWindowEndMs(rfqShape);
   if (windowEndMs > 0) return Date.now() < windowEndMs;
   return rfqShape.quotesHidden;
@@ -2196,6 +2218,8 @@ function filterInMemoryRfqsForScope(allRfqs = [], scope = { isGlobal: true, rfqB
 }
 
 module.exports = {
+  BUYER_SOURCE_KEYS,
+  mapCanonicalMasterRowToVendor,
   isD1Runtime,
   resolveBuyerScope,
   runParallelStatements,

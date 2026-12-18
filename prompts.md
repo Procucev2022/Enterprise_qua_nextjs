@@ -12664,3 +12664,93 @@ continue
 ```text
 continue
 ```
+
+### Prompt 543
+- **Timestamp**: 2026-12-17 19:01:17 IST
+- **User Prompt**:
+```text
+give me the report to send to my manager Role wise pr title and person can work
+```
+
+### Prompt 544
+- **Timestamp**: 2026-12-18 15:49:01 IST
+- **User Prompt**:
+```text
+In production (/buyer/vendor-summary and related vendor detail/profile/quote views), reuse existing database tables without adding new tables and fix `Internal Vendor` detail visibility while keeping the existing UI design (#0B63F6, #F4F7FB, #FFFFFF, #0F172A, Inter typography, full-width layout with zero horizontal scrollbars):
+
+1. Unblock `Internal Vendor` Details:
+- Audit profile drawers, contact popups, RFQ/quote modals, and backend detail endpoints for `source === 'Buyer Vendor'` or internal-domain checks that hide or fail to load details for `Internal Vendor` rows (such as the 10 internal vendors in the 11-vendor buyer directory).
+- Allow `Internal Vendor` records scoped to the buyer/tenant to load their details cleanly while respecting any intentional email/phone masking rules.
+
+2. Preserve Account Isolation & Exact Counts:
+- Keep Vendor Directory and Dashboard count queries and caches strictly keyed by `buyer_id`/`tenant_id` (and active filter scope) so separate accounts (e.g., 11 vendors vs. 3 vendors) never collide or show stale counts.
+```
+
+
+### Prompt 545
+- **Timestamp**: 2026-12-18 15:58:39 IST
+- **User Prompt**:
+```text
+It is in category manager now tell me in mode0 after close  the rfq this details show for buyer side or not?
+```
+
+
+### Prompt 546
+- **Timestamp**: 2026-12-18 16:12:22 IST
+- **User Prompt**:
+```text
+No mode0 also the details should display like that only remove the AI Match column in mode 0 and downald execl, quote comparsion down quote comparsion not display in mode 0 strictly in mode0 only
+```
+
+
+### Prompt 547
+- **Timestamp**: 2026-12-18 16:33:11 IST
+- **User Prompt**:
+```text
+continuw
+```
+
+
+### Prompt 548
+- **Timestamp**: 2026-12-18 16:45:54 IST
+- **User Prompt**:
+```text
+Check in mode 0 rfq if click quotes don't open maintain previous what i there and only display vendor company name , email , phone number ,unit proce ,Total , lead time ,Bid DOcument&Terms
+```
+
+
+### Prompt 549
+- **Timestamp**: 2026-12-18 17:07:28 IST
+- **User Prompt**:
+```text
+IN mode 0 RFQ comparisom summary not mention Quotation Comparison Matrix
+and attachment and details also in email strictly for mode 0 not change the template to mode 1,2,3 
+number of quotation {n} and please login in portal to see the vendor details
+```
+
+
+### Prompt 550
+- **Timestamp**: 2026-12-18 17:39:08 IST
+- **User Prompt**:
+```text
+check why this account and in vendor dirctory show intenal vendor  not Buyer upload what is the different 
+don't repeat this in future and create the pr and pass all the covergaes 
+show the source interbal vendors in vendor dirctory
+```
+
+
+### Prompt 551
+- **Timestamp**: 2026-12-18 17:40:17 IST
+- **User Prompt**:
+```text
+create the pr and pass all the coverages and ready to merge in test-v3
+```
+
+
+### Prompt 552
+- **Timestamp**: 2026-12-18 17:43:12 IST
+- **User Prompt**:
+```text
+check why it is showing 2 different sources only show internal venors
+```
+```

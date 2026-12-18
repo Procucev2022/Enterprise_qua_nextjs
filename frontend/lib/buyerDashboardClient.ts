@@ -15,6 +15,21 @@ interface CachedOverviewEntry {
 const overviewCache = new Map<string, CachedOverviewEntry>();
 const inFlightOverview = new Map<string, Promise<BuyerDashboardOverviewResponse | null>>();
 
+function getOverviewSessionIdentity(): string {
+  try {
+    const session = typeof authClient?.getSessionUser === 'function' ? authClient.getSessionUser() : null;
+    if (!session) return 'anon';
+    return [
+      session.id || '',
+      String(session.email || '').trim().toLowerCase(),
+      session.role || '',
+      session.orgId || '',
+    ].join(':');
+  } catch {
+    return 'anon';
+  }
+}
+
 function buildCacheKey(
   token: string | null,
   dateRange: BuyerDashboardDateRange,
@@ -24,7 +39,8 @@ function buildCacheKey(
   endDate = ''
 ): string {
   const tokenPrefix = token ? token.slice(-16) : 'anon';
-  return `${tokenPrefix}|${dateRange}|${category.trim().toLowerCase() || 'all categories'}|${sourcingMode.trim().toLowerCase()}|${startDate}|${endDate}`;
+  const sessionKey = getOverviewSessionIdentity();
+  return `${sessionKey}|${tokenPrefix}|${dateRange}|${category.trim().toLowerCase() || 'all categories'}|${sourcingMode.trim().toLowerCase()}|${startDate}|${endDate}`;
 }
 
 export function clearBuyerDashboardOverviewCache(): void {
@@ -117,6 +133,7 @@ export async function fetchBuyerDashboardOverview(
     try {
       const res = await fetch(`/api/rfqs/buyer-dashboard-overview?${params.toString()}`, {
         method: 'GET',
+        cache: 'no-store',
         signal: options.signal,
         headers: {
           'Content-Type': 'application/json',

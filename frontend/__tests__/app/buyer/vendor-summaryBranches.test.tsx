@@ -373,7 +373,7 @@ describe('app/buyer/vendor-summary.tsx: uncovered branches', () => {
     expect(screen.queryByRole('button', { name: /View 360° Evaluation/i })).not.toBeInTheDocument();
   });
 
-  it('renders single-line Buyer Vendor badge, +N category count pill, and View Profile Row 4 Revise Rating triggers', () => {
+  it('renders unified Internal Vendor badge across manual and uploaded buyer sources, +N category count pill, and View Profile Row 4 Revise Rating triggers', () => {
     const manualMultiCatVendor = {
       id: 'v-manual-1',
       name: 'Manual Multi Supplier',
@@ -419,7 +419,8 @@ describe('app/buyer/vendor-summary.tsx: uncovered branches', () => {
 
     renderSummary();
 
-    expect(screen.getByText('Buyer Vendor')).toBeInTheDocument();
+    expect(screen.getAllByText('Internal Vendor')).toHaveLength(2);
+    expect(screen.queryByText('Buyer Vendor')).not.toBeInTheDocument();
     expect(screen.getByTestId('vendor-category-extra-v-manual-1')).toHaveTextContent('+2');
     expect(screen.getByTestId('vendor-rating-pill-v-rated-inactive')).toHaveTextContent('3.1');
 
@@ -442,7 +443,7 @@ describe('app/buyer/vendor-summary.tsx: uncovered branches', () => {
     expect(screen.getByText('Revise Supplier Performance Rating')).toBeInTheDocument();
   });
 
-  it('renders single-line Buyer Vendor badge, +N category pill, + Add Category -> Profile Row 3, and conditional horizontal scroll', () => {
+  it('renders unified Internal Vendor badge for manual rows, +N category pill, + Add Category -> Profile Row 3, and conditional horizontal scroll', () => {
     const manualMultiCatVendor = {
       id: 'v-manual-1',
       name: 'Manual Multi Supplier',
@@ -488,7 +489,8 @@ describe('app/buyer/vendor-summary.tsx: uncovered branches', () => {
 
     renderSummary();
 
-    expect(screen.getByText('Buyer Vendor')).toBeInTheDocument();
+    expect(screen.getAllByText('Internal Vendor')).toHaveLength(2);
+    expect(screen.queryByText('Buyer Vendor')).not.toBeInTheDocument();
     expect(screen.getByTestId('vendor-category-extra-v-manual-1')).toHaveTextContent('+2');
     expect(screen.getByTestId('vendor-rating-pill-v-unassigned-rated')).toHaveTextContent('3.1');
 

@@ -1396,9 +1396,25 @@ export function clearBuyerRfqSummaryCache(): void {
   inFlightBuyerRfqSummary.clear();
 }
 
+function getSessionCacheIdentity(): string {
+  try {
+    const session = typeof authClient?.getSessionUser === 'function' ? authClient.getSessionUser() : null;
+    if (!session) return 'anon';
+    return [
+      session.id || '',
+      String(session.email || '').trim().toLowerCase(),
+      session.role || '',
+      session.orgId || '',
+    ].join(':');
+  } catch {
+    return 'anon';
+  }
+}
+
 function buildSummaryCacheKey(token: string | null, params: URLSearchParams): string {
   const tokenPrefix = token ? token.slice(-16) : 'anon';
-  return `${tokenPrefix}|${params.toString()}`;
+  const sessionKey = getSessionCacheIdentity();
+  return `${sessionKey}|${tokenPrefix}|${params.toString()}`;
 }
 
 export interface FetchBuyerDashboardVendorSummaryOptions {
@@ -1495,6 +1511,7 @@ export async function fetchBuyerDashboardVendorSummary(
     try {
       const res = await fetch(url, {
         method: 'GET',
+        cache: 'no-store',
         signal: options.signal,
         headers: {
           'Content-Type': 'application/json',
@@ -1594,6 +1611,7 @@ export async function fetchBuyerRfqSummary(
     try {
       const res = await fetch(url, {
         method: 'GET',
+        cache: 'no-store',
         signal: options.signal,
         headers: {
           'Content-Type': 'application/json',

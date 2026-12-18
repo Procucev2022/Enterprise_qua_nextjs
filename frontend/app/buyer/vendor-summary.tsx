@@ -225,7 +225,8 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
   const hasSessionToken = Boolean(
     typeof authClient?.getToken === 'function' && authClient.getToken()
   );
-  const summaryScopeKey = `${settledApiWrites}|${buyerVendors.length}`;
+  const activeAccountScopeId = String(activeBuyerAccount?.id || currentUserSession?.id || '');
+  const summaryScopeKey = `${activeAccountScopeId}|${settledApiWrites}|${buyerVendors.length}`;
   const [serverVendorSummary, setServerVendorSummary] = useState<BuyerDashboardVendorSummaryResponse | null>(() =>
     typeof getCachedBuyerDashboardVendorSummary === 'function'
       ? getCachedBuyerDashboardVendorSummary({ dateRange: 'all', category: 'All categories' })
@@ -263,6 +264,7 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
     const requestId = ++summaryRequestIdRef.current;
     let cancelled = false;
     if (hasSessionToken) {
+      setServerVendorSummary(null);
       setIsLoadingServerSummary(true);
     }
     void Promise.resolve(
@@ -883,6 +885,51 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
     });
     setFocusCategoryInView(Boolean(options?.focusCategory));
     setViewModalOpen(true);
+
+    const token = typeof authClient?.getToken === 'function' ? authClient.getToken() : null;
+    const lookupKey = String(richer.id || richer.email || vendor.id || vendor.email || '').trim();
+    if (token && lookupKey && typeof fetch === 'function') {
+      void fetch(`/api/vendors/${encodeURIComponent(lookupKey)}`, {
+        method: 'GET',
+        cache: 'no-store',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+      })
+        .then(async (res) => {
+          if (!res || !res.ok) return null;
+          const body = await res.json().catch(() => null);
+          return body?.success && body?.data && typeof body.data === 'object' ? body.data : null;
+        })
+        .then((detail) => {
+          if (!detail) return;
+          setSelectedVendorForCrud((prev: any) => {
+            if (!prev) return prev;
+            const prevId = String(prev.id || '');
+            const prevEmail = String(prev.email || '').trim().toLowerCase();
+            const targetId = String(richer.id || vendor.id || '');
+            const targetEmail = String(richer.email || vendor.email || '').trim().toLowerCase();
+            const matchesCurrent =
+              (targetId && prevId === targetId) ||
+              (targetEmail && prevEmail === targetEmail);
+            if (!matchesCurrent) return prev;
+            const merged = normalizeBuyerVendorEntry({ ...prev, ...detail });
+            const mergedGstin = String(
+              detail.gstin || detail.gst || detail.gstNumber || resolvedGstin || ''
+            )
+              .trim()
+              .toUpperCase();
+            return {
+              ...prev,
+              ...merged,
+              ...(resolvedRevision ? { latestRatingRevision: resolvedRevision } : {}),
+              ...(mergedGstin ? { gstin: mergedGstin, gst: mergedGstin } : {}),
+            };
+          });
+        })
+        .catch(() => null);
+    }
   };
 
   // Open Mark Inactive / Activate Vendor Confirmation Modal
@@ -1637,17 +1684,12 @@ export default function VendorSummary({ onViewEvaluation, onNavigateToWizard }: 
     const isUploaded = isBuyerUploaded(vendor);
     const canManage = canBuyerManageVendor(vendor, activeBuyerAccount, currentUserSession);
     const originDetails = getVendorOriginDetails(vendor);
-    const sourceKey = String(vendor.source || '').toLowerCase().trim();
-    const sourceBadgeLabel = !isUploaded
-      ? 'Procucev Vendor'
-      : sourceKey === 'buyer_manual' || sourceKey === 'buyer'
-        ? 'Buyer Vendor'
-        : 'Internal Vendor';
-    const sourceBadgeClass = !isUploaded
-      ? 'bg-emerald-50 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/60'
-      : sourceKey === 'buyer_manual' || sourceKey === 'buyer'
-        ? 'bg-sky-50 dark:bg-sky-950/70 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-800/60'
-        : 'bg-indigo-50 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800/60';
+    const sourceBadgeLabel = isUploaded
+      ? UI_STRINGS.evaluationSummary.tagBuyerUploaded
+      : UI_STRINGS.evaluationSummary.tagProcucevVendor;
+    const sourceBadgeClass = isUploaded
+      ? 'bg-indigo-50 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800/60'
+      : 'bg-emerald-50 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/60';
     const inlineRating =
       normalizeVendorRating(vendor.latestRatingRevision?.newRating) ??
       normalizeVendorRating(vendor.rating, vendor.score);

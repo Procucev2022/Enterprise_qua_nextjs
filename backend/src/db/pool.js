@@ -198,7 +198,14 @@ async function query(text, params = [], options = {}) {
     if (table && table !== 'other') {
       queryCache.invalidate(table);
       if (table === 'rfqs') queryCache.invalidate('rfqs');
-      if (table === 'vendors') queryCache.invalidate('vendors');
+      if (
+        table === 'vendors' ||
+        table === 'vendor_master_records' ||
+        table === 'vendor_ingestion_sessions' ||
+        table === 'vendor_category_mappings'
+      ) {
+        queryCache.invalidate('vendors');
+      }
       if (table === 'buyer_accounts') queryCache.invalidate('buyer_accounts');
       if (table === 'evaluations') queryCache.invalidate('evaluations');
       if (table === 'vendor_catalogue') queryCache.invalidate('catalogue');

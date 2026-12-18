@@ -514,6 +514,21 @@ describe('Buyer RFQ Summary (Screen 1.3)', () => {
       expect(setSelectedRFQForMatrix).not.toHaveBeenCalled();
     });
 
+    it('does not open the quote matrix when clicking Quotes on a Mode 0 RFQ even when quotes exist', () => {
+      const rfq = buildRFQ({ sourcingMode: 'mode_0', quotesCount: 3 });
+      renderScreen([rfq]);
+
+      fireEvent.click(screen.getByRole('button', { name: formatString(RFQ.viewQuotesAria, { rfqNumber: rfq.rfqNumber }) }));
+
+      expect(showToast).toHaveBeenCalledWith(
+        RFQ.mode0QuotesDisabledTitle,
+        formatString(RFQ.mode0QuotesDisabledMessage, { rfqNumber: rfq.rfqNumber }),
+        'info'
+      );
+      expect(onViewQuotes).not.toHaveBeenCalled();
+      expect(setSelectedRFQForMatrix).not.toHaveBeenCalled();
+    });
+
     it('opens the multi-channel follow-up deep dive', () => {
       const rfq = buildRFQ();
       renderScreen([rfq]);
