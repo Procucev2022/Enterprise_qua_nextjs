@@ -9,8 +9,16 @@ const { queryCache } = require('./queryCache');
 const { BUYER_ROLE_NAMES } = require('./identityQueries');
 const storeService = require('../services/storeService');
 const r2Client = require('../services/r2Client');
+const { logger } = require('../services/loggerService');
 const vendorStatSnapshotQueries = require('./vendorStatSnapshotQueries');
-const { PAID_VENDOR_SQL_PG, PAID_VENDOR_SQL_D1, SELLER_KPI_COLUMNS_D1 } = require('./vendorKpiSql');
+const adminAccountsQueries = require('./adminAccountsQueries');
+const {
+  PAID_VENDOR_SQL_PG,
+  PAID_VENDOR_SQL_D1,
+  BUYER_UPLOADED_SQL_PG,
+  NETWORK_SUPPLIER_SQL_PG,
+  SELLER_KPI_COLUMNS_D1,
+} = require('./vendorKpiSql');
 
 const KPI_LOCAL_CACHE_TTL_MS = 5 * 60 * 1000;
 const RFQ_KPI_CACHE_TTL_MS = 30 * 1000;
@@ -63,7 +71,12 @@ async function readKpiCountsFromR2(key) {
       return null;
     }
     return parsed.counts;
-  } catch {
+  } catch (err) {
+    logger.warn(
+      'Failed to read directory KPI counts from R2',
+      { key, errorMessage: err?.message || String(err) },
+      'DIRECTORY_KPI',
+    );
     return null;
   }
 }
@@ -164,16 +177,25 @@ function computeBuyerKPIStatsFromAccounts(buyers = []) {
   };
 }
 
+function isBuyerUploadedVendorRecord(v) {
+  return Boolean(v && (v.source === 'buyer_uploaded' || v.buyerId || v.buyerAccountId));
+}
+
 function computeSellerKPIStatsFromVendors(vendors = []) {
   const list = Array.isArray(vendors) ? vendors.filter(Boolean) : [];
   const subscriptionVendors = list.filter(isPaidVendorRecord).length;
+  const buyerUploaded = list.filter(isBuyerUploadedVendorRecord).length;
+  const networkSuppliers = Math.max(0, list.length - buyerUploaded);
+  const vendorLoginsCount = list.filter((v) => Boolean(v.userId || v.hasLoginAccount)).length;
   return {
     totalSuppliers: list.length,
     subscriptionVendors,
     subscriptionVendorsCount: subscriptionVendors,
-    networkSuppliers: list.filter((v) => v.source === 'procucev_network' || (!v.buyerId && !v.buyerAccountId)).length,
-    buyerUploaded: list.filter((v) => v.source === 'buyer_uploaded' || v.buyerId || v.buyerAccountId).length,
+    networkSuppliers,
+    buyerUploaded,
     verifiedActive: list.filter((v) => String(v.status || '').toUpperCase().includes('ACTIVE') || String(v.status || '').toUpperCase().includes('VERIFIED')).length,
+    vendorLoginsCount,
+    catalogOnlySuppliersCount: Math.max(0, list.length - vendorLoginsCount),
   };
 }
 
@@ -248,7 +270,12 @@ async function getRfqKPIStatsFromDB() {
       paidRfqs,
       freeRfqs: Math.max(0, totalRfqs - paidRfqs),
     };
-  } catch {
+  } catch (err) {
+    logger.warn(
+      'Failed to query RFQ KPI stats from DB',
+      { errorMessage: err?.message || String(err) },
+      'DIRECTORY_KPI',
+    );
     return null;
   }
 }
@@ -326,60 +353,104 @@ async function getBuyerDirectoryKPIStatsFromDB() {
   }
 }
 
+const SELLER_KPI_PG_SQL = `
+  SELECT
+    COUNT(*)::int AS total_suppliers,
+    COUNT(CASE WHEN ${PAID_VENDOR_SQL_PG} THEN 1 END)::int AS subscription_vendors,
+    COUNT(CASE WHEN ${NETWORK_SUPPLIER_SQL_PG} THEN 1 END)::int AS network_suppliers,
+    COUNT(CASE WHEN ${BUYER_UPLOADED_SQL_PG} THEN 1 END)::int AS buyer_uploaded,
+    COUNT(CASE WHEN status IN ('ACTIVE_VERIFIED', 'VERIFIED', 'ACTIVE') OR raw->>'status' ILIKE '%ACTIVE%' OR raw->>'status' ILIKE '%VERIFIED%' THEN 1 END)::int AS verified_active
+  FROM vendors
+`;
+const SELLER_KPI_D1_SQL = `
+  SELECT
+    ${SELLER_KPI_COLUMNS_D1}
+  FROM vendors
+`;
+
+async function getVendorLoginsCountSafe() {
+  try {
+    const liveCounts = await adminAccountsQueries.getLiveAdminCounts();
+    return Number(liveCounts?.vendorsCount || 0);
+  } catch {
+    return 0;
+  }
+}
+
+function reconcileSupplierSourcePartition(counts) {
+  const totalSuppliers = Number(counts?.totalSuppliers) || 0;
+  const buyerUploaded = Math.min(totalSuppliers, Number(counts?.buyerUploaded) || 0);
+  const rawNetwork = Number(counts?.networkSuppliers) || 0;
+  // Eliminate legacy 2-row overlap where buyer_uploaded rows with NULL buyerId/buyerAccountId were counted twice.
+  const networkSuppliers = rawNetwork + buyerUploaded !== totalSuppliers
+    ? Math.max(0, totalSuppliers - buyerUploaded)
+    : rawNetwork;
+  return {
+    ...counts,
+    totalSuppliers,
+    networkSuppliers,
+    buyerUploaded,
+  };
+}
+
 async function getSellerDirectoryKPIStatsFromDB() {
   if (!pool.hasStorage()) {
     return computeSellerKPIStatsFromVendors(storeService.getVendors() || []);
   }
-  const pgSql = `
-    SELECT 
-      COUNT(*)::int AS total_suppliers,
-      COUNT(CASE WHEN (raw->>'subscriptionPlan' IS NOT NULL AND raw->>'subscriptionPlan' NOT IN ('none', 'free_tier')) OR (raw->>'subscribedPlan' IS NOT NULL AND raw->>'subscribedPlan' NOT IN ('none', 'free_tier')) OR (raw->>'plan' IS NOT NULL AND raw->>'plan' NOT IN ('none', 'free_tier')) OR raw->>'isSubscribed' = 'true' THEN 1 END)::int AS subscription_vendors,
-      COUNT(CASE WHEN ${PAID_VENDOR_SQL_PG} THEN 1 END)::int AS subscription_vendors,
-      COUNT(CASE WHEN raw->>'source' = 'procucev_network' OR (raw->>'buyerId' IS NULL AND raw->>'buyerAccountId' IS NULL) THEN 1 END)::int AS network_suppliers,
-      COUNT(CASE WHEN raw->>'source' = 'buyer_uploaded' OR raw->>'buyerId' IS NOT NULL OR raw->>'buyerAccountId' IS NOT NULL THEN 1 END)::int AS buyer_uploaded,
-      COUNT(CASE WHEN status IN ('ACTIVE_VERIFIED', 'VERIFIED', 'ACTIVE') OR raw->>'status' ILIKE '%ACTIVE%' OR raw->>'status' ILIKE '%VERIFIED%' THEN 1 END)::int AS verified_active
-    FROM vendors
-  `;
-  // The paid count is the only subscription_vendors column: with two columns of that name the
-  // row kept the second one, so the first never reached a KPI card.
-  const d1Sql = `
-    SELECT
-      ${SELLER_KPI_COLUMNS_D1}
-    FROM vendors
-  `;
   try {
     const counts = await getCachedKpiCounts(KPI_R2_KEYS.SELLER, async () => {
       // On D1 the daily snapshot plus the vendors created since its cutoff replaces a scan of
       // every vendor (about 1.27M rows read and 6.7 s per run on the prod clone).
       const snapshotTotals = await vendorStatSnapshotQueries.getVendorTotals();
       if (snapshotTotals) {
-        return {
+        const base = reconcileSupplierSourcePartition({
           totalSuppliers: snapshotTotals.totalVendors,
           subscriptionVendors: snapshotTotals.subscriptionVendors,
           subscriptionVendorsCount: snapshotTotals.subscriptionVendors,
           networkSuppliers: snapshotTotals.networkSuppliers,
           buyerUploaded: snapshotTotals.buyerUploaded,
           verifiedActive: snapshotTotals.verifiedActive,
+        });
+        const vendorLoginsCount = await getVendorLoginsCountSafe();
+        return {
+          ...base,
+          vendorLoginsCount,
+          catalogOnlySuppliersCount: Math.max(0, base.totalSuppliers - vendorLoginsCount),
         };
       }
-      const result = await pool.query(pgSql, [], {
+      const result = await pool.query(SELLER_KPI_PG_SQL, [], {
         d1: true,
-        d1Text: d1Sql,
+        d1Text: SELLER_KPI_D1_SQL,
         useCache: true,
         tag: 'vendors',
         ttlMs: KPI_LOCAL_CACHE_TTL_MS,
       });
       const row = result.rows?.[0] || {};
-      return {
+      const liveBase = reconcileSupplierSourcePartition({
         totalSuppliers: Number(row.total_suppliers) || 0,
         subscriptionVendors: Number(row.subscription_vendors) || 0,
         subscriptionVendorsCount: Number(row.subscription_vendors) || 0,
         networkSuppliers: Number(row.network_suppliers) || 0,
         buyerUploaded: Number(row.buyer_uploaded) || 0,
         verifiedActive: Number(row.verified_active) || 0,
+      });
+      const vendorLoginsCount = await getVendorLoginsCountSafe();
+      return {
+        ...liveBase,
+        vendorLoginsCount,
+        catalogOnlySuppliersCount: Math.max(0, liveBase.totalSuppliers - vendorLoginsCount),
       };
     });
-    return { ...counts };
+    const totalSuppliers = Number(counts.totalSuppliers) || 0;
+    const vendorLoginsCount = typeof counts.vendorLoginsCount === 'number' ? counts.vendorLoginsCount : 0;
+    const catalogOnlySuppliersCount = typeof counts.catalogOnlySuppliersCount === 'number'
+      ? counts.catalogOnlySuppliersCount
+      : Math.max(0, totalSuppliers - vendorLoginsCount);
+    return {
+      ...counts,
+      vendorLoginsCount,
+      catalogOnlySuppliersCount,
+    };
   } catch {
     return computeSellerKPIStatsFromVendors(storeService.getVendors() || []);
   }
