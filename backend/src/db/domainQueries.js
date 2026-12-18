@@ -3636,6 +3636,112 @@ async function listDueV0RfqsForQuotesDispatchFromDB(nowIso = new Date().toISOStr
   return (result.rows || []).map((row) => parseRaw(row.raw));
 }
 
+/**
+ * List open Mode 0 RFQs that have at least one submitted quote, bounded to a
+ * small batch per cron tick. Uses idx_rfqs_sourcing_mode (sourcing_mode = 'mode_0')
+ * to avoid full-table scans on D1.
+ */
+async function listMode0RfqsWithQuotesFromDB(limit = 10) {
+  if (!pool.hasStorage()) return [];
+  const safeLimit = Math.min(Math.max(Number(limit) || 10, 1), 50);
+  const result = await pool.query(
+    `SELECT raw FROM rfqs
+     WHERE sourcing_mode = 'mode_0'
+       AND COALESCE(status, raw->>'status', '') NOT IN ('Closed', 'Expired', 'PO Generated')
+       AND jsonb_array_length(COALESCE(raw->'quotes', '[]'::jsonb)) > 0
+     ORDER BY updated_at DESC
+     LIMIT $1`,
+    [safeLimit],
+    {
+      d1: true,
+      d1Text: `SELECT raw FROM rfqs
+       WHERE sourcing_mode = 'mode_0'
+         AND COALESCE(status, json_extract(raw, '$.status'), '') NOT IN ('Closed', 'Expired', 'PO Generated')
+         AND json_array_length(COALESCE(json_extract(raw, '$.quotes'), '[]')) > 0
+       ORDER BY updated_at DESC
+       LIMIT $1`,
+    }
+  );
+  return (result.rows || []).map((row) => parseRaw(row.raw));
+}
+
+/**
+ * Atomically claim a scheduled Mode 0 quote-summary dispatch for a specific
+ * quote snapshot signature so overlapping cron ticks cannot double-send.
+ */
+async function claimMode0QuoteEmailDispatchInDB(
+  rfqNumber,
+  { signature, dispatchedAtIso = new Date().toISOString(), dispatchedCount = 0, expectedPreviousSignature = '' } = {}
+) {
+  if (!pool.hasStorage() || !rfqNumber || !signature) return null;
+  const cleanNumber = String(rfqNumber).trim();
+  const prevSig = String(expectedPreviousSignature || '');
+  const patch = JSON.stringify({
+    mode0QuoteDispatchSignature: signature,
+    mode0QuoteDispatchedAt: dispatchedAtIso,
+    mode0QuoteDispatchedCount: Number(dispatchedCount) || 0,
+  });
+  const result = await pool.query(
+    `UPDATE rfqs
+     SET raw = raw || $2::jsonb,
+         updated_at = now()
+     WHERE rfq_number = $1
+       AND sourcing_mode = 'mode_0'
+       AND COALESCE(raw->>'mode0QuoteDispatchSignature', '') = $3
+       AND COALESCE(raw->>'mode0QuoteDispatchSignature', '') <> $4
+     RETURNING raw`,
+    [cleanNumber, patch, prevSig, signature],
+    {
+      d1: true,
+      d1Text: `UPDATE rfqs
+       SET raw = json_patch(raw, $2),
+           updated_at = CURRENT_TIMESTAMP
+       WHERE rfq_number = $1
+         AND sourcing_mode = 'mode_0'
+         AND COALESCE(json_extract(raw, '$.mode0QuoteDispatchSignature'), '') = $3
+         AND COALESCE(json_extract(raw, '$.mode0QuoteDispatchSignature'), '') <> $4
+       RETURNING raw`,
+    }
+  );
+  if (result.rows && result.rows[0]) {
+    queryCache.invalidate('rfqs');
+    return parseRaw(result.rows[0].raw);
+  }
+  return null;
+}
+
+/**
+ * Restore the previous Mode 0 quote-dispatch metadata when mail delivery fails
+ * so the next scheduler tick can retry cleanly.
+ */
+async function releaseMode0QuoteEmailDispatchClaimInDB(
+  rfqNumber,
+  { previousSignature = '', previousDispatchedAt = null, previousCount = null } = {}
+) {
+  if (!pool.hasStorage() || !rfqNumber) return false;
+  const cleanNumber = String(rfqNumber).trim();
+  const hasPrevious = Boolean(previousSignature);
+  const pgSql = hasPrevious
+    ? `UPDATE rfqs SET raw = raw || $2::jsonb, updated_at = now() WHERE rfq_number = $1 RETURNING rfq_number`
+    : `UPDATE rfqs SET raw = raw - 'mode0QuoteDispatchSignature' - 'mode0QuoteDispatchedAt' - 'mode0QuoteDispatchedCount', updated_at = now() WHERE rfq_number = $1 RETURNING rfq_number`;
+  const d1Sql = hasPrevious
+    ? `UPDATE rfqs SET raw = json_patch(raw, $2), updated_at = CURRENT_TIMESTAMP WHERE rfq_number = $1 RETURNING rfq_number`
+    : `UPDATE rfqs SET raw = json_remove(raw, '$.mode0QuoteDispatchSignature', '$.mode0QuoteDispatchedAt', '$.mode0QuoteDispatchedCount'), updated_at = CURRENT_TIMESTAMP WHERE rfq_number = $1 RETURNING rfq_number`;
+  const params = hasPrevious
+    ? [
+        cleanNumber,
+        JSON.stringify({
+          mode0QuoteDispatchSignature: previousSignature,
+          mode0QuoteDispatchedAt: previousDispatchedAt,
+          mode0QuoteDispatchedCount: previousCount,
+        }),
+      ]
+    : [cleanNumber];
+  const result = await pool.query(pgSql, params, { d1: true, d1Text: d1Sql });
+  queryCache.invalidate('rfqs');
+  return Boolean(result.rows && result.rows.length > 0);
+}
+
 // ── Evaluations (append-only — no update/delete method exists) ────────────────
 
 async function getEvaluationsFromDB(limit = null) {
@@ -5850,6 +5956,9 @@ module.exports = {
   claimRfqBuyerQuotesDispatchInDB,
   releaseRfqBuyerQuotesDispatchClaimInDB,
   listDueV0RfqsForQuotesDispatchFromDB,
+  listMode0RfqsWithQuotesFromDB,
+  claimMode0QuoteEmailDispatchInDB,
+  releaseMode0QuoteEmailDispatchClaimInDB,
   getEvaluationsFromDB,
   getEvaluationsForVendorFromDB,
   upsertEvaluationInDB,

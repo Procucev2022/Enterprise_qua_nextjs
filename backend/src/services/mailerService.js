@@ -15,6 +15,7 @@ const {
   ACCOUNT_CREDENTIALS_MAILBOX_CHANNEL,
   VENDOR_INVITE_ORIGINS,
   VENDOR_FREE_CREDITS_LIMIT,
+  RFQ_MODES,
   EMAIL_REGEX,
   isRfqConcluded,
   resolveRfqBiddingWindowEndMs,
@@ -2349,9 +2350,14 @@ function buildRfqFinalComparisonEmail(toOrParams, maybeContext) {
     <p style="font-size: 12px; color: #64748b; text-align: center;">Sign in to your Procucev Buyer Portal to view detailed line-item quotes, audit logs, and approve Pre-Purchase Orders.</p>
   `;
 
+  const isMode0 = String(rfq.sourcingMode || '').trim().toLowerCase() === RFQ_MODES.MODE_0;
+  const mode0DirectFrom = isMode0 ? vendorFromAddress({ channel: VENDOR_MAILBOX_CHANNELS.DIRECT }) : '';
+  const mode0BuyerReplyTo = isMode0 ? (emailGatewayAddress() || fromAddress() || undefined) : undefined;
+
   return {
-    from: fromAddress(),
+    from: mode0DirectFrom || fromAddress(),
     to,
+    ...(mode0BuyerReplyTo ? { replyTo: mode0BuyerReplyTo } : {}),
     subject,
     html: wrapEmail('PROCUCEV ENTERPRISE', 'RFQ Final Comparison & Closure', inner),
     ...(excelAttachments.length > 0 ? { attachments: excelAttachments } : {}),
@@ -2359,7 +2365,15 @@ function buildRfqFinalComparisonEmail(toOrParams, maybeContext) {
 }
 
 async function sendRfqFinalComparisonEmail(toOrParams, maybeContext) {
-  return deliver(buildRfqFinalComparisonEmail(toOrParams, maybeContext), 'RFQ final comparison email');
+  const message = buildRfqFinalComparisonEmail(toOrParams, maybeContext);
+  const { context } = normalizeToAndContext(toOrParams, maybeContext);
+  const isMode0 = String(context?.rfq?.sourcingMode || '').trim().toLowerCase() === RFQ_MODES.MODE_0;
+  if (isMode0 && vendorFromAddress({ channel: VENDOR_MAILBOX_CHANNELS.DIRECT })) {
+    return deliverVendor(message, 'RFQ final comparison email', {
+      vendorChannel: VENDOR_MAILBOX_CHANNELS.DIRECT,
+    });
+  }
+  return deliver(message, 'RFQ final comparison email');
 }
 
 // ── RFQ Auto-Closure Immediate Acknowledgement email → owning buyer ─────────
