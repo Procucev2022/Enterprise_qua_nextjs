@@ -12318,3 +12318,112 @@ check there is no error in the vendor quotation via email side and raise the pr 
 ```text
 continue the pr branch is test-v3
 ```
+
+
+### Prompt 563
+- **Timestamp**: `2026-12-19 14:27:22 IST`
+- **User Prompt**:
+```text
+check once if the vendor submit the quotation in email is the credit decrease -1 or not?
+```
+
+
+### Prompt 564
+- **Timestamp**: `2026-12-19 14:43:14 IST`
+- **User Prompt**:
+```text
+# Task: Enforce Updated Vendor Credit Deduction Rules (Modes 0, 2, 3) & Existing Zero-Credit Upgrade-Plan Email Acknowledgement
+
+## Strict Constraints
+1. **Single Source of Truth & Strict Reuse:** Update the existing shared credit helpers (`_isBuyerMappedForRfq`, `isVendorMappedToRfqBuyer`, `checkVendorQuotationEligibility`, `getCreditDecision`, and `makeD1VendorQuoteSubmissionStatements` across `emailGatewayService.js` and `storeService.js` / `vendorQuoteSubmissionQueries.js`) so portal and email quote paths share the exact same decision logic. Do NOT duplicate credit logic.
+2. **Reuse Existing Email Templates Only:** When a vendor replies via email with `0` remaining credits, send the acknowledgement/upgrade-plan notice using the **already existing** credits-exhausted / upgrade-plan email template and sender helper in `mailerService.js` / `transactionalEmailTemplates.js`. Do NOT create a new template or hardcode email addresses.
+3. **Preserve Dual-Mailbox & Mode 1 Behavior:** Keep `mode_1` unchanged and keep `VENDOR_INVITE_EMAIL_ADDRESS` (`invitations...`) portal-redirect behavior unchanged.
+4. **Quality & Coverage Gate:** Pass `>= 90%` per-file coverage (Statements, Branches, Functions, Lines) on all modified files, `tsc --noEmit`, and `next lint`.
+
+---
+
+## 1. Credit Deduction Rules (`_isBuyerMappedForRfq`, `isVendorMappedToRfqBuyer`, `getCreditDecision`, `makeD1VendorQuoteSubmissionStatements`)
+
+Update exemption and charge evaluation across portal **and** email quote submission:
+
+1. **Mode 0 (`mode_0`) — Deduct `-1` for ALL Vendors:**
+   * Deduct **`-1`** credit/quota for **every** vendor submitting a first-time quote on a `mode_0` RFQ — including:
+     * Procucev Network vendors **and** buyer-uploaded internal vendors (ignore `isBuyerMapped` and invitation exemptions in `mode_0`).
+     * **Subscribed and unsubscribed** vendors alike (remove the `unlimited` / generic active-subscription `creditCharged = 0` bypass for `mode_0` so every vendor incurs `rfqDownloadsUsed + 1` and a `vendor_credit_transactions` row with `transaction_type = 'RFQ_QUOTE', amount = -1`).
+     * For free-trial / unsubscribed vendors, decrement `freeQuotationCredits` and `freeRfqDownloadCredits` by `1` and increment `rfqDownloadsUsed` by `1` (inserting `RFQ_QUOTE`, `amount = -1`).
+     * For paid quota plans (`connect`, `select`, case-normalized), increment `rfqDownloadsUsed` by `1` and insert `RFQ_QUOTE`, `amount = -1`.
+     * *Check `unlimited` / non-capped plan edge case:* confirm whether `subscriptionPlan === 'unlimited'` / `isUnlimited` should still record `rfqDownloadsUsed + 1` + `RFQ_QUOTE (-1)` in `mode_0` (and for Procucev vendors in `mode_2`/`mode_3`) without falsely triggering `CREDITS_EXHAUSTED` when there is no finite cap, or strictly require a finite balance.
+
+2. **Modes 2 & 3 (`mode_2`, `mode_3`) — Deduct `-1` for ALL Procucev Vendors; Keep Buyer-Uploaded Internal Exempt:**
+   * **Procucev Network vendors** (not genuinely buyer-uploaded internal vendors — set `ignoreInvitations: true` in **both** `mode_2` and `mode_3` so being listed in `rfq.assignedVendors` or `rfq.followUpData.vendors` alone does NOT exempt a Procucev vendor):
+     * Deduct **`-1`** (subscribed and unsubscribed alike, normalizing plan names case-insensitively and logging `transaction_type = 'RFQ_QUOTE', amount = -1`).
+   * **Buyer-uploaded internal vendors** (truly mapped to the RFQ's buyer via `buyerId`, `buyerAccountId`, `addedByBuyerCompany`, `buyerEmail`, or `mappedBuyerIds`/`buyerIds`):
+     * Do **NOT** deduct (`creditCharged = 0`).
+
+3. **Mode 1 (`mode_1`) — Unchanged:**
+   * Preserve existing `mode_1` behavior as-is (`ignoreInvitations: false`, `0` credit for buyer-uploaded / invited vendors).
+
+---
+
+## 2. Anti-Double-Charge & Portal Download Parity (All Modes)
+
+1. **Do NOT Deduct If Already Unlocked in Portal:**
+   * If `vendor.unlockedRfqIds` already contains `rfq.id` **or** `rfq.rfqNumber`, keep `creditCharged = 0` on both portal and email quotation submission (even in `mode_0`, and for Procucev vendors in `mode_2`/`mode_3`).
+2. **Do NOT Deduct on Resubmission / Duplicate Replay:**
+   * Check **both** `rfq.id` and `rfq.rfqNumber` against `vendor.quotedRfqIds` (fixing any `rfq.id`-only asymmetry), plus `vendor_credit_transactions.idempotency_key` scoped to `(vendorId, rfqId)` so legitimate email resubmissions stay `0`.
+3. **Write Back `unlockedRfqIds` When Email Quote Charges `-1`:**
+   * Inside `makeD1VendorQuoteSubmissionStatements`, whenever `creditCharged = -1` for an email quote, also append `rfq.id` (and keep `rfq.rfqNumber` matched) to `vendor.unlockedRfqIds` atomically in the same D1 batch so downloading the RFQ later in the portal does NOT charge a second `-1`.
+4. **Eligibility Parity:**
+   * Ensure `checkVendorQuotationEligibility` uses the exact same helper/rules as `getCreditDecision` so eligibility checks and deductions never disagree (and a `0`-credit vendor can still resubmit an already-quoted or already-unlocked RFQ).
+
+---
+
+## 3. Zero-Credit Email Reply Handling (`processVendorQuoteMessage`)
+
+When an email quote arrives on `VENDOR_DIRECT_RFQ_EMAIL_ADDRESS` for a vendor who requires `-1` credit deduction and has **`0` remaining credits/quota** (and has NOT already unlocked or quoted this RFQ):
+
+1. **Do NOT Create the Quotation:**
+   * Do not call `submitVendorQuoteDurably`, do not generate a `qid`, and do not push credits/quota negative.
+2. **Log `CREDITS_EXHAUSTED`:**
+   * Record `CREDITS_EXHAUSTED` in `email_ingestion_log` with the RFQ reference, vendor info, and reason, and move the email out of Inbox/Unread using the existing `CREDITS_EXHAUSTED` label handling (`Error` label) so it does not retry in a loop.
+3. **Send Existing Upgrade-Plan / Zero-Credit Acknowledgement Template:**
+   * Reuse the existing credits-exhausted / upgrade-plan acknowledgement template in `mailerService.js` / `transactionalEmailTemplates.js` (sent from `VENDOR_DIRECT_RFQ_EMAIL_ADDRESS`, no hardcoded addresses).
+   * Confirm the email informs the vendor their credits are `0`, their quotation was not submitted, and includes the existing plan-upgrade link/CTA. (If the email was CC-attributed, keep `To: fromAddress` with the vendor + inbound CCs deduplicated in `CC:`.)
+
+---
+
+## 4. Tests & Verification
+
+1. **Update / Add Unit Tests (backend Jest suites):**
+   * **`mode_0`:**
+     * Buyer-uploaded internal vendor (1st time, not unlocked) → deducts `-1` and logs `RFQ_QUOTE (-1)`.
+     * Procucev vendor (unsubscribed free-trial **and** subscribed `connect`/`select`/active plan) → deducts `-1` and logs `RFQ_QUOTE (-1)`.
+     * Vendor who already downloaded/unlocked the RFQ in the portal (`unlockedRfqIds` matches `rfq.id` or `rfq.rfqNumber`) → `0` deducted.
+     * Resubmission (`quotedRfqIds` matches `rfq.id` or `rfq.rfqNumber`) → `0` deducted.
+   * **`mode_2` & `mode_3`:**
+     * Procucev Network vendor (subscribed & unsubscribed, even if present in `assignedVendors`/`followUpData.vendors`) → deducts `-1` and logs `RFQ_QUOTE (-1)`.
+     * Buyer-uploaded internal vendor → `0` deducted.
+   * **Email quote with `0` credits remaining (`mode_0`, `mode_2`, `mode_3`):**
+     * Does NOT create a quotation (`qid`), logs `CREDITS_EXHAUSTED`, moves message out of Unread/Inbox, and triggers the **existing** zero-credit / upgrade-plan acknowledgement email template.
+   * **Download after email quote:**
+     * Charging `-1` on email quote records the RFQ in `unlockedRfqIds` so a later portal download does not double-charge.
+   * **`mode_1` regression:** Confirm `mode_1` behavior is unchanged.
+2. **Run Checks:**
+   * Run affected backend Jest suites with coverage (`>= 90%` per file across Statements, Branches, Functions, Lines), `tsc --noEmit`, and `next lint`.
+```
+
+
+### Prompt 565
+- **Timestamp**: `2026-12-19 14:45:08 IST`
+- **User Prompt**:
+```text
+continue
+```
+
+
+### Prompt 566
+- **Timestamp**: `2026-12-19 16:16:00 IST`
+- **User Prompt**:
+```text
+All this code merge in 695 pr
+```

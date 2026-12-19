@@ -311,14 +311,12 @@ Remarks: Post-upgrade quotation
   });
 
   describe('Portal Quotation API Consistency (POST /api/rfqs/:id/quotes)', () => {
-    test('portal quotation returns 403 Forbidden with upgradeRequired when 5 free credits are exhausted', async () => {
+    test('portal download returns 403 Forbidden with upgradeRequired when 5 free credits are exhausted', async () => {
       testVendor.freeQuotationCredits = 0;
+      testVendor.freeRfqDownloadCredits = 0;
       testVendor.subscriptionPlan = 'premium';
       testVendor.isSubscribed = false;
-      // mode_0 requires the RFQ to be downloaded/unlocked before quoting; mark
-      // it unlocked up-front so the request reaches the free-credit gate rather
-      // than the download gate.
-      testVendor.unlockedRfqIds = [testRfqs[0].id, testRfqs[0].rfqNumber];
+      testVendor.unlockedRfqIds = [];
 
       // Mock auth user as the vendor
       const vendorUser = {
@@ -330,29 +328,22 @@ Remarks: Post-upgrade quotation
       const token = require('../src/services/authService').generateSessionToken(vendorUser);
 
       const res = await request(app)
-        .post(`/api/rfqs/${testRfqs[0].id}/quotes`)
-        .set('Authorization', `Bearer ${token}`)
-        .send({
-          unitPrice: 45000,
-          leadTimeDays: 7,
-          warrantyYears: 1,
-        });
+        .post(`/api/rfqs/${testRfqs[0].id}/download`)
+        .set('Authorization', `Bearer ${token}`);
 
       expect(res.status).toBe(403);
       expect(res.body.success).toBe(false);
-      expect(res.body.upgradeRequired).toBe(true);
+      expect(res.body.creditsExhausted).toBe(true);
       expect(res.body.freeCreditsRemaining).toBe(0);
-      expect(res.body.error).toContain('Your 5 free quotation credits have been used');
       expect(testRfqs[0].quotes).toHaveLength(0);
     });
 
-    test('portal quotation succeeds when credits remain and decrements credit', async () => {
+    test('portal quotation succeeds without double-charging after download and decrements once', async () => {
       testVendor.freeQuotationCredits = 5;
+      testVendor.freeRfqDownloadCredits = 5;
       testVendor.subscriptionPlan = 'premium';
       testVendor.isSubscribed = false;
-      // Already downloaded (unlocked) without charging a credit here, so the
-      // single free credit is consumed by the quotation itself (5 -> 4).
-      testVendor.unlockedRfqIds = [testRfqs[0].id, testRfqs[0].rfqNumber];
+      testVendor.unlockedRfqIds = [];
 
       const vendorUser = {
         id: testVendor.id,
@@ -361,6 +352,13 @@ Remarks: Post-upgrade quotation
         role: 'vendor',
       };
       const token = require('../src/services/authService').generateSessionToken(vendorUser);
+
+      // Downloading mode_0 RFQ consumes 1 credit (5 -> 4); submitting quote does NOT double-charge.
+      const downloadRes = await request(app)
+        .post(`/api/rfqs/${testRfqs[0].id}/download`)
+        .set('Authorization', `Bearer ${token}`);
+      expect(downloadRes.status).toBe(200);
+      expect(storeService.getVendorById(testVendor.id).freeQuotationCredits).toBe(4);
 
       const res = await request(app)
         .post(`/api/rfqs/${testRfqs[0].id}/quotes`)
