@@ -348,7 +348,6 @@ function makeD1VendorQuoteSubmissionStatements(options) {
     }] : []).concat(options.vendorQuoteAcknowledgementEventId ? [{
       text: `INSERT OR IGNORE INTO event_outbox
         (id, event_type, raw, status, available_at, created_at, updated_at)
-        SELECT $1, $2, json_object('rfqId', $3, 'quoteId', $4, 'recipientEmail', $5, 'recipientName', $6, 'buyerEmail', $7, 'cc', $8), 'pending',
         SELECT $1, $2, json($3), 'pending',
           CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
         FROM rfqs r
@@ -372,10 +371,6 @@ function makeD1VendorQuoteSubmissionStatements(options) {
         }),
         options.rfqId,
         options.quoteId,
-        options.vendorQuoteAcknowledgementRecipient,
-        options.vendorQuoteAcknowledgementRecipientName || null,
-        options.vendorQuoteAcknowledgementBuyerEmail || null,
-        sanitizeAcknowledgementCc(options.vendorQuoteAcknowledgementCc),
       ],
     }] : []).concat(options.buyerProfileReminderEventId ? [{
       text: `INSERT OR IGNORE INTO event_outbox

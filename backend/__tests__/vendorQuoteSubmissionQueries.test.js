@@ -1,3 +1,4 @@
+const { createD1SqliteDatabase } = require('./fixtures/d1SqliteDatabase');
 const pool = require('../src/db/pool');
 const d1Bridge = require('../src/db/d1Bridge');
 const queries = require('../src/db/vendorQuoteSubmissionQueries');
@@ -166,6 +167,8 @@ describe('atomic vendor quote submission queries', () => {
 
     expect(built.statements).toHaveLength(7);
     expect(event.text).toContain('INSERT OR IGNORE INTO event_outbox');
+    expect(event.text).toContain('SELECT $1, $2, json($3),');
+    expect(event.text.match(/\bSELECT\b/g)).toHaveLength(2);
     expect(event.text).toContain("json_each(CASE");
     expect(event.params).toEqual([
       'outbox-vendor-ack-1',
@@ -180,10 +183,6 @@ describe('atomic vendor quote submission queries', () => {
       }),
       RFQ_ID,
       'quote-vendor-ack-1',
-      'vendor@example.test',
-      'Vendor Org',
-      'buyer@example.test',
-      null,
     ]);
   });
 
@@ -846,5 +845,173 @@ describe('atomic vendor quote submission queries', () => {
     jest.spyOn(pool, 'withTransaction').mockImplementation((cb) => cb(client2));
     const res2 = await queries.submitVendorQuoteInDB(unlockedOpts);
     expect(res2.creditCharged).toBe(0);
+  });
+});
+
+let DatabaseSync;
+try {
+  ({ DatabaseSync } = require('node:sqlite'));
+} catch {
+  // node:sqlite requires Node 22+
+}
+const describeWithSqlite = DatabaseSync ? describe : describe.skip;
+
+describeWithSqlite('vendorQuoteSubmissionQueries D1 SQLite execution', () => {
+  let db;
+
+  beforeEach(() => {
+    db = createD1SqliteDatabase();
+    // Run statements directly without running EXPLAIN QUERY PLAN between batch statements,
+    // because SQLite resets changes() to 0 after EXPLAIN QUERY PLAN.
+    const run = (sql, args) => {
+      const returnsRows = /^\s*(SELECT|WITH)\b/i.test(sql) || /\bRETURNING\b/i.test(sql);
+      if (returnsRows) {
+        const results = db.prepare(sql).all(...args);
+        return { results, success: true, meta: { changes: results.length } };
+      }
+      const info = db.prepare(sql).run(...args);
+      return { results: [], success: true, meta: { changes: Number(info?.changes || 0) } };
+    };
+    globalThis.__CF_ENV__ = {
+      DB: {
+        prepare(sql) {
+          return {
+            bind: (...args) => ({ all: async () => run(sql, args) }),
+            all: async () => run(sql, []),
+          };
+        },
+        async batch(preparedStatements) {
+          const out = [];
+          for (const stmt of preparedStatements) {
+            out.push(await stmt.all());
+          }
+          return out;
+        },
+      },
+    };
+    jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    delete globalThis.__CF_ENV__;
+    if (db) db.close();
+  });
+
+  test('executes D1 vendor quote submission with vendor quote acknowledgement and buyer notifications cleanly in SQLite', async () => {
+    const initialVendor = vendor({ email: 'sales@sharvielectronics.com', name: 'Sharvi Electronics' });
+    const initialRFQ = rfq();
+    const updatedRFQ = rfq({
+      status: 'In Evaluation',
+      quotes: [{ id: 'quote-sqlite-1', vendorId: VENDOR_ID, unitPrice: 250, currency: 'INR' }],
+      quotesCount: 1,
+    });
+    const vendorRaw = JSON.stringify(initialVendor);
+    const rfqRaw = JSON.stringify(initialRFQ);
+
+    db.prepare('INSERT INTO vendors (id, email, major_category, status, source, raw) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(VENDOR_ID, initialVendor.email, 'Pumps', 'Approved', 'manual', vendorRaw);
+    db.prepare('INSERT INTO rfqs (id, rfq_number, category, status, sourcing_mode, budget, raw) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(RFQ_ID, initialRFQ.rfqNumber, initialRFQ.category, initialRFQ.status, initialRFQ.sourcingMode, initialRFQ.budget, rfqRaw);
+
+    const result = await queries.submitVendorQuoteInDB(baseOptions({
+      quoteId: 'quote-sqlite-1',
+      expectedVendor: initialVendor,
+      expectedVendorRaw: vendorRaw,
+      expectedRFQ: initialRFQ,
+      expectedRFQRaw: rfqRaw,
+      updatedRFQ,
+      quoteNotificationEventId: 'outbox-buyer-sqlite-1',
+      quoteNotificationRecipient: 'buyer@example.test',
+      quoteNotificationRecipientName: 'Buyer Org',
+      vendorQuoteAcknowledgementEventId: 'outbox-ack-sqlite-1',
+      vendorQuoteAcknowledgementRecipient: 'sales@sharvielectronics.com',
+      vendorQuoteAcknowledgementRecipientName: 'Sharvi Electronics',
+      vendorQuoteAcknowledgementBuyerEmail: 'buyer@example.test',
+      vendorQuoteAcknowledgementCc: ' Ops@Vendor.test , sales@sharvielectronics.com , ops@vendor.test ',
+    }));
+
+    expect(result.creditCharged).toBe(1);
+    expect(result.vendor.freeQuotationCredits).toBe(1);
+    expect(result.rfq.quotes).toHaveLength(1);
+    expect(result.rfq.quotes[0].id).toBe('quote-sqlite-1');
+
+    const persistedRfq = JSON.parse(db.prepare('SELECT raw FROM rfqs WHERE id = ?').get(RFQ_ID).raw);
+    expect(persistedRfq.quotes).toHaveLength(1);
+    expect(persistedRfq.status).toBe('In Evaluation');
+
+    const ackRow = db.prepare('SELECT id, event_type, status, raw FROM event_outbox WHERE id = ?').get('outbox-ack-sqlite-1');
+    expect(ackRow).toMatchObject({
+      id: 'outbox-ack-sqlite-1',
+      event_type: 'rfq_vendor_quote_ack_email',
+      status: 'pending',
+    });
+    expect(JSON.parse(ackRow.raw)).toEqual({
+      rfqId: RFQ_ID,
+      quoteId: 'quote-sqlite-1',
+      recipientEmail: 'sales@sharvielectronics.com',
+      recipientName: 'Sharvi Electronics',
+      buyerEmail: 'buyer@example.test',
+      cc: 'ops@vendor.test, sales@sharvielectronics.com',
+    });
+
+    const buyerRow = db.prepare('SELECT id, event_type, status, raw FROM event_outbox WHERE id = ?').get('outbox-buyer-sqlite-1');
+    expect(buyerRow).toMatchObject({
+      id: 'outbox-buyer-sqlite-1',
+      event_type: 'rfq_quote_received_email',
+      status: 'pending',
+    });
+  });
+
+  test('executes D1 auto-closure outbox, profile reminder, and comparison queue statements cleanly in SQLite', async () => {
+    const initialVendor = vendor({ email: 'sales2@example.test', name: 'Closing Vendor' });
+    const initialRFQ = rfq({ status: 'In Evaluation' });
+    const closingRFQ = rfq({
+      status: 'Closed',
+      quotes: [{ id: 'quote-close-sqlite-1', vendorId: VENDOR_ID, unitPrice: 180, currency: 'INR' }],
+      quotesCount: 1,
+    });
+    const vendorRaw = JSON.stringify(initialVendor);
+    const rfqRaw = JSON.stringify(initialRFQ);
+
+    db.prepare('INSERT INTO vendors (id, email, major_category, status, source, raw) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(VENDOR_ID, initialVendor.email, 'Pumps', 'Approved', 'manual', vendorRaw);
+    db.prepare('INSERT INTO rfqs (id, rfq_number, category, status, sourcing_mode, budget, raw) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(RFQ_ID, initialRFQ.rfqNumber, initialRFQ.category, initialRFQ.status, initialRFQ.sourcingMode, initialRFQ.budget, rfqRaw);
+
+    const result = await queries.submitVendorQuoteInDB(baseOptions({
+      quoteId: 'quote-close-sqlite-1',
+      expectedVendor: initialVendor,
+      expectedVendorRaw: vendorRaw,
+      expectedRFQ: initialRFQ,
+      expectedRFQRaw: rfqRaw,
+      updatedRFQ: closingRFQ,
+      buyerProfileReminderEventId: 'outbox-profile-sqlite-1',
+      buyerProfileReminderRecipient: 'buyer@example.test',
+      buyerProfileReminderRecipientName: 'Buyer Org',
+      vendorQuoteAcknowledgementEventId: 'outbox-ack-close-sqlite-1',
+      vendorQuoteAcknowledgementRecipient: 'sales2@example.test',
+      vendorQuoteAcknowledgementRecipientName: 'Closing Vendor',
+      autoClosureEmailEventId: 'outbox-autoclose-sqlite-1',
+      autoClosureRecipientEmail: 'buyer@example.test',
+      autoClosureRecipientName: 'Buyer Org',
+      autoClosureComparisonJobId: 'comp-sqlite-1',
+      autoClosureComparisonFireAt: '2026-12-20T10:00:00.000Z',
+    }));
+
+    expect(result.rfq.status).toBe('Closed');
+    expect(db.prepare('SELECT id, event_type FROM event_outbox WHERE id = ?').get('outbox-profile-sqlite-1')).toMatchObject({
+      id: 'outbox-profile-sqlite-1',
+      event_type: 'buyer_profile_completion_reminder_email',
+    });
+    expect(db.prepare('SELECT id, event_type FROM event_outbox WHERE id = ?').get('outbox-autoclose-sqlite-1')).toMatchObject({
+      id: 'outbox-autoclose-sqlite-1',
+      event_type: 'rfq_auto_closure_ack_email',
+    });
+    expect(db.prepare('SELECT id, rfq_id, status FROM rfq_comparison_queue WHERE id = ?').get('comp-sqlite-1')).toMatchObject({
+      id: 'comp-sqlite-1',
+      rfq_id: RFQ_ID,
+      status: 'pending',
+    });
   });
 });
