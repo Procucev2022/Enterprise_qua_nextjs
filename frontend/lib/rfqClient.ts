@@ -802,6 +802,9 @@ export async function fetchAllVendors(
   if (/^\d{3,6}$/.test(cleanPreferredPincode)) params.set('preferredPincode', cleanPreferredPincode);
   if (options.subscription || options.subscriptionOnly) params.set('subscription', 'true');
   if (options.buyerUploadedOnly) params.set('buyerUploadedOnly', 'true');
+  if (options.accountFilter && options.accountFilter !== 'all') {
+    params.set('accountFilter', options.accountFilter);
+  }
 
   let res: Response;
   try {

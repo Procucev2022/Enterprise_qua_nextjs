@@ -102,6 +102,7 @@ const eventOutboxModule = await import('./services/eventOutboxService.js');
 const dailyRfqReportModule = await import('./services/dailyRfqReportService.js');
 const vendorStatSnapshotModule = await import('./db/vendorStatSnapshotQueries.js');
 const vendorSearchTextModule = await import('./db/vendorSearchTextQueries.js');
+const userSearchTextModule = await import('./db/userSearchTextQueries.js');
 const app = appModule.default || appModule;
 const emailGatewayService = emailGatewayModule.default || emailGatewayModule;
 const zohoReconciliationService = zohoReconciliationModule.default || zohoReconciliationModule;
@@ -111,6 +112,7 @@ const eventOutboxService = eventOutboxModule.default || eventOutboxModule;
 const dailyRfqReportService = dailyRfqReportModule.default || dailyRfqReportModule;
 const vendorStatSnapshots = vendorStatSnapshotModule.default || vendorStatSnapshotModule;
 const vendorSearchText = vendorSearchTextModule.default || vendorSearchTextModule;
+const userSearchText = userSearchTextModule.default || userSearchTextModule;
 
 const PORT = 4000;
 app.listen(PORT);
@@ -231,6 +233,7 @@ async function scheduled(controller, workerEnv, ctx) {
       () => zohoReconciliationService.reconcileOnce({ includePurge: false }),
       () => vendorStatSnapshots.refreshMissingVendorStatSnapshots(),
       () => vendorSearchText.backfillVendorSearchText(),
+      () => userSearchText.backfillUserSearchText(),
     ]);
     return;
   }
@@ -253,6 +256,7 @@ async function scheduled(controller, workerEnv, ctx) {
     () => storeService.closeExpiredRFQsDurably(),
     () => vendorStatSnapshots.refreshMissingVendorStatSnapshots(),
     () => vendorSearchText.backfillVendorSearchText(),
+    () => userSearchText.backfillUserSearchText(),
   ]);
 }
 

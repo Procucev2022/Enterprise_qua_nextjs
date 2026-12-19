@@ -1664,5 +1664,190 @@ describe('buyerAccountController branches', () => {
 
       expect(nextErr).toHaveBeenCalledWith(expect.any(Error));
     });
+
+    test('getBuyerAccounts paged mode and domainQueries.getBuyerAccountsPageFromDB support phone/text search, filters, sorting, and fallback', async () => {
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+
+      // Validation 400 on invalid paged params
+      const resBad = mockRes();
+      await buyerAccountController.getBuyerAccounts(
+        { user: { role: 'category_manager', id: 'cm-1' }, query: { paged: '1', limit: 'abc' } },
+        resBad,
+        jest.fn()
+      );
+      expect(resBad.status).toHaveBeenCalledWith(400);
+
+      // Buyer self-scoped paged response (with id match + no-id null fallback)
+      jest.spyOn(domainQueries, 'getBuyerAccountByIdFromDB').mockResolvedValueOnce(buyerAccount({ id: 'u-self' }));
+      const resBuyerSelf = mockRes();
+      await buyerAccountController.getBuyerAccounts(
+        { user: { role: 'buyer', sub: 'u-self', email: OWNER_EMAIL }, query: { paged: '1' } },
+        resBuyerSelf,
+        jest.fn()
+      );
+      expect(resBuyerSelf.json).toHaveBeenCalledWith(
+        expect.objectContaining({ success: true, totalCount: 1, data: [expect.objectContaining({ id: 'u-self' })] })
+      );
+
+      jest.spyOn(domainQueries, 'getBuyerAccountByIdFromDB').mockResolvedValueOnce(null);
+      jest.spyOn(storeService, 'getBuyerAccountByEmail').mockResolvedValueOnce(null);
+      const resBuyerEmpty = mockRes();
+      await buyerAccountController.getBuyerAccounts(
+        { user: { role: 'buyer', id: 'u-id-fallback', email: 'missing@buyer.test' }, query: { paged: 'true' } },
+        resBuyerEmpty,
+        jest.fn()
+      );
+      expect(resBuyerEmpty.json).toHaveBeenCalledWith(
+        expect.objectContaining({ success: true, totalCount: 0, limit: 1, data: [] })
+      );
+
+      jest.spyOn(storeService, 'getBuyerAccountByEmail').mockResolvedValueOnce(buyerAccount({ id: 'from-email' }));
+      const resBuyerNoId = mockRes();
+      await buyerAccountController.getBuyerAccounts(
+        { user: { role: 'buyer', email: 'owner@buyer.test' }, query: { paged: '1' } },
+        resBuyerNoId,
+        jest.fn()
+      );
+      expect(resBuyerNoId.json).toHaveBeenCalledWith(
+        expect.objectContaining({ success: true, totalCount: 1, data: [expect.objectContaining({ id: 'from-email' })] })
+      );
+
+      // Admin paged defaults (empty filters + limit='0' edge fallback)
+      jest.spyOn(domainQueries, 'getBuyerAccountsPageFromDB').mockResolvedValueOnce({
+        accounts: [],
+        totalCount: 0,
+        limit: 25,
+        offset: 0,
+      });
+      const resDefaults = mockRes();
+      await buyerAccountController.getBuyerAccounts(
+        { user: { role: 'admin', id: 'adm-1' }, query: { paged: '1' } },
+        resDefaults,
+        jest.fn()
+      );
+      expect(resDefaults.json).toHaveBeenCalledWith(expect.objectContaining({ success: true, limit: 25, offset: 0 }));
+
+      jest.spyOn(domainQueries, 'getBuyerAccountsPageFromDB').mockResolvedValueOnce({
+        accounts: [],
+        totalCount: 0,
+        limit: 25,
+        offset: 0,
+      });
+      const resZeroLimit = mockRes();
+      await buyerAccountController.getBuyerAccounts(
+        { user: { role: 'admin', id: 'adm-1' }, query: { paged: '1', limit: '0', offset: '0' } },
+        resZeroLimit,
+        jest.fn()
+      );
+      expect(resZeroLimit.json).toHaveBeenCalledWith(expect.objectContaining({ success: true, limit: 25, offset: 0 }));
+
+      // Category Manager paged search via phone and totalCount parity
+      const querySpy = jest.spyOn(pool, 'query').mockResolvedValueOnce({
+        rows: [
+          {
+            user_uuid: 'u-p1',
+            org_uuid: 'org-p1',
+            user_username: 'test5@procucev.com',
+            user_email: 'test5@procucev.com',
+            full_name: 'Test Five',
+            first_name: 'Test',
+            user_phone: '+919808494950',
+            u_org_name: 'dsdcs3r22',
+            user_source_type: 'WEB_APP',
+            user_created_ts: '2026-12-17T00:00:00Z',
+            user_is_active: 1,
+            o_org_name: 'dsdcs3r22',
+            org_city: 'India',
+            org_state: '',
+            org_country: 'India',
+            corporate_email: null,
+            b_status: null,
+            b_created_at: null,
+            raw: null,
+            total_count: 1921,
+          },
+          {
+            user_uuid: 'u-p2',
+            user_email: 'alpha@corp.com',
+            raw: JSON.stringify({
+              id: 'u-p2',
+              organizationName: 'Alpha Industrial',
+              corporateEmail: 'alpha@corp.com',
+              contactPerson: 'Raj',
+              mobileNumber: '+919381877098',
+              city: 'Pune',
+              status: 'ACTIVE_VERIFIED',
+              sourcingMode: 'Mode_1',
+              subscriptionPlan: 'version_1',
+              totalRFQsCreated: 4,
+            }),
+            total_count: 1921,
+          },
+        ],
+      });
+
+      const resPaged = mockRes();
+      await buyerAccountController.getBuyerAccounts(
+        {
+          user: { role: 'category_manager', id: 'cm-1' },
+          query: {
+            paged: '1',
+            search: '+919808494950',
+            mode: 'Mode_1',
+            status: 'ACTIVE_VERIFIED',
+            plan: 'paid',
+            source: 'Web App',
+            sortBy: 'totalRFQsCreated',
+            sortOrder: 'desc',
+            limit: '10',
+            offset: '0',
+          },
+        },
+        resPaged,
+        jest.fn()
+      );
+
+      expect(resPaged.json).toHaveBeenCalledWith(
+        expect.objectContaining({
+          success: true,
+          totalCount: 1921,
+          data: expect.arrayContaining([
+            expect.objectContaining({ id: 'u-p1', mobileNumber: '+919808494950' }),
+            expect.objectContaining({ id: 'u-p2', organizationName: 'Alpha Industrial' }),
+          ]),
+        })
+      );
+      expect(querySpy.mock.calls[0][1]).toEqual(
+        expect.arrayContaining(['%+919808494950%', '%919808494950%', 'Mode_1', 10, 0])
+      );
+
+      // Direct domainQueries.getBuyerAccountsPageFromDB coverage: PENDING_VERIFICATION, WhatsApp, exact plan, offset > 0 count fallback
+      jest.spyOn(pool, 'query')
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({ rows: [{ total_count: 55 }] });
+      const fallbackPage = await domainQueries.getBuyerAccountsPageFromDB({
+        status: 'PENDING_VERIFICATION',
+        plan: 'free_trial',
+        source: 'WhatsApp',
+        sortBy: 'organizationName',
+        sortOrder: 'asc',
+        offset: 50,
+      });
+      expect(fallbackPage).toEqual({ accounts: [], totalCount: 55, limit: 25, offset: 50 });
+
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(false);
+      await expect(domainQueries.getBuyerAccountsPageFromDB()).resolves.toEqual({ accounts: [], totalCount: 0 });
+
+      // Escapes LIKE wildcards safely and falls back to COUNT(*) when total_count is absent on rows
+      expect(identityQueries.escapeSqlLikePattern('50%_!test')).toBe('50!%!_!!test');
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+      querySpy.mockClear();
+      querySpy
+        .mockResolvedValueOnce({ rows: [{ user_uuid: 'u-w1', user_email: '50%_!test@corp.com', raw: null }] })
+        .mockResolvedValueOnce({ rows: [{ total_count: 1921 }] });
+      const wildcardPage = await domainQueries.getBuyerAccountsPageFromDB({ search: '50%_!test', limit: 25, offset: 0 });
+      expect(wildcardPage.totalCount).toBe(1921);
+      expect(querySpy.mock.calls[0][1]).toContain('%50!%!_!!test%');
+    });
   });
 });

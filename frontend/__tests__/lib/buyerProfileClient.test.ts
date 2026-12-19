@@ -784,10 +784,68 @@ describe('buyerProfileClient', () => {
     });
   });
 
+  describe('fetchBuyerAccountsPage', () => {
+    test('requests server-side paged and filtered buyer accounts with signal', async () => {
+      const controller = new AbortController();
+      global.fetch = jest.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          success: true,
+          data: [{ id: 'b-1', organizationName: 'Acme Corp', corporateEmail: 'acme@corp.com' }],
+          totalCount: 1921,
+        }),
+      });
+
+      const res = await buyerProfileClient.fetchBuyerAccountsPage({
+        search: '+919808494950',
+        mode: 'Mode_1',
+        status: 'ACTIVE_VERIFIED',
+        plan: 'paid',
+        source: 'WhatsApp',
+        sortBy: 'organizationName',
+        sortOrder: 'asc',
+        limit: 10,
+        offset: 20,
+        signal: controller.signal,
+      });
+
+      expect(res.success).toBe(true);
+      expect(res.totalCount).toBe(1921);
+      expect(res.data).toHaveLength(1);
+      const [url, init] = (global.fetch as jest.Mock).mock.calls[0];
+      expect(url).toContain('/api/buyer-accounts?');
+      expect(url).toContain('paged=1');
+      expect(url).toContain('search=%2B919808494950');
+      expect(url).toContain('offset=20');
+      expect(init.signal).toBe(controller.signal);
+    });
+
+    test('handles error responses and AbortError cleanly', async () => {
+      global.fetch = jest.fn().mockResolvedValue({
+        ok: false,
+        json: async () => ({ success: false, error: 'Validation failed' }),
+      });
+      const failRes = await buyerProfileClient.fetchBuyerAccountsPage();
+      expect(failRes).toEqual({ success: false, data: [], error: 'Validation failed' });
+
+      const abortErr = new Error('Aborted');
+      abortErr.name = 'AbortError';
+      global.fetch = jest.fn().mockRejectedValue(abortErr);
+      const abortRes = await buyerProfileClient.fetchBuyerAccountsPage({ search: '938' });
+      expect(abortRes).toEqual({ success: false, data: [], aborted: true });
+
+      global.fetch = jest.fn().mockRejectedValue(new Error('Network down'));
+      const netRes = await buyerProfileClient.fetchBuyerAccountsPage();
+      expect(netRes.success).toBe(false);
+      expect(netRes.error).toBe('Network down');
+    });
+  });
+
   test('the default export exposes the whole client surface', () => {
     expect(Object.keys(buyerProfileClient).sort()).toEqual([
       'addBuyerCredit',
       'expandCategorySelection',
+      'fetchBuyerAccountsPage',
       'fetchBuyerCommunications',
       'fetchBuyerCreditHistory',
       'fetchBuyerDirectoryKPIStats',

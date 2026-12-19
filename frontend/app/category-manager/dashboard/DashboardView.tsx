@@ -15,7 +15,7 @@ import {
   ShieldCheck,
   AlertTriangle,
 } from 'lucide-react';
-import { UI_STRINGS } from '@/lib/uiStrings';
+import { UI_STRINGS, formatString } from '@/lib/uiStrings';
 import { LOADING_INDICATOR_SIZES } from '@/lib/constants';
 import { LoadingState, LoadingValue, SyncingIndicator } from '@/app/components/LoadingIndicators';
 import {
@@ -57,6 +57,7 @@ export default function DashboardView() {
     vendorSubscriptions: 0,
     totalBuyers: 0,
     totalVendors: 0,
+    vendorLogins: 0,
     buyerRegistration: 0,
     vendorRegistration: 0,
     totalLogins: 0,
@@ -325,18 +326,23 @@ export default function DashboardView() {
     { type: 'vendor_subscriptions' as const, label: strings.kpi.vendorSubscriptions, count: kpi.vendorSubscriptions, isDark: false, bgClass: 'bg-white', textColor: 'text-[#92400E]', testId: 'kpi-card-vendor-subscriptions' },
   ], [strings, kpi]);
 
+  const vendorLoginsBadge = typeof kpi.vendorLogins === 'number'
+    ? formatString(strings.kpi.vendorLoginsSubtext, { count: kpi.vendorLogins.toLocaleString() })
+    : undefined;
+
   const row2Cards = useMemo(() => [
     { type: 'total_buyers' as const, label: strings.kpi.totalBuyers, count: kpi.totalBuyers, isDark: true, bgClass: 'bg-[#0B2545]', testId: 'kpi-card-total-buyers' },
-    { type: 'total_vendors' as const, label: strings.kpi.totalVendors, count: kpi.totalVendors, isDark: false, bgClass: 'bg-white', textColor: 'text-[#0F766E]', testId: 'kpi-card-total-vendors' },
+    { type: 'total_vendors' as const, label: strings.kpi.totalVendors, count: kpi.totalVendors, subtext: vendorLoginsBadge, isDark: false, bgClass: 'bg-white', textColor: 'text-[#0F766E]', testId: 'kpi-card-total-vendors' },
     { type: 'buyer_registration' as const, label: strings.kpi.buyerRegistration, count: kpi.buyerRegistration, isDark: false, bgClass: 'bg-white', testId: 'kpi-card-buyer-registration' },
-    { type: 'vendor_registration' as const, label: strings.kpi.vendorRegistration, count: kpi.vendorRegistration, isDark: false, bgClass: 'bg-white', textColor: 'text-[#881337]', testId: 'kpi-card-vendor-registration' },
+    { type: 'vendor_registration' as const, label: strings.kpi.vendorRegistration, count: kpi.vendorRegistration, subtext: vendorLoginsBadge, isDark: false, bgClass: 'bg-white', textColor: 'text-[#881337]', testId: 'kpi-card-vendor-registration' },
     { type: 'total_logins' as const, label: strings.kpi.totalLogins, count: kpi.totalLogins, isDark: true, bgClass: 'bg-[#131B45]', testId: 'kpi-card-total-logins' },
-  ], [strings, kpi]);
+  ], [strings, kpi, vendorLoginsBadge]);
 
   const renderKpiCard = (card: {
     type: CategoryManagerDashboardRecordType;
     label: string;
     count: number;
+    subtext?: string;
     isDark: boolean;
     bgClass: string;
     textColor?: string;
@@ -363,6 +369,11 @@ export default function DashboardView() {
           {card.count.toLocaleString()}
         </LoadingValue>
       </span>
+      {card.subtext && !isInitialMetricsLoad && (
+        <span className={`text-[11px] font-medium mt-1.5 ${card.isDark ? 'text-slate-300' : 'text-slate-500'}`}>
+          {card.subtext}
+        </span>
+      )}
     </div>
   );
 

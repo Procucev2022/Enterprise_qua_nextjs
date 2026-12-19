@@ -38,15 +38,16 @@ const mockFetchKPIStats = fetchSellerDirectoryKPIStats as jest.Mock;
 const S = UI_STRINGS.sellerDirectory;
 const LOADING = UI_STRINGS.loadingStates;
 const EMPTY_VALUE = UI_STRINGS.dataLoad.emptyCell;
-const COUNT_TITLES = [S.totalSuppliers, S.subscriptionVendors, S.networkSuppliers, S.buyerUploadedCard];
+const COUNT_TITLES = [S.totalSuppliersCatalog, S.registeredVendorAccounts, S.subscriptionVendors, S.networkSuppliers, S.buyerUploadedCard];
 // Copy the component writes inline rather than reading from UI_STRINGS.
 const SEARCHING_HINT = 'Searching...';
-const VERIFIED_ACTIVE_SUFFIX = 'Verified active';
 
 const STATS_UNAVAILABLE = { success: false };
 const DIRECTORY_STATS = {
   success: true,
   totalSuppliers: 600,
+  vendorLoginsCount: 180,
+  catalogOnlySuppliersCount: 420,
   subscriptionVendors: 120,
   networkSuppliers: 450,
   buyerUploaded: 150,
@@ -144,7 +145,7 @@ describe('SellersDirectory loading states', () => {
       expect(valueOf(title)).not.toHaveTextContent('0');
     });
     // The verified and free-tier subtexts wait with the counts they are derived from.
-    expect(within(cardOf(S.totalSuppliers)).getAllByTestId(LOADING_INDICATOR_TEST_IDS.value)).toHaveLength(2);
+    expect(within(cardOf(S.totalSuppliersCatalog)).getAllByTestId(LOADING_INDICATOR_TEST_IDS.value)).toHaveLength(2);
     expect(within(cardOf(S.subscriptionVendors)).getAllByTestId(LOADING_INDICATOR_TEST_IDS.value)).toHaveLength(2);
     // The average score and rating are spinners, not dashes.
     expect(within(cardOf(S.avgScore)).getAllByTestId(LOADING_INDICATOR_TEST_IDS.value)).toHaveLength(2);
@@ -178,8 +179,9 @@ describe('SellersDirectory loading states', () => {
     stats.resolve(DIRECTORY_STATS);
     await flushPromises();
 
-    expect(valueOf(S.totalSuppliers)).toHaveTextContent('600');
-    expect(within(cardOf(S.totalSuppliers)).getByText(`500 ${VERIFIED_ACTIVE_SUFFIX}`)).toBeInTheDocument();
+    expect(valueOf(S.totalSuppliersCatalog)).toHaveTextContent('600');
+    expect(within(cardOf(S.totalSuppliersCatalog)).getByText(formatString(S.catalogOnlySubtext, { verified: '500', catalogOnly: '420' }))).toBeInTheDocument();
+    expect(valueOf(S.registeredVendorAccounts)).toHaveTextContent('180');
     expect(valueOf(S.subscriptionVendors)).toHaveTextContent('120');
     expect(within(cardOf(S.subscriptionVendors)).getByText(formatString(S.freeTierSubtext, { count: '480' }))).toBeInTheDocument();
     expect(valueOf(S.networkSuppliers)).toHaveTextContent('450');
@@ -205,8 +207,8 @@ describe('SellersDirectory loading states', () => {
     vendors.resolve(vendorPage([NETWORK_VENDOR]));
     await flushPromises();
 
-    expect(valueOf(S.totalSuppliers)).toHaveTextContent('2');
-    expect(within(cardOf(S.totalSuppliers)).getByText(`1 ${VERIFIED_ACTIVE_SUFFIX}`)).toBeInTheDocument();
+    expect(valueOf(S.totalSuppliersCatalog)).toHaveTextContent('2');
+    expect(within(cardOf(S.totalSuppliersCatalog)).getByText(formatString(S.catalogOnlySubtext, { verified: '1', catalogOnly: '2' }))).toBeInTheDocument();
     expect(valueOf(S.networkSuppliers)).toHaveTextContent('1');
     expect(valueOf(S.buyerUploadedCard)).toHaveTextContent('1');
     expect(within(cardOf(S.avgScore)).getByText('75')).toBeInTheDocument();
@@ -220,7 +222,7 @@ describe('SellersDirectory loading states', () => {
     await flushPromises();
 
     COUNT_TITLES.forEach((title) => expect(valueOf(title)).toHaveTextContent('0'));
-    expect(within(cardOf(S.totalSuppliers)).getByText(`0 ${VERIFIED_ACTIVE_SUFFIX}`)).toBeInTheDocument();
+    expect(within(cardOf(S.totalSuppliersCatalog)).getByText(formatString(S.catalogOnlySubtext, { verified: '0', catalogOnly: '0' }))).toBeInTheDocument();
     expect(within(cardOf(S.avgScore)).getByText(EMPTY_VALUE)).toBeInTheDocument();
     expect(within(cardOf(S.avgScore)).getByText(`★ ${EMPTY_VALUE}`)).toBeInTheDocument();
     expect(valueOf(S.quotedOpportunities)).toHaveTextContent('0');
@@ -243,7 +245,7 @@ describe('SellersDirectory loading states', () => {
 
     expect(screen.getByText(SEARCHING_HINT)).toBeInTheDocument();
     expect(screen.getByText(String(NETWORK_VENDOR.name))).toBeInTheDocument();
-    expect(valueOf(S.totalSuppliers)).toHaveTextContent('1');
+    expect(valueOf(S.totalSuppliersCatalog)).toHaveTextContent('1');
     expect(screen.queryByTestId(LOADING_INDICATOR_TEST_IDS.tableRow)).not.toBeInTheDocument();
 
     requery.resolve(vendorPage([NETWORK_VENDOR]));
@@ -299,7 +301,7 @@ describe('SellersDirectory loading states', () => {
     await screen.findByText(String(NETWORK_VENDOR.name));
     await flushPromises();
 
-    expect(valueOf(S.totalSuppliers)).toHaveTextContent('2');
+    expect(valueOf(S.totalSuppliersCatalog)).toHaveTextContent('2');
     expect(valueOf(S.networkSuppliers)).toHaveTextContent('1');
     expect(screen.queryByTestId(LOADING_INDICATOR_TEST_IDS.value)).not.toBeInTheDocument();
   });

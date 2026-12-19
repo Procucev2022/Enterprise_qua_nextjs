@@ -11572,4 +11572,685 @@ Strict Code-Reuse & Architecture Constraints:
 
 ```text
 pass all the coverages and gemini pr and if any conversation
+continue
+```
+
+---
+
+## 2026-12-16T05:00:00+05:30
+
+```text
+continue give me the pr
+```
+
+---
+
+## 2026-12-16T05:10:00+05:30
+
+```text
+Why not update run locally the code is not pulled or not merged yet i want to run locally first with update ececl format
+```
+
+---
+
+## 2026-12-16T05:25:00+05:30
+
+```text
+Tell me where is thid currency change option is there
+```
+
+---
+
+## 2026-12-16T10:30:00+05:30
+
+```text
+# Task: Update "Others" Currency to Currency Name + Currency Code (No Symbol), Apply Header Tags, Column Renames, and Dual Excel Formats
+
+## Strict Rules
+1. Preset vs. "Others" Currency Rules:
+   - 5 Presets: INR (₹) (Default), USD ($), EUR (€), GBP (£), AED — use <CODE>, <SYMBOL> in headers (e.g., INR, ₹, EUR, €, or AED).
+   - "Others" (Custom Currency): Ask only for Currency Name and Currency Code — do not show, ask for, or store a Currency Symbol for "Others".
+2. Reuse Existing Code: Update existing files (constants.js, constants.ts, types.ts, ManualRFQModal.tsx, ingestion-wizard.tsx, RFQEditModal.tsx, SharedBidComparisonMatrix.tsx, bidComparisonExport.ts, quotation-form.tsx, rfq-details.tsx, opportunity-feed.tsx, storeService.js, rfqController.js, mailerService.js, transactionalEmailTemplates.js, emailGatewayService.js).
+3. Quality Gate: Pass >= 90% per-file coverage (Statements, Branches, Functions, Lines) on all modified files, tsc --noEmit, and next lint.
+
+1. Currency Selector & "Others" Input Fields (Currency Name + Currency Code Only)
+2. Header Tag Format & Numeric Formatting
+3. Column Renames, NA on 1st Bid, and Dual Excel Formats
+4. Verification
+
+create the pr and pass all the checks
+```
+
+---
+
+## 2026-12-16T12:15:00+05:30
+
+```text
+continue
+```
+
+---
+
+## 2026-12-16T13:17:48+05:30
+
+```text
+is it done
+```
+
+---
+
+## 2026-12-16T13:06:17+05:30
+
+```text
+continue?
+```
+
+## 2026-12-16T12:58:19+05:30
+
+```text
+create the pr and pass all the coverages pr checks and gemini check and conversations also
+```
+
+## 2026-12-16T13:06:28+05:30
+
+```text
+continue
+```
+
+---
+
+## 2026-12-16T13:18:01+05:30
+## 2026-12-16T13:30:45+05:30
+
+\	ext
+continue
+\\n
+## 2026-12-16T15:47:42+05:30
+
+\	ext
+continu
+\\n
+## 2026-12-16T15:41:07+05:30
+
+\	ext
+if it possible create the new pr and ready to merge in test-v3
+\\n
+## 2026-12-16T15:47:49+05:30
+
+\	ext
+continuw
+\\n
+## 2026-12-16T18:03:55+05:30
+
+\	ext
+continue please completed this very fast
+\\n
+## 2026-12-16T15:51:29+05:30
+
+\	ext
+continue very fast as soon as ppossible still running from 12 hours
+\\n
+## 2026-12-16T18:43:47+05:30
+
+\	ext
+How much time it taken please completed it rasie pr and ready to merge in test-v3
+\\n
+## 2026-12-17T12:20:44+05:30
+```text
+We don't need to store any Frontend logs if any especially in the database. Add this feature to delete frontend logs from anywhere in the application to be deleted. Logs should only be stored in cloudflare default logs
+```
+---
+## 2026-12-17T13:15:18+05:30
+```text
+Don't we have any frontend env file setuped in this code for localhost running?
+```
+---
+## 2026-12-17T13:27:22+05:30
+```text
+Too many unnecessary API call hits are happening, Can you please check & optimize
+```
+---
+## 2026-12-17T14:08:31+05:30
+```text
+Some error in searching the pincode, Can you check logs & fix it [screenshot: RFQ Details & Delivery Terms, Pincode / Zipcode "251002" marked Invalid with "Could not verify this PIN code with the postal records service. Check your connection and try again."]
+```
+---
+
+## 2026-12-17T15:00:31+05:30
+
+```text
+Can we integrate or access this API without SSL certifcate as well. Any work around if possible
+```
+
+---
+
+## 2026-12-17T15:09:07+05:30
+
+```text
+Any other workaround we have?
+```
+
+---
+
+## 2026-12-17T15:40:20+05:30
+
+```text
+ok, i would propose, first existing solution "postalpincode.in" api , then as a backup, option 1 , then one more backup as option 3.
+```
+
+---
+## 2026-12-16T21:53:20+05:30
+
+```text
+Fix the post-deploy offline payment mode activation bug on branch fix/offline-payment-mode-and-history across ALL account types (Buyer, Seller/Vendor, Dual/Hybrid accounts, and Organization parent + sub-accounts/team members), and enforce an end-to-end upload-to-approval pipeline so EVERY future offline payment upload and approval automatically updates both `mode` and `subscription_mode` (`subscriptionMode`).
+
+Currently, uploading and approving an offline payment (e.g., ₹49,999.99 for Mode 3) records `PAID` in Billing History and shows `Mode 3` in the approval modal, but the account's `mode` and `subscription_mode` remain stuck on `Mode 1` ("Active Plan: Mode 1" on the dashboard).
+
+1. Upload / Submission Contract (Future Offline Payments):
+   - Inspect offline payment submission endpoints, `validationSchemas.js`, `BuyerDossierDrawer.tsx`, and `SupplierDossierDrawer.tsx`.
+   - Ensure every future offline payment upload saves the selected target mode (`Mode 1`, `Mode 2`, `Mode 3`) as a validated, first-class structured field (`target_mode` / `subscription_mode`) on the approval task record in addition to the `[Mode X • ...]` justification metadata.
+   - Reject offline payment uploads at submission time if the target mode is missing or invalid.
+
+2. Unified Approval & Multi-Account Activation (`internalTaskQueries.js`, `buyerAccountController.js`, `vendorDossierExtensions.js`, `constants.js`):
+   - Inspect `approveCreditTaskInD1`, all supplier/vendor approval queries, and all profile/dashboard/auth endpoints.
+   - Create one canonical mode resolver `resolveCanonicalSubscriptionMode(task)` that reads structured task fields (`subscription_mode`, `target_mode`, `mode`) first and falls back to parsing `[Mode X • ...]` from the justification string.
+   - Create one shared atomic activation helper `applySubscriptionModeToAllAccounts(...)` executed inside the SAME DB transaction/batch that inserts the `PAID` ledger transaction (`buyer_credit_transactions` / supplier ledger) and updates balance:
+     a) Buyer accounts: update BOTH `mode` and `subscription_mode` (+ `updated_at`) on `buyers`, linked `users`, `organizations`/`companies`, and `subscriptions`.
+     b) Seller / Vendor / Supplier accounts: update BOTH `mode` and `subscription_mode` (+ `updated_at`) on `vendors`/`suppliers`, linked `users`, `organizations`/`companies`, and `subscriptions`.
+     c) Dual / Hybrid accounts: update the targeted role record and linked organization/user subscription state consistently.
+     d) Organization / Company sub-accounts: propagate `mode` and `subscription_mode` to all child `users` / member accounts under the approved `organization_id` / `company_id`.
+   - Fail the approval transaction if a mode-bearing offline payment cannot resolve or persist the target mode—never allow a `PAID` ledger row to commit while leaving `mode` or `subscription_mode` unchanged.
+   - Run `check:db-schema-parity` and `test:db-schema-parity` to verify D1 and PostgreSQL column parity across all account tables.
+
+3. Live API Serialization & Frontend Cache Refresh:
+   - Ensure `/auth/me`, `/buyer/profile`, `/vendor/profile`, `/buyer/dashboard`, and `/vendor/dashboard` read `mode` and `subscriptionMode` from live DB columns (not stale JWT/session claims) and return synchronized values.
+   - Update the top navbar `Active Plan` pill, `BuyerDossierDrawer.tsx`, `SupplierDossierDrawer.tsx`, `ApprovalsDashboard.tsx`, and `internal-tasks.tsx` so approving an offline payment invalidates cached account/profile state and immediately displays the new plan mode across Buyer, Seller, Dual, and Sub-account views without requiring re-login.
+
+4. End-to-End Regression Tests for Future Uploads & All Account Types:
+   - Add parameterized unit and integration tests covering the full future workflow (`upload offline payment` -> `pending task with structured target_mode` -> `approve` -> `DB & API & UI verification`) across Buyer, Seller/Vendor, Dual/Hybrid, and Organization + Sub-account users, including sequential upgrades (Mode 1 -> Mode 2 -> Mode 3) and 2-decimal amounts (e.g., 49999.99).
+   - Assert in every test that: (a) Billing History shows `PAID`, (b) BOTH `mode` and `subscription_mode` update to the uploaded target mode across all relevant DB tables, (c) `/auth/me`, profile, and dashboard APIs return the updated `subscriptionMode` and `mode` for parent and sub-accounts, and (d) the UI `Active Plan` badge renders the new mode.
+
+
+After all done create the pr and pass all the coverages and ready to merge in test-v3
+```
+
+---
+
+### Prompt 531
+
+**Timestamp**: 2026-12-17T13:14:45+05:30
+
+```text
+why it is showing DB Error please fix in 5 minutes because approve the credits are working?
+**Timestamp**: 2026-12-17T10:30:37+05:30
+
+```text
+identify the root cause of this issue first 
+Inspect the entire RFQ credit, billing, subscription tier, and credit-approval codebase (frontend components/hooks, backend APIs/services, database tables/migrations, and ledger/transaction logic) to find why vendor RFQ credit counts are out of sync (`1081` in navbar vs. `1078` in billing/usage summary, `83` balance after a `100` credit top-up, `22 USED` vs. visible ledger entries, stale `Current Available Balance` in credit approval tasks, and credit consumption on an `UNLIMITED` plan tier).
+
+Fix the root causes cleanly, reconcile existing records safely, and add strict safeguards so this issue cannot recur.
+
+### 1. Root-Cause Audit & Single Source of Truth
+- Trace every place where vendor RFQ credits are stored, read, credited, debited, or displayed:
+  - Top navigation bar credit badge (`RFQ Credits`)
+  - Vendor Billing & RFQ Credit History page (`/vendor/billing-history?tab=credits`, `Available RFQ Credits`, `Total Credits Allocated`, `Credits Consumed`, and transaction table)
+  - Credit Management approval/task drawers (`Current Available Balance` and `Projected Post-Approval Balance`)
+  - Quotation unlock / submission / top-up handlers
+- Identify why top-ups, deductions, and summary counters diverge (e.g., direct balance column mutations not wrapped in a transaction with ledger inserts, duplicate/missing ledger entries, stale cached responses, or differing formulas between `allocated - consumed` and `availableBalance`).
+
+### 2. Fix Credit Accounting, Ledger Integrity & Unlimited Plan Behavior
+- **Atomic Ledger + Balance Updates:** Wrap all credit top-ups, reversals, and consumption deductions in a single database transaction that writes an immutable ledger entry (with `balanceBefore`, `delta`, `balanceAfter`, `idempotencyKey` / `taskId` / `referenceId`, and `status`) and updates the account balance atomically.
+- **Idempotency & Concurrency Protection:** Prevent duplicate credit additions or double deductions from retries, double-clicks, or concurrent approval task executions using unique idempotency/transaction keys and row-level locking (`SELECT ... FOR UPDATE` or atomic conditional updates).
+- **Consistent Read Model:** Ensure the top navbar badge, Billing & RFQ Credit History cards (`Available RFQ Credits`, `Total Credits Allocated`, `Credits Consumed`), and Credit Management approval tasks read from the same authoritative reconciled source (and invalidate/refetch relevant client caches immediately after top-up approval or credit consumption).
+- **Verify `UNLIMITED` Plan Tier Rules:** Check how `UNLIMITED` (`Open Marketplace`) tier entitlements are supposed to behave—either bypass credit deductions/0-credit blocking when the account/plan is truly unlimited, or clarify/enforce plan tier vs. credit quota rules consistently across backend and UI.
+
+### 3. Safe Reconciliation & Automated Regression Tests
+- Provide a safe, idempotent reconciliation/backfill script or migration check (with dry-run support) to audit and reconcile inconsistent ledger/balance entries without corrupting valid `COMPLETED` transactions.
+- Add unit and integration tests covering:
+  - Top-up (`+100`, `+1000`) and deduction (`-1`, `0`) transactions keeping navbar, billing summary, ledger `balanceAfter`, and approval task balances strictly equal.
+  - Retry/duplicate top-up or unlock requests remaining idempotent.
+  - `UNLIMITED` tier accounts not getting stuck at `0` credits or unexpectedly losing credits.
+- Run type-checking, linting, and test suites, and summarize every root cause found, every file changed, and how future drift is prevented.
+
+
+Create the pr and pass all the coverages
+```
+
+---
+
+### Prompt 532
+
+**Timestamp**: 2026-12-17T13:08:56+05:30
+
+```text
+pass all the covergaes very fast in 10minutes only
+```
+
+---
+
+### Prompt 533
+
+**Timestamp**: 2026-12-17T13:23:28+05:30
+
+```text
+Solve gemini pr check and conversation resolve also pass all the coverages in 10 minutes
+```
+
+---
+
+### Prompt 535
+
+**Timestamp**: 2026-12-17T15:15:28+05:30
+
+```text
+Fix the vendor count mismatch (e.g., 71 vs. 9 vs. 28) and initial login count flicker (e.g., flashing 72 before settling to 28) permanently by analyzing and reusing existing database tables only—do NOT create new tables or unnecessary shadow schemas:
+
+1. Reuse Existing DB Tables & Single Canonical Count Query:
+- Audit all backend endpoints and frontend helpers computing `Your Vendors` (`Total Buyer Uploaded Vendors`), Vendor Directory totals, invited vendor counts, quote counts, and category/RFQ breakdowns.
+- Replace separate or diverging queries with one shared, authoritative backend aggregation function querying the existing tables directly, strictly scoped by `buyer_id`/`tenant_id` and identical `status`/`source`/filter rules—no hidden pagination caps or mismatched `Buyer Vendor` vs. `Internal Vendor` filters.
+
+2. Eliminate Count Flickering & Post-Load Swaps:
+- Remove stale cached state, unfiltered fallback renders, and out-of-order request races that flash a wrong count on login before overwriting it later.
+- Show a clean loading skeleton on count cards until the authoritative backend response for the active scope arrives, and ignore stale responses from older request/filter keys.
+
+3. Sub-5s Login/Overview & <= 2s Tab/Page Load:
+- Add targeted composite indexes on existing tables (`buyer_id`/`tenant_id`, `status`, `source`, `category`, `created_at`), run independent queries in parallel with lean projections, and lazy-load non-active tabs (`Suppliers`, `Quote intelligence`, `RFQs`, `AI activity`) and individual pages so login/Overview renders in <= 5s and individual tabs/pages load in <= 2s.
+
+4. Prevent Regressions:
+- Add automated API/integration parity tests verifying that `Vendor Directory` totals and `Suppliers` (`Your Vendors`) return the exact same count for the same buyer and filter scope, and document the single-source-of-truth count contract.
+```
+
+### Prompt 536
+- **Timestamp**: 2026-12-17 15:47:17 IST
+- **User Prompt**:
+```text
+continue onces done run locally
+```
+
+### Prompt 537
+- **Timestamp**: 2026-12-17 16:45:06 IST
+- **User Prompt**:
+```text
+create the pr and pass all the covergaes in 10 min
+```
+
+### Prompt 538
+- **Timestamp**: 2026-12-17 21:20:52 IST
+- **User Prompt**:
+```text
+Find the root cause  of why the accou t account is not match and  while searching also the account not showing
+don't change the code just analsize and give me the desciption of the root cause
+```
+
+### Prompt 539
+- **Timestamp**: 2026-12-17 21:37:17 IST
+- **User Prompt**:
+```text
+Fix the Buyer/RFQ count mismatch, both search bugs (`/admin/internal-tasks?tab=buyers` and `/admin/infra-control`), and audit/harden `Buyer <-> Vendor` conversion across EVERY database table and cache layer—without re-introducing Cloudflare D1 overload (`SQLITE_BUSY`) and while reusing existing code.
+
+### 1. Reconcile Counts (`1936` vs `1921` Buyers, and `100` vs `341` RFQs)
+- Inspect `getBuyerDirectoryKPIStatsFromDB` (`directoryKPIQueries.js`), `getLiveAdminCounts` (`adminAccountsQueries.js`), and the `TOTAL RFQS` / `FREE RFQS` / `PAID RFQS` queries powering `/admin/internal-tasks?tab=buyers`.
+- **Single Source of Truth for Buyers & Vendors:**
+  - Report the exact count of active buyers in `"user"` JOIN `role` (and check the 15-row delta in `buyer_accounts`: run a diagnostic query listing `buyer_accounts` rows that have no matching buyer UUID in `"user"`, duplicate emails, or vendor role UUIDs; report those rows before deleting anything destructive).
+  - Update `getBuyerDirectoryKPIStatsFromDB` so `TOTAL BUYERS` matches `getLiveAdminCounts` by joining against active buyer identities in `"user"` (instead of only excluding matching vendor UUIDs via `buyer_accounts.id`), and align `TOTAL RFQS` (`FREE` / `PAID`) with the real live `rfqs` table count (`341`, not a capped `100`-row slice).
+- **Synchronized Cache Invalidation:**
+  - Whenever an account is created, converted, or deleted, invalidate ALL affected cache layers together: `queryCache` tags (`user`, `buyer_accounts`, `vendors`, `rfqs`) AND the R2 KPI snapshot used by `directoryKPIQueries.js`.
+
+### 2. Fix Search in Buyers Directory (`/admin/internal-tasks?tab=buyers`)
+- Replace client-side filtering over the 500-row capped `buyerAccounts` array in `buyers-directory.tsx` with **server-side debounced (`450 ms`) + `AbortController` search & pagination** backed by `GET /api/buyer-accounts` (while keeping `store.tsx` hydration caps intact so `/api/bootstrap` stays fast).
+- Add **phone number** search alongside company name, contact person, email, and city, and update the search placeholder to reflect phone search.
+- Return `totalCount` from the backend query so pagination covers all `1921+` buyers, not just the newest `500`.
+
+### 3. Fix Search in Azure Infrastructure & AI (`/admin/infra-control`) Without Overloading D1
+- Inspect `buildAdminAccountSearchFilter` (`adminAccountsQueries.js`) and `ADMIN_ACCOUNT_LIMITS.MIN_SEARCH_LENGTH`.
+- **Phone Search (handles `+91`, spaces, dashes, and non-`+91` prefixes like `+9876543234567`):**
+  - Do NOT rely solely on `u.phone >= '9808494950'`. Add a normalized digits column (`phone_digits` — digits only, indexed via `idx_user_phone_digits`, plus last-10-digit suffix index or query covering both exact digits and `+91` + digits) so searching `9808494950`, `+919808494950`, or `9381877098` uses an index and returns matching rows fast.
+- **Substring / Non-Email / Middle-Word Search (without unindexed full-table scans):**
+  - Notice `Email` can hold non-email legacy strings like `beherachandan` and `chandan solutions`, and users search middle words (`solutions`, `chandan`, `@procucev.com`).
+  - Use a D1-safe indexed approach (check whether SQLite FTS5 trigram/unicode61 is supported in this D1 environment; if supported, maintain a lightweight FTS index for `"user"`/`organization` search tokens synced on write; otherwise, combine indexed prefix/range queries on `u.email`, `u.username`, `u.full_name`, `o.organization_name`, and `phone_digits` with an indexed token/domain lookup or bounded fallback that stays under D1 CPU/row limits with `LIMIT 250`).
+  - Lower `MIN_SEARCH_LENGTH` only where safe (or show a clear helper hint if `< 2` chars).
+
+### 4. Audit & Verify `Buyer <-> Vendor` Conversion Across ALL Database Tables
+- Inspect the `convertAccountRole` controller/query AND list every table in the schema referencing users, buyers, vendors, or organizations (`"user"`, `role`, `organization`, `buyer_accounts`, `vendors` / `vendor_profiles` / `suppliers`, `rfqs`, `rfq_quotes` / `quotes`, `subscriptions`, `payment_dues`, `documents`, `internal_tasks`, `tickets`, `approvals`, `sessions`, `audit_logs`).
+- Verify and report in your summary whether conversion updates EVERY relevant table atomically (using `db.batch([...])` on Cloudflare D1 — no `BEGIN TRANSACTION`):
+  1. Updates `"user".role_uuid` (and `updated_ts`) to the target role's exact UUID from `role`.
+  2. Updates `organization` role/type columns if present—without overwriting shared organizations belonging to other users.
+  3. **CRITICAL:** Scope removals/upserts in `buyer_accounts` and `vendors`/supplier tables strictly by **`user.uuid` (never by phone number)**, because multiple distinct accounts share the same phone number (`+919808494950` across `test1..test5`, `+918984483769` across `cyz` and `Veera&Chandan Solutions`).
+  4. Handles historical foreign keys safely (e.g., `rfqs`, `quotes`, `payments`, `documents`) so converting a buyer/vendor never orphans or breaks existing records.
+  5. Revokes active JWT sessions for that `user.uuid`.
+  6. Writes an immutable SHA-256 entry to `audit_logs`.
+  7. Invalidates all cache tags (`user`, `buyer_accounts`, `vendors`, `rfqs`) + R2 KPI snapshot.
+- Fix any table or cache layer missed by the current conversion logic, and keep a diagnostic check/test proving round-trip `Buyer -> Vendor -> Buyer` leaves zero duplicate rows in `buyer_accounts` or `vendors`.
+
+### 5. Tests & Quality Gate
+- Add/update Jest tests in `backend/__tests__/` and `frontend/__tests__/` covering:
+  - Buyer count parity across `directoryKPIQueries` and `adminAccountsQueries`, plus `TOTAL RFQS` parity,
+  - Server-side search + phone search + pagination on `buyers-directory.tsx`,
+  - `+91` phone search, non-`+91` phone search, `@domain`, and middle-word search (`solutions`, `chandan`) on `infra-control`,
+  - Full multi-table `Buyer -> Vendor -> Buyer` round-trip verification ensuring sibling accounts sharing a phone number are untouched.
+- Run `npm run qc` and ensure >= 90% coverage across statements, branches, functions, and lines.
+```
+
+### Prompt 540
+- **Timestamp**: `2026-12-17T23:55:18+05:30`
+- **Prompt**:
+```text
+continue
+```
+
+### Prompt 541
+- **Timestamp**: `2026-12-18T00:55:37+05:30`
+- **Prompt**:
+```text
+Pass all the conversations and conflicts also
+```
+
+### Prompt 542
+- **Timestamp**: `2026-12-18T09:12:46+05:30`
+- **Prompt**:
+```text
+gemini pr check failed please fix this
+---
+
+### Prompt 538
+
+**Timestamp**: 2026-12-18T11:33:50+05:30
+
+```text
+Keep the exact existing UI design, colors (#0B63F6, #F4F7FB, #FFFFFF, #0F172A), Inter typography, 100% full-width layout with minimal side margins, zero horizontal overflow across zoom levels, sidebar navigation, and existing database query logic:
+
+1. Buyer Dashboard — Suppliers Tab (`/buyer/dashboard`):
+- In both Row 1 vendor count cards (50/50 layout), remove only the subtext line displayed directly below the count:
+  - Under `Your Vendors`, remove `Total Buyer Uploaded Vendors • [N] Quotes Received`.
+  - Under `Procucev Network Vendors`, remove `Total Network Vendors Available • [N] Quotes Sourced`.
+- Keep headings, live numeric counts, card dimensions, top KPI strip, Row 2 invited vendor cards, and Row 3 category pie charts completely unchanged.
+
+2. Create RFQ Page — Line Items Specification (`/buyer/ingestion-wizard`):
+- Remove `max-h-*`, fixed `height`, `overflow-y: auto`, `overflow-y: scroll`, and `overflow: hidden` from the Section 2 ("2. Line Items Specification") card, table wrapper, and tbody/list container so all uploaded line items (49, 50, 100+ rows) render directly in the main page flow with NO inner vertical scrollbar, scrolling naturally down the full browser page to Section 3 ("3. Select Sourcing Mode") and the bottom action bar.
+- Keep `overflow: visible` on the table wrapper and render the expanded `ITEM DESCRIPTION` editor (plus Category/Division dropdowns) via a React portal to `document.body` using `position: fixed`, high `z-index`, and viewport-clamped positioning so the full box and `Done` control are never clipped by row or card borders.
+- Auto-focus the active input/textarea on open, enforce visible `caret-color: #0F172A` with no negative text indent or overlapping backdrop, and display typed text immediately as the buyer types.
+
+
+Create the pr and pass all the covergaes and gemini pr check and Conversation conflicts and run locally and ready to merge in test-v3
+```
+
+---
+
+### Prompt 539
+
+**Timestamp**: 2026-12-18T12:06:04+05:30
+
+```text
+continu
+```
+
+---
+
+### Prompt 540
+
+**Timestamp**: 2026-12-18T12:51:10+05:30
+
+```text
+continue All donr?
+```
+
+---
+
+### Prompt 541
+
+**Timestamp**: 2026-12-18T13:17:11+05:30
+
+```text
+continue
+```
+
+---
+
+### Prompt 542
+
+**Timestamp**: 2026-12-18T13:30:37+05:30
+
+```text
+continue
+```
+
+### Prompt 543
+- **Timestamp**: `2026-12-18T10:28:23+05:30`
+- **Prompt**:
+```text
+check the account count is smae in Action center and admin dashboard
+```
+
+### Prompt 544
+- **Timestamp**: `2026-12-18T10:49:12+05:30`
+- **Prompt**:
+```text
+run locally
+```
+
+### Prompt 545
+- **Timestamp**: `2026-12-18T11:20:40+05:30`
+- **Prompt**:
+```text
+Run a read-only diagnostic on the Vendor count gap (`110,958` vs `633,874`) in dev Cloudflare D1 (`enterprise-qua-d1`), align the `Vendor Accounts (With Login)` count across all screens, and fix the remaining `+15` Buyer count gap in `categoryManagerDashboardController.js`. Do NOT delete any rows from `vendors` or `buyer_accounts`.
+
+### 1. Read-Only Diagnostic on Dev D1 (`vendors` vs `"user"` & `633,804 + 72 = 633,876`)
+Report exact counts from dev D1 (`3e7bf79b-c24d-406d-9d66-b42d56e4c5ad`):
+1. Total rows in `vendors` vs `vendor_stat_snapshots` (+ recent rows delta) vs `KPI_R2_KEYS.SELLER` cached value.
+2. How many `vendors` rows have a matching vendor login in `"user" u JOIN role r` (`VENDOR_ROLE_SQL_LIST`) vs how many `vendors` rows have NO matching `"user"` login (catalog-only), and how many `"user"` vendor logins have NO matching `vendors` row.
+3. Explain why `NETWORK SUPPLIERS (633,804) + BUYER UPLOADED (72) = 633,876` exceeds `TOTAL SUPPLIERS (633,874)` by `2` (overlap between flags vs stale snapshot/cache).
+4. List any duplicate `vendors` records sharing identical email/company (for example `cyz` entries) without modifying data.
+
+### 2. Reconcile Vendor Counts in UI & Queries (`directoryKPIQueries.js`, `vendors-directory`, `categoryManagerDashboardController.js`)
+- Keep all `633,874` catalog rows intact and searchable in `vendors`, while reusing `getLiveAdminCounts` / `VENDOR_ROLE_SQL_LIST` (`"user" JOIN role`) so every portal screen shows the EXACT same vendor login count (`110,958`):
+  - **Vendors Directory (`tab=sellers`)**: Clearly display **Registered Vendor Accounts (With Login)**: `110,958` (matching `/admin/infra-control` 1:1) alongside **Total Suppliers (Catalog)**: `633,874` (and catalog-only count), plus verify/fix the `2`-row overlap in `NETWORK SUPPLIERS` + `BUYER UPLOADED`. Add an optional account filter (`All Suppliers`, `With Login Account`, `Catalog Only`) if supported by the existing seller query path.
+  - **Infra Control (`/admin/infra-control`)**: Keep `110,958` labeled clearly as **Vendor Logins** (with **Buyer Logins: 1,921**), matching Vendors Directory's login count 1:1.
+  - **Admin & CM Dashboard (`/admin/dashboard`, `/category-manager/dashboard`)**: Label `633,874` as **Total Suppliers (Catalog)** and surface **Vendor Logins** (`110,958`) so dashboards and directories are unambiguous.
+
+### 3. Finish Buyer Count Parity on Dashboard (`categoryManagerDashboardController.js`)
+- Update `loadDashboardMetricsFromDB` and `loadDashboardRecordsFromDB` to count/fetch buyers from `"user" u JOIN role r` (`BUYER_ROLE_NAMES` / `BUYER_ROLE_SQL_LIST`), matching `directoryKPIQueries.js` (`1,921`), `Buyers Directory` (`1,921`), and `Infra Control` (`1,921`).
+
+### 4. Cache Sync & Tests
+- Verify `createAccount` / `convertAccountRole` / `deleteAccount` in `adminAccountsController.js` invalidate `KPI_R2_KEYS.SELLER` and `vendor_stat_snapshots` (or rebuild delta) alongside `user`, `buyer_accounts`, `vendors`, and `rfqs` cache tags.
+- Add real `node:sqlite` (`createD1SqliteDatabase`) tests in `backend/__tests__/` verifying:
+  - Vendor login count matches identically across `getLiveAdminCounts`, `getSellerDirectoryKPIStatsFromDB`, and Dashboard metrics even when catalog-only `vendors` rows exist.
+  - Buyer count matches identically across all three even when orphan `buyer_accounts` rows exist.
+- Update affected frontend Jest tests for the clarified KPI labels, then run `npm run qc` (>= 90% per-file coverage across statements, branches, functions, lines).
+
+
+check and fix this and merge the changes in the same pr 689
+```
+
+### Prompt 546
+- **Timestamp**: `2026-12-18T12:06:14+05:30`
+- **Prompt**:
+```text
+continue
+```
+
+### Prompt 547
+- **Timestamp**: `2026-12-18T13:30:59+05:30`
+- **Prompt**:
+```text
+DO it fast it already running from 24 hours please completed?
+```
+
+### Prompt 548
+- **Timestamp**: `2026-12-18T14:40:31+05:30`
+- **Prompt**:
+```text
+How much time it take to completed this it is running from last night?
+```
+
+### Prompt 549
+- **Timestamp**: `2026-12-18T16:32:47+05:30`
+- **Prompt**:
+```text
+continu
+```
+
+### Prompt 550
+- **Timestamp**: `2026-12-18T17:40:41+05:30`
+- **Prompt**:
+```text
+All done? updated code is in this that pr
+```
+
+### Prompt 543
+- **Timestamp**: `2026-12-18T10:28:23+05:30`
+- **Prompt**:
+```text
+check the account count is smae in Action center and admin dashboard
+```
+
+### Prompt 544
+- **Timestamp**: `2026-12-18T10:49:12+05:30`
+- **Prompt**:
+```text
+run locally
+```
+
+### Prompt 545
+- **Timestamp**: `2026-12-18T11:20:40+05:30`
+- **Prompt**:
+```text
+Run a read-only diagnostic on the Vendor count gap (`110,958` vs `633,874`) in dev Cloudflare D1 (`enterprise-qua-d1`), align the `Vendor Accounts (With Login)` count across all screens, and fix the remaining `+15` Buyer count gap in `categoryManagerDashboardController.js`. Do NOT delete any rows from `vendors` or `buyer_accounts`.
+
+### 1. Read-Only Diagnostic on Dev D1 (`vendors` vs `"user"` & `633,804 + 72 = 633,876`)
+Report exact counts from dev D1 (`3e7bf79b-c24d-406d-9d66-b42d56e4c5ad`):
+1. Total rows in `vendors` vs `vendor_stat_snapshots` (+ recent rows delta) vs `KPI_R2_KEYS.SELLER` cached value.
+2. How many `vendors` rows have a matching vendor login in `"user" u JOIN role r` (`VENDOR_ROLE_SQL_LIST`) vs how many `vendors` rows have NO matching `"user"` login (catalog-only), and how many `"user"` vendor logins have NO matching `vendors` row.
+3. Explain why `NETWORK SUPPLIERS (633,804) + BUYER UPLOADED (72) = 633,876` exceeds `TOTAL SUPPLIERS (633,874)` by `2` (overlap between flags vs stale snapshot/cache).
+4. List any duplicate `vendors` records sharing identical email/company (for example `cyz` entries) without modifying data.
+
+### 2. Reconcile Vendor Counts in UI & Queries (`directoryKPIQueries.js`, `vendors-directory`, `categoryManagerDashboardController.js`)
+- Keep all `633,874` catalog rows intact and searchable in `vendors`, while reusing `getLiveAdminCounts` / `VENDOR_ROLE_SQL_LIST` (`"user" JOIN role`) so every portal screen shows the EXACT same vendor login count (`110,958`):
+  - **Vendors Directory (`tab=sellers`)**: Clearly display **Registered Vendor Accounts (With Login)**: `110,958` (matching `/admin/infra-control` 1:1) alongside **Total Suppliers (Catalog)**: `633,874` (and catalog-only count), plus verify/fix the `2`-row overlap in `NETWORK SUPPLIERS` + `BUYER UPLOADED`. Add an optional account filter (`All Suppliers`, `With Login Account`, `Catalog Only`) if supported by the existing seller query path.
+  - **Infra Control (`/admin/infra-control`)**: Keep `110,958` labeled clearly as **Vendor Logins** (with **Buyer Logins: 1,921**), matching Vendors Directory's login count 1:1.
+  - **Admin & CM Dashboard (`/admin/dashboard`, `/category-manager/dashboard`)**: Label `633,874` as **Total Suppliers (Catalog)** and surface **Vendor Logins** (`110,958`) so dashboards and directories are unambiguous.
+
+### 3. Finish Buyer Count Parity on Dashboard (`categoryManagerDashboardController.js`)
+- Update `loadDashboardMetricsFromDB` and `loadDashboardRecordsFromDB` to count/fetch buyers from `"user" u JOIN role r` (`BUYER_ROLE_NAMES` / `BUYER_ROLE_SQL_LIST`), matching `directoryKPIQueries.js` (`1,921`), `Buyers Directory` (`1,921`), and `Infra Control` (`1,921`).
+
+### 4. Cache Sync & Tests
+- Verify `createAccount` / `convertAccountRole` / `deleteAccount` in `adminAccountsController.js` invalidate `KPI_R2_KEYS.SELLER` and `vendor_stat_snapshots` (or rebuild delta) alongside `user`, `buyer_accounts`, `vendors`, and `rfqs` cache tags.
+- Add real `node:sqlite` (`createD1SqliteDatabase`) tests in `backend/__tests__/` verifying:
+  - Vendor login count matches identically across `getLiveAdminCounts`, `getSellerDirectoryKPIStatsFromDB`, and Dashboard metrics even when catalog-only `vendors` rows exist.
+  - Buyer count matches identically across all three even when orphan `buyer_accounts` rows exist.
+- Update affected frontend Jest tests for the clarified KPI labels, then run `npm run qc` (>= 90% per-file coverage across statements, branches, functions, lines).
+
+
+check and fix this and merge the changes in the same pr 689
+```
+
+### Prompt 546
+- **Timestamp**: `2026-12-18T12:06:14+05:30`
+- **Prompt**:
+```text
+continue
+```
+
+### Prompt 547
+- **Timestamp**: `2026-12-18T13:30:59+05:30`
+- **Prompt**:
+```text
+DO it fast it already running from 24 hours please completed?
+```
+
+### Prompt 548
+- **Timestamp**: `2026-12-18T14:40:31+05:30`
+- **Prompt**:
+```text
+How much time it take to completed this it is running from last night?
+```
+
+### Prompt 549
+- **Timestamp**: `2026-12-18T16:32:47+05:30`
+- **Prompt**:
+```text
+continu
+```
+
+### Prompt 550
+- **Timestamp**: `2026-12-18T17:40:41+05:30`
+- **Prompt**:
+```text
+All done? updated code is in this that pr
+```
+
+### Prompt 551
+- **Timestamp**: `2026-12-18T18:15:00+05:30`
+- **Prompt**:
+```text
+continue merge the latest code in that pr and solve all the conversations
+```
+
+### Prompt 552
+- **Timestamp**: `2026-12-18T22:04:08+05:30`
+- **Prompt**:
+```text
+continue please do it fast
+```
+
+### Prompt 553
+- **Timestamp**: `2026-12-18T22:07:22+05:30`
+- **Prompt**:
+```text
+continue please do it fast 
+
+```
+
+### Prompt 554
+- **Timestamp**: `2026-12-18T23:01:54+05:30`
+- **Prompt**:
+
+### Prompt 543
+- **Timestamp**: 2026-12-18 15:58:39 IST
+- **User Prompt**:
+```text
+It is in category manager now tell me in mode0 after close  the rfq this details show for buyer side or not?
+```
+
+### Prompt 544
+- **Timestamp**: 2026-12-18 16:12:22 IST
+- **User Prompt**:
+```text
+No mode0 also the details should display like that only remove the AI Match column in mode 0 and downald execl, quote comparsion down quote comparsion not display in mode 0 strictly in mode0 only
+```
+
+### Prompt 545
+- **Timestamp**: 2026-12-18 16:33:11 IST
+- **User Prompt**:
+```text
+continuw
+```
+
+### Prompt 546
+- **Timestamp**: 2026-12-18 16:45:54 IST
+- **User Prompt**:
+```text
+Check in mode 0 rfq if click quotes don't open maintain previous what i there and only display vendor company name , email , phone number ,unit proce ,Total , lead time ,Bid DOcument&Terms
+```
+
+### Prompt 547
+- **Timestamp**: 2026-12-18 17:07:28 IST
+- **User Prompt**:
+```text
+IN mode 0 RFQ comparisom summary not mention Quotation Comparison Matrix
+and attachment and details also in email strictly for mode 0 not change the template to mode 1,2,3 
+number of quotation {n} and please login in portal to see the vendor details
+```
+
+### Prompt 548
+- **Timestamp**: 2026-12-18 17:40:17 IST
+- **User Prompt**:
+```text
+create the pr and pass all the coverages and ready to merge in test-v3
+```
+
+### Prompt 549
+- **Timestamp**: 2026-12-18 18:15:29 IST
+- **User Prompt**:
+```text
+continue
 ```

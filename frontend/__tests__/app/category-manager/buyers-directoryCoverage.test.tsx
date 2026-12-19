@@ -27,6 +27,10 @@ jest.mock('@/lib/buyerProfileClient', () => {
       subscriptionBuyers: 1,
       modeCounts: { mode_1: 2, mode_2: 1 },
     }),
+    fetchBuyerAccountsPage: jest.fn().mockResolvedValue({
+      success: false,
+      data: [],
+    }),
   };
 });
 

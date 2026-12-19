@@ -585,11 +585,14 @@ describe('Category Manager Dashboard Backend Suite', () => {
         if (sql.includes('AS open_rfqs')) {
           return { rows: [{ total_rfqs: 160, open_rfqs: 8, rfqs_without_quotes: 4 }] };
         }
-        if (sql.includes('FROM buyer_accounts') && sql.includes('GROUP BY ym')) {
-          return { rows: [{ ym, cnt: 1925, subs: 5 }] };
+        if (sql.includes('FROM "user" u') && sql.includes('GROUP BY ym')) {
+          return { rows: [{ ym, cnt: 1921, subs: 5 }] };
         }
         if (sql.includes('AS buyer_subscriptions')) {
           return { rows: [{ total_buyers: 43, buyer_subscriptions: 4 }] };
+        }
+        if (sql.includes('vendors_count') && sql.includes('buyers_count')) {
+          return { rows: [{ buyers_count: 1921, vendors_count: 110958, rfqs_count: 341 }] };
         }
         if (sql.includes('AS m5') && sql.includes('FROM vendors')) {
           return { rows: [{ total_vendors: 633851, m0: 0, m1: 0, m2: 0, m3: 0, m4: 610325, m5: 23526 }] };
@@ -608,6 +611,9 @@ describe('Category Manager Dashboard Backend Suite', () => {
         if (sql.includes('AS total_vendors FROM vendors')) {
           return { rows: [{ total_vendors: 23526 }] };
         }
+        if (sql.includes('AS vendor_logins FROM "user" u')) {
+          return { rows: [{ vendor_logins: 412 }] };
+        }
         return { rows: [] };
       });
 
@@ -618,9 +624,10 @@ describe('Category Manager Dashboard Backend Suite', () => {
 
       expect(resAll.status).toBe(200);
       expect(resAll.body.kpi.totalRfqs).toBe(240);
-      expect(resAll.body.kpi.totalBuyers).toBe(1925);
+      expect(resAll.body.kpi.totalBuyers).toBe(1921);
       expect(resAll.body.kpi.buyerSubscriptions).toBe(5);
       expect(resAll.body.kpi.totalVendors).toBe(633851);
+      expect(resAll.body.kpi.vendorLogins).toBe(110958);
       expect(resAll.body.kpi.vendorSubscriptions).toBe(1);
       expect(resAll.body.charts.months).toHaveLength(6);
 
@@ -631,6 +638,7 @@ describe('Category Manager Dashboard Backend Suite', () => {
 
       expect(resMonth.status).toBe(200);
       expect(resMonth.body.kpi.totalVendors).toBe(23526);
+      expect(resMonth.body.kpi.vendorLogins).toBe(412);
     });
 
     test('loadDashboardRecordsFromDB serves SQL-backed drilldown records across all 10 types', async () => {
@@ -650,7 +658,7 @@ describe('Category Manager Dashboard Backend Suite', () => {
             }],
           };
         }
-        if (sql.includes('FROM buyer_accounts')) {
+        if (sql.includes('LEFT JOIN buyer_accounts b')) {
           return {
             rows: [{
               id: 'b1',
