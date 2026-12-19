@@ -15,6 +15,7 @@ const mockMetrics = {
     vendorSubscriptions: 412,
     totalBuyers: 890,
     totalVendors: 2150,
+    vendorLogins: 110,
     buyerRegistration: 124,
     vendorRegistration: 238,
     totalLogins: 184,
@@ -248,6 +249,8 @@ describe('Category Manager Dashboard View & Page Suite', () => {
       expect(screen.getByText('124')).toBeInTheDocument();
       expect(screen.getByText('238')).toBeInTheDocument();
       expect(screen.getByText('184')).toBeInTheDocument();
+      expect(screen.getByText(strings.kpi.totalVendors)).toBeInTheDocument();
+      expect(screen.getAllByText('Vendor Logins: 110').length).toBeGreaterThanOrEqual(1);
     });
 
     // 3 Monthly Charts

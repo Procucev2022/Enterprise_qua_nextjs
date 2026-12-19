@@ -100,7 +100,7 @@ describe('directoryKPIQueries KPI Stats functions', () => {
       expect(statsList.totalSuppliers).toBe(5);
       expect(statsList.subscriptionVendors).toBe(2);
       expect(statsList.subscriptionVendorsCount).toBe(2);
-      expect(statsList.networkSuppliers).toBe(3);
+      expect(statsList.networkSuppliers).toBe(2);
       expect(statsList.buyerUploaded).toBe(3);
       expect(statsList.verifiedActive).toBe(2);
     });
@@ -386,7 +386,7 @@ describe('directoryKPIQueries KPI Stats functions', () => {
       let resolveDb;
       const dbPromise = new Promise((resolve) => { resolveDb = resolve; });
       const querySpy = jest.spyOn(pool, 'query').mockImplementation((sql) => {
-        if (String(sql).includes('FROM buyer_accounts')) return dbPromise;
+        if (String(sql).includes('FROM "user" u')) return dbPromise;
         return Promise.resolve({ rows: [] });
       });
 
@@ -407,8 +407,186 @@ describe('directoryKPIQueries KPI Stats functions', () => {
       const [r1, r2] = await Promise.all([p1, p2]);
       expect(r1.totalBuyers).toBe(99);
       expect(r2.totalBuyers).toBe(99);
-      const buyerCountCalls = querySpy.mock.calls.filter(([sql]) => String(sql).includes('FROM buyer_accounts'));
+      const buyerCountCalls = querySpy.mock.calls.filter(([sql]) => String(sql).includes('FROM "user" u'));
       expect(buyerCountCalls).toHaveLength(1);
+    });
+
+    it('returns live totalRfqs, paidRfqs, and freeRfqs and invalidates both R2 and queryCache', async () => {
+      await directoryKPIQueries.invalidateDirectoryKpiCache();
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+      jest.spyOn(r2Client, 'getBinding').mockReturnValue(null);
+      jest.spyOn(pool, 'query')
+        .mockResolvedValueOnce({
+          rows: [{
+            total_buyers: 1921,
+            verified_buyers: 1917,
+            subscription_buyers: 7,
+            mode_0: 1900,
+            mode_1: 15,
+            mode_2: 4,
+            mode_3: 2,
+          }],
+        })
+        .mockResolvedValueOnce({
+          rows: [{
+            total_rfqs: 341,
+            paid_rfqs: 88,
+          }],
+        });
+
+      const stats = await directoryKPIQueries.getBuyerDirectoryKPIStatsFromDB();
+      expect(stats.totalBuyers).toBe(1921);
+      expect(stats.totalRfqs).toBe(341);
+      expect(stats.paidRfqs).toBe(88);
+      expect(stats.freeRfqs).toBe(253);
+
+      const { queryCache } = require('../src/db/queryCache');
+      const invalidateSpy = jest.spyOn(queryCache, 'invalidate');
+      await directoryKPIQueries.invalidateDirectoryKpiCache();
+      expect(invalidateSpy).toHaveBeenCalledWith('user');
+      expect(invalidateSpy).toHaveBeenCalledWith('buyer_accounts');
+      expect(invalidateSpy).toHaveBeenCalledWith('vendors');
+      expect(invalidateSpy).toHaveBeenCalledWith('rfqs');
+
+      // Real D1 SQLite execution check ensuring zero unbound parameter mismatches
+      const { createD1SqliteDatabase, installD1Binding } = require('./fixtures/d1SqliteDatabase');
+      const d1Bridge = require('../src/db/d1Bridge');
+      const db = createD1SqliteDatabase();
+      installD1Binding(db);
+      jest.restoreAllMocks();
+      const rfqKpi = await directoryKPIQueries.getRfqKPIStatsFromDB();
+      expect(rfqKpi).toEqual({ totalRfqs: 0, paidRfqs: 0, freeRfqs: 0 });
+      const buyerKpi = await directoryKPIQueries.getBuyerDirectoryKPIStatsFromDB();
+      expect(buyerKpi.totalBuyers).toBe(0);
+      expect(d1Bridge.getD1Binding()).toBeTruthy();
+    });
+
+    it('reconciles buyer/vendor login parity and eliminates buyer_uploaded/network overlap across D1 queries and snapshots', async () => {
+      const { createD1SqliteDatabase, installD1Binding } = require('./fixtures/d1SqliteDatabase');
+      const adminAccountsQueries = require('../src/db/adminAccountsQueries');
+      const categoryManagerDashboardController = require('../src/controllers/categoryManagerDashboardController');
+      const vendorStatSnapshotQueries = require('../src/db/vendorStatSnapshotQueries');
+      const d1Bridge = require('../src/db/d1Bridge');
+      const db = createD1SqliteDatabase();
+      installD1Binding(db);
+      jest.restoreAllMocks();
+      await directoryKPIQueries.invalidateDirectoryKpiCache();
+
+      db.prepare(`INSERT OR IGNORE INTO role (uuid, role_name) VALUES ('role-buyer', 'buyer'), ('role-vendor', 'vendor')`).run();
+      const buyerRoleRow = db.prepare(`SELECT uuid FROM role WHERE lower(role_name) = 'buyer' LIMIT 1`).get();
+      const vendorRoleRow = db.prepare(`SELECT uuid FROM role WHERE lower(role_name) = 'vendor' LIMIT 1`).get();
+      db.prepare(`
+        INSERT INTO "user" (uuid, username, email, password, full_name, phone, is_active, role_uuid, created_ts)
+        VALUES
+          ('usr-b1', 'buyer1@example.com', 'buyer1@example.com', 'hash', 'Buyer One', '+919800000001', 1, ?, '2026-12-01T10:00:00Z'),
+          ('usr-b2', 'buyer2@example.com', 'buyer2@example.com', 'hash', 'Buyer Two (No Profile)', '+919800000002', 1, ?, '2026-12-02T10:00:00Z'),
+          ('usr-v1', 'vendor1@example.com', 'vendor1@example.com', 'hash', 'Vendor One', '+919800000003', 1, ?, '2026-12-03T10:00:00Z')
+      `).run(buyerRoleRow.uuid, buyerRoleRow.uuid, vendorRoleRow.uuid);
+
+      // Orphan buyer_accounts row (not in "user") + stale vendor row still in buyer_accounts
+      db.prepare(`
+        INSERT INTO buyer_accounts (id, corporate_email, status, is_active, created_at, updated_at, raw)
+        VALUES
+          ('usr-b1', 'buyer1@example.com', 'ACTIVE_VERIFIED', 1, '2026-12-01T10:00:00Z', '2026-12-01T10:00:00Z', '{"subscriptionPlan":"version_3"}'),
+          ('orphan-buyer-1', 'orphan@example.com', 'ACTIVE_VERIFIED', 1, '2026-12-01T11:00:00Z', '2026-12-01T11:00:00Z', '{"subscriptionPlan":"free_trial"}'),
+          ('usr-v1', 'vendor1@example.com', 'ACTIVE_VERIFIED', 1, '2026-12-03T10:00:00Z', '2026-12-03T10:00:00Z', '{}')
+      `).run();
+
+      // 3 catalog vendors: 1 with login + 1 catalog-only network + 1 catalog-only buyer_uploaded (null buyerId/buyerAccountId)
+      db.prepare(`
+        INSERT INTO vendors (id, email, source, status, created_at, updated_at, raw)
+        VALUES
+          ('v-login-1', 'vendor1@example.com', 'procucev_network', 'ACTIVE_VERIFIED', '2026-12-03T10:00:00Z', '2026-12-03T10:00:00Z', '{"name":"Vendor One","source":"procucev_network","subscriptionPlan":"select"}'),
+          ('v-cat-1', 'catalog1@example.com', 'procucev_network', 'PENDING', '2026-12-04T10:00:00Z', '2026-12-04T10:00:00Z', '{"name":"Catalog Network","source":"procucev_network"}'),
+          ('v-cat-up-1', NULL, 'buyer_uploaded', 'NOT EVALUATED', '2026-12-05T10:00:00Z', '2026-12-05T10:00:00Z', '{"name":"Private Uploaded Vendor","source":"buyer_uploaded","buyerId":null,"buyerAccountId":null}')
+      `).run();
+
+      const liveAdmin = await adminAccountsQueries.getLiveAdminCounts();
+      const buyerKpi = await directoryKPIQueries.getBuyerDirectoryKPIStatsFromDB();
+      const sellerKpi = await directoryKPIQueries.getSellerDirectoryKPIStatsFromDB();
+
+      const dashMetricsRes = mockRes();
+      await categoryManagerDashboardController.getMetrics({ query: {}, user: { role: 'admin', email: 'admin@test.local' } }, dashMetricsRes);
+      const dashMetricsBody = dashMetricsRes.json.mock.calls[0][0];
+
+      const dashRecordsRes = mockRes();
+      await categoryManagerDashboardController.getRecords({ query: { type: 'total_buyers' }, user: { role: 'admin', email: 'admin@test.local' } }, dashRecordsRes);
+      const dashRecordsBody = dashRecordsRes.json.mock.calls[0][0];
+
+      // Buyers must equal 2 across all 3 screens (excluding orphan-buyer-1 & usr-v1, including usr-b2)
+      expect(liveAdmin.buyersCount).toBe(2);
+      expect(buyerKpi.totalBuyers).toBe(2);
+      expect(dashMetricsBody.kpi.totalBuyers).toBe(2);
+      expect(dashMetricsBody.kpi.buyerRegistration).toBe(2);
+      expect(dashRecordsBody.records).toHaveLength(2);
+      expect(dashRecordsBody.records.map((r) => r.id).sort()).toEqual(['usr-b1', 'usr-b2']);
+
+      // Vendor login accounts match 1 across Infra Control, Vendors Directory, and Dashboard
+      expect(liveAdmin.vendorsCount).toBe(1);
+      expect(sellerKpi.vendorLoginsCount).toBe(1);
+      expect(dashMetricsBody.kpi.vendorLogins).toBe(1);
+
+      // Catalog totals & strict zero-overlap partition (networkSuppliers + buyerUploaded === totalSuppliers)
+      expect(sellerKpi.totalSuppliers).toBe(3);
+      expect(sellerKpi.catalogOnlySuppliersCount).toBe(2);
+      expect(sellerKpi.networkSuppliers).toBe(2);
+      expect(sellerKpi.buyerUploaded).toBe(1);
+      expect(sellerKpi.networkSuppliers + sellerKpi.buyerUploaded).toBe(sellerKpi.totalSuppliers);
+      expect(dashMetricsBody.kpi.totalVendors).toBe(3);
+
+      // Snapshot overlap reconciliation + pre-cutoff deletion adjustment
+      const todayCutoff = new Date().toISOString().slice(0, 10);
+      db.prepare(`
+        INSERT INTO vendor_stat_snapshots (snapshot_key, cutoff_date, computed_at, payload)
+        VALUES ('vendor_totals_v1', ?, ?, ?)
+      `).run(todayCutoff, new Date().toISOString(), JSON.stringify({
+        totalVendors: 3,
+        subscriptionVendors: 1,
+        networkSuppliers: 3,
+        buyerUploaded: 1,
+        verifiedActive: 1,
+        publicActive: 2,
+        monthly: {},
+      }));
+      await directoryKPIQueries.invalidateDirectoryKpiCache();
+      const fromSnap = await directoryKPIQueries.getSellerDirectoryKPIStatsFromDB();
+      expect(fromSnap.networkSuppliers).toBe(2);
+      expect(fromSnap.buyerUploaded).toBe(1);
+      expect(fromSnap.networkSuppliers + fromSnap.buyerUploaded).toBe(fromSnap.totalSuppliers);
+
+      const adjusted = await vendorStatSnapshotQueries.adjustVendorTotalsSnapshot({
+        deltaTotal: -1,
+        deltaSubscription: -1,
+        deltaNetwork: -1,
+        deltaVerifiedActive: -1,
+        createdAt: '2026-12-03T10:00:00Z',
+      });
+      expect(adjusted).toBe(true);
+      const afterAdjust = await vendorStatSnapshotQueries.getVendorTotals();
+      expect(afterAdjust.totalVendors).toBe(2);
+
+      // Post-cutoff vendor, zero delta, missing snapshot, and query failure paths all return false
+      expect(await vendorStatSnapshotQueries.adjustVendorTotalsSnapshot({ deltaTotal: 0 })).toBe(false);
+      expect(await vendorStatSnapshotQueries.adjustVendorTotalsSnapshot({
+        deltaTotal: -1,
+        createdAt: `${todayCutoff}T12:00:00Z`,
+      })).toBe(false);
+      db.prepare(`DELETE FROM vendor_stat_snapshots WHERE snapshot_key = 'vendor_totals_v1'`).run();
+      expect(await vendorStatSnapshotQueries.adjustVendorTotalsSnapshot({ deltaTotal: -1 })).toBe(false);
+      jest.spyOn(pool, 'query').mockRejectedValueOnce(new Error('snapshot write fail'));
+      expect(await vendorStatSnapshotQueries.adjustVendorTotalsSnapshot({ deltaTotal: -1 })).toBe(false);
+
+      // getRfqKPIStatsFromDB logs a warning and returns null on SQL error instead of failing silently
+      const { logger } = require('../src/services/loggerService');
+      const warnSpy = jest.spyOn(logger, 'warn').mockImplementation(() => {});
+      jest.spyOn(pool, 'query').mockRejectedValueOnce(new Error('rfq kpi table missing'));
+      expect(await directoryKPIQueries.getRfqKPIStatsFromDB()).toBeNull();
+      expect(warnSpy).toHaveBeenCalledWith(
+        'Failed to query RFQ KPI stats from DB',
+        expect.objectContaining({ errorMessage: 'rfq kpi table missing' }),
+        'DIRECTORY_KPI',
+      );
+      expect(d1Bridge.getD1Binding()).toBeTruthy();
     });
   });
 });

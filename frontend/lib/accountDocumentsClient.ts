@@ -409,6 +409,8 @@ export async function fetchSellerDirectoryKPIStats(): Promise<{
   networkSuppliers: number;
   buyerUploaded: number;
   verifiedActive: number;
+  vendorLoginsCount?: number;
+  catalogOnlySuppliersCount?: number;
   error?: string;
 }> {
   try {

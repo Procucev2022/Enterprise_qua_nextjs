@@ -32,7 +32,7 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import { useApp } from '@/lib/store';
-import { fetchBuyerDirectoryKPIStats } from '@/lib/buyerProfileClient';
+import { fetchBuyerAccountsPage, fetchBuyerDirectoryKPIStats } from '@/lib/buyerProfileClient';
 import BuyerDossierDrawer from './components/BuyerDossierDrawer';
 import ActionCenterSummaryPopupModal from './components/ActionCenterSummaryPopupModal';
 
@@ -109,10 +109,12 @@ export default function BuyersDirectory({ onSelectRFQ, initialBuyerId, initialTa
 
   // Search & Filters
   const [searchTerm, setSearchTerm] = useState('');
+  const [debouncedSearchTerm, setDebouncedSearchTerm] = useState('');
   const [selectedMode, setSelectedMode] = useState<string>('all');
   const [selectedStatus, setSelectedStatus] = useState<string>('all');
   const [selectedPlan, setSelectedPlan] = useState<string>('all');
   const [selectedSource, setSelectedSource] = useState<string>('all');
+  const [serverPage, setServerPage] = useState<{ rows: BuyerAccount[]; totalCount: number } | null>(null);
 
   // Sorting state
   const [sortColumn, setSortColumn] = useState<BuyerDirectoryColumnKey | null>(null);
@@ -192,6 +194,19 @@ export default function BuyersDirectory({ onSelectRFQ, initialBuyerId, initialTa
   }, [saveColumns]);
 
   // Pagination state
+
+  // Debounce buyer directory search before querying server pagination
+  useEffect(() => {
+    const trimmed = searchTerm.trim();
+    if (!trimmed) {
+      setDebouncedSearchTerm('');
+      return;
+    }
+    const timer = setTimeout(() => {
+      setDebouncedSearchTerm(trimmed);
+    }, 450);
+    return () => clearTimeout(timer);
+  }, [searchTerm]);
 
   // Reset to first page when search, filters, or sorting change
   useEffect(() => {
@@ -299,6 +314,9 @@ export default function BuyersDirectory({ onSelectRFQ, initialBuyerId, initialTa
     totalBuyers: number;
     verifiedBuyers: number;
     subscriptionBuyers: number;
+    totalRfqs?: number;
+    paidRfqs?: number;
+    freeRfqs?: number;
     modeCounts?: Record<string, number>;
   } | null>(null);
   // Set when the directory stats request ends without usable stats. The stats are requested on
@@ -319,6 +337,9 @@ export default function BuyersDirectory({ onSelectRFQ, initialBuyerId, initialTa
           totalBuyers: res.totalBuyers,
           verifiedBuyers: typeof res.verifiedBuyers === 'number' ? res.verifiedBuyers : 0,
           subscriptionBuyers: typeof res.subscriptionBuyers === 'number' ? res.subscriptionBuyers : 0,
+          totalRfqs: typeof res.totalRfqs === 'number' ? res.totalRfqs : undefined,
+          paidRfqs: typeof res.paidRfqs === 'number' ? res.paidRfqs : undefined,
+          freeRfqs: typeof res.freeRfqs === 'number' ? res.freeRfqs : undefined,
           modeCounts: res.modeCounts,
         });
         return;
@@ -331,6 +352,40 @@ export default function BuyersDirectory({ onSelectRFQ, initialBuyerId, initialTa
       active = false;
     };
   }, []);
+
+  // Server-side paginated search & filtering across all database buyers
+  useEffect(() => {
+    if (typeof fetchBuyerAccountsPage !== 'function') return;
+    const controller = new AbortController();
+    Promise.resolve(
+      fetchBuyerAccountsPage({
+        search: debouncedSearchTerm,
+        mode: selectedMode,
+        status: selectedStatus,
+        plan: selectedPlan,
+        source: selectedSource,
+        sortBy: sortColumn || 'createdAt',
+        sortOrder: sortColumn ? sortOrder : 'desc',
+        limit: pageSize,
+        offset: (currentPage - 1) * pageSize,
+        signal: controller.signal,
+      })
+    )
+      .then((res) => {
+        if (controller.signal.aborted || res?.aborted) return;
+        if (res && res.success && Array.isArray(res.data) && typeof res.totalCount === 'number') {
+          setServerPage({ rows: res.data, totalCount: res.totalCount });
+        } else {
+          setServerPage((prev) => (prev === null ? prev : null));
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setServerPage((prev) => (prev === null ? prev : null));
+      });
+    return () => {
+      controller.abort();
+    };
+  }, [debouncedSearchTerm, selectedMode, selectedStatus, selectedPlan, selectedSource, sortColumn, sortOrder, currentPage, pageSize]);
 
   const isLoadingKPIStats = !dbKPIStats && !kpiStatsUnavailable;
   // The buyer counts come from the directory stats, or from the loaded accounts when the stats are
@@ -347,14 +402,15 @@ export default function BuyersDirectory({ onSelectRFQ, initialBuyerId, initialTa
     () => (dbKPIStats ? dbKPIStats.subscriptionBuyers : buyerAccounts.filter(isSubscriptionBuyer).length),
     [dbKPIStats, buyerAccounts, isSubscriptionBuyer]
   );
-  const totalRFQs = rfqs.length;
-  const paidRFQs = useMemo(
+  const computedPaidRFQs = useMemo(
     () => rfqs.filter(isPaidRFQ).length,
     [rfqs, isPaidRFQ]
   );
+  const totalRFQs = typeof dbKPIStats?.totalRfqs === 'number' ? dbKPIStats.totalRfqs : rfqs.length;
+  const paidRFQs = typeof dbKPIStats?.paidRfqs === 'number' ? dbKPIStats.paidRfqs : computedPaidRFQs;
   const freeRFQs = useMemo(
-    () => Math.max(0, totalRFQs - paidRFQs),
-    [totalRFQs, paidRFQs]
+    () => (typeof dbKPIStats?.freeRfqs === 'number' ? dbKPIStats.freeRfqs : Math.max(0, totalRFQs - paidRFQs)),
+    [dbKPIStats, totalRFQs, paidRFQs]
   );
 
   // Overall platform total sourcing spend
@@ -399,11 +455,16 @@ export default function BuyersDirectory({ onSelectRFQ, initialBuyerId, initialTa
   const filteredBuyers = useMemo(() => {
     return buyerAccounts.filter((buyer) => {
       const q = searchTerm.toLowerCase().trim();
+      const qDigits = q.replace(/\D/g, '');
+      const mobileText = String(buyer.mobileNumber || (buyer as { phone?: string }).phone || '').toLowerCase();
+      const mobileDigits = mobileText.replace(/\D/g, '');
       const matchesSearch =
         !q ||
         buyer.organizationName?.toLowerCase().includes(q) ||
         buyer.contactPerson?.toLowerCase().includes(q) ||
         buyer.corporateEmail?.toLowerCase().includes(q) ||
+        mobileText.includes(q) ||
+        (qDigits.length >= 4 && mobileDigits.includes(qDigits)) ||
         buyer.city?.toLowerCase().includes(q) ||
         buyer.primaryPlantLocation?.toLowerCase().includes(q);
 
@@ -514,14 +575,14 @@ export default function BuyersDirectory({ onSelectRFQ, initialBuyerId, initialTa
     return sorted;
   }, [filteredBuyers, sortColumn, sortOrder, buyerMetricsMap]);
 
-  // Paginated Buyers slice
-  const totalItems = sortedBuyers.length;
+  // Paginated Buyers slice (server-side when available, local store fallback otherwise)
+  const totalItems = serverPage ? serverPage.totalCount : sortedBuyers.length;
   const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
   const effectivePage = Math.min(currentPage, totalPages);
   const startIndex = (effectivePage - 1) * pageSize;
   const paginatedBuyers = useMemo(() => {
-    return sortedBuyers.slice(startIndex, startIndex + pageSize);
-  }, [sortedBuyers, startIndex, pageSize]);
+    return serverPage ? serverPage.rows : sortedBuyers.slice(startIndex, startIndex + pageSize);
+  }, [serverPage, sortedBuyers, startIndex, pageSize]);
 
   // Derived buyer-specific RFQs, Audit Logs, and communications for dossier
   const buyerRfqs = useMemo(() => {
@@ -901,7 +962,7 @@ export default function BuyersDirectory({ onSelectRFQ, initialBuyerId, initialTa
           <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             type="text"
-            placeholder="Search company, contact person, email, city..."
+            placeholder={UI_STRINGS.buyerDirectory.searchPlaceholder}
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
             className="w-full has-leading-icon has-trailing-icon pr-3 py-1.5 h-8 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
@@ -1088,7 +1149,7 @@ export default function BuyersDirectory({ onSelectRFQ, initialBuyerId, initialTa
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-slate-800 dark:text-slate-200">
-              {sortedBuyers.length === 0 ? (
+              {totalItems === 0 ? (
                 buyersLoading ? (
                   <LoadingTableRow colSpan={visibleColumns.length} message={LOADING.messages.buyers} />
                 ) : (

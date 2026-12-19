@@ -207,9 +207,9 @@ describe('SellersDirectory coverage companion', () => {
 
       await renderDirectory();
 
-      const total = within(cardOf('Total Suppliers'));
+      const total = within(cardOf('Total Suppliers (Catalog)'));
       expect(total.getByText('0')).toBeInTheDocument();
-      expect(total.getByText('0 Verified active')).toBeInTheDocument();
+      expect(total.getByText('0 Verified active · 0 Catalog only')).toBeInTheDocument();
       expect(within(cardOf('Average 360° Score')).getAllByText(UI_STRINGS.dataLoad.emptyCell).length).toBeGreaterThan(0);
       expect(within(cardOf('Quoted Opportunities')).getByText('0')).toBeInTheDocument();
       expect(screen.getByText(NO_RESULTS_MESSAGE)).toBeInTheDocument();
@@ -227,7 +227,7 @@ describe('SellersDirectory coverage companion', () => {
       await renderDirectory();
 
       expect(screen.getByText('Stored Client Ltd')).toBeInTheDocument();
-      expect(within(cardOf('Total Suppliers')).getByText('1')).toBeInTheDocument();
+      expect(within(cardOf('Total Suppliers (Catalog)')).getByText('1')).toBeInTheDocument();
       expect(within(cardOf('Network Suppliers')).getByText('0')).toBeInTheDocument();
     });
 
@@ -239,7 +239,7 @@ describe('SellersDirectory coverage companion', () => {
 
       expect(mockFetchAllVendors).toHaveBeenCalledTimes(1);
       expect(screen.getByText('Stored Client Ltd')).toBeInTheDocument();
-      expect(within(cardOf('Total Suppliers')).getByText('1')).toBeInTheDocument();
+      expect(within(cardOf('Total Suppliers (Catalog)')).getByText('1')).toBeInTheDocument();
       expect(screen.getByRole('alert')).toHaveTextContent(
         formatString(UI_STRINGS.sellerDirectory.vendorLoadFailed, { reason: UI_STRINGS.sellerDirectory.vendorLoadFailedFallback })
       );
@@ -562,7 +562,7 @@ describe('SellersDirectory coverage companion', () => {
       const verifiedBadge = within(rowOf(/Verified Peer/)).getByText('ACTIVE_VERIFIED').parentElement;
       expect(verifiedBadge).toHaveClass('bg-emerald-50');
       expect(verifiedBadge?.firstElementChild).toHaveClass('bg-emerald-500');
-      expect(within(cardOf('Total Suppliers')).getByText('1 Verified active')).toBeInTheDocument();
+      expect(within(cardOf('Total Suppliers (Catalog)')).getByText('1 Verified active · 2 Catalog only')).toBeInTheDocument();
 
       openDossier(/City Logistics/);
       expect(screen.getByText(/360° AI Score: 77\/100/)).toBeInTheDocument();
@@ -722,7 +722,7 @@ describe('SellersDirectory coverage companion', () => {
       expect(screen.queryByText('Client Copy')).not.toBeInTheDocument();
       expect(screen.getByText('First Client')).toBeInTheDocument();
       expect(screen.queryByText('Second Client')).not.toBeInTheDocument();
-      expect(within(cardOf('Total Suppliers')).getByText('2')).toBeInTheDocument();
+      expect(within(cardOf('Total Suppliers (Catalog)')).getByText('2')).toBeInTheDocument();
     });
   });
 
@@ -742,10 +742,10 @@ describe('SellersDirectory coverage companion', () => {
 
       await renderDirectory();
 
-      const total = within(cardOf('Total Suppliers'));
+      const total = within(cardOf('Total Suppliers (Catalog)'));
       expect(total.getByText('3')).toBeInTheDocument();
       // Only a status naming ACTIVE or VERIFIED counts. The uploaded supplier has no status.
-      expect(total.getByText('1 Verified active')).toBeInTheDocument();
+      expect(total.getByText('1 Verified active · 3 Catalog only')).toBeInTheDocument();
       expect(within(cardOf('Network Suppliers')).getByText('2')).toBeInTheDocument();
       expect(within(cardOf('Buyer Uploaded')).getByText('1')).toBeInTheDocument();
       // round((95 + 0) / 2) = 48. The uploaded supplier has no score, so it is left out rather than set to 85.
@@ -1018,7 +1018,7 @@ describe('SellersDirectory coverage companion', () => {
       setVendorResponse([]);
       setStore({ buyerVendors: [] });
       await renderDirectory();
-      expect(screen.getByText('Total Suppliers')).toBeInTheDocument();
+      expect(screen.getByText('Total Suppliers (Catalog)')).toBeInTheDocument();
     });
   });
 

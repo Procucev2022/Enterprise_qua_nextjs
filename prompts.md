@@ -12601,6 +12601,82 @@ continue onces done run locally
 create the pr and pass all the covergaes in 10 min
 ```
 
+### Prompt 538
+- **Timestamp**: 2026-12-17 21:20:52 IST
+- **User Prompt**:
+```text
+Find the root cause  of why the accou t account is not match and  while searching also the account not showing
+don't change the code just analsize and give me the desciption of the root cause
+```
+
+### Prompt 539
+- **Timestamp**: 2026-12-17 21:37:17 IST
+- **User Prompt**:
+```text
+Fix the Buyer/RFQ count mismatch, both search bugs (`/admin/internal-tasks?tab=buyers` and `/admin/infra-control`), and audit/harden `Buyer <-> Vendor` conversion across EVERY database table and cache layer—without re-introducing Cloudflare D1 overload (`SQLITE_BUSY`) and while reusing existing code.
+
+### 1. Reconcile Counts (`1936` vs `1921` Buyers, and `100` vs `341` RFQs)
+- Inspect `getBuyerDirectoryKPIStatsFromDB` (`directoryKPIQueries.js`), `getLiveAdminCounts` (`adminAccountsQueries.js`), and the `TOTAL RFQS` / `FREE RFQS` / `PAID RFQS` queries powering `/admin/internal-tasks?tab=buyers`.
+- **Single Source of Truth for Buyers & Vendors:**
+  - Report the exact count of active buyers in `"user"` JOIN `role` (and check the 15-row delta in `buyer_accounts`: run a diagnostic query listing `buyer_accounts` rows that have no matching buyer UUID in `"user"`, duplicate emails, or vendor role UUIDs; report those rows before deleting anything destructive).
+  - Update `getBuyerDirectoryKPIStatsFromDB` so `TOTAL BUYERS` matches `getLiveAdminCounts` by joining against active buyer identities in `"user"` (instead of only excluding matching vendor UUIDs via `buyer_accounts.id`), and align `TOTAL RFQS` (`FREE` / `PAID`) with the real live `rfqs` table count (`341`, not a capped `100`-row slice).
+- **Synchronized Cache Invalidation:**
+  - Whenever an account is created, converted, or deleted, invalidate ALL affected cache layers together: `queryCache` tags (`user`, `buyer_accounts`, `vendors`, `rfqs`) AND the R2 KPI snapshot used by `directoryKPIQueries.js`.
+
+### 2. Fix Search in Buyers Directory (`/admin/internal-tasks?tab=buyers`)
+- Replace client-side filtering over the 500-row capped `buyerAccounts` array in `buyers-directory.tsx` with **server-side debounced (`450 ms`) + `AbortController` search & pagination** backed by `GET /api/buyer-accounts` (while keeping `store.tsx` hydration caps intact so `/api/bootstrap` stays fast).
+- Add **phone number** search alongside company name, contact person, email, and city, and update the search placeholder to reflect phone search.
+- Return `totalCount` from the backend query so pagination covers all `1921+` buyers, not just the newest `500`.
+
+### 3. Fix Search in Azure Infrastructure & AI (`/admin/infra-control`) Without Overloading D1
+- Inspect `buildAdminAccountSearchFilter` (`adminAccountsQueries.js`) and `ADMIN_ACCOUNT_LIMITS.MIN_SEARCH_LENGTH`.
+- **Phone Search (handles `+91`, spaces, dashes, and non-`+91` prefixes like `+9876543234567`):**
+  - Do NOT rely solely on `u.phone >= '9808494950'`. Add a normalized digits column (`phone_digits` — digits only, indexed via `idx_user_phone_digits`, plus last-10-digit suffix index or query covering both exact digits and `+91` + digits) so searching `9808494950`, `+919808494950`, or `9381877098` uses an index and returns matching rows fast.
+- **Substring / Non-Email / Middle-Word Search (without unindexed full-table scans):**
+  - Notice `Email` can hold non-email legacy strings like `beherachandan` and `chandan solutions`, and users search middle words (`solutions`, `chandan`, `@procucev.com`).
+  - Use a D1-safe indexed approach (check whether SQLite FTS5 trigram/unicode61 is supported in this D1 environment; if supported, maintain a lightweight FTS index for `"user"`/`organization` search tokens synced on write; otherwise, combine indexed prefix/range queries on `u.email`, `u.username`, `u.full_name`, `o.organization_name`, and `phone_digits` with an indexed token/domain lookup or bounded fallback that stays under D1 CPU/row limits with `LIMIT 250`).
+  - Lower `MIN_SEARCH_LENGTH` only where safe (or show a clear helper hint if `< 2` chars).
+
+### 4. Audit & Verify `Buyer <-> Vendor` Conversion Across ALL Database Tables
+- Inspect the `convertAccountRole` controller/query AND list every table in the schema referencing users, buyers, vendors, or organizations (`"user"`, `role`, `organization`, `buyer_accounts`, `vendors` / `vendor_profiles` / `suppliers`, `rfqs`, `rfq_quotes` / `quotes`, `subscriptions`, `payment_dues`, `documents`, `internal_tasks`, `tickets`, `approvals`, `sessions`, `audit_logs`).
+- Verify and report in your summary whether conversion updates EVERY relevant table atomically (using `db.batch([...])` on Cloudflare D1 — no `BEGIN TRANSACTION`):
+  1. Updates `"user".role_uuid` (and `updated_ts`) to the target role's exact UUID from `role`.
+  2. Updates `organization` role/type columns if present—without overwriting shared organizations belonging to other users.
+  3. **CRITICAL:** Scope removals/upserts in `buyer_accounts` and `vendors`/supplier tables strictly by **`user.uuid` (never by phone number)**, because multiple distinct accounts share the same phone number (`+919808494950` across `test1..test5`, `+918984483769` across `cyz` and `Veera&Chandan Solutions`).
+  4. Handles historical foreign keys safely (e.g., `rfqs`, `quotes`, `payments`, `documents`) so converting a buyer/vendor never orphans or breaks existing records.
+  5. Revokes active JWT sessions for that `user.uuid`.
+  6. Writes an immutable SHA-256 entry to `audit_logs`.
+  7. Invalidates all cache tags (`user`, `buyer_accounts`, `vendors`, `rfqs`) + R2 KPI snapshot.
+- Fix any table or cache layer missed by the current conversion logic, and keep a diagnostic check/test proving round-trip `Buyer -> Vendor -> Buyer` leaves zero duplicate rows in `buyer_accounts` or `vendors`.
+
+### 5. Tests & Quality Gate
+- Add/update Jest tests in `backend/__tests__/` and `frontend/__tests__/` covering:
+  - Buyer count parity across `directoryKPIQueries` and `adminAccountsQueries`, plus `TOTAL RFQS` parity,
+  - Server-side search + phone search + pagination on `buyers-directory.tsx`,
+  - `+91` phone search, non-`+91` phone search, `@domain`, and middle-word search (`solutions`, `chandan`) on `infra-control`,
+  - Full multi-table `Buyer -> Vendor -> Buyer` round-trip verification ensuring sibling accounts sharing a phone number are untouched.
+- Run `npm run qc` and ensure >= 90% coverage across statements, branches, functions, and lines.
+```
+
+### Prompt 540
+- **Timestamp**: `2026-12-17T23:55:18+05:30`
+- **Prompt**:
+```text
+continue
+```
+
+### Prompt 541
+- **Timestamp**: `2026-12-18T00:55:37+05:30`
+- **Prompt**:
+```text
+Pass all the conversations and conflicts also
+```
+
+### Prompt 542
+- **Timestamp**: `2026-12-18T09:12:46+05:30`
+- **Prompt**:
+```text
+gemini pr check failed please fix this
 ---
 
 ### Prompt 538
@@ -12665,6 +12741,195 @@ continue
 continue
 ```
 
+### Prompt 543
+- **Timestamp**: `2026-12-18T10:28:23+05:30`
+- **Prompt**:
+```text
+check the account count is smae in Action center and admin dashboard
+```
+
+### Prompt 544
+- **Timestamp**: `2026-12-18T10:49:12+05:30`
+- **Prompt**:
+```text
+run locally
+```
+
+### Prompt 545
+- **Timestamp**: `2026-12-18T11:20:40+05:30`
+- **Prompt**:
+```text
+Run a read-only diagnostic on the Vendor count gap (`110,958` vs `633,874`) in dev Cloudflare D1 (`enterprise-qua-d1`), align the `Vendor Accounts (With Login)` count across all screens, and fix the remaining `+15` Buyer count gap in `categoryManagerDashboardController.js`. Do NOT delete any rows from `vendors` or `buyer_accounts`.
+
+### 1. Read-Only Diagnostic on Dev D1 (`vendors` vs `"user"` & `633,804 + 72 = 633,876`)
+Report exact counts from dev D1 (`3e7bf79b-c24d-406d-9d66-b42d56e4c5ad`):
+1. Total rows in `vendors` vs `vendor_stat_snapshots` (+ recent rows delta) vs `KPI_R2_KEYS.SELLER` cached value.
+2. How many `vendors` rows have a matching vendor login in `"user" u JOIN role r` (`VENDOR_ROLE_SQL_LIST`) vs how many `vendors` rows have NO matching `"user"` login (catalog-only), and how many `"user"` vendor logins have NO matching `vendors` row.
+3. Explain why `NETWORK SUPPLIERS (633,804) + BUYER UPLOADED (72) = 633,876` exceeds `TOTAL SUPPLIERS (633,874)` by `2` (overlap between flags vs stale snapshot/cache).
+4. List any duplicate `vendors` records sharing identical email/company (for example `cyz` entries) without modifying data.
+
+### 2. Reconcile Vendor Counts in UI & Queries (`directoryKPIQueries.js`, `vendors-directory`, `categoryManagerDashboardController.js`)
+- Keep all `633,874` catalog rows intact and searchable in `vendors`, while reusing `getLiveAdminCounts` / `VENDOR_ROLE_SQL_LIST` (`"user" JOIN role`) so every portal screen shows the EXACT same vendor login count (`110,958`):
+  - **Vendors Directory (`tab=sellers`)**: Clearly display **Registered Vendor Accounts (With Login)**: `110,958` (matching `/admin/infra-control` 1:1) alongside **Total Suppliers (Catalog)**: `633,874` (and catalog-only count), plus verify/fix the `2`-row overlap in `NETWORK SUPPLIERS` + `BUYER UPLOADED`. Add an optional account filter (`All Suppliers`, `With Login Account`, `Catalog Only`) if supported by the existing seller query path.
+  - **Infra Control (`/admin/infra-control`)**: Keep `110,958` labeled clearly as **Vendor Logins** (with **Buyer Logins: 1,921**), matching Vendors Directory's login count 1:1.
+  - **Admin & CM Dashboard (`/admin/dashboard`, `/category-manager/dashboard`)**: Label `633,874` as **Total Suppliers (Catalog)** and surface **Vendor Logins** (`110,958`) so dashboards and directories are unambiguous.
+
+### 3. Finish Buyer Count Parity on Dashboard (`categoryManagerDashboardController.js`)
+- Update `loadDashboardMetricsFromDB` and `loadDashboardRecordsFromDB` to count/fetch buyers from `"user" u JOIN role r` (`BUYER_ROLE_NAMES` / `BUYER_ROLE_SQL_LIST`), matching `directoryKPIQueries.js` (`1,921`), `Buyers Directory` (`1,921`), and `Infra Control` (`1,921`).
+
+### 4. Cache Sync & Tests
+- Verify `createAccount` / `convertAccountRole` / `deleteAccount` in `adminAccountsController.js` invalidate `KPI_R2_KEYS.SELLER` and `vendor_stat_snapshots` (or rebuild delta) alongside `user`, `buyer_accounts`, `vendors`, and `rfqs` cache tags.
+- Add real `node:sqlite` (`createD1SqliteDatabase`) tests in `backend/__tests__/` verifying:
+  - Vendor login count matches identically across `getLiveAdminCounts`, `getSellerDirectoryKPIStatsFromDB`, and Dashboard metrics even when catalog-only `vendors` rows exist.
+  - Buyer count matches identically across all three even when orphan `buyer_accounts` rows exist.
+- Update affected frontend Jest tests for the clarified KPI labels, then run `npm run qc` (>= 90% per-file coverage across statements, branches, functions, lines).
+
+
+check and fix this and merge the changes in the same pr 689
+```
+
+### Prompt 546
+- **Timestamp**: `2026-12-18T12:06:14+05:30`
+- **Prompt**:
+```text
+continue
+```
+
+### Prompt 547
+- **Timestamp**: `2026-12-18T13:30:59+05:30`
+- **Prompt**:
+```text
+DO it fast it already running from 24 hours please completed?
+```
+
+### Prompt 548
+- **Timestamp**: `2026-12-18T14:40:31+05:30`
+- **Prompt**:
+```text
+How much time it take to completed this it is running from last night?
+```
+
+### Prompt 549
+- **Timestamp**: `2026-12-18T16:32:47+05:30`
+- **Prompt**:
+```text
+continu
+```
+
+### Prompt 550
+- **Timestamp**: `2026-12-18T17:40:41+05:30`
+- **Prompt**:
+```text
+All done? updated code is in this that pr
+```
+
+### Prompt 543
+- **Timestamp**: `2026-12-18T10:28:23+05:30`
+- **Prompt**:
+```text
+check the account count is smae in Action center and admin dashboard
+```
+
+### Prompt 544
+- **Timestamp**: `2026-12-18T10:49:12+05:30`
+- **Prompt**:
+```text
+run locally
+```
+
+### Prompt 545
+- **Timestamp**: `2026-12-18T11:20:40+05:30`
+- **Prompt**:
+```text
+Run a read-only diagnostic on the Vendor count gap (`110,958` vs `633,874`) in dev Cloudflare D1 (`enterprise-qua-d1`), align the `Vendor Accounts (With Login)` count across all screens, and fix the remaining `+15` Buyer count gap in `categoryManagerDashboardController.js`. Do NOT delete any rows from `vendors` or `buyer_accounts`.
+
+### 1. Read-Only Diagnostic on Dev D1 (`vendors` vs `"user"` & `633,804 + 72 = 633,876`)
+Report exact counts from dev D1 (`3e7bf79b-c24d-406d-9d66-b42d56e4c5ad`):
+1. Total rows in `vendors` vs `vendor_stat_snapshots` (+ recent rows delta) vs `KPI_R2_KEYS.SELLER` cached value.
+2. How many `vendors` rows have a matching vendor login in `"user" u JOIN role r` (`VENDOR_ROLE_SQL_LIST`) vs how many `vendors` rows have NO matching `"user"` login (catalog-only), and how many `"user"` vendor logins have NO matching `vendors` row.
+3. Explain why `NETWORK SUPPLIERS (633,804) + BUYER UPLOADED (72) = 633,876` exceeds `TOTAL SUPPLIERS (633,874)` by `2` (overlap between flags vs stale snapshot/cache).
+4. List any duplicate `vendors` records sharing identical email/company (for example `cyz` entries) without modifying data.
+
+### 2. Reconcile Vendor Counts in UI & Queries (`directoryKPIQueries.js`, `vendors-directory`, `categoryManagerDashboardController.js`)
+- Keep all `633,874` catalog rows intact and searchable in `vendors`, while reusing `getLiveAdminCounts` / `VENDOR_ROLE_SQL_LIST` (`"user" JOIN role`) so every portal screen shows the EXACT same vendor login count (`110,958`):
+  - **Vendors Directory (`tab=sellers`)**: Clearly display **Registered Vendor Accounts (With Login)**: `110,958` (matching `/admin/infra-control` 1:1) alongside **Total Suppliers (Catalog)**: `633,874` (and catalog-only count), plus verify/fix the `2`-row overlap in `NETWORK SUPPLIERS` + `BUYER UPLOADED`. Add an optional account filter (`All Suppliers`, `With Login Account`, `Catalog Only`) if supported by the existing seller query path.
+  - **Infra Control (`/admin/infra-control`)**: Keep `110,958` labeled clearly as **Vendor Logins** (with **Buyer Logins: 1,921**), matching Vendors Directory's login count 1:1.
+  - **Admin & CM Dashboard (`/admin/dashboard`, `/category-manager/dashboard`)**: Label `633,874` as **Total Suppliers (Catalog)** and surface **Vendor Logins** (`110,958`) so dashboards and directories are unambiguous.
+
+### 3. Finish Buyer Count Parity on Dashboard (`categoryManagerDashboardController.js`)
+- Update `loadDashboardMetricsFromDB` and `loadDashboardRecordsFromDB` to count/fetch buyers from `"user" u JOIN role r` (`BUYER_ROLE_NAMES` / `BUYER_ROLE_SQL_LIST`), matching `directoryKPIQueries.js` (`1,921`), `Buyers Directory` (`1,921`), and `Infra Control` (`1,921`).
+
+### 4. Cache Sync & Tests
+- Verify `createAccount` / `convertAccountRole` / `deleteAccount` in `adminAccountsController.js` invalidate `KPI_R2_KEYS.SELLER` and `vendor_stat_snapshots` (or rebuild delta) alongside `user`, `buyer_accounts`, `vendors`, and `rfqs` cache tags.
+- Add real `node:sqlite` (`createD1SqliteDatabase`) tests in `backend/__tests__/` verifying:
+  - Vendor login count matches identically across `getLiveAdminCounts`, `getSellerDirectoryKPIStatsFromDB`, and Dashboard metrics even when catalog-only `vendors` rows exist.
+  - Buyer count matches identically across all three even when orphan `buyer_accounts` rows exist.
+- Update affected frontend Jest tests for the clarified KPI labels, then run `npm run qc` (>= 90% per-file coverage across statements, branches, functions, lines).
+
+
+check and fix this and merge the changes in the same pr 689
+```
+
+### Prompt 546
+- **Timestamp**: `2026-12-18T12:06:14+05:30`
+- **Prompt**:
+```text
+continue
+```
+
+### Prompt 547
+- **Timestamp**: `2026-12-18T13:30:59+05:30`
+- **Prompt**:
+```text
+DO it fast it already running from 24 hours please completed?
+```
+
+### Prompt 548
+- **Timestamp**: `2026-12-18T14:40:31+05:30`
+- **Prompt**:
+```text
+How much time it take to completed this it is running from last night?
+```
+
+### Prompt 549
+- **Timestamp**: `2026-12-18T16:32:47+05:30`
+- **Prompt**:
+```text
+continu
+```
+
+### Prompt 550
+- **Timestamp**: `2026-12-18T17:40:41+05:30`
+- **Prompt**:
+```text
+All done? updated code is in this that pr
+```
+
+### Prompt 551
+- **Timestamp**: `2026-12-18T18:15:00+05:30`
+- **Prompt**:
+```text
+continue merge the latest code in that pr and solve all the conversations
+```
+
+### Prompt 552
+- **Timestamp**: `2026-12-18T22:04:08+05:30`
+- **Prompt**:
+```text
+continue please do it fast
+```
+
+### Prompt 553
+- **Timestamp**: `2026-12-18T22:07:22+05:30`
+- **Prompt**:
+```text
+continue please do it fast 
+
+```
+
+### Prompt 554
+- **Timestamp**: `2026-12-18T23:01:54+05:30`
+- **Prompt**:
 
 ### Prompt 543
 - **Timestamp**: 2026-12-18 15:58:39 IST
