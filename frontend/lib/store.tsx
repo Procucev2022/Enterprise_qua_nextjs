@@ -1792,6 +1792,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       activeBuyerAccountRequestGenerationRef.current += 1;
       clearActiveBuyerAccount();
       clearSessionCache();
+      clearInFlightRequests();
       loadedEntitiesRef.current = {};
       routeDataLoadsRef.current = {};
       // Shared with the route loader's bootstrap read (WorkspaceShell runs it in the same commit),

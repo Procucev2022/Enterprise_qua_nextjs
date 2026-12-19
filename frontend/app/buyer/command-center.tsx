@@ -58,6 +58,8 @@ export default function CommandCenter({
   const {
     rfqs,
     aiFeed,
+    activeBuyerAccount,
+    currentUserSession,
     setSelectedRFQForMatrix,
     selectedRFQForDeepDive,
     setSelectedRFQForDeepDive,
@@ -84,7 +86,8 @@ export default function CommandCenter({
     typeof authClient?.getToken === 'function' && authClient.getToken()
   );
   const settledWrites = getSettledApiWrites();
-  const activeOverviewKey = `${settledWrites}|${dateRange}|${selectedCategory.trim().toLowerCase()}`;
+  const accountScopeKey = activeBuyerAccount?.id || currentUserSession?.id || '';
+  const activeOverviewKey = `${accountScopeKey}|${settledWrites}|${dateRange}|${selectedCategory.trim().toLowerCase()}`;
   const activeSuppliersKey = activeOverviewKey;
 
   const [overviewData, setOverviewData] = useState<BuyerDashboardOverviewResponse | null>(() =>

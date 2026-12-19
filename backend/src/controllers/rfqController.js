@@ -654,12 +654,24 @@ function isBuyerOwnedVendorEntry(entry, rfq, master) {
     const cat = String(entry.vendorCategory || entry.category || '').trim().toLowerCase();
     if (cat === 'client list') return true;
     if (cat === 'procucev network' || cat === 'procucev - ai rec') return false;
-    if (entry.isBuyerUploaded === true) return true;
+    if (entry.isOwnVendor === true || entry.isBuyerUploaded === true) return true;
     if (entry.isBuyerUploaded === false || entry.isProcucevNetwork === true) return false;
     if (entry.buyerId || entry.buyerAccountId || entry.addedByBuyerCompany) return true;
   }
   const src = String((entry && entry.source) || (master && master.source) || '').trim().toLowerCase();
-  if (['buyer_uploaded', 'buyer_excel', 'buyer_manual', 'vendor_master_ingestion'].includes(src)) {
+  if (
+    [
+      'buyer_uploaded',
+      'buyer_excel',
+      'buyer_manual',
+      'vendor_master_ingestion',
+      'historical_purchase_dump',
+      'buyer',
+      'buyer_vendor',
+      'private_roster',
+      'manual_buyer_upload',
+    ].includes(src)
+  ) {
     return true;
   }
   if (['procucev_network', 'category_manager_upload', 'self_onboarded', 'self_registration', 'platform_roster', 'excel'].includes(src)) {
@@ -2778,7 +2790,8 @@ async function getRFQSummary(req, res, next) {
     const endDate = typeof req.query?.endDate === 'string' ? req.query.endDate.trim() : '';
 
     if (typeof res.setHeader === 'function') {
-      res.setHeader('Cache-Control', 'private, max-age=15');
+      res.setHeader('Cache-Control', 'private, no-cache, no-store, must-revalidate');
+      res.setHeader('Vary', 'Authorization');
     }
 
     if (pool.hasStorage() && role !== 'vendor') {
@@ -4338,7 +4351,8 @@ async function getBuyerDashboardOverview(req, res, next) {
         category,
         activeRfqs: payload.snapshot?.activeRfqs || 0,
       }, 'RFQ_CONTROLLER');
-      res.setHeader('Cache-Control', 'private, max-age=15');
+      res.setHeader('Cache-Control', 'private, no-cache, no-store, must-revalidate');
+      res.setHeader('Vary', 'Authorization');
       return res.json({ success: true, source: 'persisted', ...payload });
     }
 
@@ -4367,7 +4381,8 @@ async function getBuyerDashboardOverview(req, res, next) {
     const mappedRows = filteredRfqs.map(buyerDashboardQueries.projectRfqObjectToDashboardRow);
 
     const payload = buyerDashboardQueries.buildOverviewSnapshotFromRows(mappedRows, categoryRows);
-    res.setHeader('Cache-Control', 'private, max-age=15');
+    res.setHeader('Cache-Control', 'private, no-cache, no-store, must-revalidate');
+    res.setHeader('Vary', 'Authorization');
     return res.json({ success: true, source: 'in_memory', ...payload });
   } catch (err) {
     logger.error('Error fetching buyer dashboard overview', err, 'RFQ_CONTROLLER');

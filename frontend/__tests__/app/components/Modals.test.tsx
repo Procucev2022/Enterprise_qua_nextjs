@@ -3557,5 +3557,54 @@ describe('Modals.tsx', () => {
         'v-own'
       );
     });
+
+    it('unblocks Internal Vendor (vendor_master_ingestion) contact details popup in Mode 2 RFQFollowUpDeepDiveModal', () => {
+      const internalRfq: RFQItem = {
+        id: 'rfq-internal-m2',
+        rfqNumber: 'RFQ-INT-M2',
+        title: 'Internal Vendor Mode 2 Test',
+        category: 'Customised Parts',
+        budget: 100000,
+        status: 'Quotes Pending',
+        sourcingMode: 'mode_2',
+        createdAt: '2026-12-10T10:00:00.000Z',
+        assignedVendors: [],
+        quotes: [],
+        followUpData: {
+          vendors: [
+            {
+              vendorId: 'v-int-master',
+              vendorName: 'Govardhan Solutions pvt LTD',
+              contactPerson: 'Govardhan',
+              email: 'govardhan.kilari@procucev.com',
+              phone: '+91 9966766905',
+              source: 'vendor_master_ingestion',
+              isBuyerUploaded: true,
+              sms: { status: 'sent' },
+              call: { status: 'not_dispatched' },
+              whatsapp: { status: 'queued' },
+            } as unknown as NonNullable<RFQItem['followUpData']>['vendors'][number],
+          ],
+        },
+      } as unknown as RFQItem;
+
+      (storeModule.useApp as jest.Mock).mockReturnValue({
+        rfqs: [internalRfq],
+        buyerVendors: [],
+        currentRole: 'buyer',
+        currentUserSession: { role: 'buyer', email: 'veera@external-buyer.in' },
+        triggerChannelChaser: jest.fn(),
+        showToast: jest.fn(),
+        setSelectedRFQForDeepDive: jest.fn(),
+      });
+
+      render(<RFQFollowUpDeepDiveModal isOpen rfq={internalRfq} onClose={jest.fn()} />);
+
+      const vendorBtn = screen.getByRole('button', { name: 'Govardhan Solutions pvt LTD' });
+      fireEvent.click(vendorBtn);
+      expect(screen.getByRole('dialog', { name: 'Vendor Contact Details' })).toBeInTheDocument();
+      expect(screen.getByText('govardhan.kilari@procucev.com')).toBeInTheDocument();
+      expect(screen.getByText('+91 9966766905')).toBeInTheDocument();
+    });
   });
 });

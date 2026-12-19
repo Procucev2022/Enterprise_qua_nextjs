@@ -130,12 +130,21 @@ function checkVendorOwnershipWithContext(user, vendorOrEmail, buyerContext = nul
     if (typeof vendorOrEmail === 'object' && vendorOrEmail !== null) {
       const vBuyerId = vendorOrEmail.buyerId ? String(vendorOrEmail.buyerId).toLowerCase() : '';
       const vBuyerAccountId = vendorOrEmail.buyerAccountId ? String(vendorOrEmail.buyerAccountId).toLowerCase() : '';
+      const vOrgId = (
+        vendorOrEmail.organizationId ||
+        vendorOrEmail.orgId ||
+        vendorOrEmail.buyerOrganizationId
+      )
+        ? String(vendorOrEmail.organizationId || vendorOrEmail.orgId || vendorOrEmail.buyerOrganizationId).toLowerCase()
+        : '';
       const vBuyerEmail = vendorOrEmail.buyerEmail ? String(vendorOrEmail.buyerEmail).toLowerCase() : '';
       const vCompany = vendorOrEmail.addedByBuyerCompany ? String(vendorOrEmail.addedByBuyerCompany).toLowerCase() : '';
 
-      const hasExplicitOwnerId = Boolean(vBuyerId || vBuyerAccountId);
-      const matchesBuyerId = (vBuyerId && (vBuyerId === sId || scopeSet.has(vBuyerId))) ||
-        (vBuyerAccountId && (vBuyerAccountId === sId || scopeSet.has(vBuyerAccountId)));
+      const hasExplicitOwnerId = Boolean(vBuyerId || vBuyerAccountId || vOrgId);
+      const matchesBuyerId =
+        (vBuyerId && (vBuyerId === sId || scopeSet.has(vBuyerId))) ||
+        (vBuyerAccountId && (vBuyerAccountId === sId || scopeSet.has(vBuyerAccountId))) ||
+        (vOrgId && (vOrgId === sId || scopeSet.has(vOrgId)));
       if (matchesBuyerId) {
         return true;
       }
@@ -151,19 +160,25 @@ function checkVendorOwnershipWithContext(user, vendorOrEmail, buyerContext = nul
       if (
         (vBuyerId && !scopeSet.has(vBuyerId) && vBuyerId !== sId) ||
         (vBuyerAccountId && !scopeSet.has(vBuyerAccountId) && vBuyerAccountId !== sId) ||
+        (vOrgId && !scopeSet.has(vOrgId) && vOrgId !== sId) ||
         (vBuyerEmail && !scopeSet.has(vBuyerEmail) && vBuyerEmail !== uEmail && vBuyerEmail !== sId)
       ) {
         return false;
       }
 
-      // Check buyer source or buyer-prefixed ID or buyer empanelment
+      // Check buyer source or buyer-prefixed ID or buyer empanelment.
+      // Note: vendor_master_ingestion / v-master-* records are only owned when their
+      // organizationId/buyerId matches the caller (handled above by matchesBuyerId) so
+      // unowned shared/platform master records still restrict non-category edits cleanly.
       const isBuyerSource = [
         'buyer_uploaded',
         'buyer_manual',
         'buyer_excel',
         'historical_purchase_dump',
         'buyer',
-        'manual_buyer_upload'
+        'buyer_vendor',
+        'private_roster',
+        'manual_buyer_upload',
       ].includes(String(vendorOrEmail.source || vendorOrEmail.uploadSource || '').toLowerCase());
 
       const hasBuyerPrefix = vendorOrEmail.id && (
@@ -453,10 +468,28 @@ function maskVendorResponseForCaller(vendor, user, { publicOnly = false } = {}) 
     return clean;
   }
   const src = String(clean.source || '').trim().toLowerCase();
+  const isNetworkFlagged = Boolean(
+    clean.isProcucevNetwork === true ||
+    clean.isBuyerUploaded === false ||
+    ['procucev_network', 'category_manager_upload', 'self_onboarded', 'self_registration', 'platform_roster'].includes(src)
+  );
+  const buyerSourceSet = buyerDashboardQueries.BUYER_SOURCE_KEYS || new Set([
+    'buyer_uploaded',
+    'buyer_manual',
+    'buyer_excel',
+    'vendor_master_ingestion',
+    'historical_purchase_dump',
+    'buyer',
+    'buyer_vendor',
+    'private_roster',
+    'manual_buyer_upload',
+  ]);
   const isBuyerOwned =
     !publicOnly &&
-    (Boolean(clean.buyerId || clean.buyerAccountId || clean.addedByBuyerCompany) ||
-      ['buyer_uploaded', 'buyer_excel', 'buyer_manual', 'vendor_master_ingestion'].includes(src));
+    !isNetworkFlagged &&
+    (Boolean(clean.buyerId || clean.buyerAccountId || clean.buyerEmail || clean.addedByBuyerCompany) ||
+      clean.isBuyerUploaded === true ||
+      buyerSourceSet.has(src));
   if (isBuyerOwned) {
     return clean;
   }
@@ -1080,11 +1113,46 @@ async function getVendors(req, res, next) {
   }
 }
 
+async function resolveSyntheticMasterVendorForRead(id, user, buyerScopeObj, buyerId) {
+  if (typeof id !== 'string' || !id.startsWith(SYNTHETIC_MASTER_PREFIX)) return null;
+  const rawMasterId = id.slice(SYNTHETIC_MASTER_PREFIX.length).trim();
+  if (!rawMasterId || typeof vendorIngestionQueries.findVendorMasterRecord !== 'function') return null;
+
+  let masterRec = null;
+  if (user && (user.role === 'admin' || user.role === 'category_manager')) {
+    if (typeof vendorIngestionQueries.findVendorMasterRecordById === 'function') {
+      masterRec = await vendorIngestionQueries.findVendorMasterRecordById(rawMasterId).catch(() => null);
+    }
+  } else if (user && user.role === 'buyer') {
+    const candidateOrgIds = Array.from(
+      new Set([
+        ...(Array.isArray(buyerScopeObj?.orgIds) ? buyerScopeObj.orgIds : []),
+        ...(Array.isArray(buyerScopeObj?.ownerIds) ? buyerScopeObj.ownerIds.filter((v) => v && !String(v).includes('@')) : []),
+      ].filter(Boolean))
+    );
+    for (const orgCandidate of candidateOrgIds) {
+      masterRec = await vendorIngestionQueries.findVendorMasterRecord(rawMasterId, orgCandidate).catch(() => null);
+      if (masterRec) break;
+    }
+  }
+  if (!masterRec) return null;
+  const masterEmail = String(masterRec.email || '').trim().toLowerCase();
+  if (masterEmail) {
+    const promoted = await storeService.getVendorByIdWithDBFallback(masterEmail, buyerId || 'all').catch(() => null);
+    if (promoted) return promoted;
+  }
+  if (typeof buyerDashboardQueries.mapCanonicalMasterRowToVendor === 'function') {
+    return buyerDashboardQueries.mapCanonicalMasterRowToVendor(masterRec, buyerScopeObj);
+  }
+  return null;
+}
+
 async function getVendorById(req, res, next) {
   try {
     const { id } = req.params;
     const user = req.user;
     let buyerId = null;
+    let buyerScopeObj = null;
     let vendor = null;
     if (user && user.role === 'vendor') {
       vendor = await storeService.getVendorByIdWithDBFallback(id, 'all', { fresh: true });
@@ -1099,16 +1167,33 @@ async function getVendorById(req, res, next) {
       }
       buyerId = 'all';
     } else if (user && user.role === 'buyer') {
-      const buyerAccount = await resolveBuyerAccountForUser(user);
-      buyerId = buyerAccount ? buyerAccount.id : user.sub || user.email;
+      buyerScopeObj = await buyerDashboardQueries.resolveBuyerScope(user, '', {
+        resolveBuyerAccount: resolveBuyerAccountForUser,
+      });
+      const scopeIds = Array.from(
+        new Set([
+          ...(buyerScopeObj?.ownerIds || []),
+          ...(buyerScopeObj?.rfqBuyerIds || []),
+          ...(buyerScopeObj?.orgIds || []),
+          ...(buyerScopeObj?.orgNames || []),
+        ].filter(Boolean))
+      );
+      buyerId = scopeIds.length > 0 ? scopeIds : (user.sub || user.email);
     } else if (req.query && req.query.buyerId) {
       buyerId = req.query.buyerId;
     }
-    logger.info(`Fetching vendor with ID ${id}`, { id, buyerId }, 'VENDOR_CONTROLLER');
+    logger.info(`Fetching vendor with ID ${id}`, { id, hasBuyerScope: Boolean(buyerId) }, 'VENDOR_CONTROLLER');
     if (!vendor) vendor = await storeService.getVendorByIdWithDBFallback(id, buyerId);
+    if (!vendor && typeof id === 'string' && id.startsWith(SYNTHETIC_MASTER_PREFIX)) {
+      vendor = await resolveSyntheticMasterVendorForRead(id, user, buyerScopeObj, buyerId);
+    }
     if (!vendor) {
       logger.warn(`Vendor not found: ${id}`, { id }, 'VENDOR_CONTROLLER');
       return res.status(404).json({ success: false, error: `Vendor with ID ${id} not found.` });
+    }
+    if (typeof res.setHeader === 'function') {
+      res.setHeader('Cache-Control', 'private, no-cache, no-store, must-revalidate');
+      res.setHeader('Vary', 'Authorization');
     }
     res.json({
       success: true,
@@ -3900,7 +3985,8 @@ async function getBuyerDashboardVendorSummary(req, res, next) {
       role: user && user.role,
     }, 'VENDOR_CONTROLLER');
 
-    res.setHeader('Cache-Control', 'private, max-age=15');
+    res.setHeader('Cache-Control', 'private, no-cache, no-store, must-revalidate');
+    res.setHeader('Vary', 'Authorization');
     return res.json({
       yourVendorsCount,
       yourVendorsActiveCount,

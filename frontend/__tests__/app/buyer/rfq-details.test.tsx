@@ -5054,6 +5054,69 @@ function makeInquiry(overrides: any = {}): any {
       expect(screen.queryByText('secret@forgeworks.in')).not.toBeInTheDocument();
       expect(screen.queryByText('+91 90000 77889')).not.toBeInTheDocument();
     });
+
+    it('unmasks Internal Vendors matched via buyerVendors email in mode_2 while honoring Procucev - AI Rec assignments', () => {
+      mockBuyerSessionWithEmail('sourcing@procucev.com', { emailVerified: true, verificationStatus: 'VERIFIED' });
+      const prevReturn = (useApp as jest.Mock)();
+      (useApp as jest.Mock).mockReturnValue({
+        ...prevReturn,
+        currentRole: 'buyer',
+        buyerVendors: [
+          {
+            id: 'v-master-own-99',
+            name: 'Own Roster Internal Co',
+            email: 'internal.own@supplier.in',
+            source: 'vendor_master_ingestion',
+            isBuyerUploaded: true,
+          },
+        ],
+      });
+      renderDetails(
+        buildRFQ({
+          sourcingMode: 'mode_2',
+          assignedVendors: [
+            {
+              id: 'v-ai-rec-1',
+              vendorId: 'v-ai-rec-1',
+              name: 'AI Recommended Forge',
+              companyName: 'AI Recommended Forge',
+              email: 'airec@forge.in',
+              phone: '+91 91111 22222',
+              vendorCategory: 'Procucev - AI Rec',
+            } as any,
+            {
+              id: 'v-master-other-id',
+              vendorId: 'v-master-other-id',
+              name: 'Different Display Name',
+              companyName: 'Different Display Name',
+              email: 'internal.own@supplier.in',
+              phone: '+91 98888 77777',
+            } as any,
+          ],
+          quotes: [
+            {
+              id: 'q-ai-1',
+              vendorId: 'v-ai-rec-1',
+              vendorName: 'AI Recommended Forge',
+              vendorEmail: 'airec@forge.in',
+              totalPrice: 50000,
+              createdAt: '2026-12-18T10:00:00.000Z',
+            } as any,
+            {
+              id: 'q-int-1',
+              vendorId: 'v-master-other-id',
+              vendorName: 'Different Display Name',
+              vendorEmail: 'internal.own@supplier.in',
+              totalPrice: 45000,
+              createdAt: '2026-12-18T10:05:00.000Z',
+            } as any,
+          ],
+        })
+      );
+      expect(screen.getAllByText('AI Recommended Forge').length).toBeGreaterThanOrEqual(1);
+      expect(screen.getAllByText('Different Display Name').length).toBeGreaterThanOrEqual(1);
+      expect(screen.getByText('+91 98888 77777')).toBeInTheDocument();
+    });
   });
 });
 
