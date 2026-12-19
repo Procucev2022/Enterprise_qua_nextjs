@@ -565,6 +565,77 @@ describe('Approvals API & Controller', () => {
       expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('internal credit task synchronization failed'), expect.any(Object), 'APPROVAL_QUERIES');
     });
 
+    it('reverts a Seller Credit Deletion approval back to Pending if approveCreditTask fails', async () => {
+      runInTransaction(jest.fn().mockResolvedValueOnce({ rows: [] }));
+      jest.spyOn(internalTaskQueries, 'approveCreditTask').mockRejectedValue(new Error('D1 credit batch failed'));
+      const originalRaw = JSON.stringify({ request_type: 'Seller Credit Deletion', internal_task_id: 'task-del-1', history: [] });
+      const linked = approvalRow({
+        module: 'Seller Credit Deletion',
+        raw: originalRaw,
+      });
+      querySpy
+        .mockResolvedValueOnce({ rows: [linked] })
+        .mockResolvedValueOnce({ rows: [{ ...linked, status: 'Approved' }] })
+        .mockResolvedValueOnce({ rows: [] });
+
+      await expect(approvalQueries.processApprovalAction('REQ-DB-1', body, actor))
+        .rejects.toMatchObject({ code: 'PERSISTENCE_UNAVAILABLE' });
+
+      expect(querySpy).toHaveBeenCalledWith(
+        expect.stringContaining("SET status = 'Pending'"),
+        [originalRaw, expect.any(String), 'appr-db-1'],
+        expect.objectContaining({ d1: true })
+      );
+    });
+
+    it('reverts a Seller Credit Deletion approval without internal_task_id if syncLinkedTasksForApproval fails', async () => {
+      runInTransaction(jest.fn().mockResolvedValueOnce({ rows: [] }));
+      jest.spyOn(internalTaskQueries, 'syncLinkedTasksForApproval').mockRejectedValue(new Error('sync failed'));
+      const originalRaw = JSON.stringify({ request_type: 'Seller Credit Deletion', history: [] });
+      const linked = approvalRow({
+        module: 'Seller Credit Deletion',
+        raw: originalRaw,
+      });
+      querySpy
+        .mockResolvedValueOnce({ rows: [linked] })
+        .mockResolvedValueOnce({ rows: [{ ...linked, status: 'Approved' }] })
+        .mockResolvedValueOnce({ rows: [] });
+
+      await expect(approvalQueries.processApprovalAction('REQ-DB-1', body, actor))
+        .rejects.toMatchObject({ code: 'PERSISTENCE_UNAVAILABLE' });
+
+      expect(querySpy).toHaveBeenCalledWith(
+        expect.stringContaining("SET status = 'Pending'"),
+        [originalRaw, expect.any(String), 'appr-db-1'],
+        expect.objectContaining({ d1: true })
+      );
+    });
+
+    it('reverts Trial Periods and Discounts approvals when approveCreditTask fails', async () => {
+      for (const reqType of ['Trial Periods', 'Discounts']) {
+        runInTransaction(jest.fn().mockResolvedValueOnce({ rows: [] }));
+        jest.spyOn(internalTaskQueries, 'approveCreditTask').mockRejectedValueOnce(new Error('execution failed'));
+        const originalRaw = JSON.stringify({ request_type: reqType, internal_task_id: 'tsk-x', history: [] });
+        const linked = approvalRow({
+          module: reqType,
+          raw: originalRaw,
+        });
+        querySpy
+          .mockResolvedValueOnce({ rows: [linked] })
+          .mockResolvedValueOnce({ rows: [{ ...linked, status: 'Approved' }] })
+          .mockResolvedValueOnce({ rows: [] });
+
+        await expect(approvalQueries.processApprovalAction('REQ-DB-1', body, actor))
+          .rejects.toMatchObject({ code: 'PERSISTENCE_UNAVAILABLE' });
+
+        expect(querySpy).toHaveBeenCalledWith(
+          expect.stringContaining("SET status = 'Pending'"),
+          [originalRaw, expect.any(String), 'appr-db-1'],
+          expect.objectContaining({ d1: true })
+        );
+      }
+    });
+
     it('reports a conflict when the generic approval changed before the update', async () => {
       runInTransaction(jest.fn().mockResolvedValueOnce({ rows: [] }));
       querySpy

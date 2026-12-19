@@ -583,7 +583,12 @@ async function getInternalTaskById(id) {
       const acctType = (task.credit_account_type || '').toLowerCase();
       if (acctType === 'vendor' || acctType === 'seller') {
         const vRes = await pool.query(
-          'SELECT credits FROM vendors WHERE id = $1',
+          `SELECT COALESCE(
+            (raw->>'credits')::numeric,
+            (raw->>'freeQuotationCredits')::numeric,
+            (raw->>'freeRfqDownloadCredits')::numeric,
+            0
+          ) AS credits FROM vendors WHERE id = $1`,
           [task.credit_account_id],
           {
             d1: true,
@@ -611,13 +616,19 @@ async function getInternalTaskById(id) {
         }
       } else {
         const bRes = await pool.query(
-          'SELECT available_credits FROM buyer_accounts WHERE id = $1',
+          `SELECT COALESCE(
+            (raw->>'creditBalance')::numeric,
+            (raw->>'available_credits')::numeric,
+            (raw->>'remainingFreeRFQs')::numeric,
+            0
+          ) AS available_credits FROM buyer_accounts WHERE id = $1`,
           [task.credit_account_id],
           {
             d1: true,
             d1Text: `SELECT COALESCE(
               json_extract(raw, '$.creditBalance'),
               json_extract(raw, '$.available_credits'),
+              json_extract(raw, '$.remainingFreeRFQs'),
               0
             ) AS available_credits FROM buyer_accounts WHERE id = $1`,
           }
@@ -1715,11 +1726,17 @@ async function approveCreditTaskInD1(d1, task, actorId, actorName, approvalRemar
     (task.task_type || '') === 'Trial Period' ||
     task.raw?.request_type === 'Trial Periods' ||
     task.raw?.request_type === 'Trial Period';
+  const isDiscount =
+    (task.task_type || '') === 'Discounts' ||
+    (task.task_type || '') === 'Discount' ||
+    task.raw?.request_type === 'Discounts' ||
+    task.raw?.request_type === 'Discount';
   const isOfflinePayment =
     (task.task_type || '') === 'Offline Payments' ||
     (task.task_type || '') === 'Offline Payment' ||
     task.raw?.request_type === 'Offline Payments' ||
     task.raw?.request_type === 'Offline Payment';
+  const isNonCreditAdjustment = isTrial || isOfflinePayment || isDiscount;
   const canonicalModeInfo = isOfflinePayment ? resolveCanonicalSubscriptionMode(task) : null;
   if (isOfflinePayment && !canonicalModeInfo && hasExplicitSubscriptionModeHint(task)) {
     const modeErr = new Error(
@@ -1746,13 +1763,23 @@ async function approveCreditTaskInD1(d1, task, actorId, actorName, approvalRemar
   const offlineDescription = `Offline payment ₹${formatCurrencyAmount(offlinePaymentAmount)} verified${
     buyerPlanInfo ? ` (${buyerPlanInfo.sourcingMode} / ${buyerPlanInfo.subscriptionPlan})` : (sellerPlan ? ` (${sellerPlan})` : '')
   }`;
-  const trialDays = Number(task.raw?.duration_days || task.raw?.trial_days || task.credit_quantity || 7);
-  const trialStartDate = task.raw?.start_date || new Date().toISOString();
-  const trialEndDate = task.raw?.end_date || new Date(new Date(trialStartDate).getTime() + trialDays * 24 * 60 * 60 * 1000).toISOString();
+  const rawTrialDays = Number(task.raw?.duration_days ?? task.raw?.trial_days ?? task.credit_quantity);
+  const trialDays = Number.isFinite(rawTrialDays) && rawTrialDays > 0 ? Math.floor(rawTrialDays) : 7;
+  const trialStartDate = String(task.raw?.start_date || new Date().toISOString());
+  const trialEndDate = String(task.raw?.end_date || new Date(new Date(trialStartDate).getTime() + trialDays * 24 * 60 * 60 * 1000).toISOString());
+  const trialTier = String(task.raw?.selected_mode || task.raw?.seller_source_mode || 'Connect Model');
+  const rawDiscountPct = Number(task.raw?.discount_percentage ?? task.credit_quantity ?? 0);
+  const discountPct = Number.isFinite(rawDiscountPct) ? Math.min(100, Math.max(0, rawDiscountPct)) : 0;
+  const discountLabel = `${discountPct}%`;
+  const discountMode = String(task.raw?.selected_mode || task.raw?.seller_source_mode || task.raw?.buyer_source_mode || '');
   const creditDelta = isDeduct ? -creditQty : creditQty;
   const vendorLedgerOrRawBalance = `(CASE
     WHEN EXISTS (SELECT 1 FROM vendor_credit_transactions WHERE vendor_id = $2)
       THEN (SELECT MAX(0, COALESCE(SUM(amount), 0)) FROM vendor_credit_transactions WHERE vendor_id = $2)
+    WHEN lower(COALESCE(json_extract(raw, '$.subscriptionPlan'), '')) = 'select'
+      THEN MAX(0, ${VENDOR_PLAN_RFQ_QUOTA.select} + COALESCE(CAST(json_extract(raw, '$.bonusRfqCredits') AS INTEGER), 0) - CAST(COALESCE(json_extract(raw, '$.rfqDownloadsUsed'), 0) AS INTEGER))
+    WHEN lower(COALESCE(json_extract(raw, '$.subscriptionPlan'), '')) = 'connect'
+      THEN MAX(0, ${VENDOR_PLAN_RFQ_QUOTA.connect} + COALESCE(CAST(json_extract(raw, '$.bonusRfqCredits') AS INTEGER), 0) - CAST(COALESCE(json_extract(raw, '$.rfqDownloadsUsed'), 0) AS INTEGER))
     ELSE CAST(COALESCE(json_extract(raw, '$.freeQuotationCredits'), json_extract(raw, '$.freeRfqDownloadCredits'), json_extract(raw, '$.credits'), 0) AS INTEGER)
   END)`;
   const currentBalanceExpr = buyerAccount
@@ -1769,7 +1796,7 @@ async function approveCreditTaskInD1(d1, task, actorId, actorName, approvalRemar
 
   let accountJsonSetExpr;
   let accountColumnSetSql = '';
-  let accountUpdateParams = [isTrial || isOfflinePayment ? 0 : creditDelta, accountId, task.id, idempotencyKey];
+  let accountUpdateParams = [isNonCreditAdjustment ? 0 : creditDelta, accountId, task.id, idempotencyKey];
 
   if (isOfflinePayment && buyerAccount) {
     if (buyerPlanInfo) {
@@ -1815,13 +1842,31 @@ async function approveCreditTaskInD1(d1, task, actorId, actorName, approvalRemar
     } else {
       accountJsonSetExpr = `json_set(COALESCE(raw, '{}'), '$.offlinePaymentStatus', 'VERIFIED', '$.lastPaymentStatus', 'VERIFIED')`;
     }
+  } else if (isDiscount && buyerAccount) {
+    accountJsonSetExpr = `json_set(COALESCE(raw, '{}'), '$.discountPercentage', $5, '$.subscriptionDiscount', $6)`;
+    accountUpdateParams = [0, accountId, task.id, idempotencyKey, discountPct, discountLabel];
+  } else if (isDiscount && vendorAccount) {
+    accountJsonSetExpr = `json_set(COALESCE(raw, '{}'), '$.discountPercentage', $5, '$.subscriptionDiscount', $6, '$.discountMode', $7)`;
+    accountUpdateParams = [0, accountId, task.id, idempotencyKey, discountPct, discountLabel, discountMode];
   } else if (isTrial && buyerAccount) {
-    accountJsonSetExpr = `json_set(raw, '$.trialActive', json('true'), '$.trialDays', ${trialDays}, '$.trialStartDate', '${trialStartDate}', '$.trialEndDate', '${trialEndDate}')`;
+    accountJsonSetExpr = `json_set(COALESCE(raw, '{}'), '$.trialActive', json('true'), '$.trialDays', $5, '$.trialPeriodDays', $5, '$.trialStartDate', $6, '$.trialEndDate', $7, '$.subscriptionTier', 'Free_trial')`;
+    accountUpdateParams = [0, accountId, task.id, idempotencyKey, trialDays, trialStartDate, trialEndDate];
+  } else if (isTrial && vendorAccount) {
+    accountJsonSetExpr = `json_set(COALESCE(raw, '{}'), '$.isTrialActive', json('true'), '$.trialPeriodDays', $5, '$.trialTier', $6, '$.trialStartDate', $7, '$.trialEndDate', $8)`;
+    accountUpdateParams = [0, accountId, task.id, idempotencyKey, trialDays, trialTier, trialStartDate, trialEndDate];
   } else if (buyerAccount) {
-    accountJsonSetExpr = `json_set(raw, '$.creditBalance', ${updatedBalanceExpr}, '$.available_credits', ${updatedBalanceExpr}, '$.remainingFreeRFQs', ${updatedBalanceExpr})`;
+    accountJsonSetExpr = `json_set(COALESCE(raw, '{}'), '$.creditBalance', ${updatedBalanceExpr}, '$.available_credits', ${updatedBalanceExpr}, '$.remainingFreeRFQs', ${updatedBalanceExpr})`;
   } else {
-    accountJsonSetExpr = `json_set(raw, '$.freeQuotationCredits', ${updatedBalanceExpr}, '$.freeRfqDownloadCredits', ${updatedBalanceExpr}, '$.credits', ${updatedBalanceExpr})`;
-    accountColumnSetSql = `, credits = ${updatedBalanceExpr}`;
+    const isQuotaPlanSql = `lower(COALESCE(json_extract(raw, '$.subscriptionPlan'), '')) IN ('connect', 'select')`;
+    const currentDownloadsUsedSql = `MAX(0, COALESCE(CAST(json_extract(raw, '$.rfqDownloadsUsed') AS INTEGER), 0))`;
+    const currentBonusCreditsSql = `MAX(0, COALESCE(CAST(json_extract(raw, '$.bonusRfqCredits') AS INTEGER), 0))`;
+    const nextDownloadsUsedExpr = isDeduct
+      ? `CASE WHEN ${isQuotaPlanSql} THEN ${currentDownloadsUsedSql} + ${creditQty} ELSE ${currentDownloadsUsedSql} END`
+      : `CASE WHEN ${isQuotaPlanSql} THEN MAX(0, ${currentDownloadsUsedSql} - ${creditQty}) ELSE ${currentDownloadsUsedSql} END`;
+    const nextBonusCreditsExpr = isDeduct
+      ? currentBonusCreditsSql
+      : `CASE WHEN ${isQuotaPlanSql} THEN ${currentBonusCreditsSql} + MAX(0, ${creditQty} - ${currentDownloadsUsedSql}) ELSE ${currentBonusCreditsSql} END`;
+    accountJsonSetExpr = `json_set(COALESCE(raw, '{}'), '$.freeQuotationCredits', ${updatedBalanceExpr}, '$.freeRfqDownloadCredits', ${updatedBalanceExpr}, '$.credits', ${updatedBalanceExpr}, '$.rfqDownloadsUsed', ${nextDownloadsUsedExpr}, '$.bonusRfqCredits', ${nextBonusCreditsExpr})`;
   }
 
   let propagationTargets = null;
@@ -1874,7 +1919,7 @@ async function approveCreditTaskInD1(d1, task, actorId, actorName, approvalRemar
             description, payment_reference, status, idempotency_key, created_at
           )
           SELECT $1, b.id, NULL, $2, $3, $4, $5, ${previousBalanceFromTask},
-                 ${isTrial || isOfflinePayment ? previousBalanceFromTask : updatedBuyerBalance}, $6, $7, 'COMPLETED', $8, CURRENT_TIMESTAMP
+                 ${isNonCreditAdjustment ? previousBalanceFromTask : updatedBuyerBalance}, $6, $7, 'COMPLETED', $8, CURRENT_TIMESTAMP
           FROM buyer_accounts b
           JOIN internal_tasks t ON t.id = $9
           WHERE b.id = $10
@@ -1887,13 +1932,19 @@ async function approveCreditTaskInD1(d1, task, actorId, actorName, approvalRemar
           transactionId,
           isOfflinePayment
             ? 'OFFLINE_PAYMENT_VERIFIED'
-            : (isTrial ? 'TRIAL_GRANTED' : (isDeduct ? 'Admin Credit Deduction' : 'Admin Credit Addition')),
+            : (isTrial
+              ? 'TRIAL_GRANTED'
+              : (isDiscount ? 'DISCOUNT_APPROVED' : (isDeduct ? 'Admin Credit Deduction' : 'Admin Credit Addition'))),
           'Action Center Internal Tasks Approval',
-          isTrial || isOfflinePayment ? 0 : (isDeduct ? 0 : creditQty),
-          isTrial || isOfflinePayment ? 0 : (isDeduct ? creditQty : 0),
+          isNonCreditAdjustment ? 0 : (isDeduct ? 0 : creditQty),
+          isNonCreditAdjustment ? 0 : (isDeduct ? creditQty : 0),
           isOfflinePayment
             ? offlineDescription
-            : (isTrial ? `TRIAL_GRANTED: ${trialDays} Days Unlimited Trial` : `Internal Task ${task.task_number} approved: ${approvalRemarks}`),
+            : (isTrial
+              ? `TRIAL_GRANTED: ${trialDays} Days Unlimited Trial`
+              : (isDiscount
+                ? `Discount ${discountLabel} approved: ${approvalRemarks}`
+                : `Internal Task ${task.task_number} approved: ${approvalRemarks}`)),
           isOfflinePayment ? offlinePaymentRef : null,
           idempotencyKey,
           task.id,
@@ -1904,7 +1955,7 @@ async function approveCreditTaskInD1(d1, task, actorId, actorName, approvalRemar
         text: `INSERT INTO vendor_credit_transactions (
             id, vendor_id, rfq_id, transaction_type, amount, balance_after, idempotency_key, created_at
           )
-          SELECT $1, v.id, NULL, $2, $3, ${updatedVendorBalance}, $4, CURRENT_TIMESTAMP
+          SELECT $1, v.id, NULL, $2, $3, ${isNonCreditAdjustment ? previousBalanceFromTask : updatedVendorBalance}, $4, CURRENT_TIMESTAMP
           FROM vendors v
           JOIN internal_tasks t ON t.id = $5
           WHERE v.id = $6
@@ -1915,8 +1966,12 @@ async function approveCreditTaskInD1(d1, task, actorId, actorName, approvalRemar
           RETURNING id`,
         params: [
           transactionId,
-          isOfflinePayment ? 'OFFLINE_PAYMENT_VERIFIED' : (isDeduct ? 'CREDIT_DEDUCTION' : 'CREDIT_GRANT'),
-          isOfflinePayment ? 0 : (isDeduct ? -creditQty : creditQty),
+          isOfflinePayment
+            ? 'OFFLINE_PAYMENT_VERIFIED'
+            : (isTrial
+              ? 'TRIAL_GRANTED'
+              : (isDiscount ? 'DISCOUNT_APPROVED' : (isDeduct ? 'CREDIT_DEDUCTION' : 'CREDIT_GRANT'))),
+          isNonCreditAdjustment ? 0 : (isDeduct ? -creditQty : creditQty),
           idempotencyKey,
           task.id,
           accountId,
@@ -1981,6 +2036,33 @@ async function approveCreditTaskInD1(d1, task, actorId, actorName, approvalRemar
         RETURNING id`,
       params: [task.approval_status || null, task.id, idempotencyKey],
     },
+    ...(vendorAccount && !isNonCreditAdjustment
+      ? [{
+        text: `INSERT INTO vendor_credit_transactions (
+            id, vendor_id, rfq_id, transaction_type, amount, balance_after, idempotency_key, created_at
+          )
+          SELECT $1, $2, NULL, 'INITIAL_ALLOCATION',
+            CAST(json_extract(t.raw, '$.approval_previous_balance') AS INTEGER),
+            CAST(json_extract(t.raw, '$.approval_previous_balance') AS INTEGER),
+            $3,
+            strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 second')
+          FROM internal_tasks t
+          WHERE t.id = $4
+            AND t.approval_status = 'APPROVED'
+            AND NOT EXISTS (
+              SELECT 1 FROM vendor_credit_transactions
+              WHERE vendor_id = $2 AND idempotency_key <> $5
+            )
+          ON CONFLICT (idempotency_key) DO NOTHING`,
+        params: [
+          `vtx-init-${crypto.createHash('sha256').update(String(accountId)).digest('hex').slice(0, 32)}`,
+          accountId,
+          `init-${accountId}`,
+          task.id,
+          idempotencyKey,
+        ],
+      }]
+      : []),
     ...buildD1SubscriptionPropagationStatements({
       canonicalModeInfo,
       accountType,
@@ -2046,18 +2128,29 @@ async function approveCreditTaskInD1(d1, task, actorId, actorName, approvalRemar
   const storeService = require('../services/storeService');
   const updatedTask = await getInternalTaskById(task.id);
   const updatedBalance = Number(updatedTask?.current_account_credits);
-  if (!isTrial && !isOfflinePayment && Number.isFinite(updatedBalance)) {
+  if (!isNonCreditAdjustment && Number.isFinite(updatedBalance)) {
     if (buyerAccount && storeService.updateBuyerAccount) {
       storeService.updateBuyerAccount(accountId, {
         creditBalance: updatedBalance,
         available_credits: updatedBalance,
       }, { persist: false });
     } else if (vendorAccount && storeService.updateVendor) {
-      storeService.updateVendor(accountId, {
+      const vendorPatch = {
         freeQuotationCredits: updatedBalance,
         freeRfqDownloadCredits: updatedBalance,
         credits: updatedBalance,
-      }, { persist: false });
+      };
+      const cachedVendor = typeof storeService.getVendorById === 'function'
+        ? storeService.getVendorById(accountId, 'all')
+        : null;
+      const cachedPlan = String(cachedVendor?.subscriptionPlan || '').toLowerCase();
+      if (cachedVendor && VENDOR_PLAN_RFQ_QUOTA[cachedPlan] !== undefined) {
+        const prevUsed = Math.max(0, Number(cachedVendor.rfqDownloadsUsed) || 0);
+        const prevBonus = Math.max(0, Number(cachedVendor.bonusRfqCredits) || 0);
+        vendorPatch.rfqDownloadsUsed = isDeduct ? prevUsed + creditQty : Math.max(0, prevUsed - creditQty);
+        vendorPatch.bonusRfqCredits = isDeduct ? prevBonus : prevBonus + Math.max(0, creditQty - prevUsed);
+      }
+      storeService.updateVendor(accountId, vendorPatch, { persist: false });
     }
   }
 
@@ -2069,23 +2162,19 @@ async function approveCreditTaskInD1(d1, task, actorId, actorName, approvalRemar
   }
 
   if (buyerAccount && storeService.updateBuyerAccount) {
-    if (task.task_type === 'Discounts' || task.raw?.request_type === 'Discounts' || task.raw?.request_type === 'Discount') {
-      const discountPct = Number(task.raw?.discount_percentage || task.credit_quantity || 0);
+    if (isDiscount) {
       storeService.updateBuyerAccount(accountId, {
         discountPercentage: discountPct,
-        subscriptionDiscount: `${discountPct}%`,
+        subscriptionDiscount: discountLabel,
       }, { persist: false });
-    } else if (task.task_type === 'Trial Periods' || task.raw?.request_type === 'Trial Periods' || task.raw?.request_type === 'Trial Period') {
-      const days = Number(task.raw?.duration_days || task.raw?.trial_days || task.credit_quantity || 30);
-      const startDate = task.raw?.start_date || new Date().toISOString();
-      const endDate = task.raw?.end_date || new Date(new Date(startDate).getTime() + days * 24 * 60 * 60 * 1000).toISOString();
+    } else if (isTrial) {
       storeService.updateBuyerAccount(accountId, {
         trialActive: true,
-        trialDays: days,
-        trialStartDate: startDate,
-        trialEndDate: endDate,
+        trialDays,
+        trialStartDate,
+        trialEndDate,
         subscriptionTier: 'Free_trial',
-        trialPeriodDays: days,
+        trialPeriodDays: trialDays,
       }, { persist: false });
     } else if (isOfflinePayment) {
       storeService.updateBuyerAccount(accountId, {
@@ -2100,18 +2189,16 @@ async function approveCreditTaskInD1(d1, task, actorId, actorName, approvalRemar
       }, { persist: false });
     }
   } else if (vendorAccount && storeService.updateVendor) {
-    if (task.task_type === 'Discounts' || task.raw?.request_type === 'Discounts' || task.raw?.request_type === 'Discount') {
-      const discountPct = Number(task.raw?.discount_percentage || task.credit_quantity || 0);
+    if (isDiscount) {
       storeService.updateVendor(accountId, {
         discountPercentage: discountPct,
-        subscriptionDiscount: `${discountPct}%`,
-        discountMode: task.raw?.selected_mode || task.raw?.seller_source_mode,
+        subscriptionDiscount: discountLabel,
+        discountMode,
       }, { persist: false });
-    } else if (task.task_type === 'Trial Periods' || task.raw?.request_type === 'Trial Periods' || task.raw?.request_type === 'Trial Period') {
-      const days = Number(task.raw?.duration_days || task.credit_quantity || 30);
+    } else if (isTrial) {
       storeService.updateVendor(accountId, {
-        trialPeriodDays: days,
-        trialTier: task.raw?.selected_mode || task.raw?.seller_source_mode || 'Connect Model',
+        trialPeriodDays: trialDays,
+        trialTier,
         isTrialActive: true,
         trialStartDate: task.raw?.start_date,
         trialEndDate: task.raw?.end_date,
@@ -2156,16 +2243,28 @@ async function approveCreditTask(id, actor = {}, remarks = '') {
     (task.task_type || '') === 'Trial Period' ||
     task.raw?.request_type === 'Trial Periods' ||
     task.raw?.request_type === 'Trial Period';
+  const isDiscount =
+    (task.task_type || '') === 'Discounts' ||
+    (task.task_type || '') === 'Discount' ||
+    task.raw?.request_type === 'Discounts' ||
+    task.raw?.request_type === 'Discount';
   const isOfflinePayment =
     (task.task_type || '') === 'Offline Payments' ||
     (task.task_type || '') === 'Offline Payment' ||
     task.raw?.request_type === 'Offline Payments' ||
     task.raw?.request_type === 'Offline Payment';
-  const trialDays = Number(task.raw?.duration_days || task.raw?.trial_days || task.credit_quantity || 7);
-  const trialStartDate = task.raw?.start_date || new Date().toISOString();
-  const trialEndDate = task.raw?.end_date || new Date(new Date(trialStartDate).getTime() + trialDays * 24 * 60 * 60 * 1000).toISOString();
+  const isNonCreditAdjustment = isTrial || isOfflinePayment || isDiscount;
+  const rawTrialDays = Number(task.raw?.duration_days ?? task.raw?.trial_days ?? task.credit_quantity);
+  const trialDays = Number.isFinite(rawTrialDays) && rawTrialDays > 0 ? Math.floor(rawTrialDays) : 7;
+  const trialStartDate = String(task.raw?.start_date || new Date().toISOString());
+  const trialEndDate = String(task.raw?.end_date || new Date(new Date(trialStartDate).getTime() + trialDays * 24 * 60 * 60 * 1000).toISOString());
+  const trialTier = String(task.raw?.selected_mode || task.raw?.seller_source_mode || 'Connect Model');
+  const rawDiscountPct = Number(task.raw?.discount_percentage ?? task.credit_quantity ?? 0);
+  const discountPct = Number.isFinite(rawDiscountPct) ? Math.min(100, Math.max(0, rawDiscountPct)) : 0;
+  const discountLabel = `${discountPct}%`;
+  const discountMode = String(task.raw?.selected_mode || task.raw?.seller_source_mode || task.raw?.buyer_source_mode || '');
   const rawQty = Number(task.credit_quantity);
-  const creditQty = isOfflinePayment ? 0 : (Number.isFinite(rawQty) && rawQty > 0 ? Math.floor(rawQty) : 0);
+  const creditQty = isNonCreditAdjustment ? 0 : (Number.isFinite(rawQty) && rawQty > 0 ? Math.floor(rawQty) : 0);
   const accountType = (task.credit_account_type || task.related_entity_type || 'BUYER').toUpperCase();
   const accountId = task.credit_account_id || task.related_entity_id;
   const canonicalModeInfo = isOfflinePayment ? resolveCanonicalSubscriptionMode(task) : null;
@@ -2250,17 +2349,25 @@ async function approveCreditTask(id, actor = {}, remarks = '') {
         const bRow = requireCreditAccount(dbBuyerRes?.rows?.[0], task, accountId);
         const bRaw = typeof bRow.raw === 'string' ? JSON.parse(bRow.raw || '{}') : (bRow.raw || {});
         const targetBuyerId = bRow.id;
-        const prevBal = requireRecordedBalance(bRaw.creditBalance ?? bRaw.available_credits ?? bRaw.remainingFreeRFQs, task, accountId);
+        const prevBal = isNonCreditAdjustment
+          ? (Number(bRaw.creditBalance ?? bRaw.available_credits ?? bRaw.remainingFreeRFQs ?? 0) || 0)
+          : requireRecordedBalance(bRaw.creditBalance ?? bRaw.available_credits ?? bRaw.remainingFreeRFQs, task, accountId);
         if (isTrial) {
           const bSql = `UPDATE buyer_accounts SET raw = jsonb_set(
             jsonb_set(
               jsonb_set(
-                jsonb_set(raw, '{trialActive}', 'true'::jsonb, true),
-                '{trialDays}', to_jsonb($1::integer), true
+                jsonb_set(
+                  jsonb_set(
+                    jsonb_set(COALESCE(raw, '{}'::jsonb), '{trialActive}', 'true'::jsonb, true),
+                    '{trialDays}', to_jsonb($1::integer), true
+                  ),
+                  '{trialPeriodDays}', to_jsonb($1::integer), true
+                ),
+                '{trialStartDate}', to_jsonb($2::text), true
               ),
-              '{trialStartDate}', to_jsonb($2::text), true
+              '{trialEndDate}', to_jsonb($3::text), true
             ),
-            '{trialEndDate}', to_jsonb($3::text), true
+            '{subscriptionTier}', to_jsonb('Free_trial'::text), true
           ), updated_at = now() WHERE id = $4`;
           await client.query(bSql, [trialDays, trialStartDate, trialEndDate, targetBuyerId]);
 
@@ -2278,6 +2385,35 @@ async function approveCreditTask(id, actor = {}, remarks = '') {
               updatedBalance: prevBal,
               status: 'COMPLETED',
               description: `TRIAL_GRANTED: ${trialDays} Days Unlimited Trial`,
+              idempotencyKey: `task-approval-${task.id}`,
+              queryClient: client,
+            });
+          }
+          updatedBuyerInfo = { buyerId: targetBuyerId, prevBal, updatedBal: prevBal };
+        } else if (isDiscount) {
+          const nextBuyerRaw = {
+            ...bRaw,
+            discountPercentage: discountPct,
+            subscriptionDiscount: discountLabel,
+          };
+          await client.query(
+            'UPDATE buyer_accounts SET raw = $1::jsonb, updated_at = now() WHERE id = $2',
+            [JSON.stringify(nextBuyerRaw), targetBuyerId]
+          );
+          if (domainQueries.recordBuyerCreditTransactionInDB) {
+            const txId = `ctx-disc-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
+            await domainQueries.recordBuyerCreditTransactionInDB({
+              id: txId,
+              buyerId: targetBuyerId,
+              rfqId: null,
+              transactionType: 'DISCOUNT_APPROVED',
+              creditSource: 'Action Center Internal Tasks Approval',
+              creditsAdded: 0,
+              creditsConsumed: 0,
+              previousBalance: prevBal,
+              updatedBalance: prevBal,
+              status: 'COMPLETED',
+              description: `Discount ${discountLabel} approved: ${approvalRemarks}`,
               idempotencyKey: `task-approval-${task.id}`,
               queryClient: client,
             });
@@ -2382,11 +2518,67 @@ async function approveCreditTask(id, actor = {}, remarks = '') {
           [targetVendorId]
         ).catch(() => null);
         const ledgerRow = ledgerRes?.rows?.[0];
-        const prevBal = Number(ledgerRow?.ledger_count) > 0
-          ? Math.max(0, Number(ledgerRow.ledger_balance) || 0)
-          : (creditInfo.freeCreditsRemaining ?? requireRecordedBalance(vRaw.freeQuotationCredits ?? vRaw.freeRfqDownloadCredits ?? vRaw.credits, task, accountId));
+        const prevBal = isNonCreditAdjustment
+          ? (Number(ledgerRow?.ledger_count) > 0
+              ? Math.max(0, Number(ledgerRow.ledger_balance) || 0)
+              : (creditInfo.freeCreditsRemaining ?? (Number(vRaw.freeQuotationCredits ?? vRaw.freeRfqDownloadCredits ?? vRaw.credits ?? 0) || 0)))
+          : (Number(ledgerRow?.ledger_count) > 0
+              ? Math.max(0, Number(ledgerRow.ledger_balance) || 0)
+              : (creditInfo.freeCreditsRemaining ?? requireRecordedBalance(vRaw.freeQuotationCredits ?? vRaw.freeRfqDownloadCredits ?? vRaw.credits, task, accountId)));
 
-        if (isOfflinePayment) {
+        if (isTrial) {
+          const nextVendorRaw = {
+            ...vRaw,
+            isTrialActive: true,
+            trialPeriodDays: trialDays,
+            trialTier,
+            trialStartDate,
+            trialEndDate,
+          };
+          await client.query(
+            'UPDATE vendors SET raw = $1::jsonb, updated_at = now() WHERE id = $2',
+            [JSON.stringify(nextVendorRaw), targetVendorId]
+          );
+          if (domainQueries.recordCreditTransactionInDB) {
+            const txId = `vtx-trial-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
+            await domainQueries.recordCreditTransactionInDB({
+              id: txId,
+              vendorId: targetVendorId,
+              rfqId: null,
+              transactionType: 'TRIAL_GRANTED',
+              amount: 0,
+              balanceAfter: prevBal,
+              idempotencyKey: `task-approval-${task.id}`,
+              queryClient: client,
+            });
+          }
+          updatedVendorInfo = { vendorId: targetVendorId, prevBal, updatedBal: prevBal };
+        } else if (isDiscount) {
+          const nextVendorRaw = {
+            ...vRaw,
+            discountPercentage: discountPct,
+            subscriptionDiscount: discountLabel,
+            discountMode,
+          };
+          await client.query(
+            'UPDATE vendors SET raw = $1::jsonb, updated_at = now() WHERE id = $2',
+            [JSON.stringify(nextVendorRaw), targetVendorId]
+          );
+          if (domainQueries.recordCreditTransactionInDB) {
+            const txId = `vtx-disc-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
+            await domainQueries.recordCreditTransactionInDB({
+              id: txId,
+              vendorId: targetVendorId,
+              rfqId: null,
+              transactionType: 'DISCOUNT_APPROVED',
+              amount: 0,
+              balanceAfter: prevBal,
+              idempotencyKey: `task-approval-${task.id}`,
+              queryClient: client,
+            });
+          }
+          updatedVendorInfo = { vendorId: targetVendorId, prevBal, updatedBal: prevBal };
+        } else if (isOfflinePayment) {
           const nextVendorRaw = {
             ...vRaw,
             offlinePaymentStatus: 'VERIFIED',
@@ -2470,7 +2662,6 @@ async function approveCreditTask(id, actor = {}, remarks = '') {
 
           const vSql = `
             UPDATE vendors SET 
-              credits = $1,
               raw = jsonb_set(
                 jsonb_set(
                   jsonb_set(
@@ -2576,7 +2767,7 @@ async function approveCreditTask(id, actor = {}, remarks = '') {
   }
 
   // Synchronize in-memory caches ONLY after database transaction has successfully committed
-  if (updatedBuyerInfo && storeService.updateBuyerAccount && !isTrial && !isOfflinePayment) {
+  if (updatedBuyerInfo && storeService.updateBuyerAccount && !isNonCreditAdjustment) {
     storeService.updateBuyerAccount(updatedBuyerInfo.buyerId, {
       creditBalance: updatedBuyerInfo.updatedBal,
       available_credits: updatedBuyerInfo.updatedBal,
@@ -2638,7 +2829,7 @@ async function approveCreditTask(id, actor = {}, remarks = '') {
     }
   }
 
-  if (updatedVendorInfo && storeService.updateVendor && !isOfflinePayment) {
+  if (updatedVendorInfo && storeService.updateVendor && !isNonCreditAdjustment) {
     storeService.updateVendor(updatedVendorInfo.vendorId, {
       freeQuotationCredits: updatedVendorInfo.updatedBal,
       freeRfqDownloadCredits: updatedVendorInfo.updatedBal,

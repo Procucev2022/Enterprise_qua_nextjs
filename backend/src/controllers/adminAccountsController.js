@@ -234,6 +234,17 @@ async function createAccount(req, res, next) {
       counts,
     });
   } catch (err) {
+    const errMsg = String(err?.message || '');
+    if (err?.code === '23505' || /UNIQUE constraint failed:.*idx_user_email_phone_unique/i.test(errMsg)) {
+      return res.status(409).json({
+        success: false,
+        error: ADMIN_ACCOUNT_MESSAGES.EMAIL_AND_PHONE_EXIST,
+        details: {
+          email: ADMIN_ACCOUNT_MESSAGES.EMAIL_ALREADY_EXISTS,
+          phone: ADMIN_ACCOUNT_MESSAGES.PHONE_ALREADY_EXISTS,
+        },
+      });
+    }
     logger.error('Failed to create portal account', err, 'ADMIN_ACCOUNTS_CONTROLLER');
     next(err);
   }

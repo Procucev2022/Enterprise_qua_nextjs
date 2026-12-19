@@ -59,10 +59,10 @@ function routeQuery(sql, params = []) {
     return Promise.resolve({ rows: match ? [taskRow] : [] });
   }
   if (text.includes('FROM internal_task_activities WHERE task_id')) return Promise.resolve({ rows: [] });
-  if (text.includes('SELECT credits FROM vendors')) {
+  if (text.includes('AS credits FROM vendors') || text.includes('SELECT credits FROM vendors')) {
     return Promise.resolve({ rows: vendorCredits === undefined ? [] : [{ credits: vendorCredits }] });
   }
-  if (text.includes('SELECT available_credits FROM buyer_accounts')) {
+  if (text.includes('AS available_credits FROM buyer_accounts') || text.includes('SELECT available_credits FROM buyer_accounts')) {
     return Promise.resolve({ rows: buyerCredits === undefined ? [] : [{ available_credits: buyerCredits }] });
   }
   return Promise.resolve({ rows: [] });
