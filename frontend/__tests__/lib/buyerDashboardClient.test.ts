@@ -10,6 +10,7 @@ import type { BuyerDashboardAnalyticsSnapshot } from '@/lib/types';
 jest.mock('@/lib/authClient', () => ({
   authClient: {
     getToken: jest.fn(),
+    getSessionUser: jest.fn().mockReturnValue(null),
   },
 }));
 
@@ -207,5 +208,54 @@ describe('buyerDashboardClient', () => {
     expect(getCachedBuyerDashboardOverview({ dateRange: '90d', category: 'Unknown' })).toBeNull();
     (authClient as unknown as { getToken: jest.Mock }).getToken = jest.fn().mockReturnValue(null);
     expect(getCachedBuyerDashboardOverview()).toBeNull();
+  });
+
+  it('isolates cached overview entries by active session user identity and handles session lookup errors', async () => {
+    const authMock = authClient as unknown as {
+      getToken: jest.Mock;
+      getSessionUser: jest.Mock;
+    };
+    authMock.getToken.mockReturnValue('tok-shared-secret-tail');
+    authMock.getSessionUser.mockReturnValue({
+      id: 'user-veera',
+      email: 'veera@veerasolutions.in',
+      role: 'buyer',
+      orgId: 'org-veera',
+    });
+
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        snapshot: { ...mockSnapshot, activeRfqs: 11 },
+        categoryOptions: ['Fasteners'],
+      }),
+    }) as unknown as typeof fetch;
+
+    const veeraRes = await fetchBuyerDashboardOverview();
+    expect(veeraRes?.snapshot.activeRfqs).toBe(11);
+    expect(getCachedBuyerDashboardOverview()?.snapshot.activeRfqs).toBe(11);
+
+    // Switching user identity (even with same token suffix) must miss the prior account's cache
+    authMock.getSessionUser.mockReturnValue({
+      id: '',
+      email: '',
+      role: '',
+      orgId: '',
+    });
+    expect(getCachedBuyerDashboardOverview()).toBeNull();
+
+    // Defensive fallback if getSessionUser throws
+    authMock.getSessionUser.mockImplementation(() => {
+      throw new Error('storage read failed');
+    });
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        snapshot: { ...mockSnapshot, activeRfqs: 3 },
+        categoryOptions: [],
+      }),
+    }) as unknown as typeof fetch;
+    const anonRes = await fetchBuyerDashboardOverview();
+    expect(anonRes?.snapshot.activeRfqs).toBe(3);
   });
 });

@@ -90,6 +90,36 @@ const {
   exclusiveNocasePrefixUpperBound,
 } = require('../config/constants');
 
+const BUYER_ROLE_NAMES = Object.freeze([
+  'clientinitiator',
+  'clientinitiator1.1',
+  'client',
+  'prapprover',
+  'prapprover2',
+  'prapprover1.1',
+  'buyer',
+]);
+
+const VENDOR_ROLE_NAMES = Object.freeze([
+  'vendor',
+  'vendorpartner',
+  'partialvendor',
+  'registration',
+]);
+
+const ALL_MANAGED_ROLE_NAMES = Object.freeze([
+  ...BUYER_ROLE_NAMES,
+  ...VENDOR_ROLE_NAMES,
+]);
+
+function quoteSqlList(values) {
+  return values.map((v) => `'${String(v).replace(/'/g, "''")}'`).join(', ');
+}
+
+const BUYER_ROLE_SQL_LIST = quoteSqlList(BUYER_ROLE_NAMES);
+const VENDOR_ROLE_SQL_LIST = quoteSqlList(VENDOR_ROLE_NAMES);
+const ALL_ROLE_SQL_LIST = quoteSqlList(ALL_MANAGED_ROLE_NAMES);
+
 function normalizeEmail(raw) {
   if (raw === null || raw === undefined) return '';
   return String(raw).trim().toLowerCase();
@@ -122,6 +152,28 @@ function buildPhoneMatchVariants(raw) {
     variants.add(`${IDENTITY_PHONE_CONFIG.DEFAULT_COUNTRY_CODE}${IDENTITY_PHONE_CONFIG.COUNTRY_DIALLING_DIGITS}${digits10}`);
   }
   return Array.from(variants);
+}
+
+/**
+ * Derive normalized phone column tuple `{ phone, phoneDigits, phoneLast10 }`
+ * stored on `"user"` for indexed phone search across all country prefixes.
+ */
+function deriveUserPhoneColumns(raw) {
+  const normalized = normalizePhone(raw);
+  const digits = normalized ? normalized.replace(/[^0-9]/g, '') : '';
+  return {
+    phone: normalized || null,
+    phoneDigits: digits || null,
+    phoneLast10: canonicalPhoneDigits10(digits || normalized) || null,
+  };
+}
+
+/**
+ * Escape SQL LIKE wildcard characters (`%`, `_`, and escape prefix `!`) for
+ * parameterized `LIKE ... ESCAPE '!'` predicates across D1 SQLite and PostgreSQL.
+ */
+function escapeSqlLikePattern(raw) {
+  return String(raw ?? '').replace(/[!%_]/g, '!$&');
 }
 
 /**
@@ -1701,6 +1753,14 @@ module.exports = {
   normalizeEmail,
   canonicalPhoneDigits10,
   buildPhoneMatchVariants,
+  deriveUserPhoneColumns,
+  escapeSqlLikePattern,
+  BUYER_ROLE_NAMES,
+  VENDOR_ROLE_NAMES,
+  ALL_MANAGED_ROLE_NAMES,
+  BUYER_ROLE_SQL_LIST,
+  VENDOR_ROLE_SQL_LIST,
+  ALL_ROLE_SQL_LIST,
   mapRoleName,
   verifyStoredPassword,
   flag,

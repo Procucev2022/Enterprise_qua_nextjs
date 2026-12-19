@@ -4659,7 +4659,8 @@ function makeInquiry(overrides: any = {}): any {
         })
       );
 
-      const headers = screen.getAllByRole('columnheader').map((th) => th.textContent?.trim());
+      const quotesPanel = sectionFor(screen.getByText(DETAILS.quotesHeading));
+      const headers = within(quotesPanel).getAllByRole('columnheader').map((th) => th.textContent?.trim());
       const vendorIdx = headers.indexOf(DETAILS.colVendor);
       const emailIdx = headers.indexOf(DETAILS.colVendorEmail);
       const phoneIdx = headers.indexOf(DETAILS.colVendorPhone);
@@ -4670,6 +4671,172 @@ function makeInquiry(overrides: any = {}): any {
       expect(unitPriceIdx).toBe(vendorIdx + 3);
       expect(screen.getAllByText('veerababu.v@procucev.com').length).toBeGreaterThan(0);
       expect(screen.getAllByText('+91 9381877813').length).toBeGreaterThan(0);
+    });
+
+    it('keeps Mode 0 quotes sealed in buyer view while open, and renders details without AI Match, Excel downloads, or Compare Matrix after closing', () => {
+      (useApp as unknown as jest.Mock).mockReturnValue({
+        showToast: mockShowToast,
+        refreshFromDB: jest.fn().mockResolvedValue(undefined),
+        currentRole: 'buyer',
+        buyerVendors: [],
+        currentUserSession: { name: 'Buyer Co', email: 'buyer@test.com', role: 'buyer' },
+      });
+
+      const mode0Quotes = [
+        quote({
+          vendorId: 'v-m0-1',
+          vendorName: 'Shri Ram Enterprises',
+          vendorEmail: 'shriramenterprises764@gmail.com',
+          vendorPhone: '9035606269',
+          unitPrice: 125,
+          totalPrice: 26373,
+          aiMatchScore: 80,
+          attachments: [
+            { id: 'att-m0-1', fileName: 'Sales Order_3.pdf', mimeType: 'application/pdf', size: 2048, uploadedAt: '2026-12-17T08:00:00Z' },
+          ],
+          lineItemQuotes: [
+            {
+              lineItemId: 'li-m0-1',
+              itemName: 'Sticker Roll',
+              quantity: 149,
+              unit: 'sqft',
+              unitPrice: 125,
+              totalPrice: 18625,
+            },
+          ],
+        }),
+      ];
+
+      // 1. Open Mode 0 RFQ -> maintains previous Direct Email Quotes notice on buyer side
+      const { rerender } = renderDetails(
+        buildRFQ({
+          id: 'rfq-m0-open',
+          rfqNumber: 'RFQ-M0-OPEN',
+          sourcingMode: 'mode_0',
+          status: 'Quotes Received',
+          quotes: mode0Quotes,
+          quotesCount: 1,
+        })
+      );
+
+      expect(screen.getByText(DETAILS.mode0EmailQuotesTitle)).toBeInTheDocument();
+      expect(screen.getByText(DETAILS.mode0EmailQuotesBody)).toBeInTheDocument();
+      expect(screen.getByText(DETAILS.mode0EmailQuotesPill)).toBeInTheDocument();
+      expect(screen.queryByText('Shri Ram Enterprises')).not.toBeInTheDocument();
+      expect(screen.queryByText(/Download Comparison/i)).not.toBeInTheDocument();
+
+      // 2. Closed Mode 0 RFQ -> shows ONLY Vendor, Vendor Email, Vendor Phone, Unit Price, Total, Lead Time, Bid Documents & Terms
+      rerender(
+        <RFQDetails
+          rfq={buildRFQ({
+            id: 'rfq-m0-closed',
+            rfqNumber: 'RFQ-M0-CLOSED',
+            sourcingMode: 'mode_0',
+            status: 'Closed',
+            poFinalised: true,
+            quotesHidden: false,
+            quotes: mode0Quotes,
+            quotesCount: 1,
+          })}
+          onBack={jest.fn()}
+        />
+      );
+
+      expect(screen.getAllByText('Shri Ram Enterprises').length).toBeGreaterThan(0);
+      expect(screen.getAllByText('shriramenterprises764@gmail.com').length).toBeGreaterThan(0);
+      expect(screen.getAllByText('9035606269').length).toBeGreaterThan(0);
+      expect(screen.getAllByRole('button', { name: 'Open Sales Order_3.pdf document preview' }).length).toBeGreaterThan(0);
+
+      const quotesPanel = sectionFor(screen.getByText(DETAILS.quotesHeading));
+      const headers = within(quotesPanel).getAllByRole('columnheader').map((th) => th.textContent?.trim());
+      expect(headers).toEqual([
+        DETAILS.colVendor,
+        DETAILS.colVendorEmail,
+        DETAILS.colVendorPhone,
+        DETAILS.colUnitPrice,
+        DETAILS.colTotalPrice,
+        DETAILS.colLeadTime,
+        'Bid Documents & Terms',
+      ]);
+      expect(headers).not.toContain(DETAILS.colCompliance);
+      expect(headers).not.toContain(DETAILS.colMatchScore);
+      expect(screen.queryByText('Fully Compliant')).not.toBeInTheDocument();
+      expect(screen.queryByText(/80%\s*AI Match/i)).not.toBeInTheDocument();
+
+      expect(screen.queryByRole('button', { name: /Download Comparison \(Excel\)/i })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /Download Quotes \(Excel\)/i })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /Compare Quotations in Matrix/i })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /View Finalised Matrix/i })).not.toBeInTheDocument();
+      expect(screen.queryByTitle('Download this vendor quote as Excel')).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /Download Vendor Quote \(Excel\)/i })).not.toBeInTheDocument();
+
+      // Expanding line items in closed Mode 0 also hides Export Items Excel
+      fireEvent.click(screen.getByTitle('Toggle itemized line items'));
+      expect(screen.getAllByText('Sticker Roll').length).toBeGreaterThan(0);
+      expect(screen.queryByRole('button', { name: /Export Items Excel/i })).not.toBeInTheDocument();
+
+      // 3. Category Manager on closed Mode 0 still sees Compliance, AI Match, Excel downloads, and Matrix button
+      (useApp as unknown as jest.Mock).mockReturnValue({
+        showToast: mockShowToast,
+        refreshFromDB: jest.fn().mockResolvedValue(undefined),
+        currentRole: 'category_manager',
+        buyerVendors: [],
+        currentUserSession: { name: 'CM Lead', email: 'cm@procucev.com', role: 'category_manager' },
+      });
+
+      rerender(
+        <RFQDetails
+          rfq={buildRFQ({
+            id: 'rfq-m0-cm',
+            rfqNumber: 'RFQ-M0-CM',
+            sourcingMode: 'mode_0',
+            status: 'Closed',
+            quotesHidden: false,
+            quotes: mode0Quotes,
+            quotesCount: 1,
+          })}
+          onBack={jest.fn()}
+        />
+      );
+
+      const cmHeaders = screen.getAllByRole('columnheader').map((th) => th.textContent?.trim());
+      expect(cmHeaders).toContain(DETAILS.colCompliance);
+      expect(cmHeaders).toContain(DETAILS.colMatchScore);
+      expect(screen.getByRole('button', { name: /Download Comparison \(Excel\)/i })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /Download Quotes \(Excel\)/i })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /Compare Quotations in Matrix/i })).toBeInTheDocument();
+      expect(screen.getByTitle('Download this vendor quote as Excel')).toBeInTheDocument();
+
+      // 4. Buyer on closed Mode 1 still sees Compliance, AI Match, Excel downloads, and Matrix button
+      (useApp as unknown as jest.Mock).mockReturnValue({
+        showToast: mockShowToast,
+        refreshFromDB: jest.fn().mockResolvedValue(undefined),
+        currentRole: 'buyer',
+        buyerVendors: [],
+        currentUserSession: { name: 'Buyer Co', email: 'buyer@test.com', role: 'buyer' },
+      });
+
+      rerender(
+        <RFQDetails
+          rfq={buildRFQ({
+            id: 'rfq-m1-closed',
+            rfqNumber: 'RFQ-M1-CLOSED',
+            sourcingMode: 'mode_1',
+            status: 'Closed',
+            quotesHidden: false,
+            quotes: mode0Quotes,
+            quotesCount: 1,
+          })}
+          onBack={jest.fn()}
+        />
+      );
+
+      const m1Headers = screen.getAllByRole('columnheader').map((th) => th.textContent?.trim());
+      expect(m1Headers).toContain(DETAILS.colCompliance);
+      expect(m1Headers).toContain(DETAILS.colMatchScore);
+      expect(screen.getByRole('button', { name: /Download Comparison \(Excel\)/i })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /Download Quotes \(Excel\)/i })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /Compare Quotations in Matrix/i })).toBeInTheDocument();
     });
   });
 
@@ -4886,6 +5053,69 @@ function makeInquiry(overrides: any = {}): any {
       expect(screen.getByText(/Double-Blind/i)).toBeInTheDocument();
       expect(screen.queryByText('secret@forgeworks.in')).not.toBeInTheDocument();
       expect(screen.queryByText('+91 90000 77889')).not.toBeInTheDocument();
+    });
+
+    it('unmasks Internal Vendors matched via buyerVendors email in mode_2 while honoring Procucev - AI Rec assignments', () => {
+      mockBuyerSessionWithEmail('sourcing@procucev.com', { emailVerified: true, verificationStatus: 'VERIFIED' });
+      const prevReturn = (useApp as jest.Mock)();
+      (useApp as jest.Mock).mockReturnValue({
+        ...prevReturn,
+        currentRole: 'buyer',
+        buyerVendors: [
+          {
+            id: 'v-master-own-99',
+            name: 'Own Roster Internal Co',
+            email: 'internal.own@supplier.in',
+            source: 'vendor_master_ingestion',
+            isBuyerUploaded: true,
+          },
+        ],
+      });
+      renderDetails(
+        buildRFQ({
+          sourcingMode: 'mode_2',
+          assignedVendors: [
+            {
+              id: 'v-ai-rec-1',
+              vendorId: 'v-ai-rec-1',
+              name: 'AI Recommended Forge',
+              companyName: 'AI Recommended Forge',
+              email: 'airec@forge.in',
+              phone: '+91 91111 22222',
+              vendorCategory: 'Procucev - AI Rec',
+            } as any,
+            {
+              id: 'v-master-other-id',
+              vendorId: 'v-master-other-id',
+              name: 'Different Display Name',
+              companyName: 'Different Display Name',
+              email: 'internal.own@supplier.in',
+              phone: '+91 98888 77777',
+            } as any,
+          ],
+          quotes: [
+            {
+              id: 'q-ai-1',
+              vendorId: 'v-ai-rec-1',
+              vendorName: 'AI Recommended Forge',
+              vendorEmail: 'airec@forge.in',
+              totalPrice: 50000,
+              createdAt: '2026-12-18T10:00:00.000Z',
+            } as any,
+            {
+              id: 'q-int-1',
+              vendorId: 'v-master-other-id',
+              vendorName: 'Different Display Name',
+              vendorEmail: 'internal.own@supplier.in',
+              totalPrice: 45000,
+              createdAt: '2026-12-18T10:05:00.000Z',
+            } as any,
+          ],
+        })
+      );
+      expect(screen.getAllByText('AI Recommended Forge').length).toBeGreaterThanOrEqual(1);
+      expect(screen.getAllByText('Different Display Name').length).toBeGreaterThanOrEqual(1);
+      expect(screen.getByText('+91 98888 77777')).toBeInTheDocument();
     });
   });
 });

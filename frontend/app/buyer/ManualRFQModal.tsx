@@ -510,9 +510,19 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
       setPincodeValidating(false);
       setPincodePostOffices([]);
     }
+    return () => {
+      if (pincodeDebounceRef.current) {
+        clearTimeout(pincodeDebounceRef.current);
+        pincodeDebounceRef.current = null;
+      }
+    };
   }, [form.deliveryPincode]);
 
   const handlePincodeBlur = useCallback(async () => {
+    if (pincodeDebounceRef.current) {
+      clearTimeout(pincodeDebounceRef.current);
+      pincodeDebounceRef.current = null;
+    }
     const raw = form.deliveryPincode.trim();
     if (!raw) return;
     if (isDummyPincode(raw) || (raw.length >= 3 && !PINCODE_PATTERN.test(raw))) {
@@ -545,6 +555,8 @@ export default function ManualRFQModal({ isOpen, onClose, onCreated }: ManualRFQ
         }
       } catch {
         // silent
+      } finally {
+        setPincodeValidating(false);
       }
     } else if (raw.length < 6) {
       setPincodeError(UI_STRINGS.manualRfq.deliveryPincodeInvalid);

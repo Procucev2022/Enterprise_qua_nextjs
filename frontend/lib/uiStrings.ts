@@ -89,7 +89,7 @@ export const UI_STRINGS = {
 
   buyerDirectory: {
     title: 'Buyers Directory',
-    searchPlaceholder: 'Search company, contact person, email, city...',
+    searchPlaceholder: 'Search company, contact person, email, phone, city...',
     allSourcingModes: 'All Sourcing Modes',
     allStatuses: 'All Statuses',
     pendingVerification: 'Pending Verification',
@@ -519,10 +519,17 @@ export const UI_STRINGS = {
     allSources: 'All Sources',
     buyerUploaded: 'Buyer Uploaded',
     procucevNetwork: 'Procucev Network',
+    allAccountTypes: 'All Suppliers',
+    withLoginAccounts: 'With Login Account',
+    catalogOnlyAccounts: 'Catalog Only',
     allCategories: 'All Categories',
     allRatings: 'All Ratings',
     exportDirectory: 'Export Directory',
     totalSuppliers: 'Total Suppliers',
+    totalSuppliersCatalog: 'Total Suppliers (Catalog)',
+    registeredVendorAccounts: 'Registered Vendor Accounts',
+    withLoginSubtext: 'With Login Account',
+    catalogOnlySubtext: '{verified} Verified active · {catalogOnly} Catalog only',
     subscriptionVendors: 'Subscription Vendors',
     networkSuppliers: 'Network Suppliers',
     buyerUploadedCard: 'Buyer Uploaded',
@@ -1581,6 +1588,10 @@ export const UI_STRINGS = {
     noQuotes: 'No vendor quotations have been received yet.',
     noQuotesMessage:
       'Vendor matching and standard RFQ email dispatch are being rebuilt on the new sourcing engine, so this RFQ has not yet been circulated. Quotations will appear here once it goes live.',
+    mode0EmailQuotesTitle: 'Quotes Delivered Directly to Email',
+    mode0EmailQuotesBody:
+      'In the V0 flow, when a matched vendor submits a quote, you will receive the complete quotation details directly in your registered email. Quotes are not displayed in the portal for comparison.',
+    mode0EmailQuotesPill: 'When vendor submits quote, you will receive quote details in your email',
 
     // Attachments
     attachmentsHeading: 'Supporting Documents',
@@ -1770,6 +1781,9 @@ export const UI_STRINGS = {
     noQuotesYetTitle: 'No Quotes Received Yet',
     noQuotesYetMessage:
       'Vendors have not submitted quotations against {rfqNumber} yet. Chasers are still running, so check back shortly.',
+    mode0QuotesDisabledTitle: 'Comparison Matrix Unavailable in Mode 0',
+    mode0QuotesDisabledMessage:
+      'Mode 0 quotations for {rfqNumber} are sent to your registered email and shown in View Details once the RFQ is closed.',
 
     // Pagination
     rowsPerPageLabel: 'Rows per page',
@@ -4350,16 +4364,16 @@ export const UI_STRINGS = {
     databaseNotConfigured: 'Not configured',
     databaseStatusUnavailable: 'Status unavailable',
     databaseStatusFailed: 'The database status could not be read. Check that the server is running or use the refresh button to try again.',
-    countersBuyers: 'Buyers:',
-    countersVendors: 'Vendors:',
+    countersBuyers: 'Buyer Logins:',
+    countersVendors: 'Vendor Logins:',
     countersRfqs: 'RFQs:',
     loadedBuyerAccounts: 'Buyer accounts loaded',
     loadedVendors: 'Vendors loaded',
     loadedRfqs: 'RFQs loaded',
     searchPlaceholder: 'Search company, email, phone, or name...',
     tabAllAccounts: 'All Accounts ({count})',
-    tabBuyers: 'Buyers ({count})',
-    tabVendors: 'Vendors ({count})',
+    tabBuyers: 'Buyer Logins ({count})',
+    tabVendors: 'Vendor Logins ({count})',
     createAccountButton: 'Create Buyer / Vendor',
     columnSettingsButton: 'Configure columns',
     columnSettingsTitle: 'Configure Account Columns',
@@ -4425,6 +4439,7 @@ export const UI_STRINGS = {
     convertedToastMessage: 'Switched {email} to {role} and revoked active sessions.',
     deletedToastTitle: 'Account deleted',
     deletedToastMessage: 'Deleted {email} and revoked active sessions.',
+    searchMinLengthHint: 'Type at least {count} characters to search all database accounts.',
     actionFailedToastTitle: 'Account action failed',
     refreshedToastTitle: 'Live snapshot refreshed',
     refreshedToastMessage: 'Reloaded accounts and counts from the live database.',
@@ -4577,9 +4592,10 @@ export const UI_STRINGS = {
       buyerSubscriptions: 'BUYER SUBSCRIPTIONS',
       vendorSubscriptions: 'VENDOR SUBSCRIPTIONS',
       totalBuyers: 'TOTAL BUYERS',
-      totalVendors: 'TOTAL VENDORS',
+      totalVendors: 'TOTAL SUPPLIERS (CATALOG)',
       buyerRegistration: 'BUYER REGISTRATION',
       vendorRegistration: 'VENDOR REGISTRATION',
+      vendorLoginsSubtext: 'Vendor Logins: {count}',
       totalLogins: 'TOTAL LOGINS',
     },
     charts: {

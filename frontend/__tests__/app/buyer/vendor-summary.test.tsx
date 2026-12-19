@@ -6466,6 +6466,372 @@ describe('app/buyer/vendor-summary.tsx', () => {
       mockGetCachedBuyerDashboardVendorSummary.mockReturnValue(null);
       mockFetchBuyerDashboardVendorSummary.mockResolvedValue(null);
     });
+
+    it('isolates summary counts across account switches and hydrates Internal Vendor View Profile details cleanly', async () => {
+      mockFetchBuyerDashboardVendorSummary.mockReset();
+      const { authClient } = require('@/lib/authClient');
+      const getTokenSpy = jest.spyOn(authClient, 'getToken').mockReturnValue('tok-internal-test');
+      const originalFetch = global.fetch;
+
+      try {
+        mockFetchBuyerDashboardVendorSummary
+          .mockResolvedValueOnce({
+            yourVendorsCount: 11,
+            yourVendorsActiveCount: 11,
+            yourVendorsInactiveCount: 0,
+            procucevNetworkVendorsCount: 633801,
+            networkCategoryCounts: {},
+            snapshotCutoffDate: '2026-12-17',
+          })
+          .mockResolvedValueOnce({
+            yourVendorsCount: 3,
+            yourVendorsActiveCount: 3,
+            yourVendorsInactiveCount: 0,
+            procucevNetworkVendorsCount: 633801,
+            networkCategoryCounts: {},
+            snapshotCutoffDate: '2026-12-17',
+          });
+
+        global.fetch = jest.fn().mockResolvedValue({
+          ok: true,
+          json: async () => ({
+            success: true,
+            data: {
+              id: 'v-internal-1',
+              name: 'Govardhan Solutions pvt LTD',
+              contactPerson: 'Govardhan Kilari',
+              email: 'govardhan.kilari@procucev.com',
+              phone: '+91 9966766905',
+              location: 'Bengaluru, Karnataka',
+              gstin: '29AAMCP4349L1Z0',
+              pan: 'AAMCP4349L',
+              msme: 'UDYAM-KR-03-0011223',
+              annualTurnover: '₹25 Cr',
+              source: 'vendor_master_ingestion',
+              buyerId: 'buyer-veera',
+            },
+          }),
+        }) as unknown as typeof fetch;
+
+        const internalVendorRow = statutoryVendor({
+          id: 'v-internal-1',
+          name: 'Govardhan Solutions pvt LTD',
+          contactPerson: 'Govardhan',
+          email: 'govardhan.kilari@procucev.com',
+          phone: '+91 9966766905',
+          source: 'vendor_master_ingestion',
+          buyerId: 'buyer-veera',
+          gstin: '',
+          gst: '',
+          pan: '',
+          msme: '',
+          annualTurnover: '',
+        });
+
+        const baseStore = {
+          vendorEvaluations: [],
+          currentMode: 'mode_1',
+          rfqs: [],
+          showToast: mockShowToast,
+          buyerVendors: [internalVendorRow],
+          addBuyerVendor: mockAddBuyerVendor,
+          updateBuyerVendor: mockUpdateBuyerVendor,
+          deleteBuyerVendor: mockDeleteBuyerVendor,
+          setBuyerVendorActiveStatus: mockSetBuyerVendorActiveStatus,
+          categoryTaxonomy: [],
+          reviseVendorRating: mockReviseVendorRating,
+          requestVendorEvaluation: mockRequestVendorEvaluation,
+          openRatingRevisionEmailModal: mockOpenRatingRevisionEmailModal,
+          activeBuyerAccount: { id: 'buyer-veera', organizationName: 'Veera solutions pvt ltd' },
+          currentUserSession: { id: 'u-veera', role: 'buyer', email: 'veera@veerasolutions.in' },
+          isLoadingVendors: false,
+        };
+        (useApp as jest.Mock).mockReturnValue(baseStore);
+
+        const { rerender } = render(
+          <VendorSummary
+            onViewEvaluation={mockOnViewEvaluation}
+            onNavigateToWizard={mockOnNavigateToWizard}
+          />
+        );
+
+        await waitFor(() => {
+          expect(screen.getAllByText('11').length).toBeGreaterThanOrEqual(2);
+          expect(screen.getByText('Internal Vendor')).toBeInTheDocument();
+        });
+
+        // Open Profile for Internal Vendor and verify details hydrate cleanly
+        fireEvent.click(screen.getByRole('button', { name: /Profile/i }));
+        await waitFor(() => {
+          expect(screen.getByTestId('view-statutory-gstin')).toHaveTextContent('29AAMCP4349L1Z0');
+          expect(screen.getByTestId('view-statutory-msme')).toHaveTextContent('UDYAM-KR-03-0011223');
+          expect(screen.getAllByText('govardhan.kilari@procucev.com').length).toBeGreaterThanOrEqual(2);
+        });
+
+        // Close modal and verify second account switch
+        fireEvent.click(screen.getByRole('button', { name: /^Close$/i }));
+
+        // Switch account in store: stale 11 must reset and load new account count (3)
+        (useApp as jest.Mock).mockReturnValue({
+          ...baseStore,
+          buyerVendors: [
+            statutoryVendor({
+              id: 'v-sudheer-1',
+              name: 'Chandan Industries',
+              email: 'chandan@industries.in',
+              source: 'buyer_manual',
+              buyerId: 'buyer-sudheer',
+            }),
+          ],
+          activeBuyerAccount: { id: 'buyer-sudheer', organizationName: 'Procucev' },
+          currentUserSession: { id: 'u-sudheer', role: 'buyer', email: 'sudheer@industries.in' },
+        });
+        rerender(
+          <VendorSummary
+            onViewEvaluation={mockOnViewEvaluation}
+            onNavigateToWizard={mockOnNavigateToWizard}
+          />
+        );
+
+        await waitFor(() => {
+          expect(screen.getAllByText('3').length).toBeGreaterThanOrEqual(2);
+          expect(screen.queryByText('11')).not.toBeInTheDocument();
+        });
+      } finally {
+        getTokenSpy.mockRestore();
+        global.fetch = originalFetch;
+      }
+    });
+
+    it('reloads upload history automatically when buyer account switches or session updates', async () => {
+      const { authClient } = require('@/lib/authClient');
+      const getTokenSpy = jest.spyOn(authClient, 'getToken').mockReturnValue('tok-hist-switch');
+      const mockFetchHistory = vendorUploadHistoryClient.fetchVendorUploadHistory as jest.Mock;
+      mockFetchHistory
+        .mockResolvedValueOnce([
+          {
+            id: 'up-veera-1',
+            fileName: 'veera_master.xlsx',
+            timestamp: '2026-12-17T10:00:00.000Z',
+            total: 11,
+            imported: 11,
+            duplicates: 0,
+            failed: 0,
+            records: [{ name: 'Govardhan Solutions pvt LTD', email: 'govardhan@procucev.com' }],
+          },
+        ])
+        .mockRejectedValueOnce(new Error('temporary glitch'))
+        .mockResolvedValueOnce([
+          {
+            id: 'up-sudheer-1',
+            fileName: 'sudheer_master.xlsx',
+            timestamp: '2026-12-18T10:00:00.000Z',
+            total: 3,
+            imported: 3,
+            duplicates: 0,
+            failed: 0,
+            records: [{ name: 'Chandan Industries', email: 'chandan@industries.in' }],
+          },
+        ]);
+
+      try {
+        mockFetchBuyerDashboardVendorSummary.mockResolvedValue({
+          yourVendorsCount: 11,
+          yourVendorsActiveCount: 11,
+          yourVendorsInactiveCount: 0,
+          procucevNetworkVendorsCount: 633801,
+          networkCategoryCounts: {},
+          snapshotCutoffDate: '2026-12-17',
+        });
+
+        const baseStore = {
+          vendorEvaluations: [],
+          currentMode: 'mode_1',
+          rfqs: [],
+          showToast: mockShowToast,
+          buyerVendors: [statutoryVendor({ id: 'v-veera-1', buyerId: 'buyer-veera' })],
+          addBuyerVendor: mockAddBuyerVendor,
+          updateBuyerVendor: mockUpdateBuyerVendor,
+          deleteBuyerVendor: mockDeleteBuyerVendor,
+          setBuyerVendorActiveStatus: mockSetBuyerVendorActiveStatus,
+          categoryTaxonomy: [],
+          reviseVendorRating: mockReviseVendorRating,
+          requestVendorEvaluation: mockRequestVendorEvaluation,
+          openRatingRevisionEmailModal: mockOpenRatingRevisionEmailModal,
+          activeBuyerAccount: { id: 'buyer-veera', organizationName: 'Veera solutions pvt ltd' },
+          currentUserSession: { id: 'u-veera', role: 'buyer', email: 'veera@veerasolutions.in' },
+          isLoadingVendors: false,
+        };
+        (useApp as jest.Mock).mockReturnValue(baseStore);
+
+        const { rerender } = render(
+          <VendorSummary
+            onViewEvaluation={mockOnViewEvaluation}
+            onNavigateToWizard={mockOnNavigateToWizard}
+          />
+        );
+
+        await waitFor(() => expect(mockFetchHistory).toHaveBeenCalledTimes(1));
+
+        // Open Upload History modal for Veera and verify batch is visible
+        fireEvent.click(screen.getByRole('button', { name: /Upload History/i }));
+        await waitFor(() => expect(screen.getByText('veera_master.xlsx')).toBeInTheDocument());
+
+        // Switch buyer account -> history resets and loads Sudheer's batch cleanly
+        (useApp as jest.Mock).mockReturnValue({
+          ...baseStore,
+          buyerVendors: [statutoryVendor({ id: 'v-sudheer-1', buyerId: 'buyer-sudheer' })],
+          activeBuyerAccount: { id: 'buyer-sudheer', organizationName: 'Procucev' },
+          currentUserSession: { id: 'u-sudheer', role: 'buyer', email: 'sudheer@procucev.com' },
+        });
+        rerender(
+          <VendorSummary
+            onViewEvaluation={mockOnViewEvaluation}
+            onNavigateToWizard={mockOnNavigateToWizard}
+          />
+        );
+
+        await waitFor(() => expect(screen.getByText('sudheer_master.xlsx')).toBeInTheDocument());
+        expect(screen.queryByText('veera_master.xlsx')).not.toBeInTheDocument();
+      } finally {
+        getTokenSpy.mockRestore();
+      }
+    });
+
+    it('handles View Profile detail fetch failures, email-only lookups, and stale modal closures gracefully', async () => {
+      mockFetchBuyerDashboardVendorSummary.mockReset();
+      const { authClient } = require('@/lib/authClient');
+      const getTokenSpy = jest.spyOn(authClient, 'getToken').mockReturnValue('tok-edge');
+      const originalFetch = global.fetch;
+
+      try {
+        mockFetchBuyerDashboardVendorSummary.mockResolvedValue({
+          yourVendorsCount: 2,
+          yourVendorsActiveCount: 2,
+          yourVendorsInactiveCount: 0,
+          procucevNetworkVendorsCount: 633801,
+          networkCategoryCounts: {},
+          snapshotCutoffDate: '2026-12-17',
+        });
+
+        let resolvePendingDetail: ((v: any) => void) | null = null;
+        const fetchMock = jest
+          .fn()
+          .mockResolvedValue({ ok: false })
+          .mockResolvedValueOnce({ ok: false })
+          .mockResolvedValueOnce({
+            ok: true,
+            json: async () => ({ success: false, data: null }),
+          })
+          .mockRejectedValueOnce(new Error('network down'))
+          .mockResolvedValueOnce({
+            ok: true,
+            json: async () => ({
+              success: true,
+              data: {
+                email: 'emailonly@internal.in',
+                contactPerson: 'Updated By Email',
+                gst: '',
+              },
+            }),
+          })
+          .mockImplementationOnce(
+            () =>
+              new Promise((resolve) => {
+                resolvePendingDetail = resolve;
+              })
+          );
+        global.fetch = fetchMock as unknown as typeof fetch;
+
+        const emailOnlyVendor = statutoryVendor({
+          id: '',
+          name: 'Email Only Internal',
+          email: 'emailonly@internal.in',
+          source: 'vendor_master_ingestion',
+          buyerId: 'buyer-session-only',
+          gstin: '',
+          gst: '',
+          pan: '',
+          msme: '',
+        });
+        const secondVendor = statutoryVendor({
+          id: 'v-second',
+          name: 'Second Internal',
+          email: 'second@internal.in',
+          source: 'vendor_master_ingestion',
+          buyerId: 'buyer-session-only',
+          gstin: '',
+          gst: '',
+        });
+
+        (useApp as jest.Mock).mockReturnValue({
+          vendorEvaluations: [],
+          currentMode: 'mode_1',
+          rfqs: [],
+          showToast: mockShowToast,
+          buyerVendors: [emailOnlyVendor, secondVendor],
+          addBuyerVendor: mockAddBuyerVendor,
+          updateBuyerVendor: mockUpdateBuyerVendor,
+          deleteBuyerVendor: mockDeleteBuyerVendor,
+          setBuyerVendorActiveStatus: mockSetBuyerVendorActiveStatus,
+          categoryTaxonomy: [],
+          reviseVendorRating: mockReviseVendorRating,
+          requestVendorEvaluation: mockRequestVendorEvaluation,
+          openRatingRevisionEmailModal: mockOpenRatingRevisionEmailModal,
+          activeBuyerAccount: null,
+          currentUserSession: { id: 'u-session-only', role: 'buyer', email: 'buyer@internal.in' },
+          isLoadingVendors: false,
+        });
+
+        render(
+          <VendorSummary
+            onViewEvaluation={mockOnViewEvaluation}
+            onNavigateToWizard={mockOnNavigateToWizard}
+          />
+        );
+
+        await waitFor(() => expect(screen.getAllByRole('button', { name: /Profile/i }).length).toBe(2));
+
+        // 1) !res.ok
+        fireEvent.click(screen.getAllByRole('button', { name: /Profile/i })[0]);
+        await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+        fireEvent.click(screen.getByRole('button', { name: /^Close$/i }));
+
+        // 2) success: false
+        fireEvent.click(screen.getAllByRole('button', { name: /Profile/i })[0]);
+        await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+        fireEvent.click(screen.getByRole('button', { name: /^Close$/i }));
+
+        // 3) network error catch branch
+        fireEvent.click(screen.getAllByRole('button', { name: /Profile/i })[0]);
+        await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
+        fireEvent.click(screen.getByRole('button', { name: /^Close$/i }));
+
+        // 4) email-only lookup with no gstin
+        fireEvent.click(screen.getAllByRole('button', { name: /Profile/i })[0]);
+        await waitFor(() => expect(screen.getByText('Updated By Email')).toBeInTheDocument());
+        fireEvent.click(screen.getByRole('button', { name: /^Close$/i }));
+
+        // 5) switch vendor before pending response resolves (stale callback branch)
+        fireEvent.click(screen.getAllByRole('button', { name: /Profile/i })[1]);
+        await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(5));
+        fireEvent.click(screen.getByRole('button', { name: /^Close$/i }));
+        fireEvent.click(screen.getAllByRole('button', { name: /Profile/i })[0]);
+        if (resolvePendingDetail) {
+          (resolvePendingDetail as (v: any) => void)({
+            ok: true,
+            json: async () => ({
+              success: true,
+              data: { id: 'v-second', name: 'Stale Name Should Not Apply' },
+            }),
+          });
+        }
+        await waitFor(() => expect(screen.queryByText('Stale Name Should Not Apply')).not.toBeInTheDocument());
+      } finally {
+        getTokenSpy.mockRestore();
+        global.fetch = originalFetch;
+      }
+    });
   });
 });
 

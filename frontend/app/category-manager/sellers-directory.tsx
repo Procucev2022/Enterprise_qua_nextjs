@@ -165,6 +165,7 @@ export default function SellersDirectory({ onSelectRFQ, initialSellerId }: Selle
   const [searchTerm, setSearchTerm] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [selectedSource, setSelectedSource] = useState<string>('all');
+  const [selectedAccountFilter, setSelectedAccountFilter] = useState<'all' | 'with_login' | 'catalog_only'>('all');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [selectedRating, setSelectedRating] = useState<string>('all');
   const [selectedSubscription, setSelectedSubscription] = useState<boolean>(false);
@@ -251,7 +252,7 @@ export default function SellersDirectory({ onSelectRFQ, initialSellerId }: Selle
   // Reset to first page when search or filters change
   useEffect(() => {
     setCurrentPage(1);
-  }, [searchTerm, selectedSource, selectedCategory, selectedRating, selectedSubscription]);
+  }, [searchTerm, selectedSource, selectedAccountFilter, selectedCategory, selectedRating, selectedSubscription]);
 
   // Escape key support to close column settings modal
   useEffect(() => {
@@ -292,6 +293,7 @@ export default function SellersDirectory({ onSelectRFQ, initialSellerId }: Selle
             search: query || undefined,
             category: selectedCategory !== 'all' ? selectedCategory : undefined,
             subscription: selectedSubscription ? true : undefined,
+            ...(selectedAccountFilter !== 'all' ? { accountFilter: selectedAccountFilter } : {}),
           })
         );
         const isLatest = active && seq === fetchSeqRef.current;
@@ -317,7 +319,7 @@ export default function SellersDirectory({ onSelectRFQ, initialSellerId }: Selle
       active = false;
       controller.abort();
     };
-  }, [debouncedSearch, selectedCategory, selectedSubscription, vendorReloadKey, strings.vendorLoadFailedFallback]);
+  }, [debouncedSearch, selectedCategory, selectedSubscription, selectedAccountFilter, vendorReloadKey, strings.vendorLoadFailedFallback]);
 
   // Merge remote vendors and buyer-uploaded vendors into unified seller entities
   const allSellers = useMemo(() => {
@@ -435,6 +437,8 @@ export default function SellersDirectory({ onSelectRFQ, initialSellerId }: Selle
     networkSuppliers: number;
     buyerUploaded: number;
     verifiedActive: number;
+    vendorLoginsCount?: number;
+    catalogOnlySuppliersCount?: number;
   } | null>(null);
   // Set when the directory stats request ends without usable stats. The stats are requested on
   // mount, so until they arrive or this is set the supplier counts show as loading.
@@ -457,6 +461,8 @@ export default function SellersDirectory({ onSelectRFQ, initialSellerId }: Selle
           networkSuppliers: typeof res.networkSuppliers === 'number' ? res.networkSuppliers : 0,
           buyerUploaded: typeof res.buyerUploaded === 'number' ? res.buyerUploaded : 0,
           verifiedActive: typeof res.verifiedActive === 'number' ? res.verifiedActive : 0,
+          vendorLoginsCount: typeof res.vendorLoginsCount === 'number' ? res.vendorLoginsCount : undefined,
+          catalogOnlySuppliersCount: typeof res.catalogOnlySuppliersCount === 'number' ? res.catalogOnlySuppliersCount : undefined,
         });
         return;
       }
@@ -496,6 +502,12 @@ export default function SellersDirectory({ onSelectRFQ, initialSellerId }: Selle
   const verifiedCount = dbKPIStats
     ? dbKPIStats.verifiedActive
     : allSellers.filter((s) => s.status.includes('ACTIVE') || s.status.includes('VERIFIED')).length;
+  const vendorLoginsCount = dbKPIStats && typeof dbKPIStats.vendorLoginsCount === 'number'
+    ? dbKPIStats.vendorLoginsCount
+    : allSellers.filter((s) => Boolean(s.userId || s.hasLoginAccount)).length;
+  const catalogOnlyCount = dbKPIStats && typeof dbKPIStats.catalogOnlySuppliersCount === 'number'
+    ? dbKPIStats.catalogOnlySuppliersCount
+    : Math.max(0, totalSellersCount - vendorLoginsCount);
 
   // Averages cover only sellers that have a recorded value. Null when none does.
   const avgScore = useMemo<number | null>(() => {
@@ -829,9 +841,9 @@ export default function SellersDirectory({ onSelectRFQ, initialSellerId }: Selle
 
   return (
     <div className="space-y-4">
-      {/* 6 SUMMARY CARDS IN ONE HORIZONTAL ROW (Compact & Clickable) */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 sm:gap-2.5 w-full">
-        {/* Card 1: Total Suppliers */}
+      {/* SUMMARY CARDS IN ONE HORIZONTAL ROW (Compact & Clickable) */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2 sm:gap-2.5 w-full">
+        {/* Card 1: Total Suppliers (Catalog) */}
         <div
           role="group"
           tabIndex={0}
@@ -839,19 +851,49 @@ export default function SellersDirectory({ onSelectRFQ, initialSellerId }: Selle
           onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleSummaryCardClick('total'); } }}
           className="bg-white dark:bg-slate-900 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 shadow-xs hover:border-emerald-400 hover:bg-slate-50/60 dark:hover:bg-slate-800/40 transition cursor-pointer flex flex-col justify-between text-left h-full"
         >
-          <p className="text-[10px] sm:text-[11px] font-semibold text-slate-600 dark:text-slate-300 uppercase tracking-tight whitespace-nowrap">
-            {strings.totalSuppliers}
+          <p className="text-[10px] sm:text-[11px] font-semibold text-slate-600 dark:text-slate-300 uppercase tracking-tight whitespace-nowrap truncate" title={strings.totalSuppliersCatalog}>
+            {strings.totalSuppliersCatalog}
           </p>
           <p className="text-base sm:text-lg font-bold text-slate-900 dark:text-white leading-none mt-1">
             <LoadingValue loading={sellerCountsLoading} size={KPI_SPINNER_SIZE}>
               {totalSellersCount}
             </LoadingValue>
           </p>
-          <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-medium whitespace-nowrap mt-1">
+          <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-medium whitespace-nowrap mt-1 truncate">
             <LoadingValue loading={sellerCountsLoading} size={SUBTEXT_SPINNER_SIZE}>
-              {verifiedCount}
-            </LoadingValue>{' '}
-            Verified active
+              {formatString(strings.catalogOnlySubtext, { verified: String(verifiedCount), catalogOnly: String(catalogOnlyCount) })}
+            </LoadingValue>
+          </span>
+        </div>
+
+        {/* Card 2: Registered Vendor Accounts (With Login) */}
+        <div
+          role="group"
+          tabIndex={0}
+          data-testid="seller-registered-logins-card"
+          onClick={() => setSelectedAccountFilter((prev) => (prev === 'with_login' ? 'all' : 'with_login'))}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              setSelectedAccountFilter((prev) => (prev === 'with_login' ? 'all' : 'with_login'));
+            }
+          }}
+          className={`bg-white dark:bg-slate-900 px-2.5 py-1.5 rounded-lg border shadow-xs hover:border-purple-400 hover:bg-slate-50/60 dark:hover:bg-slate-800/40 transition cursor-pointer flex flex-col justify-between text-left h-full ${
+            selectedAccountFilter === 'with_login'
+              ? 'ring-2 ring-purple-500 border-purple-500 bg-purple-50/20 dark:bg-purple-950/20'
+              : 'border-slate-200 dark:border-slate-800'
+          }`}
+        >
+          <p className="text-[10px] sm:text-[11px] font-semibold text-slate-600 dark:text-slate-300 uppercase tracking-tight whitespace-nowrap truncate" title={strings.registeredVendorAccounts}>
+            {strings.registeredVendorAccounts}
+          </p>
+          <p className="text-base sm:text-lg font-bold text-purple-600 dark:text-purple-400 leading-none mt-1">
+            <LoadingValue loading={sellerCountsLoading} size={KPI_SPINNER_SIZE}>
+              {vendorLoginsCount}
+            </LoadingValue>
+          </p>
+          <span className="text-[10px] text-slate-400 dark:text-slate-500 whitespace-nowrap mt-1 truncate">
+            {strings.withLoginSubtext}
           </span>
         </div>
 
@@ -1016,6 +1058,18 @@ export default function SellersDirectory({ onSelectRFQ, initialSellerId }: Selle
           <option value="all">{strings.allSources}</option>
           <option value="network">{strings.procucevNetwork}</option>
           <option value="buyer">{strings.buyerUploaded}</option>
+        </select>
+
+        {/* Account Linkage Filter (With Login Account vs Catalog Only) */}
+        <select
+          aria-label="Filter by account type"
+          value={selectedAccountFilter}
+          onChange={(e) => setSelectedAccountFilter(e.target.value as 'all' | 'with_login' | 'catalog_only')}
+          className="!w-auto shrink-0 h-8.5 px-2.5 py-1 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 focus:outline-none focus:ring-1 focus:ring-emerald-500 whitespace-nowrap cursor-pointer"
+        >
+          <option value="all">{strings.allAccountTypes}</option>
+          <option value="with_login">{strings.withLoginAccounts}</option>
+          <option value="catalog_only">{strings.catalogOnlyAccounts}</option>
         </select>
 
         {/* Category Filter */}

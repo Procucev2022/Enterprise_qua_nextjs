@@ -10,6 +10,8 @@ const pool = require('../db/pool');
 const d1Bridge = require('../db/d1Bridge');
 const domainQueries = require('../db/domainQueries');
 const directoryKPIQueries = require('../db/directoryKPIQueries');
+const adminAccountsQueries = require('../db/adminAccountsQueries');
+const identityQueries = require('../db/identityQueries');
 const vendorStatSnapshotQueries = require('../db/vendorStatSnapshotQueries');
 const buyerProfileQueries = require('../db/buyerProfileQueries');
 const loginLogsQueries = require('../db/loginLogsQueries');
@@ -24,8 +26,10 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 const RFQ_COL_PG = "CASE WHEN created_at IS NOT NULL THEN created_at WHEN NULLIF(trim(raw->>'createdAt'), '') ~ '^\\d{4}-\\d{2}-\\d{2}' THEN (raw->>'createdAt')::timestamptz END";
 const RFQ_COL_D1 = "COALESCE(NULLIF(created_at, ''), CASE WHEN json_valid(raw) THEN json_extract(raw, '$.createdAt') END)";
-const BUYER_COL_PG = "CASE WHEN created_at IS NOT NULL THEN created_at WHEN NULLIF(trim(raw->>'createdAt'), '') ~ '^\\d{4}-\\d{2}-\\d{2}' THEN (raw->>'createdAt')::timestamptz END";
-const BUYER_COL_D1 = "COALESCE(NULLIF(created_at, ''), CASE WHEN json_valid(raw) THEN json_extract(raw, '$.createdAt') END)";
+const BUYER_COL_PG = "COALESCE(b.created_at, CASE WHEN NULLIF(trim(b.raw->>'createdAt'), '') ~ '^\\d{4}-\\d{2}-\\d{2}' THEN (b.raw->>'createdAt')::timestamptz END, u.created_ts)";
+const BUYER_COL_D1 = "COALESCE(NULLIF(b.created_at, ''), CASE WHEN json_valid(b.raw) THEN NULLIF(json_extract(b.raw, '$.createdAt'), '') END, NULLIF(u.created_ts, ''))";
+const USER_TS_COL_PG = 'u.created_ts';
+const USER_TS_COL_D1 = "COALESCE(NULLIF(u.created_ts, ''), '')";
 const OPEN_CLAUSE_PG = "upper(COALESCE(status, raw->>'status', '')) NOT IN ('CLOSED', 'EXPIRED', 'AWARDED', 'CANCELLED', 'REJECTED')";
 const OPEN_CLAUSE_D1 = "upper(COALESCE(status, CASE WHEN json_valid(raw) THEN json_extract(raw, '$.status') END, '')) NOT IN ('CLOSED', 'EXPIRED', 'AWARDED', 'CANCELLED', 'REJECTED')";
 const QUOTE_LEN_PG = "COALESCE(CASE WHEN jsonb_typeof(raw->'quotes') = 'array' THEN jsonb_array_length(raw->'quotes') END, CASE WHEN jsonb_typeof(raw->'vendorQuotes') = 'array' THEN jsonb_array_length(raw->'vendorQuotes') END, CASE WHEN (raw->>'quotesReceivedCount') ~ '^\\d+$' THEN (raw->>'quotesReceivedCount')::int END, 0)";
@@ -326,6 +330,7 @@ async function loadDashboardMetricsFromDB({ fromDate, toDate }) {
   const rfqFilter = buildSqlDateFilter(RFQ_COL_PG, RFQ_COL_D1, fromDate, toDate);
   const buyerFilter = buildSqlDateFilter(BUYER_COL_PG, BUYER_COL_D1, fromDate, toDate);
   const vendorFilter = buildSqlDateFilter('created_at', 'created_at', fromDate, toDate);
+  const vendorLoginFilter = buildSqlDateFilter(USER_TS_COL_PG, USER_TS_COL_D1, fromDate, toDate);
 
   const rfqKpiPg = `
     SELECT
@@ -340,24 +345,25 @@ async function loadDashboardMetricsFromDB({ fromDate, toDate }) {
       CAST(COUNT(CASE WHEN ${OPEN_CLAUSE_D1} AND ${QUOTE_LEN_D1} = 0 THEN 1 END) AS INTEGER) AS rfqs_without_quotes
     FROM rfqs ${rfqFilter.d1Where}`;
 
-  const excludeConvertedVendorSql = `NOT EXISTS (
-    SELECT 1 FROM "user" u
-    JOIN role r ON r.uuid = u.role_uuid
-    WHERE u.uuid = buyer_accounts.id
-      AND lower(r.role_name) IN ('vendor', 'vendorpartner', 'partialvendor', 'registration')
-  )`;
+  const buyerRoleClause = `lower(r.role_name) IN (${identityQueries.BUYER_ROLE_SQL_LIST})`;
+  const paidBuyerPgAliased = `b.id IS NOT NULL AND ${directoryKPIQueries.PAID_BUYER_SQL_PG.replace(/\braw\b/g, 'b.raw')}`;
+  const paidBuyerD1Aliased = `b.id IS NOT NULL AND ${directoryKPIQueries.PAID_BUYER_SQL_D1.replace(/\braw\b/g, 'b.raw')}`;
   const buyerKpiPg = `
     SELECT
       COUNT(*)::int AS total_buyers,
-      COUNT(CASE WHEN ${directoryKPIQueries.PAID_BUYER_SQL_PG} THEN 1 END)::int AS buyer_subscriptions
-    FROM buyer_accounts
-    WHERE ${excludeConvertedVendorSql}${buyerFilter.pgAnd ? ` ${buyerFilter.pgAnd}` : ''}`;
+      COUNT(CASE WHEN ${paidBuyerPgAliased} THEN 1 END)::int AS buyer_subscriptions
+    FROM "user" u
+    JOIN role r ON r.uuid = u.role_uuid
+    LEFT JOIN buyer_accounts b ON b.id = u.uuid
+    WHERE ${buyerRoleClause}${buyerFilter.pgAnd ? ` ${buyerFilter.pgAnd}` : ''}`;
   const buyerKpiD1 = `
     SELECT
       CAST(COUNT(*) AS INTEGER) AS total_buyers,
-      CAST(COUNT(CASE WHEN ${directoryKPIQueries.PAID_BUYER_SQL_D1} THEN 1 END) AS INTEGER) AS buyer_subscriptions
-    FROM buyer_accounts
-    WHERE ${excludeConvertedVendorSql}${buyerFilter.d1And ? ` ${buyerFilter.d1And}` : ''}`;
+      CAST(COUNT(CASE WHEN ${paidBuyerD1Aliased} THEN 1 END) AS INTEGER) AS buyer_subscriptions
+    FROM "user" u
+    JOIN role r ON r.uuid = u.role_uuid
+    LEFT JOIN buyer_accounts b ON b.id = u.uuid
+    WHERE ${buyerRoleClause}${buyerFilter.d1And ? ` ${buyerFilter.d1And}` : ''}`;
 
   const hasDateBounds = Boolean(fromDate || toDate);
 
@@ -379,17 +385,46 @@ async function loadDashboardMetricsFromDB({ fromDate, toDate }) {
   const buyerMonthlyPg = `
     SELECT to_char(date_trunc('month', ${BUYER_COL_PG}), 'YYYY-MM') AS ym,
       COUNT(*)::int AS cnt,
-      COUNT(CASE WHEN ${directoryKPIQueries.PAID_BUYER_SQL_PG} THEN 1 END)::int AS subs
-    FROM buyer_accounts
-    WHERE ${excludeConvertedVendorSql}
+      COUNT(CASE WHEN ${paidBuyerPgAliased} THEN 1 END)::int AS subs
+    FROM "user" u
+    JOIN role r ON r.uuid = u.role_uuid
+    LEFT JOIN buyer_accounts b ON b.id = u.uuid
+    WHERE ${buyerRoleClause}
     GROUP BY ym ORDER BY ym ASC`;
   const buyerMonthlyD1 = `
     SELECT strftime('%Y-%m', datetime(${BUYER_COL_D1})) AS ym,
       CAST(COUNT(*) AS INTEGER) AS cnt,
-      CAST(COUNT(CASE WHEN ${directoryKPIQueries.PAID_BUYER_SQL_D1} THEN 1 END) AS INTEGER) AS subs
-    FROM buyer_accounts
-    WHERE ${excludeConvertedVendorSql}
+      CAST(COUNT(CASE WHEN ${paidBuyerD1Aliased} THEN 1 END) AS INTEGER) AS subs
+    FROM "user" u
+    JOIN role r ON r.uuid = u.role_uuid
+    LEFT JOIN buyer_accounts b ON b.id = u.uuid
+    WHERE ${buyerRoleClause}
     GROUP BY ym ORDER BY ym ASC`;
+
+  const vendorLoginRoleClause = `lower(r.role_name) IN (${identityQueries.VENDOR_ROLE_SQL_LIST})`;
+  const loadVendorLoginsCount = async () => {
+    try {
+      if (!hasDateBounds) {
+        const liveCounts = await adminAccountsQueries.getLiveAdminCounts();
+        return Number(liveCounts?.vendorsCount || 0);
+      }
+      const res = await pool.query(
+        `SELECT COUNT(*)::int AS vendor_logins FROM "user" u JOIN role r ON r.uuid = u.role_uuid WHERE ${vendorLoginRoleClause}${vendorLoginFilter.pgAnd ? ` ${vendorLoginFilter.pgAnd}` : ''}`,
+        vendorLoginFilter.params,
+        {
+          d1: true,
+          d1Text: `SELECT CAST(COUNT(*) AS INTEGER) AS vendor_logins FROM "user" u JOIN role r ON r.uuid = u.role_uuid WHERE ${vendorLoginRoleClause}${vendorLoginFilter.d1And ? ` ${vendorLoginFilter.d1And}` : ''}`,
+          d1Params: vendorLoginFilter.d1Params,
+          useCache: true,
+          tag: 'user',
+          ttlMs: 30000,
+        }
+      );
+      return Number(res?.rows?.[0]?.vendor_logins || 0);
+    } catch {
+      return 0;
+    }
+  };
 
   const monthsMeta = buildLast6MonthsMeta();
   const vendorStatsPgParams = [];
@@ -439,16 +474,17 @@ async function loadDashboardMetricsFromDB({ fromDate, toDate }) {
     vendorStatsRes,
     paidVendorsRes,
     vendorBoundedRes,
+    vendorLoginsCount,
     cmLogins,
   ] = await executeQueries([
     () => (hasDateBounds
       ? pool.query(rfqKpiPg, rfqFilter.params, { d1: true, d1Text: rfqKpiD1, d1Params: rfqFilter.d1Params, useCache: true, tag: 'rfqs', ttlMs: 15000 })
       : Promise.resolve(null)),
     () => (hasDateBounds
-      ? pool.query(buyerKpiPg, buyerFilter.params, { d1: true, d1Text: buyerKpiD1, d1Params: buyerFilter.d1Params, useCache: true, tag: 'buyer_accounts', ttlMs: 15000 })
+      ? pool.query(buyerKpiPg, buyerFilter.params, { d1: true, d1Text: buyerKpiD1, d1Params: buyerFilter.d1Params, useCache: true, tag: 'user', ttlMs: 15000 })
       : Promise.resolve(null)),
     () => pool.query(rfqMonthlyPg, [], { d1: true, d1Text: rfqMonthlyD1, useCache: true, tag: 'rfqs', ttlMs: 30000 }),
-    () => pool.query(buyerMonthlyPg, [], { d1: true, d1Text: buyerMonthlyD1, useCache: true, tag: 'buyer_accounts', ttlMs: 30000 }),
+    () => pool.query(buyerMonthlyPg, [], { d1: true, d1Text: buyerMonthlyD1, useCache: true, tag: 'user', ttlMs: 30000 }),
     () => loadVendorStatsRow(monthsMeta, () => pool.query(vendorStatsPg, vendorStatsPgParams, { d1: true, d1Text: vendorStatsD1, d1Params: vendorStatsD1Params, useCache: true, tag: 'vendors', ttlMs: 30000 })),
     () => pool.query(paidVendorsPg, [], { d1: true, d1Text: paidVendorsD1, useCache: true, tag: 'vendors', ttlMs: 30000 }),
     () => (hasDateBounds
@@ -465,6 +501,7 @@ async function loadDashboardMetricsFromDB({ fromDate, toDate }) {
           }
         )
       : Promise.resolve(null)),
+    () => loadVendorLoginsCount(),
     () => loadCmPortalLogins(fromDate, toDate),
   ]);
 
@@ -509,6 +546,7 @@ async function loadDashboardMetricsFromDB({ fromDate, toDate }) {
     vendorSubscriptions: filteredPaidVendors.length,
     totalBuyers: totalBuyersCount,
     totalVendors: totalVendorsCount,
+    vendorLogins: Number(vendorLoginsCount || 0),
     buyerRegistration: totalBuyersCount,
     vendorRegistration: totalVendorsCount,
     totalLogins: cmLogins.length,
@@ -595,30 +633,62 @@ async function loadDashboardRecordsFromDB({ type, fromDate, toDate, search }) {
 
   if (type === 'buyer_subscriptions' || type === 'total_buyers' || type === 'buyer_registration') {
     const df = buildSqlDateFilter(BUYER_COL_PG, BUYER_COL_D1, fromDate, toDate);
-    const excludeVendorClause = `NOT EXISTS (
-      SELECT 1 FROM "user" u
-      JOIN role r ON r.uuid = u.role_uuid
-      WHERE u.uuid = buyer_accounts.id
-        AND lower(r.role_name) IN ('vendor', 'vendorpartner', 'partialvendor', 'registration')
-    )`;
-    const pgConds = [excludeVendorClause, ...(df.pgWhere ? [df.pgWhere.replace(/^WHERE /, '')] : [])];
-    const d1Conds = [excludeVendorClause, ...(df.d1Where ? [df.d1Where.replace(/^WHERE /, '')] : [])];
+    const buyerRoleClause = `lower(r.role_name) IN (${identityQueries.BUYER_ROLE_SQL_LIST})`;
+    const paidBuyerPgAliased = `b.id IS NOT NULL AND ${directoryKPIQueries.PAID_BUYER_SQL_PG.replace(/\braw\b/g, 'b.raw')}`;
+    const paidBuyerD1Aliased = `b.id IS NOT NULL AND ${directoryKPIQueries.PAID_BUYER_SQL_D1.replace(/\braw\b/g, 'b.raw')}`;
+    const pgConds = [buyerRoleClause, ...(df.pgWhere ? [df.pgWhere.replace(/^WHERE /, '')] : [])];
+    const d1Conds = [buyerRoleClause, ...(df.d1Where ? [df.d1Where.replace(/^WHERE /, '')] : [])];
     if (type === 'buyer_subscriptions') {
-      pgConds.push(directoryKPIQueries.PAID_BUYER_SQL_PG);
-      d1Conds.push(directoryKPIQueries.PAID_BUYER_SQL_D1);
+      pgConds.push(paidBuyerPgAliased);
+      d1Conds.push(paidBuyerD1Aliased);
     }
     const pgWhere = pgConds.length ? `WHERE ${pgConds.join(' AND ')}` : '';
     const d1Where = d1Conds.length ? `WHERE ${d1Conds.join(' AND ')}` : '';
     const res = await pool.query(
-      `SELECT id, corporate_email, status, created_at, raw FROM buyer_accounts ${pgWhere} ORDER BY created_at DESC LIMIT ${MAX_POPUP_RECORDS_DEFAULT}`,
+      `SELECT u.uuid AS id,
+              COALESCE(b.corporate_email, u.email, u.username) AS corporate_email,
+              COALESCE(b.status, CASE WHEN COALESCE(u.is_active, true) THEN 'ACTIVE_VERIFIED' ELSE 'INACTIVE' END) AS status,
+              ${BUYER_COL_PG} AS created_at,
+              b.raw,
+              u.full_name,
+              u.organization_name,
+              u.phone
+         FROM "user" u
+         JOIN role r ON r.uuid = u.role_uuid
+         LEFT JOIN buyer_accounts b ON b.id = u.uuid
+         ${pgWhere}
+         ORDER BY ${BUYER_COL_PG} DESC
+         LIMIT ${MAX_POPUP_RECORDS_DEFAULT}`,
       df.params,
       {
         d1: true,
-        d1Text: `SELECT id, corporate_email, status, created_at, raw FROM buyer_accounts ${d1Where} ORDER BY created_at DESC LIMIT ${MAX_POPUP_RECORDS_DEFAULT}`,
+        d1Text: `SELECT u.uuid AS id,
+              COALESCE(b.corporate_email, u.email, u.username) AS corporate_email,
+              COALESCE(b.status, CASE WHEN COALESCE(u.is_active, 1) = 1 THEN 'ACTIVE_VERIFIED' ELSE 'INACTIVE' END) AS status,
+              ${BUYER_COL_D1} AS created_at,
+              b.raw,
+              u.full_name,
+              u.organization_name,
+              u.phone
+         FROM "user" u
+         JOIN role r ON r.uuid = u.role_uuid
+         LEFT JOIN buyer_accounts b ON b.id = u.uuid
+         ${d1Where}
+         ORDER BY ${BUYER_COL_D1} DESC
+         LIMIT ${MAX_POPUP_RECORDS_DEFAULT}`,
         d1Params: df.d1Params,
       }
     );
-    return { rows: (res?.rows || []).map(normalizeDbRow), exactTotal: null };
+    const normalizedBuyers = (res?.rows || []).map((row) => {
+      const base = normalizeDbRow(row);
+      return {
+        ...base,
+        companyName: base.companyName || base.organizationName || row.organization_name || undefined,
+        contactPerson: base.contactPerson || row.full_name || undefined,
+        phone: base.phone || base.mobileNumber || row.phone || undefined,
+      };
+    });
+    return { rows: normalizedBuyers, exactTotal: null };
   }
 
   if (type === 'vendor_subscriptions') {
@@ -823,6 +893,7 @@ async function getMetrics(req, res) {
       vendorSubscriptions: filteredVendors.filter(isVendorSubscribed).length,
       totalBuyers: filteredBuyers.length,
       totalVendors: filteredVendors.length,
+      vendorLogins: filteredVendors.filter((v) => Boolean(v.userId || v.hasLoginAccount)).length,
       buyerRegistration: filteredBuyers.length,
       vendorRegistration: filteredVendors.length,
       totalLogins: cmLogins.length,

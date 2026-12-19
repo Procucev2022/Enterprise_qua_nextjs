@@ -1141,12 +1141,52 @@ export const getEmailBadge = (status: string) => {
 
 function isProcucevAssignedVendor(av: unknown): boolean {
   if (!av || typeof av === 'string') return false;
-  const entry = av as { source?: string; vendorCategory?: string };
+  const entry = av as {
+    source?: string;
+    vendorCategory?: string;
+    isProcucevNetwork?: boolean;
+    isBuyerUploaded?: boolean;
+  };
+  if (entry.isProcucevNetwork === true || entry.isBuyerUploaded === false) return true;
+  if (entry.vendorCategory === 'Procucev Network' || entry.vendorCategory === 'Procucev - AI Rec') return true;
   return (
     entry.source === 'procucev_network' ||
     entry.source === 'category_manager_upload' ||
-    entry.vendorCategory === 'Procucev Network'
+    entry.source === 'self_onboarded' ||
+    entry.source === 'self_registration' ||
+    entry.source === 'platform_roster'
   );
+}
+
+function isBuyerOwnedOutreachRecord(v: unknown): boolean {
+  if (!v || typeof v !== 'object') return false;
+  const entry = v as {
+    vendorCategory?: string;
+    isOwnVendor?: boolean;
+    isBuyerUploaded?: boolean;
+    isProcucevNetwork?: boolean;
+    buyerId?: string;
+    buyerAccountId?: string;
+    addedByBuyerCompany?: string;
+    source?: string;
+  };
+  if (entry.isProcucevNetwork === true || entry.isBuyerUploaded === false) return false;
+  const cat = String(entry.vendorCategory || '').trim().toLowerCase();
+  if (cat === 'procucev network' || cat === 'procucev - ai rec') return false;
+  if (cat === 'client list' || entry.isOwnVendor === true || entry.isBuyerUploaded === true) return true;
+  if (entry.buyerId || entry.buyerAccountId || entry.addedByBuyerCompany) return true;
+  const src = String(entry.source || '').trim().toLowerCase();
+  return [
+    'buyer_uploaded',
+    'buyer_excel',
+    'buyer_manual',
+    'vendor_master_ingestion',
+    'historical_purchase_dump',
+    'buyer',
+    'buyer_vendor',
+    'private_roster',
+    'manual_buyer_upload',
+  ].includes(src);
 }
 
 function buildBuyerOwnedAssignedKeySet(assignedVendors?: RFQItem['assignedVendors']): Set<string> {
@@ -1154,8 +1194,16 @@ function buildBuyerOwnedAssignedKeySet(assignedVendors?: RFQItem['assignedVendor
     (assignedVendors || []).flatMap((av: unknown) => {
       if (!av || isProcucevAssignedVendor(av)) return [];
       if (typeof av === 'string') return [av.trim().toLowerCase()];
-      const entry = av as { id?: string; name?: string };
-      return [entry.id, entry.name]
+      const entry = av as {
+        id?: string;
+        vendorId?: string;
+        name?: string;
+        companyName?: string;
+        vendorName?: string;
+        email?: string;
+        vendorEmail?: string;
+      };
+      return [entry.id, entry.vendorId, entry.name, entry.companyName, entry.vendorName, entry.email, entry.vendorEmail]
         .filter((k): k is string => Boolean(k))
         .map((k) => k.trim().toLowerCase());
     })
@@ -1169,15 +1217,20 @@ function classifyOutreachVendor(
 ): 'procucev' | 'buyer' {
   const vId = (v.vendorId || '').trim().toLowerCase();
   const vName = (v.vendorName || '').trim().toLowerCase();
+  const vEmail = String((v as { vendorEmail?: string; email?: string | object }).vendorEmail || (typeof (v as { email?: unknown }).email === 'string' ? (v as { email?: string }).email : '') || '').trim().toLowerCase();
   const matchedProcucev = (rfq.assignedVendors || []).some((av) => {
     if (!isProcucevAssignedVendor(av)) return false;
-    const avObj = av as { id?: string; name?: string };
-    const avId = String(avObj.id || '').trim().toLowerCase();
-    const avName = String(avObj.name || '').trim().toLowerCase();
+    const avObj = av as { id?: string; vendorId?: string; name?: string; companyName?: string; vendorName?: string };
+    const avId = String(avObj.id || avObj.vendorId || '').trim().toLowerCase();
+    const avName = String(avObj.name || avObj.companyName || avObj.vendorName || '').trim().toLowerCase();
     return (vId !== '' && avId === vId) || (vName !== '' && avName === vName);
   });
   if (matchedProcucev) return 'procucev';
-  const addedByBuyer = (vId !== '' && buyerOwnedKeys.has(vId)) || (vName !== '' && buyerOwnedKeys.has(vName));
+  if (isBuyerOwnedOutreachRecord(v)) return 'buyer';
+  const addedByBuyer =
+    (vId !== '' && buyerOwnedKeys.has(vId)) ||
+    (vName !== '' && buyerOwnedKeys.has(vName)) ||
+    (vEmail !== '' && buyerOwnedKeys.has(vEmail));
   if (addedByBuyer) return 'buyer';
   return rfq.sourcingMode === 'mode_2' || rfq.sourcingMode === 'mode_3' ? 'procucev' : 'buyer';
 }
@@ -1939,7 +1992,7 @@ export function RFQFollowUpDeepDiveModal({ isOpen, onClose, rfq }: RFQFollowUpDe
           vendorName={activeVendorModal.vendorName}
           vendorId={activeVendorModal.vendorId}
           vendorPhone={activeVendorModal.vendorPhone}
-          hidePhone={!canViewVendorContacts}
+          hidePhone={!canViewVendorContacts && activeVendorModal.vendorType !== 'buyer'}
           initialChannel={activeVendorModal.channel}
         />
       )}

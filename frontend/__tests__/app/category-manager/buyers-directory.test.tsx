@@ -1,9 +1,11 @@
 import React from 'react';
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import BuyersDirectory from '@/app/category-manager/buyers-directory';
 import CategoryManagerBuyersDirectoryPage from '@/app/category-manager/buyers-directory/page';
+import * as buyerProfileClient from '@/lib/buyerProfileClient';
 import { useApp } from '@/lib/store';
 import { RFQ_MODES } from '@/lib/constants';
+import type { BuyerAccount } from '@/lib/types';
 
 jest.mock('@/lib/store', () => {
   const fn = jest.fn();
@@ -23,6 +25,10 @@ jest.mock('@/lib/buyerProfileClient', () => {
       verifiedBuyers: 2,
       subscriptionBuyers: 1,
       modeCounts: { mode_1: 2, mode_2: 1 },
+    }),
+    fetchBuyerAccountsPage: jest.fn().mockResolvedValue({
+      success: false,
+      data: [],
     }),
   };
 });
@@ -1035,6 +1041,90 @@ describe('BuyersDirectory Component Suite', () => {
       if (allRows.length > 3) {
         fireEvent.click(allRows[3]);
       }
+    });
+
+    test('displays live DB totalRfqs/paidRfqs/freeRfqs and runs debounced server-side phone search & 1921+ pagination', async () => {
+      const kpiMock = (buyerProfileClient.fetchBuyerDirectoryKPIStats as jest.Mock).mockResolvedValue({
+        success: true,
+        totalBuyers: 1921,
+        verifiedBuyers: 1917,
+        subscriptionBuyers: 7,
+        totalRfqs: 341,
+        paidRfqs: 88,
+        freeRfqs: 253,
+      });
+      const pageMock = (buyerProfileClient.fetchBuyerAccountsPage as jest.Mock).mockResolvedValue({
+        success: true,
+        totalCount: 1921,
+        data: [
+          {
+            id: 'srv-b1',
+            organizationName: 'dsdcs3r22',
+            corporateEmail: 'test5@procucev.com',
+            contactPerson: 'Test Five',
+            mobileNumber: '+919808494950',
+            city: 'Bengaluru',
+            status: 'ACTIVE_VERIFIED',
+            sourcingMode: 'Mode_0',
+            subscriptionPlan: 'free_trial',
+            remainingFreeRFQs: 5,
+            totalRFQsCreated: 0,
+            totalSpend: '₹0',
+            sourceType: 'WEB_APP',
+            createdDate: '2026-12-17T00:00:00Z',
+          } as unknown as BuyerAccount,
+        ],
+      });
+
+      (useApp as jest.Mock).mockReturnValue({
+        buyerAccounts: [],
+        rfqs: [],
+        auditLogs: [],
+        isLoadingDB: false,
+        isLoadingRFQs: false,
+      });
+
+      render(<BuyersDirectory />);
+
+      await waitFor(() => {
+        expect(screen.getAllByText('1921').length).toBeGreaterThanOrEqual(2);
+        expect(screen.getByText('341')).toBeInTheDocument();
+        expect(screen.getByText('253')).toBeInTheDocument();
+        expect(screen.getByText('88')).toBeInTheDocument();
+        expect(screen.getByText('dsdcs3r22')).toBeInTheDocument();
+      });
+
+      jest.useFakeTimers();
+      try {
+        const searchInput = screen.getByPlaceholderText(/phone/i);
+        fireEvent.change(searchInput, { target: { value: '9808494950' } });
+
+        await act(async () => {
+          jest.advanceTimersByTime(460);
+        });
+      } finally {
+        jest.useRealTimers();
+      }
+
+      await waitFor(() => {
+        expect(pageMock).toHaveBeenCalledWith(
+          expect.objectContaining({
+            search: '9808494950',
+            limit: 10,
+            offset: 0,
+            signal: expect.any(AbortSignal),
+          })
+        );
+      });
+
+      kpiMock.mockResolvedValue({
+        success: true,
+        totalBuyers: 3,
+        verifiedBuyers: 2,
+        subscriptionBuyers: 1,
+        modeCounts: { mode_1: 2, mode_2: 1 },
+      });
+      pageMock.mockResolvedValue({ success: false, data: [] });
     });
   });
 });

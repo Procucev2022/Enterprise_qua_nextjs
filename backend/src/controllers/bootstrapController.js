@@ -333,11 +333,16 @@ async function getBootstrap(req, res, next) {
         })
       : [];
     let rawVendors;
+    const canonicalVendorIdSet = new Set();
+    const canonicalVendorEmailSet = new Set();
     if (canonicalBuyerRows !== null) {
-      const canonicalIds = new Set(canonicalBuyerRows.map((v) => v?.id).filter(Boolean));
-      const canonicalEmails = new Set(
-        canonicalBuyerRows.map((v) => String(v?.email || '').trim().toLowerCase()).filter(Boolean)
-      );
+      for (const v of canonicalBuyerRows) {
+        if (v?.id) canonicalVendorIdSet.add(v.id);
+        const em = String(v?.email || '').trim().toLowerCase();
+        if (em) canonicalVendorEmailSet.add(em);
+      }
+      const canonicalIds = canonicalVendorIdSet;
+      const canonicalEmails = canonicalVendorEmailSet;
       const nonBuyerRows = existingVendors
         .filter((vendor) => {
           if (!vendor) return false;
@@ -446,7 +451,18 @@ async function getBootstrap(req, res, next) {
       return false;
     };
     const buyerOwnedVendors = effectiveRawVendors.filter((vendor) => {
-      if (isNetworkFlaggedVendor(vendor) || belongsToOtherBuyerOrg(vendor)) {
+      if (isNetworkFlaggedVendor(vendor)) {
+        return false;
+      }
+      const vEmailLower = String(vendor?.email || '').trim().toLowerCase();
+      const isCanonicalBuyerRow = Boolean(
+        (vendor?.id && canonicalVendorIdSet.has(vendor.id)) ||
+        (vEmailLower && canonicalVendorEmailSet.has(vEmailLower))
+      );
+      if (isCanonicalBuyerRow) {
+        return true;
+      }
+      if (belongsToOtherBuyerOrg(vendor)) {
         return false;
       }
       const explicitOwnerIds = [vendor.buyerId, vendor.buyerAccountId]
@@ -489,8 +505,24 @@ async function getBootstrap(req, res, next) {
       : [];
 
     const canUnmaskPublic = isManagementUser || canAccessUnmaskedVendorContacts(user);
+    const bootstrapBuyerSourceKeys = buyerDashboardQueries.BUYER_SOURCE_KEYS || new Set([
+      'buyer_uploaded',
+      'buyer_manual',
+      'buyer_excel',
+      'vendor_master_ingestion',
+      'historical_purchase_dump',
+      'buyer',
+      'buyer_vendor',
+      'private_roster',
+      'manual_buyer_upload',
+    ]);
     const vendors = effectiveRawVendors.map((vendor) => {
       const isOwnVendor = sessionEmail && String(vendor.email || '').toLowerCase() === sessionEmail;
+      const vEmailLower = String(vendor.email || '').trim().toLowerCase();
+      const isCanonicalBuyerRow = Boolean(
+        (vendor.id && canonicalVendorIdSet.has(vendor.id)) ||
+        (vEmailLower && canonicalVendorEmailSet.has(vEmailLower))
+      );
       const vendorOwnerValues = [
         vendor.buyerId,
         vendor.buyerAccountId,
@@ -505,16 +537,20 @@ async function getBootstrap(req, res, next) {
         .filter(Boolean)
         .map((value) => String(value).toLowerCase());
       const matchesExplicitOwner = explicitVendorOwnerIds.some((value) => buyerIdentityValues.includes(value));
+      const vendorSourceKey = String(vendor.source || '').trim().toLowerCase();
       const isBuyerOwnedVendor =
         isBuyer &&
         !isNetworkFlaggedVendor(vendor) &&
-        !belongsToOtherBuyerOrg(vendor) &&
-        (explicitVendorOwnerIds.length > 0
-          ? matchesExplicitOwner
-          : (vendorOwnerValues.some((value) => buyerFallbackIdentityValues.includes(value)) ||
-            (vendor.source && ['buyer_uploaded', 'vendor_master_ingestion', 'buyer_manual'].includes(vendor.source)) ||
-            vendor.isBuyerEmpanelled === true));
-      if (isBuyer && !isOwnVendor && belongsToOtherBuyerOrg(vendor)) {
+        (isCanonicalBuyerRow ||
+          (!belongsToOtherBuyerOrg(vendor) &&
+            (explicitVendorOwnerIds.length > 0
+              ? matchesExplicitOwner
+              : (vendorOwnerValues.some((value) => buyerFallbackIdentityValues.includes(value)) ||
+                (vendorSourceKey && bootstrapBuyerSourceKeys.has(vendorSourceKey)) ||
+                vendor.isBuyerEmpanelled === true))));
+      // Rows already returned by getCanonicalBuyerUploadedVendorsPageFromDB are strictly scoped to the
+      // caller's buyer/tenant — never drop them based on cross-tenant upload history heuristics.
+      if (isBuyer && !isOwnVendor && !isCanonicalBuyerRow && belongsToOtherBuyerOrg(vendor)) {
         return null;
       }
       return canUnmaskPublic || isOwnVendor || isBuyerOwnedVendor ? vendor : sanitizePublicVendor(vendor);

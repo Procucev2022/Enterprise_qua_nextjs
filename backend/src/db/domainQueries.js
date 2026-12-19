@@ -347,6 +347,7 @@ function buildVendorsPageQuerySpec({
   activeOnly,
   subscriptionOnly,
   buyerUploadedOnly,
+  accountFilter = 'all',
   // D1 only: test search tokens against vendor_search_text (alias s) instead of each vendor's raw
   // JSON. getVendorsPageFromDB sets it when the table is complete and the search qualifies.
   d1SearchTable = false,
@@ -662,6 +663,36 @@ function buildVendorsPageQuerySpec({
       AND lower(COALESCE(json_extract(raw,'$.vendorCategory'), '')) NOT IN ('procucev network', 'procucev - ai rec')
     )`);
   }
+  if ((accountFilter === 'with_login' || accountFilter === 'catalog_only') && !publicOnly) {
+    const loginExistsPg = `EXISTS (
+      SELECT 1 FROM "user" u
+      JOIN role r ON r.uuid = u.role_uuid
+      WHERE lower(r.role_name) IN (${identityQueries.VENDOR_ROLE_SQL_LIST})
+        AND (
+          u.uuid = vendors.id
+          OR (vendors.email IS NOT NULL AND trim(vendors.email) <> '' AND lower(u.email) = lower(trim(vendors.email)))
+        )
+    )`;
+    const loginExistsD1 = `(
+      EXISTS (
+        SELECT 1 FROM "user" u
+        JOIN role r ON r.uuid = u.role_uuid
+        WHERE u.uuid = vendors.id
+          AND lower(r.role_name) IN (${identityQueries.VENDOR_ROLE_SQL_LIST})
+      )
+      OR (
+        vendors.email IS NOT NULL AND trim(vendors.email) != ''
+        AND EXISTS (
+          SELECT 1 FROM "user" u
+          JOIN role r ON r.uuid = u.role_uuid
+          WHERE u.email = trim(vendors.email) COLLATE NOCASE
+            AND lower(r.role_name) IN (${identityQueries.VENDOR_ROLE_SQL_LIST})
+        )
+      )
+    )`;
+    conditions.push(accountFilter === 'with_login' ? loginExistsPg : `NOT (${loginExistsPg})`);
+    d1Conditions.push(accountFilter === 'with_login' ? loginExistsD1 : `NOT (${loginExistsD1})`);
+  }
   const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
   const rawD1Where = d1Conditions.length ? `WHERE ${d1Conditions.join(' AND ')}` : '';
   const d1Where = rawD1Where.replace(/__D1_EXTRA_(\d+)__/g, (_, idx) => `$${params.length + 1 + Number(idx)}`);
@@ -734,6 +765,7 @@ async function executeVendorsPageSingleQuery({
   city,
   subscriptionOnly = false,
   buyerUploadedOnly = false,
+  accountFilter = 'all',
 }) {
   const {
     params,
@@ -747,12 +779,12 @@ async function executeVendorsPageSingleQuery({
   // Set when the count query fails: the page is still returned, but the response must not be
   // cached (that would pin a wrong total for the cache TTL) and the total is only an estimate.
   let countFailed = false;
+  const hasAccountFilter = accountFilter === 'with_login' || accountFilter === 'catalog_only';
+  const isD1RuntimeForFilter = Boolean(d1Bridge.getD1Binding() || d1Bridge.getD1HttpClient());
   const isD1SearchWithoutCount = Boolean(
     !skipCount &&
-    searchText &&
-    !String(searchText).includes('@') &&
-    !cleanPincode &&
-    (d1Bridge.getD1Binding() || d1Bridge.getD1HttpClient())
+    isD1RuntimeForFilter &&
+    (hasAccountFilter || (searchText && !String(searchText).includes('@') && !cleanPincode))
   );
   let totalFromSnapshot = false;
   if (!skipCount && !isD1SearchWithoutCount) {
@@ -915,10 +947,13 @@ function mapVendorPageRows(rows, { publicOnly, activeOnly }) {
  * pagination. This does the LIMIT/OFFSET/search filtering in SQL instead, so
  * a page request only ever touches the rows it actually returns.
  */
-async function getVendorsPageFromDB({ limit, offset, search = '', email = '', category = '', minorTerms = [], state = '', city = '', pincode = '', publicOnly = false, scopedBuyerId = '', skipCount = false, activeOnly = false, subscriptionOnly = false, buyerUploadedOnly = false } = {}) {
+async function getVendorsPageFromDB({ limit, offset, search = '', email = '', category = '', minorTerms = [], state = '', city = '', pincode = '', publicOnly = false, scopedBuyerId = '', skipCount = false, activeOnly = false, subscriptionOnly = false, buyerUploadedOnly = false, accountFilter = 'all' } = {}) {
   // Pincode prefix (3–6 digits). Anything else is ignored rather than turned into a LIKE pattern.
   const cleanPincode = /^\d{3,6}$/.test(String(pincode || '').replace(/\s+/g, '')) ? String(pincode).replace(/\s+/g, '') : '';
   if (!pool.hasStorage()) return { rows: [], total: 0 };
+  const cleanAccountFilter = !publicOnly && (accountFilter === 'with_login' || accountFilter === 'catalog_only')
+    ? accountFilter
+    : 'all';
   // Lower-case minor names plus singular/plural stems (storeService.minorSearchTerms).
   const cleanMinorTerms = Array.from(
     new Set((Array.isArray(minorTerms) ? minorTerms : []).map((s) => String(s || '').trim().toLowerCase()).filter(Boolean))
@@ -940,6 +975,7 @@ async function getVendorsPageFromDB({ limit, offset, search = '', email = '', ca
     ...(activeOnly ? ['activeOnly'] : []),
     ...(subscriptionOnly ? ['subscriptionOnly'] : []),
     ...(buyerUploadedOnly && !publicOnly ? ['buyerUploadedOnly'] : []),
+    ...(cleanAccountFilter !== 'all' ? [`accountFilter:${cleanAccountFilter}`] : []),
   ]);
   if (cacheKey) {
     const cached = queryCache.get(cacheKey, []);
@@ -961,6 +997,7 @@ async function getVendorsPageFromDB({ limit, offset, search = '', email = '', ca
     && cleanMinorTerms.length === 0
     && !subscriptionOnly
     && !(buyerUploadedOnly && !publicOnly)
+    && cleanAccountFilter === 'all'
     && await vendorSearchTextQueries.isVendorSearchTextReady();
   const buildSpec = (tokensSubset) => buildVendorsPageQuerySpec({
     searchTokens: tokensSubset,
@@ -975,6 +1012,7 @@ async function getVendorsPageFromDB({ limit, offset, search = '', email = '', ca
     activeOnly,
     subscriptionOnly,
     buyerUploadedOnly,
+    accountFilter: cleanAccountFilter,
     d1SearchTable,
   });
 
@@ -1059,6 +1097,7 @@ async function getVendorsPageFromDB({ limit, offset, search = '', email = '', ca
     city,
     subscriptionOnly,
     buyerUploadedOnly,
+    accountFilter: cleanAccountFilter,
   });
   if (singleResult.fromStaleCache) {
     return { rows: singleResult.rows, total: singleResult.total };
@@ -2622,6 +2661,7 @@ async function bulkInsertVendorsInDB(vendors) {
     }));
     const results = await d1Bridge.batchD1(d1, statements);
     queryCache.invalidate('vendors');
+    queryCache.invalidate('buyer_vendors');
     nonVendorEmailCache.clear();
     return results.flatMap((result) => result.rows.map((row) => row.email));
   }
@@ -3956,6 +3996,264 @@ async function getBuyerAccountsFromDB(limit = null) {
     { d1: true, d1Text: statement.d1Text, useCache: true, ...LIST_READ_CACHE.BUYER_ACCOUNTS }
   );
   return mapBuyerAccountRows(result.rows);
+}
+
+function mapPagedBuyerUserRow(row) {
+  const rawAccount = row.raw ? parseRaw(row.raw) : null;
+  const email = (rawAccount?.corporateEmail || row.corporate_email || row.user_email || row.user_username || '').trim();
+  const phone = (rawAccount?.mobileNumber || rawAccount?.phone || row.user_phone || row.org_phone || '').trim();
+  const company = (rawAccount?.organizationName || row.u_org_name || row.o_org_name || email.split('@')[0] || 'Buyer Organization').trim();
+  const contact = (rawAccount?.contactPerson || row.full_name || row.first_name || email.split('@')[0] || 'Primary Contact').trim();
+  const status = rawAccount?.status || row.b_status || (Number(row.user_is_active) === 1 || row.user_is_active === true ? 'ACTIVE_VERIFIED' : 'INACTIVE');
+  const createdAt = rawAccount?.createdAt || row.b_created_at || row.user_created_ts || new Date().toISOString();
+
+  if (rawAccount) {
+    return {
+      ...rawAccount,
+      id: rawAccount.id || row.user_uuid,
+      organizationId: rawAccount.organizationId || row.org_uuid || undefined,
+      organizationName: company,
+      corporateEmail: email,
+      contactPerson: contact,
+      mobileNumber: phone || rawAccount.mobileNumber || '',
+      city: rawAccount.city || row.org_city || '',
+      status,
+      sourcingMode: rawAccount.sourcingMode || 'Mode_0',
+      subscriptionPlan: rawAccount.subscriptionPlan || 'free_trial',
+      sourceType: rawAccount.sourceType || row.user_source_type || 'WEB_APP',
+      createdAt,
+    };
+  }
+
+  return {
+    id: row.user_uuid,
+    userId: row.user_uuid,
+    organizationId: row.org_uuid || undefined,
+    organizationName: company,
+    corporateEmail: email,
+    contactPerson: contact,
+    mobileNumber: phone,
+    city: row.org_city || '',
+    state: row.org_state || '',
+    country: row.org_country || 'India',
+    status,
+    sourcingMode: 'Mode_0',
+    subscriptionPlan: 'free_trial',
+    remainingFreeRFQs: 5,
+    totalRFQsCreated: 0,
+    totalSpend: '₹0',
+    sourceType: row.user_source_type || 'WEB_APP',
+    createdAt,
+    isActiveAccount: false,
+  };
+}
+
+function buildBuyerPageFilters(dialect, opts) {
+  const isD1 = dialect === 'd1';
+  const jsonText = (col, field) => (isD1 ? `json_extract(${col}, '$.${field}')` : `${col}->>'${field}'`);
+  const companyExpr = `lower(coalesce(${jsonText('b.raw', 'organizationName')}, nullif(trim(u.organization_name), ''), o.organization_name, ''))`;
+  const contactExpr = `lower(coalesce(${jsonText('b.raw', 'contactPerson')}, nullif(trim(u.full_name), ''), u.first_name, ''))`;
+  const emailExpr = `lower(coalesce(b.corporate_email, u.email, u.username, ''))`;
+  const phoneExpr = `lower(coalesce(${jsonText('b.raw', 'mobileNumber')}, ${jsonText('b.raw', 'phone')}, u.phone, o.organization_phonenumber, ''))`;
+  const cityExpr = `lower(coalesce(${jsonText('b.raw', 'city')}, o.city, ''))`;
+  const plantExpr = `lower(coalesce(${jsonText('b.raw', 'primaryPlantLocation')}, ''))`;
+  const modeExpr = `coalesce(nullif(${jsonText('b.raw', 'sourcingMode')}, ''), 'Mode_0')`;
+  const planExpr = `lower(coalesce(nullif(${jsonText('b.raw', 'subscriptionPlan')}, ''), 'free_trial'))`;
+  const sourceExpr = `lower(coalesce(${jsonText('b.raw', 'sourceType')}, ${jsonText('b.raw', 'accountSource')}, u.source_type, ''))`;
+  const activeExpr = isD1 ? 'COALESCE(u.is_active, 1) = 1' : 'COALESCE(u.is_active, true) = true';
+  const statusUpperExpr = `upper(coalesce(nullif(trim(b.status), ''), nullif(trim(${jsonText('b.raw', 'status')}), ''), CASE WHEN ${activeExpr} THEN 'ACTIVE_VERIFIED' ELSE 'INACTIVE' END))`;
+  const verUpperExpr = `upper(coalesce(nullif(trim(${jsonText('b.raw', 'verificationStatus')}), ''), ''))`;
+
+  const clauses = [`lower(r.role_name) IN (${identityQueries.BUYER_ROLE_SQL_LIST})`];
+  const params = [];
+  const bindParam = (value) => {
+    params.push(value);
+    return `$${params.length}`;
+  };
+
+  const q = String(opts.search || '').trim().toLowerCase();
+  if (q) {
+    const escapedQuery = identityQueries.escapeSqlLikePattern(q);
+    const pLike = bindParam(`%${escapedQuery}%`);
+    const searchBranches = [
+      `${companyExpr} LIKE ${pLike} ESCAPE '!'`,
+      `${contactExpr} LIKE ${pLike} ESCAPE '!'`,
+      `${emailExpr} LIKE ${pLike} ESCAPE '!'`,
+      `${phoneExpr} LIKE ${pLike} ESCAPE '!'`,
+      `${cityExpr} LIKE ${pLike} ESCAPE '!'`,
+      `${plantExpr} LIKE ${pLike} ESCAPE '!'`,
+    ];
+    const digitsOnly = q.replace(/\D/g, '');
+    if (digitsOnly.length >= 4) {
+      const escapedDigits = identityQueries.escapeSqlLikePattern(digitsOnly);
+      const pDigits = bindParam(`%${escapedDigits}%`);
+      const strippedUserPhoneExpr =
+        "replace(replace(replace(replace(replace(coalesce(u.phone, ''), '+', ''), '-', ''), ' ', ''), '(', ''), ')', '')";
+      const strippedMobileExpr = isD1
+        ? "replace(replace(replace(replace(replace(coalesce(json_extract(b.raw, '$.mobileNumber'), ''), '+', ''), '-', ''), ' ', ''), '(', ''), ')', '')"
+        : "replace(replace(replace(replace(replace(coalesce(b.raw->>'mobileNumber', ''), '+', ''), '-', ''), ' ', ''), '(', ''), ')', '')";
+      searchBranches.push(`${strippedUserPhoneExpr} LIKE ${pDigits} ESCAPE '!'`);
+      searchBranches.push(`${strippedMobileExpr} LIKE ${pDigits} ESCAPE '!'`);
+    }
+    clauses.push(`(${searchBranches.join(' OR ')})`);
+  }
+
+  if (opts.mode && opts.mode !== 'all') {
+    const pMode = bindParam(opts.mode);
+    clauses.push(`${modeExpr} = ${pMode}`);
+  }
+
+  if (opts.status && opts.status !== 'all') {
+    const pendingCond = `(${statusUpperExpr} LIKE '%PENDING%' OR ${statusUpperExpr} LIKE '%AWAITING%' OR ${statusUpperExpr} = 'NEW' OR ${verUpperExpr} LIKE '%PENDING%' OR ${verUpperExpr} LIKE '%AWAITING%')`;
+    if (opts.status === 'PENDING_VERIFICATION') {
+      clauses.push(pendingCond);
+    } else if (opts.status === 'ACTIVE_VERIFIED') {
+      clauses.push(`(NOT ${pendingCond} AND (${statusUpperExpr} IN ('ACTIVE_VERIFIED', 'ACTIVE', 'VERIFIED') OR ${verUpperExpr} IN ('VERIFIED', 'ACTIVE')))`);
+    } else {
+      const pStatus = bindParam(String(opts.status).toUpperCase());
+      clauses.push(`${statusUpperExpr} = ${pStatus}`);
+    }
+  }
+
+  if (opts.plan && opts.plan !== 'all') {
+    if (opts.plan === 'paid') {
+      clauses.push(`${planExpr} NOT IN ('free_trial', 'free_tier', 'free', 'none', '')`);
+    } else {
+      const pPlan = bindParam(String(opts.plan).toLowerCase());
+      clauses.push(`${planExpr} = ${pPlan}`);
+    }
+  }
+
+  if (opts.source && opts.source !== 'all') {
+    const s = String(opts.source).toLowerCase();
+    if (s === 'web app') {
+      clauses.push(`(${sourceExpr} = '' OR ${sourceExpr} LIKE '%web%' OR ${sourceExpr} = 'public_system')`);
+    } else if (s === 'whatsapp' || s === 'email') {
+      const pSrc = bindParam(`%${identityQueries.escapeSqlLikePattern(s)}%`);
+      clauses.push(`${sourceExpr} LIKE ${pSrc} ESCAPE '!'`);
+    } else {
+      const pSrc = bindParam(s);
+      clauses.push(`${sourceExpr} = ${pSrc}`);
+    }
+  }
+
+  const sortExprMap = {
+    organizationName: companyExpr,
+    contactPerson: contactExpr,
+    corporateEmail: emailExpr,
+    mobileNumber: phoneExpr,
+    city: cityExpr,
+    sourcingMode: modeExpr,
+    subscriptionPlan: planExpr,
+    totalRFQsCreated: isD1
+      ? `CAST(coalesce(${jsonText('b.raw', 'totalRFQsCreated')}, 0) AS INTEGER)`
+      : `coalesce((${jsonText('b.raw', 'totalRFQsCreated')})::int, 0)`,
+    remainingFreeRFQs: isD1
+      ? `CAST(coalesce(${jsonText('b.raw', 'remainingFreeRFQs')}, 5) AS INTEGER)`
+      : `coalesce((${jsonText('b.raw', 'remainingFreeRFQs')})::int, 5)`,
+    status: statusUpperExpr,
+    sourceType: sourceExpr,
+    createdAt: 'coalesce(b.created_at, u.created_ts)',
+  };
+
+  return {
+    whereSql: clauses.join(' AND '),
+    params,
+    sortExpr: opts.sortBy && sortExprMap[opts.sortBy] ? sortExprMap[opts.sortBy] : 'coalesce(b.created_at, u.created_ts)',
+    sortDir: opts.sortOrder === 'asc' ? 'ASC' : 'DESC',
+  };
+}
+
+async function getBuyerAccountsPageFromDB({
+  search = '',
+  mode = 'all',
+  status = 'all',
+  plan = 'all',
+  source = 'all',
+  sortBy = 'createdAt',
+  sortOrder = 'desc',
+  limit = 25,
+  offset = 0,
+} = {}) {
+  if (!pool.hasStorage()) return { accounts: [], totalCount: 0 };
+
+  const numericLimit = Number(limit);
+  const safeLimit = Number.isInteger(numericLimit) && numericLimit > 0 ? Math.min(numericLimit, 200) : 25;
+  const safeOffset = Math.max(Number(offset) || 0, 0);
+
+  const opts = { search, mode, status, plan, source, sortBy, sortOrder };
+  const pgSpec = buildBuyerPageFilters('pg', opts);
+  const d1Spec = buildBuyerPageFilters('d1', opts);
+  const limitIdx = pgSpec.params.length + 1;
+  const offsetIdx = pgSpec.params.length + 2;
+  const queryParams = [...pgSpec.params, safeLimit, safeOffset];
+
+  const baseSelect = `
+    SELECT u.uuid AS user_uuid,
+           u.org_uuid,
+           u.username AS user_username,
+           u.email AS user_email,
+           u.full_name,
+           u.first_name,
+           u.phone AS user_phone,
+           u.organization_name AS u_org_name,
+           u.source_type AS user_source_type,
+           u.created_ts AS user_created_ts,
+           u.is_active AS user_is_active,
+           o.organization_name AS o_org_name,
+           o.organization_phonenumber AS org_phone,
+           o.city AS org_city,
+           o.state AS org_state,
+           o.country AS org_country,
+           b.corporate_email,
+           b.status AS b_status,
+           b.created_at AS b_created_at,
+           b.raw,
+           COUNT(*) OVER() AS total_count
+      FROM "user" u
+      JOIN role r ON r.uuid = u.role_uuid
+      LEFT JOIN organization o ON o.uuid = u.org_uuid
+      LEFT JOIN buyer_accounts b ON b.id = u.uuid
+  `;
+
+  const pgSql = `${baseSelect}
+      WHERE ${pgSpec.whereSql}
+      ORDER BY ${pgSpec.sortExpr} ${pgSpec.sortDir}, u.uuid ASC
+      LIMIT $${limitIdx} OFFSET $${offsetIdx}`;
+  const d1Sql = `${baseSelect}
+      WHERE ${d1Spec.whereSql}
+      ORDER BY ${d1Spec.sortExpr} ${d1Spec.sortDir}, u.uuid ASC
+      LIMIT $${limitIdx} OFFSET $${offsetIdx}`;
+
+  const result = await pool.query(pgSql, queryParams, {
+    d1: true,
+    d1Text: d1Sql,
+    useCache: !String(search || '').trim(),
+    ...LIST_READ_CACHE.BUYER_ACCOUNTS,
+  });
+
+  const rows = result?.rows || [];
+  const hasWindowTotal =
+    rows.length > 0 && rows[0].total_count !== undefined && rows[0].total_count !== null;
+  let totalCount = hasWindowTotal ? Number(rows[0].total_count) : rows.length;
+  if ((!hasWindowTotal && rows.length > 0) || (rows.length === 0 && safeOffset > 0)) {
+    const countRes = await pool.query(
+      `SELECT COUNT(*)::int AS total_count FROM "user" u JOIN role r ON r.uuid = u.role_uuid LEFT JOIN organization o ON o.uuid = u.org_uuid LEFT JOIN buyer_accounts b ON b.id = u.uuid WHERE ${pgSpec.whereSql}`,
+      pgSpec.params,
+      {
+        d1: true,
+        d1Text: `SELECT CAST(COUNT(*) AS INTEGER) AS total_count FROM "user" u JOIN role r ON r.uuid = u.role_uuid LEFT JOIN organization o ON o.uuid = u.org_uuid LEFT JOIN buyer_accounts b ON b.id = u.uuid WHERE ${d1Spec.whereSql}`,
+      }
+    );
+    totalCount = Number(countRes?.rows?.[0]?.total_count) || 0;
+  }
+
+  return {
+    accounts: rows.map(mapPagedBuyerUserRow),
+    totalCount,
+    limit: safeLimit,
+    offset: safeOffset,
+  };
 }
 
 // Reads straight from Postgres rather than an in-memory cache, so a plan/role
@@ -5713,6 +6011,7 @@ module.exports = {
   upsertCatalogueProductInDB,
   deleteCatalogueProductInDB,
   getBuyerAccountsFromDB,
+  getBuyerAccountsPageFromDB,
   getBuyerAccountByEmailFromDB,
   getBuyerAccountsByEmailFromDB,
   getBuyerAccountByIdFromDB,

@@ -1029,6 +1029,27 @@ describe('rfqController Comprehensive Branch Coverage', () => {
       );
       expect(resBuyerSealed.statusCode).toBe(403);
 
+      // Mode 0 attachment download: blocked while open, allowed once closed
+      rfq.sourcingMode = 'mode_0';
+      rfq.status = 'Quotes Received';
+      const resM0OpenDl = mockRes();
+      await rfqController.downloadQuoteAttachment(
+        { user: { role: 'buyer', buyerAccountId: 'ba-1', email: 'b@test.com' }, params: { id: 'rfq-att-1', attachmentId: 'att-found' } },
+        resM0OpenDl,
+        next
+      );
+      expect(resM0OpenDl.statusCode).toBe(403);
+
+      rfq.status = 'Closed';
+      const resM0ClosedDl = mockRes();
+      await rfqController.downloadQuoteAttachment(
+        { user: { role: 'buyer', buyerAccountId: 'ba-1', email: 'b@test.com' }, params: { id: 'rfq-att-1', attachmentId: 'att-found' } },
+        resM0ClosedDl,
+        next
+      );
+      expect(resM0ClosedDl.statusCode).toBe(200);
+      expect(resM0ClosedDl.headers['Content-Disposition']).toBe('attachment; filename="quote.pdf"');
+
       storeService.ensureBuyerAccountForUser.mockRestore();
 
       storeService.getRFQByIdAsync.mockRestore();
@@ -2887,6 +2908,41 @@ describe('rfqController Comprehensive Branch Coverage', () => {
       );
       expect(closedVisible.quotesHidden).toBe(false);
       expect(closedVisible.quotes).toHaveLength(1);
+
+      // Mode 0 stays sealed while open (even past 48h) and unseals on buyer side once closed
+      const m0OpenPast48h = rfqController.applyQuotesVisibility(
+        {
+          id: 'rfq-m0-open',
+          status: 'In Evaluation',
+          sourcingMode: 'mode_0',
+          createdAt: fiftyHoursAgo,
+          quotes: [{ id: 'q1', vendorName: 'V0 Co', vendorEmail: 'v0@co.in', vendorPhone: '9876543210', unitPrice: 125 }],
+        },
+        'buyer',
+        { role: 'buyer', email: 'buyer@external.com' }
+      );
+      expect(m0OpenPast48h.quotesHidden).toBe(true);
+      expect(m0OpenPast48h.quotes).toEqual([]);
+
+      const m0Closed = rfqController.applyQuotesVisibility(
+        {
+          id: 'rfq-m0-closed',
+          status: 'Closed',
+          sourcingMode: 'mode_0',
+          createdAt: twoHoursAgo,
+          quotes: [{ id: 'q1', vendorName: 'V0 Co', vendorEmail: 'v0@co.in', vendorPhone: '9876543210', unitPrice: 125 }],
+        },
+        'buyer',
+        { role: 'buyer', email: 'buyer@external.com' }
+      );
+      expect(m0Closed.quotesHidden).toBe(false);
+      expect(m0Closed.quotes).toHaveLength(1);
+      expect(m0Closed.quotes[0]).toMatchObject({
+        vendorName: 'V0 Co',
+        vendorEmail: 'v0@co.in',
+        vendorPhone: '9876543210',
+        unitPrice: 125,
+      });
 
       // inviteVendors masks quotes in buyer response
       jest.spyOn(storeService, 'getRFQByIdAsync').mockResolvedValueOnce({

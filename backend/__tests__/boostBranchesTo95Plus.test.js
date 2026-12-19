@@ -2027,9 +2027,13 @@ describe('Full Branch & Function Benchmark Boost (>90%)', () => {
     expect(qvClosed.quotesHidden).toBe(false);
     const qvPOGen = rfqController.applyQuotesVisibility({ quotes: [{ id: 'q1' }], status: 'PO Generated' }, 'buyer');
     expect(qvPOGen.quotesHidden).toBe(false);
-    const qvV0 = rfqController.applyQuotesVisibility({ quotes: [{ id: 'q1' }], sourcingMode: 'mode_0' }, 'buyer');
-    expect(qvV0.quotesHidden).toBe(false);
+    const qvV0 = rfqController.applyQuotesVisibility({ quotes: [{ id: 'q1' }], sourcingMode: 'mode_0', aiRecommendation: { note: 'top' } }, 'buyer');
+    expect(qvV0.quotesHidden).toBe(true);
     expect(qvV0.quotes).toEqual([]);
+    expect(qvV0.aiRecommendation).toBeNull();
+    const qvV0Closed = rfqController.applyQuotesVisibility({ quotes: [{ id: 'q1' }], sourcingMode: 'mode_0', status: 'Closed' }, 'buyer');
+    expect(qvV0Closed.quotesHidden).toBe(false);
+    expect(qvV0Closed.quotes).toHaveLength(1);
     const qvRecent = rfqController.applyQuotesVisibility(
       { quotes: [{ id: 'q1' }], status: 'Published', createdAt: new Date().toISOString() },
       'buyer'

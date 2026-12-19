@@ -1,4 +1,4 @@
-﻿'use client';
+'use client';
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -759,7 +759,7 @@ export default function InfraControl({ onNavigateToAuditLog }: { onNavigateToAud
           {/* Left: Search + Segmented Role Tabs */}
           <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
             <div className="relative min-w-[240px] max-w-sm flex-1">
-              <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+              <Search size={14} className="absolute left-2.5 top-[18px] -translate-y-1/2 text-slate-400 pointer-events-none" />
               <input
                 type="text"
                 value={searchQuery}
@@ -769,6 +769,17 @@ export default function InfraControl({ onNavigateToAuditLog }: { onNavigateToAud
                 className="w-full h-9 pl-8 pr-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-purple-500"
                 data-testid="accounts-search-input"
               />
+              {(adminAccountsHasMore ||
+                (adminAccountsCounts && adminAccountsCounts.allAccountsCount > adminAccounts.length)) &&
+                searchQuery.trim().length > 0 &&
+                searchQuery.trim().length < ADMIN_ACCOUNTS_MIN_SEARCH_LENGTH && (
+                  <p
+                    className="mt-1 text-[11px] text-amber-600 dark:text-amber-400"
+                    data-testid="search-min-length-hint"
+                  >
+                    {formatString(STRINGS.searchMinLengthHint, { count: String(ADMIN_ACCOUNTS_MIN_SEARCH_LENGTH) })}
+                  </p>
+                )}
             </div>
 
             <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">

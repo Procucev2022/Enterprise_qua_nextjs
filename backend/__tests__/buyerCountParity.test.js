@@ -808,4 +808,306 @@ describeIfSqlite('End-to-end 28-vendor canonical HTTP parity & regression guard'
       db.close();
     }
   });
+
+  test('Internal Vendor details unblock cleanly with tenant isolation and overlapping upload history never truncates canonical bootstrap rows', async () => {
+    const db = createD1SqliteDatabase();
+    installD1Binding(db);
+
+    try {
+      db.prepare(
+        `INSERT INTO buyer_accounts (id, corporate_email, status, is_active, raw)
+         VALUES (?, ?, ?, ?, ?)`
+      ).run(
+        'ba-veera-shop',
+        'veera@veerasolutions.in',
+        'ACTIVE',
+        1,
+        JSON.stringify({
+          id: 'ba-veera-shop',
+          corporateEmail: 'veera@veerasolutions.in',
+          organizationName: 'Veera solutions pvt ltd',
+          organizationId: 'org-veera-shop',
+        })
+      );
+      db.prepare(
+        `INSERT INTO buyer_accounts (id, corporate_email, status, is_active, raw)
+         VALUES (?, ?, ?, ?, ?)`
+      ).run(
+        'ba-sudheer',
+        'sudheer@externalclient.in',
+        'ACTIVE',
+        1,
+        JSON.stringify({
+          id: 'ba-sudheer',
+          corporateEmail: 'sudheer@externalclient.in',
+          organizationName: 'Sudheer Procurement',
+          organizationId: 'org-sudheer',
+        })
+      );
+
+      const insertVendor = db.prepare(
+        `INSERT INTO vendors (id, major_category, status, source, email, created_at, raw)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      );
+      // 2 Buyer Manual rows + 8 Internal Vendor rows (including @procucev.com emails) for Veera
+      for (let i = 1; i <= 2; i += 1) {
+        insertVendor.run(
+          `v-manual-${i}`,
+          'IT',
+          'ACTIVE',
+          'buyer_manual',
+          `manual${i}@supplier.in`,
+          `2026-12-17T0${i}:00:00.000Z`,
+          JSON.stringify({
+            id: `v-manual-${i}`,
+            name: `Manual Supplier ${i}`,
+            email: `manual${i}@supplier.in`,
+            phone: `980000000${i}`,
+            contactPerson: `Manual Contact ${i}`,
+            source: 'buyer_manual',
+            buyerId: 'ba-veera-shop',
+            buyerAccountId: 'ba-veera-shop',
+            addedByBuyerCompany: 'Veera Solutions Pvt Ltd',
+          })
+        );
+      }
+      for (let i = 1; i <= 8; i += 1) {
+        insertVendor.run(
+          `v-int-${i}`,
+          'Customised Parts',
+          'ACTIVE',
+          'vendor_master_ingestion',
+          `internal${i}@procucev.com`,
+          `2026-12-16T0${i}:00:00.000Z`,
+          JSON.stringify({
+            id: `v-int-${i}`,
+            name: `Internal Supplier ${i}`,
+            email: `internal${i}@procucev.com`,
+            phone: `996676690${i}`,
+            contactPerson: `Internal Contact ${i}`,
+            gstin: `29AABCI100${i}F1Z5`,
+            source: 'vendor_master_ingestion',
+            buyerId: 'ba-veera-shop',
+            buyerAccountId: 'ba-veera-shop',
+            addedByBuyerCompany: 'Legacy Company Label',
+          })
+        );
+      }
+      // 1 unpromoted master Internal Vendor in vendor_master_records (total = 11)
+      db.prepare(
+        `INSERT INTO vendor_ingestion_sessions (id, organization_id, status, vendor_master_row_count)
+         VALUES (?, ?, ?, ?)`
+      ).run('sess-veera-11', 'org-veera-shop', 'CONFIRMED', 1);
+      db.prepare(
+        `INSERT INTO vendor_master_records (id, session_id, organization_id, vendor_code, company_name, contact_person, email, phone, address, gstin, rating, raw)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        'vmr-int-11',
+        'sess-veera-11',
+        'org-veera-shop',
+        'VC-INT-11',
+        'Unpromoted Internal Master',
+        'Govardhan',
+        'govardhan.kilari@procucev.com',
+        '9966766905',
+        'Bengaluru',
+        '29AAMCP4349L1Z0',
+        4.2,
+        JSON.stringify({ status: 'ACTIVE', majorCategory: 'Customised Parts', minorCategories: ['Brackets'] })
+      );
+
+      // Simulate another buyer (Sudheer) having 3 vendors AND a vendor_upload_history batch referencing Veera's internal emails
+      for (let i = 1; i <= 3; i += 1) {
+        insertVendor.run(
+          `v-sudheer-${i}`,
+          'Corrugated Boxes',
+          'ACTIVE',
+          'buyer_manual',
+          `sudheer${i}@box.in`,
+          `2026-12-17T1${i}:00:00.000Z`,
+          JSON.stringify({
+            id: `v-sudheer-${i}`,
+            name: `Sudheer Vendor ${i}`,
+            email: `sudheer${i}@box.in`,
+            source: 'buyer_manual',
+            buyerId: 'ba-sudheer',
+            buyerAccountId: 'ba-sudheer',
+          })
+        );
+      }
+      db.prepare(
+        `INSERT INTO vendor_upload_history (id, owner_key, buyer_id, buyer_email, role, file_name, status, imported_count, total_count, records_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        'up-cross-tenant',
+        'org-sudheer',
+        'ba-sudheer',
+        'sudheer@externalclient.in',
+        'buyer',
+        'shared_emails.xlsx',
+        'COMPLETED',
+        8,
+        8,
+        JSON.stringify(
+          Array.from({ length: 8 }, (_, idx) => ({
+            id: `v-ref-${idx + 1}`,
+            name: `Internal Supplier ${idx + 1}`,
+            email: `internal${idx + 1}@procucev.com`,
+          }))
+        )
+      );
+      // Unowned public network vendor (must remain masked for external buyer)
+      insertVendor.run(
+        'v-public-masked',
+        'IT',
+        'ACTIVE',
+        'procucev_network',
+        'public@network.in',
+        '2026-12-15T00:00:00.000Z',
+        JSON.stringify({
+          id: 'v-public-masked',
+          name: 'Public Network Supplier',
+          email: 'public@network.in',
+          phone: '9876543210',
+          source: 'procucev_network',
+          isProcucevNetwork: true,
+        })
+      );
+
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+      jest.spyOn(vendorStatSnapshotQueries, 'getVendorTotals').mockResolvedValue({
+        all: 15,
+        buyerUploaded: 14,
+        procucevNetwork: 1,
+        cutoffDate: '2026-12-17T00:00:00.000Z',
+      });
+      jest.spyOn(vendorStatSnapshotQueries, 'getPublicVendorCategoryCounts').mockResolvedValue({
+        counts: { it: 1 },
+        cutoffDate: '2026-12-17T00:00:00.000Z',
+      });
+
+      const makeApp = (sessionUser) => {
+        const app = express();
+        app.use((req, _res, next) => {
+          req.user = sessionUser;
+          next();
+        });
+        app.get('/api/vendors/buyer-dashboard-summary', vendorController.getBuyerDashboardVendorSummary);
+        app.get('/api/vendors/:id', vendorController.getVendorById);
+        app.put('/api/vendors/:id', express.json(), vendorController.updateVendor);
+        app.get('/api/bootstrap', bootstrapController.getBootstrap);
+        return app;
+      };
+
+      const veeraApp = makeApp({
+        id: 'u-veera-shop',
+        sub: 'u-veera-shop',
+        role: 'buyer',
+        email: 'veera@veerasolutions.in',
+        orgId: 'org-veera-shop',
+        organizationId: 'org-veera-shop',
+        orgName: 'Veera solutions pvt ltd',
+      });
+      const sudheerApp = makeApp({
+        id: 'u-sudheer',
+        sub: 'u-sudheer',
+        role: 'buyer',
+        email: 'sudheer@externalclient.in',
+        orgId: 'org-sudheer',
+        organizationId: 'org-sudheer',
+        orgName: 'Sudheer Procurement',
+      });
+
+      const [veeraSummary, veeraBootstrap, sudheerSummary, sudheerBootstrap] = await Promise.all([
+        request(veeraApp).get('/api/vendors/buyer-dashboard-summary?dateRange=all'),
+        request(veeraApp).get('/api/bootstrap'),
+        request(sudheerApp).get('/api/vendors/buyer-dashboard-summary?dateRange=all'),
+        request(sudheerApp).get('/api/bootstrap'),
+      ]);
+
+      expect(veeraSummary.body.yourVendorsCount).toBe(11);
+      expect(veeraBootstrap.body.data.vendors.filter((v) => !v.isProcucevNetwork && v.isBuyerUploaded !== false)).toHaveLength(11);
+      expect(sudheerSummary.body.yourVendorsCount).toBe(3);
+      expect(sudheerBootstrap.body.data.vendors.filter((v) => !v.isProcucevNetwork && v.isBuyerUploaded !== false)).toHaveLength(3);
+      expect(veeraSummary.headers['cache-control']).toContain('no-store');
+
+      // Owning external buyer can inspect Internal Vendor details cleanly (both persisted & synthetic v-master-*)
+      const [intRes, masterRes, publicRes, crossRes] = await Promise.all([
+        request(veeraApp).get('/api/vendors/v-int-1'),
+        request(veeraApp).get('/api/vendors/v-master-vmr-int-11'),
+        request(veeraApp).get('/api/vendors/v-public-masked'),
+        request(sudheerApp).get('/api/vendors/v-int-1'),
+      ]);
+
+      expect(intRes.status).toBe(200);
+      expect(intRes.body.data.email).toBe('internal1@procucev.com');
+      expect(intRes.body.data.phone).toBe('9966766901');
+      expect(intRes.body.data.contactPerson).toBe('Internal Contact 1');
+
+      expect(masterRes.status).toBe(200);
+      expect(masterRes.body.data).toMatchObject({
+        id: 'v-master-vmr-int-11',
+        name: 'Unpromoted Internal Master',
+        email: 'govardhan.kilari@procucev.com',
+        phone: '9966766905',
+        gstin: '29AAMCP4349L1Z0',
+      });
+
+      // Intentional masking preserved for unowned Procucev network vendor
+      expect(publicRes.status).toBe(200);
+      expect(publicRes.body.data.email).not.toBe('public@network.in');
+      expect(publicRes.body.data.phone).not.toBe('9876543210');
+
+      // Cross-tenant isolation: Sudheer cannot read Veera's Internal Vendor
+      expect(crossRes.status).toBe(404);
+
+      // Additional role, promoted v-master fallback, blank master suffix, and orgId mutation checks
+      db.prepare(
+        `INSERT INTO vendor_master_records (id, session_id, organization_id, company_name, email, phone, contact_person, raw, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        'vmr-promoted-int-1',
+        'vis-veera-shop',
+        'org-veera-shop',
+        'Internal Vendor 1',
+        'internal1@procucev.com',
+        '9966766901',
+        'Internal Contact 1',
+        JSON.stringify({ status: 'ACTIVE' }),
+        '2026-12-01T12:00:00.000Z',
+        '2026-12-01T12:00:00.000Z'
+      );
+      const cmApp = makeApp({ id: 'u-cm', sub: 'u-cm', role: 'category_manager', email: 'cm@procucev.com' });
+      const wrongVendorApp = makeApp({ id: 'u-v-wrong', sub: 'u-v-wrong', role: 'vendor', email: 'other@vendor.in' });
+      const ownVendorApp = makeApp({ id: 'u-v-own', sub: 'u-v-own', role: 'vendor', email: 'internal1@procucev.com' });
+      const [promotedRes, blankMasterRes, missingMasterRes, cmMasterRes, wrongVendorRes, ownVendorRes] = await Promise.all([
+        request(veeraApp).get('/api/vendors/v-master-vmr-promoted-int-1'),
+        request(veeraApp).get('/api/vendors/v-master-%20%20'),
+        request(veeraApp).get('/api/vendors/v-master-nonexistent'),
+        request(cmApp).get('/api/vendors/v-master-vmr-int-11'),
+        request(wrongVendorApp).get('/api/vendors/v-int-1'),
+        request(ownVendorApp).get('/api/vendors/v-int-1'),
+      ]);
+      expect(promotedRes.status).toBe(200);
+      expect(promotedRes.body.data.id).toBe('v-int-1');
+      expect(blankMasterRes.status).toBe(404);
+      expect(missingMasterRes.status).toBe(404);
+      expect(cmMasterRes.status).toBe(200);
+      expect(wrongVendorRes.status).toBe(404);
+      expect(ownVendorRes.status).toBe(200);
+
+      const masterCatUpdate = await request(veeraApp)
+        .put('/api/vendors/v-master-vmr-int-11')
+        .send({ majorCategory: 'IT', minorCategories: ['Laptops'] });
+      expect(masterCatUpdate.status).toBe(200);
+      expect(masterCatUpdate.body.success).toBe(true);
+
+      const masterInvalidEmail = await request(veeraApp)
+        .put('/api/vendors/v-master-vmr-int-11')
+        .send({ majorCategory: 'IT', minorCategories: ['Laptops'], email: 'not-an-email' });
+      expect(masterInvalidEmail.status).toBe(400);
+    } finally {
+      db.close();
+    }
+  });
 });

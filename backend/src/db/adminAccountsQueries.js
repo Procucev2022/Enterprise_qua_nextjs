@@ -12,6 +12,8 @@ const pool = require('./pool');
 const d1Bridge = require('./d1Bridge');
 const identityQueries = require('./identityQueries');
 const authSessionQueries = require('./authSessionQueries');
+const userSearchTextQueries = require('./userSearchTextQueries');
+const vendorStatSnapshotQueries = require('./vendorStatSnapshotQueries');
 const { queryCache } = require('./queryCache');
 const { logger } = require('../services/loggerService');
 const {
@@ -20,35 +22,14 @@ const {
   ADMIN_ACCOUNT_MESSAGES,
 } = require('../config/constants');
 
-const BUYER_ROLE_NAMES = Object.freeze([
-  'clientinitiator',
-  'clientinitiator1.1',
-  'client',
-  'prapprover',
-  'prapprover2',
-  'prapprover1.1',
-  'buyer',
-]);
-
-const VENDOR_ROLE_NAMES = Object.freeze([
-  'vendor',
-  'vendorpartner',
-  'partialvendor',
-  'registration',
-]);
-
-const ALL_MANAGED_ROLE_NAMES = Object.freeze([
-  ...BUYER_ROLE_NAMES,
-  ...VENDOR_ROLE_NAMES,
-]);
-
-function quoteSqlList(values) {
-  return values.map((v) => `'${String(v).replace(/'/g, "''")}'`).join(', ');
-}
-
-const BUYER_ROLE_SQL_LIST = quoteSqlList(BUYER_ROLE_NAMES);
-const VENDOR_ROLE_SQL_LIST = quoteSqlList(VENDOR_ROLE_NAMES);
-const ALL_ROLE_SQL_LIST = quoteSqlList(ALL_MANAGED_ROLE_NAMES);
+const {
+  BUYER_ROLE_NAMES,
+  VENDOR_ROLE_NAMES,
+  ALL_MANAGED_ROLE_NAMES,
+  BUYER_ROLE_SQL_LIST,
+  VENDOR_ROLE_SQL_LIST,
+  ALL_ROLE_SQL_LIST,
+} = identityQueries;
 
 const SORT_FIELD_SQL_MAP = Object.freeze({
   companyName: "lower(coalesce(nullif(trim(u.organization_name), ''), o.organization_name, ''))",
@@ -280,37 +261,91 @@ async function getLiveAdminCounts() {
   };
 }
 
-function buildAdminAccountSearchFilter(cleanSearch, params) {
+function isPhoneSearchQuery(cleanSearch) {
+  const digitsOnly = cleanSearch.replace(/\D/g, '');
+  return digitsOnly.length >= ADMIN_ACCOUNT_LIMITS.PHONE_EXACT_MIN_DIGITS && /^[+\d\s()-]+$/.test(cleanSearch);
+}
+
+function buildAdminAccountSearchFilter(cleanSearch, params, { useUserSearchText = false } = {}) {
   if (!cleanSearch || cleanSearch.length < ADMIN_ACCOUNT_LIMITS.MIN_SEARCH_LENGTH) {
-    return { hasFilter: false, pgClause: '', d1Clause: '' };
+    return { hasFilter: false, pgClause: '', d1Clause: '', usesUserSearchText: false };
   }
   const digitsOnly = cleanSearch.replace(/\D/g, '');
-  if (
-    digitsOnly.length >= ADMIN_ACCOUNT_LIMITS.PHONE_EXACT_MIN_DIGITS &&
-    /^[+\d\s()-]+$/.test(cleanSearch)
-  ) {
-    const startIdx = params.length + 1;
-    const endIdx = params.length + 2;
-    params.push(digitsOnly, `${digitsOnly}\uffff`);
-    const phoneClause = `(u.phone >= $${startIdx} AND u.phone < $${endIdx})`;
-    return { hasFilter: true, pgClause: phoneClause, d1Clause: phoneClause };
+  if (isPhoneSearchQuery(cleanSearch)) {
+    const plusDigits = `+${digitsOnly}`;
+    const last10 = identityQueries.canonicalPhoneDigits10(digitsOnly);
+    const pDigitsStart = params.length + 1;
+    const pDigitsEnd = params.length + 2;
+    const pPlusStart = params.length + 3;
+    const pPlusEnd = params.length + 4;
+    params.push(digitsOnly, `${digitsOnly}\uffff`, plusDigits, `${plusDigits}\uffff`);
+
+    const d1PhoneBranches = [
+      `(u.phone >= $${pDigitsStart} AND u.phone < $${pDigitsEnd})`,
+      `(u.phone >= $${pPlusStart} AND u.phone < $${pPlusEnd})`,
+    ];
+    if (digitsOnly.length === 10) {
+      const plus91 = `+91${digitsOnly}`;
+      const p91Start = params.length + 1;
+      const p91End = params.length + 2;
+      params.push(plus91, `${plus91}\uffff`);
+      d1PhoneBranches.push(`(u.phone >= $${p91Start} AND u.phone < $${p91End})`);
+    } else if (last10 && last10 !== digitsOnly) {
+      const pLast10Start = params.length + 1;
+      const pLast10End = params.length + 2;
+      params.push(last10, `${last10}\uffff`);
+      d1PhoneBranches.push(`(u.phone >= $${pLast10Start} AND u.phone < $${pLast10End})`);
+    }
+
+    if (useUserSearchText && last10) {
+      const pNormalizedLast10 = params.length + 1;
+      params.push(last10);
+      d1PhoneBranches.push(`u.phone_last10 = $${pNormalizedLast10}`);
+      d1PhoneBranches.push(`(u.phone_digits >= $${pDigitsStart} AND u.phone_digits < $${pDigitsEnd})`);
+    }
+
+    const pgLikeIdx = params.length + 1;
+    params.push(`%${identityQueries.escapeSqlLikePattern(last10 || digitsOnly)}%`);
+    return {
+      hasFilter: true,
+      usesUserSearchText: false,
+      pgClause: `(regexp_replace(coalesce(u.phone, ''), '\\D', '', 'g') LIKE $${pgLikeIdx} ESCAPE '!')`,
+      d1Clause: `(${d1PhoneBranches.join(' OR ')})`,
+    };
+  }
+
+  if (useUserSearchText) {
+    const termIdx = params.length + 1;
+    params.push(cleanSearch);
+    return {
+      hasFilter: true,
+      usesUserSearchText: true,
+      pgClause: `(instr(lower(coalesce(u.email, '')), $${termIdx}) > 0)`,
+      d1Clause: `(instr(s.search_text, $${termIdx}) > 0)`,
+    };
   }
 
   const startIdx = params.length + 1;
   const endIdx = params.length + 2;
-  params.push(cleanSearch, `${cleanSearch}\uffff`);
+  const likeIdx = params.length + 3;
+  const escapedSearch = identityQueries.escapeSqlLikePattern(cleanSearch);
+  params.push(cleanSearch, `${cleanSearch}\uffff`, `%${escapedSearch}%`);
   if (cleanSearch.includes('@')) {
     return {
       hasFilter: true,
-      pgClause: `((lower(u.email) >= $${startIdx} AND lower(u.email) < $${endIdx}) OR (lower(u.username) >= $${startIdx} AND lower(u.username) < $${endIdx}))`,
-      d1Clause: `((u.email >= $${startIdx} COLLATE NOCASE AND u.email < $${endIdx} COLLATE NOCASE) OR (u.username >= $${startIdx} COLLATE NOCASE AND u.username < $${endIdx} COLLATE NOCASE))`,
+      usesUserSearchText: false,
+      pgClause: `(lower(coalesce(u.email, '')) LIKE $${likeIdx} ESCAPE '!' OR lower(coalesce(u.username, '')) LIKE $${likeIdx} ESCAPE '!')`,
+      d1Clause: cleanSearch.startsWith('@')
+        ? `(lower(coalesce(u.email, '')) LIKE $${likeIdx} ESCAPE '!' OR lower(coalesce(u.username, '')) LIKE $${likeIdx} ESCAPE '!')`
+        : `((u.email >= $${startIdx} COLLATE NOCASE AND u.email < $${endIdx} COLLATE NOCASE) OR (u.username >= $${startIdx} COLLATE NOCASE AND u.username < $${endIdx} COLLATE NOCASE) OR lower(coalesce(u.email, '')) LIKE $${likeIdx} ESCAPE '!')`,
     };
   }
 
   return {
     hasFilter: true,
-    pgClause: `((lower(u.email) >= $${startIdx} AND lower(u.email) < $${endIdx}) OR (lower(u.full_name) >= $${startIdx} AND lower(u.full_name) < $${endIdx}) OR (lower(o.organization_name) >= $${startIdx} AND lower(o.organization_name) < $${endIdx}))`,
-    d1Clause: `((u.email >= $${startIdx} COLLATE NOCASE AND u.email < $${endIdx} COLLATE NOCASE) OR (u.full_name >= $${startIdx} COLLATE NOCASE AND u.full_name < $${endIdx} COLLATE NOCASE) OR (o.organization_name >= $${startIdx} COLLATE NOCASE AND o.organization_name < $${endIdx} COLLATE NOCASE))`,
+    usesUserSearchText: false,
+    pgClause: `(lower(coalesce(u.email, '')) LIKE $${likeIdx} ESCAPE '!' OR lower(coalesce(u.username, '')) LIKE $${likeIdx} ESCAPE '!' OR lower(coalesce(u.full_name, '')) LIKE $${likeIdx} ESCAPE '!' OR lower(coalesce(u.organization_name, '')) LIKE $${likeIdx} ESCAPE '!' OR lower(coalesce(o.organization_name, '')) LIKE $${likeIdx} ESCAPE '!')`,
+    d1Clause: `(lower(coalesce(u.email, '')) LIKE $${likeIdx} ESCAPE '!' OR lower(coalesce(u.username, '')) LIKE $${likeIdx} ESCAPE '!' OR lower(coalesce(u.full_name, '')) LIKE $${likeIdx} ESCAPE '!' OR lower(coalesce(u.organization_name, '')) LIKE $${likeIdx} ESCAPE '!' OR lower(coalesce(o.organization_name, '')) LIKE $${likeIdx} ESCAPE '!')`,
   };
 }
 
@@ -331,8 +366,14 @@ async function listAdminAccounts({
       : ALL_ROLE_SQL_LIST;
 
   const cleanSearch = String(search || '').trim().toLowerCase();
+  const useUserSearchText =
+    cleanSearch.length >= ADMIN_ACCOUNT_LIMITS.MIN_SEARCH_LENGTH &&
+    hasD1Runtime() &&
+    typeof userSearchTextQueries.isUserSearchTextReady === 'function'
+      ? await userSearchTextQueries.isUserSearchTextReady().catch(() => false)
+      : false;
   const params = [];
-  const searchFilter = buildAdminAccountSearchFilter(cleanSearch, params);
+  const searchFilter = buildAdminAccountSearchFilter(cleanSearch, params, { useUserSearchText });
   const roleClause = `lower(r.role_name) IN (${roleSqlList})`;
   const pgWhereSql = searchFilter.hasFilter ? `${roleClause} AND ${searchFilter.pgClause}` : roleClause;
   const d1WhereSql = searchFilter.hasFilter ? `${roleClause} AND ${searchFilter.d1Clause}` : roleClause;
@@ -364,14 +405,21 @@ async function listAdminAccounts({
   const selectWithWindowCount = searchFilter.hasFilter
     ? USER_ACCOUNT_SELECT.replace('FROM "user" u', ', COUNT(*) OVER() AS total_count\n    FROM "user" u')
     : USER_ACCOUNT_SELECT;
+  const d1SelectSql = searchFilter.usesUserSearchText
+    ? selectWithWindowCount.replace('FROM "user" u', `FROM ${userSearchTextQueries.USER_SEARCH_TEXT_FROM}`)
+    : selectWithWindowCount;
+  const d1OrderBy =
+    searchFilter.usesUserSearchText && sortBy === 'registerDate'
+      ? `s.created_ts ${dir}, s.user_uuid ASC`
+      : `${sortExpr} ${dir}, u.uuid ASC`;
 
   const pgSql = `${selectWithWindowCount}
       WHERE ${pgWhereSql}
       ORDER BY ${sortExpr} ${dir}, u.uuid ASC
       LIMIT $${limitIdx} OFFSET $${offsetIdx}`;
-  const d1Sql = `${selectWithWindowCount}
+  const d1Sql = `${d1SelectSql}
       WHERE ${d1WhereSql}
-      ORDER BY ${sortExpr} ${dir}, u.uuid ASC
+      ORDER BY ${d1OrderBy}
       LIMIT $${limitIdx} OFFSET $${offsetIdx}`;
 
   const rowsRes = await pool.query(pgSql, queryParams, { d1: true, d1Text: d1Sql });
@@ -470,13 +518,21 @@ function buildRevokeSessionStatements(userId, revokedAtMs) {
   ];
 }
 
-function invalidateAccountCaches() {
+async function invalidateAccountCaches() {
   queryCache.invalidate('user');
   queryCache.invalidate('buyer_accounts');
   queryCache.invalidate('vendors');
   queryCache.invalidate('vendor_stat_snapshots');
   queryCache.invalidate('rfqs');
   queryCache.invalidate('auth_revoked_tokens');
+  try {
+    const directoryKPIQueries = require('./directoryKPIQueries');
+    if (typeof directoryKPIQueries.invalidateDirectoryKpiCache === 'function') {
+      await directoryKPIQueries.invalidateDirectoryKpiCache();
+    }
+  } catch (err) {
+    logger.warn('Failed to invalidate directory KPI cache during account mutation', { error: err }, 'ADMIN_ACCOUNTS');
+  }
 }
 
 function rowMatchesNormalizedPhone(rawText, targetPhone10) {
@@ -491,11 +547,12 @@ function rowMatchesNormalizedPhone(rawText, targetPhone10) {
 async function collectProfileIdsToClean({ accountId, email, phone }) {
   const buyerIds = new Set(accountId ? [String(accountId)] : []);
   const vendorIds = new Set(accountId ? [String(accountId)] : []);
+  const vendorRowById = new Map();
   const cleanEmail = identityQueries.normalizeEmail(email);
   const targetPhone10 = identityQueries.canonicalPhoneDigits10(phone);
 
   if (!pool.hasStorage() || !cleanEmail) {
-    return { buyerIds: Array.from(buyerIds), vendorIds: Array.from(vendorIds) };
+    return { buyerIds: Array.from(buyerIds), vendorIds: Array.from(vendorIds), vendorRowsToClean: [] };
   }
 
   try {
@@ -506,26 +563,74 @@ async function collectProfileIdsToClean({ accountId, email, phone }) {
         { d1: true }
       ),
       pool.query(
-        'SELECT id, raw FROM vendors WHERE id = $1 OR lower(email) = lower($2)',
+        'SELECT id, status, created_at, raw FROM vendors WHERE id = $1 OR lower(email) = lower($2)',
         [String(accountId || ''), cleanEmail],
         { d1: true }
       ),
     ]);
+    const candidateBuyerIds = [];
+    const candidateVendorIds = [];
     for (const row of bRes?.rows || []) {
-      if (row?.id && (String(row.id) === String(accountId) || rowMatchesNormalizedPhone(row.raw, targetPhone10))) {
+      if (!row?.id) continue;
+      if (String(row.id) === String(accountId)) {
         buyerIds.add(String(row.id));
+      } else if (rowMatchesNormalizedPhone(row.raw, targetPhone10)) {
+        candidateBuyerIds.push(String(row.id));
       }
     }
     for (const row of vRes?.rows || []) {
-      if (row?.id && (String(row.id) === String(accountId) || rowMatchesNormalizedPhone(row.raw, targetPhone10))) {
+      if (!row?.id) continue;
+      vendorRowById.set(String(row.id), row);
+      if (String(row.id) === String(accountId)) {
         vendorIds.add(String(row.id));
+      } else if (rowMatchesNormalizedPhone(row.raw, targetPhone10)) {
+        candidateVendorIds.push(String(row.id));
       }
+    }
+    const candidateIds = Array.from(new Set([...candidateBuyerIds, ...candidateVendorIds]));
+    let ownedByOtherUsers = new Set();
+    if (candidateIds.length > 0 && candidateIds.length <= 100) {
+      const placeholders = candidateIds.map((_, idx) => `$${idx + 1}`).join(', ');
+      const ownedRes = await pool.query(
+        `SELECT uuid FROM "user" WHERE uuid IN (${placeholders}) AND uuid <> $${candidateIds.length + 1}`,
+        [...candidateIds, String(accountId || '')],
+        { d1: true }
+      );
+      ownedByOtherUsers = new Set((ownedRes?.rows || []).map((r) => String(r.uuid)));
+    }
+    for (const id of candidateBuyerIds) {
+      if (!ownedByOtherUsers.has(id)) buyerIds.add(id);
+    }
+    for (const id of candidateVendorIds) {
+      if (!ownedByOtherUsers.has(id)) vendorIds.add(id);
     }
   } catch {
     // Non-fatal fallback: always still delete the exact accountId row in statements.
   }
 
-  return { buyerIds: Array.from(buyerIds), vendorIds: Array.from(vendorIds) };
+  const finalVendorIds = Array.from(vendorIds);
+  const vendorRowsToClean = finalVendorIds.map((id) => vendorRowById.get(id)).filter(Boolean);
+  return { buyerIds: Array.from(buyerIds), vendorIds: finalVendorIds, vendorRowsToClean };
+}
+
+async function applyRemovedVendorSnapshotDeltas(vendorRows = []) {
+  for (const row of vendorRows) {
+    const parsed = safeParseJson(row?.raw) || {};
+    const plan = String(parsed.subscriptionPlan || parsed.subscribedPlan || parsed.plan || '').toLowerCase().trim();
+    const isSub = parsed.isSubscribed === true || parsed.isSubscribed === 'true' || parsed.isSubscribed === 1
+      || Boolean(plan && !['none', 'free', 'free_tier', 'free_trial', 'premium', ''].includes(plan));
+    const isBuyerUploaded = parsed.source === 'buyer_uploaded' || Boolean(parsed.buyerId || parsed.buyerAccountId);
+    const upperStatus = String(row?.status || parsed.status || '').toUpperCase();
+    const isVerified = upperStatus.includes('ACTIVE') || upperStatus.includes('VERIFIED');
+    await vendorStatSnapshotQueries.adjustVendorTotalsSnapshot({
+      deltaTotal: -1,
+      deltaSubscription: isSub ? -1 : 0,
+      deltaNetwork: isBuyerUploaded ? 0 : -1,
+      deltaBuyerUploaded: isBuyerUploaded ? -1 : 0,
+      deltaVerifiedActive: isVerified ? -1 : 0,
+      createdAt: row?.created_at || parsed.createdAt || null,
+    });
+  }
 }
 
 function buildRoleProfileStatements({
@@ -539,11 +644,16 @@ function buildRoleProfileStatements({
   buyerIdsToDelete = [accountId],
   vendorIdsToDelete = [accountId],
 }) {
+  const uniqueVendorIds = Array.from(new Set(vendorIdsToDelete.filter(Boolean)));
   const buyerDeletes = Array.from(new Set(buyerIdsToDelete.filter(Boolean))).map((id) => ({
     text: 'DELETE FROM buyer_accounts WHERE id = $1',
     params: [id],
   }));
-  const vendorDeletes = Array.from(new Set(vendorIdsToDelete.filter(Boolean))).map((id) => ({
+  const vendorCategoryDeletes = uniqueVendorIds.map((id) => ({
+    text: 'DELETE FROM vendor_categories_indexed WHERE vendor_id = $1',
+    params: [id],
+  }));
+  const vendorDeletes = uniqueVendorIds.map((id) => ({
     text: 'DELETE FROM vendors WHERE id = $1',
     params: [id],
   }));
@@ -551,6 +661,7 @@ function buildRoleProfileStatements({
   if (targetRole === 'vendor') {
     return [
       ...buyerDeletes,
+      ...vendorCategoryDeletes,
       ...vendorDeletes,
       {
         text: `INSERT INTO vendors (id, email, major_category, status, source, created_at, updated_at, raw)
@@ -569,6 +680,7 @@ function buildRoleProfileStatements({
   }
 
   return [
+    ...vendorCategoryDeletes,
     ...vendorDeletes,
     ...buyerDeletes,
     {
@@ -630,6 +742,7 @@ async function createAdminAccount({ role, email, phone, companyName, name, addre
       })
     : null;
 
+  const resolvedPhoneColumns = identityQueries.deriveUserPhoneColumns(normalizedPhone);
   const statements = [
     {
       text: `INSERT INTO organization
@@ -664,16 +777,16 @@ async function createAdminAccount({ role, email, phone, companyName, name, addre
     },
     {
       text: `INSERT INTO "user"
-               (uuid, username, email, password, full_name, first_name, phone,
+               (uuid, username, email, password, full_name, first_name, phone, phone_digits, phone_last10,
                 organization_name, org_uuid, role_uuid, client_status_uuid, unique_id,
                 is_active, is_approved, self_client, reset_password,
                 is_web_app, is_whats_app, is_bot,
                 source_type, verification_status, created_by, created_ts, last_modified_by, last_modified_ts)
-             VALUES ($1, $2, $3, $4, $5, $6, $7,
-                     $8, $9, $10, $11, $12,
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9,
+                     $10, $11, $12, $13, $14,
                      ${activeTrueSql}, ${activeTrueSql}, ${activeFalseSql}, ${activeFalseSql},
                      ${activeTrueSql}, ${activeFalseSql}, ${activeFalseSql},
-                     $13, $14, $15, $16, $15, $16)`,
+                     $15, $16, $17, $18, $17, $18)`,
       params: [
         userUuid,
         cleanEmail,
@@ -682,6 +795,8 @@ async function createAdminAccount({ role, email, phone, companyName, name, addre
         resolvedName,
         resolvedName,
         normalizedPhone,
+        resolvedPhoneColumns.phoneDigits,
+        resolvedPhoneColumns.phoneLast10,
         resolvedCompanyName,
         orgUuid,
         roleUuid,
@@ -716,7 +831,7 @@ async function createAdminAccount({ role, email, phone, companyName, name, addre
   );
 
   await executeAtomicStatements('createAdminAccount', statements);
-  invalidateAccountCaches();
+  await invalidateAccountCaches();
 
   const createdAccount = {
     id: userUuid,
@@ -747,14 +862,14 @@ async function convertAdminAccountRole({ account, targetRole, actorEmail }) {
   let existingSourceRaw = null;
   if (targetRole === 'vendor') {
     const existingRows = await pool.rows(
-      'SELECT raw FROM buyer_accounts WHERE id = $1 OR lower(corporate_email) = lower($2) LIMIT 1',
+      'SELECT raw FROM buyer_accounts WHERE id = $1 OR lower(corporate_email) = lower($2) ORDER BY CASE WHEN id = $1 THEN 0 ELSE 1 END LIMIT 1',
       [account.id, account.email],
       { d1: true }
     );
     existingSourceRaw = safeParseJson(existingRows[0]?.raw);
   } else {
     const existingRows = await pool.rows(
-      'SELECT raw FROM vendors WHERE id = $1 OR lower(email) = lower($2) LIMIT 1',
+      'SELECT raw FROM vendors WHERE id = $1 OR lower(email) = lower($2) ORDER BY CASE WHEN id = $1 THEN 0 ELSE 1 END LIMIT 1',
       [account.id, account.email],
       { d1: true }
     );
@@ -796,17 +911,20 @@ async function convertAdminAccountRole({ account, targetRole, actorEmail }) {
       })
     : null;
 
+  const phoneColumns = identityQueries.deriveUserPhoneColumns(phone);
   const statements = [
     {
       text: `UPDATE "user"
                 SET role_uuid = $1,
                     client_status_uuid = $2,
+                    phone_digits = coalesce(nullif($6, ''), phone_digits),
+                    phone_last10 = coalesce(nullif($7, ''), phone_last10),
                     is_active = ${activeTrueSql},
                     is_approved = ${activeTrueSql},
                     last_modified_by = $3,
                     last_modified_ts = $4
               WHERE uuid = $5`,
-      params: [roleUuid, statusUuid, actorEmail, nowIso, account.id],
+      params: [roleUuid, statusUuid, actorEmail, nowIso, account.id, phoneColumns.phoneDigits, phoneColumns.phoneLast10],
     },
   ];
 
@@ -816,8 +934,13 @@ async function convertAdminAccountRole({ account, targetRole, actorEmail }) {
                 SET org_type_uuid = $1,
                     last_modified_by = $2,
                     last_modified_ts = $3
-              WHERE uuid = $4`,
-      params: [orgTypeUuid, actorEmail, nowIso, account.organizationId],
+              WHERE uuid = $4
+                AND NOT EXISTS (
+                  SELECT 1 FROM "user" u2
+                  WHERE u2.org_uuid = $4
+                    AND u2.uuid <> $5
+                )`,
+      params: [orgTypeUuid, actorEmail, nowIso, account.organizationId, account.id],
     });
   }
 
@@ -843,8 +966,11 @@ async function convertAdminAccountRole({ account, targetRole, actorEmail }) {
   );
 
   await executeAtomicStatements('convertAdminAccountRole', statements);
+  if (targetRole === 'buyer' && Array.isArray(idsToClean.vendorRowsToClean) && idsToClean.vendorRowsToClean.length > 0) {
+    await applyRemovedVendorSnapshotDeltas(idsToClean.vendorRowsToClean);
+  }
   authSessionQueries.markUserSessionsRevokedInMemory(account.id, revokedAtMs);
-  invalidateAccountCaches();
+  await invalidateAccountCaches();
 
   return {
     account: {
@@ -872,12 +998,17 @@ async function deleteAdminAccount({ account }) {
     email: account.email,
     phone: account.phone,
   });
+  const uniqueVendorIds = Array.from(new Set(idsToClean.vendorIds.filter(Boolean)));
   const statements = [
     ...idsToClean.buyerIds.map((id) => ({
       text: 'DELETE FROM buyer_accounts WHERE id = $1',
       params: [id],
     })),
-    ...idsToClean.vendorIds.map((id) => ({
+    ...uniqueVendorIds.map((id) => ({
+      text: 'DELETE FROM vendor_categories_indexed WHERE vendor_id = $1',
+      params: [id],
+    })),
+    ...uniqueVendorIds.map((id) => ({
       text: 'DELETE FROM vendors WHERE id = $1',
       params: [id],
     })),
@@ -889,8 +1020,11 @@ async function deleteAdminAccount({ account }) {
   ];
 
   await executeAtomicStatements('deleteAdminAccount', statements);
+  if (Array.isArray(idsToClean.vendorRowsToClean) && idsToClean.vendorRowsToClean.length > 0) {
+    await applyRemovedVendorSnapshotDeltas(idsToClean.vendorRowsToClean);
+  }
   authSessionQueries.markUserSessionsRevokedInMemory(account.id, revokedAtMs);
-  invalidateAccountCaches();
+  await invalidateAccountCaches();
 
   return {
     removedId: account.id,
