@@ -1330,12 +1330,24 @@ describe('Admin Accounts Control Plane (/api/admin/accounts)', () => {
       db.prepare('INSERT OR IGNORE INTO master_status (uuid, status) VALUES (?, ?)').run('st-buyer', 'CLIENT_NEW');
       db.prepare('INSERT OR IGNORE INTO master_status (uuid, status) VALUES (?, ?)').run('st-vendor', 'VENDOR_NEW');
 
-      // Verify EXPLAIN QUERY PLAN for vendors COLLATE NOCASE lookup never full-scans vendors
+      // Verify EXPLAIN QUERY PLAN for vendors COLLATE NOCASE UNION lookup never full-scans vendors
       const vendorLookupPlan = db.prepare(
-        'EXPLAIN QUERY PLAN SELECT id, status, created_at, raw FROM vendors WHERE id = ? OR email = ? COLLATE NOCASE'
+        `EXPLAIN QUERY PLAN
+         SELECT id, status, created_at, raw FROM vendors WHERE id = ?
+         UNION
+         SELECT id, status, created_at, raw FROM vendors WHERE email = ? COLLATE NOCASE`
       ).all('u-1', 'shared@co.com').map((r) => r.detail).join(' | ');
       expect(vendorLookupPlan).toContain('idx_vendors_email_nocase');
       expect(vendorLookupPlan).not.toContain('SCAN vendors');
+
+      const buyerLookupPlan = db.prepare(
+        `EXPLAIN QUERY PLAN
+         SELECT id, raw FROM buyer_accounts WHERE id = ?
+         UNION
+         SELECT id, raw FROM buyer_accounts WHERE lower(corporate_email) = lower(?)`
+      ).all('u-1', 'shared@co.com').map((r) => r.detail).join(' | ');
+      expect(buyerLookupPlan).toContain('idx_buyer_accounts_corporate_email_lower');
+      expect(buyerLookupPlan).not.toContain('SCAN buyer_accounts');
 
       const userEmailPlan = db.prepare(
         'EXPLAIN QUERY PLAN SELECT uuid, phone FROM "user" WHERE email = ? COLLATE NOCASE AND uuid <> ? LIMIT 50'
@@ -1431,11 +1443,109 @@ describe('Admin Accounts Control Plane (/api/admin/accounts)', () => {
       });
       expect(db.prepare('SELECT id FROM vendors WHERE id = ?').get('v-leg-own')).toBeTruthy();
 
+      // 5) Deleting a subscribed buyer-uploaded VERIFIED vendor adjusts all snapshot counters & cleans orphan rows cleanly
+      const todayCutoff = new Date().toISOString().slice(0, 10);
+      db.prepare(`
+        INSERT OR REPLACE INTO vendor_stat_snapshots (snapshot_key, cutoff_date, computed_at, payload)
+        VALUES ('vendor_totals_v1', ?, ?, ?)
+      `).run(
+        todayCutoff,
+        nowIso,
+        JSON.stringify({ totalVendors: 10, subscriptionVendors: 5, networkSuppliers: 8, buyerUploaded: 2, verifiedActive: 6, publicActive: 6, monthly: {} })
+      );
+      db.prepare(`
+        INSERT INTO "user" (uuid, username, email, password, full_name, first_name, phone, organization_name, org_uuid, role_uuid, client_status_uuid, is_active, is_approved)
+        VALUES ('u-sub-del', 'sub-del@co.com', 'sub-del@co.com', 'Pass123!', 'Sub Del', 'Sub', '+919866666666', 'Sub Del Co', 'org-sub-del', 'role-vendor', 'st-vendor', 1, 1)
+      `).run();
+      db.prepare(`
+        INSERT INTO vendors (id, email, major_category, status, source, created_at, updated_at, raw)
+        VALUES ('u-sub-del', 'sub-del@co.com', 'Engineering', 'VERIFIED', 'buyer_uploaded', ?, ?, ?)
+      `).run(
+        pastCutoff,
+        pastCutoff,
+        JSON.stringify({
+          id: 'u-sub-del',
+          email: 'sub-del@co.com',
+          subscriptionPlan: 'connect',
+          source: 'buyer_uploaded',
+          buyerId: 'b-1',
+          mobile: '9866666666',
+        })
+      );
+      await adminAccountsQueries.deleteAdminAccount({
+        account: { id: 'u-sub-del', email: 'sub-del@co.com', phone: '9866666666', role: 'vendor', organizationId: 'org-sub-del' },
+        actorEmail: 'admin@procucev.com',
+      });
+      const afterSubDelSnap = JSON.parse(
+        db.prepare(`SELECT payload FROM vendor_stat_snapshots WHERE snapshot_key = 'vendor_totals_v1'`).get().payload
+      );
+      expect(afterSubDelSnap.totalVendors).toBe(9);
+      expect(afterSubDelSnap.subscriptionVendors).toBe(4);
+      expect(afterSubDelSnap.buyerUploaded).toBe(1);
+      expect(afterSubDelSnap.verifiedActive).toBe(5);
+
       // Verify none of the executed plans scanned vendors
       const vendorScans = recordedStatements.filter(
         (s) => /FROM vendors\b/i.test(s.sql) && s.plan.some((line) => /\bSCAN vendors\b/i.test(line))
       );
       expect(vendorScans).toEqual([]);
+    });
+
+    test('covers edge branches in collectProfileIdsToClean, convertAdminAccountRole, and cache invalidation', async () => {
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+      const directoryKPIQueries = require('../src/db/directoryKPIQueries');
+      jest.spyOn(directoryKPIQueries, 'invalidateDirectoryKpiCache').mockRejectedValueOnce(new Error('r2 down'));
+
+      jest.spyOn(identityQueries, 'resolveMasterUuid').mockResolvedValue('master-id');
+      jest.spyOn(pool, 'rows').mockResolvedValue([]);
+      jest.spyOn(pool, 'query').mockImplementation(async (sql) => {
+        if (sql.includes('FROM buyer_accounts')) {
+          return {
+            rows: [
+              null,
+              { id: 'b-bad-json', raw: '{not-json' },
+              { id: 'b-owned-other', raw: JSON.stringify({ mobileNumber: '9999999999' }) },
+              { id: 'b-diff-phone', raw: JSON.stringify({ phone: '9111111111' }) },
+            ],
+          };
+        }
+        if (sql.includes('FROM vendors')) {
+          return {
+            rows: [
+              null,
+              { id: 'v-owned-other', status: 'PENDING', raw: JSON.stringify({ phone: '9999999999' }) },
+              { id: 'v-sibling-no-phone', status: 'PENDING', raw: '{bad-json' },
+              { id: 'v-sibling-phone', status: 'PENDING', raw: JSON.stringify({ mobile: '9222222222' }) },
+            ],
+          };
+        }
+        if (sql.includes('SELECT uuid FROM "user"')) {
+          return { rows: [{ uuid: 'b-owned-other' }, { uuid: 'v-owned-other' }] };
+        }
+        if (sql.includes('SELECT uuid, phone FROM "user"')) {
+          return { rows: [{ uuid: 'u-other', phone: '9222222222' }] };
+        }
+        return { rows: [] };
+      });
+      jest.spyOn(d1Bridge, 'getD1Binding').mockReturnValue({
+        prepare: jest.fn(() => ({ bind: jest.fn(() => ({})) })),
+        batch: jest.fn(async (stmts) => stmts.map(() => ({ results: [], success: true }))),
+      });
+
+      const converted = await adminAccountsQueries.convertAdminAccountRole({
+        account: { id: 'u-conv-edge', email: 'edge@co.com', phone: '9999999999', role: 'buyer', organizationId: 'org-edge' },
+        targetRole: 'vendor',
+        actorEmail: 'admin@procucev.com',
+      });
+      expect(converted.account.role).toBe('vendor');
+
+      // When targetRole === 'buyer', mismatched-phone vendors are skipped rather than treated as catalog collisions
+      const convertedToBuyer = await adminAccountsQueries.convertAdminAccountRole({
+        account: { id: 'u-conv-edge', email: 'edge@co.com', phone: '9999999999', role: 'vendor', organizationId: '' },
+        targetRole: 'buyer',
+        actorEmail: 'admin@procucev.com',
+      });
+      expect(convertedToBuyer.account.role).toBe('buyer');
     });
 
     test('createAccount returns 409 on unique composite race error and logs warning if cleanup lookup fails', async () => {

@@ -561,18 +561,24 @@ async function collectProfileIdsToClean({ accountId, email, phone, targetRole = 
   }
 
   try {
-    // Run sequentially on D1 to avoid concurrent bursts and use idx_vendors_email_nocase (no 630k-row SCAN vendors).
+    // Run sequentially on D1 to avoid concurrent bursts; use UNION on indexed columns so SQLite never picks SCAN vendors/buyer_accounts.
     const bRes = await pool.query(
-      'SELECT id, raw FROM buyer_accounts WHERE id = $1 OR lower(corporate_email) = lower($2)',
+      `SELECT id, raw FROM buyer_accounts WHERE id = $1
+       UNION
+       SELECT id, raw FROM buyer_accounts WHERE lower(corporate_email) = lower($2)`,
       [String(accountId || ''), cleanEmail],
       { d1: true }
     );
     const vRes = await pool.query(
-      'SELECT id, status, created_at, raw FROM vendors WHERE id = $1 OR lower(email) = lower($2)',
+      `SELECT id, status, created_at, raw FROM vendors WHERE id = $1
+       UNION
+       SELECT id, status, created_at, raw FROM vendors WHERE lower(email) = lower($2)`,
       [String(accountId || ''), cleanEmail],
       {
         d1: true,
-        d1Text: 'SELECT id, status, created_at, raw FROM vendors WHERE id = $1 OR email = $2 COLLATE NOCASE',
+        d1Text: `SELECT id, status, created_at, raw FROM vendors WHERE id = $1
+       UNION
+       SELECT id, status, created_at, raw FROM vendors WHERE email = $2 COLLATE NOCASE`,
       }
     );
     const candidateBuyerIds = [];
@@ -906,18 +912,30 @@ async function convertAdminAccountRole({ account, targetRole, actorEmail }) {
   let existingSourceRaw = null;
   if (targetRole === 'vendor') {
     const existingRows = await pool.rows(
-      'SELECT raw FROM buyer_accounts WHERE id = $1 OR lower(corporate_email) = lower($2) ORDER BY CASE WHEN id = $1 THEN 0 ELSE 1 END LIMIT 1',
+      `SELECT raw FROM (
+         SELECT raw, 0 AS prio FROM buyer_accounts WHERE id = $1
+         UNION ALL
+         SELECT raw, 1 AS prio FROM buyer_accounts WHERE lower(corporate_email) = lower($2)
+       ) sub ORDER BY sub.prio ASC LIMIT 1`,
       [account.id, account.email],
       { d1: true }
     );
     existingSourceRaw = safeParseJson(existingRows[0]?.raw);
   } else {
     const existingRows = await pool.rows(
-      'SELECT raw FROM vendors WHERE id = $1 OR lower(email) = lower($2) ORDER BY CASE WHEN id = $1 THEN 0 ELSE 1 END LIMIT 1',
+      `SELECT raw FROM (
+         SELECT raw, 0 AS prio FROM vendors WHERE id = $1
+         UNION ALL
+         SELECT raw, 1 AS prio FROM vendors WHERE lower(email) = lower($2)
+       ) sub ORDER BY sub.prio ASC LIMIT 1`,
       [account.id, account.email],
       {
         d1: true,
-        d1Text: 'SELECT raw FROM vendors WHERE id = $1 OR email = $2 COLLATE NOCASE ORDER BY CASE WHEN id = $1 THEN 0 ELSE 1 END LIMIT 1',
+        d1Text: `SELECT raw FROM (
+         SELECT raw, 0 AS prio FROM vendors WHERE id = $1
+         UNION ALL
+         SELECT raw, 1 AS prio FROM vendors WHERE email = $2 COLLATE NOCASE
+       ) sub ORDER BY sub.prio ASC LIMIT 1`,
       }
     );
     existingSourceRaw = safeParseJson(existingRows[0]?.raw);
