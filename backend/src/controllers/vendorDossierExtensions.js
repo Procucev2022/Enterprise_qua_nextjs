@@ -638,7 +638,12 @@ async function addQuoteCredits(req, res, next) {
     const reason = validation.sanitizedData.reason || `Manual quote credit addition by ${actor}`;
 
     const { VENDOR_PLAN_RFQ_QUOTA } = require('../config/constants');
-    const creditInfo = storeService.getVendorRfqCredits(vendor.id, vendor);
+    const { reconcileCreditsSnapshotWithLedger } = require('../services/vendorCreditLedgerService');
+    const creditInfo = await reconcileCreditsSnapshotWithLedger(
+      vendor.id,
+      storeService.getVendorRfqCredits(vendor.id, vendor),
+      { domainQueries, pool, logger }
+    );
     const planKey = String(vendor.subscriptionPlan || '').toLowerCase();
     const isSubscribed = Boolean(VENDOR_PLAN_RFQ_QUOTA[planKey] !== undefined || creditInfo.isSubscribed);
     const currentBalance = isSubscribed
@@ -673,8 +678,8 @@ async function addQuoteCredits(req, res, next) {
           await client.query('BEGIN');
           inTx = true;
           await client.query(
-            "UPDATE vendors SET credits = $1, raw = jsonb_set(COALESCE(raw, '{}'::jsonb), '{freeQuotationCredits}', $2) WHERE id = $3",
-            [updatedBalance, JSON.stringify(updatedBalance), vendor.id]
+            "UPDATE vendors SET raw = jsonb_set(COALESCE(raw, '{}'::jsonb), '{freeQuotationCredits}', $1) WHERE id = $2",
+            [JSON.stringify(updatedBalance), vendor.id]
           );
           await client.query(
             `INSERT INTO vendor_credit_transactions (id, vendor_id, rfq_id, transaction_type, amount, balance_after, idempotency_key, created_at)
@@ -837,7 +842,12 @@ async function requestCreditApproval(req, res, next) {
 
     const vendorLabel = vendor.name || vendor.id;
     const { VENDOR_PLAN_RFQ_QUOTA } = require('../config/constants');
-    const creditInfo = storeService.getVendorRfqCredits(vendor.id, vendor);
+    const { reconcileCreditsSnapshotWithLedger } = require('../services/vendorCreditLedgerService');
+    const creditInfo = await reconcileCreditsSnapshotWithLedger(
+      vendor.id,
+      storeService.getVendorRfqCredits(vendor.id, vendor),
+      { domainQueries, pool, logger }
+    );
     const planKey = String(vendor.subscriptionPlan || '').toLowerCase();
     const isSubscribed = Boolean(VENDOR_PLAN_RFQ_QUOTA[planKey] !== undefined || creditInfo.isSubscribed);
     const balance = isSubscribed

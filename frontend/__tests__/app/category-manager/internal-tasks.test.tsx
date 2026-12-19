@@ -3360,7 +3360,7 @@ describe('Action Center & Internal Tasks Redesign', () => {
         related_entity_type: 'BUYER',
         related_entity_id: 'buyer-pay',
         raw: {
-          buyer_source_mode: 'Annual',
+          seller_source_mode: 'Select Model',
           payment_date: '2026-11-01',
           payment_type: 'NEFT',
           transaction_id: 'TXN123456',
@@ -3492,6 +3492,7 @@ describe('Action Center & Internal Tasks Redesign', () => {
     fireEvent.click(screen.getByTestId('task-row-tsk_offline_pay'));
     await waitFor(() => {
       expect(screen.getByText('Offline Payment Information')).toBeInTheDocument();
+      expect(screen.getByText('Select Model')).toBeInTheDocument();
       expect(screen.getByText('TXN123456')).toBeInTheDocument();
       expect(screen.getByText('receipt.pdf')).toBeInTheDocument();
     });
@@ -3502,6 +3503,33 @@ describe('Action Center & Internal Tasks Redesign', () => {
     await waitFor(() => {
       expect(screen.getByText('Trial Period Details:')).toBeInTheDocument();
       expect(screen.getAllByText('Full Sourcing').length).toBeGreaterThanOrEqual(1);
+    });
+    fireEvent.click(screen.getByTestId('task-details-close-x'));
+
+    // Open singular Trial Period task without mode/days/dates + Offline Payment without mode badge
+    (internalTaskClient.fetchTaskById as jest.Mock).mockResolvedValueOnce({
+      ...tasksWithDetails[1],
+      id: 'tsk_trial_singular',
+      task_type: 'Trial Period',
+      credit_quantity: 14,
+      raw: {},
+    });
+    fireEvent.click(screen.getByTestId('task-row-tsk_trial_period'));
+    await waitFor(() => {
+      expect(screen.getByText('Trial Period Details:')).toBeInTheDocument();
+      expect(screen.getByText('14 Days')).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByTestId('task-details-close-x'));
+
+    (internalTaskClient.fetchTaskById as jest.Mock).mockResolvedValueOnce({
+      ...tasksWithDetails[0],
+      id: 'tsk_offline_nomode',
+      raw: { payment_type: 'Cash', payment_amount: 1000 },
+    });
+    fireEvent.click(screen.getByTestId('task-row-tsk_offline_pay'));
+    await waitFor(() => {
+      expect(screen.getByText('Offline Payment Information')).toBeInTheDocument();
+      expect(screen.getByText('Cash')).toBeInTheDocument();
     });
     fireEvent.click(screen.getByTestId('task-details-close-x'));
 

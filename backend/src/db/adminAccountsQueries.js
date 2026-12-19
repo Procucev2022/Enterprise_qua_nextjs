@@ -535,16 +535,21 @@ async function invalidateAccountCaches() {
   }
 }
 
+function extractParsedPhone10(parsed) {
+  if (!parsed) return '';
+  const candidate = parsed.mobileNumber || parsed.phone || parsed.mobile || '';
+  return identityQueries.canonicalPhoneDigits10(candidate);
+}
+
 function rowMatchesNormalizedPhone(rawText, targetPhone10) {
   if (!targetPhone10) return true;
   const parsed = safeParseJson(rawText);
   if (!parsed) return false;
-  const candidate = parsed.mobileNumber || parsed.phone || parsed.mobile || '';
-  const rowPhone10 = identityQueries.canonicalPhoneDigits10(candidate);
+  const rowPhone10 = extractParsedPhone10(parsed);
   return !rowPhone10 || rowPhone10 === targetPhone10;
 }
 
-async function collectProfileIdsToClean({ accountId, email, phone }) {
+async function collectProfileIdsToClean({ accountId, email, phone, targetRole = null }) {
   const buyerIds = new Set(accountId ? [String(accountId)] : []);
   const vendorIds = new Set(accountId ? [String(accountId)] : []);
   const vendorRowById = new Map();
@@ -556,20 +561,23 @@ async function collectProfileIdsToClean({ accountId, email, phone }) {
   }
 
   try {
-    const [bRes, vRes] = await Promise.all([
-      pool.query(
-        'SELECT id, raw FROM buyer_accounts WHERE id = $1 OR lower(corporate_email) = lower($2)',
-        [String(accountId || ''), cleanEmail],
-        { d1: true }
-      ),
-      pool.query(
-        'SELECT id, status, created_at, raw FROM vendors WHERE id = $1 OR lower(email) = lower($2)',
-        [String(accountId || ''), cleanEmail],
-        { d1: true }
-      ),
-    ]);
+    // Run sequentially on D1 to avoid concurrent bursts and use idx_vendors_email_nocase (no 630k-row SCAN vendors).
+    const bRes = await pool.query(
+      'SELECT id, raw FROM buyer_accounts WHERE id = $1 OR lower(corporate_email) = lower($2)',
+      [String(accountId || ''), cleanEmail],
+      { d1: true }
+    );
+    const vRes = await pool.query(
+      'SELECT id, status, created_at, raw FROM vendors WHERE id = $1 OR lower(email) = lower($2)',
+      [String(accountId || ''), cleanEmail],
+      {
+        d1: true,
+        d1Text: 'SELECT id, status, created_at, raw FROM vendors WHERE id = $1 OR email = $2 COLLATE NOCASE',
+      }
+    );
     const candidateBuyerIds = [];
     const candidateVendorIds = [];
+    const mismatchedPhoneVendorIds = new Set();
     for (const row of bRes?.rows || []) {
       if (!row?.id) continue;
       if (String(row.id) === String(accountId)) {
@@ -580,11 +588,16 @@ async function collectProfileIdsToClean({ accountId, email, phone }) {
     }
     for (const row of vRes?.rows || []) {
       if (!row?.id) continue;
-      vendorRowById.set(String(row.id), row);
-      if (String(row.id) === String(accountId)) {
-        vendorIds.add(String(row.id));
+      const rowId = String(row.id);
+      vendorRowById.set(rowId, row);
+      if (rowId === String(accountId)) {
+        vendorIds.add(rowId);
       } else if (rowMatchesNormalizedPhone(row.raw, targetPhone10)) {
-        candidateVendorIds.push(String(row.id));
+        candidateVendorIds.push(rowId);
+      } else if (targetRole === 'vendor') {
+        // vendors.email is UNIQUE: clean unowned catalog/orphan rows with the same email even if raw.phone differs.
+        candidateVendorIds.push(rowId);
+        mismatchedPhoneVendorIds.add(rowId);
       }
     }
     const candidateIds = Array.from(new Set([...candidateBuyerIds, ...candidateVendorIds]));
@@ -598,14 +611,39 @@ async function collectProfileIdsToClean({ accountId, email, phone }) {
       );
       ownedByOtherUsers = new Set((ownedRes?.rows || []).map((r) => String(r.uuid)));
     }
+    let otherUserPhonesForEmail = new Set();
+    if (mismatchedPhoneVendorIds.size > 0) {
+      const siblingUsersRes = await pool.query(
+        'SELECT uuid, phone FROM "user" WHERE lower(email) = lower($1) AND uuid <> $2 LIMIT 50',
+        [cleanEmail, String(accountId || '')],
+        {
+          d1: true,
+          d1Text: 'SELECT uuid, phone FROM "user" WHERE email = $1 COLLATE NOCASE AND uuid <> $2 LIMIT 50',
+        }
+      );
+      otherUserPhonesForEmail = new Set(
+        (siblingUsersRes?.rows || [])
+          .map((r) => identityQueries.canonicalPhoneDigits10(r.phone))
+          .filter(Boolean)
+      );
+    }
     for (const id of candidateBuyerIds) {
       if (!ownedByOtherUsers.has(id)) buyerIds.add(id);
     }
     for (const id of candidateVendorIds) {
-      if (!ownedByOtherUsers.has(id)) vendorIds.add(id);
+      if (ownedByOtherUsers.has(id)) continue;
+      if (mismatchedPhoneVendorIds.has(id) && otherUserPhonesForEmail.size > 0) {
+        const rowPhone10 = extractParsedPhone10(safeParseJson(vendorRowById.get(id)?.raw));
+        if (rowPhone10 && otherUserPhonesForEmail.has(rowPhone10)) continue;
+      }
+      vendorIds.add(id);
     }
-  } catch {
-    // Non-fatal fallback: always still delete the exact accountId row in statements.
+  } catch (err) {
+    logger.warn('Failed to collect stale profile IDs before admin account mutation', {
+      accountId,
+      email: cleanEmail,
+      error: err?.message || String(err),
+    }, 'ADMIN_ACCOUNTS');
   }
 
   const finalVendorIds = Array.from(vendorIds);
@@ -659,16 +697,18 @@ function buildRoleProfileStatements({
   }));
 
   if (targetRole === 'vendor') {
+    const normalizedVendorEmail = email ? String(email).trim().toLowerCase() : null;
     return [
       ...buyerDeletes,
       ...vendorCategoryDeletes,
       ...vendorDeletes,
       {
         text: `INSERT INTO vendors (id, email, major_category, status, source, created_at, updated_at, raw)
-               VALUES ($1, $2, $3, $4, $5, $6, $6, $7)`,
+               VALUES ($1, $2, $3, $4, $5, $6, $6, $7)
+               ON CONFLICT (email) DO NOTHING`,
         params: [
           vendorProfile.id,
-          email,
+          normalizedVendorEmail,
           vendorProfile.majorCategory,
           vendorProfile.status,
           vendorProfile.source,
@@ -814,6 +854,7 @@ async function createAdminAccount({ role, email, phone, companyName, name, addre
     accountId: userUuid,
     email: cleanEmail,
     phone: normalizedPhone,
+    targetRole: role,
   });
 
   statements.push(
@@ -831,6 +872,9 @@ async function createAdminAccount({ role, email, phone, companyName, name, addre
   );
 
   await executeAtomicStatements('createAdminAccount', statements);
+  if (Array.isArray(idsToClean.vendorRowsToClean) && idsToClean.vendorRowsToClean.length > 0) {
+    await applyRemovedVendorSnapshotDeltas(idsToClean.vendorRowsToClean);
+  }
   await invalidateAccountCaches();
 
   const createdAccount = {
@@ -871,15 +915,18 @@ async function convertAdminAccountRole({ account, targetRole, actorEmail }) {
     const existingRows = await pool.rows(
       'SELECT raw FROM vendors WHERE id = $1 OR lower(email) = lower($2) ORDER BY CASE WHEN id = $1 THEN 0 ELSE 1 END LIMIT 1',
       [account.id, account.email],
-      { d1: true }
+      {
+        d1: true,
+        d1Text: 'SELECT raw FROM vendors WHERE id = $1 OR email = $2 COLLATE NOCASE ORDER BY CASE WHEN id = $1 THEN 0 ELSE 1 END LIMIT 1',
+      }
     );
     existingSourceRaw = safeParseJson(existingRows[0]?.raw);
   }
 
-  const companyName = account.companyName || existingSourceRaw?.companyName || deriveCompanyName(account.email);
+  const companyName = account.companyName || existingSourceRaw?.companyName || existingSourceRaw?.organizationName || deriveCompanyName(account.email);
   const contactName = account.name || existingSourceRaw?.contactPerson || account.email.split('@')[0];
-  const phone = account.phone || existingSourceRaw?.phone || '';
-  const address = account.address || existingSourceRaw?.address || '';
+  const phone = account.phone || existingSourceRaw?.phone || existingSourceRaw?.mobileNumber || '';
+  const address = account.address || existingSourceRaw?.address || existingSourceRaw?.street || '';
 
   const isD1 = hasD1Runtime();
   const activeTrueSql = isD1 ? '1' : 'true';
@@ -948,6 +995,7 @@ async function convertAdminAccountRole({ account, targetRole, actorEmail }) {
     accountId: account.id,
     email: account.email,
     phone,
+    targetRole,
   });
 
   statements.push(
@@ -966,7 +1014,7 @@ async function convertAdminAccountRole({ account, targetRole, actorEmail }) {
   );
 
   await executeAtomicStatements('convertAdminAccountRole', statements);
-  if (targetRole === 'buyer' && Array.isArray(idsToClean.vendorRowsToClean) && idsToClean.vendorRowsToClean.length > 0) {
+  if (Array.isArray(idsToClean.vendorRowsToClean) && idsToClean.vendorRowsToClean.length > 0) {
     await applyRemovedVendorSnapshotDeltas(idsToClean.vendorRowsToClean);
   }
   authSessionQueries.markUserSessionsRevokedInMemory(account.id, revokedAtMs);

@@ -132,6 +132,13 @@ const DEFAULT_TASK_TABLE_COLUMNS: ColumnDef[] = [
 ];
 const TASK_COL_PREF_KEY = USER_PREFERENCE_KEYS.INTERNAL_TASK_COLUMNS;
 
+function getOfflinePaymentModeBadge(raw: Record<string, unknown>): string | null {
+  for (const key of ['buyer_source_mode', 'seller_source_mode', 'target_mode', 'selected_mode']) {
+    if (raw[key]) return String(raw[key]);
+  }
+  return null;
+}
+
 export default function InternalTasksDashboard() {
   const appContext = useOptionalApp();
   // Data state
@@ -509,9 +516,14 @@ export default function InternalTasksDashboard() {
   const [newDemoTime, setNewDemoTime] = useState('');
   const [newDemoStatus, setNewDemoStatus] = useState<DemoStatus>('Scheduled');
 
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
-    setTimeout(() => setToastMessage(null), 3500);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToastMessage(null), 3500);
+  }, []);
+  useEffect(() => () => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
   }, []);
 
   // Calculate active filter count
@@ -2819,11 +2831,14 @@ export default function InternalTasksDashboard() {
                           <div className="space-y-1.5 text-[11px] p-2.5 bg-white/80 dark:bg-slate-900/80 rounded-lg border border-emerald-200/60 dark:border-emerald-800/50">
                             <div className="flex items-center justify-between font-semibold border-b border-slate-100 dark:border-slate-800 pb-1.5 mb-1.5">
                               <span className="text-slate-700 dark:text-slate-200 font-bold">Offline Payment Information</span>
-                              {Boolean(selectedTaskDetails.raw.buyer_source_mode) && (
-                                <span className="text-emerald-700 dark:text-emerald-300 font-bold bg-emerald-50 dark:bg-emerald-950/40 px-2 py-0.5 rounded-full border border-emerald-200 dark:border-emerald-800 text-[10px]">
-                                  {String(selectedTaskDetails.raw.buyer_source_mode)}
-                                </span>
-                              )}
+                              {(() => {
+                                const modeBadge = getOfflinePaymentModeBadge(selectedTaskDetails.raw);
+                                return modeBadge ? (
+                                  <span className="text-emerald-700 dark:text-emerald-300 font-bold bg-emerald-50 dark:bg-emerald-950/40 px-2 py-0.5 rounded-full border border-emerald-200 dark:border-emerald-800 text-[10px]">
+                                    {modeBadge}
+                                  </span>
+                                ) : null;
+                              })()}
                             </div>
                             <div className="space-y-1">
                               <div className="flex justify-between">
@@ -2872,8 +2887,8 @@ export default function InternalTasksDashboard() {
                           </div>
                         )}
 
-                        {/* Trial Period Details (when task_type is Trial Periods) */}
-                        {selectedTaskDetails.raw && (selectedTaskDetails.task_type === 'Trial Periods' || selectedTaskDetails.raw.trial_days !== undefined || selectedTaskDetails.raw.start_date !== undefined) && (
+                        {/* Trial Period Details (when task_type is Trial Periods / Trial Period) */}
+                        {selectedTaskDetails.raw && (String(selectedTaskDetails.task_type || '').startsWith('Trial Period') || selectedTaskDetails.raw.trial_days !== undefined || selectedTaskDetails.raw.start_date !== undefined) && (
                           <div className="space-y-1 text-[11px] p-2 bg-white/80 dark:bg-slate-900/80 rounded-lg border border-amber-200/60 dark:border-amber-800/50">
                             <div className="flex items-center justify-between font-semibold">
                               <span className="text-slate-500 dark:text-slate-400">Trial Period Details:</span>

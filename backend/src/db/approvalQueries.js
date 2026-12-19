@@ -469,11 +469,19 @@ async function createApproval(data, actor = {}) {
   return prepared.item;
 }
 
-async function revertFailedOfflinePaymentApproval(approvalId) {
-  const revertSql = `UPDATE approvals
-    SET status = 'Pending', approver_name = NULL, approver_remarks = NULL, updated_at = $1
-    WHERE id = $2`;
-  await pool.query(revertSql, [new Date().toISOString(), approvalId], { d1: true, d1Text: revertSql }).catch(() => {});
+async function revertFailedApproval(approvalId, previousRaw) {
+  const hasRaw = previousRaw !== undefined;
+  const revertSql = hasRaw
+    ? `UPDATE approvals
+        SET status = 'Pending', approver_name = NULL, approver_remarks = NULL, raw = $1, updated_at = $2
+        WHERE id = $3`
+    : `UPDATE approvals
+        SET status = 'Pending', approver_name = NULL, approver_remarks = NULL, updated_at = $1
+        WHERE id = $2`;
+  const params = hasRaw
+    ? [typeof previousRaw === 'string' ? previousRaw : JSON.stringify(previousRaw), new Date().toISOString(), approvalId]
+    : [new Date().toISOString(), approvalId];
+  await pool.query(revertSql, params, { d1: true, d1Text: revertSql }).catch(() => {});
   pool.queryCache.invalidate('approvals');
 }
 
@@ -701,10 +709,18 @@ async function processApprovalAction(id, { action, remarks = '', password = '', 
     pool.queryCache.invalidate('vendors');
     pool.queryCache.invalidate('user');
 
-    const isOfflinePaymentApproval =
-      String(updatedApproval.module || updatedApproval.request_type || updatedApproval.raw?.request_type || '')
-        .toLowerCase()
-        .includes('offline payment');
+    const approvalTypeText = String(
+      updatedApproval.module || updatedApproval.request_type || updatedApproval.raw?.request_type || ''
+    ).toLowerCase();
+    const isOfflinePaymentApproval = approvalTypeText.includes('offline payment');
+    const isCreditMutationApproval =
+      isOfflinePaymentApproval ||
+      approvalTypeText.includes('credit addition') ||
+      approvalTypeText.includes('credit deletion') ||
+      approvalTypeText.includes('add credit') ||
+      approvalTypeText.includes('delete credit') ||
+      approvalTypeText.includes('trial') ||
+      approvalTypeText.includes('discount');
 
     if (updatedApproval.internal_task_id) {
       try {
@@ -715,9 +731,9 @@ async function processApprovalAction(id, { action, remarks = '', password = '', 
           await internalTaskQueries.rejectCreditTask(updatedApproval.internal_task_id, actor, normalizedRemarks);
         }
       } catch (error) {
-        if (normalizedAction === 'Approved' && isOfflinePaymentApproval) {
-          // Revert approval status to Pending so an offline payment is never marked Approved when plan/mode activation fails
-          await revertFailedOfflinePaymentApproval(updatedApproval.id);
+        if (normalizedAction === 'Approved' && isCreditMutationApproval) {
+          // Revert approval status to Pending so a credit/payment approval is never marked Approved when balance/mode execution fails
+          await revertFailedApproval(updatedApproval.id, genericApproval.raw);
           throw error;
         }
         logger.error('Approval decision saved but internal credit task synchronization failed', {
@@ -727,19 +743,19 @@ async function processApprovalAction(id, { action, remarks = '', password = '', 
           error,
         }, 'APPROVAL_QUERIES');
       }
-    } else if (normalizedAction === 'Approved' && isOfflinePaymentApproval) {
+    } else if (normalizedAction === 'Approved' && isCreditMutationApproval) {
       try {
         const internalTaskQueries = require('./internalTaskQueries');
         if (internalTaskQueries.syncLinkedTasksForApproval) {
           await internalTaskQueries.syncLinkedTasksForApproval(updatedApproval, normalizedAction, actor, normalizedRemarks);
         }
       } catch (syncError) {
-        await revertFailedOfflinePaymentApproval(updatedApproval.id);
+        await revertFailedApproval(updatedApproval.id, genericApproval.raw);
         throw syncError;
       }
     }
 
-    if (updatedApproval.internal_task_id || !isOfflinePaymentApproval) {
+    if (updatedApproval.internal_task_id || !isCreditMutationApproval) {
       try {
         const internalTaskQueries = require('./internalTaskQueries');
         if (internalTaskQueries.syncLinkedTasksForApproval) {

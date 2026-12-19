@@ -1112,6 +1112,12 @@ describe('internalTaskQueries', () => {
         pool.pool = { connect: jest.fn().mockResolvedValue(clientDisc) };
         jest.spyOn(pool, 'query').mockResolvedValue({ rows: [taskRowDisc] });
         await queries.approveCreditTask('tsk_v_disc', { id: 'admin-1', name: 'Admin Approver' });
+        const vDiscUpdate = clientDisc.query.mock.calls.find(([sql]) => String(sql).includes('UPDATE vendors SET raw ='));
+        expect(JSON.parse(vDiscUpdate[1][0])).toEqual(expect.objectContaining({
+          discountPercentage: 15,
+          subscriptionDiscount: '15%',
+          discountMode: 'Connect Model',
+        }));
         expect(updateVendorSpy).toHaveBeenCalledWith('ven_c', expect.objectContaining({
           discountPercentage: 15,
           subscriptionDiscount: '15%',
@@ -1132,6 +1138,14 @@ describe('internalTaskQueries', () => {
         pool.pool = { connect: jest.fn().mockResolvedValue(clientTrial) };
         jest.spyOn(pool, 'query').mockResolvedValue({ rows: [taskRowTrial] });
         await queries.approveCreditTask('tsk_v_trial', { id: 'admin-1', name: 'Admin Approver' });
+        const vTrialUpdate = clientTrial.query.mock.calls.find(([sql]) => String(sql).includes('UPDATE vendors SET raw ='));
+        expect(JSON.parse(vTrialUpdate[1][0])).toEqual(expect.objectContaining({
+          isTrialActive: true,
+          trialPeriodDays: 90,
+          trialTier: 'Select Model',
+          trialStartDate: '2026-01-01',
+          trialEndDate: '2026-04-01',
+        }));
         expect(updateVendorSpy).toHaveBeenCalledWith('ven_c', expect.objectContaining({
           trialPeriodDays: 90,
           trialTier: 'Select Model',
@@ -1264,7 +1278,7 @@ describe('internalTaskQueries', () => {
         });
         const clientOffline = creditClient({
           lockedRow: [taskRowOffline],
-          buyerRow: [{ id: 'buy_offline', raw: JSON.stringify({ creditBalance: 10 }) }],
+          buyerRow: [{ id: 'buy_offline', raw: JSON.stringify({}) }],
         });
         pool.pool = { connect: jest.fn().mockResolvedValue(clientOffline) };
         jest.spyOn(pool, 'query').mockResolvedValue({ rows: [taskRowOffline] });

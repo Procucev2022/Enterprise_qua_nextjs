@@ -60,7 +60,8 @@ function buildVendorReconciliationPlan(vendorRow, ledgerRows = []) {
   const targetAllocated = hasLedger ? ledger.totalCreditsAllocated : Math.max(0, Number(raw.freeCreditsAllocated ?? 0));
   const targetUsed = hasLedger ? ledger.totalCreditsConsumed : Math.max(0, Number(raw.freeCreditsUsed ?? 0));
 
-  const currentColCredits = Number(vendorRow?.credits);
+  const hasColCredits = vendorRow?.credits !== undefined && vendorRow?.credits !== null;
+  const currentColCredits = hasColCredits ? Number(vendorRow.credits) : targetBalance;
   const currentRawCredits = Number(raw.freeQuotationCredits);
   const currentRawDownload = Number(raw.freeRfqDownloadCredits);
   const currentRawAllocated = Number(raw.freeCreditsAllocated);
@@ -101,8 +102,8 @@ async function runReconciliation({ pool, apply = false, vendorId = null, logger 
   }
 
   const vendorSql = vendorId
-    ? 'SELECT id, credits, raw FROM vendors WHERE id = $1'
-    : 'SELECT id, credits, raw FROM vendors ORDER BY id ASC';
+    ? 'SELECT id, raw FROM vendors WHERE id = $1'
+    : 'SELECT id, raw FROM vendors ORDER BY id ASC';
   const vendorRes = await db.query(vendorSql, vendorId ? [vendorId] : [], {
     d1: true,
     d1Text: vendorSql,
@@ -137,8 +138,7 @@ async function runReconciliation({ pool, apply = false, vendorId = null, logger 
           const targetUsed = Math.max(0, Math.trunc(Number(plan.targetUsed) || 0));
           await db.query(
             `UPDATE vendors
-             SET credits = $1,
-                 raw = jsonb_set(
+             SET raw = jsonb_set(
                    jsonb_set(
                      jsonb_set(
                        jsonb_set(
@@ -157,8 +157,7 @@ async function runReconciliation({ pool, apply = false, vendorId = null, logger 
             {
               d1: true,
               d1Text: `UPDATE vendors
-                SET credits = $1,
-                    raw = json_set(
+                SET raw = json_set(
                       COALESCE(raw, '{}'),
                       '$.freeQuotationCredits', $1,
                       '$.freeRfqDownloadCredits', $1,
