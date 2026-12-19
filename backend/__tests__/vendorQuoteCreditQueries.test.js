@@ -258,4 +258,86 @@ describe('atomic vendor quote credit persistence', () => {
     jest.spyOn(pool, 'withTransaction').mockRejectedValue(new Error('transaction failed'));
     await expect(quoteCreditQueries.recordVendorQuoteCreditInDB(options)).rejects.toThrow('transaction failed');
   });
+
+  test('evaluates mode_0, mode_1, mode_2, mode_3 policies, rfqNumber unlock/quote parity, and non-capped plans consistently', async () => {
+    expect(quoteCreditQueries.resolveModeCreditPolicy('mode_0')).toMatchObject({
+      mode: 'mode_0',
+      ignoreBuyerMapping: true,
+      ignoreInvitations: true,
+      chargeSubscribedVendors: true,
+    });
+    expect(quoteCreditQueries.resolveModeCreditPolicy('v2')).toMatchObject({
+      mode: 'mode_2',
+      ignoreBuyerMapping: false,
+      ignoreInvitations: true,
+      chargeSubscribedVendors: true,
+    });
+    expect(quoteCreditQueries.resolveModeCreditPolicy('version_3')).toMatchObject({
+      mode: 'mode_3',
+      ignoreBuyerMapping: false,
+      ignoreInvitations: true,
+      chargeSubscribedVendors: true,
+    });
+    expect(quoteCreditQueries.resolveModeCreditPolicy(undefined)).toMatchObject({
+      mode: 'mode_1',
+      ignoreBuyerMapping: false,
+      ignoreInvitations: false,
+      chargeSubscribedVendors: false,
+    });
+
+    // listContainsRfq matches both id and rfqNumber case-insensitively
+    expect(quoteCreditQueries.listContainsRfq(['RFQ-M0-99'], 'rfq-m0-99-id', 'rfq-m0-99')).toBe(true);
+    expect(quoteCreditQueries.listContainsRfq([], 'rfq-1', 'RFQ-1')).toBe(false);
+
+    // mode_0 ignores isBuyerMapped and charges unlimited/subscribed plans without blocking at 0 free credits
+    const m0Internal = quoteCreditQueries.evaluateQuoteCreditState(
+      { id: 'v-int', freeQuotationCredits: 2 },
+      true,
+      false,
+      false,
+      { sourcingMode: 'mode_0' }
+    );
+    expect(m0Internal).toMatchObject({ effectiveBuyerMapped: false, shouldCharge: true, eligible: true });
+
+    const m0Unlimited = quoteCreditQueries.evaluateQuoteCreditState(
+      { id: 'v-unlim', subscriptionPlan: 'UNLIMITED', isSubscribed: true, freeQuotationCredits: 0 },
+      false,
+      false,
+      false,
+      { sourcingMode: 'mode_0' }
+    );
+    expect(m0Unlimited).toMatchObject({ shouldCharge: true, eligible: true, isNonCapped: true });
+
+    // UNLIMITED buildQuotedVendor with 0 freeQuotationCredits keeps 0 and bumps rfqDownloadsUsed
+    const rebuiltUnlim = quoteCreditQueries.buildQuotedVendor(
+      { id: 'v-unlim', subscriptionPlan: 'UNLIMITED', freeQuotationCredits: 0, rfqDownloadsUsed: 3 },
+      { rfqId: 'rfq-unlim-id', rfqNumber: 'RFQ-UNLIM-99', charged: 1, sourcingMode: 'mode_0' }
+    );
+    expect(rebuiltUnlim.rfqDownloadsUsed).toBe(4);
+    expect(rebuiltUnlim.freeQuotationCredits).toBe(0);
+    expect(rebuiltUnlim.unlockedRfqIds).toEqual(expect.arrayContaining(['rfq-unlim-id', 'RFQ-UNLIM-99']));
+
+    // PG recordVendorQuoteCreditInPostgres skips charge on mode_0 if rfqNumber matches quotedRfqIds
+    pool.pool = {};
+    jest.spyOn(d1Bridge, 'getD1Binding').mockReturnValue(null);
+    jest.spyOn(d1Bridge, 'getD1HttpClient').mockReturnValue(null);
+    jest.spyOn(pool, 'withTransaction').mockImplementation((cb) => cb({
+      query: jest.fn()
+        .mockResolvedValueOnce({ rows: [{ raw: { id: 'v-pg-unlim', subscriptionPlan: 'UNLIMITED', freeQuotationCredits: 0, rfqDownloadsUsed: 1 }, ledger_count: 1, ledger_balance: 0 }] })
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({ rows: [{ raw: { id: 'v-pg-unlim', subscriptionPlan: 'UNLIMITED', freeQuotationCredits: 0, rfqDownloadsUsed: 2, quotedRfqIds: ['rfq-1'], unlockedRfqIds: ['rfq-1', 'RFQ-1'] } }] })
+        .mockResolvedValueOnce({ rows: [{ id: 'tx-pg-unlim', amount: -1 }] }),
+    }));
+    const pgUnlimRes = await quoteCreditQueries.recordVendorQuoteCreditInDB({
+      vendorId: 'v-pg-unlim',
+      rfqId: 'rfq-1',
+      rfqNumber: 'RFQ-1',
+      transactionId: 'tx-pg-unlim',
+      idempotencyKey: 'idem-pg-unlim',
+      isBuyerMapped: false,
+      sourcingMode: 'mode_0',
+    });
+    expect(pgUnlimRes.creditCharged).toBe(1);
+    expect(pgUnlimRes.vendor.rfqDownloadsUsed).toBe(2);
+  });
 });

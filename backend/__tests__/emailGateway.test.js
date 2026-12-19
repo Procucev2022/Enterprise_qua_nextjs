@@ -4437,5 +4437,348 @@ describe('Vendor Quotation Email Submission & Sourcing Mode CC Verification', ()
   });
 });
 
+describe('Email Quote Credit Deduction Rules (Modes 0, 2, 3), Zero-Credit Upgrade Email & Download Parity', () => {
+  beforeEach(() => {
+    storeService.reset();
+    emailGatewayService.resetAutoReplyMemory();
+    emailGatewayService.clearIngestionThrottle?.();
+    jest.spyOn(emailGatewayQueries, 'countRecentOutcomes').mockResolvedValue(0);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test('Mode 0 email quote deducts -1 for BOTH buyer-uploaded internal and subscribed Procucev vendors, and unlocks RFQ for 0-cost portal download', async () => {
+    const rfqM0 = {
+      id: 'rfq-em-m0',
+      rfqNumber: 'RFQ-EM-M0',
+      title: 'Control Valves M0',
+      sourcingMode: 'mode_0',
+      status: 'Quotes Pending',
+      buyerAccountId: 'buyer-em-m0',
+      buyerEmail: 'buyer.m0@corp.test',
+      assignedVendors: [],
+      followUpData: { vendors: [] },
+      quotes: [],
+      extractedEntities: [{ itemName: 'Control Valve', quantity: 2 }],
+    };
+    const internalVendor = {
+      id: 'v-em-m0-int',
+      name: 'Internal M0 Co',
+      email: 'sales@internalm0.test',
+      source: 'buyer_uploaded',
+      buyerId: 'buyer-em-m0',
+      subscriptionPlan: 'premium',
+      isSubscribed: false,
+      freeQuotationCredits: 5,
+      freeRfqDownloadCredits: 5,
+      rfqDownloadsUsed: 0,
+      quotedRfqIds: [],
+      unlockedRfqIds: [],
+    };
+    const subscribedVendor = {
+      id: 'v-em-m0-sub',
+      name: 'Subscribed Select Co',
+      email: 'sales@subselect.test',
+      source: 'procucev_network',
+      subscriptionPlan: 'Select',
+      isSubscribed: true,
+      rfqDownloadsUsed: 10,
+      quotedRfqIds: [],
+      unlockedRfqIds: [],
+    };
+    storeService.rfqs = [rfqM0];
+    storeService.vendors = [internalVendor, subscribedVendor];
+
+    jest.spyOn(geminiService, 'extractQuotationFromEmail').mockResolvedValue({
+      unitPrice: 1500,
+      totalPrice: 3000,
+      leadTimeDays: 5,
+    });
+    jest.spyOn(mailerService, 'sendQuoteAcknowledgementEmail').mockResolvedValue({ sent: true });
+    jest.spyOn(mailerService, 'sendQuoteReceivedEmail').mockResolvedValue({ sent: true });
+
+    const outInt = await emailGatewayService.processVendorQuoteMessage(
+      {
+        fromAddress: internalVendor.email,
+        subject: 'Re: RFQ-EM-M0',
+        bodyText: 'Unit Price 1500',
+        messageId: '<m0-int@test>',
+      },
+      rfqM0,
+      internalVendor
+    );
+    expect(outInt.status).toBe(INGESTION_OUTCOME.QUOTE_INGESTED);
+    const updatedInt = storeService.getVendorById(internalVendor.id, 'all');
+    expect(updatedInt.freeQuotationCredits).toBe(4);
+    expect(updatedInt.rfqDownloadsUsed).toBe(1);
+    expect(updatedInt.unlockedRfqIds).toEqual(expect.arrayContaining([rfqM0.id, rfqM0.rfqNumber]));
+
+    // Later portal download does NOT double-charge
+    const dlAfter = await storeService.unlockRFQForVendor(internalVendor.id, rfqM0.id);
+    expect(dlAfter).toMatchObject({ success: true, alreadyUnlocked: true, creditCharged: 0 });
+    expect(storeService.getVendorById(internalVendor.id, 'all').freeQuotationCredits).toBe(4);
+
+    // Subscribed Select Procucev vendor also deducts -1 in mode_0
+    const outSub = await emailGatewayService.processVendorQuoteMessage(
+      {
+        fromAddress: subscribedVendor.email,
+        subject: 'Re: RFQ-EM-M0',
+        bodyText: 'Unit Price 1600',
+        messageId: '<m0-sub@test>',
+      },
+      rfqM0,
+      subscribedVendor
+    );
+    expect(outSub.status).toBe(INGESTION_OUTCOME.QUOTE_INGESTED);
+    const updatedSub = storeService.getVendorById(subscribedVendor.id, 'all');
+    expect(updatedSub.rfqDownloadsUsed).toBe(11);
+    expect(updatedSub.unlockedRfqIds).toEqual(expect.arrayContaining([rfqM0.id, rfqM0.rfqNumber]));
+  });
+
+  test('Mode 2 & Mode 3 email quotes deduct -1 for Procucev vendors (even when in assignedVendors/followUpData.vendors) and 0 for buyer-uploaded internal vendors', async () => {
+    jest.spyOn(geminiService, 'extractQuotationFromEmail').mockResolvedValue({
+      unitPrice: 2200,
+      totalPrice: 2200,
+      leadTimeDays: 6,
+    });
+    jest.spyOn(mailerService, 'sendQuoteAcknowledgementEmail').mockResolvedValue({ sent: true });
+    jest.spyOn(mailerService, 'sendQuoteReceivedEmail').mockResolvedValue({ sent: true });
+
+    for (const mode of ['mode_2', 'mode_3']) {
+      const networkVendor = {
+        id: `v-em-${mode}-net`,
+        name: `Procucev ${mode} Vendor`,
+        email: `net.${mode}@supplier.test`,
+        source: 'procucev_network',
+        subscriptionPlan: 'connect',
+        isSubscribed: true,
+        rfqDownloadsUsed: 3,
+        quotedRfqIds: [],
+        unlockedRfqIds: [],
+      };
+      const internalVendor = {
+        id: `v-em-${mode}-int`,
+        name: `Internal ${mode} Vendor`,
+        email: `int.${mode}@supplier.test`,
+        source: 'buyer_uploaded',
+        buyerId: `buyer-${mode}`,
+        addedByBuyerCompany: 'Buyer Corp',
+        freeQuotationCredits: 5,
+        rfqDownloadsUsed: 0,
+        quotedRfqIds: [],
+        unlockedRfqIds: [],
+      };
+      const rfqMode = {
+        id: `rfq-em-${mode}`,
+        rfqNumber: `RFQ-EM-${mode.toUpperCase()}`,
+        title: `Pump ${mode}`,
+        sourcingMode: mode,
+        status: 'Quotes Pending',
+        buyerAccountId: `buyer-${mode}`,
+        buyerAccountName: 'Buyer Corp',
+        buyerEmail: `buyer.${mode}@corp.test`,
+        assignedVendors: [{ id: networkVendor.id, email: networkVendor.email, vendorSource: 'procucev_network' }],
+        followUpData: { vendors: [{ vendorId: networkVendor.id, email: networkVendor.email }] },
+        quotes: [],
+        extractedEntities: [{ itemName: 'Pump', quantity: 1 }],
+      };
+      storeService.rfqs = [rfqMode];
+      storeService.vendors = [networkVendor, internalVendor];
+
+      const resNet = await emailGatewayService.processVendorQuoteMessage(
+        { fromAddress: networkVendor.email, subject: `Re: ${rfqMode.rfqNumber}`, bodyText: 'Price 2200', messageId: `<${mode}-net@t>` },
+        rfqMode,
+        networkVendor
+      );
+      expect(resNet.status).toBe(INGESTION_OUTCOME.QUOTE_INGESTED);
+      expect(storeService.getVendorById(networkVendor.id, 'all').rfqDownloadsUsed).toBe(4);
+      expect(storeService.getVendorById(networkVendor.id, 'all').unlockedRfqIds).toContain(rfqMode.id);
+
+      const resInt = await emailGatewayService.processVendorQuoteMessage(
+        { fromAddress: internalVendor.email, subject: `Re: ${rfqMode.rfqNumber}`, bodyText: 'Price 2100', messageId: `<${mode}-int@t>` },
+        rfqMode,
+        internalVendor
+      );
+      expect(resInt.status).toBe(INGESTION_OUTCOME.QUOTE_INGESTED);
+      expect(storeService.getVendorById(internalVendor.id, 'all').freeQuotationCredits).toBe(5);
+    }
+  });
+
+  test('Mode 0 / Mode 2 / Mode 3 email quote with 0 credits logs CREDITS_EXHAUSTED, skips quote creation, and sends existing upgrade-plan email (including CC-attributed deduplication & Error label)', async () => {
+    const rfqM3 = {
+      id: 'rfq-em-m3-zero',
+      rfqNumber: 'RFQ-EM-M3-ZERO',
+      title: 'Zero Credit Valve',
+      sourcingMode: 'mode_3',
+      status: 'Quotes Pending',
+      buyerEmail: 'buyer.m3zero@corp.test',
+      assignedVendors: [{ id: 'v-em-zero', email: 'primary@vendorzero.test' }],
+      quotes: [],
+      extractedEntities: [{ itemName: 'Valve', quantity: 1 }],
+    };
+    const zeroVendor = {
+      id: 'v-em-zero',
+      name: 'Zero Credit Vendor',
+      email: 'primary@vendorzero.test',
+      source: 'procucev_network',
+      subscriptionPlan: 'premium',
+      isSubscribed: false,
+      freeQuotationCredits: 0,
+      freeRfqDownloadCredits: 0,
+      quotedRfqIds: [],
+      unlockedRfqIds: [],
+    };
+    storeService.rfqs = [rfqM3];
+    storeService.vendors = [zeroVendor];
+
+    const submitSpy = jest.spyOn(storeService, 'submitVendorQuoteDurably');
+    const exhaustedSpy = jest.spyOn(mailerService, 'sendVendorCreditsExhaustedEmail').mockResolvedValue({ sent: true });
+
+    // CC-attributed reply from alternate sender
+    const outcome = await emailGatewayService.processVendorQuoteMessage(
+      {
+        fromAddress: 'colleague@vendorzero.test',
+        toAddress: 'gmtrfq@procucev.com',
+        cc: ['PRIMARY@vendorzero.test', 'watcher@vendorzero.test', 'gmtrfq@procucev.com'],
+        subject: 'Re: RFQ-EM-M3-ZERO',
+        bodyText: 'Unit Price: 900',
+        messageId: '<m3-zero-cc@vendorzero.test>',
+      },
+      rfqM3,
+      zeroVendor
+    );
+
+    expect(outcome.status).toBe(INGESTION_OUTCOME.CREDITS_EXHAUSTED);
+    expect(submitSpy).not.toHaveBeenCalled();
+    expect(rfqM3.quotes).toHaveLength(0);
+    expect(storeService.getVendorById(zeroVendor.id, 'all').freeQuotationCredits).toBe(0);
+    expect(exhaustedSpy).toHaveBeenCalledTimes(1);
+    expect(exhaustedSpy.mock.calls[0][0]).toBe('colleague@vendorzero.test');
+    const emailPayload = exhaustedSpy.mock.calls[0][1];
+    expect(emailPayload.rfqNumber).toBe('RFQ-EM-M3-ZERO');
+    expect(emailPayload.upgradeUrl).toBeTruthy();
+    expect(emailPayload.cc).toContain('primary@vendorzero.test');
+    expect(emailPayload.cc).toContain('watcher@vendorzero.test');
+    expect(emailPayload.cc).not.toContain('colleague@vendorzero.test');
+    // Built email uses existing template wording (credits exhausted + not submitted + upgrade CTA)
+    const rendered = mailerService.buildVendorCreditsExhaustedEmail(exhaustedSpy.mock.calls[0][0], emailPayload);
+    expect(rendered.html).toContain('No bid has been created from your reply');
+    expect(rendered.html).toContain('Click Here to Go to Portal and Upgrade Plan');
+    expect(rendered.html).toContain(emailPayload.upgradeUrl);
+
+    // Fallback when submitVendorQuoteDurably throws VENDOR_QUOTE_CREDITS_EXHAUSTED
+    jest.spyOn(storeService, 'checkVendorQuotationEligibility').mockReturnValueOnce({ eligible: true, subscriptionPlan: 'connect' });
+    jest.spyOn(geminiService, 'extractQuotationFromEmail').mockResolvedValueOnce({ unitPrice: 900, totalPrice: 900, leadTimeDays: 3 });
+    submitSpy.mockRejectedValueOnce(Object.assign(new Error('exhausted in db'), { code: 'VENDOR_QUOTE_CREDITS_EXHAUSTED', statusCode: 403 }));
+    const fallbackOutcome = await emailGatewayService.processVendorQuoteMessage(
+      {
+        fromAddress: zeroVendor.email,
+        toAddress: 'gmtrfq@procucev.com',
+        subject: 'Re: RFQ-EM-M3-ZERO',
+        bodyText: 'Unit Price: 900',
+        messageId: '<m3-zero-race@vendorzero.test>',
+      },
+      rfqM3,
+      zeroVendor
+    );
+    expect(fallbackOutcome.status).toBe(INGESTION_OUTCOME.CREDITS_EXHAUSTED);
+    expect(exhaustedSpy).toHaveBeenCalledTimes(2);
+
+    // Also verify pollVendorViaGmailApi logs CREDITS_EXHAUSTED and moves email out of Unread/Inbox to Error label
+    emailGatewayService.clearLabelCache();
+    emailGatewayService.resetAutoReplyMemory();
+    const { google } = require('googleapis');
+    const gmailModify = jest.fn().mockResolvedValue({ data: {} });
+    const rawZeroMsg = [
+      `From: ${zeroVendor.email}`,
+      'To: gmtrfq@procucev.com',
+      'Subject: Re: RFQ-EM-M3-ZERO',
+      'Message-ID: <poll-zero-m3@vendorzero.test>',
+      '',
+      'Unit Price: 900',
+    ].join('\r\n');
+    const gmailMock = {
+      users: {
+        labels: {
+          list: jest.fn().mockResolvedValue({
+            data: { labels: [{ id: 'Lbl_Proc', name: 'Processed' }, { id: 'Lbl_Err', name: 'Error' }] },
+          }),
+          create: jest.fn(),
+        },
+        messages: {
+          list: jest.fn().mockResolvedValue({ data: { messages: [{ id: 'gmail-zero-1' }], resultSizeEstimate: 1 } }),
+          get: jest.fn().mockResolvedValue({ data: { raw: Buffer.from(rawZeroMsg, 'utf8').toString('base64url') } }),
+          modify: gmailModify,
+        },
+      },
+    };
+    jest.spyOn(google, 'gmail').mockReturnValue(gmailMock);
+    jest.spyOn(mailerService, 'getVendorGmailOAuthClient').mockReturnValue({});
+    jest.spyOn(emailGatewayQueries, 'hasProcessed').mockResolvedValue(false);
+    const recordSpy = jest.spyOn(emailGatewayQueries, 'recordProcessed').mockResolvedValue(true);
+
+    const pollRes = await emailGatewayService.pollVendorViaGmailApi(
+      emailGatewayService.resolveVendorConfig({
+        VENDOR_DIRECT_RFQ_GATEWAY_ENABLED: 'true',
+        VENDOR_DIRECT_RFQ_EMAIL_ADDRESS: 'gmtrfq@procucev.com',
+      })
+    );
+    expect(pollRes.outcomes[0]).toMatchObject({ status: INGESTION_OUTCOME.CREDITS_EXHAUSTED });
+    expect(recordSpy).toHaveBeenCalledWith(expect.objectContaining({
+      status: INGESTION_OUTCOME.CREDITS_EXHAUSTED,
+      rfqNumber: 'RFQ-EM-M3-ZERO',
+    }));
+    expect(gmailModify).toHaveBeenCalledWith(expect.objectContaining({
+      id: 'gmail-zero-1',
+      requestBody: expect.objectContaining({
+        addLabelIds: ['Lbl_Err'],
+        removeLabelIds: ['UNREAD', 'INBOX'],
+      }),
+    }));
+  });
+
+  test('Mode 1 email regression: buyer-uploaded internal vendor stays 0 credit while unmapped free-trial deducts -1', async () => {
+    jest.spyOn(geminiService, 'extractQuotationFromEmail').mockResolvedValue({ unitPrice: 800, totalPrice: 800, leadTimeDays: 4 });
+    jest.spyOn(mailerService, 'sendQuoteAcknowledgementEmail').mockResolvedValue({ sent: true });
+    jest.spyOn(mailerService, 'sendQuoteReceivedEmail').mockResolvedValue({ sent: true });
+
+    const rfqM1 = {
+      id: 'rfq-em-m1-reg',
+      rfqNumber: 'RFQ-EM-M1-REG',
+      title: 'Mode 1 Pumps',
+      sourcingMode: 'mode_1',
+      status: 'Quotes Pending',
+      buyerAccountId: 'buyer-em-m1',
+      buyerEmail: 'buyer.m1@corp.test',
+      assignedVendors: [{ id: 'v-em-m1-int', email: 'm1.int@supplier.test' }],
+      quotes: [],
+      extractedEntities: [{ itemName: 'Pump', quantity: 1 }],
+    };
+    const m1Internal = {
+      id: 'v-em-m1-int',
+      name: 'M1 Internal',
+      email: 'm1.int@supplier.test',
+      source: 'buyer_uploaded',
+      buyerId: 'buyer-em-m1',
+      freeQuotationCredits: 5,
+      rfqDownloadsUsed: 0,
+      quotedRfqIds: [],
+      unlockedRfqIds: [],
+    };
+    storeService.rfqs = [rfqM1];
+    storeService.vendors = [m1Internal];
+
+    const resM1 = await emailGatewayService.processVendorQuoteMessage(
+      { fromAddress: m1Internal.email, subject: 'Re: RFQ-EM-M1-REG', bodyText: 'Price 800', messageId: '<m1-int@t>' },
+      rfqM1,
+      m1Internal
+    );
+    expect(resM1.status).toBe(INGESTION_OUTCOME.QUOTE_INGESTED);
+    expect(storeService.getVendorById(m1Internal.id, 'all').freeQuotationCredits).toBe(5);
+  });
+});
+
 
 

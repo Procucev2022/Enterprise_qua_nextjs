@@ -3350,19 +3350,21 @@ async function addQuote(req, res, next) {
       });
     }
 
+    const { listContainsRfq } = require('../db/vendorQuoteCreditQueries');
     const eligibility = storeService.checkVendorQuotationEligibility(vendorRecord, targetRfq);
     const isResubmission =
       (Array.isArray(targetRfq.quotes) && targetRfq.quotes.some((quote) => String(quote.vendorId) === String(vendorRecord.id))) ||
-      (Array.isArray(vendorRecord.quotedRfqIds) && vendorRecord.quotedRfqIds.some((quotedRfqId) => String(quotedRfqId) === String(targetRfq.id)));
+      listContainsRfq(vendorRecord.quotedRfqIds, targetRfq.id, targetRfq.rfqNumber);
     if (!eligibility.eligible && !isUnlimitedVendor && !isResubmission) {
       logger.warn(
         `Vendor ${vendorRecord.name} (${vendorRecord.id}) attempted to quote RFQ ${id} but quotation credits are exhausted`,
         { id, vendorId: vendorRecord.id, freeCreditsRemaining: eligibility.freeCreditsRemaining, subscriptionPlan: eligibility.subscriptionPlan },
         'RFQ_CONTROLLER'
       );
-      const isSubscribedPlan = eligibility.subscriptionPlan === 'connect' || eligibility.subscriptionPlan === 'select';
+      const normalizedPlan = String(eligibility.subscriptionPlan || '').trim().toLowerCase();
+      const isSubscribedPlan = normalizedPlan === 'connect' || normalizedPlan === 'select';
       const quotaMsg = isSubscribedPlan
-        ? `Your ${eligibility.subscriptionPlan === 'select' ? 100 : 50} RFQ quotation credits for the ${eligibility.subscriptionPlan} plan have been used. Please renew or upgrade your subscription plan to continue submitting quotations.`
+        ? `Your ${normalizedPlan === 'select' ? 100 : 50} RFQ quotation credits for the ${normalizedPlan} plan have been used. Please renew or upgrade your subscription plan to continue submitting quotations.`
         : `Your ${VENDOR_FREE_CREDITS_LIMIT} free quotation credits have been used. Please upgrade your subscription plan to continue submitting quotations.`;
       return res.status(403).json({
         success: false,

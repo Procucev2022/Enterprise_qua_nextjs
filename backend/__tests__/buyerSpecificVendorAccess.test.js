@@ -579,9 +579,15 @@ Lead Time: 25 days
       }
     });
 
-    test('vendor uses 1 credit quoting V0/V2/V3 RFQ, and gets 403 upgradeRequired when credits are 0', async () => {
+    test('vendor uses 1 credit quoting V0/V2/V3 RFQ without double-charging after download, and gets 403 upgradeRequired when credits are 0', async () => {
       vendorX.freeQuotationCredits = 1;
-      vendorX.unlockedRfqIds = [rfqV0.id, rfqV2.id];
+      vendorX.unlockedRfqIds = [];
+
+      // Portal download for V0 consumes 1 credit (1 -> 0); subsequent quote charges 0 extra
+      const unlockRes1 = await request(app)
+        .post(`/api/rfqs/${rfqV0.id}/download`)
+        .set(vendorAuthHeader(vendorX));
+      expect(unlockRes1.status).toBe(200);
 
       const quoteRes1 = await request(app)
         .post(`/api/rfqs/${rfqV0.id}/quotes`)
@@ -593,14 +599,14 @@ Lead Time: 25 days
       const vAfter = storeService.getVendorById(vendorX.id, 'all');
       expect(vAfter.freeQuotationCredits).toBe(0);
 
-      // Quoting another V2 RFQ with 0 credits fails with upgradeRequired
-      const quoteRes2 = await request(app)
-        .post(`/api/rfqs/${rfqV2.id}/quotes`)
-        .set(vendorAuthHeader(vendorX))
-        .send({ unitPrice: 60000 });
+      // Downloading another V2 RFQ with 0 credits fails with creditsExhausted
+      const unlockRes2 = await request(app)
+        .post(`/api/rfqs/${rfqV2.id}/download`)
+        .set(vendorAuthHeader(vendorX));
 
-      expect(quoteRes2.status).toBe(403);
-      expect(quoteRes2.body.upgradeRequired).toBe(true);
+      expect(unlockRes2.status).toBe(403);
+      expect(unlockRes2.body.creditsExhausted).toBe(true);
+      expect(unlockRes2.body.freeCreditsRemaining).toBe(0);
     });
 
     test('vendor mapped via fuzzy company name and peer vendor email can view buyer V1 RFQ', async () => {
