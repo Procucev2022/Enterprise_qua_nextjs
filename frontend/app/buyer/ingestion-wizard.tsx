@@ -3812,10 +3812,10 @@ export default function IngestionWizard({
                         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
                           {procucevV3Ranked.slice(0, procucevV3VisibleCount).map((r, i) => {
                             const isSelected = selectedProcucevV3Ids.includes(r.vendor.id);
-                            const matchedCatCount = Math.max(1, r.matchedCategories?.length || 0);
+                            const matchedCatCount = Math.max(1, r.matchedCategories.length);
                             const totalRfqCatCount = Math.max(lineItemMinors.length, matchedCatCount);
                             const matchLabel =
-                              totalRfqCatCount > 1 && matchedCatCount < totalRfqCatCount
+                              totalRfqCatCount > matchedCatCount
                                 ? `Matches ${matchedCatCount}/${totalRfqCatCount} categories`
                                 : 'Exact Match';
                             return (

@@ -566,6 +566,7 @@ async function getMode3RankedPublicVendorsFromDB({
       try {
         minorBucketRows = await fetchMinorCategoryBucketsViaD1Batch(d1Db, uniqueMinors, lookupMajors, perCategoryLimit, { pincode });
       } catch (err) {
+        minorBucketRows = new Map();
         logger.warn('Mode 3 D1 batch minor lookup failed; falling back to domainQueries', { error: err?.message }, 'MODE3_VENDOR_QUERIES');
       }
     }
