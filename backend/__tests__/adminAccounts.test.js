@@ -110,6 +110,7 @@ describe('Admin Accounts Control Plane (/api/admin/accounts)', () => {
           email: 'buyer1@acme.com',
           full_name: 'Rohan Mehta',
           phone: '+919876543210',
+          password: 'BuyerSecret#1',
           organization_name: 'Acme Industrial Ltd',
           org_uuid: 'org-1',
           created_ts: '2026-10-15T10:00:00.000Z',
@@ -168,6 +169,7 @@ describe('Admin Accounts Control Plane (/api/admin/accounts)', () => {
         name: 'Rohan Mehta',
         email: 'buyer1@acme.com',
         phone: '+919876543210',
+        password: 'BuyerSecret#1',
         address: 'Plot 12, MIDC, Pune, Maharashtra',
         registerDate: '2026-10-15T10:00:00.000Z',
         role: 'buyer',
@@ -175,7 +177,56 @@ describe('Admin Accounts Control Plane (/api/admin/accounts)', () => {
         organizationId: 'org-1',
       });
       expect(res.body.accounts[1].role).toBe('vendor');
+      expect(res.body.accounts[1].password).toBe('');
       expect(res.body.accounts[1].address).toBe('Peenya Industrial Area, Bengaluru, Karnataka');
+    });
+
+    test('supports sorting by exact password and returns password on create and role conversion', async () => {
+      jest.spyOn(pool, 'hasStorage').mockReturnValue(true);
+      const querySpy = jest.spyOn(pool, 'query').mockImplementation(async (sql) => {
+        if (sql.includes('AS buyers_count')) {
+          return { rows: [{ buyers_count: 1, vendors_count: 0, rfqs_count: 0 }] };
+        }
+        expect(sql).toContain("coalesce(u.password, '') ASC");
+        return {
+          rows: [
+            {
+              id: 'u-pass-1',
+              email: 'pass@acme.com',
+              password: 'Exact#Password99',
+              role_name: 'ClientInitiator',
+              is_active: 1,
+            },
+          ],
+        };
+      });
+
+      const listRes = await request(app)
+        .get('/api/admin/accounts?sortBy=password&sortOrder=asc')
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(listRes.status).toBe(200);
+      expect(listRes.body.accounts[0].password).toBe('Exact#Password99');
+      expect(querySpy).toHaveBeenCalled();
+
+      jest.spyOn(adminAccountsQueries, 'checkDuplicateEmailOrPhone').mockResolvedValue({
+        emailConflict: false,
+        phoneConflict: false,
+      });
+      jest.spyOn(identityQueries, 'resolveMasterUuid').mockResolvedValue('master-uuid');
+      jest.spyOn(pool, 'rows').mockResolvedValue([]);
+      jest.spyOn(pool, 'withTransaction').mockImplementation(async (cb) =>
+        cb({ query: jest.fn().mockResolvedValue({ rows: [] }) })
+      );
+      const created = await adminAccountsQueries.createAdminAccount(
+        {
+          role: 'buyer',
+          email: 'livepass@acme.com',
+          phone: '9876500011',
+          password: 'LiveExactPass#1',
+        },
+        'admin@procucev.com'
+      );
+      expect(created.account.password).toBe('LiveExactPass#1');
     });
 
     test('supports SQL search, role filter, sort column, and large-DB pagination', async () => {
@@ -505,6 +556,7 @@ describe('Admin Accounts Control Plane (/api/admin/accounts)', () => {
             email: 'switch@acme.com',
             full_name: 'Switch User',
             phone: '+919988776655',
+            password: 'SwitchUser#Exact1',
             organization_name: 'Switch Corp',
             org_uuid: 'org-switch-1',
             created_ts: '2026-10-01T00:00:00.000Z',
@@ -539,6 +591,7 @@ describe('Admin Accounts Control Plane (/api/admin/accounts)', () => {
 
       expect(res.status).toBe(200);
       expect(res.body.account.role).toBe('vendor');
+      expect(res.body.account.password).toBe('SwitchUser#Exact1');
       expect(res.body.counts).toEqual({
         buyersCount: 4,
         vendorsCount: 6,

@@ -4,6 +4,7 @@ import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react'
 import { useRouter } from 'next/navigation';
 import { useApp } from '@/lib/store';
 import { authClient } from '@/lib/authClient';
+import { isVendorQuoteMatch, resolveVendorBuyerVisibility } from '@/lib/vendorBuyerVisibility';
 import {
   createBackdropClickHandler,
   formatCurrency,
@@ -511,28 +512,17 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
   const getParentCompany = (buyerName: string) => buyerName;
 
   // Helper to determine if a quote was submitted by this vendor
-  const isMyQuote = (q: any) => {
-    if (!q) return false;
-    const qEmail = (q.vendorEmail || '').toLowerCase().trim();
-    const sessionEmail = (currentUserSession?.email || '').toLowerCase().trim();
-    if (qEmail && sessionEmail && qEmail === sessionEmail) return true;
-
-    const qVendorId = String(q.vendorId || '').trim().toLowerCase();
-    const myIds = [myVendorId, myVendorRecord?.id ? String(myVendorRecord.id) : '']
-      .filter((id): id is string => Boolean(id))
-      .map((id) => id.toLowerCase());
-    if (qVendorId && myIds.includes(qVendorId)) return true;
-
-    const qName = (q.vendorName || '').toLowerCase().trim();
-    if (qName) {
-      const sessionOrgName = (currentUserSession as any)?.organizationName || currentUserSession?.orgName;
-      const myNames = [myVendorName, myVendorRecord?.name, currentUserSession?.name, sessionOrgName]
-        .filter(Boolean)
-        .map((n) => String(n).toLowerCase().trim());
-      if (myNames.includes(qName)) return true;
-    }
-    return false;
-  };
+  const isMyQuote = (q: any) =>
+    isVendorQuoteMatch(q, {
+      email: currentUserSession?.email || null,
+      vendorIds: [myVendorId, myVendorRecord?.id ? String(myVendorRecord.id) : ''],
+      names: [
+        myVendorName,
+        myVendorRecord?.name,
+        currentUserSession?.name,
+        (currentUserSession as any)?.organizationName || currentUserSession?.orgName,
+      ],
+    });
 
   // This vendor's real submitted quotes, read back from the actual RFQ
   // records (rfq.quotes[]) instead of a hardcoded 2-row placeholder list.
@@ -2017,9 +2007,23 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                     
                     const isQuoteSubmitted = !!quote || opp.status === 'submitted';
                     const quoteSubmittedAt = quote?.submittedAt || null;
-                    const isWithin48h = !isDirectBuyer && isQuoteSubmitted && quoteSubmittedAt && (Date.now() - new Date(quoteSubmittedAt).getTime() < 48 * 60 * 60 * 1000);
-                    const isBuyerProtected48h = Boolean(isWithin48h) || Boolean(opp.buyerDetailsHidden) || Boolean((rfqRecord as { buyerDetailsHidden?: boolean } | undefined)?.buyerDetailsHidden);
-                    const canViewBuyerDetails = !isBuyerProtected48h && (isDirectBuyer || (isQuoteSubmitted && !isWithin48h));
+                    const explicitBuyerHidden =
+                      opp.buyerDetailsHidden === true ||
+                      (rfqRecord as { buyerDetailsHidden?: boolean } | undefined)?.buyerDetailsHidden === true
+                        ? true
+                        : opp.buyerDetailsHidden === false ||
+                          (rfqRecord as { buyerDetailsHidden?: boolean } | undefined)?.buyerDetailsHidden === false
+                        ? false
+                        : undefined;
+                    const buyerVisibility = resolveVendorBuyerVisibility({
+                      buyerDetailsHidden: explicitBuyerHidden,
+                      quotes: quote ? [quote] : [],
+                      isDirectBuyer,
+                      isSubmittedOverride: isQuoteSubmitted,
+                      submittedAtOverride: quoteSubmittedAt,
+                    });
+                    const isBuyerProtected = buyerVisibility.isBuyerHidden;
+                    const canViewBuyerDetails = buyerVisibility.canViewBuyerDetails;
 
                     const buyerCompanyName = (rfqRecord as any)?.buyerCompany || (rfqRecord as any)?.buyerAccountName || opp.buyer || parentCompany || 'Inviting Buyer';
                     const buyerCompanyLogo = (rfqRecord as any)?.buyerLogo || (rfqRecord as any)?.buyerCompanyLogo || null;
@@ -2119,7 +2123,7 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                                 {buyerCompanyName}
                               </span>
                             </div>
-                          ) : isBuyerProtected48h ? (
+                          ) : isBuyerProtected ? (
                             <div className="flex items-center gap-1.5 text-amber-600 dark:text-amber-400">
                               <span className="font-semibold text-xs text-slate-500 dark:text-gray-400 italic">
                                 Protected
@@ -2127,8 +2131,8 @@ export default function QuotationForm({ opportunity, onBack, onSubmitSuccess }: 
                               <span
                                 className="p-1 rounded-md bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 cursor-help inline-flex items-center"
                                 title={
-                                  isWithin48h
-                                    ? 'Buyer details remain confidential for 48 hours following quotation submission in accordance with procurement privacy rules.'
+                                  buyerVisibility.hasElapsed50h
+                                    ? 'The 50-hour post-submission buyer visibility window has elapsed.'
                                     : 'Buyer details are protected until you submit a quotation.'
                                 }
                               >

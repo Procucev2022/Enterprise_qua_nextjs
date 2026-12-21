@@ -1268,11 +1268,12 @@ function applyVendorBuyerContactPrivacy(rfq, vendorRecord) {
       if (!q) return false;
       const qvId = q.vendorId ? String(q.vendorId).toLowerCase() : null;
       const qvEmail = q.vendorEmail ? String(q.vendorEmail).toLowerCase() : null;
+      const qvSubmittedByEmail = q.submittedByEmail ? String(q.submittedByEmail).toLowerCase() : null;
       const qvName = q.vendorName ? String(q.vendorName).trim().toLowerCase() : null;
       return Boolean(
         (vId && qvId === vId) ||
-        (vEmail && (qvEmail === vEmail || qvId === vEmail)) ||
-        (!qvId && !qvEmail && vName && qvName === vName)
+        (vEmail && (qvEmail === vEmail || qvSubmittedByEmail === vEmail || qvId === vEmail)) ||
+        (!qvId && !qvEmail && !qvSubmittedByEmail && vName && qvName === vName)
       );
     }
   );

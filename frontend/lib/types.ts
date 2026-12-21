@@ -4440,6 +4440,7 @@ export type AdminAccountSortField =
   | 'name'
   | 'email'
   | 'phone'
+  | 'password'
   | 'address'
   | 'registerDate'
   | 'role'
@@ -4451,6 +4452,7 @@ export interface AdminAccountRecord {
   name: string;
   email: string;
   phone: string;
+  password?: string;
   address: string;
   registerDate: string;
   role: AdminAccountRole;

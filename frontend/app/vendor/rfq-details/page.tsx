@@ -8,6 +8,7 @@ import { UI_STRINGS } from '@/lib/uiStrings';
 import { useApp } from '@/lib/store';
 import RFQDetails from '@/app/buyer/rfq-details';
 import { authClient } from '@/lib/authClient';
+import { isVendorQuoteMatch, resolveVendorBuyerVisibility } from '@/lib/vendorBuyerVisibility';
 import type { RFQItem } from '@/lib/types';
 
 const DETAILS = UI_STRINGS.rfqDetails;
@@ -50,9 +51,15 @@ function scopeVendorRfq(
   const sessionEmail = (currentUserSession?.email || '').toLowerCase().trim();
   const myVendorName = (currentUserSession?.orgName || currentUserSession?.name || '').toLowerCase().trim();
   const scopedQuotes = (rfq.quotes || []).filter((quote) => {
-    if (myVendorId && quote.vendorId && String(quote.vendorId).toLowerCase() === myVendorId.toLowerCase()) return true;
-    if (sessionEmail && (quote as any).vendorEmail && String((quote as any).vendorEmail).toLowerCase() === sessionEmail) return true;
-    if (myVendorName && quote.vendorName && String(quote.vendorName).trim().toLowerCase() === myVendorName) return true;
+    if (
+      isVendorQuoteMatch(quote as any, {
+        vendorId: myVendorId,
+        email: sessionEmail,
+        names: [myVendorName],
+      })
+    ) {
+      return true;
+    }
     return !myVendorId && !sessionEmail;
   });
 
@@ -66,22 +73,10 @@ function scopeVendorRfq(
     rfqMode === 'version_3' ||
     Boolean((rfq as any).isPublic);
 
-  const submittedQuotes = scopedQuotes.filter(
-    (quote) => !(quote as any).isDraft && String((quote as any).status || '').toLowerCase().trim() !== 'draft'
-  );
-  const submissionTimes = submittedQuotes
-    .map((quote) => {
-      const ts = quote?.submittedAt || (quote as any)?.createdAt;
-      return ts ? new Date(ts).getTime() : 0;
-    })
-    .filter((t) => t > 0);
-  const firstSubmittedAt = submissionTimes.length > 0 ? Math.min(...submissionTimes) : 0;
-  const isSubmitted = submittedQuotes.length > 0;
-  const isWithin48h = Boolean(
-    isSubmitted && firstSubmittedAt > 0 && Date.now() - firstSubmittedAt < 48 * 60 * 60 * 1000
-  );
-  const isBuyerHidden = Boolean(rfq.buyerDetailsHidden) || !isSubmitted || isWithin48h;
-  const canViewBuyerDetails = !isBuyerHidden;
+  const { canViewBuyerDetails } = resolveVendorBuyerVisibility({
+    buyerDetailsHidden: rfq.buyerDetailsHidden,
+    quotes: scopedQuotes as any,
+  });
 
   return {
     ...rfq,
