@@ -492,13 +492,15 @@ export default function VendorEvaluationSummary({
     }
   }, [evaluationRecord, companyOptions, selectedVendorId]);
 
-  // Buyer mode: refresh evaluations and buyer vendors from DB on mount when connected so newly submitted vendor evaluations appear immediately.
+  const hasRefreshedBuyerOnMountRef = useRef(false);
+  // Buyer mode: refresh evaluations and buyer vendors from DB once on mount when connected so newly submitted vendor evaluations appear immediately.
   useEffect(() => {
-    if (!isManagementMode && dbConnected && typeof refreshFromDB === 'function') {
-      void refreshFromDB();
+    if (hasRefreshedBuyerOnMountRef.current || isManagementMode || !dbConnected || typeof refreshFromDB !== 'function') {
+      return;
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isManagementMode]);
+    hasRefreshedBuyerOnMountRef.current = true;
+    void refreshFromDB();
+  }, [isManagementMode, dbConnected, refreshFromDB]);
 
   // Management mode: fetch live 360° KPI counts + all buyer-uploaded vendors across all buyers + platform vendors
   useEffect(() => {
